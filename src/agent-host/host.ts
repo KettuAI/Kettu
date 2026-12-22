@@ -2596,6 +2596,7 @@ export class AgentHost {
     this.workflowLibrary = new WorkflowLibrary({
       dir: path.join(options.userDataPath, 'workflows'),
       approvedDir: path.join(options.userDataPath, 'workflow-approved'),
+      replacedDir: path.join(options.userDataPath, 'workflow-replaced'),
       file: workflowsFile(options.userDataPath, log),
       knownTools: () => ({
         mcp: new Set(this.settings.marketplace.mcp.flatMap((server) => [server.name, server.id])),
@@ -12186,6 +12187,8 @@ export class AgentHost {
       'workflows.cancelPlan': ({ planId }) => this.cancelWorkflowPlan(planId),
       'workflows.update': ({ workflowId }) => this.workflowLibrary.update(workflowId),
       'workflows.approve': ({ workflowId, hash }) => this.workflowLibrary.approve(workflowId, hash),
+      'workflows.undoApprove': ({ workflowId, copyId }) =>
+        this.workflowLibrary.undoApprove(workflowId, copyId),
       'workflows.remove': ({ workflowId }) => this.workflowLibrary.remove(workflowId),
       'workflows.suggestions': ({ sessionId }) => this.workflowSuggestions.forSession(sessionId),
       'workflows.suggestionFile': async ({ id }) => ({

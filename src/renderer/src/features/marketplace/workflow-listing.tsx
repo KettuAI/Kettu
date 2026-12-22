@@ -934,6 +934,17 @@ function VersionApproval({
         status="pending"
         allowAlways={false}
         shortcuts={false}
+        note={
+          waiting.edited === false ? undefined : (
+            <span className="k-workflow-approve__replaces">
+              {t(
+                waiting.edited
+                  ? 'workflow.version.replacesEdits'
+                  : 'workflow.version.mayReplaceEdits',
+              )}
+            </span>
+          )
+        }
         approveLabel={t('workflow.version.approveNew')}
         denyLabel={t('workflow.version.later')}
         approveDisabled={!pending?.workflow || problems.length > 0}

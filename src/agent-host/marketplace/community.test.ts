@@ -874,6 +874,7 @@ steps:
         },
         addedAt: expect.any(Number) as number,
         approved: null,
+        installed: createHash('sha256').update(WORKFLOW, 'utf8').digest('hex'),
       })
       expect(await readFile(path.join(root, 'workflows', 'release-notes.yaml'), 'utf8')).toBe(
         WORKFLOW,

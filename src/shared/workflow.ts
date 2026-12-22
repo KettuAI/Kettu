@@ -356,6 +356,11 @@ export interface PendingWorkflowVersion {
   version: string | null
   /** When it arrived. */
   at: number
+  /**
+   * Whether the user edited the file, so approving this replaces their changes. Absent from an
+   * older host, and when the host cannot tell.
+   */
+  edited?: boolean
 }
 
 /** The waiting version as read, for the approval view to draw beside the approved one. */
@@ -405,6 +410,15 @@ export interface WireWorkflowEntry extends Omit<
   approvedAt?: number | null
   /** Absent from an older host. */
   changedAt?: number | null
+}
+
+/** What an approval answers. */
+export type ApprovedWorkflowEntry<T = WorkflowEntry> = T & {
+  /**
+   * The copy kept of the user's own file the approval replaced, which `workflows.undoApprove`
+   * puts back. Absent when nothing of theirs was replaced, and from an older host.
+   */
+  replacedCopy?: string
 }
 
 /**
