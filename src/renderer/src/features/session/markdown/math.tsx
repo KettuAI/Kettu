@@ -2,13 +2,17 @@ import 'katex/dist/katex.min.css'
 import { useContext, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { BlockCopy } from './block-frame'
+import { copyFormulas } from './formula-copy'
 import { LiveContext } from './live'
 import { drawTex, formulaView, type FormulaView, type TexError } from './tex'
 
+// Once for the page, with the first formula: `data-tex` marks each one with its source.
+document.addEventListener('copy', copyFormulas)
+
 /** The source of a formula KaTeX could not read, with the part it stopped at in red. */
-function Fallback({ tex, error }: { tex: string; error: TexError }) {
+function Fallback({ tex, error, copyTex }: { tex: string; error: TexError; copyTex?: string }) {
   return (
-    <code data-math-error="" title={error.message}>
+    <code data-math-error="" data-tex={copyTex} title={error.message}>
       {tex.slice(0, error.start)}
       <mark>{tex.slice(error.start, error.end)}</mark>
       {tex.slice(error.end)}
@@ -47,11 +51,20 @@ function Formula({ tex, display }: { tex: string; display: boolean }) {
     })
   }, [tex, display, live])
   const view = failed?.view ?? 'drawing'
+  // On whichever element shows; a block's own element carries its source.
+  const copyTex = display ? undefined : tex
   return (
     <>
-      <span ref={ref} hidden={view !== 'drawing'} data-math-inline={display ? undefined : ''} />
-      {failed && view === 'marked' && <Fallback tex={failed.tex} error={failed.error} />}
-      {failed && view === 'source' && <code>{failed.tex}</code>}
+      <span
+        ref={ref}
+        hidden={view !== 'drawing'}
+        data-math-inline={display ? undefined : ''}
+        data-tex={view === 'drawing' ? copyTex : undefined}
+      />
+      {failed && view === 'marked' && (
+        <Fallback tex={failed.tex} error={failed.error} copyTex={copyTex} />
+      )}
+      {failed && view === 'source' && <code data-tex={copyTex}>{failed.tex}</code>}
     </>
   )
 }
@@ -69,7 +82,7 @@ export function MathBlock({ tex, isIncomplete }: { tex: string; isIncomplete: bo
   const { t } = useTranslation('session')
   const source = tex.replace(/\n$/, '')
   return (
-    <div data-math-block="" className="group/math">
+    <div data-math-block="" data-tex={source} className="group/math">
       {isIncomplete ? <code>{source}</code> : <Formula tex={source} display />}
       <span className="math-copy">
         <BlockCopy text={source} label={t('block.copyLatex')} />
