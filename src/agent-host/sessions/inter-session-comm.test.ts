@@ -453,7 +453,7 @@ describe('independent inter-session communication channel', () => {
 
     await vi.waitFor(() => expect(fake.steers).toHaveLength(1))
     expect(fake.steers[0]!.text).toContain(childId)
-    expect(sessions.pendingInterSessionOf(caller.id)).toEqual([])
+    await vi.waitFor(() => expect(sessions.pendingInterSessionOf(caller.id)).toEqual([]))
     fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
   })
 
@@ -2358,7 +2358,7 @@ describe('running sub-session follow-up and steering stall guards (#7651)', () =
     await permPromise
     await vi.waitFor(() => expect(fake.steers).toHaveLength(1))
     expect(fake.steers[0]!.text).toBe('Parent follow-up after withdrawal')
-    expect(sessions.pendingInterSessionOf(childId)).toEqual([])
+    await vi.waitFor(() => expect(sessions.pendingInterSessionOf(childId)).toEqual([]))
 
     fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
   })
