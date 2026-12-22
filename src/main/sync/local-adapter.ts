@@ -709,6 +709,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         } else {
           const push = this.deps.marketKeys.contentsForHost()
           if (push.providerKeys) vault.providerKeys = push.providerKeys
+          if (push.providerKeyAddresses) vault.providerKeyAddresses = push.providerKeyAddresses
           vault.mcpValues = push.values
           vault.mcpOauth = push.oauth
           vault.agentEnv = push.agentEnv
@@ -937,6 +938,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }> = []
     const marketSecretsPatch: {
       providerKeys: Record<string, string | null>
+      providerKeyAddresses: Record<string, string[]>
       mcpValues: Record<string, Record<string, string> | null>
       mcpOauth: Record<string, string | null>
       agentEnv: Record<string, Record<string, string> | null>
@@ -945,6 +947,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       botChannelSecrets: Record<string, Record<string, string> | null>
     } = {
       providerKeys: {},
+      providerKeyAddresses: {},
       mcpValues: {},
       mcpOauth: {},
       agentEnv: {},
@@ -1240,6 +1243,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         }
         if (sec.kind === 'provider_key') {
           marketSecretsPatch.providerKeys[sec.providerId] = sec.apiKey
+          if (Array.isArray(sec.addresses)) {
+            marketSecretsPatch.providerKeyAddresses[sec.providerId] = sec.addresses
+          }
           marketSecretsUpsertIds.push(upsert.itemId)
           hasMarketSecretsChange = true
         } else if (sec.kind === 'mcp_values') {

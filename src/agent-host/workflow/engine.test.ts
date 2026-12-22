@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
+import { encodeProviderModelChoice } from '@shared/agent-providers'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { TaskPermissionPolicy } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
@@ -621,6 +622,36 @@ describe('the task engine', () => {
     const task = await h.start('reviewed', undefined, { sessionId: 'source-session' })
 
     expect(h.store.get(task.id)?.title).toBe('Reviewed')
+  })
+
+  it("follows a model provider's new id, but not in what runs on another computer (#9003)", async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const { id } = await h.start('parallel')
+    const from = encodeProviderModelChoice('openai', 'gpt-5')
+    const to = encodeProviderModelChoice('openai-moved', 'gpt-5')
+    const pick = { agentId: 'claude-code' as const, model: from, effort: null }
+    // What the store holds is a copy, so a second engine starts from the changed record.
+    const record = structuredClone(h.store.get(id)!)
+    record.first.options.model = from
+    record.origin = { ...pick }
+    record.stepModel = { mode: 'follow', pick: { ...pick } }
+    record.autoPool = [{ agentId: 'claude-code', model: from }]
+    record.pins = { split: { ...pick }, away: { ...pick, host: 'office' } }
+    record.rounds[0]!.by = { ...pick }
+    const updatedAt = record.updatedAt
+
+    const moved = await harness({ workflows: { parallel: PARALLEL }, stored: [record] })
+    await moved.engine.moveProvider('openai', 'openai-moved')
+    await settle()
+    const stored = moved.store.get(id)!
+    expect(stored.first.options.model).toBe(to)
+    expect(stored.origin?.model).toBe(to)
+    expect(stored.stepModel).toEqual({ mode: 'follow', pick: { ...pick, model: to } })
+    expect(stored.autoPool).toEqual([{ agentId: 'claude-code', model: to }])
+    expect(stored.pins.split?.model).toBe(to)
+    expect(stored.pins.away?.model).toBe(from)
+    expect(stored.rounds[0]?.by?.model).toBe(to)
+    expect(stored.updatedAt).toBe(updatedAt)
   })
 
   it('refuses a report that is not complete, and says what is missing', async () => {

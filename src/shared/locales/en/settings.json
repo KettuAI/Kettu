@@ -5461,6 +5461,7 @@
       "colBalance": "Balance / quota",
       "localInline": "Local",
       "statusConnected": "Connected",
+      "statusKeyUnconfirmed": "Confirm key",
       "statusAuthError": "Invalid key",
       "statusLocalDown": "Not running",
       "statusUnreachable": "Unreachable",
@@ -5641,6 +5642,11 @@
       "stateLocalDown": "Not running · start the local proxy and test again",
       "stateError": "Connection failed · {{error}}",
       "stateUntested": "Not tested yet",
+      "unconfirmedKey": {
+        "title": "The address changed, so the saved key is not used",
+        "detail": "Use it only if the key belongs to the address below. Otherwise change the key.",
+        "confirm": "Use saved key"
+      },
       "connection": {
         "group": "Connection",
         "apiKey": "API key",

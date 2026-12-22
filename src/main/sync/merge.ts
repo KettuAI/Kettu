@@ -42,6 +42,20 @@ export function computeSyncChecksum(value: unknown): string {
   return createHash('sha256').update(canonicalJson(value)).digest('hex')
 }
 
+/** Fields 0.1.94 and earlier drop from an item before they send it back. */
+const LATER_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  model_provider: ['endpointsModified', 'routeId'],
+  provider_key: ['addresses'],
+}
+
+/** The item as an earlier version keeps it, so what it only left out is no change of the user's. */
+export function withoutLaterFields(value: unknown): unknown {
+  if (typeof value !== 'object' || value === null) return value
+  const fields = LATER_FIELDS[(value as { kind?: string }).kind ?? '']
+  if (!fields?.some((field) => field in value)) return value
+  return Object.fromEntries(Object.entries(value).filter(([key]) => !fields.includes(key)))
+}
+
 /** 单个标量偏好字段的 LWW 版本记录。 */
 export interface ScalarFieldRecord {
   value: unknown
@@ -357,6 +371,20 @@ export function mergeCollectionItem<T = unknown>(
     return {
       winner: 'local',
       record: structuredClone(l),
+      conflict: null,
+    }
+  }
+
+  // They differ only in what an earlier version leaves out: nothing for the user to choose between.
+  if (
+    l.value !== null &&
+    r.value !== null &&
+    computeSyncChecksum(withoutLaterFields(l.value)) ===
+      computeSyncChecksum(withoutLaterFields(r.value))
+  ) {
+    return {
+      winner: 'remote',
+      record: { ...structuredClone(r), baseChecksum: r.checksum },
       conflict: null,
     }
   }

@@ -90,6 +90,11 @@ export interface ProviderKeySummary {
   last4: string | null
   /** True when kept in an unencrypted owner-only file (such as on the daemon). */
   plainText?: boolean
+  /**
+   * True while the key, or a header that holds one, was entered for another address: it is not used
+   * until the user confirms it for this one or enters it again.
+   */
+  unconfirmed?: boolean
 }
 
 export interface ProviderBalancePart {
@@ -277,6 +282,8 @@ export interface ModelProvider {
   presetId: string | null
   /** Optional selected route id from `preset.routes` when configured from a multi-route preset. */
   routeId?: string | null
+  /** True when the user set addresses of their own, which preset updates leave alone. */
+  endpointsModified?: boolean
   followPresetUpdates: boolean
   /** True when endpoints target loopback (`127.0.0.1`, `localhost`, `[::1]`). */
   isLocal: boolean
@@ -338,6 +345,27 @@ export function withProviderModels<T extends ProviderModelSelection>(
   const before = new Map(provider.models.map((m) => [m.id, m.enabled]))
   const picked = models.some((m) => before.has(m.id) && before.get(m.id) !== m.enabled)
   return { ...provider, models: [...models], ...(picked ? { modelsPicked: true } : {}) }
+}
+
+/** An endpoint as a key remembers it: without sign-in data, query, or a trailing slash. */
+export function providerKeyAddress(url: string): string {
+  try {
+    const parsed = new URL(url.trim())
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`.replace(/\/+$/, '')
+  } catch {
+    return url
+      .trim()
+      .replace(/[?#].*$/, '')
+      .replace(/\/+$/, '')
+  }
+}
+
+/** The addresses of `endpoints` as a key entered for them remembers them. */
+export function providerKeyAddresses(endpoints: ProviderEndpoints): string[] {
+  const urls = Object.values(endpoints).filter(
+    (url) => typeof url === 'string' && url.trim() !== '',
+  )
+  return [...new Set(urls.map(providerKeyAddress))].sort()
 }
 
 export interface ProviderCreateInput {
@@ -528,6 +556,8 @@ export interface ProvidersApi {
   create(input: ProviderCreateInput): Promise<ModelProvider>
   update(providerId: string, patch: ProviderUpdatePatch): Promise<ModelProvider>
   setKey(providerId: string, apiKey: string): Promise<ModelProvider>
+  /** Uses the saved key with the addresses the user was shown. */
+  confirmKey(providerId: string, endpoints: ProviderEndpoints): Promise<ModelProvider>
   clearKey(providerId: string): Promise<ModelProvider>
   remove(providerId: string): Promise<void>
   test(input: ProviderTestInput): Promise<ProviderTestResult>

@@ -651,8 +651,11 @@ export function mergePresetIntoProvider(
     (provider.isLocal || options?.endpointsModified === true) &&
     !hasLegacyYuyuEndpoints(provider.endpoints)
 
+  // Addresses of the user's own stay as they are: the preset's would point the rest elsewhere.
   const endpoints: ProviderEndpoints = preserveExistingEndpoints
-    ? { ...targetBaseEndpoints, ...provider.endpoints }
+    ? options?.endpointsModified === true
+      ? { ...provider.endpoints }
+      : { ...targetBaseEndpoints, ...provider.endpoints }
     : { ...targetBaseEndpoints }
 
   const existingById = new Map(provider.models.map((model) => [model.id, model]))

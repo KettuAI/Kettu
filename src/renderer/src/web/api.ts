@@ -1340,6 +1340,10 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         link.request('providers.setKey', { providerId, apiKey }) as ReturnType<
           KettuApi['providers']['setKey']
         >,
+      confirmKey: (providerId, endpoints) =>
+        link.request('providers.confirmKey', { providerId, endpoints }) as ReturnType<
+          KettuApi['providers']['confirmKey']
+        >,
       clearKey: (providerId) =>
         link.request('providers.clearKey', { providerId }) as ReturnType<
           KettuApi['providers']['clearKey']

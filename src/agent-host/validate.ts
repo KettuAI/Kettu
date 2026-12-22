@@ -387,6 +387,7 @@ import { branchFromTemplate, checkWorktreeBranch } from './worktrees/names'
 import { SHEET_LIMITS, type SheetResults } from '@shared/artifact-sheet'
 import {
   validateApiKeyValue,
+  validateEndpoints,
   validateProviderCreate,
   validateProviderId,
   validateProviderRefreshModels,
@@ -8584,6 +8585,13 @@ export function createValidators(platform: Platform): Validators {
       return {
         providerId: validateProviderId(o.providerId),
         apiKey: validateApiKeyValue(o.apiKey),
+      }
+    },
+    'providers.confirmKey': (params) => {
+      const o = fields(params)
+      return {
+        providerId: validateProviderId(o.providerId),
+        endpoints: validateEndpoints(o.endpoints, true),
       }
     },
     'providers.clearKey': (params) => ({

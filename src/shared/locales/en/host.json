@@ -2741,5 +2741,9 @@
         "group": "{{channel}} group"
       }
     }
+  },
+  "modelProviders": {
+    "addressChanged": "The addresses of this provider just changed. Check them and try again.",
+    "keyUnconfirmed": "The address of {{name}} has changed, so its saved key is not used. Confirm the key or enter it again in Settings › Model providers."
   }
 }

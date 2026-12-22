@@ -57,6 +57,7 @@ import {
   workflowStepFallbackTitle,
 } from '@shared/workflow-step-title'
 import type { SessionSummary } from '@shared/agent-host'
+import { moveProviderRefs } from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
 import { carriedEffort } from '@shared/effort'
 import {
@@ -1144,6 +1145,37 @@ export class TaskEngine implements TaskSessionHooks {
       this.remoteEventsNeeded = false
       this.deps.remote?.onEventsNeeded?.(false)
     }
+  }
+
+  /**
+   * Points tasks' picks at a provider's new id. An id of another computer names its own providers,
+   * so steps that run there stay as they are.
+   */
+  moveProvider(fromId: string, toId: string): Promise<void> {
+    return this.locked(() => {
+      for (const task of this.tasks.values()) {
+        let moved = false
+        // In place: a step that is starting holds on to these objects.
+        const repoint = (target: object | null | undefined): void => {
+          if (!target || ('host' in target && target.host)) return
+          const next = moveProviderRefs(target, fromId, toId)
+          if (next === target) return
+          Object.assign(target, next)
+          moved = true
+        }
+        const { stepModel } = task
+        repoint(task.first)
+        repoint(task.origin)
+        if (stepModel?.mode === 'auto') stepModel.pool?.forEach(repoint)
+        else repoint(stepModel?.pick)
+        task.autoPool?.forEach(repoint)
+        Object.values(task.pins).forEach(repoint)
+        Object.values(task.ahead).forEach((held) => repoint(held.by))
+        task.workflow.steps.forEach(repoint)
+        for (const round of task.rounds) if (!round.hostId) repoint(round.by)
+        if (moved) this.save(task, { touchUpdatedAt: false })
+      }
+    })
   }
 
   /** 非重入串行互斥锁：持锁回调内禁止调用并等待任何再次获取该锁的方法，复用逻辑需拆为 `*Unlocked`。 */

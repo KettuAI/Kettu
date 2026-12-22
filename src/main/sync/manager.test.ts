@@ -359,6 +359,11 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
     if (keys?.[fromId]) {
       keys[toId] = keys[fromId]
       delete keys[fromId]
+      const addresses = this.secretsVault?.providerKeyAddresses
+      if (addresses?.[fromId]) {
+        addresses[toId] = addresses[fromId]
+        delete addresses[fromId]
+      }
     }
   }
 
@@ -495,6 +500,10 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
         if (val.kind === 'provider_key') {
           this.secretsVault.providerKeys ??= {}
           this.secretsVault.providerKeys[val.providerId] = val.apiKey
+          if (val.addresses) {
+            this.secretsVault.providerKeyAddresses ??= {}
+            this.secretsVault.providerKeyAddresses[val.providerId] = [...val.addresses]
+          }
         } else if (val.kind === 'ssh_secret') {
           this.secretsVault.sshSecrets ??= {}
           this.secretsVault.sshSecrets[val.credentialId] = structuredClone(val.secret)
@@ -5908,11 +5917,12 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
       enabledDomains: ConfigSyncDomain[] = ['commands-roles', 'optional', 'secrets'],
     ) => {
       const adapter = new InMemoryHostAdapter()
+      const keyStore = new InMemorySyncKeyStore()
       const manager = new ConfigSyncManager({
         accountId: 'acc-9136',
         deviceId,
         dataDir: await makeTempDir(`kettu-sync-9136-${deviceId}-`),
-        keyStore: new InMemorySyncKeyStore(),
+        keyStore,
         backend: vault,
         adapter,
         enabledDomains,
@@ -5924,6 +5934,7 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
       else await manager.importRecoveryCode(recoveryCode)
       return {
         adapter,
+        keyStore,
         manager,
         write: (content: string) =>
           adapter.commandsRoles.set(COMMAND, {
@@ -6170,6 +6181,76 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
     }
     const settled = await b.sync()
     expect(settled.pushed + settled.deleted).toBe(0)
+  })
+
+  it('syncs what a provider keeps about its address, and settles with earlier versions (#9080)', async () => {
+    const { vault, device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    const url = 'https://proxy.example.com/v1'
+    const key = 'key-a-000000000001'
+    a.adapter.modelProviders.set('openai', {
+      ...makeProvider(url),
+      endpointsModified: true,
+      routeId: 'cn',
+    })
+    a.adapter.secretsVault = {
+      providerKeys: { openai: key },
+      providerKeyAddresses: { openai: [url] },
+    }
+    await a.sync()
+    await b.sync()
+    expect(b.adapter.modelProviders.get('openai')).toMatchObject({
+      endpointsModified: true,
+      routeId: 'cn',
+    })
+    expect(b.adapter.secretsVault?.providerKeyAddresses).toEqual({ openai: [url] })
+
+    // 0.1.94 and earlier send both items back without the fields they do not know.
+    const { masterKey } = (await a.keyStore.loadKey('acc-9136'))!
+    for (const [domain, logicalId, unknown] of [
+      ['optional', PROVIDER, ['endpointsModified', 'routeId']],
+      ['secrets', PROVIDER_KEY, ['addresses']],
+    ] as const) {
+      const stored = vault.stored(domain, logicalId)!
+      const { schemaVersion, itemId } = stored
+      const at = { masterKey, accountId: 'acc-9136', domain, schemaVersion, itemId }
+      const payload = decryptSyncJson<{ value: Record<string, unknown>; lamport: number }>({
+        ...at,
+        ciphertext: stored.ciphertext!,
+      })
+      for (const field of unknown) {
+        expect(payload.value).toHaveProperty(field)
+        delete payload.value[field]
+      }
+      const { vaultGeneration } = vault
+      const { ciphertext } = encryptSyncJson({
+        ...at,
+        vaultGeneration,
+        payload: { ...payload, lamport: payload.lamport + 1, deviceId: 'dev_old' },
+      })
+      const put = await vault.put({
+        domain,
+        itemId,
+        schemaVersion,
+        vaultGeneration,
+        ciphertext,
+        deviceId: 'dev_old',
+        ifMatch: stored.etag,
+      })
+      expect(put.ok).toBe(true)
+    }
+    for (const each of [a, b, a, b]) {
+      expect(await each.sync()).toMatchObject({ conflicts: [], pushed: 0 })
+      expect(each.adapter.secretsVault?.providerKeyAddresses).toEqual({ openai: [url] })
+    }
+
+    // On a first sync the same provider is not taken for another one either.
+    const c = await device('dev_c')
+    c.addProvider(url, key)
+    c.adapter.secretsVault!.providerKeyAddresses = { openai: [url] }
+    expect((await c.sync()).conflicts).toEqual([])
+    expect([...c.adapter.modelProviders.keys()]).toEqual(['openai'])
   })
 
   it('asks about a provider that shares an id when it cannot be moved', async () => {
