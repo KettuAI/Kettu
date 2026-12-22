@@ -3909,7 +3909,7 @@ export class SessionManager {
     { naming: BranchNaming; values: { type?: string; issue?: string } }
   >()
   private readonly lastSummaries = new Map<string, SessionSummary>()
-  /** Reports a finished turn owes its starter, between the turn's end and the report's queueing. */
+  /** Reports on their way to each session, until they are queued there or given up. */
   private readonly reportsOwed = new Map<string, number>()
   /** Monotonic per-session stop epoch used to cancel in-flight report microtasks after `stop_session`. */
   private readonly reportStopEpoch = new Map<string, number>()
@@ -4035,6 +4035,8 @@ export class SessionManager {
   private readonly turnUndos = new Map<string, Promise<void>>()
   /** Active teardown waiters (`archive`, `delete`, `close`) serialized through `settled()`. */
   private readonly teardownPending = new Map<string, number>()
+  /** Called once no archive, close or delete of the session is under way any more. */
+  private readonly teardownWaiters = new Map<string, (() => void)[]>()
   /** Serializes host-side archived `bot_work` retention pruning passes. */
   private botWorkPruneQueue: Promise<void> = Promise.resolve()
   /** A look at the idle limit is due once the current work is done. */
@@ -27307,6 +27309,7 @@ export class SessionManager {
       return 'bot work'
     }
     if (this.workPending(live.record, status)) return 'bot work'
+    if (this.reportsOwed.has(live.id)) return 'report'
     if (this.deps.workflowStepActive?.(live.id)) return 'workflow step'
     return null
   }
@@ -31746,9 +31749,35 @@ export class SessionManager {
       if (released) return
       released = true
       const next = (this.teardownPending.get(sessionId) ?? 0) - 1
-      if (next <= 0) this.teardownPending.delete(sessionId)
-      else this.teardownPending.set(sessionId, next)
+      if (next > 0) {
+        this.teardownPending.set(sessionId, next)
+        return
+      }
+      this.teardownPending.delete(sessionId)
+      const waiters = this.teardownWaiters.get(sessionId) ?? []
+      this.teardownWaiters.delete(sessionId)
+      for (const wake of waiters) wake()
     }
+  }
+
+  /** The session, or the ancestor whose teardown takes it along, being archived, closed or deleted. */
+  private teardownOver(sessionId: string): string | null {
+    const seen = new Set<string>()
+    let id: string | null = sessionId
+    while (id !== null && !seen.has(id)) {
+      if (this.isTeardownPending(id)) return id
+      seen.add(id)
+      id = (this.live.get(id)?.record ?? this.records.get(id))?.parentId ?? null
+    }
+    return null
+  }
+
+  private teardownEnd(sessionId: string): Promise<void> {
+    return new Promise((resolve) => {
+      const waiters = this.teardownWaiters.get(sessionId)
+      if (waiters) waiters.push(resolve)
+      else this.teardownWaiters.set(sessionId, [resolve])
+    })
   }
 
   private isTeardownPending(sessionId: string): boolean {
@@ -51082,7 +51111,7 @@ export class SessionManager {
     const planned = targets.map(({ starterId, entryId }) => {
       const round = turnRoundOf(live.thread, entryId)
       const pos = live.positions.get(entryId)
-      this.reportsOwed.set(starterId, (this.reportsOwed.get(starterId) ?? 0) + 1)
+      const settle = this.oweReport(starterId)
       const from: FromSession = {
         sessionId: live.id,
         title: this.toolName(live.id),
@@ -51101,17 +51130,12 @@ export class SessionManager {
             : {}),
         },
       }
-      return { starterId, round, from }
+      return { starterId, round, from, settle }
     })
 
     queueMicrotask(() => {
       if (!isStillValid()) {
-        for (const { starterId } of planned) {
-          const owed = (this.reportsOwed.get(starterId) ?? 1) - 1
-          if (owed > 0) this.reportsOwed.set(starterId, owed)
-          else this.reportsOwed.delete(starterId)
-          this.touch(starterId)
-        }
+        for (const { settle } of planned) settle()
         return
       }
       // Snapshot pending work after finishTurn/endTurn finish synchronously so cancelled blocking
@@ -51123,7 +51147,7 @@ export class SessionManager {
             waitingRequests: this.waitingRequestsOf(currentRecord, currentLive),
           })
         : null
-      for (const { starterId, round, from } of planned) {
+      for (const { starterId, round, from, settle } of planned) {
         const text = reportText(agent, live.id, stopReason, round, endedFailure, { pendingWork })
         void this.deliverReport(starterId, text, from, isStillValid)
           .catch((error: unknown) => {
@@ -51132,14 +51156,70 @@ export class SessionManager {
               `Could not report to session ${starterId}: ${(error as Error).message}`,
             )
           })
-          .finally(() => {
-            const owed = (this.reportsOwed.get(starterId) ?? 1) - 1
-            if (owed > 0) this.reportsOwed.set(starterId, owed)
-            else this.reportsOwed.delete(starterId)
-            this.touch(starterId)
-          })
+          .finally(settle)
       }
     })
+  }
+
+  /**
+   * Counts a report on its way to a session, whose agent is kept until the returned function says
+   * the report was queued there or given up.
+   */
+  private oweReport(sessionId: string): () => void {
+    this.reportsOwed.set(sessionId, (this.reportsOwed.get(sessionId) ?? 0) + 1)
+    let settled = false
+    return () => {
+      if (settled) return
+      settled = true
+      const owed = (this.reportsOwed.get(sessionId) ?? 1) - 1
+      if (owed > 0) this.reportsOwed.set(sessionId, owed)
+      else this.reportsOwed.delete(sessionId)
+      this.touch(sessionId)
+      const live = this.live.get(sessionId)
+      if (live) this.refreshRelease(live)
+    }
+  }
+
+  /**
+   * Hands the live session to `put`, brought back when it is not live. One being closed is opened
+   * again once that is done, unless it was archived or deleted. Returns false, with a log line,
+   * when the report has nowhere to go; throws when the session cannot be brought back.
+   */
+  private async putReport(sessionId: string, put: (live: Live) => boolean): Promise<boolean> {
+    const settle = this.oweReport(sessionId)
+    try {
+      for (;;) {
+        // An archived session is marked so only after its close, and must not come back between.
+        const teardown = this.teardownOver(sessionId)
+        if (teardown !== null) {
+          await this.teardownEnd(teardown)
+          continue
+        }
+        if (this.stopped) return this.reportDropped(sessionId, 'the host is stopping')
+        if (!this.has(sessionId)) return this.reportDropped(sessionId, 'it was deleted')
+        if (this.isArchived(this.recordOf(sessionId))) {
+          return this.reportDropped(sessionId, 'it is archived')
+        }
+        const live = await this.revive(sessionId)
+        if (this.teardownOver(sessionId) !== null) continue
+        // `put` runs in the same tick as this check, so no close comes between them.
+        if (this.isLiveCurrent(sessionId, live)) return put(live)
+        if (
+          this.live.get(sessionId) === live &&
+          !this.releasing.has(sessionId) &&
+          !this.closing.has(sessionId)
+        ) {
+          return this.reportDropped(sessionId, 'it is closing')
+        }
+      }
+    } finally {
+      settle()
+    }
+  }
+
+  private reportDropped(sessionId: string, why: string): false {
+    this.deps.diagnostics.log('warn', `Dropped a report to session ${sessionId}: ${why}`)
+    return false
   }
 
   /** Delivers a structured cross-host completion or failure report to the local origin session. */
@@ -51213,29 +51293,26 @@ export class SessionManager {
    * are paused: the user still sees how the work they handed out ended.
    */
   async showBotReport(sessionId: string, text: string, from: FromSession): Promise<void> {
-    if (!this.has(sessionId) || this.isArchived(this.recordOf(sessionId))) return
-    let live: Live
-    try {
-      live = await this.revive(sessionId)
-    } catch {
-      return
-    }
-    if (this.stopped || live.closing || live.removing || this.isArchived(live.record)) return
-    const entry: ThreadEntry = {
-      kind: 'user',
-      id: this.nextId(live),
-      content: [{ type: 'text', text }],
-      at: this.now(),
-      from,
-      shown: true,
-    }
-    this.emit(live, [{ op: 'entry.add', entry }])
-    if (!this.inFrontForUnread(live.id, live.sender)) {
-      live.unread = true
-      this.updateBadge()
-    }
-    this.checkpoint(live)
-    this.touch(live.id)
+    await this.putReport(sessionId, (live) => {
+      const entry: ThreadEntry = {
+        kind: 'user',
+        id: this.nextId(live),
+        content: [{ type: 'text', text }],
+        at: this.now(),
+        from,
+        shown: true,
+      }
+      this.emit(live, [{ op: 'entry.add', entry }])
+      if (!this.inFrontForUnread(live.id, live.sender)) {
+        live.unread = true
+        this.updateBadge()
+      }
+      this.checkpoint(live)
+      this.touch(live.id)
+      return true
+    }).catch((error: unknown) =>
+      this.reportDropped(sessionId, `it did not open: ${(error as Error).message}`),
+    )
   }
 
   /**
@@ -51251,55 +51328,55 @@ export class SessionManager {
     isStillValid?: () => boolean,
   ): Promise<boolean> {
     if (isStillValid && !isStillValid()) return false
-    if (!this.has(sessionId) || this.isArchived(this.recordOf(sessionId))) return false
-    const reportLimit = this.deps.settings().startedSessions.reports
-    const rawSent = this.reportsSent.get(sessionId) ?? 0
-    if (rawSent === PAUSED && reportLimit !== null) return false
-    const sent = rawSent === PAUSED ? 0 : rawSent
-    // A limit lowered below what already went pauses at the next report.
-    const paused = reportLimit !== null && sent >= reportLimit
-    const nextSent = paused ? PAUSED : sent + 1
-    this.reportsSent.set(sessionId, nextSent)
-    const live = await this.revive(sessionId)
-    if (isStillValid && !isStillValid()) {
-      if (this.reportsSent.get(sessionId) === nextSent) {
-        if (rawSent === 0) this.reportsSent.delete(sessionId)
-        else this.reportsSent.set(sessionId, rawSent)
-      }
-      return false
-    }
-    if (this.stopped || live.closing || live.removing || this.isArchived(live.record)) {
-      return false
-    }
-    if (paused) {
-      this.emit(live, [
-        {
-          op: 'entry.add',
-          entry: {
-            kind: 'notice',
-            id: this.nextId(live),
-            severity: 'info',
-            title: t('notice.reportsPaused.title'),
-            description: t('notice.reportsPaused.description', { count: sent }),
-            cause: 'reports_paused',
-            after: agentEntryBefore(live.thread),
+    const limitOf = (): number | null => this.deps.settings().startedSessions.reports
+    // The notice already told the user that reports are paused.
+    const pausedBefore = (): boolean =>
+      this.reportsSent.get(sessionId) === PAUSED && limitOf() !== null
+    if (pausedBefore()) return false
+    return this.putReport(sessionId, (live) => {
+      if ((isStillValid && !isStillValid()) || pausedBefore()) return false
+      // Counted only here, so a report that never arrives uses up none of the limit.
+      const reportLimit = limitOf()
+      const rawSent = this.reportsSent.get(sessionId) ?? 0
+      const sent = rawSent === PAUSED ? 0 : rawSent
+      // A limit lowered below what already went pauses at the next report.
+      if (reportLimit !== null && sent >= reportLimit) {
+        this.reportsSent.set(sessionId, PAUSED)
+        this.emit(live, [
+          {
+            op: 'entry.add',
+            entry: {
+              kind: 'notice',
+              id: this.nextId(live),
+              severity: 'info',
+              title: t('notice.reportsPaused.title'),
+              description: t('notice.reportsPaused.description', { count: sent }),
+              cause: 'reports_paused',
+              after: agentEntryBefore(live.thread),
+            },
           },
-        },
-      ])
-      this.touch(live.id)
-      return false
-    }
-    const content: UserContent[] = [{ type: 'text', text }]
-    const item: QueuedPrompt = {
-      id: randomUUID(),
-      content,
-      at: this.now(),
-      from,
-      interSessionKind: 'notification',
-    }
-    this.enqueueInterSession(live, item)
-    this.scheduleInterSessionDelivery(live)
-    return true
+        ])
+        this.touch(live.id)
+        return false
+      }
+      this.reportsSent.set(sessionId, sent + 1)
+      this.enqueueInterSession(live, {
+        id: randomUUID(),
+        content: [{ type: 'text', text }],
+        at: this.now(),
+        from,
+        interSessionKind: 'notification',
+      })
+      this.scheduleInterSessionDelivery(live)
+      const { status } = live.thread.session
+      if (status === 'failed' || status === 'auth_required') {
+        this.deps.diagnostics.log(
+          'warn',
+          `A report to session ${sessionId} waits: the session could not start (${status})`,
+        )
+      }
+      return true
+    })
   }
 
   /** 判断会话是否属于无项目（Scratch）会话：优先读取持久化标记，同时兼容旧版按路径匹配。 */
