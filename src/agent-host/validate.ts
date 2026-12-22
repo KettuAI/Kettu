@@ -237,6 +237,7 @@ import {
   isValidTagName,
   MAX_PUSH_TAGS,
   MAX_STASH_MESSAGE_LENGTH,
+  DEFAULT_WORKTREE_SETTINGS,
   type ChangeSelection,
   type CheckRun,
   type ProjectWorktreeSettings,
@@ -1699,6 +1700,20 @@ function worktreeSettings(value: unknown, platform: Platform): ProjectWorktreeSe
     ...(defaultWorkspace === undefined ? {} : { defaultWorkspace }),
     ...(botsOnCurrentBranch === undefined ? {} : { botsOnCurrentBranch }),
   }
+}
+
+/** The worktree settings a client changes, checked as `worktreeSettings` does; at least one. */
+function worktreeSettingsChanges(
+  value: unknown,
+  platform: Platform,
+): Partial<ProjectWorktreeSettings> {
+  const o = fields(value)
+  const checked = worktreeSettings({ ...DEFAULT_WORKTREE_SETTINGS, ...o }, platform)
+  const changes = Object.fromEntries(
+    Object.entries(checked).filter(([key]) => o[key] !== undefined),
+  ) as Partial<ProjectWorktreeSettings>
+  if (Object.keys(changes).length === 0) throw invalidParams('changes must name a setting')
+  return changes
 }
 
 function position(o: Fields, key: string): number {
@@ -4900,6 +4915,13 @@ export function createValidators(platform: Platform): Validators {
       return {
         path: absolutePath(o, 'path', platform),
         settings: worktreeSettings(o.settings, platform),
+      }
+    },
+    'projects.updateWorktreeSettings': (params) => {
+      const o = fields(params)
+      return {
+        path: absolutePath(o, 'path', platform),
+        changes: worktreeSettingsChanges(o.changes, platform),
       }
     },
     'projects.mcp': folder,
