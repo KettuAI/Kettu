@@ -132,8 +132,8 @@ function sameAppliedAppearance(
 }
 
 /**
- * Loads the settings, applies appearance as attributes on <html> and the language, and follows
- * every change.
+ * Loads the settings, applies appearance as attributes on <html> and the language, whose strings
+ * are here once it resolves, and follows every change.
  */
 export async function initSettings(): Promise<void> {
   applyAppearance(DEFAULT_SETTINGS)
@@ -154,14 +154,14 @@ export async function initSettings(): Promise<void> {
       setThreadWidth(null)
     }
     if (state.settings.general.language !== previous.settings.general.language) {
-      applyLanguage(state.settings.general.language)
+      void applyLanguage(state.settings.general.language)
     }
   })
   window.kettu.settings.onChanged((settings) => applySettings(settings))
   const settings = await window.kettu.settings.get()
   applySettings(settings, { loaded: true })
   applyAppearance(settings)
-  applyLanguage(settings.general.language)
+  await applyLanguage(settings.general.language)
 }
 
 /** Whether reduced motion is active via app settings, OS preference, or the active theme. */

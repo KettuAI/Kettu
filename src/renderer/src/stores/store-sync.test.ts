@@ -20888,6 +20888,9 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(fontLoads).toHaveLength(1)
         fontLoads[0]!.gate.resolve(fontLoads[0]!.face)
         await flushMicrotasks()
+        // The theme's CSS parser loads with the first theme that has CSS.
+        await vi.dynamicImportSettled()
+        await flushMicrotasks()
 
         const customEl = fakeHead.children.find(
           (el) => el.attrs.get('data-kettu-theme-style') === 'custom',
@@ -20935,6 +20938,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(fontEl.textContent).toContain('kettu-tf-aurora-pack-aurora-sans')
 
         fontLoads[1]!.gate.resolve(fontLoads[1]!.face)
+        await flushMicrotasks()
+        await vi.dynamicImportSettled()
         await flushMicrotasks()
         expect(fakeDoc.fonts.faces.has(fontLoads[1]!.face)).toBe(true)
         expect(fakeDoc.fonts.deleted).toEqual([fontLoads[0]!.face])

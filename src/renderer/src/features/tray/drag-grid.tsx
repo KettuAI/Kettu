@@ -2,7 +2,6 @@
 // Keeps React state as source of truth while animating sibling slots in real time as the user drags.
 
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
-import { prefersReducedMotion } from '@renderer/stores/settings'
 import {
   widgetMetaOf,
   type TrayWidgetItem,
@@ -10,6 +9,7 @@ import {
   type TrayWidgetSize,
 } from '@shared/tray'
 import MinusSignIcon from '@hugeicons/core-free-icons/MinusSignIcon'
+import { prefersReducedMotionDom } from '@renderer/components/control/motion'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { t } from './i18n'
 
@@ -64,16 +64,12 @@ function cancelFlipAnims(grid: HTMLElement | null, excludeKind?: TrayWidgetKind 
   })
 }
 
-function reducedMotion(): boolean {
-  return prefersReducedMotion()
-}
-
 function playFlipAnims(
   grid: HTMLElement | null,
   beforeRects: ReadonlyMap<TrayWidgetKind, DOMRect>,
   excludeKind?: TrayWidgetKind | null,
 ): void {
-  if (!grid || reducedMotion()) return
+  if (!grid || prefersReducedMotionDom()) return
   grid.querySelectorAll<AnimatedSlot>('[data-widget-kind]').forEach((el) => {
     const kind = el.dataset.widgetKind as TrayWidgetKind | undefined
     if (!kind || kind === excludeKind) return
@@ -499,7 +495,7 @@ export function WidgetGrid({ items, editing, onChange, renderWidget }: WidgetGri
       ghost.appendChild(ghostInner)
       document.body.appendChild(ghost)
 
-      if (!reducedMotion()) {
+      if (!prefersReducedMotionDom()) {
         ghostInner.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.025)' }], {
           duration: 130,
           easing: SPRING_EASE,
@@ -568,7 +564,7 @@ export function WidgetGrid({ items, editing, onChange, renderWidget }: WidgetGri
 
       activeDragRef.current = { kind, cancel: cleanup, flushSettle: cleanup }
 
-      if (ghost && ghostInner && !reducedMotion()) {
+      if (ghost && ghostInner && !prefersReducedMotionDom()) {
         fly = ghost.animate(
           [
             { transform: `translate3d(${ghostX}px, ${ghostY}px, 0)` },

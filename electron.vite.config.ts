@@ -51,19 +51,8 @@ const LIGHTWEIGHT_ENTRY_ICONS = new Set([
   'VolumeOffIcon',
 ])
 
-const LIGHTWEIGHT_LOCALE_FILES = new Set(['control.json', 'session.json', 'tray.json'])
-
 const INDEX_CORE_PRELOAD_RE =
-  /^assets\/(?:vendor-|app-locales-|theme-shared-|control-shared-|tray-shared-|rolldown-runtime-|preload-helper-)/
-
-function isAppLocaleModule(id: string): boolean {
-  const path = normalizeId(id)
-  const marker = '/src/shared/locales/'
-  const idx = path.indexOf(marker)
-  if (idx < 0 || !path.endsWith('.json')) return false
-  const file = path.slice(path.lastIndexOf('/') + 1)
-  return !LIGHTWEIGHT_LOCALE_FILES.has(file)
-}
+  /^assets\/(?:vendor-|theme-shared-|control-shared-|tray-shared-|rolldown-runtime-|preload-helper-)/
 
 function isMainVendorIcon(id: string): boolean {
   const path = normalizeId(id)
@@ -167,6 +156,14 @@ export default defineConfig({
                 test: /node_modules[\\/](?:i18next|react-i18next|html-parse-stringify)[\\/]/,
                 priority: 40,
               },
+              // Loaded for a theme with its own CSS. theme-shared takes its modules' imports along,
+              // which would bring the parser into every window's launch.
+              {
+                name: 'theme-css',
+                test: /[\\/](?:src[\\/]shared[\\/]theme-css\.ts|node_modules[\\/](?:css-tree|mdn-data|source-map-js)[\\/].*)$/,
+                includeDependenciesRecursively: false,
+                priority: 41,
+              },
               {
                 name: 'theme-shared',
                 test: /[\\/]src[\\/](?:renderer[\\/]src[\\/]lib[\\/](?:color-mode|theme-style|user-fonts)\.ts|shared[\\/](?:themes|theme-tokens|theme-paths|font-stack|user-fonts|notification-sounds)\.ts|shared[\\/]contrast-pairs\.json)$/,
@@ -188,12 +185,6 @@ export default defineConfig({
                 test: /node_modules[\\/](?:@codemirror|@lezer|crelt|style-mod|w3c-keyname)[\\/]/,
                 tags: ['$initial'],
                 priority: 34,
-              },
-              {
-                name: 'app-locales',
-                test: isAppLocaleModule,
-                tags: ['$initial'],
-                priority: 32,
               },
               {
                 name: 'vendor-icons',

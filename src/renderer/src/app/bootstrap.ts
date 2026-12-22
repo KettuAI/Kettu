@@ -47,9 +47,10 @@ import {
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { receiveMigrationProgress } from '@renderer/stores/migration'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
+import { loadBrandAssets } from '@renderer/components/providers/brand-icons'
 import { toast } from '@renderer/components/ui/toast'
 import { identityOf } from '@renderer/features/account/model'
-import { i18n } from '@renderer/lib/i18n'
+import { i18n, loadEnglishWhenIdle } from '@renderer/lib/i18n'
 import { initConfigSync } from '@renderer/stores/config-sync'
 import { loadAgentOptions, receiveAgentOptions } from '@renderer/stores/agent-options'
 import { initDevices } from '@renderer/stores/devices'
@@ -141,6 +142,8 @@ import { loadPluginRefs } from '@renderer/stores/plugin-refs'
 import { memoryChanged } from '@renderer/stores/memory'
 import { findProjectForSession, projectFolders, useProjectsStore } from '@renderer/stores/projects'
 import { sessionFolder } from '@renderer/lib/session-folder'
+import { loadSiteDomains } from '@renderer/lib/site-domain'
+import { whenIdle } from '@renderer/lib/when-idle'
 import {
   botsHostClosed,
   botsHostOpened,
@@ -607,6 +610,16 @@ function scheduleMarketplaceWarmup(): void {
   }, MARKETPLACE_WARMUP_DELAY_MS)
   if (marketplaceWarmupInterval === null) {
     marketplaceWarmupInterval = setInterval(runMarketplaceWarmup, MARKETPLACE_WARMUP_INTERVAL_MS)
+  }
+}
+
+/** Reads what launch leaves out for being large, so that its first use seldom waits for it. */
+function loadRestWhenIdle(): void {
+  loadEnglishWhenIdle()
+  for (const load of [loadSiteDomains, loadBrandAssets]) {
+    whenIdle(() => {
+      load().catch((error: unknown) => console.warn('Could not read ahead', error))
+    })
   }
 }
 
@@ -1180,6 +1193,7 @@ export function bootstrap(): Promise<unknown> {
     hydrateSavedLaunchSessions().finally(() => {
       finishLaunch()
       scheduleMarketplaceWarmup()
+      loadRestWhenIdle()
     }),
   )
 
