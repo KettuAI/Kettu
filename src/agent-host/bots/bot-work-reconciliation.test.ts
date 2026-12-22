@@ -15,7 +15,8 @@ import type { AgentId } from '@shared/agents'
 import type { Routine, RoutineRun } from '@shared/routines'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromSession, UserContent } from '@shared/thread'
-import { BotManager, type BotManagerDeps, type BotSessionBridge } from './manager'
+import { BotManager } from './manager'
+import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 
 function makeHostSettings(): HostSettings {
   return {

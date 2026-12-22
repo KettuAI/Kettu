@@ -51,6 +51,7 @@ import { readBranches, readRemoteBranches, readRemotes, remotesFromConfigEntries
 import { createCoalescer, type Coalescer } from './coalesce'
 import { readCommitContext } from './commit-context'
 import { readPullRequestContext, resolvePullRequestBaseRef } from './pull-request-context'
+import { NO_CHOICE } from '../text-encoding/decode'
 import { readChanges, readCommitDetails, readFileDiff, readIncoming } from './details'
 import {
   normalizeBranchGraphOptions,
@@ -2878,32 +2879,49 @@ export function createGitService(
       })
     },
 
-    async fileDiff(projectPath, path, oldPath, ref) {
+    async repositoryRoot(projectPath) {
+      return (await knownStatus(await resolveProject(projectPath))).repo?.root ?? null
+    },
+
+    async fileDiff(projectPath, path, oldPath, ref, choiceOf) {
       const state = await resolveProject(projectPath)
       const status = await knownStatus(state)
       const active = resolveState(state)
       if (!status.repo) throw new Error(t('git.notRepository'))
       const unborn = status.head.oid === null
+      const choice =
+        (await choiceOf?.(
+          (process.platform === 'win32' ? win32 : posix).join(status.repo.root, path),
+        )) ?? NO_CHOICE
+      const chosen = `${choice.file ?? ''}\0${choice.project ?? ''}`
       if (ref !== null) {
         const immutable = HEX_40_RE.test(ref)
         const cacheKey = immutable
-          ? `${ref.toLowerCase()}\0${path}\0${oldPath ?? ''}`
-          : `ref:${active.refsEpoch}\0${ref}\0${path}\0${oldPath ?? ''}`
+          ? `${ref.toLowerCase()}\0${path}\0${oldPath ?? ''}\0${chosen}`
+          : `ref:${active.refsEpoch}\0${ref}\0${path}\0${oldPath ?? ''}\0${chosen}`
         if (immutable || active.watcher?.alive === true) {
           const cached = lruGet(active.fileDiffCache, cacheKey)
           if (cached) return cached
         }
         return dedupeInFlight(active.fileDiffLoads, cacheKey, async () => {
-          const diff = await readFileDiff(exec, status.repo!.root, path, oldPath, ref, unborn)
+          const diff = await readFileDiff(
+            exec,
+            status.repo!.root,
+            path,
+            oldPath,
+            ref,
+            unborn,
+            choice,
+          )
           if (immutable || active.watcher?.alive === true) {
             lruSet(active.fileDiffCache, cacheKey, diff, FILE_DIFF_CACHE_SIZE)
           }
           return diff
         })
       }
-      const loadKey = `wt:${active.seq}\0${active.worktreeEpoch}\0${path}\0${oldPath ?? ''}`
+      const loadKey = `wt:${active.seq}\0${active.worktreeEpoch}\0${path}\0${oldPath ?? ''}\0${chosen}`
       return dedupeInFlight(active.fileDiffLoads, loadKey, () =>
-        readFileDiff(exec, status.repo!.root, path, oldPath, null, unborn),
+        readFileDiff(exec, status.repo!.root, path, oldPath, null, unborn, choice),
       )
     },
 

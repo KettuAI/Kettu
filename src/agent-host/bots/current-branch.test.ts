@@ -19,11 +19,13 @@ import { Diagnostics } from '../diagnostics'
 import { createExec } from '../git/exec'
 import { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
+import type { SessionEvents } from '../sessions/deps'
 import { projectsFile, returnedFile, sessionsFile } from '../storage'
 import { createWorktreeGit } from '../worktrees/git'
 import { WorktreeManager } from '../worktrees/manager'
-import { BotManager, type BotManagerDeps, type BotSessionBridge } from './manager'
+import { BotManager } from './manager'
+import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 
 const PLATFORM = process.platform as Platform
 const GIT_ENV = {

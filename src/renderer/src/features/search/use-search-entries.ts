@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { ConversationHit, Project, SessionSummary } from '@shared/agent-host'
+import { runRestartOption, useRestartOption } from '@renderer/features/sidebar/restart-model'
+import { focusedPane } from '@renderer/features/split/layout'
+import { useViewStore } from '@renderer/stores/view'
 import {
   botHandleTag,
   buildBotSearchHaystack,
@@ -860,7 +863,18 @@ function useOnlyHost(): string | null | undefined {
   return host.kind === 'one' ? host.hostId : undefined
 }
 
+/** The session in the focused pane, which the palette's session actions are for. */
+function useFrontSession(): SessionSummary | null {
+  const id = useViewStore((s) => {
+    const { view } = focusedPane(s.layout)
+    return !s.settings.open && view.kind === 'session' ? view.sessionId : null
+  })
+  return useSessionsStore((s) => (id === null ? null : (s.byId[id] ?? null)))
+}
+
 function useActionEntries(): SearchEntry[] {
+  const front = useFrontSession()
+  const restart = useRestartOption(front)
   const { t } = useTranslation('sidebar')
   const starred = useGitHubStarStore((s) => s.state?.starred ?? false)
   const overrides = useSettingsStore((s) => s.settings.shortcuts?.overrides)
@@ -877,10 +891,14 @@ function useActionEntries(): SearchEntry[] {
     )
     const listed = (action: SearchAction): boolean =>
       !(isWeb && action === 'openProject') &&
+      !(action === 'restartSession' && (!restart || restart.state === 'running')) &&
       !(starred && action === 'starKettu') &&
       !(!remoteDesktopAvailable && action === 'openRemoteDesktop')
     return SEARCH_ACTIONS.filter(listed).map((action): SearchEntry => {
-      const title = t(`search.action.${action}`)
+      const title =
+        action === 'restartSession' && restart?.state === 'waiting'
+          ? t('restart.cancelLong')
+          : t(`search.action.${action}`)
       const shortcut = ACTION_SHORTCUT[action]
       const page = sidebarPageForSearchAction(action)
       const isHidden = page !== null && sidebarHidden.includes(page)
@@ -889,7 +907,8 @@ function useActionEntries(): SearchEntry[] {
         kind: 'action',
         key: `action:${action}`,
         title,
-        meta: hiddenMeta,
+        meta:
+          action === 'restartSession' && restart?.state === 'refused' ? restart.reason : hiddenMeta,
         trailing: null,
         haystack: haystackOf(
           title,
@@ -900,9 +919,12 @@ function useActionEntries(): SearchEntry[] {
         at: 0,
         action,
         shortcut: (shortcut && keys.get(shortcut)) || null,
+        ...(action === 'restartSession' && front && restart
+          ? { run: () => runRestartOption(front, restart) }
+          : {}),
       }
     })
-  }, [overrides, sidebarHidden, t, starred, remoteDesktopAvailable, hasEnglish])
+  }, [overrides, sidebarHidden, t, starred, remoteDesktopAvailable, hasEnglish, front, restart])
 }
 
 /** The hosts Search reads plugins from: the narrowed host, or every reachable shown host. */

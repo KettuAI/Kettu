@@ -1,5 +1,8 @@
 // In-app events between parts of the interface that do not share a store.
 
+/** What a composer did with a captured area of the screen, or why it could not take it. */
+export type CaptureAnswer = { kind: 'attached' } | { kind: 'refused'; reason: string }
+
 export type AppEvent =
   | { kind: 'focus-composer'; sessionId?: string | null; paneId?: string | null }
   | { kind: 'focus-browser-address'; sessionId: string } // Mod+L typed in a session's browser page
@@ -66,6 +69,8 @@ export type AppEvent =
   // Written from outside its composer, which reloads it, and with `focus` takes the focus.
   | { kind: 'draft-written'; draft: string; focus?: true }
   | { kind: 'add-attachments' } // Mod+U: the composer's Add files or photos…
+  // A captured area of the screen: the composer in use passes `take` what it does with it.
+  | { kind: 'attach-capture'; file: File; take: (decide: () => CaptureAnswer) => void }
   | { kind: 'open-add-menu' } // Mod+Shift+A: the composer's plus menu
   | { kind: 'stash-prompt' } // Alt+Shift+S: stash focused draft or toggle its composer's stash tray
   | {

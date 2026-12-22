@@ -381,6 +381,19 @@
       "name": "允许智能体归档会话",
       "description": "默认开启。授予智能体按需归档已完成会话的权限，并非做完就全部直接归档；关闭后禁止智能体归档普通会话。",
       "keywords": "归档 权限 智能体 会话 侧栏 保留 手动 自动归档 archive agent session permission"
+    },
+    "archiveInactive": {
+      "name": "自动归档不活跃的会话",
+      "description": "会话超过这段时间没有活动就归档。正在运行、等你处理、未读、置顶、有草稿、正在任一设备上打开或有未合并改动的会话会跳过。只归档不删除，随时可以恢复。",
+      "keywords": "归档 自动归档 不活跃 闲置 旧会话 天数 侧栏 清理 archive inactive idle",
+      "off": "关闭",
+      "days": "{{days}} 天后",
+      "waiting": "已在另一台电脑上设为 {{days}} 天。你在这台电脑上查看会归档多少个会话并确认之前，这里不会归档。",
+      "review": "查看",
+      "dialogTitle": "归档超过 {{days}} 天不活跃的会话？",
+      "dialogCount_other": "稍后会归档 {{count}} 个会话，它们的子会话一起归档。之后会话闲置到这个天数时，Kettu 会自动归档。只归档不删除，工作树会保留，随时可以恢复。",
+      "dialogNone": "目前没有闲置这么久、可以归档的会话。之后会话闲置到这个天数时，Kettu 会自动归档。只归档不删除，工作树会保留，随时可以恢复。",
+      "confirm": "开启"
     }
   },
   "appearance": {
@@ -3168,7 +3181,7 @@
     "add": {
       "button": "添加电脑…",
       "title": "添加电脑",
-      "hint": "在那台电脑的 Kettu 里打开 设置 › 远程控制 › 添加设备，或在 Linux 服务器上运行 <code>kettu pair</code>，把显示的 8 位配对码或链接填到这里。",
+      "hint": "在那台电脑的 Kettu 里打开 设置 › 远程控制 › 添加设备，或在 Linux 服务器上运行 <code>kettu pair</code>，把显示的链接粘贴到这里，也可以填在那边生成的 8 位配对码（<code>kettu pair --code</code>）。",
       "label": "配对链接或 8 位配对码",
       "placeholder": "K7M9-P4X2 或 https://kettu.sh/pair#…",
       "add": "添加",
@@ -3178,7 +3191,7 @@
       "confirmBody": "已连上，正在等那台电脑上点添加。确认之后才算添加，别人拿到这个链接也连不进来。",
       "confirmBodyCode": "确认那台电脑上显示相同的 6 位验证码后再点击添加。在那之前不会完成添加。",
       "invalid": "请输入有效的 8 位配对码（如 K7M9-P4X2）或完整的 Kettu 配对链接。",
-      "code_not_found": "这个配对码无效、已过期或已被使用。请在对方电脑重新打开“添加设备”或运行 kettu pair 获取新码。",
+      "code_not_found": "这个配对码无效、已过期或已被使用。请在对方电脑的“添加设备”里重新生成，或运行 kettu pair --code。",
       "code_rate_limited": "配对码尝试次数过多，请稍后再试。",
       "void": "这个配对码已经失效：过期了、用过了，或者那台电脑换了新码。在那台电脑上点添加设备，换一个新码再粘贴。",
       "rejected": "那台电脑没有添加这台电脑。",
@@ -3821,10 +3834,13 @@
       "failed": "远程访问没能打开",
       "failedHint": "系统没能解开这台电脑的密钥。关掉再打开远程访问重试。",
       "cannotListen": "没能在端口 {{port}} 监听",
+      "notListening": "直连没有在监听",
       "cannotListenHint": {
         "port_in_use": "这个端口被别的程序占用了。换个端口，或者关掉那个程序再重试。",
         "not_permitted": "系统不让在这个端口监听。换个端口，或者再重试。",
-        "other": "这台电脑上有东西挡住了 Kettu 在这个端口监听。换个端口，或者再重试。"
+        "other": "这台电脑上有东西挡住了 Kettu 在这个端口监听。换个端口，或者再重试。",
+        "address_missing": "这台电脑上现在没有：{{targets}}。恢复后会自动开始监听，不会改成监听全部地址。",
+        "nothing_picked": "没有选要监听的网卡或地址。"
       },
       "changePort": "换个端口",
       "retry": "重试",
@@ -3898,6 +3914,27 @@
         "confirmBody": "在线的设备会收到新端口，不在线的设备要重新添加；做了端口转发的话，也要跟着改。",
         "confirm": "换端口"
       },
+      "listen": {
+        "name": "监听范围",
+        "description": "这台电脑的全部地址，或者只监听你选的网卡和地址，比如 Tailscale。已经连上的不会断开。",
+        "description_web": "{{host}} 的全部地址，或者只监听在那台电脑上选的网卡和地址。",
+        "keywords": "监听 绑定 地址 网卡 接口 tailscale VPN ipv4 ipv6 防火墙 listen bind interface",
+        "all": "全部地址",
+        "picked": "只监听选中的",
+        "pick": "至少选一个。选好之前仍监听全部地址。",
+        "keepOne": "至少要留一个。想监听全部，请选“全部地址”。",
+        "full": "最多选 {{count}} 个。",
+        "whole": "它的全部地址，地址变了也跟着变",
+        "none": "一个都没选，所以没有监听。",
+        "noChoices": "没有找到网卡。",
+        "unavailable": {
+          "address_missing": "现在不在",
+          "port_in_use": "端口被占用",
+          "not_permitted": "系统不允许",
+          "other": "没有监听"
+        },
+        "waiting": "现在不在的地址不会监听，恢复后会自动接上。"
+      },
       "found": {
         "name": "设备会试的地址",
         "description": "在这台电脑上找到的内网和 VPN 地址。",
@@ -3947,9 +3984,13 @@
       "title": "添加设备",
       "titleFor": "为 {{host}} 添加设备",
       "scan": "用 iPhone、iPad、Android 手机或鸿蒙设备上的 Kettu 扫这个码。",
-      "otherComputer": "也可以在手机 App 或另一台电脑的 设置 › 电脑 › 添加电脑 中输入 8 位配对码或粘贴链接。",
+      "otherComputer": "也可以在手机 App 或另一台电脑的 设置 › 电脑 › 添加电脑 中粘贴链接或输入 8 位配对码。",
       "shortCodeLabel": "8 位短配对码 {{code}}",
       "copyCode": "复制短码",
+      "shortCodeMake": "生成 8 位配对码",
+      "shortCodeFailed": "没能生成配对码。再试一次，或者用二维码或链接。",
+      "linkPrivacy": "# 后面的内容只在手机上读取，不会发给网站。",
+      "linkPrivacyCode": "# 后面的内容只在手机上读取，不会发给网站；生成 8 位配对码时，会把链接临时交给 Kettu 账号服务。",
       "target": "打开方式",
       "targets": {
         "app": "App",
@@ -4152,6 +4193,8 @@
       "signInHint": "登录 Kettu 账号后，在哪都连得上这台电脑。直连照样能用。",
       "signInHint_web": "在 {{host}} 上登录 Kettu 账号后，在哪都连得上它。直连照样能用。",
       "group": "中继",
+      "directOnly": "只使用直连，不经过任何中继。",
+      "turnedOn": "开着的中继：{{relays}}。",
       "groupDescription": "设备在别的网络怎么连到这台电脑：Kettu 中继、自建中继，或者两个同时开启自动择优。",
       "groupDescription_web": "设备在别的网络怎么连到 {{host}}：Kettu 中继、自建中继，或者两个同时开启自动择优。",
       "onlyKettu": "只在开启 Kettu 中继时可用。",
@@ -4418,6 +4461,12 @@
       "oldHost": "旧版本",
       "cloud": "云端 · 中继",
       "noRelays": "没有登录任何中继",
+      "allDirect": "现在都是直连，没有走中继",
+      "noneRelayed": "现在没有连接经过中继",
+      "moreRelays_other": "另有 {{count}} 个中继",
+      "idleRelays_other": "{{count}} 个中继待命",
+      "twoRelays": "{{first}}、{{second}}",
+      "relaysAndMore_other": "{{name}} 和另外 {{count}} 个",
       "zoneIn": "连到本机的设备",
       "zoneInOther": "连到 <name>{{name}}</name> 的设备",
       "zoneOut": "你的其他电脑",
@@ -4429,11 +4478,8 @@
       },
       "zoneDevices": "设备",
       "more_other": "另有 {{count}} 台",
+      "offlineCount_other": "{{count}} 台离线",
       "fold": "收起",
-      "relayChip_other": "{{pool}} · 另有 {{count}} 个",
-      "relayChipAll_other": "{{pool}} · {{count}} 个",
-      "relayChipAllLabel_other": "{{pool}}：{{count}} 个中继，点按查看列表",
-      "relayChipLabel_other": "{{pool}}：另有 {{count}} 个中继，点按查看列表",
       "empty": "现在没有设备连进来。",
       "remoteOff": "远程访问关着，没有设备能连进来；只画这台电脑连出去的连接。",
       "remoteOffOther": "{{name}} 的远程访问关着，没有设备能连到它；只画本机到它的连接。",
@@ -4442,6 +4488,10 @@
       "standby": "待命",
       "failed": "无响应",
       "close": "关闭",
+      "details": "详情",
+      "viewDetails": "查看详情",
+      "hideDetails": "收起详情",
+      "allDetails": "全部详情",
       "showStandby": "显示待命的路",
       "testAll": "全部测速",
       "zoom": "缩放",
@@ -4456,18 +4506,10 @@
         "devicesIn_other": "{{count}} 台设备连进来",
         "computersOut_other": "连着 {{count}} 台电脑",
         "computers_other": "{{count}} 台电脑",
-        "devices_other": "{{count}} 台设备在线",
-        "links_other": "{{count}} 条连接"
+        "devices_other": "{{count}} 台设备在线"
       },
       "meta": {
-        "devices_other": "{{count}} 台设备在线",
-        "computers_other": "{{count}} 台电脑",
         "relays_other": "{{count}} 个中继"
-      },
-      "stats": {
-        "devices_other": "台设备在线",
-        "computers_other": "台电脑在线",
-        "links_other": "条连接"
       },
       "path": {
         "lan": "局域网直连",
@@ -4491,12 +4533,6 @@
         "community": "赞助池",
         "main": "主中继"
       },
-      "pool": {
-        "own": "自建",
-        "official": "优质池",
-        "community": "赞助池",
-        "main": "保底"
-      },
       "legend": {
         "direct": "直连",
         "p2p": "P2P",
@@ -4506,15 +4542,6 @@
         "community": "赞助池",
         "main": "主中继",
         "standby": "待命"
-      },
-      "breakdown": {
-        "direct": "直连（局域网 / VPN）",
-        "p2p": "P2P 打洞",
-        "ssh": "SSH",
-        "own": "自建中继",
-        "official": "优质中继池",
-        "community": "赞助中继池",
-        "main": "保底主中继"
       },
       "how": {
         "lan": "同一个网络里直接连，不经过任何中继。",
@@ -4538,7 +4565,6 @@
         "both": "互相连着",
         "e2e": "端到端加密",
         "relayLinks_other": "经它的连接 {{count}} 条",
-        "relayIdle": "已登录，待命中",
         "hostOn": "远程访问已打开",
         "hostOff": "远程访问已关闭"
       },
@@ -4553,7 +4579,7 @@
         "community": "免费、不保证品质；不承载远程桌面画面。",
         "main": "别的都连不上时兜底的保底中继；不承载远程桌面画面。",
         "own": "你自己的服务器，用访问密钥登录，不需要 Kettu 账号；远程桌面和大流量都能走。",
-        "ciphertext": "中继只转发端到端加密后的密文。"
+        "ciphertext": "{{rule}}中继只转发端到端加密后的密文。"
       },
       "signIn": {
         "official": "Kettu 账号",
@@ -4567,17 +4593,22 @@
           "available": "它登录了同一个账号，但还没和这台电脑连上。连接后，就能在这里打开它的项目和会话。",
           "remote_off": "它开着机，但没打开远程访问，或对账号隐藏了。在那台电脑上打开后就能连接。"
         },
-        "byPath": "这些连接怎么走",
+        "links": "连接",
         "noLinks": "现在没有连接。",
         "count_other": "{{count}} 条",
-        "relays": "本机登录着的中继",
-        "relaysOther": "{{name}} 登录着的中继",
-        "relaysFleet": "中继",
+        "allLinks_other": "显示全部 {{count}} 条",
+        "relays": "中继",
+        "relayCount_other": "{{count}} 个",
+        "nowThrough": "正在走{{relays}}",
+        "fastest": "最快 {{ms}} ms",
+        "relayNote": "正在走的中继连不上时，会自动换到待命的下一个。",
+        "find": "按名字找中继",
+        "found_other": "找到 {{count}} 个",
+        "noneFound": "没有叫这个名字的中继。",
+        "inUse": "正在走",
+        "fastestOnes_other": "待命，最快的 {{count}} 个",
+        "allRelays_other": "显示全部 {{count}} 个",
         "relaySettings": "中继设置",
-        "relayNote": "本机同时登录着这些中继热备：一个连不上，设备马上换下一个，不用等重连。",
-        "relayNoteOther": "{{name}} 同时登录着这些中继热备：一个连不上，设备马上换下一个，不用等重连。",
-        "howTo": "怎么看",
-        "howToText": "往上经过「云端」的线走了中继；留在下面的线是直连、P2P 或 SSH，不经过任何中继。流动的点是正在传的数据，虚线是待命的路。点任意节点看它怎么走。",
         "how": "这条连接怎么走",
         "ciphertext": "只转发密文，看不到内容",
         "natPunched": "NAT 已打通 · 点对点",
@@ -4616,7 +4647,6 @@
         "relayIdle": "现在没有连接经过它。本机登录着它热备，主路断了马上能用。",
         "relayIdleOther": "现在没有连接经过它。{{name}} 登录着它热备，主路断了马上能用。",
         "signalOf": "{{name}} 的 P2P 信令",
-        "fastestFirst": "按往返时间，最快的在前",
         "openRelay": "在中继设置里查看",
         "rules": "规则",
         "report": {
@@ -6209,6 +6239,7 @@
     "conflictBadge": "冲突",
     "groups": {
       "global": "全局",
+      "captureArea": "截图",
       "general": "通用",
       "sessions": "会话",
       "composer": "输入框",
@@ -6230,11 +6261,23 @@
       "waylandHint": "在 Linux Wayland 会话中，桌面合成器可能会限制后台应用的全局快捷键。",
       "waylandLimited": "已注册，但当前 Linux Wayland 合成器可能会在其他应用聚焦时拦截全局快捷键。"
     },
+    "captureArea": {
+      "clearTitle": "清除快捷键"
+    },
     "items": {
       "toggleWindow": {
         "name": "呼出或隐藏 Kettu",
         "description": "在任意应用中将 Kettu 主窗口呼出到最前；窗口已聚焦时再次按下可快速隐藏。",
         "keywords": "全局 快捷键 热键 呼出 唤起 隐藏 切换 主窗口 global shortcut toggle window"
+      },
+      "captureArea": {
+        "name": "截取区域到输入框",
+        "description": "用 macOS 自带的区域截图，截完附加到当前会话的输入框，按 Esc 取消。需要屏幕录制权限。",
+        "keywords": "截图 截屏 屏幕 区域 框选 快捷键 热键 附件 输入框 screenshot capture area"
+      },
+      "captureAreaGlobal": {
+        "name": "在后台时也生效",
+        "description": "其他应用在前台时也能按下快捷键，截完会带着截图回到 Kettu。"
       },
       "newSession": {
         "name": "新建会话",
@@ -6318,7 +6361,8 @@
       "conflictCustom": "与“{{name}}”冲突，请先修改该项或改用其他按键。",
       "conflictBuiltin": "与内置快捷键“{{name}}”冲突，请改用其他按键。",
       "conflictStopShortcut": "与 Computer use 紧急停止快捷键冲突，请改用其他按键。",
-      "conflictToggleWindow": "与全局“呼出或隐藏 Kettu”快捷键冲突，请改用其他按键。"
+      "conflictToggleWindow": "与全局“呼出或隐藏 Kettu”快捷键冲突，请改用其他按键。",
+      "conflictCaptureArea": "与“截取区域到输入框”快捷键冲突。"
     },
     "filterPlaceholder": "筛选快捷键…",
     "fixedHint": "固定的快捷键，不能改",

@@ -1,5 +1,7 @@
-import { lazy, Suspense, useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import {
   FILE_ACCESS_TOOL,
   type FileAccessCopiedFile,
@@ -44,7 +46,7 @@ import {
 } from './use-opened'
 
 // Kept with the SSH cards, which few threads need.
-const SshExecDetails = lazy(() =>
+const SshExecDetails = lazyPart(() =>
   import('./ssh-exec-entry').then((m) => ({ default: m.SshExecDetails })),
 )
 
@@ -281,9 +283,9 @@ export function StepCard({
       >
         {opened ? (
           <>
-            <Suspense fallback={null}>
+            <PartBoundary>
               <SshExecDetails entry={ssh} />
-            </Suspense>
+            </PartBoundary>
             {!ran && toolHasBody(entry, projectPath) && (
               <ToolBody sessionId={sessionId} entryId={entry.id} projectPath={projectPath} />
             )}

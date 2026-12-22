@@ -14,7 +14,8 @@ import { parseOpenCodeMessages } from './model-requests/opencode'
 import { parsePiTranscript } from './model-requests/pi'
 import type { RequestsTarget } from './model-requests/reader'
 import { tempFolder } from './testing/temp'
-import { createValidators, promptContent } from './validate'
+import { createValidators } from './validate'
+import { promptContent } from './validate/sessions'
 
 const posix = createValidators('darwin')
 const windows = createValidators('win32')
@@ -655,6 +656,21 @@ describe('createValidators', () => {
     rejects(() => detect({ url, headers: many }))
   })
 
+  it('checks which local skills are compared and synced', () => {
+    const digest = 'a'.repeat(64)
+    expect(posix['market.localSkillSources'](undefined)).toEqual({})
+    expect(posix['market.localSkillSources']({ ids: ['local:a'] })).toEqual({ ids: ['local:a'] })
+    rejects(() => posix['market.localSkillSources']({ ids: 'local:a' }))
+    rejects(() => posix['market.localSkillSources']({ ids: [1] }))
+    const items = [{ id: 'local:a' }, { id: 'local:b', confirmed: digest }]
+    const sync = posix['market.syncLocalSkills']
+    expect(sync({ items: items.map((item) => ({ ...item, path: '/etc' })) })).toEqual({ items })
+    rejects(() => sync({ items: [] }))
+    rejects(() => sync({ items: [{ id: 'local:a' }, { id: 'local:a' }] }))
+    rejects(() => sync({ items: [{ id: 'local:a', confirmed: 'yes' }] }))
+    rejects(() => sync({ items: Array.from({ length: 501 }, (_, n) => ({ id: `local:${n}` })) }))
+  })
+
   it("checks the Marketplace's catalog refresh and search query", () => {
     expect(posix['market.catalog'](undefined)).toEqual({})
     expect(posix['market.catalog']({})).toEqual({})
@@ -1285,6 +1301,8 @@ describe('createValidators', () => {
     expect(windows['paths.drives']({})).toBeUndefined()
     rejects(() => windows['paths.drives']({ path: 'C:\\' }))
     rejects(() => windows['paths.drives']({ letters: ['C', 'D'] }))
+    expect(posix['paths.places'](undefined)).toBeUndefined()
+    rejects(() => posix['paths.places']({ path: '/mnt/data' }))
   })
 
   it('validates paths.mkdir parent path and single folder name on POSIX and Windows', () => {
@@ -1720,6 +1738,12 @@ describe('createValidators', () => {
       agentId: 'claude-code',
       models: [],
     })
+    expect(set({ agentId: 'opencode', models: ['opus'], reorder: true })).toEqual({
+      agentId: 'opencode',
+      models: ['opus'],
+      reorder: true,
+    })
+    rejects(() => set({ agentId: 'opencode', models: ['opus'], reorder: 'yes' }))
     rejects(() => set({ agentId: 'opencode', models: ['a', 'b', 'c', 'd', 'e'] }))
     rejects(() => set({ agentId: 'opencode', models: ['opus', 'opus'] }))
     rejects(() => set({ agentId: 'opencode', models: ['opus', ''] }))
@@ -2018,6 +2042,20 @@ describe('createValidators', () => {
       sessionId: 's',
       path: 'C:\\a\\plan.md',
     })
+
+    const encoding = posix['files.setEncoding']
+    expect(
+      encoding({ projectPath: '/p', path: 'src/a.cs', encoding: 'gb18030', extra: 1 }),
+    ).toEqual({ projectPath: '/p', path: 'src/a.cs', encoding: 'gb18030' })
+    expect(
+      encoding({ projectPath: '/p', path: 'a', encoding: null, repository: true, sessionId: 's' }),
+    ).toEqual({ projectPath: '/p', path: 'a', encoding: null, repository: true, sessionId: 's' })
+    rejects(() => encoding({ projectPath: '/p', path: 'a' }))
+    rejects(() => encoding({ projectPath: '/p', path: 'a', encoding: 'utf-7' }))
+    rejects(() => encoding({ projectPath: 'p', path: 'a', encoding: null }))
+    rejects(() => encoding({ projectPath: '/p', path: '../a', encoding: null }))
+    rejects(() => encoding({ projectPath: '/p', path: '../a', encoding: null, repository: true }))
+    rejects(() => encoding({ projectPath: '/p', path: '/a', encoding: null, repository: true }))
 
     const search = posix['files.search']
     expect(search({ projectPath: '/p', query: 'needle', extra: 1 })).toEqual({
@@ -2662,6 +2700,32 @@ describe('attachments', () => {
     expect(posix['attachments.held']({ ids: ['a1', 'a2'] })).toEqual({ ids: ['a1', 'a2'] })
     rejects(() => posix['attachments.held']({ ids: 'a1' }))
     rejects(() => posix['attachments.held']({ ids: ['a1', ''] }))
+  })
+})
+
+describe('requests about inactive sessions', () => {
+  const requests = createValidators('darwin')
+
+  it('counts only for the offered days', () => {
+    expect(requests['sessions.countInactive']({ days: 30, extra: 1 })).toEqual({ days: 30 })
+    for (const days of [undefined, null, 0, 8, '7']) {
+      expect(() => requests['sessions.countInactive']({ days })).toThrow()
+    }
+  })
+
+  it('takes a list of session ids as the drafts', () => {
+    const report = requests['sessions.reportDrafts']
+    expect(report({ sessionIds: ['a', 'b'], extra: 1 })).toEqual({ sessionIds: ['a', 'b'] })
+    expect(report({ sessionIds: [] })).toEqual({ sessionIds: [] })
+    for (const sessionIds of [
+      undefined,
+      'a',
+      [1],
+      [''],
+      Array.from({ length: 10_001 }, () => 'a'),
+    ]) {
+      expect(() => report({ sessionIds })).toThrow()
+    }
   })
 })
 
@@ -3868,6 +3932,14 @@ describe('worktree requests', () => {
       sessionId: 's',
       content,
     })
+    const start = { agentId: 'codex', projectPath: null }
+    expect(posix['sessions.create']({ ...start, requestId: 'm-1' })).toEqual({
+      ...start,
+      requestId: 'm-1',
+    })
+    for (const requestId of ['', '   ', 42]) {
+      rejects(() => posix['sessions.create']({ ...start, requestId }))
+    }
     expect(posix['sessions.queue']({ sessionId: 's', content, requestId: 'op-1' })).toEqual({
       sessionId: 's',
       content,

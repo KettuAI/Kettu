@@ -1,7 +1,5 @@
 import {
-  lazy,
   memo,
-  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -22,6 +20,8 @@ import {
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { StarLine } from '@renderer/features/github-star/star-prompts'
 import type { KettuRole, Project, SessionSummary, StartNotice } from '@shared/agent-host'
 import type { BotView } from '@shared/bots'
@@ -301,7 +301,7 @@ import { WorkflowComposerCap } from './new-session/workflow-composer-cap'
 import { ModeSwitch } from './new-session/mode-switch'
 import { runsSteps, workflowName } from './new-session/workflow-picks'
 
-const WorkflowLaunchCard = lazy(() =>
+const WorkflowLaunchCard = lazyPart(() =>
   import('./new-session/workflow-launch-card').then((m) => ({ default: m.WorkflowLaunchCard })),
 )
 import { WorktreeTrayTag } from './worktree/worktree-tag'
@@ -2444,7 +2444,7 @@ function DraftComposer({
       </div>
       {workflowMode && taskPath && (
         <div className="w-full">
-          <Suspense fallback={null}>
+          <PartBoundary>
             <WorkflowLaunchCard
               hostId={hostId}
               projectPath={taskPath}
@@ -2452,7 +2452,7 @@ function DraftComposer({
               sessionPick={sessionPick}
               onSelectChange={() => requestAnimationFrame(() => editor.current?.focus())}
             />
-          </Suspense>
+          </PartBoundary>
         </div>
       )}
       <div className="kettu-start__notes">

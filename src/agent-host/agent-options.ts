@@ -4,7 +4,12 @@
 // model offered, the values the user last chose, and the models the user pinned or last used.
 
 import path from 'node:path'
-import { MAX_PINNED_MODELS, MAX_RECENT_MODELS, type AgentOptions } from '@shared/agent-host'
+import {
+  MAX_PINNED_MODELS,
+  MAX_RECENT_MODELS,
+  reorderPinnedModels,
+  type AgentOptions,
+} from '@shared/agent-host'
 import {
   isKettuManagedModelChoice,
   isKettuManagedModelValue,
@@ -87,6 +92,7 @@ export function stripKettuToolSkills(commands: readonly SlashCommand[]): SlashCo
       description: command.description,
       ...(command.inputHint !== undefined ? { inputHint: command.inputHint } : {}),
       ...(command.kind !== undefined ? { kind: command.kind } : {}),
+      ...(command.stackable ? { stackable: true } : {}),
       ...(command.source !== undefined ? { source: { ...command.source } } : {}),
     })
   }
@@ -1379,6 +1385,13 @@ export class AgentOptionsStore {
     this.put(withList(current, 'pinned', unique))
   }
 
+  /** Puts the agent's pins in the order `models` names them, adding and dropping none. */
+  reorderPinned(agentId: AgentId, models: readonly string[]): void {
+    const current = this.byAgent.get(agentId)
+    if (!current?.pinned) return
+    this.put(withList(current, 'pinned', reorderPinnedModels(current.pinned, models)))
+  }
+
   /** A session of the agent with these options is used, so its model leads the recent ones. */
   used(agentId: AgentId, config: readonly ConfigOption[]): void {
     const current = this.byAgent.get(agentId)
@@ -1700,6 +1713,7 @@ function slashCommandOf(value: unknown): SlashCommand | null {
     description: value.description,
     ...(typeof value.inputHint === 'string' ? { inputHint: value.inputHint } : {}),
     ...(kind !== undefined ? { kind } : {}),
+    ...(value.stackable === true ? { stackable: true } : {}),
     ...(source !== undefined ? { source } : {}),
   }
 }

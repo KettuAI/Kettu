@@ -976,6 +976,8 @@
   "compaction": {
     "inProgress": "正在压缩上下文…",
     "completed": "上下文已压缩",
+    "completedIdle": "空闲时已自动压缩上下文",
+    "completedByUser": "已按你的要求压缩上下文",
     "failed": "无法压缩上下文",
     "cancelled": "已取消压缩",
     "summary": "摘要"
@@ -1408,6 +1410,11 @@
       "editPath": "编辑路径",
       "list": "{{folder}} 里的文件夹",
       "folders": "文件夹",
+      "places": "常用位置",
+      "home": "主目录",
+      "root": "根目录",
+      "matches": "匹配的文件夹",
+      "complete": "补全",
       "goIn": "进入",
       "goUp": "上一级",
       "empty": "这里没有文件夹。",

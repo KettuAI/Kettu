@@ -20,6 +20,8 @@ export interface ExecResult {
   code: number | null
   stdout: string
   stderr: string
+  /** The output as the command wrote it, when `bytes` asked for it. */
+  stdoutBytes?: Buffer
   /** Why there is no exit code, or null when the process ran to its end. */
   failure: ExecFailure | null
   message: string
@@ -39,6 +41,8 @@ export interface ExecOptions {
   /** Merged over the base environment. */
   env?: NodeJS.ProcessEnv
   maxBuffer?: number
+  /** Also keeps the output's bytes, for a file's contents, which may not be UTF-8. */
+  bytes?: boolean
   /** Optional abort signal respected while queued and while running. */
   signal?: AbortSignal
 }
@@ -128,9 +132,13 @@ export type ExecFileFn = (
     env: NodeJS.ProcessEnv
     maxBuffer: number
     windowsHide: boolean
-    encoding: 'utf8'
+    encoding: 'utf8' | 'buffer'
   },
-  callback: (error: ExecFileException | null, stdout: string, stderr: string) => void,
+  callback: (
+    error: ExecFileException | null,
+    stdout: string | Buffer,
+    stderr: string | Buffer,
+  ) => void,
 ) => ChildProcess
 
 export interface CreateExecOptions {
@@ -419,9 +427,12 @@ export function createExec(
               env,
               maxBuffer: options.maxBuffer ?? DEFAULT_MAX_BUFFER,
               windowsHide: true,
-              encoding: 'utf8',
+              encoding: options.bytes ? 'buffer' : 'utf8',
             },
-            (error, stdout, stderr) => {
+            (error, out, err) => {
+              const stdout = out.toString()
+              const stderr = err.toString()
+              const kept = typeof out === 'string' ? {} : { stdoutBytes: out }
               clearTimeout(timer)
               options.signal?.removeEventListener('abort', onAbort)
               children.delete(child)
@@ -449,7 +460,15 @@ export function createExec(
                 return
               }
               if (!error) {
-                resolve({ code: 0, stdout, stderr, failure: null, message: '', durationMs })
+                resolve({
+                  code: 0,
+                  stdout,
+                  stderr,
+                  ...kept,
+                  failure: null,
+                  message: '',
+                  durationMs,
+                })
                 return
               }
               if (timedOut) {
@@ -469,6 +488,7 @@ export function createExec(
                   code: null,
                   stdout,
                   stderr,
+                  ...kept,
                   failure,
                   message: error.message,
                   durationMs,

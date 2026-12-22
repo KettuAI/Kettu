@@ -8,6 +8,7 @@ import { noCircularChunks } from './tools/build/no-circular-chunks'
 import { pageRuntime } from './tools/build/page-runtime'
 import { pdfjsData } from './tools/build/pdfjs-data'
 import { ssh2PureJs } from './tools/build/ssh2-pure-js'
+import { startupGroup } from './tools/build/startup-groups'
 import { themeIcons } from './tools/build/theme-icons'
 import { thirdPartyNotices } from './tools/build/third-party-notices'
 
@@ -52,7 +53,7 @@ const LIGHTWEIGHT_ENTRY_ICONS = new Set([
 ])
 
 const INDEX_CORE_PRELOAD_RE =
-  /^assets\/(?:vendor-|theme-shared-|control-shared-|tray-shared-|rolldown-runtime-|preload-helper-)/
+  /^assets\/(?:vendor-|theme-shared-|control-shared-|tray-shared-|startup-|rolldown-runtime-|preload-helper-)/
 
 function isMainVendorIcon(id: string): boolean {
   const path = normalizeId(id)
@@ -61,6 +62,13 @@ function isMainVendorIcon(id: string): boolean {
   if (idx < 0 || !path.endsWith('.js')) return false
   const name = path.slice(idx + marker.length, -3)
   return !LIGHTWEIGHT_ENTRY_ICONS.has(name)
+}
+
+const PAGES = {
+  index: resolve('src/renderer/index.html'),
+  tray: resolve('src/renderer/tray.html'),
+  overlay: resolve('src/renderer/overlay.html'),
+  computer: resolve('src/renderer/computer-overlay.html'),
 }
 
 export default defineConfig({
@@ -134,12 +142,7 @@ export default defineConfig({
         },
       },
       rolldownOptions: {
-        input: {
-          index: resolve('src/renderer/index.html'),
-          tray: resolve('src/renderer/tray.html'),
-          overlay: resolve('src/renderer/overlay.html'),
-          'computer-overlay': resolve('src/renderer/computer-overlay.html'),
-        },
+        input: { ...PAGES, storage: resolve('src/renderer/storage.html') },
         output: {
           codeSplitting: {
             groups: [
@@ -201,6 +204,7 @@ export default defineConfig({
                 includeDependenciesRecursively: false,
                 priority: 25,
               },
+              startupGroup('index', PAGES, 10),
             ],
           },
         },

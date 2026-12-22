@@ -6,6 +6,7 @@ import { SIDEBAR_PAGES } from '@shared/settings'
 import { SIDEBAR_STYLES } from '@shared/sidebar-style'
 import type { InstalledTheme } from '@shared/themes'
 import { computerNodeId, deviceNodeId, relayNodeId } from '@shared/remote/topology'
+import { poolNodeId } from '@shared/remote/topology-relays'
 import { newSession } from '@renderer/app/actions'
 import { Root } from '@renderer/app/root'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
@@ -63,9 +64,16 @@ describe.each(RUNS)('App shell mounts every page (%s, %s sidebar)', (locale, sty
       act(() => openTopology())
       await settle()
       guard.expectNoCrash('App › Network topology')
+      expect(document.querySelector('.topo-side')).toBeNull()
+      act(() => useTopologyStore.setState({ details: true }))
+      await settle()
+      guard.expectNoCrash('App › Network topology › details')
+      expect(document.querySelector('.topo-side')).not.toBeNull()
       for (const select of [
         deviceNodeId('phone'),
         relayNodeId('https://hz.relay.example'),
+        poolNodeId('official'),
+        poolNodeId('community'),
         computerNodeId('studio'),
         deviceNodeId('old-tablet'),
       ]) {

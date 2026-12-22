@@ -14,7 +14,8 @@ import {
   readExternalMcpToken,
   rotateExternalMcpToken,
 } from '../external-mcp-token'
-import { SessionTools, type SessionToolsDeps, type ToolSession } from '../session-tools'
+import { SessionTools } from '../session-tools'
+import type { SessionToolsDeps, ToolSession } from '../session-tools/types'
 import { ArtifactService, type ArtifactServiceDeps } from './service'
 
 const services: ArtifactService[] = []

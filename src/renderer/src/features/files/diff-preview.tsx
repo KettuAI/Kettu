@@ -8,12 +8,25 @@ import {
   type RefObject,
 } from 'react'
 import type { FileDiffMetadata, SelectedLineRange } from '@pierre/diffs'
-import { ArrowDown01Icon, ArrowUp01Icon, AtIcon, File01Icon } from '@hugeicons/core-free-icons'
+import {
+  ArrowDown01Icon,
+  ArrowUp01Icon,
+  AtIcon,
+  File01Icon,
+  MoreHorizontalIcon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { prepareDiffTabView, type DiffTabView } from '@shared/inline-diff-model'
+import { TEXT_ENCODING_NAMES, type ShownDiffEncoding } from '@shared/text-encoding'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Button } from '@renderer/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { LineCounts } from '@renderer/features/git/rows'
 import { PaneContext, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { isMod } from '@renderer/lib/platform'
@@ -29,6 +42,7 @@ import {
 } from '@renderer/stores/files'
 import { addPreviewChatContext, usePreviewFloatingChat } from '@renderer/stores/preview-chat'
 import type { DocTab } from '@renderer/stores/view'
+import { EncodingSubmenu } from './encoding-menu'
 import { PathCopy } from './file-header'
 import type { AnchorRect } from './file-note-model'
 import { Lines, Notice } from './file-preview'
@@ -68,6 +82,8 @@ export function DiffPreview({
   const { result, error } = view
   const tabView = useMemo(() => prepareDiffTabView(result, error), [result, error])
   const parsed = useParsedDiffTab(result?.path ?? path, oldPath, tabView)
+  // A change too large to show has no text to read in another encoding.
+  const encoding = result && (result.binary || !result.tooLarge) ? result.encoding : undefined
   const fallbackView: DiffTabView =
     tabView.kind === 'patch' && !parsed
       ? { kind: 'too-large', reason: result?.tooLargeReason ?? 'file-too-large' }
@@ -82,13 +98,15 @@ export function DiffPreview({
           diff={tab}
           fileDiff={parsed.fileDiff}
           partialPatch={parsed.partialPatch}
+          encoding={result?.encoding}
         />
       ) : (
         <>
-          <Bar projectPath={projectPath} diff={tab} />
+          <Bar projectPath={projectPath} diff={tab} encoding={encoding} />
           <div className="kp-doc__body">
             <Body
               view={fallbackView}
+              encoding={encoding}
               onOpenFile={
                 projectFile !== null
                   ? () => openFile(projectPath, projectFile, null, FROM_PANEL)
@@ -109,12 +127,14 @@ export function DiffPreview({
 function Bar({
   projectPath,
   diff,
+  encoding,
   counts,
   hunks = 0,
   scroller,
 }: {
   projectPath: string
   diff: DiffTarget
+  encoding?: ShownDiffEncoding
   counts?: ReactNode
   hunks?: number
   scroller?: RefObject<HTMLDivElement | null>
@@ -152,6 +172,7 @@ function Bar({
           >
             <PaneIcon icon={File01Icon} />
           </PanelButton>
+          {encoding && <More projectPath={projectPath} diff={diff} encoding={encoding} />}
         </>
       }
     >
@@ -162,6 +183,52 @@ function Bar({
       {diff.ref && <span className="kp-doc__ref">{diff.ref.slice(0, 7)}</span>}
       {counts}
     </PaneContext>
+  )
+}
+
+/** The diff's own menu, which has the encoding its text is shown in. */
+function More({
+  projectPath,
+  diff,
+  encoding,
+}: {
+  projectPath: string
+  diff: DiffTarget
+  encoding: ShownDiffEncoding
+}) {
+  const { t } = useTranslation('files')
+  return (
+    <DropdownMenu>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <DropdownMenuTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label={t('panel.more')}
+                  className="kp-tool app-region-no-drag"
+                />
+              }
+            />
+          }
+        >
+          <PaneIcon icon={MoreHorizontalIcon} />
+        </TooltipTrigger>
+        <TooltipContent>{t('panel.more')}</TooltipContent>
+      </Tooltip>
+      <DropdownMenuContent align="end" className="w-56">
+        <EncodingSubmenu
+          target={{
+            projectPath: diff.repoPath ?? projectPath,
+            path: diff.path,
+            repository: true,
+          }}
+          shown={encoding}
+          onChosen={() => showOpenDiff(projectPath, diff)}
+        />
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 
@@ -184,7 +251,15 @@ function DiffStyleToggle() {
   )
 }
 
-function Body({ view, onOpenFile }: { view: DiffTabView; onOpenFile?: () => void }) {
+function Body({
+  view,
+  encoding,
+  onOpenFile,
+}: {
+  view: DiffTabView
+  encoding?: ShownDiffEncoding
+  onOpenFile?: () => void
+}) {
   const { t } = useTranslation('files')
   if (view.kind === 'error') return <Notice title={t('diff.failed')} description={view.error} />
   if (view.kind === 'loading') return <Lines />
@@ -214,7 +289,15 @@ function Body({ view, onOpenFile }: { view: DiffTabView; onOpenFile?: () => void
       </Notice>
     )
   }
-  return <Notice title={t('diff.sameTitle')} description={t('diff.sameDescription')} />
+  const { before, after } = encoding ?? {}
+  const description =
+    before && after && before !== after
+      ? t('diff.sameEncoding', {
+          before: TEXT_ENCODING_NAMES[before],
+          after: TEXT_ENCODING_NAMES[after],
+        })
+      : t('diff.sameDescription')
+  return <Notice title={t('diff.sameTitle')} description={description} />
 }
 
 function Changes({
@@ -223,12 +306,14 @@ function Changes({
   diff,
   fileDiff,
   partialPatch,
+  encoding,
 }: {
   projectPath: string
   panel?: string
   diff: DiffTarget
   fileDiff: FileDiffMetadata
   partialPatch: boolean
+  encoding?: ShownDiffEncoding
 }) {
   const { t } = useTranslation(['files', 'composer'])
   const bodyRef = useRef<HTMLDivElement>(null)
@@ -388,6 +473,7 @@ function Changes({
       <Bar
         projectPath={projectPath}
         diff={diff}
+        encoding={encoding}
         hunks={fileDiff.hunks.length}
         scroller={scroller}
         counts={

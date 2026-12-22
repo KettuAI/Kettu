@@ -11,7 +11,7 @@ import type { PortChannel } from '@shared/port-channel'
 import type { AgentId } from '@shared/agents'
 import { loadEngine, type Engine } from '../../plugin-host/engine'
 import { createPluginService } from '../../plugin-host/start'
-import type { CachedAgentUsageSnapshot } from '../agents'
+import type { CachedAgentUsageSnapshot } from '../agent-manager/deps'
 import { missingPermission } from './call'
 import { PluginHostClient } from './client'
 import {

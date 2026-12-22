@@ -150,6 +150,7 @@
     "saveCopyTooLong": "文件名太长，无法另存副本，请先缩短文件名。",
     "saveFailed": "无法保存：{{message}}",
     "readOnly": "只读：这个文件不是有效的 UTF-8，保存可能改变它的字节。",
+    "readOnlyEncoding": "只读：这个文件按 {{encoding}} 显示，保存会把它转换成 UTF-8。",
     "agentFile": "只读：这是 {{agent}} 为这个会话保存的文件，不属于项目。"
   },
   "tabs": {
@@ -253,6 +254,10 @@
     "controlCharacter": "控制字符",
     "completions": "补全"
   },
+  "encoding": {
+    "title": "编码",
+    "automatic": "自动"
+  },
   "diff": {
     "failed": "无法显示此更改",
     "binaryDescription": "不显示二进制文件的更改。",
@@ -265,6 +270,7 @@
     "partialPatchNotice": "文件超过 1 MB，仅展示变更片段。",
     "sameTitle": "没有可显示的更改",
     "sameDescription": "此文件两侧的内容现在相同。",
+    "sameEncoding": "文字内容相同，只是编码从 {{before}} 变成了 {{after}}。",
     "mentionLine": "提及第 {{line}} 行",
     "mentionLines": "提及第 {{start}}–{{end}} 行",
     "selectHint": "点击行号即可提及这些行",

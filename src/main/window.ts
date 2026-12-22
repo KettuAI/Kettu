@@ -652,6 +652,8 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
+      // Over the app's scheme, keeps the compiled code from a version's first load on, not its second.
+      v8CacheOptions: 'bypassHeatCheck',
       // The page resolves Settings › General › Language itself; only the system's choice is
       // main's to know.
       additionalArguments: [`--kettu-system-locale=${options.systemLocale}`],

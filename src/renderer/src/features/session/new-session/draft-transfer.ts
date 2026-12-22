@@ -73,6 +73,7 @@ import {
 } from '../composer/drafts'
 import { normalizeLineBreaks } from '../composer/editor-selection'
 import { setDraftMentions } from '../composer/plugin-mentions'
+import { moveReturnedMessages } from '../composer/returned-messages'
 import {
   composerHostPerspective,
   setDraftSessionMentions,
@@ -601,6 +602,7 @@ export function transferNewSessionDraft(
     }
   }
 
+  moveReturnedMessages(fromDraftKey, toDraftKey)
   // 先写入新目标再清理旧目标，保证同主机进行中的附件始终可被 `findAttachmentDraft` 追踪。
   writeFullDraftToKey(toDraftKey, toHostId, {
     text: moved.text,

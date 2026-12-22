@@ -4,6 +4,7 @@ import type {
   MarketAvatarPackAsset,
   PackAvatarBundle,
 } from './avatar-packs'
+import type { IdleArchiveDays } from './idle-archive'
 import type { KettuBuiltinGroup } from './kettu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
 import type {
@@ -257,6 +258,7 @@ export type { SessionBrowserTab } from './browser'
 import type { ComputerAppDecision } from './computer-use'
 import type { ControlOutcome, SurfaceAccessDecision } from './control'
 import type { ContextBreakdown, ContextEstimates } from './context'
+import type { TextEncoding } from './text-encoding'
 import type {
   DeviceFileContent,
   FileContent,
@@ -323,6 +325,9 @@ import type {
   MarketConnections,
   MarketKeyState,
   MarketSearch,
+  LocalSkillSourcesResult,
+  LocalSkillSyncItem,
+  LocalSkillSyncResult,
   MarketSkill,
   MarketSkillRepository,
   MarketSkills,
@@ -461,7 +466,7 @@ import type {
   WorktreeInspection,
 } from './git'
 import type { PortConnectionState } from './port-rpc'
-import type { PathCompletion } from './remote/host-admin'
+import type { PathCompletion, PathPlaces } from './remote/host-admin'
 import type { ReportOrigin } from './report'
 import type {
   PermissionScope,
@@ -549,6 +554,7 @@ import type {
   SessionInterrupted,
   SessionProviderView,
   SessionSnapshot,
+  SessionRestartState,
   SessionStatus,
   SessionUsage,
   SlashCommand,
@@ -1303,6 +1309,17 @@ export interface AgentOptions {
 
 /** How many models an agent's model menu may have pinned, all of them in its main list. */
 export const MAX_PINNED_MODELS = 4
+/**
+ * `pinned` with the models `order` names in that order, in the places they held between them. A pin
+ * `order` leaves out keeps its place, and a model that is no pin is not added.
+ */
+export function reorderPinnedModels(pinned: readonly string[], order: readonly string[]): string[] {
+  const moved = [...new Set(order)].filter((model) => pinned.includes(model))
+  const moving = new Set(moved)
+  let next = 0
+  return pinned.map((model) => (moving.has(model) ? moved[next++]! : model))
+}
+
 /** How many of an agent's recently used models the host keeps. */
 export const MAX_RECENT_MODELS = 8
 
@@ -1810,6 +1827,8 @@ export interface SessionSummary {
   // Background work currently running for this session (between turns and during active turns);
   // null when nothing runs in the background; absent from older hosts
   stillRunning?: StillRunning | null
+  // A restart of its agent the user asked for that waits or is under way; absent otherwise
+  restart?: SessionRestartState
   // Set on a Bot's session between turns while sub-sessions it started, its subagents or reports
   // owed to it still run, so its work is not done yet; absent otherwise and from older hosts
   workPending?: true
@@ -2469,8 +2488,13 @@ export interface HostContract {
   // Pins a model to the top of the agent's model menu, or unpins it; a fifth pin is refused.
   'agents.pinModel': { params: { agentId: AgentId; model: string; pinned: boolean }; result: void }
   // Sets the agent's pins in the order given, at most four, or clears them with none; older hosts
-  // lack it, as their info's `pinnedModels` says.
-  'agents.setPinnedModels': { params: { agentId: AgentId; models: string[] }; result: void }
+  // lack it, as their info's `pinnedModels` says. With `reorder` it only orders the pins the host
+  // has, never adding or dropping one; hosts before it take `models` as the whole list, so it
+  // names every pin the client knows of.
+  'agents.setPinnedModels': {
+    params: { agentId: AgentId; models: string[]; reorder?: boolean }
+    result: void
+  }
   // The agents the lightweight tasks' model may be pinned to; older hosts lack it.
   'agents.lightAgents': { params: void; result: { agents: LightAgent[] } }
   // A draft of a problem report's description, written by the agent the report is about, else the
@@ -2591,6 +2615,13 @@ export interface HostContract {
   }
   // 从原始本地目录或托管目录重新读取 SKILL.md 元数据并写回更新。
   'market.reloadSkill': { params: { id: string }; result: MarketSkill }
+  // Compares skills added from local folders with those folders, all of them without `ids`.
+  'market.localSkillSources': { params: { ids?: string[] }; result: LocalSkillSourcesResult }
+  // Brings skills in line with their local folders, each on its own; one result per item.
+  'market.syncLocalSkills': {
+    params: { items: LocalSkillSyncItem[] }
+    result: { results: LocalSkillSyncResult[] }
+  }
   // 预检本地技能文件夹（解析 SKILL.md、文件清单与同名冲突），不落盘。
   'market.previewLocalSkill': { params: { path: string }; result: LocalSkillPreview }
   // 从外部 Agent 目录一键导入技能到 Kettu 托管库，支持同名冲突检查、覆盖或重命名。
@@ -2887,6 +2918,9 @@ export interface HostContract {
   // A Windows host's drives that answer now, by their roots (`C:\`), to go up past a drive's root;
   // other systems list none. Older hosts lack it, as their info's `drives` says.
   'paths.drives': { params: void; result: string[] }
+  // The home folder and the mounted data disks, for a folder picker to start from. Older hosts
+  // lack it, as their info's `places` says.
+  'paths.places': { params: void; result: PathPlaces }
   // Creates a single new folder named `name` directly inside `parent` on the host. Older hosts
   // lack it, as their info's `mkdir` says.
   'paths.mkdir': { params: { parent: string; name: string }; result: { path: string } }
@@ -2966,6 +3000,9 @@ export interface HostContract {
       from?: FromSession
       // 跨主机派生来源标识，用于在目标机限制最大跳数为 1，避免跨机环路套娃。
       remoteStartedBy?: RemoteStarterRef
+      // Optional client-generated id of the start; a retry with the same one gets the session an
+      // earlier request made or is making, as when its answer was lost, instead of a second one.
+      requestId?: string
     }
     result: SessionSummary
   }
@@ -4161,6 +4198,16 @@ export interface HostContract {
    * library's MCP servers as they are.
    */
   'sessions.applyMcp': { params: { sessionId: string }; result: void }
+  /**
+   * Ends the session's agent and opens the same session again with the extensions as they are.
+   * While a turn runs, `now` stops it and `afterTurn` waits for its end. Answers once accepted;
+   * `SessionView.restart` tells how it goes.
+   */
+  'sessions.restart': { params: { sessionId: string; when: 'now' | 'afterTurn' }; result: void }
+  // Takes back a restart that still waits for the turn.
+  'sessions.cancelRestart': { params: { sessionId: string }; result: void }
+  // Hides `SessionView.restartHint` until the extensions change again.
+  'sessions.dismissRestartHint': { params: { sessionId: string }; result: void }
   // The library servers the session's agent was handed, with their state.
   'sessions.mcpServers': { params: { sessionId: string }; result: SessionMcpServer[] }
   // Reconnects one, or turns it off or on for this session alone.
@@ -4210,6 +4257,11 @@ export interface HostContract {
   'sessions.delete': { params: { sessionId: string }; result: void }
   // Once per index: the sessions left with no message go, except `keep`, those with a draft.
   'sessions.removeEmpty': { params: { keep: string[] }; result: void }
+  // The sessions this client holds an unsent draft for, all of them, which are not archived on
+  // their own; ids that are not this host's are left out.
+  'sessions.reportDrafts': { params: { sessionIds: string[] }; result: void }
+  // How many sessions archiving after these days without activity would take now.
+  'sessions.countInactive': { params: { days: IdleArchiveDays }; result: { count: number } }
   // Messages the host kept to give back, oldest first, for a session or for New session (null);
   // with no sessionId, every one.
   'sessions.takeReturned': { params: { sessionId?: string | null }; result: ReturnedMessage[] }
@@ -4429,6 +4481,19 @@ export interface HostContract {
   'files.agentFolder': { params: { sessionId: string }; result: string | null }
   // A file of that folder, by its absolute path; read-only and never media.
   'files.readAgentFile': { params: { sessionId: string; path: string }; result: FileContent }
+  // The encoding a file is shown in, kept with its project and tried first for the project's other
+  // files that are not UTF-8; null recognizes them again. The file itself never changes. With
+  // `repository`, `path` is relative to the repository's root, as in `git.fileDiff`.
+  'files.setEncoding': {
+    params: {
+      projectPath: string
+      path: string
+      encoding: TextEncoding | null
+      repository?: boolean
+      sessionId?: string
+    }
+    result: void
+  }
   // A null `version` overwrites whatever the file holds.
   'files.write': {
     params: { projectPath: string; path: string; text: string; version: string | null }
@@ -5323,6 +5388,8 @@ export const HOST_METHODS = [
   'market.addSkill',
   'market.skillFiles',
   'market.reloadSkill',
+  'market.localSkillSources',
+  'market.syncLocalSkills',
   'market.previewLocalSkill',
   'market.importExternalSkill',
   'market.checkSkillUpdates',
@@ -5409,6 +5476,7 @@ export const HOST_METHODS = [
   'projects.mcp',
   'paths.complete',
   'paths.drives',
+  'paths.places',
   'paths.mkdir',
   'sessions.list',
   'sessions.listArchived',
@@ -5511,6 +5579,9 @@ export const HOST_METHODS = [
   'sessions.setConfigOption',
   'sessions.refreshModels',
   'sessions.applyMcp',
+  'sessions.restart',
+  'sessions.cancelRestart',
+  'sessions.dismissRestartHint',
   'sessions.mcpServers',
   'sessions.mcpServer',
   'sessions.rename',
@@ -5524,6 +5595,8 @@ export const HOST_METHODS = [
   'sessions.markUnread',
   'sessions.dismissReference',
   'sessions.delete',
+  'sessions.reportDrafts',
+  'sessions.countInactive',
   'sessions.removeEmpty',
   'sessions.takeReturned',
   'sessions.removeAll',
@@ -5748,6 +5821,7 @@ export const HOST_METHODS = [
   'files.search',
   'files.agentFolder',
   'files.readAgentFile',
+  'files.setEncoding',
   'files.write',
   'files.create',
   'files.rename',

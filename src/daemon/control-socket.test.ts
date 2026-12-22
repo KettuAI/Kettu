@@ -82,6 +82,7 @@ function statusHandlers(pid: number, dataPath: string): ControlHandlers {
     'pair.answer': stub,
     'direct.get': stub,
     'direct.port': stub,
+    'direct.listen': stub,
     'direct.add': stub,
     'direct.remove': stub,
     'direct.web': stub,

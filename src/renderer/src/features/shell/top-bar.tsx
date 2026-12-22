@@ -1,6 +1,4 @@
 import {
-  lazy,
-  Suspense,
   useLayoutEffect,
   useRef,
   useState,
@@ -8,6 +6,8 @@ import {
   type CSSProperties,
   type ReactNode,
 } from 'react'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import type { SidebarPage } from '@shared/settings'
 import { PinIcon, SidebarLeftIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -33,7 +33,7 @@ import { useNarrowWindow, usePhoneWindow } from './narrow'
 import { SHEET_HEAD } from './sheet'
 import { leaveToggle, pointAtToggle } from './sidebar-peek'
 
-const HistoryDialog = lazy(() =>
+const HistoryDialog = lazyPart(() =>
   import('@renderer/features/shell/history-dialog').then((m) => ({ default: m.HistoryDialog })),
 )
 
@@ -161,9 +161,9 @@ export function CornerControls() {
       ))}
       <DebugMarker />
       {historyMounted && (
-        <Suspense fallback={null}>
+        <PartBoundary>
           <HistoryDialog />
-        </Suspense>
+        </PartBoundary>
       )}
     </>
   )

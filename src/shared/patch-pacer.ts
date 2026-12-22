@@ -3,7 +3,7 @@
 
 import type { HostEvent } from './agent-host'
 import { MAX_PACE_MS } from './remote/protocol'
-import { coalescePatches, type Patch, type PatchBatch } from './thread'
+import { coalescePatches, sameEpoch, type Patch, type PatchBatch } from './thread'
 
 /** 单个会话合批缓冲的粗略字节上限，超限时提前发送避免长时间积压。 */
 const DEFAULT_MAX_BUFFERED_BYTES = 256 * 1024
@@ -15,6 +15,7 @@ interface PendingBatch {
   sessionId: string
   from: number
   seq: number
+  epoch?: string
   patches: Patch[]
   bytes: number
 }
@@ -121,7 +122,7 @@ export class PatchPacer {
     const existing = this.pending.get(batch.sessionId)
 
     if (existing) {
-      if (existing.seq + 1 === from) {
+      if (existing.seq + 1 === from && sameEpoch(existing, batch)) {
         existing.seq = seq
         for (const patch of batch.patches) existing.patches.push(patch)
         existing.bytes += approx
@@ -132,6 +133,7 @@ export class PatchPacer {
           sessionId: batch.sessionId,
           from,
           seq,
+          ...(batch.epoch === undefined ? {} : { epoch: batch.epoch }),
           patches: batch.patches.slice(),
           bytes: approx,
         })
@@ -141,6 +143,7 @@ export class PatchPacer {
         sessionId: batch.sessionId,
         from,
         seq,
+        ...(batch.epoch === undefined ? {} : { epoch: batch.epoch }),
         patches: batch.patches.slice(),
         bytes: approx,
       })
@@ -196,6 +199,7 @@ export class PatchPacer {
       sessionId: entry.sessionId,
       seq: entry.seq,
       ...(entry.from < entry.seq ? { from: entry.from } : {}),
+      ...(entry.epoch === undefined ? {} : { epoch: entry.epoch }),
       patches,
     }
     this.emit({ type: 'session.patches', batch })

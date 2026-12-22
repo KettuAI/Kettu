@@ -1,6 +1,7 @@
 // Repository status and pull requests, as the git service in the agent host reports them.
 
 import type { Platform } from './platform'
+import type { ShownDiffEncoding } from './text-encoding'
 import {
   DEFAULT_PROJECT_NEW_SESSION_WORKSPACE,
   isProjectNewSessionWorkspace,
@@ -388,6 +389,8 @@ export interface FileDiff {
   patch?: string
   /** Specific reason why no bounded patch preview could be built when `tooLarge` is true. */
   tooLargeReason?: FileDiffTooLargeReason
+  /** How the text was read; an older host leaves it out. */
+  encoding?: ShownDiffEncoding
 }
 
 /** A local branch, as the branch switcher lists it. */

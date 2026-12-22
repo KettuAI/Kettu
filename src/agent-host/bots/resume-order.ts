@@ -1,0 +1,95 @@
+// Which Bot sessions go on after a restart, in what order and with what words.
+
+import { type Bot, type BotRequest, compareBotQueue } from '@shared/bots'
+import type { FromSession, SessionInterrupted, StopReason } from '@shared/thread'
+
+/** Work that gave its slot up waiting for the user: timed out, or queued to carry on. */
+export function isReleased(request: BotRequest): boolean {
+  return (
+    request.status === 'approval_timeout' ||
+    (request.status === 'queued' && request.releasedAt !== undefined)
+  )
+}
+
+/** Extracts the turn failure error from a session status update, or null when not failed. */
+export function updateTurnFailureError(update: {
+  status: string
+  error?: string | null
+  lastTurnReason?: StopReason | 'failed' | 'limit' | null
+}): string | null {
+  if (typeof update.error === 'string' && update.error.trim() !== '') return update.error
+  if (update.lastTurnReason === 'limit') return 'Plan limit reached.'
+  if (update.lastTurnReason === 'failed') return 'Turn failed.'
+  if (update.status === 'failed') return 'Session failed.'
+  return null
+}
+
+/** 重启后本机自动恢复中断 bot_work 任务的默认最大并发数，避免冷启动瞬间打满 CPU/内存诱发二次 OOM。 */
+export const DEFAULT_STARTUP_AUTO_RESUME_CONCURRENCY = 2
+
+/**
+ * Whether interrupted work waits for the user instead of resuming on its own. Between two scheduled
+ * runs nothing was cut off, so only an update, which the user asked for, may start it again.
+ */
+export function continuesOnlyByUser(interrupted: SessionInterrupted | null | undefined): boolean {
+  if (!interrupted) return false
+  if (interrupted.waitingForUser === true) return true
+  return (
+    interrupted.scheduled === true &&
+    interrupted.waitingBackground === true &&
+    interrupted.reason !== 'update'
+  )
+}
+
+/** 因启动恢复并发节流或并发上限暂缓自动续跑、正在排队等待槽位的中断任务。 */
+export function isQueuedResume(request: BotRequest): boolean {
+  return (
+    request.status === 'queued' &&
+    request.cutAt !== undefined &&
+    request.sessionId !== null &&
+    request.releasedAt === undefined
+  )
+}
+
+/** 计算中断任务的最近活跃时间戳（优先取 updatedAt，缺失时回退到 startedAt / createdAt）。 */
+function startupResumeActivityAt(
+  request: Pick<BotRequest, 'updatedAt' | 'startedAt' | 'createdAt'>,
+): number {
+  if (typeof request.updatedAt === 'number' && request.updatedAt > 0) return request.updatedAt
+  if (typeof request.startedAt === 'number' && request.startedAt > 0) return request.startedAt
+  return request.createdAt
+}
+
+/** 排序可自动恢复的中断任务：新中断任务按最近活跃/创建时间倒序优先；此前已排队的保留队列顺序。 */
+export function compareAutoResumeCandidates(
+  a: { request: BotRequest; wasQueued: boolean },
+  b: { request: BotRequest; wasQueued: boolean },
+): number {
+  if (a.wasQueued && b.wasQueued) {
+    const queueDiff = compareBotQueue(a.request, b.request)
+    if (queueDiff !== 0) return queueDiff
+  }
+  const activityDiff = startupResumeActivityAt(b.request) - startupResumeActivityAt(a.request)
+  if (activityDiff !== 0) return activityDiff
+  if (a.wasQueued !== b.wasQueued) return a.wasQueued ? 1 : -1
+  const createdDiff = b.request.createdAt - a.request.createdAt
+  if (createdDiff !== 0) return createdDiff
+  return a.request.id.localeCompare(b.request.id)
+}
+
+export const RESUME_PROMPT =
+  'The computer this session runs on went to sleep, shut down or lost its connection while you were working, which cut your turn off. Review the current state of the workspace, do not repeat side effects that already happened, then continue the task from where you left off.'
+
+export const RESUME_BACKGROUND_PROMPT =
+  'The computer this session runs on went to sleep, shut down or lost its connection while you were waiting on background tasks or subagents. Check the current workspace and background work state, do not repeat side effects that already happened, and restart or continue any unfinished work.'
+
+/**
+ * Marks Kettu's prompt that resumes a Bot's work as Kettu's own: drawn as an event line, never a
+ * user turn, and reporting to no session.
+ */
+export function resumeFrom(
+  bot: Pick<Bot, 'name'>,
+  reason: 'cut' | 'background' | 'released',
+): FromSession {
+  return { sessionId: '', title: bot.name, report: false, event: { kind: 'resumed', reason } }
+}

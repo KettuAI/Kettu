@@ -930,6 +930,8 @@ function createScope(hostId: string): OtherScope {
     activity: (id) => admin('remote.activity', { id }),
     reset: () => done(admin('remote.reset')),
     retryDirect: () => done(admin('remote.retryDirect')),
+    // Where another computer listens is only shown here, never changed.
+    listenChoices: () => Promise.resolve([]),
     retryRelay: () => done(admin('remote.retryRelay')),
     measureRelays: () => done(admin('remote.measureRelays')),
     useOwnRelay: (input) => admin('remote.useOwnRelay', input),

@@ -3,8 +3,10 @@
 // sheet or the review page of a known folder/archive; signed out with Kettu cloud on, it opens
 // Your listings so sign-in happens in one place.
 
-import { lazy, Suspense, useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { startReviewFailureMessage } from '@shared/market-publish-flow'
 import { toast } from '@renderer/components/ui/toast'
 import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
@@ -15,7 +17,7 @@ import { homeShort } from './model'
 import { openPublishReview, reviewPlan, useSheetRequest, type PublishSource } from './publish-flow'
 import { useCanPublishNow } from './published-hooks'
 
-const PublishSheet = lazy(() =>
+const PublishSheet = lazyPart(() =>
   import('./publish-sheet').then((module) => ({ default: module.PublishSheet })),
 )
 
@@ -82,8 +84,8 @@ export function PublishSheetHost() {
   if (!open || !canPublish) return null
   if (source) return <StartReview key={asked} source={source} onStarted={close} />
   return (
-    <Suspense fallback={null}>
+    <PartBoundary>
       <PublishSheet key={asked} github={github} onClose={close} />
-    </Suspense>
+    </PartBoundary>
   )
 }

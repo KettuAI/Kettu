@@ -57,6 +57,8 @@ const TITLE = {
 
 const PAD_TOP = 22
 const PAD_BOTTOM = 20
+/** Up to this many hours, as in a short plan window, the axis names each when there is room. */
+const FEW_HOURS = 12
 /** The least room between two of the axis's dates. */
 const LABEL_GAP = 52
 /** How far apart the segments of a stacked bar sit. */
@@ -84,11 +86,11 @@ export function TrendCard({
 }: {
   unit: TrendUnit
   bars: TrendBar[]
-  /** The end of the hour under way for a one-day range; null for a range of days. */
+  /** The end of the period under way when some are still to come; null for a range of days. */
   begun: number | null
   zoned: boolean
   kind: MetricKind
-  /** For today, each local hour's daily average over the last 30 days. */
+  /** For a trend by hour, each local hour's daily average over the last 30 days. */
   hourAverage: readonly number[] | null
   tokensUsed: boolean
   today: number
@@ -594,7 +596,7 @@ export function TrendCard({
 }
 
 /**
- * The axis's dates: every third hour of a day; for days, each week's first and today, or every
+ * The axis's dates: every third hour of a day, or each of a few; for days, each week's first and today, or every
  * day when there is room; for weeks the first of each month; for months each. Any that would
  * crowd the one before is left out.
  */
@@ -612,9 +614,8 @@ function axisLabels(
   for (let i = 0; i < n; i++) {
     const at = day(i)
     if (unit === 'hour') {
-      if (at.getHours() % (slot * 3 >= LABEL_GAP ? 3 : 6) === 0 && at.getMinutes() === 0) {
-        candidates.push(i)
-      }
+      const every = n <= FEW_HOURS && slot >= LABEL_GAP ? 1 : slot * 3 >= LABEL_GAP ? 3 : 6
+      if (at.getHours() % every === 0 && (every === 1 || at.getMinutes() === 0)) candidates.push(i)
     } else if (unit === 'day') {
       if (slot >= LABEL_GAP || at.getDay() === firstDay || i === 0) candidates.push(i)
     } else if (unit === 'week') {

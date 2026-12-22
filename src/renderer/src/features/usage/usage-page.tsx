@@ -2,9 +2,7 @@
 // quota, a sticky view-specific toolbar, and the active view below.
 
 import {
-  lazy,
   memo,
-  Suspense,
   useEffect,
   useId,
   useLayoutEffect,
@@ -22,6 +20,7 @@ import {
   ArrowRight01Icon,
   Cancel01Icon,
   ChartLineData01Icon,
+  Clock01Icon,
   CodeIcon,
   ComputerIcon,
   CpuIcon,
@@ -34,9 +33,13 @@ import {
   Layers01Icon,
   RefreshIcon,
 } from '@hugeicons/core-free-icons'
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import type { AgentId } from '@shared/thread'
 import type { UsageScope, UsageSource } from '@shared/usage'
+import { countedSpan } from '@shared/plan-quota'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
@@ -55,7 +58,7 @@ import { PageHead } from '@renderer/features/shell/top-bar'
 import { useToolbarStore } from '@renderer/features/shell/toolbar-model'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
-import { basename, bytes, longAgo, tokens, usd } from '@renderer/lib/format'
+import { basename, bytes, clockTime, longAgo, tokens, usd } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
 import { currentLocale } from '@renderer/lib/i18n'
@@ -115,22 +118,30 @@ import {
   isSingleAgentFilter,
   matchesAgentFilter,
   metricKind,
-  oneDay,
   presets,
   RANGE_KINDS,
   TILE_SPARK_DAYS,
   trend,
+  wholeDays,
   type AgentFilter,
   type DayTotal,
   type Metric,
   type RangeKind,
   type TrendBar,
   type TrendUnit,
+  type WindowChoice,
 } from './model'
 import { QuotaSummaryTile, QuotaToolbar, QuotaView } from './plan-limits'
+import {
+  quotaPool,
+  quotaRangeName,
+  useFollowQuotaWindow,
+  useQuotaAccount,
+  type QuotaAccount,
+} from './quota-windows'
 import { usePlanQuota, type PlanQuotaState } from './use-plan-quota'
 import { usageAgentName } from './series'
-import { dayText, useRangeText } from './text'
+import { dayText, momentText, useRangeText } from './text'
 import { TimeOfDay } from './time-of-day'
 import { TrendCard } from './trend'
 import './usage.css'
@@ -146,18 +157,11 @@ const NO_TOTALS: DayTotal[] = []
 const LOADING_AFTER_MS = 200
 
 // Lazy-load the custom date picker to avoid bloating initial Usage page evaluation.
-let dateRangePickerPromise: Promise<{
-  default: typeof import('@renderer/components/affect/date-range-picker').DateRangePicker
-}> | null = null
-
-function loadDateRangePicker() {
-  dateRangePickerPromise ??= import('@renderer/components/affect/date-range-picker').then((m) => ({
+const LazyDateRangePicker = lazyPart(() =>
+  import('@renderer/components/affect/date-range-picker').then((m) => ({
     default: m.DateRangePicker,
-  }))
-  return dateRangePickerPromise
-}
-
-const LazyDateRangePicker = lazy(loadDateRangePicker)
+  })),
+)
 
 function OverlayGeometryNotifier({ active }: { active: boolean }) {
   useLayoutEffect(() => {
@@ -259,6 +263,8 @@ function Page() {
 
   const hasPage = page !== null
   const quota = usePlanQuota(page?.used ?? NO_USED, view)
+  const account = useQuotaAccount(quota, page?.used ?? NO_USED)
+  useFollowQuotaWindow(account)
   const waiting = useWaiting(page) && !away
 
   const allDays = useMemo(
@@ -505,11 +511,12 @@ function Page() {
                   data-away={away || undefined}
                 >
                   <RangeChoice page={page} used={used} />
+                  {account && account.ranges.length > 0 && <WindowPicker account={account} />}
                   <span aria-hidden className="k-u-vr" />
                   <AgentFilterControl page={page} />
                   <SourcePicker />
                   <span className="k-u-bar__end">
-                    {page && rangeKind !== 'custom' && (
+                    {page && rangeKind !== 'custom' && page.filters.range.kind !== 'window' && (
                       <span className="k-u-bar__span k-num">
                         {rangeText(page.range.from, page.range.to)}
                       </span>
@@ -517,6 +524,7 @@ function Page() {
                     <ExportMenu page={page} waiting={waiting} />
                   </span>
                 </div>
+                {account && <WindowNote account={account} now={quota.now} />}
                 <DrillFilterBar away={away} />
               </>
             ) : (
@@ -1156,10 +1164,11 @@ function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<
   const first = page?.summary.first ?? null
   const custom = range.kind === 'custom' ? range : null
   const mountPicker = pickerActivated || calendarOpen || custom !== null
+  const days = page && wholeDays(page.range)
   const shown = custom
     ? { start: new Date(custom.from), end: new Date(custom.to) }
-    : page
-      ? { start: new Date(page.range.from), end: new Date(addDays(page.range.to, -1)) }
+    : days
+      ? { start: new Date(days.from), end: new Date(Math.min(addDays(days.to, -1), today)) }
       : { start: new Date(today), end: new Date(today) }
   const choices = useMemo(
     () =>
@@ -1174,9 +1183,9 @@ function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<
     <CalendarStubButton
       label={t('picker.label')}
       expanded={calendarOpen}
-      onPrefetch={() => void loadDateRangePicker()}
+      onPrefetch={() => void LazyDateRangePicker.preload().catch(() => {})}
       onOpen={() => {
-        void loadDateRangePicker()
+        void LazyDateRangePicker.preload().catch(() => {})
         setPickerActivated(true)
         setCalendarOpen(true)
       }}
@@ -1188,7 +1197,7 @@ function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<
         aria-label={t('page.range')}
         variant="tray"
         size="md"
-        value={(custom ? '' : range.kind) as RangeKind}
+        value={(custom || range.kind === 'window' ? '' : range.kind) as RangeKind}
         onChange={(kind) => setUsageFilters({ range: { kind } })}
         options={RANGE_KINDS.map((kind) => ({
           value: kind,
@@ -1201,7 +1210,7 @@ function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<
         }))}
       />
       {mountPicker ? (
-        <Suspense fallback={calendarFallback}>
+        <PartBoundary fallback={calendarFallback}>
           <LazyDateRangePicker
             className={custom ? 'k-u__cal k-u__cal--custom' : 'k-u__cal'}
             align="start"
@@ -1238,12 +1247,116 @@ function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<
             }
           />
           <OverlayGeometryNotifier active={calendarOpen} />
-        </Suspense>
+        </PartBoundary>
       ) : (
         calendarFallback
       )}
     </span>
   )
+}
+
+/** More windows than this, as an account with several model pools has, are listed in a menu. */
+const MAX_WINDOW_TABS = 2
+
+/** The plan windows under way of the account shown, beside the ranges of days. */
+function WindowPicker({ account }: { account: QuotaAccount }) {
+  const { t } = useTranslation('usage')
+  const range = useUsageStore((s) => s.filters.range)
+  const value = range.kind === 'window' ? range.window : ''
+  const choices = account.ranges.map(({ choice, limit }) => ({
+    value: choice.window,
+    label: quotaRangeName(limit, t),
+    choice,
+  }))
+  const choose = (window: string) => {
+    const chosen = choices.find((item) => item.value === window)
+    if (chosen) setUsageFilters({ range: chosen.choice })
+  }
+  if (choices.length > MAX_WINDOW_TABS) {
+    return (
+      <Picker<string>
+        icon={Clock01Icon}
+        label={t('window.label')}
+        value={value}
+        choices={choices.map(({ value, label }) => ({ value, label }))}
+        onChange={choose}
+      />
+    )
+  }
+  return (
+    <SegmentedControl<string>
+      aria-label={t('window.label')}
+      variant="tray"
+      size="md"
+      value={value}
+      onChange={choose}
+      options={choices.map(({ value, label }) => ({ value, label }))}
+    />
+  )
+}
+
+/** A quota reading older than this says when it was read, as its card does. */
+const STALE_READING = 60 * 60_000
+
+/**
+ * Under the toolbar, exactly when the chosen plan window runs and what its figures count; or that
+ * it is over and which range stands in until the next one starts.
+ */
+function WindowNote({ account, now }: { account: QuotaAccount; now: number }) {
+  const { t } = useTranslation('usage')
+  const range = useUsageStore((s) => s.filters.range)
+  const awaited = useUsageStore((s) => s.awaitedWindow)
+  const { card, ranges } = account
+  let notes: (string | null)[]
+  if (range.kind === 'window') {
+    const shown = ranges.find((item) => item.choice.window === range.window)
+    if (!shown) return null
+    notes = [windowSpanText(range, shown.estimated, t), countedText(range, t)]
+    const pool = quotaPool(card, shown.limit)
+    if (pool) notes.push(t('window.wholeAccount', { pool }))
+    if (card.readAt !== null && now - card.readAt > STALE_READING) {
+      notes.push(t('window.read', { ago: longAgo(card.readAt, now) }))
+    }
+  } else if (awaited && range.kind !== 'custom') {
+    const limit = card.rings.find((ring) => ring.limit.window === awaited.window)?.limit
+    const shown = t(`page.ranges.${range.kind}`)
+    const window = limit ? quotaRangeName(limit, t) : t('window.label')
+    // A window can restart before its time, as spending a reset credit does.
+    const endedAt = limit ? limit.resetsAt : awaited.resetsAt
+    notes = [
+      endedAt !== null && endedAt <= now
+        ? t('window.over', { window, time: momentText(endedAt), range: shown })
+        : t('window.notStarted', { window, range: shown }),
+    ]
+  } else {
+    return null
+  }
+  return (
+    <p role="status" className="k-u-bar__note k-num">
+      {notes.filter(Boolean).join(' · ')}
+    </p>
+  )
+}
+
+function windowSpanText(
+  { startsAt, resetsAt }: WindowChoice,
+  estimated: boolean,
+  t: TFunction<'usage'>,
+): string {
+  return t(estimated ? 'window.spanEstimated' : 'window.span', {
+    from: momentText(startsAt),
+    to: momentText(resetsAt),
+  })
+}
+
+/** That the quarter hour the window starts in counts whole; null when it starts with one. */
+function countedText(choice: WindowChoice, t: TFunction<'usage'>): string | null {
+  const { from } = countedSpan(choice)
+  if (from === choice.startsAt) return null
+  return t('window.counted', {
+    time: clockTime(from),
+    count: Math.ceil((choice.startsAt - from) / 60_000),
+  })
 }
 
 /** Export dropdown in the Usage toolbar: downloads complete CSV details or full JSON summary. */
@@ -1698,30 +1811,35 @@ function Body({
   const hours = useMemo<HourTotals | null>(
     () =>
       page.hours && {
+        unit: page.hours.unit,
         totals: dayTotals(page.hours.summary, page.hours.starts, agent),
         starts: page.hours.starts,
         zoned: clocksChange(page.hours.starts),
       },
     [page.hours, agent],
   )
-  const facts = useMemo(() => figures(days, range), [days, range])
+  // A plan window starts and ends within a day, so its figures come from its own periods.
+  const windowed = page.filters.range.kind === 'window'
+  const counted = windowed && hours ? hours.totals : days
+  const facts = useMemo(() => figures(counted, range), [counted, range])
   const begun = useClock((now) => (hours ? hoursSoFar(hours.starts, now).to : 0))
   const main = useMemo(
     () => periods(hours, days, range, page.firstDay, metric, scope),
     [hours, days, range, page.firstDay, metric, scope],
   )
   const hourAverage = useMemo(() => {
-    if (!oneDay(range)) return null
+    if (hours?.unit !== 'hour') return null
     const spanDays = Math.max(1, Math.round((page.clock.to - page.clock.from) / DAY_MS))
     return hourValues(summary.clock, agent, metric, scope).map((value) => value / spanDays)
-  }, [range, page.clock, summary.clock, agent, metric, scope])
+  }, [hours?.unit, page.clock, summary.clock, agent, metric, scope])
   const rangeText = useRangeText()
+  const shownDays = wholeDays(range)
 
   return (
     <div className="k-u__body" aria-busy={waiting || undefined} data-busy={waiting || undefined}>
       <MemoFigureCards
         page={page}
-        days={days}
+        days={counted}
         hours={hours}
         begun={begun}
         agent={agent}
@@ -1768,14 +1886,14 @@ function Body({
         agent={agent}
         metric={metric}
         scope={scope}
-        rangeLabel={rangeText(range.from, range.to)}
+        rangeLabel={rangeText(shownDays.from, shownDays.to)}
       />
       <Footnote page={page} agent={agent} unpriced={facts.parts.unpricedTokens} />
     </div>
   )
 }
 
-/** The range's periods in a metric: by hour for one day, else by day, week or month. */
+/** The range's periods in a metric: as `hours` cuts it when it does, else by day, week or month. */
 function periods(
   hours: HourTotals | null,
   days: readonly DayTotal[],
@@ -1785,7 +1903,7 @@ function periods(
   scope: UsageScope,
 ): { unit: TrendUnit; bars: TrendBar[] } {
   return hours
-    ? { unit: 'hour', bars: hourBars(hours.totals, hours.starts, metric, scope) }
+    ? { unit: hours.unit, bars: hourBars(hours.totals, hours.starts, metric, scope) }
     : trend(days, range, firstDay, metric, scope)
 }
 

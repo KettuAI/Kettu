@@ -36,6 +36,7 @@ import {
   type SwapState,
 } from "@shared/model-picker-swap";
 import { useComposerMenuOpen } from "@renderer/lib/composer-menu-state";
+import { useLiveHighlight } from "@renderer/lib/use-live-highlight";
 import { useProtectedContainer } from "@renderer/components/ui/protected-surface-context";
 import { useHostModalLayerId } from "@renderer/components/ui/top-layer-context";
 import { activateTopLayer, deactivateTopLayer, nextTopLayerId } from "@renderer/lib/top-layer";
@@ -901,7 +902,6 @@ export function ModelPicker({
   // Kettu: More models open in a second card beside the menu, with a search field
   const [flyOpen, setFlyOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [flyActive, setFlyActive] = useState(0);
   const [flyPointing, setFlyPointing] = useState(false);
   const q = query.trim().toLowerCase();
   // Kettu: an agent's own levels, or none for an agent without them
@@ -974,7 +974,15 @@ export function ModelPicker({
   const startIndex = Math.max(0, chosenIndex);
 
   /** The row the arrows (or the pointer) are on, and whether someone is actually pointing at a row */
-  const [active, setActive] = useState(startIndex);
+  // Kettu: another list or card, as another agent's models, is told by its key, so the same card's models can be read again
+  const cardIdentity = cardKey ?? modelIds;
+  const live = useLiveHighlight({
+    list: `${openGen}\0${cardIdentity}`,
+    keys: visibleModels.map((m) => m.id),
+    start: startIndex,
+  });
+  const active = Math.max(0, live.active);
+  const flyLive = useLiveHighlight({ list: `${flyOpen}\0${q}`, keys: shownMore.map((m) => m.id) });
   const [pointing, setPointing] = useState(false);
   /** A switch under the pointer or the focus – the last row then talks about it */
   /** Kettu: also `toggle:<id>`, `action:<id>` and `effort` */
@@ -986,7 +994,6 @@ export function ModelPicker({
     setPrevOpen(isOpen);
     if (isOpen) {
       setOpenGen((g) => g + 1);
-      setActive(startIndex);
       setPointing(false);
     } else {
       setHint(null);
@@ -1010,7 +1017,7 @@ export function ModelPicker({
           ? chosenIndex
           : Math.min(active, visibleModels.length - 1);
   const lit = visibleModels[pointing ? safeActive : chosenIndex] ?? chosen;
-  const safeFlyActive = shownMore.length === 0 ? 0 : Math.min(flyActive, shownMore.length - 1);
+  const safeFlyActive = Math.max(0, flyLive.active);
   const flyRow = flyOpen && flyPointing ? shownMore[safeFlyActive] : undefined;
   const activeRow = flyRow ?? lit;
   const isPointing = Boolean(flyRow) || pointing;
@@ -1028,19 +1035,17 @@ export function ModelPicker({
   };
 
   // Kettu: another list or card, as another agent's models, starts on its chosen row with More models shut
-  const cardIdentity = `${cardKey ?? ""}\0${modelIds}`;
   const listedIds = useRef(cardIdentity);
   useEffect(() => {
     if (listedIds.current === cardIdentity) return;
     listedIds.current = cardIdentity;
     listFillShownRef.current = false;
-    setActive(startIndex);
     setPointing(false);
     setHint(null);
     setFlyOpen(false);
     setFlyPointing(false);
     setQuery("");
-  }, [cardIdentity, startIndex]);
+  }, [cardIdentity]);
 
   // Kettu: allow rail keyboard navigation to hand focus directly into the model list
   const lastFocusToken = useRef(focusListToken);
@@ -1535,7 +1540,6 @@ export function ModelPicker({
   const openFly = (focus: boolean) => {
     window.clearTimeout(flyTimer.current);
     if (!flyOpen) {
-      setFlyActive(0);
       setFlyPointing(true);
       setFlyRoom(null);
     }
@@ -1660,12 +1664,10 @@ export function ModelPicker({
     } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && n) {
       e.preventDefault();
       setFlyPointing(true);
-      setFlyActive((a) => {
-        const cur = Math.min(a, n - 1);
-        return (((cur + (e.key === "ArrowDown" ? 1 : -1)) % n) + n) % n;
-      });
+      flyLive.highlight((safeFlyActive + (e.key === "ArrowDown" ? 1 : -1) + n) % n);
     } else if (e.key === "Enter") {
       e.preventDefault();
+      if (flyLive.takeLost()) return;
       const target = shownMore[safeFlyActive];
       if (!closeOnSelect && target && !target.disabled) {
         pickModel(target, false);
@@ -1691,7 +1693,7 @@ export function ModelPicker({
   // The rows get stable handlers, so pointing at one row re-renders only the rows that change
   const latest = useRef({ point: (_i: number) => {}, pick: (_i: number) => {}, doublePick: (_i: number) => {} });
   latest.current.point = (i: number) => {
-    setActive(i);
+    live.highlight(i);
     setPointing(true);
   };
   latest.current.pick = (i: number) => pick(i);
@@ -1739,7 +1741,7 @@ export function ModelPicker({
     if (!n) return;
     const move = (to: number) => {
       e.preventDefault();
-      setActive(((to % n) + n) % n);
+      live.highlight(((to % n) + n) % n);
       setPointing(true);
     };
     if (e.key === "ArrowDown") {
@@ -1750,6 +1752,7 @@ export function ModelPicker({
     else if (e.key === "End") move(n - 1);
     else if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
+      if ((pointing || chosenIndex < 0) && live.takeLost()) return;
       const idx = pointing ? safeActive : chosenIndex >= 0 ? chosenIndex : 0;
       const target = visibleModels[idx];
       if (!closeOnSelect && e.key === "Enter" && target && !target.disabled) {
@@ -2420,7 +2423,6 @@ export function ModelPicker({
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value);
-                setFlyActive(0);
                 setFlyPointing(true);
               }}
               onKeyDown={onFlyKey}
@@ -2464,7 +2466,7 @@ export function ModelPicker({
                       data-disabled={m.disabled ? "true" : undefined}
                       data-active={flyPointing && i === safeFlyActive ? "" : undefined}
                       onPointerEnter={() => {
-                        setFlyActive(i);
+                        flyLive.highlight(i);
                         setFlyPointing(true);
                       }}
                       onClick={() => pickModel(m)}
