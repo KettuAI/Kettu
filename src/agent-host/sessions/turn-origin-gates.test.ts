@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ConfigOption, FromChannel, FromSession } from '@shared/thread'
+import type { ConfigOption, FromChannel, FromDevice, FromSession } from '@shared/thread'
 import type { AgentManager } from '../agents'
 import { Diagnostics } from '../diagnostics'
 import type { GateAction } from '../permission-gates'
@@ -249,6 +249,10 @@ describe("someone else's text in a Full access session (#9132)", () => {
       ...h.decisions(id, [...NEVER_FOR_OTHERS, ...OWN_SETUP]),
     ]
     expect(await h.during('own', () => h.say('own'), look('own'))).toEqual(['full', 'allow'])
+    const text = [{ type: 'text' as const, text: 'Go on' }]
+    const phone = { id: 'device-1', name: 'Phone' } as FromDevice
+    const paired = () => h.sessions.queue('own', text, undefined, phone)
+    expect(await h.during('own', paired, look('own'))).toEqual(['full', 'allow'])
     expect(await h.during('bot', () => h.say('bot', { channel: OWN_CHAT }), look('bot'))).toEqual([
       'full',
       'allow',
@@ -314,6 +318,25 @@ describe("someone else's text in a Full access session (#9132)", () => {
     const carryOn = () => again.say('bot', { kettu: true, from: resumed })
     expect(await again.during('bot', carryOn, after)).toBe('auto')
     expect(await again.during('bot', () => again.say('bot'), after)).toBe('full')
+  })
+
+  it('stays with the steps of a workflow such a turn started, and the sessions they start', async () => {
+    const step = { taskId: 't-1', stepId: 'build', roundId: 'r-1', outside: true as const }
+    const h = await setup([record('step', FULL, { task: step }), record('child', FULL)])
+    const tier = (id: string) => () => h.sessions.accessTier(id)
+    const kettu = () => h.say('step', { kettu: true })
+    expect(tier('step')()).toBe('auto')
+    expect(await h.during('step', kettu, tier('step'))).toBe('auto')
+    expect(await h.during('child', () => h.tell('child', from('step')), tier('child'))).toBe('auto')
+    // The owner's own message there is theirs; what the workflow sends after it is not.
+    expect(await h.during('step', () => h.say('step'), tier('step'))).toBe('full')
+    expect(await h.during('step', kettu, tier('step'))).toBe('auto')
+    await h.sessions.flush()
+
+    const again = await setup([])
+    const after = () => again.sessions.accessTier('step')
+    expect(after()).toBe('auto')
+    expect(await again.during('step', () => again.say('step', { kettu: true }), after)).toBe('auto')
   })
 
   it('narrows a running turn that such a message joins, and never widens one', async () => {
@@ -383,5 +406,14 @@ describe("Kettu's own setup in Auto (#8694)", () => {
     for (const channel of [OWN_CHAT, GROUP]) {
       expect(await h.during('bot', () => h.say('bot', { channel }), tier)).toBe('ask')
     }
+  })
+
+  it('is the same for the steps of a workflow the owner started', async () => {
+    const step = { taskId: 't-1', stepId: 'build', roundId: 'r-1' }
+    const h = await setup([record('step', FULL, { task: step })])
+    const tier = () => h.sessions.accessTier('step')
+    expect(tier()).toBe('full')
+    expect(await h.during('step', () => h.say('step', { kettu: true }), tier)).toBe('full')
+    expect(await h.during('step', () => h.say('step'), tier)).toBe('full')
   })
 })

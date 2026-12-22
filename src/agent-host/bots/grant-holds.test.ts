@@ -426,4 +426,43 @@ describe('authorizations an update raised', () => {
     const moved = await manager.moveIn(bundle, 'first')
     expect(moved.limits).toMatchObject({ maxConcurrent: null, maxDaily: null })
   })
+
+  it.each(['write', 'commands'] as const)(
+    'holds a webhook an earlier client saves at %s, across a reload too',
+    async (maxLevel) => {
+      await write({ grantsVersion: 1 })
+      await open()
+      const fields = { name: 'CI', instruction: 'Look at the failed run.' }
+      const made = await manager.createWebhook(BOT_ID, { ...fields, maxLevel })
+      const held = [{ kind: 'webhook', webhookId: made.webhookId, was: maxLevel }]
+      expect(made.bot.grantHolds).toEqual(held)
+      const reopened = await open()
+      expect(reopened.grantHolds).toEqual(held)
+      await manager.handleWebhookCall(signedCall(made.webhookId, SECRET, { run: 1 }))
+      expect(sessions.created.map((item) => item.level)).toEqual(['read'])
+
+      const ref = { kind: 'webhook' as const, webhookId: made.webhookId }
+      expect((await manager.confirmGrant(BOT_ID, ref)).grantHolds).toBeUndefined()
+      const changed = await manager.updateWebhook(BOT_ID, made.webhookId, { maxLevel })
+      expect(changed.grantHolds).toEqual(held)
+      expect((await open()).grantHolds).toEqual(held)
+    },
+  )
+
+  it('holds a webhook already stored at such a level, and none the user set to full', async () => {
+    const other = 'hook_fedcba9876543210'
+    await write({
+      grantsVersion: 1,
+      webhooks: [hookAt('commands'), { ...hookAt('full'), id: other }],
+    })
+    const held = [{ kind: 'webhook', webhookId: HOOK, was: 'commands' }]
+    expect((await open()).grantHolds).toEqual(held)
+    const made = await manager.createWebhook(BOT_ID, {
+      name: 'CI',
+      instruction: 'Look at the failed run.',
+      maxLevel: 'full',
+    })
+    expect(made.bot.grantHolds).toEqual(held)
+    expect((await open()).grantHolds).toEqual(held)
+  })
 })
