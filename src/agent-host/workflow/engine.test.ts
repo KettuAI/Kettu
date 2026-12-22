@@ -9792,6 +9792,46 @@ steps:
       expect(h.engine.get(queuedLocal.id).rounds[0]!.state).toBe('working')
       h.engine.close()
     }
+
+    // 5. A computer that takes no such messages -> stuck(start_failed) with its reason, both for a
+    // reminder and for a step that goes on in its session.
+    {
+      const message = 'Update Kettu on mac-mini to 0.1.43 or later, then try again.'
+      const { h, createdIds, setInspect } = await makeRemoteHarness({
+        onSend: async () => ({ ok: false, code: 'failed', message }),
+      })
+      const ended = (sessionId: string, endedAt: number) =>
+        h.engine.onRemoteEvent({
+          kind: 'session_update',
+          hostId: 'host-mini',
+          summary: {
+            id: sessionId,
+            status: 'ready',
+            permissionCount: 0,
+            projectPath: '/remote/repo',
+            lastTurn: { reason: 'completed', endedAt },
+          } as unknown as SessionSummary,
+        })
+      const task = await h.start('remoteFlow')
+      await h.settle()
+      ended('remote-s-1', 1_000)
+      await h.settle()
+      const refused = { state: 'stuck', stuck: { reason: 'start_failed', detail: message } }
+      expect(h.engine.get(task.id).rounds.at(-1)).toMatchObject(refused)
+
+      const { id } = await h.start('remoteFlow')
+      await h.settle()
+      expect(createdIds).toHaveLength(2)
+      setInspect('```kettu-step-report\n{"outcome":"Done","note":"Completed"}\n```', 2_000)
+      ended('remote-s-2', 2_000)
+      await h.settle()
+      expect(h.engine.get(id).status).toBe('done')
+      await h.engine.retriggerStep(id, { stepId: 'remote-build' })
+      await h.settle()
+      expect(h.engine.get(id).rounds.at(-1)).toMatchObject(refused)
+      expect(createdIds).toHaveLength(2)
+      h.engine.close()
+    }
   })
 
   it('#7595: converges remote round to stuck and releases slot on send failure across retry, breaker, reopen, clearAsking, ignorePlanLimits, and note', async () => {

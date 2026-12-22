@@ -41,6 +41,7 @@ const MODES: Partial<Record<AgentId, string[]>> = {
   antigravity: ['default', 'accept-edits', 'auto', 'plan', ANTIGRAVITY_FULL_ACCESS],
 }
 const CHANNEL = 'plugin:chat:main'
+const OUTDATED = 'Nothing was sent. Update Kettu on Far to 0.1.43 or later.'
 const KEY = { 'x-kettu-key': 'deploy-7' }
 
 let dir: string
@@ -206,6 +207,10 @@ async function startHost(agentId: AgentId = 'codex', steering = false) {
     outsideOnly: true,
     dispatched: 0,
     offline: false,
+    /** Its Kettu cannot take who a message comes from. */
+    outdated: false,
+    /** Its session has nothing left to do. */
+    idle: false,
     /** Runs while a session's state is being asked for. */
     onProbe: null as (() => Promise<unknown>) | null,
   }
@@ -278,12 +283,21 @@ async function startHost(agentId: AgentId = 'codex', steering = false) {
       if (call.kind === 'session_state') {
         await far.onProbe?.()
         if (far.offline) return { ok: false, code: 'offline', message: 'Far is offline.' }
-        const state = { status: 'running', permissionCount: 0, error: null, lastTurnEndedAt: null }
+        const status = far.idle ? 'ready' : 'running'
+        const state = { status, permissionCount: 0, error: null, lastTurnEndedAt: null }
         const own = far.outsideOnly || call.sessionId !== 'far-1'
         return {
           ok: true,
-          data: { ...state, workPending: true, agentId, ...(own ? { outsideOnly: true } : {}) },
+          data: {
+            ...state,
+            workPending: !far.idle,
+            agentId,
+            ...(own ? { outsideOnly: true } : {}),
+          },
         }
+      }
+      if (call.kind === 'send_session' && far.outdated) {
+        return { ok: false, code: 'outdated', message: OUTDATED }
       }
       return { ok: true, data: null }
     },
@@ -351,7 +365,9 @@ async function startHost(agentId: AgentId = 'codex', steering = false) {
     }
     return (
       bots as unknown as {
-        handleExternalInbound(m: ChannelInboundMessage): Promise<{ accepted: boolean }>
+        handleExternalInbound(
+          m: ChannelInboundMessage,
+        ): Promise<{ accepted: boolean; reply?: string; reason?: string }>
       }
     ).handleExternalInbound(message)
   }
@@ -1414,5 +1430,123 @@ describe('work a restart cut off', { timeout: 30_000 }, () => {
     expect(modes).toEqual([CODEX_FULL])
     expect(await h.work(botId)).toHaveLength(1)
     expect(h.turns[0]!.text).not.toContain('first')
+  })
+})
+
+describe('a message to a computer whose Kettu is too old for it', { timeout: 30_000 }, () => {
+  type Source = BotRequest['source']
+  const OWNER_SOURCE = { kind: 'main' } as Source
+  const CHANNEL_SOURCE = { kind: 'channel', channelKey: CHANNEL, threadId: 'topic-1' } as Source
+
+  /** Work that runs on that computer. */
+  async function onFar(source: Source, replyMode?: 'kettu_only' | 'review_first') {
+    const h = await startHost()
+    const botId = await botOnChannel(h, 'full', { grants: [grant('full', 'far')] })
+    if (replyMode) await h.bots.bindChannel(botId, CHANNEL, { replyMode })
+    const work = await h.bots.dispatch({
+      botId,
+      targetHostId: 'far',
+      projectPath: '/srv/api',
+      title: 'first',
+      prompt: 'first',
+      source,
+    } as never)
+    expect(work).toMatchObject({ status: 'running', sessionId: 'far-1' })
+    h.far.outdated = true
+    const manager = h.bots as unknown as Resumes
+    return { h, botId, manager, request: manager.requests.get(work.id)! }
+  }
+  const sent = (h: Host) => h.remoteCalls.filter((call) => call.kind === 'send_session')
+
+  it('is turned down for a follow-up to the work', async () => {
+    const { h, request } = await onFar(OWNER_SOURCE)
+    await expect(h.bots.sendToWorkSession(request.id, 'more')).rejects.toThrow(OUTDATED)
+    expect(request.status).toBe('running')
+    expect(h.far.dispatched).toBe(1)
+  })
+
+  it.each([undefined, 'kettu_only', 'review_first'] as const)(
+    'is answered in the thread it came from, with replies %s',
+    async (replyMode) => {
+      const { h, botId } = await onFar(CHANNEL_SOURCE, replyMode)
+      expect(await h.say(botId, 'second', 'thread')).toEqual({
+        accepted: false,
+        reply: expect.stringContaining(OUTDATED),
+        reason: OUTDATED,
+      })
+      expect(sent(h)).toHaveLength(1)
+      expect(h.far.dispatched).toBe(1)
+    },
+  )
+
+  it.each([
+    ['open work', {}, KEY],
+    ['the session of its key', { sessionKey: 'k1' }, {}],
+  ])('tells the caller of a webhook that joins %s', async (_what, key, headers) => {
+    const h = await startHost()
+    const { botId, webhookId } = await botWithHook(
+      h,
+      { project: { hostId: 'far', path: '/srv/api', name: 'api' } },
+      { grants: [grant('full', 'far')] },
+    )
+    expect(await h.call(webhookId, { step: 'one', ...key }, headers)).toEqual({
+      status: 'accepted',
+    })
+    if ('sessionKey' in key) {
+      const { id } = (await h.work(botId))[0]!
+      const request = (h.bots as unknown as Resumes).requests.get(id)!
+      request.status = 'delivered'
+      request.endedAt = Date.now()
+      h.far.idle = true
+    }
+    h.far.outdated = true
+    const answer = await h.call(webhookId, { step: 'two', ...key }, headers)
+    expect(answer).toEqual({ status: 'rejected', reason: OUTDATED })
+    await vi.waitFor(async () =>
+      expect((await h.calls(botId))[0]).toMatchObject({
+        status: 'rejected',
+        cause: 'host_outdated',
+      }),
+    )
+    expect(sent(h)).toHaveLength(1)
+    expect(h.far.dispatched).toBe(1)
+  })
+
+  describe.each([
+    ['the owner', OWNER_SOURCE],
+    ['a channel', CHANNEL_SOURCE],
+    ['a webhook', { kind: 'webhook', webhookId: 'gone' } as Source],
+    ['a Routine', { kind: 'routine', routineId: 'daily' } as Source],
+  ])('shows on work of %s', (_who, source) => {
+    it.each([
+      [
+        'that a restart cut off',
+        async (h: Host, manager: Resumes, request: BotRequest) =>
+          manager.resumeCutRequest(await h.bots.get(request.botId), request, {
+            waitingBackground: false,
+            trackStartupSlot: false,
+          }),
+      ],
+      [
+        'whose place is free again',
+        async (h: Host, manager: Resumes, request: BotRequest) =>
+          manager.resumeReleased(await h.bots.get(request.botId), request),
+      ],
+      [
+        'that the user runs again',
+        async (h: Host, _manager: Resumes, request: BotRequest) => {
+          request.status = 'waiting_user'
+          await h.bots.retryPending(request.id)
+        },
+      ],
+    ])('%s', async (_when, resume) => {
+      const { h, botId, manager, request } = await onFar(source)
+      await resume(h, manager, request)
+      expect(await h.work(botId)).toEqual([
+        expect.objectContaining({ status: 'failed', error: OUTDATED, sessionId: 'far-1' }),
+      ])
+      expect(sent(h)).toHaveLength(1)
+      expect(h.far.dispatched).toBe(1)
+    })
   })
 })

@@ -665,6 +665,7 @@ export const BOT_WEBHOOK_CAUSES = [
   'queue_full',
   'bad_key',
   'host_offline',
+  'host_outdated',
   'no_mode',
 ] as const
 export type BotWebhookCause = (typeof BOT_WEBHOOK_CAUSES)[number]
@@ -2869,7 +2870,11 @@ export interface BotAccountContextData {
 /** Result returned by the main/remote-host bridge. */
 export type BotRemoteAnswer =
   | { ok: true; data: unknown }
-  | { ok: false; code: 'offline' | 'timeout' | 'not_found' | 'failed'; message: string }
+  | {
+      ok: false
+      code: 'offline' | 'timeout' | 'not_found' | 'outdated' | 'failed'
+      message: string
+    }
 
 /**
  * 从 `account_context` 桥接结果中提取主机标识、访问令牌与可选的 Webhook 路由目标。

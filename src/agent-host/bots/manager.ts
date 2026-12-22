@@ -405,6 +405,8 @@ import {
   webhookFields,
   withWebhookFields,
   type RoutedWebhookCall,
+  hostOutdated,
+  isHostOutdated,
   isQueueFull,
   webhookRefusal,
   headerToken,
@@ -11346,9 +11348,16 @@ export class BotManager {
           text: RESUME_PROMPT,
           from,
         })
+        if (!res.ok && res.code === 'outdated') throw hostOutdated(res.message)
         if (!res.ok) throw new Error(res.message)
       }
-    } catch {
+    } catch (error) {
+      if (isHostOutdated(error)) {
+        // A new session there would start over; the user learns which computer to update instead.
+        this.wakeBoundaries.delete(request.id)
+        await this.failResumed(bot, request, error)
+        return request
+      }
       // 原会话已无法接收续跑指令，回退到干净重新发起新会话。
       this.wakeBoundaries.delete(request.id)
       request.status = prevStatus
@@ -12240,6 +12249,8 @@ export class BotManager {
           ...(options.now ? { now: true } : {}),
         })
         if (!res.ok) {
+          // Not a conflict: trying again changes nothing until that computer is updated.
+          if (res.code === 'outdated') throw hostOutdated(res.message)
           const data = res.code === 'offline' ? { reason: 'host_offline' } : undefined
           throw new HostError('conflict', res.message, data)
         }
@@ -13188,7 +13199,9 @@ export class BotManager {
     // The list keeps a cause it can say in the user's language, not the caller's English text.
     const record = (answer: WebhookAnswer, routed?: RoutedWebhookCall) => {
       // Accepted for want of time, and then turned down with no work to show for it.
-      const late = answer.status === 'accepted' && routed?.cause === 'host_offline'
+      const late =
+        answer.status === 'accepted' &&
+        (routed?.cause === 'host_offline' || routed?.cause === 'host_outdated')
       this.recordDelivery(bot.id, {
         id: call.deliveryId,
         webhookId: hook.id,
@@ -13274,6 +13287,7 @@ export class BotManager {
         }
         return {
           answer: { status: 'rejected', reason: (error as Error).message },
+          reason: (error as Error).message,
           cause: why ?? 'start_failed',
         }
       })
@@ -14218,7 +14232,11 @@ export class BotManager {
       } catch (error) {
         return {
           accepted: false,
-          reply: silentAck ? undefined : `Could not continue task: ${(error as Error).message}`,
+          // Said even where answers wait for a review: the message reached no one.
+          reply:
+            silentAck && !isHostOutdated(error)
+              ? undefined
+              : `Could not continue task: ${(error as Error).message}`,
           reason: (error as Error).message,
         }
       }

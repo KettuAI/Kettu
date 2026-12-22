@@ -18,6 +18,7 @@ import {
 } from '@shared/bots'
 import { effectiveBotRequestLevel, grantLevelRank } from '@shared/bot-grants'
 import { invalidParams } from '../errors'
+import { isHostOutdated } from './webhook-fields'
 
 /** The latest redelivery ids each key remembers, to take a repeated call once. */
 const SEEN_KEPT = 50
@@ -513,6 +514,10 @@ export class WebhookSessions {
     try {
       await this.host.follow(bot, hook, request, call, this.repeatIdOf(session, call))
     } catch (error) {
+      if (isHostOutdated(error)) {
+        this.refuse(bot, session, call, error)
+        return true
+      }
       this.host.log(
         'warn',
         `Webhook ${hook.id}: call ${call.deliveryId} opens a new session, the last one did not take it: ${String(error)}`,
