@@ -11087,6 +11087,7 @@ describe('switch_session_agent (#7573)', () => {
     botIdOfSession?: (sessionId: string) => string | null
     isOwnerDirectBot?: (sessionId: string) => boolean
     botFolderWork?: (sessionId: string) => boolean
+    botFolderWorkLevel?: SessionToolsDeps['botFolderWorkLevel']
     botUserSessionLevel?: SessionToolsDeps['botUserSessionLevel']
     rearmBotWork?: SessionToolsDeps['rearmBotWork']
     botReportsWorkTo?: SessionToolsDeps['botReportsWorkTo']
@@ -11374,6 +11375,7 @@ describe('switch_session_agent (#7573)', () => {
       botIdOfSession: overrides?.botIdOfSession,
       isOwnerDirectBot: overrides?.isOwnerDirectBot,
       botFolderWork: overrides?.botFolderWork,
+      botFolderWorkLevel: overrides?.botFolderWorkLevel,
       botUserSessionLevel: overrides?.botUserSessionLevel,
       botSender: (botId) => ({ name: `Bot ${botId}` }),
       rearmBotWork: overrides?.rearmBotWork,
@@ -11680,6 +11682,67 @@ describe('switch_session_agent (#7573)', () => {
     expect(crossFull.isError).toBe(true)
     expect(crossFull.structuredContent).toMatchObject({ code: 'not_allowed' })
     expect(crossScope.switchAgent).not.toHaveBeenCalled()
+  })
+
+  it("keeps the level of work in the Bot's own folder without widening other work (#8513)", async () => {
+    const work = (id: string, projectPath: string): ToolSession => ({
+      ...session(id, null),
+      agentId: 'claude-code',
+      origin: 'bot_work',
+      botId: 'bot-1',
+      projectPath,
+      status: 'ready',
+    })
+    const fullAccess = { id: 'bypassPermissions', name: 'Full access' }
+    const folderLevels: Record<string, 'commands' | 'full'> = {
+      'folder-full': 'full',
+      'folder-commands': 'commands',
+    }
+    const h = makeSwitchHarness({
+      sessions: [
+        { ...session('bot-main', null), origin: 'bot_main', botId: 'bot-1', projectPath: '/bot' },
+        work('folder-full', '/bot'),
+        work('folder-commands', '/bot'),
+        work('project-ro', '/granted-ro'),
+        work('project-ungranted', '/revoked'),
+      ],
+      starterRanks: {
+        'bot-main': 4,
+        'folder-full': 4,
+        'folder-commands': 3,
+        'project-ro': 4,
+        'project-ungranted': 4,
+      },
+      modes: { 'folder-full': fullAccess, 'project-ro': fullAccess },
+      botIdOfSession: () => 'bot-1',
+      isOwnerDirectBot: (id) => id === 'bot-main',
+      botFolderWorkLevel: (id, botId) => (botId === 'bot-1' ? (folderLevels[id] ?? null) : null),
+      botUserSessionLevel: (_callerId, target) =>
+        target.projectPath === '/granted-ro' ? 'read' : null,
+    })
+    const caller: Caller = { sessionId: 'bot-main', project: '/bot' }
+    const switched = async (id: string): Promise<unknown> => {
+      h.switchAgent.mockClear()
+      const res = await h.tools.call(caller, 'switch_session_agent', { id, agent: 'codex' })
+      expect(res.isError).toBeUndefined()
+      return h.switchAgent.mock.calls[0]?.[1]
+    }
+
+    expect(await switched('folder-full')).toMatchObject({ mode: 'agent-full-access', maxRank: 4 })
+    expect(await switched('folder-commands')).toMatchObject({ mode: 'agent', maxRank: 3 })
+    expect(await switched('project-ro')).toMatchObject({ mode: 'read-only', maxRank: 1 })
+    expect(await switched('project-ungranted')).toMatchObject({ mode: 'agent', maxRank: 3 })
+
+    h.switchAgent.mockClear()
+    for (const id of ['folder-commands', 'project-ro']) {
+      const res = await h.tools.call(caller, 'switch_session_agent', {
+        id,
+        agent: 'codex',
+        mode: 'full-access',
+      })
+      expect(res.structuredContent).toMatchObject({ code: 'not_allowed' })
+    }
+    expect(h.switchAgent).not.toHaveBeenCalled()
   })
 
   it('enforces Bot project grants (rejects read-only user switch, rejects escalation beyond grant, rearms bot_work on follow-up text, and suppresses duplicate reports)', async () => {

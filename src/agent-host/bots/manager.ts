@@ -12613,6 +12613,12 @@ export class BotManager {
     return this.folderRequestOf(sessionId) !== undefined
   }
 
+  /** The level work in the Bot's own folder was given; null for any other session. */
+  folderWorkLevel(sessionId: string, botId: string): BotGrantLevel | null {
+    const folder = this.folderRequestOf(sessionId, botId)
+    return folder ? effectiveBotRequestLevel(folder) : null
+  }
+
   /**
    * The level a grant card from work in the Bot's own folder asks for: no wider than that work.
    * Owner-initiated folder work (including owner-origin `handoff_to_bot`) preserves its caller cap

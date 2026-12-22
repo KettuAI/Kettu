@@ -123,6 +123,7 @@ vi.mock('@renderer/lib/host', () => ({
   botWorkspaceHost: () => null,
   botKey: (hostId: string | null, rawId: string) => mockBotKey(hostId, rawId),
   botRequestHost: (id: string) => botRequestHosts.get(id) ?? null,
+  relinkBotWork: () => [],
   learnBotRequestHost: (id: string, hostId: string | null) => {
     if (hostId === null) botRequestHosts.delete(id)
     else botRequestHosts.set(id, hostId)
