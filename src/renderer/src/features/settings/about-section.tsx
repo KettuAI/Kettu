@@ -377,9 +377,9 @@ export function NoUpdates() {
 type ChannelChoice = SettingsFile['updates']['channel']
 
 /**
- * Machine-local release channel switcher (`Stable` / `Beta`) at the top of Update preferences.
- * Includes a quiet deferred-settlement contribution callout outside Local mode, and a non-downgrade
- * note when returning from an active Beta build to Stable.
+ * Machine-local update mode (`Stable`, one check a day, or `Early access`, every version as it is
+ * out) at the top of Update preferences. Includes a quiet deferred-settlement contribution callout
+ * outside Local mode, and a non-downgrade note when returning from an active Beta build to Stable.
  */
 export function ReleaseChannelRow() {
   const { t } = useTranslation('settings')
