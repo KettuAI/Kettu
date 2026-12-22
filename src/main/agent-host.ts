@@ -74,6 +74,7 @@ import type {
   PluginSyncBackendCall,
   PluginSyncBackendInfo,
 } from '@shared/plugin-sync'
+import type { PluginRecallList } from '@shared/plugin-recalls'
 import type { PortDevice } from '@shared/remote/device'
 import { reportBuildResult, type ReportBuildResult } from '@shared/report'
 import type { HostSettings } from '@shared/settings'
@@ -104,6 +105,7 @@ import { t } from './i18n'
 import { IslandHostPort } from './island/host-port'
 import type { AgentStatus } from '@shared/agent-host'
 import { createLogger } from './log'
+import { readRecallList } from '../agent-host/plugins/recall-match'
 import { protocolBridgeFailure } from './native-plugins/protocol-bridge'
 import { updaterUserAgent } from './update-sources'
 import {
@@ -238,6 +240,8 @@ export interface AgentHostDeps {
   onAgentUsed?(agentId: unknown): void
   /** The themes plugins bring changed, so main reads them again. */
   onPluginThemes?(): void
+  /** The recalls of malicious plugins, for the native ones this process runs. */
+  onPluginRecalls?(list: PluginRecallList): void
   /** 已启用插件的同步后端列表或动态权限快照变化时通知主进程。 */
   onPluginStateChanged?(): void
   /** 插件被禁用或卸载时通知主进程关闭其归属的全部活跃端口隧道。 */
@@ -1033,6 +1037,11 @@ export class AgentHost {
     })
   }
 
+  /** Ends the protocol bridge the host runs, whose component was recalled. */
+  stopProtocolBridge(): void {
+    this.host.post({ type: 'protocol-bridge-stop' })
+  }
+
   /** The floating label's buttons and the stop shortcut, for the session holding the computer. */
   computerControl(sessionId: string, action: ComputerControlAction): void {
     this.host.post({ type: 'host:computer-control', sessionId, action })
@@ -1334,6 +1343,11 @@ export class AgentHost {
       }
       case 'host:plugin-themes': {
         this.deps.onPluginThemes?.()
+        break
+      }
+      case 'host:plugin-recalls': {
+        const list = readRecallList(message.list)
+        if (list) this.deps.onPluginRecalls?.(list)
         break
       }
       case 'host:plugin-state': {

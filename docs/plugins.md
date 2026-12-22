@@ -171,6 +171,14 @@ Background safe auto-updates (`updates.autoUpdateSafeExtensions`) only install r
 
 When the user approves a held update, Kettu re-verifies the fetched package's permissions, server digests, and native digest before applying (TOCTOU guard) and refuses the install if the upstream revision changed since review.
 
+### Activity, Reports, and Recalls
+
+Kettu records what a plugin does through it and shows the record to the user on the plugin's page, under **What it did**: the hosts it connects to and the bytes sent and received, the sessions it starts or messages, and the permission requests it answers. An entry holds the target, a count, totals, and the first and last time, never the contents of a request, a URL's path or query, or a secret. The record stays on the user's computer with the plugin's data and goes with it on uninstall. Only the user can clear it; no call reads or clears it. What a program that Kettu starts for a plugin does by itself, such as a stdio MCP server, is not in the record.
+
+Users can report any installed plugin, including one added from GitHub or a folder, and may attach a shortened form of that record.
+
+A plugin confirmed to be malicious is recalled. Kettu then stops its script, MCP servers, and native helper on every computer that has it, tells the user why, and refuses to install or turn it on unless the user confirms knowing the risk. A recall deletes nothing, and one that is withdrawn turns back on what was on before. A recall names a Marketplace listing (optionally a version range), a GitHub repository, or the SHA-256 fingerprint of a package, computed by `packageFingerprint` in [`src/shared/plugin-recalls.ts`](../src/shared/plugin-recalls.ts).
+
 ## 5. QuickJS Sandbox Runtime and Quotas
 
 Every Tier 2 script runs in an isolated QuickJS WebAssembly runtime inside the dedicated `plugin-host` utility process (Node heap capped at **256 MiB** on both Desktop and Daemon). Scripts see only `kettu`, `console`, `setTimeout`, `clearTimeout`, `module`, and `exports`; no Node globals, filesystem access, child processes, or host objects are exposed. Every value crossing the boundary is serialized as JSON.
@@ -201,7 +209,7 @@ Every Tier 2 script runs in an isolated QuickJS WebAssembly runtime inside the d
 
 ### Lifecycle and Lazy Activation
 
-Scripts are **never** loaded at startup; they wake lazily when a declared trigger occurs (`events`, `views`, `actions`, `mentions`, `links`, `tools`, `channels`, `botChannels`, `syncBackend`, `memoryBackend`, or `remote.stream`). Once loaded, the sandbox stays alive until the plugin is disabled, removed, updated, rolled back, reloaded, tripped by the crash breaker, or the host restarts. Persist durable state in `storage.*` rather than relying on in-memory variables or timers across reloads.
+Scripts are **never** loaded at startup; they wake lazily when a declared trigger occurs (`events`, `views`, `actions`, `mentions`, `links`, `tools`, `channels`, `botChannels`, `syncBackend`, `memoryBackend`, or `remote.stream`). Once loaded, the sandbox stays alive until the plugin is disabled, recalled, removed, updated, rolled back, reloaded, tripped by the crash breaker, or the host restarts. Persist durable state in `storage.*` rather than relying on in-memory variables or timers across reloads.
 
 ## 6. Host API (`kettu.call` and `kettu.on`)
 

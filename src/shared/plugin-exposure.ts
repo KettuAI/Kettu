@@ -680,6 +680,7 @@ export const HOST_METHODS_CLOSED = {
     'market.discardPublishDraft',
     'market.saveDraftEdits',
     'market.reportCommunity',
+    'plugins.report',
     'market.published',
     'market.setPublisher',
     'market.updateListing',
@@ -784,6 +785,8 @@ export const HOST_METHODS_CLOSED = {
     'plugins.rollBack',
     'plugins.logs',
     'plugins.clearLogs',
+    'plugins.activity',
+    'plugins.clearActivity',
   ],
 } as const satisfies Record<ClosedReason, readonly HostMethod[]>
 

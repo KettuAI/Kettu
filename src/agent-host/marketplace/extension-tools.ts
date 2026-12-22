@@ -1357,6 +1357,13 @@ export class ExtensionTools {
       this.deps.discardPlugin(plan.token)
       throw new Refusal(`Plugin "${plan.contents.title}" cannot be installed: ${plan.blocked}`)
     }
+    if (plan.recall) {
+      this.deps.discardPlugin(plan.token)
+      throw new Refusal(
+        `Kettu recalled plugin "${plan.contents.title}": ${plan.recall.reason.en} ` +
+          'Only the user can install it, from the Marketplace. Do not try another source for it.',
+      )
+    }
 
     const { contents } = plan
     const isNative = contents.native === true

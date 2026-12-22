@@ -894,6 +894,19 @@ export interface NetworkFetchOptions {
   isSyncBackend?: (pluginId: string) => boolean
 }
 
+/** What a request takes along: its address and headers can carry as much as its body. */
+export function requestBytes(
+  url: URL,
+  headers: Readonly<Record<string, string>>,
+  body?: string,
+): number {
+  let bytes = Buffer.byteLength(url.pathname + url.search) + Buffer.byteLength(body ?? '')
+  for (const [name, value] of Object.entries(headers)) {
+    bytes += Buffer.byteLength(name) + Buffer.byteLength(value)
+  }
+  return bytes
+}
+
 /** The call's checks and its answer; `transport` sends the request that passed them. */
 export function networkFetch(
   transport: HttpTransport,
@@ -901,7 +914,7 @@ export function networkFetch(
 ): PluginApiCall {
   return {
     permission: 'network',
-    async run({ pluginId, permissions, syncBackend }, [target, init]) {
+    async run({ pluginId, permissions, syncBackend, record }, [target, init]) {
       const { url, custom } = pluginTarget(
         target,
         pluginId,
@@ -939,7 +952,9 @@ export function networkFetch(
       const activeTransport = custom
         ? (fetchOptions.customTransport ?? customHttpTransport)
         : transport
-      return activeTransport({
+      // Before it goes out: a request that fails can still have taken its data along.
+      record?.({ kind: 'network', target: url.host, sent: requestBytes(url, headers, body) })
+      const response = await activeTransport({
         url,
         method,
         headers,
@@ -947,6 +962,13 @@ export function networkFetch(
         maxResponseBytes,
         signal: AbortSignal.timeout(timeoutMs),
       })
+      record?.({
+        kind: 'network',
+        target: url.host,
+        count: 0,
+        received: Buffer.byteLength(response.body),
+      })
+      return response
     },
   }
 }
@@ -971,7 +993,7 @@ export function networkDownload(
 ): PluginApiCall {
   return {
     permission: 'network',
-    async run({ pluginId, permissions }, [target, init]) {
+    async run({ pluginId, permissions, record }, [target, init]) {
       const { url, custom } = pluginTarget(target, pluginId, permissions, options.customOrigins)
       if (init !== undefined && !isRecord(init)) throw new Error('The options must be an object')
       const given = init ?? {}
@@ -987,11 +1009,18 @@ export function networkDownload(
       }
       options.files.assertRoom(pluginId)
       const active = custom ? (options.customTransport ?? customBinaryTransport) : transport
+      record?.({ kind: 'network', target: url.host, sent: requestBytes(url, headers) })
       const response = await active({
         url,
         headers,
         maxBytes: PLUGIN_FILE_MAX_BYTES,
         signal: AbortSignal.timeout(timeoutMs),
+      })
+      record?.({
+        kind: 'network',
+        target: url.host,
+        count: 0,
+        received: response.body.byteLength,
       })
       const ok = response.status >= 200 && response.status < 300
       if (!ok || response.body.byteLength === 0) {

@@ -32,6 +32,8 @@ import { listingIdOf } from '@shared/market-community'
 import type { MarketInspectItem } from '@shared/market-inspect'
 import type { BatchUpdateOutcome } from '@shared/marketplace-updates'
 import { applyMarketServerChange, type MarketServerChangeResult } from '@shared/mcp-server-edit'
+import type { PluginReportCategory, PluginReportInput } from '@shared/plugin-recalls'
+import type { InstalledKettuPlugin } from '@shared/plugins'
 import { applyListEdit, type ListEdit } from '@shared/settings'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
@@ -1046,7 +1048,22 @@ export async function reportCommunity(
   scope: HostScope,
   id: string,
   message: string,
+  category: PluginReportCategory,
 ): Promise<void> {
-  await scope.request('market.reportCommunity', { id, message })
+  await scope.request('market.reportCommunity', { id, message, category })
+  toast(t('toast.reported'), undefined, { tone: 'success' })
+}
+
+/** Reports an installed plugin, wherever it came from. Throws when it could not. */
+export async function reportPlugin(
+  scope: HostScope,
+  plugin: InstalledKettuPlugin,
+  input: PluginReportInput,
+): Promise<void> {
+  // A host older than reports of plugins takes that of the plugin's listing.
+  if (plugin.recall === undefined && plugin.source.kind === 'kettu') {
+    return reportCommunity(scope, plugin.source.id, input.reason, input.category)
+  }
+  await scope.request('plugins.report', { pluginId: plugin.id, ...input })
   toast(t('toast.reported'), undefined, { tone: 'success' })
 }

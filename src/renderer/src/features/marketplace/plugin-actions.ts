@@ -46,14 +46,17 @@ export function discardPlan(scope: HostScope, token: string): void {
 }
 
 /**
- * Installs the package a plan named. Throws why it could not, which the consent shows; the page
- * it lands on says it was installed.
+ * Installs the package a plan named; the consent said why when a recall names it. Throws why it
+ * could not, which the consent shows; the page it lands on says it was installed.
  */
 export async function installPlan(
   scope: HostScope,
   plan: PluginPlan,
 ): Promise<InstalledKettuPlugin> {
-  const plugin = await scope.request('plugins.install', { token: plan.token })
+  const plugin = await scope.request('plugins.install', {
+    token: plan.token,
+    ...(plan.recall ? { acceptRecall: plan.recall.id } : {}),
+  })
   scope.useMarketplaceStore.getState().putPlugin(plugin)
   void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
   return plugin
@@ -91,15 +94,22 @@ async function change(
   }
 }
 
+/** `acceptRecall` is the recall the user read before turning the plugin on in spite of it. */
 export function setPluginOn(
   scope: HostScope,
   plugin: InstalledKettuPlugin,
   enabled: boolean,
+  acceptRecall?: string,
 ): Promise<InstalledKettuPlugin | null> {
   return change(
     scope,
     plugin,
-    () => scope.request('plugins.setEnabled', { pluginId: plugin.id, enabled }),
+    () =>
+      scope.request('plugins.setEnabled', {
+        pluginId: plugin.id,
+        enabled,
+        ...(acceptRecall ? { acceptRecall } : {}),
+      }),
     'toast.changeFailed',
   )
 }

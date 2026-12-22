@@ -12,6 +12,7 @@ import type {
   SessionSummary,
 } from '@shared/agent-host'
 import type { HostToMain } from '@shared/host-control'
+import type { PluginRecall } from '@shared/plugin-recalls'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError, type FromPort } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
@@ -337,6 +338,8 @@ export interface TestHostOptions {
   hostBridge?: HostOptions['hostBridge']
   /** 可选终端控制通道回调，用于验证 `host:terminal-call`（如项目脚本或回复代码块运行）。 */
   onTerminalCall?: (call: TerminalCall) => TerminalCallAnswer | Promise<TerminalCallAnswer>
+  /** The recalls the Marketplace lists, read at each request; none unless given. */
+  recalls?: () => PluginRecall[]
 }
 
 export interface TestHost {
@@ -523,6 +526,16 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
       if (message.type === 'host:bridge-call' && message.call.kind === 'list_targets') {
         const { callId } = message
         queueMicrotask(() => started?.hostBridgeResult(callId, { ok: true, data: [] }))
+      }
+      if (message.type === 'host:market-call' && message.call.kind === 'recalls') {
+        const { callId } = message
+        const list = { version: 1, updatedAt: 0, recalls: options.recalls?.() ?? [] }
+        // The first call comes while the host still starts; the answer waits for it, as main's does.
+        const answer = () => {
+          if (started) started.marketResult(callId, { result: { changed: true, etag: null, list } })
+          else setTimeout(answer, 1).unref()
+        }
+        queueMicrotask(answer)
       }
       if (message.type === 'host:terminal-call' && options.onTerminalCall) {
         const { callId, call } = message

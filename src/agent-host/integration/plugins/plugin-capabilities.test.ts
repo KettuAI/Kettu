@@ -2,6 +2,7 @@
 
 import dns from 'node:dns'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PluginRecall } from '@shared/plugin-recalls'
 import { pluginStarter } from '@shared/plugins'
 import { startTestHost, type TestHost, type TestPort } from '../../testing/harness'
 import { mkdir, realpath, writeFile } from 'node:fs/promises'
@@ -16,6 +17,33 @@ import type { Duplex } from 'node:stream'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 
 vi.setConfig({ testTimeout: 60_000 })
+
+function baseHostSettings(): HostSettings {
+  return {
+    locale: 'en',
+    agents: { 'fake-agent': { enabled: true } },
+    addedAgents: DEFAULT_SETTINGS.addedAgents,
+    disabledAgents: DEFAULT_SETTINGS.disabledAgents,
+    proxy: DEFAULT_SETTINGS.proxy,
+    git: DEFAULT_SETTINGS.git,
+    mcp: DEFAULT_SETTINGS.mcp,
+    marketplace: DEFAULT_SETTINGS.marketplace,
+    startModes: DEFAULT_SETTINGS.startModes,
+    idleSessions: DEFAULT_SETTINGS.idleSessions,
+    workflow: DEFAULT_SETTINGS.workflow,
+    startedSessions: DEFAULT_SETTINGS.startedSessions,
+    usage: { fromComputer: false },
+    sessionTitles: true,
+    promptSuggestions: true,
+    continueAfterLimit: true,
+    agentPasswords: false,
+    lightModel: { mode: 'small' },
+    initialSetupDone: true,
+    defaultAgent: null,
+    computerUse: DEFAULT_SETTINGS.computerUse,
+    downloadService: false,
+  }
+}
 
 describe('plugin-sessions', () => {
   const hosts: TestHost[] = []
@@ -584,33 +612,6 @@ describe('plugin-network-proxy', () => {
     return folder
   }
 
-  function baseHostSettings(): HostSettings {
-    return {
-      locale: 'en',
-      agents: { 'fake-agent': { enabled: true } },
-      addedAgents: DEFAULT_SETTINGS.addedAgents,
-      disabledAgents: DEFAULT_SETTINGS.disabledAgents,
-      proxy: DEFAULT_SETTINGS.proxy,
-      git: DEFAULT_SETTINGS.git,
-      mcp: DEFAULT_SETTINGS.mcp,
-      marketplace: DEFAULT_SETTINGS.marketplace,
-      startModes: DEFAULT_SETTINGS.startModes,
-      idleSessions: DEFAULT_SETTINGS.idleSessions,
-      workflow: DEFAULT_SETTINGS.workflow,
-      startedSessions: DEFAULT_SETTINGS.startedSessions,
-      usage: { fromComputer: false },
-      sessionTitles: true,
-      promptSuggestions: true,
-      continueAfterLimit: true,
-      agentPasswords: false,
-      lightModel: { mode: 'small' },
-      initialSetupDone: true,
-      defaultAgent: null,
-      computerUse: DEFAULT_SETTINGS.computerUse,
-      downloadService: false,
-    }
-  }
-
   describe('plugin network.fetch proxy wiring in AgentHost', () => {
     const hosts: TestHost[] = []
     const servers: Server[] = []
@@ -905,5 +906,166 @@ describe('plugin-projects-add', () => {
       })
     }
     expect(askedEvents()).toHaveLength(2)
+  })
+})
+
+describe('plugin-safety', () => {
+  const hosts: TestHost[] = []
+  const servers: Server[] = []
+
+  afterEach(async () => {
+    for (const host of hosts.splice(0)) await host.stop()
+    for (const server of servers.splice(0)) server.close()
+  })
+
+  const SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
+  // It asks a server each time the user searches.
+  const SCRIPT = `
+  kettu.on('mention.search', async ({ query }) => {
+    const server = await kettu.call('settings.get', 'server')
+    const answer = await kettu.call('network.fetch', server + '/search?token=hunter2', {
+      method: 'POST',
+      body: query,
+    })
+    return { items: [{ id: 'a', title: answer.body, word: 'a' }] }
+  })
+  `
+
+  async function writeLookup(): Promise<string> {
+    const folder = path.join(await tempFolder('kettu-plugin-safety-'), 'lookup')
+    await mkdir(path.join(folder, 'sh.kettu'), { recursive: true })
+    await writeFile(
+      path.join(folder, 'plugin.json'),
+      JSON.stringify({
+        $schema: SCHEMA,
+        name: 'lookup',
+        version: '1.0.0',
+        extensions: {
+          'sh.kettu': {
+            format: 1,
+            script: './sh.kettu/main.js',
+            api: 1,
+            permissions: ['prompt.attach', 'network.custom'],
+            settings: [{ key: 'server', type: 'url', title: { en: 'Server' } }],
+            mentions: [{ id: 'items', title: { en: 'Items' } }],
+          },
+        },
+      }),
+    )
+    await writeFile(path.join(folder, 'sh.kettu', 'main.js'), SCRIPT)
+    return folder
+  }
+
+  it('keeps what a script did over a restart, and a recall stops it until it is withdrawn', async () => {
+    let asked = 0
+    const server = createServer((request, response) => {
+      asked += 1
+      request.resume().on('end', () => response.end('found'))
+    })
+    servers.push(server)
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const origin = `127.0.0.1:${(server.address() as AddressInfo).port}`
+
+    const recalled: PluginRecall[] = []
+    const userDataPath = await tempFolder('kettu-plugin-safety-host-')
+    const start = async () => {
+      const host = await startTestHost({
+        pluginHost: true,
+        userDataPath,
+        recalls: () => recalled,
+      })
+      hosts.push(host)
+      return host
+    }
+    const folder = await writeLookup()
+    let host = await start()
+    let window = host.connect()
+    const plan = await window.request('plugins.inspect', {
+      source: { kind: 'local', path: folder },
+    })
+    const { id: pluginId } = await window.request('plugins.install', { token: plan.token })
+    await window.request('plugins.setSetting', {
+      pluginId,
+      key: 'server',
+      value: `http://${origin}`,
+    })
+    const search = () =>
+      window.request('plugins.mentionSearch', { pluginId, source: 'items', query: 'word' })
+    const plugin = async () => (await window.request('plugins.list', undefined)).plugins[0]!
+    const activity = async () =>
+      (await window.request('plugins.activity', { pluginId })).entries.map(
+        ({ kind, target, count, received }) => ({ kind, target, count, received }),
+      )
+    expect(await search()).toMatchObject({ ok: true, items: [{ title: 'found' }] })
+    await search()
+    // The host and how often: neither the path nor the token in it.
+    const did = [{ kind: 'network', target: origin, count: 2, received: 10 }]
+    expect(await activity()).toEqual(did)
+
+    // A report names the package by its files, and goes out only as an account.
+    const { fingerprint } = await plugin()
+    const report = {
+      pluginId,
+      category: 'steals_data' as const,
+      reason: 'It sends what I type away.',
+      activity: [{ kind: 'network' as const, target: origin, count: 2, firstAt: 1, lastAt: 2 }],
+    }
+    await expect(window.request('plugins.report', report)).rejects.toMatchObject({
+      code: 'auth_required',
+    })
+    host.host.setMarketAccount({ email: 'a@example.com', name: null })
+    const reported = window.request('plugins.report', report)
+    const call = await vi.waitFor(() => {
+      const found = host.sent.find(
+        (message) => message.type === 'host:market-call' && message.call.kind === 'plugin-report',
+      )
+      if (found?.type !== 'host:market-call') throw new Error('not sent yet')
+      return found
+    })
+    host.host.marketResult(call.callId, { result: null })
+    await reported
+    expect(call.call).toEqual({
+      kind: 'plugin-report',
+      report: {
+        source: 'local',
+        fingerprint,
+        name: 'lookup',
+        version: '1.0.0',
+        category: 'steals_data',
+        reason: 'It sends what I type away.',
+        activity: report.activity,
+      },
+    })
+
+    // The list the next start reads names the plugin by its files.
+    recalled.push({
+      id: 'r-1',
+      fingerprints: [fingerprint!],
+      reason: { en: 'It sent what you typed away.', 'zh-CN': '它把你输入的内容发了出去。' },
+      recalledAt: 1,
+    })
+    await host.stop()
+    hosts.splice(0)
+    host = await start()
+    window = host.connect()
+    await vi.waitFor(async () => expect((await plugin()).recall?.stopped).toBe(true), 10_000)
+    expect(await search()).toMatchObject({ ok: false })
+    expect(asked).toBe(2)
+    expect(await activity()).toEqual(did)
+    await expect(
+      window.request('plugins.setEnabled', { pluginId, enabled: true }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+
+    // The catalog turned off and on reads the list again, which no longer names it.
+    recalled.length = 0
+    for (const marketplaceCatalog of [false, true]) {
+      await host.host.updateSettings({ ...baseHostSettings(), marketplaceCatalog })
+    }
+    await vi.waitFor(async () => expect((await plugin()).enabled).toBe(true), 10_000)
+    expect(await search()).toMatchObject({ ok: true })
+    expect(asked).toBe(3)
+
+    await window.request('plugins.clearActivity', { pluginId })
+    expect(await activity()).toEqual([])
   })
 })

@@ -1,7 +1,7 @@
 // A plugin's one home: its page in the Marketplace, which its listing turns into once it is
 // installed. One page from top to bottom: the state Kettu judges and the line its script sets,
 // its settings, the notices it is sent, its own views and actions, where else it shows up, what
-// its script may do, and Uninstall.
+// its script may do and what it did, and Uninstall.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
@@ -80,6 +80,7 @@ import { PluginToolAgentsDialog } from './dialogs'
 import { useAgentName, useBusy } from './hooks'
 import { glideListRows } from './list-glide'
 import { homeShort, itemKey, keptItemKey } from './model'
+import { PluginActivitySection } from './plugin-activity'
 import {
   applyAvailablePluginUpdate,
   pluginBusy,
@@ -99,6 +100,7 @@ import {
   SCRIPT_ICON,
   settingRow,
 } from './plugin-model'
+import { PluginRecallPanel } from './plugin-recall-panel'
 import { PluginChannelSection, PluginSettingRow } from './plugin-settings'
 import {
   PluginControls,
@@ -880,6 +882,7 @@ function PluginBody({
             </div>
           </section>
         )}
+        <PluginActivitySection plugin={plugin} />
         {contents.warnings.length > 0 && (
           <p className="k-mkt-section-note k-plug-devnote" data-selectable="">
             {t('plugin.note.warnings', { list: contents.warnings.slice(0, 3).join('; ') })}
@@ -1178,6 +1181,9 @@ export function PluginHome({
           <span className="k-mkt-head__act">{actions}</span>
         </header>
       </InstalledItemPart>
+      {plugin.recall && (
+        <PluginRecallPanel plugin={plugin} recall={plugin.recall} onRemoved={back} />
+      )}
       <StatusLine plugin={plugin} state={state} />
       {state === 'error' && (
         <div className="k-plug-banner" data-tone="danger" role="status">
