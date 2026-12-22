@@ -109,6 +109,7 @@ import {
 } from '@renderer/features/session/composer/attachments'
 import { composeNewSessionDraftText } from '@renderer/features/session/new-session/first-prompt'
 import { loadMarkdown, preloadRenderers } from '@renderer/features/session/markdown/preload'
+import { refreshQueue, settleQueuedRequest } from '@renderer/features/session/queue-request'
 import { toast } from '@renderer/components/ui/toast'
 import {
   errorCode,
@@ -919,7 +920,8 @@ async function rollbackQueuedEdit(
  * browser element annotation chips into the originating session's draft (even if the user switched
  * sessions while the unqueue request was in flight). Checks attachment capacity both before and
  * after unqueue so queued attachments and host cache files are never deleted on overflow.
- * Returns how many attachments did not fit under the composer limit.
+ * A message that already left the queue leaves the draft as it is. Returns how many attachments did
+ * not fit under the composer limit.
  */
 export async function editQueuedMessage(
   sessionId: string,
@@ -948,8 +950,12 @@ export async function editQueuedMessage(
   let unqueued = false
   let finalized = false
   try {
-    await host('sessions.unqueue', { sessionId, itemId: item.id, holdForEdit: true })
-    unqueued = true
+    unqueued = await settleQueuedRequest(
+      sessionId,
+      item.id,
+      host('sessions.unqueue', { sessionId, itemId: item.id, holdForEdit: true }),
+    )
+    if (!unqueued) return 0
 
     // Release our own reservation before checking live capacity against any attachments added
     // while `sessions.unqueue` was in flight.
@@ -958,6 +964,7 @@ export async function editQueuedMessage(
     if (postOverflow > 0) {
       await rollbackQueuedEdit(sessionId, item)
       finalized = true
+      await refreshQueue(sessionId)
       return postOverflow
     }
 
@@ -1000,6 +1007,7 @@ export async function editQueuedMessage(
   } catch (error) {
     if (unqueued && !finalized) {
       await rollbackQueuedEdit(sessionId, item).catch(() => {})
+      await refreshQueue(sessionId)
     }
     throw error
   } finally {

@@ -1,17 +1,21 @@
 import { act, cleanup, render } from '@testing-library/react'
-import { afterEach, describe, it } from 'vitest'
+import { useContext } from 'react'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { DiscoveredImportSession, SessionImportPreview } from '@shared/session-import'
 import { SIDEBAR_PAGES } from '@shared/settings'
 import { SIDEBAR_STYLES } from '@shared/sidebar-style'
 import { computerNodeId, deviceNodeId, relayNodeId } from '@shared/remote/topology'
 import { newSession } from '@renderer/app/actions'
 import { Root } from '@renderer/app/root'
+import { RowEndContext } from '@renderer/features/shell/corner'
+import { SidePanelArea } from '@renderer/features/shell/side-panel-area'
 import { ImportSessionsDialog } from '@renderer/features/sidebar/import-sessions'
 import { OPEN_PAGE } from '@renderer/features/sidebar/sidebar-pages'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { closeSessionImportDialog, openSessionImportDialog } from '@renderer/stores/session-import'
 import { useRemoteStore } from '@renderer/stores/remote'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { closeSidePanel, toggleSidePane, useViewStore } from '@renderer/stores/view'
 import { closeTopology, openTopology, useTopologyStore } from '@renderer/stores/topology'
 import { mountGuard, seedStores, seedTopology, settle } from './fixtures'
 
@@ -79,6 +83,37 @@ describe.each(RUNS)('App shell mounts every page (%s, %s sidebar)', (locale, sty
     } finally {
       guard.restore()
     }
+  })
+})
+
+describe('Side panel and the window buttons', () => {
+  function RowEnd() {
+    return <span data-row-end={useContext(RowEndContext)} />
+  }
+
+  // Windows and Linux draw the window's buttons at the title row's right end, so the main column
+  // must keep clear of them from the first frame it is laid out at full width (#9318).
+  it.each([false, true])('gives the row end back as a close starts (maximized: %s)', (max) => {
+    seedStores()
+    const { container } = render(
+      <SidePanelArea projectPath="/Users/me/code/app" panel="running">
+        <RowEnd />
+      </SidePanelArea>,
+    )
+    const state = () => [
+      container.querySelector<HTMLElement>('.kettu-pane-area')?.dataset['glide'],
+      container.querySelector<HTMLElement>('[data-row-end]')?.dataset['rowEnd'],
+    ]
+    expect(state()).toEqual([undefined, 'true'])
+    act(() => toggleSidePane('running', 'files', true))
+    expect(state()).toEqual(['open', 'false'])
+    act(() => useViewStore.setState({ sidePaneMaximized: max }))
+    act(() => closeSidePanel('running'))
+    expect(state()).toEqual(['close', 'true'])
+    act(() => toggleSidePane('running', 'files', true))
+    expect(state()).toEqual(['open', 'false'])
+    act(() => closeSidePanel('running'))
+    expect(state()).toEqual(['close', 'true'])
   })
 })
 

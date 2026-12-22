@@ -405,6 +405,7 @@ describe('Bot webhook entries', () => {
     await manager.handleWebhookCall(signedCall(webhookId, secret, { run: 1 }))
     const work = sessions.created[0]!.sessionId
     expect(manager.handoffTrailOf(work).origin).toBe('outside')
+    expect(manager.sessionStart(work).channel).toBe(true)
     await expect(
       manager.handoff({ botId: other.id, sessionId: work, text: 'Look at it for me' }),
     ).rejects.toThrow(

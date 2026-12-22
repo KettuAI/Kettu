@@ -483,6 +483,10 @@
     "unpin": "Unpin",
     "markUnread": "Mark as unread",
     "markRead": "Mark as read",
+    "unreadBlocked": {
+      "offline": "{{host}} is not connected",
+      "outdated": "Update Kettu on {{host}} to mark what you have open as unread"
+    },
     "fork": "Fork as new session",
     "openPullRequest": "Open pull request #{{number}}",
     "pullRequests": "Pull requests",
@@ -790,6 +794,7 @@
     "interrupted": "Interrupted by restart",
     "running": "Running",
     "waitingModel": "Waiting for model response",
+    "preparingNext": "Preparing the next step",
     "retryingModel": "Waiting for model · retry {{attempt}}",
     "starting": "Starting",
     "background": "Still running in background: {{work}}",

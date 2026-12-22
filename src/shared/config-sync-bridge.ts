@@ -3,7 +3,7 @@
 // optional.routines、optional.providers）的快照读取与应用载荷，严格隔离敏感凭据。
 
 import { sha256 } from '@noble/hashes/sha2.js'
-import { isHarnessId, type AgentId, type HarnessId } from './agents'
+import { harnessOf, isHarnessId, type AgentId, type HarnessId } from './agents'
 import type { Bot, BotAvatar, BotRelocationInfo, BotSyncMode } from './bots'
 import type { MemoryProvidersConfig, MemorySource } from './memory'
 import type { InstalledKettuPlugin, PluginSettingValue } from './plugins'
@@ -51,6 +51,19 @@ export function withLocalAgents(
 ): 'all' | AgentId[] {
   if (synced === 'all') return 'all'
   return withLocalAgentIds(synced, local === 'all' ? [] : local)
+}
+
+/**
+ * The agent a synced Bot or routine runs with here. Sync names an added agent by its harness, so
+ * that harness's default agent arriving leaves the added one chosen here, while it still exists.
+ */
+export function withLocalAgentChoice(
+  synced: AgentId,
+  local: AgentId,
+  added: readonly { id: AgentId }[],
+): AgentId {
+  const kept = synced === harnessOf(local) && added.some((agent) => agent.id === local)
+  return kept ? local : synced
 }
 
 /** Scopes temporarily or intentionally excluded from sync snapshots so missing items are never tombstoned. */

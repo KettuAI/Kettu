@@ -313,7 +313,7 @@ import { Diagnostics } from './diagnostics'
 import { isDiskFullError } from './disk-full'
 import { HostError, invalidParams, notFound } from './errors'
 import { setLocale, t, tSettings, tSettingsEnglish } from './i18n'
-import { FilesService } from './files'
+import { answerFileList, FilesService } from './files'
 import { statOutsidePath } from './outside-path'
 import { FilesWatches } from './files-watch'
 import { HostFsService } from './host-fs'
@@ -354,7 +354,12 @@ import { PluginThemeIndex } from './plugins/theme-index'
 import { pluginsFile as kettuPluginsFile } from './plugins/store'
 import { PublishDrafts } from './marketplace/publish-drafts'
 import { PluginConverter } from './marketplace/plugin-conversions'
-import { extractGithubThemeFiles, inspectGithubRepo, inspectLocalPath } from './marketplace/inspect'
+import {
+  extractGithubThemeFiles,
+  inspectGithubRepo,
+  inspectGithubToAdd,
+  inspectLocalPath,
+} from './marketplace/inspect'
 import { PublishStaging } from './marketplace/publish-staging'
 import { MarketCallError, MarketTools } from './marketplace/publish-tools'
 import { ROUTINE_WAIT_MS, RoutineTools } from './routines/tools'
@@ -417,6 +422,7 @@ import { PluginRefs } from './plugin-runtime/refs'
 import { PluginViews } from './plugin-runtime/views'
 import { PluginFiles } from './plugin-runtime/files'
 import { PluginProjectAddService } from './plugin-runtime/projects-api'
+import { agentLimitWindows } from './plugin-runtime/usage-api'
 import { createPluginApi, type ColorMode, type PLUGIN_EVENTS } from './plugin-runtime/functions'
 import {
   createBinaryHttpsTransport,
@@ -465,6 +471,7 @@ import {
 } from './prompt-cache'
 import { proxyFetch } from './proxy-fetch'
 import { ProxyHealthMonitor } from './proxy-health'
+import { QUIT_LIMITS, runQuitStage, type QuitStep } from './quit'
 import { createProxyAgent, resolveProxyForUrl, type SystemProxyResolver } from './proxy-resolve'
 import { claudeModelRequests } from './model-requests/claude'
 import { clineModelRequests } from './model-requests/cline'
@@ -572,6 +579,7 @@ import {
   type JsonFile,
   type RegistryListingFile,
   type HarnessManifestFile,
+  type LogFn,
 } from './storage'
 import { GitHubStar, gitHubStarFile } from './github-star'
 import { digestEntries } from './threads/digest'
@@ -673,6 +681,8 @@ const MEMORY_ERRORS: Record<MemoryErrorCode, PortErrorCode> = {
 
 /** How long a server checked after a failed call goes before another failure checks it again. */
 const FAILURE_CHECK_MS = 60_000
+/** Within the limit of a quit's save: how long the last artifact edits may hold up the close. */
+const LAST_EDITS_MS = 200
 /** Timeout for remote bridge discovery/context calls (`list_targets`, `account_context`). */
 const HOST_BRIDGE_DISCOVERY_TIMEOUT_MS = 10_000
 /** Timeout for remote bridge RPC calls forwarded to another host. */
@@ -3059,6 +3069,9 @@ export class AgentHost {
         agentName: (sessionId) => this.sessions.agentName(sessionId),
         agentLabel: (agentId) => this.agents.name(agentId),
         agents: () => this.agents.statuses(),
+        planLimits: (agentId) => agentLimitWindows(this.agents.cachedUsageLimits(agentId)),
+        cameThroughChannel: (sessionId) =>
+          this.sessions.cameThroughChannel(sessionId, (id) => this.bots.sessionStart(id)),
         defaultAgent: () => this.settings.defaultAgent,
         roles: () => this.roles.list(),
         role: (ref) => this.roles.get(ref),
@@ -4268,6 +4281,7 @@ export class AgentHost {
         readLimits: (agentId) => this.agents.refreshLimits(agentId),
         name: (agentId) => this.agents.name(agentId),
         isOfficialDisabled: (agentId) => this.agentProviders?.isOfficialDisabled(agentId) ?? false,
+        added: () => this.settings.addedAgents,
       },
       bots: {
         resolveAgent: (botId, routine) => this.bots.resolveRoutineAgent(botId, routine),
@@ -6762,6 +6776,12 @@ export class AgentHost {
       return answer.result
     })
   }
+
+  private readonly saveSkill = (skill: MarketSkill): Promise<SettingsSnapshot> =>
+    this.settingsCall({
+      kind: 'change',
+      patch: { marketplace: { skillsEdit: { put: [skill] } } },
+    })
 
   /**
    * Registers an isolated CLI config directory on disk as an independent Kettu Agent without
@@ -10338,7 +10358,44 @@ export class AgentHost {
     this.options.send({ type: 'host:live-activity', activity })
   }
 
-  /** Stops every agent with the documented sequence, flushes the state files, then reports. */
+  /** The state files, by what a quit's log calls them; writing one again when idle costs nothing. */
+  private stateFiles(): QuitStep[] {
+    return [
+      ['writing the provider library', () => this.providerLibrary.flush()],
+      ['writing projects', () => this.projects.flush()],
+      ['writing sessions', () => this.sessions.flush()],
+      ['writing remembered choices', () => this.remembered.flush()],
+      ['writing agent providers', () => this.agentProvidersStore.flush()],
+      ['writing updates', () => this.updates.flush()],
+      ['writing the registry listing', () => this.registryListing.flush()],
+      ['writing the harness manifest', () => this.harnessManifest.flush()],
+      ['writing the star record', () => this.star.flush()],
+      ['writing the process record', () => this.trees.flush()],
+      ['writing agent options', () => this.agentOptions.flush()],
+      ['writing prepared sessions', () => this.preparedRecords.flush()],
+      ['writing attachments', () => this.attachments.flush()],
+      ['writing the market catalog', () => this.marketCatalog.flush()],
+      ['writing found MCP servers', () => this.mcpDiscovery.flush()],
+      ['writing skills', () => this.marketSkills.flush()],
+      ['writing skill usage', () => this.skillUsage.flush()],
+      ['writing bundles', () => this.marketBundles.flush()],
+      ['writing plugins', () => this.plugins.flush()],
+      ['writing publish drafts', () => this.publishDrafts.flush()],
+      ['writing workflows', () => this.workflowLibrary.flush()],
+      ['writing workflow suggestions', () => this.workflowSuggestions.flush()],
+      ['writing the agent inbox', () => this.agentInbox.flush()],
+      ['writing artifact positions', () => this.artifactPositions.flush()],
+      ['writing artifact files', () => this.artifactProjectFiles.flush()],
+    ]
+  }
+
+  /**
+   * Saves first, then stops: every source of writes ends and its last ones land, the state files
+   * are written and the databases closed, and only then the agents, servers and commands stop, so
+   * one that hangs costs no data. The files are written once more for what the stops changed, last
+   * the process record, from which the next host stops what is left. `QUIT_LIMITS` bounds each
+   * stage.
+   */
   shutdown(): Promise<void> {
     if (this.activityTimer) {
       clearTimeout(this.activityTimer)
@@ -10350,19 +10407,17 @@ export class AgentHost {
       this.tasks.close()
       this.migration.dispose()
       this.autofix.beginShutdown()
-      await this.routines.shutdown()
+      const log: LogFn = (level, message) => this.diagnostics.log(level, message)
+      const routinesSaved = this.routines.shutdown()
       this.webhookConnector.dispose()
-      await this.bots.dispose()
-      await this.dispatcher.flush()
+      const botsSaved = this.bots.dispose()
       this.pluginWebSockets.dispose()
       this.pluginFiles.dispose()
       this.pluginProjectAdds.dispose()
       const reopenItems = this.fileAccessTools.pendingReopenItems()
-      if (reopenItems.length > 0) {
-        await saveFileAccessReopen(this.options.userDataPath, reopenItems).catch(() => {})
-      }
       this.fileAccessTools.shutdown()
       this.stopBotWorkRetentionMaintenance()
+      // Stores every thread as it stands; from here on what the agents send changes none.
       this.sessions.shutdown()
       this.sshTools.disconnectAll()
       this.externalQuotas.dispose()
@@ -10374,62 +10429,78 @@ export class AgentHost {
       this.load.stop()
       this.usage.stop()
       this.artifacts.stop()
-      const stopExec = this.execRunner.killAll()
       this.mcpDiscovery.stop()
       this.fileWatches.stop()
       for (const unsubscribe of this.gitUnsubscribe) unsubscribe()
-      await Promise.all([
-        stopExec.catch(() => {}),
-        this.agents.stopAll(),
-        this.protocolBridge.stop(),
-        // Before the trees close, so the reaps of what its servers left are waited for.
-        this.mcpRouter.close(),
-        this.git?.dispose().catch((error: unknown) => {
-          this.diagnostics.log(
-            'warn',
-            `Git service did not stop cleanly: ${(error as Error).message}`,
-          )
-        }),
-        this.autofix.dispose(),
-        this.computer?.shutdown(),
-        this.computerRouter.shutdown(),
-        stopAgyWorker(),
-      ])
-      await this.artifactService.stop()
-      await this.artifacts.flush()
-      this.artifacts.canvases.dropAll()
-      await Promise.all([
-        this.htmlPreviews.stop(),
-        this.providerLibrary.flush(),
-        this.projects.flush(),
-        this.projects.dispose(),
-        this.sessions.flush(),
-        this.remembered.flush(),
-        this.agentProvidersStore.flush(),
-        this.updates.flush(),
-        this.registryListing.flush(),
-        this.harnessManifest.flush(),
-        this.star.flush(),
-        this.trees.close(),
-        this.agentOptions.flush(),
-        this.preparedRecords.flush(),
-        this.attachments.flush(),
-        this.marketCatalog.flush(),
-        this.mcpDiscovery.flush(),
-        this.marketSkills.flush(),
-        this.skillUsage.flush(),
-        this.marketBundles.flush(),
-        this.plugins.flush(),
-        this.publishDrafts.flush(),
-        this.publishStaging.disposeAll(),
-        this.workflowLibrary.flush(),
-        this.workflowSuggestions.flush(),
-        this.agentInbox.flush(),
-        this.artifactPositions.flush(),
-        this.artifactProjectFiles.flush(),
-        this.threads?.close(),
-        this.usage.close(),
-      ])
+      // Nothing of these waits for the databases, and auto-fix waits for the git it runs.
+      const execStopped = this.execRunner.killAll()
+      const gitStopped = this.git?.dispose()
+      // Their stages wait for them later; until then a failure must not count as unhandled.
+      for (const early of [execStopped, gitStopped]) early?.catch(() => {})
+      await runQuitStage(
+        [
+          ['saving routines', () => routinesSaved],
+          ['saving Bots', () => botsSaved],
+          ['saving dispatches', () => this.dispatcher.flush()],
+          [
+            'saving file access requests',
+            () =>
+              reopenItems.length > 0 &&
+              saveFileAccessReopen(this.options.userDataPath, reopenItems),
+          ],
+          ['stopping auto-fix', () => this.autofix.dispose()],
+          ['waiting for new sessions', () => this.sessions.startsSettled()],
+          ['stopping the artifact service', () => this.artifactService.stop()],
+          ['saving artifacts', () => this.artifacts.flush()],
+        ],
+        QUIT_LIMITS.settleMs,
+        log,
+      )
+      this.sessions.endStarts()
+      await runQuitStage(
+        [
+          [
+            'closing the thread database',
+            async () => {
+              // Again, for an edit that came in while the artifact service stopped.
+              await runQuitStage(
+                [['saving the last artifact edits', () => this.artifacts.flush()]],
+                LAST_EDITS_MS,
+                log,
+              )
+              this.artifacts.canvases.dropAll()
+              await this.threads?.close()
+            },
+          ],
+          ['closing the usage database', () => this.usage.close()],
+          ...this.stateFiles(),
+        ],
+        QUIT_LIMITS.saveMs,
+        log,
+      )
+      await runQuitStage(
+        [
+          ['stopping commands', () => execStopped],
+          ['stopping git', () => gitStopped],
+          ['stopping agents', () => this.agents.stopAll()],
+          ['stopping the protocol bridge', () => this.protocolBridge.stop()],
+          // Before the trees close, so the reaps of what its servers left are waited for.
+          ['stopping MCP servers', () => this.mcpRouter.close()],
+          ['stopping computer use', () => this.computer?.shutdown()],
+          ['releasing remote computers', () => this.computerRouter.shutdown()],
+          ['stopping the Antigravity worker', () => stopAgyWorker()],
+          ['stopping page previews', () => this.htmlPreviews.stop()],
+          ['stopping project watches', () => this.projects.dispose()],
+          ['clearing staged publishes', () => this.publishStaging.disposeAll()],
+        ],
+        QUIT_LIMITS.stopMs,
+        log,
+      )
+      await runQuitStage(
+        [...this.stateFiles(), ['closing the process record', () => this.trees.close()]],
+        QUIT_LIMITS.finishMs,
+        log,
+      )
       this.stopStorageWatch()
       this.proxyHealth.stop()
       this.hub.closeAll()
@@ -10803,27 +10874,12 @@ export class AgentHost {
         this.marketSkills.skills(refresh === true, cached === true),
       'market.skillRepository': ({ id, refresh }) =>
         this.marketSkills.repository(id, refresh === true),
-      'market.addSkill': ({ source }) => this.marketSkills.add(source),
+      'market.addSkill': ({ source }) => this.marketSkills.add(source, this.saveSkill),
       'market.skillFiles': (params) => this.marketSkills.skillFiles(params),
-      'market.reloadSkill': async ({ id }) => {
-        const updated = await this.marketSkills.reloadSkill(id)
-        await this.settingsCall({
-          kind: 'change',
-          patch: { marketplace: { skillsEdit: { put: [updated] } } },
-        })
-        return updated
-      },
+      'market.reloadSkill': ({ id }) => this.marketSkills.reloadSkill(id, this.saveSkill),
       'market.previewLocalSkill': ({ path: folder }) => this.marketSkills.previewLocalSkill(folder),
-      'market.importExternalSkill': async (params) => {
-        const result = await this.marketSkills.importExternalSkill(params)
-        if (result.status === 'imported') {
-          await this.settingsCall({
-            kind: 'change',
-            patch: { marketplace: { skillsEdit: { put: [result.skill] } } },
-          })
-        }
-        return result
-      },
+      'market.importExternalSkill': (params) =>
+        this.marketSkills.importExternalSkill(params, this.saveSkill),
       'market.checkSkillUpdates': ({ ids }) => this.marketSkills.checkSkillUpdates(ids),
       'market.skillUsage': async () => {
         const [usage, recentUpdates] = await Promise.all([
@@ -10840,14 +10896,7 @@ export class AgentHost {
         })
         return restored
       },
-      'market.rollBackSkill': async ({ id }) => {
-        const restored = await this.marketSkills.rollBackSkill(id)
-        await this.settingsCall({
-          kind: 'change',
-          patch: { marketplace: { skillsEdit: { put: [restored] } } },
-        })
-        return restored
-      },
+      'market.rollBackSkill': ({ id }) => this.marketSkills.rollBackSkill(id, this.saveSkill),
       'market.builtinSkills': () => this.marketSkills.builtinSkills(),
       'market.skillTerminal': () => this.skillTerminal.rows(),
       'market.setSkillTerminal': async ({ agentId, on }) => {
@@ -10950,10 +10999,7 @@ export class AgentHost {
         }
         return this.marketTools.checkFolder(folder, draftId ?? null)
       },
-      'market.inspectGithub': async ({ url }) => {
-        const { result } = await inspectGithubRepo(url, this.options.appVersion)
-        return result
-      },
+      'market.inspectGithub': ({ url }) => inspectGithubToAdd(url, this.options.appVersion),
       'market.inspectLocal': ({ path: targetPath }) =>
         inspectLocalPath(targetPath, this.options.appVersion),
       'market.installGithubTheme': async ({ url, use }) => {
@@ -11257,6 +11303,8 @@ export class AgentHost {
         projects.worktreeSettings(projects.match(path).path),
       'projects.setWorktreeSettings': ({ path, settings }) =>
         projects.setWorktreeSettings(projects.match(path).path, settings),
+      'projects.updateWorktreeSettings': ({ path, changes }) =>
+        projects.updateWorktreeSettings(projects.match(path).path, changes),
       'projects.mcp': ({ path }) => sessions.inspectProjectMcp(projects.match(path).path),
       'paths.complete': ({ path }) =>
         completePath(path, this.options.platform, this.options.homeDir ?? os.homedir()),
@@ -11582,7 +11630,7 @@ export class AgentHost {
         return summary
       },
       'sessions.recordRemoteDelegation': (params) => sessions.recordRemoteDelegation(params),
-      'sessions.toolCatalog': async ({ agentId }): Promise<RemoteAgentCatalog> => {
+      'sessions.toolCatalog': async ({ agentId, limits }): Promise<RemoteAgentCatalog> => {
         const listed = this.agents
           .statuses()
           .filter((status) => agentId === undefined || status.id === agentId)
@@ -11642,7 +11690,11 @@ export class AgentHost {
           description: role.description,
           ...role.suggests,
         }))
-        return { agents, roles }
+        return {
+          agents,
+          roles,
+          ...(limits ? { limits: agentLimitWindows(this.agents.cachedUsageLimits(agentId)) } : {}),
+        }
       },
       'sessions.toolInspect': ({ sessionId }) => sessions.toolInspectSession(sessionId),
       'sessions.recordStepPaths': ({ sessionId }) => sessions.recordStepPaths(sessionId),
@@ -12188,6 +12240,8 @@ export class AgentHost {
       'workflows.cancelPlan': ({ planId }) => this.cancelWorkflowPlan(planId),
       'workflows.update': ({ workflowId }) => this.workflowLibrary.update(workflowId),
       'workflows.approve': ({ workflowId, hash }) => this.workflowLibrary.approve(workflowId, hash),
+      'workflows.keepMine': ({ workflowId, hash }) =>
+        this.workflowLibrary.keepMine(workflowId, hash),
       'workflows.undoApprove': ({ workflowId, copyId }) =>
         this.workflowLibrary.undoApprove(workflowId, copyId),
       'workflows.remove': ({ workflowId }) => this.workflowLibrary.remove(workflowId),
@@ -12542,11 +12596,11 @@ export class AgentHost {
       'attachments.update': ({ id, thumb, scaled }) => this.attachments.update(id, thumb, scaled),
       'attachments.remove': ({ id }) => this.attachments.remove(id),
       'attachments.held': ({ ids }) => this.attachments.held(ids),
-      'files.list': ({ projectPath }) =>
+      'files.list': ({ projectPath, known }) =>
         this.filesCall(projectPath, async (root) => {
           const list = await this.files.list(root)
           this.fileWatches.listed(root, list)
-          return list
+          return answerFileList(list, known)
         }),
       'files.watch': async ({ projectPath }, { portId }) => {
         const root = await projects.resolveDirectory(projectPath)

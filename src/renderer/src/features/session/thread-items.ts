@@ -3,9 +3,11 @@ import {
   isMemoryStep,
   isStepInfoNotice,
   toolContentItems,
+  type SshExecEntry,
   type ThreadEntry,
   type ThreadState,
 } from '@shared/thread'
+import { linkSshExecs, NO_SSH_LINKS, sshExecChar, type SshExecLinks } from '@shared/ssh-exec-link'
 import type { Item } from '@shared/thread-items'
 import { isArtifactWrite } from './entries/artifact-writes'
 import { isQuietSwarmTool } from './entries/agy-tools'
@@ -17,6 +19,7 @@ export {
   buildItems,
   findItemForEntry,
   gapSplitIndex,
+  isSshRun,
   lastSent,
   replyKeys,
   stepItems,
@@ -28,6 +31,7 @@ export {
 
 interface SignatureSlot {
   value?: string
+  sshLinks?: SshExecLinks
 }
 
 const stateSlots = new WeakMap<ThreadState, SignatureSlot>()
@@ -89,17 +93,26 @@ export function shareSignatureSlot(previous: ThreadState, next: ThreadState): vo
 // artifact, which the thread leaves out as its artifact's card stands for it, e normal turn end,
 // E abnormal turn end (cancelled, token limit, refusal), m an agent's direct write to project or
 // Bot memory, which folds as work, i an agent/extension info notice, which folds alongside turn
-// work, o anything else, which warnings, errors, Kettu notices, a new site's request, an agent's
+// work, k an SSH command that succeeded, K one that runs, failed or was stopped, both for the call
+// whose row shows it, its outcome being x, o anything else, which warnings, errors, Kettu notices, a new site's request, an agent's
 // question and a proposed write to global or Bot memory are: of their own, never folded into a run.
 export function signatureOf(state: ThreadState | null | undefined): string {
   if (!state) return ''
   const slot = stateSlots.get(state)
   if (slot?.value !== undefined) return slot.value
   let signature = ''
+  const sshLinks = state.order.some((id) => state.byId[id]?.kind === 'ssh_exec')
+    ? linkSshExecs(state.order, state.byId)
+    : NO_SSH_LINKS
   for (const id of state.order) {
     const entry = state.byId[id]
     if (!entry) {
       signature += 'o'
+      continue
+    }
+    const sshChar = sshExecChar(entry, state.byId, sshLinks)
+    if (sshChar) {
+      signature += sshChar
       continue
     }
     let ch = entryChars.get(entry)
@@ -109,9 +122,23 @@ export function signatureOf(state: ThreadState | null | undefined): string {
     }
     signature += ch
   }
-  if (slot) slot.value = signature
-  else stateSlots.set(state, { value: signature })
+  if (slot) {
+    slot.value = signature
+    slot.sshLinks = sshLinks
+  } else stateSlots.set(state, { value: signature, sshLinks })
   return signature
+}
+
+/** What came of the SSH command a tool call ran, which its row shows; null for any other call. */
+export function sshExecOfCall(
+  state: ThreadState | null | undefined,
+  callId: string,
+): SshExecEntry | null {
+  if (!state) return null
+  signatureOf(state)
+  const id = stateSlots.get(state)?.sshLinks?.execOf.get(callId)
+  const entry = id === undefined ? undefined : state.byId[id]
+  return entry?.kind === 'ssh_exec' ? entry : null
 }
 
 function charOf(entry: ThreadEntry | undefined): string {

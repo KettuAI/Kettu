@@ -235,6 +235,31 @@ export interface GithubRepo {
   repo: string
 }
 
+/**
+ * The repository gh works with in this folder when it is not told: the one `gh repo set-default`
+ * or a fork's clone recorded, else its first remote on GitHub, `upstream` before `github` before
+ * `origin`. For a clone of a fork this is the repository it was forked from.
+ */
+export function resolveGhBaseRepository(entries: readonly [string, string][]): GithubRepo | null {
+  const rank = (name: string): number => {
+    const index = ['upstream', 'github', 'origin'].indexOf(name.toLowerCase())
+    return index === -1 ? 3 : index
+  }
+  const remotes = [...remoteUrls(entries)]
+    .flatMap(([name, url]) => {
+      const github = parseGithubRemote(url)
+      return github ? [{ name, github }] : []
+    })
+    .sort((a, b) => rank(a.name) - rank(b.name))
+  for (const { name, github } of remotes) {
+    const resolved = lastValue(entries, `remote.${name}.gh-resolved`)
+    if (resolved === 'base') return github
+    const named = /^(?:github\.com\/)?([\w.-]+)\/([\w.-]+)$/i.exec(resolved ?? '')
+    if (named) return { owner: named[1]!, repo: named[2]! }
+  }
+  return remotes[0]?.github ?? null
+}
+
 const GITHUB_PATH = /^\/?([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/
 const GITHUB_HOSTS = new Set(['github.com', 'www.github.com', 'ssh.github.com'])
 

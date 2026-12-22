@@ -45,7 +45,9 @@
   "sections": {
     "featured": "Featured",
     "development": "Developer tools",
+    "cloud": "Cloud and monitoring",
     "data": "Data",
+    "search": "Search and web",
     "productivity": "Productivity",
     "design": "Design",
     "other": "More servers",
@@ -98,6 +100,9 @@
   "search": {
     "noneTitle": "Nothing found",
     "none": "Nothing matches “{{query}}”.",
+    "searchedRegistry": "Nothing matches “{{query}}”. Searched the Marketplace and the MCP Registry.",
+    "searchedShort": "Nothing matches “{{query}}”. Searched the Marketplace only. The MCP Registry takes at least 3 characters.",
+    "searchedFailed": "Nothing matches “{{query}}”. Searched the Marketplace only. The MCP Registry did not answer.",
     "noneLoadedYetTitle": "None in loaded results yet",
     "noneLoadedYet": "No {{kind}} matched “{{query}}” in the results loaded so far. Load more to check the rest.",
     "noneLoadedYetAll": "No items matched “{{query}}” in the results loaded so far. Load more to check the rest.",
@@ -432,11 +437,15 @@
     "categoriesLabel": "Filter MCP servers by category",
     "categories": {
       "development": "Development",
+      "cloud": "Cloud and monitoring",
       "design": "Design",
       "data": "Docs and data",
+      "search": "Search and web",
       "productivity": "Productivity",
       "bots": "Bots and alerts"
-    }
+    },
+    "searchRegistry": "Not here? Search every server in the MCP Registry",
+    "searchRegistryAction": "Search"
   },
   "kindIntro": {
     "plugins": "Extensions that add channels, tools, and integrations across all your agents.",
@@ -452,6 +461,8 @@
     "communityMore": "Couldn’t read more of the Kettu Marketplace: {{error}}",
     "skillRepository": "Couldn’t read {{repository}}: {{error}}",
     "skillRepositoryStale": "Couldn’t read {{repository}} again, so these may be out of date: {{error}}",
+    "skillRepositories_one": "Couldn’t read {{count}} skill repository, so some skills may be missing or out of date: {{error}}",
+    "skillRepositories_other": "Couldn’t read {{count}} skill repositories, so some skills may be missing or out of date: {{error}}",
     "harnessPlugins": "Claude Code and Codex plugins are now managed by Claude Code and Codex. The ones you installed keep working there. Kettu plugins work on every agent.",
     "harnessPluginsDismiss": "Got it",
     "plugins": "Couldn’t read the plugins: {{error}}"
@@ -997,6 +1008,8 @@
       "check": "Check for update",
       "checking": "Checking…",
       "changed": "A new version of {{name}} is waiting for your approval. The approved one keeps running until then.",
+      "edited": "You edited {{name}}, and its source has a new version. Choose which to use on its page.",
+      "kept": "{{name}} has nothing newer than the version you kept yours over",
       "same": "{{name}} is up to date",
       "failed": "Couldn’t check {{name}} for an update: {{error}}",
       "noListing": "This workflow isn’t linked to a Marketplace listing.",
@@ -1178,6 +1191,17 @@
       "replacesEdits": "You edited this workflow. Approving replaces your changes.",
       "mayReplaceEdits": "If you edited this workflow, approving replaces your changes.",
       "copyKept": "Your version was kept as a copy first.",
+      "editedTitle": "You edited this workflow, and its source has a new version",
+      "mayEditedTitle": "You may have edited this workflow, and its source has a new version",
+      "editedText": "Your file was left as it is, and tasks keep using it. Compare the two, then use the new version or keep yours.",
+      "editedTextUnapproved": "Your file was left as it is. Compare the two, then use the new version or keep yours, which still needs your approval before tasks can use it.",
+      "yours": "Your version",
+      "useNew": "Use the new version",
+      "useNewNote": "A copy of yours is kept first, and you can undo.",
+      "keepMine": "Keep mine",
+      "keptToast": "Kept your version of {{name}}",
+      "keptNote": "This new version won’t be offered again. A newer one will.",
+      "keepFailed": "Couldn’t keep your version: {{error}}",
       "undoneToast": "Your version of {{name}} is back",
       "undoFailed": "Couldn’t undo: {{error}}"
     }
@@ -3597,6 +3621,7 @@
     "kettuKeepsSignIn": "Kettu keeps the sign-in; agents never see the token.",
     "keysGoToKeychain": "Keys go to the Keychain, never to agents.",
     "optionalTag": "optional",
+    "moreOptions": "More options",
     "placeholderSecret": "Paste your {{label}}",
     "placeholderValue": "Enter your {{label}}",
     "requiredError": "Enter {{label}} to install. {{service}} needs it to reach your account.",

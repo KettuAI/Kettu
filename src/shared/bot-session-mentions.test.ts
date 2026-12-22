@@ -11,6 +11,7 @@ import {
   isSessionMentionRef,
   rebaseSessionMentions,
   referencedSessionMentions,
+  resolveParentSession,
   restoreSessionMentionTokens,
   restoreWithheldSessionMentions,
   serializeSessionMentionsPrompt,
@@ -648,7 +649,15 @@ describe('filterMentionableSessions (regular chats)', () => {
         sessionId: 'child_session',
         title: 'Child session',
         parentId: 'proj_recent',
-        updatedAt: 960,
+        parent: { title: 'Idle in  project', private: false },
+        updatedAt: 450,
+      }),
+      makeCandidate({
+        sessionId: 'bot_child',
+        title: 'Child of private Bot work',
+        parentId: 'proj_bot_work_private',
+        parent: { title: 'Bot private task', private: true },
+        updatedAt: 965,
       }),
       makeCandidate({ sessionId: 'subagent', origin: 'subagent', updatedAt: 970 }),
       makeCandidate({ sessionId: 'bot_main', origin: 'bot_main', updatedAt: 980 }),
@@ -694,7 +703,15 @@ describe('filterMentionableSessions (regular chats)', () => {
       'proj_approval',
       'proj_running',
       'proj_recent',
+      'child_session',
       'proj_bot_work_visible',
+    ])
+    expect(withoutArchived.thisProject.map((r) => r.parentTitle)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      'Idle in project',
+      undefined,
     ])
     // Within other: offline session kept with offline=true (not running), scratch included.
     expect(withoutArchived.other.map((r) => r.sessionId)).toEqual([
@@ -755,6 +772,19 @@ describe('filterMentionableSessions (regular chats)', () => {
     expect(
       isMentionableRegularCandidate(makeCandidate({ origin: 'user', parentId: 'parent_1' })),
     ).toBe(false)
+    const child = (overrides: Partial<BotSessionMentionCandidate>) =>
+      makeCandidate({
+        parentId: 'parent_1',
+        parent: { title: 'Parent', private: false },
+        ...overrides,
+      })
+    expect(isMentionableRegularCandidate(child({}))).toBe(true)
+    expect(isMentionableRegularCandidate(child({}), { excludeSessionId: 'sess_1' })).toBe(false)
+    expect(isMentionableRegularCandidate(child({ archivedAt: 1 }))).toBe(false)
+    expect(isMentionableRegularCandidate(child({ archivedAt: 1 }), { includeArchived: true })).toBe(
+      true,
+    )
+    expect(isMentionableRegularCandidate(child({ origin: 'subagent' }))).toBe(false)
     expect(
       isMentionableRegularCandidate(
         makeCandidate({ origin: 'bot_work', botWorkVisibility: 'project' }),
@@ -781,6 +811,42 @@ describe('filterMentionableSessions (regular chats)', () => {
         botHomeHostId: null,
       }),
     ).toBeNull()
+  })
+})
+
+describe('resolveParentSession', () => {
+  type Known = { title: string; parentId: string | null; origin: 'user' | 'bot_main' | 'bot_work' }
+  const known: Record<string, Known> = {
+    top: { title: 'Top', parentId: null, origin: 'user' },
+    nested: { title: 'Nested', parentId: 'top', origin: 'user' },
+    chat: { title: 'Bot chat', parentId: null, origin: 'bot_main' },
+    shownWork: { title: 'Shown work', parentId: 'chat', origin: 'bot_work' },
+    privateWork: { title: 'Private work', parentId: 'chat', origin: 'bot_work' },
+    underPrivate: { title: 'Under private', parentId: 'privateWork', origin: 'user' },
+    orphan: { title: 'Orphan', parentId: 'gone', origin: 'user' },
+    loop: { title: 'Loop', parentId: 'loop', origin: 'user' },
+  }
+  const parentOf = (parentId: string | null) =>
+    resolveParentSession(
+      { parentId },
+      (id) => known[id],
+      (work) => work.title === 'Shown work',
+    )
+
+  it('keeps sub-sessions of what a Bot holds private, at any depth, out of reach', () => {
+    expect(parentOf(null)).toBeNull()
+    expect(parentOf('top')).toEqual({ title: 'Top', private: false })
+    expect(parentOf('nested')).toEqual({ title: 'Nested', private: false })
+    expect(parentOf('shownWork')).toEqual({ title: 'Shown work', private: false })
+    expect(parentOf('chat')?.private).toBe(true)
+    expect(parentOf('privateWork')?.private).toBe(true)
+    expect(parentOf('underPrivate')?.private).toBe(true)
+  })
+
+  it('counts an ancestor it cannot find as private', () => {
+    expect(parentOf('gone')).toEqual({ title: null, private: true })
+    expect(parentOf('orphan')?.private).toBe(true)
+    expect(parentOf('loop')?.private).toBe(true)
   })
 })
 

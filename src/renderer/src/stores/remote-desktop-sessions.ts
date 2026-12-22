@@ -11,6 +11,7 @@ import {
   REMOTE_DESKTOP_VIDEO_HEADER_BYTES,
   RemoteDesktopKeyTracker,
   RemoteDesktopOpenEventBuffer,
+  remoteDesktopNoticeAfter,
   type RemoteDesktopAgentOperator,
   type RemoteDesktopBinaryViewerHandle,
   type RemoteDesktopBinaryViewerOpenParams,
@@ -551,6 +552,9 @@ function recordPacketStats(entry: ManagedSession, bytes: number, isKey: boolean)
 }
 
 function applyNotice(entry: ManagedSession, code: RemoteDesktopNoticeCode, message: string): void {
+  const shown = entry.snapshot.notice
+  const notice = remoteDesktopNoticeAfter(shown, { code, message })
+  if (notice === shown) return
   const atUs = nowMonotonicUs()
   entry.asleep =
     code === 'display_asleep'
@@ -559,7 +563,7 @@ function applyNotice(entry: ManagedSession, code: RemoteDesktopNoticeCode, messa
           captureUs: entry.captureOffsetUs === null ? null : atUs - entry.captureOffsetUs,
         }
       : null
-  commitSnapshot(entry, { notice: { code, message } })
+  commitSnapshot(entry, { notice })
 }
 
 /**

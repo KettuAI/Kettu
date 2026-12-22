@@ -37,6 +37,20 @@
   cursor: default;
 }
 
+/* A server's name, host or path can be one long word: the messages that repeat it break anywhere. */
+.ss-fix > p,
+.ss-body .k-alert b,
+.ss-form-error b,
+.ss-confirm,
+.ss-field__hint,
+.ss-field__error,
+.ss-field__ok,
+.ss-foot-note,
+.ss-shared__text,
+.ss-paste-list__state {
+  overflow-wrap: anywhere;
+}
+
 /* Server row layout and persistent action tools. */
 .ss-server .ui-sg-row {
   gap: 12px;
@@ -874,7 +888,8 @@
 }
 
 .ss-paste-list__state {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  max-width: 60%;
   color: var(--shell-muted);
 }
 

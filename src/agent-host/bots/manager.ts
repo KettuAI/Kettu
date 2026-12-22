@@ -37,7 +37,11 @@ import {
 } from '@shared/avatar-packs'
 import type { AvatarRig } from '@shared/avatar-rig'
 import { AvatarPackStore } from './avatar-packs'
-import type { HostSyncBotPersonaItem, HostSyncBotPersonaSnapshot } from '@shared/config-sync-bridge'
+import {
+  withLocalAgentChoice,
+  type HostSyncBotPersonaItem,
+  type HostSyncBotPersonaSnapshot,
+} from '@shared/config-sync-bridge'
 import {
   BOT_DESCRIPTION_CHARS,
   BOT_MAX_AUTHORIZED_HOSTS,
@@ -310,6 +314,7 @@ import { t, tEnglish } from '../i18n'
 import { canonicalizePath, pathKey, samePath } from '../paths'
 import { matchServiceTier, offeredServiceTierMeta } from '../started-options'
 import type { LogFn } from '../storage'
+import type { SessionStart } from '../turn-origin'
 import {
   BotChannelError,
   BotChannelManager,
@@ -3544,6 +3549,32 @@ export class BotManager {
   }
 
   /**
+   * What the Bots know of where `sessionId` began: whether it is a channel's chat, the owner's
+   * private one included, or work a channel or webhook opened, and the sessions it came from.
+   */
+  sessionStart(sessionId: string): SessionStart {
+    const own = this.findBotChatBySession(sessionId)
+    let channel = own?.chat.kind === 'channel'
+    const from: string[] = []
+    const answering = own ? this.activeHandoffOfMain(own.bot.id, sessionId) : undefined
+    if (answering) from.push(answering.sourceSessionId)
+    const seen = new Set<string>()
+    let request = this.findRequestBySession(sessionId)
+    // Work whose request is gone no longer tells which chat it came from.
+    if (!request && this.deps.sessions.botRefOf?.(sessionId)?.role === 'work') channel = true
+    while (request && !seen.has(request.id)) {
+      seen.add(request.id)
+      const { kind, sessionId: source, hostId } = request.source
+      if (kind === 'channel' || kind === 'webhook' || hostId) channel = true
+      else if (source) from.push(source)
+      const serving = this.handoffServing(request.id)
+      if (serving) from.push(serving.sourceSessionId)
+      request = request.parentRequestId ? this.requests.get(request.parentRequestId) : undefined
+    }
+    return { channel, from }
+  }
+
+  /**
    * Where the work `sessionId` runs began and the Bots it passed through, for whether it may be
    * handed to another Bot: work from outside never may, and none of the Bots on its chain may be
    * handed it again. `botId` is the Bot the session belongs to; null for the user's own sessions.
@@ -6454,7 +6485,11 @@ export class BotManager {
             rawAvatar && rawAvatar.kind !== 'image' && normalizedAvatar
               ? safeAvatar
               : latest.avatar,
-          agentId: item.agentId,
+          agentId: withLocalAgentChoice(
+            item.agentId,
+            latest.agentId,
+            this.deps.settings().addedAgents,
+          ),
           model: typeof item.model === 'string' && item.model.length > 0 ? item.model : null,
           effort: typeof item.effort === 'string' && item.effort.length > 0 ? item.effort : null,
           limits,

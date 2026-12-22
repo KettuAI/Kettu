@@ -1,7 +1,7 @@
 // What a session's running turn is doing now, read from its latest entries: the thread's
 // nine dots act it out, and the agent host carries it in the session's summary.
 
-import type { Patch, ThreadState, ToolEntry, ToolKind } from './thread'
+import type { Patch, ThreadState, ToolEntry, ToolKind, TurnWaitState } from './thread'
 
 /**
  * What the agent is doing now in its running turn. For a tool call's work, `count` is how many
@@ -126,6 +126,62 @@ export function turnPhase(state: ThreadState | null | undefined): TurnPhase {
   }
   if (running.length > 0) return WORKING
   return waitingModel ?? WORKING
+}
+
+/** What a `waiting_model` phase says, on every surface that names it. */
+export type ModelWaitKind = 'waiting' | 'preparing' | 'retrying'
+
+/**
+ * Whether the quiet turn retries, prepares its next step after a thought or reply, or still waits
+ * for the first output of a response.
+ */
+export function modelWaitKind(wait: TurnWaitState | null | undefined): ModelWaitKind {
+  if (wait?.attempt !== undefined) return 'retrying'
+  return wait?.responded ? 'preparing' : 'waiting'
+}
+
+/** A step of the model's response: a thought or text it wrote, or work that a new response follows. */
+export type ResponseStep = 'output' | 'work'
+
+// Entries whose changes say nothing of where the response stands.
+const ASIDE = new Set(['notice', 'git', 'turn_end'])
+
+/**
+ * The latest step `patches` carry, given the thread after them: `output` for a thought, which some
+ * agents keep empty, or reply text, `work` for a tool call or anything else in the turn, null when
+ * neither moved.
+ */
+export function latestResponseStep(
+  thread: Pick<ThreadState, 'byId'>,
+  patches: readonly Patch[],
+): ResponseStep | null {
+  for (let i = patches.length - 1; i >= 0; i--) {
+    const patch = patches[i]!
+    if (patch.op === 'entry.appendOutput') return 'work'
+    let text: string | undefined
+    let id: string
+    if (patch.op === 'entry.add') {
+      id = patch.entry.id
+      if (patch.entry.kind === 'thought') return 'output'
+      text = patch.entry.kind === 'agent' ? patch.entry.markdown : undefined
+    } else if (patch.op === 'entry.appendText') {
+      id = patch.id
+      text = patch.text
+    } else if (patch.op === 'entry.update') {
+      id = patch.id
+      text =
+        'markdown' in patch.changes && typeof patch.changes.markdown === 'string'
+          ? patch.changes.markdown
+          : undefined
+    } else {
+      continue
+    }
+    const kind = patch.op === 'entry.add' ? patch.entry.kind : thread.byId[id]?.kind
+    if (kind === undefined || ASIDE.has(kind)) continue
+    if (kind !== 'agent' && kind !== 'thought') return 'work'
+    if (text) return 'output'
+  }
+  return null
 }
 
 /**

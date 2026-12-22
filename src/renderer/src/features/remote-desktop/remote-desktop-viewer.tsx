@@ -36,6 +36,7 @@ import {
   type RemoteDesktopCursorShape,
   type RemoteDesktopModifier,
   type RemoteDesktopMouseButton,
+  type RemoteDesktopNoticeCode,
   type RemoteDesktopQuality,
   type RemoteDesktopRouteKind,
   type RemoteDesktopSize,
@@ -89,6 +90,13 @@ export interface RemoteDesktopViewerProps {
 }
 
 const THUMBNAIL_MAX_WIDTH = 480
+
+/** Why the host's screen saver keeps the picture away. */
+const SCREEN_SAVER_COPY = {
+  screen_saver_view_only: 'viewer.screenSaver.viewOnly',
+  screen_saver_protected: 'viewer.screenSaver.protected',
+  screen_saver_active: 'viewer.screenSaver.active',
+} as const satisfies Partial<Record<RemoteDesktopNoticeCode, string>>
 
 function supportsWebCodecs(): boolean {
   return typeof VideoDecoder === 'function' && typeof EncodedVideoChunk === 'function'
@@ -308,6 +316,10 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
   const notice = session?.notice ?? null
   const noActiveDisplay = phase === 'live' && notice?.code === 'no_active_display'
   const displayAsleep = phase === 'live' && notice?.code === 'display_asleep'
+  const screenSaver =
+    phase === 'live' && notice && notice.code in SCREEN_SAVER_COPY
+      ? SCREEN_SAVER_COPY[notice.code as keyof typeof SCREEN_SAVER_COPY]
+      : null
   const wakesOnInput = displayAsleep && mode === 'control'
   const closedReason = session?.closedReason ?? null
   const viewerError = session?.viewerError ?? null
@@ -1188,7 +1200,11 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
         {(phase === 'connecting' ||
           phase === 'p2p' ||
           phase === 'reconnecting-p2p' ||
-          (phase === 'live' && !hasFirstFrame && !noActiveDisplay && !displayAsleep)) && (
+          (phase === 'live' &&
+            !hasFirstFrame &&
+            !noActiveDisplay &&
+            !displayAsleep &&
+            !screenSaver)) && (
           <div className="k-rd-overlay" role="status" aria-live="polite">
             <div className="k-rd-empty">
               <LoadingDots decorative className="size-4 text-(--accent)" />
@@ -1217,6 +1233,18 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
               </span>
               <h2>{t('viewer.displayAsleep.title')}</h2>
               {wakesOnInput && <p>{t('viewer.displayAsleep.wakeHint')}</p>}
+            </div>
+          </div>
+        )}
+
+        {screenSaver && (
+          <div className="k-rd-overlay" role="status">
+            <div className="k-rd-empty">
+              <span className="k-rd-empty__icon" aria-hidden>
+                <Icon icon={ComputerIcon} size={18} />
+              </span>
+              <h2>{t('viewer.screenSaver.title')}</h2>
+              <p>{t(screenSaver)}</p>
             </div>
           </div>
         )}

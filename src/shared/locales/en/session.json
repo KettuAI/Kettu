@@ -1888,6 +1888,8 @@
       "working": "Working"
     },
     "modelWait": {
+      "preparing": "Preparing the next step",
+      "silentFor": "no new output for <time/>",
       "retrying": "Waiting for model response · retry {{attempt}}",
       "retryingOf": "Waiting for model response · retry {{attempt}}/{{max}}",
       "waitedPrefix": "idle ",
@@ -2097,6 +2099,11 @@
     "openImageMore_one": "Open image {{name}} and {{count}} more",
     "openImageMore_other": "Open image {{name}} and {{count}} more",
     "moreBadge": "+{{count}}",
+    "addToComposer": "Add to composer",
+    "addFailed": "Couldn't add the image. {{message}}",
+    "pictureGone": "Its file is no longer there.",
+    "pictureUnread": "Its file couldn't be read.",
+    "noComposer": "This session can't take an image right now.",
     "pixels": "{{width}} × {{height}}",
     "retryFile": "Retry {{name}}",
     "notFound": "Not found at {{path}}.",
@@ -3424,7 +3431,15 @@
       "settledAbortedCanary": "Aborted rollout after canary",
       "settledDenied": "SSH command cancelled",
       "settledTimeout": "SSH command approval timed out",
-      "settledCancelled": "SSH command interrupted"
+      "settledCancelled": "SSH command interrupted",
+      "rowOk_one": "Succeeded on {{count}} server",
+      "rowOk_other": "Succeeded on {{count}} servers",
+      "rowPartial": "{{succeeded}} succeeded, {{failed}} failed",
+      "rowSkipped": "{{succeeded}} succeeded, {{failed}} failed, {{skipped}} skipped",
+      "ran_one": "Ran {{count}} SSH command on {{servers}}",
+      "ran_other": "Ran {{count}} SSH commands on {{servers}}",
+      "servers_one": "{{count}} server",
+      "servers_other": "{{count}} servers"
     },
     "canary": {
       "cardLabel": "SSH canary verification",

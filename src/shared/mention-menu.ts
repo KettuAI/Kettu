@@ -17,6 +17,8 @@ export interface MentionMenuLayoutInput {
   fileBrowseMode: boolean
   /** True when the user opened the dedicated "Reference sessions" browse view. */
   sessionBrowseMode?: boolean
+  /** True when the user opened the dedicated "Reference artifacts" browse view. */
+  artifactBrowseMode?: boolean
   /** Number of matching Bot rows in the top section. */
   botCount: number
   /** Number of matching delegatable Agent rows in the top section. */
@@ -35,6 +37,10 @@ export interface MentionMenuLayoutInput {
   hasBrowseFilesEntry: boolean
   /** Number of workspace file/folder rows currently shown. */
   fileCount: number
+  /** True when the "Reference artifacts" entry or overflow row is displayed. */
+  hasBrowseArtifactsEntry?: boolean
+  /** Number of matching artifact rows. */
+  artifactCount?: number
   /** Number of matching browser tab rows. */
   browserTabCount: number
   /** True when at least one plugin mention group or searching/error note is shown. */
@@ -44,7 +50,7 @@ export interface MentionMenuLayoutInput {
 export interface MentionMenuLayout {
   /** Whether the upper delegation / Bot / project-session zone is shown. */
   showTopZone: boolean
-  /** Whether the lower workspace resource zone ("Reference files", browser tabs, plugins) is shown. */
+  /** Whether the lower workspace resource zone (files, artifacts, browser tabs, plugins) is shown. */
   showBottomZone: boolean
   /** Whether a clear visual divider separates the upper and lower zones. */
   showDivider: boolean
@@ -66,6 +72,18 @@ export interface MentionMenuLayout {
  * resources sit below it without duplicate or orphaned dividers.
  */
 export function resolveMentionMenuLayout(input: MentionMenuLayoutInput): MentionMenuLayout {
+  if (input.artifactBrowseMode) {
+    return {
+      showTopZone: false,
+      showBottomZone: true,
+      showDivider: false,
+      showReferenceFilesHeading: false,
+      showBotsGroup: false,
+      showAgentsGroup: false,
+      showModelAssignGroup: false,
+      showSessionsGroup: false,
+    }
+  }
   if (input.sessionBrowseMode) {
     return {
       showTopZone: true,
@@ -100,7 +118,12 @@ export function resolveMentionMenuLayout(input: MentionMenuLayoutInput): Mention
   const showTopZone = showSessionsGroup || showBotsGroup || showModelAssignGroup || showAgentsGroup
 
   const hasFileSection = input.hasBrowseFilesEntry || input.fileCount > 0
-  const showBottomZone = hasFileSection || input.browserTabCount > 0 || input.pluginVisible
+  const showBottomZone =
+    hasFileSection ||
+    Boolean(input.hasBrowseArtifactsEntry) ||
+    (input.artifactCount ?? 0) > 0 ||
+    input.browserTabCount > 0 ||
+    input.pluginVisible
   const showDivider = showTopZone && showBottomZone
 
   return {
@@ -209,6 +232,7 @@ export type MentionArrowAction =
   | 'none'
   | 'enter_browse_files'
   | 'enter_browse_sessions'
+  | 'enter_browse_artifacts'
   | 'enter_folder'
   | 'navigate_up'
   | 'open_model_picker'
@@ -402,9 +426,11 @@ export function resolveMentionArrowNavigation(input: {
   query: string
   fileBrowseMode: boolean
   sessionBrowseMode?: boolean
+  artifactBrowseMode?: boolean
   hasBrowseFolder: boolean
   activeIsBrowseFiles: boolean
   activeIsBrowseSessions?: boolean
+  activeIsBrowseArtifacts?: boolean
   activeIsFolder: boolean
   activeIsModelAssign?: boolean
 }): MentionArrowAction {
@@ -415,6 +441,7 @@ export function resolveMentionArrowNavigation(input: {
   if (input.key === 'ArrowRight') {
     if (input.activeIsModelAssign) return 'open_model_picker'
     if (input.activeIsBrowseSessions) return 'enter_browse_sessions'
+    if (input.activeIsBrowseArtifacts) return 'enter_browse_artifacts'
     if (input.activeIsFolder) return 'enter_folder'
     if (input.activeIsBrowseFiles) return 'enter_browse_files'
     return 'none'
@@ -423,7 +450,10 @@ export function resolveMentionArrowNavigation(input: {
   // `ArrowLeft` only navigates up when there is no active filter query to move the caret through.
   if (
     input.query === '' &&
-    (input.fileBrowseMode || input.sessionBrowseMode || input.hasBrowseFolder)
+    (input.fileBrowseMode ||
+      input.sessionBrowseMode ||
+      input.artifactBrowseMode ||
+      input.hasBrowseFolder)
   ) {
     return 'navigate_up'
   }

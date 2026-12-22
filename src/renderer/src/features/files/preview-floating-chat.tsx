@@ -25,6 +25,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { UserContent } from '@shared/thread'
+import { modelWaitKind } from '@shared/turn-phase'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { eventOriginTarget } from '@renderer/lib/affect-popover'
 import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
@@ -117,6 +118,12 @@ function hasBlockingInnerOverlay(target: EventTarget | null): boolean {
   return candidates.some((el) => !el.closest('[inert]') && isElementVisible(el))
 }
 
+/** The reply's latest line, on its own so a streamed frame re-renders this text and not the chat. */
+function LiveLine({ sessionId, fallback }: { sessionId: string; fallback: string }) {
+  const line = useThreadsStore((s) => latestAgentSummary(s.replicas[sessionId]?.state))
+  return line ?? fallback
+}
+
 export interface PreviewFloatingChatProps {
   panel: string
   sessionId: string
@@ -139,7 +146,12 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
   const focusTick = usePreviewChatStore((s) => s.focusTickBySession[sessionId] ?? 0)
 
   const summary = useSessionsStore((s) => s.byId[sessionId])
-  const threadState = useThreadsStore((s) => s.replicas[sessionId]?.state ?? null)
+  const loaded = useThreadsStore((s) => Boolean(s.replicas[sessionId]?.state))
+  const sessionView = useThreadsStore((s) => s.replicas[sessionId]?.state?.session ?? null)
+  // The thread changes on every streamed frame, so only the open panel follows all of it.
+  const threadState = useThreadsStore((s) =>
+    mode === 'expanded' ? (s.replicas[sessionId]?.state ?? null) : null,
+  )
   const phaseInfo = useThreadsStore(useShallow((s) => replicaTurnPhase(s.replicas[sessionId])))
   const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
   const availability = useNoteSendAvailability(sessionId)
@@ -159,7 +171,6 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
   const prevItemCountRef = useRef(0)
 
   const hostId = summary ? hostOfSession(summary) : null
-  const sessionView = threadState?.session ?? null
   const status = sessionView?.status ?? summary?.status ?? 'ready'
   const waitingBackground =
     status === 'running' &&
@@ -177,23 +188,22 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
   const lastFeedItem = feedItems[feedItems.length - 1]
   const lastAgentLength = lastFeedItem?.kind === 'agent' ? lastFeedItem.markdown.length : 0
 
-  const phaseLabel = t(`session:thread.phase.${phaseInfo.phase}`, { count: phaseInfo.count })
+  const phaseLabel =
+    phaseInfo.phase === 'waiting_model' && modelWaitKind(sessionView?.modelWait) === 'preparing'
+      ? t('session:thread.modelWait.preparing')
+      : t(`session:thread.phase.${phaseInfo.phase}`, { count: phaseInfo.count })
   const dotPhase: RunningPhase =
     phaseInfo.phase === 'approval' ||
     phaseInfo.phase === 'question' ||
     phaseInfo.phase === 'waiting_background'
       ? 'working'
       : phaseInfo.phase
-  const liveSummary = useMemo(() => {
-    if (!running) return null
-    return latestAgentSummary(threadState) ?? phaseLabel
-  }, [running, threadState, phaseLabel])
 
   // Ensure the session thread replica is loaded and stays frame-eligible while visible.
   useLiveSessionViewer(mode !== 'hidden' ? sessionId : null)
   useEffect(() => {
-    if (!threadState) void focusSession(sessionId)
-  }, [sessionId, threadState])
+    if (!loaded) void focusSession(sessionId)
+  }, [sessionId, loaded])
 
   // Auto-focus the floating chat textarea when requested (e.g. Ask Agent or Quote to chat).
   useEffect(() => {
@@ -442,7 +452,11 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
           <div className="kfc-capsule__status" data-preview-chat-status="">
             {running ? <TurnDots phase={dotPhase} /> : <BackgroundDots />}
             <span className="kfc-capsule__summary">
-              {liveSummary ?? t('session:thread.phase.waiting_background')}
+              {running ? (
+                <LiveLine sessionId={sessionId} fallback={phaseLabel} />
+              ) : (
+                t('session:thread.phase.waiting_background')
+              )}
             </span>
             <button
               type="button"

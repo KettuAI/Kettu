@@ -35,17 +35,26 @@ import {
 import { errorCode, errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { invalidateFilePreviewCache } from '@renderer/features/files/file-hover-cache'
-import { invalidateMediaForSession } from '@renderer/features/session/media/grants'
+import {
+  expireForbiddenMedia,
+  invalidateMediaForSession,
+  invalidateMediaPaths,
+  markSessionMediaStale,
+  recheckStaleMedia,
+} from '@renderer/features/session/media/grants'
+import { toolFileChange } from '@renderer/features/session/media/tool-changes'
 import { forgetOutline, invalidateOutlines } from '@renderer/features/session/outline/outline-cache'
 import { forgetReadingPosition } from '@renderer/features/session/reading-position'
 import { shareSignatureSlot } from '@renderer/features/session/thread-items'
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
+import { sessionFolder } from '@renderer/lib/session-folder'
 import {
   flushFrame,
   registerThreadFrameFlush,
   scheduleFrameFlush,
   type ThreadFlushMode,
 } from './frame-batch'
+import { useSessionsStore } from './sessions'
 import { translateFinishedThought, useThoughtTranslationsStore } from './thought-translations'
 import { clearSessionContext } from './usage'
 
@@ -104,6 +113,8 @@ export interface Replica {
    * interleaved by a `plan` update, so the UI smoothly yields the turn mark to `TurnStatus`.
    */
   writingStalled: boolean
+  /** Milliseconds to add to the host's times to read them on this computer's clock. */
+  clockOffset?: number
 }
 
 const EMPTY: Omit<Replica, 'status'> = {
@@ -455,6 +466,16 @@ function firstSeq(batch: PatchBatch): number {
   return batch.from ?? batch.seq
 }
 
+// A smaller gap is the request's own delay or ordinary drift; correcting for it would only make the
+// turn's clocks step each time a session is opened.
+const CLOCK_SKEW_MS = 2000
+
+function clockOffsetOf(snapshot: SessionSnapshot): number {
+  if (snapshot.hostNow === undefined) return 0
+  const offset = Date.now() - snapshot.hostNow
+  return Math.abs(offset) < CLOCK_SKEW_MS ? 0 : offset
+}
+
 function receiveSnapshot(
   sessionId: string,
   snapshot: SessionSnapshot,
@@ -527,7 +548,13 @@ function receiveSnapshot(
     gap,
     plan: snapshot.plan,
     writingStalled,
+    clockOffset: clockOffsetOf(snapshot),
   })
+  // The snapshot does not say which tools finished since this window last followed the thread.
+  if (previous?.state ? seq > previous.seq : isTurnRunning(state.session)) {
+    markSessionMediaStale(sessionId, mediaFolders(sessionId, state))
+    if (!isTurnRunning(state.session)) recheckStaleMedia()
+  }
   scheduleWritingStallCheck(now)
   if (overflowed) {
     queueMicrotask(() => {
@@ -748,13 +775,7 @@ function flush(mode: ThreadFlushMode = 'all'): void {
         gap: nextGap,
         writingStalled,
       }
-      if (mayHaveMutatedMedia(prevState, state, batch.patches)) {
-        invalidateMediaForSession(batch.sessionId)
-        invalidateFilePreviewCache({
-          sessionId: batch.sessionId,
-          projectPath: state.session.projectPath,
-        })
-      }
+      noteMediaChanges(batch.sessionId, prevState, state, batch.patches)
     } catch (error) {
       if (!(error instanceof UnknownEntryError)) console.error(error)
       refetch.add(batch.sessionId)
@@ -787,36 +808,68 @@ function flush(mode: ThreadFlushMode = 'all'): void {
 
 registerThreadFrameFlush(flush)
 
-function mayHaveMutatedMedia(
+/** Whether the agent is at work, so what its tools changed is checked once its turn ends. */
+function isTurnRunning({ status, waitingBackground }: ThreadState['session']): boolean {
+  return status === 'awaiting_permission' || (status === 'running' && !waitingBackground)
+}
+
+/** The folders a session's media is asked for by: its worktree's, and its project's. */
+function mediaFolders(sessionId: string, state: ThreadState): string[] {
+  const summary = useSessionsStore.getState().byId[sessionId]
+  const { projectPath } = state.session
+  const folder = summary ? sessionFolder(summary) : projectPath
+  return folder === projectPath ? [folder] : [folder, projectPath]
+}
+
+/** Checks again only the media that the batch's finished tools and background work may have changed. */
+function noteMediaChanges(
+  sessionId: string,
   prevState: ThreadState,
   state: ThreadState,
   patches: readonly Patch[],
-): boolean {
+): void {
+  const seen = new Set<string>()
+  let named = false
+  let wrote = false
+  const folders = mediaFolders(sessionId, state)
   for (const patch of patches) {
-    if (patch.op === 'thread.reset') return true
-    if (patch.op === 'entry.add') {
-      if (patch.entry.kind === 'agent') return true
-      if (
-        patch.entry.kind === 'tool' &&
-        (patch.entry.status === 'completed' || patch.entry.status === 'failed')
-      ) {
-        return true
+    if (patch.op === 'thread.reset') {
+      invalidateMediaForSession(sessionId)
+      wrote = true
+    } else if (patch.op === 'entry.appendText') {
+      named ||= state.byId[patch.id]?.kind === 'agent'
+    } else if (patch.op === 'session.update') {
+      const running = new Set(
+        patch.changes.background?.filter((task) => task.status === 'running').map(({ id }) => id),
+      )
+      const ended =
+        'background' in patch.changes &&
+        prevState.session.background?.some(
+          (task) => task.status === 'running' && !running.has(task.id),
+        )
+      if (ended) {
+        markSessionMediaStale(sessionId, folders)
+        wrote = true
       }
-      continue
-    }
-    if (patch.op === 'entry.update') {
-      const before = prevState.byId[patch.id]
-      const after = state.byId[patch.id]
-      if (
-        after?.kind === 'tool' &&
-        (after.status === 'completed' || after.status === 'failed') &&
-        (before?.kind !== 'tool' || before.status !== after.status)
-      ) {
-        return true
-      }
+    } else if (patch.op === 'entry.add' || patch.op === 'entry.update') {
+      const id = patch.op === 'entry.add' ? patch.entry.id : patch.id
+      const after = state.byId[id]
+      if (after?.kind === 'agent' || after?.kind === 'user') named = true
+      if (after?.kind !== 'tool' || seen.has(id)) continue
+      seen.add(id)
+      if (after.status === 'pending' || after.status === 'in_progress') continue
+      const before = prevState.byId[id]
+      if (before?.kind === 'tool' && before.status === after.status) continue
+      const change = toolFileChange(after)
+      if (change.kind === 'none') continue
+      wrote = true
+      if (change.kind === 'paths') invalidateMediaPaths(change.paths, folders[0]!)
+      else markSessionMediaStale(sessionId, folders, change.text)
     }
   }
-  return false
+  if (named) expireForbiddenMedia(sessionId)
+  if (wrote) invalidateFilePreviewCache({ sessionId, projectPath: state.session.projectPath })
+  if (!isTurnRunning(state.session)) recheckStaleMedia()
 }
 
 /** 判断后台批次是否包含需要立即感知的状态跃迁或待用户交互请求。 */
@@ -1694,6 +1747,28 @@ export function forgetSession(sessionId: string): void {
     delete replicas[sessionId]
     return { replicas }
   })
+}
+
+/**
+ * Catches a session up with its host: the host sends the patches it holds back before it answers,
+ * so they are applied here without waiting for a frame. False when the host did not answer, which
+ * leaves the replica as it was.
+ */
+export async function catchUpSession(sessionId: string): Promise<boolean> {
+  const gen = replicaGens.get(sessionId)
+  if (gen === undefined) return false
+  let seq: number
+  try {
+    seq = (await host('sessions.snapshot', { sessionId })).seq
+  } catch {
+    return false
+  }
+  if (!isCurrentReplicaGen(sessionId, gen)) return false
+  flush()
+  const replica = useThreadsStore.getState().replicas[sessionId]
+  if (!replica?.state) return false
+  if (replica.seq < seq) await fetchSnapshot(sessionId, 'sessions.snapshot', true)
+  return true
 }
 
 /** Retries opening a session whose snapshot failed. */

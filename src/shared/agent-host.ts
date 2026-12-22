@@ -896,6 +896,19 @@ export interface AgentCli {
   // A newer version found by the last check, even when Kettu cannot run an update command for how
   // the program was installed; null when current or unchecked, absent on older hosts.
   newerVersion?: string | null
+  // Why no command updates it, beside `newerVersion`; absent on older hosts.
+  manual?: AgentCliManual
+}
+
+/**
+ * Why Kettu runs no update for the user's own program: a manager it has no command for installed
+ * it (`manager` names it), npm or pnpm installed it outside a global folder, as into a project, a
+ * desktop app brings it, a launcher of the user's starts it, its route has no update command, or
+ * how it was installed cannot be told.
+ */
+export interface AgentCliManual {
+  reason: 'manager' | 'not-global' | 'app' | 'launcher' | 'unsupported' | 'unknown'
+  manager?: string
 }
 
 export interface InstalledCli {
@@ -1193,6 +1206,9 @@ export interface AgentStatus {
   // its place; null when none did, and absent on older hosts.
   failedVersion?: { version: string; reason: string; runs: string | null } | null
   updateSkipped: boolean // the user dismissed this update in the sidebar's notice
+  // The host does not look for newer versions by itself: only the agent's own page shows an update,
+  // one the user checked for by hand. Absent while it does, and on older hosts.
+  updateChecksOff?: true
   task: AgentTask | null
   installMethods: AgentInstallMethod[] // a binary agent's ways to install; empty for the others
   cli: AgentCli | null // the user's own program a harness runs; null for the others
@@ -1673,6 +1689,12 @@ export const REMOVED_WHILE_STARTING = 'removed_while_starting'
  * the one that did, null for a host's window.
  */
 export const ALREADY_ANSWERED = 'already_answered'
+
+/**
+ * The `reason` in the `data` of the `not_found` a queued message's requests fail with when it was
+ * sent or taken out already; hosts before it answer with a bare `not_found`.
+ */
+export const NOT_QUEUED = 'not_queued'
 
 /** A message the host kept to give back, to a session's composer or New session's (null). */
 export interface ReturnedMessage {
@@ -2810,6 +2832,12 @@ export interface HostContract {
     params: { path: string; settings: ProjectWorktreeSettings }
     result: void
   }
+  // Changes only the settings `changes` names, on top of what the host has now, and answers them
+  // all. A host from before it takes only the whole of them, through `projects.setWorktreeSettings`.
+  'projects.updateWorktreeSettings': {
+    params: { path: string; changes: Partial<ProjectWorktreeSettings> }
+    result: ProjectWorktreeSettings
+  }
   // Read-only overview of project-declared MCP servers (`.mcp.json`, etc.) and folder consent status.
   'projects.mcp': { params: { path: string }; result: ProjectMcpOverview }
   // The entries of a folder on the host that start as `path`'s last part does, for a path being
@@ -3418,6 +3446,12 @@ export interface HostContract {
     params: { workflowId: string; hash: string }
     result: ApprovedWorkflowEntry<WireWorkflowEntry>
   }
+  // Keeps the user's own file over the waiting version of that hash, which is not offered again. An
+  // older host has no such method and leaves `keepable` off its waiting versions.
+  'workflows.keepMine': {
+    params: { workflowId: string; hash: string }
+    result: WireWorkflowEntry
+  }
   // Puts back the user's file an approval replaced, its approval and the waiting version with it.
   'workflows.undoApprove': {
     params: { workflowId: string; copyId: string }
@@ -3919,7 +3953,7 @@ export interface HostContract {
   }
   // 统一跨机调度 RPC：返回本机可用 Agent、选项缓存与角色列表。
   'sessions.toolCatalog': {
-    params: { agentId?: AgentId }
+    params: { agentId?: AgentId; limits?: true }
     result: RemoteAgentCatalog
   }
   // 统一跨机调度 RPC：返回单会话摘要、最新完整回复、权限模式与模型选项。
@@ -4171,7 +4205,8 @@ export interface HostContract {
   }
   'git.createPullRequest': {
     params: { projectPath: string; title: string; body: string; base: string; draft: boolean }
-    result: PullRequest
+    /** `existing` when the branch already had this one open, so none was created. */
+    result: PullRequest & { existing?: boolean }
   }
   'git.commit': { params: { projectPath: string; oid: string }; result: CommitDetails }
   'git.changes': { params: { projectPath: string }; result: ChangedFile[] }
@@ -4305,7 +4340,9 @@ export interface HostContract {
   'attachments.remove': { params: { id: string }; result: void }
   // The ids of these the host still holds, for the drafts that name them; each is kept from now.
   'attachments.held': { params: { ids: string[] }; result: string[] }
-  'files.list': { params: { projectPath: string }; result: FileList }
+  // `known` is the digest of the list the caller holds: while it is still right the answer says so
+  // and leaves the list out, which is megabytes in a large project.
+  'files.list': { params: { projectPath: string; known?: string }; result: FileList }
   // Keeps the connection told, with `files.changed`, when the project's folder changes on disk,
   // until `files.unwatch`.
   'files.watch': { params: { projectPath: string }; result: void }
@@ -5313,6 +5350,7 @@ export const HOST_METHODS = [
   'projects.noProject',
   'projects.worktreeSettings',
   'projects.setWorktreeSettings',
+  'projects.updateWorktreeSettings',
   'projects.mcp',
   'paths.complete',
   'paths.drives',
@@ -5561,6 +5599,7 @@ export const HOST_METHODS = [
   'workflows.cancelPlan',
   'workflows.update',
   'workflows.approve',
+  'workflows.keepMine',
   'workflows.undoApprove',
   'workflows.remove',
   'workflows.pin',

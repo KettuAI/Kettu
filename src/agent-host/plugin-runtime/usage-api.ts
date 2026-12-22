@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto'
 import type { PlanLimit } from '@shared/agent-host'
 import { isAgentId, sortAgentIds, type AgentId } from '@shared/agents'
+import type { AgentLimitWindow, AgentLimitWindows } from '@shared/host-dispatch'
 import type { CachedAgentUsageSnapshot } from '../agents'
 import type { PluginApiCall } from './call'
 
@@ -160,6 +161,28 @@ function sanitizeWindow(limit: PlanLimit): PluginUsageLimitWindow {
     extraUsage: limit.extraUsage === true,
     models: models.length > 0 ? models : null,
   }
+}
+
+/** What `list_agents` tells of the cached windows: nothing of the account, plan or sign-in. */
+export function agentLimitWindows(
+  snapshots: readonly CachedAgentUsageSnapshot[],
+): AgentLimitWindows {
+  const out: AgentLimitWindows = {}
+  for (const { agentId, limits } of snapshots) {
+    if (limits.length === 0) continue
+    out[agentId] = limits.map((limit): AgentLimitWindow => {
+      const { label, remainingPercent, resetsAt, updatedAt, state, extraUsage } =
+        sanitizeWindow(limit)
+      return {
+        window: label,
+        // An agent may only say that a window is used up, without a percentage.
+        remainingPercent: remainingPercent ?? (state === 'reached' && !extraUsage ? 0 : null),
+        resetsAt,
+        readAt: updatedAt,
+      }
+    })
+  }
+  return out
 }
 
 function deriveAccountStatus(

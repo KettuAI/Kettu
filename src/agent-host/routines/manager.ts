@@ -7,7 +7,7 @@ import type { PlanLimit, RoutineList, SessionSummary } from '@shared/agent-host'
 import { decodeProviderModelChoice, moveProviderRefs } from '@shared/agent-providers'
 import { isAgentId } from '@shared/agents'
 import type { BotGrantLevel, BotSessionRef } from '@shared/bots'
-import type { HostSyncRoutineItem } from '@shared/config-sync-bridge'
+import { withLocalAgentChoice, type HostSyncRoutineItem } from '@shared/config-sync-bridge'
 import { markdownFirstLine } from '@shared/markdown-line'
 import { isWorkflowPermissionMode, type WorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
@@ -104,6 +104,8 @@ export interface RoutineAgents {
   name(agentId: AgentId): string
   /** Whether the agent's official/native source is disabled (bypassing official plan limits). */
   isOfficialDisabled?(agentId: AgentId): boolean
+  /** The agents the user added on this computer; none when omitted. */
+  added?(): readonly { id: AgentId }[]
 }
 
 export interface RoutineBotBridge {
@@ -441,7 +443,11 @@ export class RoutinesManager {
         ...existing,
         name: routineName(item.name ?? '', item.prompt),
         prompt: item.prompt,
-        agentId: item.agentId,
+        agentId: withLocalAgentChoice(
+          item.agentId,
+          existing.agentId,
+          this.deps.agents.added?.() ?? [],
+        ),
         // 本机已绑定项目时保持原路径，仅在未绑定且找到同名项目时自动补全
         projectPath: existing.projectPath ?? matchedProjectPath,
         options: cleanOptions,

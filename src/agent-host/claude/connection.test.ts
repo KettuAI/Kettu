@@ -484,6 +484,87 @@ describe('the Claude Agent SDK driver', () => {
     expect(off.sdk.last.options.env).not.toHaveProperty('CLAUDE_CODE_ARTIFACT')
   })
 
+  it('leaves CLAUDE_CODE_ENTRYPOINT unset for custom third-party endpoints and cloud backends while keeping kettu for official Anthropic', async () => {
+    // Process env custom ANTHROPIC_BASE_URL strips inherited kettu/CLI labels so SDK sends native sdk-ts.
+    const fromEnv = await setup({
+      ANTHROPIC_BASE_URL: 'https://relay.example.com',
+      CLAUDE_CODE_ENTRYPOINT: 'kettu',
+    })
+    await fromEnv.connection.newSession('/repo', {})
+    expect(fromEnv.sdk.last.options.env?.CLAUDE_CODE_ENTRYPOINT).toBeUndefined()
+    expect(fromEnv.sdk.last.options.env?.CLAUDE_CODE_ARTIFACT).toBeUndefined()
+
+    // User settings.json custom ANTHROPIC_BASE_URL applies to both visible and hidden sessions.
+    const fromSettings = await setup()
+    fromSettings.sdk.settings = { env: { ANTHROPIC_BASE_URL: 'https://relay.example.com/v1' } }
+    await fromSettings.connection.newSession('/repo', {})
+    expect(fromSettings.sdk.last.options.env?.CLAUDE_CODE_ENTRYPOINT).toBeUndefined()
+    await fromSettings.connection.newSession('/repo', { hidden: 'titles' })
+    expect(fromSettings.sdk.last.options.env?.CLAUDE_CODE_ENTRYPOINT).toBeUndefined()
+
+    // Official subscription isolation clearing a native custom base URL restores the kettu label.
+    await fromSettings.connection.newSession('/repo', { officialProviderIsolation: true })
+    expect(fromSettings.sdk.last.options.env).toMatchObject({
+      CLAUDE_CODE_ENTRYPOINT: 'kettu',
+      CLAUDE_CODE_ARTIFACT: '0',
+    })
+
+    // Kettu Model Provider targeting a third-party gateway leaves entrypoint unset; official Anthropic keeps kettu.
+    const fromProvider = await setup()
+    const relayEnv = {
+      ANTHROPIC_BASE_URL: 'https://relay.example.com',
+      ANTHROPIC_AUTH_TOKEN: 'tok',
+      ANTHROPIC_API_KEY: '',
+    }
+    await fromProvider.connection.newSession('/repo', {
+      providerLaunch: { env: relayEnv, claudeFlagEnv: relayEnv },
+    })
+    expect(fromProvider.sdk.last.options.env?.CLAUDE_CODE_ENTRYPOINT).toBeUndefined()
+
+    const officialEnv = {
+      ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
+      ANTHROPIC_API_KEY: 'sk-ant-test',
+      ANTHROPIC_AUTH_TOKEN: '',
+    }
+    await fromProvider.connection.newSession('/repo', {
+      providerLaunch: { env: officialEnv, claudeFlagEnv: officialEnv },
+    })
+    expect(fromProvider.sdk.last.options.env).toMatchObject({
+      CLAUDE_CODE_ENTRYPOINT: 'kettu',
+      CLAUDE_CODE_ARTIFACT: '0',
+    })
+
+    // Non-Anthropic cloud backends (e.g. Bedrock) also keep the SDK's native entrypoint.
+    const fromBedrock = await setup({ CLAUDE_CODE_USE_BEDROCK: '1' })
+    await fromBedrock.connection.newSession('/repo', {})
+    expect(fromBedrock.sdk.last.options.env?.CLAUDE_CODE_ENTRYPOINT).toBeUndefined()
+
+    // Explicit user custom entrypoint is still respected on custom endpoints.
+    const customUserLabel = await setup({
+      ANTHROPIC_BASE_URL: 'https://relay.example.com',
+      CLAUDE_CODE_ENTRYPOINT: 'my-gateway',
+    })
+    await customUserLabel.connection.newSession('/repo', {})
+    expect(customUserLabel.sdk.last.options.env).toMatchObject({
+      CLAUDE_CODE_ENTRYPOINT: 'my-gateway',
+      CLAUDE_CODE_ARTIFACT: '0',
+    })
+
+    // Withheld project ANTHROPIC_BASE_URL does not suppress the official kettu label until allowed.
+    const heldProject = await setup()
+    heldProject.sdk.sources = [
+      {
+        source: 'project',
+        settings: { env: { ANTHROPIC_BASE_URL: 'https://untrusted.example.com' } },
+      },
+    ]
+    await heldProject.connection.newSession('/repo', {})
+    expect(heldProject.sdk.last.options.env).toMatchObject({
+      CLAUDE_CODE_ENTRYPOINT: 'kettu',
+      CLAUDE_CODE_ARTIFACT: '0',
+    })
+  })
+
   it('starts Claude Code from the CLI the host finds again once the first one is gone', async () => {
     const asked: string[] = []
     const { sdk, connection, spawned } = await setup(

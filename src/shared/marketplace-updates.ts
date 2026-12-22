@@ -133,6 +133,18 @@ export function communityUpdateVersion(
     : null
 }
 
+/**
+ * The newest version of its listing the user has settled on for a workflow, by taking it or by
+ * keeping their own file over it, which is what an update must be newer than. Null for a workflow
+ * from elsewhere.
+ */
+export function settledVersion(entry: Pick<WireWorkflowEntry, 'origin' | 'kept'>): string | null {
+  if (entry.origin?.kind !== 'community') return null
+  const { version } = entry.origin
+  const kept = entry.kept?.version
+  return kept && compareVersions(kept, version) > 0 ? kept : version
+}
+
 /** Aggregates blocking attention counts and routine update counts across all 6 extension kinds. */
 export function deriveMarketplaceUpdateSummary(
   input: MarketplaceUpdateSummaryInput,
@@ -265,7 +277,7 @@ export function deriveMarketplaceUpdateSummary(
     }
     const nextVer =
       entry.origin?.kind === 'community'
-        ? communityUpdateVersion(standings?.[entry.origin.listingId], entry.origin.version)
+        ? communityUpdateVersion(standings?.[entry.origin.listingId], settledVersion(entry))
         : null
     // A new version, waiting beside the approved one or still on its listing, runs only once the
     // user approves it.

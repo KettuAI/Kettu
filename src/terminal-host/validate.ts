@@ -64,14 +64,19 @@ function folder(params: Params): string {
   return value
 }
 
-function command(raw: unknown): TerminalCommand {
-  const params = object(raw, ['text', 'run'])
-  const text = string(params, 'text', MAX_COMMAND)
+function commandText(params: Params, key: string, name: string): string {
+  const text = string(params, key, MAX_COMMAND)
   // Tabs and newlines are part of a command; any other control character could act as a key.
   // eslint-disable-next-line no-control-regex
   if (/[\x00-\x08\x0b-\x1f\x7f]/.test(text)) {
-    throw new ValidationError('"command.text" must not contain control characters')
+    throw new ValidationError(`"${name}" must not contain control characters`)
   }
+  return text
+}
+
+function command(raw: unknown): TerminalCommand {
+  const params = object(raw, ['text', 'run'])
+  const text = commandText(params, 'text', 'command.text')
   if (typeof params.run !== 'boolean') throw new ValidationError('"command.run" must be a boolean')
   return { text, run: params.run }
 }
@@ -88,6 +93,14 @@ export const validators: Validators = {
       cols: integer(params, 'cols', 1, MAX_SIZE),
       rows: integer(params, 'rows', 1, MAX_SIZE),
       ...(params.command === undefined ? {} : { command: command(params.command) }),
+    }
+  },
+  'terminals.signIn': (raw) => {
+    const params = object(raw, ['command', 'cols', 'rows'])
+    return {
+      command: commandText(params, 'command', 'command'),
+      cols: integer(params, 'cols', 1, MAX_SIZE),
+      rows: integer(params, 'rows', 1, MAX_SIZE),
     }
   },
   'terminals.list': (raw) => {

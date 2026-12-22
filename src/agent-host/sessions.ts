@@ -88,6 +88,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   ALREADY_ANSWERED,
+  NOT_QUEUED,
   DEFAULT_ARCHIVED_LIST_LIMIT,
   MAX_ARCHIVED_LIST_LIMIT,
   REMOVED_WHILE_STARTING,
@@ -781,9 +782,12 @@ import {
 } from './started-mode'
 import { gateFor, type AccessTier, type GateAction, type GateDecision } from './permission-gates'
 import {
+  cameThroughChannel,
+  holdsOutsideText,
   joinedOrigin,
   originOfPrompt,
   turnOriginOf,
+  type SessionStart,
   type TurnOrigin,
   type TurnPrompt,
 } from './turn-origin'
@@ -982,7 +986,7 @@ import {
   type CacheSample,
   type TurnCacheTotals,
 } from '@shared/prompt-cache'
-import { turnPhase } from '@shared/turn-phase'
+import { latestResponseStep, turnPhase, type ResponseStep } from '@shared/turn-phase'
 import {
   estimateSessionCostFromTurns,
   hasKnownSessionTokens,
@@ -1828,6 +1832,11 @@ interface Turn {
   silentStall: SilentStallState | null
   /** Epoch ms of the latest substantive turn activity (prompt dispatch, output chunk, or tool end). */
   lastActivityAt: number
+  /**
+   * Epoch ms of the latest reply or thought text of the response under way, or null when the agent
+   * has yet to write since the prompt, a steered message or its latest tool call.
+   */
+  lastOutputAt: number | null
   /** Lazy timer that surfaces `modelWait` when a running turn goes silent without active tools. */
   modelWaitTimer: ReturnType<typeof setTimeout> | null
   /** Wall-clock ms when `modelWaitTimer` is scheduled to fire, avoiding churn during streaming. */
@@ -3161,6 +3170,7 @@ function sameTurnWait(
   if (!a || !b) return false
   return (
     a.since === b.since &&
+    a.responded === b.responded &&
     a.attempt === b.attempt &&
     a.maxAttempts === b.maxAttempts &&
     a.error === b.error &&
@@ -3422,6 +3432,11 @@ function agentAddedNothing(
     const kind = thread.byId[id]?.kind
     return kind !== 'agent' && kind !== 'thought' && kind !== 'tool' && kind !== 'plan'
   })
+}
+
+/** The error for a queued message that was sent or taken out already. */
+function notQueued(): HostError {
+  return new HostError('not_found', t('session.noQueued'), { reason: NOT_QUEUED })
 }
 
 /** Attachments referenced by one queued prompt. */
@@ -4091,6 +4106,9 @@ export class SessionManager {
   private readonly botTargetWaitIds = new Set<string>()
   /** Set once the host shuts down: the last checkpoints are written and no more follow. */
   private stopped = false
+  /** New sessions whose `session/new` and first options are not settled yet. */
+  private readonly starts = new Set<Promise<void>>()
+  private startsEnded = false
   /** The sessions in the index at launch: the only ones `removeEmpty` may remove. */
   private readonly atLaunch = new Set<string>()
   /** When `removeEmpty` ran, kept in the index; null before that. */
@@ -6333,6 +6351,7 @@ export class SessionManager {
       ) {
         this.noteTurnStreamActivity(live.turn)
         live.turn.lastActivityAt = this.now()
+        live.turn.lastOutputAt = null
         if (live.record.origin === 'bot_work') {
           this.deps.onBotWorkActivity?.(live.id, 'activity')
         }
@@ -13012,6 +13031,15 @@ export class SessionManager {
     const added = prompts
       .map((prompt) => originOfPrompt(record, prompt, (from) => this.isFromOutside(from)))
       .reduce(joinedOrigin)
+    if (
+      added === 'outside' &&
+      record.turnOrigin === undefined &&
+      (record.parentId !== null ||
+        record.startedBy !== undefined ||
+        record.remoteStartedBy !== undefined)
+    ) {
+      record.startedOutside = true
+    }
     record.turnOrigin = options?.joins ? joinedOrigin(turnOriginOf(record), added) : added
   }
 
@@ -13040,6 +13068,29 @@ export class SessionManager {
   isExternalBotSession(sessionId: string): boolean {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     return isExternalBotSource(record?.bot?.sourceKind)
+  }
+
+  /**
+   * Whether the session came through a channel, itself or through the sessions that started it.
+   * `botStart` adds what the Bots know. One another computer started counts too, since only that
+   * computer knows where it began.
+   */
+  cameThroughChannel(sessionId: string, botStart: (sessionId: string) => SessionStart): boolean {
+    if (this.isChannelTurn(sessionId)) return true
+    return cameThroughChannel(sessionId, (id) => {
+      const record = this.live.get(id)?.record ?? this.records.get(id)
+      if (!record) return null
+      const bot = botStart(id)
+      return {
+        channel:
+          bot.channel ||
+          holdsOutsideText(record) ||
+          record.startedOutside === true ||
+          record.remoteStartedBy !== undefined ||
+          record.bot?.homeHostId != null,
+        from: [record.parentId, record.startedBy, ...bot.from].filter((from) => from != null),
+      }
+    })
   }
 
   /** Returns the owning Bot ID for either a Bot main session or a Bot work session. */
@@ -15074,6 +15125,7 @@ export class SessionManager {
             session: live.thread.session,
             entries,
             seq: live.seq,
+            hostNow: this.now(),
             older: page?.older ?? null,
             plan: first === undefined ? null : this.planBefore(live, this.indexAt(live, first)),
           }
@@ -15134,6 +15186,7 @@ export class SessionManager {
       session: live.thread.session,
       entries: order.slice(start).map((id) => stripLegacyBotContextFromEntry(byId[id]!)),
       seq: live.seq,
+      hostNow: this.now(),
       older: start > 0 ? this.posAt(live, start) : null,
       plan: this.planBefore(live, start),
     }
@@ -18883,7 +18936,12 @@ export class SessionManager {
         (hadUsagePatch && usageProgressed(usageBefore, live.thread.session.usage)))
     if (hadStreamOrUsageActivity && live.turn) {
       this.noteTurnStreamActivity(live.turn)
-      if (this.noteModelActivity(live, live.turn, { deferTouch: true, skipBotWorkNotify: true })) {
+      const cleared = this.noteModelActivity(live, live.turn, {
+        deferTouch: true,
+        skipBotWorkNotify: true,
+        step: latestResponseStep(live.thread, patches),
+      })
+      if (cleared) {
         summaryRelevant = true
       }
     }
@@ -23084,7 +23142,24 @@ export class SessionManager {
    * start fails with `not_found`.
    */
   private startNew(live: Live): Promise<void> {
-    return this.deps.agents.whileOpening(live.record.agentId, this.openNew(live))
+    const start = this.deps.agents.whileOpening(live.record.agentId, this.openNew(live))
+    this.starts.add(start)
+    const settled = (): void => void this.starts.delete(start)
+    start.then(settled, settled)
+    return start
+  }
+
+  /**
+   * Waits for the new sessions still starting when the host quits, whose first message is stored
+   * once their agent answers. Its caller limits the wait and calls `endStarts` after it.
+   */
+  async startsSettled(): Promise<void> {
+    await Promise.allSettled([...this.starts])
+  }
+
+  /** The thread store closes now: a session that starts later is dropped, not listed empty. */
+  endStarts(): void {
+    this.startsEnded = true
   }
 
   private async openNew(live: Live): Promise<void> {
@@ -23249,6 +23324,7 @@ export class SessionManager {
     }
     if (this.stopped) {
       attach.providerLaunch?.bridgeLease?.release()
+      if (this.startsEnded) return
       // The quit ran while `session/new` was pending: the message waits in its queue and the
       // session goes into the index and the thread store as the quit closes them.
       live.record.acpSessionId = setup.sessionId
@@ -33852,9 +33928,9 @@ export class SessionManager {
     const live = await this.revive(sessionId)
     const { queue } = live.thread.session
     const index = queue.findIndex((item) => item.id === itemId)
-    if (index === -1) throw notFound(t('session.noQueued'))
+    if (index === -1) throw notQueued()
     const inFlight = this.steeringInFlightOf(live).get(itemId)
-    if (inFlight?.phase === 'sending') throw notFound(t('session.noQueued'))
+    if (inFlight?.phase === 'sending') throw notQueued()
     if (inFlight) {
       inFlight.cancelled = true
       this.steeringInFlightOf(live).delete(itemId)
@@ -34136,7 +34212,7 @@ export class SessionManager {
     if (existing && !existing.cancelled) return existing.promise
 
     const item = live.thread.session.queue.find((i) => i.id === itemId)
-    if (!item) throw notFound(t('session.noQueued'))
+    if (!item) throw notQueued()
     const queuedMeta = live.kettuQueued.get(itemId)
     if (queuedMeta?.due && !queuedMeta.due()) {
       this.removeQueuedItem(live, itemId, true)
@@ -34424,7 +34500,7 @@ export class SessionManager {
     }
     const { queue } = live.thread.session
     const item = queue.find((i) => i.id === itemId)
-    if (!item) throw notFound(t('session.noQueued'))
+    if (!item) throw notQueued()
     if (!live.turn || live.turn.ended) throw new HostError('busy', t('session.noTurn'))
     this.update(live, { queue: [item, ...queue.filter((i) => i.id !== itemId)] })
     this.persist(live)
@@ -34645,6 +34721,7 @@ export class SessionManager {
       fallback: null,
       silentStall: null,
       lastActivityAt: now,
+      lastOutputAt: null,
       modelWaitTimer: null,
       modelWaitDueAt: 0,
       requested: false,
@@ -36538,7 +36615,9 @@ export class SessionManager {
       const existing = live.thread.session.modelWait ?? null
       const next: TurnWaitState = existing
         ? { ...existing, since: existing.since || turn.lastActivityAt }
-        : { since: turn.lastActivityAt }
+        : turn.lastOutputAt !== null
+          ? { since: turn.lastOutputAt, responded: true }
+          : { since: turn.lastActivityAt }
       this.setModelWait(live, next)
     }, remaining)
     timer.unref?.()
@@ -36549,10 +36628,17 @@ export class SessionManager {
   private noteModelActivity(
     live: Live,
     turn: Turn | null,
-    options?: { deferTouch?: boolean; skipBotWorkNotify?: boolean },
+    options?: {
+      deferTouch?: boolean
+      skipBotWorkNotify?: boolean
+      /** What the activity was; without it, the next response has yet to start. */
+      step?: ResponseStep | null
+    },
   ): boolean {
     if (!turn || turn.ended || live.turn !== turn) return false
     turn.lastActivityAt = this.now()
+    if (options?.step === 'output') turn.lastOutputAt = turn.lastActivityAt
+    else if (options?.step !== null) turn.lastOutputAt = null
     const cleared = this.setModelWait(live, null, options)
     if (this.isBlockedFromModelWait(live)) {
       this.disarmModelWait(turn)
@@ -37010,6 +37096,7 @@ export class SessionManager {
           turn.codexModel = this.activeCodexModelOf(live)
         }
         turn.lastActivityAt = this.now()
+        turn.lastOutputAt = null
         this.armModelWait(live, turn)
         if (live.record.origin === 'bot_work') {
           this.deps.onBotWorkActivity?.(live.id, 'activity')
@@ -44226,7 +44313,7 @@ export class SessionManager {
       throw new HostError('restricted', t('session.side.archived'))
     }
     const item = this.sideQueues.find(sessionId, itemId)
-    if (!item) throw notFound(t('session.noQueued'))
+    if (!item) throw notQueued()
     const live = await this.revive(sessionId)
     const run = this.sideRuns.get(sessionId)
     const itemAgent =

@@ -6,6 +6,8 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { cn } from '@renderer/lib/utils'
 import { FrameRing } from './frame'
 import { gridTiles } from './layout'
+import { MessagePicture } from './message-picture'
+import { useFilePicture } from './use-file-picture'
 import { NamedMediaContext } from './named'
 import { imageSurface } from './surface'
 import { useMediaFile, type Shown } from './use-media-file'
@@ -82,6 +84,7 @@ function LocalTile({
   const near = useRef<HTMLSpanElement>(null)
   const media = useMediaFile(path, image ? 'image' : 'text', near, known)
   const { shown, name } = media
+  const picture = useFilePicture(path, name)
   const [loaded, setLoaded] = useState(false)
   const text = shown.kind === 'text' && !image
   useEffect(() => {
@@ -109,44 +112,47 @@ function LocalTile({
     const { grant } = shown
     const surface = imageSurface({ path: name, mimeType: grant.mimeType })
     return (
-      <button
-        type="button"
-        aria-label={
-          more > 0
-            ? t('media.openImageMore', { name, count: more })
-            : t('media.openImage', { name })
-        }
-        data-viewer-key={media.viewerKey}
-        onClick={(event) => media.open(event.currentTarget)}
-        className={cn(TILE, 'group/media block cursor-zoom-in bg-card focus-ring')}
-      >
-        {!loaded && (
-          <span className="absolute inset-0 animate-in fade-in fill-mode-both delay-200 duration-(--duration-fast)">
-            <Skeleton render={<span />} className="block size-full rounded-none" />
-          </span>
-        )}
-        <img
-          src={grant.url}
-          alt=""
-          decoding="async"
-          loading="lazy"
-          onLoad={() => setLoaded(true)}
-          onError={() => media.failed(grant, null)}
-          className={cn(
-            'block size-full object-cover',
-            surface === 'canvas' ? 'bg-canvas' : 'checkerboard',
+      <MessagePicture picture={picture} className="min-w-0">
+        <button
+          type="button"
+          aria-label={
+            more > 0
+              ? t('media.openImageMore', { name, count: more })
+              : t('media.openImage', { name })
+          }
+          data-viewer-key={media.viewerKey}
+          onClick={(event) => media.open(event.currentTarget)}
+          className={cn(TILE, 'group/media block w-full cursor-zoom-in bg-card focus-ring')}
+        >
+          {!loaded && (
+            <span className="absolute inset-0 animate-in fade-in fill-mode-both delay-200 duration-(--duration-fast)">
+              <Skeleton render={<span />} className="block size-full rounded-none" />
+            </span>
           )}
-        />
-        {more > 0 && (
-          <span
-            aria-hidden
-            className="absolute right-1.5 bottom-1.5 flex h-5 items-center rounded-md bg-(--media-badge) px-1.5 text-count text-(color:--media-foreground) tabular"
-          >
-            {t('media.moreBadge', { count: more })}
-          </span>
-        )}
-        <FrameRing />
-      </button>
+          <img
+            src={grant.url}
+            alt=""
+            draggable={false}
+            decoding="async"
+            loading="lazy"
+            onLoad={() => setLoaded(true)}
+            onError={() => media.failed(grant, null)}
+            className={cn(
+              'block size-full object-cover',
+              surface === 'canvas' ? 'bg-canvas' : 'checkerboard',
+            )}
+          />
+          {more > 0 && (
+            <span
+              aria-hidden
+              className="absolute right-1.5 bottom-1.5 flex h-5 items-center rounded-md bg-(--media-badge) px-1.5 text-count text-(color:--media-foreground) tabular"
+            >
+              {t('media.moreBadge', { count: more })}
+            </span>
+          )}
+          <FrameRing />
+        </button>
+      </MessagePicture>
     )
   }
 

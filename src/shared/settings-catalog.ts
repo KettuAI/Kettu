@@ -1456,6 +1456,17 @@ const ENTRIES = {
       choices(['system', 'always'], (mode) => `appearance.reduceMotion.${mode}`),
     ),
   },
+  'appearance.background-motion': {
+    section: 'appearance',
+    row: 'background-motion',
+    group: 'appearance.groups.theme',
+    name: 'appearance.backgroundMotion.name',
+    description: 'appearance.backgroundMotion.description',
+    keywords: 'appearance.backgroundMotion.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('appearance', 'backgroundMotion', (file) => file.appearance.backgroundMotion),
+  },
 
   // ---- Notifications
   'notifications.preview': {
@@ -2903,6 +2914,17 @@ const ENTRIES = {
     keywords: 'harnesses.keywords',
     part: 'host',
     kind: 'list',
+  },
+  'harnesses.check-updates': {
+    section: 'harnesses',
+    row: 'check-updates',
+    group: 'harnesses.checkUpdates.group',
+    name: 'harnesses.checkUpdates.name',
+    description: 'harnesses.checkUpdates.description',
+    keywords: 'harnesses.checkUpdates.keywords',
+    part: 'host',
+    access: 'change',
+    ...flag('updates', 'checkAgents', (file) => file.updates.checkAgents !== false),
   },
   'harnesses.environment': {
     section: 'harnesses',

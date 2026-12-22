@@ -396,6 +396,7 @@ export async function handleHostBridgeCall(params: {
         try {
           const catalog = (await callHost(call.hostId, 'sessions.toolCatalog', {
             ...(call.agentId ? { agentId: call.agentId } : {}),
+            ...(call.limits ? { limits: true } : {}),
           })) as RemoteAgentCatalog
           return { ok: true, data: catalog }
         } catch (error) {

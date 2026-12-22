@@ -29,6 +29,7 @@ import { missingSettings, pluginState, type InstalledKettuPlugin } from '@shared
 import type { InstalledTheme } from '@shared/themes'
 import type { AgentId } from '@shared/thread'
 import type { WireWorkflowEntry } from '@shared/workflow'
+import { settledVersion } from '@shared/marketplace-updates'
 import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -757,7 +758,7 @@ function HostInstalledView({
       }
       const origin = listingOrigin(entry)
       const nextVer = origin
-        ? updateFor(communityInstalled?.standings?.[origin.listingId], origin.version)
+        ? updateFor(communityInstalled?.standings?.[origin.listingId], settledVersion(entry))
         : null
       // Every new version waits for the user to compare the flows and approve it.
       if (origin && (nextVer || entry.pending)) {

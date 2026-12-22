@@ -45,7 +45,9 @@
   "sections": {
     "featured": "精选",
     "development": "开发工具",
+    "cloud": "云和监控",
     "data": "数据",
+    "search": "搜索和网页",
     "productivity": "效率",
     "design": "设计",
     "other": "更多服务器",
@@ -96,6 +98,9 @@
   "search": {
     "noneTitle": "没有找到",
     "none": "没有结果匹配“{{query}}”。",
+    "searchedRegistry": "没有结果匹配“{{query}}”。已搜索市场和 MCP Registry。",
+    "searchedShort": "没有结果匹配“{{query}}”。只搜索了市场，输入至少 3 个字符才会搜索 MCP Registry。",
+    "searchedFailed": "没有结果匹配“{{query}}”。只搜索了市场，MCP Registry 没有响应。",
     "noneLoadedYetTitle": "已加载结果中暂无匹配项",
     "noneLoadedYet": "目前已加载的结果中没有匹配“{{query}}”的{{kind}}，可继续加载后续结果。",
     "noneLoadedYetAll": "目前已加载的结果中没有匹配“{{query}}”的条目，可继续加载后续结果。",
@@ -426,11 +431,15 @@
     "categoriesLabel": "按用途筛选 MCP 服务器",
     "categories": {
       "development": "开发",
+      "cloud": "云和监控",
       "design": "设计",
       "data": "文档与数据",
+      "search": "搜索和网页",
       "productivity": "效率工具",
       "bots": "Bot 与通知"
-    }
+    },
+    "searchRegistry": "没找到？搜索 MCP Registry 里的全部服务器",
+    "searchRegistryAction": "搜索"
   },
   "kindIntro": {
     "plugins": "为你的所有智能体增加消息频道、工具与集成能力的扩展。",
@@ -446,6 +455,7 @@
     "communityMore": "没能读到 Kettu 市场后面的内容：{{error}}",
     "skillRepository": "无法读取 {{repository}}：{{error}}",
     "skillRepositoryStale": "无法重新读取 {{repository}}，下面的可能不是最新的：{{error}}",
+    "skillRepositories_other": "有 {{count}} 个技能仓库没能读到，部分技能可能缺失或不是最新的：{{error}}",
     "harnessPlugins": "Claude Code 和 Codex 的插件现在由 Claude Code 和 Codex 自己管理，已安装的插件在那里照常可用。Kettu 插件在每个智能体上都能用。",
     "harnessPluginsDismiss": "知道了",
     "plugins": "无法读取插件：{{error}}"
@@ -962,6 +972,8 @@
       "check": "检查更新",
       "checking": "正在检查…",
       "changed": "{{name}} 有新版本等你批准，批准前照常用已批准的那一版",
+      "edited": "你改过「{{name}}」，上游也有新版本。到它的页面选择用哪一版。",
+      "kept": "「{{name}}」保留着你的版本，上游没有更新的版本",
       "same": "{{name}} 已是最新",
       "failed": "无法检查 {{name}} 的更新：{{error}}",
       "noListing": "这个工作流没有关联市场发布条目。",
@@ -1137,6 +1149,17 @@
       "replacesEdits": "你改过这个工作流，批准会替换你的修改。",
       "mayReplaceEdits": "如果你改过这个工作流，批准会替换你的修改。",
       "copyKept": "已先为你那一版保存了副本。",
+      "editedTitle": "你改过这个工作流，上游也有新版本",
+      "mayEditedTitle": "你可能改过这个工作流，上游也有新版本",
+      "editedText": "你的文件没有动，需求照常用它。对比之后，可以用上游的，也可以保留自己的。",
+      "editedTextUnapproved": "你的文件没有动。对比之后，可以用上游的，也可以保留自己的；保留的话，还要你批准才能用来做需求。",
+      "yours": "你的版本",
+      "useNew": "用上游的",
+      "useNewNote": "会先为你那一版留一份副本，可以撤销。",
+      "keepMine": "保留自己的",
+      "keptToast": "「{{name}}」保留了你的版本",
+      "keptNote": "这个新版本不会再提示，出了更新的才会。",
+      "keepFailed": "没能保留你的版本：{{error}}",
       "undoneToast": "「{{name}}」已恢复成你那一版",
       "undoFailed": "没能撤销：{{error}}"
     }
@@ -3497,6 +3520,7 @@
     "kettuKeepsSignIn": "登录态由 Kettu 保管，智能体无法看到令牌。",
     "keysGoToKeychain": "密钥保存在系统钥匙串中，绝不会传给智能体。",
     "optionalTag": "可选",
+    "moreOptions": "更多选项",
     "placeholderSecret": "粘贴你的{{label}}",
     "placeholderValue": "输入你的{{label}}",
     "requiredError": "请输入{{label}}以继续安装。{{service}} 需要它才能访问你的账号。",

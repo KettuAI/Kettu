@@ -471,6 +471,16 @@ describe('sidebar-activity-signals', () => {
         bots: [makeBot({ id: 'b2', status: 'running', activeCount: 1, unread: true })],
       }),
     ).toEqual({ waitingCount: 0, hasError: true, hasUnread: true })
+
+    // The user's own mark on a Bot's session counts, since the Bot itself is not unread for it.
+    const marked = { attention: 'unread', manualUnread: true, bot: { botId: 'b3', role: 'main' } }
+    const signal = (mark: Partial<ActivitySessionSignalSummary>) =>
+      aggregateActivitySessionsSignal({
+        sessions: [makeSession({ id: 'bm3', origin: 'bot_main', ...mark })],
+        bots: [makeBot({ id: 'b3' })],
+      }).hasUnread
+    expect(signal(marked as Partial<ActivitySessionSignalSummary>)).toBe(true)
+    expect(signal({ attention: 'unread', bot: { botId: 'b3', role: 'main' } })).toBe(false)
   })
 
   it('resolves Sessions tooltip variants across collapsed, waiting, elsewhere, and fallback states', () => {

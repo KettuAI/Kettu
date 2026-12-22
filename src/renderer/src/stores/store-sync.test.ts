@@ -11,7 +11,7 @@ import type {
 } from '@shared/agent-host'
 import type { BotRequest, BotView } from '@shared/bots'
 import type { FileContent } from '@shared/files'
-import type { FileDiff } from '@shared/git'
+import type { FileDiff, ProjectWorktreeSettings } from '@shared/git'
 import type { RoutineView } from '@shared/routines'
 import { resolveRoutineBot } from '@shared/routine-bot'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
@@ -11641,6 +11641,146 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
 
+    it('checks media again only after a tool that may have written it (#9367)', async () => {
+      const filesMod = await import('./files')
+      const grantsMod = await import('@renderer/features/session/media/grants')
+      const namedMod = await import('@renderer/features/session/media/named')
+      const sessionsMod = await import('./sessions')
+      const threadsMod = await import('./threads')
+
+      const id = 'S-media'
+      const opened: string[] = []
+      const onDisk = new Set<string>()
+      hostMock.mockImplementation(async (method: string, params: { path: string }) => {
+        if (method === 'sessions.open' || method === 'sessions.snapshot') {
+          return {
+            session: { id, projectPath: '/project', status: 'running', title: 'T' },
+            entries: [],
+            seq: 1,
+            older: null,
+            plan: null,
+          }
+        }
+        if (method !== 'media.open') return undefined
+        opened.push(params.path)
+        return onDisk.has(params.path)
+          ? {
+              kind: 'granted',
+              grant: {
+                url: `kettu-media://tok/${params.path}?v=1`,
+                kind: 'image',
+                mimeType: 'image/png',
+                size: 1,
+                version: '1',
+              },
+            }
+          : { kind: 'not_found' }
+      })
+      const takeOpened = async () => {
+        await vi.advanceTimersByTimeAsync(400)
+        return opened.splice(0).sort()
+      }
+
+      const running = { ...makeSummary(id), status: 'running' as const }
+      sessionsMod.useSessionsStore.setState({ byId: { [id]: running } })
+      threadsMod.keepWatched([id])
+      await threadsMod.focusSession(id)
+
+      let seq = 1
+      const send = (...patches: import('@shared/thread').Patch[]) =>
+        threadsMod.receiveBatch({ sessionId: id, seq: ++seq, patches })
+      const say = (markdown: string) =>
+        send({
+          op: 'entry.add',
+          entry: { kind: 'agent', id: `a-${seq}`, markdown, attachments: [], streaming: false },
+        })
+      const run = (toolKind: ToolEntry['toolKind'], title: string, path?: string) => {
+        const toolId = `t-${seq}`
+        send({
+          op: 'entry.add',
+          entry: {
+            kind: 'tool',
+            id: toolId,
+            title,
+            toolKind,
+            status: 'in_progress',
+            content: [],
+            locations: path ? [{ path }] : [],
+            permission: null,
+            permissionResult: null,
+          },
+        })
+        send({ op: 'entry.update', id: toolId, changes: { status: 'completed' } })
+      }
+      const setStatus = (status: 'running' | 'ready') =>
+        send({ op: 'session.update', changes: { status } })
+
+      const shown = new Map<string, string>()
+      const names = ['dark.png', 'light.mp4', 'late.png']
+      const unsubs = names.map((name) =>
+        grantsMod.subscribeMedia('/project', name, id, (result) => shown.set(name, result.kind)),
+      )
+      try {
+        say('See `dark.png`, `light.mp4` and `late.png`')
+        for (const name of names) void grantsMod.openMedia('/project', name, id)
+        expect(await takeOpened()).toEqual([...names].sort())
+
+        // Replies, read-only tools and the end of such a turn ask for nothing.
+        const perRound: number[] = []
+        for (let round = 0; round < 4; round++) {
+          say('Only text')
+          run('read', 'Read notes.md', '/project/notes.md')
+          run('search', 'grep png')
+          run('execute', 'git log --oneline | head -5 2>/dev/null')
+          run('edit', 'Edit main.ts', '/project/main.ts')
+          perRound.push((await takeOpened()).length)
+        }
+        expect(perRound).toEqual([0, 0, 0, 0])
+        setStatus('ready')
+        filesMod.sessionTurnEnded(id, ['/project'], true)
+        expect(await takeOpened()).toEqual([])
+
+        // An edit checks its own file alone.
+        setStatus('running')
+        onDisk.add('dark.png')
+        run('edit', 'Write dark.png', '/project/dark.png')
+        expect(await takeOpened()).toEqual(['dark.png'])
+        expect(shown.get('dark.png')).toBe('granted')
+
+        // Commands that may write anything check what they name, and the rest once, at the end.
+        run('execute', 'python make.py light.mp4')
+        expect(await takeOpened()).toEqual(['light.mp4'])
+        onDisk.add('late.png')
+        for (let i = 0; i < 5; i++) run('execute', 'python make.py')
+        filesMod.filesChanged('/project')
+        expect(await takeOpened()).toEqual([])
+
+        // A reply that names the file again sees it at once, in every block that names it.
+        const again = await grantsMod.openMedia('/project', 'late.png', id)
+        expect(again.kind).toBe('granted')
+        expect(shown.get('late.png')).toBe('granted')
+        expect(await takeOpened()).toEqual(['late.png'])
+
+        setStatus('ready')
+        filesMod.sessionTurnEnded(id, ['/project'], true)
+        expect(await takeOpened()).toEqual(['dark.png', 'light.mp4'])
+        filesMod.sessionTurnEnded(id, ['/project'], true)
+        expect(await takeOpened()).toEqual([])
+
+        // An extension alone names no file.
+        expect(['.png', '.mp4', '.mp3', '/tmp/.png'].map(namedMod.mediaReference)).toEqual([
+          null,
+          null,
+          null,
+          null,
+        ])
+        expect(namedMod.mediaReference('shots/a.png')).toBe('shots/a.png')
+      } finally {
+        for (const unsub of unsubs) unsub()
+        grantsMod.clearMediaGrantCache()
+      }
+    })
+
     it('guards in-flight confirmArchive calls against duplicate RPCs, overlapping batches, and stacked dialogs', async () => {
       const terminalsRunning = vi.fn().mockResolvedValue(false)
       vi.stubGlobal('window', {
@@ -15402,10 +15542,114 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     it('ignores a queue error that settles after another session is shown', async () => {
       const { reportQueueError } = await import('@renderer/features/session/queue-stack-state')
 
-      const shown = { sessionId: 'b', message: 'error of b' }
-      expect(reportQueueError(shown, 'a', 'late error of a')).toBe(shown)
-      expect(reportQueueError(shown, 'a', null)).toBe(shown)
-      expect(reportQueueError(shown, 'b', null)).toEqual({ sessionId: 'b', message: null })
+      const shown = { sessionId: 'b', shape: '1:q1', message: 'error of b' }
+      expect(reportQueueError(shown, 'a', '1:q1', 'late error of a')).toBe(shown)
+      expect(reportQueueError(shown, 'a', '1:q1', null)).toBe(shown)
+      expect(reportQueueError(shown, 'b', '1:q1', null)).toEqual({
+        sessionId: 'b',
+        shape: '1:q1',
+        message: null,
+      })
+    })
+  })
+
+  describe('queue actions on a message that left the queue (#9314)', () => {
+    const queued = (id: string) => ({
+      id,
+      content: [{ type: 'text' as const, text: `text of ${id}` }],
+      at: 1,
+    })
+    const snapshotWith = (sessionId: string, seq: number, ids: string[]): SessionSnapshot => {
+      const snapshot = makeSnapshot(sessionId, seq)
+      return { ...snapshot, session: { ...snapshot.session, queue: ids.map(queued) } }
+    }
+    const portError = (code: string, data?: unknown) =>
+      Object.assign(new Error('worded by the host'), { code, data })
+
+    /** Opens a session holding `before`; the action then fails and the host's queue is `after`. */
+    async function failing(
+      sessionId: string,
+      error: Error,
+      before: string[],
+      after: string[] | null,
+    ) {
+      const threads = await import('./threads')
+      const { settleQueuedRequest } = await import('@renderer/features/session/queue-request')
+      hostMock.mockImplementation((method: string) =>
+        Promise.resolve(
+          method === 'sessions.open' ? snapshotWith(sessionId, 1, before) : undefined,
+        ),
+      )
+      await threads.focusSession(sessionId)
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'sessions.unqueue') return Promise.reject(error)
+        if (method !== 'sessions.snapshot') return Promise.resolve(undefined)
+        return after === null
+          ? Promise.reject(portError('not_found'))
+          : Promise.resolve(snapshotWith(sessionId, 2, after))
+      })
+      return {
+        settle: () => settleQueuedRequest(sessionId, before[0]!, Promise.reject(error)),
+        replica: () => threads.useThreadsStore.getState().replicas[sessionId],
+        ids: () =>
+          threads.useThreadsStore
+            .getState()
+            .replicas[sessionId]?.state?.session.queue.map((item) => item.id),
+      }
+    }
+
+    it('refreshes the queue without an error when the host says it left', async () => {
+      const gone = portError('not_found', { reason: 'not_queued' })
+      const h = await failing('gone', gone, ['q1', 'q2'], ['q2'])
+      await expect(h.settle()).resolves.toBe(false)
+      expect(h.ids()).toEqual(['q2'])
+
+      // Being sent, it is still listed until the agent takes it.
+      const sending = await failing('sending', gone, ['q1'], ['q1'])
+      await expect(sending.settle()).resolves.toBe(false)
+    })
+
+    it('tells a sent message from other failures on a host that gives no reason', async () => {
+      const bare = portError('not_found')
+      const gone = await failing('old-gone', bare, ['q1', 'q2'], ['q2'])
+      await expect(gone.settle()).resolves.toBe(false)
+
+      const listed = await failing('old-listed', bare, ['q1'], ['q1'])
+      await expect(listed.settle()).rejects.toBe(bare)
+    })
+
+    it('keeps a missing session and other failures as errors', async () => {
+      const bare = portError('not_found')
+      const missing = await failing('missing', bare, ['q1'], null)
+      await expect(missing.settle()).rejects.toBe(bare)
+      expect(missing.replica()?.status).toBe('ready')
+
+      // The host moved the message to the front before it failed: shown over the queue as it is.
+      const failed = portError('agent_error')
+      const moved = await failing('moved', failed, ['q1', 'q2'], ['q2', 'q1'])
+      await expect(moved.settle()).rejects.toBe(failed)
+      expect(moved.ids()).toEqual(['q2', 'q1'])
+    })
+
+    it('leaves the draft alone when the edited message was sent', async () => {
+      const { editQueuedMessage } = await import('@renderer/app/actions')
+      const { readDraft, writeDraft } = await import('@renderer/features/session/composer/drafts')
+      const gone = portError('not_found', { reason: 'not_queued' })
+      await failing('edit-gone', gone, ['q1'], [])
+      writeDraft('edit-gone', 'my draft')
+      await expect(editQueuedMessage('edit-gone', queued('q1'), null)).resolves.toBe(0)
+      expect(readDraft('edit-gone')).toBe('my draft')
+    })
+
+    it('drops an error once the queue or the session changes', async () => {
+      const { currentQueueError, queueShape } =
+        await import('@renderer/features/session/queue-stack-state')
+      const shape = queueShape([queued('q1'), queued('q2')])
+      const shown = { sessionId: 'a', shape, message: 'failed' }
+      expect(currentQueueError(shown, 'a', shape)).toBe(shown)
+      const shapes = [[queued('q2'), queued('q1')], [queued('q1')], []].map(queueShape)
+      for (const next of shapes) expect(currentQueueError(shown, 'a', next).message).toBeNull()
+      expect(currentQueueError(shown, 'b', shape).message).toBeNull()
     })
   })
 
@@ -17630,10 +17874,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
       worktreeSettings.useWorktreeSettings.setState({ shown: null })
 
-      const saveADeferred = deferred<void>()
-      const saveBDeferred = deferred<void>()
+      const saveADeferred = deferred<ProjectWorktreeSettings>()
+      const saveBDeferred = deferred<ProjectWorktreeSettings>()
       hostMock.mockImplementation((method: string, params?: { path?: string }) => {
-        if (method === 'projects.setWorktreeSettings') {
+        if (method === 'projects.updateWorktreeSettings') {
           if (params?.path === projectA.path) return saveADeferred.promise
           if (params?.path === projectB.path) return saveBDeferred.promise
         }
@@ -17664,7 +17908,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(worktreeSettings.useWorktreeSettings.getState().shown).toEqual(dialogB)
 
       // 3. Project A's slow save succeeds: A's caches update, but Project B's dialog stays open.
-      saveADeferred.resolve(undefined)
+      saveADeferred.resolve(settingsA)
       await expect(saveAPromise).resolves.toEqual({ closed: false })
 
       expect(worktreeSettings.useWorktreeSettings.getState().shown).toEqual(dialogB)
@@ -17690,7 +17934,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         projectB.path,
         settingsB,
       )
-      saveBDeferred.resolve(undefined)
+      saveBDeferred.resolve(settingsB)
       await expect(saveBPromise).resolves.toEqual({ closed: true })
       expect(worktreeSettings.useWorktreeSettings.getState().shown).toBeNull()
       expect(worktreeChoice.useWorktreeChoice.getState().settings[projectB.path]).toEqual(settingsB)
@@ -17721,11 +17965,11 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
       worktreeSettings.useWorktreeSettings.setState({ shown: null })
 
-      const firstSave = deferred<void>()
-      const failingSave = deferred<void>()
+      const firstSave = deferred<ProjectWorktreeSettings>()
+      const failingSave = deferred<ProjectWorktreeSettings>()
       let calls = 0
       hostMock.mockImplementation((method: string) => {
-        if (method === 'projects.setWorktreeSettings') {
+        if (method === 'projects.updateWorktreeSettings') {
           calls += 1
           return calls === 1 ? firstSave.promise : failingSave.promise
         }
@@ -17749,7 +17993,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const reopened = worktreeSettings.openWorktreeSettings(projectA)
       expect(reopened.id).not.toBe(firstOpen.id)
 
-      firstSave.resolve(undefined)
+      firstSave.resolve(firstSettings)
       await expect(firstPromise).resolves.toEqual({ closed: false })
       expect(worktreeSettings.useWorktreeSettings.getState().shown).toEqual(reopened)
       expect(worktreeChoice.useWorktreeChoice.getState().settings[projectA.path]).toEqual(
@@ -17770,6 +18014,208 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(worktreeChoice.useWorktreeChoice.getState().settings[projectA.path]).toEqual(
         firstSettings,
       )
+    })
+  })
+
+  describe('branch prefix saves (#9377, #9378, #9379)', () => {
+    const projectPath = '/repo/prefix'
+    const stored: ProjectWorktreeSettings = {
+      branchTemplate: 'kettu/{slug}',
+      copy: ['.env'],
+      setup: null,
+      waitForSetup: false,
+      defaultWorkspace: 'worktree',
+      botsOnCurrentBranch: true,
+    }
+
+    /** A host whose saves the test answers one by one, and the name page's editor over it. */
+    async function openNamePage() {
+      const [choice, settings, { createPrefixEditor }] = await Promise.all([
+        import('./worktree-choice'),
+        import('./worktree-settings'),
+        import('@renderer/features/session/new-session/prefix-editor'),
+      ])
+      let onHost = { ...stored }
+      const sent: string[] = []
+      const answers: ((ok: boolean) => void)[] = []
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'projects.worktreeSettings') return Promise.resolve({ ...onHost })
+        if (method !== 'projects.updateWorktreeSettings') return Promise.resolve(undefined)
+        const { changes } = params as HostParams<'projects.updateWorktreeSettings'>
+        expect(Object.keys(changes)).toEqual(['branchTemplate'])
+        sent.push(changes.branchTemplate!)
+        return new Promise((resolve, reject) => {
+          answers.push((ok) => {
+            if (!ok) return reject(new Error('save failed'))
+            onHost = { ...onHost, ...changes }
+            resolve({ ...onHost })
+          })
+        })
+      })
+      choice.useWorktreeChoice.setState({
+        slug: 'demo',
+        base: {},
+        template: { [projectPath]: 'kettu/{slug}' },
+        templateEdit: {},
+        templateError: {},
+        settings: {},
+      })
+
+      let draft: string | null = null
+      const editor = createPrefixEditor((next) => {
+        draft = next
+      })
+      editor.open()
+      const results: string[] = []
+      const target = () => ({
+        template: choice.shownTemplate(choice.useWorktreeChoice.getState(), projectPath),
+        save: async (template: string) => {
+          const { kind } = await settings.saveBranchTemplate({
+            settingsPath: projectPath,
+            projectPath,
+            template,
+            isEditing: editor.isEditing,
+          })
+          results.push(kind)
+          return kind
+        },
+      })
+      const answer = async (ok: boolean) => {
+        await vi.waitFor(() => expect(answers.length).toBeGreaterThan(0))
+        answers.shift()!(ok)
+        await flushMicrotasks()
+      }
+      return {
+        editor,
+        target,
+        sent,
+        results,
+        answer,
+        settled: () => settings.worktreeSettingsSettled(projectPath),
+        draft: () => draft,
+        shown: () => choice.namedBranch(choice.useWorktreeChoice.getState(), projectPath),
+        requested: () => choice.worktreeRequest(projectPath, 'worktree', 'main')?.branch,
+        submit: (prefix: string) => {
+          editor.write(prefix)
+          editor.commit(target())
+        },
+      }
+    }
+
+    it('ignores a stale failure and saves nothing more on close', async () => {
+      const page = await openNamePage()
+      page.submit('alpha')
+      page.submit('beta')
+      await page.answer(false)
+      expect(page.draft()).toBeNull()
+      await page.answer(true)
+      expect(page.results).toEqual(['stale', 'saved'])
+      expect(page.shown()).toBe('beta/demo')
+      page.editor.close(page.target())
+      await page.settled()
+      expect(page.sent).toEqual(['alpha/{slug}', 'beta/{slug}'])
+      expect(page.requested()).toBe('beta/demo')
+    })
+
+    it('keeps what is being typed when an earlier save fails, and submits it on close', async () => {
+      const page = await openNamePage()
+      page.submit('alpha')
+      page.editor.write('beta')
+      await page.answer(false)
+      expect(page.results).toEqual(['stale'])
+      expect(page.draft()).toBe('beta')
+      page.editor.close(page.target())
+      await page.answer(true)
+      expect(page.sent).toEqual(['alpha/{slug}', 'beta/{slug}'])
+      expect(page.requested()).toBe('beta/demo')
+    })
+
+    it('goes back to the confirmed prefix when every save fails, then retries', async () => {
+      const page = await openNamePage()
+      page.submit('alpha')
+      page.submit('beta')
+      expect(page.shown()).toBe('beta/demo')
+      // A session started now never takes a prefix the host has not confirmed.
+      expect(page.requested()).toBe('kettu/demo')
+      await page.answer(false)
+      expect(page.requested()).toBe('kettu/demo')
+      await page.answer(false)
+      expect(page.results).toEqual(['stale', 'failed'])
+      await vi.waitFor(() => expect(page.draft()).toBe('beta'))
+      expect(page.shown()).toBe('kettu/demo')
+      expect(page.requested()).toBe('kettu/demo')
+
+      page.editor.commit(page.target())
+      await page.settled()
+      expect(page.sent).toHaveLength(2)
+      page.editor.commit(page.target(), { retry: true })
+      await page.answer(true)
+      expect(page.draft()).toBeNull()
+      expect(page.requested()).toBe('beta/demo')
+    })
+
+    it('waits for the save under way before a session starts', async () => {
+      const page = await openNamePage()
+      page.submit('alpha')
+      let settled = false
+      const waiting = page.settled().then(() => {
+        settled = true
+      })
+      await flushMicrotasks()
+      expect(settled).toBe(false)
+      await page.answer(true)
+      await waiting
+      expect(page.requested()).toBe('alpha/demo')
+    })
+
+    it('saves nothing when closed untouched or after a failed save', async () => {
+      const page = await openNamePage()
+      page.editor.close(page.target())
+      await page.settled()
+      expect(page.sent).toEqual([])
+      page.editor.open()
+      page.submit('alpha')
+      await page.answer(false)
+      await vi.waitFor(() => expect(page.draft()).toBe('alpha'))
+      page.editor.close(page.target())
+      await page.settled()
+      expect(page.sent).toEqual(['alpha/{slug}'])
+    })
+
+    it("merges into an older host's latest settings, leaving its Bots answer alone", async () => {
+      const settings = await import('./worktree-settings')
+      const saved: unknown[] = []
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'projects.updateWorktreeSettings') {
+          return Promise.reject(Object.assign(new Error('Unknown'), { code: 'unknown_method' }))
+        }
+        if (method === 'projects.worktreeSettings') return Promise.resolve({ ...stored })
+        if (method === 'projects.setWorktreeSettings') saved.push(params)
+        return Promise.resolve(undefined)
+      })
+      await settings.changeWorktreeSettings(projectPath, { branchTemplate: 'alpha/{slug}' })
+      const expected: Partial<ProjectWorktreeSettings> = {
+        ...stored,
+        branchTemplate: 'alpha/{slug}',
+      }
+      delete expected.botsOnCurrentBranch
+      expect(saved).toEqual([{ path: projectPath, settings: expected }])
+    })
+
+    it('sends only the settings and project fields that were changed in their dialogs', async () => {
+      const [{ changedWorktreeSettings }, { buildProjectUpdatePatch }] = await Promise.all([
+        import('@renderer/features/worktrees/worktree-settings-model'),
+        import('@renderer/features/sidebar/edit-project-model'),
+      ])
+      expect(changedWorktreeSettings(stored, { ...stored, copy: [], setup: 'make' })).toEqual({
+        copy: [],
+        setup: 'make',
+      })
+      expect(changedWorktreeSettings(stored, { ...stored })).toEqual({})
+      const opened = { path: projectPath, name: 'Prefix' } as Project
+      const draft = { name: 'Prefix', folders: [projectPath], icon: null, ignoreRepositories: [] }
+      expect(buildProjectUpdatePatch(opened, draft)).toEqual({})
+      expect(buildProjectUpdatePatch(opened, { ...draft, name: ' New ' })).toEqual({ name: 'New' })
     })
   })
 
@@ -19150,6 +19596,39 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(requestMock).toHaveBeenCalledWith('remote-stable', 'updates.check', undefined)
       expect(requestMock).not.toHaveBeenCalledWith('remote-stable', 'updates.download', undefined)
       expect(toastMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('checks a stable remote host by itself once a day, and again only when this computer is ahead', async () => {
+      const NEVER_CHECKED = { kind: 'idle' as const, checkedAt: null }
+      let version = '0.1.85'
+      const requestMock = vi.fn(async (_hostId: string, method: string) => {
+        if (method === 'host.info') return makeHostInfo('Ubuntu Stable', version, true)
+        if (method === 'updates.status') {
+          return makeUpdateStatus({ current: version, state: NEVER_CHECKED })
+        }
+        if (method === 'updates.check') return makeUpdateStatus({ current: version })
+        throw new Error(`unexpected RPC ${method}`)
+      })
+      installKettuBridge(requestMock)
+      const checks = (): number =>
+        requestMock.mock.calls.filter(([, method]) => method === 'updates.check').length
+
+      const { useUpdatesStore } = await import('./updates')
+      const { resetSshAutoUpdateState, syncRemoteHostUpdates } = await import('./fleet-updates')
+      useUpdatesStore.setState({ status: makeUpdateStatus({ current: '0.1.86' }) })
+
+      await syncRemoteHostUpdates('remote-stable')
+      expect(checks()).toBe(1)
+
+      // It restarted into the version of this computer: anything newer waits for tomorrow.
+      version = '0.1.86'
+      resetSshAutoUpdateState()
+      await syncRemoteHostUpdates('remote-stable')
+      expect(checks()).toBe(1)
+
+      useUpdatesStore.setState({ status: makeUpdateStatus({ current: '0.1.87' }) })
+      await syncRemoteHostUpdates('remote-stable')
+      expect(checks()).toBe(2)
     })
 
     it('opens the restart dialog when Retry follows a failed install of a ready update (#8491)', async () => {

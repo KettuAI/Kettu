@@ -139,13 +139,26 @@ export const mcpEntry = (server: CatalogServer): DiscoverEntry => ({
   server,
 })
 
-export const skillEntry = (skill: CatalogSkill): DiscoverEntry => ({
-  kind: 'skill',
-  key: itemKey({ kind: 'skill', id: skill.id }),
-  title: displayTitle(skill.name),
-  subject: skillSubject(skill.name, inferSkillScenario(skill)),
-  skill,
-})
+// The lists are built again whenever one repository of the catalog arrives.
+const skillFacts = new WeakMap<CatalogSkill, { entry: DiscoverEntry; scenario: SkillScenario }>()
+
+function factsOfSkill(skill: CatalogSkill): { entry: DiscoverEntry; scenario: SkillScenario } {
+  const known = skillFacts.get(skill)
+  if (known) return known
+  const scenario = inferSkillScenario(skill)
+  const entry: DiscoverEntry = {
+    kind: 'skill',
+    key: itemKey({ kind: 'skill', id: skill.id }),
+    title: displayTitle(skill.name),
+    subject: skillSubject(skill.name, scenario),
+    skill,
+  }
+  const facts = { entry, scenario }
+  skillFacts.set(skill, facts)
+  return facts
+}
+
+export const skillEntry = (skill: CatalogSkill): DiscoverEntry => factsOfSkill(skill).entry
 
 export const workflowEntry = (
   workflow: WireWorkflowEntry,
@@ -327,6 +340,7 @@ export function entryFeaturedWhy(entry: DiscoverEntry): FeaturedWhy {
 
 /** Maps a catalog MCP server's section id to one of the Discover use groups. */
 function mcpUseGroup(sectionId: string, server: CatalogServer): DiscoverUseGroup | null {
+  if (sectionId === 'cloud' || sectionId === 'search') return 'development'
   const text = `${server.id} ${server.title} ${server.description}`.toLowerCase()
   if (/(slack|discord|telegram|feishu|lark|ntfy|pagerduty|bot|alert|webhook|notify)/.test(text)) {
     return 'bots'
@@ -604,6 +618,13 @@ export function buildMcpPageModel(
   const seen = new Set<string>()
   let idx = 0
 
+  // Featured servers are listed first, each under the use its own section names.
+  const sectionOf = new Map(
+    (src.catalog?.sections ?? [])
+      .filter((section) => section.id !== 'featured')
+      .flatMap((section) => section.items.map((server) => [server.id, section.id] as const)),
+  )
+
   for (const section of src.catalog?.sections ?? []) {
     for (const server of section.items) {
       if (seen.has(server.id)) continue
@@ -615,7 +636,7 @@ export function buildMcpPageModel(
           id: server.id,
           title: server.title,
           description: server.description,
-          sectionId: section.id,
+          sectionId: sectionOf.get(server.id) ?? section.id,
         }),
         order: idx++,
       })
@@ -645,9 +666,11 @@ export function buildMcpPageModel(
   const categoryCounts: Record<McpCategory | 'all', number> = {
     all: allTotal,
     development: 0,
-    design: 0,
+    cloud: 0,
     data: 0,
+    search: 0,
     productivity: 0,
+    design: 0,
     bots: 0,
   }
   for (const row of all) {
@@ -945,7 +968,7 @@ export function buildSkillsPageModel(
     seen.add(entry.key)
     all.push({
       entry,
-      scenario: inferSkillScenario(skill),
+      scenario: factsOfSkill(skill).scenario,
       publisher: formatCatalogPublisher(skill.publisher),
       order: idx++,
     })
@@ -1043,6 +1066,8 @@ export interface SearchBuckets {
   moreError: string | null
   /** Community search scope backing these results, or null when catalog is off / query is empty. */
   communityScope: { q: string } | null
+  /** Whether the MCP Registry's answer is among these: it takes no query under 3 characters. */
+  registry: 'searched' | 'short' | 'pending' | 'failed'
 }
 
 function entryScore(entry: DiscoverEntry, query: string, locale: string): number {
@@ -1127,6 +1152,15 @@ function rankEntries(
     return a.title.localeCompare(b.title)
   })
   return { list, scores }
+}
+
+/** Servers by their maker first, by relevance; the others stay in the order they were found in. */
+function rankServers(entries: DiscoverEntry[], query: string, locale: string): DiscoverEntry[] {
+  const official = entries.filter(isVerifiedPublisher)
+  return [
+    ...rankEntries(official, query, locale).list,
+    ...entries.filter((entry) => !isVerifiedPublisher(entry)),
+  ]
 }
 
 /** Collects relevance-ranked search matches across all kinds plus top 3 Best matches. */
@@ -1249,7 +1283,7 @@ export function buildSearchBuckets(
 
   const plugins = rankEntries(rawPlugins, query, locale).list
   const skills = rankEntries(rawSkills, query, locale).list
-  const mcp = rankEntries(rawMcp, query, locale).list
+  const mcp = rankServers(rawMcp, query, locale)
   const workflow = rankEntries(rawWorkflow, query, locale).list
   const themes = rankEntries(rawThemes, query, locale).list
 
@@ -1273,7 +1307,18 @@ export function buildSearchBuckets(
     Boolean(src.search?.query === registry && src.search.loading && all.length === 0) ||
     Boolean(allCommunitySearch?.loading && allCommunitySearch.at === 0 && all.length === 0)
 
+  const registrySearch = src.search?.query === registry ? src.search : null
+  const registryState =
+    registry === null
+      ? 'short'
+      : registrySearch?.error || registrySearch?.result?.error
+        ? 'failed'
+        : registrySearch?.result
+          ? 'searched'
+          : 'pending'
+
   return {
+    registry: registryState,
     byKind: { plugins, skills, mcp, workflow, themes },
     remainingByKind,
     bestMatches,

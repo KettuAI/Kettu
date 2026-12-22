@@ -127,6 +127,33 @@ describe('AppStateStore local rollout and beta fields', () => {
     await store4.flush()
   })
 
+  it('keeps the last Stable check across reloads and drops a malformed one', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-app-state-check-'))
+    tempDirs.push(dir)
+
+    const store1 = await AppStateStore.load(dir)
+    store1.update({ stableCheck: { at: 1_700_000_000_000, latest: '0.1.96' } })
+    await store1.flush()
+    const store2 = await AppStateStore.load(dir)
+    expect(store2.get().stableCheck).toEqual({ at: 1_700_000_000_000, latest: '0.1.96' })
+    await store2.flush()
+
+    await writeFile(
+      join(dir, 'app-state.json'),
+      JSON.stringify({
+        version: 1,
+        lastRunVersion: '0.1.96',
+        dismissedUpdate: null,
+        stableCheck: { at: 'today', latest: '0.1.96' },
+      }),
+      'utf8',
+    )
+    const store3 = await AppStateStore.load(dir)
+    expect(store3.get().stableCheck).toBeNull()
+    expect(store3.get().lastRunVersion).toBe('0.1.96')
+    await store3.flush()
+  })
+
   it('drops malformed versionActiveMinutes and regenerates invalid rolloutSeed safely', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kettu-app-state-malformed-'))
     tempDirs.push(dir)

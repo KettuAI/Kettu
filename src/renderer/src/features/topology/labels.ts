@@ -3,7 +3,13 @@ import { localizedRegionName } from '@shared/remote/relay-regions'
 import { relayOrigin } from '@shared/remote/relay'
 import type { DeviceSessionReport, SessionVia } from '@shared/remote/sessions'
 import type { RemoteStatus } from '@shared/remote/status'
-import type { PathKind, TopoLink, TopoRelay, Topology } from '@shared/remote/topology'
+import {
+  linkDirection,
+  type PathKind,
+  type TopoLink,
+  type TopoRelay,
+  type Topology,
+} from '@shared/remote/topology'
 import { relayHostName } from '../settings/relay-text'
 
 export type T = TFunction<'settings'>
@@ -66,6 +72,13 @@ export function rttText(t: T, link: TopoLink): string | null {
   return link.rttScope === 'relay'
     ? t('remote.topology.relayMs', { ms: link.rtt })
     : t('remote.topology.ms', { ms: link.rtt })
+}
+
+/** Which way a link runs: "Connects to this computer", or to the one it names. */
+export function directionText(t: T, topology: Topology, link: TopoLink): string {
+  const direction = linkDirection(topology, link)
+  if (direction.kind === 'there') return t('remote.topology.tip.to', { name: direction.name })
+  return t(direction.kind === 'both' ? 'remote.topology.tip.both' : 'remote.topology.tip.in')
 }
 
 /** A link's path in a line: "Premium pool · Hangzhou 3 · 18 ms". */

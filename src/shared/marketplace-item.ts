@@ -272,6 +272,27 @@ export function classifyMcpSignIn(spec: McpSpec): McpSignInKind {
   return anyRequired ? 'key-required' : 'key-optional'
 }
 
+type McpInputs = ReturnType<typeof specInputs>
+
+/** Servers with many optional values: the ones to ask for at once, besides those they require. */
+const MAIN_INPUTS: Readonly<Record<string, readonly string[]>> = {
+  'io.github.mongodb-js/mongodb-mcp-server': ['MDB_MCP_CONNECTION_STRING'],
+  'io.github.tavily-ai/tavily-mcp': ['TAVILY_API_KEY'],
+  'io.github.yuque/yuque-mcp': ['YUQUE_PERSONAL_TOKEN'],
+}
+
+/** A server's inputs as its forms show them: `main` at once, `more` under More options. */
+export function groupMcpInputs(
+  serverId: string,
+  spec: McpSpec,
+): { main: McpInputs; more: McpInputs } {
+  const inputs = specInputs(spec)
+  const names = Object.hasOwn(MAIN_INPUTS, serverId) ? MAIN_INPUTS[serverId]! : null
+  if (!names) return { main: inputs, more: [] }
+  const first = (input: McpInputs[number]) => input.required || names.includes(input.name)
+  return { main: inputs.filter(first), more: inputs.filter((input) => !first(input)) }
+}
+
 /** Curated MCP server id -> prompt bundle key inside `marketplace.json` (`itemPage.prompts.<key>`). */
 const CURATED_MCP_PROMPT_KEYS: Readonly<Record<string, string>> = {
   'io.github.github/github-mcp-server': 'github',

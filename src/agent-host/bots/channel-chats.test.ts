@@ -425,6 +425,18 @@ describe('channel chats of a Bot', () => {
     expect(sent[0]?.channel).toMatchObject({ channelKey: TG_KEY, messageId: 'msg-1' })
     // The owner's private chat runs as any chat of theirs, not as outside work.
     expect(created[0]).toMatchObject({ outside: false, level: 'commands' })
+    // It still came through a channel, and work it hands out leads back to it.
+    expect(manager.sessionStart(direct.sessionId!)).toEqual({ channel: true, from: [] })
+    const work = await manager.dispatch({
+      botId,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+      title: 'Fix the build',
+      prompt: 'Fix the build',
+      source: { kind: 'main', sessionId: direct.sessionId!, hostId: null },
+    })
+    expect(manager.sessionStart(work.sessionId!).from).toContain(direct.sessionId)
     // Nothing went to the main chat.
     expect((await manager.get(botId)).mainSessionId).toBeNull()
 

@@ -20,13 +20,25 @@
   transition: transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-/* A full view lower than its graph scrolls. */
+/* A full view lower than its graph scrolls, and one zoomed in does both ways. It scales from the
+   edges it scrolls from, since nothing scrolls to what is beyond them, and at once, since the
+   scroll position moves with it. */
 .topo-stage[data-scroll] {
   overflow-y: auto;
 }
 
+.topo-stage[data-zoomed] {
+  overflow-x: auto;
+}
+
 .topo-stage[data-scroll] .topo-world {
   min-height: var(--topo-least);
+  transform-origin: 50% 0;
+  transition: none;
+}
+
+.topo-stage[data-zoomed] .topo-world {
+  transform-origin: 0 0;
 }
 
 .topo-cloud {
@@ -1286,6 +1298,12 @@
 }
 
 .topo-sec__aside {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 500;
   color: var(--text-tertiary);
 }
