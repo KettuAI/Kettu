@@ -865,11 +865,11 @@ span[data-slot='spinner'] {
 /* Pause infinite decorative animations while the page is hidden (minimized / another Space / hidden
    panel) or another app has the focus. */
 :root:is([data-page-hidden], [data-window-blurred]) {
-  & .animate-pulse,
+  & .animate-pulse:not([data-running-mark], [data-running-mark] *),
   & .animate-ping,
   & .motion-safe\:animate-pulse,
   & .motion-safe\:animate-ping,
-  & .animate-spin,
+  & .animate-spin:not([data-running-mark], [data-running-mark] *),
   & .animate-attention,
   & .animate-breathe,
   & .animate-sheen,
@@ -894,10 +894,8 @@ span[data-slot='spinner'] {
   & .ui-ansc__caret,
   & .ui-tcc__glint,
   & .ui-tcc__glint > span,
-  & .ui-tcc__spinner,
   & .ui-thinkc__glint,
   & .ui-thinkc__glint::after,
-  & .ui-thinkc__mark i,
   & .ui-thinkc__dot,
   & .ui-stc__glint,
   & .ui-stc__glint::after,
@@ -912,7 +910,6 @@ span[data-slot='spinner'] {
   & .ui-shm-text__glint,
   & .ui-shm-text__glint::after,
   & .ui-shm-text__glint > span,
-  & .ui-atrc__spin,
   & .ui-atrc__status-glint,
   & .ui-atrc__status-glint > span,
   & .ui-atrc__sub[data-state='running'] .ui-atrc__dot::after,
@@ -925,8 +922,6 @@ span[data-slot='spinner'] {
   & .ui-alc__block[data-status='running']::after,
   & .ui-alc__flag,
   & .ui-crsc__pulse,
-  & .ui-crsc__mark[data-busy] i,
-  & .ui-crsc__logo[data-busy],
   & .ui-crsc__shimmer-glint,
   & .ui-crsc__shimmer-glint > span,
   & .ui-mac__btn[data-busy] .ui-mac__spin,
@@ -939,7 +934,6 @@ span[data-slot='spinner'] {
   & .ui-as-mic[aria-pressed='true'],
   & .ui-gt__fill,
   & .ui-ts__spin,
-  & .ksw-board-toggle__pulse,
   & .ksw-lanes-toggle__status[data-kind='needs'] .ksw-lanes-toggle__dot,
   & .kettu-host-mark__dot[data-state='connecting'],
   & .kettu-wave__front,
@@ -970,10 +964,25 @@ span[data-slot='spinner'] {
   & .k-vs-band::after,
   & .k-vs-pulse,
   & .mx-spin,
-  & .command-run-state__dot::before,
-  & .ks-thread .ui-tcc-group__list > .ui-tcc[data-status='running'] > .ui-tcc__top::before,
   & .ks-jump[data-mark='waiting'] circle[data-cell='4'],
   & .ui-gf-bleed {
+    animation-play-state: paused !important;
+  }
+}
+/* The small marks of a running task go on in a visible window without the focus, or the task looks
+   stuck on a second display; hidden, they pause too. A shared spinner or pulse that is such a mark
+   carries data-running-mark, on itself or around it. */
+:root[data-page-hidden] {
+  & [data-running-mark],
+  & [data-running-mark] :is(.animate-pulse, .animate-spin),
+  & .ui-tcc__spinner,
+  & .ui-thinkc__mark i,
+  & .ui-atrc__spin,
+  & .ui-crsc__mark[data-busy] i,
+  & .ui-crsc__logo[data-busy],
+  & .ksw-board-toggle__pulse,
+  & .command-run-state__dot::before,
+  & .ks-thread .ui-tcc-group__list > .ui-tcc[data-status='running'] > .ui-tcc__top::before {
     animation-play-state: paused !important;
   }
 }

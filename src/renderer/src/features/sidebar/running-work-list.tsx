@@ -34,7 +34,7 @@ export function RunningWorkList({ items, className }: { items: WorkItem[]; class
               {item.name}
             </span>
             <span className="flex shrink-0 items-center gap-1.5 text-small text-tertiary">
-              {item.kind === 'turn' && <RingSpinner aria-hidden />}
+              {item.kind === 'turn' && <RingSpinner data-running-mark aria-hidden />}
               {t(`work.${item.kind}`, { count: item.count })}
             </span>
           </li>
