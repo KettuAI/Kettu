@@ -122,6 +122,12 @@ export const SESSION_AUTHORIZED_ROOT_FEATURE = 'session-authorized-root'
 export const SESSION_EXISTING_WORKTREE_FEATURE = 'session-existing-worktree'
 
 /**
+ * The welcome's feature of a host that keeps a session or task the user marked unread that way
+ * until they open it again, so one in view can be marked too.
+ */
+export const MANUAL_UNREAD_FEATURE = 'manual-unread'
+
+/**
  * 大响应流式分块传输能力：客户端在 hello 中声明后，超过 64 KiB 的纯 JSON RPC 回答
  * 改以 `response.stream` 控制头配合 `bytes` 字节流与 `stream.end` 分块发送，避免阻塞高优控制帧与实时补丁；
  * 未声明的旧客户端仍接收常规单条 `response`。

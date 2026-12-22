@@ -3,12 +3,13 @@
 // every word in the current language. The helper sorts, counts and words nothing itself.
 
 import { basename, isAbsolute, relative } from 'node:path'
-import type {
-  AgentOptions,
-  AgentStatus,
-  PlanProgress,
-  SessionActivity,
-  SessionSummary,
+import {
+  showsFailure,
+  type AgentOptions,
+  type AgentStatus,
+  type PlanProgress,
+  type SessionActivity,
+  type SessionSummary,
 } from '@shared/agent-host'
 import { botSessionTitle } from '@shared/bots'
 import type { BrowserOriginDecision } from '@shared/browser'
@@ -569,7 +570,7 @@ function buildRow(
         ? 'starting'
         : summary.status === 'auth_required'
           ? 'sign_in'
-          : summary.attention === 'error' || summary.status === 'failed'
+          : showsFailure(summary)
             ? 'failed'
             : limit
               ? 'limited'

@@ -632,6 +632,8 @@ export interface SessionRecord {
   createdAt: number
   updatedAt: number
   lastViewedAt: number | null
+  /** The user marked it unread, which only opening it, or writing in it, takes back. */
+  manualUnread?: true
   parentId: string | null
   origin: 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work'
   routine?: RoutineRef // a routine's run, when origin is 'routine'
@@ -2081,6 +2083,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       createdAt: item.createdAt,
       updatedAt: item.updatedAt,
       lastViewedAt: item.lastViewedAt,
+      ...(item.manualUnread === true ? { manualUnread: true as const } : {}),
       parentId: item.parentId,
       origin,
       ...routineRefOf(item.routine),

@@ -1,6 +1,10 @@
-import type { HostEvent } from '@shared/agent-host'
+import type { HostEvent, SessionSummary } from '@shared/agent-host'
 import { hasValidAgentId, type AgentId } from '@shared/agents'
-import { FrontBotTracker, FrontSessionsTracker } from '@shared/front-sessions'
+import {
+  FrontBotTracker,
+  FrontSessionsTracker,
+  OpenedSessionsTracker,
+} from '@shared/front-sessions'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import { consumePageRecoveryHash } from '@shared/page-recovery'
 import {
@@ -15,7 +19,7 @@ import { hasPendingSessions } from '@renderer/stores/pending-sessions'
 import { onAppEvent } from '@renderer/app/events'
 import { launchTarget } from '@renderer/app/restore'
 import { restoreDraftAttachments } from '@renderer/features/session/composer/attachments'
-import { allPanes, readLayout } from '@renderer/features/split/layout'
+import { allPanes, focusedPane, readLayout } from '@renderer/features/split/layout'
 import { openCatalogRow } from '@renderer/features/marketplace/plugin-landing'
 import {
   botHost,
@@ -171,7 +175,12 @@ import {
   hydrateSessionSummary,
   scheduleArchivedStatsRefresh,
 } from '@renderer/stores/archived-sessions'
-import { registerOpenSessionIdsReader, useSessionsStore } from '@renderer/stores/sessions'
+import {
+  clearOpenedMarks,
+  markSessionUnread,
+  registerOpenSessionIdsReader,
+  useSessionsStore,
+} from '@renderer/stores/sessions'
 import { initSettings, useSettingsStore } from '@renderer/stores/settings'
 import {
   loadHostModelProviders,
@@ -228,21 +237,25 @@ import {
   layoutSessions,
   openArtifact,
   openSession,
+  registerOpenAgainListener,
   registerOpenSessionHydrator,
   resetLayout,
   restoreLayout,
   savedLayout,
+  sessionsShown,
   shownBotId,
   shownLayoutSessions,
+  shownTaskId,
   useViewStore,
 } from '@renderer/stores/view'
+import { noteTaskOpened } from '@renderer/features/tasks/actions'
 import {
   hostRequestEvent,
   hostRequestsClosed,
   hostRequestsOpened,
 } from '@renderer/features/settings/host-requests'
 import { goneHosts, hostListed, initHostSessions } from './host-sessions'
-import { withAutomaticNavigation } from './navigation-context'
+import { isAutomaticNavigation, withAutomaticNavigation } from './navigation-context'
 import { followWindowTitle } from './window-title'
 
 /** Refreshes a host's plugin-backed commands, roles, surfaces and link/mention refs. */
@@ -721,6 +734,9 @@ function finishLaunch(): void {
 
 const frontSessions = new FrontSessionsTracker()
 const frontBot = new FrontBotTracker()
+const openedSessions = new OpenedSessionsTracker()
+let lastShownTask: string | null = null
+let lastShownBot: { botId: string | null; chat: string | null } = { botId: null, chat: null }
 // Keep main-window hidden state so minimized/hidden windows do not report foreground sessions.
 let windowHidden = false
 
@@ -729,6 +745,11 @@ export function setWindowHidden(hidden: boolean): void {
   if (windowHidden === hidden) return
   windowHidden = hidden
   showFront(true)
+}
+
+/** Unread with no mark of the user's, so being in view makes it read. */
+function unreadByItself(summary: SessionSummary | undefined): boolean {
+  return summary?.attention === 'unread' && !summary.manualUnread
 }
 
 function visibleFrontSessionIds(): string[] {
@@ -742,6 +763,34 @@ function visibleFrontSessionIds(): string[] {
   return botMainSessionId && !layoutShown.includes(botMainSessionId)
     ? [...layoutShown, botMainSessionId]
     : layoutShown
+}
+
+/** The sessions and the task the user opened since the last call, which ends their unread marks. */
+function noteOpened(): string[] {
+  const state = useViewStore.getState()
+  const automatic = isAutomaticNavigation()
+  // A hidden window keeps what it showed, so coming back opens nothing.
+  if (windowHidden && !automatic) return []
+  const taskId = shownTaskId(state)
+  if (taskId !== lastShownTask) {
+    lastShownTask = taskId
+    if (taskId !== null && !automatic) noteTaskOpened(taskId)
+  }
+  const botId = shownBotId(state)
+  const { byId, chatShown } = useBotsStore.getState()
+  const chat = resolveShownBotChatSession(botId ? byId[botId] : undefined, chatShown) ?? null
+  // The chat of a Bot that was in view before its chats were read.
+  const chatRead = botId !== null && lastShownBot.botId === botId && lastShownBot.chat === null
+  lastShownBot = { botId, chat }
+  const sessions = !state.settings.open && sessionsShown(state.main)
+  const view = focusedPane(state.layout).view
+  const opened = openedSessions.note({
+    shown: [...new Set([...shownLayoutSessions(state), ...(chat ? [chat] : [])])],
+    held: sessions ? layoutSessions(state.layout) : [],
+    focused: sessions && view.kind === 'session' ? view.sessionId : null,
+    automatic,
+  })
+  return chatRead ? opened.filter((id) => id !== chat) : opened
 }
 
 /**
@@ -783,25 +832,28 @@ function showFront(again = false): void {
     sessionIds.length === 0
       ? ''
       : `${focused ? '1' : '0'}\n${sessionIds.map((id) => `${sessionHost(id) ?? ''}\0${id}`).join('\n')}`
+  const opened = noteOpened()
+  if (opened.length > 0) clearOpenedMarks(opened)
   const sessionsState = useSessionsStore.getState()
   const unreadShownSessions = windowHidden
     ? []
-    : sessionIds.filter((id) => sessionsState.byId[id]?.attention === 'unread')
+    : sessionIds.filter((id) => unreadByItself(sessionsState.byId[id]))
   const shownChatUnread =
     activeBotId !== null &&
     botMainSessionId !== null &&
-    sessionsState.byId[botMainSessionId]?.attention === 'unread'
+    unreadByItself(sessionsState.byId[botMainSessionId])
   frontSessions.sync({
     sessionIds,
     key,
     unreadSessionIds: unreadShownSessions,
+    openedSessionIds: opened,
     force: again,
-    send: (ids) => host('sessions.show', { sessionIds: ids, focused }),
+    send: (ids) => host('sessions.show', { sessionIds: ids, focused, opened }),
     onClearUnread: (ids) => {
       const store = useSessionsStore.getState()
       for (const id of ids) {
         const currentSummary = store.byId[id]
-        if (currentSummary?.attention === 'unread') {
+        if (currentSummary && unreadByItself(currentSummary)) {
           store.upsert({ ...currentSummary, attention: 'none' })
         }
       }
@@ -814,14 +866,15 @@ function showFront(again = false): void {
     chatSessionId: botMainSessionId,
     unread: botUnreadWhileShown || shownChatUnread,
     force: again,
-    send: (targetHost, params) => hostAt(targetHost, 'bots.show', params),
+    // `sessions.show` tells which chat was opened.
+    send: (targetHost, params) => hostAt(targetHost, 'bots.show', { ...params, opened: false }),
     onClearUnread: () => {
       if (activeBotId !== null) {
         botsState.clearUnreadLocal(activeBotId)
       }
       if (activeBotId !== null && botMainSessionId !== null) {
         const currentSummary = useSessionsStore.getState().byId[botMainSessionId]
-        if (currentSummary?.attention === 'unread') {
+        if (currentSummary && unreadByItself(currentSummary)) {
           useSessionsStore.getState().upsert({ ...currentSummary, attention: 'none' })
         }
       }
@@ -865,6 +918,14 @@ export function bootstrap(): Promise<unknown> {
       void hydrateSessionSummary(sessionId, targetHost, { includeFamily: true })
     }
   })
+  registerOpenAgainListener((view) => {
+    if (isAutomaticNavigation()) return
+    if ('taskId' in view) return noteTaskOpened(view.taskId)
+    const summary = useSessionsStore.getState().byId[view.sessionId]
+    if (summary?.manualUnread && summary.attention === 'unread') {
+      void markSessionUnread(view.sessionId, false).catch(() => {})
+    }
+  })
   const agents = window.kettu.agents
   agents.onEvent((event) => onHostEvent(event))
   window.kettu.sshVault?.onChanged((snapshot) => receiveSshVault(null, snapshot))
@@ -903,11 +964,7 @@ export function bootstrap(): Promise<unknown> {
   useSessionsStore.subscribe((state, prev) => {
     if (windowHidden) return
     const visibleIds = visibleFrontSessionIds()
-    if (
-      visibleIds.some(
-        (id) => state.byId[id]?.attention === 'unread' && prev.byId[id]?.attention !== 'unread',
-      )
-    ) {
+    if (visibleIds.some((id) => unreadByItself(state.byId[id]) && !unreadByItself(prev.byId[id]))) {
       showFront()
     }
   })

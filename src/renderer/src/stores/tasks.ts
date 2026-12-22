@@ -94,6 +94,7 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
     a.pinnedAt !== b.pinnedAt ||
     a.archivedAt !== b.archivedAt ||
     a.unread !== b.unread ||
+    a.manualUnread !== b.manualUnread ||
     a.updatedAt !== b.updatedAt ||
     a.steps.length !== b.steps.length ||
     a.agents.length !== b.agents.length

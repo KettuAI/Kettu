@@ -6969,6 +6969,7 @@ export class TaskEngine implements TaskSessionHooks {
         ...(attachments.length > 0 ? { attachments } : {}),
       }
       round.userInput = userInput
+      this.dropUnreadMark(task)
       const noteParts = [choice && choice !== outcome.name ? choice : null, text || null].filter(
         Boolean,
       )
@@ -7571,6 +7572,7 @@ export class TaskEngine implements TaskSessionHooks {
       const task = this.task(taskId)
       const clean = text.trim()
       if (!clean) throw invalidParams(t('tasks.noteEmpty'))
+      this.dropUnreadMark(task)
       task.notes = [...task.notes, { at: this.now(), text: clean }].slice(-MAX_TASK_NOTES)
       for (const round of task.rounds) {
         if ((WORKING.has(round.state) || this.pendingDispatch.has(round.id)) && round.sessionId) {
@@ -8123,7 +8125,13 @@ export class TaskEngine implements TaskSessionHooks {
       }
       if (change.pinned !== undefined) task.pinnedAt = change.pinned ? this.now() : null
       if (change.archived !== undefined) task.archivedAt = change.archived ? this.now() : null
-      if (change.unread !== undefined) task.unread = change.unread
+      if (change.unread === true) {
+        task.unread = true
+        task.manualUnread = true
+      } else if (change.unread === false) {
+        task.unread = false
+        delete task.manualUnread
+      }
       if (change.permissionMode !== undefined) {
         task.permission = explicitTaskPermission({ permissionMode: change.permissionMode })
       }
@@ -8141,6 +8149,13 @@ export class TaskEngine implements TaskSessionHooks {
       }
       return this.view(task)
     })
+  }
+
+  /** Writing in a task takes back the user's own unread mark, as opening it does. */
+  private dropUnreadMark(task: TaskRecord): void {
+    if (!task.manualUnread) return
+    delete task.manualUnread
+    task.unread = false
   }
 
   /** Collects unique local step session ids recorded across all rounds of `task`. */

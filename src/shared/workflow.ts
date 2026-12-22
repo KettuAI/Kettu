@@ -806,6 +806,8 @@ export interface TaskSummary {
   pinnedAt: number | null
   archivedAt: number | null
   unread: boolean
+  /** The user marked it unread, until they open it again; absent otherwise and from older hosts. */
+  manualUnread?: true
   createdAt: number
   updatedAt: number
   /** When it ended, done, dropped or cancelled; absent from an older host. */

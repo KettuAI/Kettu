@@ -458,7 +458,8 @@ export const MULTI_ACCELERATORS: Partial<Record<MultiSessionMenuItem, string>> =
 
 /**
  * The menu for several sessions at once: only what applies to every one of them, so an item never
- * does something to a part of the selection and skips the rest.
+ * does something to a part of the selection and skips the rest. `keptRead` tells which are in view
+ * on a host too old to keep their unread mark.
  */
 export function multiSessionMenuGroups(
   summaries: readonly (Pick<
@@ -466,12 +467,13 @@ export function multiSessionMenuGroups(
     'status' | 'parentId' | 'origin' | 'attention' | 'pinnedAt'
   > & {
     archivedAt?: number | null
+    manualUnread?: true
     pinScope?: SessionPinScope
     scratch?: boolean
     workPending?: boolean
     stillRunning?: SessionSummary['stillRunning']
   })[],
-  inFront: (index: number) => boolean = () => false,
+  keptRead: (index: number) => boolean = () => false,
   isActiveBotWork?: (index: number) => boolean,
 ): MultiSessionMenuItem[][] {
   const every = (test: (s: (typeof summaries)[number], index: number) => boolean) =>
@@ -486,9 +488,11 @@ export function multiSessionMenuGroups(
     canArchiveSession(isActiveBotWork?.(index) === true ? { ...s, activeBotRequest: true } : s),
   )
   const running = every(isRunning)
-  const reading: MultiSessionMenuItem[] = every((s) => s.attention === 'unread')
+  const unread = (s: (typeof summaries)[number]) =>
+    s.attention === 'unread' || s.manualUnread === true
+  const reading: MultiSessionMenuItem[] = every(unread)
     ? ['read']
-    : every((s, index) => s.attention !== 'unread' && !inFront(index))
+    : every((s, index) => !unread(s) && !keptRead(index))
       ? ['unread']
       : []
   const allProject =

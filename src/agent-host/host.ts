@@ -4489,9 +4489,9 @@ export class AgentHost {
         },
         isSessionInFront: (sessionId) => this.sessions.showing(sessionId).length > 0,
         shownChanged: (sessionId) => this.sessions.syncShown(sessionId),
-        markRead: (sessionId) => {
-          if (this.sessions.has(sessionId)) this.sessions.markUnread(sessionId, false)
-        },
+        markRead: (sessionId) => this.sessions.noteSeen(sessionId),
+        opened: (sessionId) => this.sessions.noteOpened(sessionId),
+        messaged: (sessionId) => this.sessions.dropUnreadMark(sessionId),
         countWorkingSessions: () => this.sessions.countWorkingSessions(),
         upsertReceiptJob: (sessionId, botId, job) =>
           this.sessions.upsertBotReceiptJob(sessionId, botId, job),
@@ -11326,11 +11326,12 @@ export class AgentHost {
         }
       },
       'sessions.unwatch': ({ sessionId }, { portId }) => sessions.unwatch(sessionId, portId),
-      'sessions.show': ({ sessionIds, focused }, { portId }) =>
-        sessions.show(sessionIds, portId, focused),
+      'sessions.show': ({ sessionIds, focused, opened }, { portId }) =>
+        sessions.show(sessionIds, portId, focused, opened),
       'sessions.prompt': ({ sessionId, content, language }, { portId, device }) => {
         sessions.assertUserWritable(sessionId)
         this.shareSurfaces(sessionId, content)
+        sessions.dropUnreadMark(sessionId)
         return sessions.prompt(sessionId, content, portId, fromDevice(device), language)
       },
       'sessions.attachEarly': ({ sessionId }) => sessions.attachEarly(sessionId),
@@ -11425,6 +11426,7 @@ export class AgentHost {
                 ...(fast !== undefined ? { fast } : {}),
               }
             : undefined
+        sessions.dropUnreadMark(sessionId)
         return sessions.sideAsk(
           sessionId,
           question,
@@ -11691,6 +11693,7 @@ export class AgentHost {
                 ...(requestId !== undefined ? { requestId } : {}),
               }
             : undefined
+        sessions.dropUnreadMark(sessionId)
         return sessions.queue(
           sessionId,
           content,
@@ -11778,7 +11781,7 @@ export class AgentHost {
       'sessions.unarchive': ({ sessionId }) => sessions.unarchive(sessionId),
       'sessions.markUnread': ({ sessionId, unread }) => {
         sessions.assertUserWritable(sessionId)
-        return sessions.markUnread(sessionId, unread)
+        return sessions.markUnread(sessionId, unread, true)
       },
       'sessions.dismissReference': ({ sessionId, url }) => {
         sessions.assertUserWritable(sessionId)
@@ -11805,8 +11808,8 @@ export class AgentHost {
       'routines.markSeen': ({ routineId }) => routines.markSeen(routineId),
       'bots.list': () => this.bots.list(),
       'bots.get': ({ botId }) => this.bots.get(botId),
-      'bots.show': ({ botId, chatSessionId }, { portId }) =>
-        this.bots.show(botId, portId, chatSessionId ?? null),
+      'bots.show': ({ botId, chatSessionId, opened }, { portId }) =>
+        this.bots.show(botId, portId, chatSessionId ?? null, opened),
       'bots.create': (draft) => this.bots.create(draft),
       'bots.update': ({ botId, changes }) => this.bots.update(botId, changes),
       'bots.delete': ({ botId, keepSessions }) => this.bots.delete(botId, keepSessions ?? true),

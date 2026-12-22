@@ -23,6 +23,7 @@ import {
   type WslManageResult,
   type WslRoute,
 } from '@shared/remote/hosts'
+import { MANUAL_UNREAD_FEATURE } from '@shared/remote/protocol'
 import type { HostRelay } from '@shared/remote/relay'
 import { resolveLocalHostNameCommit } from '@shared/settings-draft-input'
 import { hostAdvertisesExistingWorktree } from '@shared/existing-worktree'
@@ -588,6 +589,25 @@ export function useHostSupportsExistingWorktree(hostId: string | null): boolean 
   })
   if (hostId === null) return isWeb ? webSupports : true
   return remoteSupports
+}
+
+/** Whether `hostId` keeps the unread mark of a session in view; this computer's always does. */
+export function hostKeepsUnreadMarks(hostId: string | null): boolean {
+  if (hostId === null && !isWeb) return true
+  const connection =
+    hostId === null
+      ? useWebHostStore.getState().host?.connection
+      : useHostsStore.getState().status?.hosts.find((host) => host.id === hostId)?.connection
+  return (
+    connection?.state === 'online' && connection.features?.includes(MANUAL_UNREAD_FEATURE) === true
+  )
+}
+
+/** Reactive `hostKeepsUnreadMarks`. */
+export function useHostKeepsUnreadMarks(hostId: string | null): boolean {
+  const web = useWebHostStore(() => hostKeepsUnreadMarks(hostId))
+  const paired = useHostsStore(() => hostKeepsUnreadMarks(hostId))
+  return hostId === null ? web : paired
 }
 
 function mergeHostsStatus(prev: HostsStatus | null, incoming: HostsStatus): HostsStatus {

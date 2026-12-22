@@ -1,6 +1,11 @@
 // What a task's row, card and page say about it, from its summary and its full view.
 
-import { isActivelyRunning, isWaitingBackground, type SessionSummary } from '@shared/agent-host'
+import {
+  isActivelyRunning,
+  isWaitingBackground,
+  showsFailure,
+  type SessionSummary,
+} from '@shared/agent-host'
 import { modelHasNoLevels } from '@shared/effort'
 import type { ModelProvider } from '@shared/providers'
 import type { TokenUnit } from '@shared/settings'
@@ -49,7 +54,7 @@ export function canDoSteps(agentId: AgentId): boolean {
 }
 
 const failed = (summary: SessionSummary | undefined): boolean =>
-  summary?.attention === 'error' || summary?.status === 'failed'
+  summary !== undefined && showsFailure(summary)
 
 const interrupted = (summary: SessionSummary | undefined): boolean => Boolean(summary?.interrupted)
 
