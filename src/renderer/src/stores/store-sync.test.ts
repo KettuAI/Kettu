@@ -3762,6 +3762,71 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       await expect(preparedMod.settleOptions(null, 'pi')).resolves.toBeUndefined()
     })
 
+    it("keeps Kimi Code's own models usable while the prepared session runs on a provider (#8499)", async () => {
+      const optionsMod = await import('./agent-options')
+      const preparedMod = await import('@renderer/features/session/new-session/prepared')
+      const startOptionsMod = await import('@renderer/features/session/new-session/start-options')
+
+      const models = (...values: string[]): ConfigOption => ({
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: values[0]!,
+        choices: values.map((value) => ({ value, name: value })),
+      })
+      const own = models('kimi-code/k3.1-pro', 'kimi-code/k3')
+      const entry = {
+        agentId: 'kimi' as const,
+        config: [own],
+        levels: {},
+        remembered: {},
+        observedAt: 1,
+      }
+      const live = [models('kettu-model')]
+      expect(startOptionsMod.withOwnModels(live, entry)).toEqual([own])
+      expect(startOptionsMod.withOwnModels(live, undefined)).toEqual(live)
+
+      optionsMod.useAgentOptionsStore.setState({
+        loaded: true,
+        byId: { kimi: entry },
+        picks: {},
+        prepared: null,
+      })
+      hostMock.mockClear()
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'sessions.prepare') {
+          return Promise.resolve({
+            ...makePreparedSummary('prep-kimi', 'kimi', live),
+            provider: { providerId: 'gateway', model: 'gpt-6.3-astra' },
+          })
+        }
+        if (method === 'sessions.setConfigOption') return Promise.reject(new Error('not a choice'))
+        return Promise.resolve(undefined)
+      })
+      await preparedMod.prepare({
+        hostId: null,
+        agentId: 'kimi',
+        projectPath: '/project',
+        parentId: null,
+      })
+
+      // The provider's process would refuse the model, which must not hold back the send.
+      preparedMod.setOption(null, 'kimi', 'model', 'kimi-code/k3')
+      await expect(preparedMod.settleOptions(null, 'kimi')).resolves.toBeUndefined()
+      const picks = optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'kimi')
+      expect(
+        startOptionsMod.startValues(entry, picks, { startMode: true, prepared: live }),
+      ).toEqual({ model: 'kimi-code/k3' })
+
+      // Back on the provider, the model no longer stands.
+      preparedMod.dropPick(null, 'kimi', 'model')
+      expect(
+        optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'kimi')?.model,
+      ).toBeUndefined()
+      preparedMod.sessionStarted(null, 'kimi', 'final-session')
+    })
+
     it('keeps unpicked Codex speed defaults out of startValues and picks while preserving explicit picks (#7270)', async () => {
       const optionsMod = await import('./agent-options')
       const preparedMod = await import('@renderer/features/session/new-session/prepared')

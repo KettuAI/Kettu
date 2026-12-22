@@ -835,4 +835,35 @@ describe('start option normalization, wanted deduplication, and pre-start valida
     expect(kept?.recent).toBeUndefined()
     expect(kept?.remembered).toEqual({})
   })
+
+  it("keeps Kimi Code's own models when a session runs on a model provider (#8499)", async () => {
+    const models = (...values: string[]): ConfigOption => ({
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: values[0]!,
+      choices: values.map((value) => ({ value, name: value })),
+    })
+    const own = models('kimi-code/k3.1-pro', 'kimi-code/k3')
+
+    // A cache an older version overwrote is read again from the agent instead of staying as it is.
+    const healed = sanitizeAgentOptionsEntry({
+      agentId: 'kimi',
+      config: [models('kettu-model')],
+      levels: {},
+      remembered: { model: 'kettu-model' },
+      observedAt: 100,
+    })
+    expect(healed).toEqual({ entry: null, changed: true })
+
+    const store = new AgentOptionsStore({
+      file: agentOptionsFile(await tempFolder('kettu-kimi-options-'), () => {}),
+      changed: () => {},
+    })
+    store.started('kimi', [own], '/repo')
+    store.started('kimi', [models('kettu-model')], '/repo')
+    store.opened('kimi', [models('kettu-model')])
+    expect(store.get('kimi')?.config).toEqual([own])
+  })
 })

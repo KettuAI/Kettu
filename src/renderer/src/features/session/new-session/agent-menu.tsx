@@ -126,6 +126,7 @@ import {
   officialAgentLists,
   parseItemKey,
   preparedConfig,
+  withOwnModels,
   resolveProviderChoiceEffortLabel,
   resolveProviderChoiceLabel,
   startConfig,
@@ -303,7 +304,7 @@ export function AgentMenu({
         const live = preparedFor({ prepared }, hostId, status.id)?.summary?.prepared
         if (live) {
           base = preparedConfig(
-            live.config,
+            withOwnModels(live.config, entry),
             entry?.levels ?? {},
             own,
             entry?.noLevels,
