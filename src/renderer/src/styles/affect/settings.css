@@ -42,6 +42,26 @@
   transform: translateY(-6px) scale(0.98);
 }
 
+/* A theme that draws the window gives it its box: the dialog is the whole window then, and a press
+   beside what the theme draws lands on the scrim, which closes it. */
+:root .kettu-settings.ui-as[data-settings-dialog]:has(> [data-kc='settings.frame']) {
+  top: 0;
+  left: 0;
+  place-content: center;
+  align-items: center;
+  width: 100%;
+  height: calc(100% - var(--keyboard-inset, 0px));
+  translate: none;
+  overflow: visible;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  pointer-events: none;
+}
+.kettu-settings > [data-kc='settings.frame'] {
+  pointer-events: auto;
+}
+
 /* The section list */
 .kettu-settings .kettu-settings__nav {
   display: flex;

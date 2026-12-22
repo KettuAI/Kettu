@@ -1,4 +1,5 @@
 export const SETTINGS_SAMPLES = {
+  'settings.frame': { phone: false, view: 'page' },
   'settings.nav': {
     phone: false,
     searching: false,
@@ -44,6 +45,37 @@ export const SETTINGS_SAMPLES = {
   },
   'menu.frame': { kind: 'menu' },
   'menu.item': { kind: 'action', danger: false, disabled: false, inset: false, choice: false },
+  'menu.account': {
+    name: 'Robin Lake',
+    line: 'robin@example.com',
+    state: 'signed-in',
+    plan: 'Free',
+    paid: false,
+    groups: [
+      {
+        id: '0',
+        entries: [
+          { id: 'devices', label: 'Devices', used: '3', limit: '5', unread: false },
+          {
+            id: 'storage',
+            label: 'Cloud storage',
+            used: '930 MB',
+            limit: '1 GB',
+            level: 'high',
+            unread: false,
+          },
+        ],
+      },
+      {
+        id: '1',
+        entries: [
+          { id: 'shortcuts', label: 'Keyboard shortcuts', shortcut: '⌘/', unread: false },
+          { id: 'whats-new', label: "What's new", detail: '0.1.98', unread: false },
+        ],
+      },
+      { id: '2', entries: [{ id: 'sign-out', label: 'Sign out', unread: false }] },
+    ],
+  },
   'popover.frame': { kind: 'popover' },
   'tooltip.frame': {},
 }

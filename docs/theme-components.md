@@ -2233,6 +2233,33 @@ To start from:
 
 ## Settings, dialogs and menus
 
+### `settings.frame`
+
+The window of Settings: its box, its size and where the sections and the open page stand. The element around it is in the middle of the app and has a size of its own until the style gives it another; on a phone it fills the window and has `data-phone-view`. Kettu adds the sections and the page where the template leaves them out, and closes Settings on Escape or a press beside it.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `phone` | flag | Whether it fills the window, as on a phone, where one of the two shows at a time |
+| `view` | text | `list`, `results` or `page`: what a phone shows now |
+
+| Action | What a press does |
+| --- | --- |
+| `close` | Closes Settings, for a button of the template in place of the part `close`; not on a phone, where the page's own bar has it |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `nav` | The sections, drawn by `settings.nav` |
+| `page` | The open page, or what the search finds. It scrolls by itself |
+| `close` | Kettu's button that closes Settings |
+
+To start from:
+
+```html
+<k-part class="nav" name="nav" />
+<k-part class="page" name="page" />
+<button class="close" k-if="!phone" k-action="close"><k-icon name="Cancel01" size="16" /></button>
+```
+
 ### `settings.nav`
 
 The list of sections at the left of Settings, or its first page on a phone. The entry of the open section has `aria-current="page"`, and `layout` arranges the sections within their group; Appearance always stays. On a phone the element around it has `data-phone-view`, `list` or, while searching, `results`.
@@ -2528,6 +2555,72 @@ To start from:
   <k-part class="shortcut" name="shortcut" />
   <k-icon class="more" k-if="kind == 'submenu'" name="ArrowRight01" size="14" />
   <k-part class="check" k-if="choice" name="check" />
+</div>
+```
+
+### `menu.account`
+
+The menu of the account at the sidebar's foot: who is signed in, what the account uses of its plan, help, and signing in or out.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `name` | text | Name of the account, or what stands in its place |
+| `line` | text | Its email address, or what is going on |
+| `state` | text | `signed-in`, `signing-in`, `signed-out`, `self-hosted` without an account, or `host` where the web client shows a computer |
+| `plan` | text | Name of its plan (may be missing) |
+| `paid` | flag | Whether the plan is a paid one |
+| `groups` | list | Its entries in their groups |
+| `groups[].id` | text | Its place, such as `0` |
+| `groups[].note` | text | A line over its entries (may be missing) |
+| `groups[].entries` | list | Its entries |
+| `groups[].entries[].id` | text | Entry, such as `devices`, `storage`, `points` or `sign-out`: the name of its icon as a part and of its action |
+| `groups[].entries[].label` | text | What it says |
+| `groups[].entries[].look` | text | `primary` for the one thing to do, `soft` for a calm button (may be missing) |
+| `groups[].entries[].detail` | text | A word at its end, such as the version (may be missing) |
+| `groups[].entries[].shortcut` | text | Its shortcut (may be missing) |
+| `groups[].entries[].used` | text | How much of it is used, or how many there are (may be missing) |
+| `groups[].entries[].limit` | text | How much of it the plan gives (may be missing) |
+| `groups[].entries[].level` | text | `high` or `full` when little or nothing is left (may be missing) |
+| `groups[].entries[].unread` | flag | Whether it shows a number that is not known yet |
+
+| Action | What a press does |
+| --- | --- |
+| `profile` | Opens the account on the web; only when signed in |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `picture` | Picture of the account, its initials or a mark |
+
+To start from:
+
+```html
+<div class="card">
+  <div class="who" k-action="profile">
+    <k-part class="picture" name="picture" />
+    <span class="text">
+      <span class="name"><b>{name}</b><i k-if="plan" data-paid="{paid}">{plan}</i></span>
+      <span class="line">{line}</span>
+    </span>
+    <k-icon class="go" name="ArrowUpRight01" size="14" />
+  </div>
+  <k-each of="groups" as="group">
+    <div class="group" data-note="{group.note}">
+      <p k-if="group.note">{group.note}</p>
+      <k-each of="group.entries" as="entry">
+        <button class="entry" k-action="{entry.id}" data-look="{entry.look}">
+          <k-part class="icon" name="{entry.id}" size="16" />
+          <span class="label">{entry.label}</span>
+          <span class="value" k-if="entry.used" data-level="{entry.level}"
+            >{entry.used}<small k-if="entry.limit"> / {entry.limit}</small></span
+          >
+          <span class="faint" k-if="entry.unread">—</span>
+          <span class="faint" k-if="entry.detail || entry.shortcut"
+            >{entry.detail || entry.shortcut}</span
+          >
+        </button>
+      </k-each>
+    </div>
+  </k-each>
 </div>
 ```
 
