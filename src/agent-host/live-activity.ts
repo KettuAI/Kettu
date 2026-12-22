@@ -344,6 +344,8 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
       }
     } else if (
       s.attention === 'unread' &&
+      // A Bot reports its work itself, so the end of a work session raises no alert of its own.
+      s.origin !== 'bot_work' &&
       s.lastTurn &&
       s.lastTurn.reason !== 'failed' &&
       s.lastTurn.reason !== 'limit' &&

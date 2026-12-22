@@ -178,8 +178,7 @@ function isRunningTurn(summary: Pick<SidebarViewSessionSummary, 'status' | 'phas
  * - An offline host (`away: true`) suppresses all live/indicator flags so disconnected hosts never
  *   float or match live filters.
  * - `bot_work` sessions follow Kettu's read-only approval rule: only `directPermissionCount > 0`
- *   (or a waiting ordinary child) marks `waiting`; Bot-managed permission waits count as `running`,
- *   and `bot_work` never reports user-facing `unread`.
+ *   (or a waiting ordinary child) marks `waiting`; Bot-managed permission waits count as `running`.
  * - A session strictly paused in `awaiting_permission` marks `waiting` without spuriously marking
  *   `running` unless a sub-session or sub-agent is actively running in parallel.
  */
@@ -209,6 +208,8 @@ export function sessionNodeStatusFlags(
         summary.attention === 'permission'
       ) {
         running = true
+      } else if (summary.attention === 'unread') {
+        unread = true
       }
       if (isRunningTurn(summary)) running = true
       if (summary.status === 'starting') starting = true

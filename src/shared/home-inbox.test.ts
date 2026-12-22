@@ -513,6 +513,7 @@ describe('Running Now projection & Task Panel status', () => {
         pausedStep: 'Paused',
         waitingBgStep: 'Background',
         untitledRoutine: 'Routine',
+        subSessionsRunning: (count) => `${count} running`,
       },
     })
 
@@ -612,6 +613,7 @@ describe('Running Now projection & Task Panel status', () => {
         pausedStep: 'Paused',
         waitingBgStep: 'Background',
         untitledRoutine: 'Routine',
+        subSessionsRunning: (count) => `${count} running`,
       },
     })
 
@@ -664,6 +666,7 @@ describe('Running Now projection & Task Panel status', () => {
       pausedStep: 'Paused',
       waitingBgStep: 'Background',
       untitledRoutine: 'Routine',
+      subSessionsRunning: (count: number) => `${count} running`,
     }
     const fullScan = buildRunningNowTasks({
       tasks: {},
@@ -932,6 +935,54 @@ describe('keyboard shortcut resolution', () => {
   })
 })
 
+describe('buildRunningNowTasks idle parents of running sub-sessions (#7501)', () => {
+  const project = (sessions: SessionSummary[]) =>
+    buildRunningNowTasks({
+      tasks: {},
+      sessionsById: Object.fromEntries(sessions.map((s) => [s.id, s])),
+      // As the store's index passes them: an idle parent is no candidate itself.
+      candidateSessions: sessions.filter((s) => s.status !== 'ready'),
+      hostOfPath: () => null,
+      sessionTitleOf: (s) => s.title ?? '',
+      labels: {
+        waitingNeedsYou: 'Needs you',
+        runningStep: 'Running',
+        startingStep: 'Starting',
+        pausedStep: 'Paused',
+        waitingBgStep: 'Background',
+        untitledRoutine: 'Routine',
+        subSessionsRunning: (count) => `${count} running`,
+      },
+    })
+  const child = (id: string, overrides: Partial<SessionSummary> = {}) =>
+    makeSession({ id, parentId: 'parent', status: 'running', ...overrides })
+
+  it('shows an idle parent once with the count of its running sub-sessions', () => {
+    const list = project([
+      makeSession({ id: 'parent', title: 'Parent' }),
+      child('a'),
+      child('b', { status: 'starting' }),
+      child('done', { status: 'ready' }),
+      child('agent', { origin: 'subagent' }),
+    ])
+    expect(list).toHaveLength(1)
+    expect(list[0]).toMatchObject({
+      id: 'session:parent',
+      sessionId: 'parent',
+      title: 'Parent',
+      step: '2 running',
+      state: 'running',
+      canPause: false,
+    })
+  })
+
+  it('leaves a running parent as it is and an archived one out', () => {
+    const running = project([makeSession({ id: 'parent', status: 'running' }), child('a')])
+    expect(running.map((item) => [item.id, item.step])).toEqual([['session:parent', 'Running']])
+    expect(project([makeSession({ id: 'parent', archivedAt: 1 }), child('a')])).toEqual([])
+  })
+})
+
 describe('buildRunningNowTasks bot_private visibility filtering', () => {
   it('hides bot_private work sessions while keeping project-visible bot_work sessions', () => {
     const sessionsById: Record<string, SessionSummary> = {
@@ -982,6 +1033,7 @@ describe('buildRunningNowTasks bot_private visibility filtering', () => {
         pausedStep: 'Paused',
         waitingBgStep: 'Background',
         untitledRoutine: 'Routine',
+        subSessionsRunning: (count) => `${count} running`,
       },
     })
     expect(running.map((item) => item.sessionId).sort()).toEqual([
