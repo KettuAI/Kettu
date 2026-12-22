@@ -4048,23 +4048,22 @@ li[data-row-exit='dust'] > * {
    occupies the slot) like a browser tab, and revealed on hover or keyboard focus for all tabs. */
 .kp-stab__x {
   position: absolute;
-  top: 50%;
+  inset-block: 0;
   right: 4px;
   z-index: 2;
   display: grid;
   place-items: center;
   width: 18px;
   height: 18px;
+  margin-block: auto;
   border-radius: calc(var(--radius) * 5 / 6);
   color: var(--text-tertiary);
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transform: translateY(-50%) scale(0.86);
   outline: none;
   transition:
     opacity var(--stab-out) var(--ease-out-quint),
-    transform var(--stab-out) var(--ease-out-quint),
     visibility 0s linear var(--stab-out),
     background-color var(--duration-xs) ease,
     color var(--duration-xs) ease;
@@ -4077,16 +4076,13 @@ li[data-row-exit='dust'] > * {
   opacity: 0.54;
   visibility: visible;
   pointer-events: auto;
-  transform: translateY(-50%);
 }
 .kp-stab:is(:hover, :has(:focus-visible)):not([data-editing], [data-dragging]) .kp-stab__x {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
-  transform: translateY(-50%);
   transition:
     opacity var(--stab-in) var(--ease-out-quint),
-    transform var(--stab-in) var(--ease-out-quint),
     visibility 0s linear 0s,
     background-color var(--duration-xs) ease,
     color var(--duration-xs) ease;
@@ -6702,11 +6698,9 @@ li[data-row-exit='dust'] > * {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transform: scale(0.82);
   outline: none;
   transition:
     opacity var(--duration-fast) var(--ease-out-quint),
-    transform var(--duration-fast) var(--ease-out-quint),
     visibility 0s linear var(--duration-fast),
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
@@ -6715,10 +6709,8 @@ li[data-row-exit='dust'] > * {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
-  transform: none;
   transition:
     opacity var(--duration-fast) var(--ease-out-quint),
-    transform var(--duration-fast) var(--ease-out-quint),
     visibility 0s linear 0s,
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
@@ -16815,6 +16807,11 @@ body[data-sidebar-sorting]
   margin-left: auto;
   padding-left: 4px;
   transition: opacity var(--duration-fast) ease;
+}
+/* The shared tools are placed for a taller session row; this one centers them at any height. */
+.kettu-pg-head-row > .kettu-pg-head__tools {
+  inset-block: 0;
+  align-items: center;
 }
 .kettu-pg-head__tools {
   opacity: 0;
