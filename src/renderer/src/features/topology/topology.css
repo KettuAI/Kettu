@@ -163,6 +163,7 @@
 /* Focus: what the hovered or selected node or link touches keeps its color, the rest dims. */
 .topo-stage[data-focus] .topo-node:not([data-hot]),
 .topo-stage[data-focus] .topo-more--relays:not([data-hot]),
+.topo-stage[data-focus] .topo-group:not([data-hot]),
 .topo-stage[data-focus] .topo-pill:not([data-hot]) {
   opacity: 0.3;
 }
@@ -193,7 +194,7 @@
   transition:
     opacity 0.25s ease,
     box-shadow 0.2s ease;
-  animation: topo-in 0.55s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: topo-in 0.55s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
   animation-delay: var(--d, 0ms);
 }
 
@@ -298,10 +299,25 @@
   box-shadow: 0 0 0 2px var(--bg-surface);
 }
 
+/* Its content fades, not the box: a line that passes behind must not show through the words. */
 .topo-node[data-state='offline'] {
-  opacity: 0.62;
-  background: transparent;
+  background: var(--topo-canvas);
   box-shadow: 0 0 0 1px var(--topo-ring);
+}
+
+.topo-node[data-state='offline'] > * {
+  opacity: 0.62;
+}
+
+/* One of the account's computers that is not connected here yet: there, but not a part of it. */
+.topo-node[data-account]:not([data-state='offline'], [data-selected]) {
+  background: color-mix(in srgb, var(--bg-surface) 60%, var(--topo-canvas));
+  box-shadow: none;
+  outline: 1px dashed var(--topo-ring);
+}
+
+.topo-node[data-account='remote_off'] .topo-status {
+  background: var(--warning);
 }
 
 .topo-node[data-state='offline'] .topo-status {
@@ -526,7 +542,7 @@
   font: inherit;
   font-size: 11px;
   cursor: pointer;
-  animation: topo-in 0.5s ease both;
+  animation: topo-in 0.5s ease backwards;
   animation-delay: 600ms;
 }
 
@@ -553,6 +569,115 @@
   background: color-mix(in srgb, var(--control-on) 8%, var(--bg-surface));
   box-shadow: inset 0 0 0 1.5px var(--control-on);
   color: var(--text-primary);
+}
+
+/* The full view: a pool's relays that carry nothing now, each by name and round trip. */
+.topo-group {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  padding: 0 8px 8px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-surface) 72%, transparent);
+  box-shadow: inset 0 0 0 1px var(--topo-ring);
+  transition:
+    opacity 0.25s ease,
+    box-shadow 0.25s ease;
+  animation: topo-in 0.5s ease backwards;
+  animation-delay: 200ms;
+}
+
+.topo-group[data-selected] {
+  box-shadow: inset 0 0 0 1.5px var(--control-on);
+}
+
+.topo-group__head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  align-self: flex-start;
+  gap: 6px;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.topo-group__head:hover {
+  color: var(--text-primary);
+}
+
+.topo-group__list {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  flex: 1;
+  grid-auto-rows: 22px;
+  gap: 2px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.topo-group__glide {
+  z-index: -1;
+  border-radius: 6px;
+  background: var(--bg-hover);
+}
+
+.topo-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.topo-cell__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topo-cell__state {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.topo-cell[data-down] .topo-cell__state {
+  color: var(--topo-fail);
+}
+
+.topo-cell[data-selected] {
+  box-shadow: inset 0 0 0 1.5px var(--control-on);
+}
+
+.topo-group__head:focus-visible,
+.topo-cell:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus);
 }
 
 /* Edge labels */
@@ -738,6 +863,7 @@
   content: '';
 }
 
+/* Filled backwards only: held at its end, it would keep what is out of focus or offline from dimming. */
 @keyframes topo-in {
   from {
     opacity: 0;

@@ -100,7 +100,7 @@ function Overview({ topology, fleet, onRelaySettings }: InspectorProps) {
   const links = topology.links
   const devices = topology.ends.filter((e) => e.kind === 'device' && e.online).length
   const computers = topology.ends.filter(
-    (e) => e.kind === 'computer' && e.online && (fleet || !e.self),
+    (e) => e.kind === 'computer' && e.online && !e.account && (fleet || !e.self),
   ).length
   const counts = new Map<PathKind, number>()
   for (const link of links) counts.set(link.path, (counts.get(link.path) ?? 0) + 1)
@@ -245,11 +245,17 @@ function EndInspector({
             ? [kindLabel(t, end.type), end.system].filter(Boolean).join(' · ')
             : end.self
               ? t('remote.topology.thisComputer')
-              : t('remote.topology.computer')}
+              : t(end.account ? 'remote.topology.accountComputer' : 'remote.topology.computer')}
         </div>
       </div>
-      <Pill tone={end.online ? 'success' : 'neutral'}>
-        {t(end.online ? 'remote.devices.online' : 'remote.topology.offline')}
+      <Pill tone={end.account === 'remote_off' ? 'warning' : end.online ? 'success' : 'neutral'}>
+        {t(
+          end.account === 'remote_off'
+            ? 'remote.topology.account.remote_off'
+            : end.online
+              ? 'remote.devices.online'
+              : 'remote.topology.offline',
+        )}
       </Pill>
     </div>
   )
@@ -278,6 +284,21 @@ function EndInspector({
     fleet && end.kind === 'computer' && end.report && end.report !== 'ok' ? (
       <p className="topo-note">{t(`remote.topology.inspector.report.${end.report}`)}</p>
     ) : null
+  if (end.account && end.account !== 'offline') {
+    return (
+      <>
+        {head}
+        <p className="topo-note">{t(`remote.topology.inspector.account.${end.account}`)}</p>
+        {end.account === 'available' && (
+          <div className="topo-actions">
+            <SetButton onClick={() => onOpenEnd(end)}>
+              {t('remote.topology.inspector.connect')}
+            </SetButton>
+          </div>
+        )}
+      </>
+    )
+  }
   if (!link) {
     const seen = end.lastSeen ? sinceText(t, end.lastSeen, now) : null
     return (

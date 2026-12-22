@@ -5,6 +5,7 @@
 // is a private one.
 
 import type { PairedDevice } from './device'
+import type { DiscoveredHosts } from './discovery'
 import type { ClientRelayNodes, HostConnection } from './hosts'
 import { relayOrigin } from './relay'
 import { isRelayVia, privateAddress, type DeviceSessionReport, type SessionVia } from './sessions'
@@ -90,6 +91,13 @@ export interface TopoEnd {
    * is a version that does not report them; `offline` is not reached now.
    */
   report?: 'ok' | 'offline' | 'old'
+  /**
+   * One of the account's computers this client has not added: `available` to connect to, signed in
+   * with `remote_off`, or `offline`.
+   */
+  account?: 'available' | 'remote_off' | 'offline'
+  /** An `available` one's id on the relay, to connect to it by. */
+  relayId?: string
 }
 
 export interface TopoStandby {
@@ -136,6 +144,7 @@ export interface Topology {
 export const relayNodeId = (origin: string): string => `relay:${origin}`
 export const deviceNodeId = (id: string): string => `device:${id}`
 export const computerNodeId = (hostId: string | null): string => `computer:${hostId ?? 'local'}`
+export const accountNodeId = (key: string): string => `account:${key}`
 
 /** One computer as the views know it. */
 export interface TopoComputer {
@@ -166,6 +175,8 @@ export interface TopologyInput {
   mainRelayUrl?: string | null
   /** The id this computer is paired with on other hosts as a device, when known. */
   selfDeviceId?: string | null
+  /** What the account lists, to draw its computers that are not added too. */
+  account?: DiscoveredHosts | null
 }
 
 const sameName = (a: string, b: string): boolean =>
@@ -369,6 +380,35 @@ class Builder {
     }
   }
 
+  /** The account's computers that are not drawn yet, whether as a computer or as a device. */
+  addAccount(): void {
+    const account = this.input.account
+    if (account?.state !== 'ok') return
+    const add = (id: string, name: string, type: string, rest: Partial<TopoEnd>): void => {
+      if (this.ends.has(id)) return
+      for (const end of this.ends.values()) {
+        const computer = end.kind === 'computer' || end.type === 'desktop'
+        if (computer && sameName(end.name, name)) return
+      }
+      this.ends.set(id, { id, kind: 'computer', name, type, online: false, ...rest })
+    }
+    for (const host of account.hosts) {
+      add(accountNodeId(host.relayId), host.name, host.platform, {
+        online: true,
+        account: 'available',
+        relayId: host.relayId,
+      })
+    }
+    for (const { name, platform, state, lastSeenAt } of account.computers ?? []) {
+      if (state === 'added') continue
+      add(accountNodeId(name), name, platform, {
+        account: state,
+        online: state === 'remote_off',
+        ...(lastSeenAt !== undefined ? { lastSeen: lastSeenAt } : {}),
+      })
+    }
+  }
+
   /** This client's own connection to `computer`, unless its host already reported it. */
   addClientLink(computer: TopoComputer, from: string, to: string): void {
     const connection = computer.connection
@@ -482,6 +522,7 @@ export function localTopology(input: TopologyInput): Topology {
     if (computer === center) continue
     builder.addClientLink(computer, centerId, computerNodeId(computer.hostId))
   }
+  builder.addAccount()
   return builder.done(centerId)
 }
 
@@ -516,6 +557,7 @@ export function fleetTopology(input: TopologyInput): Topology {
       builder.addClientLink(computer, selfId, computerNodeId(computer.hostId))
     }
   }
+  builder.addAccount()
   return builder.done(null)
 }
 

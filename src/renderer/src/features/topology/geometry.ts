@@ -3,7 +3,7 @@
 // drawn once. Pure, so the card, the full view and the all-computers view lay out the same way.
 
 import type { PathKind, TopoLink, Topology } from '@shared/remote/topology'
-import type { RelayBand } from '@shared/remote/topology-relays'
+import type { RelayBand, RelayGrid } from '@shared/remote/topology-relays'
 
 export type GraphLayout = 'compact' | 'full' | 'fleet'
 
@@ -193,6 +193,7 @@ function curve(
   q: Point,
   s2: Side,
   compact: boolean,
+  signIn = false,
 ): Omit<Hop, 'a' | 'b' | 'dup'> {
   const [n1x, n1y] = NORMAL[s1]
   const [n2x, n2y] = NORMAL[s2]
@@ -201,8 +202,11 @@ function curve(
     ? Math.max(18, Math.min(60, dist * 0.32))
     : Math.max(36, Math.min(170, dist * 0.45))
   if (s1 === s2) d = Math.max(70, Math.abs(q.y - p.y) * 0.55 + Math.abs(q.x - p.x) * 0.3)
-  const c1 = { x: p.x + n1x * d, y: p.y + n1y * d }
-  const c2 = { x: q.x + n2x * d, y: q.y + n2y * d }
+  // A sign-in runs along the band before it drops to its computer, clear of the nodes beside it.
+  const drop = Math.abs(q.y - p.y)
+  const [d1, d2] = signIn && !compact ? [drop * 0.9, Math.min(28, drop * 0.2)] : [d, d]
+  const c1 = { x: p.x + n1x * d1, y: p.y + n1y * d1 }
+  const c2 = { x: q.x + n2x * d2, y: q.y + n2y * d2 }
   const f = (n: number): string => n.toFixed(1)
   const chord = Math.hypot(q.x - p.x, q.y - p.y)
   const polygon =
@@ -303,7 +307,13 @@ export function layoutEdges(
     const geo: Hop[] = plans.map((plan) => {
       const p = ports.get(`${plan.key}|${plan.rev ? 'b' : 'a'}`)!
       const q = ports.get(`${plan.key}|${plan.rev ? 'a' : 'b'}`)!
-      return { a: plan.a, b: plan.b, dup: plan.dup, ...curve(p, plan.sa, q, plan.sb, compact) }
+      const signIn = spec.state === 'login'
+      return {
+        a: plan.a,
+        b: plan.b,
+        dup: plan.dup,
+        ...curve(p, plan.sa, q, plan.sb, compact, signIn),
+      }
     })
     return { ...spec, geo, length: geo.reduce((sum, hop) => sum + hop.length, 0) }
   })
@@ -341,6 +351,8 @@ export interface Placement {
   cloud: { x: number; y: number; w: number; h: number }
   /** Where the "N more" chip goes, when there is one. */
   more: Point | null
+  /** The same for the right column. */
+  moreRight: Point | null
   /** Where each side's label goes. */
   zones: { left: Point | null; right: Point | null }
   /** The least height that holds it all; a lower stage scrolls. */
@@ -353,6 +365,9 @@ export interface Columns {
   right: string[]
   tiles: string[]
   more: number
+  moreRight: number
+  /** How many rows, from the top, a link reaches on either side. */
+  linked?: number
 }
 
 /** The relays' band: its box's top and sides, and where its nodes and chips sit in it. */
@@ -361,10 +376,26 @@ export const BAND = {
   full: { top: 16, side: 20, pad: 14, gap: 12, row: { y: 50, h: 50, bottom: 18 }, chipY: 32 },
 }
 export const CHIP_H = 23
+/**
+ * The full view's groups of relays, but for a cell's width, which their names decide. The half row
+ * shows that a longer one scrolls.
+ */
+export const GRID: Omit<RelayGrid, 'cell'> = {
+  h: 22,
+  gap: 2,
+  pad: 8,
+  head: 28,
+  rows: 9.5,
+  whole: 12,
+}
 
 /** The least the center's and the tiles' sides keep clear of the columns. */
 const CLEAR = 16
 const TILE = { w: 132, h: 112, gap: 14 }
+
+/** What the chips' own rows or the groups add to the band, which moves the rest down. */
+const extraOf = (relays: RelayBand, row: { y: number; h: number; bottom: number }): number =>
+  relays.height - (row.y + row.h + row.bottom)
 
 /**
  * Where each node goes in a stage `width` × `height`, below the relays' `band`. A stage too narrow
@@ -392,8 +423,7 @@ export function place(
       slot: 'relay',
     })
   }
-  /** What the chips' own rows add to the band, which moves the rest down. */
-  const extra = relays.height - (row.y + row.h + row.bottom)
+  const extra = extraOf(relays, row)
   const below = (share: number): number => extra + (height - extra) * share
   const widest = (ids: string[]): number => Math.max(0, ...ids.map((id) => sizes[id]?.w ?? 0))
   const tallest = (ids: string[]): number => Math.max(0, ...ids.map((id) => sizes[id]?.h ?? 0))
@@ -409,14 +439,14 @@ export function place(
       anchors.set(id, { x: pad, y: top + i * step, ax: 0, ay: 0, slot: 'left' })
     })
     const start = 0.35
-    const end = 0.92
+    const end = Math.min(0.92, 1 - (pad / 2 + TILE.w / 2) / Math.max(1, width))
     const t = columns.tiles.length
     const between = ((end - start) * width) / Math.max(1, t - 1)
     const roomy =
-      (t < 2 || between >= TILE.w + TILE.gap) &&
-      start * width - TILE.w / 2 >= leftEnd + CLEAR / 2 &&
-      end * width + TILE.w / 2 <= width
-    const y = Math.max(top + 160, below(0.55))
+      (t < 2 || between >= TILE.w + TILE.gap) && start * width - TILE.w / 2 >= leftEnd + CLEAR / 2
+    // Lower for longer arcs, as far as the stage shows the tiles whole.
+    const lowest = height - TILE.h / 2 - 16
+    const y = Math.max(top + 100, Math.min(Math.max(top + 160, below(0.55)), lowest))
     let bottom = y + TILE.h / 2
     if (roomy) {
       columns.tiles.forEach((id, i) => {
@@ -443,11 +473,13 @@ export function place(
       anchors,
       cloud,
       more: null,
+      moreRight: null,
       zones: { left: { x: pad, y: top - 26 }, right: null },
       height: Math.max(top + columns.left.length * least, bottom) + 20,
     }
   }
-  const top = cloud.y + cloud.h + (compact ? 38 : 120)
+  // Tall groups of relays take from the room the lines have below them.
+  const top = cloud.y + cloud.h + (compact ? 38 : Math.max(84, 120 - extraOf(relays, row) / 3))
   const rowStep = compact ? 48 : 90
   const least = Math.max(compact ? 44 : 62, tallest([...columns.left, ...columns.right]) + 6)
   const fit = (count: number): number =>
@@ -456,13 +488,20 @@ export function place(
   const rightStart = columns.right.length > 0 ? width - pad - widest(columns.right) : width
   const beside =
     (width - middle.w) / 2 >= leftEnd + CLEAR && (width + middle.w) / 2 <= rightStart - CLEAR
-  const rows = Math.max(columns.left.length + (columns.more > 0 ? 1 : 0), columns.right.length)
+  const rightRows = columns.right.length + (columns.moreRight > 0 ? 1 : 0)
+  const rows = Math.max(columns.left.length + (columns.more > 0 ? 1 : 0), rightRows)
   const leftStep = beside ? fit(columns.left.length + (columns.more > 0 ? 1 : 0)) : least
-  const rightStep = beside ? fit(columns.right.length) : least
+  const rightStep = beside ? fit(rightRows) : least
+  // Below the rows with links, as many as there is room for, so that no link passes behind it.
+  let clear = 0
+  for (let row = 0; row < (columns.linked ?? 0); row++) {
+    const under = top + row * Math.max(leftStep, rightStep) + least / 2 + 12 + middle.h / 2
+    if (under + middle.h / 2 + 20 <= height) clear = under
+  }
   const cy = beside
     ? compact
       ? Math.max(top + 30, below(0.6))
-      : Math.max(top + 80, below(0.62))
+      : Math.max(top + 80, below(0.62), clear)
     : top + rows * least + CLEAR + middle.h / 2
   if (columns.center) {
     anchors.set(columns.center, { x: width / 2, y: cy, ax: 0.5, ay: 0.5, slot: 'center' })
@@ -484,6 +523,10 @@ export function place(
     anchors,
     cloud,
     more: columns.more > 0 ? { x: pad, y: top + columns.left.length * leftStep + 4 } : null,
+    moreRight:
+      columns.moreRight > 0
+        ? { x: width - pad, y: top + columns.right.length * rightStep + 4 }
+        : null,
     zones: compact
       ? { left: null, right: null }
       : { left: { x: pad, y: top - 28 }, right: { x: width - pad, y: top - 28 } },
