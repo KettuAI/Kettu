@@ -84,7 +84,7 @@ import {
 import type { Platform } from '@shared/platform'
 import type { AgentId, SessionProviderView } from '@shared/thread'
 import type { MaterializedStepAttachment } from '../attachments'
-import { HostError, invalidParams, notFound } from '../errors'
+import { HostError, invalidParams, notFound, SESSION_CLOSING } from '../errors'
 import { t } from '../i18n'
 import type { ResolveAgentInboxOptions } from '../inbox/store'
 import { isInside, pathKey, samePath } from '../paths'
@@ -8388,7 +8388,7 @@ export class TaskEngine implements TaskSessionHooks {
         })
         return
       }
-      this.deps.log('warn', `Could not message a step's session: ${(error as Error).message}`)
+      await this.messageFailed(sessionId, error)
     }
   }
 
@@ -8396,8 +8396,31 @@ export class TaskEngine implements TaskSessionHooks {
     try {
       await this.deps.sessions.send(sessionId, text, due)
     } catch (error) {
-      this.deps.log('warn', `Could not message a step's session: ${(error as Error).message}`)
+      await this.messageFailed(sessionId, error, due)
     }
+  }
+
+  /** Stops a step whose session is closing: no turn follows there to move the step on. */
+  private async messageFailed(
+    sessionId: string,
+    error: unknown,
+    due?: () => boolean,
+  ): Promise<void> {
+    const { message } = error as Error
+    this.deps.log('warn', `Could not message a step's session: ${message}`)
+    if (!(error instanceof HostError) || error.code !== 'busy') return
+    if ((error.data as { reason?: unknown } | undefined)?.reason !== SESSION_CLOSING) return
+    await this.locked(() => {
+      if (this.closed || (due && !due())) return
+      const found = this.roundOfSession(sessionId)
+      if (!found || found.task.status !== 'running') return
+      const { task, round } = found
+      if (task.circuitBreaker?.tripped || round.pausedByCircuitBreaker) return
+      if (round.state !== 'working' && round.state !== 'picking') return
+      this.stick(round, 'start_failed', message)
+      this.save(task)
+      this.pump()
+    })
   }
 
   /** Steps held by a used-up limit start again when it resets. */
