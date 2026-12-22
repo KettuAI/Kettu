@@ -480,7 +480,10 @@ export const CanvasView = memo(function CanvasView({
   const ringed = chosen || keyFocus ? selected : -1
 
   return (
-    <div className="absolute inset-0 overflow-hidden rounded-[inherit] bg-sidebar">
+    <div
+      data-canvas-surface=""
+      className="absolute inset-0 overflow-hidden rounded-[inherit] bg-sidebar"
+    >
       <div
         ref={dots}
         aria-hidden
