@@ -2,19 +2,19 @@
 // paints a background behind ranges without touching the nodes, so selecting and copying are
 // unaffected and a re-render of Markdown leaves nothing behind.
 
-import { fold, matchSpans, MAX_MATCH_SPANS } from '@shared/search-fold'
-
-const MATCH = 'find-match'
-const CURRENT = 'find-current'
+import {
+  buildMarkdownFindIndex,
+  resolveMarkdownMatchRange,
+  type MarkdownFindChunk,
+} from '@shared/markdown-find'
+import { matchSpans, MAX_MATCH_SPANS } from '@shared/search-fold'
+import { BLOCK_SELECTOR, FindHighlights } from '@renderer/lib/find-highlights'
 
 /**
  * What marks searchable text inside a thread entry: agent replies, user bubbles, and explicit
  * content regions of plan, tool, question, elicitation, workflow, thought, and GenUI cards.
  */
 export const MESSAGE_BODY = '[data-agent-message], .ks-user__bubble, [data-search-body]'
-
-export const marksSupported = (): boolean =>
-  typeof CSS !== 'undefined' && 'highlights' in CSS && typeof Highlight !== 'undefined'
 
 /**
  * Returns the outermost searchable body elements inside `root` (including `root` itself when it
@@ -63,7 +63,13 @@ function isSkippedText(node: Text, root: Element): boolean {
   return false
 }
 
-/** Ranges over each place the folded `words` occur in the text of `root`, in document order. */
+/** A line of a code block is an element of its own too, with no line break in its text. */
+const LINE_SELECTOR = `${BLOCK_SELECTOR}, code > .block`
+
+/**
+ * Ranges over each place the folded `words` occur in the text of `root`, in document order. Text
+ * runs on through inline formatting and breaks between blocks, as in a file's find.
+ */
 export function rangesOf(
   root: Element,
   words: readonly string[],
@@ -71,37 +77,31 @@ export function rangesOf(
 ): Range[] {
   if (limit <= 0) return []
   const nodes: Text[] = []
-  const starts: number[] = []
-  let text = ''
+  const chunks: MarkdownFindChunk[] = []
+  let parent: Element | null = null
+  let block: Element | null = null
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const textNode = node as Text
-    if (isSkippedText(textNode, root)) continue
+    if (textNode.length === 0 || isSkippedText(textNode, root)) continue
+    const before = block
+    if (textNode.parentElement !== parent) {
+      parent = textNode.parentElement
+      block = parent?.closest(LINE_SELECTOR) ?? root
+    }
     nodes.push(textNode)
-    starts.push(text.length)
-    text += textNode.data
+    chunks.push({ text: textNode.data, blockBreakBefore: block !== before })
   }
   if (nodes.length === 0) return []
-  const folded = fold(text)
 
-  // The node an offset of the joined text is in; one that ends a range belongs to the node before.
-  const place = (offset: number, ends: boolean): [Text, number] => {
-    let low = 0
-    let high = nodes.length - 1
-    while (low < high) {
-      const mid = (low + high + 1) >> 1
-      if (ends ? starts[mid]! < offset : starts[mid]! <= offset) low = mid
-      else high = mid - 1
-    }
-    const node = nodes[low]!
-    return [node, Math.min(offset - starts[low]!, node.length)]
-  }
-
+  const index = buildMarkdownFindIndex(chunks)
   const out: Range[] = []
-  for (const { start, end } of matchSpans(folded.text, words, limit)) {
+  for (const span of matchSpans(index.folded.text, words, limit)) {
+    const place = resolveMarkdownMatchRange(index, span)
+    if (!place) continue
     const range = new Range()
-    range.setStart(...place(folded.from[start]!, false))
-    range.setEnd(...place(folded.from[end]!, true))
+    range.setStart(nodes[place.startChunk]!, place.startOffset)
+    range.setEnd(nodes[place.endChunk]!, place.endOffset)
     out.push(range)
   }
   return out
@@ -125,20 +125,13 @@ export function entryRangesOf(
   return out
 }
 
-/** Whoever set the marks last, so a find that closes clears only its own. */
-let owner: object | null = null
+const marks = new FindHighlights('find-match', 'find-current')
 
 /** Paints `others` as found and `current` as the match stepped to. */
 export function setMarks(by: object, others: readonly Range[], current: readonly Range[]): void {
-  if (!marksSupported()) return
-  owner = by
-  CSS.highlights.set(MATCH, new Highlight(...others))
-  CSS.highlights.set(CURRENT, new Highlight(...current))
+  marks.set(by, others, current)
 }
 
 export function clearMarks(by: object): void {
-  if (!marksSupported() || owner !== by) return
-  owner = null
-  CSS.highlights.delete(MATCH)
-  CSS.highlights.delete(CURRENT)
+  marks.clear(by)
 }
