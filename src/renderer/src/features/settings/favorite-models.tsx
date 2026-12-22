@@ -179,7 +179,8 @@ export const FavoriteModelsGroup = memo(
       if (!officialDisabled && lists) {
         for (const read of lists.all) {
           const [short, qualifier] = read.isDefault ? [read.name, ''] : splitQualifier(read.name)
-          const sourcePart = multiSource ? officialLabel : lists.several ? read.provider : ''
+          const own = lists.several && read.provider ? read.provider : null
+          const sourcePart = own ?? (multiSource ? officialLabel : '')
           const under = [qualifier, sourcePart].filter(Boolean).join(' · ')
           const normalizedCompact = claude ? canonicalClaudeModel(read.value) : read.value
           const compactKey =
@@ -190,8 +191,8 @@ export const FavoriteModelsGroup = memo(
             name: read.name,
             short,
             under,
-            sourceKey: '__official__',
-            sourceLabel: officialLabel,
+            sourceKey: own ? `__official__:${own}` : '__official__',
+            sourceLabel: own ?? officialLabel,
             icon: <ModelMark read={read} agentId={status.id} />,
           })
         }

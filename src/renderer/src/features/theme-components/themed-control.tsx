@@ -13,6 +13,7 @@ import {
 } from 'react'
 import { mergeProps } from '@base-ui/react/merge-props'
 import type { ComponentId } from '@shared/theme-components/catalog'
+import { cn } from '@renderer/lib/utils'
 import type { ThemedProps, ThemedTrigger } from './active'
 import { Themed } from './themed'
 
@@ -115,6 +116,7 @@ export function ThemedControl<Id extends ComponentId>({
   const {
     ref: outerRef,
     children: given,
+    className: outerClass,
     ...added
   } = trigger as unknown as ComponentProps<'button'>
   const { ref: ownRef, className, children, style, ...own } = control.props
@@ -129,16 +131,23 @@ export function ThemedControl<Id extends ComponentId>({
     paddingLeft === undefined
       ? style
       : ({ ...rest, '--indent': toLength(paddingLeft) } as CSSProperties)
-  const Box = holds ? PressBox : 'button'
+  // A link stays a link, and a mark that only tells something stays one.
+  const Box = holds ? PressBox : (control.type as 'button')
   return (
     <Themed
       {...({ of, data, actions, actionOf, parts, partOf, roving } as ThemedProps<Id>)}
-      fallback={cloneElement(control, { ...merged, className, style, ref }, children ?? given)}
+      fallback={cloneElement(
+        control,
+        { ...merged, className: cn(outerClass, className), style, ref },
+        children ?? given,
+      )}
       root={{
         ref,
         className: keep,
         style: drawn,
-        render: <Box {...merged} {...flagsOf(data)} type={holds ? undefined : 'button'} />,
+        render: (
+          <Box {...merged} {...flagsOf(data)} type={Box === 'button' ? 'button' : undefined} />
+        ),
       }}
     />
   )

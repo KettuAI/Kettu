@@ -196,6 +196,13 @@ export interface BotSessionBridge {
   readLatestReply(sessionId: string): Promise<string | null>
   /** What started a chat session's latest turn and its reply, read before the next turn starts. */
   chatTurn?(sessionId: string): { origin: ChatTurnOrigin; reply: string | null } | null
+  /**
+   * The level a message from outside runs at in a session now; `own` in a turn of the owner's in a
+   * chat other people write in, and null where nothing tells.
+   */
+  turnLevel?(sessionId: string): BotGrantLevel | 'own' | null
+  /** The role of whoever that turn answers, also where its thread no longer tells. */
+  turnRole?(sessionId: string): string | undefined
   /** Adds a channel chat's reply line or waiting card to its thread. */
   addChannelReplyEntry?(
     sessionId: string,
@@ -580,6 +587,8 @@ export interface BotHandoffParams {
   mode?: string
   /** The user's own @handle, which goes to the main chat; an agent's hand-off is a job of its own. */
   byUser?: boolean
+  /** The owner said yes to the card of an agent's hand-off of work that may only read. */
+  allowedByOwner?: true
 }
 
 export interface BotHandoffStarted {
@@ -617,4 +626,5 @@ export type BotTargetAccessCardDraft = Pick<
   | 'existingProjects'
   | 'reason'
   | 'level'
+  | 'handoff'
 >

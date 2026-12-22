@@ -3,16 +3,15 @@
 // surfaces install/permission/switch/viewer status and jumps directly to Marketplace.
 
 import { ComputerIcon } from '@hugeicons/core-free-icons'
-import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { REMOTE_DESKTOP_PLUGIN_ID, type NativePluginRecord } from '@shared/native-plugins'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { nativePluginItemKey } from '@renderer/features/marketplace/native-plugin-hooks'
-import { useRemoteDesktopHostStatus } from '@renderer/features/remote-desktop/remote-desktop-client'
+import { ItemLine, ItemRow } from '@renderer/features/settings/rows'
 import { isMac, isWeb, isWindows } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace } from '@renderer/stores/view'
-import { ItemLine, ItemRow } from './rows'
+import { useRemoteDesktopHostStatus } from './remote-desktop-client'
+import { useScreenPlugin } from './screen-plugin'
 
 /** Compact 24px monitor badge matching the Settings native-plugin shortcut row style. */
 function RemoteDesktopRowTile() {
@@ -26,55 +25,17 @@ function RemoteDesktopRowTile() {
   )
 }
 
-function useRemoteDesktopPlugin(enabled: boolean): {
-  plugin: NativePluginRecord | null
-  loaded: boolean
-} {
-  const [plugin, setPlugin] = useState<NativePluginRecord | null>(null)
-  const [loaded, setLoaded] = useState(false)
-
-  useEffect(() => {
-    if (!enabled) return
-    const api = window.kettu.nativePlugins
-    if (!api) return
-    let live = true
-    const pick = (list: NativePluginRecord[]): NativePluginRecord | null =>
-      list.find((item) => item.id === REMOTE_DESKTOP_PLUGIN_ID) ?? null
-    const stop = api.onChanged((snapshot) => {
-      if (!live) return
-      setPlugin(pick(snapshot.plugins))
-      setLoaded(true)
-    })
-    void api
-      .list()
-      .then((list) => {
-        if (!live) return
-        setPlugin(pick(list))
-        setLoaded(true)
-      })
-      .catch(() => {
-        if (live) setLoaded(true)
-      })
-    return () => {
-      live = false
-      stop()
-    }
-  }, [enabled])
-
-  return { plugin, loaded }
-}
-
 /**
  * Settings › Remote Access › Remote Desktop shortcut row (local macOS & Windows desktop only):
  * displays current plugin installation, permission, switch, and active viewer status and opens
  * the Remote Desktop management page in Marketplace on click.
  */
-export function RemoteDesktopManageRow() {
+export default function RemoteDesktopManageRow() {
   const { t } = useTranslation(['settings', 'sidebar'])
   const { hostId, useSettingsStore } = useHostScope()
   const rdEnabled = useSettingsStore((s) => s.settings.remoteDesktop.enabled)
-  const canShow = (isMac || isWindows) && !isWeb && hostId === null
-  const { plugin, loaded } = useRemoteDesktopPlugin(canShow)
+  const { plugin, loaded } = useScreenPlugin()
+  const canShow = (isMac || isWindows) && !isWeb && hostId === null && !(loaded && !plugin)
   const installed = loaded ? plugin?.installState === 'installed' : rdEnabled
   const { status, unknown } = useRemoteDesktopHostStatus(null, canShow && installed)
 
@@ -98,7 +59,7 @@ export function RemoteDesktopManageRow() {
 
   const handleOpen = (): void => {
     openMarketplace({
-      item: nativePluginItemKey(REMOTE_DESKTOP_PLUGIN_ID),
+      item: plugin ? nativePluginItemKey(plugin.id) : undefined,
       tab: installed ? 'installed' : 'plugins',
       hostId: null,
     })

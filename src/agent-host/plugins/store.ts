@@ -44,7 +44,9 @@ import {
   parseTags,
   parseViews,
 } from './manifest'
+import { parseSlots } from './slots'
 import { safePackagePath } from './package'
+import { acceptedRecallsOf, heldRecallOf, type HeldRecall } from './recall-match'
 
 export const PLUGINS_VERSION = 1
 // No older formats exist yet; each future version adds its step here, with a test.
@@ -81,6 +83,12 @@ export interface PluginRecord {
   contents: PluginContents
   /** Persisted canonical digests of the installed package's MCP servers and native declarations. */
   accessDigests?: PluginAccessDigests
+  /** `packageFingerprint` of the package in place; absent from older files until it is needed. */
+  fingerprint?: string
+  /** The recall that stopped it, and what it goes back to; absent while none does. */
+  recall?: HeldRecall
+  /** The recalls the user turned the plugin on in spite of, by id. */
+  recallsAccepted?: string[]
   kept: { skills: string[]; servers: string[]; workflows: string[] }
   /** Its skills left out of `kept`, since a skill from elsewhere has the name. */
   skipped: PluginSkippedSkill[]
@@ -230,6 +238,18 @@ function viewsOf(value: unknown): PluginContents['views'] {
 function actionsOf(value: unknown): NonNullable<PluginContents['actions']> {
   try {
     return parseActions(value ?? undefined, 'actions', [])
+  } catch {
+    return []
+  }
+}
+
+/** The slot entries a stored package declares; none when they no longer read. */
+function slotsOf(
+  value: unknown,
+  views: PluginContents['views'],
+): NonNullable<PluginContents['slots']> {
+  try {
+    return parseSlots(value ?? undefined, 'slots', views, [], true)
   } catch {
     return []
   }
@@ -405,6 +425,7 @@ function contentsOf(value: unknown): PluginContents | null {
       : [],
     views: viewsOf(value.views),
     actions: actionsOf(value.actions),
+    slots: slotsOf(value.slots, viewsOf(value.views)),
     ...refsOf(value, permissions),
     channels: channelsOf(value.channels),
     botChannels: botChannelsOf(value.botChannels, permissions),
@@ -601,6 +622,8 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
             ...(raw.previous.automatic === true ? { automatic: true } : {}),
           }
         : null
+    const recall = heldRecallOf(raw.recall)
+    const recallsAccepted = acceptedRecallsOf(raw.recallsAccepted)
     plugins[id] = {
       id,
       source,
@@ -615,6 +638,11 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
       ...(accessDigestsOf(raw.accessDigests)
         ? { accessDigests: accessDigestsOf(raw.accessDigests) }
         : {}),
+      ...(typeof raw.fingerprint === 'string' && SHA256_HEX.test(raw.fingerprint)
+        ? { fingerprint: raw.fingerprint }
+        : {}),
+      ...(recall ? { recall } : {}),
+      ...(recallsAccepted.length > 0 ? { recallsAccepted } : {}),
       kept: {
         skills: ids(kept.skills, id),
         servers: ids(kept.servers, id),

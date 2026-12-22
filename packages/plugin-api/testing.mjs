@@ -17,6 +17,18 @@ const BASE64_STANDARD_CHARS = /^[A-Za-z0-9+/]*={0,2}$/
 const BASE64_URL_CHARS = /^[A-Za-z0-9_-]*={0,2}$/
 const MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
 const MAX_STORAGE_KEY_CHARS = 128
+const MAX_KEY_CHARS = 200
+const MAX_KEY_TITLE_CHARS = 120
+const MAX_ROLES = 24
+const ROLE_ID = /^[a-z][a-z0-9-]{0,39}$/
+const ROLE_ACCESS = ['ignore', 'ask', 'act']
+
+/** The events a user's click sends, and how long the click lets the script take the user somewhere. */
+const CLICK_EVENTS = ['slot.run', 'view.action', 'action.run']
+const CLICK_MS = 30_000
+const AFTER_ANSWER_MS = 5_000
+const TONES = ['neutral', 'info', 'success', 'warning', 'danger']
+const MAX_BADGE = 999_999
 
 /**
  * @param {unknown} value
@@ -98,6 +110,126 @@ function decodeEncodedString(value, encoding, allowedEncodings, field, encodingF
   }
   if (resolved === 'base64') return decodeBase64Strict(value, field)
   return decodeHexStrict(value, field)
+}
+
+const EMPTY_SESSION = {
+  title: null,
+  projectKey: null,
+  projectName: null,
+  project: '/scratch',
+  agent: 'claude-code',
+  state: 'ready',
+  doing: null,
+  parentId: null,
+  createdAt: 0,
+  updatedAt: 0,
+  archived: false,
+  origin: 'user',
+  model: null,
+  effort: null,
+  mode: null,
+  branch: null,
+  pullRequests: [],
+  attention: 'none',
+  waiting: 0,
+  activity: null,
+  plan: null,
+  background: null,
+  turnStartedAt: null,
+  lastTurn: null,
+}
+
+/**
+ * A session a test gave, whole, without what the plugin's permissions do not show.
+ *
+ * @param {Record<string, any>} given
+ * @param {string[]} permissions
+ */
+function sessionFor(given, permissions) {
+  const { projectPath, ...info } = /** @type {Record<string, any>} */ ({
+    ...EMPTY_SESSION,
+    ...given,
+  })
+  const content = permissions.includes('sessions.content')
+  const { title, detail, ...activity } = info.activity ?? {}
+  const { step, ...plan } = info.plan ?? {}
+  return {
+    ...info,
+    ...(permissions.includes('projects.paths') ? { projectPath: projectPath ?? info.project } : {}),
+    activity: info.activity && {
+      ...activity,
+      ...(content && title !== undefined ? { title } : {}),
+      ...(content && detail !== undefined ? { detail } : {}),
+    },
+    plan: info.plan && { ...plan, ...(content && step !== undefined ? { step } : {}) },
+  }
+}
+
+/**
+ * A page of a list whose next one starts after the item the cursor names.
+ *
+ * @param {any[]} all
+ * @param {{ limit?: number, cursor?: string }} opts
+ */
+function pageAfter(all, { limit = 200, cursor }) {
+  const at = cursor === undefined ? -1 : all.findIndex((item) => item.id === cursor)
+  if (cursor !== undefined && at < 0) {
+    throw new Error('The list changed since; read it again without a cursor')
+  }
+  const items = all.slice(at + 1, at + 1 + limit)
+  const more = at + 1 + items.length < all.length
+  return { items, nextCursor: more ? items[items.length - 1].id : null }
+}
+
+const QUARTER_MS = 900_000
+const EMPTY_BUCKET = {
+  source: 'kettu',
+  counted: true,
+  agentId: 'claude-code',
+  harnessId: 'claude-code',
+  accountKey: 'acct_test',
+  projectKey: null,
+  model: '',
+  rows: 1,
+  turns: 1,
+  inputTokens: 0,
+  outputTokens: 0,
+  reasoningTokens: 0,
+  cacheReadTokens: 0,
+  cacheWriteTokens: 0,
+  cacheWrite1hTokens: 0,
+  estUsd: null,
+}
+
+/**
+ * The buckets of a range, in pages that end at a whole quarter hour.
+ *
+ * @param {Record<string, any>[]} given
+ * @param {Record<string, any>} opts
+ */
+function bucketPage(given, opts) {
+  if (typeof opts?.from !== 'number' || typeof opts.to !== 'number' || opts.to <= opts.from) {
+    throw new Error('from and to must be times in milliseconds, to later than from')
+  }
+  const from = Math.max(opts.from, opts.cursor === undefined ? 0 : opts.cursor * QUARTER_MS)
+  const limit = opts.limit ?? 500
+  const all = given
+    .map((bucket) => /** @type {Record<string, any>} */ ({ ...EMPTY_BUCKET, ...bucket }))
+    .filter(
+      (bucket) =>
+        bucket.quarterMs >= from &&
+        bucket.quarterMs < opts.to &&
+        ['agentId', 'projectKey', 'source'].every(
+          (key) => opts[key] === undefined || bucket[key] === opts[key],
+        ),
+    )
+    .sort((a, b) => a.quarterMs - b.quarterMs)
+  if (all.length <= limit) return { buckets: all, nextCursor: null }
+  const cut = all[limit]?.quarterMs
+  const whole = all.filter((bucket) => bucket.quarterMs < cut)
+  const buckets = whole.length > 0 ? whole : all.filter((b) => b.quarterMs === cut)
+  const next = whole.length > 0 ? cut : cut + QUARTER_MS
+  return { buckets, nextCursor: String(next / QUARTER_MS) }
 }
 
 /** @param {unknown} rawInput */
@@ -252,6 +384,91 @@ function customOrigin(raw) {
   }
 }
 
+/** @param {unknown} value @param {number} max */
+const oneLine = (value, max) =>
+  typeof value === 'string'
+    ? value
+        .replace(/[\s\p{Cc}]+/gu, ' ')
+        .trim()
+        .slice(0, max)
+    : ''
+
+/**
+ * A channel message with its key and its sender's role as Kettu reads them; an older Kettu reads
+ * neither.
+ * @param {Record<string, any>} message
+ * @param {boolean} older
+ * @returns {any}
+ */
+function readMessage(message, older) {
+  const { key: rawKey, keyTitle: rawTitle, role: rawRole, fromBot, ...rest } = message
+  if (older) return rest
+  const key = typeof rawKey === 'string' ? rawKey.trim() : ''
+  if (key.length > MAX_KEY_CHARS) {
+    throw new Error(`key must be at most ${MAX_KEY_CHARS} characters`)
+  }
+  const keyTitle = oneLine(rawTitle, MAX_KEY_TITLE_CHARS)
+  const role = oneLine(rawRole, 40)
+  return {
+    ...rest,
+    ...(key ? { key } : {}),
+    ...(keyTitle ? { keyTitle } : {}),
+    ...(role ? { role } : {}),
+    ...(fromBot === true ? { fromBot } : {}),
+  }
+}
+
+/**
+ * A text, or one for each language.
+ * @param {unknown} value
+ * @param {number} max
+ */
+function isRoleText(value, max) {
+  const texts = typeof value === 'string' ? [value.trim()] : Object.values(value ?? {})
+  return (
+    texts.every((text) => typeof text === 'string' && text.length <= max) &&
+    texts.some((text) => text.trim() !== '')
+  )
+}
+
+/**
+ * The roles a connection reports, refused where Kettu refuses them.
+ * @param {any} roles
+ * @returns {any[]}
+ */
+function checkRoles(roles) {
+  /** @param {string} field */
+  const invalid = (field) => new Error(`roles${field} is not valid`)
+  if (!Array.isArray(roles) || roles.length > MAX_ROLES) throw invalid('')
+  const ids = new Set()
+  for (const [index, role] of roles.entries()) {
+    const at = `[${index}]`
+    if (typeof role?.id !== 'string' || !ROLE_ID.test(role.id) || ids.has(role.id)) {
+      throw invalid(`${at}.id`)
+    }
+    ids.add(role.id)
+    const { title, description, choices } = role
+    if (title === undefined ? role.id !== 'owner' : !isRoleText(title, 40)) {
+      throw invalid(`${at}.title`)
+    }
+    if (description !== undefined && !isRoleText(description, 200)) {
+      throw invalid(`${at}.description`)
+    }
+    if (!ROLE_ACCESS.includes(role.default)) throw invalid(`${at}.default`)
+    if (
+      choices !== undefined &&
+      !(
+        Array.isArray(choices) &&
+        choices.every((access) => ROLE_ACCESS.includes(access)) &&
+        choices.includes(role.default)
+      )
+    ) {
+      throw invalid(`${at}.choices`)
+    }
+  }
+  return roles
+}
+
 /**
  * Loads a plugin from an in-memory manifest and script source into an isolated `node:vm` sandbox.
  *
@@ -324,6 +541,26 @@ export function loadPluginFromSource(input, options = {}) {
   let nextTunnelId = 1
   /** @type {Map<string, any>} */
   const startedSessions = new Map()
+  /** @returns {Record<string, any>[]} */
+  const knownSessions = () =>
+    [...(options.sessions ?? []), ...startedSessions.values()].map((session) => ({
+      ...EMPTY_SESSION,
+      ...session,
+    }))
+  /**
+   * Items without their folder, for a plugin that may not see paths.
+   *
+   * @param {readonly any[]} items
+   * @returns {any[]}
+   */
+  const placed = (items) =>
+    permissions.includes('projects.paths')
+      ? [...items]
+      : items.map((item) => {
+          const shown = { ...item }
+          delete shown.projectPath
+          return shown
+        })
   /** @type {Map<string, any>} */
   const forwardTunnels = new Map()
   /** @type {Array<{ level: string, text: string }>} */
@@ -332,7 +569,19 @@ export function loadPluginFromSource(input, options = {}) {
   const statuses = []
   /** @type {number[]} */
   const quotaInvalidations = []
+  /** @type {any[]} */
+  const toasts = []
+  /** @type {any[]} */
+  const opened = []
+  /** @type {Map<string, number | true>} */
+  const badges = new Map()
+  /** The clicks being answered, or answered just now: when each stops counting. */
+  /** @type {Set<{ until: number }>} */
+  const clicks = new Set()
   let lastQuotaInvalidateAt = -Infinity
+  const older = options.olderKettu === true
+  /** What connections reported in place of the manifest's roles. @type {Map<string, any[]>} */
+  const connectionRoles = new Map()
   const clock = {
     now: options.now ?? Date.UTC(2026, 10, 24, 12, 0, 0),
     /** @type {Array<{ id: number, at: number, callback: () => void }>} */
@@ -407,10 +656,79 @@ export function loadPluginFromSource(input, options = {}) {
     }
   }
 
+  /**
+   * What Kettu answers a channel message with on a new connection, whose roles are at what the
+   * plugin suggests. Who is paired is not known here, so the owner and a sender without a role pass.
+   * @param {any} message
+   */
+  const inboundAnswer = (message) => {
+    const { channel, connection, senderId, role } = message
+    const ignored = { accepted: false, action: 'ignored' }
+    const own = channelStatuses.some(
+      (status) => status.channel === channel && status.identity?.id === senderId,
+    )
+    if (!older && (message.fromBot || own)) return { ...ignored, reason: 'Bots are not answered' }
+    if (role && role !== 'owner') {
+      const reported = connectionRoles.get(connection) ?? []
+      const declared = (entry.botChannels ?? []).find((/** @type {any} */ c) => c.id === channel)
+      const roles = reported.length > 0 ? reported : (declared?.roles ?? [])
+      const access = roles.find((/** @type {any} */ item) => item.id === role)?.default
+      if (access !== 'ask' && access !== 'act') {
+        return { ...ignored, reason: 'The sender gets no answer' }
+      }
+    }
+    return { accepted: true, action: 'routed', deduplicated: false, botId: 'bot-1' }
+  }
+
+  /** Uses up the clicks that still count, if there is one. */
+  const takeClick = () => {
+    const clicked = [...clicks].some((click) => click.until > clock.now)
+    clicks.clear()
+    return clicked
+  }
+
+  /** @param {string} call */
+  const needClick = (call) => {
+    if (takeClick()) return
+    throw new Error(
+      `${call} works only as the answer to a user's click: call it from your listener of ` +
+        `${CLICK_EVENTS.slice(0, -1).join(', ')} or ${CLICK_EVENTS.at(-1)}, once for each click`,
+    )
+  }
+
+  /**
+   * @param {any} value
+   * @param {string} what
+   * @param {number} max
+   */
+  const needText = (value, what, max) => {
+    if (typeof value !== 'string' || value.trim() === '' || value.length > max) {
+      throw new Error(`${what} must be a text of 1 to ${max} characters`)
+    }
+    return value
+  }
+
+  /** @type {{ view?: string, params?: Record<string, string> }[]} */
+  const refreshes = []
   /** @type {Record<string, (...args: any[]) => any>} */
   const calls = {
     'api.version': () => 1,
     'app.locale': () => options.locale ?? 'en',
+    'views.refresh': (/** @type {any} */ given = {}) => {
+      const { view, params } = requireOptions(given, ['view', 'params'], 'views.refresh')
+      if (view === undefined && params !== undefined) {
+        throw new Error('params needs the view that has them')
+      }
+      const declared = (entry.views ?? []).some((/** @type {any} */ item) => item.id === view)
+      if (view !== undefined && !declared) {
+        throw new Error(`${view} is not a view the plugin's manifest declares`)
+      }
+      for (const [key, value] of Object.entries(params ?? {})) {
+        if (typeof value !== 'string') throw new Error(`params.${key} must be text`)
+      }
+      refreshes.push(json({ view, params }))
+      return null
+    },
     'app.colorMode': () => (options.colorMode === undefined ? 'light' : options.colorMode),
     'settings.get': (key) => {
       const setting = declared.get(key)
@@ -578,32 +896,104 @@ export function loadPluginFromSource(input, options = {}) {
     },
     'sessions.list': async (opts = {}) => {
       need('sessions.summary')
-      const sessions = options.sessionsList
+      const listed = options.sessionsList
         ? await options.sessionsList(opts)
-        : (options.sessions ?? [])
-      return json({ sessions: Array.isArray(sessions) ? sessions : (sessions.sessions ?? []) })
+        : knownSessions().filter(
+            (session) =>
+              (opts.origins ?? (opts.parentId ? [session.origin] : ['user'])).includes(
+                session.origin,
+              ) ||
+              (opts.includeSubagents === true && session.origin === 'subagent'),
+          )
+      const sessions = Array.isArray(listed) ? listed : (listed.sessions ?? [])
+      const shown = options.sessionsList
+        ? sessions
+        : sessions.filter(
+            (session) =>
+              (opts.projectKey === undefined || session.projectKey === opts.projectKey) &&
+              (opts.project === undefined || session.project === opts.project) &&
+              (opts.parentId === undefined || session.parentId === opts.parentId) &&
+              (opts.includeArchived === true || !session.archived),
+          )
+      return json({
+        sessions: shown
+          .slice(0, opts.limit ?? 50)
+          .map((session) => sessionFor(session, permissions)),
+      })
+    },
+    'sessions.get': (id) => {
+      need('sessions.summary')
+      const session = knownSessions().find((item) => item.id === id)
+      if (!session) throw new Error(`No session ${id}`)
+      return json(sessionFor(session, permissions))
     },
     'sessions.read': async (opts) => {
       need('sessions.content')
       if (options.sessionsRead) return json(await options.sessionsRead(opts))
-      return { total: 0, turns: [], moreBefore: null }
+      const all = options.turns?.[opts?.id] ?? []
+      const page = all
+        .filter((turn) => opts.before === undefined || turn.number < opts.before)
+        .slice(-(opts?.limit ?? 5))
+      const first = page[0]?.number ?? null
+      return json({
+        total: all.length,
+        turns: page.map(({ tools, ...turn }) => ({
+          ...turn,
+          ...(opts.tools === true ? { tools: tools ?? [] } : {}),
+        })),
+        moreBefore: first !== null && first > 1 ? first : null,
+      })
+    },
+    'sessions.search': (opts) => {
+      need('sessions.content')
+      const words = String(opts?.text ?? '')
+        .toLowerCase()
+        .split(/\s+/)
+        .filter(Boolean)
+      if (words.join('').length < 2) {
+        throw new Error('text must hold at least 2 characters to look for')
+      }
+      const limit = opts.limit ?? 20
+      const found = (options.turns?.[opts.id] ?? [])
+        .flatMap((turn) =>
+          /** @type {const} */ (['user', 'assistant']).map((role) => ({
+            turn: turn.number,
+            role,
+            excerpt: turn[role].slice(0, 200),
+            count: turn[role].toLowerCase().split(/** @type {string} */ (words[0])).length - 1,
+            text: turn[role].toLowerCase(),
+          })),
+        )
+        .filter((match) => words.every((word) => match.text.includes(word)))
+        .reverse()
+      return json({
+        matches: found.slice(0, limit).map(({ turn, role, excerpt, count }) => ({
+          turn,
+          role,
+          excerpt,
+          count,
+        })),
+        more: found.length > limit,
+      })
     },
     'sessions.start': async (opts) => {
       need('sessions.start')
       if (options.sessionsStart) return json(await options.sessionsStart(opts))
       const id = `sess-${nextSessionId++}`
-      const info = {
-        id,
-        title: opts.title ?? 'Plugin session',
-        project: opts.project ?? '/scratch',
-        agent: opts.agent ?? 'claude',
-        state: 'running',
-        doing: 'working',
-        parentId: null,
-        createdAt: clock.now,
-        updatedAt: clock.now,
-        archived: false,
-      }
+      const info = sessionFor(
+        {
+          id,
+          title: opts.title ?? 'Plugin session',
+          project: opts.project ?? '/scratch',
+          agent: opts.agent ?? 'claude',
+          state: 'running',
+          doing: 'working',
+          createdAt: clock.now,
+          updatedAt: clock.now,
+          turnStartedAt: clock.now,
+        },
+        permissions,
+      )
       startedSessions.set(id, info)
       return json(info)
     },
@@ -617,7 +1007,7 @@ export function loadPluginFromSource(input, options = {}) {
     },
     'bots.list': (opts = {}) => {
       need('bots.bridge')
-      return json(
+      const answer = json(
         options.botsList?.(opts) ?? {
           bots: [
             {
@@ -633,6 +1023,7 @@ export function loadPluginFromSource(input, options = {}) {
           defaultBotId: 'bot-1',
         },
       )
+      return { ...answer, roles: older ? undefined : true }
     },
     'bots.credentials': (opts = {}) => {
       need('bots.bridge')
@@ -640,7 +1031,7 @@ export function loadPluginFromSource(input, options = {}) {
     },
     'bots.inbound': async (message) => {
       need('bots.bridge')
-      const clean = json(message)
+      const clean = readMessage(json(message), older)
       for (const file of clean.files ?? []) {
         if (file && typeof file.handle === 'string') {
           const saved = downloads.get(file.handle)
@@ -650,16 +1041,16 @@ export function loadPluginFromSource(input, options = {}) {
         }
       }
       inbounds.push(clean)
-      const out = (await options.botsInbound?.(clean)) ?? {
-        accepted: true,
-        deduplicated: false,
-        botId: 'bot-1',
-      }
-      return json(out)
+      return json((await options.botsInbound?.(clean)) ?? inboundAnswer(clean))
     },
     'bots.channelStatus': (status) => {
       need('bots.bridge')
-      channelStatuses.push(json(status))
+      const clean = json(status)
+      if (older) delete clean.roles
+      if (clean.connection && clean.roles) {
+        connectionRoles.set(clean.connection, checkRoles(clean.roles))
+      }
+      channelStatuses.push(clean)
       return null
     },
     'connector.session': async () => {
@@ -758,6 +1149,48 @@ export function loadPluginFromSource(input, options = {}) {
         },
       )
     },
+    'usage.buckets.list': (opts) => {
+      need('usage.read')
+      return json({ hostId: 'host_test', ...bucketPage(options.usageBuckets ?? [], opts) })
+    },
+    ...Object.fromEntries(
+      /** @type {const} */ ([
+        'projects',
+        'workflows',
+        'routines',
+        'agents',
+        'mcpServers',
+        'commands',
+        'roles',
+        'bots',
+      ]).map((list) => [
+        `workspace.${list}`,
+        (/** @type {{ includeArchived?: boolean }} */ opts = {}) => {
+          need('workspace.read')
+          const items = placed(options.workspace?.[list] ?? [])
+          return json({
+            [list]:
+              list === 'projects' && opts.includeArchived !== true
+                ? items.filter((item) => !item.archived)
+                : items,
+          })
+        },
+      ]),
+    ),
+    'workspace.tasks': (opts = {}) => {
+      need('workspace.read')
+      const all = placed(options.workspace?.tasks ?? [])
+      const { items, nextCursor } = pageAfter(
+        opts.includeArchived === true ? all : all.filter((task) => !task.archived),
+        opts,
+      )
+      return json({ tasks: items, nextCursor })
+    },
+    'workspace.artifacts': (opts = {}) => {
+      need('workspace.read')
+      const { items, nextCursor } = pageAfter(placed(options.workspace?.artifacts ?? []), opts)
+      return json({ artifacts: items, nextCursor })
+    },
     'providers.list': () => {
       need('providers.read')
       return json(options.providers ?? [])
@@ -778,6 +1211,52 @@ export function loadPluginFromSource(input, options = {}) {
       const clean = json(arg)
       projectAdditions.push(clean)
       return json((await options.projectsAdd?.(clean)) ?? { status: 'added', path: clean.path })
+    },
+    'ui.toast': (text, tone) => {
+      const line = needText(text, 'text', 300).replace(/\s+/g, ' ').trim()
+      if (tone !== undefined && tone !== null && !TONES.includes(tone)) {
+        throw new Error(`tone must be one of ${TONES.join(', ')}`)
+      }
+      toasts.push({ text: line, tone: tone ?? 'neutral' })
+      return null
+    },
+    'ui.openView': (view, params) => {
+      const decl = (entry.views ?? []).find((/** @type {any} */ item) => item.id === view)
+      if (!decl || decl.page) {
+        throw new Error(`${view} is not a view this plugin declares outside its own page`)
+      }
+      const clicked = takeClick()
+      opened.push({ kind: 'view', view, params: params ?? {}, clicked })
+      return { opened: clicked }
+    },
+    'ui.setBadge': (id, value) => {
+      const page = (entry.slots ?? []).find((/** @type {any} */ item) => item.id === id)
+      if (page?.slot !== 'sidebar.page') {
+        throw new Error(`${id} is not an entry of this plugin's slots that shows a badge`)
+      }
+      const counts = Number.isInteger(value) && value >= 0 && value <= MAX_BADGE
+      if (value !== null && value !== true && !counts) {
+        throw new Error(
+          `The badge must be a whole number from 0 to ${MAX_BADGE}, true for a dot, or null for none`,
+        )
+      }
+      if (value === null || value === 0) badges.delete(id)
+      else badges.set(id, value)
+      return null
+    },
+    'ui.focusSession': (id) => {
+      needText(id, 'id', 200)
+      needClick('ui.focusSession')
+      const known = options.sessions?.some((session) => session.id === id) ?? true
+      if (!known) throw new Error(`There is no session ${id}`)
+      opened.push({ kind: 'session', id })
+      return null
+    },
+    'ui.openArtifact': (id) => {
+      needText(id, 'id', 200)
+      needClick('ui.openArtifact')
+      opened.push({ kind: 'artifact', id })
+      return null
     },
   }
 
@@ -885,9 +1364,14 @@ export function loadPluginFromSource(input, options = {}) {
     wsSent,
     remoteSent,
     projectAdditions,
+    refreshes,
     logs,
     statuses,
     quotaInvalidations,
+    /** What `ui.toast` showed, `ui.setBadge` left on each page, and the script opened. */
+    toasts,
+    badges,
+    opened,
     storage,
     clock,
     setSetting: (/** @type {string} */ key, /** @type {any} */ value) =>
@@ -902,19 +1386,27 @@ export function loadPluginFromSource(input, options = {}) {
     async emit(/** @type {string} */ event, /** @type {any} */ payload) {
       const out = []
       const given = lendFiles(event, payload)
+      const click = { until: clock.now + CLICK_MS }
+      if (CLICK_EVENTS.includes(event)) clicks.add(click)
       try {
         for (const listener of [...(listeners.get(event) ?? [])]) {
           out.push(json(await listener(json(given.payload))))
         }
       } finally {
         for (const handle of given.handles) outbound.delete(handle)
+        click.until = Math.min(click.until, clock.now + AFTER_ANSWER_MS)
       }
       return out
     },
     /** The first non-nullish listener's answer, as a hook is answered. */
     async hook(/** @type {string} */ event, /** @type {any} */ payload) {
       const eventAnswers = await plugin.emit(event, payload)
-      return eventAnswers.find((answer) => answer !== null && answer !== undefined)
+      const first = eventAnswers.find((answer) => answer !== null && answer !== undefined)
+      if (event === 'botChannel.test' && !older && first?.roles) {
+        const roles = checkRoles(first.roles)
+        if (payload?.connection) connectionRoles.set(payload.connection.id, roles)
+      }
+      return first
     },
     /** Calls an exported tool declared in `extensions["sh.kettu"].tools`. */
     async tool(/** @type {string} */ toolName, /** @type {any} */ args) {

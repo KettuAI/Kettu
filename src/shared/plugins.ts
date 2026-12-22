@@ -13,7 +13,9 @@ import { customUrlOrigin, type PluginBotChannelDecl } from './plugin-bot-channel
 import type { MemoryLayer } from './memory'
 import type { PluginMemoryBackendDecl } from './plugin-memory'
 import type { PluginQuotaSourceDecl } from './external-quotas'
+import type { PluginRecallNotice, PluginRecallState } from './plugin-recalls'
 import type { PluginSyncBackendDecl } from './plugin-sync'
+import type { PluginSlotDecl } from './plugin-slots'
 import type { PluginActionDecl, PluginViewDecl } from './plugin-views'
 import type { FixedPermission } from './plugin-permissions'
 export {
@@ -144,7 +146,13 @@ export function pluginItem(id: string): { pluginId: string; name: string } | nul
  * every other one is only told.
  */
 export const PLUGIN_HOOK_EVENTS = {
+  'session.created': 'sessions.summary',
   'session.started': 'sessions.summary',
+  'session.renamed': 'sessions.summary',
+  'session.archived': 'sessions.summary',
+  'session.unarchived': 'sessions.summary',
+  'session.activityChanged': 'sessions.summary',
+  'session.output': 'sessions.content',
   'session.beforeSend': 'prompt.attach',
   'session.permissionRequested': 'requests.check',
   'session.toolFinished': 'sessions.summary',
@@ -154,6 +162,7 @@ export const PLUGIN_HOOK_EVENTS = {
   'task.stepStarted': 'sessions.summary',
   'task.stepEnded': 'sessions.summary',
   'autofix.changed': 'sessions.summary',
+  'workspace.changed': 'workspace.read',
 } as const satisfies Record<string, FixedPermission>
 
 export type PluginHookEvent = keyof typeof PLUGIN_HOOK_EVENTS
@@ -442,6 +451,8 @@ export interface PluginContents {
   views: PluginViewDecl[]
   /** The actions Search lists for it and its script runs; absent from a host older than them. */
   actions?: PluginActionDecl[]
+  /** What the package puts into content slots; absent from a host older than them. */
+  slots?: PluginSlotDecl[]
   /** The sources of the composer's `@` menu; empty without the `prompt.attach` permission. */
   mentions: PluginMentionDecl[]
   /** The kinds of link in replies the plugin draws as references. */
@@ -474,6 +485,8 @@ export interface PluginPlan {
   blocked: string | null
   /** Its skills left out, since another skill has the name; absent from older hosts. */
   skipped?: PluginSkippedSkill[]
+  /** The recall that names the package: Install then takes the user's yes to it, by its id. */
+  recall?: PluginRecallNotice | null
 }
 
 /**
@@ -606,14 +619,18 @@ export interface InstalledKettuPlugin {
   toolAgents?: 'all' | AgentId[]
   /** Memory layers currently routed to this plugin's `memoryBackend` (for uninstall impact previews). */
   activeMemoryLayers?: MemoryLayer[]
+  /** The recall that names it, and whether it is off for it; null without one, absent from older hosts. */
+  recall?: PluginRecallState | null
+  /** The fingerprint of its package, which names it in a report; absent from older hosts. */
+  fingerprint?: string
 }
 
 /**
- * How an installed plugin stands, as Kettu judges it: `needsSetup` while a required setting is
- * empty, `error` once its script was stopped for crashing too often. A script's own status line
- * never changes it.
+ * How an installed plugin stands, as Kettu judges it: `recalled` while a recall keeps it off,
+ * `needsSetup` while a required setting is empty, `error` once its script was stopped for crashing
+ * too often. A script's own status line never changes it.
  */
-export type PluginState = 'ready' | 'needsSetup' | 'off' | 'error'
+export type PluginState = 'ready' | 'needsSetup' | 'off' | 'error' | 'recalled'
 
 /** The required settings that are empty: a text with nothing but spaces, a secret not set. */
 export function missingSettings(
@@ -629,6 +646,7 @@ export function missingSettings(
 }
 
 export function pluginState(plugin: InstalledKettuPlugin): PluginState {
+  if (plugin.recall?.stopped) return 'recalled'
   if (!plugin.enabled) return 'off'
   if (plugin.scriptState === 'disabled') return 'error'
   return missingSettings(plugin).length > 0 ? 'needsSetup' : 'ready'

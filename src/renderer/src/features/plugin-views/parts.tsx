@@ -4,6 +4,7 @@ import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { VIEW_ICONS } from './icons'
+import { TONES } from './tones'
 import { busyKey, type ActionExtra, type ActionHandle } from './use-plugin-view'
 
 export function ViewGlyph({ icon, size = 16 }: { icon?: PluginViewIcon; size?: number }) {
@@ -14,14 +15,6 @@ export function ViewGlyph({ icon, size = 16 }: { icon?: PluginViewIcon; size?: n
     </span>
   )
 }
-
-const TONES = {
-  neutral: 'neutral',
-  info: 'info',
-  success: 'success',
-  warning: 'warning',
-  danger: 'error',
-} as const
 
 export function Badges({ badges }: { badges?: PluginViewBadge[] }) {
   if (!badges || badges.length === 0) return null

@@ -89,6 +89,7 @@ import {
   SESSION_AUTHORIZED_ROOT_FEATURE,
   SESSION_EXISTING_WORKTREE_FEATURE,
   MANUAL_UNREAD_FEATURE,
+  PLUGIN_PAGES_FEATURE,
   SESSION_LIST_DELTA_FEATURE,
   SESSION_SCOPE_FEATURE,
   STANDBY_FEATURE,
@@ -1365,6 +1366,7 @@ class DeviceConnection {
       ...(hello.features?.includes(STRUCTURED_DIFF_FEATURE)
         ? { structuredDiff: true as const }
         : {}),
+      ...(hello.features?.includes(PLUGIN_PAGES_FEATURE) ? { pluginPages: true as const } : {}),
     })
     if (this.state !== 'opening') return port?.close()
     if (!port) return this.close('unavailable')

@@ -10,6 +10,8 @@ import {
   type BotAvatarPreset,
   type BotStatus,
 } from '@shared/bots'
+import { ThemedAvatar } from '@renderer/components/ui/avatar'
+import { useUiPart } from '@renderer/components/ui/ui-part'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
 import { BotFigure, BotFigureMark, type FigureState } from './bot-figure'
@@ -134,6 +136,7 @@ export function BotAvatar({
 }: BotAvatarProps) {
   const avatar = rawAvatar ?? DEFAULT_AVATAR
   const name = typeof rawName === 'string' ? rawName : ''
+  const themed = useUiPart('ui.avatar')
   const figureState = useFigureState(status)
   const packStateFile =
     avatar.kind === 'pack' ? (avatar.stateFiles?.[figureState] ?? avatar.file) : null
@@ -234,96 +237,69 @@ export function BotAvatar({
   const marks = !quiet && (preset !== null || isPack) && size >= 28
   const badge = quiet || marks ? undefined : status
 
-  return (
-    <span
-      data-kettu-slot="avatar"
-      className={cn('relative inline-flex shrink-0 select-none', className)}
-      style={
-        {
-          '--bot-avatar-base': `${size}px`,
-          width: 'var(--bot-avatar-size, var(--bot-avatar-base))',
-          height: 'var(--bot-avatar-size, var(--bot-avatar-base))',
-        } as CSSProperties
-      }
-    >
-      <span
-        className={cn(
-          'grid h-full w-full place-items-center overflow-hidden border border-(--border-subtle) font-semibold tracking-tight transition-opacity',
-          size >= 28 && 'shadow-2xs',
-          // With a corner mark the animal fades itself, so its sleeping z stays readable.
-          paused && (marks ? 'grayscale' : 'opacity-55 grayscale'),
-        )}
-        style={{
-          ...paletteStyle,
-          borderRadius:
-            size <= 12 ? '3.5px' : `max(4px, calc(var(--bot-avatar-size, ${size}px) * 0.26))`,
-        }}
-      >
-        {avatar.kind === 'pack' && !imageDataUrl && rigReady && parsedRig ? (
-          <span role="img" aria-label={name} className="relative block h-full w-full">
-            <BotRig
-              rig={parsedRig}
-              state={figureState}
-              animate={animate}
-              assets={rigAssetUrls}
-              className={cn(paused && marks && 'opacity-65')}
-            />
-            {marks && (
-              <span className="kbf" data-state={figureState} data-marks="">
-                <BotFigureMark state={figureState} />
-              </span>
-            )}
-          </span>
-        ) : (avatar.kind === 'image' || avatar.kind === 'pack') && resolvedImage ? (
-          <span
-            className={cn(
-              'relative block h-full w-full',
-              avatar.kind === 'pack' && 'kba-pack-live',
-            )}
-            data-state={avatar.kind === 'pack' ? figureState : undefined}
-            data-live={avatar.kind === 'pack' && animate ? '' : undefined}
-          >
-            <img
-              src={resolvedImage}
-              alt={name}
-              draggable={false}
-              className={cn(
-                avatar.kind === 'pack' ? 'kba-pack-live__img' : 'h-full w-full object-cover',
-                paused && marks && 'opacity-65',
-              )}
-              style={
-                avatar.kind === 'image' && avatar.crop
-                  ? {
-                      transform: `translate(${avatar.crop.x}%, ${avatar.crop.y}%) scale(${avatar.crop.scale})`,
-                    }
-                  : undefined
-              }
-            />
-            {avatar.kind === 'pack' && marks && (
-              <span className="kbf" data-state={figureState} data-marks="">
-                <BotFigureMark state={figureState} />
-              </span>
-            )}
-          </span>
-        ) : preset ? (
-          <span role="img" aria-label={name} className="relative block h-full w-full">
-            <BotFigure
-              preset={preset}
-              state={figureState}
-              small={size <= 24}
-              marks={marks}
-              quiet={!animate}
-            />
-          </span>
-        ) : (
-          <span style={{ fontSize, lineHeight: 1 }} className="uppercase">
-            {avatar.kind === 'monogram' && typeof avatar.text === 'string' && avatar.text.trim()
-              ? avatar.text.trim().slice(0, 2)
-              : fallbackInitial}
+  const picture =
+    avatar.kind === 'pack' && !imageDataUrl && rigReady && parsedRig ? (
+      <span role="img" aria-label={name} className="relative block h-full w-full">
+        <BotRig
+          rig={parsedRig}
+          state={figureState}
+          animate={animate}
+          assets={rigAssetUrls}
+          className={cn(paused && marks && 'opacity-65')}
+        />
+        {marks && (
+          <span className="kbf" data-state={figureState} data-marks="">
+            <BotFigureMark state={figureState} />
           </span>
         )}
       </span>
-
+    ) : (avatar.kind === 'image' || avatar.kind === 'pack') && resolvedImage ? (
+      <span
+        className={cn('relative block h-full w-full', avatar.kind === 'pack' && 'kba-pack-live')}
+        data-state={avatar.kind === 'pack' ? figureState : undefined}
+        data-live={avatar.kind === 'pack' && animate ? '' : undefined}
+      >
+        <img
+          src={resolvedImage}
+          alt={name}
+          draggable={false}
+          className={cn(
+            avatar.kind === 'pack' ? 'kba-pack-live__img' : 'h-full w-full object-cover',
+            paused && marks && 'opacity-65',
+          )}
+          style={
+            avatar.kind === 'image' && avatar.crop
+              ? {
+                  transform: `translate(${avatar.crop.x}%, ${avatar.crop.y}%) scale(${avatar.crop.scale})`,
+                }
+              : undefined
+          }
+        />
+        {avatar.kind === 'pack' && marks && (
+          <span className="kbf" data-state={figureState} data-marks="">
+            <BotFigureMark state={figureState} />
+          </span>
+        )}
+      </span>
+    ) : preset ? (
+      <span role="img" aria-label={name} className="relative block h-full w-full">
+        <BotFigure
+          preset={preset}
+          state={figureState}
+          small={size <= 24}
+          marks={marks}
+          quiet={!animate}
+        />
+      </span>
+    ) : (
+      <span style={{ fontSize, lineHeight: 1 }} className="uppercase">
+        {avatar.kind === 'monogram' && typeof avatar.text === 'string' && avatar.text.trim()
+          ? avatar.text.trim().slice(0, 2)
+          : fallbackInitial}
+      </span>
+    )
+  const mark = badge !== undefined && badge !== 'idle' && (
+    <>
       {/* Bottom-right status indicator (needs_you / running / paused; idle stays clean) */}
       {badge === 'needs_you' && (
         <span
@@ -364,6 +340,57 @@ export function BotAvatar({
           </span>
         </span>
       )}
+    </>
+  )
+  const room = {
+    '--bot-avatar-base': `${size}px`,
+    width: 'var(--bot-avatar-size, var(--bot-avatar-base))',
+    height: 'var(--bot-avatar-size, var(--bot-avatar-base))',
+  } as CSSProperties
+  const drawn = (
+    <span
+      data-kettu-slot="avatar"
+      className={cn('relative inline-flex shrink-0 select-none', className)}
+      style={room}
+    >
+      <span
+        className={cn(
+          'grid h-full w-full place-items-center overflow-hidden border border-(--border-subtle) font-semibold tracking-tight transition-opacity',
+          size >= 28 && 'shadow-2xs',
+          // With a corner mark the animal fades itself, so its sleeping z stays readable.
+          paused && (marks ? 'grayscale' : 'opacity-55 grayscale'),
+        )}
+        style={{
+          ...paletteStyle,
+          borderRadius:
+            size <= 12 ? '3.5px' : `max(4px, calc(var(--bot-avatar-size, ${size}px) * 0.26))`,
+        }}
+      >
+        {picture}
+      </span>
+      {mark}
     </span>
+  )
+  if (!themed) return drawn
+  return (
+    <ThemedAvatar
+      of={themed}
+      data={{ size, kind: 'bot', name, state: status ?? 'idle' }}
+      className={className}
+      picture={
+        <span
+          className={cn(
+            'grid size-full place-items-center overflow-hidden font-semibold tracking-tight',
+            paused && (marks ? 'grayscale' : 'opacity-55 grayscale'),
+          )}
+          style={paletteStyle}
+        >
+          {picture}
+        </span>
+      }
+      mark={mark}
+      render={<span style={room} />}
+      fallback={drawn}
+    />
   )
 }

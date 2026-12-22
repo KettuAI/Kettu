@@ -1,4 +1,13 @@
-import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ComponentProps,
+  type ReactElement,
+  type ReactNode,
+} from 'react'
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
 import {
   Add01Icon,
@@ -36,21 +45,25 @@ import {
   CommandMenu,
   type Command,
   type CommandGroup,
+  type CommandWords,
 } from '@renderer/components/affect/command-menu'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { WORKFLOW_ICON } from '@renderer/features/session/new-session/workflow-picks'
-import { VIEW_ICONS } from '@renderer/features/plugin-views/icons'
 import { openPluginPage } from '@renderer/features/marketplace/plugin-landing'
 import { PluginTile } from '@renderer/features/plugin-views/plugin-tile'
 import { runPluginAction } from '@renderer/features/plugin-views/run-action'
+import { pluginIcon } from '@renderer/features/slots/plugin-icon'
+import { openPluginMain } from '@renderer/stores/plugin-page'
 import { Button } from '@renderer/components/ui/button'
 import { Dialog, DialogPortal } from '@renderer/components/ui/dialog'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import type { ArtifactKind } from '@renderer/features/artifacts/model'
 import { keyCaps } from '@renderer/features/shell/shortcuts'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
+import { ThemedControl } from '@renderer/features/theme-components/themed-control'
 import { hydrateSessionSummary } from '@renderer/stores/archived-sessions'
 import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -265,6 +278,10 @@ function openEntry(entry: SearchEntry): void {
       else runAction(entry.action)
       break
     case 'pluginAction':
+      if (entry.viewId !== undefined) {
+        openPluginMain({ hostId: entry.hostId, pluginId: entry.pluginId, viewId: entry.viewId })
+        break
+      }
       void runPluginAction({
         hostId: entry.hostId,
         pluginId: entry.pluginId,
@@ -329,6 +346,34 @@ function SearchPalette() {
         part.match ? <mark key={i}>{part.text}</mark> : <Fragment key={i}>{part.text}</Fragment>,
       ),
     [words],
+  )
+  const themed = useThemeComponent('search.result')
+  const drawRow = useMemo(
+    () =>
+      themed
+        ? (
+            row: ReactElement<ComponentProps<'button'>>,
+            command: Command,
+            { icon, label, hint, detail, keys }: CommandWords,
+          ) => (
+            <ThemedControl
+              of={themed}
+              control={row}
+              data={{
+                kind: command.kind ?? 'action',
+                title: command.label,
+                about: command.hint,
+                snippet: command.detail,
+                when: command.trail,
+                keys,
+                selected: row.props['aria-selected'] === true,
+                disabled: command.disabled === true,
+              }}
+              parts={{ icon, title: label, about: hint, snippet: detail }}
+            />
+          )
+        : undefined,
+    [themed],
   )
 
   // The artifact list is read while the palette shows; routines, bots and tasks load with the window.
@@ -401,6 +446,7 @@ function SearchPalette() {
               moreAction.kind === 'scope'
                 ? `${SHOW_ALL}${moreAction.scope}`
                 : `${EXPAND}${moreAction.expandKey}`,
+            kind: 'more',
             label: t('search.showAll', { count: group.total }),
             icon: <Icon icon={ArrowRight01Icon} size={16} />,
             ...(groupStale ? { disabled: true } : {}),
@@ -678,6 +724,7 @@ function SearchPalette() {
       status={status}
       labels={{ input: t('nav.search'), scopes: t('search.scopes'), list: t('nav.search') }}
       mark={mark}
+      drawItem={drawRow}
       hints={
         <>
           <span className="sr-only" role="status">
@@ -757,6 +804,7 @@ const KIND_ICON: Record<ArtifactKind, IconSvgElement> = {
 function commandOf(entry: SearchEntry, disabled = false): Command {
   const base = {
     id: entry.key,
+    kind: entry.kind,
     label: entry.title,
     hint: entry.meta ?? undefined,
     trail: entry.trailing ?? undefined,
@@ -824,7 +872,7 @@ function commandOf(entry: SearchEntry, disabled = false): Command {
     case 'pluginAction':
       return {
         ...base,
-        icon: <Icon icon={entry.icon ? VIEW_ICONS[entry.icon] : FlashIcon} size={16} />,
+        icon: <Icon icon={entry.icon ? pluginIcon(entry.icon) : FlashIcon} size={16} />,
       }
   }
 }

@@ -1,0 +1,8 @@
+<div class="line">
+  <i class="attention" k-if="waiting"></i>
+  <k-part k-if="!waiting" name="dots" />
+  <span class="words">{label}</span>
+  <span class="count" k-if="since != null">{since | span}</span>
+  <span class="count" k-if="tokens">↓ {tokens | tokens}</span>
+  <span class="count" k-if="silent" title="{silent.error}">{silent.seconds | clock}</span>
+</div>

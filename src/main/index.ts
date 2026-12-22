@@ -164,6 +164,7 @@ import {
   type NativePluginFetchResponse,
 } from './native-plugins/manifest'
 import { ensureProtocolBridge, registerProtocolBridge } from './native-plugins/protocol-bridge'
+import { recallReader } from './native-plugins/recalls'
 import {
   RemoteDesktopHostService,
   type RemoteDesktopLanePortMessage,
@@ -292,7 +293,13 @@ import {
   readThemeTweaksFolder,
   ThemeStore,
 } from './themes'
-import { collectAllowedThemeIds, readThemeMix, resolveMixOwner } from '@shared/theme-mix'
+import { watchThemeFolder } from './theme-watch'
+import {
+  collectAllowedThemeIds,
+  readThemeMix,
+  resolveMixOwner,
+  themeChoice,
+} from '@shared/theme-mix'
 import { BUILTIN_THEME_ID, resolveThemeIcons } from '@shared/themes'
 import type { PowerState } from '@shared/ipc'
 import { KettuTray } from './tray'
@@ -689,7 +696,10 @@ async function start(): Promise<void> {
         cloudEnabled: marketCatalogOn,
         signedIn: () => cloudOn() && accountRef?.status().state === 'signed-in',
       },
-      select: (id) => settings.update({ appearance: { colorTheme: id } }),
+      select: (id) => {
+        const { themeComponents } = settings.get().appearance
+        settings.update({ appearance: themeChoice(id, themes.state().installed, themeComponents) })
+      },
       changed: (state, chosen) => {
         if (!themes.isSafeMode() && state.chosen !== trackedThemeId) {
           trackedThemeId = state.chosen
@@ -1265,6 +1275,11 @@ async function start(): Promise<void> {
             : null,
     legacyDynamicIslandEnabled: () => settings.get().notifications.island,
     log: nativePluginsLog,
+    recalls: recallReader({
+      call: callMarket,
+      allowed: marketCatalogOn,
+      log: (level, message) => nativePluginsLog[level](message),
+    }),
     onChanged: (snapshot) => broadcast('native-plugins:changed', snapshot),
   })
   // 防止 nativePlugins 与 settings.notifications.island 双向同步时产生重入循环。
@@ -1394,7 +1409,10 @@ async function start(): Promise<void> {
       await island.stopAndWait()
     },
   })
-  registerProtocolBridge(nativePlugins, { appVersion: app.getVersion() })
+  registerProtocolBridge(nativePlugins, {
+    appVersion: app.getVersion(),
+    stop: () => agentHost.stopProtocolBridge(),
+  })
   const remoteDesktopSupported = process.platform === 'darwin' || process.platform === 'win32'
   const remoteDesktop = new RemoteDesktopHostService({
     supported: remoteDesktopSupported,
@@ -1468,7 +1486,9 @@ async function start(): Promise<void> {
   nativePluginsUpdateInterval.unref?.()
   nativeTheme.on('updated', () => island.appearanceChanged())
   nativeTheme.on('updated', () => agentHost.pushColorMode(colorMode()))
+  const stopWatchingThemes = watchThemeFolder(themesDir, () => themes.refresh({ rescan: true }))
   app.on('will-quit', () => {
+    stopWatchingThemes()
     clearTimeout(nativePluginsUpdateTimer)
     clearInterval(nativePluginsUpdateInterval)
     island.quit()
@@ -1615,6 +1635,7 @@ async function start(): Promise<void> {
       void themes.refresh({ rescan: true }).catch((error: unknown) => {
         log.error('Could not read the themes plugins bring', error)
       }),
+    onPluginRecalls: (list) => void nativePluginsReady.then(() => nativePlugins.applyRecalls(list)),
     onPluginStateChanged: () => {
       const snapshot = agentHost.pluginPermissionSnapshot()
       remoteHostRef?.pushPluginPermissions(snapshot.permissions, snapshot.titles)

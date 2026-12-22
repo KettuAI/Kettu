@@ -526,7 +526,7 @@
 .k-av-prop .k-select {
   min-width: 0;
 }
-.k-av-input.ui-sg-input {
+.k-av-input:is(.ui-sg-input, [data-kc]) {
   width: 100%;
   min-width: 0;
   height: calc(30px * var(--ui-scale));
@@ -586,7 +586,7 @@
 .k-av-color__empty[data-shown] {
   display: block;
 }
-.k-av-input--hex.ui-sg-input {
+.k-av-input--hex:is(.ui-sg-input, [data-kc]) {
   padding-left: 32px;
   font-family: var(--font-mono);
   text-transform: uppercase;
@@ -597,7 +597,7 @@
 .k-share {
   flex: none;
 }
-.ui-as-popover.k-share__pop {
+.k-share__pop:is(.ui-as-popover, .k-anchored) {
   z-index: var(--layer-menu);
   display: grid;
   gap: calc(10px * var(--spacing-scale));

@@ -35,10 +35,10 @@ import {
   pluginSettingKey,
   pluginChannelKinds,
   pluginToolAgents,
-  pluginView,
-  viewParams,
+  pluginViewData,
   pluginViewAction,
   pluginActionRun,
+  pluginSlotRun,
   refId,
 } from '../marketplace'
 import { invalidParams } from '../../errors'
@@ -72,6 +72,7 @@ import {
 import { THOUGHT_TRANSLATE_MAX_CHARS } from '@shared/agent-host'
 import { t } from '../../i18n'
 import { bundleToken } from '../../marketplace/bundles'
+import { acceptedRecall, reportActivityOf, reportCategory, reportText } from '../plugin-safety'
 import { sentBytes } from '@shared/attachments'
 import { THEME_PACKAGE_MAX_BYTES } from '@shared/themes'
 import {
@@ -93,9 +94,6 @@ const MARKET_QUERY_MAX = 100
 const BUNDLE_VALUES = 64
 const BUNDLE_KEY = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/
 const BUNDLE_VALUE_CHARS = 16_384
-
-// What a report to the Kettu Marketplace says at most, as the service takes it.
-const REPORT_CHARS = 2_000
 
 /** Checks the parameters of the `mcp.*`, `market.*`, `avatarPacks.*`, `plugins.*`, `star.*` methods. */
 export function marketValidators(
@@ -491,9 +489,12 @@ export function marketValidators(
     },
     'market.reportCommunity': (params) => {
       const o = fields(params)
-      const message = string(o, 'message', REPORT_CHARS).trim()
-      if (message === '') throw invalidParams('message must say what the problem is')
-      return { id: listingId(o), message }
+      return {
+        id: listingId(o),
+        message: reportText(o, 'message'),
+        ...(o.category === undefined ? {} : { category: reportCategory(o) }),
+        ...reportActivityOf(o),
+      }
     },
     'market.bundlePrepare': (params) => ({ id: listingId(fields(params)) }),
     'market.bundlePrepareLocal': (params) => ({
@@ -780,7 +781,7 @@ export function marketValidators(
     },
     'plugins.list': none,
     'plugins.inspect': (params) => ({ source: pluginSource(fields(params).source, platform) }),
-    'plugins.install': pluginToken,
+    'plugins.install': (params) => ({ ...pluginToken(params), ...acceptedRecall(params) }),
     'plugins.discard': pluginToken,
     'plugins.uninstall': (params) => {
       const { pluginId } = installedPlugin(params)
@@ -794,6 +795,7 @@ export function marketValidators(
     'plugins.setEnabled': (params) => ({
       ...installedPlugin(params),
       enabled: flag(fields(params), 'enabled'),
+      ...acceptedRecall(params),
     }),
     'plugins.setSetting': (params) => {
       const o = fields(params)
@@ -829,9 +831,11 @@ export function marketValidators(
     'plugins.declineUpdate': installedPlugin,
     'plugins.restoreUpdate': installedPlugin,
     'plugins.rollBack': installedPlugin,
-    'plugins.viewData': (params) => ({ ...pluginView(params), params: viewParams(params) }),
-    'plugins.viewAction': pluginViewAction,
-    'plugins.actionRun': pluginActionRun,
+    'plugins.viewData': (params) => pluginViewData(params, platform),
+    'plugins.viewAction': (params) => pluginViewAction(params, platform),
+    'plugins.actionRun': (params) => pluginActionRun(params, platform),
+    'plugins.slotRun': pluginSlotRun,
+    'plugins.badges': none,
     'plugins.refs': none,
     'plugins.mentionSearch': (params) => {
       const o = fields(params)
@@ -859,6 +863,17 @@ export function marketValidators(
     'plugins.templates': none,
     'plugins.logs': installedPlugin,
     'plugins.clearLogs': installedPlugin,
+    'plugins.activity': installedPlugin,
+    'plugins.clearActivity': installedPlugin,
+    'plugins.report': (params) => {
+      const o = fields(params)
+      return {
+        ...installedPlugin(params),
+        category: reportCategory(o),
+        reason: reportText(o, 'reason'),
+        ...reportActivityOf(o),
+      }
+    },
     'plugins.pendingProjectAdds': none,
     'plugins.answerProjectAdd': (params) => {
       const o = fields(params)

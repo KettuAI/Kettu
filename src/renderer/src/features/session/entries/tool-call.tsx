@@ -16,7 +16,7 @@ import {
   type ThreadState,
   type ToolEntry,
 } from '@shared/thread'
-import { ToolCallCard, type ToolCallLabels } from '@renderer/components/affect/tool-call-card'
+import type { ToolCallCardProps, ToolCallLabels } from '@renderer/components/affect/tool-call-card'
 import { BrandIcon } from '@renderer/components/brand'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -35,6 +35,7 @@ import { MemoryStep } from './memory-entry'
 import { entryPictures, isCompletedImageGenerationTool } from './row-pictures'
 import { RowThumbs } from './row-thumbs'
 import { sshNote, sshStepFacts } from './ssh-call'
+import { ThoughtStep, ToolStep } from './themed-step'
 import { ThoughtTranslationHeaderAction } from './thought-translation'
 import { ThoughtBody, ToolBody, ToolSummary } from './tool-call-parts'
 import { toolHasBody, type StepFacts } from './tool-call-model'
@@ -267,8 +268,11 @@ export function StepCard({
     const ended = sshNote(t, ssh, entry)
     const ran = ssh.outcome !== null && 'nodes' in ssh.outcome
     return (
-      <ToolCallCard
+      <ToolStep
         {...facts}
+        kind="execute"
+        target={singleLineCommandPreview(ssh.command)}
+        note={ended ?? undefined}
         open={open}
         openOnError={openOnError}
         name={t('kettuTool.ssh_exec')}
@@ -291,7 +295,7 @@ export function StepCard({
             )}
           </>
         ) : null}
-      </ToolCallCard>
+      </ToolStep>
     )
   }
   if (entry.kind === 'tool') {
@@ -323,8 +327,11 @@ export function StepCard({
     )
     return (
       <>
-        <ToolCallCard
+        <ToolStep
           {...facts}
+          kind={entry.toolKind}
+          target={(label.verb && label.target) || undefined}
+          note={note}
           open={open}
           openOnError={openOnError}
           name={label.verb ?? label.target ?? entry.title}
@@ -342,7 +349,7 @@ export function StepCard({
           ) : (
             false
           )}
-        </ToolCallCard>
+        </ToolStep>
         {showGeneratedGallery && (
           <GeneratedImageGallery sessionId={sessionId} pictures={pictures} />
         )}
@@ -375,7 +382,7 @@ function ThoughtStepCard({
 }: {
   sessionId: string
   entry: Extract<ThreadEntry, { kind: 'thought' }>
-  facts: Omit<Parameters<typeof ToolCallCard>[0], 'name' | 'summary' | 'children'>
+  facts: Omit<ToolCallCardProps, 'name' | 'summary' | 'children'>
   open: boolean
   opened: boolean
 }) {
@@ -394,8 +401,9 @@ function ThoughtStepCard({
   const summarySource = showingTranslation ? record.translation! : entry.markdown
   const summary = useMemo(() => thoughtTitle(summarySource) ?? undefined, [summarySource])
   return (
-    <ToolCallCard
+    <ThoughtStep
       {...facts}
+      title={summary}
       className={cn(facts.className, 'ks-thought-card')}
       open={open}
       openOnError={false}
@@ -414,6 +422,6 @@ function ThoughtStepCard({
       }
     >
       {hasText ? opened ? <ThoughtBody sessionId={sessionId} entryId={entry.id} /> : null : false}
-    </ToolCallCard>
+    </ThoughtStep>
   )
 }

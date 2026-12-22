@@ -1,0 +1,93 @@
+.content {
+  display: contents;
+}
+:scope {
+  border: 0;
+  background: none;
+  color: var(--ink);
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease,
+    scale var(--duration-fast) ease;
+}
+:scope:active {
+  scale: 0.97;
+}
+:scope:disabled {
+  opacity: 0.4;
+}
+:scope[data-variant='primary'] {
+  background-image: var(--primary-gradient);
+  box-shadow: var(--primary-shadow);
+  color: var(--primary-foreground);
+}
+:scope[data-variant='primary']:hover {
+  background-image: var(--primary-gradient-hover);
+}
+:scope[data-variant='outline'] {
+  background: var(--button-outline-bg);
+  box-shadow: var(--button-outline-ring);
+  color: var(--button-outline-fg);
+}
+:scope[data-variant='secondary'] {
+  background: var(--button-secondary-bg);
+  color: var(--button-secondary-fg);
+}
+:scope[data-variant='outline']:hover {
+  background: var(--bg-subtle);
+}
+:scope[data-variant='secondary']:hover {
+  background: var(--button-secondary-hover-bg);
+}
+:scope[data-variant='ghost'],
+:scope[data-variant='quiet'] {
+  color: var(--button-ghost-fg);
+}
+:scope[data-variant='ghost']:hover,
+:scope[data-variant='quiet']:hover,
+:scope[aria-expanded='true'],
+:scope[aria-pressed='true'] {
+  background-color: var(--button-ghost-hover-bg);
+  color: var(--ink);
+}
+:scope[data-variant='danger'],
+:scope[data-variant='danger-tint'] {
+  background: var(--button-danger-bg);
+  color: var(--button-danger-fg);
+}
+:scope[data-variant='danger']:hover,
+:scope[data-variant='danger-tint']:hover {
+  background: var(--button-danger-hover-bg);
+}
+:scope[data-variant='danger-outline'] {
+  background: var(--card);
+  box-shadow: var(--destructive-ring);
+  color: var(--danger);
+}
+:scope[data-variant='danger-outline']:hover {
+  box-shadow: var(--destructive-ring-hover);
+}
+:scope[data-danger],
+:scope[data-danger]:hover {
+  color: var(--danger);
+}
+:scope[data-variant='link'] {
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 3px;
+}
+.busy {
+  flex: none;
+  box-sizing: border-box;
+  width: calc(12px * var(--ui-scale));
+  height: calc(12px * var(--ui-scale));
+  border: 1.5px solid color-mix(in srgb, currentColor 20%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: turn 1s linear infinite;
+}
+@keyframes turn {
+  to {
+    transform: rotate(1turn);
+  }
+}

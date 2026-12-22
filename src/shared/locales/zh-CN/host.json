@@ -73,6 +73,7 @@
     "archived": "这个会话已归档",
     "projectArchived": "这个会话所属的项目已归档",
     "worktreeGone": "这个会话的工作树和分支都已删除，不能再继续对话。",
+    "levelNotHeld": "这个智能体没能切到「先问你」，所以这条消息没有运行。可以给 Bot 换一个智能体，或让这类人的消息直接做。",
     "worktreeInterrupted": "工作树的准备被中断了。可以重新运行，或者跳过直接继续。",
     "externalWorktreeProtected": "这个会话使用的是外部 Git 工作树，并非由 Kettu 创建，因此不会被自动清理、移除或修改。",
     "importCwdMissing": "原工作目录 {{path}} 在磁盘上已不存在。请指定替代目录，或以对话副本方式导入。",
@@ -494,6 +495,7 @@
     "botDelete": "想删除 Bot「{{name}}」",
     "botRoleEdit": "想修改 Bot「{{name}}」的职责",
     "botTargetAccess": "「{{bot}}」请求访问电脑「{{host}}」",
+    "botHandoffAsk": "「{{bot}}」想把一件事交给「{{to}}」",
     "botSshAccess": "「{{bot}}」请求访问服务器「{{server}}」"
   },
   "routines": {
@@ -2078,6 +2080,7 @@
   },
   "marketCommunity": {
     "signedOut": "登录 Kettu 账号并开着 Kettu 的服务，才能从 Kettu 市场安装。",
+    "reportSignedOut": "登录 Kettu 账号并开着 Kettu 的服务，才能发送报告。",
     "takenDown": "它已从 Kettu 市场下架。",
     "gone": "Kettu 市场里已经没有它了。",
     "withdrawn": "发布者撤回了这个版本。再试一次会拿到当前版本。",
@@ -2103,6 +2106,9 @@
     "viewKind": "它的视图 {{id}} 是 {{kind}}，这个 Kettu 画不了。它能画：{{kinds}}。",
     "viewsNeedScript": "它的视图 {{view}} 没有脚本给它数据，包里需要一个脚本。",
     "actionsNeedScript": "它的操作 {{action}} 没有脚本来执行，包里需要一个脚本。",
+    "slotsNeedScript": "它的入口 {{entry}} 没有脚本来响应，包里需要一个脚本。",
+    "slotView": "它放在 {{slot}} 的入口 {{entry}} 需要写明用插件的哪个视图。",
+    "slotPageView": "它的入口 {{entry}} 用的视图 {{view}} 只在插件自己的页上显示。",
     "linkHost": "它的链接格式 {{pattern}} 在 {{host}} 上，而插件没有这个域名的联网权限。",
     "channelsNeedScript": "它的渠道 {{channel}} 没有脚本来接收通知，包里需要一个脚本。",
     "syncBackendNeedsScript": "它的云同步存储后端 {{id}} 没有脚本来读写加密数据，包里需要一个脚本。",
@@ -2113,10 +2119,12 @@
     "tooLarge": "它超过了 {{files}} 个文件或 {{mb}} MB。",
     "noPlugin": "{{url}} 里没有 plugin.json",
     "noPlan": "这次检查的结果已经不在了，请重新检查这个插件。",
+    "plainPage": "更新这台设备上的 Kettu，就能看到和电脑上一样的页面。",
     "notFound": "没有安装这个插件。",
     "notDevelopment": "只有从文件夹添加的插件能重新加载。",
     "noUpdate": "这个插件没有等着的更新。",
     "noPrevious": "这个插件没有可以退回的上一个版本。",
+    "recalled": "Kettu 召回了这个插件：{{reason}}",
     "noRestore": "这个插件没有能恢复的东西。",
     "noSetting": "这个插件没有可设置的 {{key}}。",
     "channelTitle": {
@@ -2150,6 +2158,11 @@
       "toolsPermission": "没有带上工具：它们需要权限 tools，而插件没有申请。",
       "actionField": "操作 {{action}} 有一个这个 Kettu 不认识的字段：{{field}}。已忽略。",
       "actionIcon": "操作 {{action}} 用了一个这个 Kettu 没有的图标。已略去。",
+      "slot": "没有带上 {{entry}}：这个 Kettu 没有叫 {{slot}} 的位置。",
+      "slotField": "{{entry}} 有一个在它的位置上没有作用的字段：{{field}}。已忽略。",
+      "slotWhen": "{{entry}} 有一个这个 Kettu 不认识的条件：{{name}}。已忽略。",
+      "slotIcon": "{{entry}} 用了一个这个 Kettu 没有的图标。已略去。",
+      "slotIconFile": "没有带上图标 {{path}}：{{reason}}",
       "mentionsPermission": "没有带上 @ 引用来源：它们需要权限 prompt.attach，而插件没有申请。",
       "refField": "{{id}} 有一个这个 Kettu 不认识的字段 {{field}}。已忽略。",
       "refIcon": "{{id}} 用了一个这个 Kettu 没有的图标。已略去。",
@@ -2172,7 +2185,16 @@
       "tooLarge": "它太大了",
       "command": "它的命令只能是一个程序的名字，或包里以 ./ 开头的路径",
       "url": "它的网址只能是 https 地址，或这台电脑上的 http 地址",
-      "unknownFolder": "Kettu 不认识这个文件夹"
+      "unknownFolder": "Kettu 不认识这个文件夹",
+      "icon": {
+        "missing": "包里没有这个文件",
+        "tooLarge": "它超过 {{kb}} KB",
+        "notSvg": "它不是 Kettu 能读的 SVG 文件",
+        "notShapes": "它里面有 {{what}}，图标只能用基本图形",
+        "noSize": "它没有写明宽高的 viewBox",
+        "colours": "它用了不止一种颜色",
+        "empty": "它什么都没画"
+      }
     },
     "convert": {
       "refused": "这个插件转换不了：{{reason}}",
@@ -2756,6 +2778,19 @@
       "queueExpiredError": "排了 24 小时还没轮到",
       "startAsk": "开始「{{title}}」"
     },
+    "webhook": {
+      "failedTitle": "「{{name}}」没做成",
+      "waitingTitle": "「{{name}}」等你决定",
+      "changeWaits": "「{{title}}」改好了，要不要合并等你决定。",
+      "lost": {
+        "agent_unusable": "给它选的智能体现在用不了。",
+        "start_failed": "没能开始。",
+        "grant_gone": "{{bot}} 已经不能用 {{project}} 了。",
+        "host_outdated": "会话所在电脑上的 Kettu 太旧，要先更新。",
+        "expired": "有一次等了 24 小时还没轮到，没有做。",
+        "no_mode": "会话现在的智能体没法先问你，这次没有做。"
+      }
+    },
     "channel": {
       "notInstalled": "这个渠道插件没装，或者关着。",
       "needsUpdate": "这个版本的插件还不能给每个 Bot 连自己的机器人。更新插件后再连。",
@@ -2785,12 +2820,16 @@
         "paused": "{{name}} 停着",
         "privateOnly": "{{name}} 只接私聊",
         "unreachable": "现在叫不到 {{name}}，到 Kettu 里看看。",
+        "unavailable": "{{name}} 暂时用不了，已经告诉主人了。",
+        "unansweredTitle": "{{channel}} 上的消息没人回",
         "hostOutdated": "对方电脑上的 Kettu 版本太旧，消息没有送达",
         "hostOffline": "对方电脑不在线",
         "grantGone": "这项工作不能再在原来的地方继续了",
         "waitingOwner": "在等主人在 Kettu 里决定",
         "more": "放不下的部分在 Kettu 里看全文。",
         "failed": "没做完，到 Kettu 里看看。",
+        "failedOutside": "这次没做完，已经告诉主人了。",
+        "failedTitle": "{{chat}} 里有一条没做完",
         "done": "做完了。",
         "notSent": "没发出去。",
         "answered": "这条回帖已经处理过了。",
@@ -2814,7 +2853,6 @@
       },
       "groupGone": "这个群已经不在名单上了。",
       "levelAboveCeiling": "群的对话不能高过入口给的级别上限。",
-      "noHandoffFromGroup": "群里来的活不能交给别的 Bot。",
       "chat": {
         "direct": "{{channel}} 私聊",
         "group": "{{channel}} 群聊"

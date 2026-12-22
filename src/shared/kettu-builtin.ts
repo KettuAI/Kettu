@@ -50,9 +50,16 @@ export const BUILTIN_GROUP_SKILL: Readonly<Partial<Record<KettuBuiltinGroup, str
 }
 
 /** 内置 `kettu-*` Skill 名称到所属内置 MCP 能力组的反向映射。 */
-export const BUILTIN_SKILL_GROUP: Readonly<Record<string, KettuBuiltinGroup>> = Object.fromEntries(
-  Object.entries(BUILTIN_GROUP_SKILL).map(([group, skill]) => [skill, group as KettuBuiltinGroup]),
-)
+export const BUILTIN_SKILL_GROUP: Readonly<Record<string, KettuBuiltinGroup>> = {
+  ...Object.fromEntries(
+    Object.entries(BUILTIN_GROUP_SKILL).map(([group, skill]) => [
+      skill,
+      group as KettuBuiltinGroup,
+    ]),
+  ),
+  // The Marketplace's tools have a second guide of their own, for writing plugins.
+  'kettu-plugins': 'marketplace',
+}
 
 /** 快捷预设键名：全部开启 / 精简编码 / 极简上下文。 */
 export type BuiltinMcpPresetId = 'full' | 'coding' | 'minimal'

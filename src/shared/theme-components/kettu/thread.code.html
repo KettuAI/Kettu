@@ -1,0 +1,11 @@
+<div class="row">
+  <k-part name="title" />
+  <k-part name="icon" />
+  <span class="file" k-if="file" title="{file.folder}{file.name}">
+    <span class="folder">{file.folder}</span>{file.name}
+  </span>
+  <span class="language" k-if="language">{language}</span>
+  <k-space />
+  <button k-action="wrap"><k-icon name="TextWrap" size="13" /></button>
+  <button k-action="copy"><k-icon name="{copied ? 'Tick02' : 'Copy01'}" size="13" /></button>
+</div>

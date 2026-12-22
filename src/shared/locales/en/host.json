@@ -73,6 +73,7 @@
     "archived": "This session is archived",
     "projectArchived": "This session's project is archived",
     "worktreeGone": "This session's worktree and its branch were removed, so it can't continue.",
+    "levelNotHeld": "The agent could not be set to ask you first, so this message was not run. Pick another agent for the Bot, or let this sender's messages run directly.",
     "worktreeInterrupted": "The worktree's preparation was interrupted. Run it again or go on without it.",
     "externalWorktreeProtected": "This session uses an external Git worktree that Kettu did not create, so it cannot be removed or modified automatically.",
     "importCwdMissing": "The original folder {{path}} no longer exists on disk. Choose a replacement folder or import as a transcript replica.",
@@ -504,6 +505,7 @@
     "botDelete": "Wants to delete the Bot {{name}}",
     "botRoleEdit": "Wants to update the role of Bot {{name}}",
     "botTargetAccess": "{{bot}} wants access to {{host}}",
+    "botHandoffAsk": "{{bot}} wants to hand work to {{to}}",
     "botSshAccess": "{{bot}} wants access to the server {{server}}"
   },
   "routines": {
@@ -2094,6 +2096,7 @@
   },
   "marketCommunity": {
     "signedOut": "Sign in to a Kettu account, with Kettu’s services on, to install from the Kettu Marketplace.",
+    "reportSignedOut": "Sign in to a Kettu account, with Kettu’s services on, to send a report.",
     "takenDown": "This was taken down from the Kettu Marketplace.",
     "gone": "This is no longer in the Kettu Marketplace.",
     "withdrawn": "Its publisher withdrew this version. Try again to get the current one.",
@@ -2119,6 +2122,9 @@
     "viewKind": "its view {{id}} is a {{kind}}, which this Kettu doesn’t draw. It draws {{kinds}}.",
     "viewsNeedScript": "its view {{view}} has no script to give it data, so the package needs one.",
     "actionsNeedScript": "its action {{action}} has no script to run it, so the package needs one.",
+    "slotsNeedScript": "its entry {{entry}} has no script to answer it, so the package needs one.",
+    "slotView": "its entry {{entry}} in {{slot}} has to name one of the plugin’s views.",
+    "slotPageView": "its entry {{entry}} names the view {{view}}, which only shows on the plugin’s own page.",
     "linkHost": "its link pattern {{pattern}} is on {{host}}, which the plugin has no network permission for.",
     "channelsNeedScript": "its channel {{channel}} has no script to tell its notices to, so the package needs one.",
     "syncBackendNeedsScript": "its sync backend {{id}} has no script to store encrypted items, so the package needs one.",
@@ -2129,10 +2135,12 @@
     "tooLarge": "it holds more than {{files}} files or {{mb}} MB.",
     "noPlugin": "There’s no plugin.json in {{url}}",
     "noPlan": "That check of the plugin is no longer kept. Check the plugin again.",
+    "plainPage": "Update Kettu on this device to see this page as it is drawn on your computer.",
     "notFound": "That plugin isn’t installed.",
     "notDevelopment": "Only a plugin added from a folder can be reloaded.",
     "noUpdate": "No update is waiting for this plugin.",
     "noPrevious": "There’s no earlier version of this plugin to go back to.",
+    "recalled": "Kettu recalled this plugin: {{reason}}",
     "noRestore": "Nothing waits to be restored for this plugin.",
     "noSetting": "This plugin has no setting {{key}} to set.",
     "channelTitle": {
@@ -2167,6 +2175,11 @@
       "toolsPermission": "The tools are left out: they need the permission tools, which the plugin doesn’t ask for.",
       "actionField": "The action {{action}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
       "actionIcon": "The action {{action}} names an icon this Kettu doesn’t have. It’s left out.",
+      "slot": "{{entry}} is left out: this Kettu has no place named {{slot}}.",
+      "slotField": "{{entry}} has a field that does nothing where it’s placed, {{field}}. It’s ignored.",
+      "slotWhen": "{{entry}} has a condition this Kettu doesn’t know, {{name}}. It’s ignored.",
+      "slotIcon": "{{entry}} names an icon this Kettu doesn’t have. It’s left out.",
+      "slotIconFile": "The icon {{path}} was left out: {{reason}}",
       "mentionsPermission": "The mention sources are left out: they need the permission prompt.attach, which the plugin doesn’t ask for.",
       "refField": "{{id}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
       "refIcon": "{{id}} names an icon this Kettu doesn’t have. It’s left out.",
@@ -2189,7 +2202,16 @@
       "tooLarge": "it’s too large",
       "command": "its command must be one program’s name, or a path in the package starting with ./",
       "url": "its URL must be an https address, or http on this computer",
-      "unknownFolder": "Kettu doesn’t know this folder"
+      "unknownFolder": "Kettu doesn’t know this folder",
+      "icon": {
+        "missing": "the package has no such file",
+        "tooLarge": "it’s larger than {{kb}} KB",
+        "notSvg": "it isn’t an SVG file Kettu can read",
+        "notShapes": "it holds {{what}}, and an icon may hold only plain shapes",
+        "noSize": "it has no viewBox with a width and a height",
+        "colours": "it has more than one color",
+        "empty": "it draws nothing"
+      }
     },
     "convert": {
       "refused": "This plugin can’t be converted: {{reason}}",
@@ -2774,6 +2796,19 @@
       "queueExpiredError": "Waited in line for 24 hours without its turn.",
       "startAsk": "Start “{{title}}”"
     },
+    "webhook": {
+      "failedTitle": "“{{name}}” was not done",
+      "waitingTitle": "“{{name}}” needs you",
+      "changeWaits": "“{{title}}” made a change. Decide whether to merge it.",
+      "lost": {
+        "agent_unusable": "The agent chosen for it cannot be used right now.",
+        "start_failed": "It could not start.",
+        "grant_gone": "{{bot}} may no longer use {{project}}.",
+        "host_outdated": "Kettu on the computer of its session is too old. Update it there.",
+        "expired": "A call waited 24 hours without its turn, so it was not worked on.",
+        "no_mode": "The session’s agent cannot ask you first, so a call was not worked on."
+      }
+    },
     "channel": {
       "notInstalled": "This channel plugin is not installed or is turned off.",
       "needsUpdate": "This version of the plugin cannot give each Bot its own bot. Update the plugin, then connect.",
@@ -2803,12 +2838,16 @@
         "paused": "{{name}} is paused.",
         "privateOnly": "{{name}} only takes private chats.",
         "unreachable": "Could not reach {{name}} right now. Look in Kettu.",
+        "unavailable": "{{name}} is not available right now. The owner has been told.",
+        "unansweredTitle": "Messages on {{channel}} go unanswered",
         "hostOutdated": "Kettu on the other computer is too old, so the message was not delivered.",
         "hostOffline": "The other computer is offline.",
         "grantGone": "This work may no longer go on where it was.",
         "waitingOwner": "Waiting for my owner to decide in Kettu.",
         "more": "This is cut short; the rest is in Kettu.",
         "failed": "This did not finish. Look in Kettu.",
+        "failedOutside": "This did not finish. The owner has been told.",
+        "failedTitle": "An answer in {{chat}} did not finish",
         "done": "Done.",
         "notSent": "Could not send it to the chat.",
         "answered": "This reply was already answered.",
@@ -2833,7 +2872,6 @@
       },
       "groupGone": "This group is no longer on the list.",
       "levelAboveCeiling": "A group’s chat goes no higher than its entry allows.",
-      "noHandoffFromGroup": "Work from a group chat cannot be handed to another Bot.",
       "chat": {
         "direct": "{{channel}} private chat",
         "group": "{{channel}} group"

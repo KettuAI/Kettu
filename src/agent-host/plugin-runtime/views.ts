@@ -13,14 +13,23 @@ import {
   type PluginViewActionInput,
   type PluginViewActionRequest,
   type PluginViewActionResult,
+  type PluginViewContent,
+  type PluginViewContext,
+  type PluginViewDataInput,
   type PluginViewDataRequest,
   type PluginViewDecl,
   type PluginViewError,
   type PluginViewParams,
+  type PluginViewPlace,
   type PluginViewResult,
 } from '@shared/plugin-views'
 import { PluginRequestError, type PluginDeadline, type PluginHookReply } from '@shared/plugin-host'
-import { parseActionResult, parseViewContent, ViewDataError } from './view-data'
+import type { Locale } from '@shared/locale'
+import { parsePage } from './page-data'
+import type { PageImages } from './page-images'
+import { plainView } from './page-plain'
+import type { ViewRefreshes } from './view-refreshes'
+import { parseActionResult, parseViewContent, ViewDataError, type ViewCheck } from './view-data'
 
 /** The plugin host, as the views use it. */
 export interface ViewClient {
@@ -39,15 +48,33 @@ export interface PluginViewsDeps {
   views(pluginId: string): PluginViewDecl[]
   /** The Search actions of a plugin that is installed and on; none for one that is off. */
   actions(pluginId: string): PluginActionDecl[]
-  locale(): string
+  locale(): Locale
   log(level: 'info' | 'warn', message: string): void
+  /**
+   * The session and project a view is shown beside, as this plugin may see them; null for a plugin
+   * that may see neither, which is then not told that there is any.
+   */
+  context(pluginId: string, place: PluginViewPlace): Promise<PluginViewContext | null>
+  images: PageImages
+  refreshes: ViewRefreshes
+  /** A line for the plugin's author, in the plugin's own log. */
+  note(pluginId: string, text: string): void
+}
+
+/** Who reads a view: the port it asks through, and whether it draws pages. */
+export interface ViewReader {
+  portId: string
+  drawsPages: boolean
 }
 
 const NO_VIEW = 'No listener of view.data gave a view'
 const NO_ACTION = 'No listener of view.action answered'
 const NO_RUN = 'No listener of action.run answered'
+/** Lines of the plugin's log that one read of a view may add. */
+const NOTES = 10
 
-type Asked = { ok: true; reply: PluginHookReply } | { ok: false; error: PluginViewError }
+/** What a script answered, or why it did not. */
+export type Asked = { ok: true; reply: PluginHookReply } | { ok: false; error: PluginViewError }
 
 export function cut(text: string): string {
   return text.slice(0, PLUGIN_VIEW_LIMITS.error)
@@ -91,34 +118,93 @@ export function failure(error: unknown): PluginViewError {
 }
 
 export class PluginViews {
+  /** What the last read of each view left out, so a view read every few seconds says it once. */
+  private readonly noted = new Map<string, string>()
+
   constructor(private readonly deps: PluginViewsDeps) {}
+
+  /** The windows that show a view of the plugin read it again. */
+  get refreshes(): ViewRefreshes {
+    return this.deps.refreshes
+  }
 
   /** The data of a view as its script gives it now. */
   async data(
     pluginId: string,
     viewId: string,
     params: PluginViewParams,
+    input: PluginViewDataInput = {},
+    reader?: ViewReader,
   ): Promise<PluginViewResult> {
     const decls = this.deps.views(pluginId)
     const decl = decls.find((view) => view.id === viewId)
     if (!decl) return { ok: false, error: { code: 'not_found' } }
+    // Before the script is asked, so what it says while it answers reaches this window too.
+    if (reader) this.deps.refreshes.read(pluginId, reader.portId)
     const request: PluginViewDataRequest = {
       view: viewId,
       params,
       locale: this.deps.locale(),
+      ...(await this.context(pluginId, input)),
+      ...(input.tables ? { tables: input.tables } : {}),
     }
     const asked = await this.ask(pluginId, viewTrigger(viewId), 'view.data', request)
     if (!asked.ok) return asked
     const answer = asked.reply.answers.find((item) => item !== null && item !== undefined)
     if (answer === undefined) return { ok: false, error: silence(asked.reply, NO_VIEW) }
+    const notes: string[] = []
+    const check = {
+      views: new Set(decls.map((view) => view.id)),
+      leftOut: (what: string) => void notes.push(`left out ${what}`),
+    }
     try {
-      const check = { views: new Set(decls.map((view) => view.id)) }
-      return { ok: true, view: parseViewContent(decl.kind, answer, check) }
+      const view = await this.content(pluginId, decl, answer, check, input.known)
+      const plain = reader?.drawsPages === false
+      return { ok: true, view: plain ? plainView(view, this.deps.locale()) : view }
     } catch (error) {
       if (!(error instanceof ViewDataError)) throw error
       this.deps.log('warn', `${pluginId} gave a view ${viewId} that does not fit: ${error.message}`)
+      notes.push(`could not be drawn: ${error.message}`)
       return { ok: false, error: { code: 'invalid', detail: cut(error.message) } }
+    } finally {
+      this.note(pluginId, viewId, notes)
     }
+  }
+
+  private async content(
+    pluginId: string,
+    decl: PluginViewDecl,
+    answer: unknown,
+    check: ViewCheck,
+    known: readonly string[] | undefined,
+  ): Promise<PluginViewContent> {
+    if (decl.kind !== 'page') return parseViewContent(decl.kind, answer, check)
+    const { view, images } = parsePage(answer, check)
+    await this.deps.images.fill(pluginId, images, known, check.leftOut)
+    return view
+  }
+
+  /** Writes what a view left out into the plugin's log, unless its last read left out the same. */
+  private note(pluginId: string, viewId: string, notes: readonly string[]): void {
+    const key = `${pluginId}/${viewId}`
+    const text = notes.join('\n')
+    if ((this.noted.get(key) ?? '') === text) return
+    if (text === '') this.noted.delete(key)
+    else this.noted.set(key, text)
+    for (const line of notes.slice(0, NOTES)) {
+      this.deps.note(pluginId, `View ${viewId} ${line}`)
+    }
+    if (notes.length > NOTES) {
+      this.deps.note(pluginId, `View ${viewId} left out ${notes.length - NOTES} more`)
+    }
+  }
+
+  private async context(
+    pluginId: string,
+    { sessionId, projectPath }: PluginViewPlace,
+  ): Promise<{ context?: PluginViewContext }> {
+    const context = await this.deps.context(pluginId, { sessionId, projectPath })
+    return context ? { context } : {}
   }
 
   /** Tells the script of a view that one of its actions ran, and says what it answered. */
@@ -127,6 +213,7 @@ export class PluginViews {
     viewId: string,
     params: PluginViewParams,
     input: PluginViewActionInput,
+    place: PluginViewPlace = {},
   ): Promise<PluginViewActionResult> {
     const decls = this.deps.views(pluginId)
     if (!decls.some((view) => view.id === viewId))
@@ -135,7 +222,9 @@ export class PluginViews {
       view: viewId,
       params,
       locale: this.deps.locale(),
+      ...(await this.context(pluginId, place)),
       action: input.action,
+      ...(input.block === undefined ? {} : { block: input.block }),
       ...(input.row === undefined ? {} : { row: input.row }),
       ...(input.values === undefined ? {} : { values: input.values }),
     }
@@ -161,11 +250,19 @@ export class PluginViews {
    * Runs one of the actions a plugin declares for Search. The answer may open a pane of the
    * plugin, which is the only view it may name.
    */
-  async run(pluginId: string, actionId: string): Promise<PluginViewActionResult> {
+  async run(
+    pluginId: string,
+    actionId: string,
+    place: PluginViewPlace = {},
+  ): Promise<PluginViewActionResult> {
     if (!this.deps.actions(pluginId).some((action) => action.id === actionId)) {
       return { ok: false, error: { code: 'not_found' } }
     }
-    const request: PluginActionRunRequest = { action: actionId, locale: this.deps.locale() }
+    const request: PluginActionRunRequest = {
+      action: actionId,
+      locale: this.deps.locale(),
+      ...(await this.context(pluginId, place)),
+    }
     const asked = await this.ask(pluginId, actionTrigger(actionId), 'action.run', request, 'action')
     if (!asked.ok) return asked
     if (asked.reply.answers.length === 0) {
@@ -184,10 +281,11 @@ export class PluginViews {
     }
   }
 
-  private async ask(
+  /** Wakes the plugin with `trigger` and asks its listeners of `event`. */
+  async ask(
     pluginId: string,
     trigger: string,
-    event: 'view.data' | 'view.action' | 'action.run',
+    event: string,
     payload: unknown,
     deadline: PluginDeadline = 'call',
   ): Promise<Asked> {

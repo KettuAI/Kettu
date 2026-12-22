@@ -1,0 +1,17 @@
+.step {
+  fill: none;
+  stroke: var(--line);
+  stroke-width: 2.4;
+}
+.step[data-state='done'] {
+  stroke: var(--thread-done);
+}
+.step[data-state='running'] {
+  stroke: var(--thread-fox);
+}
+.step[data-state='needs_you'] {
+  stroke: var(--warning);
+}
+.step[data-state='error'] {
+  stroke: var(--danger);
+}

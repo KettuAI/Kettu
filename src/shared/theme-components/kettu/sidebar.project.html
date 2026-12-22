@@ -1,0 +1,17 @@
+<k-part name="icon" class="icon" />
+<span class="name">{name}<small k-if="hint">{hint}</small></span>
+<small k-if="missing">{missing}</small>
+<k-icon class="arrow" name="ArrowRight01" size="13" />
+<span class="end">
+  <em k-if="draft">{labels.draft}</em>
+  <em k-if="host">{host}</em>
+  <k-part name="status" />
+</span>
+<span class="tools">
+  <button k-action="more" title="{labels.more}" aria-label="{labels.more}">
+    <k-icon name="MoreHorizontal" size="15" />
+  </button>
+  <button k-if="canStart" k-action="new" title="{labels.new}" aria-label="{labels.new}">
+    <k-icon name="Add01" size="14" />
+  </button>
+</span>

@@ -719,6 +719,23 @@ describe('createValidators', () => {
       enabled: false,
     })
     rejects(() => posix['plugins.setEnabled']({ pluginId }))
+    expect(posix['plugins.setEnabled']({ pluginId, enabled: true, acceptRecall: 'r-1' })).toEqual({
+      pluginId,
+      enabled: true,
+      acceptRecall: 'r-1',
+    })
+    expect(posix['plugins.install']({ token, acceptRecall: 'r-1' })).toEqual({
+      token,
+      acceptRecall: 'r-1',
+    })
+    rejects(() => posix['plugins.install']({ token, acceptRecall: '' }))
+    rejects(() => posix['plugins.setEnabled']({ pluginId, enabled: true, acceptRecall: true }))
+    const activity = [{ kind: 'network', target: 'a.example.com', count: 1, firstAt: 1, lastAt: 2 }]
+    const report = { pluginId, category: 'malicious', reason: 'It sent my keys away.' }
+    expect(posix['plugins.report']({ ...report, activity })).toEqual({ ...report, activity })
+    rejects(() => posix['plugins.report']({ ...report, category: 'spam' }))
+    rejects(() => posix['plugins.report']({ ...report, reason: ' ' }))
+    rejects(() => posix['plugins.report']({ ...report, activity: [{ kind: 'network' }] }))
     expect(posix['plugins.uninstall']({ pluginId, undoable: true })).toEqual({
       pluginId,
       undoable: true,
@@ -727,6 +744,8 @@ describe('createValidators', () => {
     for (const method of [
       'plugins.uninstall',
       'plugins.restore',
+      'plugins.activity',
+      'plugins.clearActivity',
       'plugins.reload',
       'plugins.applyUpdate',
       'plugins.declineUpdate',
@@ -771,6 +790,19 @@ describe('createValidators', () => {
     rejects(() => posix['plugins.viewData']({ pluginId, viewId: '../x' }))
     rejects(() => posix['plugins.viewData']({ pluginId: 'x', viewId: 'issues' }))
     rejects(() => posix['plugins.viewData']({ pluginId, viewId: 'issues', params: { id: 3 } }))
+    const asked = {
+      pluginId,
+      viewId: 'issues',
+      params: {},
+      sessionId: 's1',
+      projectPath: '/work/app',
+      tables: { runs: { page: 2 } },
+      known: ['ab12'],
+    }
+    expect(posix['plugins.viewData']({ ...asked, junk: 1 })).toEqual(asked)
+    rejects(() => posix['plugins.viewData']({ ...asked, projectPath: 'app' }))
+    rejects(() => posix['plugins.viewData']({ ...asked, tables: { runs: { page: '2' } } }))
+    rejects(() => posix['plugins.viewData']({ ...asked, known: [1] }))
     expect(
       posix['plugins.viewAction']({
         pluginId,
@@ -791,7 +823,10 @@ describe('createValidators', () => {
     rejects(() => posix['plugins.viewAction']({ pluginId, viewId: 'label' }))
     rejects(() => posix['plugins.viewAction']({ pluginId, viewId: 'label', action: 'a b' }))
     rejects(() =>
-      posix['plugins.viewAction']({ pluginId, viewId: 'label', action: 'save', values: { a: 1 } }),
+      posix['plugins.viewAction']({ pluginId, viewId: 'label', action: 'save', values: { a: {} } }),
+    )
+    rejects(() =>
+      posix['plugins.viewAction']({ pluginId, viewId: 'label', action: 'save', block: 'a b' }),
     )
   })
 
@@ -804,6 +839,27 @@ describe('createValidators', () => {
     rejects(() => posix['plugins.actionRun']({ pluginId }))
     rejects(() => posix['plugins.actionRun']({ pluginId, actionId: 'a b' }))
     rejects(() => posix['plugins.actionRun']({ pluginId: 'x', actionId: 'create' }))
+
+    const run = (subject: unknown, more: Record<string, unknown> = {}) =>
+      posix['plugins.slotRun']({ pluginId, entryId: 'sum', subject, ...more })
+    expect(run({ kind: 'text', text: 'a', junk: 1 }, { sessionId: 's1', junk: 1 })).toEqual({
+      pluginId,
+      entryId: 'sum',
+      subject: { kind: 'text', text: 'a' },
+      sessionId: 's1',
+    })
+    // A name and password in a page's address are the user's own.
+    const page = { kind: 'page', url: 'https://me:secret@example.com/a?b=1', title: 'A' }
+    expect(run(page).subject).toEqual({ ...page, url: 'https://example.com/a?b=1' })
+    for (const url of ['file:///etc/passwd', 'chrome://settings', 'javascript:alert(1)', 'x', 7]) {
+      rejects(() => run({ ...page, url }))
+    }
+    rejects(() => run({ kind: 'text', text: 'x'.repeat(150_001) }))
+    rejects(() => run({ kind: 'artifact' }))
+    rejects(() => run({ kind: 'session', id: 's1' }))
+    rejects(() => run(null))
+    rejects(() => run({ kind: 'text', text: 'a' }, { entryId: 'A b' }))
+    rejects(() => run({ kind: 'text', text: 'a' }, { pluginId: 'x' }))
   })
 
   it('checks where a skill to add comes from', () => {

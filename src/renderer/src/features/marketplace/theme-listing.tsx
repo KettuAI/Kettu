@@ -389,6 +389,7 @@ export function ThemeListingPage({
       />
 
       <ItemHero
+        kind="theme"
         tile={
           <ThemePreview
             light={lightPreview}

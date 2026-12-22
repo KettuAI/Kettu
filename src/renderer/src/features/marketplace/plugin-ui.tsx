@@ -8,6 +8,7 @@ import {
   ArrowReloadHorizontalIcon,
   ArrowRight01Icon,
   Delete02Icon,
+  Flag02Icon,
   InformationCircleIcon,
   MoreHorizontalIcon,
   PuzzleIcon,
@@ -44,13 +45,13 @@ import {
   pluginBusy,
   reloadPlugin,
   rollBackPlugin,
-  setPluginOn,
   uninstallPlugin,
 } from './plugin-actions'
 import { Line, PermissionLine, PluginUpdateDialog } from './plugin-install'
 import { RemovesList } from './uninstall-parts'
 import { usePluginRemovedRows } from './uninstall-rows'
 import { openPluginPage } from './plugin-landing'
+import { usePluginSwitch } from './plugin-recall-hooks'
 import { PluginStateMark } from './plugin-state'
 import {
   openPlugin,
@@ -74,6 +75,7 @@ import {
 } from './plugin-model'
 import { openPublishFolder } from './publish-flow'
 import { usePublishedStore } from './published-hooks'
+import { ReportDialog } from './report-dialog'
 import { ItemFactsStrip } from './item-page-parts'
 import { ExternalLink } from './parts'
 import { InstalledCheck, ItemRow } from './rows'
@@ -140,6 +142,7 @@ export function PluginInstalledRow({ plugin }: { plugin: InstalledKettuPlugin })
   const { contents } = plugin
   const title = pluginTitle(contents, locale)
   const busy = useBusy(pluginBusy(plugin.id))
+  const { setOn, dialog } = usePluginSwitch(plugin)
   const state = pluginState(plugin)
   const path = plugin.source.kind === 'local' ? homeShort(plugin.source.path) : null
   const tools = contents.permissions.includes('tools') ? contents.tools.length : 0
@@ -216,7 +219,7 @@ export function PluginInstalledRow({ plugin }: { plugin: InstalledKettuPlugin })
               label={t('listing.switch', { name: title })}
               checked={plugin.enabled}
               disabled={busy || offline}
-              onChange={(on) => void setPluginOn(scope, plugin, on)}
+              onChange={setOn}
             />
           </>
         }
@@ -224,6 +227,7 @@ export function PluginInstalledRow({ plugin }: { plugin: InstalledKettuPlugin })
       {plugin.held && (
         <PluginUpdateDialog plugin={plugin} open={updating} onOpenChange={setUpdating} />
       )}
+      {dialog}
     </>
   )
 }
@@ -244,8 +248,12 @@ export function PluginControls({
   const publishedStore = usePublishedStore()
   const published = publishedStore((s) => s.published)
   const [removing, setRemoving] = useState(false)
+  const [reporting, setReporting] = useState(false)
+  // A host older than recalls reports a listing only.
+  const canReport = !cloudOff && (plugin.source.kind === 'kettu' || plugin.recall !== undefined)
   const title = pluginTitle(plugin.contents, currentLocale())
   const busy = useBusy(pluginBusy(plugin.id))
+  const { setOn, dialog } = usePluginSwitch(plugin)
   const rollBackTo = plugin.previous?.version
   const localPath = plugin.source.kind === 'local' ? plugin.source.path : null
   const isPublished = Boolean(
@@ -283,7 +291,7 @@ export function PluginControls({
         label={t('listing.switch', { name: title })}
         checked={plugin.enabled}
         disabled={busy || offline}
-        onChange={(on) => void setPluginOn(scope, plugin, on)}
+        onChange={setOn}
       />
       <Dropdown
         align="end"
@@ -310,6 +318,16 @@ export function PluginControls({
                   icon: Undo02Icon,
                   disabled: busy || offline,
                   onSelect: () => void rollBackPlugin(scope, plugin),
+                },
+              ]
+            : []),
+          ...(canReport
+            ? [
+                {
+                  label: t('redesign.item.reportProblem'),
+                  icon: Flag02Icon,
+                  disabled: offline,
+                  onSelect: () => setReporting(true),
                 },
               ]
             : []),
@@ -341,6 +359,8 @@ export function PluginControls({
         onOpenChange={setRemoving}
         onRemoved={onRemoved}
       />
+      {dialog}
+      <ReportDialog plugin={plugin} open={reporting} onOpenChange={setReporting} />
     </>
   )
 }

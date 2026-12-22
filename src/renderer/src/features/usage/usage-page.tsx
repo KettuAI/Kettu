@@ -50,6 +50,7 @@ import { Trans } from '@renderer/components/trans'
 import { Bar } from '@renderer/components/ui/bar'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { EmptyNote } from '@renderer/components/ui/empty'
 import { chosenHost } from '@renderer/features/account/model'
 import { notifyOverlayGeometryChange } from '@renderer/features/browser/overlay-cover'
 import { Notice } from '@renderer/features/routines/kit'
@@ -1732,14 +1733,12 @@ function FirstRun() {
   const { hostId, useSettingsStore } = useHostScope()
   const fromComputer = useSettingsStore((s) => s.settings.usage.fromComputer)
   return (
-    <div className="ui-as-empty" data-tall>
-      <span className="ui-as-empty__icon">
-        <Icon icon={ChartLineData01Icon} size={18} />
-      </span>
-      <b className="ui-as-empty__title">{t('empty.title')}</b>
-      <p className="ui-as-empty__text">
-        {fromComputer ? t('empty.waiting') : t('empty.description', onHost)}
-      </p>
+    <EmptyNote
+      tall
+      icon={<Icon icon={ChartLineData01Icon} size={18} />}
+      title={t('empty.title')}
+      text={fromComputer ? t('empty.waiting') : t('empty.description', onHost)}
+    >
       {!fromComputer && (
         <Button
           size="md"
@@ -1748,7 +1747,7 @@ function FirstRun() {
           {t('empty.openSettings')}
         </Button>
       )}
-    </div>
+    </EmptyNote>
   )
 }
 

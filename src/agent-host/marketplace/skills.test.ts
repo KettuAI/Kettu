@@ -36,7 +36,8 @@ import {
   repositoryId,
   type SkillRepositorySpec,
 } from './skill-catalog'
-import { MarketSkillsService, isIgnoredSkillEntry, skillsCatalogFile } from './skills'
+import { isIgnoredSkillEntry } from './ignored-entries'
+import { MarketSkillsService, skillsCatalogFile } from './skills'
 
 const SKILL_MD = (name = 'demo-skill', description = 'Demo skill for local import tests.') =>
   `---\nname: ${name}\ndescription: ${description}\n---\n\n# ${name}\n`

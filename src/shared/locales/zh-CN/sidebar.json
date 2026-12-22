@@ -39,6 +39,7 @@
     "moreAria": "更多隐藏页面",
     "hiddenMeta": "已隐藏",
     "marketplaceAttention_other": "市场中有 {{count}} 项需要处理",
+    "pluginNew": "有新内容",
     "marketplaceUpdates_other": "有 {{count}} 个扩展可更新"
   },
   "activityBar": {
@@ -177,6 +178,7 @@
     "hostsSlow": "还在等：{{hosts}}",
     "announce_other": "找到 {{count}} 个会话",
     "pluginAction": "操作",
+    "pluginPage": "页面",
     "pluginSetting": "{{plugin}} · 市场"
   },
   "project": {
@@ -777,10 +779,10 @@
     "proxyUnreachableDetail": "无法连接 {{url}}，点击打开「设置 › 高级 › 代理」检查配置",
     "proxyUnreachableAgentDetail": "无法连接 {{url}}，点击打开该智能体的代理设置检查配置",
     "signInOne": "{{name}} 需要登录",
-    "signInProviderOne": "{{name}} 需要配置模型厂商",
+    "signInProviderOne": "{{name}} 需要配置模型服务商",
     "signInMany": "{{count}} 个智能体需要登录",
     "signInDetail": "打开「设置 › 智能体」进行登录",
-    "signInProviderDetail": "打开「设置 › 智能体」添加模型厂商",
+    "signInProviderDetail": "打开「设置 › 智能体」添加模型服务商",
     "noticesName": "通知：{{list}}",
     "listSeparator": "，"
   },

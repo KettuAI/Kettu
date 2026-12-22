@@ -40,6 +40,7 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { toast } from '@renderer/components/ui/toast'
+import { SheetTextarea } from '@renderer/components/ui/themed-field'
 import { UnsavedDot } from '@renderer/components/unsaved-prompt'
 import { rawChoiceModelId } from '@renderer/features/session/composer/model-list'
 import { isSelect } from '@renderer/features/session/composer/options'
@@ -738,8 +739,8 @@ export function RoleEditorPage({
                 })}
               </span>
             </span>
-            <textarea
-              className="ui-sg-input k-input k-input--full kro-textarea"
+            <SheetTextarea
+              className="k-input k-input--full kro-textarea"
               rows={8}
               value={instructions}
               aria-invalid={tooLarge ? 'true' : undefined}

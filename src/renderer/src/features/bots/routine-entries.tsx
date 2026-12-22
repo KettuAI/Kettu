@@ -61,6 +61,7 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
+import { SheetTextarea } from '@renderer/components/ui/themed-field'
 import { RoutinePermissionEffect } from '@renderer/features/permissions/routine-permission-effect'
 import { openActiveRun } from '@renderer/features/routines/actions'
 import { DeleteRoutineDialog } from '@renderer/features/routines/delete-routine-dialog'
@@ -118,7 +119,7 @@ import {
 } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
-import { Fact, PlainRow, Section } from './channel-entries'
+import { Fact, PlainRow, Section } from './entry-rows'
 
 const SCOPE_LEVELS: readonly PermissionScope['level'][] = ['read', 'edit', 'commands']
 
@@ -605,9 +606,9 @@ export function NewBotRoutinePage({
                 </div>
                 <div className="kbh-field">
                   <label htmlFor={ids.prompt}>{t('manage.routinePrompt')}</label>
-                  <textarea
+                  <SheetTextarea
                     id={ids.prompt}
-                    className="ui-sg-input k-input k-input--full kbh-textarea"
+                    className="k-input k-input--full kbh-textarea"
                     value={prompt}
                     placeholder={t('manage.routinePromptPlaceholder', { name: bot.name })}
                     autoFocus

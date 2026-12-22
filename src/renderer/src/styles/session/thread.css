@@ -56,6 +56,23 @@
   inset-inline-start: calc((100% - var(--kb-scrollbar-gutter, 0px)) / 2);
 }
 
+/* Where the button to the thread's end stands when a theme draws it; the theme's own rules win. */
+:where(.kettu-latest-place) {
+  position: absolute;
+  bottom: 12px;
+  z-index: 10;
+  inset-inline-start: 50%;
+  translate: -50%;
+  transition:
+    opacity var(--duration-frame-rise) var(--ease-standard),
+    translate var(--duration-frame-rise) var(--ease-standard);
+}
+:where(.kettu-latest-place[data-active='false']) {
+  opacity: 0;
+  translate: -50% 100%;
+  pointer-events: none;
+}
+
 /* The handles on the column's side edges, in the room the column's padding leaves: a full-height
    hairline guide and a pointer-tracking grip pill that rise into view while hovered, focused, or
    dragged. */

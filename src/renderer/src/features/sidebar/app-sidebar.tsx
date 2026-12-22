@@ -55,6 +55,11 @@ import { filterSidebarRowsByStatus, shouldBypassSidebarRowLimit } from '@shared/
 import { computeManualProjectMove } from '@shared/sidebar-sortable'
 import { allTaskStepSessionIds } from '@shared/workflow-step-rows'
 import { newSession } from '@renderer/app/actions'
+import { opens } from '@renderer/features/theme-components/active'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
+import { MenuPress, ThemedControl } from '@renderer/features/theme-components/themed-control'
+import { ThemedRowMenu } from './themed-row-menu'
+import { statusFields } from './themed-rows'
 import { retryHostState } from '@renderer/app/bootstrap'
 import { RemoteDesktopMenuItem } from '@renderer/features/remote-desktop/remote-desktop-entry'
 import {
@@ -2142,6 +2147,8 @@ const ProjectGroup = memo(function ProjectGroup({
     showAllRows(key, nextShown)
   }
   const showingAllRows = open && allShown && collapsible
+  const themed = useThemeComponent('sidebar.project')
+  const moreRef = useRef<HTMLElement>(null)
   const folderRowRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const folderRow = folderRowRef.current
@@ -2182,6 +2189,16 @@ const ProjectGroup = memo(function ProjectGroup({
   const canStart = !project?.missing && !away
   const hasEndContent = showDraftPill || Boolean(remoteHostPill) || Boolean(folderSummary)
 
+  const icon = !project ? (
+    <Glyph icon={NO_PROJECT_ICON} />
+  ) : (
+    <ProjectMark
+      icon={project.icon}
+      open={open}
+      repo={isProjectRepository(project)}
+      folderSize={18}
+    />
+  )
   const row = (
     <button
       ref={handleRef}
@@ -2210,16 +2227,7 @@ const ProjectGroup = memo(function ProjectGroup({
         (project?.missing || away) && 'text-(--faint)!',
       )}
     >
-      {!project ? (
-        <Glyph icon={NO_PROJECT_ICON} />
-      ) : (
-        <ProjectMark
-          icon={project.icon}
-          open={open}
-          repo={isProjectRepository(project)}
-          folderSize={18}
-        />
-      )}
+      {icon}
       <span className="ui-as-side__text">
         {name}
         <RowHostName
@@ -2353,6 +2361,51 @@ const ProjectGroup = memo(function ProjectGroup({
       )
     ) : null
 
+  const begin = () => newSession(draftProjectPath ?? projectPath, !project, hostId)
+  const drawn = themed && (
+    <ThemedControl
+      of={themed}
+      control={row}
+      holds
+      roving
+      data={{
+        name,
+        path: project?.path,
+        hint: dupHost || hint || undefined,
+        missing: project?.missing ? t('project.missing') : undefined,
+        ...statusFields(t, folderSummary?.row ?? null, null, folderLabel),
+        away,
+        host: remoteHostPill?.name,
+        open,
+        sessions: rows.length,
+        draft: showDraftPill,
+        canStart,
+        labels: {
+          more: t('row.moreFor', { title: name }),
+          new: newLabel,
+          draft: t('row.draft'),
+        },
+      }}
+      actions={{
+        more: opens((trigger) => (
+          <MenuPress trigger={trigger} open={moreOpen} onPress={setMoreOpen} ref={moreRef} />
+        )),
+        new: canStart ? begin : null,
+      }}
+      parts={{
+        icon,
+        status: folderSummary && (
+          <SessionIndicator
+            status={folderSummary.row}
+            expiring={null}
+            label={folderLabel}
+            collapseEmpty
+          />
+        ),
+      }}
+    />
+  )
+
   return (
     <>
       <div
@@ -2369,45 +2422,57 @@ const ProjectGroup = memo(function ProjectGroup({
             if (!next) setMenuMounted(false)
           }}
         >
-          <ContextMenuTrigger render={row} />
+          <ContextMenuTrigger render={drawn ?? row} />
           {menuMounted && <ContextMenuContent>{menuItems}</ContextMenuContent>}
         </ContextMenu>
-        <span className="ui-as-chat-row__tools">
-          <DropdownMenu
+        {drawn ? (
+          <ThemedRowMenu
             open={moreOpen}
             onOpenChange={setMoreOpen}
-            onOpenChangeComplete={(next) => {
-              if (!next) setMoreMounted(false)
-            }}
+            onClosed={() => setMoreMounted(false)}
+            at={moreRef}
+            row={folderRowRef}
           >
-            <DropdownMenuTrigger
-              render={
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  aria-label={t('row.moreFor', { title: name })}
-                  title={t('row.more')}
-                  className="ui-as-chat-row__tool"
-                />
-              }
+            {moreMounted && menuItems}
+          </ThemedRowMenu>
+        ) : (
+          <span className="ui-as-chat-row__tools">
+            <DropdownMenu
+              open={moreOpen}
+              onOpenChange={setMoreOpen}
+              onOpenChangeComplete={(next) => {
+                if (!next) setMoreMounted(false)
+              }}
             >
-              <Glyph icon={MoreHorizontalIcon} size={15} />
-            </DropdownMenuTrigger>
-            {moreMounted && <DropdownMenuContent align="start">{menuItems}</DropdownMenuContent>}
-          </DropdownMenu>
-          {canStart && (
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label={newLabel}
-              title={newLabel}
-              onClick={() => newSession(draftProjectPath ?? projectPath, !project, hostId)}
-              className="ui-as-chat-row__tool"
-            >
-              <Glyph icon={Add01Icon} size={14} />
-            </button>
-          )}
-        </span>
+              <DropdownMenuTrigger
+                render={
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    aria-label={t('row.moreFor', { title: name })}
+                    title={t('row.more')}
+                    className="ui-as-chat-row__tool"
+                  />
+                }
+              >
+                <Glyph icon={MoreHorizontalIcon} size={15} />
+              </DropdownMenuTrigger>
+              {moreMounted && <DropdownMenuContent align="start">{menuItems}</DropdownMenuContent>}
+            </DropdownMenu>
+            {canStart && (
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={newLabel}
+                title={newLabel}
+                onClick={() => newSession(draftProjectPath ?? projectPath, !project, hostId)}
+                className="ui-as-chat-row__tool"
+              >
+                <Glyph icon={Add01Icon} size={14} />
+              </button>
+            )}
+          </span>
+        )}
       </div>
       {open && rows.length > 0 && (
         <ul ref={listRef} className="ui-as-chat-folder__chats">

@@ -57,7 +57,6 @@ import {
 import { saveBotChatRename } from '@shared/bot-chat-rename'
 import { activeBrowserControl } from '@shared/browser'
 import { botModeAllowedByCeiling } from '@shared/permission-modes'
-import { pluginText } from '@shared/plugins'
 import { resolveBotChatSessionId } from '@shared/prompt-stash'
 import { resolveBotEmptyComposerTarget } from '@shared/sidebar-drafts'
 import { botDraftSlashCommands } from '@shared/slash'
@@ -66,6 +65,7 @@ import { onAppEvent } from '@renderer/app/events'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
 import { GlideList } from '@renderer/components/glide-list'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { Button } from '@renderer/components/ui/button'
 import {
   ContextMenu,
@@ -96,7 +96,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { DropOverlay } from '@renderer/features/session/attachments/drop-overlay'
 import { useFileDrop } from '@renderer/features/session/attachments/use-file-drop'
 import { useAddMenu } from '@renderer/features/session/composer/add-menu'
-import { TrayStyles } from '@renderer/features/session/composer/affect-styles'
 import { attachmentsBlock } from '@renderer/features/session/composer/attachments'
 import { COMPOSER_EDITOR_SIZE } from '@renderer/features/session/composer/box-height'
 import { hasMessage } from '@renderer/features/session/composer/drafts'
@@ -114,6 +113,8 @@ import {
 } from '@renderer/features/session/composer/use-prompt-stash'
 import { SendButton } from '@renderer/features/session/composer/send-button'
 import { dropUngrantedDraftMentions } from '@renderer/features/session/composer/session-mentions'
+import { StartFoot } from '@renderer/features/session/composer/start-foot'
+import { ThemedTools } from '@renderer/features/session/composer/themed-tools'
 import { useBlockedEnter } from '@renderer/features/session/composer/use-blocked-enter'
 import { useBoxText, usePromptBox } from '@renderer/features/session/composer/use-prompt-box'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
@@ -233,13 +234,13 @@ import { BotSwarmDrawer } from './bot-swarm-drawer'
 import { SwarmHeaderChip } from '@renderer/features/swarm/swarm-header-chip'
 import { buildBotFirstPromptContent } from './bot-first-prompt'
 import { BotMemoryDocPage } from './bot-memory-doc'
-import { useBotChannels } from './bot-page-model'
 import { BotProfileColumn } from './bot-panel'
 import { BotColumnResizer } from './bot-panel-resizer'
 import { useBotColumnCounts, useBotOpenChatSummaries } from './bot-task-extras'
 import { BotWorkRecord } from './bot-work-record'
 import { BotLockedComposer, BotStateBanner } from './bot-state-banner'
 import { ChannelMark } from './channel-mark'
+import { useChannelChatHint } from './channel-roles'
 import { useChannelView } from './channel-view'
 import './bot-pages.css'
 
@@ -1924,8 +1925,8 @@ function AllChatsMenu({
   onArchive: (chat: BotChat) => void
   onRequestDelete: (chat: BotChat) => void
 }) {
-  const { t, i18n } = useTranslation('bots')
-  const channels = useBotChannels(bot.id)
+  const { t } = useTranslation('bots')
+  const channelHint = useChannelChatHint(bot)
   const showChat = useBotsStore((s) => s.showChat)
   const restoreChat = useBotsStore((s) => s.restoreChat)
   const archived = useMemo(
@@ -1953,13 +1954,7 @@ function AllChatsMenu({
       return t('chats.mainHint', { handle: bot.handle })
     }
     if (chat.channel && !busy) {
-      if (chat.channel.direct) return t('chats.channelDirectHint')
-      const channel = channels.find((item) => item.channelKey === chat.channel!.channelKey)
-      const ceiling = botChatCeiling(bot, chat)
-      return t('chats.channelGroupHint', {
-        channel: channel ? pluginText(channel.title, channel.pluginTitle, i18n.language) : '',
-        level: ceiling === 'full' ? t('grants.levels.full') : t(`manage.channelMax.${ceiling}`),
-      })
+      return chat.channel.direct ? t('chats.channelDirectHint') : channelHint(chat.channel)
     }
     if (!state) return t('chats.idle')
     if (state.waitingTitle) return t('chats.waiting', { title: state.waitingTitle })
@@ -2304,15 +2299,14 @@ export function BotEmptyComposer({
       foot:
         chatOutside && chatCeiling !== 'full' ? (
           <span className="mt-1 block border-t border-(--border-subtle) pt-1.5">
-            {t('chats.modeNoteGroup', { level: t(`grants.levels.${chatCeiling}`) })}{' '}
+            {t('chats.modeNoteHeld')}{' '}
             <button
               type="button"
               className="ui-ccc__menu-link underline decoration-(--border-strong) underline-offset-2"
-              onClick={() => openBotManage(bot.id, 'triggers')}
+              onClick={() => openBotManage(bot.id, 'channels')}
             >
-              {t('chats.modeNoteGroupLink')}
+              {t('chats.modeNoteHeldLink')}
             </button>
-            {t('chats.modeNoteEnd')}
           </span>
         ) : (
           <span className="mt-1 block border-t border-(--border-subtle) pt-1.5">
@@ -2437,6 +2431,7 @@ export function BotEmptyComposer({
         ? 'loading'
         : null
   const stash = usePromptStash({ box, hostId, disabled })
+  const toolsTheme = useThemeComponent('composer.tools')
   const add = useAddMenu({
     box,
     agentName: botAgentName,
@@ -2673,6 +2668,7 @@ export function BotEmptyComposer({
           />
         }
         voice={false}
+        tools={toolsTheme && ((controls) => <ThemedTools of={toolsTheme} controls={controls} />)}
         send={
           blocked && holdsMessage ? (
             <Tooltip>
@@ -2701,21 +2697,20 @@ export function BotEmptyComposer({
           useRecording: tc('controls.useRecording'),
         }}
         foot={
-          <div className="ui-as-composer__tray kettu-tray">
-            <TrayStyles />
-            <span className="kettu-tray__group">
-              <HostChip hostId={hostId} />
-              <span className="ui-as-tray-link kettu-tray-link--project" data-static="">
-                <ProjectMark open folderSize={17} />
-                <span className="kettu-tray-link__text">{t('workbench.space')}</span>
-              </span>
-            </span>
-            {shownError && (
-              <p className="kettu-tray__error" role="alert" title={shownError}>
-                {shownError}
-              </p>
-            )}
-          </div>
+          <StartFoot
+            hostId={hostId}
+            agentId={start.agentId}
+            error={shownError}
+            place={
+              <>
+                <HostChip hostId={hostId} />
+                <span className="ui-as-tray-link kettu-tray-link--project" data-static="">
+                  <ProjectMark open folderSize={17} />
+                  <span className="kettu-tray-link__text">{t('workbench.space')}</span>
+                </span>
+              </>
+            }
+          />
         }
       />
     </div>

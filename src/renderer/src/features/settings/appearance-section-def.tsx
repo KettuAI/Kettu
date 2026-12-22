@@ -2,7 +2,8 @@
 
 import { PaintBoardIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { DEFAULT_SETTINGS, USER_FONT_ROLES } from '@shared/settings'
+import { DEFAULT_SETTINGS, isOwnSidebarPage, USER_FONT_ROLES } from '@shared/settings'
+import { fullSidebarOrder } from '@shared/sidebar-pages'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { formatShortcut, isMac, isWeb, isWindows } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -25,7 +26,7 @@ import {
   SidebarHover,
 } from './appearance-controls'
 import { CodeBlockExpand, CodeBlockWrap, ConversationWidth } from './conversation-controls'
-import { useRemoteDesktopAvailability } from '@renderer/features/remote-desktop/remote-desktop-availability'
+import { useSidebarPages } from '@renderer/features/slots/sidebar-slot'
 import { SidebarCard } from './sidebar-pages'
 import { ToolbarCard } from './toolbar-settings'
 import { ThemeRow } from './theme-section'
@@ -52,10 +53,11 @@ export function useAppearanceSection(): SectionDef {
   const sidebarStyle = useHostScope().useSettingsStore(
     (s) => s.settings.appearance.sidebarStyle ?? DEFAULT_SETTINGS.appearance.sidebarStyle,
   )
-  const remoteDesktopAvailable = useRemoteDesktopAvailability().available
-  const visibleSidebarOrder = remoteDesktopAvailable
-    ? sidebarOrder
-    : sidebarOrder.filter((page) => page !== 'remoteDesktop')
+  const pages = useSidebarPages()
+  const shownPages = fullSidebarOrder(
+    sidebarOrder,
+    pages.map((page) => page.key),
+  ).flatMap((key) => pages.find((page) => page.key === key) ?? [])
   const toolbarLeft = useHostScope().useSettingsStore((s) => s.settings.appearance.toolbarLeft)
   const toolbarRight = useHostScope().useSettingsStore((s) => s.settings.appearance.toolbarRight)
   const appIconDescription = t(
@@ -320,9 +322,14 @@ export function useAppearanceSection(): SectionDef {
         ),
       },
       // Drawn by the group's card, which puts them in the sidebar's order.
-      ...visibleSidebarOrder.map((page) => ({
-        id: pageRow(page),
-        setting: `appearance.sidebar-${page}` as const,
+      ...shownPages.map(({ key, label, plugin }): RowDef => ({
+        id: pageRow(key),
+        ...(isOwnSidebarPage(key)
+          ? { setting: `appearance.sidebar-${key}` as const }
+          : {
+              setting: 'appearance.sidebar-plugin-pages',
+              item: { name: label, description: plugin?.title },
+            }),
         group: sidebar,
         render: () => null,
       })),

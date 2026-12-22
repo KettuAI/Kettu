@@ -11,6 +11,7 @@ import {
   normalizeProtocolEndpointUrl,
   normalizeProviderEndpoints,
   splitGeminiEndpoint,
+  type ModelPrice,
   type ModelReasoningLevel,
   type ProviderAuthKind,
   type ProviderDiscoveredModel,
@@ -211,6 +212,32 @@ function parsePositiveInt(value: unknown): number | null {
   return null
 }
 
+/** A price per token, in dollars, as the decimal text or number a listing gives; per million here. */
+function perMillion(value: unknown): number | undefined {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return undefined
+  const amount = Number(value)
+  // A router that picks the model itself answers -1.
+  if (!Number.isFinite(amount) || amount < 0) return undefined
+  return Number((amount * 1_000_000).toPrecision(9))
+}
+
+/** What a listing with `pricing: { prompt, completion }` charges for a model. */
+function listedPrice(value: unknown): ModelPrice | null {
+  if (!isRecord(value)) return null
+  const input = perMillion(value.prompt)
+  const output = perMillion(value.completion)
+  if (input === undefined || output === undefined) return null
+  const cacheRead = perMillion(value.input_cache_read)
+  const cacheWrite = perMillion(value.input_cache_write)
+  return {
+    currency: 'USD',
+    input,
+    output,
+    ...(cacheRead !== undefined ? { cacheRead } : {}),
+    ...(cacheWrite !== undefined ? { cacheWrite } : {}),
+  }
+}
+
 function extractDiscoveredModels(body: unknown): ProviderDiscoveredModel[] | null {
   let list: unknown[] | null = null
   if (Array.isArray(body)) {
@@ -290,9 +317,11 @@ function extractDiscoveredModels(body: unknown): ProviderDiscoveredModel[] | nul
       const unique = [...new Set(item.protocols)]
       if (unique.length > 0) protocols = unique
     }
+    const price = listedPrice(item.pricing)
     out.push({
       id,
       ...(name ? { name } : {}),
+      ...(price ? { price } : {}),
       contextWindow,
       ...(maxOutputTokens !== null ? { maxOutputTokens } : {}),
       ...(reasoning !== undefined ? { reasoning } : {}),

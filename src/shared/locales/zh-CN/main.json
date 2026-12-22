@@ -206,8 +206,12 @@
       "sourceTaken": "仓库的这个目录已经发布成另一个条目了。",
       "sourceChanged": "这个条目来自另一个仓库目录。从那个目录发布，或者给这个换个名字。",
       "slugTaken": "你已经有一个同名的条目，没法认领这一个。",
-      "alreadyYours": "这个条目已经是你的了。"
+      "alreadyYours": "这个条目已经是你的了。",
+      "noPluginReports": "Kettu 市场暂时还收不了从 GitHub 或文件夹安装的插件的举报，过段时间再试。"
     }
+  },
+  "nativePlugins": {
+    "recalled": "Kettu 召回了这个插件：{{reason}}"
   },
   "agentHost": {
     "down": "智能体后台进程没有运行",

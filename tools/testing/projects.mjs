@@ -136,6 +136,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/features/settings/providers/providers-section.test.ts',
   'src/renderer/src/features/sidebar/use-import-sessions.test.ts',
   'src/renderer/src/features/usage/plan-limits.test.ts',
+  'src/renderer/src/lib/markdown-reader-safe-html.test.ts',
   'src/renderer/src/stores/artifacts-isolation.test.ts',
   'src/renderer/src/stores/media-grants.test.ts',
   'src/renderer/src/stores/routines-isolation.test.ts',

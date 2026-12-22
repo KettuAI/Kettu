@@ -486,7 +486,7 @@
     "permission": {
       "sessionsSummary": {
         "name": "查看会话",
-        "description": "查看每个会话的标题、项目、智能体、状态和正在做什么，不含对话内容。"
+        "description": "查看每个会话的标题、项目、智能体、模型、分支、PR、状态和进度，不含对话内容。"
       },
       "tools": {
         "name": "给智能体工具",
@@ -502,7 +502,7 @@
       },
       "sessionsContent": {
         "name": "读取对话",
-        "description": "读取你的会话里说过的所有内容。"
+        "description": "读取你的会话里说过的所有内容，以及智能体正在写和正在运行的内容。"
       },
       "requestsAnswer": {
         "name": "转达回答",
@@ -513,8 +513,8 @@
         "description": "开会话并给它们发消息，智能体最多在 Auto 模式下工作。"
       },
       "botsBridge": {
-        "name": "桥接 Bot 外部渠道",
-        "description": "把外部消息路由给你的 Bot 并将 Bot 的回复发回对应平台；权限审批仍在 Kettu 客户端内完成。"
+        "name": "能代表你给 Bot 下指令",
+        "description": "把聊天软件里的消息交给你的 Bot，再把回答发回去。哪些话算你说的，由这个插件认。要你批准的事只在 Kettu 里批。"
       },
       "networkCustom": {
         "name": "访问自定义或内网地址",
@@ -545,8 +545,8 @@
         "description": "仅读取模型服务商的脱敏摘要（名称、端点地址与模型列表），绝不包含 API key 或自定义请求头。"
       },
       "usageRead": {
-        "name": "读取订阅额度快照",
-        "description": "只读访问已缓存的订阅额度快照（脱敏账号标识、套餐名称、已用/剩余比例与重置时间），不包含邮箱、凭证，也不会额外请求服务商。"
+        "name": "读取用量和额度",
+        "description": "查看智能体用了多少 Token、估算费用（按模型和项目），以及各个订阅还剩多少额度。不含对话、邮箱和凭证。"
       },
       "projectsAdd": {
         "name": "请求添加项目",
@@ -646,7 +646,7 @@
       },
       "workspaceRead": {
         "name": "查看 Kettu 里有什么",
-        "description": "查看项目、任务、Workflow、定时任务、产物、智能体和扩展的清单，不含里面的内容。"
+        "description": "查看项目、任务、工作流、定时任务、产物、智能体、Bot、MCP 服务器、命令和角色的清单，不含里面的内容。"
       },
       "projectsPaths": {
         "name": "查看项目位置",
@@ -729,12 +729,40 @@
       "linksNote": "在回复里画成引用",
       "actions_other": "{{count}} 个搜索操作",
       "actionsNote": "列在搜索里",
+      "slot": {
+        "sidebar": {
+          "page_other": "{{count}} 个侧边栏页面"
+        },
+        "message": {
+          "action_other": "{{count}} 个消息操作"
+        },
+        "artifact": {
+          "action_other": "{{count}} 个产物操作"
+        },
+        "browser": {
+          "action_other": "{{count}} 个浏览器操作"
+        }
+      },
+      "slotNote": {
+        "sidebar": {
+          "page": "由 Kettu 绘制，插件只提供数据"
+        },
+        "message": {
+          "action": "点按时才拿到这段文字"
+        },
+        "artifact": {
+          "action": "点按时才拿到标题和类型"
+        },
+        "browser": {
+          "action": "点按时才拿到网页的地址和标题"
+        }
+      },
       "syncBackend": "云同步存储后端：{{title}}",
       "syncBackendNote": "可在「设置 › 云同步」中选择作为端到端加密存储后端",
       "quotaSource": "外部额度数据源：{{title}}",
       "quotaSourceNote": "以只读方式在「用量 › 套餐额度」与侧边栏额度环中展示外部额度",
       "memoryBackend": "记忆提供方：{{title}}",
-      "memoryBackendNote": "支持{{layers}}记忆；可在「设置 › 记忆」中启用",
+      "memoryBackendNote": "支持{{layers}}记忆。在「设置 › 记忆」中选用后会收到记忆全文。",
       "connects": "连接到哪里",
       "server": "MCP 服务器 {{name}}",
       "connectsTo": "连接到 {{host}}",
@@ -877,7 +905,8 @@
       "needsSetup": "需要设置",
       "off": "已关",
       "error": "出错",
-      "needs": "需要 {{what}}"
+      "needs": "需要 {{what}}",
+      "recalled": "已召回"
     },
     "page": {
       "required": "必填",
@@ -897,6 +926,21 @@
     },
     "where": {
       "sidePanel": "侧边面板",
+      "slot": {
+        "sidebar": {
+          "page": "侧边栏"
+        },
+        "message": {
+          "action": "消息"
+        },
+        "artifact": {
+          "action": "产物查看器"
+        },
+        "browser": {
+          "action": "浏览器"
+        }
+      },
+      "openPage": "打开",
       "mentions": "@ 菜单",
       "mentionNote": "提到一项，它给的内容随消息一起发出",
       "replies": "回复",
@@ -1324,7 +1368,7 @@
       "back": "回到你的条目",
       "installOff": "要安装，请到它自己的条目页，不在这个预览里装。"
     },
-    "takenDownKept": "{{name}} 已从 Kettu 市场下架。你装的留到你移除为止，不再更新。",
+    "takenDownKept": "{{name}} 已从 Kettu 市场下架。装好的照常使用，不再更新。只有被 Kettu 召回的插件会关掉。",
     "byYou": "{{handle}} · 你",
     "trust": "社区",
     "kettu": "Kettu",
@@ -1351,9 +1395,9 @@
     },
     "report": "报告问题",
     "reportTitle": "报告 {{name}}",
-    "reportDescription": "告诉 Kettu 市场它有什么问题。只发你写的这段话，和你的账号一起。",
+    "reportDescription": "告诉 Kettu 市场它有什么问题。会发送你选的原因、写的话和你的账号，别的会先在这里列出来。",
     "reportLabel": "什么问题",
-    "reportPlaceholder": "做的比说的多、用不了、抄了别人的……",
+    "reportPlaceholder": "你看到了什么，什么时候",
     "reportSend": "发送报告",
     "update": "更新到 {{version}}",
     "updating": "正在更新",
@@ -4944,7 +4988,7 @@
         "mcp": "智能体能调用的外部工具。",
         "skills": "智能体按需读取的做事方法，可以只给部分智能体用。",
         "workflows": "新建需求时能选的流程。",
-        "themes": "整个 App 的颜色、字体和背景。",
+        "themes": "整个 App 的颜色、字体、背景和组件。",
         "avatars": "给 Bot 用的头像。给 Bot 换头像在 Bot 设置里，这里只管装和卸载。",
         "builtin": "智能体用 Kettu 本身能做的事。随 App 自带，不能卸载。"
       },
@@ -5029,6 +5073,98 @@
       "install": "Kettu 的 GitHub App 还读不到这个仓库。先在仓库里装上它，再拉取一次。",
       "connect": "要发给别人，先把 GitHub 连到你的 Kettu 账号；不连也能只发给自己。",
       "only-you": "你不能管理或维护这个仓库，所以只能发给自己。"
+    }
+  },
+  "recall": {
+    "mark": "已被 Kettu 召回",
+    "markOn": "{{computer}} 上的 {{name}} 已被 Kettu 召回",
+    "title": "Kettu 召回了这个插件",
+    "titleOn": "Kettu 召回了这个插件，你又打开了它",
+    "stopped": "它和它添加的东西都已关掉，什么都没删。",
+    "running": "它又在运行了，这次召回不会再关掉它。",
+    "why": "原因",
+    "access": "它有过的权限",
+    "toDo": "该怎么做",
+    "programs": "以你的身份在这台电脑上运行程序",
+    "nothing": "只有它自己的设置和存储",
+    "advice": "卸载它。如果给过它密钥或密码，也一并更换。",
+    "adviceKeys": "卸载它，再更换你给过它的：{{keys}}。",
+    "adviceAndKeys": "{{advice}}你给过它：{{keys}}。",
+    "seeActivity": "看它做过什么",
+    "view": "查看原因",
+    "turnOn": "仍然打开",
+    "installAnyway": "仍然安装",
+    "installNote": "清楚风险再安装。",
+    "confirmTitle": "仍然打开 {{name}}？",
+    "confirmNote": "它会拿回全部权限，这次召回不会再关掉它。",
+    "toast": "Kettu 召回了 {{name}}，它已关掉",
+    "toastOneHost": "Kettu 召回了 {{host}} 上的 {{name}}，它已关掉",
+    "toastMany": "Kettu 召回了 {{count}} 台电脑上的 {{name}}，它已关掉"
+  },
+  "activity": {
+    "heading": "它做过什么",
+    "clear": "清空",
+    "clearTitle": "清空 {{name}} 做过的事？",
+    "clearBody": "这台电脑上的记录会删掉，找不回来。插件本身不变。",
+    "empty": "还没有。它连接过的地址、操作过的会话和别的事，做了就会列在这里。",
+    "note": "只记在这台电脑上，除非你附在报告里，不会发到别处。Kettu 只看得到插件通过 Kettu 做的事；它启动的程序（包括 MCP 服务器）自己做了什么，这里没有。",
+    "sent": "发出 {{size}}",
+    "received": "收到 {{size}}",
+    "read": "读取 {{size}}",
+    "written": "写入 {{size}}",
+    "tokens_other": "{{n}} token",
+    "times_other": "{{n}} 次",
+    "others": "其余合计",
+    "unnamed": "未命名",
+    "more_other": "再显示 {{n}} 条",
+    "kind": {
+      "network_other": "连接过 {{n}} 个地址",
+      "listen_other": "在 {{n}} 个地址接收过请求",
+      "command_other": "运行过 {{n}} 条命令",
+      "file-read_other": "读取过 {{n}} 个文件",
+      "file-write_other": "修改过 {{n}} 个文件",
+      "git_other": "操作过 {{n}} 个文件夹的 Git",
+      "session_other": "操作过 {{n}} 个会话",
+      "approval_other": "回答过 {{n}} 个请求",
+      "tool_other": "用过 Kettu 的 {{n}} 个工具",
+      "model_other": "调用过 {{n}} 个模型",
+      "setting_other": "改过 {{n}} 项设置",
+      "plugin_other": "用过 {{n}} 个其他插件",
+      "system_other": "用过 {{n}} 项系统功能"
+    }
+  },
+  "report": {
+    "signedOut": "登录 Kettu 后才能发送报告。",
+    "reason": "原因",
+    "category": {
+      "steals_data": "窃取数据",
+      "malicious": "恶意行为",
+      "not_as_described": "与描述不符",
+      "broken": "用不了",
+      "infringing": "抄袭或侵权",
+      "other": "其他"
+    },
+    "attach": "附上它做过什么",
+    "attachNote": "只有网站名、程序名和缩短的路径，不含会话标题。",
+    "alsoSent": "还会发送",
+    "plugin": "插件",
+    "source": "来源",
+    "folder": "这台电脑上的文件夹",
+    "fingerprint": "文件指纹",
+    "kind": {
+      "network": "网络",
+      "listen": "接收请求",
+      "command": "命令",
+      "file-read": "读取文件",
+      "file-write": "修改文件",
+      "git": "Git",
+      "session": "会话",
+      "approval": "回答请求",
+      "tool": "Kettu 工具",
+      "model": "模型",
+      "setting": "设置",
+      "plugin": "插件",
+      "system": "系统"
     }
   }
 }

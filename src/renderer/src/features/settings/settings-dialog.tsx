@@ -11,6 +11,8 @@ import {
   DialogPortal,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
+import { useDialogFrame, useOffersClose } from '@renderer/components/ui/dialog-frame-context'
+import { DialogPiece } from '@renderer/components/ui/themed-dialog'
 import { RadioGroupItem } from '@renderer/components/ui/radio-group'
 import { eventOriginTarget } from '@renderer/lib/affect-popover'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
@@ -100,8 +102,9 @@ export function SettingsDialogContent({
     <DialogContent
       showCloseButton={false}
       forceOverlay
+      scope="ui-as kettu-sd"
       className={cn(
-        'ui-as kettu-sd max-h-[min(calc(100%-64px),var(--dialog-room))] max-w-[calc(100%-64px)] grid-cols-1 gap-0 overflow-hidden overflow-y-auto p-0 data-open:slide-in-from-bottom-1 data-open:zoom-in-100 sm:max-w-130',
+        'max-h-[min(calc(100%-64px),var(--dialog-room))] max-w-[calc(100%-64px)] grid-cols-1 gap-0 overflow-hidden overflow-y-auto p-0 data-open:slide-in-from-bottom-1 data-open:zoom-in-100 sm:max-w-130',
         className,
       )}
       {...props}
@@ -127,6 +130,17 @@ export function SettingsDialogHeader({
   children?: ReactNode
 }) {
   const { t } = useTranslation('common')
+  const framed = useDialogFrame() !== null
+  useOffersClose(showCloseButton)
+  if (framed) {
+    return (
+      <>
+        <DialogTitle>{title}</DialogTitle>
+        {actions && <DialogPiece name="tools">{() => actions}</DialogPiece>}
+        {children && <DialogDescription>{children}</DialogDescription>}
+      </>
+    )
+  }
   return (
     <div className="kettu-sd__head">
       <div className="kettu-sd__titles">
@@ -176,10 +190,14 @@ export function SettingsDialogFooter({
   start?: ReactNode
 }) {
   return (
-    <div className={DIALOG_FOOTER}>
-      <div className="kettu-sd__start">{start}</div>
-      {children}
-    </div>
+    <DialogPiece name="footer">
+      {(moved) => (
+        <div className={moved ? 'flex w-full items-center gap-2' : DIALOG_FOOTER}>
+          <div className="kettu-sd__start">{start}</div>
+          {children}
+        </div>
+      )}
+    </DialogPiece>
   )
 }
 

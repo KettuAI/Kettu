@@ -59,6 +59,7 @@ import type {
   HostSyncApplyResult,
   HostSyncSnapshot,
 } from './config-sync-bridge'
+import type { PluginRecallList } from './plugin-recalls'
 import type { PluginRemoteAnswer, PluginRemoteCall } from './plugin-remote'
 import type {
   PluginSyncBackendAnswer,
@@ -305,6 +306,8 @@ export type MainToHost =
   | { type: 'proxy-result'; callId: number; proxy: string | null }
   // How far the download a host:protocol-bridge started has come, 0 to 100.
   | { type: 'protocol-bridge-progress'; callId: number; percent: number }
+  // The bridge was recalled: the running one ends, and the next use asks for it again.
+  | { type: 'protocol-bridge-stop' }
   // The answer to a host:protocol-bridge: the installed binary, or why it could not be installed.
   | {
       type: 'protocol-bridge-result'
@@ -832,6 +835,8 @@ export type HostToMain =
   | { type: 'host:plugin-host'; run: boolean }
   // The index of the themes plugins bring changed, so the themes are read again.
   | { type: 'host:plugin-themes' }
+  // The recalls of malicious plugins as last read, for the native ones, which main or the daemon runs.
+  | { type: 'host:plugin-recalls'; list: PluginRecallList }
   // Append one host-local Managed SSH audit record to ssh-audit.jsonl.
   | { type: 'host:ssh-audit'; record: SshAuditRecord }
   // Persist Managed SSH probe results (status, remote OS, known_hosts metadata) into ssh-servers.json.

@@ -1,7 +1,7 @@
 // affectUI Pro - licensed under https://www.affectui.com/license, not under this project's open-source license. Don't copy it out of this project.
 "use client";
 
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type SyntheticEvent } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type KeyboardEvent, type ReactElement, type ReactNode, type SyntheticEvent } from "react";
 import { useLiveHighlight } from "@renderer/lib/use-live-highlight";
 
 /*
@@ -33,7 +33,12 @@ export type Command = {
   trail?: string;
   /** Keeps the row visible while skipping it for keyboard selection and activation */
   disabled?: boolean;
+  /** What it is, for a drawing of the app's own */
+  kind?: string;
 };
+
+/** A command's words with what was typed marked in them, for a drawing of the app's own */
+export type CommandWords = { icon: ReactNode; label: ReactNode; hint: ReactNode; detail: ReactNode; keys: readonly string[] };
 
 export type CommandScope = { id: string; label: string; count?: number };
 
@@ -73,6 +78,8 @@ export type CommandMenuProps = {
   labels?: { input?: string; scopes?: string; list?: string };
   /** Marks the matches in a row's name and hint, in place of the typed text's first match */
   mark?: (text: string) => ReactNode;
+  /** Draws a row in the app's own way; it keeps what a press on `row` does */
+  drawItem?: (row: ReactElement<ComponentProps<"button">>, command: Command, words: CommandWords) => ReactNode;
   className?: string;
 };
 
@@ -346,13 +353,24 @@ type ItemProps = {
   mod: string;
   q: string;
   mark?: (text: string) => ReactNode;
+  drawItem?: CommandMenuProps["drawItem"];
   on: { current: { move: (cmd: Row) => void; run: (cmd: Row) => void } };
 };
 
 /** One row – memoized, so moving the highlight through thousands of commands only redraws two rows */
-const Item = memo(function Item({ cmd, domId, selected, ran, mod, q, mark, on }: ItemProps) {
+const Item = memo(function Item({ cmd, domId, selected, ran, mod, q, mark, drawItem, on }: ItemProps) {
   const keys = cmd.n ? [mod, String(cmd.n)] : cmd.keys;
-  return (
+  const words = (text: string) => (mark ? mark(text) : <Highlight text={text} query={q} />);
+  const icon = cmd.logo ? (
+    <span className="ui-cmc__logo" data-letter={initial(cmd.label)} onErrorCapture={onBroken}>
+      {cmd.logo}
+    </span>
+  ) : (
+    <span className="ui-cmc__icon" data-letter={initial(cmd.label)} onErrorCapture={onBroken}>
+      {cmd.icon}
+    </span>
+  );
+  const row = (
     <button
       id={domId}
       data-key={cmd.key}
@@ -367,27 +385,19 @@ const Item = memo(function Item({ cmd, domId, selected, ran, mod, q, mark, on }:
       onMouseMove={() => on.current.move(cmd)}
       onClick={() => on.current.run(cmd)}
     >
-      {cmd.logo ? (
-        <span className="ui-cmc__logo" data-letter={initial(cmd.label)} onErrorCapture={onBroken}>
-          {cmd.logo}
-        </span>
-      ) : (
-        <span className="ui-cmc__icon" data-letter={initial(cmd.label)} onErrorCapture={onBroken}>
-          {cmd.icon}
-        </span>
-      )}
+      {icon}
       <span className="ui-cmc__text">
         <span className="ui-cmc__name" dir="auto" title={cmd.label}>
-          {mark ? mark(cmd.label) : <Highlight text={cmd.label} query={q} />}
+          {words(cmd.label)}
         </span>
         {cmd.hint && (
           <span className="ui-cmc__hint" dir="auto" title={cmd.hint}>
-            {mark ? mark(cmd.hint) : <Highlight text={cmd.hint} query={q} />}
+            {words(cmd.hint)}
           </span>
         )}
         {cmd.detail && (
           <span className="ui-cmc__detail" dir="auto">
-            {mark ? mark(cmd.detail) : <Highlight text={cmd.detail} query={q} />}
+            {words(cmd.detail)}
           </span>
         )}
       </span>
@@ -401,6 +411,14 @@ const Item = memo(function Item({ cmd, domId, selected, ran, mod, q, mark, on }:
       )}
     </button>
   );
+  if (!drawItem) return row;
+  return drawItem(row, cmd, {
+    icon,
+    label: words(cmd.label),
+    hint: cmd.hint && words(cmd.hint),
+    detail: cmd.detail && words(cmd.detail),
+    keys: keys ?? [],
+  });
 });
 
 const isMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -424,6 +442,7 @@ export function CommandMenu({
   hints,
   labels,
   mark,
+  drawItem,
   className,
 }: CommandMenuProps) {
   const id = "ui-cmc" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
@@ -732,6 +751,7 @@ export function CommandMenu({
                   mod={mod}
                   q={q}
                   mark={mark}
+                  drawItem={drawItem}
                   on={on}
                 />
               ))}

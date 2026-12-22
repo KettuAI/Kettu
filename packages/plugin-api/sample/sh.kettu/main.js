@@ -10,14 +10,23 @@ exports.digest = async () => {
   return byState
 }
 
-/** Posts the digest to a webhook on the one domain the manifest names. */
-exports.post = async () => {
-  const body = JSON.stringify(await exports.digest())
+/** @type {number | null} */
+let postedAt = null
+
+/**
+ * Posts the digest, or something else, to a webhook on the one domain the manifest names.
+ * @param {unknown} [what]
+ */
+exports.post = async (what) => {
+  const body = JSON.stringify(what ?? (await exports.digest()))
   const { status } = await kettu.call('network.fetch', 'https://hooks.example.com/digest', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body,
   })
+  postedAt = Date.now()
+  // The page says when it was last posted, so where it is open it is read again.
+  await kettu.call('views.refresh', { view: 'digest' })
   return status
 }
 
@@ -36,6 +45,39 @@ kettu.on('session.permissionRequested', ({ request }) => {
 // Views: `view.data` answers with what a view shows, in the shape of the kind the manifest gives it.
 kettu.on('view.data', async ({ view, params }) => {
   const byState = await exports.digest()
+  if (view === 'digest') {
+    const rows = Object.entries(byState)
+    return {
+      blocks: [
+        {
+          type: 'stats',
+          items: [
+            { label: 'Sessions', value: rows.reduce((sum, [, count]) => sum + count, 0) },
+            postedAt === null
+              ? { label: 'Last posted', value: 'Never' }
+              : { label: 'Last posted', value: postedAt, format: 'ago' },
+          ],
+        },
+        {
+          type: 'table',
+          columns: [
+            { key: 'state', label: 'State', sortable: true },
+            { key: 'count', label: 'Sessions', sortable: true },
+          ],
+          rows: rows.map(([state, count]) => ({
+            id: state,
+            cells: { state, count },
+            actions: [{ id: 'open', label: 'Details', open: { view: 'state', params: { state } } }],
+          })),
+          empty: { title: 'No sessions yet' },
+        },
+        {
+          type: 'buttons',
+          actions: [{ id: 'post', label: 'Post now', icon: 'play', primary: true }],
+        },
+      ],
+    }
+  }
   if (view === 'states') {
     return {
       rows: Object.entries(byState).map(([state, count]) => ({
@@ -80,6 +122,26 @@ kettu.on('action.run', async ({ action }) => {
   if (action === 'post-now')
     return { notice: `Posted, the webhook answered ${await exports.post()}` }
   return { error: `No action ${action}` }
+})
+
+// Slots: `slot.run` tells which entry was clicked and only what it was clicked on. The answer is one
+// of an action of a view: a notice, an error, or a view to open.
+kettu.on('slot.run', async ({ id, text, artifact, page }) => {
+  if (id === 'count-words') {
+    const words = (text ?? '').split(/\s+/).filter(Boolean).length
+    return { notice: words === 1 ? '1 word' : `${words} words` }
+  }
+  if (artifact || page) {
+    return { notice: `Posted, the webhook answered ${await exports.post(artifact ?? page)}` }
+  }
+  return { error: `No action ${id}` }
+})
+
+// The badge of the sidebar's page: the sessions that wait for the user. It is gone when the script
+// stops, so the script sets it whenever it counts.
+kettu.on('session.needsUser', async () => {
+  const byState = await exports.digest()
+  await kettu.call('ui.setBadge', 'digest', byState.awaiting_permission ?? 0)
 })
 
 // Mentions: `mention.search` lists what an `@` offers, and `mention.content` gives what the item

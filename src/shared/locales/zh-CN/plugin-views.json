@@ -12,6 +12,28 @@
   "moreFor": "更多操作：{{title}}",
   "empty": "这里还没有内容",
   "truncated": "只显示前 {{count}} 项",
+  "stale": "刷新失败，下面是之前的内容。",
+  "chart": {
+    "plot": "图表“{{title}}”，用方向键查看数值",
+    "none": "还没有数据",
+    "unknown": "无数据",
+    "total": "合计",
+    "other": "其他"
+  },
+  "table": {
+    "rows_other": "共 {{shown}} 行",
+    "page": "第 {{page}} 页",
+    "pageOf": "第 {{page}} 页，共 {{pages}} 页",
+    "previous": "上一页",
+    "next": "下一页"
+  },
+  "form": {
+    "number": "请输入数字",
+    "least": "请输入不小于 {{number}} 的数",
+    "most": "请输入不大于 {{number}} 的数",
+    "url": "请输入以 https:// 或 http:// 开头的网址"
+  },
+  "image": "图片无法显示",
   "newerKettu": "这个视图需要更新的 Kettu 才能显示。",
   "confirm": {
     "default": "",
@@ -27,7 +49,6 @@
     "invalid": "插件给的内容 Kettu 显示不了",
     "request_failed": "没能加载这个视图"
   },
-  "actionNoPanel": "“{{label}}”要显示一个面板，但没有打开同一台电脑上的会话。打开一个会话后再运行一次。",
   "actionError": {
     "not_found": "“{{label}}”已经不可用",
     "disabled": "“{{label}}”没有执行：插件多次崩溃，已被停用",
@@ -37,6 +58,20 @@
     "failed": "“{{label}}”没有成功",
     "invalid": "“{{label}}”得到的回答 Kettu 用不了",
     "request_failed": "“{{label}}”没有执行"
+  },
+  "slots": {
+    "home": "管理“{{plugin}}”",
+    "openPlugin": "打开插件",
+    "broken": "“{{plugin}}”没能显示在这里，点按打开它的页面",
+    "more": "更多插件操作",
+    "show": "查看",
+    "wantsView": "“{{plugin}}”有内容要给你看",
+    "page": {
+      "title": "插件页面",
+      "computer": "电脑",
+      "gone": "这个页面现在打不开",
+      "goneText": "对应的插件已关闭或移除，或者新版本不再提供这个页面。"
+    }
   },
   "projectAdd": {
     "confirm": "添加为项目",

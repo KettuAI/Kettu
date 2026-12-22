@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { pluginOfTheme } from '@shared/plugin-themes'
-import { collectAllowedThemeIds, readThemeMix } from '@shared/theme-mix'
+import { collectAllowedThemeIds, readThemeMix, themeChoice } from '@shared/theme-mix'
 import { hasThemeTweaks, resolveEffectiveTheme } from '@shared/theme-tweaks'
 import { BUILTIN_THEME_ID, type Theme, type ThemesState } from '@shared/themes'
 import { componentSources, syncThemeComponents } from '@renderer/features/theme-components/sync'
@@ -56,6 +56,7 @@ let runtimeWatchersInstalled = false
 let lastMixKey = ''
 let lastActiveTweakKey = ''
 let lastActivePackageKey = ''
+let lastHasCss = false
 let appliedCssThemeId: string | null = null
 let themesPushVersion = 0
 let localThemesInFlight: { promise: Promise<ThemesState>; force: boolean } | null = null
@@ -176,16 +177,18 @@ export function receiveThemes(
         : (activeInstalled?.id ?? null)
   const previous = useThemesStore.getState()
   const activeTweakKey = JSON.stringify(nextId ? (state.tweaks?.[nextId] ?? null) : null)
-  const activePackageKey = activeInstalled
-    ? JSON.stringify({
-        id: activeInstalled.id,
-        hasCss: activeInstalled.hasCss === true,
-        components: activeInstalled.components ?? null,
-        assets: activeInstalled.assets ?? null,
-        marketVersion: activeInstalled.marketplace?.version ?? null,
-        githubCommit: activeInstalled.github?.commit ?? null,
-      })
-    : ''
+  const activePackageKey = JSON.stringify([
+    activeInstalled && {
+      id: activeInstalled.id,
+      hasCss: activeInstalled.hasCss === true,
+      components: activeInstalled.components ?? null,
+      assets: activeInstalled.assets ?? null,
+      marketVersion: activeInstalled.marketplace?.version ?? null,
+      githubCommit: activeInstalled.github?.commit ?? null,
+    },
+    // Any theme may lend a component, its icons or its sounds.
+    state.installed.map(({ edits = 0 }) => edits),
+  ])
   // Main's answers are new objects each time; a theme that stays the same keeps its own.
   const sameTheme =
     nextId === previous.shownId && JSON.stringify(next) === JSON.stringify(previous.shown)
@@ -197,8 +200,10 @@ export function receiveThemes(
     sameTheme && !safeChanged && !tweakMetaChanged && !packageMetaChanged
       ? previous.revision
       : previous.revision + 1
-  if (!sameTheme || safeChanged) {
-    applyThemeStyle(nextId, next)
+  const hasCss = activeInstalled?.hasCss === true
+  if (!sameTheme || safeChanged || hasCss !== lastHasCss) {
+    applyThemeStyle(nextId, next, hasCss)
+    lastHasCss = hasCss
   }
   useThemesStore.setState({
     state: sameState ? previous.state : state,
@@ -276,6 +281,13 @@ export async function leaveUninstalledPluginTheme(): Promise<void> {
     .getState()
     .update({ appearance: { colorTheme: BUILTIN_THEME_ID } })
     .catch((error: unknown) => console.error("Could not leave a plugin's theme", error))
+}
+
+/** Puts a theme on; a component pack only takes over the parts it draws. */
+export function chooseTheme(id: string): Promise<void> {
+  const { settings, update } = useSettingsStore.getState()
+  const { installed } = useThemesStore.getState().state
+  return update({ appearance: themeChoice(id, installed, settings.appearance.themeComponents) })
 }
 
 /** The main window's part: every new list is checked for a plugin's theme left behind. */

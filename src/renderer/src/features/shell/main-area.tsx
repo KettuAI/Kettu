@@ -49,6 +49,7 @@ const ArtifactViewer = lazyPart(() => import('@renderer/features/artifacts/artif
 const MarketplacePage = lazyPart(() => import('@renderer/features/marketplace/marketplace-page'))
 const TaskPage = lazyPart(() => import('@renderer/features/tasks/task-page'))
 const WorkflowEditorPage = lazyPart(() => import('@renderer/features/workflows/workflow-editor'))
+const PluginPage = lazyPart(() => import('@renderer/features/slots/plugin-page'))
 const RemoteDesktopHub = lazyPart(
   () => import('@renderer/features/remote-desktop/remote-desktop-hub'),
 )
@@ -82,6 +83,8 @@ function mainResetKey(main: MainView): string {
       return 'remote-desktop-hub'
     case 'remote-desktop':
       return `remote-desktop:${main.hostId ?? 'self'}`
+    case 'plugin-page':
+      return `plugin-page:${main.hostId ?? ''}/${main.pluginId}/${main.viewId}`
     default:
       return main.kind
   }
@@ -391,6 +394,20 @@ function MainAreaContent() {
             key={main.hostId ?? 'self'}
             hostId={main.hostId}
             hostName={main.hostName}
+          />
+        </PartBoundary>
+      </PageSheet>
+    )
+  }
+  if (main.kind === 'plugin-page') {
+    return (
+      <PageSheet>
+        <PartBoundary>
+          <PluginPage
+            hostId={main.hostId}
+            pluginId={main.pluginId}
+            viewId={main.viewId}
+            params={main.params}
           />
         </PartBoundary>
       </PageSheet>

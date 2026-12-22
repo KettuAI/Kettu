@@ -257,12 +257,17 @@ export function themeCss(theme: Theme | null): string {
 
 /**
  * Whether the areas the built-in theme draws in values of its own must follow the theme's tokens.
- * The built-in theme with only CSS, fonts, backgrounds or inline code colors on top has no palette
- * to follow, so those areas keep their values.
+ * Without a color of its own, such as one that only draws components, a theme has no palette to
+ * follow, so those areas keep their values. An installed theme with a `theme.css` may set the
+ * tokens there, which they then follow; CSS on top of the built-in theme leaves them.
  */
-export function themeReplacesPalette(themeId: string | null, theme: Theme | null): boolean {
+export function themeReplacesPalette(
+  themeId: string | null,
+  theme: Theme | null,
+  hasCss = false,
+): boolean {
   if (!theme) return false
-  if (themeId !== BUILTIN_THEME_ID) return true
+  if (themeId !== BUILTIN_THEME_ID && hasCss) return true
   const inlineCode: readonly string[] = INLINE_CODE_COLOR_TOKENS
   return THEME_MODES.some((mode) =>
     Object.keys(themeVariant(theme, mode)?.colors ?? {}).some(

@@ -15,10 +15,16 @@ import {
   type PluginHostToAgent,
 } from '@shared/plugin-host'
 import { PLUGIN_EVENT_PERMISSIONS } from '@shared/plugin-events'
+import type { PluginViewDecl } from '@shared/plugin-views'
 import { PLUGIN_PERMISSIONS } from '@shared/plugins'
 import { PLUGIN_SYNC_LIMITS, pluginSyncBackendId, syncBackendTrigger } from '@shared/plugin-sync'
 import type { PortChannel } from '@shared/port-channel'
 import { loadEngine, type Engine } from '../../plugin-host/engine'
+import { createPluginDomains, type PluginHostParts } from '../host/plugin-domains'
+import { PluginInterface } from '../host/plugin-interface'
+import { uiDomain } from './domains/ui'
+import { ViewRefreshes } from './view-refreshes'
+import { PluginViews } from './views'
 import { readPackage, readPackageFolder } from '../plugins/package'
 import { createPluginService, type PluginService } from '../../plugin-host/start'
 import type { PluginApiCall } from './call'
@@ -32,6 +38,7 @@ import {
   createCustomHttpTransport,
   type HttpTransport,
 } from './network'
+import { PluginSessionInfos } from './session-info'
 import { PluginStorage } from './storage'
 import { PluginSyncBackendDispatcher } from './sync-backend'
 import { PluginWebSockets } from './ws'
@@ -620,8 +627,14 @@ function apiDeps() {
   const sessions = {
     list: vi.fn(() => []),
     turns: vi.fn(async () => ({ turns: [], total: 0 })),
-    info: vi.fn(() => null),
-    summary: vi.fn(),
+    get: vi.fn(() => null),
+    infos: new PluginSessionInfos({
+      refs: {
+        of: async (folders) => folders.map(() => ({ projectKey: null, projectName: null })),
+      },
+      mode: () => null,
+    }),
+    projectFolders: vi.fn(async () => []),
     startedBy: vi.fn(() => []),
     agents: vi.fn(() => []),
     defaultAgent: vi.fn(() => null),
@@ -860,7 +873,18 @@ describe('the sample plugin and the published types', () => {
       'requests.check',
       'network:hooks.example.com',
     ])
-    expect(pkg.contents.events).toEqual(['session.beforeSend', 'session.permissionRequested'])
+    expect(pkg.contents.events).toEqual([
+      'session.beforeSend',
+      'session.permissionRequested',
+      'session.needsUser',
+    ])
+    expect(pkg.contents.slots).toMatchObject([
+      { slot: 'sidebar.page', id: 'digest', view: 'digest', icon: { viewBox: '0 0 24 24' } },
+      { slot: 'message.action', id: 'count-words', icon: 'chart' },
+      { slot: 'artifact.action', id: 'post-artifact' },
+      { slot: 'browser.action', id: 'post-page' },
+    ])
+    expect(pkg.contents.warnings).toEqual([])
     expect(pkg.contents.mentions).toMatchObject([{ id: 'states' }])
     expect(pkg.contents.links).toMatchObject([
       { id: 'state', patterns: ['https://hooks.example.com/digest/{state}'] },
@@ -876,7 +900,13 @@ describe('the sample plugin and the published types', () => {
       { id: 'b', status: 'running', origin: 'user', archivedAt: null },
       { id: 'c', status: 'ready', origin: 'user', archivedAt: null },
     ] as never)
-    const { client, add } = setup(createPluginApi(deps))
+    const changed = vi.fn()
+    const parts = {
+      plugins: { views: () => [{ id: 'digest' }] },
+      pluginViews: { refreshes: { changed } },
+    }
+    const domains = uiDomain(() => parts as never).calls
+    const { client, add } = setup(createPluginApi({ ...deps, domains }))
     add('sample', source, ['command:run'], ['sessions.summary', 'network:hooks.example.com'])
     await client.activate('sample', 'command:run')
     expect(await client.call('sample', 'digest', [])).toEqual({ running: 2, ready: 1 })
@@ -885,6 +915,7 @@ describe('the sample plugin and the published types', () => {
     const sent = transport.mock.calls[0]![0]
     expect(sent.url.href).toBe('https://hooks.example.com/digest')
     expect(sent).toMatchObject({ method: 'POST', body: '{"running":2,"ready":1}' })
+    expect(changed).toHaveBeenCalledWith('sample', 'digest', undefined)
 
     add('narrow', source, ['command:run'], ['sessions.summary'])
     await client.activate('narrow', 'command:run')
@@ -964,13 +995,173 @@ describe('the sample plugin and the published types', () => {
     ])
   })
 
+  it('answers a click on its entry with only what was clicked, and may then take the user on', async () => {
+    const pkg = readPackage(await readPackageFolder(path.join(folder, 'sample')), '0.0.0')
+    const own = await readFile(path.join(folder, 'sample/sh.kettu/main.js'), 'utf8')
+    const source = `${own}
+      const told = []
+      exports.told = () => told
+      exports.jump = () => kettu.call('ui.focusSession', 's1').then(() => 'went', (e) => e.message)
+      kettu.on('slot.run', async (asked) => {
+        told.push(asked)
+        await kettu.call('ui.setBadge', 'digest', told.length)
+        if (asked.text === 'go') await kettu.call('ui.focusSession', 's1')
+      })`
+    const sent: { ports: readonly string[]; event: unknown }[] = []
+    const broadcast = vi.fn()
+    const session = { id: 's1', title: 'Plan', projectPath: '/work', status: 'ready' }
+    const parts = {
+      hub: {
+        isUserPort: (id: string) => id === 'window',
+        interactivePorts: () => ['window', 'phone'],
+        send: (ports: readonly string[], event: unknown) => sent.push({ ports, event }),
+        broadcast,
+      },
+      plugins: {
+        titleOf: () => 'Digest',
+        slots: () => pkg.contents.slots,
+        views: () => pkg.contents.views,
+        permissionsOf: () => [],
+      },
+      artifacts: { get: async () => null },
+      sessions: { pluginSessions: { get: (id: string) => (id === 's1' ? session : null) } },
+      settings: { locale: 'en' },
+      log: () => {},
+    } as unknown as PluginHostParts
+    const hold: { ui?: PluginInterface } = {}
+    const { deps } = apiDeps()
+    const domains = createPluginDomains(() => ({
+      ...parts,
+      userActions: hold.ui!.userActions,
+      badges: hold.ui!.badges,
+    }))
+    const { client, add } = setup(createPluginApi({ ...deps, domains: domains.calls }))
+    hold.ui = new PluginInterface(
+      () => parts,
+      new PluginViews({
+        client,
+        views: () => pkg.contents.views,
+        actions: () => [],
+        locale: () => 'en',
+        log: () => {},
+        note: () => {},
+        context: async () => null,
+        images: {} as never,
+        refreshes: {} as never,
+      }),
+    )
+    add('sample', source, ['slot:count-words', 'slot:post-page'], [])
+    const click = (text: string, port = 'window') =>
+      hold.ui!.run(
+        {
+          pluginId: 'sample',
+          entryId: 'count-words',
+          subject: { kind: 'text', text },
+          sessionId: 's1',
+        },
+        port,
+      )
+
+    expect(await click('three plain words')).toEqual({ ok: true, notice: '3 words' })
+    expect(await client.call('sample', 'told', [])).toEqual([
+      { slot: 'message.action', id: 'count-words', locale: 'en', text: 'three plain words' },
+    ])
+    expect(broadcast).toHaveBeenCalledWith({
+      type: 'plugins.badges',
+      badges: { sample: { digest: 1 } },
+    })
+    expect(sent).toEqual([])
+
+    await click('go')
+    expect(sent).toEqual([
+      {
+        ports: ['window'],
+        event: {
+          type: 'plugins.ui',
+          pluginId: 'sample',
+          title: 'Digest',
+          request: { kind: 'session', sessionId: 's1' },
+        },
+      },
+    ])
+    // That click is used up, and one a program sent never counts.
+    expect(await client.call('sample', 'jump', [])).toContain('answer to a user')
+    await click('one', 'program')
+    expect(await client.call('sample', 'jump', [])).toContain('answer to a user')
+    await click('one')
+    expect(await client.call('sample', 'jump', [])).toBe('went')
+    expect(sent).toHaveLength(2)
+  })
+
+  it('gives a page of blocks and has it read again once it changed, through the hooks', async () => {
+    const source = await readFile(path.join(folder, 'sample/sh.kettu/main.js'), 'utf8')
+    const manifest = JSON.parse(
+      await readFile(path.join(folder, 'sample/plugin.json'), 'utf8'),
+    ) as {
+      extensions: { 'sh.kettu': { views: PluginViewDecl[] } }
+    }
+    const decls = manifest.extensions['sh.kettu'].views
+    const { deps, sessions } = apiDeps()
+    sessions.list.mockReturnValue([
+      { id: 'a', status: 'running', origin: 'user', archivedAt: null },
+    ] as never)
+    const send = vi.fn()
+    const refreshes = new ViewRefreshes({ open: () => true, send })
+    const parts = { plugins: { views: () => decls }, pluginViews: { refreshes } }
+    const domains = uiDomain(() => parts as never).calls
+    const { client, add } = setup(createPluginApi({ ...deps, domains }))
+    add('sample', source, ['view:digest'], ['sessions.summary', 'network:hooks.example.com'])
+    const note = vi.fn()
+    const views = new PluginViews({
+      client,
+      views: () => decls,
+      actions: () => [],
+      locale: () => 'en',
+      log: () => {},
+      note,
+      context: async () => null,
+      images: { fill: async () => {} } as never,
+      refreshes,
+    })
+    const window = { portId: 'window', drawsPages: true }
+    const read = () => views.data('sample', 'digest', {}, {}, window)
+    expect(await read()).toMatchObject({
+      ok: true,
+      view: {
+        kind: 'page',
+        blocks: [
+          { type: 'stats', items: [{ value: 1 }, { value: 'Never' }] },
+          { type: 'table', rows: [{ id: 'running', cells: { state: 'running', count: 1 } }] },
+          { type: 'buttons' },
+        ],
+      },
+    })
+    expect(note).not.toHaveBeenCalled()
+
+    expect(await views.act('sample', 'digest', {}, { action: 'post' })).toEqual({
+      ok: true,
+      notice: 'Posted, the webhook answered 200',
+    })
+    expect(send).toHaveBeenCalledWith(['window'], {
+      type: 'plugins.viewChanged',
+      pluginId: 'sample',
+      views: [{ view: 'digest' }],
+    })
+    expect(JSON.stringify(await read())).toContain('"label":"Last posted","value":17')
+    refreshes.dispose()
+  })
+
   it('lists the calls and events the host answers, no more and no fewer', async () => {
     const types = await readFile(path.join(folder, 'index.d.ts'), 'utf8')
     const names = (block: string): string[] => {
       const body = types.split(`export interface ${block} {`)[1]!.split('\n}\n')[0]!
       return [...body.matchAll(/^ {2}'([A-Za-z0-9.]+)': /gm)].map((match) => match[1]!)
     }
-    expect(names('KettuCalls').sort()).toEqual(Object.keys(createPluginApi(apiDeps().deps)).sort())
+    const domains = createPluginDomains(() => {
+      throw new Error('No call runs here')
+    }).calls
+    const api = createPluginApi({ ...apiDeps().deps, domains })
+    expect(names('KettuCalls').sort()).toEqual(Object.keys(api).sort())
     expect(names('KettuEvents').sort()).toEqual(Object.keys(PLUGIN_EVENT_PERMISSIONS).sort())
   })
 })

@@ -2,6 +2,7 @@
 
 import { useMemo, useState, type ReactNode } from 'react'
 import { Tooltip, TooltipContent } from '@renderer/components/ui/tooltip'
+import './chart-tip.css'
 
 /**
  * The app's tooltip over a point of a chart, a rectangle in the window's coordinates; it keeps the

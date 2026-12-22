@@ -83,6 +83,11 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
   }
   const running = isWorkingSessionStatus(summary.status)
   const awaitingPermission = summary.status === 'awaiting_permission'
+  // A webhook's work asks here, in its own session, so no chat has the card to go to.
+  const asksInChat =
+    awaitingPermission &&
+    botId !== null &&
+    (request?.source.kind !== 'webhook' || request.escalatedSessionId !== null)
   const projectName = summary.scratch ? null : basename(summary.projectPath)
   const executionLevel = botWorkExecutionLevel(summary.agentId, request, session?.config)
 
@@ -125,7 +130,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
 
     const avatarWidth = outerWidth('avatar')
     const attnWidth = awaitingPermission ? outerWidth('attn') : 0
-    const approvalWidth = awaitingPermission && botId ? outerWidth('approval') : 0
+    const approvalWidth = asksInChat ? outerWidth('approval') : 0
     const stopWidth = running ? outerWidth('stop') : 0
     const fullBadgeWidth = fullLevelLabel ? outerWidth('badge-full') : 0
     const shortBadgeWidth = levelName ? outerWidth('badge-short') : 0
@@ -140,7 +145,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
       leadingWidth: avatarWidth + attnWidth,
       leadingCount: 1 + (awaitingPermission ? 1 : 0),
       primaryActionsWidth: approvalWidth + stopWidth,
-      primaryActionsCount: (awaitingPermission && botId ? 1 : 0) + (running ? 1 : 0),
+      primaryActionsCount: (asksInChat ? 1 : 0) + (running ? 1 : 0),
       fullBadgeWidth,
       shortBadgeWidth,
       secondaryActionsWidth: showInProjectWidth + tellBotWidth + copyWidth,
@@ -148,7 +153,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
       moreButtonWidth,
     })
     setMode((prev) => (prev === next ? prev : next))
-  }, [awaitingPermission, botId, canShowInProject, fullLevelLabel, levelName, running])
+  }, [asksInChat, awaitingPermission, botId, canShowInProject, fullLevelLabel, levelName, running])
 
   useLayoutEffect(() => {
     measure()
@@ -274,7 +279,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
               {levelName}
             </span>
           )}
-          {awaitingPermission && botId && (
+          {asksInChat && (
             <span
               data-measure="approval"
               className={buttonVariants({ variant: 'default', size: 'dialog' })}
@@ -378,7 +383,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
             </TooltipContent>
           </Tooltip>
         )}
-        {awaitingPermission && botId && (
+        {asksInChat && (
           <Button variant="default" size="dialog" onClick={reviewApproval}>
             {t('work.goToApproval')}
           </Button>

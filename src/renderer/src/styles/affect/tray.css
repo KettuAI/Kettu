@@ -118,10 +118,12 @@
   flex-shrink: 0;
 }
 .kettu-tray--fold .kettu-tray-link--host:not([data-remote]),
+[data-kc='composer.foot'] .kettu-tray-link--host:not([data-remote]),
 .kettu-tray--fold[data-fold-3] .kettu-tray-link--host {
   padding-inline: 6px;
 }
 .kettu-tray--fold .kettu-tray-link--host:not([data-remote]) > .kettu-tray-link__text,
+[data-kc='composer.foot'] .kettu-tray-link--host:not([data-remote]) > .kettu-tray-link__text,
 .kettu-tray--fold[data-fold-3] .kettu-tray-link--host > .kettu-tray-link__text,
 .kettu-tray--fold[data-fold-6] .kettu-tray-link--project > .kettu-tray-link__text {
   position: absolute;

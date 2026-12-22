@@ -1,0 +1,22 @@
+<div class="head">
+  <k-part name="ring" size="16" />
+  <b>{title}</b>
+  <span k-if="progress">{progress}</span>
+</div>
+<ol>
+  <k-each of="steps" as="step">
+    <li data-state="{step.state}" data-current="{step.current}">
+      <i></i>
+      <span class="name">{step.name}</span>
+      <span class="word" k-if="step.word">{step.word}</span>
+    </li>
+  </k-each>
+</ol>
+<dl>
+  <k-each of="facts" as="fact">
+    <div>
+      <dt>{fact.label}</dt>
+      <dd data-code="{fact.id == 'branch'}">{fact.value}</dd>
+    </div>
+  </k-each>
+</dl>

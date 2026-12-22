@@ -1,0 +1,13 @@
+<div class="top" data-place="{place}">
+  <k-part name="grip" class="grip" />
+  <button class="head" k-action="toggle">
+    <span class="title">{title}</span>
+    <k-icon name="ArrowRight01" size="12" class="caret" />
+    <span class="summary" aria-hidden="{open}">
+      <i class="dot" k-if="tone" data-tone="{tone}"></i>
+      <k-part name="summary" class="words" />
+    </span>
+  </button>
+  <k-part name="buttons" />
+</div>
+<k-part name="body" class="body" />

@@ -1,0 +1,34 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "example-chat",
+  "version": "1.0.0",
+  "description": "Talks to Kettu Bots from a made-up chat service: one session per topic, and two roles.",
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": ["bots.bridge", "network:chat.example.com"],
+      "botChannels": [
+        {
+          "id": "example-chat",
+          "title": { "en": "Example Chat" },
+          "capabilities": { "direct": true, "group": true },
+          "connection": {
+            "ownerIdentity": "platform",
+            "fields": [{ "key": "token", "type": "secret", "title": "Bot token", "required": true }]
+          },
+          "roles": [
+            { "id": "member", "title": { "en": "Team members" }, "default": "ask" },
+            {
+              "id": "guest",
+              "title": { "en": "Guests" },
+              "default": "ignore",
+              "choices": ["ignore", "ask"]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

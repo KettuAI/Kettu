@@ -38,9 +38,11 @@ import {
   type PluginPlan,
   type PluginSource,
 } from '@shared/plugins'
+import { PLUGIN_SLOT_IDS } from '@shared/plugin-slots'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
+import { pluginIcon } from '@renderer/features/slots/plugin-icon'
 import { MEMORY_GLYPH } from '@renderer/features/session/entries/tool-call-model'
 import { SetButton } from '@renderer/features/settings/controls'
 import { formatMemoryLayerNames } from '@renderer/features/settings/memory-providers'
@@ -68,6 +70,7 @@ import {
 } from './plugin-actions'
 import { useMarketplaceScopeInfo } from './multi-host'
 import { landOnPlugin } from './plugin-landing'
+import { RecallWarning } from './plugin-recall'
 import { pluginReady } from './ready'
 import {
   ITEM_ICON,
@@ -334,6 +337,19 @@ function AddsLines({ contents }: { contents: PluginContents }) {
         icon={Search01Icon}
         title={t('plugin.holds.actions', { count: actions.length })}
         note={`${names(actions.map((action) => ({ name: languageText(action.title, locale) })))} · ${t('plugin.holds.actionsNote')}`}
+      />,
+    )
+  }
+  for (const slot of PLUGIN_SLOT_IDS) {
+    const entries = (contents.slots ?? []).filter((entry) => entry.slot === slot)
+    if (entries.length === 0) continue
+    const locale = currentLocale()
+    lines.push(
+      <Line
+        key={`slot:${slot}`}
+        icon={pluginIcon(entries[0]!.icon)}
+        title={t(`plugin.holds.slot.${slot}`, { count: entries.length })}
+        note={`${names(entries.map((entry) => ({ name: languageText(entry.title, locale) })))} · ${t(`plugin.holds.slotNote.${slot}`)}`}
       />,
     )
   }
@@ -618,6 +634,7 @@ export function PluginConsent({
               </div>
             </div>
           )}
+          {plan.recall && <RecallWarning recall={plan.recall} />}
           <AddsLines contents={contents} />
           {plan.skipped?.map((skill) => (
             <p key={skill.name} className="k-plug-quiet" data-selectable="">
@@ -689,12 +706,16 @@ export function PluginConsent({
             </SetButton>
             <SetButton
               size="md"
-              variant="primary"
+              variant={plan.recall ? 'destructive' : 'primary'}
               loading={busy}
               disabled={plan.blocked !== null}
               onClick={() => void install()}
             >
-              {queued ? t('get.queue.installNext') : t('get.verb.install')}
+              {plan.recall
+                ? t('recall.installAnyway')
+                : queued
+                  ? t('get.queue.installNext')
+                  : t('get.verb.install')}
             </SetButton>
           </div>
         </div>

@@ -4,6 +4,8 @@ import { createContext, useCallback, useContext, useMemo, useState } from 'react
 import { Tooltip as TooltipPrimitive } from '@base-ui/react/tooltip'
 import { useProtectedContainer } from '@renderer/components/ui/protected-surface'
 import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
+import { ThemedPopup } from '@renderer/components/ui/themed-popup'
+import { useThemedSurface } from '@renderer/components/ui/themed-surface'
 import { cn } from 'cn'
 import { hasCaptionButtons, TITLE_ROW } from '@renderer/lib/platform'
 import { useOverlayRoot } from '@renderer/stores/overlays'
@@ -103,6 +105,10 @@ function TooltipContent(props: TooltipContentProps) {
   )
 }
 
+/** Where the arrow sits on each side, and which of its edges show there. */
+const ARROW_SIDE =
+  'data-[side=bottom]:-top-[4.5px] data-[side=bottom]:rounded-tl-[2px] data-[side=bottom]:border-t data-[side=bottom]:border-l data-[side=inline-end]:top-1/2! data-[side=inline-end]:-left-[4.5px] data-[side=inline-end]:-translate-y-1/2 data-[side=inline-end]:rounded-bl-[2px] data-[side=inline-end]:border-b data-[side=inline-end]:border-l data-[side=inline-start]:top-1/2! data-[side=inline-start]:-right-[4.5px] data-[side=inline-start]:-translate-y-1/2 data-[side=inline-start]:rounded-tr-[2px] data-[side=inline-start]:border-t data-[side=inline-start]:border-r data-[side=left]:top-1/2! data-[side=left]:-right-[4.5px] data-[side=left]:-translate-y-1/2 data-[side=left]:rounded-tr-[2px] data-[side=left]:border-t data-[side=left]:border-r data-[side=right]:top-1/2! data-[side=right]:-left-[4.5px] data-[side=right]:-translate-y-1/2 data-[side=right]:rounded-bl-[2px] data-[side=right]:border-b data-[side=right]:border-l data-[side=top]:-bottom-[4.5px] data-[side=top]:rounded-br-[2px] data-[side=top]:border-r data-[side=top]:border-b'
+
 function TooltipContentPortal({
   className,
   side = 'top',
@@ -116,6 +122,30 @@ function TooltipContentPortal({
   ...props
 }: TooltipContentProps & { disableAnchorTracking?: boolean }) {
   const protectedContainer = useProtectedContainer()
+  const themed = useThemedSurface('tooltip.frame')
+  const own = (
+    <TooltipPrimitive.Popup
+      data-slot="tooltip-content"
+      data-kettu-slot="tooltip"
+      data-overlay-layer=""
+      className={cn(
+        'z-50 inline-flex w-fit max-w-[calc(20rem*var(--ui-scale))] origin-(--transform-origin) items-center gap-1.5 rounded-tile border border-tooltip-border bg-tooltip-bg px-2 py-1.25 text-caption text-tooltip-fg shadow-sm data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=delayed-open]:animate-in data-[state=delayed-open]:fade-in-0 data-[state=delayed-open]:zoom-in-95 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+        className,
+      )}
+      {...props}
+    >
+      {children}
+      {/* 旋转菱形中心对齐浮层 1px 描边中线，仅绘制外露两条边与尖端圆角，避免暗色下内伸毛刺 */}
+      {arrow && (
+        <TooltipPrimitive.Arrow
+          className={cn(
+            'z-50 size-2 rotate-45 border-tooltip-border bg-tooltip-bg fill-tooltip-bg',
+            ARROW_SIDE,
+          )}
+        />
+      )}
+    </TooltipPrimitive.Popup>
+  )
   return (
     <TooltipPrimitive.Portal container={protectedContainer ?? undefined}>
       <HostPopoverTopLayer>
@@ -130,22 +160,38 @@ function TooltipContentPortal({
           collisionPadding={hasCaptionButtons ? CLEAR_OF_ROW : undefined}
           className="isolate z-(--layer-menu)"
         >
-          <TooltipPrimitive.Popup
-            data-slot="tooltip-content"
-            data-kettu-slot="tooltip"
-            data-overlay-layer=""
-            className={cn(
-              'z-50 inline-flex w-fit max-w-[calc(20rem*var(--ui-scale))] origin-(--transform-origin) items-center gap-1.5 rounded-tile border border-tooltip-border bg-tooltip-bg px-2 py-1.25 text-caption text-tooltip-fg shadow-sm data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=delayed-open]:animate-in data-[state=delayed-open]:fade-in-0 data-[state=delayed-open]:zoom-in-95 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
-              className,
-            )}
-            {...props}
-          >
-            {children}
-            {/* 旋转菱形中心对齐浮层 1px 描边中线，仅绘制外露两条边与尖端圆角，避免暗色下内伸毛刺 */}
-            {arrow && (
-              <TooltipPrimitive.Arrow className="z-50 size-2 rotate-45 border-tooltip-border bg-tooltip-bg fill-tooltip-bg data-[side=bottom]:-top-[4.5px] data-[side=bottom]:rounded-tl-[2px] data-[side=bottom]:border-t data-[side=bottom]:border-l data-[side=inline-end]:top-1/2! data-[side=inline-end]:-left-[4.5px] data-[side=inline-end]:-translate-y-1/2 data-[side=inline-end]:rounded-bl-[2px] data-[side=inline-end]:border-b data-[side=inline-end]:border-l data-[side=inline-start]:top-1/2! data-[side=inline-start]:-right-[4.5px] data-[side=inline-start]:-translate-y-1/2 data-[side=inline-start]:rounded-tr-[2px] data-[side=inline-start]:border-t data-[side=inline-start]:border-r data-[side=left]:top-1/2! data-[side=left]:-right-[4.5px] data-[side=left]:-translate-y-1/2 data-[side=left]:rounded-tr-[2px] data-[side=left]:border-t data-[side=left]:border-r data-[side=right]:top-1/2! data-[side=right]:-left-[4.5px] data-[side=right]:-translate-y-1/2 data-[side=right]:rounded-bl-[2px] data-[side=right]:border-b data-[side=right]:border-l data-[side=top]:-bottom-[4.5px] data-[side=top]:rounded-br-[2px] data-[side=top]:border-r data-[side=top]:border-b" />
-            )}
-          </TooltipPrimitive.Popup>
+          {themed ? (
+            <ThemedPopup
+              of={themed}
+              popup={
+                <TooltipPrimitive.Popup
+                  data-slot="tooltip-content"
+                  data-kettu-slot="tooltip"
+                  data-overlay-layer=""
+                  {...props}
+                />
+              }
+              className={cn(
+                'inline-flex w-fit max-w-[calc(20rem*var(--ui-scale))] items-center gap-1.5 px-2 py-1.25',
+                className,
+              )}
+              arrow={
+                arrow && (
+                  <TooltipPrimitive.Arrow
+                    className={cn(
+                      'z-50 size-2 rotate-45 border-[var(--k-arrow-line,var(--tooltip-border))] bg-[var(--k-arrow,var(--tooltip-bg))]',
+                      ARROW_SIDE,
+                    )}
+                  />
+                )
+              }
+              fallback={own}
+            >
+              {children}
+            </ThemedPopup>
+          ) : (
+            own
+          )}
         </TooltipPrimitive.Positioner>
       </HostPopoverTopLayer>
     </TooltipPrimitive.Portal>

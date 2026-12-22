@@ -16,7 +16,7 @@ import {
 } from '@renderer/components/affect/agent-trail'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
-import { StepRing } from '@renderer/components/ui/ring'
+import { StepRing, type RingStep } from '@renderer/components/ui/ring'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { useNoHover } from '@renderer/hooks/use-no-hover'
 import { shortDuration } from '@renderer/lib/format'
@@ -31,6 +31,7 @@ import {
 } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openSession } from '@renderer/stores/view'
+import { useHeaderChip, type HeaderChip } from './header-chip'
 import { stepTime } from './plan-times'
 import { familyMemberStatus, type FamilyMemberStatus } from './session-family-model'
 import {
@@ -253,6 +254,7 @@ function Chip({
   tone: Tone
 }) {
   const { t } = useTranslation('session')
+  const draw = useHeaderChip()
   const reduceMotion = useReducedMotion()
   const noHover = useNoHover()
   const phone = usePhoneWindow()
@@ -273,9 +275,13 @@ function Chip({
     ? t('planChip.label', { step, total, content: text })
     : t('planChip.labelDone', { total })
 
+  const count = t('planChip.count', { step: done, total })
+  const look: HeaderChip = { id: 'plan', label, tone, text: text ?? undefined, count }
+  const ring = <PlanRing items={items} />
+
   const triggerBody = (
     <>
-      <PlanRing items={items} />
+      {ring}
       {text && (
         // The step's text hides once the bar enters compact tiers, leaving the ring and count.
         <span className="ks-chip__text ks-plan-chip__text">
@@ -294,7 +300,7 @@ function Chip({
         </span>
       )}
       <span aria-hidden className="ks-chip__dim ks-plan-chip__count tabular">
-        {t('planChip.count', { step: done, total })}
+        {count}
       </span>
     </>
   )
@@ -316,7 +322,7 @@ function Chip({
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
           aria-label={label}
-          render={<button type="button" />}
+          render={draw(<button type="button" />, look, ring)}
           className="ks-chip ks-plan-chip"
           data-tone={tone}
         >
@@ -341,14 +347,16 @@ function Chip({
         delay={200}
         closeDelay={200}
         aria-label={label}
-        render={
+        render={draw(
           <button
             type="button"
             onClick={() => {
               if (!open) setOpen(true)
             }}
-          />
-        }
+          />,
+          look,
+          ring,
+        )}
         className="ks-chip ks-plan-chip"
         data-tone={tone}
       >
@@ -510,13 +518,16 @@ export function PlanPopoverBody({
   )
 }
 
-const PLAN_STROKE: Record<PlanItem['status'], string> = {
-  completed: 'stroke-(--thread-trail)',
-  in_progress: 'stroke-[color-mix(in_srgb,var(--thread-trail)_45%,transparent)]',
-  pending: 'stroke-(--shell-line-strong)',
+const PLAN_STEP: Record<PlanItem['status'], RingStep> = {
+  completed: { state: 'done', look: 'stroke-(--thread-trail)' },
+  in_progress: {
+    state: 'running',
+    look: 'stroke-[color-mix(in_srgb,var(--thread-trail)_45%,transparent)]',
+  },
+  pending: { state: 'waiting', look: 'stroke-(--shell-line-strong)' },
 }
 
 /** A plan's steps as a ring, a piece for each. */
 export function PlanRing({ items }: { items: PlanItem[] }) {
-  return <StepRing steps={items.map((item) => PLAN_STROKE[item.status])} />
+  return <StepRing steps={items.map((item) => PLAN_STEP[item.status])} />
 }

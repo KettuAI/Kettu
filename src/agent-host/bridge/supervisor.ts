@@ -386,6 +386,13 @@ export class ProtocolBridgeSupervisor {
     }
   }
 
+  /** Ends the sidecar when its binary must not run any more; the next use asks for it again. */
+  async halt(): Promise<void> {
+    this.clearIdleTimer()
+    this.clearRestartTimer()
+    await this.stopProcess()
+  }
+
   /** Gracefully stops the sidecar and clears all timers and leases. */
   async stop(): Promise<void> {
     this.disposed = true

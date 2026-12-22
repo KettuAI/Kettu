@@ -83,6 +83,7 @@ import {
   type BotChannelsConfig,
   type BotGrantHold,
   type BotGrantLevel,
+  type BotWorkOrigin,
   type BotWebhook,
   type BotHandoffView,
   type BotMemoryProposal,
@@ -251,8 +252,8 @@ export interface BotHandoffRecord {
   title: string
   /** Every Bot the work passed through, `botId` last; none may be handed it again. */
   chain: string[]
-  /** Who the work began with: the user in person or the user's own Routine. */
-  origin: 'owner' | 'routine'
+  /** Who the work began with: the user in person, the user's own Routine, or someone outside. */
+  origin: BotWorkOrigin
   /**
    * The work request the hand-off runs as, in a session of its own, when an agent handed it over
    * through the tools; absent when the Bot's main chat answers it, as for the user's `@handle`.
@@ -1525,10 +1526,13 @@ function parseRequest(raw: unknown): BotRequest | null {
       : {}),
     ...(o.handedOff === true ? { handedOff: true as const } : {}),
     ...(o.fromChannel === true ? { fromChannel: true as const } : {}),
+    ...(o.askedByOthers === true ? { askedByOthers: true as const } : {}),
     ...(Array.isArray(o.handoffChain) && o.handoffChain.length > 0
       ? { handoffChain: parseChain(o.handoffChain, null, o.botId) }
       : {}),
-    ...(o.handoffOrigin === 'routine' ? { handoffOrigin: 'routine' as const } : {}),
+    ...(o.handoffOrigin === 'routine' || o.handoffOrigin === 'outside'
+      ? { handoffOrigin: o.handoffOrigin }
+      : {}),
     agentId: o.agentId,
     model: typeof o.model === 'string' ? o.model : null,
     ...(typeof o.effort === 'string' && o.effort.length > 0 ? { effort: o.effort } : {}),
@@ -1774,7 +1778,7 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
     fromBotId,
     title: botHandoffTitle(typeof o.title === 'string' ? o.title : null, prompt),
     chain: parseChain(o.chain, fromBotId, o.botId),
-    origin: o.origin === 'routine' ? 'routine' : 'owner',
+    origin: o.origin === 'routine' || o.origin === 'outside' ? o.origin : 'owner',
     ...(typeof o.requestId === 'string' && o.requestId.length > 0
       ? { requestId: o.requestId }
       : {}),

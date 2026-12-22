@@ -124,6 +124,7 @@
       "task": "需求",
       "marketplace": "市场",
       "marketplaceItem": "市场 › {{item}}",
+      "pluginPage": "插件页面",
       "settings": "设置 › {{section}}",
       "settingsItem": "设置 › {{section}} › {{item}}",
       "botSettings": "{{name}} › 设置 › {{page}}"

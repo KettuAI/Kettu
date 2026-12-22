@@ -13,8 +13,10 @@ import {
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { SUBAGENT_ICON } from '@renderer/features/session/subagent/icon'
+import { pluginPlace } from '@renderer/features/slots/place'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { useBotsStore } from '@renderer/stores/bots'
+import { usePluginSurfacesStore } from '@renderer/stores/plugin-surfaces'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import type { HistoryPlace } from '@renderer/stores/view'
@@ -53,6 +55,11 @@ function TaskMark({ taskId }: { taskId: string }) {
   return task ? <TaskRing task={task} size={15} /> : <Glyph icon={FlowIcon} size={15} />
 }
 
+function PluginMark({ place }: { place: Extract<HistoryPlace, { kind: 'plugin-page' }> }) {
+  const byHost = usePluginSurfacesStore((s) => s.byHost)
+  return <Glyph icon={pluginPlace({ byHost }, place, '').icon} size={15} />
+}
+
 function PageIcon({ place }: { place: HistoryPlace }) {
   switch (place.kind) {
     case 'settings':
@@ -79,6 +86,8 @@ function PageIcon({ place }: { place: HistoryPlace }) {
     case 'remote-desktop-hub':
     case 'remote-desktop':
       return <Glyph icon={ComputerIcon} size={15} />
+    case 'plugin-page':
+      return <PluginMark place={place} />
     default:
       return <Glyph icon={PencilEdit02Icon} size={15} />
   }

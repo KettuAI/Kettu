@@ -284,7 +284,11 @@ export function MemoryDefaultProviderRow({
     <div className="ui-sg-row">
       <span className="ui-sg-label">
         <b>{t('memory.providers.default.label')}</b>
-        <small>{t('memory.providers.default.hint')}</small>
+        <small>
+          {selectedPlugin
+            ? t('memory.providers.default.receives', { name: selectedPlugin.name })
+            : t('memory.providers.default.hint')}
+        </small>
       </span>
       <span className="ui-sg-control">
         <ControlError error={error} />

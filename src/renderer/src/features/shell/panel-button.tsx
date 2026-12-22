@@ -1,9 +1,11 @@
 import type { ComponentProps, ReactNode } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
+import { ThemedEmpty } from '@renderer/components/ui/empty'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { RingSpinner } from '@renderer/components/ui/spinner'
 import { FILL, Turning } from '@renderer/components/ui/turning'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { useUiPart } from '@renderer/components/ui/ui-part'
 import { cn } from '@renderer/lib/utils'
 
 /** A hugeicons glyph at the shell's stroke. */
@@ -153,13 +155,26 @@ export function PaneEmpty({
   className?: string
   children?: ReactNode
 }) {
-  return (
+  const themed = useUiPart('ui.empty')
+  const drawn = (
     <div data-kettu-slot="empty" className={cn('kp-empty', className)}>
       {icon && <span className="kp-empty__icon">{icon}</span>}
       <b>{title}</b>
       {text && <p>{text}</p>}
       {children}
     </div>
+  )
+  if (!themed) return drawn
+  return (
+    <ThemedEmpty
+      of={themed}
+      icon={icon}
+      title={title}
+      text={text}
+      actions={children}
+      className={className}
+      fallback={drawn}
+    />
   )
 }
 

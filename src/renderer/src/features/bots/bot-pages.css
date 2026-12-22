@@ -293,7 +293,7 @@
   box-shadow: inset 0 var(--hairline) 0 var(--line);
 }
 
-.kbn-avatar-pop.ui-as-popover {
+.kbn-avatar-pop:is(.ui-as-popover, .k-anchored) {
   width: 420px;
   max-width: calc(100vw - 32px);
   padding: 0;
@@ -397,7 +397,7 @@
 }
 
 /* The add popover, opening upward from the add row, its left edge on the card's */
-.kbg-pop.ui-as-popover {
+.kbg-pop:is(.ui-as-popover, .k-anchored) {
   width: calc(400px * var(--ui-scale));
   max-width: calc(100vw - 32px);
   padding: 0;
@@ -1178,7 +1178,7 @@
 }
 
 /* The channel menu, under the add row */
-.kbc-pop.ui-as-popover {
+.kbc-pop:is(.ui-as-popover, .k-anchored) {
   width: calc(380px * var(--ui-scale));
   max-width: calc(100vw - 32px);
   padding: 6px;
@@ -1264,6 +1264,49 @@
 /* A channel's page */
 .kbc-problem[data-warn] {
   color: var(--warning);
+}
+/* Its lines say who is meant and what is asked, so they wrap instead of being cut off. */
+.kbc-page .kbg-row .ui-sg-label small {
+  display: -webkit-box;
+  white-space: normal;
+  text-wrap: pretty;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+/* One width for every role's choice, so the column lines up in either language. */
+.kbc-access.k-select {
+  width: calc(180px * var(--ui-scale));
+}
+.kbc-agree {
+  display: inline-flex;
+  gap: var(--space-2);
+}
+/* A choice or a switch stays beside its words where wider controls go under them. */
+@container ui-as-main (max-width: 600px) {
+  .kbc-row.k-item,
+  .kbc-page .ui-sg-row:has(.kbc-access, .ui-ss-switch) {
+    flex-direction: row;
+    align-items: center;
+  }
+  /* The icon keeps beside its words, and the buttons line up under them. */
+  :is(.kbc-page, #bot-settings-channels) .kbg-row.ui-sg-row {
+    flex-flow: row wrap;
+    align-items: center;
+  }
+  :is(.kbc-page, #bot-settings-channels) .kbg-row > .ui-sg-label {
+    flex: 1 1 60%;
+  }
+  :is(.kbc-page, #bot-settings-channels) .kbg-row > .ui-sg-control {
+    flex-basis: 100%;
+    padding-left: calc(24px * var(--ui-scale) + var(--space-3));
+  }
+}
+@media (max-width: 480px) {
+  .kettu-sd .ui-sg-row:has(.kbc-access) {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-2);
+  }
 }
 
 /* The pairing code card */
@@ -2636,10 +2679,13 @@
   width: auto;
   min-width: 0;
 }
-.kbh-delivery .kbg-row__lead,
-.kbh-delivery .k-mark {
-  width: auto;
-  min-width: 38px;
+/* An address to copy shows in full, over as many lines as it takes. */
+.kettu-sd .kettu-sd__link.kbh-value.ui-sg-input {
+  height: auto;
+  padding-block: calc(6px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
+  white-space: normal;
+  word-break: break-all;
 }
 /* A list without an end scrolls in its card, so what is below it stays in reach */
 .kettu-settings .k-group[data-scrolls] > .ui-sg-card {
@@ -2647,29 +2693,50 @@
   max-height: min(460px * var(--ui-scale), 70vh);
   overflow-y: auto;
 }
-/* The HTTP status a caller got, before what came of its call */
-.kbh-code {
-  display: inline-grid;
-  place-items: center;
-  min-width: 34px;
-  height: 20px;
-  padding: 0 5px;
-  border-radius: calc(var(--radius) * 5 / 6);
-  background: var(--bg-subtle);
-  font-family: var(--code-face);
-  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
-  font-weight: var(--weight-medium);
-  color: var(--text-secondary);
-}
-.kbh-code[data-tone='warn'] {
-  background: var(--warning-tint);
+.kbh-warn {
   color: var(--warning);
 }
-.kbh-code[data-tone='bad'] {
-  background: var(--danger-tint);
+.kbh-tabs {
+  align-self: flex-start;
+  margin-top: 20px;
+}
+:is(.kettu-settings, .kettu-sd) .kbh-burst.k-notice {
+  align-items: center;
+  margin-top: 16px;
+}
+:is(.kettu-settings, .kettu-sd) .kbh-burst .k-notice__line {
+  flex-wrap: wrap;
+  align-items: center;
+}
+:is(.kettu-settings, .kettu-sd) .kbh-burst .k-notice__icon {
+  margin-top: 0;
+}
+:is(.kettu-settings, .kettu-sd) .kbh-calls > .ui-sg-card:first-child {
+  margin-top: 16px;
+}
+.kbh-result {
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+}
+.kbh-result[data-tone='ok'] {
+  color: var(--success);
+}
+.kbh-result[data-tone='attn'] {
+  color: var(--warning);
+}
+.kbh-result[data-tone='bad'] {
   color: var(--danger);
 }
-.kbh-example.ui-as-popover {
+/* Its rows sit in a group of their own, so the card draws no hairline between them. */
+.kbh-choices > .k-row + .k-row {
+  box-shadow: inset 0 var(--hairline) 0 var(--line);
+}
+/* What a choice means shows in full, however narrow the page. */
+.kbg-row.kbh-choice .ui-sg-label small {
+  white-space: normal;
+}
+.kbh-example:is(.ui-as-popover, .k-anchored) {
   width: calc(480px * var(--ui-scale));
   max-width: calc(100vw - 32px);
   padding: 10px;
@@ -2733,10 +2800,8 @@
   line-height: calc(20px * var(--ui-scale));
   resize: vertical;
 }
-.kbh-foot .kbn__note {
-  display: inline-flex;
-  align-items: center;
-  gap: calc(5px * var(--spacing-scale));
+.kbh-foot {
+  justify-content: flex-end;
 }
 
 /* ---------- The work record, in the Bot page's place ---------- */

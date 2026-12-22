@@ -8,8 +8,9 @@ import {
 } from 'react'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
-import type { SidebarPage } from '@shared/settings'
+import type { OwnSidebarPage } from '@shared/settings'
 import { PinIcon, SidebarLeftIcon } from '@hugeicons/core-free-icons'
+import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { toggleAlwaysOnTop } from '@renderer/app/always-on-top'
 import { useHistoryDialog } from '@renderer/app/history'
@@ -28,7 +29,7 @@ import { cn } from '@renderer/lib/utils'
 import { useWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { toggleSidebar, useViewStore } from '@renderer/stores/view'
-import { PAGE_ICON } from '@renderer/features/sidebar/sidebar-pages'
+import { pageIcon } from '@renderer/features/sidebar/sidebar-pages'
 import { useCaptioned, useCornered } from './corner'
 import { useNarrowWindow, usePhoneWindow } from './narrow'
 import { SHEET_HEAD } from './sheet'
@@ -79,18 +80,22 @@ export function TopBar({
  */
 export function PageHead({
   page,
+  icon,
   title,
   children,
 }: {
-  page: SidebarPage
   title: string
   children?: ReactNode
-}) {
+} & (
+  | { page: OwnSidebarPage; icon?: undefined }
+  /** A page that is not one of Kettu's own. */
+  | { page?: undefined; icon: IconSvgElement }
+)) {
   if (usePhoneWindow()) return null
   return (
     <TopBar>
       <span className="flex min-w-0 items-center gap-2 text-label font-medium text-primary">
-        <Icon icon={PAGE_ICON[page]} size={16} />
+        <Icon icon={icon ?? pageIcon(page)} size={16} />
         <h1 className="truncate">{title}</h1>
       </span>
       {children}

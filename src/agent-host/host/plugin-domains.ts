@@ -10,6 +10,7 @@ import type { AgentManager } from '../agents'
 import type { ArtifactService } from '../artifacts/service'
 import type { ArtifactStore } from '../artifacts/store'
 import type { BotManager } from '../bots/manager'
+import type { CommandsService } from '../commands/service'
 import type { Env } from '../find-command'
 import type { FilesService } from '../files'
 import type { GitServiceApi } from '../git/api'
@@ -31,11 +32,17 @@ import { sessionDataDomain } from '../plugin-runtime/domains/session-data'
 import { systemDomain } from '../plugin-runtime/domains/system'
 import { uiDomain } from '../plugin-runtime/domains/ui'
 import { workspaceDomain } from '../plugin-runtime/domains/workspace'
+import type { PluginBadgeBoard } from '../plugin-runtime/badges'
 import type { PluginHostClient } from '../plugin-runtime/client'
+import type { PluginProjectRefs } from '../plugin-runtime/project-refs'
+import type { PluginSessionInfos } from '../plugin-runtime/session-info'
+import type { UserActions } from '../plugin-runtime/user-actions'
+import type { PluginViews } from '../plugin-runtime/views'
 import type { PluginsService } from '../plugins/service'
 import type { PortHub } from '../rpc'
 import type { Projects } from '../projects'
 import type { ProviderLibrary } from '../providers/library'
+import type { RolesService } from '../roles/service'
 import type { RoutinesManager } from '../routines/manager'
 import type { SessionManager } from '../sessions'
 import type { TaskEngine } from '../workflow/engine'
@@ -51,6 +58,7 @@ export interface PluginHostParts {
   artifacts: ArtifactStore
   artifactService: ArtifactService
   bots: BotManager
+  commands: CommandsService
   files: FilesService
   git: GitServiceApi | null
   hostFs: HostFsService
@@ -58,14 +66,24 @@ export interface PluginHostParts {
   memory: MemoryService
   pluginHost: PluginHostClient
   plugins: PluginsService
+  pluginViews: PluginViews
   projects: Projects
+  /** The key and name a plugin gets for a folder in place of its path. */
+  projectRefs: PluginProjectRefs
   providers: ProviderLibrary
+  roles: RolesService
   routines: RoutinesManager
   sessions: SessionManager
+  /** A session as a plugin with these permissions may see it. */
+  sessionInfos: PluginSessionInfos
   tasks: TaskEngine
   usage: UsageManager
   workflows: WorkflowLibrary
   activity: PluginActivitySink
+  /** The clicks plugins are answering right now, which let them take the user somewhere. */
+  userActions: UserActions
+  /** The badges on plugins' pages. */
+  badges: PluginBadgeBoard
   /** Moves paths to the system's trash. */
   trash(paths: string[]): Promise<void>
   /** Tells a plugin whose script is loaded of something; nothing for one that is not. */

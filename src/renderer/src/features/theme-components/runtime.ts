@@ -1,25 +1,58 @@
 // Loaded with the first theme that draws a part itself: turns its files into what the page shows.
 
 import type { ComponentId } from '@shared/theme-components/catalog'
-import { componentId, componentSpec } from '@shared/theme-components/catalog'
+import { COMPONENT_IDS, componentId, componentSpec } from '@shared/theme-components/catalog'
 import { checkTemplate } from '@shared/theme-components/check'
-import { COMPONENTS_DIR, componentAssets } from '@shared/theme-components/files'
+import {
+  COMPONENTS_DIR,
+  componentAssets,
+  type ThemeComponentSource,
+} from '@shared/theme-components/files'
 import { scopeComponentCss } from '@shared/theme-components/scope-css'
 import { parseTemplate } from '@shared/theme-components/template'
 import { rewriteThemeCssUrls } from '@shared/theme-css'
 import { keepTextOffTrust } from '@shared/theme-css-text'
+import { BUILTIN_THEME_ID } from '@shared/themes'
 import { resolveThemeAssetUrl } from '@renderer/lib/theme-assets'
 import { KIT_CSS } from './kit-css'
 import type { ActiveComponent } from './active'
 import { ComponentView } from './view'
 
+const starters = import.meta.glob<string>('../../../../shared/theme-components/kettu/*', {
+  query: '?raw',
+  import: 'default',
+})
+
+/** Kettu's own look of these parts as templates, which a theme starts from. */
+export function readStarters(ids: readonly ComponentId[]): Promise<ThemeComponentSource[]> {
+  const read = (file: string): Promise<string> =>
+    starters[`../../../../shared/theme-components/kettu/${file}`]!()
+  return Promise.all(
+    ids.map(async (id) => {
+      const [html, css] = await Promise.all([read(`${id}.html`), read(`${id}.css`)])
+      return { id, html, css }
+    }),
+  )
+}
+
+/** `every` also draws the parts no theme does, from Kettu's templates to start from. */
 export async function compileComponents(
-  sources: ReadonlyMap<ComponentId, string>,
+  given: ReadonlyMap<ComponentId, string>,
   revision: number,
+  every = false,
 ): Promise<{ active: Partial<Record<ComponentId, ActiveComponent>>; css: string }> {
+  const sources = every
+    ? new Map([...COMPONENT_IDS.map((id) => [id, BUILTIN_THEME_ID] as const), ...given])
+    : given
   const themes = [...new Set(sources.values())]
   const read = await Promise.all(
-    themes.map(async (by) => ({ by, files: await window.kettu.themes.readComponents(by) })),
+    themes.map(async (by) => ({
+      by,
+      files:
+        by === BUILTIN_THEME_ID
+          ? await readStarters([...sources.keys()].filter((id) => sources.get(id) === by))
+          : await window.kettu.themes.readComponents(by),
+    })),
   )
   const active: Partial<Record<ComponentId, ActiveComponent>> = {}
   const css: string[] = []

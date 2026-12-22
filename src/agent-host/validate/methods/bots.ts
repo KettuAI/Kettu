@@ -48,6 +48,7 @@ import {
   type BotWebhookInput,
   BOT_SPACE_ADD_MAX_BYTES,
 } from '@shared/bots'
+import { parseRolePatch } from '@shared/bot-channel-roles'
 import { isBotDeliveryAction } from '@shared/bot-delivery'
 import {
   isValidAvatarPackId,
@@ -698,7 +699,9 @@ export function botsValidators(
         binding.scope = normalized[channelKey]?.scope ?? []
       }
       if (raw.maxLevel !== undefined) binding.maxLevel = externalMaxLevel(raw.maxLevel)
-      return { botId, channelKey, binding }
+      const roles = parseRolePatch(raw)
+      if (!roles) throw invalidParams('access must be ignore, ask or act by role')
+      return { botId, channelKey, binding: { ...binding, ...roles } }
     },
     'bots.grantConfirm': (params) => {
       const o = fields(params)

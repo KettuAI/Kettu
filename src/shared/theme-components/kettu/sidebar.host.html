@@ -1,0 +1,16 @@
+<k-part name="icon" class="icon" />
+<span class="name">{name}</span>
+<k-icon class="arrow" name="ArrowRight01" size="13" />
+<span class="end">
+  <k-part name="bots" />
+  <k-part name="status" />
+  <span k-if="!local" k-action="network" title="{labels.network}"><k-part name="state" /></span>
+</span>
+<span class="tools">
+  <button k-action="more" title="{labels.more}" aria-label="{labels.more}">
+    <k-icon name="MoreHorizontal" size="15" />
+  </button>
+  <button k-if="canStart" k-action="new" title="{labels.new}" aria-label="{labels.new}">
+    <k-icon name="Add01" size="14" />
+  </button>
+</span>
