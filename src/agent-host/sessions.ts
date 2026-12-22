@@ -1623,6 +1623,8 @@ export interface SessionManagerDeps {
   botWorkSuperseded?(sessionId: string): boolean
   /** Whether BotManager already reports completion of local `workSessionId` back to `callerSessionId`. */
   botWorkReportsTo?(workSessionId: string, callerSessionId: string): boolean
+  /** Whether an SSH card of the session has an outcome that has not reached it yet. */
+  sshOutcomeOwed?(sessionId: string): boolean
   /** 该本地会话是否正处于运行中的工作流步骤（阻止 idle in view 误释放引发失步）。 */
   workflowStepActive?(sessionId: string): boolean
   /** Resolves Bot `FromSession` metadata for attributing prompts inside its work sessions. */
@@ -6001,8 +6003,9 @@ export class SessionManager {
 
   /**
    * Whether a Bot's session waits, between its turns, on work it started: its subagents, the
-   * sessions it started and theirs, and reports on their way to it. Its work is done only once
-   * none is left, except when its own turn failed and paused without draining queued messages.
+   * sessions it started and theirs, and reports and SSH outcomes on their way to it. Its work is
+   * done only once none is left, except when its own turn failed and paused without draining queued
+   * messages.
    */
   private workPending(record: SessionRecord, status: SessionStatus): boolean {
     if (!record.bot || record.origin === 'subagent') return false
@@ -6030,15 +6033,22 @@ export class SessionManager {
   private familyBusy(sessionId: string, ownTurn: boolean): boolean {
     const own = this.live.get(sessionId)
     if (own && this.workOpen(own, ownTurn)) return true
-    if ((this.reportsOwed.get(sessionId) ?? 0) > 0) return true
+    if (this.outcomeOwed(sessionId)) return true
     for (const record of this.cascadeDescendants(sessionId)) {
       // A subagent counts through its parent's report, which knows when one ended unseen.
       if (record.origin === 'subagent') continue
-      if ((this.reportsOwed.get(record.id) ?? 0) > 0) return true
+      if (this.outcomeOwed(record.id)) return true
       const live = this.live.get(record.id)
       if (live && this.workOpen(live, true)) return true
     }
     return false
+  }
+
+  /** Whether a report or an SSH card's outcome is still on its way to the session. */
+  private outcomeOwed(sessionId: string): boolean {
+    return (
+      (this.reportsOwed.get(sessionId) ?? 0) > 0 || this.deps.sshOutcomeOwed?.(sessionId) === true
+    )
   }
 
   private workOpen(live: Live, ownTurn: boolean): boolean {
@@ -10440,6 +10450,12 @@ export class SessionManager {
     this.stopWaiting(live)
     this.touch(live.id)
     this.updateBadge()
+  }
+
+  /** An SSH card's outcome reached the session, or never will: its work may be done now. */
+  sshOutcomeSettled(sessionId: string): void {
+    this.touch(sessionId)
+    this.refreshSessionRelease(sessionId)
   }
 
   sshLeaseRevoked(sessionId: string, leaseId: string, closedConnections: number): void {

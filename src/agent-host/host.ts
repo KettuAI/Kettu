@@ -1846,11 +1846,11 @@ export class AgentHost {
         if (!ref) throw new HostError('forbidden', 'This session is not a Bot session.')
         await this.bots.grantSsh(ref, sessionId, grant)
       },
-      tell: (sessionId, text) => {
+      tell: (sessionId, text) =>
         this.sessions.sendCardAnswer(sessionId, text).catch((error: unknown) => {
           log('warn', `Could not tell a session about its SSH card: ${(error as Error).message}`)
-        })
-      },
+        }),
+      outcomeSettled: (sessionId) => this.sessions.sshOutcomeSettled(sessionId),
       systemTransport: { dataPath: options.userDataPath },
     })
     this.routineTools = new RoutineTools({
@@ -3955,6 +3955,7 @@ export class AgentHost {
         this.bots?.workContext(botId, sessionId) ?? Promise.resolve(null),
       botMentionTargets: (sessionId, handles) =>
         this.bots?.mentionTargetsForSession(sessionId, handles) ?? Promise.resolve([]),
+      sshOutcomeOwed: (sessionId) => this.sshTools.owesOutcome(sessionId),
       botMainHasActiveWork: (sessionId) =>
         this.bots?.hasActiveWorkForMainSession(sessionId) ?? false,
       botMainServingHandoff: (sessionId) => this.bots?.isMainServingHandoff(sessionId) ?? false,
