@@ -919,23 +919,29 @@ describe('Antigravity host-side idle-boundary proactive /compact (#7339)', () =>
     })
 
     await h.sessions.load()
-    // 1. Bot work session: proactive /compact must not re-enter running or emit bot_work activity.
+    // 1. Bot work someone went on in: proactive /compact must not re-enter running or emit
+    // bot_work activity.
     const botWork = await h.sessions.create({
       agentId: 'antigravity',
       projectPath: repo,
       bot: { botId: 'bot-1', role: 'work', visibility: 'bot_private' },
     })
 
+    await h.sessions.prompt(botWork.id, [{ type: 'text', text: 'start work' }])
+    await vi.waitFor(() => expect(h.sessions.summary(botWork.id).status).toBe('ready'))
+    const runningBefore = h.summaryEvents.filter(
+      (s) => s.id === botWork.id && s.status === 'running',
+    ).length
     await h.sessions.prompt(botWork.id, [{ type: 'text', text: 'do work' }])
     await vi.waitFor(() => {
-      expect(h.sentPrompts).toEqual(['do work', '/compact'])
+      expect(h.sentPrompts).toEqual(['start work', 'do work', '/compact'])
     })
     await new Promise((resolve) => setTimeout(resolve, 40))
 
     const botWorkRunningSummaries = h.summaryEvents.filter(
       (s) => s.id === botWork.id && s.status === 'running',
     )
-    expect(botWorkRunningSummaries).toHaveLength(1)
+    expect(botWorkRunningSummaries).toHaveLength(runningBefore + 1)
     const botWorkActivitiesAfterRealTurn = h.botWorkActivities.length
     expect(botWorkActivitiesAfterRealTurn).toBeGreaterThan(0)
 
@@ -1378,5 +1384,161 @@ describe('Antigravity host-side idle-boundary proactive /compact (#7339)', () =>
     expect(snap.session.status).toBe('ready')
     expect(snap.session.error).toBeNull()
     expect(snap.session.suggestion).toBe(failSuggestion)
+  })
+})
+
+describe('one-off work sessions and what set a compaction off (#8550)', () => {
+  const FULL = 900_000
+  const SIZE = 1_000_000
+  const say = (text: string) => [{ type: 'text' as const, text }]
+
+  /** An agent whose every turn leaves the context at 90%, and that compacts when told to. */
+  function fullHarness() {
+    return setupHarness({
+      version: '1.5.16',
+      mode: 'default',
+      commands: [{ name: 'compact', description: 'Compact' }],
+      onPrompt: async ({ text, target }) => {
+        if (text.startsWith('/compact')) emitCompactionCompleted(target, SIZE)
+        else {
+          emitReply(target)
+          emitUsage(target, FULL, SIZE)
+        }
+        return { stopReason: 'end_turn', tokens: null, models: [] }
+      },
+    })
+  }
+  type Harness = ReturnType<typeof fullHarness>
+
+  const starts: Record<string, (h: Harness) => Promise<string>> = {
+    'Bot work': async (h) =>
+      (
+        await h.sessions.createBotWorkSession({
+          agentId: 'antigravity',
+          projectPath: repo,
+          model: null,
+          title: 'Work',
+          prompt: 'the work',
+          level: 'read',
+          bot: { botId: 'bot-1', role: 'work', visibility: 'project' },
+          from: { sessionId: 'bot-chat', title: 'Bot' },
+        })
+      ).sessionId,
+    'a routine run': async (h) =>
+      (
+        await h.sessions.createRun({
+          agentId: 'antigravity',
+          projectPath: repo,
+          options: {},
+          prompt: 'the work',
+          routine: {
+            routineId: 'r-000000000001',
+            runId: 'run-1',
+            trigger: 'manual',
+            scheduledFor: null,
+          },
+          scope: { level: 'read', web: false },
+          mode: null,
+        })
+      ).id,
+    'a workflow step': async (h) =>
+      (
+        await h.sessions.createStep({
+          agentId: 'antigravity',
+          projectPath: repo,
+          worktree: null,
+          prepare: false,
+          title: 'Step',
+          prompt: 'the work',
+          options: {},
+          task: { taskId: 'task-1', stepId: 'step-1', roundId: 'round-1' },
+        })
+      ).id,
+  }
+
+  const settled = async (h: Harness, id: string, turns: number) => {
+    await vi.waitFor(() => {
+      expect(h.sentPrompts.filter((text) => text !== '/compact')).toHaveLength(turns)
+      expect(h.sessions.summary(id).status).toBe('ready')
+    })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  const compacts = (h: Harness) => h.sentPrompts.filter((text) => text === '/compact').length
+
+  for (const [name, start] of Object.entries(starts)) {
+    it(`leaves ${name} alone until someone goes on in it, also after a restart`, async () => {
+      const h = fullHarness()
+      await h.sessions.load()
+      const id = await start(h)
+      await settled(h, id, 1)
+      expect(compacts(h)).toBe(0)
+
+      // Kettu's own reminder is nobody going on in it.
+      await h.sessions.sendFromKettu(id, 'reminder')
+      await settled(h, id, 2)
+      expect(compacts(h)).toBe(0)
+      h.sessions.shutdown()
+      await h.sessions.flush()
+
+      const restarted = fullHarness()
+      await restarted.sessions.load()
+      await restarted.sessions.sendFromKettu(id, 'another reminder')
+      await settled(restarted, id, 1)
+      expect(compacts(restarted)).toBe(0)
+      await restarted.sessions.prompt(id, say('one more thing'))
+      await vi.waitFor(() => expect(compacts(restarted)).toBe(1))
+      await vi.waitFor(() => expect(restarted.sessions.summary(id).status).toBe('ready'))
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      restarted.sessions.shutdown()
+      await restarted.sessions.flush()
+
+      // That someone went on in it outlives a restart too.
+      const again = fullHarness()
+      await again.sessions.load()
+      await again.sessions.sendFromKettu(id, 'last reminder')
+      await vi.waitFor(() => expect(compacts(again)).toBe(1))
+    })
+  }
+
+  it('counts a message of the session that started it, and not a report it gets', async () => {
+    const h = fullHarness()
+    await h.sessions.load()
+    const id = await starts['Bot work']!(h)
+    await settled(h, id, 1)
+
+    await h.sessions.queue(id, say('a child is done'), undefined, undefined, undefined, {
+      kettu: true,
+      from: {
+        sessionId: 'child',
+        title: 'Child',
+        ended: { agent: 'Antigravity', stopReason: 'end_turn' },
+      },
+    })
+    await settled(h, id, 2)
+    expect(compacts(h)).toBe(0)
+
+    await h.sessions.sendFromTool(id, 'go on', { sessionId: 'bot-chat', title: 'Bot' }, false)
+    await vi.waitFor(() => expect(compacts(h)).toBe(1))
+  })
+
+  it('tells a compaction while idle from one the user asked for', async () => {
+    const h = fullHarness()
+    await h.sessions.load()
+    const { id } = await h.sessions.create({ agentId: 'antigravity', projectPath: repo })
+    const triggers = async () =>
+      (await h.sessions.open(id)).entries.flatMap((entry) =>
+        entry.kind === 'compaction' ? [entry.trigger] : [],
+      )
+    await h.sessions.prompt(id, say('a long turn'))
+    await vi.waitFor(async () => expect(await triggers()).toEqual(['idle']))
+    await vi.waitFor(() => expect(h.sessions.summary(id).status).toBe('ready'))
+
+    await h.sessions.prompt(id, say('/compact keep the plan'))
+    await vi.waitFor(async () => expect(await triggers()).toEqual(['idle', 'user']))
+    await settled(h, id, 2)
+
+    // Another session's agent asked for this one, so it is neither.
+    await h.sessions.sendFromTool(id, '/compact', { sessionId: 'other', title: 'Other' }, false)
+    await vi.waitFor(async () => expect(await triggers()).toEqual(['idle', 'user', undefined]))
   })
 })

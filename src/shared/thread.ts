@@ -1371,6 +1371,9 @@ export interface CommandRun {
   sent: string
 }
 
+/** What set a compaction off; clients take one they do not know as none. */
+export type CompactionTrigger = 'idle' | 'user'
+
 export type ThreadEntry =
   // `at`: when the message was sent or began, for live messages only; a replay carries no times.
   // `steered`: sent into a running turn rather than as a turn of its own.
@@ -1463,6 +1466,11 @@ export type ThreadEntry =
       id: string
       status: 'in_progress' | 'completed' | 'failed' | 'cancelled'
       summary: string
+      /**
+       * What set it off: Kettu while the session was idle, or the user's own command. Absent when
+       * neither is known, as in older threads and for one the agent ran on its own.
+       */
+      trigger?: CompactionTrigger
     }
   | {
       kind: 'turn_end'
@@ -4480,7 +4488,11 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.restarted === undefined || value.restarted === true)
       )
     case 'compaction':
-      return typeof value.status === 'string' && typeof value.summary === 'string'
+      return (
+        typeof value.status === 'string' &&
+        typeof value.summary === 'string' &&
+        (value.trigger === undefined || typeof value.trigger === 'string')
+      )
     case 'turn_end':
       return (
         typeof value.stopReason === 'string' &&
