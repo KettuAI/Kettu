@@ -185,6 +185,46 @@ describe('Outbox 送达计时与前方队列字节统计', () => {
     expect(timings[0]!.merged).toBe(2)
   })
 
+  it('names the epoch of the patches it merges, and never merges two epochs', async () => {
+    const conn = fakeConnection(0)
+    const outbox = new Outbox({
+      acks: true,
+      limits: { inFlight: 1 },
+      dropped: () => {},
+      overflowed: () => {},
+    })
+    outbox.attach(conn.connection, 0)
+    const patches = (seq: number, epoch: string, text: string) => ({
+      type: 'event',
+      event: {
+        type: 'session.patches',
+        batch: {
+          sessionId: 's-1',
+          seq,
+          epoch,
+          patches: [{ op: 'entry.appendText', id: 'e1', text }],
+        },
+      },
+    })
+    void outbox.push({ kind: 'json', value: { type: 'response', id: 1, result: null } })
+    void outbox.push({ kind: 'json', value: patches(1, 'old', 'a') })
+    void outbox.push({ kind: 'json', value: patches(2, 'old', 'b') })
+    void outbox.push({ kind: 'json', value: patches(3, 'new', 'c') })
+    for (let i = 0; i < 3; i++) {
+      conn.sent[i]!.resolve()
+      await Promise.resolve()
+      outbox.ack(i + 1)
+    }
+    const batches = conn.sent.slice(1).map(({ message }) => {
+      if (message.kind !== 'json') throw new Error('Not JSON')
+      return (message.value as ReturnType<typeof patches>).event.batch
+    })
+    expect(batches).toMatchObject([
+      { from: 1, seq: 2, epoch: 'old', patches: [{ text: 'ab' }] },
+      { seq: 3, epoch: 'new', patches: [{ text: 'c' }] },
+    ])
+  })
+
   it('无 ack 模式下同样记录前方缓冲字节与写出耗时', async () => {
     let clock = 3000
     const timings: OutboxWriteTiming[] = []
