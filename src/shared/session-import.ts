@@ -238,6 +238,25 @@ export interface DiscoveryWarning {
   message: string
 }
 
+/** Harnesses that open a session in any folder; the others find it only from its own. */
+const OPENS_IN_ANY_FOLDER: readonly HarnessId[] = ['antigravity', 'codex']
+
+/**
+ * The tier a session is imported with into No project, whose scratch folder is never the one the
+ * session had: a harness that would not find it there gets a copy of its history instead.
+ */
+export function noProjectImportTier(
+  session: Pick<
+    DiscoveredImportSession,
+    'harnessId' | 'tier' | 'cwd' | 'channel' | 'historyInOriginalTool'
+  >,
+): SessionImportTier {
+  const copyable = session.channel !== 'protocol' && !session.historyInOriginalTool
+  return copyable && session.cwd !== null && !OPENS_IN_ANY_FOLDER.includes(session.harnessId)
+    ? 'replica'
+    : session.tier
+}
+
 export interface DiscoverImportableParams {
   /** Scope to a single project (matching direct cwd and external worktrees attributed to it). */
   projectPath?: string | null
@@ -341,7 +360,8 @@ export interface ImportReplicaPayload {
 /** Parameters for `sessions.import` (backwards-compatible with v1 `{ agentId, projectPath, acpSessionId, fork? }`). */
 export interface SessionImportParams {
   agentId: AgentId
-  projectPath?: string
+  /** Null: No project, in a scratch folder, as is a session that names no folder without one. */
+  projectPath?: string | null
   acpSessionId: string
   fork?: boolean
   /** Explicit import tier override; when omitted the host chooses the best supported tier. */
@@ -370,7 +390,7 @@ export interface SessionImportBatchItem {
   harnessId?: HarnessId
   agentId?: AgentId
   acpSessionId: string
-  projectPath?: string
+  projectPath?: string | null
   overrideCwd?: string
   configDir?: string | null
   fork?: boolean
