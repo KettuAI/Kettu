@@ -63,10 +63,7 @@ import {
   clearArtifactVersionReadsCache,
 } from '@renderer/features/session/entries/artifact-changes'
 import { invalidateFilePreviewCache } from '@renderer/features/files/file-hover-cache'
-import {
-  forgetSessionMedia,
-  invalidateMediaForSession,
-} from '@renderer/features/session/media/grants'
+import { forgetSessionMedia } from '@renderer/features/session/media/grants'
 import {
   botPreparedHostRestarted,
   botPreparedRemoved,
@@ -97,7 +94,12 @@ import {
   refreshLocalArtifacts,
 } from '@renderer/stores/artifacts'
 import { useConnectionStore } from '@renderer/stores/connection'
-import { filesChanged, refreshWatchedFiles, rewatchFiles } from '@renderer/stores/files'
+import {
+  filesChanged,
+  refreshWatchedFiles,
+  rewatchFiles,
+  sessionTurnEnded,
+} from '@renderer/stores/files'
 import {
   gitHostClosed,
   loadGitTools,
@@ -213,7 +215,7 @@ import {
   initThemes,
   leaveUninstalledPluginTheme,
 } from '@renderer/stores/themes'
-import { keepWatched, receiveBatch, rewatchAll } from '@renderer/stores/threads'
+import { keepWatched, receiveBatch, rewatchAll, useThreadsStore } from '@renderer/stores/threads'
 import {
   clearHostSessionBrowserTabs,
   forgetSessionBrowserTabs,
@@ -312,10 +314,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
           if (owner) {
             for (const folder of projectFolders(owner)) roots.add(folder)
           }
-          for (const folder of roots) {
-            if (folder) filesChanged(folder)
-          }
-          invalidateMediaForSession(summary.id)
+          roots.delete('')
+          const followed = Boolean(useThreadsStore.getState().replicas[summary.id]?.state)
+          sessionTurnEnded(summary.id, roots, followed)
         },
         (summary) => useSessionsStore.getState().upsert(summary),
         (id) => useSessionsStore.getState().byId[id],

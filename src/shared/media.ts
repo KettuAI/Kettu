@@ -72,10 +72,13 @@ export function isMediaType(value: unknown): value is MediaType {
 
 export type MediaKind = 'image' | 'audio' | 'video' | 'document'
 
-/** A file's name that nominates it as an image; its first bytes decide. */
-export const MEDIA_IMAGE_NAME = /\.(png|jpe?g|gif|webp|avif|bmp|ico|svg)$/i
-export const MEDIA_AUDIO_NAME = /\.(mp3|wav|m4a|aac|ogg|oga|opus|flac|weba)$/i
-export const MEDIA_VIDEO_NAME = /\.(mp4|m4v|webm|mov|mkv)$/i
+/**
+ * A file's name that nominates it as an image; its first bytes decide. An extension alone, such as
+ * `.png`, names no file.
+ */
+export const MEDIA_IMAGE_NAME = /[^\\/]\.(png|jpe?g|gif|webp|avif|bmp|ico|svg)$/i
+export const MEDIA_AUDIO_NAME = /[^\\/]\.(mp3|wav|m4a|aac|ogg|oga|opus|flac|weba)$/i
+export const MEDIA_VIDEO_NAME = /[^\\/]\.(mp4|m4v|webm|mov|mkv)$/i
 /** A name that nominates a document; apart from `mediaKindOfName`, so no thread names one. */
 export const MEDIA_DOCUMENT_NAME = /\.(pdf|docx|xlsx|xls|pptx)$/i
 
