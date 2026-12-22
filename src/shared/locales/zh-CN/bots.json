@@ -771,7 +771,8 @@
     "avatarRetryFailed": "「{{name}}」的自定义头像仍未上传成功",
     "retryingAvatar": "正在为「{{name}}」上传头像…",
     "avatarRetryDone": "已为「{{name}}」上传头像",
-    "retryAvatar": "重试上传"
+    "retryAvatar": "重试上传",
+    "grantsDropped": "资源授权属于原来的电脑，已清空"
   },
   "manage": {
     "title": "{{name}} 的设置",
