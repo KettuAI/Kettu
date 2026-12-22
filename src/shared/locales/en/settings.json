@@ -463,7 +463,7 @@
       "descriptionWindows": "Shown on the taskbar, window and inside Kettu.",
       "descriptionLinux": "Shown on the Dock, taskbar, window and inside Kettu. Some Linux desktop environments may require restarting Kettu to refresh the Dock icon.",
       "syncBundleTitle": "Also sync to Finder and Applications",
-      "syncBundleDescription": "Writes custom icon metadata to Kettu.app so Finder, Applications, and Spotlight show the chosen icon. Breaks strict signature checks (codesign --strict) until reset, reapplies on launch after auto-updates, and resets when turned off or returned to default. System icon caches may take a moment to refresh.",
+      "syncBundleDescription": "Writes custom icon metadata to Kettu.app so Finder, Applications, Spotlight, and notifications show the chosen icon. Breaks strict signature checks (codesign --strict) until reset, reapplies on launch after auto-updates, and resets when turned off or returned to default. System icon caches may take a moment to refresh.",
       "syncBundleKeywords": "finder applications launchpad spotlight app bundle icon sync",
       "bundleUnwritableTitle": "Could not write the app bundle icon — Dock only",
       "bundleUnwritableHint": "Kettu.app is on a read-only volume (such as a mounted disk image) or is not writable by this user. Move Kettu to a writable Applications folder and try again.",
