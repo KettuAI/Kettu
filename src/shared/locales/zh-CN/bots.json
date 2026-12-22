@@ -1423,7 +1423,7 @@
     "cancelAction": "取消",
     "confirmCleanup": "确认清理",
     "confirmStopCleanup": "确认停止并清理",
-    "cleanupConfirmWorktree": "将停止残余会话、删除未交付工作树 {{branch}}，并将此任务清理出清单。",
+    "cleanupConfirmWorktree": "将停止残余会话、删除未交付工作树 {{branch}}（有未提交或未推送的改动时会保留），并将此任务清理出清单。",
     "cleanupConfirmActive": "将立即停止运行、取消待批请求，并将此任务清理出清单。",
     "cleanupConfirmPlain": "将把此任务彻底清理出当前清单（工作记录仍保留）。",
     "cleanedOne": "已清理 1 件任务 · 工作记录仍保留",

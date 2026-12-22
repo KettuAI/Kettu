@@ -1792,6 +1792,9 @@ export interface SessionSummary {
   // When a Bot's work session for another computer last reported its change ready to deliver,
   // which that computer then reads; absent otherwise and from older hosts
   botDeliveryAt?: number
+  // When the user last sent a Bot's work session for another computer on, by that computer's clock,
+  // so the Bot counts its work as running again; absent otherwise and from older hosts
+  botResumedAt?: number
   // Set when an actively running turn was interrupted by a restart, update, or crash; absent when
   // cleared or on older hosts
   interrupted?: SessionInterrupted | null

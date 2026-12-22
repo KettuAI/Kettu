@@ -2157,6 +2157,8 @@ export interface BotRequest {
   repositories?: string[]
   /** Optional explicit base branch/ref requested via `start_session(baseBranch: ...)`. */
   baseBranch?: string
+  /** The last time the user sent the session on over there, by that computer's clock, seen here. */
+  remoteResumedAt?: number
   /** Source base branch the created worktree was actually cut from (e.g. `dev`), persisted for delivery. */
   worktreeBase?: string | null
   branch: string | null
@@ -2792,7 +2794,14 @@ export type BotRemoteCall =
 export type BotWorkDeliveryOp =
   | { op: 'read' }
   | { op: 'sync'; delivery: BotDelivery }
-  | { op: 'clean'; why: 'merged' | 'discarded' }
+  | {
+      op: 'clean'
+      why: 'merged' | 'discarded'
+      /** When the turn to clean up after ended, by the other computer's clock; older hosts ignore it. */
+      turnEndedAt?: number
+      /** Says in the session why the worktree stays. */
+      explain?: true
+    }
 
 /** What a work session on another computer answers about its delivery. */
 export type BotWorkDeliveryAnswer =
@@ -2911,6 +2920,8 @@ export type BotRemoteEvent =
       interrupted?: SessionInterrupted | null
       /** When the work session last reported its change ready to deliver. */
       deliveryAt?: number | null
+      /** When the user last sent the work session on, by the remote host's clock. */
+      resumedAt?: number
       /** Owning Bot id when this summary belongs to a Bot work session. */
       botId?: string
       /** Owning Bot request id when this summary belongs to a Bot work session. */

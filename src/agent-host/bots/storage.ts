@@ -1480,6 +1480,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(typeof o.worktreeBase === 'string' && normalizeWorktreeBaseBranch(o.worktreeBase) !== null
       ? { worktreeBase: normalizeWorktreeBaseBranch(o.worktreeBase) }
       : {}),
+    ...(isTime(o.remoteResumedAt) ? { remoteResumedAt: o.remoteResumedAt } : {}),
     branch: typeof o.branch === 'string' ? o.branch : null,
     sessionId: typeof o.sessionId === 'string' ? o.sessionId : null,
     ...(ignoredRemoteSessionIds ? { ignoredRemoteSessionIds } : {}),

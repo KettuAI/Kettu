@@ -1477,7 +1477,7 @@
     "cancelAction": "Cancel",
     "confirmCleanup": "Confirm cleanup",
     "confirmStopCleanup": "Stop & clean up",
-    "cleanupConfirmWorktree": "Stops any remaining session, deletes undelivered worktree {{branch}}, and clears this task from the list.",
+    "cleanupConfirmWorktree": "Stops any remaining session, deletes undelivered worktree {{branch}} unless it has uncommitted or unpushed work, and clears this task from the list.",
     "cleanupConfirmActive": "Stops this task, cancels pending requests, and clears it from the list.",
     "cleanupConfirmPlain": "Clears this task from the list while keeping its record in Work record.",
     "cleanedOne": "Cleaned up 1 task · kept in Work record",

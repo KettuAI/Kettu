@@ -243,6 +243,13 @@
     }
   },
   "notice": {
+    "worktreeKept": {
+      "title": "工作树已保留",
+      "uncommitted": "{{path}} 里有未提交的改动，Kettu 没有清理它。",
+      "unpushed": "{{path}} 里有既没推送也没合并的提交，Kettu 没有清理它。",
+      "unknown": "Kettu 无法确认 {{path}} 里是否还有未保存的工作，没有清理它。",
+      "turn": "这项工作结束后会话又继续了，Kettu 没有清理 {{path}}。"
+    },
     "historyUnavailable": {
       "title": "更早的历史记录不可用",
       "description": "{{agent}} 无法回放会话，这个会话将在没有历史记录的情况下继续。"
