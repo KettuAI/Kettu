@@ -416,7 +416,15 @@ export function ProjectMenu({
               <ComboboxGroup
                 key={group.value}
                 items={group.items}
-                className="flex min-h-0 flex-col"
+                className={cn(
+                  'flex flex-col',
+                  // Under a heading of its own, a group keeps at least one whole row.
+                  index > 0 ? 'min-h-17' : 'min-h-0',
+                  // Recent gives way first, so Pinned shows its rows up to 40% of the menu.
+                  group.value === 'pinned'
+                    ? 'max-h-[calc(var(--available-height)*0.4)]'
+                    : 'shrink-999',
+                )}
               >
                 {index > 0 && <ComboboxSeparator className="shrink-0" />}
                 <ComboboxLabel className="shrink-0">
