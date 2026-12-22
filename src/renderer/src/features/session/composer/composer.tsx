@@ -881,6 +881,7 @@ const ComposerMeters = memo(function ComposerMeters({
           live={live}
           estimates={estimates}
           usage={meters.usage}
+          lastRequest={meters.lastRequest}
           context={meters.context}
           limits={limits ?? []}
           holding={modelLimits}

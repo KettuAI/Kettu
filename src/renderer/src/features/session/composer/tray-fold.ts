@@ -3,7 +3,7 @@ import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
 
 /** Fold steps, least needed first; step N sets `data-fold-N` on the tray, which its styles read. */
-const FOLDS = 7
+const FOLDS = 8
 const SQUEEZE = FOLDS + 1
 const MAX_CACHE_ENTRIES = 64
 
@@ -55,18 +55,20 @@ function setFoldLevel(tray: HTMLElement, from: number, to: number): void {
 function stepHasEffect(tray: HTMLElement, step: number): boolean {
   switch (step) {
     case 1:
-      return tray.querySelector('.kettu-tray-speed__unit') !== null
+      return tray.querySelector('.kettu-tray-hit') !== null
     case 2:
-      return tray.querySelector('.kettu-tray-link--host[data-remote]') !== null
+      return tray.querySelector('.kettu-tray-speed__unit') !== null
     case 3:
-      return tray.querySelector('.kettu-branch__dim') !== null
+      return tray.querySelector('.kettu-tray-link--host[data-remote]') !== null
     case 4:
-      return tray.querySelector('.kettu-tray-link--speed') !== null
+      return tray.querySelector('.kettu-branch__dim') !== null
     case 5:
-      return tray.querySelector('.kettu-tray-link--project') !== null
+      return tray.querySelector('.kettu-tray-link--speed') !== null
     case 6:
-      return tray.querySelector('.kettu-tray-quota__bar') !== null
+      return tray.querySelector('.kettu-tray-link--project') !== null
     case 7:
+      return tray.querySelector('.kettu-tray-quota__bar') !== null
+    case 8:
       return (
         tray.querySelector(
           ".kettu-tray-quota:not([data-alert]), .kettu-tray-context:not([data-level='high'], [data-level='full']) > .kettu-tray-meter__percent",

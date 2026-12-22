@@ -5169,6 +5169,9 @@ describe('usage.indicators setting', () => {
     expect(validateSettingsPatch({ usage: { indicators: ['context', 'reset'] } })).toEqual({
       usage: { indicators: ['context', 'reset'] },
     })
+    expect(validateSettingsPatch({ usage: { indicators: ['context', 'cacheHit'] } })).toEqual({
+      usage: { indicators: ['context', 'cacheHit'] },
+    })
     expect(validateSettingsPatch({ usage: { indicators: [] } })).toEqual({
       usage: { indicators: [] },
     })

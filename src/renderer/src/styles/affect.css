@@ -13031,9 +13031,9 @@ body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
 }
 
 /* The session's tray. The local host is its mark alone; a remote one is named. Short of room it
-   folds, least needed first: the speed's unit, the remote host's name, the branch's counts, the
-   speed, the project's name, the plan's bar, then the plan and the context unless they are tight.
-   Past that the project and the branch shrink. */
+   folds, least needed first: the cache hit, the speed's unit, the remote host's name, the branch's
+   counts, the speed, the project's name, the plan's bar, then the plan and the context unless they
+   are tight. Past that the project and the branch shrink. */
 .kettu-tray--fold > .kettu-tray__group:not(.kettu-tray__group--end) {
   overflow: clip;
   overflow-clip-margin: 4px;
@@ -13042,12 +13042,12 @@ body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
   flex-shrink: 0;
 }
 .kettu-tray--fold .kettu-tray-link--host:not([data-remote]),
-.kettu-tray--fold[data-fold-2] .kettu-tray-link--host {
+.kettu-tray--fold[data-fold-3] .kettu-tray-link--host {
   padding-inline: 6px;
 }
 .kettu-tray--fold .kettu-tray-link--host:not([data-remote]) > .kettu-tray-link__text,
-.kettu-tray--fold[data-fold-2] .kettu-tray-link--host > .kettu-tray-link__text,
-.kettu-tray--fold[data-fold-5] .kettu-tray-link--project > .kettu-tray-link__text {
+.kettu-tray--fold[data-fold-3] .kettu-tray-link--host > .kettu-tray-link__text,
+.kettu-tray--fold[data-fold-6] .kettu-tray-link--project > .kettu-tray-link__text {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -13055,20 +13055,22 @@ body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
   clip-path: inset(50%);
   white-space: nowrap;
 }
-.kettu-tray--fold[data-fold-1] .kettu-tray-speed__unit,
-.kettu-tray--fold[data-fold-3] .kettu-branch__dim,
-.kettu-tray--fold[data-fold-4] .kettu-tray-link--speed,
-.kettu-tray--fold[data-fold-6] .kettu-tray-quota__bar,
-.kettu-tray--fold[data-fold-7] .kettu-tray-quota:not([data-alert]),
-.kettu-tray--fold[data-fold-7]
+.kettu-tray--fold[data-fold-1] .kettu-tray-hit,
+.kettu-tray--fold[data-fold-1] .kettu-tray-link--meter:has(> .kettu-tray-hit:only-child),
+.kettu-tray--fold[data-fold-2] .kettu-tray-speed__unit,
+.kettu-tray--fold[data-fold-4] .kettu-branch__dim,
+.kettu-tray--fold[data-fold-5] .kettu-tray-link--speed,
+.kettu-tray--fold[data-fold-7] .kettu-tray-quota__bar,
+.kettu-tray--fold[data-fold-8] .kettu-tray-quota:not([data-alert]),
+.kettu-tray--fold[data-fold-8]
   .kettu-tray-context:not([data-level='high'], [data-level='full'])
   > .kettu-tray-meter__percent {
   display: none;
 }
-.kettu-tray--fold[data-fold-7] .kettu-tray-quota:not([data-alert]) + .kettu-tray-context {
+.kettu-tray--fold[data-fold-8] .kettu-tray-quota:not([data-alert]) + .kettu-tray-context {
   margin-left: 0;
 }
-.kettu-tray--fold[data-fold-5] .kettu-tray-link--project {
+.kettu-tray--fold[data-fold-6] .kettu-tray-link--project {
   padding-inline: 5px;
 }
 .kettu-tray--fold[data-squeeze] :is(.kettu-tray-link--project, .kettu-branch) {
@@ -13265,13 +13267,21 @@ body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
   color: var(--faint);
   font-weight: var(--weight-medium);
 }
-:is(.kettu-tray-quota__percent, .kettu-tray-meter__percent) {
+:is(.kettu-tray-hit__percent, .kettu-tray-quota__percent, .kettu-tray-meter__percent) {
   color: var(--text-secondary);
 }
 :is(.kettu-tray-quota[data-alert], .kettu-tray-context:is([data-level='high'], [data-level='full']))
   > :is(.kettu-tray-quota__percent, .kettu-tray-quota__reset, .kettu-tray-meter__percent) {
   color: var(--meter);
   font-weight: var(--weight-medium);
+}
+.kettu-tray-hit {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.kettu-tray-hit:not(:last-child) {
+  margin-right: calc(6px * var(--spacing-scale));
 }
 .kettu-tray-quota__reset {
   color: var(--text-tertiary);
@@ -13285,7 +13295,7 @@ body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
   gap: var(--space-1);
 }
 .ui-as-tray-link.kettu-tray-link--meter:is(:hover, [data-popup-open], [aria-expanded='true'])
-  :is(.kettu-tray-quota__percent, .kettu-tray-meter__percent) {
+  :is(.kettu-tray-hit__percent, .kettu-tray-quota__percent, .kettu-tray-meter__percent) {
   color: var(--ink);
 }
 .ui-as-tray-link.kettu-tray-link--meter:is(:hover, [data-popup-open], [aria-expanded='true'])
