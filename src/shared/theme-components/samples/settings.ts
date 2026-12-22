@@ -28,7 +28,7 @@ export const SETTINGS_SAMPLES = {
     ],
   },
   'settings.header': { thing: false, described: true },
-  'settings.group': { titled: true, described: false, card: true },
+  'settings.group': { titled: true, described: false, first: false, card: true },
   'settings.row': { described: true, block: false },
   'settings.item': { opens: true },
   'dialog.frame': {

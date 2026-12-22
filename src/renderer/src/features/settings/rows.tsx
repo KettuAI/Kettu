@@ -105,6 +105,7 @@ export function SectionBody({ section }: { section: SectionDef }) {
           key={group?.id ?? i}
           label={group?.label}
           group={group && !group.unlabeled ? group : undefined}
+          first={i === 0}
           card={!group?.card && !group?.plain}
           note={
             group && (!group.noteFor || rows.some((row) => row.id === group.noteFor)) && group.note
@@ -150,6 +151,7 @@ export function SectionBody({ section }: { section: SectionDef }) {
 function GroupSection({
   label,
   group,
+  first,
   card,
   note,
   children,
@@ -157,6 +159,8 @@ function GroupSection({
   label: string | undefined
   /** The heading, when it has one. */
   group: GroupDef | undefined
+  /** Whether it comes first on its page, right under the page's title. */
+  first: boolean
   /** Whether its rows are a `RowGroup`, whose card is then the theme's. */
   card: boolean
   note: ReactNode
@@ -176,6 +180,7 @@ function GroupSection({
         <ThemedGroup
           of={themed}
           group={group}
+          first={first}
           card={card}
           rows={children}
           note={note}
@@ -240,6 +245,7 @@ export function Group({
     <GroupSection
       label={label}
       group={label ? { id: label, label, count, actions } : undefined}
+      first={!label}
       card
       note={note}
     >

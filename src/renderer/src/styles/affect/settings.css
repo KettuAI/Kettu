@@ -539,7 +539,7 @@
 :is(.kettu-settings, .kettu-sd) .k-group > .ui-sg-hint + .ui-sg-hint {
   margin-top: 4px;
 }
-:is(.kettu-settings, .kettu-sd) .k-group > .k-plain {
+:is(.kettu-settings, .kettu-sd) .k-group .k-plain {
   margin-top: 12px;
 }
 /* Lift a group, card, or row with an open popover above later siblings in the DOM */

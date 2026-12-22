@@ -185,7 +185,7 @@ To start from:
 
 ### `settings.nav`
 
-The list of sections at the left of Settings, or its first page on a phone. The entry of the open section has `aria-current="page"`, and `layout` arranges the sections within their group; Appearance always stays.
+The list of sections at the left of Settings, or its first page on a phone. The entry of the open section has `aria-current="page"`, and `layout` arranges the sections within their group; Appearance always stays. On a phone the element around it has `data-phone-view`, `list` or, while searching, `results`.
 
 | Field | Type | What it is |
 | --- | --- | --- |
@@ -226,7 +226,7 @@ To start from:
   <button class="close" k-if="phone" k-action="close"><k-icon name="Cancel01" size="18" /></button>
 </div>
 <k-part class="search" name="search" />
-<div class="list">
+<div class="list" k-if="!phone || !searching">
   <k-each of="groups" as="group">
     <div class="group">
       <k-part class="scope" k-if="group.scope" name="scope" />
@@ -281,7 +281,7 @@ To start from:
 </button>
 <div class="head">
   <k-part class="mark" name="mark" />
-  <div class="text">
+  <div class="text" data-thing="{thing}">
     <k-part class="title" name="title" />
     <k-part class="description" name="description" />
     <k-part class="state" name="state" />
@@ -298,6 +298,7 @@ A group of settings: its heading, its rows and the note under them.
 | --- | --- | --- |
 | `titled` | flag | Whether it has a heading |
 | `described` | flag | Whether there is a line under the heading |
+| `first` | flag | Whether it comes first on its page |
 | `card` | flag | Whether its rows want a card; one that lays itself out does not |
 
 | Part | What Kettu draws |
@@ -311,14 +312,16 @@ A group of settings: its heading, its rows and the note under them.
 To start from:
 
 ```html
-<div class="head" k-if="titled">
+<div class="head" k-if="titled" data-first="{first}">
   <div class="text">
     <k-part class="title" name="title" />
     <k-part class="description" name="description" />
   </div>
   <k-part name="actions" />
 </div>
-<div class="{card ? 'card' : 'plain'}"><k-part class="rows" name="rows" /></div>
+<div class="{card ? 'card' : 'plain'}" data-first="{first && !titled}">
+  <k-part class="rows" name="rows" />
+</div>
 <k-part class="note" name="note" />
 ```
 
@@ -395,6 +398,7 @@ The frame of every dialog. A dialog with a layout of its own (`own`) comes whole
 | `described` | flag | Whether it has a line under the title |
 | `closable` | flag | Whether it has a button that closes it |
 | `actions` | flag | Whether it has buttons at its end |
+| `trust` | text | What it asks to be trusted with, such as `permission`, `install`, `sign-in` or `confirm`; missing in any other dialog. Words of the template do not show in one that has it (may be missing) |
 
 | Action | What a press does |
 | --- | --- |
@@ -420,7 +424,7 @@ To start from:
   <k-part name="tools" />
   <k-part name="close" />
 </div>
-<div class="body" data-own="{own}" data-empty="{empty}">
+<div class="body" data-own="{own}" data-empty="{empty}" data-actions="{actions}">
   <k-part class="content" name="body" />
 </div>
 <k-part class="foot" k-if="actions" name="footer" />

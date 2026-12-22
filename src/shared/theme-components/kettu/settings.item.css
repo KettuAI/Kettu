@@ -24,3 +24,15 @@
 .more {
   color: var(--faint);
 }
+@container ui-as-main (max-width: 600px) {
+  .item {
+    flex-wrap: wrap;
+    padding: 12px 14px;
+  }
+  .text {
+    flex-basis: calc(100% - 52px);
+  }
+  .end {
+    flex: 1;
+  }
+}

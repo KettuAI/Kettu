@@ -3,6 +3,7 @@
 // it likes; each moves to the place the template has for it, and stays where it was without one.
 
 import {
+  cloneElement,
   useCallback,
   useId,
   useLayoutEffect,
@@ -25,6 +26,7 @@ import {
   type DialogFrame,
   type DialogPieceName,
 } from './dialog-frame-context'
+import { useTrustSurface } from './protected-surface-context'
 
 const FRAME =
   'fixed top-1/2 left-1/2 z-50 flex max-h-(--dialog-room) -translate-x-1/2 -translate-y-1/2 flex-col overflow-x-hidden overflow-y-auto text-left outline-none duration-(--duration-fast) ease-standard data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95'
@@ -64,7 +66,7 @@ export function ThemedDialog({
   /** The class of the popup's width at `size`. */
   width: string
   /** Base UI's popup, without a class. */
-  popup: ReactElement
+  popup: ReactElement<{ initialFocus?: unknown }>
   /** Classes Kettu's styles for the content look for around it. */
   scope?: string
   className?: string
@@ -78,6 +80,7 @@ export function ThemedDialog({
   children: ReactNode
 }) {
   const { View } = of
+  const trust = useTrustSurface()
   const classes = className.split(/\s+/).filter(Boolean)
   // A dialog with a style sheet of its own lays everything out itself, title and buttons too.
   const own = classes.some((name) => !UTILITY.test(name))
@@ -89,11 +92,10 @@ export function ThemedDialog({
   const [placed, setPlaced] = useState<Readonly<Record<string, number>>>({})
   const [settled, setSettled] = useState(false)
   const [empty, setEmpty] = useState(false)
-  // After the frame was drawn with what is there: a piece with no place by now has none.
-  useLayoutEffect(() => {
-    setDrawn(here)
+  const settle = useCallback((pieces: ReadonlySet<DialogPieceName>) => {
+    setDrawn(pieces)
     setSettled(true)
-  }, [here])
+  }, [])
 
   const announce = useCallback((name: DialogPieceName) => {
     setHere((now) => new Set(now).add(name))
@@ -127,16 +129,19 @@ export function ThemedDialog({
     [announce, places, drawn, offerClose],
   )
 
+  const bodyId = useId()
+
   const closable = !own && (closes || offers > 0)
   const body = own ? (
     <div
       data-size={size}
       data-has-close={closes ? '' : undefined}
       className={cn(
-        'group/dialog-content relative grid max-h-(--dialog-room) grid-cols-1 gap-3.5 overflow-x-hidden overflow-y-auto px-6 py-5 text-left text-ui text-(--shell-text)',
+        'group/dialog-content relative! inset-auto! grid max-h-(--dialog-room) translate-none! grid-cols-1 gap-3.5 overflow-x-hidden overflow-y-auto px-6 py-5 text-left text-ui text-(--shell-text)',
         OWN_WIDTH[size],
         scope,
-        className,
+        // A share of the window would be one of the frame here, which is as large as its content.
+        classes.filter((name) => !(SIZE.test(name) && name.includes('%'))),
       )}
       style={NO_FRAME}
     >
@@ -150,6 +155,7 @@ export function ThemedDialog({
         scope,
         classes.filter((name) => !SIZE.test(name)),
       )}
+      id={bodyId}
       onEmpty={setEmpty}
     >
       {children}
@@ -164,7 +170,7 @@ export function ThemedDialog({
   )
   const has = (name: DialogPieceName) => !own && here.has(name)
   const place = (name: DialogPieceName, className = 'contents') =>
-    has(name) ? <div ref={placeOf[name]} className={className} /> : null
+    has(name) ? <div ref={placeOf[name]} data-dialog-place={name} className={className} /> : null
   return (
     <View
       of={of}
@@ -178,6 +184,7 @@ export function ThemedDialog({
         described: has('description'),
         closable,
         actions: has('footer'),
+        ...(trust && { trust }),
       }}
       actions={{
         close:
@@ -202,7 +209,13 @@ export function ThemedDialog({
         ),
       }}
       root={{
-        render: popup,
+        render:
+          own || popup.props.initialFocus !== undefined
+            ? popup
+            : cloneElement(popup, {
+                initialFocus: (openedBy: string) =>
+                  openedBy === 'touch' || (firstField(bodyId) ?? true),
+              }),
         className: own
           ? cn(FRAME, 'w-max max-w-none overflow-hidden')
           : cn(
@@ -223,12 +236,25 @@ export function ThemedDialog({
                 {closeButton}
               </div>
             )}
+            <Settled pieces={here} settle={settle} />
           </>
         ),
       }}
       fallback={fallback}
     />
   )
+}
+
+/** Says what the frame has been drawn with: a piece without a place by then has none. */
+function Settled({
+  pieces,
+  settle,
+}: {
+  pieces: ReadonlySet<DialogPieceName>
+  settle: (pieces: ReadonlySet<DialogPieceName>) => void
+}) {
+  useLayoutEffect(() => settle(pieces), [settle, pieces])
+  return null
 }
 
 /** Tells the frame it is there, so that nothing the template leaves out is lost. */
@@ -245,13 +271,31 @@ function Counted({
   return children
 }
 
+/** What the focus starts on in Kettu's own frame, whose close button comes last. */
+function firstField(bodyId: string): HTMLElement | null {
+  const body = document.querySelector(`[data-dialog-body="${bodyId}"]`)
+  const frame = body?.closest('[data-kc="dialog.frame"]')
+  if (!body || !frame) return null
+  const place = (name: DialogPieceName) => frame.querySelector(`[data-dialog-place="${name}"]`)
+  for (const part of [place('description'), body, place('footer')]) {
+    for (const field of part?.querySelectorAll<HTMLElement>(FIELDS) ?? []) {
+      if (field.tabIndex >= 0 && field.getClientRects().length > 0) return field
+    }
+  }
+  return null
+}
+
+const FIELDS =
+  'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex], [contenteditable="true"]'
 const SHOWS = 'button, input, textarea, img, svg, canvas, video, iframe, hr, [role]'
 
 function Body({
+  id,
   className,
   onEmpty,
   children,
 }: {
+  id: string
   className: string
   onEmpty: (empty: boolean) => void
   children: ReactNode
@@ -267,7 +311,7 @@ function Body({
     return () => changes.disconnect()
   }, [onEmpty])
   return (
-    <div ref={ref} data-dialog-body="" className={className} style={NO_FRAME}>
+    <div ref={ref} data-dialog-body={id} className={className} style={NO_FRAME}>
       {children}
     </div>
   )

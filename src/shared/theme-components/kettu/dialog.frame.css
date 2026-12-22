@@ -10,7 +10,7 @@
   display: flex;
   flex: none;
   gap: 8px;
-  padding: 20px 20px 0 24px;
+  padding: 18px 18px 0 24px;
 }
 .text {
   display: grid;
@@ -18,6 +18,7 @@
   align-content: start;
   gap: 6px;
   min-width: 0;
+  padding-top: 2px;
 }
 .title {
   color: var(--shell-strong);
@@ -34,8 +35,15 @@
   flex: 1 1 auto;
   flex-direction: column;
   min-height: 0;
-  padding: 14px 24px 0;
+  padding: 14px 24px 20px;
   overflow-y: auto;
+}
+.body:first-child {
+  padding-top: 20px;
+}
+/* Room for the ring of a focused field, which the scrolling would cut off. */
+.body[data-actions='true'] {
+  padding-bottom: 8px;
 }
 .body[data-own='true'] {
   padding: 0;
@@ -53,5 +61,8 @@
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
-  padding: 16px 24px 20px;
+  padding: 8px 24px 20px;
+}
+.body[data-empty='true'] + .foot {
+  padding-top: 16px;
 }

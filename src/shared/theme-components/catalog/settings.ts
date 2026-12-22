@@ -6,7 +6,7 @@ import { flag, list, number, optional, text, type ComponentSpec } from '../schem
 export const SETTINGS_COMPONENTS = {
   'settings.nav': {
     about:
-      'The list of sections at the left of Settings, or its first page on a phone. The entry of the open section has `aria-current="page"`, and `layout` arranges the sections within their group; Appearance always stays.',
+      'The list of sections at the left of Settings, or its first page on a phone. The entry of the open section has `aria-current="page"`, and `layout` arranges the sections within their group; Appearance always stays. On a phone the element around it has `data-phone-view`, `list` or, while searching, `results`.',
     fields: {
       phone: flag('Whether it fills the window, as on a phone'),
       searching: flag('Whether something is typed into the search'),
@@ -87,6 +87,7 @@ export const SETTINGS_COMPONENTS = {
     fields: {
       titled: flag('Whether it has a heading'),
       described: flag('Whether there is a line under the heading'),
+      first: flag('Whether it comes first on its page'),
       card: flag('Whether its rows want a card; one that lays itself out does not'),
     },
     parts: {
@@ -135,6 +136,11 @@ export const SETTINGS_COMPONENTS = {
       described: flag('Whether it has a line under the title'),
       closable: flag('Whether it has a button that closes it'),
       actions: flag('Whether it has buttons at its end'),
+      trust: optional(
+        text(
+          'What it asks to be trusted with, such as `permission`, `install`, `sign-in` or `confirm`; missing in any other dialog. Words of the template do not show in one that has it',
+        ),
+      ),
     },
     actions: {
       close: 'Closes the dialog, for a button of the template in place of the part `close`',

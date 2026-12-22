@@ -33,6 +33,9 @@
   flex: none;
   color: var(--icon-default);
 }
+.check {
+  margin-left: -2px;
+}
 :scope[data-disabled] {
   opacity: 0.4;
 }

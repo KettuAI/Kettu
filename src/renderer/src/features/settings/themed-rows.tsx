@@ -29,6 +29,9 @@ const adding =
     </>
   )
 
+/** A line of small things, such as a dot and the words after it. */
+const LINE = 'flex min-w-0 items-center gap-1.75'
+
 export function ThemedHeader({
   of,
   id,
@@ -58,7 +61,15 @@ export function ThemedHeader({
       of={of}
       data={{ thing: thing !== undefined, described: Boolean(description) }}
       actions={{ back: thing?.onBack }}
-      parts={{ title: heading, description, back: thing?.back, mark: thing?.icon, state, actions }}
+      parts={{
+        title: heading,
+        description:
+          thing && description ? <span className={LINE}>{description}</span> : description,
+        back: thing?.back,
+        mark: thing?.icon,
+        state: state && <span className={LINE}>{state}</span>,
+        actions,
+      }}
       root={{
         render: <header data-setting-row={thing?.item} />,
         className: 'relative',
@@ -72,6 +83,7 @@ export function ThemedHeader({
 export function ThemedGroup({
   of,
   group,
+  first = false,
   card,
   rows,
   note,
@@ -79,6 +91,7 @@ export function ThemedGroup({
 }: {
   of: ActiveComponent<'settings.group'>
   group?: GroupDef
+  first?: boolean
   card: boolean
   rows: ReactNode
   note?: ReactNode
@@ -95,7 +108,7 @@ export function ThemedGroup({
   return (
     <Themed
       of={of}
-      data={{ titled: title !== undefined, described: Boolean(group?.description), card }}
+      data={{ titled: title !== undefined, described: Boolean(group?.description), first, card }}
       parts={{
         title,
         description: group?.description,

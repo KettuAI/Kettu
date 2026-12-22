@@ -2,6 +2,9 @@
   display: flex;
   align-items: flex-end;
   gap: 12px;
+  margin-top: 36px;
+}
+.head[data-first='true'] {
   margin-top: 28px;
 }
 .text {
@@ -21,17 +24,25 @@
   font-size: calc(13px * var(--ui-scale));
   line-height: calc(20px * var(--ui-scale));
 }
-.card,
-.plain {
-  margin-top: 12px;
-}
 .card {
+  margin-top: 12px;
   border-radius: 12px;
   background: var(--card);
   box-shadow: var(--card-shadow);
+}
+.card[data-first='true'] {
+  margin-top: 24px;
 }
 .rows,
 .note {
   display: flex;
   flex-direction: column;
+}
+@container ui-as-main (max-width: 600px) {
+  .head {
+    flex-wrap: wrap;
+  }
+  .text {
+    flex-basis: 100%;
+  }
 }

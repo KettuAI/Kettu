@@ -508,7 +508,14 @@ function SettingsLayout({
       {themedNav ? (
         <ThemedNav
           of={themedNav}
-          nav={<nav {...navProps} />}
+          // A phone shows one of the two at a time, and which one is not the theme's to say.
+          nav={
+            <nav
+              {...navProps}
+              data-phone-view={phone ? phoneView : undefined}
+              style={phone && phoneView === 'page' ? { display: 'none' } : undefined}
+            />
+          }
           listRef={navList}
           groups={arranged}
           current={searching ? null : page.id}
