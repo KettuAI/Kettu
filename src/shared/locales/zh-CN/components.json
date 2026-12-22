@@ -47,7 +47,17 @@
     "ui-ring": "圆环",
     "ui-steps": "步骤圆环",
     "ui-bar": "进度条",
-    "ui-spinner": "加载动画"
+    "ui-spinner": "加载动画",
+    "dialog-frame": "对话框",
+    "menu-frame": "菜单",
+    "menu-item": "菜单项",
+    "popover-frame": "弹出面板",
+    "settings-group": "设置分组",
+    "settings-header": "设置页标题",
+    "settings-item": "设置列表项",
+    "settings-nav": "设置侧边栏",
+    "settings-row": "设置行",
+    "tooltip-frame": "提示气泡"
   },
   "choose": {
     "title": "组件",

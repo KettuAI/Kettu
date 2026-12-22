@@ -539,13 +539,27 @@
 :is(.kettu-settings, .kettu-sd) .k-group > .ui-sg-hint + .ui-sg-hint {
   margin-top: 4px;
 }
-:is(.kettu-settings, .kettu-sd) .k-group > .k-plain {
+:is(.kettu-settings, .kettu-sd) .k-group .k-plain {
   margin-top: 12px;
 }
 /* Lift a group, card, or row with an open popover above later siblings in the DOM */
 :is(.kettu-settings, .kettu-sd) :is(.k-group, .ui-sg-card, .k-row):has(.ui-as-popover) {
   position: relative;
   z-index: 10;
+}
+
+/* Inside a theme's own template: its rows without Kettu's card, and headings in its type. */
+:is(.kettu-settings, .kettu-sd) .ui-sg-card.k-card-bare {
+  margin: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+.k-inherit {
+  margin: 0;
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
 }
 
 /* Rows: the hairline between them is drawn by each row after the first, since each row is wrapped

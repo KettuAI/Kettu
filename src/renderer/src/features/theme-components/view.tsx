@@ -260,7 +260,7 @@ function Tree({
 /** The element around a template, which its style sheet is kept to, and what it draws. */
 export function ComponentView(props: ThemedViewProps) {
   const { of, root, fallback } = props
-  const { ref, className, render, ...rest } = root ?? {}
+  const { ref, className, render, around, ...rest } = root ?? {}
   const Root = (render?.type ?? 'div') as ElementType
   const given = (render?.props ?? {}) as { ref?: Ref<HTMLElement>; className?: string }
   const givenRef = given.ref
@@ -290,7 +290,7 @@ export function ComponentView(props: ThemedViewProps) {
         data-kc-by={of.by}
         data-mode={mode}
       >
-        <Tree {...props} />
+        {around ? around(<Tree {...props} />) : <Tree {...props} />}
       </Root>
     </ErrorBoundary>
   )

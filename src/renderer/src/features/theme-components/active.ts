@@ -35,6 +35,8 @@ export type ThemedRoot = Readonly<Record<string, unknown>> & {
    * what it does, its keys and its role; give it none of Kettu's classes.
    */
   render?: ReactElement
+  /** Puts something of Kettu's beside what the template draws, such as a part it leaves out. */
+  around?: (drawn: ReactNode) => ReactNode
 }
 
 export interface ThemedViewProps {

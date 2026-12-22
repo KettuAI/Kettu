@@ -2267,7 +2267,7 @@
 .k-mcp-dialog.kettu-sd {
   display: flex;
   flex-direction: column;
-  max-width: min(42rem, calc(100% - 2rem));
+  max-width: min(42rem, calc(100vw - 2rem));
   overflow: hidden;
 }
 

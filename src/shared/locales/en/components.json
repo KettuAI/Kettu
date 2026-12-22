@@ -47,7 +47,17 @@
     "ui-ring": "Rings",
     "ui-steps": "Step rings",
     "ui-bar": "Bars",
-    "ui-spinner": "Spinners"
+    "ui-spinner": "Spinners",
+    "dialog-frame": "Dialog",
+    "menu-frame": "Menu",
+    "menu-item": "Menu item",
+    "popover-frame": "Popover",
+    "settings-group": "Settings group",
+    "settings-header": "Settings page header",
+    "settings-item": "Settings list item",
+    "settings-nav": "Settings sidebar",
+    "settings-row": "Settings row",
+    "tooltip-frame": "Tooltip"
   },
   "choose": {
     "title": "Components",

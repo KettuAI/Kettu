@@ -1,0 +1,7 @@
+:scope {
+  border: 1px solid var(--tooltip-border);
+  border-radius: calc(var(--radius) * 1.2);
+  background: var(--tooltip-bg);
+  color: var(--tooltip-fg);
+  font-size: var(--text-caption);
+}
