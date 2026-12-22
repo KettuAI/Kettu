@@ -89,6 +89,7 @@ import {
   type PortableThemeItem,
   type PortableWorkflowItem,
 } from './provider'
+import { splitSetting } from './split-settings'
 
 const FILE_MODE = 0o600
 const SAFE_NAME_RE = /^[a-zA-Z0-9._-]+$/
@@ -448,13 +449,14 @@ function buildPortableSettingsPatch(
   for (const key of Object.keys(portable)) {
     if (!PORTABLE_SETTINGS_KEY_SET.has(key) || key === 'memory.providers') continue
     if (portable[key] === undefined) continue
-    const dot = key.indexOf('.')
+    const path = splitSetting(key)?.parent ?? key
+    const dot = path.indexOf('.')
     if (dot < 0) {
-      patch[key] = next[key]
+      patch[path] = next[path]
       continue
     }
-    const section = key.slice(0, dot)
-    const field = key.slice(dot + 1)
+    const section = path.slice(0, dot)
+    const field = path.slice(dot + 1)
     const nextSection = next[section]
     if (!isRecord(nextSection) || !Object.hasOwn(nextSection, field)) continue
     const bucket = isRecord(patch[section]) ? (patch[section] as Record<string, unknown>) : {}

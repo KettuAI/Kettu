@@ -90,6 +90,7 @@ import {
   type ThemeTweak,
 } from '@shared/theme-tweaks'
 import type { WorkflowDefaultStepAgent } from '@shared/workflow'
+import { keepSplitParts, splitSetting, withoutSplitParts } from './split-settings'
 
 /** 单个自定义 Skill 文件的体积上限（128 KB）。 */
 export const MAX_SKILL_FILE_BYTES = 128 * 1024
@@ -104,7 +105,10 @@ export const MAX_THEME_TWEAK_SYNC_BYTES = THEME_PACKAGE_MAX_BYTES
 /** Item id prefix used for per-theme tweaks inside the `themes` sync domain. */
 export const THEME_TWEAK_SYNC_PREFIX = 'tweak:'
 
-/** 允许跨机同步的 settings 白名单字段（采用点分键以便字段级 LWW 合并）。 */
+/**
+ * 允许跨机同步的 settings 白名单字段（采用点分键以便字段级 LWW 合并）。
+ * What a setting here gains after a release needs a key of its own: see `SPLIT_SETTINGS`.
+ */
 export const PORTABLE_SETTINGS_KEYS = [
   'general.language',
   'general.defaultAgent',
@@ -207,12 +211,14 @@ export const PORTABLE_SETTINGS_KEYS = [
   'workflow.customModelTiers',
   'startModes',
   'idleSessions',
+  'idleSessions.compact',
   'startedSessions',
   'bots',
   'usage.sidebar',
   'usage.limits',
   'usage.tokenUnit',
   'usage.indicators',
+  'usage.indicators.cacheHit',
   'updates.automatic',
   'updates.source',
   // Note: updates.channel stays machine-local so opting one computer into beta never switches
@@ -645,11 +651,15 @@ export type PortableOptionalItem =
   | PortableSshCredentialItem
   | PortableModelProviderItem
 
-/** 轻量跨端客户端偏好键白名单（Desktop / Web / Mobile 共享，单对象解密即用）。 */
+/**
+ * 轻量跨端客户端偏好键白名单（Desktop / Web / Mobile 共享，单对象解密即用）。
+ * Never add a key. The object syncs as one item, which a released version sends back without the
+ * keys it does not know, and the two versions then answer each other without end. A new setting
+ * syncs through `PORTABLE_SETTINGS_KEYS`.
+ */
 export const CLIENT_PREFS_KEYS = [
   'general.language',
   'general.defaultAgent',
-  'general.defaultAgentUnset',
   'general.sendKey',
   'appearance.theme',
   'appearance.colorTheme',
@@ -965,7 +975,10 @@ export function extractPortableSettings(
   const out: Record<string, unknown> = {}
 
   for (const key of PORTABLE_SETTINGS_KEYS) {
-    const raw = getNestedValue(settings, key)
+    const split = splitSetting(key)
+    const raw = split
+      ? split.read(getNestedValue(settings, split.parent))
+      : getNestedValue(settings, key)
     if (raw === undefined) {
       // Only a missing key is cleared: a value that cannot leave this device is left out instead.
       if (
@@ -1008,7 +1021,7 @@ export function extractPortableSettings(
       continue
     }
 
-    out[key] = cloneJson(raw)
+    out[key] = cloneJson(withoutSplitParts(key, raw))
   }
 
   return out
@@ -1022,8 +1035,18 @@ export function applyPortableSettings<T extends Record<string, unknown>>(
   portable: Record<string, unknown>,
 ): T {
   const next = cloneJson(currentSettings)
-  for (const [key, value] of Object.entries(portable)) {
+  // A part goes into its setting after the setting itself.
+  const entries = Object.entries(portable).toSorted(
+    ([a], [b]) => Number(splitSetting(a) !== undefined) - Number(splitSetting(b) !== undefined),
+  )
+  for (const [key, value] of entries) {
     if (!PORTABLE_SETTINGS_SET.has(key) || value === undefined) continue
+    const split = splitSetting(key)
+    if (split) {
+      const setting = getNestedValue(next, split.parent)
+      if (setting !== undefined) setNestedValue(next, split.parent, split.with(setting, value))
+      continue
+    }
     const agentOf = AGENT_KEYED_SETTINGS.get(key)
     if (agentOf && isRecord(value)) {
       const current = getNestedValue(next, key)
@@ -1033,7 +1056,7 @@ export function applyPortableSettings<T extends Record<string, unknown>>(
       })
       continue
     }
-    setNestedValue(next, key, value)
+    setNestedValue(next, key, keepSplitParts(key, value, getNestedValue(next, key)))
   }
   return next
 }
