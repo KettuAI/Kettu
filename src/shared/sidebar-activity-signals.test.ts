@@ -43,7 +43,7 @@ describe('sidebar-activity-signals', () => {
       resolveActivityPageSignal('overview', { ...EMPTY_SIGNALS, overviewWaiting: 12 })?.badge,
     ).toEqual({ kind: 'count', count: 12, label: '9+' })
 
-    // Routines priority: waiting > failed > running > unread
+    // Routines priority: waiting > failed > unread; a run alone shows nothing
     expect(
       resolveActivityPageSignal('routines', {
         ...EMPTY_SIGNALS,
@@ -63,8 +63,8 @@ describe('sidebar-activity-signals', () => {
         ...EMPTY_SIGNALS,
         routineSignal: { kind: 'running' },
         routineRunningCount: 1,
-      })?.badge,
-    ).toEqual({ kind: 'running' })
+      }),
+    ).toBeNull()
     expect(
       resolveActivityPageSignal('routines', {
         ...EMPTY_SIGNALS,
@@ -86,13 +86,13 @@ describe('sidebar-activity-signals', () => {
       })?.badge,
     ).toEqual({ kind: 'dot', tone: 'blue' })
 
-    // Remote Desktop: agent TurnDots > live green dot > paused hollow ring
+    // Remote Desktop: live green dot > paused hollow ring, whoever controls it
     expect(
       resolveActivityPageSignal('remoteDesktop', {
         ...EMPTY_SIGNALS,
         remoteDesktop: { liveCount: 2, pausedCount: 1, agentCount: 1 },
       })?.badge,
-    ).toEqual({ kind: 'running' })
+    ).toEqual({ kind: 'dot', tone: 'green' })
     expect(
       resolveActivityPageSignal('remoteDesktop', {
         ...EMPTY_SIGNALS,
@@ -134,7 +134,7 @@ describe('sidebar-activity-signals', () => {
       }),
     ).toEqual({ kind: 'count', count: 11, label: '9+' })
 
-    // Without waiting counts, error > running > live > update.
+    // Without waiting counts, error > live > update.
     expect(
       resolveHiddenPagesBadge(['routines', 'marketplace', 'remoteDesktop'], {
         ...EMPTY_SIGNALS,
@@ -151,7 +151,7 @@ describe('sidebar-activity-signals', () => {
         routineRunningCount: 1,
         marketplaceSignal: { kind: 'updates', count: 2 },
       }),
-    ).toEqual({ kind: 'running' })
+    ).toEqual({ kind: 'dot', tone: 'blue' })
 
     expect(
       resolveHiddenPagesBadge(['marketplace'], {
@@ -367,8 +367,8 @@ describe('sidebar-activity-signals', () => {
     }
   })
 
-  it('shows Sessions signal dot only while collapsed with priority: needs you > error > running > unread', () => {
-    const allActive = { waitingCount: 2, hasError: true, hasRunning: true, hasUnread: true }
+  it('shows Sessions signal dot only while collapsed with priority: needs you > error > unread', () => {
+    const allActive = { waitingCount: 2, hasError: true, hasUnread: true }
     // Hidden while panel is open.
     expect(resolveSessionsButtonBadge(allActive, { collapsed: false })).toBeNull()
     // Priority order while collapsed (dots only, never numeric count pills).
@@ -378,25 +378,19 @@ describe('sidebar-activity-signals', () => {
     })
     expect(
       resolveSessionsButtonBadge(
-        { waitingCount: 0, hasError: true, hasRunning: true, hasUnread: true },
+        { waitingCount: 0, hasError: true, hasUnread: true },
         { collapsed: true },
       ),
     ).toEqual({ kind: 'dot', tone: 'danger' })
     expect(
       resolveSessionsButtonBadge(
-        { waitingCount: 0, hasError: false, hasRunning: true, hasUnread: true },
-        { collapsed: true },
-      ),
-    ).toEqual({ kind: 'running' })
-    expect(
-      resolveSessionsButtonBadge(
-        { waitingCount: 0, hasError: false, hasRunning: false, hasUnread: true },
+        { waitingCount: 0, hasError: false, hasUnread: true },
         { collapsed: true },
       ),
     ).toEqual({ kind: 'dot', tone: 'blue' })
     expect(
       resolveSessionsButtonBadge(
-        { waitingCount: 0, hasError: false, hasRunning: false, hasUnread: false },
+        { waitingCount: 0, hasError: false, hasUnread: false },
         { collapsed: true },
       ),
     ).toBeNull()
@@ -445,7 +439,7 @@ describe('sidebar-activity-signals', () => {
         bots: [],
         isSessionExcluded: (s) => s.projectPath === '/away',
       }),
-    ).toEqual({ waitingCount: 0, hasError: false, hasRunning: false, hasUnread: false })
+    ).toEqual({ waitingCount: 0, hasError: false, hasUnread: false })
 
     // Bot needsYouCount does not double-count with its bot_main / bot_work sessions.
     expect(
@@ -468,15 +462,15 @@ describe('sidebar-activity-signals', () => {
         ],
         bots: [makeBot({ id: 'b1', needsYouCount: 1, status: 'needs_you' })],
       }),
-    ).toEqual({ waitingCount: 1, hasError: false, hasRunning: false, hasUnread: true })
+    ).toEqual({ waitingCount: 1, hasError: false, hasUnread: true })
 
-    // Regular session + Bot errors, running, and unread all surface cleanly.
+    // Regular session + Bot errors and unread both surface cleanly.
     expect(
       aggregateActivitySessionsSignal({
         sessions: [makeSession({ id: 's-err', status: 'failed' })],
         bots: [makeBot({ id: 'b2', status: 'running', activeCount: 1, unread: true })],
       }),
-    ).toEqual({ waitingCount: 0, hasError: true, hasRunning: true, hasUnread: true })
+    ).toEqual({ waitingCount: 0, hasError: true, hasUnread: true })
   })
 
   it('resolves Sessions tooltip variants across collapsed, waiting, elsewhere, and fallback states', () => {
