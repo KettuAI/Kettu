@@ -150,6 +150,8 @@ export interface BotTaskFocus {
   botId: string
   kind: 'request' | 'workflow'
   id: string
+  /** Set when the task's title flashes as it opens; new each time, so it flashes again. */
+  highlight?: number
 }
 
 export interface BotSpaceFileFocus {
@@ -522,8 +524,15 @@ export function activeBotPanel(botId: string): string {
   return activeChat?.sessionId ?? bot.mainSessionId ?? botPanel(botId)
 }
 
+let highlightSeq = 0
+
 /** Opens a task detail in `botId`'s own column and closes any full-sheet overlay. */
-export function openBotTask(botId: string, kind: BotTaskFocus['kind'], id: string): void {
+export function openBotTask(
+  botId: string,
+  kind: BotTaskFocus['kind'],
+  id: string,
+  options?: { highlight?: boolean },
+): void {
   guardDismissingMemoryDoc(botId, () => {
     closeBotManage()
     closeBotRightDrawer(activeBotPanel(botId), { markDismissed: true })
@@ -534,7 +543,7 @@ export function openBotTask(botId: string, kind: BotTaskFocus['kind'], id: strin
         closed,
         view: { ...s.view, [botId]: 'tasks' },
         overlay: botId,
-        focus: { botId, kind, id },
+        focus: { botId, kind, id, ...(options?.highlight && { highlight: ++highlightSeq }) },
         diffPreview: s.diffPreview?.botId === botId ? null : s.diffPreview,
         record: s.record === botId ? null : s.record,
         memoryDoc: s.memoryDoc?.botId === botId ? null : s.memoryDoc,

@@ -5,18 +5,17 @@ import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import type { SessionSummary } from '@shared/agent-host'
 import type { SessionView } from '@shared/thread'
-import { backTo } from '@renderer/app/history'
 import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
 import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { openBotChat, selectBotChatSession } from '@renderer/features/bots/open-bot-chat'
+import { backToSession, botOfChatSession } from '@renderer/features/bots/open-bot-chat'
 import { errorMessage, host } from '@renderer/lib/host'
 import { agentName } from '@renderer/stores/agents'
 import { openBotSwarm } from '@renderer/stores/bot-panel'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
-import { openSession, toggleSidePane, useViewStore } from '@renderer/stores/view'
+import { toggleSidePane, useViewStore } from '@renderer/stores/view'
 import { TrayStyles } from './composer/affect-styles'
 import { ContextButton } from './composer/usage'
 import { SUBAGENT_ICON } from './subagent/icon'
@@ -121,20 +120,11 @@ export function SubagentBar({
             aria-label={t('subagentBar.back', { title: parentTitle })}
             onClick={() => {
               const keepSwarmOpen = useViewStore.getState().sidePane[summary.id] === 'swarm'
-              const botId =
-                parent.origin === 'bot_main' && !parent.archivedAt
-                  ? (parent.bot?.botId ?? null)
-                  : null
-              if (botId) {
-                backTo({ kind: 'bot', botId }, () => openBotChat(botId, parent.id))
-                selectBotChatSession(botId, parent.id)
-                if (keepSwarmOpen) openBotSwarm(parent.id, botId)
-                return
-              }
-              backTo({ kind: 'session', sessionId: parent.id }, () =>
-                openSession(parent.id, parent.projectPath),
-              )
-              if (keepSwarmOpen) toggleSidePane(parent.id, 'swarm', true)
+              backToSession(parent)
+              if (!keepSwarmOpen) return
+              const botId = botOfChatSession(parent)
+              if (botId) openBotSwarm(parent.id, botId)
+              else toggleSidePane(parent.id, 'swarm', true)
             }}
           >
             <HugeiconsIcon

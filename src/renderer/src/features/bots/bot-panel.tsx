@@ -122,6 +122,7 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { guardMainNavigation } from '@renderer/stores/unsaved-guard'
 import { openBotManage, openSession, openTask } from '@renderer/stores/view'
 import { CancelTaskDialog } from '@renderer/features/tasks/task-menu'
+import { pageGlide } from '@renderer/lib/page-glide'
 import { BotAvatar } from './bot-avatar'
 import { useBotLastSync } from './bot-last-sync'
 import { useBotChannels } from './bot-page-model'
@@ -167,14 +168,24 @@ import { revealBotRequest } from './reveal-request'
 import { useBotMemoryAccess } from './use-bot-memory-access'
 import { useBotRequestSource } from './use-bot-request-source'
 
+/** The section's rows; the cards that ask for an answer keep a surface of their own. */
+const glideSection = pageGlide(
+  '.kbp-trow, .kbp-it[data-clickable], .kbp-it--btn, .kbp-grp-v__toggle, .kbp-ask--clickable',
+  '.kbp-ask--clickable',
+)
+const glideNotDone = pageGlide('.kbp-row')
+
 type T = TFunction<'bots'>
 
-type TasksPage = { kind: 'list' } | { kind: 'task'; id: string } | { kind: 'workflow'; id: string }
+type TasksPage =
+  | { kind: 'list' }
+  | { kind: 'task'; id: string; highlight?: number }
+  | { kind: 'workflow'; id: string }
 
 function focusPage(focus: BotTaskFocus | null): TasksPage | null {
   if (!focus) return null
   return focus.kind === 'request'
-    ? { kind: 'task', id: focus.id }
+    ? { kind: 'task', id: focus.id, highlight: focus.highlight }
     : { kind: 'workflow', id: focus.id }
 }
 
@@ -626,6 +637,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                   requests={requests}
                   now={now}
                   offline={offlineHost}
+                  highlight={tasksPage.highlight}
                   onBack={() => setTasksPage({ kind: 'list' })}
                   actions={actions}
                 />
@@ -739,7 +751,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                 />
               </div>
 
-              <div className="kbp-body-inner">
+              <div ref={glideSection} className="kbp-body-inner">
                 {view === 'tasks' ? (
                   <TaskGroups
                     bot={bot}
@@ -1580,7 +1592,7 @@ function NotDoneDock({
             </button>
           </span>
         </div>
-        <div className="kbp-dock__sheet-list">
+        <div ref={glideNotDone} className="kbp-dock__sheet-list">
           {requests.map((request) => (
             <NotDoneRow
               key={request.id}
@@ -2375,6 +2387,7 @@ function TaskDetail({
   requests,
   now,
   offline,
+  highlight,
   onBack,
   actions,
 }: {
@@ -2383,6 +2396,7 @@ function TaskDetail({
   requests: readonly BotRequest[]
   now: number
   offline: string | null
+  highlight?: number
   onBack: () => void
   actions: TaskActions
 }) {
@@ -2832,7 +2846,13 @@ function TaskDetail({
 
       <div className="kbp-scroll">
         <div className="kbp-td">
-          <h3 className="kbp-td__title">{request.title}</h3>
+          <h3
+            key={highlight}
+            className="kbp-td__title"
+            data-reveal-pulse={highlight !== undefined ? '' : undefined}
+          >
+            {request.title}
+          </h3>
           <div className="kbp-td__state">
             <span className="kbp-td-state" data-tone={stateTone}>
               {stateTone === 'run' ? (

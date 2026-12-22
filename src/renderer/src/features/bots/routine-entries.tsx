@@ -445,6 +445,7 @@ export function BotRoutineRows({
       })}
       <div className="k-row kbg-add">
         <button type="button" className="kbg-add__row" onClick={onNew}>
+          <span className="kbg-add__fill" aria-hidden />
           <Icon icon={Add01Icon} size={15} />
           {t('manage.routineAssign', { name: bot.name })}
         </button>

@@ -10,6 +10,7 @@
     "available": "Kettu {{version}} 已发布",
     "updateNote": "下载后重启",
     "moveNote": "移到“应用程序”后重启",
+    "moveDiskNote": "不在启动磁盘，先移到“应用程序”",
     "downloadNote": "下载后打开安装程序",
     "updated": "Kettu {{version}}",
     "updatedNote": "从 {{version}} 更新而来",

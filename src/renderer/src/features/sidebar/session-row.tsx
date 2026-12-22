@@ -1,6 +1,7 @@
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -85,6 +86,12 @@ import { firstWaiting } from '@renderer/features/session/waiting-card'
 import { shownBotChatSessionId } from './activity-sessions'
 import { useArchivePending } from './archive-confirm-model'
 import { quickArchiveSession } from './archive-with-undo'
+import { CompletedPickBox } from './completed-pick'
+import {
+  ActivityOrderContext,
+  useCompletedPick,
+  type CompletedPickKey,
+} from './completed-pick-model'
 import { RemoteHostPill } from './host-pill'
 import { resolveRemoteHostPill } from './host-pill-model'
 import { RenameHints } from './rename-hints'
@@ -165,6 +172,7 @@ export const SessionRow = memo(function SessionRow({
   asBot = false,
   sortGroupKey,
   pastLimit = false,
+  pickKey,
 }: {
   node: SessionNode
   /** Prevents this duplicate row (e.g. Needs you) from claiming the list's single Tab stop. */
@@ -193,6 +201,8 @@ export const SessionRow = memo(function SessionRow({
   sortGroupKey?: string
   /** True when rendered past a collapsed group's 5-row limit (excluded from drag shifts). */
   pastLimit?: boolean
+  /** The row's key in Completed's selection, where a click checks it while selecting. */
+  pickKey?: CompletedPickKey
 }) {
   const { t } = useTranslation('sidebar')
   const { summary, children } = node
@@ -230,12 +240,16 @@ export const SessionRow = memo(function SessionRow({
   const hasChildren = children.length > 0 || hasSwarmRows
   const swarmActive = swarmMembers.some((member) => member.working || member.needsYou)
   const childActive = children.some((c) => c.running || c.permissionCount > 0)
-  const { expanded, shouldLatch } = resolveParentRowExpansion({
+  const { selecting, checkable, checked, pick: pickCompleted } = useCompletedPick(pickKey)
+  const activityOrder = useContext(ActivityOrderContext)
+  const { expanded: unfolded, shouldLatch } = resolveParentRowExpansion({
     hasChildren,
     userExpanded,
     childActive,
     swarmActive,
   })
+  // Sub-sessions archive with their parent, so one checkbox stands for them all.
+  const expanded = unfolded && !selecting
   const nestedCount = children.length + swarmMembers.length
   // A sub-agent has no row, so its parent's stands for it while it shows; expanded Swarm member
   // rows highlight themselves instead of their coordinator.
@@ -275,7 +289,7 @@ export const SessionRow = memo(function SessionRow({
   const tabStop = useIsSessionTabStop(summary.id, !tabStopDisabled)
   const picked = useSessionSelection((s) => selectionFor(summary.id, s.ids))
   // A row picked alone shows it, though its menu still acts on it alone.
-  const marked = useSessionSelection((s) => s.ids.includes(summary.id))
+  const marked = useSessionSelection((s) => s.ids.includes(summary.id)) || checked
 
   // A parent expands by itself the first time a sub-session or Swarm member becomes active,
   // then stays as left instead of flickering as members alternate between working and idle.
@@ -627,6 +641,7 @@ export const SessionRow = memo(function SessionRow({
   // Mod-click and Shift-click pick rows for a menu that acts on all of them; a plain click opens
   // the session and lets go of the picked ones.
   const pick = (event: React.MouseEvent): boolean => {
+    if (pickCompleted(event)) return true
     const currentId = useViewStore.getState().main
     const current = currentId.kind === 'session' ? currentId.sessionId : null
     if (isMod(event) && !event.shiftKey && !event.altKey) {
@@ -634,6 +649,10 @@ export const SessionRow = memo(function SessionRow({
       return true
     }
     if (event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      if (activityOrder) {
+        selectRange(summary.id, current, activityOrder())
+        return true
+      }
       const view = useViewStore.getState()
       const projectsState = useProjectsStore.getState()
       const order = visibleOrder(
@@ -752,6 +771,8 @@ export const SessionRow = memo(function SessionRow({
           aria-label={expanded ? t('row.collapse') : t('row.expand')}
           onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => {
+            // While selecting, the whole row is one checkbox.
+            if (selecting) return
             event.stopPropagation()
             setExpanded(!expanded)
           }}
@@ -891,8 +912,10 @@ export const SessionRow = memo(function SessionRow({
       data-session-id={summary.id}
       data-popup-open={menuOpen || cardOpen ? '' : undefined}
       tabIndex={tabStop ? 0 : -1}
+      role={checkable ? 'checkbox' : undefined}
+      aria-checked={checkable ? checked : undefined}
       aria-current={current ? 'page' : undefined}
-      aria-expanded={hasChildren ? expanded : undefined}
+      aria-expanded={hasChildren && !selecting ? expanded : undefined}
       data-multi-selected={marked ? '' : undefined}
       onPointerEnter={(event) => {
         outputsPrefetch.onPointerEnter(event)
@@ -984,7 +1007,9 @@ export const SessionRow = memo(function SessionRow({
         onOpen?.(summary)
       }}
       onDoubleClick={
-        summary.origin === 'bot_work' || summary.origin === 'bot_main' ? undefined : rename.start
+        selecting || summary.origin === 'bot_work' || summary.origin === 'bot_main'
+          ? undefined
+          : rename.start
       }
       onKeyDown={(event) => {
         if (event.key === 'Escape') {
@@ -1007,7 +1032,7 @@ export const SessionRow = memo(function SessionRow({
           rename.start()
           return
         }
-        if (!hasChildren) return
+        if (!hasChildren || selecting) return
         if (event.key === 'ArrowRight' && !expanded) {
           event.preventDefault()
           setExpanded(true)
@@ -1018,6 +1043,7 @@ export const SessionRow = memo(function SessionRow({
       }}
       style={{ paddingLeft: pad, WebkitTouchCallout: 'none' }}
     >
+      {selecting && <CompletedPickBox checkable={checkable} checked={checked} />}
       {context ? (
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-center gap-2">
@@ -1073,7 +1099,7 @@ export const SessionRow = memo(function SessionRow({
     ) : null
 
   // A row on a computer that is away keeps only More.
-  const archiveTool = canQuickArchive && !away
+  const archiveTool = canQuickArchive && !away && !selecting
   const isPresent = useIsPresent()
   const returning = isReturning(summary.id)
   const layoutActive =
@@ -1147,8 +1173,9 @@ export const SessionRow = memo(function SessionRow({
         className="ui-as-chat-row"
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || undefined}
+        data-selecting={selecting ? '' : undefined}
         data-has-tools={sidebarRowToolCount({
-          renaming: rename.renaming,
+          renaming: rename.renaming || selecting,
           canArchive: archiveTool,
         })}
         data-has-badges={

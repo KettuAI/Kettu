@@ -32,6 +32,7 @@ import {
   INBOX_META_SUFFIX,
   INBOX_PART_PREFIX,
   INBOX_PART_SUFFIX,
+  INBOX_SEND_TIMEOUT_MS,
   parseInboxCompleteReply,
   parseInboxOffer,
   parseInboxOfferReply,
@@ -56,7 +57,6 @@ const FILE_MODE = 0o600
 const HASH_READ_CHUNK_BYTES = 64 * 1024
 const SEND_CHUNK_BYTES = 64 * 1024
 const MAX_COLLISION_ATTEMPTS = 10_000
-const DEFAULT_CONFIRM_TIMEOUT_MS = 60_000
 const DEFAULT_MAX_CONCURRENT_PER_DEVICE = 8
 const MAX_SIDECAR_BYTES = 16 * 1024
 const MAX_RECENT_INBOX_ITEMS = 10
@@ -96,9 +96,16 @@ export interface HostInboxServiceOptions {
   defaultInboxDir?: () => string
   /** 可注入的磁盘可用空间检测函数（字节），缺省调用 `fs.promises.statfs`。 */
   checkDiskFreeBytes?: (dirPath: string) => Promise<number>
-  /** 当 `config.requireConfirm === true` 时触发的本机显式确认钩子；未注入时默认拒绝。 */
-  requestConfirmation?: (offer: InboxOffer, device: PairedDevice) => Promise<boolean>
-  /** 等待人工确认的超时时间（毫秒），默认 60 秒；超时视为拒绝。 */
+  /**
+   * 当 `config.requireConfirm === true` 时触发的本机显式确认钩子；未注入时默认拒绝。
+   * `signal` aborts once the answer no longer matters: the sender cancelled, or time ran out.
+   */
+  requestConfirmation?: (
+    offer: InboxOffer,
+    device: PairedDevice,
+    signal: AbortSignal,
+  ) => Promise<boolean>
+  /** 等待人工确认的超时时间（毫秒），默认与发送端时限一致；超时视为拒绝。 */
   confirmTimeoutMs?: number
   /** 单台配对设备允许的并发收件箱传输数上限，默认 8。 */
   maxConcurrentPerDevice?: number
@@ -320,7 +327,7 @@ export class HostInboxService {
   constructor(private readonly options: HostInboxServiceOptions) {
     this.defaultInboxDir = options.defaultInboxDir ?? defaultInboxDirFn
     this.checkDiskFreeBytes = options.checkDiskFreeBytes ?? defaultCheckDiskFreeBytes
-    this.confirmTimeoutMs = options.confirmTimeoutMs ?? DEFAULT_CONFIRM_TIMEOUT_MS
+    this.confirmTimeoutMs = options.confirmTimeoutMs ?? INBOX_SEND_TIMEOUT_MS
     this.maxConcurrentPerDevice =
       options.maxConcurrentPerDevice ?? DEFAULT_MAX_CONCURRENT_PER_DEVICE
   }
@@ -540,11 +547,12 @@ export class HostInboxService {
         }
         // The sender may have cancelled during the checks above: do not ask about it.
         if (stream.closed) return
+        const asking = new AbortController()
         let confirmed: boolean
         try {
           confirmed = await waitWithTimeout(
             Promise.race([
-              this.options.requestConfirmation(offer, request.device),
+              this.options.requestConfirmation(offer, request.device, asking.signal),
               stream.done.then(() => false),
             ]),
             this.confirmTimeoutMs,
@@ -552,6 +560,8 @@ export class HostInboxService {
           )
         } catch {
           confirmed = false
+        } finally {
+          asking.abort()
         }
         // A cancelled transfer frees its lock and slot now, even if the approval came with it.
         if (stream.closed) return

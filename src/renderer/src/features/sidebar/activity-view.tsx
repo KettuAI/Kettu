@@ -14,16 +14,23 @@ import { useShallow } from 'zustand/react/shallow'
 import { formatActivityWorkflowSummary, summarizeActivityWorkflow } from '@shared/activity-workflow'
 import type { SessionSummary } from '@shared/agent-host'
 import { botChatOfSession } from '@shared/bots'
+import { completedKey } from '@shared/completed-selection'
 import type { TaskSummary } from '@shared/workflow'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { useBotChannels } from '@renderer/features/bots/bot-page-model'
 import { ChannelMark } from '@renderer/features/bots/channel-mark'
 import { TurnDots } from '@renderer/features/session/turn-dots'
-import { updateTask } from '@renderer/features/tasks/actions'
+import { setTaskArchived, updateTask } from '@renderer/features/tasks/actions'
 import { deepActiveElement, eventOriginTarget } from '@renderer/lib/affect-popover'
-import { errorMessage, host, taskHost } from '@renderer/lib/host'
+import { errorMessage } from '@renderer/lib/host'
 import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
 import { useBotsStore } from '@renderer/stores/bots'
+import {
+  endCompletedSelection,
+  setCompletedRows,
+  startCompletedSelection,
+  useCompletedSelection,
+} from '@renderer/stores/completed-selection'
 import { useOverlayStore } from '@renderer/stores/overlays'
 import {
   dismissInterruptedSession,
@@ -32,14 +39,15 @@ import {
   resumeInterruptedSession,
   useSessionsStore,
 } from '@renderer/stores/sessions'
-import { useTasksStore } from '@renderer/stores/tasks'
 import { setSidebarView, useViewStore } from '@renderer/stores/view'
 import {
   activityContextText,
+  activityRangeOrder,
   collectArchivableCompletedTargets,
   collectInterruptedSessionIds,
   collectUnreadSessionIds,
   collectUnreadTaskIds,
+  completedPickOrder,
   shownBotChatSessionId,
   unreadIdsForOpen,
   type ActivityItem,
@@ -47,6 +55,7 @@ import {
   type ActivityTask,
 } from './activity-sessions'
 import { archiveCompletedActivityBatch } from './archive-finished'
+import { ActivityOrderContext, type CompletedPickKey } from './completed-pick-model'
 import { useHostLabel } from './host-label'
 import { GroupRenameHints } from './rename-hints'
 import { RenameScope } from './rename-scope'
@@ -76,10 +85,13 @@ function isEditableOrInteractiveTarget(target: EventTarget | null): boolean {
   return target.closest('.cm-editor, .ProseMirror, .xterm') !== null
 }
 
-async function setTaskArchived(taskId: string, archived: boolean): Promise<void> {
-  await useTasksStore
-    .getState()
-    .request(taskHost(taskId), () => host('tasks.update', { taskId, archived }))
+/** Whether a menu, a dialog or a text field takes the Escape. Closed menus stay in the page, inert. */
+function escapeTaken(event: KeyboardEvent): boolean {
+  if (isEditableOrInteractiveTarget(eventOriginTarget(event) ?? deepActiveElement())) return true
+  return [
+    ...document.querySelectorAll(OPEN_POPUP_SELECTOR),
+    ...queryProtectedOverlayLayers(OPEN_POPUP_SELECTOR),
+  ].some((el) => !el.closest('[inert]') && el.checkVisibility({ visibilityProperty: true }))
 }
 
 function useStableSlice<T>(next: T[]): T[] {
@@ -141,6 +153,31 @@ export function ActivityView() {
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
+
+  const selecting = useCompletedSelection((s) => s.active)
+  // Before the page's own handlers: the Escape that ends selecting neither stops the turn in front
+  // nor leaves Activity.
+  useEffect(() => {
+    if (!selecting) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      const view = useViewStore.getState()
+      if (view.settings.open || view.searchOpen || view.renamingIn !== null) return
+      if (escapeTaken(event)) return
+      event.preventDefault()
+      endCompletedSelection()
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [selecting])
+  const itemsRef = useRef(items)
+  useLayoutEffect(() => {
+    itemsRef.current = items
+  }, [items])
+  const rangeOrder = useCallback(
+    () => activityRangeOrder(itemsRef.current, useViewStore.getState().expandedParents),
+    [],
+  )
   const shownDirectId = useViewStore((s) => {
     if (s.settings.open) return null
     if (s.main.kind === 'session') return s.main.sessionId
@@ -178,6 +215,12 @@ export function ActivityView() {
     () => collectArchivableCompletedTargets(completed),
     [completed],
   )
+  const pickOrder = useMemo(() => completedPickOrder(completed), [completed])
+  const pickable = useMemo(() => new Set(pickOrder), [pickOrder])
+  useLayoutEffect(() => {
+    setCompletedRows(pickOrder)
+  }, [pickOrder])
+  useEffect(() => () => setCompletedRows([]), [])
   const hasUnreadCompleted = useMemo(
     () =>
       collectUnreadSessionIds(completed, activeIds).length > 0 ||
@@ -268,6 +311,7 @@ export function ActivityView() {
               label={t('activity.waiting')}
               items={waiting}
               showHost={showHost}
+              rangeOrder={rangeOrder}
             />
           )}
           {interrupted.length > 0 && (
@@ -277,6 +321,7 @@ export function ActivityView() {
               label={t('activity.interrupted')}
               items={interrupted}
               showHost={showHost}
+              rangeOrder={rangeOrder}
               action={
                 dismissibleInterruptedIds.length > 0 ? (
                   <button
@@ -298,6 +343,7 @@ export function ActivityView() {
               label={t('activity.running')}
               items={running}
               showHost={showHost}
+              rangeOrder={rangeOrder}
             />
           )}
           {completed.length > 0 && (
@@ -306,22 +352,48 @@ export function ActivityView() {
               scope={ACTIVITY_COMPLETED_GROUP}
               label={t('activity.completed')}
               items={completed}
+              pickable={pickable}
               showHost={showHost}
+              rangeOrder={rangeOrder}
               onOpenSession={handleOpenCompletedSession}
               onOpenTask={handleOpenCompletedTask}
               action={
-                archivableCompleted.total > 0 ? (
+                selecting ? (
                   <button
                     type="button"
-                    disabled={archivingCompleted}
-                    data-activity-archive-all=""
-                    title={t('activity.archiveAllCompleted')}
-                    aria-label={t('activity.archiveAllCompleted')}
-                    onClick={handleArchiveAllCompleted}
+                    data-activity-select-cancel=""
+                    onClick={endCompletedSelection}
                     className="kettu-activity-section__action"
                   >
-                    {t('activity.archiveAll')}
+                    {t('activity.cancelSelect')}
                   </button>
+                ) : archivableCompleted.total > 0 ? (
+                  <span className="flex flex-none items-center">
+                    {pickOrder.length > 1 && (
+                      <button
+                        type="button"
+                        disabled={archivingCompleted}
+                        data-activity-select=""
+                        title={t('activity.selectLabel')}
+                        aria-label={t('activity.selectLabel')}
+                        onClick={startCompletedSelection}
+                        className="kettu-activity-section__action"
+                      >
+                        {t('activity.select')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={archivingCompleted}
+                      data-activity-archive-all=""
+                      title={t('activity.archiveAllCompleted')}
+                      aria-label={t('activity.archiveAllCompleted')}
+                      onClick={handleArchiveAllCompleted}
+                      className="kettu-activity-section__action"
+                    >
+                      {t('activity.archiveAll')}
+                    </button>
+                  </span>
                 ) : hasUnreadCompleted ? (
                   <button
                     type="button"
@@ -347,6 +419,8 @@ const ActivitySection = memo(function ActivitySection({
   label,
   items,
   showHost,
+  rangeOrder,
+  pickable,
   action,
   onOpenSession,
   onOpenTask,
@@ -356,10 +430,19 @@ const ActivitySection = memo(function ActivitySection({
   label: string
   items: readonly ActivityItem[]
   showHost: boolean
+  /** Reads the whole list's rows in order, for a Shift-click range. */
+  rangeOrder: () => readonly string[]
+  /** The keys of the rows its selection may pick; only Completed has one. */
+  pickable?: ReadonlySet<string>
   action?: ReactNode
   onOpenSession?: (item: ActivitySession, opened: SessionSummary) => void
   onOpenTask?: (item: ActivityTask, opened: TaskSummary) => void
 }) {
+  const pickKeyOf = (item: ActivityItem): CompletedPickKey => {
+    if (!pickable) return undefined
+    const key = completedKey(item.kind, item.id)
+    return pickable.has(key) ? key : null
+  }
   return (
     <div
       role="group"
@@ -375,27 +458,31 @@ const ActivitySection = memo(function ActivitySection({
         {action}
       </div>
       <ul className="flex flex-col">
-        <RenameScope value={scope}>
-          <AnimatePresence initial={false}>
-            {items.map((item) =>
-              item.kind === 'task' ? (
-                <ActivityTaskItem
-                  key={`task:${item.id}`}
-                  item={item}
-                  showHost={showHost}
-                  onOpenTask={onOpenTask}
-                />
-              ) : (
-                <ActivitySessionItem
-                  key={item.id}
-                  item={item}
-                  showHost={showHost}
-                  onOpenSession={onOpenSession}
-                />
-              ),
-            )}
-          </AnimatePresence>
-        </RenameScope>
+        <ActivityOrderContext value={rangeOrder}>
+          <RenameScope value={scope}>
+            <AnimatePresence initial={false}>
+              {items.map((item) =>
+                item.kind === 'task' ? (
+                  <ActivityTaskItem
+                    key={`task:${item.id}`}
+                    item={item}
+                    pickKey={pickKeyOf(item)}
+                    showHost={showHost}
+                    onOpenTask={onOpenTask}
+                  />
+                ) : (
+                  <ActivitySessionItem
+                    key={item.id}
+                    item={item}
+                    pickKey={pickKeyOf(item)}
+                    showHost={showHost}
+                    onOpenSession={onOpenSession}
+                  />
+                ),
+              )}
+            </AnimatePresence>
+          </RenameScope>
+        </ActivityOrderContext>
         <GroupRenameHints scope={scope} />
       </ul>
     </div>
@@ -404,10 +491,12 @@ const ActivitySection = memo(function ActivitySection({
 
 const ActivityTaskItem = memo(function ActivityTaskItem({
   item,
+  pickKey,
   showHost,
   onOpenTask,
 }: {
   item: ActivityTask
+  pickKey: CompletedPickKey
   showHost: boolean
   onOpenTask?: (item: ActivityTask, opened: TaskSummary) => void
 }) {
@@ -448,15 +537,26 @@ const ActivityTaskItem = memo(function ActivityTaskItem({
     () => (interruptedStep ? <InterruptedRowActions summary={interruptedStep} /> : undefined),
     [interruptedStep],
   )
-  return <TaskRow task={item.task} context={context} footer={footer} onOpen={onOpen} flat />
+  return (
+    <TaskRow
+      task={item.task}
+      context={context}
+      footer={footer}
+      onOpen={onOpen}
+      pickKey={pickKey}
+      flat
+    />
+  )
 })
 
 const ActivitySessionItem = memo(function ActivitySessionItem({
   item,
+  pickKey,
   showHost,
   onOpenSession,
 }: {
   item: ActivitySession
+  pickKey: CompletedPickKey
   showHost: boolean
   onOpenSession?: (item: ActivitySession, opened: SessionSummary) => void
 }) {
@@ -465,13 +565,19 @@ const ActivitySessionItem = memo(function ActivitySessionItem({
       <BotMainActivityItem
         item={item}
         botId={item.botId}
+        pickKey={pickKey}
         showHost={showHost}
         onOpenSession={onOpenSession}
       />
     )
   }
   return (
-    <StandardOrBotWorkActivityItem item={item} showHost={showHost} onOpenSession={onOpenSession} />
+    <StandardOrBotWorkActivityItem
+      item={item}
+      pickKey={pickKey}
+      showHost={showHost}
+      onOpenSession={onOpenSession}
+    />
   )
 })
 
@@ -479,11 +585,13 @@ const ActivitySessionItem = memo(function ActivitySessionItem({
 const BotMainActivityItem = memo(function BotMainActivityItem({
   item,
   botId,
+  pickKey,
   showHost,
   onOpenSession,
 }: {
   item: ActivitySession
   botId: string
+  pickKey: CompletedPickKey
   showHost: boolean
   onOpenSession?: (item: ActivitySession, opened: SessionSummary) => void
 }) {
@@ -535,6 +643,7 @@ const BotMainActivityItem = memo(function BotMainActivityItem({
       contextIcon={contextIcon}
       footer={footer}
       onOpen={onOpen}
+      pickKey={pickKey}
       asBot
     />
   )
@@ -543,10 +652,12 @@ const BotMainActivityItem = memo(function BotMainActivityItem({
 /** 普通项目会话与 Bot 工作会话活动行：bot_work 左侧保持 Agent 标志，副标题前置 12px 迷你 Bot 头像且遵循只读保护。 */
 const StandardOrBotWorkActivityItem = memo(function StandardOrBotWorkActivityItem({
   item,
+  pickKey,
   showHost,
   onOpenSession,
 }: {
   item: ActivitySession
+  pickKey: CompletedPickKey
   showHost: boolean
   onOpenSession?: (item: ActivitySession, opened: SessionSummary) => void
 }) {
@@ -609,6 +720,7 @@ const StandardOrBotWorkActivityItem = memo(function StandardOrBotWorkActivityIte
       statusOverride={item.botRole === 'work' ? item.status : undefined}
       footer={footer}
       onOpen={onOpen}
+      pickKey={pickKey}
     />
   )
 })

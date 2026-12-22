@@ -10,9 +10,12 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@renderer/components/ui/empty'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
+import { pageGlide } from '@renderer/lib/page-glide'
 import { Badges, FootActions, ViewGlyph } from './parts'
 import { VIEW_ICONS } from './icons'
 import { busyKey, type ActionHandle } from './use-plugin-view'
+
+const glideRows = pageGlide('.kpv-row:has(> button.kpv-row__main)')
 
 function RowMenu({ row, handle }: { row: PluginViewRow; handle: ActionHandle }) {
   const { t } = useTranslation('plugin-views')
@@ -109,7 +112,7 @@ export function ListBody({ view, handle }: { view: PluginListContent; handle: Ac
           </EmptyHeader>
         </Empty>
       ) : (
-        <ul className="kpv-list">
+        <ul ref={glideRows} className="kpv-list">
           {view.rows.map((row) => (
             <ListRow key={row.id} row={row} handle={handle} />
           ))}

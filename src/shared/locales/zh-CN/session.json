@@ -1872,6 +1872,24 @@
     "due": "由 {{name}} 发送 · {{when}} 到期",
     "catchUp": "由 {{name}} 发送 · 补运行 {{when}}"
   },
+  "threadRef": {
+    "copyId": "复制 ID",
+    "copied": "已复制 ID",
+    "copiedLink": "已复制链接",
+    "archived": "已归档",
+    "offline": "电脑离线",
+    "gone": "当前列表里没有它，可能已归档或删除。",
+    "state": {
+      "waiting": "等你处理",
+      "queued": "排队中",
+      "running": "运行中",
+      "background": "后台还在运行",
+      "interrupted": "因重启中断",
+      "failed": "失败",
+      "done": "已完成",
+      "idle": "空闲"
+    }
+  },
   "link": {
     "title": "打开链接？",
     "userinfo": "链接中“@”之前的文字并不是它的去向。",

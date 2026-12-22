@@ -54,6 +54,9 @@
   color: var(--text-primary);
 }
 .k-al-list {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -106,7 +109,6 @@
   outline: none;
   user-select: none;
 }
-.k-al-row:hover,
 .k-al-row:focus-visible {
   background: var(--bg-hover);
 }

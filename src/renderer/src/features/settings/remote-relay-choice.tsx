@@ -901,7 +901,9 @@ function RelayChainRow({
                   : `#${entry.rank}`}
             </span>
           )}
-          <span className="k-name">{title}</span>
+          <span className="k-name" title={title}>
+            {title}
+          </span>
           {entry.kind === 'official' && (
             <Pill className="ks-badge-pro">{t('remote.relay.combo.proBadge')}</Pill>
           )}
@@ -915,9 +917,9 @@ function RelayChainRow({
               )}
             </Pill>
           )}
-          <RelayEntryStatusPill entry={entry} />
         </b>
         <small className="k-relay-chain-row__meta">
+          <RelayEntryStatusPill entry={entry} />
           <RelayEntrySubtitle entry={entry} />
         </small>
       </span>
@@ -1114,7 +1116,7 @@ function RelayEntrySubtitle({ entry }: { entry: RelayChainEntry }) {
   }
   const keyEnd = entry.ownReport?.keyEnd ?? null
   return (
-    <span className="k-relay-own-meta">
+    <>
       {entry.url && (
         <span data-selectable="" className="k-mono">
           {relayHostLabel(entry.url)}
@@ -1122,13 +1124,13 @@ function RelayEntrySubtitle({ entry }: { entry: RelayChainEntry }) {
       )}
       {keyEnd && (
         <>
-          <span aria-hidden>·</span>
+          <span aria-hidden> · </span>
           <span className="k-mono">krk_••••{keyEnd}</span>
         </>
       )}
-      <span aria-hidden>·</span>
+      <span aria-hidden> · </span>
       <span>{t('remote.relay.combo.supportsRd')}</span>
-    </span>
+    </>
   )
 }
 

@@ -104,6 +104,9 @@ import { openViewer } from '@renderer/stores/viewer'
 import { SideChatControls } from './side-chat-controls'
 import { sideModelLabel, sideOverridesDifferFromSession } from './side-chat-options'
 import './side-chat.css'
+import { paneGlide } from '@renderer/features/shell/pane-glide'
+
+const QUEUE_GLIDE = paneGlide('.kc-qi', { own: ':has(:focus-visible)' })
 
 const NO_ENTRIES: readonly SideChatEntry[] = []
 const NO_QUEUE: readonly SideChatQueuedItem[] = []
@@ -1316,7 +1319,7 @@ function SideQueue({
         <b>{t('sideChat.queue.header', { count: queue.length })}</b>
         <span className="kc-queue__note">{t('sideChat.queue.headerNote')}</span>
       </div>
-      <div className="kc-queue__list" role="list">
+      <div ref={QUEUE_GLIDE} className="kc-queue__list" role="list">
         {queue.map((item, index) => {
           const images = item.images ?? []
           const label =

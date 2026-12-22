@@ -2426,6 +2426,7 @@ async function start(): Promise<void> {
       ].slice(0, 10)
       void broadcastInboxChanged()
     },
+    inboxAsksChanged: (asks) => broadcast('remote:inbox-asks', asks),
     syncPeerNotified: (notification) => {
       configSyncRef?.handleIncomingPeerNotification(notification)
     },
@@ -2523,6 +2524,7 @@ async function start(): Promise<void> {
       isCustomDir: customDir !== null,
       freeBytes,
       requireConfirm: inbox.requireConfirm,
+      canAsk: true,
       minFreeBytes: inbox.minFreeBytes,
       activeTransfers: 0,
       recent: [...recentInboxItems],

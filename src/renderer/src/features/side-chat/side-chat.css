@@ -299,6 +299,9 @@
   white-space: nowrap;
 }
 .kc-queue__list {
+  --glide-fill-bg: var(--bg-hover);
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   gap: calc(2px * var(--spacing-scale));
@@ -316,8 +319,7 @@
   border-radius: var(--radius-md);
   transition: background-color var(--duration-fast) var(--ease-standard);
 }
-.kc-qi:hover,
-.kc-qi:focus-within {
+.kc-qi:has(:focus-visible) {
   background: var(--bg-hover);
 }
 .kc-qi__n {

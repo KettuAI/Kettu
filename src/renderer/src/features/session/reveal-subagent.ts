@@ -1,8 +1,9 @@
 import { useEffect, useEffectEvent, useSyncExternalStore } from 'react'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { loadForJump, useThreadsStore, type Replica } from '@renderer/stores/threads'
-import { openSession, shownLayoutSessions, useViewStore } from '@renderer/stores/view'
+import { shownLayoutSessions, useViewStore } from '@renderer/stores/view'
 
 /** A sub-agent's block to bring into view; the block takes it once it renders. */
 export interface RevealRequest {
@@ -42,7 +43,7 @@ export function revealSubagent(parentId: string, childId: string): void {
   const parent = useSessionsStore.getState().byId[parentId]
   if (!parent) return
   if (!shownLayoutSessions(useViewStore.getState()).includes(parentId)) {
-    openSession(parentId, parent.projectPath)
+    openSessionHome(parent)
   }
   const entryId = subagentEntryId(childId)
   setRequest({ entryId, nonce: ++nonce })

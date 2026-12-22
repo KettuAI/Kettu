@@ -1046,6 +1046,43 @@
   outline: none;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 50%, transparent);
 }
+/* A row that is a checkbox has no tools; its section's bar archives it. */
+.ui-as.ui-as .ui-as-chat-row[data-selecting] > .ui-as-chat-row__tools {
+  display: none;
+}
+.kettu-row-pick {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 18px;
+}
+/* The bar under the list while Completed selects, in the sidebar's foot, so the list scrolls
+   above it. */
+.kettu-activity-selection {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 8px 0 4px;
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.kettu-activity-selection__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.kettu-activity-selection__count {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  padding-left: 6px;
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .kettu-activity-interrupted-actions {
   display: flex;
   flex-direction: column;
@@ -1844,11 +1881,12 @@ li[data-row-exit='dust'] > * {
   background: transparent;
   color: var(--faint);
 }
-/* Subtle compositor-only highlight pulse when revealing or locating a session row. */
-.ui-as-chat-row__link[data-reveal-pulse] {
+/* Subtle compositor-only highlight pulse when revealing or locating a session row, or opening a
+   Bot task from a reference to it. */
+:is(.ui-as-chat-row__link, .kbp-td__title)[data-reveal-pulse] {
   position: relative;
 }
-.ui-as-chat-row__link[data-reveal-pulse]::after {
+:is(.ui-as-chat-row__link, .kbp-td__title)[data-reveal-pulse]::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -1878,10 +1916,16 @@ li[data-row-exit='dust'] > * {
     animation: none;
     opacity: 0.85;
   }
+  .kbp-td__title[data-reveal-pulse]::after {
+    animation: none;
+  }
 }
 :root[data-reduce-motion='always'] .ui-as-chat-row__link[data-reveal-pulse]::after {
   animation: none;
   opacity: 0.85;
+}
+:root[data-reduce-motion='always'] .kbp-td__title[data-reveal-pulse]::after {
+  animation: none;
 }
 .kettu-host-head > .kettu-add-project {
   margin-right: 4px;
@@ -5496,6 +5540,8 @@ li[data-row-exit='dust'] > * {
   background: var(--border-default);
 }
 .kp-devlist {
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex: none;
   flex-direction: column;
@@ -5522,7 +5568,6 @@ li[data-row-exit='dust'] > * {
   text-align: left;
   outline: none;
 }
-.kp-devrow:hover,
 .kp-devrow:focus-visible {
   background: color-mix(in srgb, var(--bg-hover) 75%, transparent);
 }
@@ -5846,7 +5891,6 @@ li[data-row-exit='dust'] > * {
   color: var(--text-tertiary);
 }
 .kp-node--external:hover {
-  background: color-mix(in srgb, var(--bg-hover) 60%, transparent);
   color: var(--text-secondary);
 }
 .kp-node__ext-tag {
@@ -5860,6 +5904,10 @@ li[data-row-exit='dust'] > * {
   font-size: calc(10.5px * var(--type-scale-caption));
   line-height: 15px;
   color: var(--text-disabled);
+}
+.kp-tree,
+.kp-devlist {
+  --glide-fill-bg: color-mix(in srgb, var(--bg-hover) 75%, transparent);
 }
 .kp-node {
   display: flex;
@@ -5877,7 +5925,6 @@ li[data-row-exit='dust'] > * {
   outline: none;
 }
 .kp-node:hover {
-  background: color-mix(in srgb, var(--bg-hover) 75%, transparent);
   color: var(--text-primary);
 }
 .kp-node[aria-current],
@@ -6892,6 +6939,9 @@ li[data-row-exit='dust'] > * {
   background: var(--bg-app);
 }
 .kp-review-dock__list {
+  --glide-fill-bg: var(--bg-hover);
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   gap: calc(2px * var(--spacing-scale));
@@ -6907,9 +6957,6 @@ li[data-row-exit='dust'] > * {
   gap: var(--space-2);
   padding: 6px 6px 6px 8px;
   border-radius: calc(var(--radius) * 4 / 3);
-}
-.kp-review-dock__row:hover {
-  background: var(--bg-hover);
 }
 .kp-review-dock__ref {
   display: block;
@@ -10691,20 +10738,22 @@ li[data-row-exit='dust'] > * {
 .kettu-settings .k-relay-chain-row[data-off] .k-relay-chain-row__body {
   opacity: 0.72;
 }
+/* One line: the name is cut, the rank and the type stay whole */
 .kettu-settings .k-relay-chain-row__title {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: calc(6px * var(--spacing-scale));
 }
+.kettu-settings .k-relay-chain-row__title > :not(.k-name) {
+  flex: none;
+}
+/* The status, then the description, which runs on under it when it is long */
 .kettu-settings .k-relay-chain-row__meta {
   display: block;
+  margin-top: calc(2px * var(--spacing-scale));
 }
-.kettu-settings .k-relay-own-meta {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: calc(5px * var(--spacing-scale));
+.kettu-settings .k-relay-chain-row__meta > .ui-ss-badge {
+  margin-inline-end: calc(6px * var(--spacing-scale));
 }
 .kettu-settings .k-relay-rank {
   display: inline-flex;

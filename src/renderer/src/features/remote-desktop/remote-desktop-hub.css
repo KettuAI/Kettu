@@ -241,6 +241,9 @@
 
 /* Flat Kettu list card */
 .k-rd-hub__card {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
   border-radius: var(--radius-card);
   background: var(--bg-surface);
   border: 1px solid var(--border-default);
@@ -257,19 +260,14 @@
   background: transparent;
   border: 0;
   font: inherit;
-  transition: background-color var(--duration-xs) ease;
 }
 
-.k-rd-hub__row + .k-rd-hub__row {
+.k-rd-hub__row ~ .k-rd-hub__row {
   border-top: 1px solid var(--border-subtle);
 }
 
 .k-rd-hub__row--clickable {
   cursor: pointer;
-}
-
-.k-rd-hub__row--clickable:hover {
-  background: var(--bg-hover);
 }
 
 .k-rd-hub__row--dimmed {

@@ -11,6 +11,7 @@
     "available": "Kettu {{version}} is out",
     "updateNote": "Downloads, then restarts",
     "moveNote": "Moves to Applications, then restarts",
+    "moveDiskNote": "On another disk: moves to Applications",
     "downloadNote": "Downloads, then opens the installer",
     "updated": "Kettu {{version}}",
     "updatedNote": "Updated from {{version}}",

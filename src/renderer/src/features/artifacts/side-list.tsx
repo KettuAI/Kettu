@@ -30,6 +30,7 @@ import { artifactHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac } from '@renderer/lib/platform'
 import { shortAgo } from '@renderer/lib/format'
+import { pageGlide } from '@renderer/lib/page-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { endArtifactPick, useArtifactPickStore } from '@renderer/stores/artifact-pick'
 import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
@@ -59,6 +60,8 @@ import {
   type ListScope,
 } from './side-list-model'
 import './side-list.css'
+
+const glideRows = pageGlide('.k-al-row', '[data-open], [data-drag]')
 
 const NO_WRITTEN: BoardArtifact[] = []
 const NOTHING: ArtifactSummary[] = []
@@ -306,7 +309,7 @@ export default function ArtifactsListPane({
           )}
         </label>
       )}
-      <div className="k-al-list" role="list">
+      <div ref={glideRows} className="k-al-list" role="list">
         {loading ? (
           <div className="k-al-loading">
             <Spinner className="size-3.5" />

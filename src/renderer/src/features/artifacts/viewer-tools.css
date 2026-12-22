@@ -310,6 +310,9 @@
   color: var(--control-on);
 }
 .k-vt-list {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--hover);
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -328,9 +331,6 @@
   transition:
     background-color var(--duration-fast) ease,
     box-shadow var(--duration-fast) ease;
-}
-.k-vt-row:hover {
-  background: var(--hover);
 }
 .k-vt-row:focus-visible {
   box-shadow: inset 0 0 0 2px var(--focus-ring-color);
@@ -1274,9 +1274,6 @@
   border-radius: calc(var(--radius) * 4 / 3);
   text-align: left;
   transition: background-color var(--duration-fast) ease;
-}
-.k-vt-ver:hover {
-  background: var(--hover);
 }
 .k-vt-ver[aria-current='true'] {
   background: var(--control-on-tint);
