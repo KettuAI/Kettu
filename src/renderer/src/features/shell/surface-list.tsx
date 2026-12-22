@@ -39,7 +39,7 @@ function grouped(rows: SurfaceRow[]): SurfaceRow[][] {
 }
 
 const ROW =
-  'flex h-8.5 w-full items-center gap-2.5 rounded-lg px-2.25 text-left outline-hidden focus-visible:outline-solid focus-visible:outline-offset-[-2px]'
+  'flex min-h-8.5 w-full items-center gap-2.5 rounded-lg px-2.25 text-left outline-hidden focus-visible:outline-solid focus-visible:outline-offset-[-2px]'
 const ROW_ON = 'hover:bg-(--bg-hover) focus-visible:bg-(--bg-hover)'
 const GROUP = 'mt-1.25 border-t border-(--border-default) pt-1.25'
 
@@ -108,7 +108,7 @@ export function SurfaceList({ panel, projectPath }: { panel: string; projectPath
               aria-disabled={row.off ? true : undefined}
               tabIndex={row.off ? -1 : 0}
               onClick={row.off ? undefined : () => onPick(row.id)}
-              className={cn(ROW, row.off ? 'cursor-default' : ROW_ON)}
+              className={cn(ROW, row.off ? 'cursor-default py-1.5' : ROW_ON)}
             >
               <span className={cn('grid shrink-0 text-(--icon-default)', row.off && 'opacity-45')}>
                 <PaneIcon icon={row.icon} size={16} />
@@ -117,10 +117,7 @@ export function SurfaceList({ panel, projectPath }: { panel: string; projectPath
                 {row.label}
               </span>
               {row.off ? (
-                <span
-                  title={row.off}
-                  className="min-w-0 flex-1 truncate text-right text-small text-(--text-disabled)"
-                >
+                <span className="min-w-0 flex-1 text-right text-small text-(--text-disabled)">
                   {row.off}
                 </span>
               ) : (
@@ -231,9 +228,9 @@ export function SurfaceMenuItems({
               const item = (
                 <>
                   <PaneIcon icon={row.icon} size={16} />
-                  {row.label}
+                  <span className="shrink-0">{row.label}</span>
                   {row.off ? (
-                    <span className="ml-auto pl-3 text-small text-(--text-disabled)">
+                    <span className="ml-auto min-w-0 pl-3 text-right text-small text-(--text-disabled)">
                       {row.off}
                     </span>
                   ) : row.open ? (
