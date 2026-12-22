@@ -311,6 +311,37 @@ describe('ClientForwards port binding and lifecycle', () => {
     expect(probePort).not.toHaveBeenCalled()
   })
 
+  it('asks for another ephemeral port when the first one is reserved', async () => {
+    const asked: number[] = []
+    const { client } = tunnelPair({
+      isPortReserved: (port) => {
+        asked.push(port)
+        return port === asked[0]
+      },
+    })
+
+    // Port 80 is never tried directly, so only ephemeral ports are checked.
+    const forwarded = await client.listen('s1', { host: 'localhost', port: 80 })
+    expect(asked.length).toBeGreaterThanOrEqual(2)
+    expect(forwarded).toBe(asked.at(-1))
+    expect(forwarded).not.toBe(asked[0])
+  })
+
+  it('gives up when every ephemeral port is reserved and can listen again later', async () => {
+    let allReserved = true
+    const isPortReserved = vi.fn(() => allReserved)
+    const log = vi.fn()
+    const { client } = tunnelPair({ isPortReserved, log })
+    const forward: BrowserForward = { host: 'localhost', port: 80 }
+
+    expect(await client.listen('s1', forward)).toBeNull()
+    expect(isPortReserved).toHaveBeenCalledTimes(5)
+    expect(log).toHaveBeenCalledWith('warn', expect.stringContaining('Could not listen'))
+
+    allReserved = false
+    expect(await client.listen('s1', forward)).not.toBeNull()
+  })
+
   it('falls back when another session already holds the preferred port and cleans up on close/closeAll', async () => {
     const { sharedPort, client, s1Port } = await retryOnExternalPortCollision(async () => {
       const sharedPort = await freePort()
