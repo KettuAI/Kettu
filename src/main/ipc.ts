@@ -1823,6 +1823,13 @@ export function registerIpcHandlers({
   handle('remote:inbox-status', 0, () => inboxStatus())
   handle('remote:inbox-choose-dir', 0, ({ window }) => chooseInboxDir(window))
   handle('remote:inbox-open-dir', 0, () => openInboxDir())
+  handle('remote:inbox-asks-pending', 0, () => remoteHost.pendingInboxAsks())
+  handle('remote:inbox-answer', 2, (_, askId, receive) => {
+    if (typeof askId !== 'string' || typeof receive !== 'boolean') {
+      throw new Error('"remote:inbox-answer" takes a request and whether to receive it')
+    }
+    remoteHost.answerInboxAsk(askId, receive)
+  })
   handle('remote:list-host-ports', 0, () => remoteHost.listListeningPorts())
   const remotePathBasename = (remotePath: string): string => {
     const trimmed = remotePath.trim().replace(/[\\/]+$/, '')

@@ -712,6 +712,7 @@ export function InboxConfirmRow() {
       <span className="ui-sg-label">
         <b>{t('remote.inbox.confirm.name')}</b>
         <small>{t('remote.inbox.confirm.description')}</small>
+        {snapshot.inbox.canAsk === false && <small>{t('remote.inbox.confirm.noApp')}</small>}
       </span>
       <span className="ui-sg-control">
         <ControlError error={error} />

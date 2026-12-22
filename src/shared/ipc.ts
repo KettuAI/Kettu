@@ -83,7 +83,7 @@ import type { RedeemShortPairingResult, ShortPairingCode } from './remote/short-
 import type { DirectAddress } from './remote/protocol'
 import type { RemoteStatus } from './remote/status'
 import type { DiscoveredLoopbackPort, UserForwardsStatus } from './remote/user-forwards'
-import type { HostInboxStatus } from './remote/inbox'
+import type { HostInboxStatus, InboxAsk } from './remote/inbox'
 import type {
   ClientForwardTunnel,
   DownloadRemoteArchiveInput,
@@ -809,6 +809,9 @@ export interface IpcInvokeContract {
   'remote:inbox-choose-dir': { args: []; result: HostInboxStatus | null }
   /** 在系统访达/文件管理器中打开当前本机文件收件箱目录。 */
   'remote:inbox-open-dir': { args: []; result: void }
+  // The inbox offers that wait for the user, for a window that opens after they came.
+  'remote:inbox-asks-pending': { args: []; result: InboxAsk[] }
+  'remote:inbox-answer': { args: [askId: string, receive: boolean]; result: void }
   /** 探测当前主机本机回环监听端口列表。 */
   'remote:list-host-ports': { args: []; result: DiscoveredLoopbackPort[] }
   /** 弹出保存对话框并从远端主机流式下载任意文件到本地。 */
@@ -1202,6 +1205,8 @@ export interface IpcEventContract {
   'remote:user-forwards-changed': UserForwardsStatus
   /** 本机流式文件收件箱状态或新文件接收摘要实时更新。 */
   'remote:inbox-changed': HostInboxStatus
+  /** Sent to every window: all inbox offers that wait for the user, the first to answer first. */
+  'remote:inbox-asks': InboxAsk[]
   /** 内置双向文件/目录传输的实时进度与终态推送。 */
   'remote:transfer-event': RemoteTransferItem
   /** 配置 E2EE 云同步状态、待确认门禁、冲突或密钥转交请求实时推送。 */
@@ -1638,6 +1643,10 @@ export interface KettuApi {
     chooseInboxDir(): Promise<HostInboxStatus | null>
     /** 在系统访达/文件管理器中打开本机文件收件箱目录。 */
     openInboxDir(): Promise<void>
+    /** The inbox offers that wait for this computer's user, the first to answer first. */
+    pendingInboxAsks(): Promise<InboxAsk[]>
+    /** Takes or declines an offer; one that was answered or withdrawn meanwhile is left alone. */
+    answerInboxAsk(askId: string, receive: boolean): Promise<void>
     /** 探测当前主机本机活跃回环监听端口。 */
     listHostPorts(): Promise<DiscoveredLoopbackPort[]>
     /** 从远端主机下载任意文件到本地（桌面端弹出保存框；Web 端直接触发浏览器流式下载）。 */
@@ -1659,6 +1668,7 @@ export interface KettuApi {
     onChanged(listener: (status: RemoteStatus) => void): () => void
     onUserForwardsChanged(listener: (status: UserForwardsStatus) => void): () => void
     onInboxChanged(listener: (status: HostInboxStatus) => void): () => void
+    onInboxAsks(listener: (asks: InboxAsk[]) => void): () => void
     onTransferEvent(listener: (item: RemoteTransferItem) => void): () => void
     onPairing(listener: (event: RemotePairingEvent) => void): () => void
   }

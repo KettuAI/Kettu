@@ -2350,6 +2350,23 @@
   grid-template-columns: minmax(0, 1fr);
   padding: 10px 14px 0;
 }
+/* A file another device offers: over the window's top right corner, clear of the composer. */
+.ks-inbox-ask-slot {
+  position: fixed;
+  top: calc(var(--top-bar) + var(--space-2));
+  right: var(--space-4);
+  z-index: 40;
+  width: min(360px, calc(100vw - 2 * var(--space-4)));
+}
+/* It never takes the focus, so the keys on its buttons would promise what they do not do. */
+.ks-inbox-ask .ui-prc__kbd {
+  display: none;
+}
+/* The whole name: a cut one could hide what the file really is. */
+.ks-inbox-ask .ui-prc__item-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .ks-permission__command {
   min-width: 0;
   padding: 9px 12px;

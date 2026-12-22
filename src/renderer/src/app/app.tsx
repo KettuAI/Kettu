@@ -19,6 +19,7 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { ArtifactConsentDialog } from '@renderer/features/artifacts/consent-dialog'
 import { useBoardStore } from '@renderer/stores/board'
 import { useFileDragStore } from '@renderer/features/files/file-drag'
+import { InboxAskPrompt } from '@renderer/features/files/inbox-ask'
 import { TransferTray } from '@renderer/features/files/transfer-tray'
 import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
 import { useViewerStore } from '@renderer/stores/viewer'
@@ -534,6 +535,15 @@ export function App() {
           </Suspense>
         )}
         <TransferTray />
+        {/* The web client asks nobody: offers are answered on the computer that receives them. */}
+        {!isWeb && (
+          <div
+            inert={shellInert}
+            data-protected-suppressed={shellProtectedSuppressed ? '' : undefined}
+          >
+            <InboxAskPrompt />
+          </div>
+        )}
         {themeFailureMounted && (
           <div
             inert={shellInert}
