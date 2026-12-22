@@ -79,7 +79,7 @@ import {
   viewerStateOf,
   type ViewerMode,
 } from '@renderer/stores/artifact-viewer'
-import { useSaysHostAway } from '@renderer/features/shell/host-notice'
+import { isHostReturning, useSaysHostAway } from '@renderer/features/shell/host-notice'
 import { setDeckSlide, useDeckSlide } from '@renderer/stores/artifact-deck'
 import { unsavedOf } from '@renderer/stores/artifact-unsaved'
 import {
@@ -90,6 +90,7 @@ import {
 } from '@renderer/stores/artifacts'
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useConnectionStore } from '@renderer/stores/connection'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -1020,10 +1021,13 @@ export default function ArtifactViewer(place: ViewerPlace) {
       />
     ) : null
   const remoteHost = artifactHost(id)
-  // The pill says the agent host is away, so the window's notice leaves the bar alone.
-  useSaysHostAway(offline && !states.error && remoteHost === null)
-  if (offline && !states.error) {
-    pill = (
+  const saysOffline = offline && !states.error
+  // The window's notice says that this computer's host stopped, with what to do about it; while
+  // the host comes back by itself, the pill says so in the notice's place.
+  const noticeSays = useConnectionStore((s) => !isHostReturning(s.agentHost)) && remoteHost === null
+  useSaysHostAway(saysOffline && remoteHost === null && !noticeSays)
+  if (saysOffline) {
+    pill = noticeSays ? null : (
       <Pill
         lead={hostName ? t('viewer.offline.named', { host: hostName }) : t('viewer.offline.local')}
         rest={<span>{t('viewer.offline.reconnecting')}</span>}
@@ -1160,6 +1164,9 @@ export default function ArtifactViewer(place: ViewerPlace) {
   } else if (changePill) {
     pill = changePill
   }
+  // The notice takes the pill's turn, so the content keeps the pill's room: a canvas would fit again
+  // each time one gave way to the other.
+  const pillRoom = pill !== null || saysOffline
 
   // Chat opens the session writing it, or the one that wrote it last, with it beside the thread.
   const sessionId =
@@ -1522,7 +1529,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
                 : pageAsked
             }
             onShown={askShown}
-            pill={pill !== null}
+            pill={pillRoom}
             changed={changedFrames}
             marks={walk?.marks}
             comments={frameComments}
@@ -1537,7 +1544,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             reloads={artifact.reloads}
             since={since}
             controls={controls}
-            top={pill ? PILL_ROOM : 0}
+            top={pillRoom ? PILL_ROOM : 0}
             bottom={DOCK_ROOM}
             editor={latest ? (editor ?? undefined) : undefined}
             actions={actions}
@@ -1551,7 +1558,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             title={title}
             reloads={artifact.reloads}
             since={since}
-            band={pill !== null}
+            band={pillRoom}
             latest={latest}
             mode={mode}
             where={place.where}
