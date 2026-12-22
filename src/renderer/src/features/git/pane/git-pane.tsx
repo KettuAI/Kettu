@@ -538,9 +538,10 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                   onHandOff={handOff}
                 />
               </TabsContent>
+              {/* Siblings need distinct keys, or React loses track of one and leaves its bar behind. */}
               {tab === 'changes' && (
                 <StashSection
-                  key={status.projectPath}
+                  key={`stash:${status.projectPath}`}
                   status={status}
                   files={files}
                   changesError={changes.error}
@@ -549,7 +550,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
               )}
               {tab === 'changes' && tickable > 0 && (
                 <CommitBox
-                  key={status.projectPath}
+                  key={`commit:${status.projectPath}`}
                   status={status}
                   files={files}
                   changesError={changes.error}
