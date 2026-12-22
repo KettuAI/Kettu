@@ -161,13 +161,7 @@ export function ThemedDialog({
       {children}
     </Body>
   )
-  const content = (
-    <DialogFrameContext value={own ? null : frame}>
-      <Counted name="body" count={count}>
-        {body}
-      </Counted>
-    </DialogFrameContext>
-  )
+  const content = <DialogFrameContext value={own ? null : frame}>{body}</DialogFrameContext>
   const has = (name: DialogPieceName) => !own && here.has(name)
   const place = (name: DialogPieceName, className = 'contents') =>
     has(name) ? <div ref={placeOf[name]} data-dialog-place={name} className={className} /> : null
@@ -200,7 +194,11 @@ export function ThemedDialog({
         title: place('title'),
         description: place('description'),
         tools: place('tools', cn('contents', scope)),
-        body: content,
+        body: (
+          <Counted name="body" count={count}>
+            {content}
+          </Counted>
+        ),
         footer: place('footer', cn('contents', scope)),
         close: closable && (
           <Counted name="close" count={count}>

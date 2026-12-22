@@ -97,7 +97,7 @@ export function ThemedGroup({
   note?: ReactNode
   fallback: ReactNode
 }) {
-  const list = <InGroupContext value={card}>{rows}</InGroupContext>
+  const list = rows && <InGroupContext value={card}>{rows}</InGroupContext>
   const title = group && (
     <h2 className="k-inherit">
       {group.label}
@@ -113,7 +113,7 @@ export function ThemedGroup({
         title,
         description: group?.description,
         actions: group?.actions && <span className="k-head-actions">{group.actions}</span>,
-        rows: <div className="min-w-0 flex-1">{list}</div>,
+        rows: list && <div className="min-w-0 flex-1">{list}</div>,
         note: note || null,
       }}
       root={{

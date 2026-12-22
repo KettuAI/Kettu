@@ -169,7 +169,7 @@ function GroupSection({
   const themed = useThemeComponent('settings.group')
   const own = (
     <>
-      {group && <GroupLabel group={group} />}
+      {group && <OwnGroupLabel group={group} />}
       {children}
       {note}
     </>
@@ -200,6 +200,17 @@ export function GroupNote({ children }: { children: ReactNode }) {
 
 /** A group's heading, its count after it and its actions at the end, as affectUI's section heads. */
 export function GroupLabel({ group }: { group: GroupDef; first?: boolean }) {
+  const themed = useThemeComponent('settings.group')
+  const own = <OwnGroupLabel group={group} />
+  // What it heads follows it on the page, as a group without a heading of its own.
+  return themed ? (
+    <ThemedGroup of={themed} group={group} card={false} rows={null} fallback={own} />
+  ) : (
+    own
+  )
+}
+
+function OwnGroupLabel({ group }: { group: GroupDef }) {
   const title = (
     <h2>
       {group.label}
