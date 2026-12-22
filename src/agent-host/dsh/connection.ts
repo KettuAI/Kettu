@@ -89,6 +89,11 @@ import { NO_ROUTES, readRoutes, type Routes } from './routes'
 
 const PENDING_EVENTS = 2_000
 const INITIALIZE_TIMEOUT_MS = 60_000
+/**
+ * How long dsh waits for one MCP server to start. dsh answers `initialize` only once every server
+ * settled; it starts them side by side, so several slow ones still fit in `INITIALIZE_TIMEOUT_MS`.
+ */
+const MCP_STARTUP_TIMEOUT_MS = 20_000
 const SHUTDOWN_WAIT_MS = 5_000
 /** Grace window for a real dsh child to exit via HostedRun's tree stop before direct kill fallback. */
 const STOP_GRACE_MS = 2_500
@@ -528,6 +533,7 @@ export function mcpPatch(servers: readonly McpServer[]): {
     lines.push(`      name: '@deepseek-ai/dsh-mcp-client'`)
     lines.push('      config:')
     lines.push(`        serverName: ${q(name)}`)
+    lines.push(`        startupTimeoutMs: ${MCP_STARTUP_TIMEOUT_MS}`)
     if (server.type === 'http') {
       lines.push(`        transport: streamable-http`)
       lines.push(`        url: ${q(server.url)}`)
@@ -2106,7 +2112,11 @@ export class DshConnection implements AgentConnection {
     const effort = session.effort === DEFAULT_LEVEL ? null : session.effort
     let initTimer: ReturnType<typeof setTimeout> | null = null
     const timeout = new Promise<never>((_, reject) => {
-      initTimer = setTimeout(() => reject(new Error(t('dsh.didNotStart'))), INITIALIZE_TIMEOUT_MS)
+      initTimer = setTimeout(
+        () =>
+          reject(new Error(t('dsh.initializeTimeout', { seconds: INITIALIZE_TIMEOUT_MS / 1000 }))),
+        INITIALIZE_TIMEOUT_MS,
+      )
       initTimer.unref()
     })
     try {
