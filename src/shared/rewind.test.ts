@@ -221,12 +221,16 @@ describe('steeredTurnStart (#9400)', () => {
       steered('u:4', { kettu: true }),
       steered('u:5', { approval: true }),
       steered('u:6', { from: { sessionId: 's', title: 'Other' } }),
+      turnEnd('end_turn', 'e:7'),
+      steered('u:8'),
     ]
     const thread = {
       order: entries.map((entry) => entry.id),
       byId: Object.fromEntries(entries.map((entry) => [entry.id, entry])),
     }
-    expect(entries.map((_, at) => steeredTurnStart(thread, at))).toEqual([-1, -1, 1, 1, -1, -1, -1])
+    expect(entries.map((_, at) => steeredTurnStart(thread, at))).toEqual([
+      -1, -1, 1, 1, -1, -1, -1, -1, -1,
+    ])
     // The first message before a gap in the history may be another turn's.
     expect(steeredTurnStart(thread, 3, 3)).toBe(-1)
     expect(steeredTurnStart(thread, 2, 3)).toBe(1)
