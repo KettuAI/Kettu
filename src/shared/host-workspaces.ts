@@ -382,6 +382,25 @@ export function removeHostWorkspace(
 }
 
 /**
+ * Serializes changes to the saved workspaces. Settings replace the list whole, so each change is
+ * computed from the list as the change before it left it. A change that returns null writes nothing.
+ */
+export function createHostWorkspacesUpdater(
+  read: () => readonly HostWorkspace[],
+  write: (next: HostWorkspace[]) => Promise<void>,
+): (change: (latest: readonly HostWorkspace[]) => HostWorkspace[] | null) => Promise<void> {
+  let last: Promise<void> = Promise.resolve()
+  return (change) => {
+    const run = last.then(async () => {
+      const next = change(read())
+      if (next) await write(next)
+    })
+    last = run.catch(() => {})
+    return run
+  }
+}
+
+/**
  * Reconciles `hostFilter` against the saved workspaces list once settings have loaded:
  * keeps the choice across startup while settings load, and falls back to `null` (All hosts) if
  * an active workspace was deleted.

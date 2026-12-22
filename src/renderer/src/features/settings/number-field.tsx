@@ -97,8 +97,13 @@ export function NumberField({
 
   const toggleMenu = () => {
     if (disabled) return
-    if (open) closeMenu()
-    else openMenu()
+    if (open) {
+      closeMenu()
+      return
+    }
+    // The input's key handler drives the menu, and the arrow button never takes focus.
+    inputRef.current?.focus()
+    openMenu()
   }
 
   const selectPreset = (next: number | null) => {
