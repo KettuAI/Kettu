@@ -822,11 +822,6 @@ export class ThreadStore {
     )
   }
 
-  /** Reclaims freed SQLite pages in threads.db incrementally and checkpoints the WAL. */
-  reclaimSpace(): Promise<{ reclaimedPages: number }> {
-    return this.request<{ reclaimedPages: number }>({ op: 'reclaimSpace' })
-  }
-
   /**
    * Rebuilds and compacts the derived search index online without modifying threads.db.
    * Closes the reader worker's read-only search handle first so Windows can unlink the old file.

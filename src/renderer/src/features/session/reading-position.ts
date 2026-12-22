@@ -1,13 +1,16 @@
+import { blockAtTop, findBlock, layoutOf, type BlockPlace } from './reading-block'
+
 /**
  * Where a thread was read when it was left: the item at the top of its viewport, the entry that item
- * starts with, how far the item's top lay below the viewport's, the entry its rendered items started
- * at, and the cursor of the older pages then loaded, null when the whole thread was. A thread left
- * at its end keeps none.
+ * starts with, how far the item's top lay below the viewport's, the block of a long reply there, the
+ * entry its rendered items started at, and the cursor of the older pages then loaded, null when the
+ * whole thread was. A thread left at its end keeps none.
  */
 export interface ReadingPosition {
   item: string
   entry: string | null
   offset: number
+  block?: BlockPlace | null
   from: string | null
   older: number | null
 }
@@ -365,6 +368,17 @@ function findMessageItem(content: HTMLElement, itemKey: string): HTMLElement | n
   return null
 }
 
+/** `itemAtTop` with the block of the item there, to come back to after the thread is rendered anew. */
+export function placeAtTop(
+  viewport: HTMLElement,
+  content: HTMLElement,
+  options: ItemAtTopOptions = {},
+): { item: string; offset: number; block: BlockPlace | null } | null {
+  const top = itemAtTop(viewport, content, options)
+  const item = top && findMessageItem(content, top.item)
+  return top && { ...top, block: item && blockAtTop(viewport, item, scaleNow()) }
+}
+
 function jumpViewportTop(viewport: HTMLElement, top: number): void {
   if (typeof viewport.scrollTo === 'function') {
     viewport.scrollTo({ top, behavior: 'instant' })
@@ -632,6 +646,8 @@ export interface ReturnAnchorOptions {
   content: HTMLElement
   itemKey: string | null
   offset: number
+  /** The block of the item to hold instead of its top, while the item has it. */
+  block?: BlockPlace | null
   /** Returns true while below-viewport placeholder gaps are still expanding. */
   isSettling?: () => boolean
   /** Called immediately after the first synchronous placement so the viewport can paint. */
@@ -656,6 +672,7 @@ export function attachReturnAnchor({
   content,
   itemKey,
   offset,
+  block,
   isSettling,
   onPositioned,
   onFallbackEnd,
@@ -686,11 +703,27 @@ export function attachReturnAnchor({
     pinned?.style.setProperty('content-visibility', 'visible')
   }
 
+  let held: HTMLElement | null = null
+  const offBy = (target: HTMLElement): number => {
+    const { top } = viewport.getBoundingClientRect()
+    if (block) {
+      if (!held || !target.contains(held)) held = findBlock(target, block)
+      const box = held?.getBoundingClientRect()
+      if (box && box.height > 0) {
+        const now = { top: box.top - top, height: box.height }
+        // Laid out as before, only a picture still loading or text added since changes its height.
+        const same = layoutOf(target, scaleNow()) === block.layout
+        return same ? now.top - block.offset : shiftToSpot(block, now)
+      }
+    }
+    return target.getBoundingClientRect().top - top - offset
+  }
+
   const align = (): boolean => {
     const target = findMessageItem(content, itemKey)
     if (!target) return false
     pin(target)
-    const off = target.getBoundingClientRect().top - viewport.getBoundingClientRect().top - offset
+    const off = offBy(target)
     if (Math.abs(off) <= ALIGN_EPSILON_PX) return false
     const nextTop = Math.max(0, viewport.scrollTop + off)
     if (Math.abs(nextTop - viewport.scrollTop) <= ALIGN_EPSILON_PX) return false
@@ -782,7 +815,11 @@ export function attachReturnAnchor({
   viewport.addEventListener('keydown', onKeyDown, { passive: true })
 
   if (typeof ResizeObserver !== 'undefined') {
-    resizeObserver = new ResizeObserver(() => scheduleAlign())
+    resizeObserver = new ResizeObserver(() => {
+      // At once, so a picture that loads above the line never paints it moved.
+      if (!done) align()
+      scheduleAlign()
+    })
     resizeObserver.observe(content)
     resizeObserver.observe(viewport)
   }

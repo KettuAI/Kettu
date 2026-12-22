@@ -6198,6 +6198,114 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(shiftToSpot({ offset: -10, height: 0 }, { top: -4, height: 30 })).toBe(6)
     })
 
+    it('comes back to the same block of a long reply, whatever loads above it (#9570)', async () => {
+      const rp = await import('@renderer/features/session/reading-position')
+      vi.stubGlobal('HTMLElement', class {})
+      vi.stubGlobal('window', { devicePixelRatio: 2 })
+      vi.stubGlobal('document', { documentElement: { dataset: {} } })
+      let resized = (): void => {}
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(callback: () => void) {
+            resized = callback
+          }
+          observe(): void {}
+          disconnect(): void {}
+        },
+      )
+      type Row = { tag: string; text: string; height: number }
+      // One reply of a single chunk, laid out as its blocks one below another.
+      const thread = (rows: Row[]) => {
+        const view = Object.assign(new HTMLElement(), {
+          scrollTop: 0,
+          clientHeight: 600,
+          scrollHeight: 100_000,
+          getAttribute: () => 'start end',
+          getBoundingClientRect: () => ({ top: 0, bottom: 600, left: 0, width: 800 }),
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        })
+        const box = (from: number, to: number) => () => {
+          const sum = (end: number): number => rows.slice(0, end).reduce((n, r) => n + r.height, 0)
+          const top = sum(from) - view.scrollTop
+          const height = sum(to) - sum(from)
+          return { top, height, bottom: top + height }
+        }
+        const blocks = rows.map((row, i) =>
+          Object.assign(new HTMLElement(), {
+            tagName: row.tag,
+            textContent: row.text,
+            querySelector: () => null,
+            getBoundingClientRect: box(i, i + 1),
+          }),
+        )
+        const whole = box(0, rows.length)
+        const chunk = { getBoundingClientRect: whole, querySelectorAll: () => blocks }
+        const item = Object.assign(new HTMLElement(), {
+          dataset: { messageId: 'a1' },
+          clientWidth: 700,
+          style: { setProperty: () => {}, removeProperty: () => {} },
+          contains: (node: unknown) => blocks.includes(node as (typeof blocks)[number]),
+          getBoundingClientRect: whole,
+          querySelectorAll: (selector: string) =>
+            selector === '.markdown-chunk' ? [chunk] : blocks,
+        })
+        const content = Object.assign(new HTMLElement(), { children: [item] })
+        return { view: view as HTMLElement, content: content as HTMLElement, rows, box }
+      }
+      const sections = (picture: number): Row[] =>
+        Array.from({ length: 8 }, (_, i) => [
+          { tag: 'H2', text: `Section ${i}`, height: 20 },
+          { tag: 'SPAN', text: '', height: picture },
+          { tag: 'P', text: 'The same words in each', height: 60 },
+        ]).flat()
+      const back = (to: ReturnType<typeof thread>, place: ReturnType<typeof rp.placeAtTop>) =>
+        rp.attachReturnAnchor({
+          viewport: to.view,
+          content: to.content,
+          itemKey: place!.item,
+          offset: place!.offset,
+          block: place!.block,
+          onPositioned: () => {},
+          onFallbackEnd: () => {},
+          onDone: () => {},
+        })
+
+      // Left 15 px into the paragraph of the sixth section, with every picture loaded.
+      const left = thread(sections(300))
+      left.view.scrollTop = 5 * 380 + 320 + 15
+      const place = rp.placeAtTop(left.view, left.content)
+      const topOf = (at: ReturnType<typeof thread>, row: number): number =>
+        at.box(row, row + 1)().top
+      expect(topOf(left, 17)).toBe(-15)
+
+      // Rendered anew no picture has loaded; the ones above the line then do.
+      const anew = thread(sections(24))
+      const stop = back(anew, place)
+      expect(topOf(anew, 17)).toBe(-15)
+      anew.rows[1]!.height = 300
+      anew.rows[13]!.height = 300
+      resized()
+      expect(topOf(anew, 17)).toBe(-15)
+      stop()
+
+      // A picture at the top is found by the heading above it.
+      left.view.scrollTop = 5 * 380 + 20 + 100
+      const onPicture = rp.placeAtTop(left.view, left.content)
+      const pictures = thread(sections(24))
+      back(pictures, onPicture)()
+      expect(topOf(pictures, 16)).toBe(-100)
+
+      // Without the block, or a place saved without one, the reply's own offset counts.
+      const other = thread([{ tag: 'P', text: 'Another reply', height: 9000 }])
+      back(other, place)()
+      expect(other.view.scrollTop).toBe(2235)
+      const old = thread(sections(300))
+      back(old, { ...place!, block: null })()
+      expect(old.view.scrollTop).toBe(2235)
+    })
+
     it('follows the end again only for the scroll the reader makes there (#9491)', async () => {
       const rp = await import('@renderer/features/session/reading-position')
       vi.stubGlobal('HTMLElement', class {})

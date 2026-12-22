@@ -95,10 +95,6 @@ import {
   type BotRemoteEvent,
 } from '@shared/bots'
 import type {
-  ArchivedBotWorkPruneOptions,
-  ArchivedBotWorkPruneSummary,
-} from '@shared/storage-cleanup'
-import type {
   HostBridgeAnswer,
   HostBridgeCall,
   HostBridgeEvent,
@@ -431,6 +427,7 @@ import { PluginQuotaSourceDispatcher } from './plugin-runtime/quota-source'
 import { ExternalQuotaRegistry } from './external-quotas'
 import { PluginSyncBackendDispatcher } from './plugin-runtime/sync-backend'
 import { AgentHostSyncBridge } from './sync-bridge'
+import { watchSyncedChanges } from './sync-changes'
 import { PluginTools } from './plugin-runtime/tools'
 import { PluginWebSockets } from './plugin-runtime/ws'
 import { WebPreviewService } from './web-preview'
@@ -741,8 +738,6 @@ export class AgentHost {
   private readonly sessionFiles: SessionFiles
   /** Grants for the media a thread names and the Files pane opens, which main serves. */
   private readonly media: MediaService
-  private botWorkRetentionStartTimer: ReturnType<typeof setTimeout> | null = null
-  private botWorkRetentionInterval: ReturnType<typeof setInterval> | null = null
   /** Archives the sessions left without activity for as long as the user chose. */
   private readonly idleArchiver = new IdleArchiver({
     now: () => Date.now(),
@@ -3784,21 +3779,6 @@ export class AgentHost {
         this.bots?.hasActiveRequestForWorkSession(sessionId) ?? false,
       botWorkHasUnfinishedRequest: (sessionId) =>
         this.bots?.hasUnfinishedRequestForWorkSession(sessionId) ?? false,
-      botWorkProtectedForRetention: (sessionId) =>
-        this.bots ? this.bots.isWorkSessionProtectedForRetention(sessionId) : true,
-      onBotWorkPruned: async (sessionIds) => {
-        for (const sessionId of sessionIds) {
-          await this.bots
-            ?.removeEndedRequestsForSession(null, sessionId)
-            .catch((error: unknown) => {
-              log(
-                'warn',
-                `Could not remove ended Bot requests for pruned work session ${sessionId}: ${String(error)}`,
-              )
-            })
-          this.options.send({ type: 'host:media-revoke', sessionId })
-        }
-      },
       botWorkSuperseded: (sessionId) => this.bots?.isWorkSessionSuperseded(sessionId) ?? false,
       botWorkReportsTo: (workSessionId, callerSessionId) =>
         this.bots?.reportsWorkSessionTo(null, workSessionId, callerSessionId) ?? false,
@@ -4852,6 +4832,7 @@ export class AgentHost {
       handlers: this.handlers(),
       validators: createValidators(platform),
       closed: (portId) => this.portClosed(portId),
+      broadcasted: watchSyncedChanges(() => options.send({ type: 'host:sync-local-changed' })),
       log,
     })
     this.projects.setActivityLookup(() => {
@@ -5196,7 +5177,6 @@ export class AgentHost {
     if (pendingUpdateResume && interruptedIds.length > 0) {
       host.scheduleUpdateAutoResume(interruptedIds, worktreesChecked, agentsDetected)
     }
-    host.startBotWorkRetentionMaintenance(worktreesChecked)
     void worktreesChecked.catch(() => {}).then(() => host.idleArchiver.start())
     return host
   }
@@ -8429,77 +8409,6 @@ export class AgentHost {
     }
   }
 
-  /**
-   * `host:storage-prune-bot-work-request`: prunes expired archived `bot_work` history beyond the
-   * configured retention window while strictly protecting user sessions, Bot main/sibling chats,
-   * active/unarchived sessions, pending deliveries, and active worktrees.
-   */
-  async pruneArchivedBotWork(
-    requestId: number,
-    options?: ArchivedBotWorkPruneOptions,
-  ): Promise<void> {
-    try {
-      const summary: ArchivedBotWorkPruneSummary = await this.sessions.pruneArchivedBotWork(options)
-      this.options.send({ type: 'host:storage-prune-bot-work', requestId, ok: true, summary })
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      this.diagnostics.log('warn', `Failed to prune archived bot_work history: ${message}`)
-      this.options.send({
-        type: 'host:storage-prune-bot-work',
-        requestId,
-        ok: false,
-        error: message,
-      })
-    }
-  }
-
-  private startBotWorkRetentionMaintenance(worktreesChecked: Promise<void>): void {
-    const startDelayMs = this.options.botWorkRetentionStartupDelayMs ?? 60_000
-    const intervalMs = this.options.botWorkRetentionIntervalMs ?? 24 * 60 * 60 * 1000
-    const runPass = async (): Promise<void> => {
-      if (this.stopping) return
-      try {
-        const result = await this.sessions.pruneArchivedBotWork()
-        if (result.prunedSessionIds.length > 0) {
-          this.diagnostics.log(
-            'info',
-            `Pruned ${result.prunedSessionIds.length} archived bot_work session(s) (${result.prunedThreadCount} thread(s), ${result.reclaimedPages} page(s) reclaimed; retention=${String(result.retentionDays)}d)`,
-          )
-        }
-      } catch (error) {
-        this.diagnostics.log(
-          'warn',
-          `Archived bot_work retention maintenance failed: ${String(error)}`,
-        )
-      }
-    }
-    const schedule = (): void => {
-      if (this.stopping) return
-      this.botWorkRetentionStartTimer = setTimeout(() => {
-        this.botWorkRetentionStartTimer = null
-        if (this.stopping) return
-        void runPass()
-        this.botWorkRetentionInterval = setInterval(() => {
-          void runPass()
-        }, intervalMs)
-        this.botWorkRetentionInterval.unref?.()
-      }, startDelayMs)
-      this.botWorkRetentionStartTimer.unref?.()
-    }
-    void worktreesChecked.catch(() => {}).then(schedule)
-  }
-
-  private stopBotWorkRetentionMaintenance(): void {
-    if (this.botWorkRetentionStartTimer) {
-      clearTimeout(this.botWorkRetentionStartTimer)
-      this.botWorkRetentionStartTimer = null
-    }
-    if (this.botWorkRetentionInterval) {
-      clearInterval(this.botWorkRetentionInterval)
-      this.botWorkRetentionInterval = null
-    }
-  }
-
   /** Resolves once startup post-update auto-resume dispatch has settled. */
   updateResumeReady(): Promise<void> {
     return this.updateResumePromise
@@ -10339,7 +10248,6 @@ export class AgentHost {
       this.pluginProjectAdds.dispose()
       const reopenItems = this.fileAccessTools.pendingReopenItems()
       this.fileAccessTools.shutdown()
-      this.stopBotWorkRetentionMaintenance()
       this.idleArchiver.stop()
       // Stores every thread as it stands; from here on what the agents send changes none.
       this.sessions.shutdown()
