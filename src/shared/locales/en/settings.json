@@ -2658,7 +2658,12 @@
       "readyWaitingSoon": "Restarts by itself in a moment.",
       "awaitingConfirmation": "Waiting for confirmation before restarting…",
       "awaitingHostConfirmation": "Waiting for system confirmation on the host…",
-      "restarting": "Restarting to install the update…"
+      "restarting": "Restarting to install the update…",
+      "skip": "Skip this version",
+      "stopSkipping": "Stop skipping",
+      "skippedNote": "Skipped · you’ll hear about the next version",
+      "skippedVersion": "{{version}} is skipped",
+      "skippedInstalls": "Skipped, but already prepared: it installs when Kettu quits"
     },
     "channel": {
       "name": "Update mode",

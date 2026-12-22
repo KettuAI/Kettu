@@ -20,10 +20,13 @@ import {
 import os from 'node:os'
 import path from 'node:path'
 import type { BusySession, BusyTerminal } from '@shared/host-control'
+import { targetVersionOf } from '@shared/fleet-updates'
 import type { Platform } from '@shared/platform'
 import type { HostUpdatesUnavailableReason } from '@shared/remote/host-admin'
 import type { ProxySettings } from '@shared/settings'
 import {
+  skipTarget,
+  isUpdateSkipped,
   restartWaitsFor,
   summarizeBusyTerminalDetails,
   updateConfirmationChoices,
@@ -250,6 +253,9 @@ export interface DaemonUpdaterDeps {
     env: Record<string, string>,
   ) => Promise<InstallExecutionHandle | void>
   onChanged: (status: UpdateStatus) => void
+  /** The version skipped before this start, and how to keep the next one across restarts. */
+  skipped?: string | null
+  saveSkipped?: (version: string | null) => void
   now?: () => number
   idlePollMs?: number
   installFlushMs?: number
@@ -746,6 +752,7 @@ export class DaemonUpdater implements AdminUpdates {
       this.unavailableReason = isDevBuild ? 'development' : 'package_manager'
     }
     this.lastChannel = this.channel()
+    const skipped = skipTarget(deps.skipped, deps.version)
     this.status = this.supported
       ? {
           state: { kind: 'idle', checkedAt: null },
@@ -754,6 +761,7 @@ export class DaemonUpdater implements AdminUpdates {
           current: deps.version,
           updatedFrom: null,
           dismissed: null,
+          skipped,
           restartWhenIdle: null,
           channel: this.lastChannel,
           phase: 'idle',
@@ -774,6 +782,7 @@ export class DaemonUpdater implements AdminUpdates {
           current: deps.version,
           updatedFrom: null,
           dismissed: null,
+          skipped,
           restartWhenIdle: null,
           channel: this.lastChannel,
           phase: 'off',
@@ -1027,6 +1036,7 @@ export class DaemonUpdater implements AdminUpdates {
     ) {
       return this.getStatus()
     }
+    this.endSkip(targetVersionOf(this.status) ?? this.verified?.version)
     const verified = this.verified
     if (this.status.phase === 'ready' && verified && verified.staged) {
       const requestId = randomUUID()
@@ -1122,6 +1132,7 @@ export class DaemonUpdater implements AdminUpdates {
     if (!verified || !verified.staged) {
       return this.startRemoteDownload(who)
     }
+    this.endSkip(verified.version)
 
     const requestId = randomUUID()
     const token = ++this.downloadToken
@@ -1259,6 +1270,24 @@ export class DaemonUpdater implements AdminUpdates {
         : null
     if (!version) return
     this.setStatus({ ...this.status, dismissed: version })
+  }
+
+  /** Skips a version on this computer, or with null stops skipping; it installs nothing itself. */
+  skip(version: string | null): UpdateStatus {
+    this.keepSkipped(version)
+    this.setStatus({ ...this.status })
+    return this.getStatus()
+  }
+
+  private keepSkipped(version: string | null): void {
+    if (this.status.skipped === version) return
+    this.status = { ...this.status, skipped: version }
+    this.deps.saveSkipped?.(version)
+  }
+
+  /** Update or Restart on a skipped version ends the skip, as the user chose it after all. */
+  private endSkip(version: string | null | undefined): void {
+    if (isUpdateSkipped(this.status, version)) this.keepSkipped(null)
   }
 
   stop(): void {

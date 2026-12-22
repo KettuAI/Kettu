@@ -621,6 +621,7 @@ export interface IpcInvokeContract {
   'update:restart-when-idle': { args: []; result: void }
   'update:cancel-restart-when-idle': { args: []; result: void }
   'update:dismiss': { args: []; result: void }
+  'update:skip': { args: [version: string | null]; result: UpdateStatus }
   'update:release-notes': {
     args: [version: string, options?: ReleaseNotesRequestOptions]
     result: ReleaseNotes
@@ -2008,6 +2009,8 @@ export interface KettuApi {
     /** Stops waiting to restart; the update stays ready. */
     cancelRestartWhenIdle(): Promise<void>
     dismiss(): Promise<void>
+    /** Skips a version on this computer, or with null stops skipping. */
+    skip(version: string | null): Promise<UpdateStatus>
     /** Fetches or reads cached Markdown release notes for a specific version. */
     releaseNotes(version: string, options?: ReleaseNotesRequestOptions): Promise<ReleaseNotes>
     /** 聚合获取从当前版本到目标版本区间内的倒序发布说明（支持离线与单版本回退）。 */

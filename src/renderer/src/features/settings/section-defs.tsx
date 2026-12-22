@@ -31,6 +31,7 @@ import { hostDisplayName } from '@shared/remote/hosts'
 import { localizeUpstreamTitlesState } from '@shared/session-title-settings'
 import { DEFAULT_SETTINGS, USER_FONT_ROLES } from '@shared/settings'
 import type { AgentId, HarnessId } from '@shared/thread'
+import { skippedVersionOnOffer } from '@shared/updates'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { basename, mediumAgo } from '@renderer/lib/format'
@@ -1769,6 +1770,7 @@ export function useBrowserSection(): SectionDef {
 export function useUpdatesSection(): SectionDef {
   const { t } = useTranslation(['settings', 'updates'])
   const statusKind = useUpdatesStore((s) => s.status?.state.kind ?? null)
+  const skipped = useUpdatesStore((s) => skippedVersionOnOffer(s.status) !== null)
   const fleet = useFleetCombinedView()
   const extUpdateStatus = useBrowserExtensionUpdatesStore((s) => s.status)
   const hasExtUpdate = !isWeb && deriveBrowserExtensionUpdateOffer(extUpdateStatus) !== null
@@ -1786,7 +1788,7 @@ export function useUpdatesSection(): SectionDef {
     : 0
   const availableCount = !isWeb
     ? fleet.combined.totalTriggerable + (hasExtUpdate ? 1 : 0)
-    : statusKind === 'available' || statusKind === 'ready'
+    : (statusKind === 'available' || statusKind === 'ready') && !skipped
       ? 1
       : 0
 
