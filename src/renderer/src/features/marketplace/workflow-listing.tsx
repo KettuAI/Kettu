@@ -32,6 +32,7 @@ import {
   type PendingWorkflowRead,
   type Workflow,
   type WireWorkflowEntry,
+  type WorkflowProblem,
   type WorkflowStep,
   type StepPick,
 } from '@shared/workflow'
@@ -249,7 +250,9 @@ export function WorkflowListing({
         </span>
       </header>
 
-      {entry.problems.length > 0 && <Problems entry={entry} />}
+      {entry.problems.length > 0 && (
+        <Problems workflow={entry.workflow} problems={entry.problems} />
+      )}
       {workflow && awaitsApproval(entry) && <Approval entry={entry} name={name} onRemoved={back} />}
       {workflow && !awaitsApproval(entry) && entry.pending && (
         <VersionApproval entry={entry} name={name} onLater={back} />
@@ -889,6 +892,7 @@ function VersionApproval({
   const [notice, setNotice] = useState<string | null>(null)
   const [showFile, setShowFile] = useState(false)
   const pending = read?.pending && read.pending.hash === waiting.hash ? read.pending : null
+  const problems = pending?.problems ?? []
   const from = listingOrigin(entry)?.version ?? null
   const inUse = from ? t('workflow.version.inUseNamed', { version: from }) : undefined
   const next = waiting.version
@@ -932,11 +936,14 @@ function VersionApproval({
         shortcuts={false}
         approveLabel={t('workflow.version.approveNew')}
         denyLabel={t('workflow.version.later')}
-        approveDisabled={!pending?.workflow}
+        approveDisabled={!pending?.workflow || problems.length > 0}
         onApprove={approve}
         onDeny={onLater}
         preview={
           <div className="k-workflow-approve__file">
+            {pending && problems.length > 0 && (
+              <Problems workflow={pending.workflow} problems={problems} />
+            )}
             {error ? (
               <p className="k-mkt-error" role="alert">
                 {t('workflow.file.failed', { error })}{' '}
@@ -999,23 +1006,29 @@ function FileText({ text }: { text: string | null }) {
 }
 
 /** What the file has wrong, each where the host found it. */
-function Problems({ entry }: { entry: WireWorkflowEntry }) {
+function Problems({
+  workflow,
+  problems,
+}: {
+  workflow: Workflow | null
+  problems: readonly WorkflowProblem[]
+}) {
   const { t, i18n } = useTranslation('marketplace')
   const where = (at: string): string | null => {
     if (!at) return null
     const step = /^steps\[(\d+)\]/.exec(at)
-    const found = step && entry.workflow?.steps[Number(step[1])]
-    return found ? `${at} · ${stepName(entry.workflow!, found.id, i18n.language)}` : at
+    const found = step && workflow?.steps[Number(step[1])]
+    return found ? `${at} · ${stepName(workflow!, found.id, i18n.language)}` : at
   }
   return (
     <div className="k-workflow-problems" role="group" aria-label={t('workflow.problems.title')}>
       <b>
-        {entry.workflow
-          ? t('workflow.problems.title', { count: entry.problems.length })
+        {workflow
+          ? t('workflow.problems.title', { count: problems.length })
           : t('workflow.problems.unreadable')}
       </b>
       <ul>
-        {entry.problems.map((problem, i) => (
+        {problems.map((problem, i) => (
           <li key={i}>
             {where(problem.at) && <code className="k-mkt-mono">{where(problem.at)}</code>}
             <span data-selectable="">{problem.message}</span>

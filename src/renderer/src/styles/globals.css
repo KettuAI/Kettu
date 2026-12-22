@@ -575,17 +575,18 @@ html[data-window-translucent] .ui-as-side {
   top: var(--title-bar);
 }
 
-/* A sweep of light across a surface. */
+/* A block of light, 40% of its track wide, crossing the track at one speed: each lap starts and ends
+   with the block just out of sight. */
 @keyframes sheen {
   from {
-    transform: translateX(-100%);
+    transform: translateX(-40%);
   }
   to {
     transform: translateX(100%);
   }
 }
 @utility animate-sheen {
-  animation: sheen calc(1.6s * var(--motion-scale)) var(--ease-standard) infinite;
+  animation: sheen calc(1.6s * var(--motion-scale)) linear infinite;
 }
 
 /* The mode button's one flash of the fox when something else changed the mode. */

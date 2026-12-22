@@ -19,6 +19,7 @@ import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import { AgentProviderManager } from '../providers/manager'
 import type { ScratchFolders } from '../scratch'
+import { SYNTHETIC_MODE_ID } from '../session-updates'
 import { SessionManager, type SessionEvents } from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
 
@@ -94,6 +95,7 @@ async function createTestHarness(params: {
   sessionTitles?: boolean
   isDefault?: boolean
   configDir?: string | null
+  extraConfig?: ConfigOption[]
 }) {
   const { agentId } = params
   const harnessId = agentId.startsWith('claude-code') ? 'claude-code' : 'codex'
@@ -170,7 +172,7 @@ async function createTestHarness(params: {
       { value: 'gpt-5.4', name: 'GPT-5.4' },
     ],
   }
-  const configState: ConfigOption[] = [modeOption, modelOption]
+  const configState: ConfigOption[] = [modeOption, modelOption, ...(params.extraConfig ?? [])]
 
   const fakeConnection: Partial<AgentConnection> = {
     isClosed: false,
@@ -190,6 +192,7 @@ async function createTestHarness(params: {
       setConfigCalls.push({ optionId, value })
       return configState.map((o) => (o.id === optionId ? { ...o, value: String(value) } : { ...o }))
     },
+    setMode: async () => {},
     collect: async () => ['{"0":"Provider session title"}'],
     removeHidden: async () => {},
     prompt: async () => ({ stopReason: 'end_turn' as const, tokens: null, models: [] }),
@@ -269,7 +272,7 @@ async function createTestHarness(params: {
       }) as never,
   })
   managers.push(sessions)
-  return { sessions, store, dir, repoDir, launches, setConfigCalls }
+  return { sessions, store, optionsStore, dir, repoDir, launches, setConfigCalls }
 }
 
 describe('Internal session creation resolves agent defaultSelection provider', () => {
@@ -3012,6 +3015,46 @@ describe('Explicit bare model provider resolution and runtime config sync (#6703
   })
 })
 
+describe('Remembered choices of a provider-backed session', () => {
+  it('keeps the provider model out of the native cache when a legacy mode is picked (#8462)', async () => {
+    const legacyMode: ConfigOption = {
+      id: SYNTHETIC_MODE_ID,
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'ask',
+      choices: [
+        { value: 'ask', name: 'Ask' },
+        { value: 'auto', name: 'Auto' },
+      ],
+    }
+    const effort: ConfigOption = {
+      id: 'effort',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'high',
+      choices: [{ value: 'high', name: 'High' }],
+    }
+    const { sessions, optionsStore, repoDir } = await createTestHarness({
+      agentId: 'codex',
+      agentProvidersConfig: { codex: { bindings: [{ providerId: 'custom-codex' }] } },
+      extraConfig: [legacyMode, effort],
+    })
+    optionsStore.started('codex', [legacyMode], repoDir)
+
+    const session = await sessions.create({
+      agentId: 'codex',
+      projectPath: repoDir,
+      provider: { providerId: 'custom-codex', model: 'custom-gpt-5' },
+    })
+    await sessions.setConfigOption(session.id, SYNTHETIC_MODE_ID, 'auto')
+
+    expect(optionsStore.rememberedOf('codex')).toEqual({ [SYNTHETIC_MODE_ID]: 'auto' })
+    expect(optionsStore.get('codex')?.levels).toEqual({})
+  })
+})
+
 describe('Routine createRun resolves kettu-provider:* models across harnesses (#8363)', () => {
   it.each([
     {
@@ -3019,6 +3062,7 @@ describe('Routine createRun resolves kettu-provider:* models across harnesses (#
       harnessId: 'opencode' as const,
       agentName: 'OpenCode',
       effortOptionId: 'effort',
+      modelId: 'workbuddy/deepseek-v4.1-flash',
       setupModelValue: 'kettu_magpie/workbuddy/deepseek-v4.1-flash',
       nativeChoices: [
         { value: 'opencode/big-pickle', name: 'opencode/big-pickle' },
@@ -3030,6 +3074,7 @@ describe('Routine createRun resolves kettu-provider:* models across harnesses (#
       harnessId: 'pi' as const,
       agentName: 'Pi',
       effortOptionId: 'thought_level',
+      modelId: 'workbuddy/deepseek-v4.1-flash',
       setupModelValue: 'kettu_magpie/workbuddy/deepseek-v4.1-flash',
       nativeChoices: [
         {
@@ -3044,15 +3089,56 @@ describe('Routine createRun resolves kettu-provider:* models across harnesses (#
       harnessId: 'claude-code' as const,
       agentName: 'Claude Code',
       effortOptionId: 'effort',
+      modelId: 'workbuddy/deepseek-v4.1-flash',
       setupModelValue: 'default',
       nativeChoices: [
         { value: 'default', name: 'Default' },
         { value: 'sonnet', name: 'Sonnet' },
       ],
     },
+    {
+      // A native model named like the provider's is not the provider's model (#8472).
+      agentId: 'opencode' as const,
+      harnessId: 'opencode' as const,
+      agentName: 'OpenCode',
+      effortOptionId: 'effort',
+      modelId: 'gpt-5',
+      setupModelValue: 'gpt-5',
+      nativeChoices: [{ value: 'kettu_magpie/gpt-5', name: 'Magpie GPT-5', modelId: 'gpt-5' }],
+      sentModel: 'kettu_magpie/gpt-5',
+    },
+    {
+      // A native model named like the provider's is not the provider's model (#8472).
+      agentId: 'pi' as const,
+      harnessId: 'pi' as const,
+      agentName: 'Pi',
+      effortOptionId: 'thought_level',
+      modelId: 'gpt-5',
+      setupModelValue: 'gpt-5',
+      nativeChoices: [{ value: 'kettu_magpie/gpt-5', name: 'Magpie GPT-5', modelId: 'gpt-5' }],
+      sentModel: 'kettu_magpie/gpt-5',
+    },
   ])(
     'executes createRun with encoded kettu-provider:* model and effort on $agentId without clobbering onto colliding native choices',
-    async ({ agentId, harnessId, agentName, effortOptionId, setupModelValue, nativeChoices }) => {
+    async ({
+      agentId,
+      harnessId,
+      agentName,
+      effortOptionId,
+      modelId,
+      setupModelValue,
+      nativeChoices,
+      sentModel,
+    }: {
+      agentId: 'opencode' | 'pi' | 'claude-code'
+      harnessId: 'opencode' | 'pi' | 'claude-code'
+      agentName: string
+      effortOptionId: string
+      modelId: string
+      setupModelValue: string
+      nativeChoices: NonNullable<ConfigOption['choices']>
+      sentModel?: string
+    }) => {
       const dir = await makeTempDir(`kettu-routine-provider-${agentId}-`)
       const repoDir = path.join(dir, 'repo')
       await mkdir(repoDir, { recursive: true })
@@ -3067,7 +3153,7 @@ describe('Routine createRun resolves kettu-provider:* models across harnesses (#
         },
         models: [
           {
-            id: 'workbuddy/deepseek-v4.1-flash',
+            id: modelId,
             name: 'DeepSeek V4.1 Flash',
             contextWindow: 128_000,
             reasoning: true,
@@ -3118,6 +3204,7 @@ describe('Routine createRun resolves kettu-provider:* models across harnesses (#
       const launches: SessionOptions[] = []
       const setConfigCalls: Array<{ optionId: string; value: string | boolean }> = []
       const promptCalls: string[] = []
+      let currentModel = setupModelValue
       let currentEffort = 'medium'
       const makeConfig = (): ConfigOption[] => [
         {
@@ -3125,7 +3212,7 @@ describe('Routine createRun resolves kettu-provider:* models across harnesses (#
           name: 'Model',
           category: 'model',
           type: 'select',
-          value: setupModelValue,
+          value: currentModel,
           choices: nativeChoices,
         },
         {
@@ -3151,6 +3238,7 @@ describe('Routine createRun resolves kettu-provider:* models across harnesses (#
         },
         setConfigOption: async (_sid, optionId, value) => {
           setConfigCalls.push({ optionId, value })
+          if (optionId === 'model') currentModel = String(value)
           if (optionId === effortOptionId) currentEffort = String(value)
           return makeConfig()
         },
@@ -3230,7 +3318,7 @@ describe('Routine createRun resolves kettu-provider:* models across harnesses (#
       })
       managers.push(sessions)
 
-      const encoded = encodeProviderModelChoice('magpie', 'workbuddy/deepseek-v4.1-flash')
+      const encoded = encodeProviderModelChoice('magpie', modelId)
       const summary = await sessions.createRun({
         agentId,
         projectPath: repoDir,
@@ -3243,26 +3331,27 @@ describe('Routine createRun resolves kettu-provider:* models across harnesses (#
 
       expect(summary.provider).toMatchObject({
         providerId: 'magpie',
-        model: 'workbuddy/deepseek-v4.1-flash',
+        model: modelId,
       })
       expect(launches).toHaveLength(1)
       if (harnessId === 'opencode') {
         expect(launches[0]?.providerLaunch?.opencodeProviderEntry?.modelRef).toEqual({
           providerID: 'kettu_magpie',
-          id: 'workbuddy/deepseek-v4.1-flash',
+          id: modelId,
         })
       } else if (harnessId === 'pi') {
         expect(launches[0]?.providerLaunch?.piProvider).toMatchObject({
           providerKey: 'kettu_magpie',
-          model: 'workbuddy/deepseek-v4.1-flash',
+          model: modelId,
         })
       } else {
-        expect(launches[0]?.providerLaunch?.claudeFlagEnv?.ANTHROPIC_MODEL).toBe(
-          'workbuddy/deepseek-v4.1-flash',
-        )
+        expect(launches[0]?.providerLaunch?.claudeFlagEnv?.ANTHROPIC_MODEL).toBe(modelId)
       }
       // Must never clobber the active kettu-managed provider model onto a colliding native choice.
-      expect(setConfigCalls).toEqual([{ optionId: effortOptionId, value: 'high' }])
+      expect(setConfigCalls).toEqual([
+        ...(sentModel ? [{ optionId: 'model', value: sentModel }] : []),
+        { optionId: effortOptionId, value: 'high' },
+      ])
       await vi.waitFor(() => expect(promptCalls).toHaveLength(1))
     },
   )

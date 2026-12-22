@@ -21,6 +21,8 @@ const POLL_MS = 2_000
 export interface CommandLogViewState {
   /** Contiguous displayed log text, including any loaded earlier history pages. */
   text: string
+  /** Changes when the log was cleared or replaced, so earlier byte offsets no longer apply. */
+  generation: number
   /** Starting byte offset of the displayed contiguous range (> 0 when earlier bytes exist). */
   startOffset: number
   /** Ending byte offset of the displayed contiguous range. */
@@ -67,7 +69,6 @@ export function useCommandLog(
   const [remote, setRemote] = useState<RemoteLogState>(EMPTY_REMOTE_LOG)
   const stateRef = useRef<RemoteLogState>(EMPTY_REMOTE_LOG)
   const epochRef = useRef(0)
-  const loadingEarlierRef = useRef(false)
 
   const applyRemote = useCallback(
     (updater: (cur: RemoteLogState) => RemoteLogState): RemoteLogState => {
@@ -83,13 +84,11 @@ export function useCommandLog(
 
   useEffect(() => {
     epochRef.current += 1
-    loadingEarlierRef.current = false
     if (stateRef.current.key !== activeKey) {
       stateRef.current = EMPTY_REMOTE_LOG
     }
     return () => {
       epochRef.current += 1
-      loadingEarlierRef.current = false
       stateRef.current = EMPTY_REMOTE_LOG
       setRemote(EMPTY_REMOTE_LOG)
     }
@@ -186,15 +185,18 @@ export function useCommandLog(
   }, [activeKey, sessionId, taskId, live, fetchSlice, applyRemote])
 
   const loadEarlier = useCallback(() => {
-    if (!activeKey || !taskId || loadingEarlierRef.current) return
+    if (!activeKey || !taskId) return
     const cur = stateRef.current
     if (cur.key !== activeKey || !cur.hasEarlier || cur.loadingEarlier || cur.startOffset <= 0) {
       return
     }
 
     const requestEpoch = epochRef.current
+    const requestGeneration = cur.generation
+    // A cleared or replaced log drops the request: its page belongs to the old content.
+    const isStale = () =>
+      epochRef.current !== requestEpoch || stateRef.current.generation !== requestGeneration
     const initialBeforeOffset = cur.startOffset
-    loadingEarlierRef.current = true
     applyRemote((prev) =>
       prev.key === activeKey ? { ...prev, loadingEarlier: true, earlierError: null } : prev,
     )
@@ -205,11 +207,11 @@ export function useCommandLog(
           maxBytes: LOG_PAGE_BYTES,
           beforeOffset: initialBeforeOffset,
         })
-        if (epochRef.current !== requestEpoch) return
+        if (isStale()) return
 
         let attempts = 0
         while (true) {
-          if (epochRef.current !== requestEpoch) return
+          if (isStale()) return
           const snapshot = stateRef.current
           if (snapshot.key !== activeKey) return
 
@@ -246,7 +248,7 @@ export function useCommandLog(
             maxBytes: plan.maxBytes,
             beforeOffset: plan.beforeOffset,
           })
-          if (epochRef.current !== requestEpoch) return
+          if (isStale()) return
 
           const prevStart = stateRef.current.startOffset
           let bridgeMerged = false
@@ -271,15 +273,11 @@ export function useCommandLog(
           }
         }
       } catch (err: unknown) {
-        if (epochRef.current !== requestEpoch) return
+        if (isStale()) return
         const msg = errorMessage(err)
         applyRemote((prev) =>
           prev.key === activeKey ? { ...prev, loadingEarlier: false, earlierError: msg } : prev,
         )
-      } finally {
-        if (epochRef.current === requestEpoch) {
-          loadingEarlierRef.current = false
-        }
       }
     })()
   }, [activeKey, sessionId, taskId, fetchSlice, applyRemote])
@@ -287,6 +285,7 @@ export function useCommandLog(
   if (!run) {
     return {
       text: '',
+      generation: 0,
       startOffset: 0,
       endOffset: 0,
       shownBytes: 0,
@@ -313,8 +312,9 @@ export function useCommandLog(
       mergedRemote !== '' ? shownLogBytes(current) : text !== '' ? utf8ByteLength(text) : 0
     return {
       text,
+      generation: current.generation,
       startOffset: current.startOffset,
-      endOffset: current.endOffset,
+      endOffset: mergedRemote !== '' ? current.endOffset : shownBytes,
       shownBytes,
       totalBytes: fallbackBytes,
       hasEarlier: current.hasEarlier,
@@ -331,6 +331,7 @@ export function useCommandLog(
   const staticBytes = staticText ? utf8ByteLength(staticText) : 0
   return {
     text: staticText,
+    generation: 0,
     startOffset: 0,
     endOffset: staticBytes,
     shownBytes: staticBytes,

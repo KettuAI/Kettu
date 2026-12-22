@@ -183,8 +183,8 @@
   "stuckTitle": "{{step}} is stuck",
   "stuck": {
     "send_back_limit": "{{step}} was sent back as often as the workflow allows.",
-    "no_report": "Its session stopped without reporting, after one reminder.",
-    "no_pick": "Its session stopped without picking who does the next step, after one reminder.",
+    "no_report": "Its session stopped without reporting.",
+    "no_pick": "Its session stopped without picking who does the next step.",
     "picks_refused": "Three picks in a row didn’t hold.",
     "session_gone": "Its session was deleted.",
     "start_failed": "Its session couldn’t start.",

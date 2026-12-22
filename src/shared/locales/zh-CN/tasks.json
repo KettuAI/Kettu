@@ -181,8 +181,8 @@
   "stuckTitle": "{{step}} 卡住了",
   "stuck": {
     "send_back_limit": "{{step}} 已经退回了工作流允许的次数。",
-    "no_report": "提醒过一次之后，它的会话还是没上报就停了。",
-    "no_pick": "提醒过一次之后，它的会话还是没给下一步选人就停了。",
+    "no_report": "它的会话没上报就停了。",
+    "no_pick": "它的会话没给下一步选人就停了。",
     "picks_refused": "连续三次选人都不成立。",
     "session_gone": "它的会话被删除了。",
     "start_failed": "它的会话启动失败。",

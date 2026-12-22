@@ -965,7 +965,18 @@ export class WorkflowLibrary {
     if (!pending) return null
     const text = await this.readPendingText(id, pending.hash)
     if (text === null) return null
-    return { ...pending, text, workflow: parseWorkflow(text).workflow }
+    return { ...pending, text, ...this.checkPending(text) }
+  }
+
+  /** A waiting version's text as a workflow, with all that keeps it from being approved. */
+  private checkPending(text: string): Pick<PendingWorkflowRead, 'workflow'> & {
+    problems: WorkflowProblem[]
+  } {
+    const { workflow, problems } = parseWorkflow(text)
+    return {
+      workflow,
+      problems: workflow ? toolProblems(workflow, this.deps.knownTools()) : problems,
+    }
   }
 
   private pendingOf(record: LibraryRecord | undefined): PendingWorkflowVersion | null {
@@ -987,8 +998,7 @@ export class WorkflowLibrary {
     const pending = record.pending!
     const text = await this.readPendingText(id, pending.hash)
     if (text === null) throw new HostError('conflict', t('workflow.changedSinceShown'))
-    const { workflow, problems: found } = parseWorkflow(text)
-    const problems = workflow ? toolProblems(workflow, this.deps.knownTools()) : found
+    const { workflow, problems } = this.checkPending(text)
     if (!workflow || problems.length > 0) {
       throw invalidParams(unusableText(workflow?.name ?? id, problems))
     }

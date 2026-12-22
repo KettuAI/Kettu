@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { syncReleaseToCnb } from '../../tools/workflow/sync-cnb-release.mjs'
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -8,6 +8,16 @@ function jsonResponse(body: unknown, status = 200): Response {
     headers: { 'Content-Type': 'application/json' },
   })
 }
+
+// Only a stalled request runs into its time limit: on a busy machine real time would also cut off
+// one that is being answered, and count one retry too many.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 function stalledRequest(signal?: AbortSignal | null): Promise<Response> {
   return new Promise<Response>((_resolve, reject) => {
@@ -19,6 +29,7 @@ function stalledRequest(signal?: AbortSignal | null): Promise<Response> {
       return
     }
     signal?.addEventListener('abort', rejectAbort, { once: true })
+    vi.runOnlyPendingTimers()
   })
 }
 
@@ -208,7 +219,7 @@ describe('syncReleaseToCnb upload timeouts and retries (#5355)', () => {
       if (url.startsWith('https://cos.cnb.test/upload/') && method === 'PUT') {
         putAttempts++
         // Intentionally never resolves even if a transport ignores AbortSignal.
-        return new Promise<Response>(() => {})
+        return new Promise<Response>(() => vi.runOnlyPendingTimers())
       }
       if (method === 'PATCH') {
         patchCalled = true

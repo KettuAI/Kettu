@@ -447,7 +447,9 @@ export interface SshToolsDeps {
     grant: { serverId: string; level: SshAccessLevel; name: string; permanent: boolean },
   ): Promise<void>
   /** Reports the outcome of an SSH approval card back to the session after its turn ended. */
-  tell?(sessionId: string, text: string): void
+  tell?(sessionId: string, text: string): void | Promise<void>
+  /** Called when a session may no longer be owed the outcome of an SSH job. */
+  outcomeSettled?(sessionId: string): void
   waitMs?: number
   /** Options forwarded to the system-ssh transport (app data path, test overrides). */
   systemTransport?: SystemSshTransportOptions
@@ -723,6 +725,8 @@ export class SshTools {
   readonly leases: SshLeaseManager
   readonly portForwards: SshPortForwardManager
   private readonly pendingJobs = new Map<string, PendingJob>()
+  /** Outcomes on their way to a session through `tell`, whose jobs are already gone. */
+  private readonly telling = new Map<string, number>()
   /** Turn-scoped aborts for direct (non-card) ssh_exec calls; aborted on turn end. */
   private readonly turnAborts = new Map<string, Set<AbortController>>()
   /** Session-scoped aborts for user-approved segmented ssh_exec jobs; survive normal turn ends. */
@@ -787,8 +791,10 @@ export class SshTools {
       for (const ac of controllers) ac.abort()
     }
     this.approvedAborts.clear()
-    for (const job of this.pendingJobs.values()) job.silent = true
-    this.pendingJobs.clear()
+    for (const job of [...this.pendingJobs.values()]) {
+      job.silent = true
+      this.dropJob(job)
+    }
     this.portForwards.stopAll()
     this.leases.revokeAll()
     this.pool.disconnectAll()
@@ -810,7 +816,7 @@ export class SshTools {
     for (const job of [...this.pendingJobs.values()]) {
       if (job.sessionId !== sessionId) continue
       if (job.told) {
-        if (this.pendingJobs.get(job.key) === job) this.pendingJobs.delete(job.key)
+        this.dropJob(job)
         continue
       }
       job.turn++
@@ -834,7 +840,7 @@ export class SshTools {
     for (const job of [...this.pendingJobs.values()]) {
       if (job.sessionId !== sessionId) continue
       job.silent = true
-      if (this.pendingJobs.get(job.key) === job) this.pendingJobs.delete(job.key)
+      this.dropJob(job)
     }
     this.portForwards.stopBySession(sessionId)
     this.pool.disconnectSession(sessionId)
@@ -2368,14 +2374,10 @@ export class SshTools {
           { status: 'pending', executed: false, actionRequired: 'retry_same_args' },
         )
       }
-      if (taken() && this.pendingJobs.get(job.key) === job) {
-        this.pendingJobs.delete(job.key)
-      }
+      if (taken()) this.dropJob(job)
       return race
     } catch (error) {
-      if (taken() && this.pendingJobs.get(job.key) === job) {
-        this.pendingJobs.delete(job.key)
-      }
+      if (taken()) this.dropJob(job)
       throw error
     } finally {
       if (job.turn === turn) job.waiting--
@@ -2386,7 +2388,7 @@ export class SshTools {
   private jobCame(job: PendingJob, text: string): void {
     job.came = text
     if (job.silent) {
-      if (this.pendingJobs.get(job.key) === job) this.pendingJobs.delete(job.key)
+      this.dropJob(job)
       return
     }
     if (job.waiting === 0 && job.turn > 0) this.tellJob(job)
@@ -2395,14 +2397,37 @@ export class SshTools {
   private tellJob(job: PendingJob): void {
     if (job.told || job.came === null) return
     job.told = true
+    const tell = job.silent ? undefined : this.deps.tell
+    if (tell) this.telling.set(job.sessionId, (this.telling.get(job.sessionId) ?? 0) + 1)
     // Remove the settled job before waking the next turn so retries run fresh instead of hitting
     // the stale cached outcome (taken() stays false once job.told is true).
-    if (this.pendingJobs.get(job.key) === job) this.pendingJobs.delete(job.key)
-    if (job.silent || !this.deps.tell) return
-    this.deps.tell(
-      job.sessionId,
-      `What became of the ${job.summaryLabel}, which an earlier turn of yours opened: ${job.came}`,
-    )
+    this.dropJob(job)
+    if (!tell) return
+    const told = () => {
+      const left = (this.telling.get(job.sessionId) ?? 1) - 1
+      if (left > 0) this.telling.set(job.sessionId, left)
+      else this.telling.delete(job.sessionId)
+      this.deps.outcomeSettled?.(job.sessionId)
+    }
+    void Promise.resolve(
+      tell(
+        job.sessionId,
+        `What became of the ${job.summaryLabel}, which an earlier turn of yours opened: ${job.came}`,
+      ),
+    ).then(told, told)
+  }
+
+  /** Whether an SSH card of the session, answered or not, has an outcome it has yet to get. */
+  owesOutcome(sessionId: string): boolean {
+    if (this.telling.has(sessionId)) return true
+    for (const job of this.pendingJobs.values()) if (job.sessionId === sessionId) return true
+    return false
+  }
+
+  private dropJob(job: PendingJob): void {
+    if (this.pendingJobs.get(job.key) !== job) return
+    this.pendingJobs.delete(job.key)
+    this.deps.outcomeSettled?.(job.sessionId)
   }
 
   private trackAbort(sessionId: string, ac: AbortController, scope: 'turn' | 'approved'): void {

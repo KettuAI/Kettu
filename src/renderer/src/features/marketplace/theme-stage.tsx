@@ -7,6 +7,7 @@ import { Moon02Icon, Sun03Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { THEME_MODES, type ThemeMode } from '@shared/themes'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { useFirstLoadable } from './theme-preview-image'
 
 type StageView = 'image' | 'session' | 'files' | 'settings'
 
@@ -105,29 +106,28 @@ function SettingsView() {
 }
 
 /**
- * A theme's big preview with light / dark and view switches. `imageFor` gives the package's
- * picture for a mode, null when it has none for it; `colorsFor` the stage's CSS variables.
+ * A theme's big preview with light / dark and view switches. `images` are the
+ * pictures for `mode` in the order to try them; `colorsStyle` the stage's CSS variables.
  */
 export function ThemeStage({
   name,
   modes,
   mode,
   onMode,
-  imageFor,
+  images,
   colorsStyle,
 }: {
   name: string
   modes: readonly ThemeMode[]
   mode: ThemeMode
   onMode: (mode: ThemeMode) => void
-  imageFor: (mode: ThemeMode) => string | null
+  images: readonly string[]
   colorsStyle: CSSProperties
 }) {
   const { t } = useTranslation(['marketplace', 'settings'])
-  const image = imageFor(mode)
+  const { image, onError } = useFirstLoadable(images)
   const [picked, setPicked] = useState<StageView | null>(null)
-  const [failed, setFailed] = useState<string | null>(null)
-  const hasImage = Boolean(image) && failed !== image
+  const hasImage = image !== null
   const view: StageView =
     picked && (picked !== 'image' || hasImage) ? picked : hasImage ? 'image' : 'session'
   const views: StageView[] = [
@@ -179,7 +179,7 @@ export function ThemeStage({
       </div>
       {view === 'image' && image ? (
         <div className="mx-stage__image">
-          <img src={image} alt={name} decoding="async" onError={() => setFailed(image)} />
+          <img src={image} alt={name} decoding="async" onError={onError} />
         </div>
       ) : (
         <div className="mx-tprev mx-tprev--stage" data-theme={mode} style={colorsStyle} aria-hidden>

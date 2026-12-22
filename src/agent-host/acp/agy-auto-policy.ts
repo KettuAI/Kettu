@@ -8,6 +8,7 @@
 // - 用户在 agy 自己的 settings.json 中显式配置的 permissions.ask 规则始终优先，不被自动放行覆盖；
 // - 针对 agy ACP 只返回 allow_once / reject_once 的限制，为非高危拦截补齐「本会话总是允许」选项。
 
+import { statSync } from 'node:fs'
 import { stat, readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -65,6 +66,8 @@ export interface McpToolHints {
 /** 评估单次 agy 权限请求所需的上下文。 */
 export interface AgyEvalContext {
   readonly cwd: string | null
+  /** The session's folder, set only while `cwd` follows a folder change inside a command. */
+  readonly workspace?: string | null
   readonly autoMode: boolean
   readonly allowed: AgyAutoAllow | undefined
   readonly sessionGrants?: AgySessionGrants
@@ -631,13 +634,14 @@ export function isSensitiveReadPath(
   cwd: string | null,
   platform: Platform = process.platform as Platform,
   homeDir: string = os.homedir(),
+  workspace: string | null = cwd,
 ): boolean {
   const norm = normalizePath(rawPath, cwd, platform, homeDir)
-  const normCwd = cwd ? normalizePath(cwd, null, platform, homeDir) : null
+  const normCwd = workspace ? normalizePath(workspace, null, platform, homeDir) : null
   if (isSensitiveReadNormalized(norm, normCwd, platform)) return true
   const canonical = canonicalizePathSync(rawPath, cwd, platform, homeDir)
   if (canonical === null) return false
-  const canonicalCwd = cwd ? canonicalizePathSync(cwd, null, platform, homeDir) : null
+  const canonicalCwd = workspace ? canonicalizePathSync(workspace, null, platform, homeDir) : null
   return isSensitiveReadNormalized(canonical, canonicalCwd, platform)
 }
 
@@ -703,16 +707,17 @@ export function isSensitiveWritePath(
   platform: Platform = process.platform as Platform,
   homeDir: string = os.homedir(),
   agentHome?: string,
+  workspace: string | null = cwd,
 ): { sensitive: boolean; label: string } {
   const norm = normalizePath(rawPath, cwd, platform, homeDir)
-  const normCwd = cwd ? normalizePath(cwd, null, platform, homeDir) : null
+  const normCwd = workspace ? normalizePath(workspace, null, platform, homeDir) : null
   const normHome = normalizePath(homeDir, null, platform, homeDir)
   const normAgentHome = agentHome ? normalizePath(agentHome, null, platform, homeDir) : undefined
   const lexicalResult = isSensitiveWriteNormalized(norm, normCwd, platform, normHome, normAgentHome)
   if (lexicalResult.sensitive) return lexicalResult
   const canonical = canonicalizePathSync(rawPath, cwd, platform, homeDir)
   if (canonical === null) return lexicalResult
-  const canonicalCwd = cwd ? canonicalizePathSync(cwd, null, platform, homeDir) : null
+  const canonicalCwd = workspace ? canonicalizePathSync(workspace, null, platform, homeDir) : null
   const canonicalHome = canonicalizePathSync(homeDir, null, platform, homeDir) ?? normHome
   const canonicalAgentHome = agentHome
     ? (canonicalizePathSync(agentHome, null, platform, homeDir) ?? normAgentHome)
@@ -765,15 +770,16 @@ export function isCoreProjectPath(
   cwd: string | null,
   platform: Platform = process.platform as Platform,
   homeDir: string = os.homedir(),
+  workspace: string | null = cwd,
 ): boolean {
   const norm = normalizePath(rawPath, cwd, platform, homeDir)
   const normHome = normalizePath(homeDir, null, platform, homeDir)
-  const normCwd = cwd ? normalizePath(cwd, null, platform, homeDir) : null
+  const normCwd = workspace ? normalizePath(workspace, null, platform, homeDir) : null
   if (isCoreProjectNormalized(norm, normCwd, normHome, platform)) return true
   const canonical = canonicalizePathSync(rawPath, cwd, platform, homeDir)
   if (canonical === null) return false
   const canonicalHome = canonicalizePathSync(homeDir, null, platform, homeDir) ?? normHome
-  const canonicalCwd = cwd ? canonicalizePathSync(cwd, null, platform, homeDir) : null
+  const canonicalCwd = workspace ? canonicalizePathSync(workspace, null, platform, homeDir) : null
   return isCoreProjectNormalized(canonical, canonicalCwd, canonicalHome, platform)
 }
 
@@ -828,14 +834,20 @@ export function isInTempDir(
   return isInCanonicalTempDir(canonical, platform, homeDir, tempDirs)
 }
 
+/** The session's folder, which a folder change inside a command does not move. */
+function workspaceOf(ctx: AgyEvalContext): string | null {
+  return ctx.workspace === undefined ? ctx.cwd : ctx.workspace
+}
+
 /** 判断路径是否落在当前工作区、系统临时目录或 agy 自身 brain 目录内。 */
 function isInSafeWriteArea(rawPath: string, ctx: AgyEvalContext): boolean {
   const platform = ctx.platform ?? (process.platform as Platform)
   const home = ctx.homeDir ?? os.homedir()
   const canonical = canonicalizePathSync(rawPath, ctx.cwd, platform, home)
   if (canonical === null) return false
-  if (ctx.cwd) {
-    const canonicalCwd = canonicalizePathSync(ctx.cwd, null, platform, home)
+  const workspace = workspaceOf(ctx)
+  if (workspace) {
+    const canonicalCwd = canonicalizePathSync(workspace, null, platform, home)
     if (canonicalCwd !== null && isInsideDir(canonical, canonicalCwd, platform)) return true
   }
   if (isInCanonicalTempDir(canonical, platform, home, ctx.tempDirs)) return true
@@ -1094,6 +1106,8 @@ export function buildSessionGrantOption(scope: AgySessionGrantScope): Permission
 // 增强型 Shell 词法拆解与命令风险评估
 // ---------------------------------------------------------------------------
 
+type ClauseOperator = '&&' | '||' | ';' | '&' | '|'
+
 interface ParsedClause {
   words: string[]
   /** 文件写入重定向目标（已排除 /dev/null 和 fd 重定向）。 */
@@ -1104,6 +1118,8 @@ interface ParsedClause {
   heredocBody: string | null
   /** 该子句与前一个子句之间是否通过管道连接。 */
   pipedFromPrev: boolean
+  /** The operator before this clause; a newline counts as `;`. */
+  operator: ClauseOperator
 }
 
 interface ParsedCommand {
@@ -1142,6 +1158,7 @@ export function parseShellCommand(command: string, shell: Shell = 'posix'): Pars
   let word: string | null = null
   let wordQuoted = false
   let pipedFromPrev = false
+  let operator: ClauseOperator = ';'
   let pendingRedirect: 'read' | 'write' | 'heredoc' | null = null
 
   const unparseableResult = (): ParsedCommand => ({
@@ -1180,17 +1197,21 @@ export function parseShellCommand(command: string, shell: Shell = 'posix'): Pars
     }
   }
 
-  const endClause = (nextPiped: boolean): boolean => {
+  const endClause = (nextOperator: ClauseOperator): boolean => {
     endWord()
     if (pendingRedirect !== null) return false
     if (words.length > 0 || writeRedirects.length > 0 || readRedirects.length > 0) {
-      clauses.push({ words, writeRedirects, readRedirects, heredocBody, pipedFromPrev })
+      clauses.push({ words, writeRedirects, readRedirects, heredocBody, pipedFromPrev, operator })
+      operator = nextOperator
       words = []
       writeRedirects = []
       readRedirects = []
       heredocBody = null
+    } else if (nextOperator !== ';') {
+      // A line break after an operator continues the list, so it keeps that operator.
+      operator = nextOperator
     }
-    pipedFromPrev = nextPiped
+    pipedFromPrev = nextOperator === '|'
     return true
   }
 
@@ -1472,7 +1493,7 @@ export function parseShellCommand(command: string, shell: Shell = 'posix'): Pars
 
     // At end of line, consume any queued heredocs in declaration order.
     if (c === '\n') {
-      if (!endClause(false)) return unparseableResult()
+      if (!endClause(';')) return unparseableResult()
       i++
       while (pendingHeredocs.length > 0) {
         const heredoc = pendingHeredocs.shift()!
@@ -1655,34 +1676,34 @@ export function parseShellCommand(command: string, shell: Shell = 'posix'): Pars
     // 分隔符 &&、||、;、|、&。
     if (c === '&' || c === '|' || c === ';') {
       if (c === '&' && next === '&') {
-        if (!endClause(false)) return unparseableResult()
+        if (!endClause('&&')) return unparseableResult()
         i += 2
         continue
       }
       if (c === '&') {
         // 单个 & 后台执行。
-        if (!endClause(false)) return unparseableResult()
+        if (!endClause('&')) return unparseableResult()
         i += 1
         continue
       }
       if (c === '|' && next === '|') {
-        if (!endClause(false)) return unparseableResult()
+        if (!endClause('||')) return unparseableResult()
         i += 2
         continue
       }
       if (c === '|' && next === '&') {
-        if (!endClause(true)) return unparseableResult()
+        if (!endClause('|')) return unparseableResult()
         i += 2
         continue
       }
       if (c === '|') {
-        if (!endClause(true)) return unparseableResult()
+        if (!endClause('|')) return unparseableResult()
         i += 1
         continue
       }
       if (c === ';') {
         if (next === ';') return unparseableResult()
-        if (!endClause(false)) return unparseableResult()
+        if (!endClause(';')) return unparseableResult()
         i += 1
         continue
       }
@@ -1701,7 +1722,7 @@ export function parseShellCommand(command: string, shell: Shell = 'posix'): Pars
     i++
   }
 
-  if (!endClause(false) || pendingHeredocs.length > 0) {
+  if (!endClause(';') || pendingHeredocs.length > 0) {
     return unparseableResult()
   }
   return { clauses, substitutions, unparseable: false, hasHiddenExpansion }
@@ -1842,6 +1863,210 @@ function unwrapWrapper(head: string, args: readonly string[]): readonly string[]
   return args.slice(i)
 }
 
+/** Expands a leading `$HOME`, `$PWD` or `$TMPDIR`; null when another expansion leads the path. */
+function expandLeadingVariable(raw: string, ctx: AgyEvalContext): string | null {
+  const match = /^\$(?:\{(HOME|PWD|TMPDIR)\}|(HOME|PWD|TMPDIR)(?![A-Za-z0-9_]))/.exec(raw)
+  if (!match) return /^[$`]/.test(raw) ? null : raw
+  const name = match[1] ?? match[2]
+  const base =
+    name === 'HOME'
+      ? (ctx.homeDir ?? os.homedir())
+      : name === 'PWD'
+        ? ctx.cwd
+        : (ctx.tempDirs?.[0] ?? os.tmpdir())
+  return base ? base + raw.slice(match[0].length) : null
+}
+
+/** More folders than this in one command is not worth following: the user decides. */
+const MAX_TRACKED_FOLDERS = 6
+
+const FOLDER_COMMANDS = new Map<string, 'cd' | 'pushd' | 'popd'>([
+  ['cd', 'cd'],
+  ['chdir', 'cd'],
+  ['pushd', 'pushd'],
+  ['popd', 'popd'],
+])
+const POWERSHELL_FOLDER_COMMANDS = new Map<string, 'cd' | 'pushd' | 'popd'>([
+  ...FOLDER_COMMANDS,
+  ['sl', 'cd'],
+  ['set-location', 'cd'],
+  ['push-location', 'pushd'],
+  ['pop-location', 'popd'],
+])
+/** Prefixes that run a builtin in the shell itself, so its folder change lasts. */
+const IN_SHELL_PREFIXES = new Set(['builtin', 'command', 'noglob', 'nocorrect', 'time'])
+
+/** The folder change a clause makes, or null when it makes none. */
+function folderChangeOf(
+  rawWords: readonly string[],
+  shell: Shell,
+): { kind: 'cd' | 'pushd' | 'popd'; args: readonly string[]; negated: boolean } | null {
+  let words = rawWords
+  let negated = false
+  for (;;) {
+    const first = words[0]
+    if (first === undefined) return null
+    if (first === '!') {
+      negated = true
+      words = words.slice(1)
+    } else if (ENV_ASSIGN.test(first)) {
+      words = words.slice(1)
+    } else if (IN_SHELL_PREFIXES.has(first)) {
+      const inner = unwrapWrapper(first, words.slice(1))
+      if (!inner) return null
+      words = inner
+    } else {
+      const kind =
+        shell === 'posix'
+          ? FOLDER_COMMANDS.get(first)
+          : POWERSHELL_FOLDER_COMMANDS.get(first.toLowerCase())
+      return kind ? { kind, args: words.slice(1), negated } : null
+    }
+  }
+}
+
+/** The folder a `cd` or `pushd` names, seen from `ctx`; null when it cannot be known. */
+function folderTarget(
+  kind: 'cd' | 'pushd',
+  args: readonly string[],
+  ctx: AgyEvalContext,
+  shell: Shell,
+): string | null {
+  const platform = ctx.platform ?? (process.platform as Platform)
+  const home = ctx.homeDir ?? os.homedir()
+  const isOption = (arg: string): boolean =>
+    shell === 'posix'
+      ? /^-[LPe@qs]+$/.test(arg)
+      : /^-(?:literal)?path$/i.test(arg) || (platform === 'win32' && /^\/d$/i.test(arg))
+  let rest = args
+  let physical = false
+  while (rest.length > 0 && isOption(rest[0]!)) {
+    if (shell === 'posix' && rest[0]!.includes('P')) physical = true
+    rest = rest.slice(1)
+  }
+  if (rest[0] === '--') rest = rest.slice(1)
+  if (rest.length === 0) return kind === 'cd' ? normalizePath(home, null, platform, home) : null
+  if (rest.length > 1) return null
+  const raw = expandLeadingVariable(rest[0]!, ctx)
+  if (
+    raw === null ||
+    raw.trim() === '' ||
+    /[$`*?[\]{}]/.test(raw) ||
+    /^[-+]|^~[^/\\]|^[A-Za-z]:$/.test(raw)
+  ) {
+    return null
+  }
+  const canonical = canonicalizePathSync(raw, ctx.cwd, platform, home)
+  // A shell keeps the links in its path unless asked for the physical folder.
+  return canonical === null || physical ? canonical : normalizePath(raw, ctx.cwd, platform, home)
+}
+
+function isExistingFolder(dir: string): boolean {
+  try {
+    return statSync(dir).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Follows `cd`, `pushd` and `popd` through a command list and gives, for each clause, every folder
+ * it may run in. A folder change can fail, be skipped or stay inside a pipeline or a background
+ * job, so a clause may have more than one; each is judged and the worst verdict stands.
+ */
+function trackFolders(
+  clauses: readonly ParsedClause[],
+  ctx: AgyEvalContext,
+  shell: Shell,
+): { runs: AgyEvalContext[][]; visited: AgyEvalContext[]; undetermined: boolean } {
+  type Folders = ReadonlySet<AgyEvalContext>
+  const known = new Map<string | null, AgyEvalContext>([[ctx.cwd, ctx]])
+  const at = (dir: string): AgyEvalContext => {
+    let entry = known.get(dir)
+    if (!entry) {
+      entry = { ...ctx, cwd: dir, workspace: workspaceOf(ctx) }
+      known.set(dir, entry)
+    }
+    return entry
+  }
+  const union = (...sets: Folders[]): Folders => new Set(sets.flatMap((set) => [...set]))
+
+  const none: Folders = new Set()
+  let undetermined = false
+  let listStart: Folders = new Set([ctx])
+  // Where the shell is if everything so far succeeded, and where it may be after a failure.
+  let current: Folders = listStart
+  let failed: Folders = none
+  // `cd -` and `popd` return to a folder of this command only after a change that surely worked.
+  let changed = false
+  let pushed = 0
+
+  const runs = clauses.map((clause, index) => {
+    const before = current
+    if (clause.operator === ';' || clause.operator === '&') {
+      current = union(current, failed, clause.operator === '&' ? listStart : none)
+      if (clause.operator === '&') {
+        // The list before ran in a background shell, so its changes prove nothing here.
+        changed = false
+        pushed = 0
+      }
+      listStart = current
+      failed = none
+    } else if (clause.operator === '||') {
+      const head = commandHeadOf(clause.words)
+      const run = union(current, failed)
+      if (head === 'exit' || head === 'return') {
+        // `cd dir || exit`: what follows runs only when the change worked.
+        if (clauses[index + 1]?.operator !== '|') failed = none
+        return [...run]
+      }
+      current = run
+    } else if (clause.operator === '&&') {
+      failed = union(failed, current)
+    }
+    const run = current
+
+    const change = folderChangeOf(clause.words, shell)
+    if (!change) return [...run]
+    const targets = new Set<AgyEvalContext>()
+    let certain = !change.negated
+    const back = change.kind === 'popd' || (change.kind === 'cd' && change.args[0] === '-')
+    if (back) {
+      const returnable = change.kind === 'popd' ? pushed > 0 : changed
+      if (!returnable || change.args.length > (change.kind === 'popd' ? 0 : 1)) undetermined = true
+      for (const entry of known.values()) targets.add(entry)
+      if (change.kind === 'popd') pushed--
+    } else {
+      for (const from of run) {
+        const dir = folderTarget(change.kind as 'cd' | 'pushd', change.args, from, shell)
+        if (dir === null) {
+          undetermined = true
+          targets.add(from)
+        } else {
+          targets.add(at(dir))
+          if (!isExistingFolder(dir)) certain = false
+        }
+      }
+    }
+    if (known.size > MAX_TRACKED_FOLDERS) {
+      undetermined = true
+      return [...run]
+    }
+    const inPipeline = clause.operator === '|' || clauses[index + 1]?.operator === '|'
+    const always = clause.operator === ';' || clause.operator === '&'
+    if (certain && always && !inPipeline && !back) {
+      changed = true
+      if (change.kind === 'pushd') pushed++
+    }
+    current = targets
+    if (clause.operator === '||') current = union(current, before)
+    if (inPipeline || change.negated) current = union(current, run)
+    if (!certain) failed = union(failed, run)
+    return [...run]
+  })
+  return { runs, visited: [...known.values()], undetermined }
+}
+
 /** 评估一条完整终端命令在 Auto 模式下的安全性（支持多行、管道、重定向与命令替换递归检查）。 */
 export function evaluateAgyCommand(
   command: string,
@@ -1925,39 +2150,67 @@ export function evaluateAgyCommand(
   // 3. 逐条评估每个子句的重定向与主命令。
   const platform = ctx.platform ?? (process.platform as Platform)
   const home = ctx.homeDir ?? os.homedir()
-  for (const clause of parsed.clauses) {
-    for (const readTarget of clause.readRedirects) {
-      const canonicalRead = canonicalizePathSync(readTarget, ctx.cwd, platform, home)
-      if (canonicalRead === null || isSensitiveReadPath(readTarget, ctx.cwd, platform, home)) {
-        verdict = worseVerdict(verdict, {
-          safe: false,
-          risk: 'risky',
-          reason: t('antigravity.auto.reason.sensitiveRead', { target: readTarget }),
-          grantPrefix: null,
-        })
+  const { runs, visited, undetermined } = trackFolders(parsed.clauses, ctx, shell)
+  if (undetermined) {
+    verdict = worseVerdict(verdict, {
+      safe: false,
+      risk: 'risky',
+      reason: t('antigravity.auto.reason.complexCommand'),
+      grantPrefix: null,
+    })
+  }
+  for (const [index, clause] of parsed.clauses.entries()) {
+    for (const at of runs[index]!) {
+      for (const readTarget of clause.readRedirects) {
+        const canonicalRead = canonicalizePathSync(readTarget, at.cwd, platform, home)
+        if (
+          canonicalRead === null ||
+          isSensitiveReadPath(readTarget, at.cwd, platform, home, workspaceOf(at))
+        ) {
+          verdict = worseVerdict(verdict, {
+            safe: false,
+            risk: 'risky',
+            reason: t('antigravity.auto.reason.sensitiveRead', { target: readTarget }),
+            grantPrefix: null,
+          })
+        }
+      }
+      for (const writeTarget of clause.writeRedirects) {
+        const sensitive = isSensitiveWritePath(
+          writeTarget,
+          at.cwd,
+          platform,
+          home,
+          at.agentHome,
+          workspaceOf(at),
+        )
+        if (sensitive.sensitive) {
+          verdict = worseVerdict(verdict, {
+            safe: false,
+            risk: 'destructive',
+            reason: t('antigravity.auto.reason.sensitiveWrite', { target: sensitive.label }),
+            grantPrefix: null,
+          })
+        } else if (!isInSafeWriteArea(writeTarget, at)) {
+          verdict = worseVerdict(verdict, {
+            safe: false,
+            risk: 'risky',
+            reason: t('antigravity.auto.reason.outsideWrite', { target: writeTarget }),
+            grantPrefix: null,
+          })
+        }
+      }
+      if (clause.words.length > 0) {
+        const clauseVerdict = evaluateClauseWords(clause.words, clause.heredocBody, at, depth)
+        verdict = worseVerdict(verdict, clauseVerdict)
       }
     }
-    for (const writeTarget of clause.writeRedirects) {
-      const sensitive = isSensitiveWritePath(writeTarget, ctx.cwd, platform, home, ctx.agentHome)
-      if (sensitive.sensitive) {
-        verdict = worseVerdict(verdict, {
-          safe: false,
-          risk: 'destructive',
-          reason: t('antigravity.auto.reason.sensitiveWrite', { target: sensitive.label }),
-          grantPrefix: null,
-        })
-      } else if (!isInSafeWriteArea(writeTarget, ctx)) {
-        verdict = worseVerdict(verdict, {
-          safe: false,
-          risk: 'risky',
-          reason: t('antigravity.auto.reason.outsideWrite', { target: writeTarget }),
-          grantPrefix: null,
-        })
-      }
-    }
-    if (clause.words.length > 0) {
-      const clauseVerdict = evaluateClauseWords(clause.words, clause.heredocBody, ctx, depth)
-      verdict = worseVerdict(verdict, clauseVerdict)
+  }
+  // A substitution runs wherever its clause does, so it is judged from every folder reached.
+  for (const at of visited) {
+    if (at === ctx) continue
+    for (const sub of parsed.substitutions) {
+      verdict = worseVerdict(verdict, evaluateAgyCommand(sub, at, depth + 1))
     }
   }
 
@@ -1987,6 +2240,8 @@ function evaluateClauseWords(
   const platform = ctx.platform ?? (process.platform as Platform)
   const home = ctx.homeDir ?? os.homedir()
   let start = 0
+  // `!` only negates the exit status of the command after it.
+  while (rawWords[start] === '!') start++
   for (; start < rawWords.length; start++) {
     const m = ENV_ASSIGN.exec(rawWords[start]!)
     if (!m) break
@@ -2045,7 +2300,9 @@ function evaluateClauseWords(
   // 1. 删除类命令：始终拦截并标 destructive，区分核心文件提示。
   if (DELETE_COMMANDS.has(head)) {
     const targets = args.filter((a) => !a.startsWith('-'))
-    const hitsCore = targets.some((target) => isCoreProjectPath(target, ctx.cwd, platform, home))
+    const hitsCore = targets.some((target) =>
+      isCoreProjectPath(target, ctx.cwd, platform, home, workspaceOf(ctx)),
+    )
     const recursive = args.some((a) => /^-[A-Za-z]*[rR]/.test(a) || a === '--recursive')
     return {
       safe: false,
@@ -2053,7 +2310,9 @@ function evaluateClauseWords(
       reason: hitsCore
         ? t('antigravity.auto.reason.deleteCore', {
             target:
-              targets.find((x) => isCoreProjectPath(x, ctx.cwd, platform, home)) ??
+              targets.find((x) =>
+                isCoreProjectPath(x, ctx.cwd, platform, home, workspaceOf(ctx)),
+              ) ??
               targets[0] ??
               '',
           })
@@ -2216,7 +2475,7 @@ function evaluateClauseWords(
   if (FILE_READ_COMMANDS.has(head)) {
     for (const arg of args) {
       if (arg.startsWith('-')) continue
-      if (isSensitiveReadPath(arg, ctx.cwd, platform, home)) {
+      if (isSensitiveReadPath(arg, ctx.cwd, platform, home, workspaceOf(ctx))) {
         return {
           safe: false,
           risk: 'risky',
@@ -2406,7 +2665,7 @@ function evaluateScriptInterpreter(
     }
     if (hasModule) {
       for (const candidate of extraFileArgs) {
-        if (isSensitiveReadPath(candidate, ctx.cwd, platform, home)) {
+        if (isSensitiveReadPath(candidate, ctx.cwd, platform, home, workspaceOf(ctx))) {
           return {
             safe: false,
             risk: 'risky',
@@ -2417,7 +2676,14 @@ function evaluateScriptInterpreter(
       }
       if (pythonModule === 'json.tool' && extraFileArgs.length >= 2) {
         for (const outTarget of extraFileArgs.slice(1)) {
-          const sensitive = isSensitiveWritePath(outTarget, ctx.cwd, platform, home, ctx.agentHome)
+          const sensitive = isSensitiveWritePath(
+            outTarget,
+            ctx.cwd,
+            platform,
+            home,
+            ctx.agentHome,
+            workspaceOf(ctx),
+          )
           if (sensitive.sensitive) {
             return {
               safe: false,
@@ -2441,7 +2707,7 @@ function evaluateScriptInterpreter(
     if (scriptFile === null || scriptFile === '-') {
       return opaqueVerdict()
     }
-    if (isSensitiveReadPath(scriptFile, ctx.cwd, platform, home)) {
+    if (isSensitiveReadPath(scriptFile, ctx.cwd, platform, home, workspaceOf(ctx))) {
       return {
         safe: false,
         risk: 'risky',
@@ -2453,7 +2719,7 @@ function evaluateScriptInterpreter(
       platform === 'win32'
         ? /^[A-Za-z]:[/\\]|^\\\\/.test(scriptFile)
         : scriptFile.startsWith('/') || scriptFile.startsWith('~/')
-    if (isAbs && !isInSafeWriteArea(scriptFile, ctx)) {
+    if ((isAbs || ctx.workspace !== undefined) && !isInSafeWriteArea(scriptFile, ctx)) {
       return opaqueVerdict()
     }
     return SAFE_VERDICT
@@ -2623,7 +2889,7 @@ function evaluateScriptInterpreter(
     ) {
       return opaqueVerdict()
     }
-    if (isSensitiveReadPath(scriptFile, ctx.cwd, platform, home)) {
+    if (isSensitiveReadPath(scriptFile, ctx.cwd, platform, home, workspaceOf(ctx))) {
       return {
         safe: false,
         risk: 'risky',
@@ -2635,7 +2901,7 @@ function evaluateScriptInterpreter(
       platform === 'win32'
         ? /^[A-Za-z]:[/\\]|^\\\\/.test(scriptFile)
         : scriptFile.startsWith('/') || scriptFile.startsWith('~/')
-    if (isAbs && !isInSafeWriteArea(scriptFile, ctx)) {
+    if ((isAbs || ctx.workspace !== undefined) && !isInSafeWriteArea(scriptFile, ctx)) {
       return opaqueVerdict()
     }
   }
@@ -2804,7 +3070,14 @@ function evaluateGitCloneCommand(
       grantPrefix: null,
     }
   }
-  const sensitive = isSensitiveWritePath(resolvedDest, ctx.cwd, platform, home, ctx.agentHome)
+  const sensitive = isSensitiveWritePath(
+    resolvedDest,
+    ctx.cwd,
+    platform,
+    home,
+    ctx.agentHome,
+    workspaceOf(ctx),
+  )
   if (sensitive.sensitive) {
     return {
       safe: false,
@@ -3665,7 +3938,10 @@ function evaluateAwkCommand(args: readonly string[], ctx: AgyEvalContext): Comma
         grantPrefix: null,
       }
     }
-    if (!arg.startsWith('-') && isSensitiveReadPath(arg, ctx.cwd, platform, home)) {
+    if (
+      !arg.startsWith('-') &&
+      isSensitiveReadPath(arg, ctx.cwd, platform, home, workspaceOf(ctx))
+    ) {
       return {
         safe: false,
         risk: 'risky',
@@ -3715,7 +3991,14 @@ function evaluateSedCommand(args: readonly string[], ctx: AgyEvalContext): Comma
       }
     }
     for (const candidate of [...parsed.files, ...parsed.ambiguousInPlaceArgs]) {
-      const sensitive = isSensitiveWritePath(candidate, ctx.cwd, platform, home, ctx.agentHome)
+      const sensitive = isSensitiveWritePath(
+        candidate,
+        ctx.cwd,
+        platform,
+        home,
+        ctx.agentHome,
+        workspaceOf(ctx),
+      )
       if (sensitive.sensitive) {
         return {
           safe: false,
@@ -3739,8 +4022,7 @@ function evaluateSedCommand(args: readonly string[], ctx: AgyEvalContext): Comma
     const canonical = canonicalizePathSync(candidate, ctx.cwd, platform, home)
     if (
       canonical === null ||
-      isSensitiveReadPath(candidate, ctx.cwd, platform, home) ||
-      !isInSafeWriteArea(candidate, ctx)
+      isSensitiveReadPath(candidate, ctx.cwd, platform, home, workspaceOf(ctx))
     ) {
       return {
         safe: false,
@@ -3766,7 +4048,7 @@ function evaluateFileMutationCommand(
   if (head === 'mv') {
     // 移走核心文件等同于破坏核心文件。
     for (const src of paths.slice(0, -1)) {
-      if (isCoreProjectPath(src, ctx.cwd, platform, home)) {
+      if (isCoreProjectPath(src, ctx.cwd, platform, home, workspaceOf(ctx))) {
         return {
           safe: false,
           risk: 'destructive',
@@ -3774,7 +4056,7 @@ function evaluateFileMutationCommand(
           grantPrefix: null,
         }
       }
-      if (isSensitiveReadPath(src, ctx.cwd, platform, home)) {
+      if (isSensitiveReadPath(src, ctx.cwd, platform, home, workspaceOf(ctx))) {
         return {
           safe: false,
           risk: 'destructive',
@@ -3787,7 +4069,7 @@ function evaluateFileMutationCommand(
 
   if (head === 'cp') {
     for (const src of paths.slice(0, -1)) {
-      if (isSensitiveReadPath(src, ctx.cwd, platform, home)) {
+      if (isSensitiveReadPath(src, ctx.cwd, platform, home, workspaceOf(ctx))) {
         return {
           safe: false,
           risk: 'destructive',
@@ -3801,7 +4083,14 @@ function evaluateFileMutationCommand(
   const writeTargets =
     head === 'mv' || head === 'cp' || head === 'ln' || head === 'install' ? paths.slice(-1) : paths
   for (const target of writeTargets) {
-    const sensitive = isSensitiveWritePath(target, ctx.cwd, platform, home, ctx.agentHome)
+    const sensitive = isSensitiveWritePath(
+      target,
+      ctx.cwd,
+      platform,
+      home,
+      ctx.agentHome,
+      workspaceOf(ctx),
+    )
     if (sensitive.sensitive) {
       return {
         safe: false,
@@ -3870,68 +4159,121 @@ function evaluateTarCommand(args: readonly string[]): CommandVerdict {
   return SAFE_VERDICT
 }
 
-const CURL_BODY_LONG_FLAGS = new Set([
-  '--data',
-  '--data-ascii',
-  '--data-raw',
-  '--data-binary',
-  '--data-urlencode',
-  '--json',
-  '--form',
-  '--form-string',
-  '--upload-file',
+/** What the value of a curl or wget option means to the policy. */
+type NetworkFlagRole =
+  | 'method'
+  | 'body'
+  | 'form'
+  | 'urlencoded'
+  | 'upload'
+  | 'sentFile'
+  | 'fileOrText'
+  | 'fileRef'
+  | 'config'
+  | 'output'
+  | 'outputDir'
+  | 'document'
+  | 'template'
+  | 'scheme'
+  | 'url'
+  | 'text'
+  | 'none'
+
+function flagRoles(
+  groups: ReadonlyArray<readonly [NetworkFlagRole, string]>,
+): ReadonlyMap<string, NetworkFlagRole> {
+  return new Map(groups.flatMap(([role, names]) => names.split(' ').map((n) => [n, role] as const)))
+}
+
+/** An abbreviated option takes the first match, so what reads, writes or sends files comes first. */
+function longFlagRole(name: string, roles: ReadonlyMap<string, NetworkFlagRole>): NetworkFlagRole {
+  const exact = roles.get(name)
+  if (exact) return exact
+  if (name === '') return 'none'
+  for (const [flag, role] of roles) if (flag.startsWith(name)) return role
+  return 'none'
+}
+
+const CURL_LONG_FLAGS = flagRoles([
+  ['method', 'request'],
+  ['fileOrText', 'data data-ascii data-binary json'],
+  ['body', 'data-raw form-string'],
+  ['urlencoded', 'data-urlencode'],
+  ['form', 'form'],
+  ['upload', 'upload-file'],
+  ['sentFile', 'etag-compare'],
+  ['output', 'cookie-jar dump-header trace trace-ascii stderr libcurl etag-save hsts alt-svc'],
+  ['document', 'output'],
+  ['outputDir', 'output-dir'],
+  ['config', 'config'],
+  ['template', 'write-out'],
+  ['fileRef', 'header proxy-header url-query variable'],
+  ['scheme', 'proto-default'],
+  ['url', 'url'],
+  [
+    'text',
+    'abstract-unix-socket aws-sigv4 cacert capath cert cert-type ciphers connect-timeout connect-to continue-at cookie create-file-mode crlfile curves delegation dns-interface dns-ipv4-addr dns-ipv6-addr dns-servers doh-url ech egd-file engine expect100-timeout ftp-account ftp-alternative-to-user ftp-method ftp-port ftp-ssl-ccc-mode happy-eyeballs-timeout-ms haproxy-clientip hostpubmd5 hostpubsha256 interface ip-tos ipfs-gateway keepalive-cnt keepalive-time key key-type krb limit-rate local-port login-options mail-auth mail-from mail-rcpt max-filesize max-redirs max-time netrc-file noproxy oauth2-bearer parallel-max parallel-max-host pass pinnedpubkey preproxy proto proto-redir proxy proxy-cacert proxy-capath proxy-cert proxy-cert-type proxy-ciphers proxy-crlfile proxy-key proxy-key-type proxy-pass proxy-pinnedpubkey proxy-service-name proxy-tls13-ciphers proxy-tlsauthtype proxy-tlspassword proxy-tlsuser proxy-user proxy1.0 pubkey quote random-file range rate referer resolve retry retry-delay retry-max-time sasl-authzid service-name socks4 socks4a socks5 socks5-gssapi-service socks5-hostname speed-limit speed-time telnet-option tftp-blksize time-cond tls-max tls13-ciphers tlsauthtype tlspassword tlsuser unix-socket user user-agent vlan-priority',
+  ],
+  ['none', 'head netrc parallel ftp-ssl'],
 ])
-const CURL_OUTPUT_LONG_FLAGS = new Set([
-  '--output',
-  '--output-dir',
-  '--cookie-jar',
-  '--dump-header',
-])
-const CURL_OTHER_VALUE_SHORT_FLAGS = new Set([
-  'E',
-  'K',
-  'C',
-  'b',
-  'P',
-  'H',
-  'm',
-  'x',
-  'U',
-  'Q',
-  'r',
-  'e',
-  'Y',
-  'y',
-  't',
-  'z',
-  'u',
-  'A',
-  'w',
+const CURL_SHORT_FLAGS = flagRoles([
+  ['method', 'X'],
+  ['fileOrText', 'd'],
+  ['form', 'F'],
+  ['upload', 'T'],
+  ['output', 'c D'],
+  ['document', 'o'],
+  ['config', 'K'],
+  ['template', 'w'],
+  ['fileRef', 'H'],
+  ['text', 'E C b P m x U Q r e Y y t z u A'],
 ])
 
-const WGET_BODY_LONG_FLAGS = new Set(['--post-data', '--post-file', '--body-data', '--body-file'])
-const WGET_OUTPUT_LONG_FLAGS = new Set([
-  '--output-document',
-  '--output-file',
-  '--append-output',
-  '--directory-prefix',
+const WGET_LONG_FLAGS = flagRoles([
+  ['method', 'method'],
+  ['body', 'post-data body-data'],
+  ['upload', 'post-file body-file'],
+  ['output', 'output-file append-output save-cookies rejected-log warc-file hsts-file'],
+  ['document', 'output-document'],
+  ['outputDir', 'directory-prefix'],
+  ['config', 'config input-file'],
+  [
+    'text',
+    'accept accept-regex base bind-address ca-certificate ca-directory certificate certificate-type ciphers compression connect-timeout crl-file cut-dirs default-page dns-timeout domains egd-file exclude-directories exclude-domains execute follow-tags ftp-password ftp-user header http-password http-user ignore-tags include-directories level limit-rate load-cookies local-encoding max-redirect password pinnedpubkey prefer-family private-key private-key-type progress proxy-password proxy-user quota random-file read-timeout referer regex-type reject reject-regex remote-encoding report-speed restrict-file-names secure-protocol start-pos timeout tries use-askpass user user-agent wait waitretry',
+  ],
+  ['none', 'proxy'],
 ])
-const WGET_OTHER_VALUE_SHORT_FLAGS = new Set([
-  'e',
-  'i',
-  'B',
-  't',
-  'T',
-  'w',
-  'Q',
-  'U',
-  'l',
-  'A',
-  'R',
-  'D',
-  'I',
-  'X',
+const WGET_SHORT_FLAGS = flagRoles([
+  ['output', 'o a'],
+  ['document', 'O'],
+  ['outputDir', 'P'],
+  ['config', 'i'],
+  ['text', 'e B t T w Q U l A R D I X'],
 ])
+
+/** Whether a curl or wget operand may be anything but an `http` or `https` address. */
+function isOtherSchemeUrl(raw: string): boolean {
+  const url = raw.trim()
+  const beforePath = url.split('/', 1)[0]!
+  // curl expands braces and brackets anywhere, even in the scheme.
+  if (/[{}[\]].*:$/.test(beforePath)) return true
+  const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):/.exec(url)?.[1]?.toLowerCase()
+  if (scheme === undefined || scheme === 'http' || scheme === 'https') return false
+  // `host:8080/path` has no scheme.
+  return scheme === 'file' || url.startsWith('/', scheme.length + 1)
+}
+
+/** The file name a download takes from its address. */
+function remoteFileName(url: string): string {
+  const bare = url.replace(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//, '').replace(/[?#].*$/, '')
+  const slash = bare.lastIndexOf('/')
+  const name = (slash === -1 ? '' : bare.slice(slash + 1)) || 'index.html'
+  try {
+    return decodeURIComponent(name)
+  } catch {
+    return name
+  }
+}
 
 function evaluateNetworkCommand(
   head: string,
@@ -4000,99 +4342,206 @@ function evaluateNetworkCommand(
     })
   }
 
-  const recordOutput = (outFile: string | undefined): void => {
-    if (outFile === undefined || outFile.trim() === '') {
-      verdict = worseVerdict(verdict, {
-        safe: false,
-        risk: 'risky',
-        reason: t('antigravity.auto.reason.outsideWrite', { target: outFile ?? '' }),
-        grantPrefix: null,
-      })
+  const recordRisk = (risk: 'risky' | 'destructive', reason: string): void => {
+    verdict = worseVerdict(verdict, { safe: false, risk, reason, grantPrefix: null })
+  }
+
+  const recordOutput = (outFile: string | undefined, dir?: string): void => {
+    const own = outFile === undefined ? null : expandLeadingVariable(outFile, ctx)
+    if (own === null || own.trim() === '') {
+      recordRisk(
+        'risky',
+        t('antigravity.auto.reason.outsideWrite', { target: outFile ?? dir ?? '' }),
+      )
       return
     }
-    if (outFile === '-' || outFile === '/dev/null') return
-    const sensitive = isSensitiveWritePath(outFile, ctx.cwd, platform, home, ctx.agentHome)
+    if (own === '-' || /^\/dev\/(?:null|stdout|stderr)$/.test(own)) return
+    const base = dir === undefined ? undefined : expandLeadingVariable(dir, ctx)
+    // An unknown folder was already reported for the option that names it.
+    if (base === null) return
+    const target = base === undefined || /^(?:[/~\\]|[A-Za-z]:)/.test(own) ? own : `${base}/${own}`
+    const sensitive = isSensitiveWritePath(
+      target,
+      ctx.cwd,
+      platform,
+      home,
+      ctx.agentHome,
+      workspaceOf(ctx),
+    )
     if (sensitive.sensitive) {
-      verdict = worseVerdict(verdict, {
-        safe: false,
-        risk: 'destructive',
-        reason: t('antigravity.auto.reason.sensitiveWrite', { target: sensitive.label }),
-        grantPrefix: null,
-      })
-      return
-    }
-    if (!isInSafeWriteArea(outFile, ctx)) {
-      verdict = worseVerdict(verdict, {
-        safe: false,
-        risk: 'risky',
-        reason: t('antigravity.auto.reason.outsideWrite', { target: outFile }),
-        grantPrefix: null,
-      })
+      recordRisk(
+        'destructive',
+        t('antigravity.auto.reason.sensitiveWrite', { target: sensitive.label }),
+      )
+    } else if (!isInSafeWriteArea(target, ctx)) {
+      recordRisk('risky', t('antigravity.auto.reason.outsideWrite', { target }))
     }
   }
 
+  /** A file whose content leaves this computer: a protected or unknown one is never granted. */
+  const recordSentFile = (file: string): void => {
+    if (file === '' || file === '-') return
+    const target = expandLeadingVariable(file, ctx)
+    if (
+      target === null ||
+      /[$`*?[\]{}]/.test(target) ||
+      canonicalizePathSync(target, ctx.cwd, platform, home) === null ||
+      isSensitiveWritePath(target, ctx.cwd, platform, home, ctx.agentHome, workspaceOf(ctx))
+        .sensitive
+    ) {
+      recordRisk('destructive', t('antigravity.auto.reason.sensitiveRead', { target: file }))
+    }
+  }
+
+  /** A file of options or addresses, judged like a script: only the safe area is trusted. */
+  const recordConfig = (file: string | undefined): void => {
+    const target = file === undefined ? null : expandLeadingVariable(file, ctx)
+    const reason = t('antigravity.auto.reason.sensitiveRead', { target: file ?? '' })
+    if (target === null || target === '' || target === '-') {
+      recordRisk('risky', reason)
+    } else if (isSensitiveReadPath(target, ctx.cwd, platform, home, workspaceOf(ctx))) {
+      recordRisk('destructive', reason)
+    } else if (!isInSafeWriteArea(target, ctx)) {
+      recordRisk('risky', reason)
+    }
+  }
+
+  const urls: string[] = []
+  const documents: (string | undefined)[] = []
+  let outputDir: string | undefined
+  let remoteName = false
+
+  const recordFlag = (role: NetworkFlagRole, value: string | undefined): void => {
+    switch (role) {
+      case 'method':
+        recordMethod(value)
+        break
+      case 'body':
+        recordBody()
+        break
+      case 'fileOrText':
+        recordBody()
+        if (value?.startsWith('@')) recordSentFile(value.slice(1))
+        break
+      case 'urlencoded': {
+        recordBody()
+        const file = /^[^=@]*@(.*)$/s.exec(value ?? '')?.[1]
+        if (file !== undefined) recordSentFile(file)
+        break
+      }
+      case 'form': {
+        recordBody()
+        const files = /^[^=]*=?[@<](.*)$/s.exec(value ?? '')?.[1]
+        for (const part of files?.split(/[;,]/) ?? []) {
+          if (!/^\s*(?:type|filename|headers|encoder)=/i.test(part)) {
+            recordSentFile(part.trim().replace(/^"|"$/g, ''))
+          }
+        }
+        break
+      }
+      case 'upload':
+        recordBody()
+        if (value !== undefined && value !== '.') recordSentFile(value)
+        break
+      case 'sentFile':
+        if (value !== undefined) recordSentFile(value)
+        break
+      case 'fileRef': {
+        const file = /^[^=@:\s]*@(.*)$/s.exec(value ?? '')?.[1]
+        if (file !== undefined) recordSentFile(file)
+        break
+      }
+      case 'config':
+        recordConfig(value)
+        break
+      case 'output':
+        recordOutput(value)
+        break
+      case 'outputDir':
+        outputDir = value
+        recordOutput(value)
+        break
+      case 'document':
+        documents.push(value)
+        break
+      case 'template':
+        for (const match of (value ?? '').matchAll(/%output\{(?:>>)?([^}]*)\}/g)) {
+          recordOutput(match[1])
+        }
+        break
+      case 'scheme':
+        if (!/^https?$/i.test(value ?? '')) {
+          recordRisk('destructive', t('antigravity.auto.reason.sensitiveUrl'))
+        }
+        break
+      case 'url':
+        if (value?.startsWith('@')) recordConfig(value.slice(1))
+        else if (value !== undefined) urls.push(value)
+        break
+      case 'text':
+      case 'none':
+        break
+    }
+  }
+
+  const longFlags = isCurl ? CURL_LONG_FLAGS : WGET_LONG_FLAGS
+  const shortFlags = isCurl ? CURL_SHORT_FLAGS : WGET_SHORT_FLAGS
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!
-    if (a === '--') break
-    if (!a.startsWith('-') || a === '-') continue
+    if (a === '--') {
+      urls.push(...args.slice(i + 1))
+      break
+    }
+    if (!a.startsWith('-') || a === '-') {
+      if (a !== '-') urls.push(a)
+      continue
+    }
 
     if (a.startsWith('--')) {
       const eq = a.indexOf('=')
-      const name = eq === -1 ? a : a.slice(0, eq)
-      const hasEq = eq !== -1
-      const inlineVal = hasEq ? a.slice(eq + 1) : undefined
-
-      if ((isCurl && name === '--request') || (!isCurl && name === '--method')) {
-        recordMethod(hasEq ? inlineVal : args[++i])
+      const name = a.slice(2, eq === -1 ? undefined : eq)
+      const inlineVal = eq === -1 ? undefined : a.slice(eq + 1)
+      if (isCurl && name.length > 'remote-'.length && 'remote-name-all'.startsWith(name)) {
+        remoteName = true
         continue
       }
-      const bodyFlags = isCurl ? CURL_BODY_LONG_FLAGS : WGET_BODY_LONG_FLAGS
-      if (bodyFlags.has(name)) {
-        recordBody()
-        if (!hasEq && i + 1 < args.length) i++
+      if (!isCurl && name === 'spider') {
+        documents.push('-')
         continue
       }
-      const outputFlags = isCurl ? CURL_OUTPUT_LONG_FLAGS : WGET_OUTPUT_LONG_FLAGS
-      if (outputFlags.has(name)) {
-        recordOutput(hasEq ? inlineVal : args[++i])
-        continue
+      if (isCurl && name.startsWith('expand-')) {
+        // Its value is filled in by curl itself, so where it leads cannot be known here.
+        recordRisk('destructive', t('antigravity.auto.reason.complexCommand'))
       }
+      const role = longFlagRole(isCurl ? name.replace(/^expand-/, '') : name, longFlags)
+      if (role !== 'none') recordFlag(role, eq === -1 ? args[++i] : inlineVal)
       continue
     }
 
     for (let s = 1; s < a.length; s++) {
       const flag = a[s]!
       const tail = a.slice(s + 1)
-      if (isCurl) {
-        if (flag === 'X') {
-          recordMethod(tail.length > 0 ? stripShortFlagEquals(tail) : args[++i])
-          break
-        }
-        if (flag === 'd' || flag === 'F' || flag === 'T') {
-          recordBody()
-          if (tail.length === 0 && i + 1 < args.length) i++
-          break
-        }
-        if (flag === 'o' || flag === 'c' || flag === 'D') {
-          recordOutput(tail.length > 0 ? stripShortFlagEquals(tail) : args[++i])
-          break
-        }
-        if (CURL_OTHER_VALUE_SHORT_FLAGS.has(flag)) {
-          if (tail.length === 0 && i + 1 < args.length) i++
-          break
-        }
-      } else {
-        if (flag === 'O' || flag === 'o' || flag === 'a' || flag === 'P') {
-          recordOutput(tail.length > 0 ? stripShortFlagEquals(tail) : args[++i])
-          break
-        }
-        if (WGET_OTHER_VALUE_SHORT_FLAGS.has(flag)) {
-          if (tail.length === 0 && i + 1 < args.length) i++
-          break
-        }
+      const role = shortFlags.get(flag)
+      if (role !== undefined) {
+        recordFlag(role, tail.length > 0 ? stripShortFlagEquals(tail) : args[++i])
+        break
       }
+      if (isCurl && flag === 'O') remoteName = true
       if (tail.startsWith('=')) break
     }
+  }
+
+  for (const url of urls) {
+    if (isOtherSchemeUrl(url)) {
+      recordRisk('destructive', t('antigravity.auto.reason.sensitiveUrl'))
+    } else if (/^\s*[$`]/.test(url)) {
+      recordRisk('risky', t('antigravity.auto.reason.sensitiveUrl'))
+    }
+  }
+  for (const file of documents) recordOutput(file, isCurl ? outputDir : undefined)
+  // Without a name of its own, a download lands in the current folder under the address's name.
+  if (isCurl ? remoteName : documents.length === 0) {
+    for (const url of urls) recordOutput(`./${remoteFileName(url)}`, outputDir)
   }
 
   return verdict

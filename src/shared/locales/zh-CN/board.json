@@ -200,6 +200,7 @@
     "liveTail": "跟随最新",
     "liveTailHint": "运行时自动滚动到底部最新输出",
     "jumpToLive": "回到底部实时输出",
+    "newOutput": "有新输出",
     "copyLog": "复制日志",
     "downloadLog": "下载 .log 日志",
     "loadEarlier": "加载更早日志",

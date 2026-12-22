@@ -19,6 +19,18 @@ export interface AgentUpdateOffer {
   package: { name: string; versions: boolean } | null
 }
 
+/**
+ * Whether the agent's update is listed at all. One turned off in Settings has none to show, unless
+ * its update runs now or was already asked for (`requested`: installing, queued or waiting).
+ */
+export function listsUpdate(status: AgentStatus, requested: boolean): boolean {
+  return (
+    !status.disabled ||
+    requested ||
+    (status.task?.kind === 'update' && status.task.state === 'running')
+  )
+}
+
 /** The update a harness offers through this agent, or null when it is up to date. */
 export function updateOffer(status: AgentStatus): AgentUpdateOffer | null {
   const base = { agentId: status.id, name: status.harnessName }

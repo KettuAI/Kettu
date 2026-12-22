@@ -732,6 +732,41 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     await agents.stopAll()
   })
 
+  it('cancels an agy usage read in flight when the host stops, without recording a failure (#8464)', async () => {
+    let started: ProgramOptions | null = null
+    const runProgram = vi.fn(
+      (options: ProgramOptions): Promise<ProgramRun> =>
+        new Promise((resolve) => {
+          started = options
+          options.signal?.addEventListener('abort', () =>
+            resolve({
+              code: null,
+              signal: 'SIGTERM',
+              timedOut: false,
+              aborted: true,
+              output: new TextRing(1024),
+              stdout: '',
+            }),
+          )
+        }),
+    )
+    const agents = await createAgyManager({
+      version: '1.5.30',
+      busyRef: { count: 0 },
+      liveRef: { count: 0 },
+      runProgram,
+    })
+
+    const refresh = agents.refreshLimits('antigravity', { force: true, probePlan: false })
+    await vi.waitFor(() => expect(started).not.toBeNull(), { timeout: 5_000 })
+    await agents.stopAll()
+
+    expect(started!.signal?.aborted).toBe(true)
+    await refresh
+    expect(runProgram).toHaveBeenCalledTimes(1)
+    expect(agents.status('antigravity').limitsError).toBeUndefined()
+  })
+
   it('uses narrowed activeTurnSessions for keyring default accounts so idle timers do not starve refreshes (#6277)', async () => {
     const busyRef = { count: 2 }
     const activeTurnRef = { count: 0 }
@@ -976,6 +1011,8 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
       activeTurnRef.count = 0
       agents.sessionActivityChanged('antigravity')
       await vi.waitFor(() => expect(runProgram).toHaveBeenCalledTimes(2), { timeout: 5_000 })
+      // Joins that read until it ends, or the next refresh would join it instead of deferring.
+      await agents.refreshLimits('antigravity')
 
       busyRef.count = 1
       activeTurnRef.count = 1
@@ -2153,16 +2190,23 @@ describe('Antigravity model catalog refresh on upgrade, manual refresh, and degr
     ctx.agents.sessionActivityChanged('antigravity')
     await vi.waitFor(() => expect(ctx.newSessionCalls).toHaveLength(1))
 
+    // The probe stores the models, then reads the account's email back from the CLI's log.
+    await vi.waitFor(
+      () => {
+        const cachedChoices = ctx.optionsStore
+          .get('antigravity')
+          ?.config.find((o) => o.category === 'model')?.choices
+        expect(cachedChoices).toHaveLength(8)
+        expect(ctx.agents.status('antigravity').account).toEqual({
+          kind: 'account',
+          label: 'Google AI Pro',
+          email: 'same@example.com',
+        })
+      },
+      { timeout: 5_000 },
+    )
+    expect(ctx.newSessionCalls).toHaveLength(1)
     expect(ctx.stopCount()).toBe(0)
-    const cachedChoices = ctx.optionsStore
-      .get('antigravity')
-      ?.config.find((o) => o.category === 'model')?.choices
-    expect(cachedChoices).toHaveLength(8)
-    expect(ctx.agents.status('antigravity').account).toEqual({
-      kind: 'account',
-      label: 'Google AI Pro',
-      email: 'same@example.com',
-    })
     expect(ctx.agents.status('antigravity').limits).toHaveLength(2)
 
     await ctx.agents.stopAll()

@@ -62,6 +62,8 @@ export interface ScanContext {
   readonly extraPaths?: readonly string[]
   /** Canonical or raw paths owned by sibling instances of the same harness, skipped by auto-discovery. */
   readonly excludePaths?: readonly string[]
+  /** Log folders of the harness that shares this one's format, whose files are split by owner. */
+  readonly peerPaths?: readonly string[]
   cursor(id: string): FileCursor | null
   /** Stores a file's new rows and its cursor in one transaction. */
   commit(rows: UsageRow[], cursor: FileCursor): void

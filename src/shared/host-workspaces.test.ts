@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   addHostWorkspace,
   createHostWorkspaceId,
+  createHostWorkspacesUpdater,
   findHostWorkspace,
   isHostWorkspaceId,
   isWorkspaceFilter,
@@ -340,6 +341,40 @@ describe('workspace CRUD and active filter reconciliation', () => {
 
     const deleted = removeHostWorkspace(withoutSelf, 'company')
     expect(deleted).toEqual([])
+  })
+
+  it('keeps every change when changes overlap or one fails', async () => {
+    let stored: HostWorkspace[] = [COMPANY, HOME]
+    let failNext = false
+    const update = createHostWorkspacesUpdater(
+      () => stored,
+      async (next) => {
+        const fail = failNext
+        failNext = false
+        await Promise.resolve()
+        if (fail) throw new Error('disk full')
+        stored = next
+      },
+    )
+
+    await Promise.all([
+      update((latest) => toggleHostWorkspaceMember(latest, COMPANY.id, 'new-1', true)),
+      update((latest) => toggleHostWorkspaceMember(latest, COMPANY.id, 'new-2', true)),
+      update((latest) => renameHostWorkspace(latest, COMPANY.id, 'Office')),
+      update((latest) => removeHostWorkspace(latest, HOME.id)),
+      update(() => null),
+    ])
+    const expected = [
+      { ...COMPANY, name: 'Office', hostIds: [...COMPANY.hostIds, 'new-1', 'new-2'] },
+    ]
+    expect(stored).toEqual(expected)
+
+    failNext = true
+    const failed = update(() => [])
+    const after = update((latest) => renameHostWorkspace(latest, COMPANY.id, 'Work'))
+    await expect(failed).rejects.toThrow('disk full')
+    await after
+    expect(stored).toEqual([{ ...expected[0], name: 'Work' }])
   })
 
   it('keeps persisted workspace selection across startup until settings load, then falls back if deleted', () => {

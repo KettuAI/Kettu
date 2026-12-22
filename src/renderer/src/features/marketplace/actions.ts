@@ -2,6 +2,7 @@
 // `marketplace`, each change an edit the host applies to its own list; and the servers' keys, which
 // go to main apart from the settings. Each works on the host of the scope it is given.
 
+import { create } from 'zustand'
 import {
   applyBuiltinPreset,
   toggleBuiltinGroup,
@@ -41,9 +42,8 @@ import {
   type ConnectFlow,
 } from '@renderer/stores/marketplace'
 import type { HostScope } from '@renderer/stores/host-scope'
-import { openMarketplace } from '@renderer/stores/view'
+import { openMarketplace, useViewStore } from '@renderer/stores/view'
 import { oauthFlow } from './model'
-import { KETTU_ITEM } from './published-keys'
 import { agentItemReady, readyToast, readyWho, tryAction } from './ready'
 
 // Bound to the namespace only: each call reads the language shown at the time.
@@ -573,25 +573,22 @@ export async function applyBuiltinMcpPreset(
   await saveBuiltinMcpFilter(scope, next, t(`builtin.presets.${preset}`))
 }
 
-/** 跨视图跳转至 Kettu 内置 MCP 详情页并定位到指定能力组的一次性目标。 */
-let pendingBuiltinFocusGroup: KettuBuiltinGroup | null = null
+/** The group a link into Installed › Built into Kettu names, until that tab has shown it. */
+export const useBuiltinFocus = create<{ request: { group: KettuBuiltinGroup } | null }>()(() => ({
+  request: null,
+}))
 
-/** 从 Skills 页、设置页等入口跳转到 Kettu 内置 MCP 详情页，并自动展开高亮指定能力组。 */
+/** Opens Installed › Built into Kettu with one group expanded and highlighted. */
 export function openBuiltinMcpGroup(group: KettuBuiltinGroup, hostId?: string | null): void {
-  pendingBuiltinFocusGroup = group
+  // A page pinned to a host keeps it, as opening another item's page does.
+  const { main } = useViewStore.getState()
+  const host = hostId === undefined && main.kind === 'marketplace' ? main.hostId : hostId
+  useBuiltinFocus.setState({ request: { group } })
   openMarketplace({
-    item: KETTU_ITEM,
     tab: 'installed',
-    subtab: 'mcp',
-    ...(hostId !== undefined ? { hostId } : {}),
+    subtab: 'builtin',
+    ...(host !== undefined ? { hostId: host } : {}),
   })
-}
-
-/** 消费并清空待定位的内置能力组目标（供 BuiltinServerPage 初始状态读取）。 */
-export function takePendingBuiltinFocusGroup(): KettuBuiltinGroup | null {
-  const target = pendingBuiltinFocusGroup
-  pendingBuiltinFocusGroup = null
-  return target
 }
 
 /** 重新读取本地或托管技能的 SKILL.md 元数据与文件内容并更新。 */

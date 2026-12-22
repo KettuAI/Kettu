@@ -575,6 +575,41 @@ describe('mergeProviderToolOptions (#6793)', () => {
     expect(unbound?.config.map((o) => o.id)).toEqual(['edit_approval_policy'])
   })
 
+  it('keeps the levels of a native model that shares its value with a leaked one (#8461)', () => {
+    const native = { value: 'gpt-5', name: 'GPT-5', group: 'openai' }
+    const effort: ConfigOption = {
+      id: 'effort',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'high',
+      choices: [{ value: 'high', name: 'High' }],
+    }
+    const merged = mergeProviderToolOptions({
+      agentId: 'hermes',
+      cached: {
+        agentId: 'hermes',
+        config: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            value: 'gpt-5',
+            choices: [native, { value: 'gpt-5', name: 'gpt-5', group: 'kettu' }],
+          },
+        ],
+        levels: { 'gpt-5': effort },
+        remembered: {},
+        observedAt: 100,
+      },
+      config: { bindings: [], officialDisabled: false },
+      providers: [],
+    })
+    expect(merged?.config[0]?.choices).toEqual([native])
+    expect(merged?.levels).toEqual({ 'gpt-5': effort })
+  })
+
   it('exposes catalog thinking levels and thought_level option id for Antigravity custom provider models without leaking official cache (#8546)', () => {
     const relayProvider = makeProvider({
       id: 'prov-relay',

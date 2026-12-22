@@ -3870,11 +3870,19 @@ export class TaskEngine implements TaskSessionHooks {
         return
       }
       const interactiveWorking = round.state === 'working' && isInteractiveStep(task, round.stepId)
-      if (interactiveWorking && turn.error) {
-        // 交互式步骤出现异常报错/崩溃时直接收敛为 stuck，保留错误详情且不误当正常等待用户态。
+      const structured = round.structuredReport === true || turn.structuredReport === true
+      // A reply that already holds the whole report still counts when its turn failed after it.
+      const reported =
+        structured &&
+        round.state === 'working' &&
+        !interactiveWorking &&
+        parseRemoteStepReport(turn.output ?? '').ok
+      if (turn.error && !reported) {
+        // The model call failed, so the agent did not forget to report: no reminder is sent or used
+        // up, and the step waits for Retry with the error itself.
         this.pausedByQuestion.delete(round.id)
         this.resumedFromStuck.delete(round.id)
-        this.stick(round, 'no_report', turn.error)
+        this.stick(round, round.state === 'picking' ? 'no_pick' : 'no_report', turn.error)
         this.save(task)
         this.pump()
         return
@@ -3886,7 +3894,6 @@ export class TaskEngine implements TaskSessionHooks {
         return
       }
       this.pausedByQuestion.delete(round.id)
-      const structured = round.structuredReport === true || turn.structuredReport === true
       if (structured && round.state === 'working') {
         round.structuredReport = true
         if (interactiveWorking) {
@@ -4961,10 +4968,10 @@ export class TaskEngine implements TaskSessionHooks {
 
         const remoteInteractive = isInteractiveStep(task, round.stepId)
         if (
-          remoteInteractive &&
+          (remoteInteractive || !parsed.ok) &&
           (summary.status === 'failed' || summary.lastTurn?.reason === 'failed')
         ) {
-          // 远端交互式步骤异常报错时不吞错，直接收敛为 stuck。
+          // As for a local step, a failed turn is no missing report: it waits with its error.
           const detail = summary.lastTurn?.error ?? 'Remote step failed'
           this.stick(round, 'no_report', detail)
           this.save(task)

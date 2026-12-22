@@ -240,17 +240,17 @@ export const MARKETPLACE_INSTALLED_TABS = [
   'workflows',
   'themes',
   'avatars',
+  'builtin',
 ] as const
 
 /** One kind tab of Installed. */
 export type MarketplaceInstalledTab = (typeof MARKETPLACE_INSTALLED_TABS)[number]
 
 /** Installed tabs of earlier versions that links may still name. */
-export type MarketplaceInstalledTabLink =
-  MarketplaceInstalledTab | 'overview' | 'commands' | 'builtin'
+export type MarketplaceInstalledTabLink = MarketplaceInstalledTab | 'overview' | 'commands'
 
-/** The `item` of Kettu's own tools page (Installed › MCP servers' first row). */
-export const MARKETPLACE_KETTU_TOOLS_ITEM = 'builtin:kettu'
+/** The `item` of the page Kettu's own tools had in earlier versions. */
+const MARKETPLACE_KETTU_TOOLS_ITEM = 'builtin:kettu'
 
 function isInstalledTab(value: unknown): value is MarketplaceInstalledTab {
   return (MARKETPLACE_INSTALLED_TABS as readonly unknown[]).includes(value)
@@ -263,16 +263,16 @@ export function readMarketplaceInstalledTab(value: unknown): MarketplaceInstalle
 
 /**
  * Maps a Marketplace route, old ones included, to the page it opens now: Updates opens Installed,
- * Built into Kettu opens Kettu's tools page from Installed › MCP servers, and an Installed tab
- * that no longer exists opens the last tab the user looked at.
+ * Built into Kettu opens its tab of Installed, and an Installed tab that no longer exists opens the
+ * last tab the user looked at.
  */
 export function resolveMarketplaceRoute(
   tab: MarketplaceTabLink | undefined,
   subtab: MarketplaceInstalledTabLink | undefined,
   lastInstalledTab: MarketplaceInstalledTab,
-): { tab: MarketplaceTab | undefined; subtab?: MarketplaceInstalledTab; item?: string } {
+): { tab: MarketplaceTab | undefined; subtab?: MarketplaceInstalledTab } {
   if (tab === 'builtin' || subtab === 'builtin') {
-    return { tab: 'installed', subtab: 'mcp', item: MARKETPLACE_KETTU_TOOLS_ITEM }
+    return { tab: 'installed', subtab: 'builtin' }
   }
   const next: MarketplaceTab | undefined = tab === 'updates' ? 'installed' : tab
   if (next !== 'installed') return { tab: next }
@@ -3010,12 +3010,13 @@ export function openMarketplace(options?: {
           (options.tab ?? s.main.tab) === 'installed'
             ? s.main.subtab
             : options.subtab
+        const oldTools = options.item === MARKETPLACE_KETTU_TOOLS_ITEM
         const route = resolveMarketplaceRoute(
-          options.tab,
+          oldTools ? 'builtin' : options.tab,
           inheritedSubtab,
           s.marketplaceInstalledTab,
         )
-        const item = options.item ?? route.item
+        const item = oldTools ? undefined : options.item
         const keptHost =
           hostId !== undefined
             ? hostId
@@ -3046,26 +3047,34 @@ export function openMarketplace(options?: {
 
 /** Shows another section of the Marketplace in place, clearing any open item page. */
 export function setMarketplaceTab(tab: MarketplaceTabLink, subtab?: MarketplaceInstalledTab): void {
-  useViewStore.setState((s) => {
-    if (s.main.kind !== 'marketplace') return s
-    const route = resolveMarketplaceRoute(tab, subtab, s.marketplaceInstalledTab)
-    // Navigating between Marketplace sections releases any temporary deep-link host pin.
-    const next = marketplaceView(route.item, route.tab, undefined, route.subtab)
-    return {
-      main: next,
-      lastMarketplaceView: next,
-      ...(route.subtab ? { marketplaceInstalledTab: route.subtab } : {}),
-    }
-  })
+  const { main } = useViewStore.getState()
+  const show = () =>
+    useViewStore.setState((s) => {
+      if (s.main.kind !== 'marketplace') return s
+      const route = resolveMarketplaceRoute(tab, subtab, s.marketplaceInstalledTab)
+      // Navigating between Marketplace sections releases any temporary deep-link host pin.
+      const next = marketplaceView(undefined, route.tab, undefined, route.subtab)
+      return {
+        main: next,
+        lastMarketplaceView: next,
+        ...(route.subtab ? { marketplaceInstalledTab: route.subtab } : {}),
+      }
+    })
+  // Moving between sections is no step of the history, from Built into Kettu either.
+  const from = main.kind === 'marketplace' && main.hostId === undefined ? main.subtab : undefined
+  if (from === 'builtin') inPlace(show)
+  else show()
 }
 
 /** 在 Installed 空间内切换类型页签，保持历史栈不新增条目，并记住这一类供下次打开。 */
 export function setMarketplaceSubtab(subtab: MarketplaceInstalledTab): void {
-  useViewStore.setState((s) => {
-    if (s.main.kind !== 'marketplace' || s.main.item) return s
-    const next = marketplaceView(undefined, 'installed', s.main.hostId, subtab)
-    return { main: next, lastMarketplaceView: next, marketplaceInstalledTab: subtab }
-  })
+  inPlace(() =>
+    useViewStore.setState((s) => {
+      if (s.main.kind !== 'marketplace' || s.main.item) return s
+      const next = marketplaceView(undefined, 'installed', s.main.hostId, subtab)
+      return { main: next, lastMarketplaceView: next, marketplaceInstalledTab: subtab }
+    }),
+  )
 }
 
 /** Clears any deep-linked host pin on the Marketplace view so the global sidebar host switcher takes effect. */
@@ -5313,7 +5322,9 @@ export function viewKey(view: HistoryView): string {
       return view.deleted ? 'artifacts:deleted' : 'artifacts'
     case 'marketplace': {
       const host = view.hostId === undefined ? '' : `@${view.hostId ?? ''}`
-      return view.item ? `marketplace${host}:${view.item}` : `marketplace${host}`
+      // Links open Built into Kettu from anywhere, so Back must return from it to the page before.
+      const page = view.item ?? (view.subtab === 'builtin' ? 'installed-builtin' : null)
+      return page ? `marketplace${host}:${page}` : `marketplace${host}`
     }
     case 'artifact':
       return `artifact:${view.id}`

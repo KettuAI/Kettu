@@ -70,10 +70,15 @@ function redactProxyObject(value: unknown): unknown {
   return { ...value, url: url ? `${url.protocol}//${credentials}${url.host}` : SET }
 }
 
+/** A relay slot or preference, without the own relay's id or origin it names. */
+function relaySlot(value: unknown): unknown {
+  return typeof value === 'string' && value.startsWith('own:') ? `own:${SET}` : value
+}
+
 /**
  * Settings without what says who the user is or what they visit: the sites links open in, this
- * computer's name and own addresses, the own relay's address, the agents' given names and a
- * proxy's credentials. Paths stay, as they show how things are set up. Takes the whole file or a
+ * computer's name and own addresses, the own relays, the agents' given names and a proxy's
+ * credentials. Paths stay, as they show how things are set up. Takes the whole file or a
  * patch of it, as a settings change in the log holds, and changes only the keys it has.
  */
 export function settingsForReport(settings: SettingsFile | Record<string, unknown>): unknown {
@@ -114,9 +119,17 @@ export function settingsForReport(settings: SettingsFile | Record<string, unknow
     if (isObject(next['direct']) && 'addresses' in next['direct']) {
       next['direct'] = { ...next['direct'], addresses: count(next['direct']['addresses']) }
     }
-    if (isObject(next['ownRelay']) && 'url' in next['ownRelay']) {
-      next['ownRelay'] = { ...next['ownRelay'], url: SET }
+    if ('ownRelays' in next) next['ownRelays'] = count(next['ownRelays'])
+    if (isObject(next['ownRelay'])) {
+      const ownRelay = { ...next['ownRelay'] }
+      if ('url' in ownRelay) ownRelay['url'] = SET
+      if (typeof ownRelay['pin'] === 'string') ownRelay['pin'] = SET
+      next['ownRelay'] = ownRelay
     }
+    // An own relay's id is made from its host name, so what refers to one by id is left out too.
+    if (Array.isArray(next['relayOrder'])) next['relayOrder'] = next['relayOrder'].map(relaySlot)
+    if (typeof next['webhookRelayId'] === 'string') next['webhookRelayId'] = SET
+    if ('relayPreference' in next) next['relayPreference'] = relaySlot(next['relayPreference'])
     copy['remote'] = next
   }
   return copy

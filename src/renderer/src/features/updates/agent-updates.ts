@@ -1,6 +1,6 @@
 import type { AgentStatus, AgentTask } from '@shared/agent-host'
 import type { AgentId, HarnessId } from '@shared/thread'
-import { updateOffer, type AgentUpdateOffer } from '@shared/agent-update-offer'
+import { listsUpdate, updateOffer, type AgentUpdateOffer } from '@shared/agent-update-offer'
 
 export { updateOffer, type AgentUpdateOffer }
 
@@ -41,12 +41,18 @@ export interface HarnessUpdates {
   offers: { offer: AgentUpdateOffer; skipped: boolean }[]
 }
 
-/** The harnesses' updates: one running first, then one that failed, then those on offer. */
+/**
+ * The harnesses' updates: one running first, then one that failed, then those on offer.
+ * `requested` names the agents whose update is installing, queued or waiting.
+ */
 export function harnessUpdates(
   statuses: AgentStatus[],
   taskErrors: AgentTaskErrors = {},
+  requested: readonly AgentId[] = [],
 ): HarnessUpdates {
-  const defaults = statuses.filter((status) => status.isDefault)
+  const defaults = statuses.filter(
+    (status) => status.isDefault && listsUpdate(status, requested.includes(status.id)),
+  )
   const busy = defaults.find((s) => s.task?.kind === 'update' && s.task.state === 'running')
   const running =
     busy?.task != null

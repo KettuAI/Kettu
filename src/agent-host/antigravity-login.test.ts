@@ -5,7 +5,7 @@ import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import type { ChildProcess, spawn } from 'node:child_process'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { AntigravityLoginManager } from './antigravity-login'
 import { tempFolder } from './testing/temp'
 
@@ -49,11 +49,12 @@ describe('AntigravityLoginManager', () => {
       }) as unknown as typeof spawn,
     })
 
-    // Wait a tick for async mkdir + spawn to complete.
-    await new Promise((r) => setTimeout(r, 20))
-    expect(spawned).toEqual([
-      { command: '/usr/local/bin/agy', args: ['acp', '--login', '--gemini-dir', geminiDir] },
-    ])
+    // The folder is made on disk before the process starts.
+    await vi.waitFor(() =>
+      expect(spawned).toEqual([
+        { command: '/usr/local/bin/agy', args: ['acp', '--login', '--gemini-dir', geminiDir] },
+      ]),
+    )
     const cliDir = await stat(path.join(geminiDir, 'antigravity-cli'))
     expect(cliDir.isDirectory()).toBe(true)
 
@@ -62,8 +63,7 @@ describe('AntigravityLoginManager', () => {
     await expect(startPromise).resolves.toEqual({ url: oauthUrl })
 
     const finishPromise = manager.finish('antigravity~work', 'http://localhost:9999/?code=4/xyz')
-    await new Promise((r) => setTimeout(r, 10))
-    expect(child.received).toBe('http://localhost:9999/?code=4/xyz\n')
+    await vi.waitFor(() => expect(child.received).toBe('http://localhost:9999/?code=4/xyz\n'))
     child.emit('close', 0)
     await expect(finishPromise).resolves.toBeUndefined()
   })
@@ -154,12 +154,11 @@ describe('AntigravityLoginManager', () => {
       }) as unknown as typeof spawn,
     })
 
-    await new Promise((r) => setTimeout(r, 20))
+    await vi.waitFor(() => expect(spawned).toHaveLength(1))
     first.stderr.write("unified Google session is active; run 'agy login' to sign in again\n")
     first.emit('close', 1)
 
-    await new Promise((r) => setTimeout(r, 20))
-    expect(spawned).toHaveLength(2)
+    await vi.waitFor(() => expect(spawned).toHaveLength(2))
     expect(spawned[0]).toMatchObject({ command: '/usr/local/bin/agy', args: ['acp', '--login'] })
     expect(spawned[1]).toMatchObject({
       command: '/usr/local/bin/agy',
@@ -172,8 +171,7 @@ describe('AntigravityLoginManager', () => {
     await expect(startPromise).resolves.toEqual({ url: oauthUrl })
 
     const finishPromise = manager.finish('antigravity', '4/unified-code')
-    await new Promise((r) => setTimeout(r, 10))
-    expect(second.received).toBe('4/unified-code\n')
+    await vi.waitFor(() => expect(second.received).toBe('4/unified-code\n'))
     second.emit('close', 0)
     await expect(finishPromise).resolves.toBeUndefined()
   })
@@ -201,12 +199,11 @@ describe('AntigravityLoginManager', () => {
       }) as unknown as typeof spawn,
     })
 
-    await new Promise((r) => setTimeout(r, 20))
+    await vi.waitFor(() => expect(spawned).toHaveLength(1))
     first.stderr.write("unified Google session is active; run 'agy login' to sign in again\n")
     first.emit('close', 1)
 
-    await new Promise((r) => setTimeout(r, 20))
-    expect(spawned).toHaveLength(2)
+    await vi.waitFor(() => expect(spawned).toHaveLength(2))
     expect(spawned[1]?.args).toEqual(['login', '--no-browser'])
     expect(spawned[1]?.env.HOME).toBe(dir)
     expect(spawned[1]?.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1')
@@ -235,11 +232,11 @@ describe('AntigravityLoginManager', () => {
       }) as unknown as typeof spawn,
     })
 
-    await new Promise((r) => setTimeout(r, 20))
+    await vi.waitFor(() => expect(calls).toBe(1))
     first.stderr.write("unified Google session is active; run 'agy login' to sign in again\n")
     first.emit('close', 1)
 
-    await new Promise((r) => setTimeout(r, 20))
+    await vi.waitFor(() => expect(calls).toBe(2))
     second.stderr.write('unknown flag: --no-browser\n')
     second.emit('close', 2)
 
@@ -265,7 +262,7 @@ describe('AntigravityLoginManager', () => {
       }) as unknown as typeof spawn,
     })
 
-    await new Promise((r) => setTimeout(r, 20))
+    await vi.waitFor(() => expect(calls).toBe(1))
     manager.cancel('antigravity')
     first.stderr.write("unified Google session is active; run 'agy login' to sign in again\n")
     first.emit('close', 1)
