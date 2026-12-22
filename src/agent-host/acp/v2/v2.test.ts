@@ -5622,7 +5622,12 @@ describe('DualAcpConnection protocol negotiation', () => {
     try {
       await conn.initialize('2.0.0')
       const { sessionId } = await conn.newSession('/repo', {
-        mcpServers: [{ type: 'http', name: 'my_docs', url: 'http://127.0.0.1:1/mcp', headers: [] }],
+        mcpServers: ['my_docs', 'figma'].map((name) => ({
+          type: 'http' as const,
+          name,
+          url: 'http://127.0.0.1:1/mcp',
+          headers: [],
+        })),
       })
       conn.register(sessionId, state.target)
       await conn.prompt(sessionId, [{ type: 'text', text: 'go' }])

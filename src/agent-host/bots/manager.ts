@@ -7244,13 +7244,7 @@ export class BotManager {
     // Check live Bot MCP tool grants for remote (or uncached) work sessions before waking or escalating.
     const mcpTarget =
       isPlainToolPermission && snapshot.permission.risk !== 'destructive'
-        ? (snapshot.mcpTool ??
-          snapshot.permission.mcpTool ??
-          resolveBotMcpToolTarget({
-            title: snapshot.toolTitle,
-            toolKind: snapshot.toolKind,
-            rawInput: snapshot.rawInput,
-          }))
+        ? (snapshot.mcpTool ?? snapshot.permission.mcpTool ?? titleMcpToolTarget(snapshot))
         : null
     if (mcpTarget && hasBotMcpToolGrant(bot.grants, mcpTarget.server, mcpTarget.tool)) {
       const allowOnce = snapshot.permission.options.find((o) => o.kind === 'allow_once')
@@ -8646,11 +8640,7 @@ export class BotManager {
     const target =
       tracked.snapshot.mcpTool ??
       tracked.snapshot.permission.mcpTool ??
-      resolveBotMcpToolTarget({
-        title: tracked.snapshot.toolTitle,
-        toolKind: tracked.snapshot.toolKind,
-        rawInput: tracked.snapshot.rawInput,
-      })
+      titleMcpToolTarget(tracked.snapshot)
     if (!target) {
       this.deps.log(
         'warn',
@@ -23823,6 +23813,21 @@ function formatWorkPermissionWakeup(tracked: TrackedWorkPermission): string {
     )
   }
   return lines.join('\n')
+}
+
+/**
+ * The MCP tool a snapshot without one names in its title. Antigravity's host resolves the server
+ * itself, so none there means no single server, which the title must not stand in for.
+ */
+function titleMcpToolTarget(
+  snapshot: BotWorkPermissionSnapshot,
+): { server: string; tool: string } | null {
+  if (harnessOf(snapshot.agentId) === 'antigravity') return null
+  return resolveBotMcpToolTarget({
+    title: snapshot.toolTitle,
+    toolKind: snapshot.toolKind,
+    rawInput: snapshot.rawInput,
+  })
 }
 
 function remoteToolEntryToSnapshot(

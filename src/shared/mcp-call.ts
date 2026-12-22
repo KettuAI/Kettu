@@ -131,7 +131,8 @@ export function displayMcpCallsOf(title: string, rawInput?: string): DisplayMcpC
     }
   }
 
-  const flat = AGY_FLAT_MCP.exec(bare)
+  // The host leaves a flat name bare when it found no single server for it, so none is shown.
+  const flat = bare !== trimmed ? AGY_FLAT_MCP.exec(bare) : null
   if (flat) {
     const server = flat[1]!
     const tool = flat[2]!

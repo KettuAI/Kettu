@@ -15,8 +15,11 @@ export interface BotMcpToolTarget {
 
 /** Inputs available when inspecting a permission request for Bot-level MCP authorization. */
 export interface BotMcpToolCandidate {
-  /** Authoritative MCP origin provided directly by the harness adapter when known. */
-  mcpTool?: { server: string; tool: string; rawInput?: unknown }
+  /**
+   * Authoritative MCP origin provided directly by the harness adapter when known; null when the
+   * adapter found no single server, so the title must not stand in for it.
+   */
+  mcpTool?: { server: string; tool: string; rawInput?: unknown } | null
   /** Tool entry title fallback (e.g. `mcp__server__tool` or `server: tool`). */
   title?: string
   /** Tool kind of the entry; colon-formatted titles are only parsed when `toolKind === 'other'`. */
@@ -158,6 +161,7 @@ function readSingleString(
 function extractRawOrigin(
   candidate: BotMcpToolCandidate,
 ): { server: string; tool: string; rawInput: unknown } | null {
+  if (candidate.mcpTool === null) return null
   if (candidate.mcpTool) {
     const server = candidate.mcpTool.server.trim()
     const tool = candidate.mcpTool.tool.trim()

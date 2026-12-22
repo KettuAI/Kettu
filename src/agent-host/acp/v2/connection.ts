@@ -30,7 +30,6 @@ import {
 } from '@agentclientprotocol/sdk/experimental/v2/unstable'
 import { isFullAccessMode } from '@shared/agents'
 import { clampConfigThoughtLevel } from '@shared/effort'
-import { mcpCallOf } from '@shared/mcp-call'
 import { isTransientOrProxyNetworkError } from '../../proxy-health'
 import {
   harnessOf,
@@ -56,6 +55,7 @@ import {
   type ModelTokens,
   type OpenedSession,
   type PermissionAnswer,
+  type PermissionRequest,
   type PromptBlock,
   type PromptResult,
   ForkSubagentUnsupportedError,
@@ -117,7 +117,7 @@ import {
   WAIT_EXIT_META,
   type AgySessionCleaner,
 } from '../agy-clean'
-import { agySkillCommandNames, scanAgySkillsOnDisk } from '../agy-context'
+import { agySkillCommandNames, readAgyMcpConfig, scanAgySkillsOnDisk } from '../agy-context'
 import {
   AGY_FORK_MIN_VERSION,
   acpDeclaresForkAtMessage,
@@ -134,7 +134,14 @@ import {
 import { agyStore, agyStoreFile, agyStoreFileInGeminiDir } from '../agy-subagents'
 import { AgyStreamRetryWatcher, type ModelRetryEffect } from '../agy-stream-retry'
 import { AgySystemMessageStripper, stripAgySystemMessage } from '../agy-system-message'
-import { agyMcpOrigin, fromAgy, unwrapAgyMcpTool } from '../agy-tools'
+import {
+  fromAgy,
+  mcpServerNames,
+  permissionMcpTool,
+  resolveAgyMcpIdentity,
+  titledMcpTool,
+  unwrapAgyMcpTool,
+} from '../agy-tools'
 import { addModels } from '../agy-steering'
 import {
   AGY_APP_DATA_DIR_FLAG,
@@ -681,6 +688,8 @@ export class AcpV2Connection implements AgentConnection {
   private readonly agySkillCwds = new Map<string, string>()
   /** Configured MCP server names per agy session for accurate `mcp_<server>_<tool>` splitting. */
   private readonly agyMcpServers = new Map<string, readonly string[]>()
+  /** Servers seen in agy's own configuration, kept once seen since a running agy keeps them. */
+  private readonly agyConfigServers = new Set<string>()
   /** Skill names discovered on disk per agy working directory, to tag skills as stackable. */
   private readonly agySkillNames = new Map<
     string,
@@ -848,6 +857,7 @@ export class AcpV2Connection implements AgentConnection {
             : { ...baseContext, platform: this.hooks.platform }
         let permissionParams = ctx.params
         let unwrappedTool: V1ToolCallUpdate | null = null
+        if (this.agy) await this.readAgyConfigServers()
         if (ctx.params.subject && RequestPermissionSubject.isToolCall(ctx.params.subject)) {
           const rawTool = ctx.params.subject.toolCall as unknown as V1ToolCallUpdate
           if (this.agy) {
@@ -864,57 +874,15 @@ export class AcpV2Connection implements AgentConnection {
             unwrappedTool = rawTool
           }
         }
-        const resolvedMcpTool = (():
-          { server: string; tool: string; rawInput?: unknown } | undefined => {
-          if (!unwrappedTool) return undefined
-          const origin = agyMcpOrigin(unwrappedTool)
-          if (origin) {
-            return {
-              server: origin.server,
-              tool: origin.tool,
-              ...(unwrappedTool.rawInput !== undefined ? { rawInput: unwrappedTool.rawInput } : {}),
-            }
-          }
-          const rawName = (unwrappedTool as { name?: unknown }).name
-          const name = typeof rawName === 'string' ? rawName.trim() : ''
-          const rawTitle = typeof unwrappedTool.title === 'string' ? unwrappedTool.title : ''
-          const directCall = mcpCallOf(name) ?? mcpCallOf(rawTitle)
-          if (directCall && directCall.direct) {
-            return {
-              server: directCall.server,
-              tool: directCall.tool,
-              ...(unwrappedTool.rawInput !== undefined ? { rawInput: unwrappedTool.rawInput } : {}),
-            }
-          }
-          if (this.agy && name.startsWith('mcp_')) {
-            const rest = name.slice(4)
-            const knownServers = [...(this.agyMcpServersFor(ctx.params.sessionId) ?? [])].sort(
-              (a, b) => b.length - a.length,
-            )
-            for (const server of knownServers) {
-              if (rest.startsWith(`${server}_`) && rest.length > server.length + 1) {
-                return {
-                  server,
-                  tool: rest.slice(server.length + 1),
-                  ...(unwrappedTool.rawInput !== undefined
-                    ? { rawInput: unwrappedTool.rawInput }
-                    : {}),
-                }
-              }
-            }
-            const split = rest.indexOf('_')
-            if (split > 0 && split < rest.length - 1) {
-              return {
-                server: rest.slice(0, split),
-                tool: rest.slice(split + 1),
-                ...(unwrappedTool.rawInput !== undefined
-                  ? { rawInput: unwrappedTool.rawInput }
-                  : {}),
-              }
-            }
-          }
-          return undefined
-        })()
+        let mcpTool: PermissionRequest['mcpTool']
+        if (unwrappedTool) {
+          mcpTool = this.agy
+            ? permissionMcpTool(
+                unwrappedTool,
+                resolveAgyMcpIdentity(unwrappedTool, this.agyMcpServersFor(ctx.params.sessionId)),
+              )
+            : titledMcpTool(unwrappedTool, unwrappedTool.title)
+        }
         const mapped = mapV2PermissionRequest(permissionParams, context, {
           sessionId: ctx.params.sessionId,
           terminals: this.terminals,
@@ -955,7 +923,7 @@ export class AcpV2Connection implements AgentConnection {
               toolEntryId: mapped.entryId,
               output: mapped.output,
               options: mapped.options,
-              ...(resolvedMcpTool ? { mcpTool: resolvedMcpTool } : {}),
+              ...(mcpTool !== undefined ? { mcpTool } : {}),
               ...(mapped.reason ? { reason: mapped.reason } : {}),
             },
             ctx.signal,
@@ -2333,6 +2301,7 @@ export class AcpV2Connection implements AgentConnection {
       raw: init.capabilities ?? null,
     }
     this.version = result.version
+    if (this.agy) await this.readAgyConfigServers()
     this.canCloseSession = result.capabilities.closeSession
     this.initCapabilities = {
       closeSession: result.capabilities.closeSession,
@@ -2704,21 +2673,25 @@ export class AcpV2Connection implements AgentConnection {
     return { additionalDirectories: [...options.additionalDirectories] }
   }
 
-  private agyMcpServersFor(sessionId: string): readonly string[] | undefined {
-    const direct = this.agyMcpServers.get(sessionId)
-    if (direct) return direct
-    const root = this.rootOf(sessionId)
-    return root !== sessionId ? this.agyMcpServers.get(root) : undefined
+  /** The names of every MCP server configured for an agy session. */
+  private agyMcpServersFor(sessionId: string): readonly string[] {
+    return [
+      ...new Set([
+        ...(this.agyMcpServers.get(sessionId) ?? []),
+        ...(this.agyMcpServers.get(this.rootOf(sessionId)) ?? []),
+        ...this.agyConfigServers,
+      ]),
+    ]
   }
 
-  private rememberAgyMcpServers(
-    sessionId: string,
-    servers: readonly McpServer[] | undefined,
-  ): void {
-    if (!this.agy) return
-    const names = [...new Set((servers ?? []).map((s) => s.name).filter(Boolean))]
-    if (names.length > 0) this.agyMcpServers.set(sessionId, names)
-    else this.agyMcpServers.delete(sessionId)
+  /** Adds the servers agy's own configuration declares, which it runs beside Kettu's. */
+  private async readAgyConfigServers(): Promise<void> {
+    const servers = await readAgyMcpConfig(this.hooks.home ?? os.homedir())
+    for (const server of servers) this.agyConfigServers.add(server.name)
+  }
+
+  private rememberAgyMcpServers(sessionId: string, options: SessionOptions): void {
+    if (this.agy) this.agyMcpServers.set(sessionId, mcpServerNames(options))
   }
 
   private agySkillCwdOf(sessionId: string): string | undefined {
@@ -2910,7 +2883,7 @@ export class AcpV2Connection implements AgentConnection {
       ),
     )
     this.recordSessionProcess(response.sessionId, response._meta)
-    this.rememberAgyMcpServers(response.sessionId, options.mcpServers)
+    this.rememberAgyMcpServers(response.sessionId, options)
     if (options.hidden) {
       this.hiddenCwds.set(response.sessionId, cwd)
       if (!this.hiddenSessions) this.unprompted.add(response.sessionId)
@@ -2964,7 +2937,7 @@ export class AcpV2Connection implements AgentConnection {
     const hadSkillCwd = this.agySkillCwds.has(sessionId)
     if (this.agy) {
       this.agySkillCwds.set(sessionId, cwd)
-      this.rememberAgyMcpServers(sessionId, options.mcpServers)
+      this.rememberAgyMcpServers(sessionId, options)
     }
     const skillScan = this.agy ? this.ensureAgySkills(cwd) : null
     let response
@@ -3031,7 +3004,7 @@ export class AcpV2Connection implements AgentConnection {
     const hadSkillCwd = this.agySkillCwds.has(sessionId)
     if (this.agy) {
       this.agySkillCwds.set(sessionId, cwd)
-      this.rememberAgyMcpServers(sessionId, options.mcpServers)
+      this.rememberAgyMcpServers(sessionId, options)
     }
     const skillScan = this.agy ? this.ensureAgySkills(cwd) : null
     let response
@@ -3172,7 +3145,7 @@ export class AcpV2Connection implements AgentConnection {
       }
     }
     this.recordSessionProcess(response.sessionId, response._meta)
-    this.rememberAgyMcpServers(response.sessionId, options.mcpServers)
+    this.rememberAgyMcpServers(response.sessionId, options)
     if (options.hidden) this.hiddenCwds.set(response.sessionId, cwd)
     if (this.agy) {
       if (options.hidden) {
