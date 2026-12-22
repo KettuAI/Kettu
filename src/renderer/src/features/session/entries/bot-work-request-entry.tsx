@@ -13,7 +13,8 @@ import { ElicitationCard, ElicitationSettled } from './elicitation-card'
 import { revealWaiting } from './helpers'
 import { PermissionEntry } from './permission-card'
 import { PlanCard, PlanSettled } from './plan-card'
-import { AnsweredAsk, QuestionCard } from './question-card'
+import { AnsweredAsk } from './question-card'
+import { AskCard } from './question-round'
 
 /**
  * An escalated request from one of a Bot's work sessions, rendered in the Bot's main chat using
@@ -90,7 +91,7 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
       card = <ElicitationCard key={permission.requestId} {...common} />
     } else if (permission.questions) {
       card = (
-        <QuestionCard
+        <AskCard
           key={permission.requestId}
           {...common}
           agentIdOverride={entry.workAgentId}

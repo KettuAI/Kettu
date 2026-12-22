@@ -5453,7 +5453,9 @@ export class BotManager {
 
     // Check live Bot MCP tool grants for remote (or uncached) work sessions before waking or escalating.
     const mcpTarget =
-      isPlainToolPermission && snapshot.permission.risk !== 'destructive'
+      isPlainToolPermission &&
+      !snapshot.permission.mustAsk &&
+      snapshot.permission.risk !== 'destructive'
         ? (snapshot.mcpTool ?? snapshot.permission.mcpTool ?? titleMcpToolTarget(snapshot))
         : null
     if (mcpTarget && hasBotMcpToolGrant(bot.grants, mcpTarget.server, mcpTarget.tool)) {
