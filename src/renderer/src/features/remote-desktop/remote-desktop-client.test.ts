@@ -1059,6 +1059,66 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(useRemoteDesktopSessionsStore.getState().byKey['host-agent']?.phase).toBe('paused')
   })
 
+  describe.each(['view', 'control'] as const)('reconnecting a %s session (#8685)', (mode) => {
+    const other = mode === 'view' ? 'control' : 'view'
+
+    function openLiveSession() {
+      const opens: ReturnType<typeof createFakeBinaryHandle>[] = []
+      const modes: unknown[] = []
+      resetRemoteDesktopSessionsForTest({
+        openBinaryViewer: (_hostId, params) => {
+          const fake = createFakeBinaryHandle()
+          opens.push(fake)
+          modes.push(params?.mode)
+          return fake.handle
+        },
+        request: vi.fn().mockResolvedValue(makeStatus()),
+        subscribe: () => () => {},
+        supportsWebCodecs: () => true,
+        now: () => fakeNow,
+        monotonicMs: () => fakeNow,
+        idleSuspendMs: 5 * 60_000,
+      })
+      // Open in the other mode and switch, so the mode in use differs from the one first asked for.
+      attachRemoteDesktopViewer('host-mode', 'Mac', noopCanvasSink, { initialMode: other })
+      opens[0]!.emit({ type: 'phase', phase: 'live', routeKind: 'p2p' })
+      opens[0]!.emit({
+        type: 'control',
+        message: { type: 'mode.changed', viewerId: 'v-1', mode, activeController: null },
+      })
+      return { opens, modes }
+    }
+
+    const currentMode = () => useRemoteDesktopSessionsStore.getState().byKey['host-mode']?.mode
+
+    it('keeps the mode on a manual reconnect', () => {
+      const { opens, modes } = openLiveSession()
+      opens[0]!.emit({ type: 'closed', reason: 'host_disconnected' })
+      reconnectRemoteDesktopSession('host-mode', 'Mac')
+      expect(modes).toEqual([other, mode])
+      expect(currentMode()).toBe(mode)
+    })
+
+    it('keeps the mode on every automatic reconnect after a P2P drop', () => {
+      const { opens, modes } = openLiveSession()
+      for (const [index, delay] of [1_500, 3_000, 6_000].entries()) {
+        opens[index]!.emit({ type: 'closed', transportDropped: true, routeKind: 'p2p' })
+        vi.advanceTimersByTime(delay)
+      }
+      expect(modes).toEqual([other, mode, mode, mode])
+      expect(currentMode()).toBe(mode)
+    })
+
+    it('keeps the mode when a closed session is reopened by a remounted viewer', () => {
+      const { opens, modes } = openLiveSession()
+      detachRemoteDesktopViewer('host-mode', null)
+      opens[0]!.emit({ type: 'closed', reason: 'host_disconnected' })
+      attachRemoteDesktopViewer('host-mode', 'Mac', noopCanvasSink)
+      expect(modes).toEqual([other, mode])
+      expect(currentMode()).toBe(mode)
+    })
+  })
+
   it('tracks viewer keys and emits key-ups plus input.releaseAll on blur, visibility hide, display switch, mode switch, and disconnect', async () => {
     const fake = createFakeBinaryHandle()
     resetRemoteDesktopSessionsForTest({
