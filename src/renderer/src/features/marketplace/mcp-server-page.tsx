@@ -19,6 +19,7 @@ import { useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/agents'
 import { formatMcpCommand, splitCommand } from '@shared/mcp-command'
 import { submitMcpServerEndpoint } from '@shared/mcp-server-edit'
+import { authorLinks } from '@shared/listing-links'
 import { listingIdOf } from '@shared/market-community'
 import {
   specInputs,
@@ -63,7 +64,8 @@ import {
 } from './hooks'
 import { cleanItemCopy } from '@shared/marketplace-item'
 import { formatCatalogPublisher } from '@shared/marketplace-discover'
-import { InstalledStatePill } from './item-page-parts'
+import { linkFacts, listingLinks } from './item-page-facts'
+import { InstalledStatePill, ItemFactsStrip } from './item-page-parts'
 import { glideListRows } from './list-glide'
 import { VerifiedBadge } from './market-card'
 import { McpConnectionStage } from './mcp-connection-stage'
@@ -469,6 +471,10 @@ export function McpInstalledPage({
         ? 'warn'
         : 'ok'
   const cleanDesc = cleanItemCopy(listing.description)
+  const links =
+    communityListingPage?.state === 'listed'
+      ? listingLinks(communityListingPage.listing)
+      : authorLinks({ homepage: listing.website, repository: listing.repository })
 
   return (
     <div className="mx-installed-page">
@@ -530,6 +536,8 @@ export function McpInstalledPage({
           />
         </div>
       </header>
+
+      <ItemFactsStrip facts={linkFacts(links, t)} />
 
       {showProminentOAuth && (
         <section className="mx-group">

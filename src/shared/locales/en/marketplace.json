@@ -3580,6 +3580,7 @@
         "languages": "Languages",
         "license": "License",
         "homepage": "Homepage",
+        "feedback": "Feedback",
         "steps": "Steps",
         "runsOn": "Runs on",
         "files": "{{size}} · {{count}} files",
