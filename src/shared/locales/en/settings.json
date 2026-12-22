@@ -6187,7 +6187,7 @@
       "executableGateDesc": "Off by default for your own paired devices. Turn on to review synced stdio MCP commands, scripts and workflows before activating them.",
       "snapshotsName": "Pre-sync local snapshots",
       "snapshotsCatalogDesc": "Automatic local rollback backups saved before applying remote changes.",
-      "snapshotsDesc": "Keeps the latest {{max}} automatic local backups before applying remote changes so you can roll back anytime.",
+      "snapshotsDesc": "Keeps a local backup before a sync replaces or deletes anything here: the latest {{max}} from syncs you start and {{max}} from automatic ones.",
       "manageSnapshots": "Snapshots & rollback"
     },
     "backend": {
@@ -6328,7 +6328,7 @@
       },
       "conflict": {
         "title": "Conflicts & local rollback snapshots",
-        "description": "Concurrent edits to text items keep both copies and never overwrite silently. An automatic local snapshot is created before applying remote updates.",
+        "description": "Concurrent edits to text items keep both copies and never overwrite silently. A local snapshot is taken before a sync replaces or deletes anything here.",
         "noConflicts": "No concurrent text conflicts need attention.",
         "badgeCommand": "Slash command conflict",
         "badgeSetting": "Setting conflict",
@@ -6339,14 +6339,26 @@
         "keepLocal": "Keep local",
         "useRemote": "Use remote",
         "keepBoth": "Keep both",
-        "snapshotsTitle": "Automatic pre-sync local snapshots (keeps latest {{max}})",
+        "snapshotsTitle": "Local snapshots (latest {{max}} of each kind)",
         "noSnapshots": "No local pre-sync snapshots yet.",
         "snapshotMeta": "Domains: {{domains}} · {{size}}",
         "restoreSnapshot": "Restore snapshot",
-        "snapshotCount": "{{count}} / {{max}} local snapshots kept",
+        "snapshotCount": "Manual {{manual}} / {{max}} · Automatic {{automatic}} / {{max}}",
+        "entryTitle": "{{setting}}: {{entry}}",
+        "settings": {
+          "modelTiers": "Custom model tier",
+          "linkSites": "Where links of a site open",
+          "trayWidgets": "Menu bar panel widget",
+          "startModes": "Start mode"
+        },
+        "kind": {
+          "automatic": "Before an automatic sync",
+          "manual": "Before a sync you started",
+          "approval": "Before approved items were installed"
+        },
         "close": "Close",
         "confirmRestoreTitle": "Restore this local snapshot?",
-        "confirmRestoreDesc": "Reverts local settings to before “{{reason}}” and overwrites current local changes.",
+        "confirmRestoreDesc": "Reverts this computer to its state in “{{kind}}” and overwrites current local changes.",
         "confirmRestoreAction": "Restore"
       }
     }

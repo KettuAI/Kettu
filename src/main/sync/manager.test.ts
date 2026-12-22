@@ -2546,7 +2546,13 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     expect(baselineCursor).toBeGreaterThan(0)
     listCallsB = 0
 
-    // Device A publishes new item X.
+    // Device A publishes new item X, and a change, for which Device B takes a snapshot.
+    adapterA.commandsRoles.set('command:seed', {
+      id: 'seed',
+      kind: 'command',
+      name: 'seed',
+      content: 'Changed seeded command',
+    })
     adapterA.commandsRoles.set('command:pulled-x', {
       id: 'pulled-x',
       kind: 'command',
@@ -2645,7 +2651,7 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
       releaseApply()
       const [resA, resPeer1, resPeer2, resPeer3] = await Promise.all([runA, peer1, peer2, peer3])
       expect(resA.status).toBe('ok')
-      expect(resA.pulled).toBe(1)
+      expect(resA.pulled).toBe(2)
       expect(resA.deleted).toBe(0)
       expect(resPeer1?.status).toBe('ok')
       expect(resPeer1).toEqual(resPeer2)
@@ -2778,7 +2784,13 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     expect((await managerB.sync()).status).toBe('ok')
     const baselineCursor = (await managerB.getStatus()).cursor
 
-    // Device A adds item X.
+    // Device A adds item X, and changes one, for which Device B takes a snapshot.
+    adapterA.commandsRoles.set('command:base', {
+      id: 'base',
+      kind: 'command',
+      name: 'base',
+      content: 'Changed base command',
+    })
     adapterA.commandsRoles.set('command:item-x', {
       id: 'item-x',
       kind: 'command',
@@ -2819,7 +2831,7 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
       throwOnApply = false
       const recoverRes = await managerB.sync()
       expect(recoverRes.status).toBe('ok')
-      expect(recoverRes.pulled).toBe(1)
+      expect(recoverRes.pulled).toBe(2)
       expect(recoverRes.deleted).toBe(0)
       expect(deleteCallsB).toEqual([])
       expect(adapterB.commandsRoles.has('command:item-x')).toBe(true)
@@ -3953,7 +3965,8 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     const backupsBeforeApprove = (await reloadedB.listBackups()).length
     await reloadedB.approveExecutables([pendingAfterDeploy[0]!.id])
     expect(await reloadedB.listPendingApprovals()).toHaveLength(0)
-    expect((await reloadedB.listBackups()).length).toBe(backupsBeforeApprove + 1)
+    // The copy replaces nothing, so it needs no snapshot.
+    expect((await reloadedB.listBackups()).length).toBe(backupsBeforeApprove)
     expect(adapterB.workflows.get('wf-deploy-conflict-dev-a')?.content).toBe(
       'steps:\n  - remote-deploy-cmd\n',
     )
@@ -5695,6 +5708,9 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     }
 
     // Pull two changes onto Device B so two backups exist on disk.
+    setCommand('v0')
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
     setCommand('v1')
     expect((await managerA.sync()).status).toBe('ok')
     expect((await managerB.sync()).status).toBe('ok')
@@ -6168,7 +6184,7 @@ describe('ConfigSyncManager syncs cleared start modes (#9189)', () => {
   it('clears the mode when the change is first met by an upload', async () => {
     const { a, b, vault } = await syncedPair()
     // A's clear lands after B listed the changes, so B's upload runs into it.
-    b.set({ codex: 'full-access' })
+    b.set({ grok: 'plan' })
     const list = vault.list.bind(vault)
     vi.spyOn(vault, 'list').mockImplementationOnce(async (params) => {
       const before = await list(params)
@@ -6179,10 +6195,10 @@ describe('ConfigSyncManager syncs cleared start modes (#9189)', () => {
       return before
     })
     await b.sync()
-    expect(b.modes()).toEqual({ codex: 'auto' })
+    expect(b.modes()).toEqual({ codex: 'auto', grok: 'plan' })
     await b.sync()
     await a.sync()
-    expect(a.modes()).toEqual({ codex: 'auto' })
+    expect(a.modes()).toEqual({ codex: 'auto', grok: 'plan' })
   })
 })
 

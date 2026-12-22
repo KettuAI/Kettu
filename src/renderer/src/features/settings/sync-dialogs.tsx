@@ -53,6 +53,7 @@ import {
 } from '@renderer/stores/config-sync'
 import { formatStorageBytes } from '@renderer/stores/remote-data-services'
 import { ControlError, Pill, SetButton } from './controls'
+import { syncConflictTitle, syncSnapshotKind } from './sync-labels'
 import {
   SettingsDialogBody,
   SettingsDialogContent,
@@ -695,6 +696,7 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
   const conflicts = state?.conflicts ?? []
   const snapshots = state?.snapshots ?? []
   const maxSnapshots = state?.maxSnapshots ?? 10
+  const automaticCount = snapshots.filter((snapshot) => snapshot.automatic).length
 
   const handleResolve = (id: string, strategy: ConfigSyncConflictStrategy) => {
     void resolveConflict(id, strategy).catch(() => {})
@@ -720,11 +722,7 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
                       <div className="ks-gate-card__head">
                         <span className="ks-gate-card__title">
                           <Icon icon={File02Icon} size={14} />
-                          <span>
-                            {conflict.itemId === 'general.sessionTitleConstraints'
-                              ? t('general.sessionTitleConstraints.name')
-                              : conflict.title}
-                          </span>
+                          <span>{syncConflictTitle(t, conflict)}</span>
                           <Pill className="ks-badge-warn">
                             {conflict.domain === 'workflows'
                               ? t('sync.dialogs.conflict.badgeWorkflow')
@@ -780,14 +778,17 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
                         >
                           {t('sync.dialogs.conflict.useRemote')}
                         </SetButton>
-                        <SetButton
-                          variant="primary"
-                          size="sm"
-                          loading={resolving}
-                          onClick={() => handleResolve(conflict.id, 'both')}
-                        >
-                          {t('sync.dialogs.conflict.keepBoth')}
-                        </SetButton>
+                        {/* One entry has one value, so there is no keeping both. */}
+                        {!conflict.entry && (
+                          <SetButton
+                            variant="primary"
+                            size="sm"
+                            loading={resolving}
+                            onClick={() => handleResolve(conflict.id, 'both')}
+                          >
+                            {t('sync.dialogs.conflict.keepBoth')}
+                          </SetButton>
+                        )}
                       </div>
                     </div>
                   )
@@ -812,7 +813,7 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
                           t('sync.age.yesterday'),
                         )}
                         {' · '}
-                        {snap.reason}
+                        {syncSnapshotKind(t, snap)}
                       </b>
                       <small>
                         {t('sync.dialogs.conflict.snapshotMeta', {
@@ -839,7 +840,8 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
             start={
               <span className="k-fact">
                 {t('sync.dialogs.conflict.snapshotCount', {
-                  count: snapshots.length,
+                  manual: snapshots.length - automaticCount,
+                  automatic: automaticCount,
                   max: maxSnapshots,
                 })}
               </span>
@@ -862,7 +864,7 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
             <AlertDialogTitle>{t('sync.dialogs.conflict.confirmRestoreTitle')}</AlertDialogTitle>
             <AlertDialogDescription>
               {t('sync.dialogs.conflict.confirmRestoreDesc', {
-                reason: confirmSnapshot?.reason ?? '',
+                kind: confirmSnapshot ? syncSnapshotKind(t, confirmSnapshot) : '',
               })}
             </AlertDialogDescription>
           </AlertDialogHeader>
