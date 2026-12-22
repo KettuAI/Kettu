@@ -1,5 +1,5 @@
 import { memo } from 'react'
-import { InformationCircleIcon, PlugSocketIcon } from '@hugeicons/core-free-icons'
+import { File02Icon, InformationCircleIcon, PlugSocketIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
@@ -15,6 +15,13 @@ const ANSWER_TEXT = {
   all: 'projectMcp.answer.all',
   skip: 'projectMcp.answer.skip',
   timeout: 'projectMcp.answer.timeout',
+} as const satisfies Record<ProjectMcpAnswer, string>
+
+const INSTRUCTIONS_ANSWER_TEXT = {
+  use: 'projectMcp.instructions.answer.use',
+  all: 'projectMcp.instructions.answer.use',
+  skip: 'projectMcp.instructions.answer.skip',
+  timeout: 'projectMcp.instructions.answer.timeout',
 } as const satisfies Record<ProjectMcpAnswer, string>
 
 // The card's scopes: these servers, or all of the project's, later ones too.
@@ -94,14 +101,42 @@ export const ProjectMcpEntry = memo(function ProjectMcpEntry({
     ...entry.servers.map((server) => server.name),
     ...(entry.items ?? []).map((item) => item.target),
   ]
+  const card = {
+    sessionId,
+    entryId,
+    agentName,
+    className: animation,
+    target: named.join(', '),
+    answer: entry.decision === null ? null : SHOWN[entry.decision],
+    device: entry.device,
+    request: (decision: AccessDecision) =>
+      host('sessions.answerProjectMcp', {
+        sessionId,
+        entryId: entry.id,
+        decision: DECISION[decision],
+      }),
+  }
+  if (entry.instructions) {
+    const trust = t('projectMcp.instructions.trust')
+    return (
+      <AccessCard
+        {...card}
+        action={t('access.action.projectInstructions')}
+        glyph={File02Icon}
+        reason={t('projectMcp.instructions.where', { files: named.join(', ') })}
+        trailing={null}
+        words={{
+          allow: { session: trust, always: trust },
+          deny: t('projectMcp.instructions.skip'),
+          answer: () => t(INSTRUCTIONS_ANSWER_TEXT[entry.decision ?? 'skip']),
+        }}
+      />
+    )
+  }
   return (
     <AccessCard
-      sessionId={sessionId}
-      entryId={entryId}
-      agentName={agentName}
-      className={animation}
+      {...card}
       action={t(whole ? 'access.action.projectSettings' : 'access.action.projectMcp')}
-      target={named.join(', ')}
       glyph={PlugSocketIcon}
       reason={
         whole
@@ -126,20 +161,11 @@ export const ProjectMcpEntry = memo(function ProjectMcpEntry({
       }
       preview={rows}
       previewTitle={t(whole ? 'projectMcp.everything' : 'projectMcp.servers')}
-      answer={entry.decision === null ? null : SHOWN[entry.decision]}
-      device={entry.device}
       words={{
         allow: { session: t('projectMcp.decision.use'), always: t('projectMcp.decision.all') },
         deny: t('projectMcp.decision.skip'),
         answer: () => t(ANSWER_TEXT[entry.decision ?? 'skip']),
       }}
-      request={(decision) =>
-        host('sessions.answerProjectMcp', {
-          sessionId,
-          entryId: entry.id,
-          decision: DECISION[decision],
-        })
-      }
     />
   )
 })

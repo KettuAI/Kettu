@@ -502,10 +502,22 @@
       "timeout": "Not answered"
     },
     "notice": "<b>{{agent}}</b> runs this project’s {{names}} with its first message; nothing holds them back. From {{files}}.",
+    "instructions": {
+      "where": "{{files}} is not loaded. Trust this folder and new sessions here load its instructions by themselves; until then this session works without them.",
+      "trust": "Trust folder",
+      "skip": "Don’t trust",
+      "answer": {
+        "use": "Folder trusted",
+        "skip": "Not trusted, project instructions not loaded",
+        "timeout": "Not answered, project instructions not loaded. The session asks again when it next starts"
+      }
+    },
     "skippedBanner": {
       "messageSettings": "Project config was skipped for this folder — project skills and settings are not loaded",
       "messageMcp": "Project MCP config was skipped for this folder — project MCP servers are not loaded",
       "messageBoth": "Project config was skipped for this folder — project skills and MCP servers are not loaded",
+      "messageInstructions": "Project instructions are not loaded because this folder is not trusted",
+      "messageInstructionsMcp": "Project instructions and MCP servers are not loaded because they were skipped for this folder",
       "filesTooltip": "{{message}} ({{files}})",
       "allowReload": "Allow & reload",
       "reloading": "Reloading…",
@@ -2280,6 +2292,7 @@
       "app": "use an app",
       "projectMcp": "start MCP servers",
       "projectSettings": "use this project’s own settings",
+      "projectInstructions": "load this folder’s instructions",
       "projectHooks": "run commands this project sets to run automatically",
       "projectEnv": "use environment variables this project sets",
       "projectHooksEnv": "run commands and use environment variables this project sets"

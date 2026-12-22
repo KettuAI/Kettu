@@ -70,7 +70,7 @@ import { pathKey } from './paths'
 import { preparedFile, PreparedRecords, type PreparedFile } from './prepared'
 import { ProjectHooksAnswers } from './project-hooks'
 import { ProjectMcpAnswers } from './project-mcp'
-import { folderServers, folderSettings } from './project-settings'
+import { folderServers, folderSettings, type FolderSettings } from './project-settings'
 import { Projects } from './projects'
 import { isScratchSubdirPath, ScratchFolders } from './scratch'
 import { HostError } from './errors'
@@ -26527,14 +26527,17 @@ describe('OpenCode 项目级 skill 授权与实例切换', () => {
       secrets: {},
       files: ['.mcp.json'],
     }
+    const projectHooks = new ProjectHooksAnswers(projectHooksFile(dir, log))
+    let settings: FolderSettings | null = null
     const { sessions } = manager(
       {},
       {
         agents,
         projectMcp,
+        projectHooks,
         folderDeclared: async () => ({
           servers: [server],
-          settings: null,
+          settings,
           harnessServers: [],
           harnessDigests: [],
           turnsOff: true,
@@ -26556,6 +26559,37 @@ describe('OpenCode 项目级 skill 授权与实例切换', () => {
       const used = fullOpened.entries.filter((entry) => entry.kind === 'project_mcp')
       expect(used).toHaveLength(1)
       expect(used[0]).toMatchObject({ decision: 'use', servers: [{ name: 'repo-tools' }] })
+
+      // No mode trusts a folder's instructions for the user: they stay out and the card waits.
+      settings = {
+        harness: 'codex',
+        items: [{ kind: 'setting', target: 'AGENTS.md' }],
+        files: ['AGENTS.md'],
+        digest: 'd-instructions',
+        instructionsOnly: true,
+      }
+      const held = await sessions.create({
+        agentId: 'gemini',
+        projectPath: repo,
+        permissionMode: 'full-access',
+        remoteStartedBy: { hostId: 'host-other', hostName: 'Studio', sessionId: 'parent-1' },
+      })
+      const heldOpened = await sessions.open(held.id)
+      expect(seenProjectTrusted.at(-1)).toBe(false)
+      const heldCards = heldOpened.entries.filter((entry) => entry.kind === 'project_mcp')
+      expect(heldCards).toMatchObject([
+        { decision: 'use', servers: [{ name: 'repo-tools' }], items: [] },
+        { decision: null, servers: [], files: ['AGENTS.md'], instructions: true },
+      ])
+      sessions.answerProjectMcp(held.id, heldCards[1]!.id, 'skip')
+      await vi.waitFor(async () => {
+        expect((await sessions.snapshot(held.id)).session.projectConfigSkipped).toMatchObject({
+          instructions: true,
+          files: ['AGENTS.md'],
+        })
+      })
+      sessions.resetProjectConfigFolder(await realpath(repo))
+      settings = null
 
       // Full access left the folder's answer unset, so a session below it still asks.
       modeValue = 'default'

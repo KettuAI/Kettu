@@ -40,6 +40,8 @@ export interface ProjectConfigSkippedView {
   settings: boolean
   /** Count of project MCP servers skipped for this session. */
   mcpCount: number
+  /** True when the skipped settings are only instruction files such as `AGENTS.md`. */
+  instructions?: boolean
   /** Up to a few relative config/skill files skipped, for tooltip context. */
   files?: string[]
 }
@@ -221,6 +223,7 @@ export function sameProjectConfigSkipped(
   if (
     left.folder !== right.folder ||
     left.settings !== right.settings ||
+    (left.instructions ?? false) !== (right.instructions ?? false) ||
     left.mcpCount !== right.mcpCount
   ) {
     return false
@@ -233,8 +236,9 @@ export function sameProjectConfigSkipped(
 
 /** Categorizes which kind of project config was skipped for selecting accurate concise banner copy. */
 export function projectConfigSkippedMessageKind(
-  skipped: Pick<ProjectConfigSkippedView, 'settings' | 'mcpCount'>,
-): 'both' | 'settings' | 'mcp' {
+  skipped: Pick<ProjectConfigSkippedView, 'settings' | 'mcpCount' | 'instructions'>,
+): 'both' | 'settings' | 'mcp' | 'instructions' | 'instructionsMcp' {
+  if (skipped.instructions) return skipped.mcpCount > 0 ? 'instructionsMcp' : 'instructions'
   if (skipped.settings && skipped.mcpCount > 0) return 'both'
   if (skipped.mcpCount > 0) return 'mcp'
   return 'settings'

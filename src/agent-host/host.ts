@@ -435,6 +435,7 @@ import { PreparedRecords, preparedFile, settingsTargets } from './prepared'
 import { processControl, type ProcessControl } from './process-tree'
 import { ProjectHooksAnswers } from './project-hooks'
 import {
+  codexDiscovery,
   codexUntrusted,
   folderNotice,
   folderServers,
@@ -3495,17 +3496,15 @@ export class AgentHost {
             turnsOff: true,
           }
         }
-        const codexUserUntrusted = (agent: AgentId, folder: string): Promise<boolean> => {
-          const config = mcpConfigPaths(
+        const codexConfigFile = (agent: AgentId): string | null =>
+          mcpConfigPaths(
             platform,
             home,
             this.agents.mcpDiscoveryAgents().filter(({ id }) => id === agent),
             [],
             (name, of) => this.env.get(name, of),
             true,
-          ).find((file) => file.layout === 'codex')
-          return config ? codexUntrusted(config.path, folder, platform) : Promise.resolve(false)
-        }
+          ).find((file) => file.layout === 'codex')?.path ?? null
         const harness = harnessOf(agentId)
         if (harness === 'grok') return grokDeclared(agentId, cwd)
         if (harness === 'gemini') {
@@ -3543,15 +3542,20 @@ export class AgentHost {
             notice: await folderNotice(harness, cwd, platform),
           }
         }
+        const codexConfig = harness === 'codex' ? codexConfigFile(agentId) : null
+        const discovery = codexConfig ? await codexDiscovery(codexConfig, platform) : undefined
         const ownFiles =
           harness === 'codex'
-            ? codexProjectMcpPaths(await projectRoots(cwd, platform), platform)
+            ? codexProjectMcpPaths(await projectRoots(cwd, platform, discovery?.markers), platform)
             : harnessProjectMcpPaths(harness, cwd, platform)
-        const [servers, found, own, untrusted] = await Promise.all([
+        const [servers, found, ownNames, untrusted] = await Promise.all([
           folderServers(cwd, platform),
-          folderSettings(harness, cwd, platform, home),
-          readOwnMcpServers(ownFiles),
-          harness === 'codex' ? codexUserUntrusted(agentId, cwd) : false,
+          folderSettings(harness, cwd, platform, home, discovery),
+          // Codex would start one Kettu cannot read or list too, so it turns off every name.
+          harness === 'codex'
+            ? readConfiguredMcpNames(ownFiles)
+            : readOwnMcpServers(ownFiles).then((own) => own.map((server) => server.name)),
+          codexConfig ? codexUntrusted(codexConfig, cwd, platform) : false,
         ])
         // What the user's own Codex keeps untrusted never loads, so there is nothing to ask.
         const settings = untrusted ? null : found
@@ -3561,7 +3565,7 @@ export class AgentHost {
         return {
           servers,
           settings,
-          harnessServers: own.map((server) => server.name),
+          harnessServers: ownNames,
           harnessDigests: servers
             .filter((server) => server.files.some((file) => relative.has(file)))
             .map((server) => server.digest),

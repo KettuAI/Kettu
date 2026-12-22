@@ -2442,6 +2442,7 @@ function buildProjectConfigSkipped(
     folder,
     settings,
     mcpCount,
+    ...(skippedSettings?.instructionsOnly && !claudeHooksSkipped ? { instructions: true } : {}),
     ...(files.length > 0 ? { files } : {}),
   }
 }
@@ -17111,7 +17112,10 @@ export class SessionManager {
     const direct =
       (asked.unanswered.length > 0 || asked.askSettings !== null) &&
       this.gate(sessionId, 'repo.config') === 'allow'
-    const settingsAllowed = direct && settings ? (answered ?? true) : answered
+    // Trusting a folder's instructions is the user's own call, which no mode makes for them.
+    const heldSettings = direct && asked.askSettings?.instructionsOnly ? asked.askSettings : null
+    const usedSettings = heldSettings ? null : asked.askSettings
+    const settingsAllowed = direct && settings && !heldSettings ? (answered ?? true) : answered
     const plan = direct
       ? folderHandOff(
           declared,
@@ -17120,15 +17124,24 @@ export class SessionManager {
         )
       : asked
     if (direct) {
-      this.recordProjectUsed(sessionId, {
-        servers: asked.unanswered,
-        settings: asked.askSettings,
-        files: [
-          ...asked.unanswered.flatMap((server) => server.files),
-          ...(asked.askSettings?.files ?? []),
-        ],
-        selfRun: asked.selfRun,
-      })
+      if (asked.unanswered.length > 0 || usedSettings) {
+        this.recordProjectUsed(sessionId, {
+          servers: asked.unanswered,
+          settings: usedSettings,
+          files: [
+            ...asked.unanswered.flatMap((server) => server.files),
+            ...(usedSettings?.files ?? []),
+          ],
+          selfRun: asked.selfRun,
+        })
+      }
+      if (heldSettings) {
+        this.askProject(sessionId, folder, {
+          servers: [],
+          settings: heldSettings,
+          files: heldSettings.files,
+        })
+      }
     } else if (plan.unanswered.length > 0 || plan.askSettings) {
       this.askProject(sessionId, folder, {
         servers: plan.unanswered,
@@ -17311,6 +17324,13 @@ export class SessionManager {
         items: settings ? settings.items : (open.items ?? []),
         files: [...new Set([...(open.files ?? []), ...ask.files])],
         ...(selfRun.length > 0 ? { selfRun } : {}),
+        ...(open.instructions !== undefined || settings?.instructionsOnly
+          ? {
+              instructions:
+                card.servers.length === 0 &&
+                (settings ? settings.instructionsOnly === true : open.instructions === true),
+            }
+          : {}),
       }
       this.emit(live, [{ op: 'entry.update', id: card.entryId, changes }])
       return
@@ -17322,6 +17342,7 @@ export class SessionManager {
       items: ask.settings?.items ?? [],
       files: [...new Set(ask.files)],
       ...(ask.selfRun && ask.selfRun.length > 0 ? { selfRun: ask.selfRun } : {}),
+      ...(ask.settings?.instructionsOnly && ask.servers.length === 0 ? { instructions: true } : {}),
       decision: null,
       after: agentEntryBefore(live.thread),
     }
