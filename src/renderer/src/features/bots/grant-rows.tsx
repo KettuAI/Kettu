@@ -479,6 +479,7 @@ export function AddGrantRow({
             ref={anchor}
             render={<button type="button" className="kbg-add__row" />}
           >
+            <span className="kbg-add__fill" aria-hidden />
             <Icon icon={Add01Icon} size={15} />
             {label}
           </ComboboxPrimitive.Trigger>

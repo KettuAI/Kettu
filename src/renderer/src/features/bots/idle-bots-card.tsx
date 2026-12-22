@@ -20,10 +20,13 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { errorMessage } from '@renderer/lib/host'
+import { pageGlide } from '@renderer/lib/page-glide'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
 import { BotAvatar } from './bot-avatar'
 import { formatIdleBotSubline } from './bot-provenance'
+
+const glideIdleBots = pageGlide('label')
 
 const STACK = 3
 const AVATAR_SIZE = 22
@@ -267,30 +270,35 @@ export function IdleBotsReviewDialog({
           ]}
         />
 
-        <div className="flex max-h-60 flex-col gap-1.5 overflow-y-auto">
-          {bots.map((bot) => {
-            const isChecked = checked.has(bot.id)
-            const subline = formatIdleBotSubline(bot, allBots, t, i18n.language)
-            return (
-              <label
-                key={bot.id}
-                className="flex cursor-pointer items-center gap-2.5 rounded-[8px] border border-border-soft bg-(--dialog-well) px-3 py-2 text-control transition-colors hover:bg-hover"
-              >
-                <Checkbox
-                  checked={isChecked}
-                  disabled={busy}
-                  onCheckedChange={(value) => toggle(bot.id, value === true)}
-                />
-                <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={24} />
-                <span className="grid min-w-0 flex-1">
-                  <span className="truncate font-medium text-primary">{bot.name}</span>
-                  <span className="truncate text-small text-tertiary" title={subline}>
-                    {subline}
+        <div
+          ref={glideIdleBots}
+          className="relative isolate max-h-60 overflow-y-auto [--glide-fill-bg:var(--bg-hover)]"
+        >
+          <div className="flex flex-col gap-1.5">
+            {bots.map((bot) => {
+              const isChecked = checked.has(bot.id)
+              const subline = formatIdleBotSubline(bot, allBots, t, i18n.language)
+              return (
+                <label
+                  key={bot.id}
+                  className="flex cursor-pointer items-center gap-2.5 rounded-[8px] border border-border-soft bg-(--dialog-well) px-3 py-2 text-control transition-colors"
+                >
+                  <Checkbox
+                    checked={isChecked}
+                    disabled={busy}
+                    onCheckedChange={(value) => toggle(bot.id, value === true)}
+                  />
+                  <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={24} />
+                  <span className="grid min-w-0 flex-1">
+                    <span className="truncate font-medium text-primary">{bot.name}</span>
+                    <span className="truncate text-small text-tertiary" title={subline}>
+                      {subline}
+                    </span>
                   </span>
-                </span>
-              </label>
-            )
-          })}
+                </label>
+              )
+            })}
+          </div>
         </div>
 
         <DialogNote tone="info">{t('idle.dialogNote')}</DialogNote>

@@ -502,6 +502,7 @@ function ChannelPicker({
           aria-expanded={open}
           onClick={() => setOpen((o) => !o)}
         >
+          <span className="kbg-add__fill" aria-hidden />
           <Icon icon={Add01Icon} size={15} />
           {t('channel.add')}
         </button>
