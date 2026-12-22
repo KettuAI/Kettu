@@ -17,6 +17,20 @@ import type { HostFsService } from '../host-fs'
 import type { MemoryService } from '../memory/service'
 import type { PluginActivitySink } from '../plugin-runtime/activity'
 import type { PluginDomain } from '../plugin-runtime/call'
+import { agentToolsDomain } from '../plugin-runtime/domains/agent-tools'
+import { backgroundDomain } from '../plugin-runtime/domains/background'
+import { extensionsDomain } from '../plugin-runtime/domains/extensions'
+import { filesDomain } from '../plugin-runtime/domains/files'
+import { gitDomain } from '../plugin-runtime/domains/git'
+import { listenDomain } from '../plugin-runtime/domains/listen'
+import { modelsDomain } from '../plugin-runtime/domains/models'
+import { pluginCallsDomain } from '../plugin-runtime/domains/plugin-calls'
+import { processDomain } from '../plugin-runtime/domains/process'
+import { sessionControlDomain } from '../plugin-runtime/domains/session-control'
+import { sessionDataDomain } from '../plugin-runtime/domains/session-data'
+import { systemDomain } from '../plugin-runtime/domains/system'
+import { uiDomain } from '../plugin-runtime/domains/ui'
+import { workspaceDomain } from '../plugin-runtime/domains/workspace'
 import type { PluginHostClient } from '../plugin-runtime/client'
 import type { PluginsService } from '../plugins/service'
 import type { PortHub } from '../rpc'
@@ -66,7 +80,22 @@ export interface PluginHostParts {
 /** One part of Kettu that plugins may use. */
 type DomainFactory = (parts: () => PluginHostParts) => PluginDomain
 
-const DOMAINS: readonly DomainFactory[] = []
+const DOMAINS: readonly DomainFactory[] = [
+  sessionControlDomain,
+  sessionDataDomain,
+  workspaceDomain,
+  filesDomain,
+  processDomain,
+  gitDomain,
+  listenDomain,
+  modelsDomain,
+  agentToolsDomain,
+  extensionsDomain,
+  backgroundDomain,
+  systemDomain,
+  pluginCallsDomain,
+  uiDomain,
+]
 
 export interface PluginDomains extends PluginDomain {
   stopped(pluginId: string): void
