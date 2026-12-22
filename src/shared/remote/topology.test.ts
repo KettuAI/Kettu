@@ -8,10 +8,13 @@ import {
   deviceNodeId,
   fleetTopology,
   localTopology,
+  pathChange,
   pathKindOf,
   relayNodeId,
   remoteDesktopAllowed,
   type TopoComputer,
+  type Topology,
+  type TopoRelay,
 } from './topology'
 
 const HZ = 'https://hz3.relay.example'
@@ -379,5 +382,59 @@ describe('fleetTopology', () => {
     expect(reports[computerNodeId('mini')]).toBe('ok')
     expect(reports[computerNodeId('old')]).toBe('old')
     expect(reports[computerNodeId('gone')]).toBe('offline')
+  })
+})
+
+describe('pathChange', () => {
+  const relay = (origin: string, state: TopoRelay['state'] = 'connected'): TopoRelay => ({
+    id: relayNodeId(origin),
+    origin,
+    pool: 'official',
+    rtt: null,
+    state,
+    signedIn: [],
+  })
+  const view = (center: string | null, via: string, relays = [relay(HZ), relay(HK)]): Topology => ({
+    center,
+    ends: [],
+    relays,
+    links: [
+      {
+        id: 'a>b',
+        from: 'a',
+        to: 'b',
+        via: 'official-relay',
+        path: 'official',
+        relay: relayNodeId(via),
+        rtt: null,
+        rttScope: 'end',
+        since: null,
+        source: 'host',
+      },
+    ],
+  })
+
+  it('finds the link that moved and where it was', () => {
+    expect(pathChange(view('b', HZ), view('b', HK))).toMatchObject({
+      kind: 'moved',
+      link: { id: 'a>b' },
+      from: { id: relayNodeId(HZ) },
+      to: { id: relayNodeId(HK) },
+    })
+    expect(pathChange(view('b', HZ), view('b', HZ))).toBeNull()
+  })
+
+  it('finds a relay that went down', () => {
+    expect(pathChange(view('b', HZ), view('b', HZ, [relay(HZ, 'down')]))).toMatchObject({
+      kind: 'down',
+      relay: { id: relayNodeId(HZ) },
+    })
+  })
+
+  it('compares nothing between two views', () => {
+    const fleet = view(null, HK, [relay(HZ, 'down'), relay(HK)])
+    expect(pathChange(view('b', HZ), fleet)).toBeNull()
+    expect(pathChange(fleet, view('b', HZ))).toBeNull()
+    expect(pathChange(view('b', HZ), view('c', HK))).toBeNull()
   })
 })

@@ -295,6 +295,7 @@ const KNOWN_REPORT: ReadonlySet<string> = new Set([
   'deliverables',
   'committed',
   'merged',
+  'allowed_paths',
   'picks',
 ])
 

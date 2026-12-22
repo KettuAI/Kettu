@@ -2585,6 +2585,7 @@
           "document": "It wrote the document it hands in during this step",
           "deliverables": "The files it hands over are there",
           "committed": "Its changes are committed",
+          "allowed_paths": "Its changes stay within the allowed paths",
           "merged": "The merge is committed",
           "picks": "Its picks hold"
         },

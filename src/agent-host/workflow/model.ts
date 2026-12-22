@@ -61,6 +61,15 @@ export interface LaneRecord {
   createdAt: number
 }
 
+/** The files of one repository before a step with `allowed_paths` began. */
+export interface PathBase {
+  cwd: string
+  /** Where `cwd` is in the step's folder, empty for the folder itself. */
+  prefix: string
+  /** The Git tree that holds them. */
+  tree: string
+}
+
 /** A pick held for a step that has not started: made by an agent ahead of it. */
 export interface HeldPick {
   by: StepPick
@@ -103,6 +112,8 @@ export interface RoundRecord {
   pausedByCircuitBreaker?: boolean
   /** Lanes still to merge into its folder at a join, the files in conflict, or why it failed. */
   merge: { lanes: string[]; conflicts: string[]; error: string | null } | null
+  /** What the files it changed are found against; only on a step with `allowed_paths`, in Git. */
+  pathBase?: PathBase[]
   /** It was reminded once to report or pick after a turn ended without it. */
   reminded: boolean
   /** A turn started in its session since it began or was reminded. */
@@ -419,6 +430,12 @@ function isRound(value: unknown): value is RoundRecord {
         isStringList(merge.lanes) &&
         isStringList(merge.conflicts) &&
         isNullableString(merge.error))) &&
+    (value.pathBase === undefined ||
+      (Array.isArray(value.pathBase) &&
+        value.pathBase.every(
+          (base) =>
+            isRecord(base) && isString(base.cwd) && isString(base.prefix) && isString(base.tree),
+        ))) &&
     typeof value.reminded === 'boolean' &&
     typeof value.turned === 'boolean' &&
     (picks === null ||

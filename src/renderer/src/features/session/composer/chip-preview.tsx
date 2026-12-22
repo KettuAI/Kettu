@@ -28,19 +28,19 @@ import { defaultDestination } from '../link-open'
 import type { Chip } from './chips'
 import { commandSourceName } from './command-source'
 import { MODE_GLYPH, modeLook } from './modes'
-import { isSessionMentionDeleted, useSessionMentionPreview } from './session-mentions'
+import {
+  sessionMentionHost,
+  useSessionMentionDeleted,
+  useSessionMentionPreview,
+} from './session-mentions'
 
 function SessionChipPreview({ chip }: { chip: Extract<Chip, { kind: 'session' }> }) {
   const { t } = useTranslation('composer')
   const now = useNow()
   const summary = useSessionsStore((s) => s.byId[chip.session.sessionId])
-  const deleted = useSessionsStore((s) => isSessionMentionDeleted(chip.session.sessionId, s.byId))
+  const deleted = useSessionMentionDeleted(chip.session)
   const clientHostId =
-    summary !== undefined
-      ? hostOfSession(summary)
-      : chip.session.clientHostId !== undefined
-        ? chip.session.clientHostId
-        : chip.session.hostId
+    summary !== undefined ? hostOfSession(summary) : sessionMentionHost(chip.session)
   const remoteHost = useOtherHost(clientHostId)
   const offline = clientHostId !== null && isAway(remoteHost?.connection ?? null)
   const computerName =

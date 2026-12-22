@@ -284,7 +284,8 @@ export const WORKFLOW_TOOLS: Tool[] = [
       '`branches` (`[{ label, to?, end?, limit? }]`). Optional `options` holds low-frequency engineering settings: ' +
       '`review_of`, `tools` (`mcp`, `skills`), `host`, `project`, `role`, `model_hint`, ' +
       '`permission` (`read-only`, `ask`, `accept-edits`, `auto`; narrows only, never `full-access`), ' +
-      'and `allowed_paths` (relative file/folder edit allowlist). Never name an agent, harness or model.',
+      'and `allowed_paths` (relative file/folder edit allowlist, with `*`, `**` and `?`; the workflow stops ' +
+      'after a step that changed files outside it). Never name an agent, harness or model.',
     inputSchema: {
       type: 'object',
       properties: {

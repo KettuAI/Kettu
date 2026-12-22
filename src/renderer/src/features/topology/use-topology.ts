@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { RemoteStatus } from '@shared/remote/status'
+import { pollInTurn } from '@shared/remote/poll'
 import { withSessions } from '@shared/remote/sessions'
 import {
   fleetTopology,
@@ -80,32 +81,27 @@ function useFleetStatuses(active: boolean, hostIds: string[]): Record<string, Re
   useEffect(() => {
     if (!active || isWeb || key === '') return
     let stopped = false
-    const ids = key.split(',')
-    const read = async (): Promise<void> => {
-      const results = await Promise.allSettled(
-        ids.map(async (id) => window.kettu.hosts.request(id, 'remote.status', undefined)),
-      )
+    const read = async (id: string): Promise<void> => {
+      const status = (await window.kettu.hosts.request(
+        id,
+        'remote.status',
+        undefined,
+      )) as RemoteStatus | null
       if (stopped) return
-      setStatuses((before) => {
-        const next: Record<string, RemoteStatus> = { ...before }
-        results.forEach((result, index) => {
-          const id = ids[index]!
-          if (result.status !== 'fulfilled') return
-          const status = result.value as RemoteStatus | null
-          if (!status || typeof status !== 'object' || !Array.isArray(status.devices)) return
-          // It came from another computer: keep only sessions that check out.
-          const checked = { ...status }
-          delete checked.sessions
-          next[id] = { ...checked, ...withSessions(status.sessions) }
-        })
-        return next
-      })
+      if (!status || typeof status !== 'object' || !Array.isArray(status.devices)) return
+      // It came from another computer: keep only sessions that check out.
+      const checked = { ...status }
+      delete checked.sessions
+      setStatuses((before) => ({
+        ...before,
+        [id]: { ...checked, ...withSessions(status.sessions) },
+      }))
     }
-    void read()
-    const timer = setInterval(() => void read(), FLEET_POLL_MS)
+    // Each computer on its own, so a slow one does not hold back the others.
+    const stops = key.split(',').map((id) => pollInTurn(() => read(id), FLEET_POLL_MS))
     return () => {
       stopped = true
-      clearInterval(timer)
+      for (const stop of stops) stop()
     }
   }, [active, key])
   return statuses

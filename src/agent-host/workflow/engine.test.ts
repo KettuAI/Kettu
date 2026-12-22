@@ -349,6 +349,8 @@ async function harness(
       return (await options.merge?.(branch)) ?? { merged: true, conflicts: [], error: null }
     },
     contains: async () => false,
+    snapshot: async () => 'before',
+    changedSince: async () => [],
     ...options.git,
   }
   const deps: TaskEngineDeps = {

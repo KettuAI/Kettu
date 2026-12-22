@@ -32,6 +32,7 @@ import {
   isLocalHostAlias,
   isStepPermissionCap,
   marketToolRef,
+  hasUnsupportedPathPattern,
   normalizeStepAllowedPath,
   stepIndex,
   type HandIn,
@@ -272,6 +273,10 @@ function readAllowedPaths(value: unknown, path: string, p: Problems): string[] {
     const clean = normalizeStepAllowedPath(item)
     if (clean === null) {
       p.add(at, 'workflowFile.allowedPathText', { max: STEP_ALLOWED_PATH_CHARS })
+      return
+    }
+    if (hasUnsupportedPathPattern(clean)) {
+      p.add(at, 'workflowFile.allowedPathPattern')
       return
     }
     if (!out.includes(clean)) out.push(clean)

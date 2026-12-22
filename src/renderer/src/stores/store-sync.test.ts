@@ -9474,6 +9474,85 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(calls).toBe(1)
       expect(sessionsMod.useSessionsStore.getState().byId['remote-1']).toEqual(remoteSummary)
     })
+
+    it('keeps mentions of archived sessions on any host when sending and drops only deleted ones (#8833)', async () => {
+      const actionsMod = await import('../app/actions')
+      const hostsMod = await import('./hosts')
+      const sessionsMod = await import('./sessions')
+      const mentionsMod = await import('../features/session/composer/session-mentions')
+      const { serializeSessionMentionsPrompt } = await import('@shared/bot-session-mentions')
+
+      hostsMod.useHostsStore.setState({
+        status: {
+          self: { id: 'self', name: 'Local', platform: 'darwin', version: '0.1.0' },
+          hosts: [
+            {
+              id: 'host-lazy',
+              name: 'Lazy Box',
+              platform: 'linux',
+              connection: { state: 'online', relay: 'self', features: ['archived-sessions-lazy'] },
+            },
+          ],
+        } as never,
+      })
+      const archived: Record<string, SessionSummary> = {
+        'arch-local': makeHydratedSummary('arch-local'),
+        'arch-remote': makeHydratedSummary('arch-remote', {
+          projectPath: 'kettu-host:host-lazy:/proj',
+        }),
+      }
+      const homes: Record<string, string | null> = {
+        'arch-local': null,
+        'arch-remote': 'host-lazy',
+      }
+      hostAtMock.mockImplementation(
+        (hostId: string | null, method: string, params?: { sessionId: string }) => {
+          if (method !== 'sessions.summary') return Promise.resolve(undefined)
+          const id = params!.sessionId
+          return Promise.resolve({ summary: homes[id] === hostId ? archived[id] : null })
+        },
+      )
+      sessionsMod.useSessionsStore
+        .getState()
+        .setAll([makeHydratedSummary('active-1', { archivedAt: null })])
+      await flushMicrotasks()
+
+      const ref = (id: string, sessionId: string, clientHostId: string | null) => ({
+        kind: 'session' as const,
+        id,
+        sessionId,
+        hostId: clientHostId,
+        clientHostId,
+        projectPath: '/proj',
+        projectName: 'proj',
+        title: `Title ${sessionId}`,
+      })
+      const local = ref('s1', 'arch-local', null)
+      const remote = ref('s2', 'arch-remote', 'host-lazy')
+      const gone = ref('s3', 'gone-mention', null)
+      const refs = [local, remote, gone]
+      const deleted = () => [...mentionsMod.deletedSessionMentionIds(refs)]
+
+      // An unloaded session is not a deleted one before its host has answered.
+      expect(deleted()).toEqual([])
+      await Promise.all(refs.map((item) => mentionsMod.resolveSessionMention(item)))
+      expect(deleted()).toEqual(['gone-mention'])
+      const sent = serializeSessionMentionsPrompt(
+        'Compare [[session:s1]] [[session:s2]] [[session:s3]]',
+        refs,
+        { omitSessionIds: mentionsMod.deletedSessionMentionIds(refs) },
+      )
+      expect(sent).toContain('arch-local')
+      expect(sent).toContain('arch-remote')
+      expect(sent).not.toContain('gone-mention')
+
+      // Leaving the loaded list keeps the mention; the host removing the session does not.
+      sessionsMod.useSessionsStore.getState().evictArchivedSubtree('arch-local')
+      expect(sessionsMod.useSessionsStore.getState().byId['arch-local']).toBeUndefined()
+      expect(deleted()).toEqual(['gone-mention'])
+      actionsMod.sessionRemoved('arch-local')
+      expect(deleted()).toEqual(['arch-local', 'gone-mention'])
+    })
   })
 
   describe('Activity view classification for waiting_background Swarm coordinators (#6671)', () => {

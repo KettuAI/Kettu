@@ -38,7 +38,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { loadSiteIcons, useSiteIcon } from '@renderer/stores/site-icons'
 import { shortLinkPath, type Chip } from './chips'
 import { MODE_GLYPH, modeLook } from './modes'
-import { isSessionMentionDeleted } from './session-mentions'
+import { useSessionMentionDeleted } from './session-mentions'
 import { Glyph } from '@renderer/features/shell/glyph'
 
 /** How a chip stands: as typed, under the pointer, chosen in the text, or naming what is gone. */
@@ -60,10 +60,8 @@ export function ChipView({
   surface?: boolean
   className?: string
 }) {
-  const sessionDeleted = useSessionsStore((s) =>
-    !surface && chip.kind === 'session'
-      ? isSessionMentionDeleted(chip.session.sessionId, s.byId)
-      : false,
+  const sessionDeleted = useSessionMentionDeleted(
+    !surface && chip.kind === 'session' ? chip.session : null,
   )
   const missing =
     chip.kind === 'session'
