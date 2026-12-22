@@ -196,3 +196,65 @@ export function placeNowLabel({
     ? { x: 0, textAnchor: 'start' }
     : { x: rightBound, textAnchor: 'end' }
 }
+
+/** The horizontal span a placed label of this width covers. */
+function labelSpan({ x, textAnchor }: AxisTextPlacement, width: number): [number, number] {
+  if (textAnchor === 'start') return [x, x + width]
+  if (textAnchor === 'end') return [x - width, x]
+  return [x - width / 2, x + width / 2]
+}
+
+/**
+ * Places the peak bar's value and the "now" label so that they never overlap. When the two would
+ * meet, the value moves to the nearer free side of the now line and its label, inside the plot;
+ * when neither side has room, `now` is null: its label gives way, since the line still marks it.
+ */
+export function placeTrendLabels({
+  peak,
+  now,
+  textHeight,
+  minX,
+  maxX,
+  gap = NOW_LABEL_GAP,
+}: {
+  /** The peak bar's center, its value's width and that text's baseline. */
+  peak: { centerX: number; labelWidth: number; y: number }
+  /** The now line's position, its label's width and that text's baseline. */
+  now: { x: number; labelWidth: number; y: number }
+  /** The height of a line of either text. */
+  textHeight: number
+  minX: number
+  maxX: number
+  gap?: number
+}): { peak: AxisTextPlacement; now: AxisTextPlacement | null } {
+  const nowPos = placeNowLabel({ nowX: now.x, labelWidth: now.labelWidth, minX, maxX, gap })
+  const peakPos = placePeakLabel({
+    centerX: peak.centerX,
+    labelWidth: peak.labelWidth,
+    minX,
+    maxX,
+  })
+  const [nowLeft, nowRight] = labelSpan(nowPos, now.labelWidth)
+  const takenLeft = Math.min(nowLeft, now.x) - gap
+  const takenRight = Math.max(nowRight, now.x) + gap
+  const [peakLeft, peakRight] = labelSpan(peakPos, peak.labelWidth)
+  const apart =
+    Math.abs(peak.y - now.y) >= textHeight || peakRight <= takenLeft || peakLeft >= takenRight
+  if (apart) return { peak: peakPos, now: nowPos }
+
+  const sides: { distance: number; place: AxisTextPlacement }[] = []
+  if (takenLeft - peak.labelWidth >= Math.max(0, minX)) {
+    sides.push({
+      distance: Math.abs(takenLeft - peak.labelWidth / 2 - peak.centerX),
+      place: { x: takenLeft, textAnchor: 'end' },
+    })
+  }
+  if (takenRight + peak.labelWidth <= maxX) {
+    sides.push({
+      distance: Math.abs(takenRight + peak.labelWidth / 2 - peak.centerX),
+      place: { x: takenRight, textAnchor: 'start' },
+    })
+  }
+  sides.sort((a, b) => a.distance - b.distance)
+  return sides[0] ? { peak: sides[0].place, now: nowPos } : { peak: peakPos, now: null }
+}
