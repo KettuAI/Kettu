@@ -18,6 +18,7 @@ import {
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
+import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { pageGlide } from '@renderer/lib/row-glide'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { Editable, type PublishMode } from './publish-page'
