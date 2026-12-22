@@ -5,7 +5,6 @@ import {
   CUSTOMIZABLE_SHORTCUT_MAP,
   eventToShortcut,
   findShortcutConflict,
-  findToggleWindowConflict,
   formatShortcutForPlatform,
   isCustomizableShortcutId,
   isCustomizedShortcut,
@@ -20,7 +19,8 @@ import {
   type Shortcut,
   type ShortcutConflict,
   type ShortcutGroupName,
-  type ToggleWindowShortcutStatus,
+  type GlobalShortcutId,
+  type GlobalShortcutStatus,
 } from '@shared/shortcuts'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Kbd, KbdGroup } from '@renderer/components/ui/kbd'
@@ -49,6 +49,9 @@ function conflictLabel(
   }
   if (conflict.kind === 'toggle-window') {
     return tSettings('shortcuts.errors.conflictToggleWindow')
+  }
+  if (conflict.kind === 'capture-area') {
+    return tSettings('shortcuts.errors.conflictCaptureArea')
   }
   const builtinName =
     conflict.builtinId === 'filesSearch'
@@ -163,6 +166,7 @@ function EditableShortcutRow({
   persistedConflict,
   stopShortcut,
   toggleWindowShortcut,
+  captureAreaShortcut,
   onRecordingChange,
 }: {
   def: CustomizableShortcutDef
@@ -170,6 +174,7 @@ function EditableShortcutRow({
   persistedConflict?: ShortcutConflict
   stopShortcut?: string
   toggleWindowShortcut?: string
+  captureAreaShortcut?: string
   onRecordingChange: (id: CustomizableShortcutId | null) => void
 }) {
   const { t } = useTranslation('settings')
@@ -182,6 +187,7 @@ function EditableShortcutRow({
     overrides: typeof overrides
     stopShortcut: typeof stopShortcut
     toggleWindowShortcut: typeof toggleWindowShortcut
+    captureAreaShortcut: typeof captureAreaShortcut
   } | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -189,12 +195,15 @@ function EditableShortcutRow({
     feedback &&
     feedback.overrides === overrides &&
     feedback.stopShortcut === stopShortcut &&
-    feedback.toggleWindowShortcut === toggleWindowShortcut
+    feedback.toggleWindowShortcut === toggleWindowShortcut &&
+    feedback.captureAreaShortcut === captureAreaShortcut
       ? feedback.text
       : null
 
   const setMessage = (text: string | null) => {
-    setFeedback(text ? { text, overrides, stopShortcut, toggleWindowShortcut } : null)
+    setFeedback(
+      text ? { text, overrides, stopShortcut, toggleWindowShortcut, captureAreaShortcut } : null,
+    )
   }
 
   const persistOverrides = (next: ReturnType<typeof withShortcutOverride>) => {
@@ -242,6 +251,7 @@ function EditableShortcutRow({
       desktop: !isWeb,
       stopShortcut,
       toggleWindowShortcut,
+      captureAreaShortcut,
     })
     if (conflict) {
       setMessage(conflictLabel(conflict, t, tShell))
@@ -260,6 +270,7 @@ function EditableShortcutRow({
       desktop: !isWeb,
       stopShortcut,
       toggleWindowShortcut,
+      captureAreaShortcut,
     })
     if (!result.ok) {
       setMessage(conflictLabel(result.conflict, t, tShell))
@@ -378,6 +389,7 @@ export function ShortcutsCheatSheet({
   persistedConflicts,
   stopShortcut,
   toggleWindowShortcut,
+  captureAreaShortcut,
   onRecordingChange,
 }: {
   filter: string
@@ -385,6 +397,7 @@ export function ShortcutsCheatSheet({
   persistedConflicts: Partial<Record<CustomizableShortcutId, ShortcutConflict>>
   stopShortcut?: string
   toggleWindowShortcut?: string
+  captureAreaShortcut?: string
   onRecordingChange: (id: CustomizableShortcutId | null) => void
 }) {
   const { t } = useTranslation('settings')
@@ -429,6 +442,7 @@ export function ShortcutsCheatSheet({
                 persistedConflict={persistedConflicts[shortcut.action]}
                 stopShortcut={stopShortcut}
                 toggleWindowShortcut={toggleWindowShortcut}
+                captureAreaShortcut={captureAreaShortcut}
                 onRecordingChange={onRecordingChange}
               />
             ) : (
@@ -466,35 +480,38 @@ export function ShortcutsCheatSheet({
   )
 }
 
-/** Recorder control for the optional desktop global show/hide main window shortcut. */
-export function GlobalToggleShortcutControl({
+/** Recorder control for an optional shortcut of the desktop app that starts unset. */
+export function GlobalShortcutControl({
+  id,
+  clearTitle,
   recording,
   persistedConflict,
-  stopShortcut,
+  findConflict,
   status,
   onRecordingChange,
   onRetry,
 }: {
+  id: GlobalShortcutId
+  clearTitle: string
   recording: boolean
   persistedConflict?: ShortcutConflict
-  stopShortcut?: string
-  status: ToggleWindowShortcutStatus | null
+  findConflict: (candidate: string) => ShortcutConflict | null
+  status: GlobalShortcutStatus | null
   onRecordingChange: (recording: boolean) => void
   onRetry: () => void
 }) {
   const { t } = useTranslation('settings')
   const { t: tShell } = useTranslation('shell')
-  const saved = useSettingsStore((s) => s.settings.shortcuts?.toggleWindow ?? '')
-  const overrides = useSettingsStore((s) => s.settings.shortcuts?.overrides)
+  const saved = useSettingsStore((s) => s.settings.shortcuts?.[id] ?? '')
   const [message, setMessage] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
-  const persistToggleWindow = (next: string) => {
+  const persist = (next: string) => {
     setBusy(true)
     setMessage(null)
     useSettingsStore
       .getState()
-      .update({ shortcuts: { toggleWindow: next } })
+      .update({ shortcuts: { [id]: next } })
       .catch((error: unknown) => setMessage(errorMessage(error)))
       .finally(() => setBusy(false))
   }
@@ -534,10 +551,7 @@ export function GlobalToggleShortcutControl({
       return
     }
 
-    const conflict = findToggleWindowConflict(checked.normalized, overrides, platform, {
-      desktop: !isWeb,
-      stopShortcut,
-    })
+    const conflict = findConflict(checked.normalized)
     if (conflict) {
       setMessage(conflictLabel(conflict, t, tShell))
       return
@@ -549,7 +563,7 @@ export function GlobalToggleShortcutControl({
       if (status?.state === 'conflict' || status?.state === 'error') onRetry()
       return
     }
-    persistToggleWindow(checked.normalized)
+    persist(checked.normalized)
   }
 
   const caps = saved ? shortcutKeyCapsForPlatform(saved, platform) : []
@@ -594,19 +608,19 @@ export function GlobalToggleShortcutControl({
             variant="ghost"
             size="sm"
             disabled={busy}
-            title={t('shortcuts.global.clearTitle')}
+            title={clearTitle}
             onClick={() => {
               onRecordingChange(false)
-              persistToggleWindow('')
+              persist('')
             }}
           >
             {t('shortcuts.global.clear')}
           </SetButton>
         )}
         <ShortcutRecorderButton
-          actionId="toggleWindow"
+          actionId={id}
           ariaLabel={t('shortcuts.change', {
-            name: t('shortcuts.items.toggleWindow.name'),
+            name: t(`shortcuts.items.${id}.name`),
           })}
           recording={recording}
           conflict={Boolean(alertText)}

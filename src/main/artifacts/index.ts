@@ -90,6 +90,7 @@ export interface ArtifactsDeps {
   /** Has the host convert a typed version to one of its type's formats. */
   /** 读取当前自定义快捷键覆写表，供 Artifact 帧转发快捷键使用。 */
   shortcuts?(): CustomShortcutOverrides
+  captureArea?(): string
   exportVersion(
     id: string,
     version: number,
@@ -207,6 +208,7 @@ export class Artifacts {
     guardArtifactFrames(contents, {
       platform: process.platform,
       shortcuts: this.deps.shortcuts,
+      captureArea: this.deps.captureArea,
       blocked: (event) => sendEvent(contents, 'artifact:blocked', event),
       stopped: (event) => sendEvent(contents, 'artifact:stopped', event),
       failed: (event) => sendEvent(contents, 'artifact:frame-failed', event),

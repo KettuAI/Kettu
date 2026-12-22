@@ -559,9 +559,13 @@ const api: KettuApi = {
     removeAgent: (agentId, trash) => invoke('settings:remove-agent', agentId, trash),
   },
   shortcuts: {
-    globalStatus: () => invoke('shortcuts:global-status'),
-    retryGlobal: () => invoke('shortcuts:retry-global'),
+    globalStatus: (id) => invoke('shortcuts:global-status', id),
+    retryGlobal: (id) => invoke('shortcuts:retry-global', id),
     onGlobalStatusChanged: onGlobalShortcutStatusChanged,
+  },
+  areaCapture: {
+    start: () => invoke('area-capture:start'),
+    take: () => invoke('area-capture:take'),
   },
   themes: {
     get: (options) => (options?.force ? invoke('themes:refresh') : invoke('themes:get')),

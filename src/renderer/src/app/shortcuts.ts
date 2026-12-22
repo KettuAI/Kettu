@@ -6,6 +6,7 @@ import {
   CUSTOMIZABLE_SHORTCUT_IDS,
   canTriggerFindInSession,
   isCustomizedShortcut,
+  isTerminalControlKey,
   matchesShortcutEvent,
   pageHandlesCustomizableShortcut,
   parseShortcut,
@@ -336,6 +337,21 @@ export function useKeyboardShortcuts(): void {
           return hasPanelProject(panel) ? panel : null
         }
         return view.main.kind === 'bot' ? shownPanel(view) : null
+      }
+
+      // The user chose this key for the desktop as a whole, so it works in any field; only a
+      // terminal keeps its control keys. With the background switch on, the system takes it first.
+      const captureArea = useSettingsStore.getState().settings.shortcuts?.captureArea
+      if (
+        client === 'desktop' &&
+        isMac &&
+        captureArea &&
+        matchesShortcutEvent(event, captureArea, platform) &&
+        !(inTerminal && isTerminalControlKey(captureArea, platform))
+      ) {
+        return run(event, () => {
+          if (!event.repeat) void window.kettu.areaCapture.start()
+        })
       }
 
       // 1. 切换终端（可自定义，默认 Ctrl+`）。

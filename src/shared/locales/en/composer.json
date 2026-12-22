@@ -501,6 +501,18 @@
     "btw": "Side chat: ask without interrupting the turn or adding to the conversation",
     "sideNoAttachments": "A side question takes no attachments"
   },
+  "areaCapture": {
+    "attached": "Screenshot attached to the composer",
+    "attach": "Attach",
+    "discard": "Discard",
+    "kept": "The screenshot is kept here until you attach or discard it.",
+    "noComposer": "No composer is open for the screenshot",
+    "unavailable": "The composer can’t take attachments right now",
+    "failed": "Could not take the screenshot",
+    "permissionTitle": "Kettu needs Screen Recording to capture an area",
+    "permissionBody": "Turn on Kettu in System Settings › Privacy & Security › Screen & System Audio Recording, then press the shortcut again. If it still fails, quit and reopen Kettu.",
+    "openSettings": "Open System Settings"
+  },
   "history": {
     "label": "History"
   },

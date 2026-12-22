@@ -181,6 +181,20 @@ describe('mayOpenWindow', () => {
 })
 
 describe('forwardedKey', () => {
+  it('forwards the area capture shortcut on macOS alone, and only once it is set', () => {
+    const key = keyInput({ key: '¢', code: 'Digit4', alt: true, meta: true })
+    expect(forwardedKey(key, 'darwin', {}, 'Mod+Alt+4')).toMatchObject({ code: 'Digit4' })
+    expect(forwardedKey(key, 'darwin', {}, '')).toBeNull()
+    expect(
+      forwardedKey(
+        keyInput({ code: 'Digit4', alt: true, control: true }),
+        'linux',
+        {},
+        'Mod+Alt+4',
+      ),
+    ).toBeNull()
+  })
+
   const keyInput = (overrides: Partial<Electron.Input>): Electron.Input => ({
     type: 'keyDown',
     key: 'P',

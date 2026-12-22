@@ -5090,6 +5090,33 @@ describe('global toggle window shortcut setting (#4242)', () => {
   })
 })
 
+describe('area capture shortcut setting', () => {
+  it('starts unset and in the foreground only, and keeps valid values across a restart', async () => {
+    expect(DEFAULT_SETTINGS.shortcuts).toMatchObject({ captureArea: '', captureAreaGlobal: false })
+    const store = await SettingsStore.load(dir)
+    store.update(
+      validateSettingsPatch({ shortcuts: { captureArea: 'cmd+alt+4', captureAreaGlobal: true } }),
+    )
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().shortcuts).toMatchObject({
+      captureArea: 'Mod+Alt+4',
+      captureAreaGlobal: true,
+    })
+  })
+
+  it('refuses a key alone, a system key and a switch that is no switch', () => {
+    for (const captureArea of ['K', 'F12', 'Mod+C']) {
+      expect(() => validateSettingsPatch({ shortcuts: { captureArea } })).toThrow()
+      const read = parseSettingsFile({ version: 1, shortcuts: { captureArea } })
+      expect(read.settings.shortcuts.captureArea).toBe('')
+      expect(read.problems).toHaveLength(1)
+    }
+    expect(() =>
+      validateSettingsPatch({ shortcuts: { captureAreaGlobal: 'yes' as never } }),
+    ).toThrow()
+  })
+})
+
 describe('appearance.zoom 默认缩放与重置行为', () => {
   it('默认界面缩放为 100%，且重置步进（step = 0）回到 100%', async () => {
     expect(DEFAULT_SETTINGS.appearance.zoom).toBe(1)
