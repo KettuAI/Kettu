@@ -411,6 +411,7 @@ import {
   queryToken,
 } from './webhook-fields'
 import { BotTargets } from './bot-targets'
+import { WorkLevels } from './work-levels'
 import { BotRoutineRuns } from './routine-runs'
 import { DeliveryActions } from './delivery-actions'
 import { WorkStall } from './work-stall'
@@ -689,6 +690,7 @@ export class BotManager {
   private readonly deletingWorkSessions = new Set<string>()
   readonly avatarPacks: AvatarPackStore
   private readonly targets: BotTargets
+  private readonly workLevels: WorkLevels
   private readonly routineRuns: BotRoutineRuns
   private readonly deliveryActions: DeliveryActions
   private readonly workStall: WorkStall
@@ -783,6 +785,20 @@ export class BotManager {
       getTemporaryGrants: (botId, sessionId) => this.getTemporaryGrants(botId, sessionId),
       callRemote: (call) => this.callRemote(call),
       startWaitingFor: (hostId) => this.startWaitingFor(hostId),
+    })
+    this.workLevels = new WorkLevels({
+      deps: this.deps,
+      bots: this.bots,
+      requests: this.requests,
+      targets: this.targets,
+      outsideChatOf: (bot, sessionId) => this.outsideChatOf(bot, sessionId),
+      isRequestFromOutside: (request) => this.isRequestFromOutside(request),
+      findLatestRequestForSession: (hostId, sessionId) =>
+        this.findLatestRequestForSession(hostId, sessionId),
+      requestTemporaryGrants: (bot, request) => this.requestTemporaryGrants(bot, request),
+      setWebhookWorkLevel: (request, level) => this.setWebhookWorkLevel(request, level),
+      capRequestLevel: (bot, request, target, temporary) =>
+        this.capRequestLevel(bot, request, target, temporary),
     })
     this.avatarPacks = new AvatarPackStore(deps.userDataPath)
     this.channels = new BotChannelManager({
@@ -2367,13 +2383,19 @@ export class BotManager {
     while (request && !seen.has(request.id)) {
       seen.add(request.id)
       const { kind, sessionId: source, hostId } = request.source
-      if (kind === 'channel' || kind === 'webhook' || hostId) channel = true
+      if (kind === 'channel' || kind === 'webhook' || hostId || request.fromChannel) channel = true
       else if (source) from.push(source)
       const serving = this.handoffServing(request.id)
       if (serving) from.push(serving.sourceSessionId)
       request = request.parentRequestId ? this.requests.get(request.parentRequestId) : undefined
     }
     return { channel, from }
+  }
+
+  /** The mark of work asked for by a session that has come through a channel by now. */
+  private channelMark(sessionId: string | null | undefined): Pick<BotRequest, 'fromChannel'> {
+    if (!sessionId || !this.deps.sessions.cameThroughChannel?.(sessionId)) return {}
+    return { fromChannel: true }
   }
 
   /**
@@ -2843,6 +2865,11 @@ export class BotManager {
       scopeLevel,
       ...(request.requestedMode ? { requestedMode: request.requestedMode } : {}),
     }
+  }
+
+  /** How far local work from a channel may go now; null for the user's own work and a webhook's. */
+  workCeiling(sessionId: string): BotGrantLevel | null {
+    return this.workLevels.ceilingOf(sessionId)
   }
 
   /** Cancels planned limit continuations on local work sessions already superseded before startup. */
@@ -3684,6 +3711,7 @@ export class BotManager {
     this.wakeBoundaries.set(request.id, { wokeAt: request.updatedAt, priorTurnEndedAt })
     try {
       if (!request.sessionId) throw new Error('Work session no longer exists.')
+      await this.workLevels.capResumed(bot, request)
       const from = resumeFrom(bot, 'released')
       if (request.targetHostId === null) {
         await this.deps.sessions.sendMessage(
@@ -4578,6 +4606,7 @@ export class BotManager {
     ) {
       await this.deps.sessions.dropPreparedForBot?.(botId).catch(() => {})
     }
+    if (changes.channels !== undefined) await this.capGroupChats(next)
     await this.channels.syncAll()
     // Refresh role freshness on non-role saves so external ROLE.md edits surface promptly.
     const view = await this.emitBotChanged(this.bots.get(botId) ?? next, {
@@ -6474,6 +6503,17 @@ export class BotManager {
         if (!(error instanceof HostError && error.code === 'busy')) throw error
       }
       this.deps.sessions.markBotContextDirty?.(chat.sessionId)
+    }
+  }
+
+  /** Lowers the open group chats that go further than their channels let them now. */
+  private async capGroupChats(bot: Bot): Promise<void> {
+    for (const chat of botChats(bot)) {
+      if (chat.archived || !chat.sessionId || !isBotOutsideChat(chat)) continue
+      // One that is busy is lowered before its next turn.
+      await this.deps.sessions.capBotChat?.(chat.sessionId).catch((error: unknown) => {
+        this.deps.log('warn', `Could not lower the chat ${chat.sessionId}: ${String(error)}`)
+      })
     }
   }
 
@@ -9573,6 +9613,7 @@ export class BotManager {
       title,
       prompt,
       source: source ?? { kind: 'main' },
+      ...this.channelMark(source?.sessionId ?? (fromMainChat ? bot.mainSessionId : null)),
       ...(parent ? { parentRequestId: parent.id } : {}),
       ...(handedOff ? { handedOff: true as const } : {}),
       ...trail,
@@ -9987,6 +10028,7 @@ export class BotManager {
       title,
       prompt,
       source: params.source ?? { kind: 'main' },
+      ...this.channelMark(params.source?.sessionId ?? (fromMainChat ? bot.mainSessionId : null)),
       ...(parent ? { parentRequestId: parent.id } : {}),
       ...(handedOff ? { handedOff: true as const } : {}),
       ...trail,
@@ -10127,7 +10169,7 @@ export class BotManager {
     )
     request.level = level
     request.scope = scopeOfLevel(level === 'full' ? 'commands' : level)
-    this.capToWebhook(request)
+    this.workLevels.capToEntry(request)
     if (request.level === 'read') {
       delete request.inPlace
       delete request.currentBranch
@@ -11289,6 +11331,7 @@ export class BotManager {
     this.wakeBoundaries.set(request.id, { wokeAt: now, priorTurnEndedAt })
     const from = resumeFrom(bot, 'cut')
     try {
+      await this.workLevels.capResumed(bot, request)
       if (request.targetHostId === null) {
         await this.deps.sessions.sendMessage(
           request.sessionId,
@@ -11366,7 +11409,7 @@ export class BotManager {
       this.clearWait(request)
     }
     if (request.workspace) {
-      this.capToWebhook(request)
+      this.workLevels.capToEntry(request)
       if (!this.hasConcurrencySlot(bot)) {
         this.resetRequestForRestart(request)
         return this.queueAgain(bot, request)
@@ -13640,16 +13683,6 @@ export class BotManager {
     request.prompt = relevelWebhookPrompt(request.prompt, level)
   }
 
-  /** Lowers a webhook's work about to start to what its entry allows now; read once it is gone. */
-  private capToWebhook(request: BotRequest): void {
-    if (request.source.kind !== 'webhook') return
-    const { webhookId } = request.source
-    const bot = this.bots.get(request.botId)
-    const hook = bot?.webhooks?.find((item) => item.id === webhookId)
-    const ceiling = bot && hook ? botWebhookCeiling(bot, hook) : 'read'
-    this.setWebhookWorkLevel(request, minGrantLevel(effectiveBotRequestLevel(request), ceiling))
-  }
-
   private async routeWebhookCall(
     bot: Bot,
     hook: BotWebhook,
@@ -14154,7 +14187,6 @@ export class BotManager {
       (declared === 'review_first' || declared === 'kettu_only' ? declared : 'auto')
     const silentAck = send !== 'auto'
     const threadKey = message.threadId ?? `${message.channelKey}:${message.chatId}`
-    const ceiling = grantLevelRank(botChannelCeiling(bot, message.channelKey))
     const existing = [...this.requests.values()].find(
       (r) =>
         r.botId === bot.id &&
@@ -14165,8 +14197,8 @@ export class BotManager {
         r.sessionId !== null &&
         r.status !== 'cancelled' &&
         r.status !== 'expired' &&
-        // Work started before the entry was lowered or put on hold goes further than it may now.
-        grantLevelRank(effectiveBotRequestLevel(r)) <= ceiling,
+        // Work started before its entry or its project was lowered goes further than it may now.
+        this.workLevels.isWithin(bot, r),
     )
     if (existing) {
       existing.source = {
@@ -16182,6 +16214,7 @@ export class BotManager {
     const resumeText = options.waitingBackground ? RESUME_BACKGROUND_PROMPT : RESUME_PROMPT
     const from = resumeFrom(bot, options.waitingBackground ? 'background' : 'cut')
     try {
+      await this.workLevels.capResumed(bot, request)
       if (request.targetHostId === null) {
         await this.deps.sessions.sendMessage(
           request.sessionId,
@@ -18309,7 +18342,7 @@ export class BotManager {
         continue
       }
       if (next.workspace) {
-        this.capToWebhook(next)
+        this.workLevels.capToEntry(next)
         await this.launchRequest(bot, next)
         continue
       }

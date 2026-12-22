@@ -1648,10 +1648,11 @@ export class AgentHost {
     })
     this.routineTools = new RoutineTools({
       list: () => this.routines.list(),
-      create: (draft) => this.routines.create(draft),
-      update: (routineId, changes) => this.routines.update(routineId, changes),
+      create: (draft, by) => this.routines.create(draft, by),
+      update: (routineId, changes, by) => this.routines.update(routineId, changes, by),
       delete: (routineId) => this.routines.delete(routineId),
-      runNow: (routineId) => this.routines.runNow(routineId),
+      runNow: (routineId, by) => this.routines.runNow(routineId, by),
+      cameThroughChannel: (sessionId) => this.sessions.cameThroughChannel(sessionId),
       agents: () => this.agents.statuses(),
       agentOptions: (agentId) => this.toolAgentOptions(agentId),
       hasRawOptions: (agentId) => this.agentOptions.withConfig(agentId) !== null,
@@ -2842,8 +2843,7 @@ export class AgentHost {
         agentLabel: (agentId) => this.agents.name(agentId),
         agents: () => this.agents.statuses(),
         planLimits: (agentId) => agentLimitWindows(this.agents.cachedUsageLimits(agentId)),
-        cameThroughChannel: (sessionId) =>
-          this.sessions.cameThroughChannel(sessionId, (id) => this.sessionStart(id)),
+        cameThroughChannel: (sessionId) => this.sessions.cameThroughChannel(sessionId),
         defaultAgent: () => this.settings.defaultAgent,
         roles: () => this.roles.list(),
         role: (ref) => this.roles.get(ref),
@@ -3229,6 +3229,7 @@ export class AgentHost {
       appVersion: options.appVersion,
       userDataPath: options.userDataPath,
       agents: this.agents,
+      sessionStart: (sessionId) => this.sessionStart(sessionId),
       importDiscovery: this.importDiscovery,
       computerUseEnabled: () => this.settings.computerUse.enabled,
       agentProviders: this.agentProviders,
@@ -3744,6 +3745,7 @@ export class AgentHost {
         this.bots?.mainSessionScope(botId, agentId, sessionId) ?? null,
       botChatLevel: (botId, sessionId) => this.bots?.chatLevel(botId, sessionId) ?? null,
       botChatCeiling: (botId, sessionId) => this.bots?.chatCeiling(botId, sessionId) ?? 'full',
+      botWorkCeiling: (sessionId) => this.bots?.workCeiling(sessionId) ?? null,
       botChatName: (botId, sessionId) => this.bots?.chatName(botId, sessionId) ?? null,
       botChatAutoTitleEligible: (sessionId, botId) =>
         this.bots?.canAutoTitleChatSession(sessionId, botId) ?? false,
@@ -4158,6 +4160,8 @@ export class AgentHost {
         chatSessionState: (sessionId, botId) => this.sessions.botChatState(sessionId, botId),
         restoreBotChat: (sessionId) => this.sessions.restoreBotChat(sessionId),
         setBotChatLevel: (sessionId, level) => this.sessions.setBotChatLevel(sessionId, level),
+        capBotChat: (sessionId) => this.sessions.capBotChat(sessionId),
+        lowerBotWork: (sessionId, level) => this.sessions.lowerBotWork(sessionId, level),
         sessionTitle: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.summary(sessionId).title : null,
         renameSession: (sessionId, title) => this.sessions.rename(sessionId, title),
@@ -4249,6 +4253,7 @@ export class AgentHost {
         },
         botChatTurns: (botId) => this.sessions.botChatTurns(botId),
         detachSession: (sessionId) => this.sessions.detachSession(sessionId),
+        cameThroughChannel: (sessionId) => this.sessions.cameThroughChannel(sessionId),
         copyBotWorkSession: (sessionId) => this.sessions.copyBotWorkSession(sessionId),
         addBotWorkRequestEntry: (mainSessionId, entry) =>
           this.sessions.addBotWorkRequestEntry(mainSessionId, entry),
@@ -4808,6 +4813,7 @@ export class AgentHost {
         agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
         projectOf: (sessionId) => this.sessions.sessionProject(sessionId),
         fromOutside: (sessionId) => this.sessions.turnOrigin(sessionId) === 'outside',
+        cameThroughChannel: (sessionId) => this.sessions.cameThroughChannel(sessionId),
         optionsOf: (sessionId, agentId) => this.sessions.workflowOptions(sessionId, agentId),
         tell: (sessionId, text) => this.sessions.sendCardAnswer(sessionId, text),
       },
@@ -8261,10 +8267,10 @@ export class AgentHost {
     const start = this.bots.sessionStart(sessionId)
     const step = this.sessions.sessionTask(sessionId)
     if (!step) return start
-    const starter = this.tasks.startedFrom(step.taskId)
+    const task = this.tasks.startOf(step.taskId)
     // A step whose task is gone no longer tells which session started it.
-    if (starter === undefined) return { ...start, channel: true }
-    return starter === null ? start : { ...start, from: [...start.from, starter] }
+    if (!task) return { ...start, channel: true }
+    return { channel: start.channel || task.channel, from: [...start.from, ...task.from] }
   }
 
   /** `bot-channel-secret-result`: main's or the daemon's answer to a credentials change. */

@@ -73,8 +73,9 @@ async function setupSuggestions() {
   let seq = 0
   const changed: WorkflowSuggestion[] = []
   const startedCalls: TaskStart[] = []
-  const startedFrom: { sessionId: string; outside: boolean }[] = []
+  const startedFrom: { sessionId: string; outside: boolean; channel: boolean }[] = []
   const outsideTurns = new Set<string>()
+  const channelSessions = new Set<string>()
 
   const suggestions = new WorkflowSuggestions({
     file: {
@@ -111,6 +112,7 @@ async function setupSuggestions() {
       agentOf: (sessionId) => (sessionId.startsWith('s-') ? 'claude-code' : null),
       projectOf: () => '/repo',
       fromOutside: (sessionId) => outsideTurns.has(sessionId),
+      cameThroughChannel: (sessionId) => channelSessions.has(sessionId),
       tell: async () => {},
     },
     isRepo: async () => true,
@@ -154,6 +156,7 @@ async function setupSuggestions() {
     startedCalls,
     startedFrom,
     outsideTurns,
+    channelSessions,
     getSavedFile: () => savedFile,
   }
 }
@@ -1014,12 +1017,37 @@ steps:
       ).done
       return ctx.startedFrom.at(-1)
     }
-    expect(await start(false, true)).toEqual({ sessionId: 's-1', outside: true })
-    expect(await start(true, false)).toEqual({ sessionId: 's-1', outside: true })
-    expect(await start(false, false)).toEqual({ sessionId: 's-1', outside: false })
+    expect(await start(false, true)).toMatchObject({ sessionId: 's-1', outside: true })
+    expect(await start(true, false)).toMatchObject({ sessionId: 's-1', outside: true })
+    expect(await start(false, false)).toMatchObject({ sessionId: 's-1', outside: false })
     const saved = parseSuggestionsFile(JSON.parse(JSON.stringify(ctx.getSavedFile())))
     if (typeof saved === 'string') throw new Error(saved)
     const marks = Object.values(saved.suggestions).map((item) => item.outside)
     expect(marks.sort()).toEqual([false, true, true])
+  })
+
+  it('starts a task with whether its session had come through a channel', async () => {
+    const ctx = await setupSuggestions()
+    const start = async (then: boolean, now: boolean) => {
+      if (then) ctx.channelSessions.add('s-1')
+      const draft = await ctx.suggestions.draft('s-1', FLOW_V1)
+      if (!('draftId' in draft)) throw new Error('Draft should parse')
+      const card = await ctx.suggestions.suggest('s-1', {
+        workflowId: draft.draftId,
+        task: 'Refactor auth',
+        title: 'Auth',
+        pace: 'balanced',
+        paceReason: null,
+      })
+      ctx.channelSessions.clear()
+      if (now) ctx.channelSessions.add('s-1')
+      const started = await ctx.suggestions.start(card.id, {})
+      await started.done
+      ctx.channelSessions.clear()
+      return ctx.startedFrom.at(-1)?.channel
+    }
+    expect(await start(true, false)).toBe(true)
+    expect(await start(false, true)).toBe(true)
+    expect(await start(false, false)).toBe(false)
   })
 })

@@ -2163,6 +2163,8 @@ export interface BotRequest {
   parentRequestId?: string
   /** True when this work was dispatched to fulfill a handoff. */
   handedOff?: true
+  /** The session that asked for it came through a channel then, which nothing may tell later. */
+  fromChannel?: true
   /** The hand-off's chain when this work serves one: Bots already on it cannot be handed it. */
   handoffChain?: string[]
   /** Set when the handed work began with the user's own Routine rather than in person. */

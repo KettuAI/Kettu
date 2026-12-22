@@ -1475,6 +1475,7 @@ function parseRequest(raw: unknown): BotRequest | null {
       ? { parentRequestId: o.parentRequestId }
       : {}),
     ...(o.handedOff === true ? { handedOff: true as const } : {}),
+    ...(o.fromChannel === true ? { fromChannel: true as const } : {}),
     ...(Array.isArray(o.handoffChain) && o.handoffChain.length > 0
       ? { handoffChain: parseChain(o.handoffChain, null, o.botId) }
       : {}),

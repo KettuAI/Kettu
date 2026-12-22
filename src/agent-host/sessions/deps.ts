@@ -67,6 +67,7 @@ import type { PromptPrefixStore } from '../prompt-prefix-store'
 import type { ModelRequestsReader } from '../model-requests/reader'
 import type { IdleRelease } from '../idle-release'
 import type { RoutineSessionHooksRef } from '../routines/hooks'
+import type { SessionStart } from '../turn-origin'
 import type { TaskSessionHooksRef } from '../workflow/engine'
 import type { StepPathsGit } from '../workflow/step-paths'
 import type { PluginAttachment, PluginDenial, RequestFacts } from '../plugin-runtime/hooks'
@@ -435,6 +436,8 @@ export interface SessionManagerDeps {
   /** Kettu application data directory, blocked from Bot extra-folder and subdirectory sessions. */
   userDataPath?: string
   agents: AgentManager
+  /** What the Bots and the workflow tasks know of where a session was started. */
+  sessionStart?: (sessionId: string) => SessionStart
   projects: Projects
   scratch: ScratchFolders
   /** Makes and prepares sessions' worktrees; without it no session gets one. */
@@ -592,6 +595,8 @@ export interface SessionManagerDeps {
   botChatLevel?(botId: string, sessionId: string): BotGrantLevel | null
   /** 返回 Bot 对话的入口权限上限，用于群聊对话原生模式切换的安全校验。 */
   botChatCeiling?(botId: string, sessionId: string): BotGrantLevel
+  /** How far a Bot's local work from a channel may go now; null for the user's own and webhooks'. */
+  botWorkCeiling?(sessionId: string): BotGrantLevel | null
   /** The name the chat strip gives one of a Bot's chats; null for a work session. */
   botChatName?(
     botId: string,
