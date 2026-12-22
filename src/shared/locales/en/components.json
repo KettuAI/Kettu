@@ -12,5 +12,37 @@
     "window-actions": "Title bar button",
     "panel-launcher": "Side panel list row",
     "panel-tab": "Side panel tab"
+  },
+  "choose": {
+    "title": "Components",
+    "description": "Parts of the interface this theme draws itself. Use one on its own and keep the rest of your look.",
+    "mixTitle": "Components",
+    "mixDescription": "Choose who draws each part of the interface.",
+    "follow": "Follow theme",
+    "followAll": "Follow the theme for all",
+    "use": "Use",
+    "inUse": "In use",
+    "stop": "Stop using",
+    "trust": "Also draws approvals and sign-in",
+    "packHint": "Brings components only. Your colors stay.",
+    "problem": "Kettu draws this part itself: {{reason}} ({{file}}:{{line}})",
+    "reasons": {
+      "syntax": "“{{detail}}” does not read",
+      "unknown-tag": "<{{detail}}> is not an element a template can use",
+      "unknown-attribute": "“{{detail}}” is not an attribute a template can use",
+      "event-handler": "“{{detail}}” is script, which a template cannot hold",
+      "unclosed": "<{{detail}}> is not closed",
+      "stray-close": "</{{detail}}> closes nothing",
+      "expression": "“{{detail}}” is not an expression",
+      "too-deep": "it is nested too deep",
+      "unknown-format": "there is no format “{{detail}}”",
+      "unknown-field": "there is no field “{{detail}}”",
+      "unknown-part": "there is no part “{{detail}}”",
+      "unknown-action": "there is no action “{{detail}}”",
+      "image": "“{{detail}}” is not an image of the package",
+      "css": "its style does not read"
+    },
+    "count_one": "{{count}} component",
+    "count_other": "{{count}} components"
   }
 }

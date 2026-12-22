@@ -12,5 +12,36 @@
     "window-actions": "顶栏按钮",
     "panel-launcher": "侧边面板列表行",
     "panel-tab": "侧边面板标签"
+  },
+  "choose": {
+    "title": "组件",
+    "description": "这个主题自己画的界面部分。可以只用其中一块，其余保持你现在的样子。",
+    "mixTitle": "组件",
+    "mixDescription": "界面的每一块由谁来画，可以分开选。",
+    "follow": "跟随主题",
+    "followAll": "全部跟随主题",
+    "use": "使用",
+    "inUse": "使用中",
+    "stop": "停用",
+    "trust": "也会画审批和登录",
+    "packHint": "只带组件，不改你的配色。",
+    "problem": "这一块仍由 Kettu 来画：{{reason}}（{{file}}:{{line}}）",
+    "reasons": {
+      "syntax": "“{{detail}}”无法识别",
+      "unknown-tag": "模板里不能用 <{{detail}}>",
+      "unknown-attribute": "模板里不能用属性“{{detail}}”",
+      "event-handler": "“{{detail}}”是脚本，模板里不能写",
+      "unclosed": "<{{detail}}> 没有闭合",
+      "stray-close": "</{{detail}}> 没有对应的开头",
+      "expression": "“{{detail}}”不是有效的表达式",
+      "too-deep": "嵌套太深",
+      "unknown-format": "没有“{{detail}}”这种格式",
+      "unknown-field": "没有“{{detail}}”这个字段",
+      "unknown-part": "没有“{{detail}}”这个部件",
+      "unknown-action": "没有“{{detail}}”这个动作",
+      "image": "包里没有“{{detail}}”这张图片",
+      "css": "样式无法识别"
+    },
+    "count_other": "{{count}} 个组件"
   }
 }

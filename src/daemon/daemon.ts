@@ -62,6 +62,7 @@ import {
   orderedEnabledOwnRelays,
   type OwnRelayConfig,
 } from '@shared/settings'
+import { themeChoice } from '@shared/theme-mix'
 import { BUILTIN_THEME_ID } from '@shared/themes'
 import { addOwnRelay, removeOwnRelay, updateOwnRelay, useOwnRelay } from '../main/own-relay'
 import { OwnRelayAccessKeysStore } from '../main/remote-identity'
@@ -1266,8 +1267,10 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
               themes: themesRef,
               chosenId: () => settings.get().appearance.colorTheme,
               selectTheme: (id) => {
-                settings.update({ appearance: { colorTheme: id } })
-                themesRef?.choose(id)
+                const { colorTheme, themeComponents } = settings.get().appearance
+                const installed = themesRef?.state().installed ?? []
+                settings.update({ appearance: themeChoice(id, installed, themeComponents) })
+                if (settings.get().appearance.colorTheme !== colorTheme) themesRef?.choose(id)
               },
             })
           : Promise.resolve({ error: 'The daemon themes store is still starting.' }),
