@@ -28,6 +28,7 @@ import { useViewStore, type HistoryPlace } from '@renderer/stores/view'
 import { PlaceIcon, PlaceTitle } from './place'
 import { placeAgo, usePlaceTitle } from './place-title'
 import { TITLE_BUTTON } from './title-button'
+import { useWindowAction } from './window-actions'
 
 // How long Back or Forward is held before it lists its places, as a browser's does.
 const HOLD_MS = 450
@@ -57,6 +58,7 @@ function HistoryButton({ direction }: { direction: Direction }) {
   const held = useRef(false)
   const label = direction === 'back' ? t('topBar.back') : t('topBar.forward')
   const glyph = direction === 'back' ? ArrowLeft01Icon : ArrowRight01Icon
+  const draw = useWindowAction()
   const release = () => clearTimeout(hold.current)
   useEffect(() => () => clearTimeout(hold.current), [])
   return (
@@ -74,33 +76,37 @@ function HistoryButton({ direction }: { direction: Direction }) {
             <DropdownMenuTrigger
               id={id}
               render={
-                <button
-                  type="button"
-                  aria-label={label}
-                  disabled={!enabled}
-                  data-history={direction}
-                  className={TITLE_BUTTON}
-                  onPointerDown={(event) => {
-                    held.current = menu
-                    if (event.button !== 0 || menu) return
-                    hold.current = setTimeout(() => {
-                      held.current = true
+                draw(
+                  <button
+                    type="button"
+                    aria-label={label}
+                    disabled={!enabled}
+                    data-history={direction}
+                    className={TITLE_BUTTON}
+                    onPointerDown={(event) => {
+                      held.current = menu
+                      if (event.button !== 0 || menu) return
+                      hold.current = setTimeout(() => {
+                        held.current = true
+                        setMenu(true)
+                      }, HOLD_MS)
+                    }}
+                    onPointerUp={release}
+                    onPointerLeave={release}
+                    onClick={() => {
+                      if (held.current) held.current = false
+                      else if (direction === 'back') back()
+                      else forward()
+                    }}
+                    onContextMenu={(event) => {
+                      event.preventDefault()
+                      release()
                       setMenu(true)
-                    }, HOLD_MS)
-                  }}
-                  onPointerUp={release}
-                  onPointerLeave={release}
-                  onClick={() => {
-                    if (held.current) held.current = false
-                    else if (direction === 'back') back()
-                    else forward()
-                  }}
-                  onContextMenu={(event) => {
-                    event.preventDefault()
-                    release()
-                    setMenu(true)
-                  }}
-                />
+                    }}
+                  />,
+                  { id: direction, place: 'left', label, disabled: !enabled },
+                  (size = 19) => <Icon icon={glyph} size={size} stroke={1.6} />,
+                ).button
               }
             />
           }

@@ -13,6 +13,7 @@ import {
   type SidebarPage,
   type SidebarStyle,
 } from '@shared/settings'
+import { arrange, type ThemeComponentLayout } from '@shared/theme-components/layout'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -53,6 +54,24 @@ export function pageRow(page: SidebarPage): string {
 /** Whether the order and hidden pages are as they first come. */
 export function isDefaultPages(order: readonly SidebarPage[], hidden: readonly SidebarPage[]) {
   return hidden.length === 0 && order.every((page, i) => page === SIDEBAR_PAGES[i])
+}
+
+/** The pages as the theme first arranges them: an order or a choice the user made wins. */
+export function arrangePages(
+  order: SidebarPage[],
+  hidden: SidebarPage[],
+  layout: ThemeComponentLayout | undefined,
+): { order: SidebarPage[]; hidden: SidebarPage[] } {
+  if (!layout) return { order, hidden }
+  return {
+    order: isDefaultPages(order, [])
+      ? [...arrange(order, (page) => page, { order: layout.order })]
+      : order,
+    hidden:
+      hidden.length === 0 && layout.hide
+        ? order.filter((page) => layout.hide!.includes(page))
+        : hidden,
+  }
 }
 
 function update(patch: SettingsPatch): void {

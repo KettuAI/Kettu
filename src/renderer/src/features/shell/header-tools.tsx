@@ -67,6 +67,7 @@ import {
   subscribeTopBarOuterMetrics,
   type TopBarOuterMetrics,
 } from './top-bar-layout'
+import { useWindowAction } from './window-actions'
 
 function useShownVisiblePane(panel: string, projectPath: string | null): SidePane | undefined {
   const sessionId = panelSession(panel)
@@ -148,8 +149,15 @@ export function HeaderTools({
         />
       )}
       {buttons.map((tool) => (
-        <BarButton key={tool.id} label={tool.label} pressed={tool.open} onClick={tool.onSelect}>
-          <PaneIcon icon={tool.icon} size={16} />
+        <BarButton
+          key={tool.id}
+          id={tool.id}
+          label={tool.label}
+          icon={tool.icon}
+          mark={tool.dot}
+          pressed={tool.open}
+          onClick={tool.onSelect}
+        >
           {tool.dot && <span aria-hidden className={dotClass(tool.dot)} />}
         </BarButton>
       ))}
@@ -300,44 +308,56 @@ export function ClosePaneButton() {
   if (!pane?.split) return null
   return (
     <BarButton
+      id="close"
       label={t('headerTools.closePane')}
+      icon={Cancel01Icon}
       onClick={() => closeSplitPane(pane.paneId, pane.focused)}
-    >
-      <PaneIcon icon={Cancel01Icon} size={16} />
-    </BarButton>
+    />
   )
 }
 
 /** 顶栏 28px 图标按钮，悬停展示提示。 */
 function BarButton({
+  id,
   label,
+  icon,
+  mark,
   shortcut,
   notices,
   pressed,
   onClick,
   children,
 }: {
+  id: string
   label: string
+  icon: IconSvgElement
+  mark?: 'news' | 'needs'
   shortcut?: string
   notices?: readonly string[]
   pressed?: boolean
   onClick: () => void
-  children: ReactNode
+  children?: ReactNode
 }) {
+  const draw = useWindowAction()
   const hasNotices = !!notices && notices.length > 0
   return (
     <Tooltip>
       <TooltipTrigger
         render={
-          <button
-            type="button"
-            aria-label={label}
-            aria-pressed={pressed}
-            onClick={onClick}
-            className="kp-tool"
-          />
+          draw(
+            <button
+              type="button"
+              aria-label={label}
+              aria-pressed={pressed}
+              onClick={onClick}
+              className="kp-tool"
+            />,
+            { id, place: 'page', label, pressed, mark },
+            (size = 16) => <PaneIcon icon={icon} size={size} />,
+          ).button
         }
       >
+        <PaneIcon icon={icon} size={16} />
         {children}
       </TooltipTrigger>
       <TooltipContent className={cn(hasNotices && 'flex-col items-start gap-0.5')}>
@@ -406,7 +426,10 @@ export function SidePanelButton({
   if (pageNews || deviceNews) notices.push(t('shell:surfaces.news'))
   return (
     <BarButton
+      id="panel"
       label={t('common:pane.open')}
+      icon={SidebarRightIcon}
+      mark={mark}
       shortcut={sidePanelShortcut}
       notices={notices}
       onClick={() => {
@@ -414,7 +437,6 @@ export function SidePanelButton({
         if (reopenSidePanel(panel, projectPath)) requestSurfaceListFocus(panel)
       }}
     >
-      <PaneIcon icon={SidebarRightIcon} size={16} />
       {mark && <span aria-hidden className={dotClass(mark)} />}
     </BarButton>
   )
@@ -444,6 +466,14 @@ export function SessionMoreMenu({
 }) {
   const { t } = useTranslation('sidebar')
   const [deleting, setDeleting] = useState(false)
+  const draw = useWindowAction()
+  const button = (
+    <button
+      type="button"
+      aria-label={t('row.more')}
+      className={trigger === 'title' ? 'ks-title-more' : 'kp-tool'}
+    />
+  )
   return (
     <>
       <DropdownMenu onOpenChangeComplete={menu?.onOpenChangeComplete}>
@@ -452,11 +482,13 @@ export function SessionMoreMenu({
             render={
               <DropdownMenuTrigger
                 render={
-                  <button
-                    type="button"
-                    aria-label={t('row.more')}
-                    className={trigger === 'title' ? 'ks-title-more' : 'kp-tool'}
-                  />
+                  trigger === 'title'
+                    ? button
+                    : draw(
+                        button,
+                        { id: 'session', place: 'page', label: t('row.more') },
+                        (size = 16) => <PaneIcon icon={MoreHorizontalIcon} size={size} />,
+                      ).button
                 }
               />
             }

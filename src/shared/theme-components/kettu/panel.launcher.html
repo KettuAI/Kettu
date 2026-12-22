@@ -1,0 +1,6 @@
+<k-part name="icon" class="icon" size="16" />
+<span class="name">{label}</span>
+<span class="why" k-if="off">{off}</span>
+<span class="live" k-if="live && !off">{live}</span>
+<span class="open" k-if="open && !off">{open}</span>
+<kbd k-if="key && !open && !off">{key}</kbd>
