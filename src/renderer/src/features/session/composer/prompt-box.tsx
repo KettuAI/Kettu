@@ -55,6 +55,7 @@ import '@renderer/features/swarm/swarm.css'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { isWeb, menuCollisionPadding } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
+import { useWheelHighlight } from '@renderer/lib/use-wheel-highlight'
 import { cn } from '@renderer/lib/utils'
 import { PLUGIN_REF_LIMITS } from '@shared/plugin-refs'
 import type { BotView } from '@shared/bots'
@@ -1424,6 +1425,7 @@ export const PromptBox = memo(function PromptBox({
     if (highlightTarget !== null) setHighlightTarget(null)
     if (index !== active) setHighlight({ list: listKey, index })
   }
+  const wheelHighlight = useWheelHighlight(highlightRow)
   const dismiss = () => {
     if (slash && (slashOpen || slashNote)) setSlashDismissed(slash.start)
     if (mentionOpen && mention) {
@@ -1881,6 +1883,7 @@ export const PromptBox = memo(function PromptBox({
                   )
                 )}
                 <div
+                  {...wheelHighlight}
                   role="listbox"
                   id={listId}
                   aria-labelledby={

@@ -94,6 +94,7 @@ export function TreeLine({
       type="button"
       tabIndex={-1}
       data-git-row=""
+      data-git-line=""
       className={cn(frame, 'text-placeholder')}
       onClick={onClick}
     >
@@ -389,7 +390,12 @@ export function CommitRow({
                   type="button"
                   tabIndex={-1}
                   data-git-row=""
-                  className={cn(ROW, TREE_GRID, pane ? 'items-start py-1.25' : 'min-h-7')}
+                  data-git-line=""
+                  className={cn(
+                    ROW,
+                    TREE_GRID,
+                    pane ? 'items-start py-1.25 focus:bg-hover' : 'min-h-7',
+                  )}
                   aria-expanded={open}
                   onClick={toggle}
                   onKeyDown={(event) => {

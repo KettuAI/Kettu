@@ -53,6 +53,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { Glyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectFolderMark } from '@renderer/features/shell/project-icon'
+import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { useHostHas } from '@renderer/lib/host-features'
 import { onHost } from '@renderer/lib/host-paths'
@@ -77,6 +78,12 @@ type Read =
   | { folder: string; completion: PathCompletion }
   | { folder: string; drives: string[] }
   | { folder: string; error: string }
+
+const FOLDERS_GLIDE: GlideFillOptions = {
+  resolve: (target) => target.closest('[role="option"]'),
+  // The chosen folder has the list's other highlight.
+  ownsFill: (row) => row.matches('[aria-selected="true"]'),
+}
 
 // The widths of the placeholder rows while a folder is read.
 const SKELETON_WIDTHS = ['w-2/5', 'w-3/5', 'w-1/3', 'w-2/3', 'w-1/2', 'w-2/5', 'w-7/12']
@@ -194,6 +201,11 @@ function Browser({
   const pendingScrollPath = useRef<string | null>(null)
   const trail = useRef<HTMLElement>(null)
   const newFolderInput = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (!list.current || !supportsFineHover()) return
+    return attachGlideFill(list.current, FOLDERS_GLIDE)
+  }, [list])
 
   useEffect(() => {
     if (!open || hostOffline) return
@@ -552,7 +564,7 @@ function Browser({
         aria-busy={!current || opening}
         onKeyDown={onKeyDown}
         className={cn(
-          'relative h-68 overflow-y-auto overscroll-contain rounded-xl bg-(--tray) p-1 shadow-sunk outline-none [--tray:var(--bg-subtle)] focus-ring dark:[--tray:var(--bg-app)]',
+          'relative isolate h-68 overflow-y-auto overscroll-contain rounded-xl bg-(--tray) p-1 shadow-sunk outline-none [--glide-fill-bg:var(--bg-hover)] [--tray:var(--bg-subtle)] focus-ring dark:[--tray:var(--bg-app)]',
           opening && 'pointer-events-none opacity-60',
         )}
       >
@@ -883,7 +895,7 @@ function FolderRow({
       data-highlighted={selected ? '' : undefined}
       onClick={onSelect}
       onDoubleClick={onEnter}
-      className="group/row relative flex h-9 cursor-default items-center gap-2.5 rounded-lg px-2.5 text-ui select-none not-data-highlighted:hover:bg-hover"
+      className="group/row relative flex h-9 cursor-default items-center gap-2.5 rounded-lg px-2.5 text-ui select-none"
     >
       <span
         className={cn(

@@ -63,6 +63,7 @@ import {
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
 import { UnsavedDot } from '@renderer/components/unsaved-prompt'
+import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
 import { errorCode, errorMessage, hostAt } from '@renderer/lib/host'
 import { hostPlatform, isMod, isWeb } from '@renderer/lib/platform'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
@@ -75,6 +76,25 @@ import {
   useUnsavedGuard,
 } from '@renderer/stores/unsaved-guard'
 import { useWebHostStore } from '@renderer/stores/web-host'
+
+const ROOTS_GLIDE: GlideFillOptions = {
+  // Only gaps and padding lie between the folders, so the fill waits there.
+  resolve: (target) => target.closest('button') ?? undefined,
+  ownsFill: (row) => row.matches('[aria-current]'),
+}
+
+const ENTRIES_GLIDE: GlideFillOptions = {
+  resolve: (target) => target.closest('[data-host-entry]'),
+  ownsFill: (row) => row.matches('[data-active]'),
+}
+
+function attachRootsGlide(el: HTMLElement | null): (() => void) | undefined {
+  return el && supportsFineHover() ? attachGlideFill(el, ROOTS_GLIDE) : undefined
+}
+
+function attachEntriesGlide(el: HTMLDivElement | null): (() => void) | undefined {
+  return el && supportsFineHover() ? attachGlideFill(el, ENTRIES_GLIDE) : undefined
+}
 
 function joinHostPath(dir: string, name: string, sep: '/' | '\\'): string {
   if (!dir) return name
@@ -837,8 +857,9 @@ export function HostFileBrowserDialog({
           <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden md:grid-cols-[170px_minmax(0,1fr)_minmax(0,1.15fr)]">
             {/* Quick Roots */}
             <nav
+              ref={attachRootsGlide}
               aria-label={t('hostBrowser.roots')}
-              className="flex flex-row gap-1 overflow-x-auto rounded-lg border border-border p-1.5 md:flex-col md:overflow-y-auto"
+              className="relative isolate flex flex-row gap-1 overflow-x-auto rounded-lg border border-border p-1.5 md:flex-col md:overflow-y-auto [--glide-fill-bg:var(--bg-hover)]"
             >
               {roots.map((root) => {
                 const active = currentPath === root.path
@@ -847,10 +868,11 @@ export function HostFileBrowserDialog({
                     key={root.path}
                     type="button"
                     title={root.path}
+                    aria-current={active || undefined}
                     className={
                       active
                         ? 'flex shrink-0 items-center gap-2 rounded-md bg-muted px-2 py-1.5 text-left text-xs font-medium text-foreground'
-                        : 'flex shrink-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-tertiary transition-colors hover:bg-muted/60 hover:text-foreground'
+                        : 'flex shrink-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-tertiary transition-colors hover:text-foreground'
                     }
                     onClick={() => void loadDir(root.path, showHidden)}
                   >
@@ -878,7 +900,10 @@ export function HostFileBrowserDialog({
                   onChange={(event) => setFilter(event.target.value)}
                 />
               </div>
-              <div className="min-h-0 flex-1 overflow-y-auto">
+              <div
+                ref={attachEntriesGlide}
+                className="relative isolate min-h-0 flex-1 overflow-y-auto [--glide-fill-bg:var(--bg-hover)]"
+              >
                 {error && <p className="p-3 text-xs text-danger">{error}</p>}
                 {!error && loading && (
                   <p className="p-3 text-xs text-tertiary">{t('hostBrowser.loading')}</p>
@@ -895,10 +920,12 @@ export function HostFileBrowserDialog({
                       return (
                         <li
                           key={entry.path}
+                          data-host-entry=""
+                          data-active={isSelected || undefined}
                           className={
                             isSelected
                               ? 'group flex items-center gap-2 bg-muted/70 px-2.5 py-1.5 text-xs'
-                              : 'group flex items-center gap-2 px-2.5 py-1.5 text-xs transition-colors hover:bg-muted/40'
+                              : 'group flex items-center gap-2 px-2.5 py-1.5 text-xs'
                           }
                         >
                           <HugeiconsIcon

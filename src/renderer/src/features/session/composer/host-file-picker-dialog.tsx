@@ -29,6 +29,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { HostFsEntry, HostFsRoot } from '@shared/files'
 import type { Platform } from '@shared/platform'
+import { GlideHighlight } from '@renderer/components/glide-highlight'
 import { Button } from '@renderer/components/ui/button'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import {
@@ -61,6 +62,7 @@ import { errorCode, errorMessage, hostAt } from '@renderer/lib/host'
 import { useHostHas } from '@renderer/lib/host-features'
 import { onHost } from '@renderer/lib/host-paths'
 import { formatShortcut, hostPlatform, isMac, isMod, isWeb } from '@renderer/lib/platform'
+import { useWheelHighlight } from '@renderer/lib/use-wheel-highlight'
 import { cn } from '@renderer/lib/utils'
 import { HostScopeContext, hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
@@ -485,6 +487,11 @@ function Browser({
     )
   }
 
+  const wheelHighlight = useWheelHighlight((index) => {
+    const entry = filteredEntries[index]
+    if (entry) setActivePath(entry.path)
+  })
+
   const onListKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (isImeComposing(event)) return
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -735,6 +742,7 @@ function Browser({
         aria-activedescendant={activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
         aria-busy={loading}
         onKeyDown={onListKeyDown}
+        {...wheelHighlight}
         className="relative h-72 overflow-y-auto overscroll-contain rounded-xl bg-(--tray) p-1 shadow-sunk outline-none [--tray:var(--bg-subtle)] focus-ring dark:[--tray:var(--bg-app)]"
       >
         {hostOffline ? (
@@ -826,6 +834,7 @@ function Browser({
           </Empty>
         ) : (
           <>
+            <GlideHighlight className="bg-raised shadow-raised" />
             {filteredEntries.map((entry, i) => {
               const dir = isEntryDir(entry)
               const broken = isEntryBroken(entry)
@@ -855,8 +864,6 @@ function Browser({
                   }}
                   className={cn(
                     'group/row relative flex h-9 cursor-default items-center gap-2.5 rounded-lg px-2.5 text-ui select-none',
-                    highlighted && 'bg-raised shadow-raised',
-                    !highlighted && !disabledRow && 'hover:bg-hover',
                     checked && !highlighted && 'bg-selected/60',
                     disabledRow && 'opacity-50',
                   )}

@@ -994,6 +994,18 @@ const WORKTREE_ROWS_GLIDE: GlideFillOptions = {
   followFocus: true,
 }
 
+const WORKTREE_ACTIONS_GLIDE: GlideFillOptions = {
+  resolve: (target) =>
+    target.closest('[data-slot="worktree-action-open"], [data-slot="worktree-action-new"]') ??
+    undefined,
+  followFocus: true,
+}
+
+function attachWorktreeActionsGlide(el: HTMLDivElement | null): (() => void) | void {
+  if (!el || !supportsFineHover()) return
+  return attachGlideFill(el, WORKTREE_ACTIONS_GLIDE)
+}
+
 function attachWorktreeRepoListGlide(el: HTMLDivElement | null): (() => void) | void {
   if (!el || !supportsFineHover()) return
   return attachGlideFill(el, WORKTREE_REPO_LIST_GLIDE)
@@ -1257,7 +1269,11 @@ function LocalBranchPage({
             {rawFolder}
           </p>
         )}
-        <div data-slot="local-branch-worktree-actions" className="flex flex-col gap-0.5 pb-0.5">
+        <div
+          ref={attachWorktreeActionsGlide}
+          data-slot="local-branch-worktree-actions"
+          className="relative isolate flex flex-col gap-0.5 pb-0.5 [--glide-fill-bg:var(--bg-hover)]"
+        >
           <button
             type="button"
             autoFocus={Boolean(openTarget)}
@@ -1266,7 +1282,7 @@ function LocalBranchPage({
             onClick={() => {
               if (openTarget) onOpenWorktreeSession(openTarget.id, openTarget.projectPath)
             }}
-            className="flex h-8 w-full min-w-0 cursor-default items-center gap-2 rounded-lg px-2 text-left text-control text-primary outline-hidden select-none hover:bg-hover focus-visible:bg-hover disabled:pointer-events-none disabled:opacity-45"
+            className="flex h-8 w-full min-w-0 cursor-default items-center gap-2 rounded-lg px-2 text-left text-control text-primary outline-hidden select-none focus-visible:bg-hover disabled:pointer-events-none disabled:opacity-45"
           >
             <Glyph icon={LinkSquare02Icon} size={14} className="shrink-0 text-secondary" />
             <span className="shrink-0">{tg('switcher.openWorktreeSession')}</span>
@@ -1289,7 +1305,7 @@ function LocalBranchPage({
                 })
               }
             }}
-            className="flex h-8 w-full min-w-0 cursor-default items-center gap-2 rounded-lg px-2 text-left text-control text-primary outline-hidden select-none hover:bg-hover focus-visible:bg-hover disabled:pointer-events-none disabled:opacity-45"
+            className="flex h-8 w-full min-w-0 cursor-default items-center gap-2 rounded-lg px-2 text-left text-control text-primary outline-hidden select-none focus-visible:bg-hover disabled:pointer-events-none disabled:opacity-45"
           >
             <Glyph icon={Add01Icon} size={14} className="shrink-0 text-secondary" />
             <span className="min-w-0 truncate">{tg('switcher.newSessionInWorktree')}</span>
