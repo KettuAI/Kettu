@@ -13,7 +13,8 @@ import type { AgentConnection, McpServer, PromptResult, SessionTarget } from '..
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import { SessionManager, type SessionEvents, type SessionMcp } from '../sessions'
+import { SessionManager } from '../sessions'
+import type { SessionEvents, SessionMcp } from './deps'
 import { returnedFile, sessionsFile } from '../storage'
 
 const tempDirs: string[] = []

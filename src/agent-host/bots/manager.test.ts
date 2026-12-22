@@ -21,7 +21,8 @@ import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromChannel, FromSession, ToolEntry, UserContent } from '@shared/thread'
 import type { Routine, RoutineReportPolicy, RoutineRun } from '@shared/routines'
 import type { InstalledBotChannel } from '../plugins/service'
-import { SessionManager, type BotWorkPermissionSnapshot } from '../sessions'
+import { SessionManager } from '../sessions'
+import type { BotWorkPermissionSnapshot } from '../sessions/deps'
 import {
   BotManager,
   DELIVERY_CLEANUP_MAX_RETRIES,

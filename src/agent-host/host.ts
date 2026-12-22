@@ -527,7 +527,8 @@ import { ComputerDriver, probePermissions } from './computer/driver'
 import { ComputerToolsRouter } from './computer/remote-router'
 import { ComputerUse } from './computer/service'
 import { SessionFiles } from './session-files'
-import { SessionManager, type SessionMcp, type SessionTimings } from './sessions'
+import { SessionManager } from './sessions'
+import type { SessionMcp, SessionTimings } from './sessions/deps'
 import {
   canonicalizeConfigDir,
   primaryConfigDirFor,

@@ -306,11 +306,8 @@ import {
 } from '@shared/thread'
 import { startModeIn } from '../agent-options'
 import type { RenderedTurn } from '../carried-context'
-import type {
-  BotWorkActivitySnapshot,
-  BotWorkPermissionReason,
-  BotWorkPermissionSnapshot,
-} from '../sessions'
+import type { BotWorkActivitySnapshot } from '../sessions/thread-activity'
+import type { BotWorkPermissionReason, BotWorkPermissionSnapshot } from '../sessions/deps'
 import type { ToolDelivery } from '../session-tools'
 import { HostError, invalidParams, isHostError, notFound } from '../errors'
 import { checkWorktreeBase } from '../worktrees/names'

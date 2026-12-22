@@ -16,7 +16,10 @@ import {
   type ToolEntry,
   type UserContent,
 } from '@shared/thread'
-import { inspectThreadWorkActivity, type BotWorkActivitySnapshot } from '../sessions'
+import {
+  inspectThreadWorkActivity,
+  type BotWorkActivitySnapshot,
+} from '../sessions/thread-activity'
 import { BotManager, type BotManagerDeps, type BotSessionBridge } from './manager'
 
 function makeHostSettings(): HostSettings {
