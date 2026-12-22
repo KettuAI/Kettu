@@ -35,6 +35,7 @@ import {
   computeHarnessChips,
   countUnaddedSelectedProjects,
   filterDiscoveredSessions,
+  foldEarlierVersions,
   groupDiscoveredByProject,
   isSessionPickable,
   mergeDiscoveredSessions,
@@ -46,6 +47,7 @@ import {
   toggleRowSelection,
   type BatchImportItemState,
   type ImportScope,
+  type ImportSessionRow,
 } from './import-sessions-model'
 
 interface ScopeDiscoveryCache {
@@ -201,6 +203,8 @@ export function useImportSessions({
   } | null>(null)
   const [focusedKey, setFocusedKey] = useState<string | null>(null)
   const [selectedKeys, setSelectedKeys] = useState<ReadonlySet<string>>(() => new Set())
+  // Conversations whose earlier versions are shown, by `versionGroup`.
+  const [expandedVersions, setExpandedVersions] = useState<ReadonlySet<string>>(() => new Set())
   const [busyRowKey, setBusyRowKey] = useState<string | null>(null)
   const [registeringConfigDir, setRegisteringConfigDir] = useState(false)
   const [continuingAgent, setContinuingAgent] = useState(false)
@@ -251,6 +255,7 @@ export function useImportSessions({
     setServerSearchResult(null)
     setFocusedKey(null)
     setSelectedKeys(new Set())
+    setExpandedVersions(new Set())
     setBusyRowKey(null)
     setRegisteringConfigDir(false)
     setContinuingAgent(false)
@@ -584,7 +589,10 @@ export function useImportSessions({
     [rawSessions, scope, scopedProjectPath, trimmedQuery.length],
   )
 
-  const harnessSummary = useMemo(() => computeHarnessChips(scopedSessions), [scopedSessions])
+  const harnessSummary = useMemo(
+    () => computeHarnessChips(foldEarlierVersions(scopedSessions).map((row) => row.session)),
+    [scopedSessions],
+  )
 
   const visibleSessions = useMemo(
     () =>
@@ -609,9 +617,17 @@ export function useImportSessions({
   )
 
   // Flat visible list in exact displayed (grouped) order for Shift-click range & keyboard nav.
+  // Folded versions are not in it, so a range never picks what is not on screen.
   const orderedVisibleSessions = useMemo(
-    () => projectGroups.flatMap((group) => group.sessions),
-    [projectGroups],
+    () =>
+      projectGroups.flatMap((group) =>
+        group.rows.flatMap(({ session, earlier }) =>
+          session.versionGroup !== undefined && expandedVersions.has(session.versionGroup)
+            ? [session, ...earlier]
+            : [session],
+        ),
+      ),
+    [projectGroups, expandedVersions],
   )
 
   const focusedSession = useMemo(() => {
@@ -809,6 +825,36 @@ export function useImportSessions({
       if (target) setFocusedKey(target.dedupeKey)
     },
     [orderedVisibleSessions, effectiveFocusedKey],
+  )
+
+  const toggleVersions = useCallback(
+    ({ session, earlier }: ImportSessionRow, expand?: boolean) => {
+      const group = session.versionGroup
+      if (group === undefined || earlier.length === 0) return
+      const shown = expandedVersions.has(group)
+      if ((expand ?? !shown) === shown) return
+      setExpandedVersions((prev) => {
+        const next = new Set(prev)
+        if (shown) next.delete(group)
+        else next.add(group)
+        return next
+      })
+      if (shown && earlier.some((s) => s.dedupeKey === effectiveFocusedKey)) {
+        setFocusedKey(session.dedupeKey)
+      }
+    },
+    [expandedVersions, effectiveFocusedKey],
+  )
+
+  /** Shows or folds the earlier versions of the focused session's conversation. */
+  const expandFocused = useCallback(
+    (expand: boolean) => {
+      const row = projectGroups
+        .flatMap((group) => group.rows)
+        .find((r) => [r.session, ...r.earlier].some((s) => s.dedupeKey === effectiveFocusedKey))
+      if (row) toggleVersions(row, expand)
+    },
+    [projectGroups, effectiveFocusedKey, toggleVersions],
   )
 
   const toggleFocusedSelection = useCallback(() => {
@@ -1377,6 +1423,9 @@ export function useImportSessions({
     focusedSession,
     effectiveFocusedKey,
     selectedKeys,
+    expandedVersions,
+    toggleVersions,
+    expandFocused,
     selectedCount: selectedPickableSessions.length,
     unaddedSelectedProjectCount,
     busyRowKey,

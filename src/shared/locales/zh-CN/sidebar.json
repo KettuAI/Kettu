@@ -626,6 +626,8 @@
     "inKettu": "{{count}} 个已在 Kettu 里",
     "autoAddToSidebar": "导入时自动加入侧边栏",
     "groupCount_other": "{{count}} 条",
+    "earlierVersion": "较早的版本",
+    "earlierVersions_other": "{{count}} 个较早的版本",
     "sessionListLabel": "可导入会话列表",
     "previewLabel": "会话预览",
     "sourceCan_other": "{{count}} 个可以导入",

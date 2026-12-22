@@ -200,6 +200,13 @@ export interface DiscoveredImportSession {
   imported: boolean
   importedSessionId?: string | null
   importedProjectPath?: string | null
+  /**
+   * Shared by the sessions that are versions of one conversation, as rewinding or forking leaves
+   * them; absent for one without other versions, and from hosts that do not tell.
+   */
+  versionGroup?: string
+  /** True when the host has a newer version, even one this result left out. */
+  earlierVersion?: true
 }
 
 /** Aggregated project entry across discovered sessions, for project-grouped views and batch migration. */

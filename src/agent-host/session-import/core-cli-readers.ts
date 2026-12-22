@@ -35,6 +35,7 @@ import {
   tailLines,
   toIsoTimestamp,
 } from './bounded-io'
+import { groupClaudeTranscripts, type ClaudeTranscript } from './claude-versions'
 import { firstPromptText, takeNewestTurns, withOlderTurns, type NewestTurns } from './newest-turns'
 import type {
   DiskListResult,
@@ -173,6 +174,9 @@ function parseClaudeTurnLine(line: string): {
   cwd?: string
   title?: string
   model?: string
+  uuid?: string
+  /** On a compaction's line, the last message before it. */
+  logicalParentUuid?: string
 } | null {
   let rec: unknown
   try {
@@ -181,6 +185,7 @@ function parseClaudeTurnLine(line: string): {
     return null
   }
   if (!isRecord(rec) || rec.isSidechain === true) return null
+  const uuid = nonEmptyString(rec.uuid) ?? undefined
   const sessionId = nonEmptyString(rec.sessionId) ?? undefined
   const cwd = nonEmptyString(rec.cwd) ?? undefined
   const at = parseTimestampMs(rec.timestamp) ?? undefined
@@ -192,7 +197,7 @@ function parseClaudeTurnLine(line: string): {
   if (isClaudePromptRecord(rec)) {
     const msg = isRecord(rec.message) ? rec.message : null
     const text = extractBlockText(msg?.content).trim()
-    return { role: 'user', text, at, sessionId, cwd }
+    return { role: 'user', text, at, sessionId, cwd, uuid }
   }
   if (rec.type === 'assistant' && isRecord(rec.message)) {
     const text = extractBlockText(rec.message.content).trim()
@@ -203,9 +208,14 @@ function parseClaudeTurnLine(line: string): {
       at,
       sessionId,
       cwd,
+      uuid,
     }
   }
-  return { sessionId, cwd, at }
+  const logicalParentUuid =
+    rec.subtype === 'compact_boundary'
+      ? (nonEmptyString(rec.logicalParentUuid) ?? undefined)
+      : undefined
+  return { sessionId, cwd, at, uuid, logicalParentUuid }
 }
 
 async function listClaudeProjectFiles(configDir: string, platform: Platform): Promise<string[]> {
@@ -252,10 +262,13 @@ export const claudeDiskReader: DiskSessionReader = {
     const records = await mapLimit(
       files,
       FILE_CONCURRENCY,
-      async (file): Promise<DiskSessionRecord | null> => {
+      async (file): Promise<{ record: DiskSessionRecord; transcript: ClaudeTranscript } | null> => {
         const slice = await readBoundedHeadTail(file, DEFAULT_HEAD_BYTES, DEFAULT_TAIL_BYTES)
         if (!slice || slice.size === 0) return null
         const stem = p.basename(file, '.jsonl')
+        const headUuids: string[] = []
+        const tailUuids: string[] = []
+        let compactStart: ClaudeTranscript['compactStart'] = null
         let sessionId = stem
         let cwd: string | null = null
         let title: string | null = null
@@ -274,6 +287,16 @@ export const claudeDiskReader: DiskSessionReader = {
           if (parsed.title) title = parsed.title
           if (parsed.model && !model) model = parsed.model
           if (parsed.at !== undefined && createdAtMs === null) createdAtMs = parsed.at
+          if (parsed.uuid) {
+            headUuids.push(parsed.uuid)
+            if (parsed.logicalParentUuid && parsed.at !== undefined && headMessages === 0) {
+              compactStart ??= {
+                uuid: parsed.uuid,
+                parentUuid: parsed.logicalParentUuid,
+                at: parsed.at,
+              }
+            }
+          }
           if (parsed.role === 'user') {
             headMessages++
             if (!firstPrompt && parsed.text) firstPrompt = sanitizeSnippet(parsed.text)
@@ -289,6 +312,7 @@ export const claudeDiskReader: DiskSessionReader = {
             if (parsed.cwd && !cwd) cwd = parsed.cwd
             if (parsed.title) title = parsed.title
             if (parsed.model) model = parsed.model
+            if (parsed.uuid) tailUuids.push(parsed.uuid)
             if (parsed.at !== undefined) updatedAtMs = Math.max(updatedAtMs ?? 0, parsed.at)
             if (parsed.role === 'user' || parsed.role === 'assistant') tailMessages++
           }
@@ -326,7 +350,7 @@ export const claudeDiskReader: DiskSessionReader = {
             ? headMessages + tailMessages
             : null
 
-        return {
+        const record: DiskSessionRecord = {
           nativeSessionId: sessionId,
           title: sanitizeSnippet(title ?? firstPrompt, MAX_TITLE_CHARS),
           firstPrompt,
@@ -340,11 +364,27 @@ export const claudeDiskReader: DiskSessionReader = {
           preferredTier: 'native',
           sourceFile: file,
         }
+        const transcript: ClaudeTranscript = {
+          file,
+          size: slice.size,
+          mtimeMs: slice.mtimeMs,
+          createdAtMs: createdAtMs ?? slice.birthtimeMs,
+          updatedAtMs: finalUpdated,
+          headUuids,
+          tailUuids,
+          compactStart,
+        }
+        return { record, transcript }
       },
     )
 
+    const found = records.filter((item) => item !== null)
+    const groups = await groupClaudeTranscripts(found.map((item) => item.transcript))
     return {
-      sessions: records.filter((item): item is DiskSessionRecord => item !== null),
+      sessions: found.map(({ record, transcript }) => {
+        const versionGroup = groups.get(transcript.file)
+        return versionGroup === undefined ? record : { ...record, versionGroup }
+      }),
     }
   },
 
