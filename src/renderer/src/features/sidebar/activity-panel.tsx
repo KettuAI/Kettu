@@ -94,6 +94,7 @@ import {
   SidebarNotices,
   SidebarTabStopSync,
 } from './app-sidebar'
+import { CompletedSelectionBar } from './completed-pick'
 import { useFlatCollapsibleScope } from './flat-scope'
 import { ArchiveProjectDialog } from './archive-project'
 import { archiveProjectWithCheck, type ProjectArchiveWorkState } from './archive-project-actions'
@@ -1089,6 +1090,7 @@ export function ActivityPanel() {
       )}
 
       <div className="kettu-ab-panel__foot">
+        <CompletedSelectionBar />
         <SidebarNotices />
         <HostFootBar />
       </div>

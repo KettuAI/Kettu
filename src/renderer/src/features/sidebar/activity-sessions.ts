@@ -16,7 +16,13 @@ import {
   type BotRequest,
   type BotView,
 } from '@shared/bots'
+import {
+  activityVisibleOrder,
+  completedKey,
+  type ActivityOrderNode,
+} from '@shared/completed-selection'
 import { canArchiveSession } from '@shared/session-archive'
+import { resolveParentRowExpansion } from '@shared/sidebar-collapsed'
 import { getProjectOwnershipIndex, type ProjectOwnershipIndex } from '@shared/project-ownership'
 import type { TaskSummary } from '@shared/workflow'
 import { projectNameHints } from '@renderer/features/session/project-names'
@@ -1066,6 +1072,46 @@ export function collectArchivableCompletedTargets(
     taskIds,
     total: sessionIds.length + taskIds.length,
   }
+}
+
+/** The keys of the rows Completed's selection may pick: the ones Archive all takes, as listed. */
+export function completedPickOrder(items: readonly ActivityItem[]): string[] {
+  const { sessionIds, taskIds } = collectArchivableCompletedTargets(items)
+  const keys = new Set([
+    ...sessionIds.map((id) => completedKey('session', id)),
+    ...taskIds.map((id) => completedKey('task', id)),
+  ])
+  return items.map((item) => completedKey(item.kind, item.id)).filter((key) => keys.has(key))
+}
+
+/**
+ * The session rows of Activity's list as shown, with the sub-sessions of expanded ones. Rows that
+ * Completed's own selection picks, and Bot chats, stay out: a session row's menu never acts on
+ * them together with others.
+ */
+export function activityRangeOrder(
+  items: readonly ActivityItem[],
+  expandedParents: Readonly<Record<string, boolean>>,
+): string[] {
+  const picks = new Set(completedPickOrder(items))
+  const toNode = (node: SessionNode): ActivityOrderNode => {
+    const { expanded } = resolveParentRowExpansion({
+      hasChildren: node.children.length > 0,
+      userExpanded: expandedParents[node.summary.id],
+      childActive: node.children.some((child) => child.running || child.permissionCount > 0),
+      swarmActive: false,
+    })
+    return { id: node.summary.id, children: expanded ? node.children.map(toNode) : [] }
+  }
+  return activityVisibleOrder(
+    items.flatMap((item) =>
+      item.kind === 'session' &&
+      item.botRole !== 'main' &&
+      !picks.has(completedKey('session', item.id))
+        ? [toNode(item.node)]
+        : [],
+    ),
+  )
 }
 
 /** Counts activity items (sessions + workflow tasks) per bucket and overall. */

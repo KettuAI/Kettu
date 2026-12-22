@@ -79,6 +79,8 @@ import {
 } from '@renderer/features/split/sidebar-reorder'
 import { openSession, openTask, useViewStore } from '@renderer/stores/view'
 import { useDraftedSelector, useHasSessionDraft } from '@renderer/features/session/composer/drafts'
+import { CompletedPickBox } from './completed-pick'
+import { useCompletedPick, type CompletedPickKey } from './completed-pick-model'
 import { RemoteHostPill } from './host-pill'
 import { resolveRemoteHostPill } from './host-pill-model'
 import { RenameHints } from './rename-hints'
@@ -135,6 +137,7 @@ export const TaskRow = memo(function TaskRow({
   flat = false,
   sortGroupKey,
   pastLimit = false,
+  pickKey,
 }: {
   task: TaskSummary
   origin?: SessionNode
@@ -153,8 +156,11 @@ export const TaskRow = memo(function TaskRow({
   sortGroupKey?: string
   /** True when rendered past a collapsed group's 5-row limit (excluded from drag shifts). */
   pastLimit?: boolean
+  /** The row's key in Completed's selection, where a click checks it while selecting. */
+  pickKey?: CompletedPickKey
 }) {
   const { t } = useTranslation(['tasks', 'sidebar'])
+  const { selecting, checkable, checked, pick } = useCompletedPick(pickKey)
   const hostId = hostOfPath(task.projectPath)
   const otherHost = useOtherHost(hostId)
   const away = isAway(otherHost?.connection ?? null)
@@ -243,7 +249,7 @@ export const TaskRow = memo(function TaskRow({
       : null
   const tabStop = useIsSessionTabStop(task.id, !tabStopDisabled)
   // Archive is the second tool where the menu offers it, never on a computer that is away.
-  const archiveTool = task.status !== 'running' && task.archivedAt == null && !away
+  const archiveTool = task.status !== 'running' && task.archivedAt == null && !away && !selecting
 
   // 无项目文件夹缩进的顶层任务行（paddingLeft 仅 6px，如置顶分组与活动视图）左伸的折角箭头会被侧栏滚动盒裁切，
   // 与 SessionRow 保持一致，改为标题右侧的轻折叠标。
@@ -343,7 +349,7 @@ export const TaskRow = memo(function TaskRow({
       ref={reorderGroup ? drag.ref : undefined}
       type="button"
       className={cn(
-        'ui-as-side__item ui-as-chat-row__link',
+        'ui-as-side__item ui-as-chat-row__link data-multi-selected:bg-(--row-picked)!',
         context && 'kettu-activity-row__link',
         away && 'text-(--faint)!',
       )}
@@ -351,13 +357,17 @@ export const TaskRow = memo(function TaskRow({
       data-sidebar-row=""
       data-task-id={task.id}
       tabIndex={tabStop ? 0 : -1}
+      role={checkable ? 'checkbox' : undefined}
+      aria-checked={checkable ? checked : undefined}
+      data-multi-selected={checked ? '' : undefined}
       aria-current={current ? 'page' : undefined}
       aria-expanded={hasSteps ? expanded : undefined}
-      onClick={() => {
+      onClick={(event) => {
+        if (pick(event)) return
         openTask(task.id)
         onOpen?.(task)
       }}
-      onDoubleClick={rename.start}
+      onDoubleClick={selecting ? undefined : rename.start}
       onKeyDown={(event) => {
         if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
           event.preventDefault()
@@ -380,6 +390,7 @@ export const TaskRow = memo(function TaskRow({
       }}
       style={{ paddingLeft: base }}
     >
+      {selecting && <CompletedPickBox checkable={checkable} checked={checked} />}
       {context ? (
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-center gap-2">
@@ -452,7 +463,8 @@ export const TaskRow = memo(function TaskRow({
         className="ui-as-chat-row"
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || undefined}
-        data-has-tools={!rename.renaming ? (archiveTool ? '2' : '1') : undefined}
+        data-selecting={selecting ? '' : undefined}
+        data-has-tools={!rename.renaming && !selecting ? (archiveTool ? '2' : '1') : undefined}
         data-has-badges={hasBadges || inlineStepsToggle ? '' : undefined}
         data-badge-open={activeBadgeOpen ? '' : undefined}
       >
