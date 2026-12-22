@@ -2191,6 +2191,12 @@ export function registerIpcHandlers({
     if (browserViews.isReadOnly(page)) return null
     return browserViews.newTab(page)
   })
+  handle('browser:open-tab', 2, (_, id, url) => {
+    const page = sessionId(id)
+    const address = browserUrl(url)
+    if (browserViews.isReadOnly(page)) return null
+    return browserViews.newTab(page, address)
+  })
   handle('browser:restore-tab', 2, (_, id, url) => {
     const page = sessionId(id)
     const address = browserUrl(url)

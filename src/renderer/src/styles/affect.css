@@ -6404,6 +6404,7 @@ li[data-row-exit='dust'] > * {
 
 /* Unified Files workspace: full-width file tab bar above editable stage + review dock and right explorer rail. */
 .kp-files-ws {
+  --files-drawer-width: min(268px, 84%);
   position: relative;
   display: flex;
   flex: 1;
@@ -6438,6 +6439,23 @@ li[data-row-exit='dust'] > * {
   min-width: 0;
   min-height: 0;
 }
+.kp-files-ws__empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  container: kp-files-empty / inline-size;
+}
+/* Beside the drawer over a narrow workspace, the empty state takes the space left of it. */
+.kp-files-ws__empty[data-drawer] {
+  margin-right: var(--files-drawer-width);
+}
+@container kp-files-empty (inline-size < 160px) {
+  .kp-files-ws__empty[data-drawer] > .kp-empty {
+    display: none;
+  }
+}
 .kp-rail-resizer {
   position: relative;
   flex: none;
@@ -6469,7 +6487,7 @@ li[data-row-exit='dust'] > * {
   right: 0;
   bottom: 0;
   z-index: 20;
-  width: min(268px, 84%);
+  width: var(--files-drawer-width);
   border-left: var(--hairline) solid var(--border-default);
   box-shadow: var(--elevation-popover);
 }

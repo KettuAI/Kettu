@@ -877,8 +877,11 @@ export class BrowserViews {
     this.syncOverlay()
   }
 
-  /** A blank tab the user opened, at the end of the strip and selected. */
-  newTab(sessionId: string): string | null {
+  /** A tab the user opened, blank or at `url`, at the end of the strip and selected. */
+  newTab(sessionId: string, url?: string): string | null {
+    if (url !== undefined && !isHttp(url)) {
+      throw new Error('A browser page opens an http or https address only')
+    }
     const browser = this.browser(sessionId)
     if (browser.strip.size >= MAX_SESSION_TABS) return null
     const previous = this.selectedTab(browser)
@@ -888,6 +891,7 @@ export class BrowserViews {
     const tab = this.addTab(browser, { select: true, agent: false })
     this.syncThrottling(browser)
     this.present(browser)
+    if (url !== undefined) this.open(tab, url)
     this.emit(browser)
     this.emitConsoleErrorsForBrowser(browser)
     this.syncOverlay()

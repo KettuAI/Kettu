@@ -692,6 +692,7 @@ const api: KettuApi = {
     hide: (id) => invoke('browser:hide', id),
     close: (id) => invoke('browser:close', id),
     newTab: (id) => invoke('browser:new-tab', id),
+    openTab: (id, url) => invoke('browser:open-tab', id, url),
     restoreTab: (id, url) => invoke('browser:restore-tab', id, url),
     selectTab: (id, tab) => invoke('browser:select-tab', id, tab),
     closeTab: (id, tab) => invoke('browser:close-tab', id, tab),
