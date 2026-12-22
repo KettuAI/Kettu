@@ -18,6 +18,9 @@ import { pairDevice, terminalQr } from './pair'
 import { terminalQuestions } from './questions'
 import { runRequestCommand } from './requests'
 
+const PIPED = { error: () => {}, stdinIsTTY: false, stdoutIsTTY: false }
+const AT_TERMINAL = { error: () => {}, stdinIsTTY: true, stdoutIsTTY: true }
+
 const cleanups: (() => Promise<void>)[] = []
 
 afterEach(async () => {
@@ -227,7 +230,7 @@ describe('pairDevice 非交互 --yes 模式与二维码保留', () => {
 
     const running = pairDevice(
       client,
-      { write: (text) => written.push(text), live: false, ask },
+      { ...PIPED, write: (text) => written.push(text), ask },
       new AbortController().signal,
       {
         now: () => 0,
@@ -322,7 +325,7 @@ describe('pairDevice 非交互 --yes 模式与二维码保留', () => {
 
     const code = await pairDevice(
       client,
-      { write: (text) => written.push(text), live: false, ask },
+      { ...PIPED, write: (text) => written.push(text), ask },
       new AbortController().signal,
       { now: () => 0, noQr: true, yes: true },
     )
@@ -372,7 +375,7 @@ describe('pairDevice 非交互 --yes 模式与二维码保留', () => {
 
     const running = pairDevice(
       client,
-      { write: (text) => written.push(text), live: false, ask },
+      { ...PIPED, write: (text) => written.push(text), ask },
       new AbortController().signal,
       { now: () => 0, yes: true, watchDiscovery: true, discoverable: true },
     )
@@ -450,7 +453,7 @@ describe('pairDevice 非交互 --yes 模式与二维码保留', () => {
 
     const running = pairDevice(
       client,
-      { write: (text) => written.push(text), live: false, ask },
+      { ...PIPED, write: (text) => written.push(text), ask },
       new AbortController().signal,
       { now: () => 0, yes: true, watchDiscovery: true, discoverable: true },
     )
@@ -492,12 +495,12 @@ describe('pairDevice 非交互 --yes 模式与二维码保留', () => {
     expect(written.join('')).toContain('Added iPad Pro; it can connect now.')
   })
 
-  it('未传 --yes 时在无 TTY 下安全拒绝扫码配对与同账号发现请求，绝不自动放行', async () => {
+  it('adds nothing when the input ends before an answer', async () => {
     const link = samplePairingLink()
     const pairAnswered: unknown[] = []
     const discoveryAnswered: unknown[] = []
 
-    // 场景 1：扫码配对请求在非 TTY 且未传 --yes 时安全拒绝。
+    // A device that used the code.
     const socket1 = await startControl({
       'pair.open': async (_, conn) => {
         queueMicrotask(() => {
@@ -525,7 +528,7 @@ describe('pairDevice 非交互 --yes 模式与二维码保留', () => {
     try {
       const code1 = await pairDevice(
         await connectControl(socket1),
-        { write: (text) => out1.push(text), live: false, ask: questions1.ask },
+        { ...AT_TERMINAL, write: (text) => out1.push(text), ask: questions1.ask },
         new AbortController().signal,
         { now: () => 0 },
       )
@@ -536,9 +539,8 @@ describe('pairDevice 非交互 --yes 模式与二维码保留', () => {
     expect(pairAnswered).toEqual([])
     expect(out1.join('')).toContain(terminalQr(link))
     expect(out1.join('')).toContain('No answer; the code is void.')
-    expect(out1.join('')).toContain('kettu pair --yes')
 
-    // 场景 2：同账号发现请求在非 TTY 且未传 --yes 时安全拒绝。
+    // A device of the same account.
     let watcher: ControlConnection | null = null
     const socket2 = await startControl({
       'pair.open': async (_, conn) => {
@@ -566,7 +568,7 @@ describe('pairDevice 非交互 --yes 模式与二维码保留', () => {
     try {
       const running2 = pairDevice(
         await connectControl(socket2),
-        { write: (text) => out2.push(text), live: false, ask: questions2.ask },
+        { ...AT_TERMINAL, write: (text) => out2.push(text), ask: questions2.ask },
         new AbortController().signal,
         { now: () => 0, watchDiscovery: true, discoverable: true },
       )
@@ -597,7 +599,6 @@ describe('pairDevice 非交互 --yes 模式与二维码保留', () => {
     }
     expect(discoveryAnswered).toEqual([])
     expect(out2.join('')).toContain('No answer; stopped.')
-    expect(out2.join('')).toContain('kettu pair --yes')
   })
 })
 

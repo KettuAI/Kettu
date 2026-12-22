@@ -64,7 +64,7 @@ import { DaemonSignIn } from './sign-in'
 import { ownRelayBypassUrls, proxiedFetch, type OwnRelayBypassInput } from './proxy'
 import { runProxyCommand, type ProxyCliCommand } from './proxy-cli'
 import { controlSocketPath, DATA_ENV, dataPath, logFolderPath } from './paths'
-import { terminalQuestions } from './questions'
+import { terminalQuestions, type ConfirmTerminal } from './questions'
 import {
   devicesReport,
   runningReport,
@@ -106,6 +106,12 @@ class Failure extends Error {
 const NOT_RUNNING = 3
 
 const out = (text: string): void => void process.stdout.write(text)
+/** How the commands that give access tell whether a person is at the terminal. */
+const confirmTerminal = (): ConfirmTerminal => ({
+  error: (message) => void process.stderr.write(`kettu: ${message}\n`),
+  stdinIsTTY: process.stdin.isTTY === true,
+  stdoutIsTTY: process.stdout.isTTY === true,
+})
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** The login name; none where the uid has no passwd entry, as in some containers. */
@@ -246,7 +252,7 @@ async function pair(
       : null
     return await pairDevice(
       client,
-      { write: out, live: process.stdout.isTTY === true, ask: questions.ask },
+      { ...confirmTerminal(), write: out, ask: questions.ask },
       stop.signal,
       {
         ssh,
@@ -1505,7 +1511,11 @@ async function requests(
     process.once('SIGINT', abort)
     const questions = terminalQuestions(process.stdin, process.stdout)
     try {
-      return await watchRequests(client, { write: out, ask: questions.ask }, stop.signal)
+      return await watchRequests(
+        client,
+        { ...confirmTerminal(), write: out, ask: questions.ask },
+        stop.signal,
+      )
     } catch (error) {
       if (error instanceof ControlError) throw new Failure(error.message)
       throw error
@@ -1749,12 +1759,7 @@ async function remoteHosts(
         client,
         command.relayId,
         command.reverse,
-        {
-          ...terminal,
-          error: (message) => void process.stderr.write(`kettu: ${message}\n`),
-          stdinIsTTY: process.stdin.isTTY === true,
-          stdoutIsTTY: process.stdout.isTTY === true,
-        },
+        { ...confirmTerminal(), ...terminal },
         stop.signal,
       )
     }

@@ -14,20 +14,11 @@ import {
   type SshStep,
 } from '@shared/remote/hosts'
 import type { ControlClient } from './control'
+import { canConfirm, type ConfirmTerminal } from './questions'
 
 export interface HostCliTerminal {
   write(text: string): void
   ask(question: string, initial?: string): Promise<string | null>
-}
-
-/** The terminal of `kettu hosts pair`, whose code only a person may confirm. */
-export interface HostPairTerminal extends HostCliTerminal {
-  /** What kept the pairing from starting, as a line on stderr. */
-  error(message: string): void
-  /** Answers come from a terminal, not from a pipe or a file. */
-  stdinIsTTY: boolean
-  /** The code to compare shows on a terminal. */
-  stdoutIsTTY: boolean
 }
 
 const FAILURES: Record<HostPairingFailure, string> = {
@@ -312,11 +303,11 @@ export function pairHostDiscovered(
   client: ControlClient,
   relayId: string,
   reverse: boolean,
-  terminal: HostPairTerminal,
+  terminal: HostCliTerminal & ConfirmTerminal,
   signal: AbortSignal,
 ): Promise<number> {
   // Checked before the host hears of this computer, so no request is left waiting there.
-  if (!terminal.stdinIsTTY || !terminal.stdoutIsTTY) {
+  if (!canConfirm(terminal)) {
     client.close()
     terminal.error(
       'Pairing needs a person to compare a code. Run `kettu hosts pair` yourself in a terminal on this computer, ' +
