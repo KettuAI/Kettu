@@ -2536,6 +2536,8 @@ const css = /* css */ `
 .ui-mdpc *, .ui-mdpc *::before, .ui-mdpc *::after { box-sizing: border-box; }
 :where(.ui-mdpc) button { appearance: none; margin: 0; padding: 0; border: 0; background: none; font: inherit; color: inherit; text-align: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .ui-mdpc button:focus-visible { outline: 2px solid var(--ui-mdpc-focus); outline-offset: 2px; }
+/* Kettu: the menu's columns clip and its rows touch hairlines, so the ring is drawn inside the button */
+.ui-mdpc .ui-mdpc__pop button:focus-visible { outline-offset: -2px; }
 .ui-mdpc svg { display: block; flex: none; }
 .ui-mdpc b { font-weight: 500; color: var(--ui-mdpc-ink); }
 .ui-mdpc__sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
