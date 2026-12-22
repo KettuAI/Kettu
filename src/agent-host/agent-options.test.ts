@@ -836,6 +836,53 @@ describe('start option normalization, wanted deduplication, and pre-start valida
     expect(kept?.remembered).toEqual({})
   })
 
+  it('keeps the cache of a native model that shares its value with a synthetic one (#8461)', async () => {
+    const native = { value: 'gpt-5', name: 'GPT-5', group: 'openai' }
+    const leaked = { value: 'gpt-5', name: 'gpt-5', group: 'kettu' }
+    const model = (choices: NonNullable<ConfigOption['choices']>): ConfigOption => ({
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'gpt-5',
+      choices,
+    })
+    const effort: ConfigOption = {
+      id: 'effort',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'high',
+      choices: [{ value: 'high', name: 'High' }],
+    }
+    const cached = {
+      agentId: 'hermes' as const,
+      levels: { 'gpt-5': effort },
+      speeds: { 'gpt-5': effort },
+      remembered: { model: 'gpt-5' },
+      defaults: { '/repo': { model: 'gpt-5' } },
+      pinned: ['gpt-5'],
+      recent: ['gpt-5'],
+      observedAt: 100,
+    }
+    expect(sanitizeAgentOptionsEntry({ ...cached, config: [model([leaked, native])] })).toEqual({
+      entry: { ...cached, config: [model([native])] },
+      changed: true,
+    })
+
+    const store = new AgentOptionsStore({
+      file: agentOptionsFile(await tempFolder('kettu-shared-model-value-'), () => {}),
+      changed: () => {},
+    })
+    store.started('hermes', [model([leaked, native]), effort], '/repo')
+    store.chose('hermes', model([leaked, native]), 'gpt-5', [model([leaked, native]), effort])
+    expect(store.get('hermes')).toMatchObject({
+      levels: { 'gpt-5': effort },
+      remembered: { model: 'gpt-5' },
+      recent: ['gpt-5'],
+    })
+  })
+
   it("keeps Kimi Code's own models when a session runs on a model provider (#8499)", async () => {
     const models = (...values: string[]): ConfigOption => ({
       id: 'model',

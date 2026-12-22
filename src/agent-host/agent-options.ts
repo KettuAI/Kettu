@@ -469,8 +469,8 @@ export function preValidateStartValues(
 
 function isSyntheticModelInConfig(model: ConfigOption | undefined, modelValue: string): boolean {
   if (isKettuManagedModelValue(modelValue)) return true
-  const choice = model?.choices?.find((item) => item.value === modelValue)
-  return choice !== undefined && isKettuManagedModelChoice(choice)
+  const matches = model?.choices?.filter((item) => item.value === modelValue) ?? []
+  return matches.length > 0 && matches.every(isKettuManagedModelChoice)
 }
 
 /**
@@ -507,6 +507,8 @@ function stripSyntheticModelsFromConfig(
           kept.push(choice)
         }
       }
+      // A native model can share its value with a synthetic one, and its cached data stays.
+      for (const choice of kept) removedModelValues.delete(choice.value)
       const valueIsSynthetic =
         typeof option.value === 'string' &&
         (isKettuManagedModelValue(option.value) || removedModelValues.has(option.value))
@@ -589,6 +591,8 @@ export function sanitizeAgentOptionsEntry(entry: AgentOptions): {
           kept.push(choice)
         }
       }
+      // A native model can share its value with a synthetic one, and its cached data stays.
+      for (const choice of kept) removedModelValues.delete(choice.value)
       const valueIsSynthetic =
         typeof option.value === 'string' &&
         (isKettuManagedModelValue(option.value) || removedModelValues.has(option.value))
