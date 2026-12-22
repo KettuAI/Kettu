@@ -2923,6 +2923,22 @@ describe('plan-limit views respect officialDisabled (#6702)', () => {
     expect(accountAgents([{ hostId: null, agents: [disabledCodex] }], readings)).toEqual([])
     expect(limitWays([{ hostId: null, agents: [disabledCodex] }], () => true).size).toBe(0)
 
+    // Only a refresh the user asked for reads an account its administrator manages (#8829).
+    const managed = baseAgent({
+      officialDisabled: undefined,
+      limits: [],
+      limitsReason: 'administrator-managed',
+      capabilities: { ...disabledCodex.capabilities, reports: false },
+    })
+    const unsupported = { ...managed, limitsReason: 'not-yet-supported' as const }
+    const waysOf = (agent: AgentStatus, options?: { force?: boolean }) =>
+      limitWays([{ hostId: null, agents: [agent] }], () => true, options)
+    expect(waysOf(managed).size).toBe(0)
+    expect([...waysOf(managed, { force: true }).values()]).toEqual([
+      [{ hostId: null, agentId: 'codex' }],
+    ])
+    expect(waysOf(unsupported, { force: true }).size).toBe(0)
+
     const { cards, unreported, limitsOff } = usageCards(
       [{ hostId: null, agents: [disabledCodex] }],
       readings,

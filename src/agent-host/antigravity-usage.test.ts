@@ -17,6 +17,7 @@ import type { ProgramRun } from './adapter-install'
 import {
   AntigravityLimitsError,
   antigravityLimitsErrorAction,
+  AntigravityRegionError,
   DEFAULT_AGY_USAGE_RETRY_DELAYS_MS,
   parseAgyAccountVerification,
   readAntigravityUsage,
@@ -313,6 +314,83 @@ describe('readAntigravityUsage account verification classification', () => {
 
     expect(caught).toBeInstanceOf(Error)
     expect(antigravityLimitsErrorAction(caught)).toBeNull()
+  })
+})
+
+describe('readAntigravityUsage region refusals (#8021)', () => {
+  const WARNING =
+    'W1222 10:00:00.000000 1 server_oauth.go:258] Account ineligible: Your current account is not eligible for Antigravity, because it is not currently available in your location.\n'
+  const usageJson = (groups: unknown[]) =>
+    JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups } } })
+
+  async function read(reply: { stdout?: string; stderr?: string; log?: string; code?: number }) {
+    const home = await tempFolder('kettu-agy-usage-ineligible-')
+    let calls = 0
+    const result = await readAntigravityUsage(
+      {
+        name: 'agy1',
+        program: '/usr/local/bin/agy',
+        args: [],
+        env: { HOME: home },
+        cwd: home,
+        platform: 'darwin',
+        timeoutMs: 5_000,
+        version: '1.6.1',
+        run: async () => {
+          calls++
+          if (reply.log) {
+            const logDir = path.join(home, '.gemini', 'antigravity-cli', 'log')
+            await mkdir(logDir, { recursive: true })
+            await writeFile(path.join(logDir, 'cli-20261222_100000.log'), reply.log)
+          }
+          const stdout = reply.stdout ?? ''
+          return makeProgramRun(stdout, stdout + (reply.stderr ?? ''), reply.code ?? 1)
+        },
+      },
+      Date.now(),
+    ).catch((error: unknown) => error)
+    return { result, calls }
+  }
+
+  it('names the region when agy refuses the account in its output or only in its log', async () => {
+    const refusals = [
+      { stderr: WARNING },
+      { stderr: `${WARNING}HTTP 403 Forbidden\n` },
+      {
+        log: `${WARNING}I1222 10:00:00.000000 1 manager.go:1270] CLI store manager shutting down\n`,
+      },
+      { log: WARNING, stderr: 'Error: Please sign in to view account usage.\n' },
+      { log: WARNING, stdout: JSON.stringify({ status: 'ERROR', error: 'failed' }) },
+      { log: WARNING, stdout: usageJson([]), code: 0 },
+      { stdout: JSON.stringify({ status: 'ERROR', error: 'UNSUPPORTED_LOCATION' }) },
+    ]
+    for (const refusal of refusals) {
+      const { result, calls } = await read(refusal)
+      expect(result, JSON.stringify(refusal)).toBeInstanceOf(AntigravityRegionError)
+      expect(calls).toBe(1)
+    }
+  })
+
+  it('keeps the numbers agy reports despite the warning, and other refusals as they were', async () => {
+    const groups = [
+      {
+        name: 'Gemini Models',
+        buckets: [{ id: 'gemini-5h', window: '5h', remaining_fraction: 0.85 }],
+      },
+    ]
+    const { result } = await read({
+      stdout: usageJson(groups),
+      stderr: WARNING,
+      log: WARNING,
+      code: 0,
+    })
+    expect(result).toMatchObject({ limits: [{ usedPercent: 15 }] })
+
+    const verify = await read({
+      stderr: 'Error: Account ineligible: Verify your account to continue.\n',
+    })
+    expect(verify.result).not.toBeInstanceOf(AntigravityRegionError)
+    expect(antigravityLimitsErrorAction(verify.result)?.kind).toBe('verify-account')
   })
 })
 
