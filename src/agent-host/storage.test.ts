@@ -1596,6 +1596,12 @@ describe('the host files', () => {
         },
       ],
     })
+    const movedFrom = [{ path: '/old', at: 3 }]
+    expect(
+      parseProjectsFile({
+        projects: [{ ...project, movedFrom: [...movedFrom, { path: 1, at: 2 }, null] }],
+      }),
+    ).toEqual({ version: 1, projects: [{ ...project, movedFrom }] })
     expect(parseProjectsFile({ projects: [{ ...project, addedAt: -1 }] })).toBe(
       'project 0 is malformed',
     )

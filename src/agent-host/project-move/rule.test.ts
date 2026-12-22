@@ -1,0 +1,86 @@
+import { describe, expect, it } from 'vitest'
+import { moveJson, movePath, type PathMove } from './rule'
+
+const posix: PathMove = { from: '/a/proj', to: '/b/new', platform: 'linux' }
+const win: PathMove = { from: 'C:\\Code\\Proj', to: 'D:\\New', platform: 'win32' }
+
+describe('movePath', () => {
+  it('replaces the folder and what lies under it, by path segments', () => {
+    expect(movePath('/a/proj', posix)).toBe('/b/new')
+    expect(movePath('/a/proj/', posix)).toBe('/b/new')
+    expect(movePath('/a/proj/src/x.ts', posix)).toBe('/b/new/src/x.ts')
+    expect(movePath('file:///a/proj/with%20space', posix)).toBe('file:///b/new/with%20space')
+  })
+
+  it('leaves neighbours, parents, relative paths and text alone', () => {
+    for (const value of [
+      '/a/proj-2',
+      '/a/proj-2/src',
+      '/a/project',
+      '/a',
+      '/a/Proj',
+      'proj/src',
+      'see /a/proj/src',
+      '/x/a/proj',
+      'kettu-host:0123456789abcdef0123456789abcdef:/a/proj',
+      '',
+    ]) {
+      expect(movePath(value, posix)).toBeNull()
+    }
+  })
+
+  it('compares without case on Windows and takes either separator', () => {
+    expect(movePath('c:\\code\\proj\\src', win)).toBe('D:\\New\\src')
+    expect(movePath('C:/Code/Proj/src/a.ts', win)).toBe('D:/New/src/a.ts')
+    expect(movePath('C:\\Code\\Proj-2', win)).toBeNull()
+    expect(movePath('file:///C:/Code/Proj/a%20b', win)).toBe('file:///D:/New/a%20b')
+  })
+})
+
+describe('moveJson', () => {
+  it('moves values and keys, and keeps text, other computers and unknown fields', () => {
+    const value = {
+      '/a/proj': { on: true },
+      '/a/proj-2': { on: false },
+      projectPath: '/a/proj/packages/x',
+      text: '/a/proj',
+      list: ['/a/proj/a', 'b'],
+      grants: [
+        { hostId: null, path: '/a/proj' },
+        { hostId: 'other', path: '/a/proj' },
+      ],
+      requests: [{ targetHostId: 'other', projectPath: '/a/proj' }],
+      remoteStartedBy: { path: '/a/proj' },
+      later: { added: 1 },
+    }
+    const moved = moveJson(value, posix)
+    expect(moved).toEqual({
+      '/b/new': { on: true },
+      '/a/proj-2': { on: false },
+      projectPath: '/b/new/packages/x',
+      text: '/a/proj',
+      list: ['/b/new/a', 'b'],
+      grants: [
+        { hostId: null, path: '/b/new' },
+        { hostId: 'other', path: '/a/proj' },
+      ],
+      requests: [{ targetHostId: 'other', projectPath: '/a/proj' }],
+      remoteStartedBy: { path: '/a/proj' },
+      later: { added: 1 },
+    })
+    expect(value.projectPath).toBe('/a/proj/packages/x')
+  })
+
+  it('answers the same object when nothing moves', () => {
+    const value = { projectPath: '/a/proj-2', nested: [{ path: '/c' }] }
+    expect(moveJson(value, posix)).toBe(value)
+  })
+
+  it('moves a normalised Windows key to a normalised key', () => {
+    expect(moveJson({ 'c:\\code\\proj': 1 }, win)).toEqual({ 'd:\\new': 1 })
+  })
+
+  it('lets the moved entry win over a leftover one at the new path', () => {
+    expect(moveJson({ '/b/new': 'old', '/a/proj': 'moved' }, posix)).toEqual({ '/b/new': 'moved' })
+  })
+})

@@ -51,6 +51,27 @@ describe('BrowserOrigins strictPermissions gating', () => {
     expect(origins.needsAsking('sess-1', 'https://example.com/docs')).toBe(false)
   })
 
+  it('keeps the allowed sites of a project that got another folder', async () => {
+    const store = await BrowserOriginStore.load(tmpDir)
+    store.add('/a/proj', 'https://one.example')
+    store.add('/a/proj/web', 'https://two.example')
+    store.add('/a/proj-2', 'https://three.example')
+    store.add('/b/new', 'https://left.example')
+    const moves = [{ from: '/a/proj', to: '/b/new' }]
+    store.projectsMoved(moves, 'linux')
+    const moved = store.list()
+    expect(moved).toEqual([
+      { projectPath: '/a/proj-2', origins: ['https://three.example'] },
+      { projectPath: '/b/new', origins: ['https://left.example', 'https://one.example'] },
+      { projectPath: '/b/new/web', origins: ['https://two.example'] },
+    ])
+    // The host names its moves at each start.
+    store.projectsMoved(moves, 'linux')
+    expect(store.list()).toEqual(moved)
+    await store.flush()
+    expect((await BrowserOriginStore.load(tmpDir)).list()).toEqual(moved)
+  })
+
   it('cancelTab settles only the closed tab prompt while preserving other live tabs and session allowances', async () => {
     const store = await BrowserOriginStore.load(tmpDir)
     const asked: { id: number; sessionId: string; origin: string }[] = []

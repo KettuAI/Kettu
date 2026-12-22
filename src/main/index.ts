@@ -1669,6 +1669,10 @@ async function start(): Promise<void> {
     onAuthCommands: (commands) => terminalHost.setAuthCommands(commands),
     onMediaGrant: (grant) => mediaGrants.add(grant),
     onMediaRevoke: (sessionId) => mediaGrants.revoke(sessionId),
+    onProjectMoves: (moves) => {
+      browserOrigins.projectsMoved(moves, process.platform as 'darwin' | 'win32' | 'linux')
+      terminalHost.projectsMoved(moves)
+    },
     onRoutinesWorking: (working) => idleSleepBlocker.setRoutinesWorking(working),
     onBotWorkWorking: (working) => idleSleepBlocker.setBotWorkWorking(working),
     onReady: () => {

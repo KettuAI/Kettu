@@ -98,6 +98,7 @@ import {
 } from '@renderer/stores/session-import'
 import { showSearch, useViewStore } from '@renderer/stores/view'
 import { useSignInTerminalStore } from '@renderer/stores/sign-in-terminal'
+import { useProjectFolderStore } from '@renderer/stores/project-folder'
 import { usePathRequest } from '@renderer/web/host-path-request'
 import { useKeyboardShortcuts } from './shortcuts'
 import { useAttentionNotices } from './attention-notices'
@@ -120,6 +121,7 @@ const SettingsPage = lazy(loadSettingsPage)
 // The picker for a folder or a program on a host reached over the channel, in place of a system
 // dialog; loaded once first asked for.
 const HostPathDialog = lazy(() => import('@renderer/web/host-path-dialog'))
+const ChangeFolderDialog = lazy(() => import('@renderer/features/sidebar/change-folder'))
 // The first run on a fresh install, over the whole window until it is done.
 const Onboarding = lazy(() => import('@renderer/features/onboarding/onboarding'))
 // What an install of a harness brings, shown before it runs; loaded once an Install first opens it.
@@ -279,6 +281,7 @@ export function App() {
   // Settings and global modals stay mounted once loaded, so they close with their own exits.
   const settingsLoaded = useMountedOnce(settingsOpen)
   const pathPicker = useMountedOnce(usePathRequest((s) => s.asked !== null))
+  const changeFolderMounted = useMountedOnce(useProjectFolderStore((s) => s.dialog !== null))
   const installMounted = useInstallWindow((s) => s.mounted)
   const updateDialogMounted = useMountedOnce(useUpdatesStore((s) => s.dialogOpen))
   const releaseNotesMounted = useMountedOnce(useUpdatesStore((s) => s.releaseNotesTarget !== null))
@@ -526,6 +529,11 @@ export function App() {
         {pathPicker && (
           <Suspense fallback={null}>
             <HostPathDialog />
+          </Suspense>
+        )}
+        {changeFolderMounted && (
+          <Suspense fallback={null}>
+            <ChangeFolderDialog />
           </Suspense>
         )}
         {gitDialogsMounted && (

@@ -355,6 +355,7 @@ export class Projects {
       ...(record.worktree?.botsOnCurrentBranch === true
         ? { botsOnCurrentBranch: true as const }
         : {}),
+      ...(record.movedFrom ? { movedFrom: record.movedFrom.map((item) => ({ ...item })) } : {}),
       ...this.repositoryField(record),
     }
   }
@@ -1024,11 +1025,41 @@ export class Projects {
       // Once the user has an order, a new project goes to its end.
       ...(places.length > 0 ? { order: Math.max(...places) + 1 } : {}),
     }
+    // What is stored by this path from now on is the new project's, not that of one that left it.
+    for (const record of this.records) {
+      const kept = record.movedFrom?.filter((item) => this.key(item.path) !== this.key(canonical))
+      if (!kept || kept.length === record.movedFrom!.length) continue
+      if (kept.length > 0) record.movedFrom = kept
+      else delete record.movedFrom
+    }
     this.records.push(created)
     this.missing.set(this.key(canonical), false)
     await this.scan([created])
     this.changed()
     return this.toProject(created)
+  }
+
+  /** The projects as they are stored, archived ones too. */
+  known(): { path: string; name: string; folders?: string[] }[] {
+    return this.records.map(({ path, name, folders }) => ({
+      path,
+      name,
+      ...(folders ? { folders } : {}),
+    }))
+  }
+
+  /** Every folder a project here had before and the one it has now, latest last. */
+  moves(): { from: string; to: string; at: number }[] {
+    return this.records
+      .flatMap((record) =>
+        (record.movedFrom ?? []).map(({ path: from, at }) => ({ from, to: record.path, at })),
+      )
+      .sort((a, b) => a.at - b.at)
+  }
+
+  /** Throws when a folder may not be a project's, as adding it would. */
+  assertAllowed(canonical: string): void {
+    this.deps.checkFolder?.(canonical)
   }
 
   /** The stored project for a primary path that may no longer exist, matched without realpath. */

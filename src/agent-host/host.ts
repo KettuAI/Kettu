@@ -410,7 +410,7 @@ import { createExec, type ExecRunner } from './git/exec'
 import { GitRetains } from './git/retains'
 import type { SkillsListResponse } from './codex/protocol'
 import { completePath, createDirectory, listDrives } from './path-completion'
-import { folderName, pathKey, samePath } from './paths'
+import { canonicalPath, folderName, pathKey, samePath } from './paths'
 import { isInRepository } from './project-repositories'
 import { PluginChannels } from './plugin-runtime/channels'
 import { CardImageProxy } from './plugin-runtime/card-images'
@@ -460,7 +460,22 @@ import {
   type FolderServer,
 } from './project-settings'
 import { ProjectMcpAnswers } from './project-mcp'
+import { FolderChange } from './project-move/controller'
+import {
+  countMove,
+  lastMove,
+  movePending,
+  moveRefusal,
+  requestMove,
+  resumeMove,
+} from './project-move/move'
+import { movePath } from './project-move/rule'
 import { Projects } from './projects'
+import type {
+  ProjectFolderChangeResult,
+  ProjectFolderCheck,
+  ProjectMoveWait,
+} from '@shared/project-move'
 import { stopAgyWorker } from './acp/agy-worker-client'
 import { claudeOutside, type OutsideReader } from './outside-sessions'
 import {
@@ -764,6 +779,8 @@ export interface HostOptions {
   settings: HostSettings
   baseEnv: Env
   send(message: HostToMain): void
+  /** Ends this process once `shutdown` settled; the parent starts another after `host:renewing`. */
+  exit?(): void
   /** The git service, or how to make one with the host's log; without it every `git.*` fails. */
   git?: GitServiceApi | ((deps: GitServiceDeps) => GitServiceApi) | null
   launcher?: AgentLauncher
@@ -921,6 +938,8 @@ export class AgentHost {
   /** 主机上是否找到了设备工具；探测完成前为 null，按找到处理。 */
   private devicesFound: boolean | null = null
   readonly projects: Projects
+  /** The change of a project's folder under way, which holds every new run. */
+  private readonly folderChange: FolderChange
   readonly scratch: ScratchFolders
   private readonly worktrees: WorktreeManager
   readonly agents: AgentManager
@@ -1523,8 +1542,21 @@ export class AgentHost {
   private readonly stopStorageWatch: () => void
   private readonly catalog: readonly AgentDefinition[]
 
-  private constructor(private readonly options: HostOptions) {
+  private constructor(
+    private readonly options: HostOptions,
+    lastFolderChange: ProjectFolderChangeResult | null = null,
+  ) {
     const { platform } = options
+    this.folderChange = new FolderChange(
+      {
+        waiting: () => this.runningWork(),
+        hold: (held) => this.holdRuns(held),
+        restart: (request) => this.restartForMove(request),
+        changed: (change) => this.broadcast({ type: 'projects.folderChangeChanged', change }),
+        log: (level, message) => writeLog(level, 'host', message),
+      },
+      lastFolderChange,
+    )
     this.settings = options.settings
     this.liveActivityEnabled = options.liveActivityEnabled ?? true
     setLocale(options.settings.locale)
@@ -3463,6 +3495,7 @@ export class AgentHost {
     })
 
     this.sessions = new SessionManager({
+      runsHeld: () => this.runsHeld(),
       platform,
       appVersion: options.appVersion,
       userDataPath: options.userDataPath,
@@ -4272,6 +4305,7 @@ export class AgentHost {
       else if (isDiskFullError(outcome.error)) this.sessions.reportDiskFull(outcome.file)
     })
     this.routines = new RoutinesManager({
+      runsHeld: () => this.runsHeld(),
       userDataPath: options.userDataPath,
       file: routinesFile(options.userDataPath, log),
       threads: this.threads,
@@ -4333,6 +4367,7 @@ export class AgentHost {
       },
     })
     this.bots = new BotManager({
+      runsHeld: () => this.folderChange.held,
       userDataPath: options.userDataPath,
       platform,
       homeDir: options.homeDir ?? os.homedir(),
@@ -4906,7 +4941,7 @@ export class AgentHost {
           this.agentInbox.removeForTasks([taskId])
         },
       },
-      workingLimit: () => this.settings.workflow.maxWorkingSteps,
+      workingLimit: () => (this.folderChange.held ? 0 : this.settings.workflow.maxWorkingSteps),
       defaultStepAgent: () =>
         this.settings.workflow.defaultStepAgent ?? DEFAULT_WORKFLOW_STEP_AGENT,
       pullRequests: (sessionIds) =>
@@ -5182,6 +5217,16 @@ export class AgentHost {
 
   /** Loads the state, answers `host:ready`, and resolves the environment in the background. */
   static async start(options: HostOptions): Promise<AgentHost> {
+    // Before anything reads the state folder: a project's change of folder replaces its files.
+    if (await movePending(options.userDataPath)) options.send({ type: 'host:slow-start' })
+    const moved = await resumeMove(options.userDataPath, { platform: options.platform })
+    if (moved) {
+      writeLog(
+        moved.ok ? 'info' : 'warn',
+        'host',
+        moved.ok ? 'Changed a project folder' : `Kept a project folder: ${moved.error ?? ''}`,
+      )
+    }
     await moveHarnessInstalls(
       path.join(options.userDataPath, 'agents'),
       harnessesFolder(options),
@@ -5211,7 +5256,17 @@ export class AgentHost {
         `Could not clear the files of sessions on model providers: ${String(error)}`,
       ),
     )
-    const host = new AgentHost(options)
+    const lastMoved = await lastMove(options.userDataPath)
+    const host = new AgentHost(
+      options,
+      lastMoved && {
+        id: lastMoved.id,
+        path: lastMoved.from,
+        to: lastMoved.to,
+        ok: lastMoved.ok,
+        ...(lastMoved.error !== undefined ? { error: lastMoved.error } : {}),
+      },
+    )
     options.onCreated?.(host)
     const [
       ,
@@ -5383,6 +5438,8 @@ export class AgentHost {
     host.sendServicePorts()
     await host.writeConnect()
     options.send({ type: 'host:ready' })
+    const moves = host.projects.moves().map(({ from, to }) => ({ from, to }))
+    if (moves.length > 0) options.send({ type: 'host:project-moves', moves })
     // Re-sync Bot channel plugins now that pluginScripts.sync() has registered every script.
     void host.bots.syncChannels()
     host.tasks.startRemote()
@@ -8481,7 +8538,8 @@ export class AgentHost {
 
   /** The computer slept or woke, so the routines' timer starts over from the wall clock. */
   power(state: 'suspend' | 'resume'): void {
-    this.routines.power(state)
+    // While runs are held the schedule stays stopped, and goes on once they are released.
+    if (state === 'suspend' || !this.folderChange.held) this.routines.power(state)
     void this.bots.power(state).catch((error: unknown) => {
       writeLog('warn', 'bots', `Could not settle Bot work after ${state}: ${String(error)}`)
     })
@@ -8493,6 +8551,100 @@ export class AgentHost {
     if (working === this.botWorking) return
     this.botWorking = working
     this.options.send({ type: 'host:bot-work-working', working })
+  }
+
+  /** Why no run may start now: a project's folder is being changed. Null when they may. */
+  private runsHeld(): string | null {
+    return this.folderChange.held ? t('project.folderChanging') : null
+  }
+
+  private refuseWhileHeld(): void {
+    const reason = this.runsHeld()
+    if (reason !== null) throw new HostError('busy', reason)
+  }
+
+  /** Whether `to` can take the project's place, and what would follow it there. */
+  private async checkFolderChange(value: string, to: string): Promise<ProjectFolderCheck> {
+    const { platform, userDataPath } = this.options
+    const record = this.projects.matchPrimary(value)
+    const refusal = await moveRefusal(record.path, to, this.projects.known(), platform)
+    if (refusal) return { to, refusal, counts: null }
+    const target = await canonicalPath(to)
+    try {
+      this.projects.assertAllowed(target)
+    } catch {
+      return { to: target, refusal: { reason: 'restricted' }, counts: null }
+    }
+    // The counts are read from the files the change is made to.
+    await Promise.all([this.projects.flush(), this.sessions.flush()])
+    const counts = await countMove(userDataPath, { from: record.path, to: target, platform })
+    return {
+      to: target,
+      refusal: null,
+      counts: {
+        ...counts,
+        agents: counts.agents.map((id) => this.agents.name(id as AgentId)),
+        agentsUnsure: counts.agentsUnsure.map((id) => this.agents.name(id as AgentId)),
+      },
+    }
+  }
+
+  /** What still runs here. The host starts again for the change, so all of it has to end. */
+  private async runningWork(): Promise<ProjectMoveWait[]> {
+    const routines = this.routines.activeRuns()
+    const ofRoutines = new Set(routines.map((run) => run.sessionId))
+    const tasks = this.tasks.startingTasks()
+    const change = this.folderChange.state().current
+    const out: ProjectMoveWait[] = [
+      ...this.sessions
+        .busy()
+        .filter((session) => !ofRoutines.has(session.sessionId))
+        .map(({ sessionId, title }) => ({
+          kind: 'session' as const,
+          id: sessionId,
+          title: title ?? '',
+        })),
+      ...routines.map(({ runId, name }) => ({ kind: 'routine' as const, id: runId, title: name })),
+      ...tasks.map(({ id, title }) => ({ kind: 'task' as const, id, title })),
+    ]
+    const answer = await this.terminalCall({ kind: 'running', sessionId: '' })
+    if ('error' in answer) {
+      // No terminal host runs, so no terminal does.
+      if (answer.error.code === 'unavailable') return out
+      throw new Error(answer.error.message)
+    }
+    if (answer.result.kind !== 'running' || !change) return out
+    // Terminals outlive the host; only what runs in this project's folder is in the way.
+    const move = { from: change.path, to: change.to, platform: this.options.platform }
+    for (const { id, title, projectPath, sessionId } of answer.result.terminals) {
+      const folder = sessionId ? this.sessions.sessionProject(sessionId) : null
+      if (movePath(projectPath, move) === null && movePath(folder ?? '', move) === null) continue
+      out.push({ kind: 'terminal', id, title })
+    }
+    return out
+  }
+
+  private holdRuns(held: boolean): void {
+    if (held) {
+      this.routines.power('suspend')
+      return
+    }
+    this.routines.power('resume')
+    this.sessions.runsReleased()
+    this.tasks.limitChanged()
+    this.bots.runsReleased()
+  }
+
+  /** Leaves the change to the next start of the host, and ends this one in order. */
+  private async restartForMove(request: { id: string; from: string; to: string }): Promise<void> {
+    const { exit, userDataPath, send } = this.options
+    if (!exit) throw new Error('This host cannot start itself again.')
+    await requestMove(userDataPath, { ...request, at: Date.now() })
+    send({ type: 'host:renewing' })
+    await this.shutdown().catch((error: unknown) => {
+      writeLog('warn', 'host', `Did not stop in order: ${String(error)}`)
+    })
+    exit()
   }
 
   busy(requestId: number): void {
@@ -9907,6 +10059,7 @@ export class AgentHost {
     portId: string,
     device: PortDevice | null,
   ): Promise<{ terminalId: string; notified: boolean }> {
+    this.refuseWhileHeld()
     const sessionId = this.sessions.browserSession(params.sessionId)
     const agentId = sessionId ? this.sessions.sessionAgent(sessionId) : null
     if (!sessionId || !agentId) throw new HostError('not_found', t('session.notFound'))
@@ -9946,6 +10099,7 @@ export class AgentHost {
     params: { sessionId: string; scriptId: string },
     device: PortDevice | null,
   ): Promise<{ terminalId: string }> {
+    this.refuseWhileHeld()
     const sessionId = this.sessions.browserSession(params.sessionId)
     if (!sessionId) throw new HostError('not_found', t('session.notFound'))
     const folder = this.sessions.sessionFolder(sessionId) ?? this.sessions.sessionProject(sessionId)
@@ -10420,6 +10574,7 @@ export class AgentHost {
       clearTimeout(this.activityTimer)
       this.activityTimer = null
     }
+    this.folderChange.dispose()
     this.stopping ??= (async () => {
       for (const controller of this.activeWorkflowPlans.values()) controller.abort()
       this.activeWorkflowPlans.clear()
@@ -11192,6 +11347,17 @@ export class AgentHost {
         projects.cancelDeepScan(projects.matchPrimary(path), scanId),
       'projects.addRepository': ({ path, repositoryPath }) =>
         projects.addRepository(projects.matchPrimary(path), repositoryPath),
+      'projects.checkFolder': ({ path, to }) => this.checkFolderChange(path, to),
+      'projects.changeFolder': async ({ path, to }) => {
+        const record = projects.matchPrimary(path)
+        const check = await this.checkFolderChange(record.path, to)
+        if (check.refusal) {
+          throw new HostError('conflict', t('project.folderRefused'), { refusal: check.refusal })
+        }
+        return this.folderChange.start(mcpId(), record.path, check.to)
+      },
+      'projects.folderChange': () => this.folderChange.state(),
+      'projects.cancelFolderChange': () => ({ cancelled: this.folderChange.cancel() }),
       'projects.remove': async ({ path }) => {
         const record = projects.matchPrimary(path)
         await sessions.removeProject(record.path, record.folders)

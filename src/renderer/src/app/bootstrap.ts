@@ -141,6 +141,8 @@ import { loadKettuRoles } from '@renderer/stores/kettu-roles'
 import { loadPluginRefs } from '@renderer/stores/plugin-refs'
 import { memoryChanged } from '@renderer/stores/memory'
 import { findProjectForSession, projectFolders, useProjectsStore } from '@renderer/stores/projects'
+import { receiveFolderChange, resumeFolderChange } from '@renderer/stores/project-folder'
+import { followProjectMoves } from '@renderer/lib/project-moves'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { loadSiteDomains } from '@renderer/lib/site-domain'
 import { whenIdle } from '@renderer/lib/when-idle'
@@ -362,6 +364,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
         useProjectsStore.getState().setProjectGroups(hostId, event.projectGroups)
       }
       scheduleArchivedStatsRefresh(hostId)
+      return
+    case 'projects.folderChangeChanged':
+      receiveFolderChange(hostId, event.change)
       return
     case 'projects.deepScanProgress':
       receiveProjectDeepScanProgress(event.progress)
@@ -946,6 +951,8 @@ export function bootstrap(): Promise<unknown> {
   })
   const agents = window.kettu.agents
   agents.onEvent((event) => onHostEvent(event))
+  followProjectMoves()
+  resumeFolderChange()
   window.kettu.sshVault?.onChanged((snapshot) => receiveSshVault(null, snapshot))
   agents.onConnection((state) => {
     useConnectionStore.setState({ agentHost: state })

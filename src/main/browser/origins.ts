@@ -10,6 +10,8 @@ import {
   type BrowserOriginRequest,
 } from '@shared/browser'
 import type { AllowedSites } from '@shared/ipc'
+import type { Platform } from '@shared/platform'
+import { movePath } from '../../agent-host/project-move/rule'
 import { JsonFileWriter, readJsonFile, type JsonFileFlushOptions } from '../json-file'
 import { createLogger } from '../log'
 import { isLocalAddress } from './policy'
@@ -105,6 +107,22 @@ export class BrowserOriginStore {
     const projects = { ...this.projects }
     if (kept.length > 0) projects[projectPath] = kept
     else delete projects[projectPath]
+    this.projects = projects
+    this.save()
+  }
+
+  /** A project got another folder: its sites go with it, joined with any already there. */
+  projectsMoved(moves: readonly { from: string; to: string }[], platform: Platform): void {
+    let projects = this.projects
+    for (const { from, to } of moves) {
+      for (const [path, origins] of Object.entries(projects)) {
+        const moved = movePath(path, { from, to, platform })
+        if (moved === null || moved === path) continue
+        const rest = Object.fromEntries(Object.entries(projects).filter(([key]) => key !== path))
+        projects = { ...rest, [moved]: [...new Set([...(rest[moved] ?? []), ...origins])] }
+      }
+    }
+    if (projects === this.projects) return
     this.projects = projects
     this.save()
   }

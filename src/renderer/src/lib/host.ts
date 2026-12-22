@@ -633,7 +633,7 @@ export function toHost(method: string, params: unknown, depth: number): unknown 
         (key === 'cwd' && method === 'sessions.previewImportable') ||
         (key === 'project' && method.startsWith('memory.')) ||
         ((key === 'folderPath' || key === 'filePath') && method === 'attachments.add') ||
-        ((key === 'path' || key === 'before') && isProjectCall(method)) ||
+        ((key === 'path' || key === 'before' || key === 'to') && isProjectCall(method)) ||
         (key === 'repositoryPath' &&
           (method === 'worktrees.addRepository' || method === 'projects.addRepository')))
     ) {
@@ -739,6 +739,15 @@ export function fromHost(
     if (typeof added.repositoryPath === 'string' && hostOfPath(added.repositoryPath) === null) {
       added.repositoryPath = onHost(hostId, added.repositoryPath)
     }
+  }
+  if (method === 'projects.checkFolder' && result && typeof result === 'object') {
+    const check = result as { to?: unknown }
+    if (typeof check.to === 'string' && hostOfPath(check.to) === null) {
+      check.to = onHost(hostId, check.to)
+    }
+  }
+  if (method === 'projects.changeFolder' || method === 'projects.folderChange') {
+    qualifyFolderChange(hostId, result)
   }
   if (method === 'git.repositories') qualifyRepositorySummaries(hostId, result)
   if (method === 'sessions.importBatch' && result && typeof result === 'object') {
@@ -855,6 +864,7 @@ export function fromHostEvent(hostId: string, event: HostEvent): HostEvent {
     return event
   }
   if (event.type === 'projects.changed') qualifyProjects(hostId, event.projects)
+  if (event.type === 'projects.folderChangeChanged') qualifyFolderChange(hostId, event.change)
   if (event.type === 'routine.changed') qualifyRoutines(hostId, event.routine)
   if (
     event.type === 'projects.deepScanProgress' &&
@@ -1246,9 +1256,18 @@ function qualifyProjects(hostId: string, value: unknown): void {
       repositories?: unknown
       worktreeRepositories?: unknown
       suggestedFolders?: unknown
+      movedFrom?: unknown
     } | null
     if (typeof record?.path === 'string' && hostOfPath(record.path) === null) {
       record.path = onHost(hostId, record.path)
+    }
+    if (Array.isArray(record?.movedFrom)) {
+      for (const moved of record.movedFrom) {
+        const entry = moved as { path?: unknown } | null
+        if (typeof entry?.path === 'string' && hostOfPath(entry.path) === null) {
+          entry.path = onHost(hostId, entry.path)
+        }
+      }
     }
     if (Array.isArray(record?.folders)) {
       record.folders = record.folders.map((folder) =>
@@ -1280,6 +1299,20 @@ function qualifyProjects(hostId: string, value: unknown): void {
           entry.path = onHost(hostId, entry.path)
         }
       }
+    }
+  }
+}
+
+function qualifyFolderChange(hostId: string, value: unknown): void {
+  const { current, last } = (value ?? {}) as { current?: unknown; last?: unknown }
+  for (const change of [current, last]) {
+    const record = change as { path?: unknown; to?: unknown } | null | undefined
+    if (!record) continue
+    if (typeof record.path === 'string' && hostOfPath(record.path) === null) {
+      record.path = onHost(hostId, record.path)
+    }
+    if (typeof record.to === 'string' && hostOfPath(record.to) === null) {
+      record.to = onHost(hostId, record.to)
     }
   }
 }

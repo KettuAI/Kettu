@@ -336,6 +336,8 @@ export interface TestHostOptions {
   hostBridge?: HostOptions['hostBridge']
   /** 可选终端控制通道回调，用于验证 `host:terminal-call`（如项目脚本或回复代码块运行）。 */
   onTerminalCall?: (call: TerminalCall) => TerminalCallAnswer | Promise<TerminalCallAnswer>
+  /** Called when the host ends itself for its parent to start another. */
+  onExit?: () => void
 }
 
 export interface TestHost {
@@ -521,6 +523,7 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
         })
       }
     },
+    ...(options.onExit ? { exit: options.onExit } : {}),
     git: options.git ?? null,
     launcher,
     resolveEnv:

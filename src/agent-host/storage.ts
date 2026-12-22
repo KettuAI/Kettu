@@ -55,6 +55,7 @@ import {
   type ProjectGroup,
 } from '@shared/project-groups'
 import { parseProjectIcon, type ProjectIcon } from '@shared/project-icon'
+import type { ProjectMovedFrom } from '@shared/project-move'
 import { parseProjectScripts, type ProjectScript } from '@shared/project-scripts'
 import { isSessionFailureReason, sanitizeRetryAt } from '@shared/session-failure'
 import { isStepMode, parseStepAllowedPaths, type SessionTaskRef } from '@shared/workflow'
@@ -564,6 +565,8 @@ export interface ProjectRecord {
   worktree?: Partial<ProjectWorktreeSettings> // only what differs from the defaults
   /** 项目级自定义一键脚本列表（未配置时省略）。 */
   scripts?: ProjectScript[]
+  /** The folders it had before the user chose another, oldest first. */
+  movedFrom?: ProjectMovedFrom[]
 }
 
 /**
@@ -715,6 +718,8 @@ export interface SessionRecord {
   worktree?: WorktreeRecord
   /** A worktree its agent made for a subagent, which Kettu shows and never removes. */
   agentWorktree?: { path: string; branch: string | null }
+  /** Its project was given another folder, and its agent has not taken the session up there yet. */
+  folderMoved?: true
   /**
    * The agent's own session that got Kettu's guide and memory ahead of a prompt, for an agent that
    * takes them no other way; cleared when that session's context is compacted, so the next prompt
@@ -1337,6 +1342,7 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
         : {}),
       ...(sessionOrder.length > 0 ? { sessionOrder } : {}),
       ...projectWorktreeOf(item.worktree),
+      ...movedFromOf(item.movedFrom),
     })
   }
   const noProjectSessionOrder = parseSessionOrder(data.noProjectSessionOrder)
@@ -1357,6 +1363,16 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
     ...(pinnedSessionOrder.length > 0 ? { pinnedSessionOrder } : {}),
     ...(pinnedProjectOrder.length > 0 ? { pinnedProjectOrder } : {}),
   }
+}
+
+function movedFromOf(value: unknown): { movedFrom?: ProjectMovedFrom[] } {
+  if (!Array.isArray(value)) return {}
+  const movedFrom = value.flatMap((item: unknown) =>
+    isRecord(item) && isString(item.path) && item.path !== '' && isTime(item.at)
+      ? [{ path: item.path, at: item.at }]
+      : [],
+  )
+  return movedFrom.length > 0 ? { movedFrom } : {}
 }
 
 function parsePinnedProjectOrder(value: unknown): string[] {
@@ -2159,6 +2175,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...carryOf(item.carry),
       ...worktreeOf(item.worktree),
       ...agentWorktreeOf(item.agentWorktree),
+      ...(item.folderMoved === true ? { folderMoved: true as const } : {}),
       ...(isString(item.memorySentTo) && item.memorySentTo !== ''
         ? { memorySentTo: item.memorySentTo }
         : {}),

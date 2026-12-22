@@ -1027,6 +1027,8 @@ export interface BotWebhookDeps {
 }
 
 export interface BotManagerDeps {
+  /** Whether no work may start now, as while a project's folder is changed; it then queues. */
+  runsHeld?(): boolean
   userDataPath: string
   platform: Platform
   /** Optional home directory override for extra-folder safety checks (defaults to os.homedir()). */
@@ -14373,7 +14375,13 @@ export class BotManager {
     return request
   }
 
+  /** Work may start again: every Bot's line goes on. */
+  runsReleased(): void {
+    this.scheduleDrainForBots(this.bots.keys())
+  }
+
   private hasConcurrencySlot(bot: Bot, options?: { excludeIds?: ReadonlySet<string> }): boolean {
+    if (this.deps.runsHeld?.()) return false
     const botLimit = bot.limits.maxConcurrent
     const globalLimit = this.globalSettings().maxConcurrent
     if (botLimit === null && globalLimit === null) return true

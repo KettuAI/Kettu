@@ -8,7 +8,7 @@ import {
 } from './utility-host-core'
 
 type ToChild = { type: 'init' } | { type: 'connect'; windowId: number } | { type: 'shutdown' }
-type FromChild = { type: 'ready' } | { type: 'stopped' }
+type FromChild = { type: 'ready' | 'stopped' | 'renewing' | 'slow' }
 
 class FakeChild extends EventEmitter {
   pid = 1234
@@ -413,5 +413,56 @@ describe('UtilityHost idle auto-shutdown and execArgv', () => {
     expect(host.state).toBe('stopping')
     children[1]!.emitCleanExit()
     expect(host.state).toBe('idle')
+  })
+})
+
+describe('UtilityHost that starts itself again', () => {
+  function start() {
+    vi.useFakeTimers()
+    const { runtime, children } = createFakeRuntime()
+    const host = new UtilityHostCore<ToChild, FromChild>(
+      {
+        label: 'test-host',
+        channel: 'agent-host',
+        modulePath: '/fake/host.js',
+        serviceName: 'Test Host',
+        initMessage: () => ({ type: 'init' }),
+        connectMessage: (windowId) => ({ type: 'connect', windowId }),
+        shutdownMessage: { type: 'shutdown' },
+        readyType: 'ready',
+        stoppedType: 'stopped',
+        renewingType: 'renewing',
+        slowStartType: 'slow',
+        onMessage: () => {},
+      },
+      runtime,
+    )
+    host.start()
+    return { host, children }
+  }
+
+  it('gets another process at once, and one that dies on the way is a crash', async () => {
+    const { host, children } = start()
+    children[0]!.emitReady()
+    children[0]!.emit('message', { type: 'renewing' })
+    children[0]!.emitCleanExit()
+    expect(children).toHaveLength(2)
+    expect(host.state).toBe('starting')
+    children[1]!.emitReady()
+    // Said once, it does not cover a later exit.
+    children[1]!.emit('exit', 1)
+    expect(children).toHaveLength(2)
+    expect(host.state).not.toBe('ready')
+  })
+
+  it('has longer to be ready when it says that it works first', async () => {
+    const { host, children } = start()
+    children[0]!.emit('message', { type: 'slow' })
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(children[0]!.killed).toBe(false)
+    children[0]!.emitReady()
+    expect(host.state).toBe('ready')
+    await vi.advanceTimersByTimeAsync(60 * 60_000)
+    expect(children[0]!.killed).toBe(false)
   })
 })

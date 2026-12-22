@@ -31,6 +31,8 @@ export interface HostTimings {
 }
 
 // Main's UtilityHost waits as long.
+/** Main's SLOW_START_MS. */
+const SLOW_START_MS = 30 * 60_000
 const TIMINGS: HostTimings = { readyMs: 20_000, stopMs: STOP_TIMEOUT_MS, killGraceMs: 2000 }
 
 export interface ForkedHostConfig<ToChild, FromChild extends { type: string }> {
@@ -47,6 +49,9 @@ export interface ForkedHostConfig<ToChild, FromChild extends { type: string }> {
   shutdownMessage: ToChild
   readyType: FromChild['type']
   stoppedType: FromChild['type']
+  /** As main's UtilityHost takes them. */
+  renewingType?: FromChild['type']
+  slowStartType?: FromChild['type']
   onMessage(message: FromChild): void
   onReady?(): void
   /** Called once a process is gone; `clean` is false for a crash or a kill. */
@@ -83,6 +88,7 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
   private readyTimer: NodeJS.Timeout | null = null
   private exited: Promise<void> | null = null
   private cleanStop = false
+  private renewing = false
   private shutDown = false
   private restartCount = 0
 
@@ -204,6 +210,7 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
 
   private async spawn(): Promise<void> {
     this.cleanStop = false
+    this.renewing = false
     this.status = 'starting'
     let socketPath: string | null = null
     try {
@@ -261,10 +268,15 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     })
     child.send(this.config.initMessage(socketPath) as object)
     for (const message of this.config.startMessages?.() ?? []) child.send(message as object)
+    this.awaitReady(child, this.timings.readyMs)
+  }
+
+  private awaitReady(child: ChildProcess, timeoutMs: number): void {
+    if (this.readyTimer) clearTimeout(this.readyTimer)
     this.readyTimer = setTimeout(() => {
-      this.config.log.error(`No ready message within ${this.timings.readyMs} ms; killing it`)
+      this.config.log.error(`No ready message within ${timeoutMs} ms; killing it`)
       child.kill('SIGKILL')
-    }, this.timings.readyMs)
+    }, timeoutMs)
   }
 
   private receive(child: ChildProcess, message: unknown): void {
@@ -291,6 +303,14 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
       }
       return
     }
+    if (typed.type === this.config.slowStartType) {
+      if (this.status === 'starting') this.awaitReady(child, SLOW_START_MS)
+      return
+    }
+    if (typed.type === this.config.renewingType) {
+      this.renewing = true
+      return
+    }
     if (typed.type === this.config.stoppedType) {
       this.cleanStop = true
       return
@@ -310,6 +330,7 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     this.exited = null
     this.config.inspector?.(null)
     const clean = this.cleanStop
+    let renew = false
     // Transition status before invoking onExit so callbacks and immediate retries see the
     // non-ready state instead of a stale 'ready' with no child process.
     if (this.status === 'stopping' || this.shutDown) {
@@ -317,6 +338,10 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
       this.config.log.info(
         `Stopped with ${detail}${clean ? '' : ' without reporting a clean stop'}`,
       )
+    } else if (this.renewing && clean) {
+      this.config.log.info('Starting it again, as it asked')
+      renew = true
+      this.status = 'waiting'
     } else {
       this.config.log.error(`Exited unexpectedly with ${detail}`)
       this.scheduleRestart()
@@ -326,6 +351,7 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     } catch (error) {
       this.config.log.error('Exit handler failed', error)
     }
+    if (renew && !this.shutDown) void this.spawn()
   }
 
   private scheduleRestart(): void {

@@ -159,6 +159,8 @@ export interface RoutineBotBridge {
 }
 
 export interface RoutinesDeps {
+  /** Why no run may start now, as while a project's folder is changed; null when they may. */
+  runsHeld?(): string | null
   userDataPath: string
   file: JsonFile<RoutinesFile>
   threads: ThreadStore | null
@@ -837,7 +839,18 @@ export class RoutinesManager {
     )
   }
 
+  /** The runs that have not ended, with their routines' names. */
+  activeRuns(): { runId: string; name: string; sessionId: string | null }[] {
+    return [...this.runs.values()].map(({ run }) => ({
+      runId: run.id,
+      name: this.routines.get(run.routineId)?.name ?? '',
+      sessionId: run.sessionId,
+    }))
+  }
+
   async runNow(routineId: string): Promise<RoutineRun> {
+    const held = this.deps.runsHeld?.() ?? null
+    if (held !== null) throw new HostError('busy', held)
     if (!this.loaded) await this.load()
     const routine = this.presentOf(routineId)
     if (this.activeOf(routineId)) throw new HostError('busy', t('routines.busy'))

@@ -188,6 +188,10 @@ export class TerminalHost {
     this.host.post({ type: 'terminal-host:projects', paths })
   }
 
+  projectsMoved(moves: { from: string; to: string }[]): void {
+    this.host.post({ type: 'terminal-host:project-moves', moves })
+  }
+
   endSessions(sessionIds: string[]): void {
     this.host.post({ type: 'terminal-host:sessions-ended', sessionIds })
   }

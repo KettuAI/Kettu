@@ -2631,6 +2631,8 @@
     "primaryFolderRequired": "主源文件夹无法移除",
     "duplicateFolder": "{{path}} 已在该项目中",
     "folderInOtherProject": "{{path}} 已属于项目 {{name}}",
+    "folderChanging": "正在更换一个项目的文件夹。完成或取消后才能开始新的运行。",
+    "folderRefused": "这个项目不能使用该文件夹。",
     "conflictsWithDirectScratch": "{{path}} 与当前直用的无项目会话默认目录存在路径重叠，请先在「设置 › 存储」更改该目录或开启“为每个会话创建独立 scratch-* 子目录”。",
     "nameTooLong": "项目名称最多 {{max}} 个字符",
     "repositoryOutsideProject": "请选择当前项目内的文件夹",

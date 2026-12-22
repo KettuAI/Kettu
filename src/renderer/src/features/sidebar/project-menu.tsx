@@ -7,6 +7,7 @@ import {
   Copy01Icon,
   Delete02Icon,
   Folder01Icon,
+  FolderEditIcon,
   FolderMinusIcon,
   FolderTransferIcon,
   InboxDownloadIcon,
@@ -25,6 +26,7 @@ import {
   type ProjectGroup,
 } from '@shared/agent-host'
 import { ARCHIVED_NO_PROJECT_KEY } from '@shared/archived-filter'
+import { PROJECT_FOLDER_CHANGE_SINCE } from '@shared/project-move'
 import { PROJECT_SORT_MODES, type ProjectSortMode } from '@shared/project-sort'
 import { newRoutineDraftKey } from '@shared/routine-new-draft'
 import { newSession } from '@renderer/app/actions'
@@ -49,6 +51,7 @@ import { copyWithToast } from '@renderer/lib/clipboard'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { fileManagerName, formatShortcut, isMac, isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
+import { cn } from '@renderer/lib/utils'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import {
   canArchiveProject,
@@ -56,11 +59,13 @@ import {
   hostProjectGroups,
   useProjectsStore,
 } from '@renderer/stores/projects'
+import { changeProjectFolder } from '@renderer/stores/project-folder'
 import { clearNewRoutineDraft } from '@renderer/stores/routines'
 import { openSessionImportDialog } from '@renderer/stores/session-import'
 import { openRoutine } from '@renderer/stores/view'
 import { windowHost } from '@renderer/stores/window-host'
 import {
+  hostChangesProjectFolder,
   hostImportsToNoProject,
   isNoProjectMenuItemDisabled,
   isProjectMenuItemDisabled,
@@ -130,6 +135,7 @@ export function ProjectMenuItems({
   // Only this computer's (and same-machine WSL 2 on Windows) folders open in its file manager.
   const revealable = !isWeb && localProjectPath !== null
   const pinned = project.pinnedAt != null
+  const canChangeFolder = hostChangesProjectFolder(useProjectHostVersion(hostId))
   const allHostGroups = useProjectsStore((s) => s.projectGroups)
   const hostGroups = hostProjectGroups(allHostGroups, hostId)
   const canGroup =
@@ -201,7 +207,7 @@ export function ProjectMenuItems({
     }
   }
   const renderItem = (item: ProjectMenuItem) => {
-    const disabled = isProjectMenuItemDisabled(item, { gone, away })
+    const disabled = isProjectMenuItemDisabled(item, { gone, away, canChangeFolder })
     switch (item) {
       case 'newSession':
         return (
@@ -294,6 +300,26 @@ export function ProjectMenuItems({
           <DropdownMenuItem key={item} disabled={disabled} onClick={onSettings}>
             <MenuGlyph icon={Settings02Icon} />
             {t('project.menu.settings')}
+          </DropdownMenuItem>
+        )
+      case 'changeFolder':
+        return (
+          <DropdownMenuItem
+            key={item}
+            disabled={disabled}
+            data-reason={canChangeFolder ? undefined : ''}
+            className={cn(!canChangeFolder && 'h-auto items-start py-1.5')}
+            onClick={() => void changeProjectFolder(project)}
+          >
+            <MenuGlyph icon={FolderEditIcon} />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate">{t('project.menu.changeFolder')}</span>
+              {!canChangeFolder && (
+                <span className="mt-0.5 text-caption leading-snug text-tertiary">
+                  {t('project.folder.needsVersion', { version: PROJECT_FOLDER_CHANGE_SINCE })}
+                </span>
+              )}
+            </span>
           </DropdownMenuItem>
         )
       case 'archive':

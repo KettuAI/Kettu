@@ -1,4 +1,6 @@
 import '@shared/url-parse-polyfill'
+// Before any store reads what it kept by a project's folder.
+import './lib/project-moves-start'
 import './styles/globals.css'
 
 import { bootstrap } from './app/bootstrap'

@@ -1,0 +1,397 @@
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { DatabaseSync } from 'node:sqlite'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { Platform } from '@shared/platform'
+import { canonicalPath } from '../paths'
+import { projectDirName } from '../memory/builtin-driver'
+import { Interrupted } from './journal'
+import { countMove, moveRefusal, requestMove, resumeMove, workFolder } from './move'
+
+const platform = process.platform as Platform
+let root: string
+let data: string
+let from: string
+let to: string
+
+const state = (name: string) => path.join(data, 'state', name)
+const writeJson = async (file: string, value: unknown) => {
+  await mkdir(path.dirname(file), { recursive: true })
+  await writeFile(file, `${JSON.stringify(value, null, 2)}\n`)
+}
+const readJson = async (file: string) => JSON.parse(await readFile(file, 'utf8'))
+
+beforeEach(async () => {
+  root = await canonicalPath(await mkdtemp(path.join(os.tmpdir(), 'kettu-move-')))
+  data = path.join(root, 'data')
+  from = path.join(root, 'code', 'proj')
+  to = path.join(root, 'moved', 'proj new')
+  await mkdir(to, { recursive: true })
+  await seed()
+})
+
+afterEach(() => rm(root, { recursive: true, force: true }))
+
+/** Puts the data back as it was first made, byte for byte. */
+async function again(): Promise<void> {
+  await rm(data, { recursive: true, force: true })
+  await cp(`${data}-first`, data, { recursive: true })
+}
+
+async function seed(): Promise<void> {
+  await writeJson(state('projects.json'), {
+    version: 9,
+    pinnedProjectOrder: [from, `${from}-2`],
+    projects: [
+      {
+        path: from,
+        name: 'proj',
+        folders: [path.join(root, 'elsewhere')],
+        rememberedRepositories: [path.join(from, 'lib')],
+        scripts: [{ id: 's', name: 'Build', command: 'make' }],
+        order: 3,
+      },
+      { path: `${from}-2`, name: 'proj-2' },
+      { path: path.join(from, 'packages', 'x'), name: 'x' },
+    ],
+  })
+  await writeJson(state('sessions.json'), {
+    version: 9,
+    sessions: [
+      { id: 'a', projectPath: from },
+      { id: 'b', projectPath: from, archivedAt: 5, parentId: 'a' },
+      {
+        id: 'c',
+        projectPath: from,
+        worktree: { path: path.join(root, 'code', 'wt'), repo: from, branch: 'x' },
+      },
+      { id: 'd', projectPath: `${from}-2` },
+    ],
+  })
+  await writeJson(state('routines.json'), {
+    version: 1,
+    routines: [{ id: 'r', name: 'Nightly', projectPath: from, prompt: from }],
+  })
+  await writeJson(state('project-mcp.json'), { version: 1, projects: { [from]: { off: ['m'] } } })
+  await writeJson(state('dispatches.json'), { version: 1, items: [{ projectPath: from }] })
+  await writeJson(state('a-later-store.json'), { version: 1, folder: path.join(from, 'z') })
+  await writeJson(path.join(data, 'bots', 'bot-1', 'bot.json'), {
+    id: 'bot-1',
+    targets: [
+      { hostId: null, projects: [{ path: from }] },
+      { hostId: 'other', projects: [{ path: from }] },
+    ],
+  })
+  const memory = path.join(data, 'memory', 'projects', projectDirName(from))
+  await writeJson(path.join(memory, 'project.json'), { version: 1, path: from })
+  await writeFile(path.join(memory, 'MEMORY.md'), '# Project memory: proj\n\n- [One](one.md)\n')
+  await writeFile(path.join(memory, 'one.md'), 'the fact')
+
+  const threads = new DatabaseSync(state('threads.db'))
+  threads.exec(`PRAGMA journal_mode = WAL;
+    CREATE TABLE threads (session_id TEXT PRIMARY KEY, session_json TEXT NOT NULL);
+    CREATE TABLE entries (session_id TEXT, json TEXT);
+    CREATE TABLE artifacts (id TEXT PRIMARY KEY, project TEXT NOT NULL);
+    CREATE TABLE workflow_tasks (task_id TEXT PRIMARY KEY, project_path TEXT NOT NULL, json TEXT NOT NULL);
+    CREATE TABLE autofix_watches (pr_url TEXT PRIMARY KEY, project_path TEXT NOT NULL);`)
+  threads
+    .prepare('INSERT INTO threads VALUES (?, ?)')
+    .run('a', JSON.stringify({ projectPath: from, title: from }))
+  threads.prepare('INSERT INTO entries VALUES (?, ?)').run('a', JSON.stringify({ text: from }))
+  threads.prepare('INSERT INTO artifacts VALUES (?, ?), (?, ?)').run('1', from, '2', `${from}-2`)
+  threads
+    .prepare('INSERT INTO workflow_tasks VALUES (?, ?, ?)')
+    .run('t', from, JSON.stringify({ projectPath: from, rounds: [{ hostId: 'h', cwd: from }] }))
+  threads.prepare('INSERT INTO autofix_watches VALUES (?, ?)').run('pr', from)
+  threads.close()
+
+  const usage = new DatabaseSync(state('usage.db'))
+  usage.exec(`CREATE TABLE usage (key TEXT PRIMARY KEY, project TEXT) STRICT, WITHOUT ROWID;
+    CREATE TABLE buckets (quarter INTEGER, source TEXT, agent_id TEXT, model TEXT, project TEXT,
+      reported INTEGER, rows INTEGER NOT NULL, cost REAL NOT NULL,
+      PRIMARY KEY (quarter, source, agent_id, model, project, reported)) STRICT, WITHOUT ROWID;`)
+  usage.prepare('INSERT INTO usage VALUES (?, ?), (?, NULL)').run('1', from, '2')
+  const bucket = usage.prepare("INSERT INTO buckets VALUES (1, 'kettu', 'c', 'm', ?, 0, ?, ?)")
+  bucket.run(from, 2, 1.5)
+  bucket.run(to, 3, 0.5)
+  usage.close()
+  await cp(data, `${data}-first`, { recursive: true })
+}
+
+async function snapshot(): Promise<Record<string, string>> {
+  const out: Record<string, string> = {}
+  for (const entry of await readdir(data, { withFileTypes: true, recursive: true })) {
+    if (!entry.isFile()) continue
+    const file = path.join(entry.parentPath, entry.name)
+    const name = path.relative(data, file)
+    if (name === path.join('state', 'project-move-result.json')) continue
+    // Any reader of a database leaves these beside it, empty.
+    if (/\.db-(wal|shm)$/.test(name) && !name.includes('kettu-move')) continue
+    out[name] = (await readFile(file)).toString('base64')
+  }
+  return out
+}
+
+const request = () => requestMove(data, { id: 'move-1', from, to, at: 7 })
+const rows = (file: string, sql: string) => {
+  const db = new DatabaseSync(state(file), { readOnly: true })
+  try {
+    return db.prepare(sql).all()
+  } finally {
+    db.close()
+  }
+}
+
+describe('resumeMove', () => {
+  it('does nothing without a request', async () => {
+    const before = await snapshot()
+    expect(await resumeMove(data, { platform })).toBeNull()
+    expect(await snapshot()).toEqual(before)
+  })
+
+  it('moves everything stored by the path, and nothing else', async () => {
+    await request()
+    expect(await resumeMove(data, { platform })).toMatchObject({ id: 'move-1', ok: true })
+
+    const projects = await readJson(state('projects.json'))
+    expect(projects.pinnedProjectOrder).toEqual([to, `${from}-2`])
+    expect(projects.projects[0]).toMatchObject({
+      path: to,
+      name: 'proj new',
+      folders: [path.join(root, 'elsewhere')],
+      rememberedRepositories: [path.join(to, 'lib')],
+      scripts: [{ command: 'make' }],
+      order: 3,
+      movedFrom: [{ path: from, at: 7 }],
+    })
+    expect(projects.projects[1].path).toBe(`${from}-2`)
+    expect(projects.projects[2].path).toBe(path.join(to, 'packages', 'x'))
+
+    const { sessions } = await readJson(state('sessions.json'))
+    expect(sessions.map((s: { projectPath: string }) => s.projectPath)).toEqual([
+      to,
+      to,
+      to,
+      `${from}-2`,
+    ])
+    expect(sessions[0].folderMoved).toBe(true)
+    expect(sessions[3].folderMoved).toBeUndefined()
+    expect(sessions[2].worktree).toEqual({
+      path: path.join(root, 'code', 'wt'),
+      repo: to,
+      branch: 'x',
+    })
+    expect((await readJson(state('routines.json'))).routines[0]).toMatchObject({
+      projectPath: to,
+      prompt: from,
+    })
+    expect((await readJson(state('project-mcp.json'))).projects).toEqual({ [to]: { off: ['m'] } })
+    expect((await readJson(state('a-later-store.json'))).folder).toBe(path.join(to, 'z'))
+    expect((await readJson(state('dispatches.json'))).items[0].projectPath).toBe(from)
+    const bot = await readJson(path.join(data, 'bots', 'bot-1', 'bot.json'))
+    expect(bot.targets[0].projects[0].path).toBe(to)
+    expect(bot.targets[1].projects[0].path).toBe(from)
+
+    const memory = path.join(data, 'memory', 'projects')
+    expect(await readdir(memory)).toEqual([projectDirName(to)])
+    expect(await readFile(path.join(memory, projectDirName(to), 'one.md'), 'utf8')).toBe('the fact')
+    expect(await readJson(path.join(memory, projectDirName(to), 'project.json'))).toEqual({
+      version: 1,
+      path: to,
+    })
+
+    expect(rows('threads.db', 'SELECT id, project FROM artifacts ORDER BY id')).toEqual([
+      { id: '1', project: to },
+      { id: '2', project: `${from}-2` },
+    ])
+    expect(rows('threads.db', 'SELECT project_path FROM autofix_watches')).toEqual([
+      { project_path: to },
+    ])
+    const [task] = rows('threads.db', 'SELECT project_path, json FROM workflow_tasks')
+    expect(task!.project_path).toBe(to)
+    expect(JSON.parse(String(task!.json))).toEqual({
+      projectPath: to,
+      rounds: [{ hostId: 'h', cwd: from }],
+    })
+    const [thread] = rows('threads.db', 'SELECT session_json FROM threads')
+    expect(JSON.parse(String(thread!.session_json))).toEqual({ projectPath: to, title: from })
+    const [entry] = rows('threads.db', 'SELECT json FROM entries')
+    expect(JSON.parse(String(entry!.json))).toEqual({ text: from })
+    expect(rows('usage.db', 'SELECT project, rows, cost FROM buckets')).toEqual([
+      { project: to, rows: 5, cost: 2 },
+    ])
+    expect(await readdir(workFolder(data)).catch(() => 'gone')).toBe('gone')
+  })
+
+  it('merges memory into a folder the new path already has', async () => {
+    const target = path.join(data, 'memory', 'projects', projectDirName(to))
+    await writeJson(path.join(target, 'project.json'), { version: 1, path: to })
+    await writeFile(
+      path.join(target, 'MEMORY.md'),
+      '# Project memory: proj new\n\n- [Two](one.md)\n',
+    )
+    await writeFile(path.join(target, 'one.md'), 'another fact')
+    await request()
+    expect(await resumeMove(data, { platform })).toMatchObject({ ok: true })
+    expect((await readdir(target)).sort()).toEqual([
+      'MEMORY.md',
+      'one-2.md',
+      'one.md',
+      'project.json',
+    ])
+    expect(await readFile(path.join(target, 'one.md'), 'utf8')).toBe('another fact')
+    expect(await readFile(path.join(target, 'one-2.md'), 'utf8')).toBe('the fact')
+    expect(await readFile(path.join(target, 'MEMORY.md'), 'utf8')).toContain('[One](one-2.md)')
+  })
+
+  it('leaves every byte as it was when any step fails, and says so', async () => {
+    const before = await snapshot()
+    const steps: string[] = []
+    await request()
+    await resumeMove(data, { platform, step: (name) => void steps.push(name) })
+    for (let at = 0; at < steps.length; at++) {
+      if (steps[at]!.startsWith('clean')) continue
+      await again()
+      await request()
+      let seen = 0
+      let failed = false
+      const result = await resumeMove(data, {
+        platform,
+        step: () => {
+          if (failed || seen++ !== at) return
+          failed = true
+          throw new Error('disk full')
+        },
+      })
+      expect(result, steps[at]).toMatchObject({ ok: false, error: 'disk full' })
+      expect(await snapshot(), `step ${at} ${steps[at]}`).toEqual(before)
+    }
+  }, 120_000)
+
+  it('is all new or all old at the next start, wherever the process died', async () => {
+    const before = await snapshot()
+    const steps: string[] = []
+    await request()
+    await resumeMove(data, { platform, step: (name) => void steps.push(name) })
+    const results = new Set<boolean>()
+    for (let at = 0; at < steps.length; at++) {
+      await again()
+      await request()
+      let seen = 0
+      await expect(
+        resumeMove(data, {
+          platform,
+          step: () => {
+            if (seen++ === at) throw new Interrupted()
+          },
+        }),
+      ).rejects.toBeInstanceOf(Interrupted)
+      const result = await resumeMove(data, { platform })
+      expect(result, steps[at]).not.toBeNull()
+      results.add(result!.ok)
+      const { projects } = await readJson(state('projects.json'))
+      if (result!.ok) {
+        expect(projects[0].path).toBe(to)
+        expect(rows('usage.db', 'SELECT project FROM buckets')).toEqual([{ project: to }])
+        expect(rows('threads.db', 'SELECT project_path FROM autofix_watches')).toEqual([
+          { project_path: to },
+        ])
+      } else expect(await snapshot(), `step ${at} ${steps[at]}`).toEqual(before)
+      expect(await resumeMove(data, { platform })).toBeNull()
+    }
+    expect(results).toEqual(new Set([true, false]))
+  }, 120_000)
+
+  it('changes nothing when a file cannot be read', async () => {
+    await writeFile(state('routines.json'), '{ broken')
+    const before = await snapshot()
+    await request()
+    expect(await resumeMove(data, { platform })).toMatchObject({ ok: false })
+    expect(await snapshot()).toEqual(before)
+  })
+
+  it('checks the new folder again before it starts', async () => {
+    const before = await snapshot()
+    await request()
+    await rm(to, { recursive: true })
+    expect(await resumeMove(data, { platform })).toMatchObject({ ok: false })
+    expect(await snapshot()).toEqual(before)
+  })
+})
+
+describe('moveRefusal', () => {
+  const projects = () => [
+    { path: from, name: 'proj' },
+    { path: path.join(root, 'other'), name: 'Other', folders: [path.join(root, 'extra')] },
+  ]
+  const refusal = (target: string) => moveRefusal(from, target, projects(), platform)
+
+  it('takes a folder no project has', async () => {
+    expect(await refusal(to)).toBeNull()
+  })
+
+  it('refuses another project, however its path is written', async () => {
+    await mkdir(path.join(root, 'other'))
+    await symlink(path.join(root, 'other'), path.join(root, 'link'), 'junction')
+    for (const target of [
+      path.join(root, 'other'),
+      `${path.join(root, 'other')}${path.sep}`,
+      path.join(root, 'link'),
+    ]) {
+      expect(await refusal(target)).toEqual({ reason: 'project', name: 'Other' })
+    }
+    if (platform === 'darwin') {
+      expect(await refusal(path.join(root, 'OTHER'))).toEqual({ reason: 'project', name: 'Other' })
+    }
+  })
+
+  it('refuses another project whose stored path is itself a link', async () => {
+    await mkdir(path.join(root, 'real'))
+    await symlink(path.join(root, 'real'), path.join(root, 'other'), 'junction')
+    expect(await refusal(path.join(root, 'real'))).toEqual({ reason: 'project', name: 'Other' })
+  })
+
+  it('refuses the same folder, an extra folder, nesting and what is no folder', async () => {
+    await mkdir(path.join(from, 'sub'), { recursive: true })
+    await mkdir(path.join(root, 'extra'))
+    await writeFile(path.join(root, 'file'), '')
+    expect(await refusal(from)).toEqual({ reason: 'same' })
+    expect(await refusal(path.join(from, 'sub'))).toEqual({ reason: 'inside' })
+    expect(await refusal(path.join(root, 'code'))).toEqual({ reason: 'contains' })
+    expect(await refusal(path.join(root, 'extra'))).toEqual({ reason: 'extra', name: 'Other' })
+    expect(await refusal(path.join(root, 'file'))).toEqual({ reason: 'missing' })
+    expect(await refusal(path.join(root, 'nowhere'))).toEqual({ reason: 'missing' })
+  })
+
+  it('refuses when a project inside the old folder would land on another one', async () => {
+    const inside = { path: path.join(from, 'x'), name: 'x' }
+    const taken = { path: path.join(to, 'x'), name: 'Taken' }
+    expect(await moveRefusal(from, to, [...projects(), inside, taken], platform)).toEqual({
+      reason: 'project',
+      name: 'Taken',
+    })
+  })
+})
+
+describe('countMove', () => {
+  it('counts what follows, without writing', async () => {
+    const before = await snapshot()
+    expect(await countMove(data, { from, to, platform })).toEqual({
+      sessions: 3,
+      archivedSessions: 1,
+      routines: 1,
+      bots: 1,
+      scripts: 1,
+      memories: 1,
+      artifacts: 1,
+      tasks: 1,
+      autofix: 1,
+      projectsInside: 1,
+      worktrees: [{ sessionId: 'c', path: path.join(root, 'code', 'wt') }],
+      agents: [],
+      agentsUnsure: [],
+    })
+    expect(await snapshot()).toEqual(before)
+  })
+})

@@ -712,6 +712,13 @@ export type HostToMain =
   // Bot work runs on this host, which keeps the computer from idle sleep.
   | { type: 'host:bot-work-working'; working: boolean }
   | { type: 'host:busy'; requestId: number; sessions: BusySession[] }
+  // It ends itself and wants to be started again at once, which is no crash.
+  | { type: 'host:renewing' }
+  // It moves stored files before it can be ready, which may take longer than a start does.
+  | { type: 'host:slow-start' }
+  // Projects given another folder, oldest first, sent at each start: what is stored by the old
+  // folder outside the host follows. Taking one twice changes nothing.
+  | { type: 'host:project-moves'; moves: { from: string; to: string }[] }
   // 回传对外开放 Kettu MCP 的最新实时状态给 daemon CLI。
   | { type: 'host:external-mcp-status'; requestId: number; status: ExternalMcpStatus }
   | { type: 'host:update-resume'; requestId: number; sessions: UpdateResumeSession[] }
@@ -934,6 +941,7 @@ export type MainToTerminalHost =
   | { type: 'terminal-host:proxy'; proxy: ProxySettings }
   | { type: 'terminal-host:locale'; locale: Locale }
   | { type: 'terminal-host:projects'; paths: string[] }
+  | { type: 'terminal-host:project-moves'; moves: { from: string; to: string }[] }
   | { type: 'terminal-host:sessions-ended'; sessionIds: string[] }
   | { type: 'terminal-host:auth-commands'; commands: string[] }
   | { type: 'terminal-host:busy-request'; requestId: number; excludePids?: number[] }

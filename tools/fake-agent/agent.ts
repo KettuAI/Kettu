@@ -755,6 +755,10 @@ export function createFakeAgent(options: FakeAgentOptions = {}): AgentApp {
         if (env.FAKE_AGENT_RESUME_UNKNOWN === 'fail') {
           throw RequestError.resourceNotFound(ctx.params.sessionId)
         }
+        // Like an agent that keeps its history by folder and fails in one it does not know.
+        if (env.FAKE_AGENT_RESUME_UNKNOWN === 'refuse') {
+          throw RequestError.internalError(undefined, 'No such project')
+        }
         // A real agent resumes a session it already titled, so the next prompt keeps the title.
         session = newSession(ctx.params.sessionId, ctx.params.cwd)
         session.title = 'Restored session'

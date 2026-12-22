@@ -297,6 +297,7 @@ export {
   type ProjectGroup,
 } from './project-groups'
 import type { DetectedProjectIcon, ProjectIcon } from './project-icon'
+import type { ProjectFolderChange, ProjectFolderCheck, ProjectMovedFrom } from './project-move'
 export type {
   DetectedProjectIcon,
   ProjectIcon,
@@ -1616,6 +1617,8 @@ export interface Project {
   worktreeRepositories?: 'all' | string[]
   /** Bots may work on the current branch here when they ask to; absent when off and on older hosts. */
   botsOnCurrentBranch?: true
+  /** The folders it had before, for what a client stored by them; absent when it never moved. */
+  movedFrom?: ProjectMovedFrom[]
 }
 
 /** One external folder suggested by a `.code-workspace` file in the project folder. */
@@ -2811,6 +2814,15 @@ export interface HostContract {
     params: { path: string; repositoryPath: string }
     result: ProjectAddRepositoryResult
   }
+  // Whether the project can have the folder `to` in place of its own, and what would follow it.
+  'projects.checkFolder': { params: { path: string; to: string }; result: ProjectFolderCheck }
+  // Gives the project the folder `to`: waits for the work on this host to end, taking no new work,
+  // then starts the host again with everything moved, or with everything as it was.
+  'projects.changeFolder': { params: { path: string; to: string }; result: ProjectFolderChange }
+  // The change under way on this host and how the last one ended.
+  'projects.folderChange': { params: void; result: ProjectFolderChange }
+  // Stops the wait; `cancelled` is false once the change is being made.
+  'projects.cancelFolderChange': { params: void; result: { cancelled: boolean } }
   'projects.remove': { params: { path: string }; result: void }
   'projects.archive': { params: { path: string }; result: Project }
   'projects.unarchive': { params: { path: string }; result: Project }
@@ -5354,6 +5366,10 @@ export const HOST_METHODS = [
   'projects.deepScan',
   'projects.cancelDeepScan',
   'projects.addRepository',
+  'projects.checkFolder',
+  'projects.changeFolder',
+  'projects.folderChange',
+  'projects.cancelFolderChange',
   'projects.remove',
   'projects.archive',
   'projects.unarchive',
@@ -5941,6 +5957,7 @@ export type HostEvent =
       projectGroups?: ProjectGroup[]
     }
   | { type: 'projects.deepScanProgress'; progress: ProjectDeepScanProgress }
+  | { type: 'projects.folderChangeChanged'; change: ProjectFolderChange }
   | { type: 'environment.changed'; info: EnvironmentInfo }
   | { type: 'proxy.healthChanged'; status: ProxyHealthStatus }
   | { type: 'git.changed'; status: GitStatus }

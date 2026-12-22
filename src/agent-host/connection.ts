@@ -788,6 +788,8 @@ export interface SessionOptions {
    * subagents running) so adapters can distinguish an expected idle recycle from a crash.
    */
   afterCleanIdleRelease?: boolean
+  /** The session's project was given another folder since the agent last had it. */
+  folderMoved?: boolean
   /** 单会话静态模型服务商直连启动参数（仅在会话显式选用服务商时设置）。 */
   providerLaunch?: SessionProviderLaunchSpec
   /**

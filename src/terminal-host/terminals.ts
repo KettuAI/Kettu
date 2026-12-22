@@ -25,6 +25,7 @@ import type {
   TerminalWaitingSource,
 } from '@shared/terminal-host'
 import { MAX_TERMINAL_NAME, TERMINAL_FLOW, terminalName } from '@shared/terminal-host'
+import { movePath } from '../agent-host/project-move/rule'
 import { commandTitle, typedTitle } from './command-title'
 import { TerminalDsrResponder } from './dsr'
 import { DeviceFlow, FlowControl } from './flow'
@@ -697,6 +698,8 @@ export class TerminalManager {
           return await this.agentWait(call)
         case 'list':
           return { result: { kind: 'list', terminals: this.sessionTerminals(call.sessionId) } }
+        case 'running':
+          return { result: { kind: 'running', terminals: this.running() } }
         case 'allow':
           return { result: { kind: 'terminal', terminal: this.allow(call) } }
         case 'asking':
@@ -764,6 +767,40 @@ export class TerminalManager {
   }
 
   /** The terminals of `sessionId`, oldest first, as its agent sees them. */
+  private running(): {
+    id: string
+    title: string
+    projectPath: string
+    sessionId: string | null
+  }[] {
+    return [...this.terminals.values()]
+      .map((terminal) => this.view(terminal))
+      .filter((info) => info.busy && info.exitCode === null && !info.signIn)
+      .map(({ id, title, name, projectPath, sessionId }) => ({
+        id,
+        title: name ?? title,
+        projectPath,
+        sessionId,
+      }))
+  }
+
+  /** A project got another folder: its terminals stay its own, whatever folder they are in. */
+  projectsMoved(moves: readonly { from: string; to: string }[]): void {
+    for (const terminal of this.terminals.values()) {
+      if (terminal.info.signIn) continue
+      for (const { from, to } of moves) {
+        const moved = movePath(terminal.info.projectPath, {
+          from,
+          to,
+          platform: this.options.platform,
+        })
+        if (moved === null || moved === terminal.info.projectPath) continue
+        terminal.info.projectPath = moved
+        this.options.sink.info(this.view(terminal))
+      }
+    }
+  }
+
   private sessionTerminals(sessionId: string): AgentTerminal[] {
     return [...this.terminals.values()]
       .filter((terminal) => sessionOf(terminal) === sessionId)

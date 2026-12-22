@@ -1437,6 +1437,8 @@ export interface BotWorkPermissionSnapshot {
 
 export interface SessionManagerDeps {
   platform: Platform
+  /** Why no run may start now, as while a project's folder is changed; null when they may. */
+  runsHeld?(): string | null
   /** Running Kettu version, recorded on resume events so the thread shows what resumed it. */
   appVersion?: string
   /** Server-authoritative identity of this host, used for sub-session permission scope checks. */
@@ -20395,6 +20397,7 @@ export class SessionManager {
     params: Parameters<SessionManager['create']>[0],
     portId?: string,
   ): Promise<SessionSummary> {
+    this.refuseWhileHeld()
     const { agents, projects, scratch } = this.deps
     if (!agents.has(params.agentId))
       throw invalidParams(t('agent.unknown', { agent: params.agentId }))
@@ -26744,6 +26747,7 @@ export class SessionManager {
     portId?: string,
     options?: { recoverGoneWorktree?: boolean; switchAgent?: RetrySwitchAgentParams },
   ): Promise<boolean> {
+    this.refuseWhileHeld()
     const switchAgent = options?.switchAgent
     if (switchAgent) {
       this.assertRegistered(sessionId)
@@ -29050,6 +29054,7 @@ export class SessionManager {
       const initialMode = await resolveAttachInitialMode(attach)
       if (initialMode !== undefined) attach = { ...attach, initialMode }
       if (afterCleanIdleRelease) attach = { ...attach, afterCleanIdleRelease: true }
+      if (record.folderMoved) attach = { ...attach, folderMoved: true }
       if (isOmp) {
         attach = { ...attach, allowDetachedModelFallback: options?.recoverMissingHistory !== false }
       }
@@ -29204,7 +29209,10 @@ export class SessionManager {
               )
               this.save(live)
             }
-          } else if (error instanceof AgentRequestError && unknownSession(error)) {
+          } else if (
+            error instanceof AgentRequestError &&
+            (unknownSession(error) || lostWithFolder(record, error))
+          ) {
             const checked = this.otherConfig(live, error)
             if (checked !== error) throw checked
             const unanswered = this.neverAnswered(live, error)
@@ -29288,6 +29296,7 @@ export class SessionManager {
       const initialMode = await resolveAttachInitialMode(attach)
       if (initialMode !== undefined) attach = { ...attach, initialMode }
       if (afterCleanIdleRelease) attach = { ...attach, afterCleanIdleRelease: true }
+      if (record.folderMoved) attach = { ...attach, folderMoved: true }
       if (isOmp) {
         attach = { ...attach, allowDetachedModelFallback: options?.recoverMissingHistory !== false }
       }
@@ -29383,6 +29392,35 @@ export class SessionManager {
               )
               this.save(live)
             }
+          } else if (error instanceof AgentRequestError && lostWithFolder(record, error)) {
+            const unanswered = this.neverAnswered(live, error)
+            if (!unanswered && options?.recoverMissingHistory === false) throw error
+            const freshAttach = await this.freshAttachForRenew(live, runtime, attach)
+            try {
+              const renewedSetup = await this.renew(
+                live,
+                connection,
+                freshAttach,
+                runtime,
+                resolvedCwd,
+              )
+              this.adoptBridgeLease(live, freshAttach.providerLaunch)
+              config = renewedSetup.config
+              modelLevels = renewedSetup.modelLevels
+              modelSpeeds = renewedSetup.modelSpeeds
+            } catch (renewErr) {
+              freshAttach.providerLaunch?.bridgeLease?.release()
+              throw renewErr
+            }
+            if (!unanswered) {
+              // The agent keeps its history by folder and has none of it at the project's new one.
+              record.carry = { entryId: RECOVERED_CARRY_ID, fromTurn: 1 }
+              this.save(live)
+              this.deps.diagnostics.log(
+                'warn',
+                `Session ${live.id} (${record.agentId}): not taken up in its project's new folder; renewed with carried context`,
+              )
+            }
           } else {
             throw this.otherConfig(live, error)
           }
@@ -29420,6 +29458,10 @@ export class SessionManager {
       throw new HostError('busy', t('session.openFirst'))
     }
     if (connection.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
+    if (record.folderMoved) {
+      delete record.folderMoved
+      this.save(live)
+    }
     this.attach(live, connection)
     this.attachedOn(live, version, resumed)
     this.checkRewind(live, connection)
@@ -31101,6 +31143,7 @@ export class SessionManager {
     device?: FromDevice,
     language?: string,
   ): Promise<void> {
+    this.refuseWhileHeld()
     this.assertRegisteredOrPreSendRescuable(sessionId)
     await this.assertSubagentCanPrompt(sessionId)
     this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
@@ -34578,6 +34621,7 @@ export class SessionManager {
   private drainQueue(live: Live, chosen = false): void {
     if (
       this.stopped ||
+      this.runsHeld() ||
       !this.isLiveCurrent(live.id, live) ||
       live.applyingPendingSwitch ||
       this.hasActiveTransition(live) ||
@@ -49821,6 +49865,7 @@ export class SessionManager {
   private drainInterSessionSync(live: Live): boolean {
     if (
       this.stopped ||
+      this.runsHeld() ||
       !this.isLiveCurrent(live.id, live) ||
       live.applyingPendingSwitch !== null ||
       this.hasActiveTransition(live) ||
@@ -51903,6 +51948,22 @@ export class SessionManager {
    * 用户发消息不会自动恢复已归档会话；默认仍拒绝已删分支工作树（保留重启恢复等自动路径的保护），
    * 仅在用户显式续聊且工作树元数据可读时允许进入发送并按需重建新工作树。
    */
+  private runsHeld(): boolean {
+    return (this.deps.runsHeld?.() ?? null) !== null
+  }
+
+  private refuseWhileHeld(): void {
+    const reason = this.deps.runsHeld?.() ?? null
+    if (reason !== null) throw new HostError('busy', reason)
+  }
+
+  /** Runs may start again: what waited in the queues meanwhile goes on. */
+  runsReleased(): void {
+    for (const live of [...this.live.values()]) {
+      if (!this.drainInterSessionSync(live)) this.drainQueue(live)
+    }
+  }
+
   private refuseIfCannotSend(
     sessionId: string,
     options?: { allowRecoverGoneWorktree?: boolean },
@@ -56505,6 +56566,14 @@ const RESOURCE_NOT_FOUND = -32002
 /** The agent does not have the session it was asked to resume. */
 export function unknownSession(error: AgentRequestError): boolean {
   return error.code === RESOURCE_NOT_FOUND
+}
+
+/**
+ * An agent refused a session whose project was given another folder. Each says so in its own way,
+ * so any refusal counts but a sign-in or a connection that ended, which say nothing of the session.
+ */
+function lostWithFolder(record: SessionRecord, error: AgentRequestError): boolean {
+  return record.folderMoved === true && error.kind === 'agent_error'
 }
 
 /** Pi exited before completing its RPC startup handshake while resuming an existing session. */

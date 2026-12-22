@@ -29,6 +29,7 @@ import {
 import type { ExternalMcpStatus } from '@shared/external-mcp'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import { formatPortErrorMessage } from '@shared/port-rpc'
+import { isProjectMoves } from '@shared/project-move'
 import type { PluginRemoteAnswer, PluginRemoteCall } from '@shared/plugin-remote'
 import {
   TERMINAL_CALL_TIMEOUT_MS,
@@ -543,6 +544,8 @@ export class Hosts {
       shutdownMessage: { type: 'host:shutdown' },
       readyType: 'host:ready',
       stoppedType: 'host:stopped',
+      renewingType: 'host:renewing',
+      slowStartType: 'host:slow-start',
       onReady: () => {
         if (this.logLevel) this.agent.post({ type: 'host:log-level', ...this.logLevel })
         this.flushDeferredDeviceReconciles()
@@ -3111,6 +3114,11 @@ export class Hosts {
       }
       case 'host:busy-changed':
         for (const listener of this.busyListeners) listener()
+        break
+      case 'host:project-moves':
+        if (isProjectMoves(message.moves)) {
+          this.terminal.post({ type: 'terminal-host:project-moves', moves: message.moves })
+        }
         break
       // The app's badge, tray, power saving, media and artifacts; the answers to requests only
       // main sends.

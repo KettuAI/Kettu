@@ -3,6 +3,7 @@ import enSidebar from './locales/en/sidebar.json'
 import zhSidebar from './locales/zh-CN/sidebar.json'
 import {
   hostImportsToNoProject,
+  hostChangesProjectFolder,
   isProjectMenuItemDisabled,
   noProjectMenuGroups,
   projectCopyPathText,
@@ -38,7 +39,7 @@ describe('project menu layout (#8628)', () => {
       ['pin', 'group'],
       ['openWith', 'importSessions'],
       ['archiveFinished', 'showArchived'],
-      ['settings', 'archive', 'remove'],
+      ['settings', 'changeFolder', 'archive', 'remove'],
     ])
   })
 
@@ -51,7 +52,7 @@ describe('project menu layout (#8628)', () => {
       ['newSession', 'newRoutine'],
       ['openWith', 'importSessions'],
       ['showArchived'],
-      ['settings', 'remove'],
+      ['settings', 'changeFolder', 'remove'],
     ])
   })
 
@@ -122,6 +123,17 @@ describe('project menu copyPath item (#6125)', () => {
       expect(isProjectMenuItemDisabled(item, { gone: false, away: true })).toBe(true)
     }
     expect(isProjectMenuItemDisabled('settings', { gone: true, away: false })).toBe(false)
+    expect(isProjectMenuItemDisabled('changeFolder', { gone: true, away: false })).toBe(false)
+    expect(isProjectMenuItemDisabled('changeFolder', { gone: false, away: true })).toBe(true)
+    expect(hostChangesProjectFolder('0.1.96')).toBe(false)
+    expect(hostChangesProjectFolder('0.1.97')).toBe(true)
+    expect(
+      isProjectMenuItemDisabled('changeFolder', {
+        gone: true,
+        away: false,
+        canChangeFolder: false,
+      }),
+    ).toBe(true)
     expect(isProjectMenuItemDisabled('settings', { gone: false, away: true })).toBe(true)
   })
 

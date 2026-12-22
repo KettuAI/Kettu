@@ -3633,6 +3633,10 @@ export function createValidators(platform: Platform): Validators {
   const folder = (params: unknown): { path: string } => ({
     path: absolutePath(fields(params), 'path', platform),
   })
+  const folderChange = (params: unknown): { path: string; to: string } => {
+    const o = fields(params)
+    return { path: absolutePath(o, 'path', platform), to: absolutePath(o, 'to', platform) }
+  }
   const session = (params: unknown): { sessionId: string } => ({
     sessionId: sessionId(fields(params)),
   })
@@ -4773,6 +4777,10 @@ export function createValidators(platform: Platform): Validators {
         repositoryPath: absolutePath(o, 'repositoryPath', platform),
       }
     },
+    'projects.checkFolder': folderChange,
+    'projects.changeFolder': folderChange,
+    'projects.folderChange': none,
+    'projects.cancelFolderChange': none,
     'projects.remove': folder,
     'projects.archive': folder,
     'projects.unarchive': folder,

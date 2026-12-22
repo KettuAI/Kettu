@@ -206,6 +206,7 @@ import {
   useHasNoProjectDraft,
   useHasNoProjectRow,
 } from './sidebar-group-actions'
+import { ProjectFolderState } from './project-folder-state'
 import { RemoveProjectDialog } from './remove-project'
 import { GroupRenameHints } from './rename-hints'
 import { RenameScope } from './rename-scope'
@@ -2232,9 +2233,6 @@ const ProjectGroup = memo(function ProjectGroup({
           hint && <span className="ml-1.5 text-(--faint)">{hint}</span>
         )}
       </span>
-      {project?.missing && (
-        <span className="shrink-0 text-[12px] text-(--faint)">{t('project.missing')}</span>
-      )}
       {/* On hover a small arrow after the name: right when closed, down when open. */}
       <span className="ui-as-chat-folder__arrow" aria-hidden>
         <Glyph icon={ArrowRight01Icon} size={13} />
@@ -2407,6 +2405,7 @@ const ProjectGroup = memo(function ProjectGroup({
           )}
         </span>
       </div>
+      {project && <ProjectFolderState project={project} away={away} />}
       {open && rows.length > 0 && (
         <ul ref={listRef} className="ui-as-chat-folder__chats">
           <RenameScope value={key}>
