@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CLI_AGENTS_PATH, CLI_AGENTS_STARTER } from '@shared/cli-agents'
 import { EXTERNAL_MCP_STARTER } from '@shared/external-mcp'
 import type { AgentStatus } from '@shared/agent-host'
@@ -574,11 +574,10 @@ describe('CliAgentsService & ArtifactService /cli/agents security and RPC flows'
       { action: 'wait', id: 'slow-sess', timeoutSec: 10 },
       { signal: abort.signal },
     )
-    await new Promise((r) => setTimeout(r, 20))
-    expect(h.listeners.size).toBe(1)
+    await vi.waitFor(() => expect(h.listeners.size).toBe(1), { timeout: 2_000 })
     abort.abort()
     await expect(abortedPromise).rejects.toThrow()
-    await new Promise((r) => setTimeout(r, 30))
-    expect(h.listeners.size).toBe(0)
+    // The service hears of the abort only once the closed connection reaches it.
+    await vi.waitFor(() => expect(h.listeners.size).toBe(0), { timeout: 2_000 })
   })
 })

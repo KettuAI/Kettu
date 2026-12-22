@@ -204,6 +204,20 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
     return manager
   }
 
+  /**
+   * Loads a manager after a restart and waits for the recovery `load()` leaves running: it settles
+   * hand-offs too, so a turn ending meanwhile could return before its report was delivered.
+   */
+  async function loadAndRecover(manager: BotManager) {
+    const recovery = vi.spyOn(
+      manager as unknown as { runStartupRecovery(): Promise<void> },
+      'runStartupRecovery',
+    )
+    await manager.load()
+    expect(recovery).toHaveBeenCalledTimes(1)
+    await recovery.mock.results[0]!.value
+  }
+
   async function startTurn(manager: BotManager, sessionId: string) {
     fake.runningSessions.add(sessionId)
     const state: BotWorkSessionState = {
@@ -871,8 +885,7 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
     // Reload host while W_A is ready and W_B is still running.
     clock += 5_000
     const second = makeManager()
-    await second.load()
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    await loadAndRecover(second)
 
     expect((await second.workOf(botA.id)).find((r) => r.id === h1.requestId)?.status).toBe(
       'running',
@@ -921,8 +934,7 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
       interrupted: { at: clock, reason: 'restart', waitingForUser: true, waitingBackground: false },
     })
     const third = makeManager()
-    await third.load()
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    await loadAndRecover(third)
 
     expect((await third.workOf(botB.id)).find((r) => r.id === hIntChild.requestId)?.status).toBe(
       'waiting_user',
