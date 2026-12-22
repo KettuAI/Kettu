@@ -1,5 +1,10 @@
 import { resolveThemeWindow, type Theme, type ThemeMode } from '@shared/themes'
-import { GRADIENT_TARGET_SELECTORS, themeCss, themeFontAttributes } from '@shared/theme-style'
+import {
+  GRADIENT_TARGET_SELECTORS,
+  themeCss,
+  themeFontAttributes,
+  themeReplacesPalette,
+} from '@shared/theme-style'
 import { invalidateThemeNoMotion } from '@renderer/lib/theme-no-motion'
 
 export { GRADIENT_TARGET_SELECTORS, themeCss, themeFontAttributes }
@@ -127,16 +132,17 @@ export function syncWindowTranslucencyAttr(theme: Theme | null): void {
 /**
  * Writes the theme into its marked style element in <head> and <html>; the built-in theme clears both.
  * `data-installed-theme` tells tokens.css and affect.css to draw what the built-in theme keeps in
- * its own values from the theme's tokens instead.
+ * its own values from the theme's tokens instead, so the built-in theme's tweaks set it only when
+ * they change the palette.
  */
-export function applyThemeStyle(theme: Theme | null): void {
+export function applyThemeStyle(themeId: string | null, theme: Theme | null): void {
   ensureStyleOrder()
   const nextCss = themeCss(theme)
   if (tokenElement && tokenElement.textContent !== nextCss) {
     tokenElement.textContent = nextCss
   }
   const root = document.documentElement
-  root.toggleAttribute('data-installed-theme', theme !== null)
+  root.toggleAttribute('data-installed-theme', themeReplacesPalette(themeId, theme))
   for (const [name, face] of themeFontAttributes(theme)) {
     if (face) root.setAttribute(name, face)
     else root.removeAttribute(name)

@@ -2052,6 +2052,7 @@ export class MarketSkillsService {
           ? readSkillFolders(agentId, [path.join(config, 'skills')], 1, isManagedTarget)
           : []
       case 'opencode':
+      case 'deveco':
         return readSkillFolders(
           agentId,
           [

@@ -1649,10 +1649,10 @@ function Pane({
           ))}
         </div>
       ) : (
-        <div className="relative min-h-0 scroll-fade-y-overlay [--scroll-fade-bg:var(--popover)]">
+        <div className="relative flex min-h-0 flex-col scroll-fade-y-overlay [--scroll-fade-bg:var(--popover)]">
           <ComboboxList
             ref={listRef}
-            className="max-h-72 scroll-py-0 p-0 [scroll-timeline:--scroll-fade-y_y]"
+            className="max-h-72 min-h-0 scroll-py-0 p-0 [scroll-timeline:--scroll-fade-y_y]"
           >
             {(group: MenuGroup) => (
               <ModelGroup

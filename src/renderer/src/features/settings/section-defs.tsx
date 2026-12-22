@@ -734,6 +734,12 @@ export function useAppearanceSection(): SectionDef {
         group: textGroup,
         render: () => null,
       },
+      {
+        id: 'code-ligatures',
+        setting: 'appearance.code-ligatures',
+        group: textGroup,
+        render: () => null,
+      },
       ...USER_FONT_ROLES.flatMap<RowDef>((role) => [
         {
           id: `font-${role}`,

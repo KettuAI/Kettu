@@ -906,6 +906,7 @@ const SECTION_FIELDS = {
     effortGlow: isBoolean,
     textSize: isTextSizeChoice,
     codeSize: isCodeSizeChoice,
+    codeLigatures: isBoolean,
     conversationWidth: oneOf(...CONVERSATION_WIDTHS),
     codeBlockWrap: isBoolean,
     codeBlockExpand: isBoolean,

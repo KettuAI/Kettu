@@ -210,6 +210,9 @@ export class TerminalHost {
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.calls.delete(callId)
+        // Its caller has the failure, so a call still queued must not run once the host is ready.
+        const queued = this.pending.findIndex((entry) => entry.callId === callId)
+        if (queued !== -1) this.pending.splice(queued, 1)
         this.host.touch()
         resolve({ error: { code: 'failed', message: t('terminalHost.silent') } })
       }, TERMINAL_CALL_TIMEOUT_MS)

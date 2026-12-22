@@ -1302,6 +1302,7 @@
   .kettu-view-chip,
   .kettu-filter-bar__clear,
   .kettu-host-label__state,
+  .kettu-host-row__end,
   .kettu-project-pin-mark,
   .kettu-row-time,
   .kettu-side-label__arrow,
@@ -1333,6 +1334,7 @@
     .kettu-view-chip,
     .kettu-filter-bar__clear,
     .kettu-host-label__state,
+    .kettu-host-row__end,
     .kettu-project-pin-mark,
     .kettu-row-time,
     .kettu-side-label__arrow,
@@ -1579,6 +1581,8 @@ li[data-row-exit='dust'] > * {
   flex: none;
   align-items: center;
   gap: calc(2px * var(--spacing-scale));
+  /* The label's padding is 6 px, and the rows' tools end 4 px from the edge. */
+  margin-right: -2px;
 }
 /* 26px active status filter bar rendered under the Projects header while any status filter is on. */
 .kettu-filter-bar {
@@ -1703,6 +1707,14 @@ li[data-row-exit='dust'] > * {
   place-items: center;
   width: 16px;
   height: 16px;
+}
+.kettu-host-row__end {
+  display: inline-flex;
+  flex-shrink: 1;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
 }
 .kettu-host-label__state {
   display: inline-flex;
@@ -1848,7 +1860,8 @@ li[data-row-exit='dust'] > * {
   + .kettu-pg-project-slot {
   margin-top: 0;
 }
-/* A Bot heading: name and count at rest; on hover More then New follow, after the folded avatars. */
+/* A Bot heading: name, count and the folded avatars; More and New fade in at the end, where their
+   room is always kept, so nothing moves on hover. */
 .kettu-bots-head {
   position: relative;
 }
@@ -1861,17 +1874,23 @@ li[data-row-exit='dust'] > * {
   font-variant-numeric: tabular-nums;
 }
 .kettu-bots-head__tools {
-  display: none;
+  display: inline-flex;
   flex: none;
   align-items: center;
-  margin: -4px 2px -4px auto;
+  gap: 2px;
+  margin: -4px 4px -4px auto;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast) ease;
 }
 .kettu-bots-head:is(:hover, :has(:focus-visible), [data-menu]) > .kettu-bots-head__tools {
-  display: inline-flex;
+  opacity: 1;
+  pointer-events: auto;
 }
 @media (hover: none), (pointer: coarse), (max-width: 719px) {
   .kettu-bots-head > .kettu-bots-head__tools {
-    display: inline-flex;
+    opacity: 1;
+    pointer-events: auto;
   }
 }
 .kettu-bots-head[data-folded] > .kettu-host-label.kettu-side-label {
@@ -1893,24 +1912,12 @@ li[data-row-exit='dust'] > * {
   margin: 0 4px 0 6px;
 }
 .kettu-ab-view__head:has(> .kettu-bot-fold) > .kettu-ab-view__tools {
-  display: none;
   margin-left: 0;
-}
-.kettu-ab-view:is(:hover, :focus-within, [data-hot])
-  > .kettu-ab-view__head:has(> .kettu-bot-fold)
-  > .kettu-ab-view__tools {
-  display: flex;
-}
-@media (hover: none), (pointer: coarse), (max-width: 719px) {
-  .kettu-ab-view__head:has(> .kettu-bot-fold) > .kettu-ab-view__tools {
-    display: flex;
-  }
 }
 /* Folded Bots as a row of small avatars, each with its strongest state in the corner. */
 .kettu-bot-fold {
   display: inline-flex;
   align-items: center;
-  justify-content: flex-end;
   gap: 4px;
 }
 .kettu-bot-fold[data-fit] {
@@ -1929,7 +1936,9 @@ li[data-row-exit='dust'] > * {
   width: calc(var(--bot-fold-size) + 4px);
   height: calc(var(--bot-fold-size) + 4px);
   margin: 0 -2px;
-  border-radius: calc(var(--radius) * 4 / 3);
+  /* The avatar's own corners (bot-avatar.tsx), 2 px further out. */
+  --bot-fold-radius: max(4px, calc(var(--bot-fold-size) * 0.26));
+  border-radius: calc(var(--bot-fold-radius) + 2px);
   transition: background-color var(--duration-fast) ease;
 }
 .kettu-bot-fold:not([data-fit]) .kettu-bot-fold__av {
@@ -1943,6 +1952,7 @@ li[data-row-exit='dust'] > * {
   box-shadow: inset 0 0 0 1.5px var(--shell-accent);
 }
 .kettu-bot-fold__av[data-current] > .kettu-bot-card__avatar {
+  border-radius: var(--bot-fold-radius);
   box-shadow:
     0 0 0 1.5px var(--bg-sidebar),
     0 0 0 3px var(--shell-accent);
@@ -7686,7 +7696,7 @@ li[data-row-exit='dust'] > * {
   overflow-x: auto;
   font-family: var(--font-mono);
   font-size: var(--code-size);
-  font-variant-ligatures: none;
+  font-variant-ligatures: var(--code-ligatures);
   line-height: var(--code-line-height);
   white-space: pre;
 }
@@ -8916,6 +8926,7 @@ li[data-row-exit='dust'] > * {
 :is(.kettu-settings, .kettu-sd) .k-font-preview__line--code .k-font-preview__sample {
   font-size: calc(12.5px + var(--code-size-offset));
   line-height: calc(20px + var(--code-line-height-offset));
+  font-variant-ligatures: var(--code-ligatures);
 }
 :is(.kettu-settings, .kettu-sd) .k-font-preview__line--terminal .k-font-preview__sample {
   line-height: 1.45;
@@ -16130,7 +16141,7 @@ button.kettu-ctx__part-row:focus-visible {
   background: transparent;
   font-family: var(--font-mono);
   font-size: calc(12.5px + var(--code-size-offset));
-  font-variant-ligatures: none;
+  font-variant-ligatures: var(--code-ligatures);
   line-height: 1.75;
   color: var(--ink);
   resize: none;

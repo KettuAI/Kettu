@@ -116,6 +116,7 @@ import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { ComposerTray, type ComposerTrayStashProps } from '../composer-tray'
 import { QueueStack } from '../queue-stack'
+import { reportQueueError, type QueueError } from '../queue-stack-state'
 import { useSessionView } from '../use-thread'
 import { WORKTREE_ICON } from '../worktree/worktree-icon'
 import { WorktreeTrayTag } from '../worktree/worktree-tag'
@@ -286,7 +287,13 @@ const ComposerQueueSlot = memo(function ComposerQueueSlot({
   onBeforeOpen?: () => void
   closeRef?: RefObject<(() => void) | null>
 }) {
-  const [queueError, setQueueError] = useState<string | null>(null)
+  const [queueError, setQueueError] = useState<QueueError>({ sessionId, message: null })
+  if (queueError.sessionId !== sessionId) setQueueError({ sessionId, message: null })
+  const onQueueError = useCallback(
+    (message: string | null) =>
+      setQueueError((shown) => reportQueueError(shown, sessionId, message)),
+    [sessionId],
+  )
   const queueData = useThreadsStore(
     useShallow((s) => {
       const sess = s.replicas[sessionId]?.state?.session
@@ -310,8 +317,8 @@ const ComposerQueueSlot = memo(function ComposerQueueSlot({
     <QueueStack
       key={sessionId}
       session={session}
-      error={queueError}
-      onError={setQueueError}
+      error={queueError.message}
+      onError={onQueueError}
       onBeforeOpen={onBeforeOpen}
       closeRef={closeRef}
     />

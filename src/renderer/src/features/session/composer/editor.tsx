@@ -179,7 +179,7 @@ const theme = EditorView.theme({
     color: 'var(--code-inline)',
     padding: '0.1em 0.35em',
     fontFamily: 'var(--font-mono)',
-    fontVariantLigatures: 'none',
+    fontVariantLigatures: 'var(--code-ligatures)',
     fontSize: '0.8em',
     // Lift the scaled inline-code run so glyph and pill centers align with surrounding prose.
     verticalAlign: '0.08em',

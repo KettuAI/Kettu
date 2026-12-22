@@ -86,6 +86,7 @@ const FORBIDDEN_FUNCTIONS = new Set([
   '-moz-element',
   'image-rect',
   '-moz-image-rect',
+  'attr',
 ])
 
 const FORBIDDEN_PROPERTIES = new Set(['behavior', '-moz-binding'])
@@ -192,7 +193,9 @@ export function validateThemeCss(
 
   let earliest: IndexedError | null = null
   const record = (offset: number, error: ThemeCssError): void => {
-    if (!earliest || offset < earliest.offset) earliest = { offset, error }
+    // `content: attr()` fails twice at one offset; the content error says more.
+    const moreSpecific = offset === earliest?.offset && error.code === 'css-content'
+    if (!earliest || offset < earliest.offset || moreSpecific) earliest = { offset, error }
   }
 
   // Pass 1: CSS Syntax Level 3 token scan catches bad tokens, CDO/CDC, unclosed strings/comments,
@@ -556,7 +559,7 @@ export function validateThemeCss(
               fn === 'image'
             ) {
               record(absOffset, { code: 'css-url', file, line })
-            } else if (FORBIDDEN_FUNCTIONS.has(fn) || fn === 'attr') {
+            } else if (FORBIDDEN_FUNCTIONS.has(fn)) {
               record(absOffset, { code: 'css-syntax', file, line })
             }
           }

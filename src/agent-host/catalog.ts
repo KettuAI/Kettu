@@ -44,6 +44,7 @@ import { GLM } from './agents/glm'
 import { GOOSE } from './agents/goose'
 import { GROK } from './agents/grok'
 import { HERMES } from './agents/hermes'
+import { DEVECO } from './agents/deveco'
 import { KILO } from './agents/kilo'
 import { KIMCHI } from './agents/kimchi'
 import { KIMI } from './agents/kimi'
@@ -200,6 +201,8 @@ export interface AgentDefinition {
   preferred?: PreferredProtocol
   launch: LaunchKind
   requiresNode?: string
+  /** The platforms and architectures it has a program for; every one when not given. */
+  builds?: Partial<Record<Platform, readonly string[]>>
   /** The oldest uv that resolves a uvx agent's dependencies, as a version. */
   requiresUv?: string
   /** Variables every launch adds. */
@@ -333,6 +336,8 @@ export interface TerminalLogin {
   name: HostKey
   description: HostKey
   args: readonly string[]
+  /** The methods its ACP mode declares that this one stands in for. */
+  replaces?: readonly string[]
 }
 
 export interface MovedAccounts {
@@ -398,6 +403,7 @@ export {
   ZCODE,
   KIRO,
   TRAE,
+  DEVECO,
 }
 
 /** The catalog; the fake agent exists only when main passes its path. */
@@ -452,6 +458,7 @@ export function buildCatalog(fakeAgentPath: string | null): AgentDefinition[] {
     ZCODE,
     KIRO,
     TRAE,
+    DEVECO,
   ]
   if (fakeAgentPath) catalog.push(fakeAgent(fakeAgentPath))
   return catalog
@@ -1170,7 +1177,16 @@ function chosenDesktopApp(def: AgentDefinition, chosen: string): Unavailable {
 }
 
 /** No version of the harness fits this computer. */
-function noVersion(def: AgentDefinition): Unavailable {
+/** Whether the harness has a program for this computer, so Kettu may offer to install it. */
+export function hasBuild(
+  def: Pick<AgentDefinition, 'builds'>,
+  platform: Platform,
+  arch: string = process.arch,
+): boolean {
+  return !def.builds || (def.builds[platform]?.includes(arch) ?? false)
+}
+
+export function noVersion(def: AgentDefinition): Unavailable {
   return {
     state: 'not-installed',
     detail: t('detect.noVersion', { agent: def.name }),
@@ -1613,6 +1629,7 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
           }
         }
       }
+      if (!hasBuild(def, ctx.platform)) return noVersion(def)
       return {
         state: 'not-installed',
         detail: t('detect.commandMissing', { command: launch.command, hint: t(def.install.hint) }),

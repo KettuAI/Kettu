@@ -620,6 +620,8 @@ export interface RunningNowProjectionInput {
     pausedStep: string
     waitingBgStep: string
     untitledRoutine: string
+    /** The step of an idle session whose sub-sessions run, such as "2 sub-sessions running". */
+    subSessionsRunning: (count: number) => string
   }
 }
 
@@ -681,6 +683,15 @@ export function buildRunningNowTasks(input: RunningNowProjectionInput): RunningN
       escalatedWorkIds.add(req.sessionId)
     }
   }
+  const titleOf = (summary: SessionSummary): string => {
+    const botPrefix =
+      (summary.origin === 'bot_work' || summary.origin === 'bot_main') && summary.bot?.botId
+        ? (bots?.[summary.bot.botId]?.name ?? summary.bot.botName ?? null)
+        : null
+    const baseTitle = input.sessionTitleOf(summary)
+    return botPrefix && !baseTitle.startsWith(botPrefix) ? `${botPrefix} · ${baseTitle}` : baseTitle
+  }
+  const runningChildren = new Map<string, number>()
   const sessionCandidates = input.candidateSessions ?? Object.values(sessionsById)
   for (const summary of sessionCandidates) {
     if (summary.archivedAt !== null || summary.origin !== 'bot_main') continue
@@ -692,6 +703,16 @@ export function buildRunningNowTasks(input: RunningNowProjectionInput): RunningN
     if (summary.archivedAt !== null || summary.prepared) continue
     if (summary.origin === 'subagent') continue
     if (summary.parentId && sessionsById[summary.parentId] && userWaitingCount(summary) === 0) {
+      // Bot work, task steps and routine runs have rows of their own.
+      if (
+        summary.origin === 'user' &&
+        !seenSessionIds.has(summary.id) &&
+        (isActivelyRunning(summary) ||
+          summary.status === 'starting' ||
+          hasActiveBackgroundWork(summary))
+      ) {
+        runningChildren.set(summary.parentId, (runningChildren.get(summary.parentId) ?? 0) + 1)
+      }
       continue
     }
     if (seenSessionIds.has(summary.id)) continue
@@ -730,14 +751,6 @@ export function buildRunningNowTasks(input: RunningNowProjectionInput): RunningN
             ? labels.pausedStep
             : labels.runningStep
 
-    const botPrefix =
-      (summary.origin === 'bot_work' || summary.origin === 'bot_main') && summary.bot?.botId
-        ? (bots?.[summary.bot.botId]?.name ?? summary.bot.botName ?? null)
-        : null
-    const baseTitle = input.sessionTitleOf(summary)
-    const title =
-      botPrefix && !baseTitle.startsWith(botPrefix) ? `${botPrefix} · ${baseTitle}` : baseTitle
-
     out.push({
       id: `session:${summary.id}`,
       kind: 'session',
@@ -746,7 +759,7 @@ export function buildRunningNowTasks(input: RunningNowProjectionInput): RunningN
       runId: null,
       projectPath: summary.projectPath,
       hostId: hostOfPath(summary.projectPath),
-      title,
+      title: titleOf(summary),
       step,
       done: 0,
       total: 0,
@@ -764,6 +777,7 @@ export function buildRunningNowTasks(input: RunningNowProjectionInput): RunningN
       const run = routine.activeRun
       if (!isRunningRoutineRun(run)) continue
       if (run.sessionId && seenSessionIds.has(run.sessionId)) continue
+      if (run.sessionId) seenSessionIds.add(run.sessionId)
       const hostId =
         (routine.projectPath ? hostOfPath(routine.projectPath) : null) ??
         routineHostOf?.(routine.id) ??
@@ -787,6 +801,34 @@ export function buildRunningNowTasks(input: RunningNowProjectionInput): RunningN
         canResume: false,
       })
     }
+  }
+
+  // 4. Idle sessions whose sub-sessions run, which would otherwise show nowhere in the list.
+  for (const [parentId, count] of runningChildren) {
+    const parent = sessionsById[parentId]
+    if (!parent || seenSessionIds.has(parentId)) continue
+    if (parent.archivedAt !== null || parent.prepared || parent.origin === 'subagent') continue
+    const bot = parent.bot?.botId ? bots?.[parent.bot.botId] : undefined
+    if (parent.origin === 'bot_main' && bot && botChatOfSession(bot, parentId)?.archived) continue
+    if (parent.origin === 'bot_work' && !isBotWorkProjectVisible(parent, bot)) continue
+    out.push({
+      id: `session:${parentId}`,
+      kind: 'session',
+      targetId: parentId,
+      sessionId: parentId,
+      runId: null,
+      projectPath: parent.projectPath,
+      hostId: hostOfPath(parent.projectPath),
+      title: titleOf(parent),
+      step: labels.subSessionsRunning(count),
+      done: 0,
+      total: 0,
+      state: 'running',
+      updatedAt: parent.updatedAt,
+      canCancel: false,
+      canPause: false,
+      canResume: false,
+    })
   }
 
   return sortRunningNowTasks(out)

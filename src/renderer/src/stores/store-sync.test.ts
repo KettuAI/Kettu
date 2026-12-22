@@ -5898,6 +5898,66 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(liveReplay).toHaveBeenCalledWith('replay:t-live')
     })
 
+    it.each(['remote-host-1', null])(
+      'keeps a terminal started while the list was on its way running (#8722, host %s)',
+      async (hostId) => {
+        const termsMod = await import('./terminals')
+        const makeInfo = (id: string, busy: boolean) => ({
+          id,
+          projectPath: '/proj',
+          sessionId: 's1',
+          shell: '/bin/zsh',
+          title: 'zsh',
+          name: null,
+          namedBy: null,
+          createdAt: 1,
+          busy,
+          exitCode: null,
+          owner: null,
+          agentAllowed: false,
+          control: { kind: 'idle' as const },
+          waiting: null,
+          localUrl: null,
+        })
+        if (hostId) for (const id of ['t-kept', 't-ended', 't-new']) terminalHosts.set(id, hostId)
+        for (const id of ['t-kept', 't-ended']) {
+          termsMod.takeTerminalEvent({ type: 'terminal.info', info: makeInfo(id, true) })
+        }
+
+        const list = deferred<unknown[]>()
+        if (hostId) {
+          terminalsAtMock.mockReturnValue(list.promise)
+          void termsMod.reattachTerminals(hostId)
+        } else {
+          terminalsMock.mockReturnValue(list.promise)
+          let connected: (state: 'connected') => void = () => {}
+          Object.assign(window.kettu, {
+            terminals: {
+              onEvent: () => {},
+              onConnection: (listener: typeof connected) => {
+                connected = listener
+              },
+            },
+          })
+          termsMod.initTerminals()
+          connected('connected')
+        }
+        const agentControl = { kind: 'agent' as const, acting: true }
+        termsMod.takeTerminalEvent({
+          type: 'terminal.info',
+          info: { ...makeInfo('t-new', true), control: agentControl },
+        })
+        list.resolve([makeInfo('t-kept', true)])
+        await flushMicrotasks()
+
+        const { byId, controls } = termsMod.useTerminalsStore.getState()
+        expect(byId['t-kept']).toMatchObject({ stale: false, busy: true })
+        expect(byId['t-ended']).toMatchObject({ stale: true, busy: false })
+        expect(byId['t-new']).toMatchObject({ stale: false, busy: true })
+        expect(controls['t-new']).toEqual(agentControl)
+      },
+    )
+
     it('clears instance.visible on disposeInstance and aborts in-flight loadWebgl without leaking WebGL2 contexts', async () => {
       let webglConstructed = 0
       const addonDisposed = vi.fn()
@@ -15209,6 +15269,123 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       read3.resolve([])
       await pendingRead3
       expect(store.getState().mcpToolChanges).toEqual({})
+    })
+  })
+
+  describe('queue stack scroll and error ownership (#8745, #8746)', () => {
+    it('pulls the scroll target back when the queue shrinks during an animation', async () => {
+      const { tightenQueueScroll } = await import('@renderer/features/session/queue-stack-state')
+
+      const moving = { target: 3, current: 1.4, raf: 7 }
+      expect(tightenQueueScroll(moving, 1)).toBe(false)
+      expect(moving).toEqual({ target: 1, current: 1.4, raf: 7 })
+
+      const resting = { target: 3, current: 3, raf: 0 }
+      expect(tightenQueueScroll(resting, 1)).toBe(true)
+      expect(resting).toEqual({ target: 1, current: 1, raf: 0 })
+
+      const inRange = { target: 1, current: 1, raf: 0 }
+      expect(tightenQueueScroll(inRange, 2)).toBe(false)
+      expect(inRange.target).toBe(1)
+    })
+
+    it('ignores a queue error that settles after another session is shown', async () => {
+      const { reportQueueError } = await import('@renderer/features/session/queue-stack-state')
+
+      const shown = { sessionId: 'b', message: 'error of b' }
+      expect(reportQueueError(shown, 'a', 'late error of a')).toBe(shown)
+      expect(reportQueueError(shown, 'a', null)).toBe(shown)
+      expect(reportQueueError(shown, 'b', null)).toEqual({ sessionId: 'b', message: null })
+    })
+  })
+
+  describe('side-chat queued images with a full draft (#8725)', () => {
+    const queuedWith = (count: number) => ({
+      id: 'q1',
+      question: 'queued question',
+      quote: null,
+      queuedAt: 1,
+      images: Array.from({ length: count }, (_, i) => ({
+        id: `img-${i}`,
+        blob: `blob-${i}`,
+        name: `queued-${i}.png`,
+        mimeType: 'image/png',
+        size: 10,
+        thumb: null,
+      })),
+    })
+    const draftImages = (count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        key: `d${i}`,
+        name: `draft-${i}.png`,
+        status: 'ready' as const,
+        mimeType: 'image/png',
+        size: 10,
+        thumb: null,
+        pixels: null,
+        scaled: null,
+        data: 'AA==',
+        blob: null,
+        error: null,
+      }))
+
+    it('keeps the question queued when its images do not fit the draft', async () => {
+      const { SIDE_IMAGE_LIMIT } = await import('@shared/attachments')
+      const side = await import('./side-chat')
+      side.setSideDraft('s1', { text: 'mine', images: draftImages(SIDE_IMAGE_LIMIT) })
+
+      await expect(side.editQueuedSide('s1', queuedWith(1))).resolves.toBe('full')
+      expect(hostMock).not.toHaveBeenCalled()
+      expect(side.sideDraft('s1').text).toBe('mine')
+    })
+
+    it('holds image slots while the question leaves the queue', async () => {
+      const { SIDE_IMAGE_LIMIT } = await import('@shared/attachments')
+      const side = await import('./side-chat')
+      side.setSideDraft('s1', { images: draftImages(SIDE_IMAGE_LIMIT - 1) })
+      let settle: (result: { removed: boolean }) => void = () => {}
+      hostMock.mockReturnValue(
+        new Promise<{ removed: boolean }>((resolve) => {
+          settle = resolve
+        }),
+      )
+
+      const edit = side.editQueuedSide('s1', queuedWith(1))
+      const pasted = new File(['x'], 'pasted.png', { type: 'image/png' })
+      expect(side.attachSideImages('s1', [pasted])).toMatchObject({ added: 0, overflow: 1 })
+      settle({ removed: true })
+
+      await expect(edit).resolves.toBe('restored')
+      expect(side.sideDraft('s1').images).toHaveLength(SIDE_IMAGE_LIMIT)
+      expect(side.sideDraft('s1').images.at(-1)?.blob).toBe('blob-0')
+      expect(side.sideDraft('s1').text).toBe('queued question')
+    })
+
+    it('releases the held slots when the question cannot leave the queue', async () => {
+      const { SIDE_IMAGE_LIMIT } = await import('@shared/attachments')
+      const side = await import('./side-chat')
+      hostMock.mockRejectedValueOnce(new Error('offline'))
+      await expect(side.editQueuedSide('s1', queuedWith(SIDE_IMAGE_LIMIT))).rejects.toThrow()
+
+      hostMock.mockResolvedValueOnce({ removed: true })
+      await expect(side.editQueuedSide('s1', queuedWith(SIDE_IMAGE_LIMIT))).resolves.toBe(
+        'restored',
+      )
+    })
+
+    it('restores a removed question whole or not at all, so undo can be retried', async () => {
+      const { SIDE_IMAGE_LIMIT } = await import('@shared/attachments')
+      const side = await import('./side-chat')
+      side.setSideDraft('s1', { text: 'mine', images: draftImages(SIDE_IMAGE_LIMIT - 1) })
+      const before = side.sideDraft('s1')
+
+      expect(side.restoreQueuedSide('s1', queuedWith(2))).toBe(false)
+      expect(side.sideDraft('s1')).toBe(before)
+
+      side.removeSideImage('s1', 'd0')
+      expect(side.restoreQueuedSide('s1', queuedWith(2))).toBe(true)
+      expect(side.sideDraft('s1').images).toHaveLength(SIDE_IMAGE_LIMIT)
+      expect(side.sideDraft('s1').text).toBe('queued question\nmine')
     })
   })
 
@@ -30307,6 +30484,143 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
       expect(hostAtMock).not.toHaveBeenCalled()
       expect(useProjectsStore.getState().projects.map((p) => p.path)).toEqual(['/b', '/c', '/a'])
+    })
+  })
+
+  describe('saved side panels and background splits (#8767, #8781, #8783, #8787)', () => {
+    const PROJECT = '/project'
+
+    async function openSplit(left: string, right: string) {
+      const [viewMod, layoutMod] = await Promise.all([
+        import('./view'),
+        import('@renderer/features/split/layout'),
+      ])
+      const split = layoutMod.openBeside(
+        layoutMod.createLayout({ kind: 'session', sessionId: left, projectPath: PROJECT }),
+        { kind: 'session', sessionId: right, projectPath: PROJECT },
+        'right',
+        { width: 1600, height: 900 },
+      )!
+      viewMod.restoreLayout(split)
+      return viewMod
+    }
+
+    it('keeps the workflow editor when a session of the split behind it closes (#8767)', async () => {
+      const viewMod = await openSplit('A', 'B')
+      const editor = { kind: 'workflow-editor' as const, workflowId: 'w' }
+      viewMod.useViewStore.setState({ main: editor })
+
+      viewMod.closeLayoutSession('A')
+      expect(viewMod.useViewStore.getState().main).toEqual(editor)
+      expect(viewMod.layoutSessions(viewMod.useViewStore.getState().layout)).toEqual(['B'])
+    })
+
+    it('follows the pane that takes the focus while sessions show (#8767)', async () => {
+      const viewMod = await openSplit('A', 'B')
+      expect(viewMod.useViewStore.getState().main).toEqual({ kind: 'session', sessionId: 'B' })
+
+      viewMod.closeLayoutSession('B')
+      expect(viewMod.useViewStore.getState().main).toEqual({ kind: 'session', sessionId: 'A' })
+    })
+
+    it('saves whole panels of the most recently used sessions, across restarts (#8781)', async () => {
+      const layoutMod = await import('@renderer/features/split/layout')
+      let viewMod = await import('./view')
+      const show = (sessionId: string) =>
+        viewMod.restoreLayout(
+          layoutMod.createLayout({ kind: 'session', sessionId, projectPath: PROJECT }),
+        )
+      const readSaved = () => {
+        viewMod.flushPersistedView()
+        return JSON.parse(localStorage.getItem('view:v1')!) as Record<
+          'sidePanes' | 'sideTabs' | 'sideDocs' | 'sideFile',
+          Record<string, unknown>
+        >
+      }
+      for (let index = 0; index <= 200; index++) {
+        show(`s${index}`)
+        viewMod.openFileTab(`s${index}`, { kind: 'file', id: 'b' })
+        viewMod.openFileTab(`s${index}`, { kind: 'file', id: 'a' })
+      }
+
+      show('s0')
+      viewMod.selectFileTab('s0', 'file:b')
+      let persisted = readSaved()
+      expect(persisted.sideFile['s0']).toBe('file:b')
+      expect(persisted.sideDocs['s0']).toHaveLength(2)
+      for (const map of [persisted.sidePanes, persisted.sideTabs, persisted.sideDocs]) {
+        expect(Object.keys(map).sort()).toEqual(Object.keys(persisted.sideFile).sort())
+        expect(Object.keys(map)).toHaveLength(200)
+        expect(map).not.toHaveProperty('s1')
+      }
+
+      // Only looking at a session counts as use, and a restart keeps the order.
+      show('s2')
+      viewMod.flushPersistedView()
+      vi.resetModules()
+      viewMod = await import('./view')
+      show('new')
+      viewMod.openFileTab('new', { kind: 'file', id: 'a' })
+      persisted = readSaved()
+      expect(persisted.sideFile).toHaveProperty('s0')
+      expect(persisted.sideFile).toHaveProperty('s2')
+      expect(persisted.sideFile).toHaveProperty('new')
+      expect(persisted.sideFile).not.toHaveProperty('s3')
+    })
+
+    it('skips damaged side panel records and restores the others (#8783)', async () => {
+      const file = { kind: 'file', id: 'a.ts', preview: false }
+      localStorage.setItem(
+        'view:v1',
+        JSON.stringify({
+          sidePanes: { bad: 7, unknown: 'nope', ok: 'files' },
+          sideLast: { bad: null },
+          sideTabs: { bad: 7, mixed: [null, 'git'], ok: ['files'] },
+          sideOrder: { bad: 'files:', mixed: [null, 'git:'], ok: ['files:'] },
+          sideDocs: {
+            bad: [
+              null,
+              7,
+              {},
+              { kind: 'file' },
+              { kind: 'other', id: 'x' },
+              { kind: 'diff', id: 'd' },
+            ],
+            mixed: [null, file],
+            ok: [file],
+          },
+          sideDoc: { bad: 7 },
+          sideFile: { bad: {}, ok: 'file:a.ts' },
+          sideArtifact: { bad: 7 },
+          panelOrder: [null, 'ok'],
+        }),
+      )
+      const { useViewStore } = await import('./view')
+
+      const state = useViewStore.getState()
+      expect(state.sidePane).toEqual({ ok: 'files' })
+      expect(state.sideLast).toEqual({})
+      expect(state.sideTabs).toEqual({ mixed: ['git'], ok: ['files'] })
+      expect(state.sideOrder).toEqual({ mixed: ['git:'], ok: ['files:'] })
+      expect(state.sideDocs).toEqual({ mixed: [file], ok: [file] })
+      expect(state.sideDoc).toEqual({})
+      expect(state.sideFile).toEqual({ ok: 'file:a.ts' })
+    })
+
+    it('docks every open floating board without taking the front from another tab (#8787)', async () => {
+      const { setBoardPlacement, useViewStore } = await import('./view')
+      useViewStore.setState({
+        boardPlacement: 'floating',
+        floatingBoardOpen: { a: true, b: true, c: true },
+        sidePane: { a: 'files', c: 'surfaces' },
+        sideTabs: { a: ['files'] },
+      })
+
+      setBoardPlacement('side')
+      const state = useViewStore.getState()
+      expect(state.sideTabs).toEqual({ a: ['files', 'board'], b: ['board'], c: ['board'] })
+      expect(state.sidePane).toEqual({ a: 'files', b: 'board', c: 'board' })
+      expect(state.floatingBoardOpen).toEqual({})
     })
   })
 })

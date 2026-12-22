@@ -1068,6 +1068,13 @@
       }
     }
   },
+  "deveco": {
+    "auth": {
+      "huawei": "使用华为账号登录",
+      "huaweiDescription": "在终端中运行 `deveco auth login`；首次登录时，它会请你确认自己的协议",
+      "required": "DevEco Code 没有可用的模型。请登录华为账号，或在它的配置里添加服务商。"
+    }
+  },
   "trae": {
     "auth": {
       "personal": "使用 TRAE 账号登录",

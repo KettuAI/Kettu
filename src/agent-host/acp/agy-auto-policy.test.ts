@@ -1778,6 +1778,109 @@ describe('agy-auto-policy: network commands and folder changes (#7031, #8481)', 
     expectVerdicts([`cd src; curl -o a.txt ${URL}`], SAFE, windows)
   })
 
+  it('resolves a redirect target that starts with a variable', () => {
+    expectVerdicts(
+      [
+        'echo x > $HOME/.zshrc',
+        'echo x >> ${HOME}/.zshrc',
+        'echo x > "$HOME/.ssh/config"',
+        'echo x &> $HOME/.zshrc',
+      ],
+      DESTRUCTIVE,
+    )
+    expectVerdicts(
+      [
+        'echo x > $HOME/other/a.txt',
+        'echo x >> ${HOME}/x',
+        'echo x > "$VAR/x"',
+        'echo x > $VAR',
+        'echo x 2> ${VAR:-src}/x',
+        'echo x > $(pwd)/x',
+        'echo x > `pwd`/x',
+        'echo x > "$PWD/$VAR"',
+        'cd ~/other && echo x > $PWD/a.txt',
+      ],
+      ASKS,
+    )
+    expectVerdicts(
+      [
+        'echo x > src/a.txt',
+        'echo x > $PWD/src/a.txt',
+        'echo x >> "${TMPDIR}/a.txt"',
+        'ls 2>/dev/null',
+        'cat src/a.ts > /tmp/a.txt',
+      ],
+      SAFE,
+    )
+    const powershell = makeCtx({ shell: 'powershell' })
+    expectVerdicts(['ls 2>$null', 'ls > $NULL'], SAFE, powershell)
+    expectVerdicts(['ls > $env:USERPROFILE/a.txt'], ASKS, powershell)
+  })
+
+  it('judges exported assignments like plain ones', () => {
+    expectVerdicts(
+      [
+        'export PATH=/tmp/bin:$PATH',
+        'export NODE_ENV=test PATH=/tmp/bin',
+        'export PATH+=:/tmp/bin',
+        'export -- PATH=/tmp/bin',
+        'export "PATH=/tmp/bin"',
+        'command export PATH=/tmp/bin',
+        'export PATH=/tmp/bin && ls',
+        'export "$NAME=value"',
+        'export $(cat vars.txt)',
+      ],
+      ASKS,
+    )
+    expectVerdicts(
+      [
+        'export NODE_ENV=test',
+        'export CI=1 NODE_ENV=test && pnpm test',
+        'export NODE_ENV',
+        'export -p',
+        'NODE_ENV=test pnpm test',
+      ],
+      SAFE,
+    )
+  })
+
+  it('always asks for wget options that carry settings or name a program', () => {
+    const commands = [
+      `wget -e robots=off ${URL}`,
+      `wget -erobots=off ${URL}`,
+      `wget -qe robots=off ${URL}`,
+      `wget --execute robots=off ${URL}`,
+      `wget --execute=robots=off ${URL}`,
+      `wget --exec=robots=off ${URL}`,
+      `wget ${URL} -e robots=off`,
+      `wget --use-askpass=/tmp/helper ${URL}`,
+      `wget --use-askpass /tmp/helper ${URL}`,
+      `wget --use-ask=/tmp/helper ${URL}`,
+    ]
+    expectVerdicts(commands, DESTRUCTIVE)
+
+    const grants = new AgySessionGrants('darwin')
+    grants.add({ kind: 'command_prefix', prefix: ['wget'], display: 'wget' })
+    const ctx = makeCtx({ sessionGrants: grants })
+    for (const cmd of commands) {
+      expect
+        .soft(evaluateAgyPermission(call('run_command', { CommandLine: cmd }), ctx), cmd)
+        .toMatchObject({ action: 'ask', sessionGrant: null })
+    }
+
+    expectVerdicts(
+      [
+        `curl -o ./file ${URL}`,
+        `wget ${URL}`,
+        `wget --user=me --tries=3 ${URL}`,
+        `wget --exclude-directories=/a ${URL}`,
+        'cat README.md',
+        'cat < README.md',
+      ],
+      SAFE,
+    )
+  })
+
   it('keeps asking for assignments and for loops', () => {
     expectVerdicts(
       [

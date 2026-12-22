@@ -68,6 +68,17 @@ const WIDE_CHAR_SINGLE =
 const WIDE_CHAR_GLOBAL =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff00-\uffef]/gu
 
+// One emoji as drawn, however many code points spell it: a flag, a keycap, or a character shown as
+// an emoji with its VS16, skin tone and ZWJ parts. Digits, # and * alone, and text symbols such as
+// U+2605, do not match. A regex, since not every runtime of the shared code has Intl.Segmenter.
+const EMOJI_GLOBAL =
+  /\p{Regional_Indicator}{2}|[0-9#*]\ufe0f\u20e3|(?:\p{Emoji_Presentation}(?!\ufe0e)|\p{Extended_Pictographic}(?=\ufe0f|\p{Emoji_Modifier}))(?:\ufe0f|\p{Emoji_Modifier})*(?:\u200d\p{Extended_Pictographic}(?:\ufe0f|\p{Emoji_Modifier})*)*/gu
+// The widest an emoji draws at table text sizes, measured in Chromium with Apple Color Emoji:
+// 1.25em to 1.29em from 11px to 16px, the same in bold.
+const EMOJI_EM = 1.29
+// Text stars, which ratings use too, come from the CJK fallback font at a full em.
+const TEXT_STAR = /[\u2605\u2606]/
+
 const INLINE_ATOM_TAGS = new Set(['code', 'a'])
 const BOLD_TAGS = new Set(['strong', 'b'])
 
@@ -203,7 +214,12 @@ function measureRunPx(
   let px = 0
   let hasBreak = false
   const scale = bold ? 1.05 : 1
-  for (const ch of text) {
+  const monoSize = Math.max(9.5, fontSize - 1.5)
+  const rest = text.replace(EMOJI_GLOBAL, () => {
+    px += (mono ? monoSize : fontSize) * EMOJI_EM
+    return ''
+  })
+  for (const ch of rest) {
     if (WIDE_CHAR_SINGLE.test(ch)) {
       px += fontSize * (mono ? 0.98 : 1.02) * scale
       hasBreak = true
@@ -211,7 +227,9 @@ function measureRunPx(
       px += fontSize * 0.34
       hasBreak = true
     } else if (mono) {
-      px += Math.max(9.5, fontSize - 1.5) * 0.6
+      px += monoSize * 0.6
+    } else if (TEXT_STAR.test(ch)) {
+      px += fontSize * 1.02 * scale
     } else if (/[MWQO]/.test(ch)) {
       px += fontSize * 0.82 * scale
     } else if (/[A-Z0-9]/.test(ch)) {

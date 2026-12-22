@@ -331,6 +331,7 @@ export interface SettingsFile {
     effortGlow: boolean // ambient depth glow at the bottom of the model picker card
     textSize: TextSize // the composer in px (12-22, default 15); thread prose a pixel less
     codeSize: CodeSize // code blocks, inline code, editor and diffs in px (10-20, default 12)
+    codeLigatures: boolean // draw the code font's ligatures in code, the editor and diffs
     conversationWidth: ConversationWidth // default column width preset for the thread and composer
     codeBlockWrap: boolean // wrap long lines in markdown code blocks by default
     codeBlockExpand: boolean // show long markdown code blocks expanded instead of auto-collapsing
@@ -1271,6 +1272,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     effortGlow: false,
     textSize: DEFAULT_TEXT_SIZE,
     codeSize: DEFAULT_CODE_SIZE,
+    codeLigatures: false,
     conversationWidth: 'standard',
     codeBlockWrap: false,
     codeBlockExpand: false,

@@ -114,6 +114,7 @@ const KNOWN_HARNESSES: ReadonlySet<string> = new Set<HarnessId>([
   'codebuddy',
   'hermes',
   'kiro',
+  'deveco',
 ])
 
 /**

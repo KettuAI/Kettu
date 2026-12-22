@@ -696,10 +696,18 @@ describe('AndroidDriver lifecycle cleanup', () => {
     const driver = new AndroidDriver('emulator-5554', '/sdk/adb', null, {}, () => undefined, deps)
     const events = createDriverEvents()
 
-    await expect(driver.start(events)).rejects.toSatisfy(
-      (error: unknown) => error instanceof DriverError && error.code === 'connect',
-    )
+    vi.useFakeTimers()
+    try {
+      const rejected = expect(driver.start(events)).rejects.toSatisfy(
+        (error: unknown) => error instanceof DriverError && error.code === 'connect',
+      )
+      await vi.advanceTimersByTimeAsync(60)
+      await rejected
+    } finally {
+      vi.useRealTimers()
+    }
 
+    expect(connectAttempts).toBe(2)
     expect(closedSocket.destroy).toHaveBeenCalledTimes(1)
     expect(silentSocket.destroy).toHaveBeenCalledTimes(1)
     expect(server.kill).toHaveBeenCalledTimes(1)
