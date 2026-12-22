@@ -127,6 +127,8 @@ function readTheme(): ITheme {
     }
     return {
       background: v('--terminal-background'),
+      // The line beside the scrollbar; xterm.js draws it in a light color unless told otherwise.
+      overviewRulerBorder: v('--terminal-background'),
       foreground: v('--terminal-foreground'),
       cursor: v('--terminal-cursor'),
       cursorAccent: v('--terminal-background'),
