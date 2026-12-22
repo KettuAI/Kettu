@@ -171,6 +171,37 @@ describe('the tokens the remote host holds', () => {
     token.stop()
   })
 
+  it('hands on the tokens of a new sign-in, not those a read of the last one brings', async () => {
+    let signedIn = true
+    let answerFirst!: (value: Expiring) => void
+    const first = new Promise<Expiring>((resolve) => {
+      answerFirst = resolve
+    })
+    const current = vi
+      .fn<() => Promise<Expiring>>()
+      .mockReturnValueOnce(first)
+      .mockImplementation(async () => ({ token: 'access-b', expiresAt: Date.now() + HOUR }))
+    const sent: [string | null, string | null][] = []
+    const token = new RelayToken({
+      current,
+      signedIn: () => signedIn,
+      needed: () => true,
+      send: (access, relay) => sent.push([access, relay]),
+    })
+    token.update()
+    signedIn = false
+    token.update()
+    signedIn = true
+    await token.ready()
+    answerFirst({ token: 'access-a', expiresAt: Date.now() + HOUR })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sent).toEqual([
+      [null, null],
+      ['access-b', null],
+    ])
+    token.stop()
+  })
+
   it("reads the main relay's features at most every 10 minutes, keeping the last answer", async () => {
     let answer: string[] | Error = ['hosts', 'relay-tokens']
     const read = vi.fn(async () => {

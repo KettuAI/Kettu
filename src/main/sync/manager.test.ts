@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { AgentId } from '@shared/agents'
 import { DEFAULT_BOT_LIMITS, type Bot } from '@shared/bots'
 import {
   CONFIG_SYNC_COLLECTION_DOMAINS,
@@ -33,6 +34,7 @@ import type { ModelProvider } from '@shared/providers'
 import type { Routine } from '@shared/routines'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { ManagedSshServer, SshCredentialSecret } from '@shared/ssh-vault'
+import type { CustomModelTier } from '@shared/workflow'
 import { portableProjectKeyForLabel } from '../../agent-host/sync-bridge'
 import { SettingsStore } from '../settings'
 import { KettuCloudSyncBackend, SyncBackendError } from './cloud-backend'
@@ -6175,6 +6177,196 @@ describe('ConfigSyncManager syncs cleared start modes (#9189)', () => {
     await b.sync()
     await a.sync()
     expect(a.modes()).toEqual({ codex: 'auto' })
+  })
+})
+
+describe('ConfigSyncManager keeps what belongs to added agents (#9200)', () => {
+  const MODELS = { codex: ['gpt-a'], 'claude-code': ['glm-a'] }
+  const TIERS = { 'codex:gpt-a': 'fast', 'claude-code:glm-a': 'strong' } as const
+
+  /** What 0.1.95 and earlier do: the cloud's value replaces the whole setting. */
+  class OldAdapter extends DesktopLocalSyncAdapter {
+    constructor(private readonly own: ConstructorParameters<typeof DesktopLocalSyncAdapter>[0]) {
+      super(own)
+    }
+
+    override async applyRemoteChanges(batch: SyncApplyBatch) {
+      const result = await super.applyRemoteChanges(batch)
+      const workflow = Object.fromEntries(
+        (['customModels', 'customModelTiers'] as const)
+          .filter((field) => Object.hasOwn(batch.settings, `workflow.${field}`))
+          .map((field) => [field, batch.settings[`workflow.${field}`]]),
+      )
+      if (Object.keys(workflow).length > 0) this.own.settings.update({ workflow })
+      return result
+    }
+  }
+
+  async function syncedPair(options: { oldB?: boolean } = {}) {
+    const vault = new FakeSyncVaultServer('kettu-cloud')
+    let clock = 1_711_000_000_000
+    const makeDevice = async (deviceId: string, old = false) => {
+      const dir = await makeTempDir(`kettu-sync-9200-${deviceId}-`)
+      const settings = await SettingsStore.load(dir)
+      const Adapter = old ? OldAdapter : DesktopLocalSyncAdapter
+      const manager = new ConfigSyncManager({
+        accountId: 'acc-9200',
+        deviceId,
+        dataDir: join(dir, 'sync'),
+        keyStore: new InMemorySyncKeyStore(),
+        backend: vault,
+        adapter: new Adapter({ userDataPath: dir, settings }),
+        enabledDomains: ['settings', 'mcp', 'skills'],
+        now: () => (clock += 100),
+      })
+      return {
+        manager,
+        settings,
+        workflow: () => settings.get().workflow,
+        // Adds an agent's items, or replaces those of the agents given.
+        set: (models: Record<string, string[]>, tiers: Record<string, CustomModelTier>) =>
+          settings.update({ workflow: { customModels: models, customModelTiers: tiers } }),
+        sync: async () => {
+          const result = await manager.sync()
+          expect(result.error).toBeUndefined()
+          expect(result.status).toBe('ok')
+          return result
+        },
+      }
+    }
+    const a = await makeDevice('dev_a')
+    const b = await makeDevice('dev_b', options.oldB)
+    await a.manager.initializeNewKey()
+    await b.manager.acceptKeyHandoff(await a.manager.createKeyHandoff('dev_b'))
+    a.set({ ...MODELS }, { ...TIERS })
+    await a.sync()
+    await b.sync()
+    await a.sync()
+    expect(b.workflow().customModels).toEqual(MODELS)
+    expect(b.workflow().customModelTiers).toEqual(TIERS)
+    return { a, b }
+  }
+
+  // Both devices have an added agent of the same id, and one of their own.
+  const ownItems = (name: string) => ({
+    models: { 'codex~work': [`${name}-work`], [`codex~${name}`]: [`${name}-only`] },
+    tiers: {
+      [`codex~work:${name}-work`]: 'balanced',
+      [`codex~${name}:${name}-only`]: 'fast',
+    } as Record<string, CustomModelTier>,
+  })
+
+  it.each([
+    ['from A to B', false],
+    ['from B to A', true],
+  ])('takes changes and clears but keeps its own items, %s', async (_, reversed) => {
+    const { a, b } = await syncedPair()
+    const [from, to] = reversed ? [b, a] : [a, b]
+    const mine = ownItems('from')
+    const theirs = ownItems('to')
+    from.set({ ...MODELS, ...mine.models }, { ...TIERS, ...mine.tiers })
+    to.set({ ...MODELS, ...theirs.models }, { ...TIERS, ...theirs.tiers })
+    expect((await from.sync()).pushed).toBe(0)
+    expect((await to.sync()).pushed).toBe(0)
+
+    const settled = async (
+      models: Record<string, string[]>,
+      tiers: Record<string, CustomModelTier>,
+    ) => {
+      from.set({ ...models, ...mine.models }, { ...tiers, ...mine.tiers })
+      await from.sync()
+      await to.sync()
+      expect((await to.sync()).pushed).toBe(0)
+      expect((await from.sync()).pushed).toBe(0)
+      expect(to.workflow().customModels).toEqual({ ...models, ...theirs.models })
+      expect(to.workflow().customModelTiers).toEqual({ ...tiers, ...theirs.tiers })
+      expect(from.workflow().customModels).toEqual({ ...models, ...mine.models })
+      expect(from.workflow().customModelTiers).toEqual({ ...tiers, ...mine.tiers })
+    }
+    // A change that also drops one agent, then a clear of all that syncs.
+    await settled({ codex: ['gpt-a', 'gpt-b'] }, { 'codex:gpt-b': 'strong' })
+    await settled({}, {})
+  })
+
+  it('keeps its own items beside a device that still replaces the whole setting', async () => {
+    const { a, b } = await syncedPair({ oldB: true })
+    const mine = ownItems('new')
+    const old = ownItems('old')
+    a.set({ ...MODELS, ...mine.models }, { ...TIERS, ...mine.tiers })
+    b.set({ codex: ['gpt-b'], ...old.models }, { ...old.tiers })
+    await b.sync()
+    await a.sync()
+    expect(a.workflow().customModels).toEqual({ codex: ['gpt-b'], ...mine.models })
+    expect(a.workflow().customModelTiers).toEqual(mine.tiers)
+
+    // The old device still loses its own, which must not reach this one.
+    a.set({ codex: ['gpt-c'], ...mine.models }, { ...mine.tiers })
+    await a.sync()
+    await b.sync()
+    expect(b.workflow().customModels).toEqual({ codex: ['gpt-c'] })
+    expect((await b.sync()).pushed).toBe(0)
+    b.set({}, {})
+    await b.sync()
+    await a.sync()
+    expect(a.workflow().customModels).toEqual(mine.models)
+    expect(a.workflow().customModelTiers).toEqual(mine.tiers)
+  })
+
+  it('keeps added agents in the agent lists of MCP servers and skills', async () => {
+    const { a, b } = await syncedPair()
+    const server = (agents: MarketServer['agents']): MarketServer => ({
+      id: 'manual:7f3b1a52-6c1e-4b7e-9d43-2f5a8c0e9200',
+      name: 'docs',
+      title: 'Docs',
+      source: 'manual',
+      version: null,
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url: 'https://docs.example.com/mcp',
+        headers: [],
+      },
+      agents,
+      on: true,
+    })
+    const skill = (agents: MarketSkill['agents']): MarketSkill => ({
+      id: 'github:owner/repo',
+      name: 'review',
+      description: 'Reviews',
+      source: 'github',
+      origin: 'https://github.com/owner/repo',
+      version: null,
+      agents,
+      on: true,
+    })
+    const set = (device: typeof a, agents: AgentId[]) =>
+      device.settings.update({
+        mcp: { kettu: { off: agents } },
+        marketplace: { mcp: [server(agents)], skills: [skill(agents)] },
+      })
+    const lists = (device: typeof a) => {
+      const { mcp, marketplace } = device.settings.get()
+      return [mcp.kettu.off, marketplace.mcp[0]?.agents, marketplace.skills[0]?.agents]
+    }
+    const all = (agents: AgentId[]) => [agents, agents, agents]
+
+    set(a, ['codex'])
+    await a.sync()
+    await b.sync()
+    expect(lists(b)).toEqual(all(['codex']))
+
+    set(b, ['codex', 'codex~work'])
+    expect((await b.sync()).pushed).toBe(0)
+    set(a, ['claude-code', 'codex~home'])
+    await a.sync()
+    await b.sync()
+    expect(lists(b)).toEqual(all(['claude-code', 'codex~work']))
+
+    set(b, ['codex~work'])
+    await b.sync()
+    await a.sync()
+    expect(lists(a)).toEqual(all(['codex~home']))
+    expect((await a.sync()).pushed).toBe(0)
   })
 })
 

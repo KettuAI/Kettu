@@ -101,6 +101,8 @@ export class RelayFeatures {
 export class RelayToken {
   private timer: ReturnType<typeof setTimeout> | null = null
   private reading: Promise<void> | null = null
+  /** Goes up when none are handed on any more, so a read from before hands on nothing. */
+  private epoch = 0
   private stopped = false
   /** The relay token sent last. */
   private relay: Expiring | null = null
@@ -132,6 +134,8 @@ export class RelayToken {
     if (this.stopped) return
     if (!this.options.signedIn() || !this.options.needed()) {
       this.clear()
+      this.epoch++
+      this.reading = null
       this.relay = null
       this.pendingRefused = null
       this.lastUnauthorizedAt = -Infinity
@@ -204,10 +208,12 @@ export class RelayToken {
       this.sentCredential.token === refused
         ? refused
         : undefined
+    const epoch = this.epoch
     this.reading = (async () => {
       const access = await this.options.current(refusedAccess).catch(() => null)
       let relay: Expiring | null = null
       let failed = false
+      if (epoch !== this.epoch) return
       if (access && this.options.exchange) {
         const checkNow = this.now()
         const existingFresh =
@@ -223,6 +229,7 @@ export class RelayToken {
           })
         }
       }
+      if (epoch !== this.epoch) return
       this.reading = null
       if (this.stopped) return
       if (!this.options.signedIn() || !this.options.needed()) {

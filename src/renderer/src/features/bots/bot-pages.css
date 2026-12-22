@@ -4718,7 +4718,7 @@ button.kbs-crumb:hover {
 .kbp-diff-dialog {
   display: flex;
   flex-direction: column;
-  height: min(82vh, 760px);
+  height: min(82vh, 760px, var(--dialog-room));
   overflow: hidden;
 }
 .kbp-diff-dialog__body {

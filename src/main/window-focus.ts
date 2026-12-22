@@ -1,3 +1,5 @@
+import { liveContents } from './live-contents'
+
 /**
  * Short settle window after a blur event before reporting the window blurred to the renderer.
  * Absorbs transient focus handoffs between a BrowserWindow and its attached child WebContentsViews.
@@ -61,7 +63,7 @@ export function isWindowFocusActive(window: FocusableWindow): boolean {
   if (window.isDestroyed()) return false
   if (typeof window.isMinimized === 'function' && window.isMinimized()) return false
   if (window.isFocused()) return true
-  if (isWebContentsFocused(window.webContents)) return true
+  if (isWebContentsFocused(liveContents(window))) return true
   return hasFocusedChildView(window.contentView)
 }
 

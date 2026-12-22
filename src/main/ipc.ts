@@ -143,6 +143,7 @@ import {
 } from './host-admin'
 import { t } from './i18n'
 import { applyLoginItemChange, loginItemStatus } from './login-item'
+import { liveContents } from './live-contents'
 import { createLogger } from './log'
 import { parseActionBatch } from './action-records'
 import { clearVerboseRecords, dismissUnexpectedExit, unexpectedExitNotice } from './app-log'
@@ -342,7 +343,7 @@ export function canReloadWindow(event: IpcMainInvokeEvent | IpcMainEvent): boole
   ) {
     return false
   }
-  return window.webContents === event.sender
+  return liveContents(window) === event.sender
 }
 
 /**

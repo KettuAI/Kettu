@@ -453,7 +453,7 @@ describe('multi-repository task-folder worktrees', () => {
     expect(await exists(path.join(retried.path, 'd'))).toBe(false)
   })
 
-  it('preserves a concurrently created branch in a failing sub-repo while rolling back sibling repos (#7475)', async () => {
+  it('moves every repo on when a branch is created meanwhile in one, and never deletes it (#7475)', async () => {
     const ws = path.join(dir, 'concurrent-branch-rollback-ws')
     const repoA = await initRepo(path.join(ws, 'a'), 'main')
     const repoB = await initRepo(path.join(ws, 'b'), 'main')
@@ -461,14 +461,11 @@ describe('multi-repository task-folder worktrees', () => {
     const rootDir = path.join(dir, 'concurrent-branch-rollback-root')
     const wsReal = await realpath(ws)
 
+    let raced = false
     const racingGit = createWorktreeGit({
       exec: async (file, args, options) => {
-        if (
-          file === 'git' &&
-          options.cwd === repoB &&
-          args.includes('worktree') &&
-          args.includes('add')
-        ) {
+        if (!raced && options.cwd === repoB && args.includes('worktree') && args.includes('add')) {
+          raced = true
           git(repoB, 'branch', 'race-multi', preExistingOidB)
         }
         return exec(file, args, options)
@@ -477,27 +474,31 @@ describe('multi-repository task-folder worktrees', () => {
       homeDir: path.join(dir, 'home'),
     })
 
-    await expect(
-      racingGit.create({
-        projectPath: wsReal,
-        projectRoot: wsReal,
-        projectRepositories: [repoA, repoB],
-        root: rootDir,
-        base: 'main',
-        template: 'kettu/{slug}',
-        text: 'race multi',
-        branch: 'race-multi',
-      }),
-    ).rejects.toMatchObject({ code: 'git_error' })
+    const record = await racingGit.create({
+      projectPath: wsReal,
+      projectRoot: wsReal,
+      projectRepositories: [repoA, repoB],
+      root: rootDir,
+      base: 'main',
+      template: 'kettu/{slug}',
+      text: 'race multi',
+      branch: 'race-multi',
+    })
+    expect(record.branch).toBe('race-multi-2')
+    for (const entry of record.repositories!) {
+      expect(git(entry.path, 'branch', '--show-current').trim()).toBe('race-multi-2')
+    }
 
-    // Sibling repo A was created by this attempt and must be rolled back completely.
+    // Sibling repo A took the first name before repo B failed, which must be rolled back completely.
     expect(git(repoA, 'branch', '--list', 'race-multi').trim()).toBe('')
-    expect(git(repoA, 'worktree', 'list', '--porcelain')).not.toContain('race-multi')
-    // Failing repo B's pre-existing/concurrent branch must remain intact.
+    expect(git(repoA, 'worktree', 'list', '--porcelain')).not.toContain(
+      'branch refs/heads/race-multi\n',
+    )
+    // The branch made meanwhile in repo B must remain intact.
     expect(git(repoB, 'rev-parse', '--verify', 'refs/heads/race-multi').trim()).toBe(
       preExistingOidB,
     )
-    expect(await readdir(rootDir)).toEqual([])
+    expect(await readdir(rootDir)).toEqual([path.basename(record.path)])
   })
 
   it('renames all repositories together only when every repository is untouched', async () => {

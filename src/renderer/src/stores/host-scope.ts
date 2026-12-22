@@ -46,7 +46,7 @@ import type {
 } from '@shared/themes'
 import type { UsageStatus } from '@shared/usage'
 import { copyPath } from '@renderer/lib/copy-path'
-import { host, hostAt, type HostRequest } from '@renderer/lib/host'
+import { errorMessage, host, hostAt, type HostRequest } from '@renderer/lib/host'
 import { folderOf, homeStart } from '@renderer/web/host-path'
 import { askHostPath, type HostPathPurpose } from '@renderer/web/host-path-request'
 import {
@@ -74,7 +74,7 @@ import { useRemoteStore, type RemoteStore } from './remote'
 import { useSettingsStore, type SettingsStore } from './settings'
 import { createSharing, localSharing, type Sharing } from './sharing'
 import { receiveSshForwards, receiveSshLeases, receiveSshVault } from './ssh-vault'
-import { receiveProvidersChanged } from './providers'
+import { providersHostOpened, receiveProvidersChanged } from './providers'
 import { notifyProjectConfigConsentsChanged } from './project-config-events'
 import {
   loadLocalThemes,
@@ -611,6 +611,13 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
 export function hostScopeOpened(hostId: string): void {
   const other = scopes.get(hostId)
   if (other) void load(other)
+  providersHostOpened(hostId)
+}
+
+/** Reads another host's settings again after they could not be read. */
+export async function retryHostScope(hostId: string): Promise<void> {
+  const other = scopes.get(hostId)
+  if (other) await load(other)
 }
 
 function adminEvent(other: OtherScope, event: HostAdminEvent): void {
@@ -637,8 +644,10 @@ async function load(other: OtherScope): Promise<void> {
     admin('settings.get').then(
       (part) => other.part.setState({ part }),
       (error: unknown) => {
-        // Settings shows the defaults, as before it waited, rather than wait for good.
-        scope.useSettingsStore.setState({ loaded: true })
+        // Settings says why instead of showing the defaults as what the host has.
+        if (other.part.getState().part === null) {
+          scope.useSettingsStore.setState({ loaded: true, error: errorMessage(error) })
+        }
         throw error
       },
     ),
@@ -815,6 +824,7 @@ function createScope(hostId: string): OtherScope {
     settings.setState({
       settings: nextSettings,
       loaded: part.getState().part !== null || settings.getState().loaded,
+      ...(part.getState().part !== null ? { error: null } : {}),
     })
     if (hasRemoteSettings) {
       agents.getState().setAgentOrder(nextSettings.agentOrder)

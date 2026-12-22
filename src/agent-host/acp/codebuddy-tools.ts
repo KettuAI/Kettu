@@ -9,6 +9,7 @@
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { ContextBreakdown } from '@shared/context'
+import { timeRequest, type SpeedSample } from '@shared/output-speed'
 import type { ConfigOption } from '@shared/thread'
 import { findActiveToolEntryId, type MapperContext } from '../session-updates'
 
@@ -89,6 +90,29 @@ export function fromCodebuddy<T extends ToolUpdate>(update: T, ctx: MapperContex
 function nonNegativeInt(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null
   return Math.round(value)
+}
+
+/**
+ * CodeBuddy 2.184+ times each model call under `usage_update._meta.usage.model_calls`, but only for
+ * a client that declares this.
+ */
+export const CODEBUDDY_CLIENT_META = { 'codebuddy.ai': { modelCallMetrics: true } }
+
+/**
+ * The model call a `usage_update` settles, timed by CodeBuddy from sending it to its end. The list
+ * holds one entry per attempt, so a retried call counts only the attempt that succeeded, without
+ * the failed ones and the waits between them. Null when its tokens or its time are missing.
+ */
+export function codebuddyCallSpeed(update: { _meta?: unknown }): SpeedSample | null {
+  const usage = isRecord(update._meta) ? update._meta.usage : null
+  const attempts = isRecord(usage) ? usage.model_calls : null
+  if (!Array.isArray(attempts)) return null
+  const call: unknown = attempts.at(-1)
+  if (!isRecord(call) || call.result !== 'success') return null
+  const tokens = nonNegativeInt(call.output_tokens)
+  const ms = nonNegativeInt(call.duration_ms)
+  if (!tokens || !ms) return null
+  return timeRequest(tokens, 0, nonNegativeInt(call.time_to_first_token_ms), ms)
 }
 
 function shareOf(tokens: number, size: number): number | null {

@@ -1,0 +1,328 @@
+import { describe, expect, it } from 'vitest'
+import type { RelayPool, TopoEnd, TopoLink, Topology } from './topology'
+import {
+  BAND,
+  boxOf,
+  CHIP_H,
+  columnsOf,
+  GRID,
+  hopPoint,
+  idleSpecs,
+  layoutEdges,
+  layoutMore,
+  linkSpecs,
+  place,
+  relaySides,
+  type EdgeGeom,
+  type GraphLayout,
+  type NodeBox,
+  type Point,
+} from './topology-layout'
+import { relayBand } from './topology-relays'
+
+const HOST = 'computer:local'
+const DEVICES = ['Phone', 'Browser', 'Pixel 12 Pro']
+const COMPUTERS = [
+  ...['WorkStation', 'WSL', 'Studio', 'Build server', 'Mac mini', 'NAS'],
+  ...['Render box', 'Office PC', 'Lab', 'Gateway', 'Archive', 'Test bench'],
+]
+const POOLS: readonly RelayPool[] = ['official', 'community', 'official', 'own']
+
+/**
+ * A computer with three devices and `count` others: each through one of `relays` relays in turn, but
+ * for every fifth, which is connected straight. With none all are straight.
+ */
+function network(count: number, relays: number, rtt = 20): Topology {
+  const relayId = (i: number): string => `relay:https://r${i}.example`
+  const via = (i: number): Pick<TopoLink, 'via' | 'path' | 'relay'> => {
+    if (relays === 0 || i % 5 === 4) {
+      return i % 2 ? { via: 'p2p', path: 'p2p' } : { via: 'lan-direct', path: 'direct' }
+    }
+    const pool = POOLS[(i % relays) % 4]!
+    return { via: `${pool as 'own'}-relay`, path: pool, relay: relayId(i % relays) }
+  }
+  const link = (from: string, to: string, i: number): TopoLink => ({
+    id: `${from}>${to}`,
+    from,
+    to,
+    ...via(i),
+    rtt: rtt + i,
+    rttScope: 'end',
+    since: null,
+    source: 'host',
+    ...(relays > 1
+      ? { standby: { via: 'main-relay', path: 'main', relay: relayId((i + 1) % relays) } }
+      : {}),
+  })
+  const computer = (i: number): TopoEnd => ({
+    id: `computer:h${i}`,
+    kind: 'computer',
+    name: COMPUTERS[i] ?? `Computer ${i}`,
+    type: 'linux',
+    online: true,
+  })
+  return {
+    center: HOST,
+    ends: [
+      { id: HOST, kind: 'computer', name: 'Laptop', type: 'win32', online: true, self: true },
+      ...DEVICES.map((name, i): TopoEnd => ({
+        id: `device:${i}`,
+        kind: 'device',
+        name,
+        type: 'ios',
+        online: true,
+      })),
+      ...Array.from({ length: count }, (_, i) => computer(i)),
+    ],
+    relays: Array.from({ length: relays + (relays > 0 ? 6 : 0) }, (_, i) => ({
+      id: relayId(i),
+      origin: `https://r${i}.example`,
+      pool: i < relays ? POOLS[i % 4]! : ('community' as const),
+      rtt: rtt + i,
+      state: 'connected' as const,
+      signedIn: [HOST],
+    })),
+    links: [
+      ...DEVICES.map((_, i) => link(`device:${i}`, HOST, i + (i === 2 ? 2 : 0))),
+      ...Array.from({ length: count }, (_, i) => link(HOST, `computer:h${i}`, i)),
+    ],
+  }
+}
+
+function nodeSize(end: TopoEnd | undefined, layout: GraphLayout): { w: number; h: number } {
+  const name = end?.name ?? ''
+  if (layout === 'fleet' && end?.kind === 'computer') return { w: 132, h: 78 }
+  if (end?.id === HOST) return layout === 'compact' ? { w: 146, h: 50 } : { w: 260, h: 98 }
+  const room = layout === 'compact' ? 50 : 70
+  return { w: Math.min(200, room + name.length * 7), h: layout === 'compact' ? 38 : 50 }
+}
+
+function scene(topology: Topology, layout: GraphLayout, width: number, near: string[] = []) {
+  const compact = layout === 'compact'
+  const metrics = BAND[compact ? 'compact' : 'full']
+  const columns = columnsOf(topology, layout)
+  const band = relayBand({
+    topology,
+    wanted: new Set(),
+    before: [],
+    sides: relaySides(topology, columns),
+    width: width - 2 * (metrics.side + metrics.pad),
+    gap: metrics.gap,
+    row: metrics.row,
+    chip: { y: metrics.chipY, h: CHIP_H },
+    nodeWidth: () => (compact ? 92 : 152),
+    chipWidth: () => 112,
+    ...(compact ? {} : { grid: { ...GRID, cell: () => 120 } }),
+  })
+  const ends = new Map(topology.ends.map((end) => [end.id, end]))
+  const slots = new Map(band.slots.map((slot) => [slot.id, slot]))
+  const chips = new Set(band.chips.map((chip) => chip.id))
+  const ids = [
+    ...(columns.center ? [columns.center] : []),
+    ...band.slots.map((slot) => slot.id),
+    ...columns.left,
+    ...columns.right,
+    ...columns.tiles,
+  ]
+  const most = width / 2 - (compact ? 30 : 56)
+  const sizes = Object.fromEntries(
+    ids.map((id) => {
+      const slot = slots.get(id)
+      if (slot) {
+        const h = slot.h ?? (chips.has(id) ? CHIP_H : metrics.row.h)
+        return [id, { w: slot.w, h }]
+      }
+      const size = nodeSize(ends.get(id), layout)
+      return [id, { ...size, w: id === HOST ? size.w : Math.min(most, size.w) }]
+    }),
+  )
+  const placement = place(layout, columns, band, sizes, width, compact ? 340 : 676)
+  const boxes = new Map<string, NodeBox>(
+    ids.map((id) => [id, boxOf(id, placement.anchors.get(id)!, sizes[id]!)]),
+  )
+  const shown = new Set(ids)
+  const { edges, plan } = layoutEdges(
+    linkSpecs(topology, shown, band.chips),
+    boxes,
+    placement.ways,
+    HOST,
+  )
+  const idle = idleSpecs(topology, shown, band.chips, {
+    showStandby: false,
+    near: new Set(near),
+    compact,
+  })
+  const more = layoutMore(idle, plan, boxes, placement.ways, HOST)
+  return { boxes, edges, more, band, ids }
+}
+
+const STEP = 3
+
+/** The points along what an edge itself draws, close together. */
+function strokes(edge: EdgeGeom): Point[][] {
+  return edge.geo
+    .filter((hop) => hop.own !== null)
+    .map((hop) => {
+      const steps = Math.ceil(((hop.ownTo - hop.ownFrom) * hop.length) / STEP)
+      return Array.from({ length: steps + 1 }, (_, i) =>
+        hopPoint(hop, hop.ownFrom + ((hop.ownTo - hop.ownFrom) * i) / steps),
+      )
+    })
+}
+
+/** The cards an edge runs behind, on any of its way. */
+function behind(edges: readonly EdgeGeom[], boxes: ReadonlyMap<string, NodeBox>): string[] {
+  const hit = new Set<string>()
+  for (const edge of edges) {
+    for (const hop of edge.geo) {
+      const steps = Math.ceil(hop.length / STEP)
+      for (let i = 0; i <= steps; i++) {
+        const { x, y } = hopPoint(hop, i / steps)
+        for (const [id, box] of boxes) {
+          if (x > box.x + 1 && x < box.x + box.w - 1 && y > box.y + 1 && y < box.y + box.h - 1) {
+            hit.add(`${edge.key} behind ${id}`)
+          }
+        }
+      }
+    }
+  }
+  return [...hit]
+}
+
+function crossed(edges: readonly EdgeGeom[]): number {
+  const turn = (p: Point, q: Point, r: Point): number =>
+    (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
+  const lines = edges.flatMap(strokes)
+  let count = 0
+  lines.forEach((one, i) => {
+    for (const two of lines.slice(i + 1)) {
+      for (let a = 1; a < one.length; a++) {
+        const [p, q] = [one[a - 1]!, one[a]!]
+        for (let b = 1; b < two.length; b++) {
+          const [r, s] = [two[b - 1]!, two[b]!]
+          if (Math.abs(p.x - r.x) > 2 * STEP || Math.abs(p.y - r.y) > 2 * STEP) continue
+          if (turn(p, q, r) * turn(p, q, s) < 0 && turn(r, s, p) * turn(r, s, q) < 0) count++
+        }
+      }
+    }
+  })
+  return count
+}
+
+const LAYOUTS: readonly [GraphLayout, number[]][] = [
+  ['compact', [340, 420, 576, 760]],
+  ['full', [372, 562, 902, 1500]],
+  ['fleet', [372, 562, 902, 1500]],
+]
+
+/** Crossings of the free curves drawn before, for each view at its third width. */
+const BEFORE: Record<string, Record<GraphLayout, number>> = {
+  '1x0': { compact: 0, full: 0, fleet: 0 },
+  '1x1': { compact: 1, full: 1, fleet: 3 },
+  '1x4': { compact: 1, full: 1, fleet: 3 },
+  '3x0': { compact: 0, full: 2, fleet: 3 },
+  '3x1': { compact: 3, full: 3, fleet: 3 },
+  '3x4': { compact: 6, full: 5, fleet: 8 },
+  '12x0': { compact: 0, full: 4, fleet: 21 },
+  '12x1': { compact: 4, full: 15, fleet: 27 },
+  '12x4': { compact: 5, full: 38, fleet: 38 },
+}
+
+describe('the topology layout', () => {
+  for (const count of [1, 3, 12, 40]) {
+    for (const relays of [0, 1, 4]) {
+      it(`keeps the lines of ${count} computers and ${relays} relays off the cards`, () => {
+        const topology = network(count, relays)
+        for (const [layout, widths] of LAYOUTS) {
+          for (const width of widths) {
+            const { boxes, edges, ids } = scene(topology, layout, width)
+            const drawn = topology.links.filter(
+              (link) => ids.includes(link.from) && ids.includes(link.to),
+            )
+            expect(edges.map((edge) => edge.key).toSorted()).toEqual(
+              drawn.map((link) => link.id).toSorted(),
+            )
+            expect(behind(edges, boxes), `${layout} at ${width}`).toEqual([])
+          }
+        }
+      })
+    }
+  }
+
+  it.each(Object.entries(BEFORE))('crosses no more lines than before with %s', (key, before) => {
+    const [count, relays] = key.split('x').map(Number)
+    for (const [layout, widths] of LAYOUTS) {
+      const { edges } = scene(network(count!, relays!), layout, widths[2]!)
+      expect(crossed(edges), layout).toBeLessThanOrEqual(before[layout])
+    }
+  })
+
+  it('gives the same result for the same input, whatever the round trips and the order', () => {
+    const topology = network(12, 4)
+    const shuffled: Topology = {
+      ...network(12, 4, 90),
+      ends: topology.ends.toReversed(),
+      relays: network(12, 4, 90).relays.toReversed(),
+    }
+    for (const [layout, widths] of LAYOUTS) {
+      const first = scene(topology, layout, widths[2]!)
+      expect(scene(topology, layout, widths[2]!)).toEqual(first)
+      const second = scene(shuffled, layout, widths[2]!)
+      for (const id of first.ids) {
+        // A group lists its relays by round trip, but it stands where it did.
+        expect(second.boxes.get(id), id).toEqual(first.boxes.get(id))
+      }
+      const drawn = (edges: EdgeGeom[]) => edges.map((e) => [e.key, e.geo.map((hop) => hop.d)])
+      expect(drawn(second.edges)).toEqual(drawn(first.edges))
+    }
+  })
+
+  it('moves the cards below by one row at most when a computer goes offline', () => {
+    const topology = network(8, 2)
+    const gone = 'computer:h3'
+    const without: Topology = {
+      ...topology,
+      ends: topology.ends.map((end) => (end.id === gone ? { ...end, online: false } : end)),
+      links: topology.links.filter((link) => link.to !== gone),
+    }
+    const before = columnsOf(topology, 'full')
+    const after = columnsOf(without, 'full')
+    expect(after.left).toEqual(before.left)
+    expect(after.right.at(-1)).toBe(gone)
+    expect(after.right.slice(0, -1)).toEqual(before.right.filter((id) => id !== gone))
+  })
+
+  it('stands the computers of one relay together', () => {
+    const topology = network(8, 2)
+    const relayOf = (id: string): string =>
+      topology.links.find((link) => link.to === id)?.relay ?? 'straight'
+    const runs = columnsOf(topology, 'full')
+      .right.map(relayOf)
+      .filter((relay, i, all) => relay !== all[i - 1])
+    expect(runs).toEqual([...new Set(runs)])
+  })
+
+  it('draws the idle paths of a relay only when asked, and moves nothing for them', () => {
+    const topology = network(3, 1)
+    for (const [layout, widths] of LAYOUTS) {
+      for (const width of widths) {
+        const quiet = scene(topology, layout, width)
+        expect(quiet.more).toEqual([])
+        const chip = quiet.band.chips[0]!.id
+        const asked = scene(topology, layout, width, [chip])
+        expect(asked.more.map((edge) => edge.hops)).toEqual([[[HOST, chip]]])
+        expect(asked.edges).toEqual(quiet.edges)
+        expect(behind(asked.more, asked.boxes), `${layout} at ${width}`).toEqual([])
+      }
+    }
+  })
+
+  it('draws the trunk that links share once', () => {
+    const { edges } = scene(network(3, 1), 'full', 902)
+    const relayed = edges.filter((edge) => edge.link?.relay)
+    // All but the first leave the relay on its line, and the center's hop is there already.
+    const whole = relayed.flatMap((edge) => edge.geo).filter((hop) => hop.own === hop.d)
+    expect(relayed.length).toBeGreaterThan(2)
+    expect(whole).toHaveLength(1)
+  })
+})

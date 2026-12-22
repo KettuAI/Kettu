@@ -883,7 +883,7 @@ export function WorkflowBlueprint({
         <DialogContent
           size="viewer"
           showCloseButton={false}
-          className="flex h-[min(86dvh,820px)] flex-col overflow-hidden"
+          className="flex h-[min(86dvh,820px,var(--dialog-room))] flex-col overflow-hidden"
         >
           <DialogHeader>
             <DialogTitle className="truncate">{workflowLabel}</DialogTitle>

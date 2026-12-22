@@ -18,6 +18,8 @@ import {
 } from '@shared/config-sync'
 import {
   normalizeLocalCustomSkillId,
+  withLocalAgentIds,
+  withLocalAgents,
   type HostConfigSyncBridge,
   type HostSyncApplyRequest,
   type HostSyncBotPersonaItem,
@@ -285,7 +287,7 @@ function mergeSyncedRelayOrder(
 }
 
 /** 按稳定 id 更新或新增市场条目，并在出现不同 id 的同名冲突时跳过告警以防整批设置校验失败。 */
-function upsertMarketEntryById<T extends { id: string; name: string }>(
+function upsertMarketEntryById<T extends Pick<MarketServer, 'id' | 'name' | 'agents'>>(
   list: T[],
   entry: T,
   kind: 'mcp' | 'skill',
@@ -299,8 +301,12 @@ function upsertMarketEntryById<T extends { id: string; name: string }>(
     )
     return
   }
-  if (existingIdx >= 0) list[existingIdx] = entry
-  else list.push(entry)
+  const existing = list[existingIdx]
+  if (existing) {
+    list[existingIdx] = { ...entry, agents: withLocalAgents(entry.agents, existing.agents) }
+  } else {
+    list.push(entry)
+  }
 }
 
 /** 读取指定目录下的纯文本 Markdown 文件作为命令或角色条目。 */
@@ -1054,7 +1060,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         if (mcpItem.kind === 'kettu_builtin') {
           nextKettuMcp = {
             kettu: {
-              off: [...mcpItem.off],
+              off: withLocalAgentIds(mcpItem.off, current.mcp.kettu.off),
               disabledGroups: [...mcpItem.disabledGroups],
               disabledTools: [...mcpItem.disabledTools],
             },

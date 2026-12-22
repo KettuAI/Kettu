@@ -1312,14 +1312,19 @@ useViewStore.subscribe((state, previous) => {
     }
   }
   if (agentOpenedPanels.size > 0) {
-    if (state.sidePane !== previous.sidePane) {
-      for (const panel of agentOpenedPanels) {
-        if (state.sidePane[panel] !== 'terminal') agentOpenedPanels.delete(panel)
+    if (
+      state.sidePane !== previous.sidePane ||
+      state.bottomTerminalOpen !== previous.bottomTerminalOpen
+    ) {
+      for (const panel of agentOpenedPanels.keys()) {
+        if (state.sidePane[panel] === 'terminal') continue
+        if (state.bottomTerminalOpen[panel]) keepSidePanelOpen(panel)
+        else agentOpenedPanels.delete(panel)
       }
     }
     if (state.sidePaneMaximized && !previous.sidePaneMaximized) {
       const panel = shownPanel(state)
-      if (panel) agentOpenedPanels.delete(panel)
+      if (panel) keepSidePanelOpen(panel)
     }
   }
   if (state.retainedSidePanel === null) return
@@ -5368,22 +5373,34 @@ export function clearTerminalOpenRequest(panel: string): void {
   explicitTerminalOpenRequests.delete(panel)
 }
 
-// Side panels an agent's terminal opened while they were closed, and that the user has not touched
-// since: they close again with the last such terminal. Showing any other pane ends it too.
-const agentOpenedPanels = new Set<string>()
+// Panels whose terminals an agent's terminal opened, on the side or at the bottom, until they are
+// hidden or the user opens them. True for a side panel that was closed and that the user has not
+// touched since: it closes again with the last such terminal.
+const agentOpenedPanels = new Map<string, boolean>()
 
-/** Opens `panel` on an agent's terminal, remembering a closed side panel to close it again. */
+/**
+ * Opens `panel` on an agent's terminal, remembering that the user did not, and a closed side panel
+ * to close it again.
+ */
 export function openAgentTerminal(panel: string): void {
-  const wasClosed = !useViewStore.getState().sidePane[panel]
+  const before = useViewStore.getState()
   toggleTerminal(panel, true, { explicit: false })
-  if (wasClosed && useViewStore.getState().sidePane[panel] === 'terminal') {
-    agentOpenedPanels.add(panel)
+  const after = useViewStore.getState()
+  if (after.sidePane[panel] !== before.sidePane[panel]) {
+    agentOpenedPanels.set(panel, !before.sidePane[panel])
+  } else if (after.bottomTerminalOpen[panel] !== before.bottomTerminalOpen[panel]) {
+    agentOpenedPanels.set(panel, false)
   }
+}
+
+/** Whether an agent, not the user, opened the terminals `panel` shows. */
+export function agentOpenedTerminals(panel: string): boolean {
+  return agentOpenedPanels.has(panel)
 }
 
 /** The user used `panel` or one of its tabs, so it stays open whoever opened it. */
 export function keepSidePanelOpen(panel: string): void {
-  agentOpenedPanels.delete(panel)
+  if (agentOpenedPanels.has(panel)) agentOpenedPanels.set(panel, false)
 }
 
 /**
@@ -5391,7 +5408,7 @@ export function keepSidePanelOpen(panel: string): void {
  * other tabs and what its button shows as they were before. False when it is not such a panel.
  */
 export function closeAgentOpenedPanel(panel: string): boolean {
-  if (!agentOpenedPanels.has(panel)) return false
+  if (!agentOpenedPanels.get(panel)) return false
   useViewStore.setState((s) => {
     const sidePane = withPane(s.sidePane, panel, null)
     return {
@@ -5408,7 +5425,7 @@ export function toggleTerminal(
   open?: boolean,
   options?: { explicit?: boolean },
 ): void {
-  if (options?.explicit !== false) keepSidePanelOpen(panel)
+  if (options?.explicit !== false) agentOpenedPanels.delete(panel)
   const state = useViewStore.getState()
   const botPanelActive = state.main.kind === 'bot' || isBotBoardPanel(state, panel)
   if ((state.terminalPlacement === 'bottom' && !isPhoneViewport()) || botPanelActive) {

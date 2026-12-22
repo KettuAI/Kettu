@@ -1667,7 +1667,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
       subscription: { status: 'active' },
     })
 
-  it('finishes signing out when a profile refresh replaces the stored account meanwhile (#9009)', async () => {
+  it('signs out at once and drops a profile read that comes back meanwhile (#9009)', async () => {
     const me = deferred<Response>()
     const meSent = deferred<void>()
     const revoke = deferred<Response>()
@@ -1692,7 +1692,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     const signingOut = account.signOut()
     await revokeSent.promise
     me.resolve(meOf('acct-1', 'Renamed'))
-    expect(await checking).toMatchObject({ state: 'signed-in', account: { name: 'Renamed' } })
+    expect((await checking).state).toBe('signed-out')
 
     revoke.resolve(new Response(null, { status: 200 }))
     expect((await signingOut).state).toBe('signed-out')
@@ -1817,17 +1817,142 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     me.resolve(json({ error: 'account_disabled' }, 403))
     expect((await checking).state).toBe('signed-out')
     await signIn(account)
-    // The new account's own request joins that refresh.
+    // The new account's own request does not wait for that refresh.
     const joined = account.currentToken()
     const before = account.status()
 
+    expect((await joined)?.token).toBe('access-b')
     refresh.resolve(json({ error: 'invalid_grant' }, 400))
     expect(await token).toBeNull()
-    expect(await joined).toBeNull()
     expect(await clients).toBeInstanceOf(Error)
     expect((await report).ok).toBe(false)
     expect(account.status()).toEqual(before)
     expect((await account.currentToken())?.token).toBe('access-b')
     expect((await readAccount(file, () => {}))?.token).toBe('refresh-b')
+  })
+
+  const revokedGrant = (): Response =>
+    json({ error: 'invalid_grant', reason: 'signed_out_from_account_page' }, 400)
+
+  it('shows only signed out when the revocation makes requests still out fail (#9102)', async () => {
+    const refresh = deferred<Response>()
+    const refreshSent = deferred<void>()
+    const revoke = deferred<Response>()
+    const revoked: (string | null)[] = []
+    const reasons: unknown[] = []
+    const account = await loadAccount(
+      async (url, init) => {
+        switch (new URL(url).pathname) {
+          case '/api/oauth/token':
+            refreshSent.resolve()
+            return refresh.promise
+          case '/api/oauth/revoke':
+            revoked.push(new URLSearchParams(String(init.body)).get('token'))
+            return revoke.promise
+          default:
+            return new Response(null, { status: 200 })
+        }
+      },
+      { onSignedOutReasonChanged: (reason) => reasons.push(reason) },
+    )
+
+    const requests = [account.check(), account.currentToken(), account.clients()].map((request) =>
+      request.catch((error: unknown) => error),
+    )
+    await refreshSent.promise
+    const signingOut = account.signOut()
+    const signedOut = { state: 'signed-out', reason: null, failure: null }
+    expect(account.status()).toEqual(signedOut)
+    await vi.waitFor(() => expect(revoked).toEqual(['refresh-1']))
+
+    refresh.resolve(revokedGrant())
+    const [checked, token, clients] = await Promise.all(requests)
+    expect(checked).toEqual(signedOut)
+    expect(token).toBeNull()
+    expect(clients).toBeInstanceOf(NotSignedIn)
+    expect(await account.currentToken()).toBeNull()
+
+    revoke.resolve(new Response(null, { status: 200 }))
+    expect(await signingOut).toEqual(signedOut)
+    expect(statuses).toEqual([signedOut])
+    expect(reasons).toEqual([null])
+    expect(await readAccount(file, () => {})).toBeNull()
+  })
+
+  it('is signed out, on disk too, while the revocation never answers (#9102)', async () => {
+    const warnings: string[] = []
+    const revoke = deferred<Response>()
+    const revokeSent = deferred<void>()
+    const account = await loadAccount(
+      async (url) => {
+        if (new URL(url).pathname !== '/api/oauth/revoke') throw new Error(`unexpected ${url}`)
+        revokeSent.resolve()
+        return revoke.promise
+      },
+      { log: { ...silent, warn: (message: string) => void warnings.push(message) } },
+    )
+
+    const signingOut = account.signOut()
+    await revokeSent.promise
+    await account.flush()
+    expect(await readAccount(file, () => {})).toBeNull()
+    await account.reload()
+    expect(account.status()).toEqual({ state: 'signed-out', reason: null, failure: null })
+
+    revoke.reject(new TypeError('fetch failed'))
+    expect((await signingOut).state).toBe('signed-out')
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('could not sign out at the account service')
+    expect(warnings[0]).not.toContain('refresh-1')
+  })
+
+  it.each([
+    ['refused', revokedGrant],
+    [
+      'successful',
+      () => json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 }),
+    ],
+  ])('keeps a new sign-in from a late %s refresh of the last one (#9102)', async (kind, late) => {
+    const refresh = deferred<Response>()
+    const refreshSent = deferred<void>()
+    const revoke = deferred<Response>()
+    const revoked: (string | null)[] = []
+    const { overrides, signIn } = secondSignIn()
+    const account = await loadAccount(async (url, init) => {
+      switch (new URL(url).pathname) {
+        case '/api/oauth/token':
+          if (String(init.body).includes('code-b')) {
+            return json({ access_token: 'access-b', refresh_token: 'refresh-b', expires_in: 3600 })
+          }
+          refreshSent.resolve()
+          return refresh.promise
+        case '/api/v1/me':
+          return meOf('acct-2', 'Second')
+        case '/api/oauth/revoke':
+          revoked.push(new URLSearchParams(String(init.body)).get('token'))
+          return revoke.promise
+        default:
+          return new Response(null, { status: 200 })
+      }
+    }, overrides)
+
+    const call = vi.fn(async (token: string) => token)
+    const request = account.withAccessToken(call, () => false).catch((error: unknown) => error)
+    await refreshSent.promise
+    const signingOut = account.signOut()
+    await signIn(account)
+    expect((await account.currentToken())?.token).toBe('access-b')
+    const before = account.status()
+
+    refresh.resolve(late())
+    expect(await request).toBeInstanceOf(NotSignedIn)
+    expect(call).not.toHaveBeenCalled()
+    revoke.resolve(new Response(null, { status: 200 }))
+    expect(await signingOut).toEqual(before)
+    expect(account.status()).toEqual(before)
+    expect((await account.currentToken())?.token).toBe('access-b')
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-b')
+    // The token that refresh brought back is of an ended sign-in, so it is ended too.
+    expect(revoked).toEqual(kind === 'successful' ? ['refresh-1', 'refresh-2'] : ['refresh-1'])
   })
 })

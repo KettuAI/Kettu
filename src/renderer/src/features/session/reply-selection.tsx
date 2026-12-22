@@ -19,6 +19,7 @@ import { openSideChat } from '@renderer/stores/side-chat'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { isBotBoardPanel, useViewStore } from '@renderer/stores/view'
 import { getCachedOutline } from './outline/outline-cache'
+import { readFormulas } from './markdown/formula-copy'
 import { passageOffsets } from './passage-range'
 import { normalizeQuoteText, turnNumberOfEntry } from './selection-quote'
 
@@ -51,7 +52,10 @@ function isSelectableTarget(el: Element): boolean {
 
 /** A passage selected inside one agent message. */
 interface Passage {
+  /** The passage as it is quoted, with formulas as their LaTeX source. */
   text: string
+  /** The browser's own text of the selection, which tells whether it changed. */
+  selected: string
   range: Range
   source: HTMLElement
   viewport: HTMLElement | null
@@ -98,13 +102,16 @@ function readSelection(root: HTMLElement, scroller: HTMLElement | null): Passage
   )
   const entryId = source?.dataset.entryId
   if (!source || !entryId || !root.contains(source)) return null
-  const text = selection.toString().trim()
-  if (!text) return null
-  const copy = range.cloneRange()
+  const selected = selection.toString().trim()
+  if (!selected) return null
+  const formulas = readFormulas(range)
+  const text = formulas?.plain.trim() ?? selected
+  const copy = formulas?.range ?? range.cloneRange()
   const { start, end } = passageOffsets(source, copy)
   const bounds = scroller?.isConnected ? scroller.getBoundingClientRect() : null
   return {
     text,
+    selected,
     range: copy,
     source,
     viewport: scroller,
@@ -177,7 +184,7 @@ export function ReplyToSelection({
   }
 
   const dismissOutsidePress = (event: Event | undefined) => {
-    const currentText = passageRef.current?.text ?? ''
+    const currentText = passageRef.current?.selected ?? ''
     if (currentText) dismissed.current = currentText
 
     const selection = window.getSelection()
@@ -270,7 +277,7 @@ export function ReplyToSelection({
       frame = requestAnimationFrame(() => {
         if (writingRef.current) return
         const found = readSelection(root, viewport.current)
-        if (found?.text === dismissed.current) return
+        if (found?.selected === dismissed.current) return
         setPassage(found)
         setOpen(found !== null)
       })
@@ -279,12 +286,12 @@ export function ReplyToSelection({
       if (writingRef.current) return
       const text = window.getSelection()?.toString().trim()
       if (text !== dismissed.current) dismissed.current = ''
-      if (text !== passageRef.current?.text) setOpen(false)
+      if (text !== passageRef.current?.selected) setOpen(false)
     }
     // The button never takes focus, so the popover's own Esc handling does not see the key.
     const escape = (event: globalThis.KeyboardEvent) => {
       if (event.key !== 'Escape' || writingRef.current) return
-      dismissed.current = passageRef.current?.text ?? ''
+      dismissed.current = passageRef.current?.selected ?? ''
       setOpen(false)
     }
     document.addEventListener('pointerup', settle)

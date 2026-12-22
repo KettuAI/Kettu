@@ -68,6 +68,7 @@ import {
 import { Dialog } from '@renderer/components/ui/dialog'
 import { PANEL } from '@renderer/features/session/entries/helpers'
 import { errorMessage } from '@renderer/lib/host'
+import { currentLocale } from '@renderer/lib/i18n'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { ControlError, FindField, SetButton, SettingSelect } from '../controls'
@@ -90,6 +91,7 @@ import {
   emptyBalanceSpecDraft,
   emptyQuotaSpecDraft,
   enabledModelsCount,
+  failedEndpointsWithModels,
   formatCurrencyAmount,
   headersToRecord,
   hostOfEndpoints,
@@ -684,7 +686,7 @@ export function AddProviderDialog({
       if (res.detectedBalanceSpec) {
         setBalanceDraft(balanceSpecToDraft(res.detectedBalanceSpec))
       }
-      if (res.outcome === 'ok' || res.outcome === 'no_models_endpoint') {
+      if (res.outcome === 'ok' || res.outcome === 'no_models_endpoint' || res.models.length > 0) {
         setModels((prev) => {
           if (screen.kind === 'preset') {
             return mergeDiscoveredWithPreset(screen.preset, res.models)
@@ -817,22 +819,29 @@ export function AddProviderDialog({
   const balanceValid = isLocalTarget || isBalanceSpecDraftValid(balanceDraft)
   const quotaValid = isQuotaSpecDraftValid(quotaDraft)
 
-  const canSubmit = (() => {
-    if (saving || testing || screen.kind === 'pick') return false
-    if (pendingBind) return true
-    if (!balanceValid || !quotaValid || !trimmedName || nameTaken) return false
+  const fieldsValid = balanceValid && quotaValid && Boolean(trimmedName) && !nameTaken
+  const connectionAccepted = (() => {
+    if (screen.kind === 'pick') return false
     if (screen.kind === 'preset') {
       if (providerProtocols({ endpoints: effectiveEndpoints }).length === 0) return false
-      if (isLocalTarget) {
-        return true
-      }
-      return canSaveAfterTest
+      return isLocalTarget || canSaveAfterTest
     }
     return canSaveAfterTest || providerProtocols({ endpoints: overrideEndpoints }).length > 0
   })()
+  const canSubmit =
+    !saving &&
+    !testing &&
+    screen.kind !== 'pick' &&
+    (Boolean(pendingBind) || (fieldsValid && connectionAccepted))
+  // The model list was read but no endpoint passed: the user may add it knowing that.
+  const unverified =
+    screen.kind === 'pick' || testing || pendingBind || connectionAccepted
+      ? null
+      : failedEndpointsWithModels(testResult)
+  const canAddAnyway = Boolean(unverified) && fieldsValid && !saving
 
   const handleSave = async () => {
-    if (!canSubmit || screen.kind === 'pick') return
+    if ((!canSubmit && !canAddAnyway) || screen.kind === 'pick') return
     const saveHostId = hostId
     const saveOpenKey = openKey
     setEditedName(name)
@@ -842,9 +851,7 @@ export function AddProviderDialog({
       const finalEndpoints =
         providerProtocols({ endpoints: effectiveEndpoints }).length > 0
           ? effectiveEndpoints
-          : customAddress.trim()
-            ? { chat: customAddress.trim() }
-            : {}
+          : (unverified?.endpoints ?? (customAddress.trim() ? { chat: customAddress.trim() } : {}))
       const trimmedKey = apiKey.trim() || null
       const finalAuth: ProviderAuthKind = trimmedKey
         ? authKind === 'none'
@@ -1693,10 +1700,19 @@ export function AddProviderDialog({
                     providerProtocols({ endpoints: overrideEndpoints }).length === 0
                   }
                 />
+                {unverified && (
+                  <span className="kmp-m5-hint kmp-m5-hint--warn" role="status">
+                    {t('providers.add.addAnywayHint', {
+                      endpoints: new Intl.ListFormat(currentLocale(), {
+                        type: 'conjunction',
+                      }).format(unverified.protocols.map(protocolShortName)),
+                    })}
+                  </span>
+                )}
               </section>
 
               {/* Models family picker (shown once connected or models available after pass) */}
-              {canSaveAfterTest && models.length > 0 && (
+              {(canSaveAfterTest || unverified) && models.length > 0 && (
                 <section className="kmp-m5-sec">
                   <div className="kmp-m5-h">
                     <h3>
@@ -1998,10 +2014,15 @@ export function AddProviderDialog({
           <SetButton onClick={() => onOpenChange(false)} disabled={saving}>
             {pendingBind ? t('common:actions.close') : t('common:actions.cancel')}
           </SetButton>
+          {unverified && (
+            <SetButton loading={saving} disabled={!canAddAnyway} onClick={() => void handleSave()}>
+              {t('providers.add.addAnyway')}
+            </SetButton>
+          )}
           {screen.kind !== 'pick' && (
             <SetButton
               variant="primary"
-              loading={saving}
+              loading={saving && !unverified}
               disabled={!canSubmit}
               onClick={() => void handleSave()}
             >

@@ -3,6 +3,7 @@
 
 import type { PlanLimit } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
+import { startsWithPromptHeader, stripPromptHeaders } from '@shared/prompt-headers'
 import type { SwarmMemberInfo } from '@shared/swarm'
 import {
   stripLegacyBotContextFromContent,
@@ -282,8 +283,8 @@ const AHEAD_TAG =
  */
 export function titleWithoutAhead(title: string): string {
   let text = title
-  while (AHEAD_TAG.test(text)) {
-    const rest = withoutAhead(text)
+  while (AHEAD_TAG.test(text) || startsWithPromptHeader(text)) {
+    const rest = stripPromptHeaders(withoutAhead(text))
     if (rest === text) return ''
     text = rest
   }

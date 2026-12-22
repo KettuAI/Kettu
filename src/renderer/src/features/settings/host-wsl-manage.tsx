@@ -49,9 +49,9 @@ import { useUpdatesStore } from '@renderer/stores/updates'
 import { Log } from './agent-parts'
 import { DangerButton, Segmented, SetButton } from './controls'
 import { openFleetUpdatesSettings } from './host-sections'
-import { WorkList } from './host-ssh-manage'
 import { useHostWork } from './host-work'
 import { Notice, RowFrame, RowText } from './rows'
+import { UninstallWork } from './uninstall-work'
 
 type WslHost = HostStatus & { wsl: WslRoute }
 type Failed = Extract<WslManageResult, { ok: false }>
@@ -361,7 +361,7 @@ export function RemoveWslHost({ host, onRemoved }: { host: WslHost; onRemoved: (
   const [busy, setBusy] = useState<'remove' | 'uninstall' | null>(null)
   const [failed, setFailed] = useState<Failed | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const work = useHostWork(host, open && uninstall)
+  const work = useHostWork(host.id, open && uninstall)
 
   const openDialog = (): void => {
     setUninstall(false)
@@ -472,27 +472,7 @@ export function RemoveWslHost({ host, onRemoved }: { host: WslHost; onRemoved: (
               />
             )}
           </DialogOptionGroup>
-          {uninstall &&
-            work &&
-            work.turns.length + work.terminals.length + work.backgroundProcesses.length > 0 && (
-              <div className="flex flex-col gap-1.5">
-                <p className="text-xs text-secondary">
-                  {work.terminals.length === 0 && work.backgroundProcesses.length === 0
-                    ? work.turns.length === 1
-                      ? t('hosts.page.uninstall.turnsSingle', { name })
-                      : t('hosts.page.uninstall.turns', { name, count: work.turns.length })
-                    : t('hosts.page.uninstall.activeWork', { name })}
-                </p>
-                <WorkList items={[...work.turns, ...work.terminals, ...work.backgroundProcesses]} />
-                {(work.backgroundProcesses.length > 0 || work.systemdCgroupKill) && (
-                  <DialogNote tone="warn">
-                    {work.systemdCgroupKill
-                      ? t('hosts.page.kettu.confirmCgroupWarning')
-                      : t('hosts.page.kettu.confirmBackgroundWarning')}
-                  </DialogNote>
-                )}
-              </div>
-            )}
+          {uninstall && <UninstallWork check={work} name={name} disabled={busy !== null} />}
           {failed && (
             <div className="flex flex-col gap-1.5">
               <DialogNote tone="danger">
@@ -527,7 +507,7 @@ export function RemoveWslHost({ host, onRemoved }: { host: WslHost; onRemoved: (
             </AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
-              disabled={busy !== null}
+              disabled={busy !== null || (uninstall && work.state === 'checking')}
               onClick={() => void (uninstall ? uninstallThere() : removeHere())}
             >
               {busy === 'uninstall'

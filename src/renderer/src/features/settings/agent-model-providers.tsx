@@ -68,6 +68,7 @@ import {
   AGENT_OFFICIAL_ROW_ID,
   bindAgentProvidersSelection,
   getAgentProviderConfig,
+  loadHostModelProviders,
   patchAgentProviderBinding,
   refreshHostProviderModels,
   reloadAgentProviderConfig,
@@ -86,7 +87,7 @@ import {
 } from '@renderer/stores/providers'
 import { VENDORS } from './agent-helpers'
 import { ProtocolBridgeRowStatus } from './agent-protocol-bridge-status'
-import { ControlError, Pill, SetButton, SettingSelect, SettingSwitch } from './controls'
+import { ControlError, Pill, SetButton, SettingSelect, SettingSwitch, Skel } from './controls'
 import { openHostSettingsItem } from './host-sections'
 import { AddProviderDialog, type AddProviderStart } from './providers/add-provider-dialog'
 import {
@@ -105,7 +106,7 @@ import {
 } from './providers/provider-detail-dialogs'
 import { attachProviderCatalogGlide } from './providers/providers-glide'
 import { ProviderStatusDot } from './providers/providers-rows'
-import { GroupLabel } from './rows'
+import { GroupLabel, Notice } from './rows'
 import {
   DIALOG_FIELD,
   SettingsDialogBody,
@@ -176,9 +177,10 @@ function ModelApiReasonLine({ status }: { status: AgentStatus }) {
 }
 
 export function AgentModelProvidersSection({ status }: { status: AgentStatus }) {
-  const { t } = useTranslation('settings')
+  const { t } = useTranslation(['settings', 'common'])
   const { hostId, request } = useHostScope()
-  const { providers, config } = useAgentProviderConfig(hostId, status.id)
+  const sources = useAgentProviderConfig(hostId, status.id)
+  const { providers, config } = sources
   const pendingRows = useAgentProviderPendingRows(hostId, status.id)
   const libraryState = useHostProviders(hostId)
   const providerActions = useProvidersActions()
@@ -466,6 +468,49 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
         : [accountLabel ? joinPlanTier(accountLabel, status.account?.tier) : '', accountEmail]
             .filter(Boolean)
             .join(' · ') || t('agents.modelProviders.officialRow.signedInSubtitle')
+
+  if (!sources.loaded) {
+    return (
+      <section className="kmp-sec" aria-label={t('agents.modelProviders.title')}>
+        <div className="kmp-sec__h">
+          <h2>{t('agents.modelProviders.title')}</h2>
+        </div>
+        {sources.error && !sources.loading ? (
+          <Notice
+            variant={sources.unsupported ? 'info' : 'error'}
+            title={t('agents.modelProviders.readFailed.title')}
+            action={
+              <SetButton
+                size="sm"
+                onClick={() => void loadHostModelProviders(hostId, { force: true })}
+              >
+                {t('common:actions.retry')}
+              </SetButton>
+            }
+          >
+            {sources.unsupported ? t('agents.modelProviders.readFailed.tooOld') : sources.error}
+          </Notice>
+        ) : (
+          <div className="kmp-card" role="status" aria-label={t('agents.modelProviders.reading')}>
+            {[officialTitle, null, null].map((title, row) => (
+              <div key={row} className="kmp-arow">
+                <div className="kmp-arow__main kmp-arow__main--compact">
+                  <Skel shape="mark" />
+                  {title ? <b>{title}</b> : <Skel width={120} />}
+                  <span className="kmp-arow__models">
+                    {title && t('agents.modelProviders.reading')}
+                  </span>
+                  <span className="kmp-arow__end">
+                    <Skel shape="switch" />
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    )
+  }
 
   const officialRow = (
     <div

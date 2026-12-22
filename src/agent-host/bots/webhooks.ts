@@ -1,7 +1,7 @@
 // Bots' webhook entries: checking a call's signature, the socket to Kettu's connector service that
 // forwards calls to this computer, and how a call reaches a session as data.
 
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import {
   BOT_WEBHOOK_ID_RE,
@@ -457,6 +457,65 @@ export function webhookData(
     '</kettu-webhook-request>',
   ]
   return sections.join('\n')
+}
+
+const MAX_NUMBER_DIGITS = 10
+
+function field(value: unknown, name: string): unknown {
+  return isRecord(value) ? value[name] : undefined
+}
+
+/** An issue's or pull request's number from outside, only as plain digits of a bounded length. */
+function plainNumber(value: unknown): string | null {
+  const text = typeof value === 'number' ? String(value) : value
+  if (typeof text !== 'string' || text.length > MAX_NUMBER_DIGITS) return null
+  return /^[1-9][0-9]*$/.test(text) ? text : null
+}
+
+/** The JSON a call carries, in its body or, as GitHub's form content type has it, in `payload`. */
+function callJson(call: WebhookCall): unknown {
+  try {
+    const text = call.body.toString('utf8')
+    const form = /x-www-form-urlencoded/i.test(call.headers['content-type'] ?? '')
+    return JSON.parse(form ? (new URLSearchParams(text).get('payload') ?? '') : text)
+  } catch {
+    return null
+  }
+}
+
+/** The number of the issue or pull request a GitHub, Gitee or GitLab call is about, or null. */
+function callNumber(call: WebhookCall): string | null {
+  const body = callJson(call)
+  const kind = field(body, 'object_kind')
+  // Other GitLab events, such as pipelines, number themselves in the same field.
+  const own =
+    kind === 'issue' || kind === 'work_item' || kind === 'merge_request'
+      ? field(field(body, 'object_attributes'), 'iid')
+      : undefined
+  const found = [
+    field(field(body, 'pull_request'), 'number'),
+    field(field(body, 'issue'), 'number'),
+    own,
+    field(field(body, 'merge_request'), 'iid'),
+    field(field(body, 'issue'), 'iid'),
+  ]
+  for (const value of found) {
+    const number = plainNumber(value)
+    if (number !== null) return number
+  }
+  return null
+}
+
+/**
+ * The title of the work a call opens: the entry's name after the issue's or pull request's number,
+ * or after a short id of the call. It comes first because the worktree's branch and folder are
+ * named from the title and cut at its end.
+ */
+export function webhookWorkTitle(name: string, call: WebhookCall): string {
+  const number = callNumber(call)
+  if (number !== null) return `#${number} ${name}`
+  const id = createHash('sha256').update(call.deliveryId).digest('hex').slice(0, 6)
+  return `[${id}] ${name}`
 }
 
 /** The first message of the session a call opens: Kettu's header, the instruction, the call. */

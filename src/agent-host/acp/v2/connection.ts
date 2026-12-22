@@ -153,6 +153,8 @@ import {
   SESSION_ARGS_META,
 } from '../agy-store'
 import {
+  CODEBUDDY_CLIENT_META,
+  codebuddyCallSpeed,
   codebuddyModelSelection,
   isCodebuddyModelDependentOption,
   type CodebuddyInitialModel,
@@ -262,6 +264,11 @@ const V2_CURSOR_CLIENT_CAPABILITIES = {
   },
 }
 
+const V2_CODEBUDDY_CLIENT_CAPABILITIES = {
+  ...V2_CLIENT_CAPABILITIES,
+  _meta: { ...V2_CLIENT_CAPABILITIES._meta, ...CODEBUDDY_CLIENT_META },
+}
+
 /** Client capabilities advertised during an ACP v2 `initialize` handshake for `agentId`. */
 export function v2ClientCapabilities(agentId?: AgentId): Record<string, unknown> {
   const harness = agentId ? harnessOf(agentId) : undefined
@@ -270,6 +277,7 @@ export function v2ClientCapabilities(agentId?: AgentId): Record<string, unknown>
   if (harness === 'droid') return V2_DROID_CLIENT_CAPABILITIES
   if (harness === 'goose') return V2_GOOSE_CLIENT_CAPABILITIES
   if (harness === 'cursor') return V2_CURSOR_CLIENT_CAPABILITIES
+  if (harness === 'codebuddy') return V2_CODEBUDDY_CLIENT_CAPABILITIES
   return V2_CLIENT_CAPABILITIES
 }
 
@@ -1622,6 +1630,13 @@ export class AcpV2Connection implements AgentConnection {
           SessionUpdate.isCompactionSummaryChunk(update)
         ) {
           this.agyStreamRetry?.onActivity(sessionId)
+        } else if (
+          this.codebuddy &&
+          SessionUpdate.isUsageUpdate(update) &&
+          (run.activePrompt || run.agentTurnActive)
+        ) {
+          const call = codebuddyCallSpeed(update)
+          if (call) this.acpMetrics.onTimedCall(sessionId, call)
         }
       }
       return

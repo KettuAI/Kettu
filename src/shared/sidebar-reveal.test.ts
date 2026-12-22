@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { NoProject, Project, ProjectGroup, SessionSummary } from './agent-host'
 import { projectGroupCollapseKey } from './project-groups'
+import { latestActivityOf } from './session-pin'
 import {
   applyRevealPlanToViewState,
   checkSessionRevealAvailability,
@@ -283,7 +284,7 @@ describe('computeSessionRevealPlan', () => {
     sessionsById['child-of-s6'] = makeSession({
       id: 'child-of-s6',
       parentId: 's6',
-      updatedAt: 20_000,
+      updatedAt: 9_000,
     })
 
     const visiblePlan = computeSessionRevealPlan({
@@ -314,6 +315,84 @@ describe('computeSessionRevealPlan', () => {
       expandParentIds: ['s6'],
       showAllRowsKey: '/workspace/alpha',
     })
+  })
+
+  it('ranks a row by the latest activity anywhere under it (#9061)', () => {
+    const project = makeProject({ path: '/workspace/alpha' })
+    const truncated = (
+      id: string,
+      under: (Partial<SessionSummary> & { id: string })[],
+      options: { root?: Partial<SessionSummary>; tasks?: Record<string, TaskSummary> } = {},
+    ) => {
+      const root = options.root ?? {}
+      const sessions = [
+        ...Array.from({ length: SIDEBAR_ROWS_SHOWN + 2 }, (_, i) =>
+          makeSession({ id: `s${i}`, updatedAt: 10_000 - i, ...(root.scratch ? root : {}) }),
+        ),
+        makeSession({ id: 'old', updatedAt: 1, ...root }),
+        ...under.map((s) =>
+          makeSession({ ...(root.scratch ? root : {}), ...s, updatedAt: s.updatedAt ?? 1 }),
+        ),
+      ]
+      const plan = computeSessionRevealPlan({
+        sessionId: id,
+        sessionsById: Object.fromEntries(sessions.map((s) => [s.id, s])),
+        projects: [project],
+        tasks: options.tasks,
+      })
+      if (!plan.ok) throw new Error(plan.reason)
+      return plan.showAllRowsKey !== null
+    }
+    const child = { id: 'child', parentId: 'old' }
+    const agent = { id: 'agent', parentId: 'child', origin: 'subagent' as const }
+    const deep = { id: 'deep', parentId: 'agent', origin: 'subagent' as const, updatedAt: 20_000 }
+
+    expect(truncated('old', [child, agent])).toBe(true)
+    expect(truncated('old', [child, agent, deep])).toBe(false)
+    expect(truncated('old', [child, agent, { ...deep, archivedAt: 5 }])).toBe(true)
+    expect(truncated('old', [{ ...child, archivedAt: 5 }, agent, deep])).toBe(true)
+
+    const scratch = { scratch: true, projectPath: '/scratch/one' }
+    expect(truncated('old', [child, agent], { root: scratch })).toBe(true)
+    expect(truncated('old', [child, agent, deep], { root: scratch })).toBe(false)
+
+    const task = makeTask({ id: 'task', updatedAt: 1, from: { sessionId: 'old' } as never })
+    expect(truncated('old', [child, agent], { tasks: { task } })).toBe(true)
+    expect(truncated('old', [child, agent, deep], { tasks: { task } })).toBe(false)
+
+    const work = {
+      origin: 'bot_work' as const,
+      bot: { botId: 'b1', botName: 'Bot', visibility: 'project' } as SessionSummary['bot'],
+    }
+    const other = { id: 'other', ...work }
+    expect(truncated('old', [other, child, agent], { root: work })).toBe(true)
+    expect(truncated('old', [other, child, agent, deep], { root: work })).toBe(false)
+  })
+
+  it('ends on a parent cycle and on a missing parent when ranking rows (#9061)', () => {
+    const byId: Record<string, SessionSummary> = Object.fromEntries(
+      [
+        makeSession({ id: 'a', parentId: 'b', updatedAt: 5 }),
+        makeSession({ id: 'b', parentId: 'a', updatedAt: 9 }),
+        makeSession({ id: 'orphan', parentId: 'gone', updatedAt: 7 }),
+      ].map((s) => [s.id, s]),
+    )
+    let reads = 0
+    const latest = latestActivityOf((id) => {
+      reads++
+      return Object.values(byId).filter((s) => s.parentId === id)
+    })
+    expect(latest(byId.a!)).toBe(9)
+    expect(latest(byId.b!)).toBe(9)
+    expect(latest(byId.orphan!)).toBe(7)
+    expect(latest(byId.a!)).toBe(9)
+    expect(reads).toBe(3)
+    const plan = computeSessionRevealPlan({
+      sessionId: 'orphan',
+      sessionsById: byId,
+      projects: [makeProject({ path: '/workspace/alpha' })],
+    })
+    expect(plan.ok).toBe(true)
   })
 
   it('omits showAllRowsKey when only one row sits past SIDEBAR_ROWS_SHOWN', () => {

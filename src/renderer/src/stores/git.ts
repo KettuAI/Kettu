@@ -16,6 +16,7 @@ import {
   type GitOperation,
   type GitStatus,
   type GitHubReference,
+  type GhTokenVariable,
   type GitTools,
   type Issue,
   type PullRequest,
@@ -295,6 +296,14 @@ export function ghStateOf(
   hostId: string | null,
 ): GitTools['gh']['state'] | null {
   return hostGitOf(s, hostId).tools?.gh.state ?? null
+}
+
+/** The variable whose invalid token keeps gh on `hostId` from the account it stores, if any. */
+export function ghInvalidTokenOf(
+  s: Pick<GitStore, 'byHost'>,
+  hostId: string | null,
+): GhTokenVariable | null {
+  return hostGitOf(s, hostId).tools?.gh.invalidTokenVariable ?? null
 }
 
 /**

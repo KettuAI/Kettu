@@ -100,6 +100,7 @@ import { basename, tokens } from '@renderer/lib/format'
 import { errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { fileManagerName, formatShortcut, isMac, isWeb } from '@renderer/lib/platform'
+import { useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
 import { cn } from '@renderer/lib/utils'
 import {
   agentName,
@@ -1382,11 +1383,14 @@ function OpenInSplitItem({
  */
 export function SessionTitleField({
   summary,
+  caretAt,
   onDone,
   className,
   style,
 }: {
   summary: SessionSummary
+  /** Where the title was pressed to rename it. */
+  caretAt: CaretPoint | null
   onDone: (restoreFocus: boolean) => void
   className?: string
   style?: CSSProperties
@@ -1395,6 +1399,7 @@ export function SessionTitleField({
   const current = summary.task ? extractEditableStepSuffix(summary) : sessionTitle(summary)
   const [error, setError] = useState<string | null>(null)
   const field = useRef<HTMLInputElement>(null)
+  useRenameCaret(field, caretAt)
   // Enter, Esc and the blur that follows can all land on one edit; only the first counts.
   const settled = useRef(false)
 
@@ -1427,7 +1432,6 @@ export function SessionTitleField({
       spellCheck={false}
       className={cn('min-w-0 outline-none', className)}
       style={style}
-      onFocus={(event) => event.currentTarget.select()}
       onChange={() => setError(null)}
       // Leaving a field that failed to save gives up instead of trying again.
       onBlur={(event) => void finish(error ? null : event.currentTarget.value, false)}

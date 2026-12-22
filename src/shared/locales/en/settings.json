@@ -53,7 +53,8 @@
     "results": "Search results",
     "resultsLine_one": "{{count}} setting matches “{{query}}”. Esc clears the search.",
     "resultsLine_other": "{{count}} settings match “{{query}}”. Esc clears the search.",
-    "close": "Close settings"
+    "close": "Close settings",
+    "hostUnread": "Couldn’t read the settings of {{name}}"
   },
   "hostPicker": {
     "label": "Settings for",
@@ -865,6 +866,7 @@
       "keywords": "gh github pull request",
       "install": "Install the GitHub CLI",
       "signedOut": "Not signed in",
+      "invalidToken": "{{variable}} is invalid",
       "copyCommand": "Copy command",
       "signedInAs": "Signed in as {{account}}",
       "signedIn": "Signed in",
@@ -1856,6 +1858,8 @@
       }
     },
     "advanced": "Advanced",
+    "readingList": "Reading the agents…",
+    "listUnread": "Couldn’t read the agents",
     "readingAccount": "Reading the account…",
     "readingUsage": "Reading plan usage…",
     "usageOnceRunning": "Plan usage shows once it runs",
@@ -2491,6 +2495,11 @@
       "onlyApiLine": "Model API only · {{names}}",
       "noSourcesLine": "No model sources enabled",
       "noSourcesPill": "No sources",
+      "reading": "Reading model providers…",
+      "readFailed": {
+        "title": "Couldn’t read the model providers",
+        "tooOld": "Kettu on that computer is too old to show them here. Update it there."
+      },
       "expandAccount": "Manage",
       "collapseAccount": "Collapse",
       "accountBypassedTitle": "Official source disabled · Runs only via Model APIs below",
@@ -2556,6 +2565,7 @@
       "group": "Models",
       "description": "Choose which models appear on the model menu home, set auto-compact windows, and add custom model IDs.",
       "customOnlyDescription": "Add custom or relay model IDs for this agent.",
+      "readFailed": "Couldn’t read this agent’s models.",
       "columns": {
         "model": "Model",
         "menuHome": "Menu home",
@@ -3496,6 +3506,9 @@
         "turns_one": "This turn runs on {{name}} and stops:",
         "turns_other": "These turns run on {{name}} and stop:",
         "activeWork": "The following sessions, built-in terminals, or background processes run on {{name}} and will stop:",
+        "checking": "Checking what is running on {{name}}…",
+        "checkFailed": "Couldn’t check what is running on {{name}}. Anything still running there will stop.",
+        "checkAgain": "Check again",
         "confirm": "Uninstall and remove",
         "working": "Uninstalling…",
         "removeOnly": "Remove without uninstalling",
@@ -5800,6 +5813,8 @@
       "disableOfficialSignedOutDesc": "Official account is not signed in. Hides all official native models and runs only with Model APIs (your terminal sign-in stays intact and can be turned back on anytime).",
       "disableNativeDesc": "Hide all CLI native models and run only with Model APIs. Your terminal configuration stays intact and can be turned back on anytime.",
       "submitNamed": "Add {{name}}",
+      "addAnyway": "Add anyway",
+      "addAnywayHint": "The model list was read, but these endpoints did not pass the test: {{endpoints}}. You can add it anyway, but sessions may fail until they work.",
       "retryBind": "Retry binding",
       "bindFailed": "{{provider}} was created, but binding it to {{agent}} failed: {{error}}. Click Retry binding to finish without creating a duplicate.",
       "disableOfficialFailed": "{{provider}} was created and enabled for {{agent}}, but turning off {{agent}}’s official account failed: {{error}}. Retry or close this dialog.",

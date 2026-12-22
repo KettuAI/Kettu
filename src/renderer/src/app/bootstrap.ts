@@ -179,10 +179,12 @@ import {
   clearOpenedMarks,
   markSessionUnread,
   registerOpenSessionIdsReader,
+  registerRoutineNameReader,
   useSessionsStore,
 } from '@renderer/stores/sessions'
 import { initSettings, useSettingsStore } from '@renderer/stores/settings'
 import {
+  agentProvidersHostOpened,
   loadHostModelProviders,
   receiveAgentProviderHostEvent,
 } from '@renderer/stores/agent-providers'
@@ -621,7 +623,7 @@ export async function loadHostState(): Promise<void> {
     loadGitHubStar(),
     loadUsageStatus(),
     loadToday(),
-    loadHostModelProviders(null),
+    loadHostModelProviders(null, { force: true }),
     loadHostSshForwards(null),
     loadPendingPluginProjectAdds(null),
   ])
@@ -905,6 +907,7 @@ export function bootstrap(): Promise<unknown> {
   syncScrollbarStyles()
   installScrollbars()
   document.documentElement.dataset.client = window.kettu.client
+  registerRoutineNameReader((id) => useRoutinesStore.getState().byId[id]?.name)
   registerOpenSessionIdsReader(() => {
     const state = useViewStore.getState()
     if (state.main.kind === 'launch') return new Set<string>()
@@ -1059,6 +1062,7 @@ export function bootstrap(): Promise<unknown> {
         inboxHostOpened(hostId)
         agentInboxHostOpened(hostId)
         hostScopeOpened(hostId)
+        void agentProvidersHostOpened(hostId)
         fleetHostOpened(hostId)
         hostRequestsOpened(hostId)
         hostRestarted(hostId)

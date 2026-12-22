@@ -73,6 +73,8 @@ function assertRecordCount(bytes: Buffer, maxRecords: number): void {
 export interface ZipReader {
   /** The archive's files, without its folder entries. */
   entries: JSZip.JSZipObject[]
+  /** The names of its folder entries, which many archives leave out. */
+  folders: string[]
   /** Inflates one entry, stopping as soon as it or the archive as a whole passes its limit. */
   read(entry: JSZip.JSZipObject): Promise<Buffer>
   /** Bytes inflated so far, those of entries given up on included. */
@@ -94,6 +96,7 @@ export async function openZip(
   assertRecordCount(bytes, limits.records)
   const zip = await JSZip.loadAsync(bytes)
   const entries = Object.values(zip.files).filter((entry) => !entry.dir)
+  const folders = Object.values(zip.files).flatMap((entry) => (entry.dir ? [entry.name] : []))
   if (entries.length > limits.entries) {
     throw new ZipLimitError('entries', `Archive contains more than ${limits.entries} entries`)
   }
@@ -150,5 +153,5 @@ export async function openZip(
       stream.resume()
     })
 
-  return { entries, read, inflatedBytes: () => inflated }
+  return { entries, folders, read, inflatedBytes: () => inflated }
 }

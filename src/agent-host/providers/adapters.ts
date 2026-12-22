@@ -46,6 +46,7 @@ import {
 import type { SealedConfigBackups } from '../config-backup'
 import { getEnv, type Env } from '../find-command'
 import { openCodeUserConfigFiles } from '../opencode/config-fingerprint'
+import { modelThinkingLevels } from '../pi/options'
 import { piAgentDir } from '../pi/session-files'
 import { isObject, readSettings } from '../settings-file'
 import {
@@ -72,6 +73,7 @@ import {
   PROVIDER_EXTENSION_SOURCE,
   PROVIDER_EXTENSION_VARIABLE,
 } from './provider-extension'
+import { piClaudeTraits } from './pi-claude'
 import type { ProviderPresetHint } from './port'
 
 /** Claude Code 用于自定义模型服务商的环境变量列表。 */
@@ -106,6 +108,8 @@ export interface SessionProviderLaunchInput {
   apiKey: string | null
   /** Where the agent's own folders are, for a harness that is given a mirror of one. */
   user?: ProviderUserContext
+  /** What the user wrote for this provider in Pi's own `models.json`. */
+  piUserCompat?: PiUserCompat
 }
 
 export type PiThinkingLevelKey = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
@@ -129,6 +133,7 @@ export interface PiRegisteredProviderPayload {
     cost: { input: number; output: number; cacheRead: number; cacheWrite: number }
     contextWindow: number
     maxTokens: number
+    compat?: Record<string, unknown>
   }[]
 }
 
@@ -435,12 +440,49 @@ function resolvePiMaxTokens(
   )
 }
 
+/** The `compat` fields a user added to a managed provider in Pi's `models.json`. */
+export interface PiUserCompat {
+  provider: Record<string, unknown>
+  models: ReadonlyMap<string, Record<string, unknown>>
+}
+
+function piUserCompatOf(entry: unknown): PiUserCompat {
+  const provider = isObject(entry) ? entry : {}
+  const models = new Map<string, Record<string, unknown>>()
+  for (const model of Array.isArray(provider.models) ? (provider.models as unknown[]) : []) {
+    if (!isObject(model) || typeof model.id !== 'string' || !isObject(model.compat)) continue
+    // Fields as Kettu writes them are its own from an earlier write, not the user's.
+    const written: Record<string, unknown> = { ...piClaudeTraits(model.id)?.compat }
+    const own = Object.entries(model.compat).filter(([key, value]) => written[key] !== value)
+    if (own.length > 0) models.set(model.id, Object.fromEntries(own))
+  }
+  return { provider: isObject(provider.compat) ? provider.compat : {}, models }
+}
+
+/** Reads the user's own `compat` for a managed provider; none when the file cannot be read. */
+export async function readPiUserCompat(
+  ctx: TerminalConfigContext,
+  providerId: string,
+): Promise<PiUserCompat | undefined> {
+  const file = terminalConfigPath(ctx)
+  if (ctx.harnessId !== 'pi' || !file) return undefined
+  try {
+    const { providers } = parseJsoncObject(file, await readTextOrEmpty(file))
+    return piUserCompatOf(isObject(providers) ? providers[managedProviderKey(providerId)] : null)
+  } catch {
+    // Pi reports a broken file itself.
+    return undefined
+  }
+}
+
 function buildPiModelEntry(
   m: Pick<ProviderModel, 'id' | 'name' | 'maxOutputTokens' | 'reasoning' | 'reasoningLevels'> & {
     contextWindow?: number | null
   },
   selectedModel: string,
   contextWindow: number | null,
+  protocol: ProviderProtocol,
+  userCompat?: PiUserCompat,
 ): PiRegisteredProviderPayload['models'][number] {
   const ctx =
     (m.id === selectedModel ? positiveSafeInt(contextWindow) : null) ??
@@ -449,7 +491,14 @@ function buildPiModelEntry(
   const hasExplicitLevels = Boolean(m.reasoningLevels && m.reasoningLevels.length > 0)
   const piLevels =
     m.reasoning !== false && hasExplicitLevels ? providerModelEffortLevels('pi', m) : []
-  const thinkingLevelMap = piLevels.length > 0 ? buildPiThinkingLevelMap(piLevels) : undefined
+  const claude = protocol === 'anthropic' ? piClaudeTraits(m.id) : null
+  const thinkingLevelMap =
+    piLevels.length > 0
+      ? buildPiThinkingLevelMap(piLevels)
+      : m.reasoning !== false
+        ? claude?.thinkingLevelMap
+        : undefined
+  const compat = { ...claude?.compat, ...userCompat?.provider, ...userCompat?.models.get(m.id) }
   return {
     id: m.id,
     name: m.name ?? m.id,
@@ -459,6 +508,7 @@ function buildPiModelEntry(
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: ctx,
     maxTokens: resolvePiMaxTokens(ctx, m.maxOutputTokens),
+    ...(Object.keys(compat).length > 0 ? { compat } : {}),
   }
 }
 
@@ -665,10 +715,10 @@ function buildExtensionLaunch(params: {
     provider.models.length > 0
       ? provider.models
       : [{ id: model, name: model, contextWindow: contextWindow ?? undefined }]
-  const models = listed.map((m) => buildPiModelEntry(m, model, contextWindow))
+  const models = listed.map((m) => buildPiModelEntry(m, model, contextWindow, protocol))
   if (!models.some((m) => m.id === model)) {
     models.unshift(
-      buildPiModelEntry({ id: model, name: model, contextWindow }, model, contextWindow),
+      buildPiModelEntry({ id: model, name: model, contextWindow }, model, contextWindow, protocol),
     )
   }
   const keyed = params.token !== null && provider.authKind !== 'none'
@@ -883,11 +933,11 @@ export function buildSessionProviderLaunch(
                 contextWindow: contextWindow ?? undefined,
               },
             ]
-      const piModels = listed.map((m) => buildPiModelEntry(m, model, contextWindow))
+      const entryOf = (m: Parameters<typeof buildPiModelEntry>[0]) =>
+        buildPiModelEntry(m, model, contextWindow, input.protocol, input.piUserCompat)
+      const piModels = listed.map(entryOf)
       if (!piModels.some((m) => m.id === model)) {
-        piModels.unshift(
-          buildPiModelEntry({ id: model, name: model, contextWindow }, model, contextWindow),
-        )
+        piModels.unshift(entryOf({ id: model, name: model, contextWindow }))
       }
       const headers: Record<string, string> = { ...customHeaders }
       if (token && input.provider.authKind === 'bearer' && input.protocol === 'anthropic') {
@@ -916,7 +966,13 @@ export function buildSessionProviderLaunch(
       return {
         env: { [PI_PROVIDERS_ENV]: JSON.stringify([payload]) },
         piProvider: payload,
-        effortLevels,
+        // The levels the entry offers, unless the user listed the model's own.
+        effortLevels: modelMeta?.reasoningLevels?.length
+          ? effortLevels
+          : modelThinkingLevels({
+              provider: providerKey,
+              ...piModels.find((m) => m.id === model)!,
+            }),
       }
     }
 
@@ -1444,7 +1500,10 @@ export async function writeTerminalProviderConfig(
         }
 
         case 'pi': {
-          parseJsoncObject(file, text)
+          const { providers } = parseJsoncObject(file, text)
+          const previous = isObject(providers) ? providers[providerKey] : null
+          const kept = isObject(previous) ? previous : {}
+          const userCompat = piUserCompatOf(previous)
           const listed =
             params.provider.models.length > 0
               ? params.provider.models
@@ -1455,7 +1514,17 @@ export async function writeTerminalProviderConfig(
                     contextWindow: contextWindow ?? undefined,
                   },
                 ]
-          const piModels = listed.map((m) => buildPiModelEntry(m, model, contextWindow))
+          const piModels = listed.map((m) => {
+            const entry = buildPiModelEntry(m, model, contextWindow, params.protocol, userCompat)
+            // The provider's own `compat` stays where the user wrote it.
+            const own = userCompat.models.get(m.id) ?? {}
+            const compat = Object.fromEntries(
+              Object.entries(entry.compat ?? {}).filter(
+                ([key]) => key in own || !(key in userCompat.provider),
+              ),
+            )
+            return { ...entry, compat: Object.keys(compat).length > 0 ? compat : undefined }
+          })
           const headers: Record<string, string> = { ...customHeaders }
           if (token && params.provider.authKind === 'bearer' && params.protocol === 'anthropic') {
             if (!findHeaderInsensitive(headers, 'authorization')) {
@@ -1475,6 +1544,8 @@ export async function writeTerminalProviderConfig(
             ...(token && params.provider.authKind !== 'none' ? { apiKey: token } : {}),
             ...(Object.keys(headers).length > 0 ? { headers } : {}),
             api: piApiForProtocol(params.protocol),
+            ...(isObject(kept.compat) ? { compat: kept.compat } : {}),
+            ...(isObject(kept.modelOverrides) ? { modelOverrides: kept.modelOverrides } : {}),
             models: piModels,
           }
           return applyJsoncChanges(text, [

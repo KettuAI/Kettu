@@ -15,6 +15,7 @@ import {
   type TrayWidgetItem,
 } from '@shared/tray'
 import { limitBroadcasts, sendCommand } from './events'
+import { liveContents } from './live-contents'
 import { createLogger } from './log'
 import { loadRenderer, rendererPage } from './renderer'
 import { LimitReads } from './tray-limit-reads'
@@ -137,7 +138,7 @@ export class TrayPanel {
 
   /** Whether `sender` is the panel's own page, the only one the tray's calls are taken from. */
   owns(sender: WebContents): boolean {
-    return this.window !== null && !this.window.isDestroyed() && sender === this.window.webContents
+    return liveContents(this.window) === sender
   }
 
   toggle(icon: Rectangle): void {
@@ -160,8 +161,8 @@ export class TrayPanel {
       if (window.isVisible()) window.hide()
       // 隐藏面板后立即释放 macOS 毛玻璃合成层，避免 60s 保活期间 WindowServer 持续高占 CPU/GPU。
       if (process.platform === 'darwin') window.setVibrancy(null)
-      limitBroadcasts(window.webContents, [])
-      window.webContents.send('tray:hidden', null)
+      limitBroadcasts(liveContents(window), [])
+      liveContents(window)?.send('tray:hidden', null)
       this.closing = setTimeout(() => {
         this.closing = null
         if (!this.shown) this.alive()?.destroy()
@@ -185,7 +186,7 @@ export class TrayPanel {
     if (window) {
       this.window = null
       if (process.platform === 'darwin') window.setVibrancy(null)
-      limitBroadcasts(window.webContents, [])
+      limitBroadcasts(liveContents(window), [])
       window.destroy()
     }
     this.blurredAt = 0
@@ -226,7 +227,7 @@ export class TrayPanel {
   /** Pushes other connected hosts' agents to the panel while it shows. */
   sendHostAgents(hosts: TrayHostAgents[]): void {
     const window = this.alive()
-    if (window && this.shown) window.webContents.send('tray:host-agents-changed', hosts)
+    if (window && this.shown) liveContents(window)?.send('tray:host-agents-changed', hosts)
   }
 
   private alive(): BrowserWindow | null {
@@ -238,14 +239,14 @@ export class TrayPanel {
     if (this.closing) clearTimeout(this.closing)
     this.closing = null
     let window = this.alive()
-    // A page that let the last opening run out may be dead, so it makes way for a fresh one.
-    if (window && this.failed) {
+    // A page that is gone, or that let the last opening run out, makes way for a fresh one.
+    if (window && (this.failed || !liveContents(window))) {
       window.destroy()
       window = null
     }
     const kept = window !== null
     window ??= this.create()
-    limitBroadcasts(window.webContents, TRAY_BROADCASTS)
+    limitBroadcasts(liveContents(window), TRAY_BROADCASTS)
     // A page that never reports, such as one that failed to start, still opens, to be seen.
     this.pending = setTimeout(() => {
       log.warn('The panel did not report its height')
@@ -253,7 +254,7 @@ export class TrayPanel {
       this.place()
     }, SIZE_WAIT_MS)
     // A new page starts as shown; one kept from before draws what it had and says its height.
-    if (kept) window.webContents.send('tray:shown', null)
+    if (kept) liveContents(window)?.send('tray:shown', null)
   }
 
   private stopWaiting(): void {

@@ -53,6 +53,7 @@ import { Badge } from '@renderer/components/ui/badge'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { hostNoticeRoom } from '@renderer/features/shell/host-notice'
 import { runningFor } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
@@ -354,12 +355,14 @@ function Canvas({
     const el = box.current
     if (!el) return
     let raf = 0
-    const read = () =>
+    const read = () => {
+      const height = el.clientHeight + hostNoticeRoom()
       setSize((was) =>
-        was?.width === el.clientWidth && was.height === el.clientHeight
+        was?.width === el.clientWidth && was.height === height
           ? was
-          : { width: el.clientWidth, height: el.clientHeight },
+          : { width: el.clientWidth, height },
       )
+    }
     read()
     // ResizeObserver 使用 rAF 合并防抖，避免窗口/检查器拖拽时触发高频全图重算。
     const observer = new ResizeObserver(() => {

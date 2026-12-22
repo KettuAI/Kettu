@@ -182,7 +182,7 @@ import { HostEmpty, HostHeading, HostStateText } from './host-groups'
 import { HostHover } from './host-hover'
 import { HostHoverContext } from './host-hover-context'
 import { useFlatCollapsibleScope } from './flat-scope'
-import { useHeadingSortScope } from './heading-sort-scope'
+import { useHasPinnedRows, useHeadingSortScope } from './heading-sort-scope'
 import { useHostLabel } from './host-label'
 import { RemoteHostPill } from './host-pill'
 import { resolveRemoteHostPill } from './host-pill-model'
@@ -1154,14 +1154,7 @@ const SingleHostProjects = memo(function SingleHostProjects({
   const canSortPinned = useProjectsStore((s) =>
     canSortPinnedSessions(s.noProjects[noProjectKey(null)]),
   )
-  const hasPinnedRows = useSessionsStore((s) =>
-    pinnedSummaries(s.byId).some(
-      (summary) =>
-        summary.archivedAt == null &&
-        isGloballyPinned(summary) &&
-        pinsHosts.includes(hostOfSession(summary)),
-    ),
-  )
+  const hasPinnedRows = useHasPinnedRows(pinsHosts, allProjects)
   const projectSort = useViewStore((s) => s.projectSort)
   const [viewOpen, setViewOpen] = useState(false)
   const [labelMenuOpen, setLabelMenuOpen] = useState(false)
@@ -1371,39 +1364,8 @@ export const HostSection = memo(function HostSection({
     canSortPinnedSessions(s.noProjects[noProjectKey(null)]),
   )
   const projectSort = useViewStore((s) => s.projectSort)
-  const sessionStatusFilters = useViewStore((s) => s.sessionStatusFilters)
   const scratch = useHasNoProjectRow(hostId)
   const pinned = useProjectsStore((s) => noProjectPinned(s.noProjects, hostId))
-  const pinnedRows = useSessionsStore((s) => {
-    const nodes = pinnedTree(s.byId).filter(
-      (node) =>
-        hostOfSession(node.summary) === hostId &&
-        !isSessionInArchivedProject(node.summary, allProjects),
-    )
-    if (sessionStatusFilters.length === 0) return nodes.length > 0
-    return (
-      filterSidebarRowsByStatus(
-        nodes.map((node): SidebarRow => ({ kind: 'session', id: node.summary.id, node })),
-        sessionStatusFilters,
-        { away },
-      ).length > 0
-    )
-  })
-  const pinnedTaskRows = useTasksStore((s) => {
-    const list = pinnedTasks(s.summaries).filter((task) => {
-      if (hostOfPath(task.projectPath) !== hostId) return false
-      const owner = findProjectForPath(allProjects, task.projectPath)
-      return !(owner && isProjectArchived(owner))
-    })
-    if (sessionStatusFilters.length === 0) return list.length > 0
-    return (
-      filterSidebarRowsByStatus(
-        list.map((task): SidebarRow => ({ kind: 'task', id: task.id, task })),
-        sessionStatusFilters,
-        { away },
-      ).length > 0
-    )
-  })
   const remoteBotBackups = useConfigSyncStore((s) => s.state?.remoteBotBackups)
   const botCount = useBotsStore((s) =>
     s.loaded
@@ -1434,7 +1396,8 @@ export const HostSection = memo(function HostSection({
     return groups.filter((group) => activeGroupIds.has(group.id))
   }, [groups, statusMatches, visibleOwn])
   const visibleScratch = scratch && (!statusMatches || statusMatches.scratchHosts.has(hostId))
-  const hasPinnedRows = pinnedRows || pinnedTaskRows
+  const sortHosts = useMemo(() => [hostId], [hostId])
+  const hasPinnedRows = useHasPinnedRows(sortHosts, allProjects)
   const hasPins =
     visibleOwn.some((project) => project.pinnedAt != null) ||
     (visibleScratch && pinned) ||
@@ -1454,7 +1417,6 @@ export const HostSection = memo(function HostSection({
     includePinnedHeader: false,
     includePinnedFolders: true,
   })
-  const sortHosts = useMemo(() => [hostId], [hostId])
   const sortScope = useHeadingSortScope({
     hosts: sortHosts,
     projects: own,

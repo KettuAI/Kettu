@@ -1,5 +1,7 @@
 import { randomUUID as mcpId } from 'node:crypto'
 import { githubReferenceOf } from '@shared/git'
+import type { ProjectFolderLink, ProjectLinkTarget } from '@shared/files'
+import { checkBotExtraFolderSafety } from '@shared/bots'
 import type {
   McpCheck,
   McpConfigSource,
@@ -4279,8 +4281,14 @@ export class AgentHost {
       ...(options.routineClock ? { clock: options.routineClock } : {}),
       limitView: () => this.settings.usage.limits ?? 'used',
       events: {
-        changed: (routine) => this.broadcast({ type: 'routine.changed', routine }),
-        removed: (routineId) => this.broadcast({ type: 'routine.removed', routineId }),
+        changed: (routine) => {
+          this.broadcast({ type: 'routine.changed', routine })
+          this.sessions.refreshRoutineTitles(routine.id)
+        },
+        removed: (routineId) => {
+          this.broadcast({ type: 'routine.removed', routineId })
+          this.sessions.refreshRoutineTitles(routineId)
+        },
         run: (run) => this.broadcast({ type: 'routine.run', run }),
         working: (working) => options.send({ type: 'host:routines-working', working }),
         attention: (kind, sessionId, title, body) =>
@@ -10556,6 +10564,39 @@ export class AgentHost {
     return run(canonical)
   }
 
+  /** Where a link in an open folder leads, and whether that folder can join the link's project. */
+  private linkTarget(projectPath: string, relativePath: string): Promise<ProjectLinkTarget> {
+    return this.filesCall(projectPath, async (root) => {
+      const link = await this.files.linkTarget(root, relativePath)
+      if (link.kind !== 'outside') return link
+      const add = this.projects.linkFolderAdd(root, link.target)
+      // Whoever made the link chose the folder, not the user, so the wider or secret ones stay out.
+      const safe = checkBotExtraFolderSafety(link.target, this.options.platform, {
+        homeDir: os.homedir(),
+        userDataPath: this.options.userDataPath,
+      }).ok
+      return { ...link, add: add.state === 'ok' && !safe ? { state: 'restricted' } : add }
+    })
+  }
+
+  /** Refuses a new project folder unless its link still leads there and it is the one shown. */
+  private async checkLinkedFolder(link: ProjectFolderLink, canonical: string): Promise<void> {
+    const { platform } = this.options
+    const now = await this.linkTarget(link.projectPath, link.path)
+    if (
+      now.kind !== 'outside' ||
+      !samePath(now.target, link.target, platform) ||
+      !samePath(canonical, link.target, platform)
+    ) {
+      throw new HostError('conflict', t('files.linkChanged', { path: link.path }), {
+        reason: 'link_changed',
+      })
+    }
+    if (now.add.state !== 'ok') {
+      throw new HostError('forbidden', t('files.linkRestricted', { path: link.target }))
+    }
+  }
+
   /** For Settings › MCP servers: Kettu's own server and where each agent keeps its own. */
   private async mcpStatus(): Promise<McpStatus> {
     const service = this.artifactService
@@ -11130,7 +11171,16 @@ export class AgentHost {
         return projects.listScanned()
       },
       'projects.add': ({ path }) => projects.add(path),
-      'projects.update': ({ path, name, folders, icon, ignoreRepositories, scripts, groupId }) =>
+      'projects.update': ({
+        path,
+        name,
+        folders,
+        icon,
+        ignoreRepositories,
+        scripts,
+        groupId,
+        folderLink,
+      }) =>
         projects.update(projects.matchPrimary(path), {
           ...(name !== undefined ? { name } : {}),
           ...(folders !== undefined ? { folders } : {}),
@@ -11138,6 +11188,9 @@ export class AgentHost {
           ...(ignoreRepositories !== undefined ? { ignoreRepositories } : {}),
           ...(scripts !== undefined ? { scripts } : {}),
           ...(groupId !== undefined ? { groupId } : {}),
+          ...(folderLink !== undefined
+            ? { checkNewFolder: (canonical) => this.checkLinkedFolder(folderLink, canonical) }
+            : {}),
         }),
       'projects.rescan': ({ path }) => projects.rescan(projects.matchPrimary(path)),
       'projects.detectIcons': ({ path }) => projects.detectIcons(projects.matchPrimary(path)),
@@ -12509,6 +12562,7 @@ export class AgentHost {
         }),
       'files.stat': ({ projectPath, path, sessionId }) =>
         this.filesReadCall(projectPath, sessionId, (root) => this.files.stat(root, path)),
+      'files.linkTarget': ({ projectPath, path }) => this.linkTarget(projectPath, path),
       'files.read': ({ projectPath, path, asText, sessionId }, { device }) =>
         this.filesReadCall(projectPath, sessionId, async (root) => {
           // A device's media is read through its remote host, never main's media scheme.

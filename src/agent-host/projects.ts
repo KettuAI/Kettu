@@ -37,6 +37,7 @@ import {
 import { validateProjectScripts, type ProjectScript } from '@shared/project-scripts'
 import { DEFAULT_WORKTREE_SETTINGS, type ProjectWorktreeSettings } from '@shared/git'
 import type { Platform } from '@shared/platform'
+import type { LinkFolderAdd } from '@shared/files'
 import { invalidParams, notFound } from './errors'
 import type { Exec } from './git/exec'
 import { t } from './i18n'
@@ -85,6 +86,8 @@ export interface ProjectUpdate {
   ignoreRepositories?: string[]
   scripts?: ProjectScript[]
   groupId?: string | null
+  /** Checks the canonical path of each folder `folders` adds, and throws to refuse it. */
+  checkNewFolder?: (canonical: string) => Promise<void>
 }
 
 /** Most recent real activity timestamp (ms) per normalized project key and for scratch sessions. */
@@ -1050,6 +1053,25 @@ export class Projects {
     return record
   }
 
+  /** Whether the canonical folder `target`, which a link in the folder `root` leads to, can join its project. */
+  linkFolderAdd(root: string, target: string): LinkFolderAdd {
+    const record = this.find(root)
+    if (!record) return { state: 'no-project' }
+    const { platform } = this.deps
+    const within = this.foldersOf(record).find(
+      (folder) => samePath(target, folder, platform) || isInside(target, folder, platform),
+    )
+    if (within !== undefined) return { state: 'added', within }
+    const owner = this.find(target)
+    if (owner) return { state: 'other-project', name: owner.name }
+    try {
+      this.deps.checkFolder?.(target)
+    } catch {
+      return { state: 'restricted' }
+    }
+    return { state: 'ok' }
+  }
+
   /**
    * Updates a project's display name and/or associated source folders.
    * Clearing `name` (empty or null) restores the primary folder basename.
@@ -1104,6 +1126,7 @@ export class Projects {
         }
         if (existing === undefined) {
           this.deps.checkFolder?.(canonical)
+          await changes.checkNewFolder?.(canonical)
         }
         seen.add(key)
         nextMissing.set(key, isMissing)

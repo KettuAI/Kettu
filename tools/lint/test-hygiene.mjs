@@ -57,7 +57,7 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/agent-host/vendor-usage/kilo.test.ts',
   'src/agent-host/vendor-usage/qoder.test.ts',
   'src/agent-host/vendor-usage/stored-sign-in.test.ts',
-  // The store selector and hook-as-state rules guard against renderer crashes only React reports.
+  // These rules guard against crashes that only show at runtime.
   'tools/lint/eslint-plugin.test.mjs',
 ])
 

@@ -1445,6 +1445,14 @@ export function GhTool() {
     )
   }
   if (gh.state === 'signed-out') {
+    // The row's description says what to do about it.
+    if (gh.invalidTokenVariable) {
+      return (
+        <Pill tone="warning">
+          {t('git.gh.invalidToken', { variable: gh.invalidTokenVariable })}
+        </Pill>
+      )
+    }
     return (
       <>
         <code className="k-code">gh auth login</code>

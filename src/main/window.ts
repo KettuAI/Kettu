@@ -9,6 +9,7 @@ import { mayOpenWindow } from './artifacts/guards'
 import { applyWindowAppIcon, currentWindowIcon } from './app-icon'
 import { attachContextMenu } from './context-menu'
 import { JsonFileWriter, readJsonFile, type JsonFileFlushOptions } from './json-file'
+import { liveContents } from './live-contents'
 import { createLogger } from './log'
 import type { StartMode } from './login-item'
 import { revivePage, watchPage } from './page-recovery'
@@ -227,7 +228,7 @@ export function isAuxiliaryWindow(window: BrowserWindow): boolean {
     isOverlayWindow(window) ||
     isHiddenBrowserHostWindow(window) ||
     isDevToolsWindow(window) ||
-    window.webContents?.isOffscreen?.() === true
+    liveContents(window)?.isOffscreen?.() === true
   )
 }
 
@@ -250,12 +251,15 @@ export function isOverlay(contents: WebContents): boolean {
   return overlays.has(contents)
 }
 
-/** The app's own windows, without the menu bar panel or offscreen renderers. */
+/**
+ * The app's own windows, without the menu bar panel or offscreen renderers. One whose page is gone
+ * is closing, so it is none of them.
+ */
 export function appWindows(): BrowserWindow[] {
-  return BrowserWindow.getAllWindows().filter(
-    (window) =>
-      !window.isDestroyed() && !panels.has(window) && !window.webContents?.isOffscreen?.(),
-  )
+  return BrowserWindow.getAllWindows().filter((window) => {
+    const contents = liveContents(window)
+    return contents !== null && !panels.has(window) && !contents.isOffscreen?.()
+  })
 }
 
 export type WindowColorMode = 'light' | 'dark'
@@ -367,8 +371,8 @@ function windowModeForUpdate(window: BrowserWindow): WindowColorMode {
 function shouldDeferWin32ThemeOverlay(window: BrowserWindow): boolean {
   if (process.platform !== 'win32') return false
   if (window.isDestroyed() || !window.isVisible() || window.isMinimized()) return false
-  if (window.webContents.isDestroyed() || window.webContents.isLoading?.()) return false
-  return true
+  const contents = liveContents(window)
+  return contents !== null && !contents.isLoading?.()
 }
 
 /** Zooms every window and keeps its window controls centred on the title row. */
@@ -376,7 +380,7 @@ export function applyZoom(factor: ZoomLevel): void {
   if (factor === zoom) return
   zoom = factor
   for (const window of appWindows()) {
-    window.webContents.setZoomFactor(zoom)
+    liveContents(window)?.setZoomFactor(zoom)
     if (process.platform === 'darwin') {
       window.setWindowButtonPosition(trafficLightPosition(zoom))
     } else {
@@ -681,9 +685,7 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
   if (isMac) {
     // 同步 macOS 原生全屏态至渲染进程，系统隐藏交通灯时收回顶栏左侧占位。
     const syncFullScreen = (fullScreen: boolean): void => {
-      if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
-        window.webContents.send('window:fullscreen', fullScreen)
-      }
+      liveContents(window)?.send('window:fullscreen', fullScreen)
     }
     window.on('enter-full-screen', () => syncFullScreen(true))
     window.on('leave-full-screen', () => {
@@ -737,7 +739,7 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
   watchPage(window, start !== 'hidden')
   // Set on every load: webPreferences.zoomFactor would come back on a reload after the user
   // chose 100%. Set here, it applies before the page's first script runs.
-  window.webContents.on('did-navigate', () => window.webContents.setZoomFactor(zoom))
+  window.webContents.on('did-navigate', () => liveContents(window)?.setZoomFactor(zoom))
   const applyPlacementBounds = (): void => {
     if (placement.bounds.x === undefined || placement.bounds.y === undefined) return
     const workAreas = screen.getAllDisplays().map((display) => display.workArea)
@@ -777,8 +779,9 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
     options?.state.finishRestore(window)
   })
 
-  window.webContents.setWindowOpenHandler(({ url }) => {
-    if (mayOpenWindow(window.webContents, url)) openIfExternal(url)
+  const contents = window.webContents
+  contents.setWindowOpenHandler(({ url }) => {
+    if (mayOpenWindow(contents, url)) openIfExternal(url)
     return { action: 'deny' }
   })
 
@@ -788,7 +791,7 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
     openIfExternal(url)
   })
 
-  attachContextMenu(window.webContents)
+  attachContextMenu(contents)
 
   const recoveryHash = options.consumeInitialPageRecovery?.() ? PAGE_RECOVERY_HASH : undefined
   void loadRenderer(window, 'index', recoveryHash).catch((error: unknown) =>
@@ -800,7 +803,7 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
 /** The window to talk to: the focused one, else the first open one. */
 export function currentWindow(): BrowserWindow | null {
   const focused = BrowserWindow.getFocusedWindow()
-  if (focused && !focused.isDestroyed() && !panels.has(focused)) return focused
+  if (focused && liveContents(focused) && !panels.has(focused)) return focused
   return appWindows()[0] ?? null
 }
 
@@ -845,7 +848,7 @@ export function hideOnClose(window: BrowserWindow): void {
 
 // events.ts's sendEvent, which imports this module.
 function tell(window: BrowserWindow, command: AppCommand): void {
-  if (!window.webContents.isDestroyed()) window.webContents.send('app:command', command)
+  liveContents(window)?.send('app:command', command)
 }
 
 let appHiddenReader: () => boolean = () => false
@@ -863,9 +866,7 @@ const visibilityTracker = new WindowVisibilityTracker<BrowserWindow>({
 const focusTracker = new WindowFocusTracker<BrowserWindow>({
   getWindows: appWindows,
   sendFocus: (window, focused) => {
-    if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
-      window.webContents.send('window:focus', focused)
-    }
+    liveContents(window)?.send('window:focus', focused)
   },
 })
 
@@ -974,15 +975,15 @@ export function reloadMainWindow(
   window: BrowserWindow | null,
   onBeforeReload?: (window: BrowserWindow) => void,
 ): boolean {
-  if (!window || window.isDestroyed() || window.webContents.isDestroyed() || panels.has(window)) {
-    return false
-  }
+  if (!window || !liveContents(window) || panels.has(window)) return false
   onBeforeReload?.(window)
-  const url = typeof window.webContents.getURL === 'function' ? window.webContents.getURL() : ''
-  const crashed =
-    typeof window.webContents.isCrashed === 'function' && window.webContents.isCrashed()
+  // Read after the callback, which may do anything to the window.
+  const contents = liveContents(window)
+  if (!contents) return false
+  const url = typeof contents.getURL === 'function' ? contents.getURL() : ''
+  const crashed = typeof contents.isCrashed === 'function' && contents.isCrashed()
   if (rendererPage(url) === 'index' && !crashed) {
-    window.webContents.reload()
+    contents.reload()
   } else {
     void loadRenderer(window, 'index', crashed ? PAGE_RECOVERY_HASH : undefined).catch(
       (error: unknown) => log.error('Could not reload the renderer', error),
