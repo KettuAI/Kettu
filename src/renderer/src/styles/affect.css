@@ -1469,6 +1469,28 @@
 li[data-row-exit='dust'] > * {
   visibility: hidden;
 }
+/* Renaming changes neither a row's size nor where its words are: the box has the row's height and
+   corner. The field's height is a length, not a percentage, since only then does Chromium give its
+   text the line height, and the words would sit half a pixel lower. */
+.ui-as.ui-as .ui-as-chat-row__rename {
+  height: var(--sidebar-row-height);
+  border-radius: var(--sidebar-item-radius);
+}
+.ui-as-chat-row__rename input {
+  height: var(--sidebar-row-height);
+  line-height: var(--sidebar-row-height);
+}
+.ui-as.ui-as .ui-as-chat-row__rename.kettu-activity-row__rename {
+  align-items: flex-start;
+  height: auto;
+  min-height: 44px;
+  padding-block: 5px;
+}
+.kettu-activity-row__rename input {
+  height: 1lh;
+  margin-block: -1px;
+  line-height: round(up, 1lh, 1px);
+}
 .ui-as-chat-row__rename:has(input[aria-invalid='true']) {
   box-shadow:
     inset 0 0 0 1px var(--danger),
@@ -4093,11 +4115,12 @@ li[data-row-exit='dust'] > * {
 .kp-stab__rename input {
   flex: 1;
   min-width: 0;
-  height: 100%;
+  height: var(--tab-height);
   border: 0;
   outline: 0;
   background: none;
   font: inherit;
+  line-height: var(--tab-height);
   color: var(--text-primary);
 }
 
@@ -16857,7 +16880,8 @@ body[data-sidebar-sorting]
     color var(--duration-fast) ease,
     transform var(--duration-frame-rise) var(--ease);
 }
-.kettu-pg-head[aria-expanded='true'] .kettu-pg-head__arrow {
+.kettu-pg-head[aria-expanded='true'] .kettu-pg-head__arrow,
+.kettu-pg-rename[data-open] .kettu-pg-head__arrow {
   transform: rotate(90deg);
 }
 .kettu-pg-head-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-pg-head__arrow {

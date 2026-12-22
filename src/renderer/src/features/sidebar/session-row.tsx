@@ -900,6 +900,41 @@ export const SessionRow = memo(function SessionRow({
     </RowBody>
   )
 
+  // The second line of an activity row.
+  const contextLine = context ? (
+    <span
+      className={cn(
+        'kettu-activity-row__context pl-6 text-[11.5px] leading-4 text-(--faint)',
+        contextIcon ? 'kettu-activity-row__context--rich' : 'truncate',
+      )}
+      title={context}
+    >
+      {contextIcon ? (
+        <>
+          <span className="kettu-activity-row__context-icon" aria-hidden>
+            {contextIcon}
+          </span>
+          <span className="truncate">{context}</span>
+        </>
+      ) : (
+        context
+      )}
+    </span>
+  ) : null
+
+  const renameLine = rename.renaming ? (
+    <>
+      {caret}
+      {mark}
+      <SessionTitleField
+        summary={summary}
+        caretAt={rename.caretAt}
+        onDone={rename.finish}
+        className="min-w-0 flex-1 bg-transparent outline-none selection:bg-edit-selection aria-invalid:text-danger"
+      />
+    </>
+  ) : null
+
   const button = (
     <button
       ref={setButtonRef}
@@ -1056,24 +1091,7 @@ export const SessionRow = memo(function SessionRow({
             {caret}
             {rowBody}
           </span>
-          <span
-            className={cn(
-              'kettu-activity-row__context pl-6 text-[11.5px] leading-4 text-(--faint)',
-              contextIcon ? 'kettu-activity-row__context--rich' : 'truncate',
-            )}
-            title={context}
-          >
-            {contextIcon ? (
-              <>
-                <span className="kettu-activity-row__context-icon" aria-hidden>
-                  {contextIcon}
-                </span>
-                <span className="truncate">{context}</span>
-              </>
-            ) : (
-              context
-            )}
-          </span>
+          {contextLine}
         </span>
       ) : (
         <>
@@ -1202,7 +1220,10 @@ export const SessionRow = memo(function SessionRow({
           <>
             {/* A field cannot sit inside the row's button, so the row is a plain box while renaming. */}
             <div
-              className="ui-as-chat-row__rename flex items-center gap-2"
+              className={cn(
+                'ui-as-chat-row__rename flex',
+                context ? 'kettu-activity-row__rename' : 'items-center gap-2',
+              )}
               style={
                 treeBase !== null
                   ? {
@@ -1210,18 +1231,19 @@ export const SessionRow = memo(function SessionRow({
                       // line and the parent's indent stay uncovered; the title does not move.
                       marginLeft: treeBase + TREE_TICK_END,
                       width: `calc(100% - ${treeBase + TREE_TICK_END}px)`,
-                      paddingLeft: NESTED_STEP - TREE_TICK_END - 1,
+                      paddingLeft: NESTED_STEP - TREE_TICK_END,
                     }
-                  : { paddingLeft: pad - 1 }
+                  : { paddingLeft: pad }
               }
             >
-              {caret}
-              {mark}
-              <SessionTitleField
-                summary={summary}
-                onDone={rename.finish}
-                className="h-full min-w-0 flex-1 bg-transparent outline-none selection:bg-edit-selection aria-invalid:text-danger"
-              />
+              {context ? (
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="flex min-h-[1lh] min-w-0 items-center gap-2">{renameLine}</span>
+                  {contextLine}
+                </span>
+              ) : (
+                renameLine
+              )}
             </div>
             {ownHints && <RenameHints />}
           </>

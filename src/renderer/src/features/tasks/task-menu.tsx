@@ -30,6 +30,7 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { errorMessage, host, taskHost } from '@renderer/lib/host'
+import { useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
 import { cn } from '@renderer/lib/utils'
 import { useHostKeepsUnreadMarks } from '@renderer/stores/hosts'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -234,11 +235,14 @@ export function DeleteTaskDialog({
 /** The task's title as a text field: Enter or a blur saves it, Esc leaves it as it was. */
 export function TaskTitleField({
   task,
+  caretAt,
   onDone,
   className,
   style,
 }: {
   task: TaskSummary
+  /** Where the title was pressed to rename it. */
+  caretAt: CaretPoint | null
   onDone: (restoreFocus: boolean) => void
   className?: string
   style?: CSSProperties
@@ -246,6 +250,7 @@ export function TaskTitleField({
   const { t } = useTranslation('tasks')
   const [error, setError] = useState<string | null>(null)
   const field = useRef<HTMLInputElement>(null)
+  useRenameCaret(field, caretAt)
   // Enter, Esc and the blur that follows can all land on one edit; only the first counts.
   const settled = useRef(false)
   const finish = async (value: string | null, restoreFocus: boolean) => {
@@ -275,7 +280,6 @@ export function TaskTitleField({
       spellCheck={false}
       className={cn('min-w-0 outline-none', className)}
       style={style}
-      onFocus={(event) => event.currentTarget.select()}
       onChange={() => setError(null)}
       onBlur={(event) => void finish(error ? null : event.currentTarget.value, false)}
       onKeyDown={(event) => {
