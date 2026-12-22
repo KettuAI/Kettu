@@ -200,6 +200,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'projects.mcp': HOST_MS,
   'paths.complete': HOST_MS,
   'paths.drives': HOST_MS,
+  'paths.places': HOST_MS,
   'paths.mkdir': HOST_MS,
   'sessions.list': HOST_MS,
   'sessions.listArchived': HOST_MS,

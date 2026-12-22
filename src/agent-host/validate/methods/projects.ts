@@ -419,6 +419,7 @@ export function projectsValidators(
       return { path: value }
     },
     'paths.drives': none,
+    'paths.places': none,
     'paths.mkdir': (params) => {
       const o = fields(params)
       const parent = string(o, 'parent', PATH_CHARS)

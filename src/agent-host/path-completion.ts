@@ -19,6 +19,40 @@ export const MAX_COMPLETIONS = 200
 /** How long a drive may take to answer before it counts as not ready, as a lost network drive. */
 export const DRIVE_WAIT_MS = 2_000
 
+/** How long a folder may take to be read, as on a disk that has to spin up first. */
+export const FOLDER_WAIT_MS = 10_000
+
+/** What `asked` answers, or `late` once `ms` have passed without an answer. */
+export async function within<T, L>(asked: Promise<T>, ms: number, late: L): Promise<T | L> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<L>((resolve) => {
+    timer = setTimeout(() => resolve(late), ms)
+  })
+  try {
+    return await Promise.race([asked, timeout])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * `ask`, with one question per path at a time. A lost network folder holds each question's thread
+ * until the system gives up, so asking it again per typed letter would leave none for the rest.
+ */
+export function onePerPath<T>(ask: (target: string) => Promise<T>): (target: string) => Promise<T> {
+  const pending = new Map<string, Promise<T>>()
+  return (target) => {
+    const asked = pending.get(target)
+    if (asked) return asked
+    const asking = ask(target).finally(() => pending.delete(target))
+    pending.set(target, asking)
+    return asking
+  }
+}
+
+const statOnce = onePerPath((target) => stat(target))
+const readOnce = onePerPath((folder) => readdir(folder, { withFileTypes: true }))
+
 type Kind = PathCompletion['entries'][number]['kind']
 
 function api(platform: Platform): path.PlatformPath {
@@ -51,7 +85,7 @@ export interface CompletePathDeps {
 
 async function kindOf(
   file: string,
-  statFn: (target: string) => Promise<{ isDirectory(): boolean; isFile(): boolean }> = stat,
+  statFn: (target: string) => Promise<{ isDirectory(): boolean; isFile(): boolean }> = statOnce,
 ): Promise<Kind | null> {
   try {
     const info = await statFn(file)
@@ -62,6 +96,11 @@ async function kindOf(
   }
 }
 
+/** Whether `target` is a folder the host's user can get to. */
+export async function isFolder(target: string): Promise<boolean> {
+  return (await kindOf(target)) === 'folder'
+}
+
 /** The completions of `typed`, which `isCompletablePath` accepts. */
 export async function completePath(
   typed: string,
@@ -70,8 +109,8 @@ export async function completePath(
   deps: CompletePathDeps = {},
 ): Promise<PathCompletion> {
   const p = api(platform)
-  const readdirFn = deps.readdir ?? ((dir: string) => readdir(dir, { withFileTypes: true }))
-  const statFn = deps.stat ?? stat
+  const readdirFn = deps.readdir ?? readOnce
+  const statFn = deps.stat ?? statOnce
   const written = isHomePath(typed, platform) ? home + typed.slice(1) : typed
   const separators = platform === 'win32' ? /[\\/]/ : /\//
   let cut = written.length
@@ -88,8 +127,15 @@ export async function completePath(
     isSymbolicLink(): boolean
   }> = []
   let readError: PathCompletion['error']
+  let answered = true
   try {
-    found = await readdirFn(folder)
+    const read = await within(readdirFn(folder), FOLDER_WAIT_MS, null)
+    if (read === null) {
+      answered = false
+      readError = 'unreadable'
+    } else {
+      found = read
+    }
   } catch (error) {
     const code = fsErrorCode(error)
     if (code === 'EACCES' || code === 'EPERM') readError = 'denied'
@@ -107,7 +153,7 @@ export async function completePath(
         : entry.isFile()
           ? 'file'
           : entry.isSymbolicLink()
-            ? await kindOf(p.join(folder, entry.name), statFn)
+            ? await within(kindOf(p.join(folder, entry.name), statFn), DRIVE_WAIT_MS, null)
             : null
       return kind ? { name: entry.name, kind } : null
     }),
@@ -122,7 +168,7 @@ export async function completePath(
     isExecutableFile(p.join(folder, name), platform, { allowNodeScripts: true })
   // A repository's `.git` is a folder, or a file in a worktree or a submodule.
   const repo = async (name: string): Promise<boolean> =>
-    (await kindOf(p.join(folder, name, '.git'), statFn)) !== null
+    (await within(kindOf(p.join(folder, name, '.git'), statFn), DRIVE_WAIT_MS, null)) !== null
   const entries = await Promise.all(
     listed.map(async ({ name, kind }) =>
       kind === 'folder'
@@ -131,7 +177,10 @@ export async function completePath(
     ),
   )
 
-  const exactKind = await kindOf(p.resolve(written), statFn)
+  // A folder that does not answer is not asked again for what it is.
+  const exactKind = answered
+    ? await within(kindOf(p.resolve(written), statFn), FOLDER_WAIT_MS, null)
+    : null
   const exact = exactKind
     ? {
         kind: exactKind,
@@ -150,7 +199,7 @@ export async function completePath(
  */
 export async function listDrives(
   platform: Platform,
-  read: (path: string) => Promise<{ isDirectory(): boolean }> = stat,
+  read: (path: string) => Promise<{ isDirectory(): boolean }> = statOnce,
 ): Promise<string[]> {
   if (platform !== 'win32') return []
   const roots = Array.from({ length: 26 }, (_, i) => `${String.fromCharCode(65 + i)}:\\`)
@@ -162,19 +211,11 @@ async function answers(
   read: (path: string) => Promise<{ isDirectory(): boolean }>,
   root: string,
 ): Promise<boolean> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const late = new Promise<false>((resolve) => {
-    timer = setTimeout(() => resolve(false), DRIVE_WAIT_MS)
-  })
   const found = read(root).then(
     (info) => info.isDirectory(),
     () => false,
   )
-  try {
-    return await Promise.race([found, late])
-  } finally {
-    clearTimeout(timer)
-  }
+  return within(found, DRIVE_WAIT_MS, false)
 }
 
 export interface CreateDirectoryDeps {
