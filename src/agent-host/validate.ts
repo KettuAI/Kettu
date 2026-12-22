@@ -5466,9 +5466,16 @@ export function createValidators(platform: Platform): Validators {
       if (o.focused !== undefined && typeof o.focused !== 'boolean') {
         throw invalidParams('focused must be a boolean')
       }
+      const { opened } = o
+      if (opened !== undefined && !(Array.isArray(opened) && opened.length <= SHOWN_SESSIONS)) {
+        throw invalidParams(`opened must be a list of at most ${SHOWN_SESSIONS}`)
+      }
       return {
         sessionIds: o.sessionIds.map((value) => sessionId({ sessionId: value })),
         ...(o.focused !== undefined ? { focused: o.focused } : {}),
+        ...(opened !== undefined
+          ? { opened: opened.map((value) => sessionId({ sessionId: value })) }
+          : {}),
       }
     },
     'sessions.prompt': (params) => {
@@ -6210,11 +6217,13 @@ export function createValidators(platform: Platform): Validators {
     'bots.get': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
     'bots.show': (params) => {
       const o = fields(params)
+      const opened = optionalFlag(o, 'opened')
       return {
         botId: o.botId === null ? null : string(o, 'botId', ID_CHARS),
         ...(o.chatSessionId === undefined || o.chatSessionId === null
           ? {}
           : { chatSessionId: string(o, 'chatSessionId', ID_CHARS) }),
+        ...(opened === undefined ? {} : { opened }),
       }
     },
     'bots.create': (params) => botDraft(params),

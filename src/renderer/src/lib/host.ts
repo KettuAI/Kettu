@@ -534,8 +534,8 @@ export function host<M extends HostMethod>(
   params: HostParams<M>,
 ): Promise<HostResult<M>> {
   if (method === 'sessions.show') {
-    const { sessionIds, focused } = params as HostParams<'sessions.show'>
-    return showOnHosts(sessionIds, focused) as Promise<HostResult<M>>
+    const { sessionIds, focused, opened } = params as HostParams<'sessions.show'>
+    return showOnHosts(sessionIds, focused, opened) as Promise<HostResult<M>>
   }
   return hostAt(routeOf(method, params), method, params)
 }
@@ -608,9 +608,18 @@ export async function dispatchShowOnHosts(
 }
 
 /** Each host hears which of its sessions the window shows, a host that showed some none now. */
-async function showOnHosts(sessionIds: string[], focused?: boolean): Promise<void> {
-  const payload = (ids: string[]): HostParams<'sessions.show'> =>
-    focused !== undefined && ids.length > 0 ? { sessionIds: ids, focused } : { sessionIds: ids }
+async function showOnHosts(
+  sessionIds: string[],
+  focused?: boolean,
+  opened?: string[],
+): Promise<void> {
+  const payload = (ids: string[]): HostParams<'sessions.show'> => ({
+    sessionIds: ids,
+    ...(focused !== undefined && ids.length > 0 ? { focused } : {}),
+    ...(opened !== undefined && ids.length > 0
+      ? { opened: opened.filter((id) => ids.includes(id)) }
+      : {}),
+  })
   await dispatchShowOnHosts(sessionIds, showing, {
     sendLocal: (ids) => window.kettu.agents.request('sessions.show', payload(ids)),
     sendRemote: (hostId, ids) => hostAt(hostId, 'sessions.show', payload(ids)),

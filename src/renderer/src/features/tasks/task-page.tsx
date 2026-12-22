@@ -235,8 +235,8 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
     if (ready && element) element.scrollTop = element.scrollHeight
   }, [ready, flow])
 
-  // Shown, it counts as read.
-  const unread = task?.unread === true
+  // Shown, it counts as read, but for the user's own mark, which opening it took back already.
+  const unread = task?.unread === true && !task.manualUnread
   useEffect(() => {
     if (unread) void updateTask(taskId, { unread: false }).catch(() => {})
   }, [unread, taskId])

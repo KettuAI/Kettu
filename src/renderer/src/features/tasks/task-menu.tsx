@@ -31,6 +31,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { errorMessage, host, taskHost } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
+import { useHostKeepsUnreadMarks } from '@renderer/stores/hosts'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { openTask, useViewStore } from '@renderer/stores/view'
 import { archiveTask, updateTask } from './actions'
@@ -56,6 +57,8 @@ export function TaskMenuItems({
   const inFront = useViewStore(
     (s) => !s.settings.open && s.main.kind === 'task' && s.main.taskId === task.id,
   )
+  // An older host drops the mark of a task in view at once.
+  const canMarkShown = useHostKeepsUnreadMarks(taskHost(task.id))
   const running = task.status === 'running'
   return (
     <>
@@ -73,7 +76,7 @@ export function TaskMenuItems({
           {task.pinnedAt ? t('sidebar:row.unpin') : t('sidebar:row.pin')}
         </DropdownMenuItem>
         <DropdownMenuItem
-          disabled={inFront}
+          disabled={inFront && !canMarkShown}
           onClick={() => void updateTask(task.id, { unread: !task.unread }).catch(() => {})}
         >
           <MenuGlyph icon={ViewIcon} />

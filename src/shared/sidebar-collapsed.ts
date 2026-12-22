@@ -3,6 +3,7 @@
 import {
   hasActiveBackgroundWork,
   isActivelyRunning,
+  showsFailure,
   type SessionSummary,
   type StillRunning,
 } from './agent-host'
@@ -94,17 +95,19 @@ function hasActiveStillRunning(still: CollapsedFolderBackground | null | undefin
   )
 }
 
-function isFailedSummary(summary: Pick<SessionSummary, 'status' | 'attention'>): boolean {
-  return summary.attention === 'error' || summary.status === 'failed'
-}
-
 function isBackgroundRunningSummary(
   summary: Pick<
     SessionSummary,
-    'status' | 'phase' | 'attention' | 'stillRunning' | 'workPending' | 'archivedAt'
+    | 'status'
+    | 'phase'
+    | 'attention'
+    | 'manualUnread'
+    | 'stillRunning'
+    | 'workPending'
+    | 'archivedAt'
   >,
 ): boolean {
-  if (summary.archivedAt != null || isFailedSummary(summary)) return false
+  if (summary.archivedAt != null || showsFailure(summary)) return false
   return summary.workPending === true || hasActiveBackgroundWork(summary)
 }
 
@@ -186,7 +189,7 @@ export function classifyCollapsedFolderSession(
   if (isBackgroundRunningSummary(summary) || node.subagents.some(isBackgroundRunningSummary)) {
     return 'background'
   }
-  if (isFailedSummary(summary)) {
+  if (showsFailure(summary)) {
     return 'failed'
   }
   if (summary.interrupted) {
@@ -271,7 +274,7 @@ export function collectCollapsedFolderStatus(
         hasConcurrentRunning = true
       }
 
-      if (!isFailedSummary(summary)) {
+      if (!showsFailure(summary)) {
         if (hasActiveStillRunning(summary.stillRunning)) {
           backgroundItems.push(summary.stillRunning)
         } else if (hasActiveBackgroundWork(summary) || summary.workPending === true) {
@@ -279,7 +282,7 @@ export function collectCollapsedFolderStatus(
         }
       }
       for (const agent of node.subagents) {
-        if (agent.archivedAt != null || isFailedSummary(agent)) continue
+        if (agent.archivedAt != null || showsFailure(agent)) continue
         if (hasActiveStillRunning(agent.stillRunning)) {
           backgroundItems.push(agent.stillRunning)
         } else if (hasActiveBackgroundWork(agent) || agent.workPending === true) {

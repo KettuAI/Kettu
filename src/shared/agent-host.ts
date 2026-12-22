@@ -1689,6 +1689,9 @@ export interface SessionSummary {
   /** 会话当前或最近一次失败的具体错误信息（仅存在错误时提供，旧版本宿主可能省略）。 */
   error?: string | null
   attention: SessionAttention
+  // The user marked it unread, which lasts until they open it again. `attention` still names a wait
+  // or a failure first; absent otherwise and from older hosts
+  manualUnread?: true
   // What waits for the user in this session alone: its requests, and on newer hosts its workflow
   // suggestions that wait for an answer, until answered or the session's next turn starts
   permissionCount: number
@@ -1757,6 +1760,20 @@ export interface SessionSummary {
   interrupted?: SessionInterrupted | null
   /** 活跃或历史 Swarm 协同的轻量徽标摘要；非 Swarm 会话缺省或为 null。 */
   swarm?: SwarmBadgeSummary | null
+}
+
+/**
+ * Whether a session shows as failed. One that could not start stays failed until it is retried,
+ * but once the failure was seen the user's own unread mark shows instead.
+ */
+export function showsFailure(
+  summary: Pick<SessionSummary, 'status' | 'attention' | 'manualUnread'>,
+): boolean {
+  if (summary.attention === 'error') return true
+  return (
+    summary.status === 'failed' &&
+    !(summary.manualUnread === true && summary.attention === 'unread')
+  )
 }
 
 /**
@@ -2888,9 +2905,13 @@ export interface HostContract {
   'bots.get': { params: { botId: string }; result: BotView }
   /**
    * Reports which Bot workbench this port currently shows (null when viewing another page), and
-   * which of its chats by session ID (the main chat when absent).
+   * which of its chats by session ID (the main chat when absent). `opened` says whether the user
+   * just opened that chat, as for `sessions.show`; without it, a chat that comes into view was.
    */
-  'bots.show': { params: { botId: string | null; chatSessionId?: string | null }; result: void }
+  'bots.show': {
+    params: { botId: string | null; chatSessionId?: string | null; opened?: boolean }
+    result: void
+  }
   'bots.create': { params: BotDraft; result: BotView }
   'bots.update': { params: { botId: string; changes: BotChanges }; result: BotView }
   /**
@@ -3673,8 +3694,13 @@ export interface HostContract {
   'sessions.watch': { params: { sessionId: string }; result: void }
   'sessions.unwatch': { params: { sessionId: string }; result: void }
   // The sessions a port shows in front, none for a page; a turn that ends out of view is unread.
-  // `focused` reports whether that window has OS focus (defaults to true when omitted).
-  'sessions.show': { params: { sessionIds: string[]; focused?: boolean }; result: void }
+  // `focused` reports whether that window has OS focus (defaults to true when omitted). `opened`
+  // names those the user just opened, which ends their manual unread mark; without it, as from an
+  // older client, each one that comes into view counts as opened.
+  'sessions.show': {
+    params: { sessionIds: string[]; focused?: boolean; opened?: string[] }
+    result: void
+  }
   'sessions.prompt': {
     params: { sessionId: string; content: UserContent[]; language?: string }
     result: void

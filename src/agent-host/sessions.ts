@@ -4717,6 +4717,27 @@ export class SessionManager {
     return record.origin !== 'bot_work' || this.botWorkVisibilityOf(record) === 'project'
   }
 
+  /** Whether the user marked the session unread and has not opened it since. */
+  private markedUnread(record: SessionRecord): boolean {
+    return record.manualUnread === true && this.showsUnread(record)
+  }
+
+  private isUnread(record: SessionRecord, live: Live | undefined): boolean {
+    if (!this.showsUnread(record)) return false
+    return this.markedUnread(record) || (live ? live.unread : this.persistedUnread(record))
+  }
+
+  /**
+   * Whether the session's failure comes ahead of its unread state. One that could not start stays
+   * failed once seen, except under the user's own unread mark, which it would hide for good.
+   */
+  private failureShown(record: SessionRecord, live: Live | undefined): boolean {
+    const session = live?.thread.session
+    if (!live || !session || session.status === 'running') return false
+    if (session.status === 'failed') return !live.errorSeen || !this.markedUnread(record)
+    return Boolean(session.error) && !live.errorSeen
+  }
+
   summary(sessionId: string): SessionSummary {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.recordOf(sessionId)
@@ -4739,10 +4760,8 @@ export class SessionManager {
         : 0
     let attention: SessionAttention = 'none'
     if (permissionCount > 0) attention = 'permission'
-    else if (status === 'failed' || (session?.error && status !== 'running' && !live?.errorSeen))
-      attention = 'error'
-    else if (this.showsUnread(record) && (live ? live.unread : this.persistedUnread(record)))
-      attention = 'unread'
+    else if (this.failureShown(record, live)) attention = 'error'
+    else if (this.isUnread(record, live)) attention = 'unread'
     const git = this.deps.git()
     const dismissed = dismissedReferenceKeys(record)
     const rawPr =
@@ -4765,6 +4784,7 @@ export class SessionManager {
       status,
       ...(formatSessionError(session?.error) ? { error: formatSessionError(session?.error)! } : {}),
       attention,
+      ...(this.markedUnread(record) ? { manualUnread: true as const } : {}),
       permissionCount,
       ...(directPermissionCount > 0 ? { directPermissionCount } : {}),
       createdAt: record.createdAt,
@@ -19803,13 +19823,22 @@ export class SessionManager {
   /**
    * The sessions a port shows in front, one per pane in view: each one entering or leaving was
    * seen until now. An id the host does not know is skipped, since a session can go between the
-   * renderer's call and this answer.
+   * renderer's call and this answer. `opened` are those the user opened just now, which a window
+   * that only came back leaves out; an older client names none, so each one entering counts.
    */
-  show(sessionIds: readonly string[], portId: string, focused?: boolean): void {
+  show(
+    sessionIds: readonly string[],
+    portId: string,
+    focused?: boolean,
+    opened?: readonly string[],
+  ): void {
     const previous = this.shown.get(portId)
     const next = new Set<string>()
     for (const id of sessionIds) {
       if (this.records.has(id)) next.add(this.recordOf(id).id)
+    }
+    for (const id of opened ?? [...next].filter((shown) => !previous?.has(shown))) {
+      this.noteOpened(id)
     }
     const wasPortFocused = !this.unfocusedPorts.has(portId)
     const nextPortFocused = focused !== false
@@ -20070,6 +20099,33 @@ export class SessionManager {
         this.browserOriginSettled(Number(key.slice(prefix.length)), 'timeout', portId)
       }
     }
+  }
+
+  /**
+   * The user opened the session, which takes back their unread mark. While a wait or an unseen
+   * failure hides the mark it stays, to show once that is dealt with. Call before `markViewed`,
+   * which counts the failure as seen.
+   */
+  noteOpened(sessionId: string): void {
+    if (!this.has(sessionId)) return
+    if (this.summary(sessionId).attention === 'unread') this.dropUnreadMark(sessionId)
+  }
+
+  /** Takes back the user's own unread mark, as opening the session or writing in it does. */
+  dropUnreadMark(sessionId: string): void {
+    if (!this.has(sessionId)) return
+    const record = this.recordOf(sessionId)
+    if (!record.manualUnread) return
+    delete record.manualUnread
+    const live = this.live.get(sessionId)
+    if (live) live.unread = false
+    record.lastViewedAt = Math.max(this.now(), record.updatedAt)
+    this.saveRecord(sessionId)
+  }
+
+  /** The session is in view, which leaves the user's own unread mark alone. */
+  noteSeen(sessionId: string): void {
+    if (this.has(sessionId)) this.markViewed(sessionId, this.recordOf(sessionId))
   }
 
   private markViewed(sessionId: string, record: SessionRecord): void {
@@ -52560,10 +52616,18 @@ export class SessionManager {
     }
   }
 
-  markUnread(sessionId: string, unread: boolean): void {
+  /** Marks a session unread or read; `byUser`, the unread mark stays until they open it again. */
+  markUnread(sessionId: string, unread: boolean, byUser = false): void {
     const record = this.recordOf(sessionId)
-    if (!unread) return this.markViewed(sessionId, record)
+    if (!unread) {
+      // Taking back a mark that a wait or a failure hides does not count that as seen.
+      const hidden = record.manualUnread && this.summary(sessionId).attention !== 'unread'
+      this.dropUnreadMark(sessionId)
+      if (!hidden) this.markViewed(sessionId, record)
+      return
+    }
     if (!this.showsUnread(record)) return
+    if (byUser) record.manualUnread = true
     // Earlier than any update, so it stays unread after a restart until it is shown.
     record.lastViewedAt = 0
     const live = this.live.get(sessionId)
@@ -52602,19 +52666,20 @@ export class SessionManager {
         `"${this.toolName(sessionId)}" is waiting for user input or permission and cannot be marked as read.`,
       )
     }
-    const hasAttentionError =
-      status === 'failed' ||
-      (Boolean(live?.thread.session.error) && status !== 'running' && !live?.errorSeen)
-    if (hasAttentionError) {
+    if (this.failureShown(record, live)) {
       throw new HostError(
         'restricted',
         `"${this.toolName(sessionId)}" has an error requiring user attention and cannot be marked as read.`,
       )
     }
-    // 与 summary() 保持一致：活会话以 live.unread 为权威状态，冷记录回退到 persistedUnread(record)。
-    const isUnread = this.showsUnread(record) && (live ? live.unread : this.persistedUnread(record))
+    if (this.markedUnread(record)) {
+      throw new HostError(
+        'restricted',
+        `The user marked "${this.toolName(sessionId)}" as unread, which stays until they open it.`,
+      )
+    }
     let cleared = false
-    if (isUnread) {
+    if (this.isUnread(record, live)) {
       if (live) live.unread = false
       record.lastViewedAt = Math.max(now, record.updatedAt, live?.thread.session.updatedAt ?? 0)
       if (this.records.has(sessionId)) this.saveIndex(sessionId, { delayMs: 8_000 })

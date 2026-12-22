@@ -1950,6 +1950,15 @@ export function registerOpenSessionHydrator(hydrator: OpenSessionHydrator): void
   openSessionHydrator = hydrator
 }
 
+type OpenAgainListener = (view: { sessionId: string } | { taskId: string }) => void
+
+let openAgainListener: OpenAgainListener | null = null
+
+/** Registers what follows opening a session or task that is in view already, which changes no view. */
+export function registerOpenAgainListener(listener: OpenAgainListener): void {
+  openAgainListener = listener
+}
+
 function guardViewChange(
   proceed: () => void,
   options?: { leavesSettings?: boolean; leavesMain?: boolean },
@@ -1976,6 +1985,7 @@ export function openSession(
     () => {
       openSessionHydrator?.(sessionId, projectPath)
       const current = useViewStore.getState()
+      if (shownLayoutSessions(current).includes(sessionId)) openAgainListener?.({ sessionId })
       if (
         current.sidebarDrawer ||
         current.main.kind !== 'session' ||
@@ -3257,6 +3267,7 @@ export function openTask(taskId: string, { flow = true }: { flow?: boolean } = {
   const before = useViewStore.getState()
   guardViewChange(
     () => {
+      if (shownTaskId(useViewStore.getState()) === taskId) openAgainListener?.({ taskId })
       useViewStore.setState((s) => ({
         main: flow ? { kind: 'task', taskId, flow: true } : { kind: 'task', taskId },
         settings: { ...s.settings, open: false },

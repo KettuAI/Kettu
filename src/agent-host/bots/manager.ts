@@ -924,6 +924,10 @@ export interface BotSessionBridge {
   shownChanged?(sessionId: string): void
   /** Marks a local session as read (clears unread attention). */
   markRead?(sessionId: string): void
+  /** The user opened this chat, which ends their own unread mark on it. */
+  opened?(sessionId: string): void
+  /** The user wrote in this chat, which ends their own unread mark on it. */
+  messaged?(sessionId: string): void
   /**
    * Counts all listed active sessions on this local Home Host (excluding prepared, routine,
    * and task sessions) whose status is starting, running, or awaiting_permission.
@@ -2489,9 +2493,15 @@ export class BotManager {
 
   /**
    * Reports which Bot workbench a client port currently shows (null when viewing another page),
-   * and which of its chats by session ID (the main chat when absent).
+   * and which of its chats by session ID (the main chat when absent). `opened` says whether the
+   * user just opened it; an older client does not, so a chat that comes into view was.
    */
-  async show(botId: string | null, portId: string, chatSessionId?: string | null): Promise<void> {
+  async show(
+    botId: string | null,
+    portId: string,
+    chatSessionId?: string | null,
+    opened?: boolean,
+  ): Promise<void> {
     const previous = this.shownSessionOf(portId)
     if (botId === null) {
       this.shownBots.delete(portId)
@@ -2515,6 +2525,7 @@ export class BotManager {
       await this.setBotUnread(botId, false)
     }
     if (shown) {
+      if (opened ?? previous !== shown) this.deps.sessions.opened?.(shown)
       this.deps.sessions.markRead?.(shown)
       if (previous !== shown) this.deps.sessions.shownChanged?.(shown)
     }
@@ -11321,6 +11332,7 @@ export class BotManager {
         : undefined,
     )
     this.bindShownChatForPort(bot.id, sender?.portId, sessionId)
+    if (sender) this.deps.sessions.messaged?.(sessionId)
     this.resetUnattendedRounds(bot.id, 'zero')
     this.unattendedLimitNoticed.delete(bot.id)
     this.siblingOpeningTurns.delete(sessionId)
@@ -12142,6 +12154,7 @@ export class BotManager {
       ...(options.preparedId !== undefined ? { preparedId: options.preparedId } : {}),
     })
     this.bindShownChatForPort(bot.id, options.sender?.portId, sessionId)
+    if (options.sender) this.deps.sessions.messaged?.(sessionId)
     this.resetUnattendedRounds(bot.id, 'zero')
     this.unattendedLimitNoticed.delete(bot.id)
     this.siblingOpeningTurns.delete(sessionId)
