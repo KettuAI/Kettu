@@ -3,6 +3,14 @@
 
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser'
 import { isReadmeFile, LISTING_FILE, LISTING_FILE_BYTES } from './listing-manifest'
+import {
+  checkComponent,
+  componentFile,
+  COMPONENTS_DIR,
+  THEME_COMPONENT_MAX_BYTES,
+  type ThemeComponentProblem,
+  type ThemeComponentSource,
+} from './theme-components/files'
 import { validateThemeCss } from './theme-css'
 import {
   lineAtOffset,
@@ -11,6 +19,7 @@ import {
   type ThemeAssetKind,
 } from './theme-paths'
 import { THEME_VALUE_TOKENS, type ThemeTokenSpec } from './theme-tokens'
+import { compareReleaseVersions } from './updates'
 import {
   parseColor,
   parseThemeFile,
@@ -37,6 +46,9 @@ export interface CheckedThemePackage {
   manifestText: string
   cssText: string | null
   assets: Map<string, ThemeAssetKind>
+  components: ThemeComponentSource[]
+  /** Components that do not read; Kettu draws those parts itself. */
+  componentProblems: ThemeComponentProblem[]
   files: ThemePackageFile[]
 }
 
@@ -45,6 +57,8 @@ export type ThemePackageResult =
 
 export interface ValidateThemePackageOptions {
   valueTokens?: Readonly<Record<string, ThemeTokenSpec>>
+  /** This Kettu's version: a theme that asks for a newer one is refused. */
+  appVersion?: string
 }
 
 export interface SvgAssetInspection {
@@ -854,6 +868,12 @@ export function validateThemePackage(
   let totalBytes = 0
   let manifestFile: ThemePackageFile | null = null
   let cssFile: ThemePackageFile | null = null
+  const componentFiles: {
+    id: ThemeComponentSource['id']
+    kind: 'html' | 'css'
+    file: ThemePackageFile
+  }[] = []
+  const unknownFiles: string[] = []
   const assetEntries: { file: ThemePackageFile; kind: ThemeAssetKind; ext: string }[] = []
 
   for (const entry of ordered) {
@@ -904,7 +924,18 @@ export function validateThemePackage(
       assetEntries.push({ file: entry, kind: classified.kind, ext: classified.ext })
       continue
     }
-    return { ok: false, error: { code: 'disallowed-file', file: entry.path, line: 1 } }
+    if (entry.path.startsWith(COMPONENTS_DIR)) {
+      const component = componentFile(entry.path)
+      if (component) {
+        if (entry.data.byteLength > THEME_COMPONENT_MAX_BYTES) {
+          return { ok: false, error: { code: 'file-too-large', file: entry.path, line: 1 } }
+        }
+        componentFiles.push({ ...component, file: entry })
+        continue
+      }
+    }
+    // A newer Kettu may know what this file is, so the theme works without it here.
+    unknownFiles.push(entry.path)
   }
 
   if (!manifestFile) {
@@ -922,9 +953,18 @@ export function validateThemePackage(
 
   const format: 1 | 2 = parsed.theme.format ?? 1
   if (format === 1) {
-    const extra = cssFile?.path ?? assetEntries[0]?.file.path
+    const extra =
+      cssFile?.path ?? assetEntries[0]?.file.path ?? componentFiles[0]?.file.path ?? unknownFiles[0]
     if (extra) {
       return { ok: false, error: { code: 'disallowed-file', file: extra, line: 1 } }
+    }
+  }
+
+  const wanted = parsed.theme.minKettuVersion
+  if (wanted && options.appVersion && compareReleaseVersions(options.appVersion, wanted) < 0) {
+    return {
+      ok: false,
+      error: { code: 'newer-kettu', version: wanted, file: 'theme.json', line: 1 },
     }
   }
 
@@ -980,16 +1020,37 @@ export function validateThemePackage(
     if (!checkedCss.ok) return { ok: false, error: checkedCss.error }
   }
 
+  const components: ThemeComponentSource[] = []
+  const componentProblems: ThemeComponentProblem[] = []
+  for (const { id, kind, file } of componentFiles) {
+    let text: string
+    try {
+      text = UTF8.decode(file.data)
+    } catch {
+      componentProblems.push({ file: file.path, line: 1, code: 'syntax', detail: 'UTF-8' })
+      continue
+    }
+    let component = components.find((entry) => entry.id === id)
+    if (!component) components.push((component = { id, html: '', css: '' }))
+    component[kind] = text
+  }
+  for (const component of components) {
+    componentProblems.push(...checkComponent(component, assets))
+  }
+  const leftOut = new Set(unknownFiles)
+
   return {
     ok: true,
     pkg: {
       theme: parsed.theme,
-      ignored: parsed.ignored,
+      ignored: [...parsed.ignored, ...unknownFiles],
       format,
       manifestText,
       cssText,
       assets,
-      files: ordered,
+      components,
+      componentProblems,
+      files: ordered.filter((file) => !leftOut.has(file.path)),
     },
   }
 }
