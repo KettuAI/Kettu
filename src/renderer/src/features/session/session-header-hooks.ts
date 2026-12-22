@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import type { ProjectScript, SessionBranchesResult, SessionSummary } from '@shared/agent-host'
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
 import { useBotWorkReadOnly } from '@renderer/stores/bots'
@@ -39,6 +40,11 @@ import {
   supportsNativeBranches,
   type BranchSwitchBlockReason,
 } from './branch-navigator-model'
+import {
+  buildSessionFamily,
+  selectSessionFamilyMembers,
+  type SessionFamily,
+} from './session-family-model'
 
 const READ_ONLY_MODES = new Set(['read-only', 'readonly', 'plan'])
 
@@ -47,6 +53,12 @@ function isReadOnlyConfig(config: readonly ConfigOption[] | undefined): boolean 
   const modeOption = config.find((opt) => opt.category === 'mode' || opt.id === 'mode')
   if (!modeOption || typeof modeOption.value !== 'string') return false
   return READ_ONLY_MODES.has(modeOption.value.toLowerCase())
+}
+
+/** The family a session belongs to, for `SessionFamilyMenu`; null for a session on its own. */
+export function useSessionFamily(sessionId: string): SessionFamily | null {
+  const members = useSessionsStore(useShallow((s) => selectSessionFamilyMembers(s.byId, sessionId)))
+  return useMemo(() => buildSessionFamily(members, sessionId), [members, sessionId])
 }
 
 export interface WorkspaceFolderRow {

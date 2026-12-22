@@ -1,8 +1,10 @@
+import type { SessionSummary } from '@shared/agent-host'
 import { botChatOfSession, botChats } from '@shared/bots'
 import { emitAppEvent } from '@renderer/app/events'
+import { backTo } from '@renderer/app/history'
 import { useBotsStore } from '@renderer/stores/bots'
 import { revealMessage } from '@renderer/stores/reveal'
-import { openBot } from '@renderer/stores/view'
+import { openBot, openSession } from '@renderer/stores/view'
 
 /** Selects the unarchived chat owning `sessionId` inside `botId` when present. */
 export function selectBotChatSession(botId: string, sessionId: string | null): void {
@@ -35,4 +37,32 @@ export function openBotChat(
     revealMessage({ sessionId: target, entryId, pos: null })
     requestAnimationFrame(() => emitAppEvent({ kind: 'reveal-entry', sessionId: target, entryId }))
   }
+}
+
+type SessionHome = Pick<SessionSummary, 'id' | 'projectPath' | 'origin' | 'archivedAt' | 'bot'>
+
+/** The Bot whose workbench shows this session: an unarchived chat with the Bot itself. */
+export function botOfChatSession(
+  session: Pick<SessionHome, 'origin' | 'archivedAt' | 'bot'>,
+): string | null {
+  return session.origin === 'bot_main' && !session.archivedAt ? (session.bot?.botId ?? null) : null
+}
+
+/** Opens a session where it lives: a Bot's chat in the Bot's workbench, any other as a session. */
+export function openSessionHome(session: SessionHome): void {
+  const botId = botOfChatSession(session)
+  if (botId) openBotChat(botId, session.id)
+  else openSession(session.id, session.projectPath)
+}
+
+/** Goes back to a session where it lives, as a step back when that is where the step before leads. */
+export function backToSession(session: SessionHome): void {
+  const botId = botOfChatSession(session)
+  if (!botId) {
+    backTo({ kind: 'session', sessionId: session.id }, () => openSessionHome(session))
+    return
+  }
+  backTo({ kind: 'bot', botId }, () => openSessionHome(session))
+  // The step back shows the Bot on whichever chat it showed last.
+  selectBotChatSession(botId, session.id)
 }

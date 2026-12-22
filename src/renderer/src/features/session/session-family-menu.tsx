@@ -17,7 +17,6 @@ import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
 import type { SessionUsage } from '@shared/thread'
 import { archiveCompletedSubsessions, unarchiveSession } from '@renderer/app/actions'
-import { backTo } from '@renderer/app/history'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
 import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
@@ -25,6 +24,7 @@ import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
+import { backToSession, openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { exactCount, money, shortAgo, tokens } from '@renderer/lib/format'
@@ -33,7 +33,7 @@ import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { hostOfSession, sessionTitle } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { openSession, setFamilyFinishedExpanded, useViewStore } from '@renderer/stores/view'
+import { setFamilyFinishedExpanded, useViewStore } from '@renderer/stores/view'
 import { SUBAGENT_ICON } from './subagent/icon'
 import { BackgroundDots, TurnDots } from './turn-dots'
 import {
@@ -484,7 +484,9 @@ export function SessionFamilyPopoverContent({
               key={member.summary.id}
               member={member}
               usageState={usageById[member.summary.id] ?? { loadState: 'ready', usage: null }}
-              onSelect={() => selectFamilyMember(member, { onClose, backTo, openSession })}
+              onSelect={() =>
+                selectFamilyMember(member, { onClose, back: backToSession, open: openSessionHome })
+              }
             />
           ))}
         </div>
@@ -587,7 +589,11 @@ export function SessionFamilyPopoverContent({
                           }
                           inFinishedSection
                           onSelect={() =>
-                            selectFamilyMember(member, { onClose, backTo, openSession })
+                            selectFamilyMember(member, {
+                              onClose,
+                              back: backToSession,
+                              open: openSessionHome,
+                            })
                           }
                         />
                       ))}
