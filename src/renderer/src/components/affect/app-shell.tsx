@@ -78,6 +78,9 @@ import { attachGlideFill, supportsFineHover } from "@renderer/lib/glide-fill";
 import { useProtectedContainer, useProtectedHostMode } from "@renderer/components/ui/protected-surface-context";
 import { useHostModalLayerId } from "@renderer/components/ui/top-layer-context";
 import { EmptyNote } from "@renderer/components/ui/empty";
+import { markHighlight } from "@renderer/components/ui/menu-highlight";
+import { ThemedAnchoredFrame, ThemedAnchoredItem, type MenuEntryProps } from "@renderer/components/ui/themed-anchored-menu";
+import { useThemedSurface } from "@renderer/components/ui/themed-surface";
 import { activateTopLayer, deactivateTopLayer, nextTopLayerId } from "@renderer/lib/top-layer";
 
 /*
@@ -1744,20 +1747,29 @@ export function Popover({
       anchor?.removeEventListener("focusout", out);
     };
   }, [open, onClose]);
+  // A plain menu, or a card with something else in it; others bring a look of their own.
+  const menu = className === "ui-as-menu";
+  const themed = useThemedSurface(menu ? "menu.frame" : "popover.frame");
   if (!open) return null;
-  return (
-    <div
-      ref={ref}
-      popover={useTopLayer ? "manual" : undefined}
-      data-kettu-top-layer={useTopLayer ? "popover" : undefined}
-      data-overlay-layer=""
-      className={["ui-as-popover", className].filter(Boolean).join(" ")}
-      data-align={place.align}
-      data-side={place.side}
-      role="dialog"
-    >
+  const popup = {
+    ref,
+    popover: useTopLayer ? "manual" : undefined,
+    "data-kettu-top-layer": useTopLayer ? "popover" : undefined,
+    "data-overlay-layer": "",
+    "data-align": place.align,
+    "data-side": place.side,
+    role: "dialog",
+  } as const;
+  const own = (
+    <div {...popup} className={["ui-as-popover", className].filter(Boolean).join(" ")}>
       {children}
     </div>
+  );
+  if (!themed || !className?.startsWith("ui-as-menu")) return own;
+  return (
+    <ThemedAnchoredFrame of={themed} kind={menu ? "menu" : "popover"} popup={<div {...popup} className="ui-as-popover" />} className={className} fallback={own}>
+      {children}
+    </ThemedAnchoredFrame>
   );
 }
 
@@ -1819,9 +1831,7 @@ function onMenuKey(e: ReactKeyboardEvent<HTMLDivElement>) {
   const active = activeElementInRoot(menu) as HTMLElement | null;
   const at = active ? items.indexOf(active) : -1;
   const sub = active?.closest(".ui-as-menu__sub");
-  const parentSubpanel = menu.parentElement?.classList.contains("ui-as-menu__subpanel")
-    ? menu.parentElement
-    : null;
+  const parentSubpanel = menu.closest<HTMLElement>(".ui-as-menu__subpanel");
   const parentSide = parentSubpanel?.dataset.subSide === "left" ? "left" : "right";
   const childSubpanel =
     at >= 0 && sub?.parentElement === menu
@@ -1859,6 +1869,9 @@ function onMenuKey(e: ReactKeyboardEvent<HTMLDivElement>) {
   }
 }
 
+/** An entry of a menu, drawn by Kettu or by the theme. */
+const MENU_ENTRY = ':is(.ui-as-menu__item, [data-kc="menu.item"])';
+
 /** Finds the direct `.ui-as-menu__sub` child of `list` containing `target`, if any. */
 function directSubmenuOf(list: HTMLElement, target: Element): Element | null {
   let sub = target.closest(".ui-as-menu__sub");
@@ -1880,6 +1893,10 @@ export function MenuList({
   restOnChecked?: boolean;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
+  const themed = useThemedSurface("menu.item");
+  const themedFrame = useThemedSurface("menu.frame");
+  const marks = themed !== null;
+  useLayoutEffect(() => (marks && listRef.current ? markHighlight(listRef.current) : undefined), [marks]);
 
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -1890,10 +1907,10 @@ export function MenuList({
         if (sub) {
           // Keep the parent fill anchored on the submenu trigger while crossing the bridge or
           // browsing a nested MenuList, which manages its own independent glide fill.
-          const trigger = sub.querySelector(":scope > .ui-as-menu__item");
+          const trigger = sub.querySelector(`:scope > ${MENU_ENTRY}`);
           return trigger && !trigger.matches(":disabled") ? trigger : null;
         }
-        const row = target.closest(".ui-as-menu__item");
+        const row = target.closest(MENU_ENTRY);
         if (row && row.closest(".ui-as-menu__list") === list) {
           return row.matches(":disabled") ? null : row;
         }
@@ -1905,23 +1922,38 @@ export function MenuList({
         : (row) =>
             row.matches('[aria-checked="true"]') && Boolean(list.closest(".k-select-anchor--full")),
       rest: restOnChecked
-        ? () => list.querySelector(':scope > .ui-as-menu__item[aria-checked="true"]')
+        ? () => list.querySelector(`:scope > ${MENU_ENTRY}[aria-checked="true"]`)
         : undefined,
       followFocus: true,
     });
   }, [restOnChecked]);
 
+  const subpanel = (submenu: MenuItem[]) => (
+    <span className="ui-as-menu ui-as-menu__subpanel">
+      <MenuList items={submenu} onPick={onPick} />
+    </span>
+  );
   return (
-    <div ref={listRef} role="menu" className="ui-as-menu__list" onKeyDown={onMenuKey}>
+    <div ref={listRef} role="menu" className="ui-as-menu__list" data-themed={marks || undefined} onKeyDown={onMenuKey}>
       {items.length === 0 && <span className="ui-as-menu__empty">Nothing here yet</span>}
       {items.map((item, i) => {
+        const mark = item.logo ? <span className="ui-as-menu__logo" aria-hidden="true">{item.logo}</span> : item.icon && <Icon icon={item.icon} size={15} />;
+        const label = (
+          <span className="ui-as-menu__label" title={item.label}>
+            <span className="ui-as-menu__text">{item.label}</span>
+            {item.description && <small>{item.description}</small>}
+          </span>
+        );
+        const entry = (button: MenuEntryProps) => {
+          const own = <button {...button} className="ui-as-menu__item">{face}</button>;
+          if (!themed) return own;
+          const check = item.checked === undefined ? undefined : item.checked && <Icon icon={Tick02Icon} size={14} />;
+          return <ThemedAnchoredItem of={themed} button={button} icon={mark} label={label} keys={item.shortcut} check={check} submenu={Boolean(item.submenu)} fallback={own} />;
+        };
         const face = (
           <>
-            {item.logo ? <span className="ui-as-menu__logo" aria-hidden="true">{item.logo}</span> : item.icon && <Icon icon={item.icon} size={15} />}
-            <span className="ui-as-menu__label" title={item.label}>
-              <span className="ui-as-menu__text">{item.label}</span>
-              {item.description && <small>{item.description}</small>}
-            </span>
+            {mark}
+            {label}
             {item.shortcut && <kbd className="ui-as-menu__kbd">{item.shortcut}</kbd>}
             {item.submenu && <Icon icon={ArrowRight01Icon} size={14} />}
             {item.checked && <Icon icon={Tick02Icon} size={14} />}
@@ -1948,45 +1980,43 @@ export function MenuList({
                 onPointerEnter={(e) => applySubmenuLayout(e.currentTarget)}
                 onFocus={(e) => applySubmenuLayout(e.currentTarget)}
               >
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-kettu-slot="menu-item"
-                  aria-haspopup="menu"
-                  tabIndex={-1}
-                  className="ui-as-menu__item"
+                {entry({
+                  type: "button",
+                  role: "menuitem",
+                  "data-kettu-slot": "menu-item",
+                  "aria-haspopup": "menu",
+                  tabIndex: -1,
                   // A click (or tap – no hover on touch) opens it too and keeps it open
-                  onClick={(e) => {
+                  onClick: (e) => {
                     const sub = e.currentTarget.parentElement;
                     sub?.parentElement?.querySelectorAll(":scope > .ui-as-menu__sub[data-open]").forEach((other) => other !== sub && other.removeAttribute("data-open"));
                     sub?.toggleAttribute("data-open");
                     if (sub) applySubmenuLayout(sub);
-                  }}
-                >
-                  {face}
-                </button>
-                <span className="ui-as-menu ui-as-menu__subpanel">
-                  <MenuList items={item.submenu} onPick={onPick} />
-                </span>
+                  },
+                })}
+                {themedFrame ? (
+                  <ThemedAnchoredFrame of={themedFrame} kind="submenu" popup={<span className="ui-as-menu__subpanel" />} className="ui-as-menu" fallback={subpanel(item.submenu)}>
+                    <MenuList items={item.submenu} onPick={onPick} />
+                  </ThemedAnchoredFrame>
+                ) : (
+                  subpanel(item.submenu)
+                )}
               </span>
             ) : (
-              <button
-                type="button"
-                role={item.checked === undefined ? "menuitem" : "menuitemradio"}
-                data-kettu-slot="menu-item"
-                aria-checked={item.checked}
-                tabIndex={-1}
-                className="ui-as-menu__item"
-                data-danger={item.danger || undefined}
-                data-rich={item.description ? true : undefined}
-                disabled={item.disabled}
-                onClick={() => {
+              entry({
+                type: "button",
+                role: item.checked === undefined ? "menuitem" : "menuitemradio",
+                "data-kettu-slot": "menu-item",
+                "aria-checked": item.checked,
+                tabIndex: -1,
+                "data-danger": item.danger || undefined,
+                "data-rich": item.description ? true : undefined,
+                disabled: item.disabled,
+                onClick: () => {
                   item.onSelect?.();
                   onPick();
-                }}
-              >
-                {face}
-              </button>
+                },
+              })
             )}
           </Fragment>
         );
