@@ -743,6 +743,7 @@
       "headingActivity": "Pages in Activity bar",
       "descriptionClassic": "Listed at the top of the sidebar; drag to reorder. Hidden pages still open from Search.",
       "descriptionActivity": "Shown as icons in the Activity bar; drag to reorder. Hidden pages still open from Search. New session stays at the top.",
+      "plugins": "Pages from plugins",
       "overview": "Overview",
       "artifacts": "Artifacts",
       "routines": "Routines",

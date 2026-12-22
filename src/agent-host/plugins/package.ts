@@ -32,6 +32,7 @@ import { parseWorkflow, problemText } from '../workflow/format'
 import { ICON_FILES, iconDataUrl, iconType } from './icon'
 import { mergePluginLocales, parseManifest, refusal, type PluginManifest } from './manifest'
 import { parseServers, type PortableServer } from './mcp'
+import { withIcons } from './slots'
 
 /** A file of a package, by its path inside it with `/` between its parts. */
 export interface PackageFile {
@@ -299,12 +300,15 @@ export function readPackage(files: readonly PackageFile[], appVersion: string): 
       .map((file) => file.path.split('/')[1]!)
       .filter((name) => !(PLUGIN_FOLDERS as readonly string[]).includes(name)),
   )
-  // The script and what it loads may live anywhere in the namespace's folder; native.json is a Tier 3 descriptor.
+  // The script, what it loads and its icons may live anywhere in the namespace's folder; native.json is a Tier 3 descriptor.
   const scriptTop = kettu?.script?.startsWith(`${PLUGIN_NAMESPACE}/`)
     ? kettu.script.split('/')[1]
     : undefined
+  const iconTops = new Set(
+    (kettu?.slots ?? []).map((entry) => entry.iconFile?.split('/')).map((parts) => parts?.[1]),
+  )
   for (const name of unknown) {
-    if (name === scriptTop || name === 'native.json') continue
+    if (name === scriptTop || name === 'native.json' || iconTops.has(name)) continue
     warnings.push(
       t('plugins.warn.item', {
         path: `${PLUGIN_NAMESPACE}/${name}`,
@@ -395,6 +399,7 @@ export function readPackage(files: readonly PackageFile[], appVersion: string): 
     tools: kettu?.tools ?? [],
     views: kettu?.views ?? [],
     actions: kettu?.actions ?? [],
+    slots: withIcons(kettu?.slots ?? [], files, warnings),
     mentions: kettu?.mentions ?? [],
     links: kettu?.links ?? [],
     channels: kettu?.channels ?? [],

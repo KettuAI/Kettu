@@ -823,6 +823,27 @@ describe('createValidators', () => {
     rejects(() => posix['plugins.actionRun']({ pluginId }))
     rejects(() => posix['plugins.actionRun']({ pluginId, actionId: 'a b' }))
     rejects(() => posix['plugins.actionRun']({ pluginId: 'x', actionId: 'create' }))
+
+    const run = (subject: unknown, more: Record<string, unknown> = {}) =>
+      posix['plugins.slotRun']({ pluginId, entryId: 'sum', subject, ...more })
+    expect(run({ kind: 'text', text: 'a', junk: 1 }, { sessionId: 's1', junk: 1 })).toEqual({
+      pluginId,
+      entryId: 'sum',
+      subject: { kind: 'text', text: 'a' },
+      sessionId: 's1',
+    })
+    // A name and password in a page's address are the user's own.
+    const page = { kind: 'page', url: 'https://me:secret@example.com/a?b=1', title: 'A' }
+    expect(run(page).subject).toEqual({ ...page, url: 'https://example.com/a?b=1' })
+    for (const url of ['file:///etc/passwd', 'chrome://settings', 'javascript:alert(1)', 'x', 7]) {
+      rejects(() => run({ ...page, url }))
+    }
+    rejects(() => run({ kind: 'text', text: 'x'.repeat(150_001) }))
+    rejects(() => run({ kind: 'artifact' }))
+    rejects(() => run({ kind: 'session', id: 's1' }))
+    rejects(() => run(null))
+    rejects(() => run({ kind: 'text', text: 'a' }, { entryId: 'A b' }))
+    rejects(() => run({ kind: 'text', text: 'a' }, { pluginId: 'x' }))
   })
 
   it('checks where a skill to add comes from', () => {

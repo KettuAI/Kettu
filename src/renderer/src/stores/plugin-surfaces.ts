@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
+import type { PluginSlotDecl, PluginSlotId } from '@shared/plugin-slots'
 import type { PluginActionDecl, PluginViewDecl } from '@shared/plugin-views'
 import {
   missingSettings,
@@ -9,8 +10,9 @@ import {
   type PluginTexts,
 } from '@shared/plugins'
 import { hostAt } from '@renderer/lib/host'
+import { loadPluginBadges } from './plugin-badges'
 
-/** What a plugin that is on shows outside its own page: panes for the side panel, actions for Search. */
+/** What a plugin that is on shows outside its own page: its views, panes, Search actions and slots. */
 export interface PluginSurface {
   pluginId: string
   /** The package's name, which a tile is picked by when the package has no icon. */
@@ -21,6 +23,8 @@ export interface PluginSurface {
   icon: string | null
   /** Changes when the plugin is updated, turned off or on, so what it drew starts over. */
   revision: string
+  /** Its views that may show outside its own page. */
+  views: PluginViewDecl[]
   panes: PluginViewDecl[]
   actions: PluginActionDecl[]
   /** The required settings still empty; while any is, its panes show how to set it up. */
@@ -37,11 +41,21 @@ export interface PluginSettingsSurface {
   settings: PluginSetting[]
 }
 
+/** One entry of a slot, and the plugin it comes from. */
+export interface PluginSlotSource {
+  decl: PluginSlotDecl
+  plugin: PluginSurface
+}
+
 interface HostSurfaces {
-  /** The plugins of the host that give a pane or an action. */
+  /** The plugins of the host that show something outside their own page. */
   plugins: PluginSurface[]
   /** The plugins of the host that declare settings. */
   settings: PluginSettingsSurface[]
+  /** Every plugin of the host by id, on or off. */
+  installed: string[]
+  /** What the plugins put into each slot, in the order they were installed. */
+  slots: Partial<Record<PluginSlotId, PluginSlotSource[]>>
   /** Whether the host has answered once; false for a host not read yet, or one that failed. */
   loaded: boolean
 }
@@ -51,20 +65,27 @@ interface PluginSurfacesStore {
   byHost: Record<string, HostSurfaces>
 }
 
-const NOT_READ: HostSurfaces = { plugins: [], settings: [], loaded: false }
+const NOT_READ: HostSurfaces = {
+  plugins: [],
+  settings: [],
+  installed: [],
+  slots: {},
+  loaded: false,
+}
 
 export const usePluginSurfacesStore = create<PluginSurfacesStore>()(() => ({ byHost: {} }))
 
 const keyOf = (hostId: string | null): string => hostId ?? ''
 
-/** The plugins of a host that are on and have panes or Search actions. */
+/** The plugins of a host that are on and show something outside their own page. */
 export function surfacesOf(plugins: readonly InstalledKettuPlugin[]): PluginSurface[] {
   return plugins.flatMap((plugin): PluginSurface[] => {
     const { contents } = plugin
     if (!plugin.enabled || !contents.script) return []
-    const panes = contents.views.filter((view) => view.pane)
+    const views = contents.views.filter((view) => !view.page)
     const actions = contents.actions ?? []
-    if (panes.length === 0 && actions.length === 0) return []
+    const slots = contents.slots ?? []
+    if (views.length === 0 && actions.length === 0 && slots.length === 0) return []
     return [
       {
         pluginId: plugin.id,
@@ -73,12 +94,25 @@ export function surfacesOf(plugins: readonly InstalledKettuPlugin[]): PluginSurf
         titles: contents.titles,
         icon: contents.icon,
         revision: pluginViewRevision(plugin),
-        panes,
+        views,
+        panes: contents.views.filter((view) => view.pane),
         actions,
         missing: missingSettings(plugin),
       },
     ]
   })
+}
+
+function slotsOf(
+  plugins: readonly InstalledKettuPlugin[],
+  surfaces: readonly PluginSurface[],
+): HostSurfaces['slots'] {
+  const slots: HostSurfaces['slots'] = {}
+  for (const plugin of surfaces) {
+    const declared = plugins.find((item) => item.id === plugin.pluginId)?.contents.slots ?? []
+    for (const decl of declared) (slots[decl.slot] ??= []).push({ decl, plugin })
+  }
+  return slots
 }
 
 function settingsOf(plugins: readonly InstalledKettuPlugin[]): PluginSettingsSurface[] {
@@ -111,10 +145,19 @@ export function loadPluginSurfaces(hostId: string | null): Promise<void> {
   const read = hostAt(hostId, 'plugins.list', undefined)
     .then(
       ({ plugins }) => {
+        const surfaces = surfacesOf(plugins)
+        const slots = slotsOf(plugins, surfaces)
+        if (slots['sidebar.page']) void loadPluginBadges(hostId)
         usePluginSurfacesStore.setState((s) => ({
           byHost: {
             ...s.byHost,
-            [key]: { plugins: surfacesOf(plugins), settings: settingsOf(plugins), loaded: true },
+            [key]: {
+              plugins: surfaces,
+              settings: settingsOf(plugins),
+              installed: plugins.map((plugin) => plugin.id),
+              slots,
+              loaded: true,
+            },
           },
         }))
       },
@@ -135,8 +178,33 @@ export function pluginSurfacesChanged(hostId: string | null): void {
   }
 }
 
+/** How long a host that did not answer is left alone before a part on screen asks it again. */
+const ASK_AGAIN_MS = 30_000
+const asked = new Map<string, number>()
+
+/** Reads the plugins of a host not read yet, for a part that many places on screen show at once. */
+export function ensurePluginSurfaces(hostId: string | null): void {
+  const key = keyOf(hostId)
+  if (usePluginSurfacesStore.getState().byHost[key]?.loaded || reading.has(key)) return
+  const now = performance.now()
+  if (now - (asked.get(key) ?? -Infinity) < ASK_AGAIN_MS) return
+  asked.set(key, now)
+  void loadPluginSurfaces(hostId)
+}
+
+const NONE: readonly PluginSlotSource[] = []
+
+/** What the host's plugins put into a slot. */
+export function useSlotSources(
+  slot: PluginSlotId,
+  hostId: string | null,
+): readonly PluginSlotSource[] {
+  useEffect(() => ensurePluginSurfaces(hostId), [hostId])
+  return usePluginSurfacesStore((s) => s.byHost[keyOf(hostId)]?.slots[slot]) ?? NONE
+}
+
 /**
- * The host's plugins with panes or Search actions, read when first asked for and kept current by
+ * The host's plugins that show something outside their own page, read when first asked for and kept current by
  * the host's own word; `loaded` tells a host not read yet from one without any.
  */
 export function usePluginSurfaces(hostId: string | null): HostSurfaces {

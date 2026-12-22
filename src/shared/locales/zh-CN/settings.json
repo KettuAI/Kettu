@@ -741,6 +741,7 @@
       "headingActivity": "活动栏里的页面",
       "descriptionClassic": "列在侧边栏顶部，拖动调整先后。隐藏后仍能从搜索打开。",
       "descriptionActivity": "显示为活动栏的图标，拖动调整先后。隐藏后仍能从搜索打开。新建会话固定在最上面。",
+      "plugins": "插件的页面",
       "overview": "总览",
       "artifacts": "产物",
       "routines": "定时任务",

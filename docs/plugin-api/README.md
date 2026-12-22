@@ -11,3 +11,5 @@ A script asks for something with `await kettu.call(name, ...args)`, which reject
 | [Reading sessions](./sessions.md)  | Sessions and what they do now, conversations, their tool calls and output, and how a plugin is told of a project | `sessions.summary`, `sessions.content`, `projects.paths` |
 | [What Kettu holds](./workspace.md) | Projects, tasks, workflows, Routines, artifacts, agents, MCP servers, commands, roles and Bots                   | `workspace.read`                                         |
 | [Use and limits](./usage.md)       | Tokens and cost by quarter hour, what a turn took, and what is left of a subscription                            | `usage.read`                                             |
+| [Slots](./slots.md)                | Pages in the sidebar, and actions on messages, artifacts and web pages                                           | None; `sessions.summary` adds the session to an action   |
+| [The interface](./interface.md)    | Notices, badges, and opening a view, a session or an artifact                                                    | None                                                     |

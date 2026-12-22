@@ -15,6 +15,7 @@ import type { PluginMemoryBackendDecl } from './plugin-memory'
 import type { PluginQuotaSourceDecl } from './external-quotas'
 import type { PluginRecallNotice, PluginRecallState } from './plugin-recalls'
 import type { PluginSyncBackendDecl } from './plugin-sync'
+import type { PluginSlotDecl } from './plugin-slots'
 import type { PluginActionDecl, PluginViewDecl } from './plugin-views'
 import type { FixedPermission } from './plugin-permissions'
 export {
@@ -450,6 +451,8 @@ export interface PluginContents {
   views: PluginViewDecl[]
   /** The actions Search lists for it and its script runs; absent from a host older than them. */
   actions?: PluginActionDecl[]
+  /** What the package puts into content slots; absent from a host older than them. */
+  slots?: PluginSlotDecl[]
   /** The sources of the composer's `@` menu; empty without the `prompt.attach` permission. */
   mentions: PluginMentionDecl[]
   /** The kinds of link in replies the plugin draws as references. */

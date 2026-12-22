@@ -14,6 +14,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { MessageSlot } from '@renderer/features/slots/message-slot'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { hostOfSession } from '@renderer/stores/sessions'
@@ -144,7 +145,6 @@ export function UserActions({
         label={t('userActions.label')}
         labels={labels}
         copyIcon={COPY_ICON}
-        className={showHoverEdit || showSteeredEdit ? 'ks-user__actions--edit' : undefined}
         leadingActions={
           showHoverEdit
             ? [
@@ -169,6 +169,7 @@ export function UserActions({
                 ]
               : []
         }
+        slot={<MessageSlot sessionId={sessionId} from="user" text={() => userText(content)} />}
       />
       {edit.popover}
     </span>
@@ -336,6 +337,7 @@ export const ReplyFooter = memo(
     const changes = toolIds.length > 0 && (
       <ChangesCard sessionId={sessionId} projectPath={projectPath} toolIds={toolIds} />
     )
+    const slot = <MessageSlot sessionId={sessionId} from="agent" text={replyText} />
     const own = (
       <>
         {end && end.stopReason !== 'end_turn' && (
@@ -368,6 +370,7 @@ export const ReplyFooter = memo(
                     ]
                   : []
               }
+              slot={slot}
               after={after}
             />
           </div>
@@ -412,6 +415,14 @@ export const ReplyFooter = memo(
             costOpen={costOpen}
             onCostOpenChange={setCostOpen}
             className={animation}
+            plugins={
+              <MessageActions
+                quiet={false}
+                actions={[]}
+                label={t('replyFooter.label')}
+                slot={slot}
+              />
+            }
             fallback={own}
           />
         ) : (

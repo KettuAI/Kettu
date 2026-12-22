@@ -19,7 +19,7 @@ import {
   type GlobalSearchResults,
   type GlobalSearchScope,
 } from '@shared/global-search'
-import type { PluginViewIcon } from '@shared/plugin-views'
+import type { PluginIcon } from '@shared/plugin-slots'
 import type { AgentId } from '@shared/thread'
 import type { ArtifactKind } from '@renderer/features/artifacts/model'
 import type { SettingsSection } from '@renderer/stores/view'
@@ -169,12 +169,16 @@ export type SearchEntry = EntryBase &
         run?: () => void
       }
     | {
-        /** An action a plugin declares, which its script runs on the host that has it. */
+        /**
+         * An action a plugin declares, which its script runs on the host that has it, or with
+         * `viewId` one of its pages, which opens.
+         */
         kind: 'pluginAction'
         hostId: string | null
         pluginId: string
         actionId: string
-        icon: PluginViewIcon | null
+        viewId?: string
+        icon: PluginIcon | null
         plugin: SearchPlugin
       }
   )

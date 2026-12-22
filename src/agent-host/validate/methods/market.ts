@@ -39,6 +39,7 @@ import {
   viewParams,
   pluginViewAction,
   pluginActionRun,
+  pluginSlotRun,
   refId,
 } from '../marketplace'
 import { invalidParams } from '../../errors'
@@ -834,6 +835,8 @@ export function marketValidators(
     'plugins.viewData': (params) => ({ ...pluginView(params), params: viewParams(params) }),
     'plugins.viewAction': pluginViewAction,
     'plugins.actionRun': pluginActionRun,
+    'plugins.slotRun': pluginSlotRun,
+    'plugins.badges': none,
     'plugins.refs': none,
     'plugins.mentionSearch': (params) => {
       const o = fields(params)

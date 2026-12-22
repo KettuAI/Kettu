@@ -71,6 +71,7 @@ import {
   type PluginActionDecl,
   type PluginViewDecl,
 } from '@shared/plugin-views'
+import { slotTrigger, type PluginSlotDecl } from '@shared/plugin-slots'
 import type { Platform } from '@shared/platform'
 import type { ListEdit } from '@shared/settings'
 import { HostError, notFound } from '../errors'
@@ -643,6 +644,12 @@ export class PluginsService {
     return record?.enabled && record.contents.script ? [...(record.contents.actions ?? [])] : []
   }
 
+  /** The slot entries of a plugin that is on and has a script; none otherwise. */
+  slots(id: string): PluginSlotDecl[] {
+    const record = this.data?.plugins[id]
+    return record?.enabled && record.contents.script ? [...(record.contents.slots ?? [])] : []
+  }
+
   /**
    * What the plugins that are on and have a script declare for the composer's `@` menu, for links
    * in replies and as tools, in the order the plugins were installed. A plugin that declares none
@@ -700,6 +707,7 @@ export class PluginsService {
                   ? record.contents.tools.map((tool) => toolTrigger(tool.name))
                   : []),
                 ...(record.contents.actions ?? []).map((action) => actionTrigger(action.id)),
+                ...(record.contents.slots ?? []).map((entry) => slotTrigger(entry.id)),
                 ...(record.contents.channels ?? []).map((channel) => channelTrigger(channel.id)),
                 ...(record.contents.permissions.includes('bots.bridge')
                   ? (record.contents.botChannels ?? []).map((channel) =>

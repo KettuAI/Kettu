@@ -42,6 +42,7 @@ import type { ArtifactPosition } from '@shared/artifact-positions'
 import type { ArtifactScrollTarget } from '@shared/artifact-scroll'
 import { NO_SESSION, versionInHand } from '@shared/artifacts'
 import { CANVAS_SPLIT_NOTE } from '@shared/artifact-canvas'
+import { slotArtifactType } from '@shared/plugin-slots'
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -2200,6 +2201,15 @@ export default function ArtifactViewer(place: ViewerPlace) {
           },
         }
       : null,
+    slot: {
+      hostId: onHost,
+      facts:
+        showing && shown && summary && !summary.deletedAt && !states.gone
+          ? { types: slotArtifactType(summary.type ?? null, !!shown.canvas) }
+          : null,
+      subject: () => ({ kind: 'artifact', id }),
+      sessionId: panelSessionId ?? chatSession?.id,
+    },
   }
   const bar = <ViewerBar {...barProps} />
 

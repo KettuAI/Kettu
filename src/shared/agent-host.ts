@@ -413,6 +413,7 @@ import type {
   WebLinkPreviewResult,
 } from './plugin-refs'
 import type { PluginReportCategory, PluginReportInput } from './plugin-recalls'
+import { PLUGIN_CLICK_METHODS, type PluginClickContract, type PluginUiEvent } from './plugin-slots'
 import type {
   PluginViewActionInput,
   PluginViewActionResult,
@@ -2410,7 +2411,7 @@ export interface RetrySwitchAgentParams {
 export type SessionCreateWorktree =
   { base: string; branch?: string; repositories?: string[] } | { path: string }
 
-export interface HostContract {
+export interface HostContract extends PluginClickContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -3488,12 +3489,6 @@ export interface HostContract {
   // Tells a view's script that one of its actions ran, with a form's values, and says what it answered.
   'plugins.viewAction': {
     params: { pluginId: string; viewId: string; params?: PluginViewParams } & PluginViewActionInput
-    result: PluginViewActionResult
-  }
-  // Runs an action a plugin declares for Search. Its answer may open a pane of the plugin; like a
-  // view's, a failure is `ok: false` with why, never an error.
-  'plugins.actionRun': {
-    params: { pluginId: string; actionId: string }
     result: PluginViewActionResult
   }
   // What the plugins that are on declare for the composer's `@` menu and for links in replies.
@@ -5795,7 +5790,7 @@ export const HOST_METHODS = [
   'plugins.rollBack',
   'plugins.viewData',
   'plugins.viewAction',
-  'plugins.actionRun',
+  ...PLUGIN_CLICK_METHODS,
   'plugins.refs',
   'plugins.mentionSearch',
   'plugins.linkCard',
@@ -6177,6 +6172,7 @@ export type HostEvent =
   | { type: 'market.publishedChanged' }
   // To the windows showing a session: its agent's open_settings, Settings at a row.
   | { type: 'settings.open'; section: CatalogSection; item: string | null; row: string }
+  | PluginUiEvent
   | { type: 'plugins.changed' } // an installed plugin changed; a page showing them reads again
   | { type: 'plugins.projectAddAsked'; ask: PluginProjectAddAsk }
   | { type: 'plugins.projectAddSettled'; requestId: string }

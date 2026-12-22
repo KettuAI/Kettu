@@ -2122,6 +2122,9 @@
     "viewKind": "its view {{id}} is a {{kind}}, which this Kettu doesn’t draw. It draws {{kinds}}.",
     "viewsNeedScript": "its view {{view}} has no script to give it data, so the package needs one.",
     "actionsNeedScript": "its action {{action}} has no script to run it, so the package needs one.",
+    "slotsNeedScript": "its entry {{entry}} has no script to answer it, so the package needs one.",
+    "slotView": "its entry {{entry}} in {{slot}} has to name one of the plugin’s views.",
+    "slotPageView": "its entry {{entry}} names the view {{view}}, which only shows on the plugin’s own page.",
     "linkHost": "its link pattern {{pattern}} is on {{host}}, which the plugin has no network permission for.",
     "channelsNeedScript": "its channel {{channel}} has no script to tell its notices to, so the package needs one.",
     "syncBackendNeedsScript": "its sync backend {{id}} has no script to store encrypted items, so the package needs one.",
@@ -2171,6 +2174,11 @@
       "toolsPermission": "The tools are left out: they need the permission tools, which the plugin doesn’t ask for.",
       "actionField": "The action {{action}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
       "actionIcon": "The action {{action}} names an icon this Kettu doesn’t have. It’s left out.",
+      "slot": "{{entry}} is left out: this Kettu has no place named {{slot}}.",
+      "slotField": "{{entry}} has a field that does nothing where it’s placed, {{field}}. It’s ignored.",
+      "slotWhen": "{{entry}} has a condition this Kettu doesn’t know, {{name}}. It’s ignored.",
+      "slotIcon": "{{entry}} names an icon this Kettu doesn’t have. It’s left out.",
+      "slotIconFile": "The icon {{path}} was left out: {{reason}}",
       "mentionsPermission": "The mention sources are left out: they need the permission prompt.attach, which the plugin doesn’t ask for.",
       "refField": "{{id}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
       "refIcon": "{{id}} names an icon this Kettu doesn’t have. It’s left out.",
@@ -2193,7 +2201,16 @@
       "tooLarge": "it’s too large",
       "command": "its command must be one program’s name, or a path in the package starting with ./",
       "url": "its URL must be an https address, or http on this computer",
-      "unknownFolder": "Kettu doesn’t know this folder"
+      "unknownFolder": "Kettu doesn’t know this folder",
+      "icon": {
+        "missing": "the package has no such file",
+        "tooLarge": "it’s larger than {{kb}} KB",
+        "notSvg": "it isn’t an SVG file Kettu can read",
+        "notShapes": "it holds {{what}}, and an icon may hold only plain shapes",
+        "noSize": "it has no viewBox with a width and a height",
+        "colours": "it has more than one color",
+        "empty": "it draws nothing"
+      }
     },
     "convert": {
       "refused": "This plugin can’t be converted: {{reason}}",

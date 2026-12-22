@@ -68,6 +68,8 @@ import {
 } from '@renderer/components/ui/resizable'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { PaneBody, PaneEmpty, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
+import { siteOf, useSlotActions } from '@renderer/features/slots/slot-actions'
+import { SlotButtons } from '@renderer/features/slots/slot-buttons'
 import { isShellResizing, observeShellResize } from '@renderer/features/shell/shell-resize'
 import { isInGlidingSidePanel } from '@renderer/features/shell/side-panel-glide'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -783,6 +785,13 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   }, [sessionId, showsPage, readOnly, state?.selected, state?.control.kind, selectedTab?.by])
 
   const url = state?.url ?? null
+  const site = url === null ? null : siteOf(url)
+  const pageActions = useSlotActions('browser.action', {
+    hostId,
+    facts: site === null ? null : { hosts: site },
+    subject: () => (url ? { kind: 'page', url, title: selectedTab?.title ?? '' } : null),
+    ...(persistedSessionId ? { sessionId: persistedSessionId } : {}),
+  })
   const annotating = state?.annotating === true
   const agentOwnsSelected = isAgentOwnedBrowserTab(state)
   const noticeBlocksAnnotate =
@@ -987,6 +996,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
               >
                 <PaneIcon icon={CodeSquareIcon} />
               </BrowserToggleButton>
+              <SlotButtons bar="browser" actions={pageActions} />
               <PanelButton
                 label={t('actions.openExternal')}
                 disabled={!url}

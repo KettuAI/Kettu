@@ -23,6 +23,13 @@ const MAX_ROLES = 24
 const ROLE_ID = /^[a-z][a-z0-9-]{0,39}$/
 const ROLE_ACCESS = ['ignore', 'ask', 'act']
 
+/** The events a user's click sends, and how long the click lets the script take the user somewhere. */
+const CLICK_EVENTS = ['slot.run', 'view.action', 'action.run']
+const CLICK_MS = 30_000
+const AFTER_ANSWER_MS = 5_000
+const TONES = ['neutral', 'info', 'success', 'warning', 'danger']
+const MAX_BADGE = 999_999
+
 /**
  * @param {unknown} value
  * @param {string[]} allowed
@@ -562,6 +569,15 @@ export function loadPluginFromSource(input, options = {}) {
   const statuses = []
   /** @type {number[]} */
   const quotaInvalidations = []
+  /** @type {any[]} */
+  const toasts = []
+  /** @type {any[]} */
+  const opened = []
+  /** @type {Map<string, number | true>} */
+  const badges = new Map()
+  /** The clicks being answered, or answered just now: when each stops counting. */
+  /** @type {Set<{ until: number }>} */
+  const clicks = new Set()
   let lastQuotaInvalidateAt = -Infinity
   const older = options.olderKettu === true
   /** What connections reported in place of the manifest's roles. @type {Map<string, any[]>} */
@@ -662,6 +678,34 @@ export function loadPluginFromSource(input, options = {}) {
       }
     }
     return { accepted: true, action: 'routed', deduplicated: false, botId: 'bot-1' }
+  }
+
+  /** Uses up the clicks that still count, if there is one. */
+  const takeClick = () => {
+    const clicked = [...clicks].some((click) => click.until > clock.now)
+    clicks.clear()
+    return clicked
+  }
+
+  /** @param {string} call */
+  const needClick = (call) => {
+    if (takeClick()) return
+    throw new Error(
+      `${call} works only as the answer to a user's click: call it from your listener of ` +
+        `${CLICK_EVENTS.slice(0, -1).join(', ')} or ${CLICK_EVENTS.at(-1)}, once for each click`,
+    )
+  }
+
+  /**
+   * @param {any} value
+   * @param {string} what
+   * @param {number} max
+   */
+  const needText = (value, what, max) => {
+    if (typeof value !== 'string' || value.trim() === '' || value.length > max) {
+      throw new Error(`${what} must be a text of 1 to ${max} characters`)
+    }
+    return value
   }
 
   /** @type {Record<string, (...args: any[]) => any>} */
@@ -1151,6 +1195,52 @@ export function loadPluginFromSource(input, options = {}) {
       projectAdditions.push(clean)
       return json((await options.projectsAdd?.(clean)) ?? { status: 'added', path: clean.path })
     },
+    'ui.toast': (text, tone) => {
+      const line = needText(text, 'text', 300).replace(/\s+/g, ' ').trim()
+      if (tone !== undefined && tone !== null && !TONES.includes(tone)) {
+        throw new Error(`tone must be one of ${TONES.join(', ')}`)
+      }
+      toasts.push({ text: line, tone: tone ?? 'neutral' })
+      return null
+    },
+    'ui.openView': (view, params) => {
+      const decl = (entry.views ?? []).find((/** @type {any} */ item) => item.id === view)
+      if (!decl || decl.page) {
+        throw new Error(`${view} is not a view this plugin declares outside its own page`)
+      }
+      const clicked = takeClick()
+      opened.push({ kind: 'view', view, params: params ?? {}, clicked })
+      return { opened: clicked }
+    },
+    'ui.setBadge': (id, value) => {
+      const page = (entry.slots ?? []).find((/** @type {any} */ item) => item.id === id)
+      if (page?.slot !== 'sidebar.page') {
+        throw new Error(`${id} is not an entry of this plugin's slots that shows a badge`)
+      }
+      const counts = Number.isInteger(value) && value >= 0 && value <= MAX_BADGE
+      if (value !== null && value !== true && !counts) {
+        throw new Error(
+          `The badge must be a whole number from 0 to ${MAX_BADGE}, true for a dot, or null for none`,
+        )
+      }
+      if (value === null || value === 0) badges.delete(id)
+      else badges.set(id, value)
+      return null
+    },
+    'ui.focusSession': (id) => {
+      needText(id, 'id', 200)
+      needClick('ui.focusSession')
+      const known = options.sessions?.some((session) => session.id === id) ?? true
+      if (!known) throw new Error(`There is no session ${id}`)
+      opened.push({ kind: 'session', id })
+      return null
+    },
+    'ui.openArtifact': (id) => {
+      needText(id, 'id', 200)
+      needClick('ui.openArtifact')
+      opened.push({ kind: 'artifact', id })
+      return null
+    },
   }
 
   const sandbox = vm.createContext({})
@@ -1260,6 +1350,10 @@ export function loadPluginFromSource(input, options = {}) {
     logs,
     statuses,
     quotaInvalidations,
+    /** What `ui.toast` showed, `ui.setBadge` left on each page, and the script opened. */
+    toasts,
+    badges,
+    opened,
     storage,
     clock,
     setSetting: (/** @type {string} */ key, /** @type {any} */ value) =>
@@ -1274,12 +1368,15 @@ export function loadPluginFromSource(input, options = {}) {
     async emit(/** @type {string} */ event, /** @type {any} */ payload) {
       const out = []
       const given = lendFiles(event, payload)
+      const click = { until: clock.now + CLICK_MS }
+      if (CLICK_EVENTS.includes(event)) clicks.add(click)
       try {
         for (const listener of [...(listeners.get(event) ?? [])]) {
           out.push(json(await listener(json(given.payload))))
         }
       } finally {
         for (const handle of given.handles) outbound.delete(handle)
+        click.until = Math.min(click.until, clock.now + AFTER_ANSWER_MS)
       }
       return out
     },

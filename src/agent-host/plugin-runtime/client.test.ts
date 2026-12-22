@@ -19,7 +19,8 @@ import { PLUGIN_PERMISSIONS } from '@shared/plugins'
 import { PLUGIN_SYNC_LIMITS, pluginSyncBackendId, syncBackendTrigger } from '@shared/plugin-sync'
 import type { PortChannel } from '@shared/port-channel'
 import { loadEngine, type Engine } from '../../plugin-host/engine'
-import { createPluginDomains } from '../host/plugin-domains'
+import { createPluginDomains, type PluginHostParts } from '../host/plugin-domains'
+import { PluginInterface } from '../host/plugin-interface'
 import { readPackage, readPackageFolder } from '../plugins/package'
 import { createPluginService, type PluginService } from '../../plugin-host/start'
 import type { PluginApiCall } from './call'
@@ -36,6 +37,7 @@ import {
 import { PluginSessionInfos } from './session-info'
 import { PluginStorage } from './storage'
 import { PluginSyncBackendDispatcher } from './sync-backend'
+import { PluginViews } from './views'
 import { PluginWebSockets } from './ws'
 import { tempFolder } from '../testing/temp'
 
@@ -868,7 +870,18 @@ describe('the sample plugin and the published types', () => {
       'requests.check',
       'network:hooks.example.com',
     ])
-    expect(pkg.contents.events).toEqual(['session.beforeSend', 'session.permissionRequested'])
+    expect(pkg.contents.events).toEqual([
+      'session.beforeSend',
+      'session.permissionRequested',
+      'session.needsUser',
+    ])
+    expect(pkg.contents.slots).toMatchObject([
+      { slot: 'sidebar.page', id: 'digest', view: 'states', icon: { viewBox: '0 0 24 24' } },
+      { slot: 'message.action', id: 'count-words', icon: 'chart' },
+      { slot: 'artifact.action', id: 'post-artifact' },
+      { slot: 'browser.action', id: 'post-page' },
+    ])
+    expect(pkg.contents.warnings).toEqual([])
     expect(pkg.contents.mentions).toMatchObject([{ id: 'states' }])
     expect(pkg.contents.links).toMatchObject([
       { id: 'state', patterns: ['https://hooks.example.com/digest/{state}'] },
@@ -970,6 +983,100 @@ describe('the sample plugin and the published types', () => {
         fields: [{ label: 'Count', value: '1', mono: true }],
       },
     ])
+  })
+
+  it('answers a click on its entry with only what was clicked, and may then take the user on', async () => {
+    const pkg = readPackage(await readPackageFolder(path.join(folder, 'sample')), '0.0.0')
+    const own = await readFile(path.join(folder, 'sample/sh.kettu/main.js'), 'utf8')
+    const source = `${own}
+      const told = []
+      exports.told = () => told
+      exports.jump = () => kettu.call('ui.focusSession', 's1').then(() => 'went', (e) => e.message)
+      kettu.on('slot.run', async (asked) => {
+        told.push(asked)
+        await kettu.call('ui.setBadge', 'digest', told.length)
+        if (asked.text === 'go') await kettu.call('ui.focusSession', 's1')
+      })`
+    const sent: { ports: readonly string[]; event: unknown }[] = []
+    const broadcast = vi.fn()
+    const session = { id: 's1', title: 'Plan', projectPath: '/work', status: 'ready' }
+    const parts = {
+      hub: {
+        isUserPort: (id: string) => id === 'window',
+        interactivePorts: () => ['window', 'phone'],
+        send: (ports: readonly string[], event: unknown) => sent.push({ ports, event }),
+        broadcast,
+      },
+      plugins: {
+        titleOf: () => 'Digest',
+        slots: () => pkg.contents.slots,
+        views: () => pkg.contents.views,
+        permissionsOf: () => [],
+      },
+      artifacts: { get: async () => null },
+      sessions: { pluginSessions: { get: (id: string) => (id === 's1' ? session : null) } },
+      settings: { locale: 'en' },
+      log: () => {},
+    } as unknown as PluginHostParts
+    const hold: { ui?: PluginInterface } = {}
+    const { deps } = apiDeps()
+    const domains = createPluginDomains(() => ({
+      ...parts,
+      userActions: hold.ui!.userActions,
+      badges: hold.ui!.badges,
+    }))
+    const { client, add } = setup(createPluginApi({ ...deps, domains: domains.calls }))
+    hold.ui = new PluginInterface(
+      () => parts,
+      new PluginViews({
+        client,
+        views: () => pkg.contents.views,
+        actions: () => [],
+        locale: () => 'en',
+        log: () => {},
+      }),
+    )
+    add('sample', source, ['slot:count-words', 'slot:post-page'], [])
+    const click = (text: string, port = 'window') =>
+      hold.ui!.run(
+        {
+          pluginId: 'sample',
+          entryId: 'count-words',
+          subject: { kind: 'text', text },
+          sessionId: 's1',
+        },
+        port,
+      )
+
+    expect(await click('three plain words')).toEqual({ ok: true, notice: '3 words' })
+    expect(await client.call('sample', 'told', [])).toEqual([
+      { slot: 'message.action', id: 'count-words', locale: 'en', text: 'three plain words' },
+    ])
+    expect(broadcast).toHaveBeenCalledWith({
+      type: 'plugins.badges',
+      badges: { sample: { digest: 1 } },
+    })
+    expect(sent).toEqual([])
+
+    await click('go')
+    expect(sent).toEqual([
+      {
+        ports: ['window'],
+        event: {
+          type: 'plugins.ui',
+          pluginId: 'sample',
+          title: 'Digest',
+          request: { kind: 'session', sessionId: 's1' },
+        },
+      },
+    ])
+    // That click is used up, and one a program sent never counts.
+    expect(await client.call('sample', 'jump', [])).toContain('answer to a user')
+    await click('one', 'program')
+    expect(await client.call('sample', 'jump', [])).toContain('answer to a user')
+    await click('one')
+    expect(await client.call('sample', 'jump', [])).toBe('went')
+    expect(sent).toHaveLength(2)
   })
 
   it('lists the calls and events the host answers, no more and no fewer', async () => {

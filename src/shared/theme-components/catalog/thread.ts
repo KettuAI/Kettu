@@ -58,6 +58,7 @@ export const THREAD_COMPONENTS = {
       fork: 'Forks the session from here',
       cost: 'Opens the tokens and the cost by model',
     },
+    parts: { plugins: 'The buttons plugins add to a reply; left out, they do not show' },
   },
   'thread.working': {
     about: 'The last line of the conversation while the agent works: for how long, and on what.',
