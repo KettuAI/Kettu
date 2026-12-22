@@ -7,6 +7,13 @@ export const Y_AXIS_LABEL_GAP = 8
 /** Horizontal gap between the "now" dashed line and its label. */
 export const NOW_LABEL_GAP = 5
 
+/** US dollars, "$" in every language: Chinese would write "US$", which says it twice. */
+export const USD_FORMAT = {
+  style: 'currency',
+  currency: 'USD',
+  currencyDisplay: 'narrowSymbol',
+} as const
+
 interface CostAxisFormatters {
   whole: Intl.NumberFormat
   cents: Intl.NumberFormat
@@ -20,23 +27,17 @@ function getCostAxisFormatters(locale: string): CostAxisFormatters {
   if (!cached) {
     cached = {
       whole: new Intl.NumberFormat(locale, {
-        style: 'currency',
-        currency: 'USD',
-        currencyDisplay: 'narrowSymbol',
+        ...USD_FORMAT,
         minimumFractionDigits: 0,
         maximumFractionDigits: 0,
       }),
       cents: new Intl.NumberFormat(locale, {
-        style: 'currency',
-        currency: 'USD',
-        currencyDisplay: 'narrowSymbol',
+        ...USD_FORMAT,
         minimumFractionDigits: 0,
         maximumFractionDigits: 2,
       }),
       subCent: new Intl.NumberFormat(locale, {
-        style: 'currency',
-        currency: 'USD',
-        currencyDisplay: 'narrowSymbol',
+        ...USD_FORMAT,
         minimumFractionDigits: 0,
         maximumFractionDigits: 4,
       }),

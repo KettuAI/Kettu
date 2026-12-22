@@ -15,10 +15,13 @@ import {
   LISTING_SCREENSHOTS,
   PUBLISH_VISIBILITIES,
   VERSION,
+  isSourcedFrom,
   nextPatch,
   reviewVersions,
   isSpentDraft,
   suggestHandle,
+  type GithubAccess,
+  type GithubSource,
   type ListingChange,
   type ListingTextWrite,
   type MarketAccount,
@@ -42,10 +45,13 @@ import {
   type PublishResult,
   type PublishVisibility,
   type PublishableKind,
+  type SourceDraft,
+  type SourceFollow,
   type VersionFinding,
 } from '@shared/market-publish'
 import { listingTextIssues } from '@shared/listing-locale'
 import type { PublishListingFacts } from '@shared/listing-manifest'
+import type { ListingOrigins } from '@shared/market-inspect'
 import type { Platform } from '@shared/platform'
 import type { PluginConverted } from '@shared/plugin-convert'
 import { WORKFLOW_FILE_BYTES } from '@shared/workflow'
@@ -58,6 +64,13 @@ import { pathKey } from '../paths'
 import { writeFileAtomic } from '../storage'
 import { parseWorkflow } from '../workflow/format'
 import { sameFlow } from '../workflow/graph'
+import {
+  applyGithubFields,
+  githubNotes,
+  splitEdits,
+  tagVersion,
+  type GithubItem,
+} from './github-fields'
 import { forAgent, problemOf, problemWith } from './localized-error'
 import type { PluginConverter } from './plugin-conversions'
 import {
@@ -98,6 +111,7 @@ const CHANGES_CHARS = 300
 // A new version's changed files are compared line by line up to these bounds.
 const COMPARE_FILES = 40
 const COMPARE_BYTES = 256 * 1024
+const ACCESS_MS = 10 * 60_000
 
 const PATH_FIELD = {
   type: 'string',
@@ -569,6 +583,9 @@ interface Plan {
   listing: MineListing | null
   version: string | null
   problems: MarketProblem[]
+  /** The repository the folder was staged from, and where it gave each field. */
+  github: GithubItem | null
+  origins: ListingOrigins | null
 }
 
 /**
@@ -582,6 +599,9 @@ function gateActionOf(ask: MarketAsk, requested: PublishVisibility | null): Gate
     ? 'marketplace.publish.public'
     : 'marketplace.publish'
 }
+
+const repositoryOf = ({ repository }: GithubItem): string =>
+  `${repository.owner}/${repository.repo}`
 
 function listingName(listing: Pick<MineListing, 'handle' | 'slug'>): string {
   return `@${listing.handle}/${listing.slug}`
@@ -604,6 +624,8 @@ function numbered(kind: PublishKind | null | undefined): boolean {
 export class MarketTools {
   /** The cards calls opened, by session. */
   private readonly jobs = new Map<string, CardJob[]>()
+  /** What the service said of a repository, by account and repository. */
+  private readonly access = new Map<string, { answer: GithubAccess; until: number }>()
 
   constructor(private readonly deps: MarketToolsDeps) {}
 
@@ -709,22 +731,34 @@ export class MarketTools {
     return Object.fromEntries(found.filter((entry): entry is [string, string] => entry[1] !== null))
   }
 
-  /** From a folder: the same check and what to confirm as a session's card, uploading nothing. */
-  async checkFolder(target: string, draftId: string | null): Promise<PublishPlan> {
+  /**
+   * From a folder: the same check and what to confirm as a session's card, uploading nothing.
+   * `github` is what the repository a staged folder came from says of it.
+   */
+  async checkFolder(
+    target: string,
+    draftId: string | null,
+    github: GithubItem | null = null,
+  ): Promise<PublishPlan> {
     this.signedIn()
     const draft = this.draftFor(draftId, target)
-    const plan = await this.plan(target, null, draftVersion(draft), true)
+    const plan = await this.plan(target, null, draftVersion(draft), true, github)
     const problems = [...plan.problems]
     if (plan.check.slug && !plan.mine && plan.mineError) {
       problems.push(problemOf(plan.mineError, plan.mineText ?? plan.mineError))
     }
+    const notes = github ? githubNotes(github, plan.version) : null
     const ask = await this.askOf(
       plan,
       draft?.manifest.visibility ?? null,
-      draft?.manifest.notes ?? null,
+      draft?.manifest.notes ?? notes?.notes ?? null,
     )
     return {
       ask,
+      ...(plan.origins
+        ? { origins: { ...plan.origins, ...(notes ? { notes: notes.origin } : {}) } }
+        : {}),
+      ...(github ? shownReadmes(plan.check, github) : {}),
       ...(plan.check.about ? { about: plan.check.about } : {}),
       ...(plan.check.listing ? { listing: publishListingFacts(plan.check) } : {}),
       problems,
@@ -744,11 +778,13 @@ export class MarketTools {
       listing?: PublishListingText | null
       /** True for temporary staged snapshots (GitHub / `.zip`) whose path must not be saved as an origin. */
       ephemeral?: boolean
+      /** What the repository a staged snapshot came from says of it. */
+      github?: GithubItem | null
     },
   ): Promise<PublishResult> {
     this.signedIn()
     const draft = this.draftFor(answer.draftId, target)
-    const plan = await this.plan(target, null, draftVersion(draft), true)
+    const plan = await this.plan(target, null, draftVersion(draft), true, answer.github ?? null)
     // The name and one line a first publish lists the item with, as the publisher left them.
     const text = plan.listing ? null : (answer.listing ?? null)
     const long =
@@ -845,11 +881,11 @@ export class MarketTools {
     return this.change(() => this.deps.call({ kind: 'set-publisher', handle }))
   }
 
-  private async change<T>(call: () => Promise<T>): Promise<T> {
+  private async change<T>(call: () => Promise<T>, changes = true): Promise<T> {
     this.signedIn()
     try {
       const result = await call()
-      this.deps.changed()
+      if (changes) this.deps.changed()
       return result
     } catch (error) {
       if (error instanceof MarketCallError) throw hostFailure(error.failure)
@@ -918,8 +954,10 @@ export class MarketTools {
     base: string | null,
     wanted: string | null,
     soft = false,
+    github: GithubItem | null = null,
   ): Promise<Plan> {
     const check = await checkFolder(target, this.deps.appVersion)
+    const origins = github ? applyGithubFields(check, github) : null
     const problems = [...check.problems]
     let mine: MarketMine | null = null
     let mineError: string | null = null
@@ -933,7 +971,17 @@ export class MarketTools {
         mineText = userText(error.failure)
       }
     }
-    const same = mine?.listings.find((listing) => listing.slug === check.slug) ?? null
+    // One folder of a repository is one listing, whatever the files name it by now.
+    const sourced = github
+      ? (mine?.listings.find((listing) =>
+          github.draft
+            ? listing.id === github.draft.listing
+            : github.folder !== null &&
+              isSourcedFrom(listing, repositoryOf(github), github.folder.path),
+        ) ?? null)
+      : null
+    if (sourced) check.slug = sourced.slug
+    const same = sourced ?? mine?.listings.find((listing) => listing.slug === check.slug) ?? null
     let listing: MineListing | null = null
     if (same && same.kind !== check.kind) {
       const key = same.kind === 'plugin' ? 'closedPlugin' : 'otherKind'
@@ -963,7 +1011,10 @@ export class MarketTools {
     const taken = listing?.versions.map((v) => v.version) ?? []
     if (soft && wanted !== null && taken.includes(wanted)) wanted = null
     let version: string | null = check.version
-    if (numbered(check.kind) || (check.kind === 'theme' && check.version === null)) {
+    // A release names the version of what has none of its own.
+    const released = numbered(check.kind) && github ? tagVersion(github.tag) : null
+    if (released !== null) version = released
+    else if (numbered(check.kind) || (check.kind === 'theme' && check.version === null)) {
       version = wanted ?? (listing ? nextPatch(taken) : '1.0.0')
     } else if (wanted !== null && check.version !== null && wanted !== check.version) {
       const passed = { version: check.version, wanted }
@@ -971,6 +1022,17 @@ export class MarketTools {
         problemWith(
           check.manifest ?? undefined,
           (say) => say('marketPublish.check.versionInManifest', passed),
+          'manifest',
+        ),
+      )
+    }
+    const tagged = github?.follow === 'release' ? tagVersion(github.tag) : null
+    if (tagged !== null && version !== null && tagged !== version) {
+      const passed = { version, tag: github!.tag! }
+      problems.push(
+        problemWith(
+          check.manifest ?? undefined,
+          (say) => say('marketPublish.check.versionNotRelease', passed),
           'manifest',
         ),
       )
@@ -1002,6 +1064,8 @@ export class MarketTools {
       listing,
       version,
       problems,
+      github,
+      origins,
     }
   }
 
@@ -1404,7 +1468,7 @@ export class MarketTools {
     text: PublishListingText | null = null,
   ): PublishManifest {
     const { check, listing } = plan
-    return {
+    const manifest: PublishManifest = {
       slug: check.slug!,
       name: check.name!,
       kind: check.kind!,
@@ -1421,6 +1485,7 @@ export class MarketTools {
       ...(text ? this.listingText(plan, text) : {}),
       ...from,
     }
+    return listing || !plan.github ? manifest : withReadmes(manifest, plan.check, plan.github)
   }
 
   /**
@@ -1469,14 +1534,16 @@ export class MarketTools {
     sessionId: string | null,
     ephemeral = false,
   ): Promise<PublishResult> {
-    const published = await this.deps.call({
-      kind: 'publish',
-      manifest,
-      files: plan.check.files.map((file) => ({
-        path: file.path,
-        data: file.data.toString('base64'),
-      })),
-    })
+    const published =
+      (await this.fromGithub(plan, manifest)) ??
+      (await this.deps.call({
+        kind: 'publish',
+        manifest,
+        files: plan.check.files.map((file) => ({
+          path: file.path,
+          data: file.data.toString('base64'),
+        })),
+      }))
     if (!ephemeral) {
       await this.deps.drafts.published(plan.check.path, {
         listingId: published.id,
@@ -1487,6 +1554,148 @@ export class MarketTools {
     }
     this.deps.changed()
     return published
+  }
+
+  /**
+   * Has the service read a repository's folder by itself, at the commit it was checked at, so that
+   * the listing follows it. Null when only the checked copy can be sent: it is not the folder as
+   * the repository has it, or the service cannot read GitHub.
+   */
+  private async fromGithub(plan: Plan, manifest: PublishManifest): Promise<PublishResult | null> {
+    const { github, check, listing } = plan
+    if (!github?.folder || !github.commit || github.folder.files !== check.files.length) return null
+    const given = withReadmes(
+      {
+        ...manifest,
+        name: check.name!,
+        description: check.description ?? '',
+        about: check.about ?? undefined,
+        ...firstListingText(check),
+      },
+      check,
+      github,
+    )
+    if (github.draft) {
+      const { listing: id, id: draft } = github.draft
+      return this.deps.call({ kind: 'publish-draft', id, draft, manifest: given })
+    }
+    const repository = repositoryOf(github)
+    if (this.accessOf(repository)?.state === 'unsupported') return null
+    const edits = listing ? { manifest: given, change: {}, texts: {} } : splitEdits(given, manifest)
+    const source: GithubSource = {
+      repository: github.tag
+        ? `https://github.com/${repository}/releases/tag/${encodeURIComponent(github.tag)}`
+        : repository,
+      ...(github.folder.path ? { folder: github.folder.path } : {}),
+      ref: github.commit,
+      ...(github.follow ? { follow: github.follow } : {}),
+      ...(github.branch ? { branch: github.branch } : {}),
+    }
+    let published: PublishResult
+    try {
+      published = await this.deps.call({
+        kind: 'publish-github',
+        manifest: edits.manifest,
+        source,
+      })
+    } catch (error) {
+      if (!(error instanceof MarketCallError)) throw error
+      const { status } = error.failure
+      if (status === 503 || status === 404) return null
+      throw error
+    }
+    // The version is out by now, so text that cannot be changed is said, not thrown.
+    const { held, holdReason, id } = published
+    try {
+      let now: MineListing = published
+      if (Object.keys(edits.change).length > 0) {
+        now = await this.deps.call({ kind: 'update', id, change: edits.change })
+      }
+      for (const [locale, text] of Object.entries(edits.texts)) {
+        now = await this.deps.call({ kind: 'text', id, locale, text })
+      }
+      return { ...now, ...(held ? { held } : {}), ...(holdReason ? { holdReason } : {}) }
+    } catch (error) {
+      if (!(error instanceof MarketCallError)) throw error
+      return { ...published, textError: userText(error.failure) }
+    }
+  }
+
+  private accessOf(repository: string): GithubAccess | null {
+    const kept = this.access.get(this.accessKey(repository))
+    return kept && kept.until > Date.now() ? kept.answer : null
+  }
+
+  private accessKey(repository: string): string {
+    return `${this.deps.account()?.email ?? ''}\n${repository.toLowerCase()}`
+  }
+
+  /**
+   * What stands between the account and publishing a repository. Each question counts against the
+   * publishes of the hour, so an answer nobody acts on is kept a while; `again` asks anew.
+   */
+  async githubAccess(repository: string, again = false): Promise<GithubAccess> {
+    this.signedIn()
+    const kept = again ? null : this.accessOf(repository)
+    if (kept) return kept
+    try {
+      const answer = await this.deps.call({ kind: 'github-access', repository })
+      if (answer.state === 'ok' || answer.state === 'unsupported') {
+        this.access.set(this.accessKey(repository), { answer, until: Date.now() + ACCESS_MS })
+      }
+      return answer
+    } catch (error) {
+      if (!(error instanceof MarketCallError)) throw error
+      const { code } = error.failure
+      if (code === 'signed_out' || code === 'unauthorized') throw hostFailure(error.failure)
+      return { state: 'unknown' }
+    }
+  }
+
+  async claimListing(id: string): Promise<MineListing> {
+    return this.change(() => this.deps.call({ kind: 'claim', id }))
+  }
+
+  async unpinField(id: string, field: string): Promise<MineListing> {
+    return this.change(() => this.deps.call({ kind: 'unpin', id, path: field }))
+  }
+
+  async dismissSourceDraft(id: string, draft: string): Promise<void> {
+    await this.change(() => this.deps.call({ kind: 'dismiss-draft', id, draft }))
+  }
+
+  /** Update from GitHub: a draft of the branch now, or null when the current version is of it. */
+  async createSourceDraft(id: string): Promise<SourceDraft | null> {
+    return this.change(async () => {
+      const [draft] = await this.deps.call({ kind: 'create-draft', id })
+      if (!draft) return null
+      const { listings } = await this.deps.call({ kind: 'mine' })
+      const listing = listings.find((each) => each.id === id)
+      const current = listing?.versions.find((each) => each.version === listing.current)
+      if (!draft.commit || current?.source?.commit !== draft.commit) return draft
+      await this.deps.call({ kind: 'dismiss-draft', id, draft: draft.id })
+      return null
+    })
+  }
+
+  /** A listing's waiting version, and the repository folder it is of. */
+  async sourceDraft(
+    id: string,
+    draftId: string,
+  ): Promise<{ repository: string; folder: string; follow: SourceFollow; draft: SourceDraft }> {
+    const mine = await this.change(() => this.deps.call({ kind: 'mine' }), false)
+    const listing = mine.listings.find((each) => each.id === id)
+    const draft = listing?.drafts?.find((each) => each.id === draftId)
+    const source = listing?.source
+    const repository = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)$/.exec(
+      source?.repository ?? '',
+    )?.[1]
+    if (!draft || !repository || !source?.follow) {
+      throw new HostError('not_found', t('marketPublish.failure.draftGone'))
+    }
+    // Nothing on this computer signs in to GitHub, so a private repository cannot be checked here.
+    if (source.private) throw new HostError('unavailable', t('marketPublish.failure.privateDraft'))
+    return { repository, folder: source.folder ?? '', follow: source.follow, draft }
   }
 
   /** Who asked, as the version history shows it. */
@@ -2199,7 +2408,15 @@ export function userText(failure: MarketFailure): string {
 
 /** A service's failure as the window gets it, with its code and problems. */
 export function hostFailure(failure: MarketFailure): HostError {
-  const data = { code: failure.code, problems: failure.problems ?? [] }
+  const { code, installUrl, role, listing, claim } = failure
+  const data = {
+    code,
+    problems: failure.problems ?? [],
+    ...(installUrl ? { installUrl } : {}),
+    ...(role ? { role } : {}),
+    ...(listing ? { listing } : {}),
+    ...(claim ? { claim } : {}),
+  }
   const message = userText(failure)
   switch (failure.code) {
     case 'signed_out':
@@ -2266,6 +2483,40 @@ function firstListingText(check: FolderCheck): Partial<PublishManifest> {
     ...(repository ? { repository } : {}),
     ...(facts && facts.screenshots.length > 0 ? { screenshots: facts.screenshots } : {}),
   }
+}
+
+/**
+ * A first publish's manifest with the repository's READMEs, whose links point at the commit; the
+ * package's own would show them broken. The original goes here only when the page had no room for
+ * it, since what the page shows is the publisher's.
+ */
+function withReadmes(
+  manifest: PublishManifest,
+  check: FolderCheck,
+  github: GithubItem,
+): PublishManifest {
+  const original = github.readmes['']
+  const locales = { ...manifest.locales }
+  for (const [language, { text }] of Object.entries(github.readmes)) {
+    if (language !== '' && language !== manifest.language) {
+      locales[language] = { ...locales[language], readme: text }
+    }
+  }
+  return {
+    ...manifest,
+    ...(original && !manifest.about && check.about === null ? { about: original.text } : {}),
+    ...(Object.keys(locales).length > 0 ? { locales } : {}),
+  }
+}
+
+/** The READMEs a first publish sends beside the one the publish page edits. */
+function shownReadmes(check: FolderCheck, github: GithubItem): Pick<PublishPlan, 'readmes'> {
+  const readmes = Object.fromEntries(
+    Object.entries(github.readmes)
+      .filter(([language]) => language !== '' || check.about === null)
+      .map(([language, { text }]) => [language, text]),
+  )
+  return Object.keys(readmes).length > 0 ? { readmes } : {}
 }
 
 /** A check's listing text as the publish page reads it. */

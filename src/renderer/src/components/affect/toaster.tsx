@@ -93,7 +93,7 @@ export type ToasterProps = {
   hotkey?: string | null;
   /** A 1px line along the bottom of a toast that runs down with its timer */
   hairline?: boolean;
-  /** Show a close button on hover and focus (always on touch screens) */
+  /** Show a close button at the end of each toast */
   closeButton?: boolean;
   /** Name of the region for screen readers */
   label?: string;
@@ -418,7 +418,7 @@ function ToastItem({
     >
       <div ref={swipeRef} className="ui-ts__swipe">
         <div className="ui-ts__card">
-          <div ref={contentRef} className="ui-ts__content" data-action={t.action ? "" : undefined}>
+          <div ref={contentRef} className="ui-ts__content">
             {icon && (
               <span className="ui-ts__icon" data-type={custom ? "custom" : t.type} onErrorCapture={() => setIconFailed(true)}>
                 {icon}
@@ -503,6 +503,11 @@ function ToastItem({
                 )}
               </div>
             )}
+            {closeButton && (
+              <button type="button" className="ui-ts__close" aria-label={closeLabel} onClick={() => dismiss(t.id)}>
+                <CloseGlyph />
+              </button>
+            )}
           </div>
           {hairline && timed && (
             <span
@@ -513,17 +518,15 @@ function ToastItem({
             />
           )}
         </div>
-        {closeButton && (
-          <button type="button" className="ui-ts__close" aria-label={closeLabel} onClick={() => dismiss(t.id)}>
-            <CloseGlyph />
-          </button>
-        )}
       </div>
     </li>
   );
 }
 
 /* ---------- The stack ---------- */
+
+// A dialog traps Tab, so the focus a toast took from one has to be given back
+const DIALOG = '[role="dialog"], [role="alertdialog"]';
 
 const POSITIONS: ToastPosition[] = ["top-left", "top-center", "top-right", "bottom-left", "bottom-center", "bottom-right"];
 const PEEK = 10; // px each toast behind peeks out
@@ -648,6 +651,24 @@ export function Toaster({
 
   const toastNodes = () => Array.from(sectionRef.current?.querySelectorAll<HTMLElement>("[data-toast-id]:not([data-removing])") ?? []);
 
+  const rememberFocus = () => {
+    const active = deepActiveElement();
+    if (!sectionRef.current?.contains(active)) returnFocus.current = active as HTMLElement | null;
+  };
+  /** Gives focus back to the dialog it came from; false when it came from elsewhere */
+  const backToDialog = () => {
+    const from = returnFocus.current;
+    if (!from?.isConnected || !from.closest(DIALOG)) return false;
+    from.focus({ preventScroll: true });
+    return true;
+  };
+
+  // A focused toast that closes would leave the focus on the page behind the dialog
+  useLayoutEffect(() => {
+    const active = deepActiveElement();
+    if (sectionRef.current?.contains(active) && active?.closest("[data-removing]")) backToDialog();
+  }, [all]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // The hotkey jumps to the newest toast; Esc or Tab out gives focus back
   useEffect(() => {
     if (!hotkey) return;
@@ -656,15 +677,21 @@ export function Toaster({
       const first = toastNodes().find((el) => !el.inert);
       if (!first) return;
       e.preventDefault();
-      const active = deepActiveElement();
-      if (!sectionRef.current?.contains(active)) returnFocus.current = active as HTMLElement | null;
+      rememberFocus();
       first.focus();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [hotkey]);
+  }, [hotkey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLElement>) => {
+    if (e.key === "Tab") {
+      const stops = toastNodes()
+        .filter((el) => !el.inert)
+        .flatMap((el) => [el, ...el.querySelectorAll<HTMLElement>("button")]);
+      if (e.target === (e.shiftKey ? stops[0] : stops[stops.length - 1]) && backToDialog()) e.preventDefault();
+      return;
+    }
     if (e.key !== "Escape" || !live.length) return;
     e.preventDefault();
     e.stopPropagation();
@@ -710,7 +737,10 @@ export function Toaster({
       onKeyDown={onKeyDown}
       onFocus={onFocus}
       onBlur={onBlur}
-      onPointerDownCapture={(e) => (pointerType.current = e.pointerType)}
+      onPointerDownCapture={(e) => {
+        pointerType.current = e.pointerType;
+        rememberFocus();
+      }}
       onPointerEnter={(e) =>
         e.pointerType === "mouse" && dispatchInteraction({ type: "hover", active: true, liveCount: live.length })
       }
@@ -828,8 +858,7 @@ export const css = /* css */ `
 .ui-ts__toast:focus-visible .ui-ts__card { outline: 2px solid var(--ui-ts-focus); outline-offset: 2px; }
 
 /* Content is measured; the card clips it while it grows or shrinks */
-.ui-ts__content { display: flex; align-items: flex-start; gap: 10px; padding: 14px; transition: opacity 260ms ease; }
-.ui-ts__content[data-action] { padding-right: 10px; }
+.ui-ts__content { display: flex; align-items: center; gap: 10px; padding: 14px 10px 14px 14px; transition: opacity 260ms ease; }
 /* Toasts behind the front one only show their edge */
 .ui-ts__toast[data-behind] .ui-ts__content,
 .ui-ts__toast[data-behind] .ui-ts__timer { opacity: 0; }
@@ -900,29 +929,24 @@ export const css = /* css */ `
 .ui-ts__action-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ui-ts__action:hover { background: var(--ui-ts-button-hover); }
 
-/* Close: a small round button on the corner, shown on hover and focus */
+/* Close: a quiet glyph that ends the row, after the action. Its hit area reaches the card's edge and
+   stops short of the action. */
 .ui-ts__close {
-  position: absolute;
-  top: -7px;
-  left: -7px;
-  z-index: 1;
+  position: relative;
   display: grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: var(--ui-ts-card);
-  box-shadow: 0 0 0 1px var(--ui-ts-line), 0 1px 3px rgba(0, 0, 0, 0.08);
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin: -3px 0 -3px -4px;
+  border-radius: 6px;
   color: var(--ui-ts-muted);
-  opacity: 0;
-  transform: scale(0.8);
-  transition: opacity 160ms ease, transform 200ms var(--ui-ts-ease), color 160ms ease;
+  transition: color 160ms ease, background-color 160ms ease;
 }
-.ui-ts__close::before { content: ""; position: absolute; inset: -6px; }
-.ui-ts__close:hover { color: var(--ui-ts-ink); }
-.ui-ts__toast:not([data-behind]):hover .ui-ts__close,
-.ui-ts__toast:not([data-behind]):focus-within .ui-ts__close { opacity: 1; transform: none; }
-.ui-ts__glyph { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.ui-ts__close::before { content: ""; position: absolute; inset: -8px -8px -8px -2px; }
+.ui-ts__close:hover, .ui-ts__close:focus-visible { background: var(--ui-ts-button-hover); color: var(--ui-ts-ink); }
+.ui-ts__toast[data-behind] .ui-ts__close { pointer-events: none; }
+.ui-ts__glyph { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
 
 /* The timer as a hairline – it stops whenever the timer does */
 .ui-ts__timer {
@@ -955,11 +979,9 @@ export const css = /* css */ `
   .ui-ts:not([data-inline])[data-y="bottom"] { bottom: max(12px, env(safe-area-inset-bottom)); }
   .ui-ts[data-y="top"] { top: 12px; }
 }
-/* Touch screens: a visible close button with a big hit area, a taller action button */
+/* Touch screens: a bigger close button and a taller action button */
 @media (hover: none) and (pointer: coarse) {
-  .ui-ts__toast:not([data-behind]) .ui-ts__close { opacity: 1; transform: none; }
-  .ui-ts__close { width: 24px; height: 24px; top: -8px; left: -8px; }
-  .ui-ts__close::before { inset: -8px; }
+  .ui-ts__close { width: 32px; height: 32px; margin: -7px -4px; }
   .ui-ts__action { height: 36px; margin: -8px -2px -8px 0; padding: 0 14px; border-radius: 10px; font-size: 13px; }
 }
 @media (prefers-reduced-motion: reduce) {

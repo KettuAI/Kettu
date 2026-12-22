@@ -60,6 +60,7 @@ async function setup(
     helloTimeoutMs?: number
     resumeMs?: number
     backgroundResumeMs?: number
+    disconnectHoldMs?: number
     ttlMs?: number
     now?: () => number
     admin?: RemoteServerOptions['admin']
@@ -248,6 +249,9 @@ async function setup(
     ...(options.helloTimeoutMs ? { helloTimeoutMs: options.helloTimeoutMs } : {}),
     ...(options.resumeMs ? { resumeMs: options.resumeMs } : {}),
     ...(options.backgroundResumeMs ? { backgroundResumeMs: options.backgroundResumeMs } : {}),
+    ...(options.disconnectHoldMs !== undefined
+      ? { disconnectHoldMs: options.disconnectHoldMs }
+      : {}),
     ...(options.now ? { now: options.now } : {}),
   })
   const connect = (
@@ -567,6 +571,57 @@ describe('a paired device', () => {
     expect(await again.closing).toEqual({ type: 'closing', reason: 'removed' })
     expect(t.server.refused).toBe(0)
     expect(t.agentPorts).toHaveLength(1)
+  })
+
+  it('is disconnected by the owner, turned away for a moment, and stays paired', async () => {
+    let now = Date.now()
+    const t = await setup({ now: () => now, disconnectHoldMs: 30_000 })
+    const device = await t.connect()
+    await device.first
+    const tabletKey = await generateKeyPair()
+    await t.devices.add({
+      publicKey: base64(tabletKey.publicKey),
+      name: 'Tablet',
+      kind: 'ios',
+      platform: 'ios',
+      model: 'iPad Air',
+    })
+    const tablet = await t.connect(tabletKey)
+    await tablet.first
+    const lane = await t.connect(t.phoneKey, { role: 'data' })
+    expect(await lane.first).toMatchObject({ type: 'welcome' })
+    expect(t.server.dataLaneCount(t.phone.id)).toBe(1)
+
+    const changes = t.changes()
+    const disconnecting = t.server.disconnectDevice(t.phone.id)
+    // Gone from the owner's view at once.
+    expect(t.server.online()).not.toContain(t.phone.id)
+    expect(t.server.sessionReports().map((report) => report.device)).not.toContain(t.phone.id)
+    expect(t.changes()).toBeGreaterThan(changes)
+    expect(await disconnecting).toBe(true)
+    expect(await device.closing).toEqual({ type: 'closing', reason: 'unavailable' })
+    expect(t.server.dataLaneCount(t.phone.id)).toBe(0)
+    await expect.poll(() => t.agentPorts[0]!.closed).toBe(true)
+    // The other device goes on, and the record stays.
+    expect(t.server.online()).toHaveLength(1)
+    expect(t.devices.get(t.phone.id)).not.toBeNull()
+
+    // An app that tries again at once opens neither a session nor a data lane.
+    const early = await t.connect()
+    expect(await early.first).toEqual({ type: 'closing', reason: 'unavailable' })
+    const earlyLane = await t.connect(t.phoneKey, { role: 'data' })
+    expect(await earlyLane.first).toEqual({ type: 'closing', reason: 'unavailable' })
+    expect(t.server.refused).toBe(0)
+
+    now += 30_000
+    const back = await t.connect()
+    expect(await back.first).toMatchObject({ type: 'welcome', device: { id: t.phone.id } })
+    expect(t.server.online()).toContain(t.phone.id)
+  })
+
+  it('disconnects no device that is not paired', async () => {
+    const t = await setup()
+    expect(await t.server.disconnectDevice('0123456789abcdef0123456789abcdef')).toBe(false)
   })
 
   it('hears why when the host stops', async () => {
@@ -915,6 +970,27 @@ describe('a device session moving to another path', () => {
     )
     expect(renames(relay.messages.slice(standingBy))).toEqual([])
     expect(t.server.online()).toEqual([t.phone.id])
+  })
+
+  it('loses the standby too when the owner disconnects the device', async () => {
+    const t = await setup()
+    const relay = await t.connect(undefined, { protocol })
+    const welcome = (await relay.first) as { resume: string }
+    const received = relay.received()
+    const direct = await open(
+      t,
+      { resume: { token: welcome.resume, received }, standby: 'keep' },
+      received,
+    )
+    const moved = (await direct.first) as { resume: string }
+    await expect.poll(() => relay.messages.map(typeOf)).toContain('standby')
+    expect(await t.server.disconnectDevice(t.phone.id)).toBe(true)
+    expect(await direct.closing).toEqual({ type: 'closing', reason: 'unavailable' })
+    expect(await relay.closing).toEqual({ type: 'closing', reason: 'unavailable' })
+    // Nor does the token of the session that ended bring it back.
+    const resumed = await open(t, { resume: { token: moved.resume, received: 0 } })
+    expect(await resumed.first).toEqual({ type: 'closing', reason: 'unavailable' })
+    expect(t.server.online()).toEqual([])
   })
 
   it('promotes the standby when the path it moved to fails, going on from what came', async () => {

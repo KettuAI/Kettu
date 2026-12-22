@@ -57,6 +57,7 @@ import { TurnStepsGroup } from './entries/turn-steps-group'
 import { resetTurnStepsExpanded } from './entries/turn-steps-model'
 import { FindInSession } from './find/find-in-session'
 import { JumpToLatest } from './jump-to-latest'
+import { ContinueTurnRow } from './continue-turn-row'
 import { LimitReachedNotice } from './limit-reached-notice'
 import { MessageOutline } from './outline/message-outline'
 import { RevealTarget } from './outline/reveal-target'
@@ -66,6 +67,7 @@ import { ReplyToSelection } from './reply-selection'
 import { SubSessionStart } from './subagent/sub-session-start'
 import {
   attachReturnAnchor,
+  attachScaleHold,
   distanceFromEnd,
   isLoadOlderAutoPaused,
   itemAtTop,
@@ -76,6 +78,7 @@ import {
   STICK_TO_BOTTOM_THRESHOLD,
   syncViewportScrollFollow,
   type ReadingPosition,
+  type ScaleHold,
   type ViewportScrollFollowState,
 } from './reading-position'
 import { playEntrance } from './thread-entrance'
@@ -600,6 +603,41 @@ function ReturnTo({
   return null
 }
 
+/** Keeps the end of the thread, or the line at its top, when the zoom or the text size changes. */
+function HoldOnScale({
+  holdRef,
+  viewport,
+  content,
+  following,
+  paused,
+}: {
+  holdRef: RefObject<ScaleHold | null>
+  viewport: RefObject<HTMLDivElement | null>
+  content: RefObject<HTMLDivElement | null>
+  following: () => boolean
+  paused: () => boolean
+}) {
+  const { scrollToEnd } = useMessageScroller()
+  useLayoutEffect(() => {
+    const view = viewport.current
+    const column = content.current
+    if (!view || !column) return
+    const attached = attachScaleHold({
+      viewport: view,
+      content: column,
+      following,
+      paused,
+      toEnd: () => scrollToEnd({ behavior: 'auto' }),
+    })
+    holdRef.current = attached
+    return () => {
+      attached.dispose()
+      holdRef.current = null
+    }
+  }, [holdRef, viewport, content, following, paused, scrollToEnd])
+  return null
+}
+
 /**
  * Whether text is selected in the thread. MessageScroller follows the end again once it is near
  * it, which would move the selection away while a reply streams, so a selection holds the thread.
@@ -766,6 +804,8 @@ export const Thread = memo(function Thread({
   working,
   commenting,
   locked = false,
+  continuable,
+  mustSwitch,
 }: {
   sessionId: string
   projectPath: string
@@ -776,6 +816,10 @@ export const Thread = memo(function Thread({
   commenting: boolean
   /** The enclosing page locks messaging (such as a paused Bot). */
   locked?: boolean
+  /** The session's composer is there to carry on a turn that stopped early. */
+  continuable: boolean
+  /** The session's agent is removed or turned off, so another one has to go on. */
+  mustSwitch: boolean
 }) {
   const { t } = useTranslation(['session', 'common'])
   const autoCollapseAfterTurn = useSettingsStore(
@@ -1873,7 +1917,19 @@ export const Thread = memo(function Thread({
     [stepOlderAtNonScrollableTop, scheduleScrollSync],
   )
 
+  const scaleHold = useRef<ScaleHold | null>(null)
+  const selectedRef = useRef(selected)
+  useLayoutEffect(() => {
+    selectedRef.current = selected
+  }, [selected])
+  // A selection holds the thread, so a reply that streams on may have left the view behind.
+  const isFollowing = useCallback(
+    () => followBottomRef.current && !detachedRef.current && !selectedRef.current,
+    [],
+  )
+  const isReturning = useCallback(() => returnToRef.current !== null, [])
   const onViewportScroll = useCallback(() => {
+    if (scaleHold.current?.scrolled()) return
     const anchor = pendingScrollAnchor.current
     if (anchor?.kind === 'item' && viewport.current) {
       const st = viewport.current.scrollTop
@@ -2060,6 +2116,7 @@ export const Thread = memo(function Thread({
                 )
               })}
               <SwarmThreadApprovals sessionId={sessionId} />
+              {continuable && <ContinueTurnRow sessionId={sessionId} mustSwitch={mustSwitch} />}
               <LimitReachedNotice sessionId={sessionId} agentName={agentName} locked={locked} />
               <BotLastSyncLine sessionId={sessionId} />
               <ReplyMarks
@@ -2097,6 +2154,13 @@ export const Thread = memo(function Thread({
           jumps={jumps}
         />
       </MessageScroller>
+      <HoldOnScale
+        holdRef={scaleHold}
+        viewport={viewport}
+        content={content}
+        following={isFollowing}
+        paused={isReturning}
+      />
       {returnTo && (returnShown || returnLost) && (
         <ReturnTo
           item={returnShown ? items[returnAt]!.key : null}

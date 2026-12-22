@@ -436,6 +436,12 @@ export interface HostBridgeTarget {
   } | null
 }
 
+/** Which computer a call goes to, without what runs there, so none has to be asked to name one. */
+export type HostBridgeRef = Pick<
+  HostBridgeTarget,
+  'hostId' | 'name' | 'platform' | 'online' | 'self'
+>
+
 /** A remote host's agent with its cached options, for cross-host list_agents and start_session. */
 export interface RemoteAgentCatalogEntry {
   id: AgentId
@@ -472,10 +478,24 @@ export interface RemoteRoleEntry {
   effort?: string
 }
 
+/** One window of an agent's plan as last read, without anything that names the account or plan. */
+export interface AgentLimitWindow {
+  window: string
+  /** Null when only the window's reset is known. */
+  remainingPercent: number | null
+  resetsAt: number | null
+  readAt: number | null
+}
+
+/** The cached windows of each agent that has any. */
+export type AgentLimitWindows = Partial<Record<AgentId, AgentLimitWindow[]>>
+
 /** A remote host's agents and roles, from `sessions.toolCatalog`. */
 export interface RemoteAgentCatalog {
   agents: RemoteAgentCatalogEntry[]
   roles: RemoteRoleEntry[]
+  /** Only when asked for; still absent then from a host too old to share them. */
+  limits?: AgentLimitWindows
 }
 
 /** A mode or option with its display name. */
@@ -503,6 +523,8 @@ export interface RemoteSessionInspect {
     effort: RemoteToolOption | null
   }
   held: boolean
+  /** Whether someone else's text set off the session's last turn; absent before 0.1.97. */
+  outside?: boolean
   /** Live pending user requests and active background work for this session and its descendants. */
   runningWork?: RunningWork[]
 }
@@ -743,8 +765,11 @@ export interface HostBridgeCreateSessionParams {
 
 /** A cross-host bridge call from the agent host to main or the daemon. */
 export type HostBridgeCall =
-  | { kind: 'list_targets' }
-  | { kind: 'list_agents'; hostId: string; agentId?: AgentId }
+  /** `hostsOnly` names the paired hosts at once, without asking each for what runs there. */
+  | { kind: 'list_targets'; hostsOnly?: true }
+  | { kind: 'list_agents'; hostId: string; agentId?: AgentId; limits?: true }
+  /** Answers with its `KettuRole[]`, or null from a host too old to list them. */
+  | { kind: 'list_roles'; hostId: string }
   | { kind: 'list_sessions'; hostId: string; projectPath?: string }
   | { kind: 'inspect_session'; hostId: string; sessionId: string }
   | { kind: 'record_step_paths'; hostId: string; sessionId: string }

@@ -1,7 +1,9 @@
 // Marketplace directory content: Discover home shelves, kind pages (Plugins, Skills, MCP servers,
 // Workflows, Themes), unified Search results, and Installed view inside the rail layout.
 
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { PartBoundary } from '@renderer/components/part-boundary'
+import type { SkillRepository } from '@shared/marketplace'
 import { ArrowLeft01Icon, ArrowRight01Icon, RefreshIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PublishableKind } from '@shared/market-publish'
@@ -56,18 +58,12 @@ import { MarketPageHead, MarketRailToggleButton } from './market-rail'
 import { useMarketplaceScopeInfo } from './multi-host'
 import { useNativePlugins, useNativePluginsStore } from './native-plugin-hooks'
 import { notifyMarketUpdateCheckCompleted } from './needs-inbox-store'
+import { InstalledView, YourListingsPage } from './lazy-views'
 import { MarketAway } from './parts'
 import { QuietNote, SkeletonSection } from './rows'
 import { useInstalledSearchMatches, type InstalledSearchMatches } from './search-installed-hooks'
 import { ThemesGalleryView } from './theme-gallery'
 import { retryWorkflows, useWorkflows } from './workflow-actions'
-
-const loadInstalledView = () => import('./installed')
-const loadYourListings = () => import('./your-listings')
-
-const InstalledView = lazy(() =>
-  loadInstalledView().then((module) => ({ default: module.InstalledView })),
-)
 
 const SEARCH_DELAY_MS = 260
 
@@ -207,8 +203,8 @@ export function Directory({
   // Prefetch secondary rail pages while idle to avoid skeleton flashes on first switch.
   useEffect(() => {
     const prefetch = () => {
-      void loadInstalledView()
-      void loadYourListings()
+      void InstalledView.preload().catch(() => {})
+      void YourListingsPage.preload().catch(() => {})
     }
     if (typeof window.requestIdleCallback === 'function') {
       const id = window.requestIdleCallback(prefetch, { timeout: 600 })
@@ -358,7 +354,7 @@ export function Directory({
     <div className="ui-as-integrations k-mkt mx">
       <MarketAway>
         {isInstalledView ? (
-          <Suspense fallback={<SkeletonSection />}>
+          <PartBoundary fallback={<SkeletonSection />}>
             <InstalledView
               query=""
               subtab={subtab}
@@ -369,7 +365,7 @@ export function Directory({
               checkUpdatesDisabled={chosenOffline}
               onCheckAllUpdates={handleCheckAllUpdates}
             />
-          </Suspense>
+          </PartBoundary>
         ) : (
           <DiscoverBody
             kind={isSearching ? 'all' : discoverKind}
@@ -678,6 +674,29 @@ function DiscoverNotes({
         {t('notes.skills', { error: skillsError ?? src.skills?.error })}
       </QuietNote>,
     )
+  }
+  if (showSkills) {
+    // One note for each reason, since a network's trouble or GitHub's limit fails many at once.
+    const failed = new Map<string, SkillRepository[]>()
+    for (const r of src.skills?.repositories ?? []) {
+      if (r.error !== null) failed.set(r.error, [...(failed.get(r.error) ?? []), r])
+    }
+    for (const [error, repositories] of failed) {
+      const [first] = repositories
+      const retry = async () => {
+        await Promise.all(repositories.map((r) => store().loadSkillRepository(r.id, true)))
+      }
+      notes.push(
+        <QuietNote key={`skills:${error}`} action={<Retry onRetry={retry} />}>
+          {repositories.length > 1
+            ? t('notes.skillRepositories', { count: repositories.length, error })
+            : t(first!.read ? 'notes.skillRepositoryStale' : 'notes.skillRepository', {
+                repository: first!.id,
+                error,
+              })}
+        </QuietNote>,
+      )
+    }
   }
   if (showMcp && (catalogError || src.catalog?.error)) {
     const fetchedAt = src.catalog?.fetchedAt ?? null

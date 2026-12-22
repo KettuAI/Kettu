@@ -662,7 +662,8 @@ export function toHost(method: string, params: unknown, depth: number): unknown 
           (method === 'sessions.create' ||
             method === 'tasks.start' ||
             method === 'workflows.answerSuggestion' ||
-            method === 'projects.setWorktreeSettings'))) &&
+            method === 'projects.setWorktreeSettings' ||
+            method === 'projects.updateWorktreeSettings'))) &&
       Array.isArray(value)
     ) {
       copy[key] = value.map((item) => (typeof item === 'string' ? hostPath(item) : item))
@@ -776,7 +777,9 @@ export function fromHost(
   if (method === 'sessions.search') learnSearchHits(hostId, result)
   if (method.startsWith('routines.')) qualifyRoutines(hostId, result)
   if (method === 'worktrees.addRepository') qualifyWorktree(hostId, result)
-  if (method === 'projects.worktreeSettings') qualifyWorktreeSettings(hostId, result)
+  if (method === 'projects.worktreeSettings' || method === 'projects.updateWorktreeSettings') {
+    qualifyWorktreeSettings(hostId, result)
+  }
   if (method === 'artifacts.list') qualifyArtifacts(hostId, result)
   if (method === 'artifacts.hidden' && Array.isArray(result)) {
     for (const id of result) {

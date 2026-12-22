@@ -10,6 +10,7 @@ import {
   type ThreadEntry,
   type ThreadState,
 } from '@shared/thread'
+import { ANTIGRAVITY } from '../agents/antigravity'
 import { promptBlocks } from '../connection'
 import {
   addTokenTotals,
@@ -31,9 +32,11 @@ import {
   mapModelUsage,
   mapPermissionOptions,
   mapPermissionToolCall,
+  mapCommands,
   mapSessionUpdate,
   mapTokenTotals,
 } from './mapper'
+import { mapV2Commands } from './v2/mapper'
 import {
   allowedLimit,
   coverWithExtraUsage,
@@ -1200,6 +1203,30 @@ describe('session-level updates', () => {
       { name: 'send-lark-review', description: 'Review', inputHint: '<pr>' },
       { name: 'send-lark-synchronous', description: 'Synchronous' },
     ])
+  })
+
+  it('marks the commands the agent stacks, but no skill or control command', () => {
+    const commands = [
+      { name: 'plan', description: 'Plan' },
+      { name: 'grill-me', description: 'Interview' },
+      { name: 'learn', description: 'A skill of the same name' },
+      { name: 'compact', description: 'Compact' },
+    ]
+    const names = ANTIGRAVITY.stackableCommands
+    expect(mapCommands(commands, new Set(['learn']), names)).toEqual([
+      { name: 'plan', description: 'Plan', stackable: true },
+      { name: 'grill-me', description: 'Interview', stackable: true },
+      { name: 'learn', description: 'A skill of the same name', kind: 'skill' },
+      { name: 'compact', description: 'Compact' },
+    ])
+    const typed = commands.map((command) => ({ ...command, type: 'command' as const }))
+    expect(mapV2Commands(typed, undefined, names).map((c) => c.stackable ?? false)).toEqual([
+      true,
+      true,
+      true,
+      false,
+    ])
+    expect(mapCommands(commands).some((command) => command.stackable)).toBe(false)
   })
 
   it('tags plugin and metadata-declared skills without misclassifying built-in commands (#7234)', () => {

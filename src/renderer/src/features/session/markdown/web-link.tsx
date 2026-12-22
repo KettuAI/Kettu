@@ -42,6 +42,7 @@ import {
 import { useNoHover } from '@renderer/hooks/use-no-hover'
 import { formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
+import { useSiteDomains, withSiteDomains } from '@renderer/lib/site-domain'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
   iconFor,
@@ -386,6 +387,8 @@ function OuterWebLink({
     link,
     webLinkPreviews && !reference && !pluginMatched && !isLocalLink(url),
   )
+  // Drawn again once the list of domains is here, which the remembered sites are told by.
+  useSiteDomains()
   const primary = defaultDestination(url, thread, context)
   const browserName = browser.name ?? t('link.yourBrowser')
 
@@ -398,8 +401,9 @@ function OuterWebLink({
   // Known once opened from Kettu in either place, as the dialog's "First visit" reads it.
   const known = () => iconFor(useSiteIconsStore.getState().sites, url) !== undefined
   const openTo = (destination: LinkDestination) =>
-    run(planLinkOpenIn(url, prefs(), context, known(), destination))
-  const openFromClick = (other: boolean) => run(planLinkOpen(url, prefs(), context, known(), other))
+    withSiteDomains(() => run(planLinkOpenIn(url, prefs(), context, known(), destination)))
+  const openFromClick = (other: boolean) =>
+    withSiteDomains(() => run(planLinkOpen(url, prefs(), context, known(), other)))
   const copy = (text: string) => void navigator.clipboard.writeText(text)
 
   // Mod+Enter in the menu takes the other place, as a Mod-click does.

@@ -12,14 +12,18 @@ import {
   Tick02Icon,
   WebhookIcon,
 } from '@hugeicons/core-free-icons'
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import {
   BOT_WEBHOOK_AUTH_HEADER_CHARS,
   BOT_WEBHOOK_AUTH_MODES,
   BOT_WEBHOOK_DELIVERIES_KEPT,
   BOT_WEBHOOK_HTTP_STATUS,
+  BOT_WEBHOOK_IDLE_MINUTES,
   BOT_WEBHOOK_INSTRUCTION_CHARS,
   BOT_WEBHOOK_NAME_CHARS,
+  BOT_WEBHOOK_SESSIONS_MAX,
+  BOT_WEBHOOK_SESSION_KEY_CHARS,
   BOT_WEBHOOK_URL_CHARS,
   botAccessOfLevel,
   botGrantHold,
@@ -83,6 +87,8 @@ import { openSession, openSettingsRow } from '@renderer/stores/view'
 import { Fact, PlainRow, Section } from './channel-entries'
 import { grantedProjects, projectKey } from './channel-view'
 import { PlaceMark } from './grant-rows'
+import { hostKeepsWebhookSessions } from '@shared/project-menu'
+import { useProjectHostVersion } from '@renderer/features/sidebar/project-menu-model'
 
 /** A secret just made, with the address and verification mode it belongs to. */
 export interface MadeSecret {
@@ -280,6 +286,13 @@ function ProjectSelect({
   )
 }
 
+function idleLabel(t: TFunction<'bots'>, minutes: number): string {
+  if (minutes === 0) return t('manage.webhookSessionIdleNever')
+  if (minutes < 60) return t('manage.webhookSessionIdleMinutes', { count: minutes })
+  if (minutes < 24 * 60) return t('manage.webhookSessionIdleHours', { count: minutes / 60 })
+  return t('manage.webhookSessionIdleDays', { count: minutes / (24 * 60) })
+}
+
 function AuthModeSelect({
   value,
   fullWidth,
@@ -326,6 +339,8 @@ export function WebhookPage({
   const removeWebhook = useBotsStore((s) => s.removeWebhook)
   const hook = (bot.webhooks ?? []).find((item) => item.id === hookId)
   const deliveries = (bot.webhookDeliveries ?? []).filter((item) => item.webhookId === hookId)
+  const home = useBotsStore((s) => s.homes[bot.id] ?? null)
+  const keepsSessions = hostKeepsWebhookSessions(useProjectHostVersion(home))
   const callTime = useCallTime()
   const [name, setName] = useState(hook?.name ?? '')
   const [instruction, setInstruction] = useState(hook?.instruction ?? '')
@@ -583,6 +598,45 @@ export function WebhookPage({
             <Fact>{t('manage.webhookMergeBy')}</Fact>
           </PlainRow>
         </Section>
+
+        {keepsSessions && (
+          <Section
+            label={t('manage.webhookSessionsTitle')}
+            foot={t('manage.webhookSessionsFoot', {
+              chars: BOT_WEBHOOK_SESSION_KEY_CHARS,
+              count: BOT_WEBHOOK_SESSIONS_MAX,
+            })}
+          >
+            <PlainRow name={t('manage.webhookSessionKey')} line={t('manage.webhookSessionKeyHint')}>
+              <Fact>
+                <span className="kbh-mono">sessionKey</span>
+              </Fact>
+            </PlainRow>
+            <PlainRow
+              name={t('manage.webhookSessionReset')}
+              line={t('manage.webhookSessionResetHint')}
+            >
+              <Fact>
+                <span className="kbh-mono">sessionReset</span>
+              </Fact>
+            </PlainRow>
+            <PlainRow
+              name={t('manage.webhookSessionIdle')}
+              line={t('manage.webhookSessionIdleHint')}
+            >
+              <SettingSelect
+                label={t('manage.webhookSessionIdle')}
+                value={String(hook.sessionIdleMinutes ?? 0)}
+                className="kbm-select"
+                options={[0, ...BOT_WEBHOOK_IDLE_MINUTES].map((minutes) => ({
+                  value: String(minutes),
+                  label: idleLabel(t, minutes),
+                }))}
+                onChange={(value) => void save({ sessionIdleMinutes: Number(value) || null })}
+              />
+            </PlainRow>
+          </Section>
+        )}
 
         <Section
           label={t('manage.webhookDoneTitle')}

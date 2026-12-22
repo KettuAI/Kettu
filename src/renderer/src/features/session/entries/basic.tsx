@@ -227,6 +227,7 @@ export const UserEntry = memo(function UserEntry({
         at={entry.at}
         device={entry.device}
         steered={entry.steered}
+        notice={runNotice !== null || genuiNotice !== null}
         end={end}
       />
     </div>
@@ -317,6 +318,7 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
                 markdown={entry.markdown}
                 streaming={entry.streaming}
                 textLineage={entryTextLineage(entry)}
+                bareJson
               />
             </ReplyContext>
           </EntryIdContext>
@@ -490,6 +492,15 @@ export const NoticeEntry = memo(function NoticeEntry({
         workflow={entry.workflow}
         className={animation}
       />
+    )
+  }
+  if (entry.restarted) {
+    return (
+      <Marker variant="separator" className={cn('text-xs', animation)}>
+        <MarkerContent>
+          {[entry.title, entry.description].filter(Boolean).join(' \u00b7 ')}
+        </MarkerContent>
+      </Marker>
     )
   }
   if (entry.configWarning) {

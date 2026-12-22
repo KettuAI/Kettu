@@ -7,6 +7,8 @@ import globals from 'globals'
 import tseslint from 'typescript-eslint'
 import kettu from './tools/lint/eslint-plugin.mjs'
 
+const LAZY_MESSAGE =
+  'Use lazyPart from @renderer/components/lazy-part: React keeps the fallback of its own lazy for 300 ms.'
 const SDK_MESSAGE = 'Load the SDK with loadClaudeSdk from src/agent-host/claude/sdk.ts.'
 const SDK_PATHS = [{ name: '@anthropic-ai/claude-agent-sdk', message: SDK_MESSAGE }]
 const SDK_PATTERNS = [{ group: ['@anthropic-ai/claude-agent-sdk/*'], message: SDK_MESSAGE }]
@@ -102,6 +104,15 @@ export default defineConfig([
             { name: 'react-i18next', importNames: ['Trans'], message: TRANS_MESSAGE },
           ],
           patterns: SDK_PATTERNS,
+        },
+      ],
+      // By syntax, since a restricted import name would also refuse `import * as React`.
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            "ImportDeclaration[source.value='react'] > ImportSpecifier[imported.name='lazy']",
+          message: LAZY_MESSAGE,
         },
       ],
     },

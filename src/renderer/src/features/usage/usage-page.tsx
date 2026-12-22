@@ -2,9 +2,7 @@
 // quota, a sticky view-specific toolbar, and the active view below.
 
 import {
-  lazy,
   memo,
-  Suspense,
   useEffect,
   useId,
   useLayoutEffect,
@@ -35,6 +33,8 @@ import {
   RefreshIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import type { AgentId } from '@shared/thread'
 import type { UsageScope, UsageSource } from '@shared/usage'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
@@ -97,6 +97,8 @@ import {
 import { returnedTo, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
 import { Activity } from './activity'
+import { useBarReading } from './bar-reading'
+import { Bars } from './bars'
 import { BreakdownCard } from './breakdown'
 import type { UsageExportFormat } from './export'
 import { FigureCards, type HourTotals } from './figures'
@@ -128,7 +130,7 @@ import {
 import { QuotaSummaryTile, QuotaToolbar, QuotaView } from './plan-limits'
 import { usePlanQuota, type PlanQuotaState } from './use-plan-quota'
 import { usageAgentName } from './series'
-import { useRangeText } from './text'
+import { dayText, useRangeText } from './text'
 import { TimeOfDay } from './time-of-day'
 import { TrendCard } from './trend'
 import './usage.css'
@@ -144,18 +146,11 @@ const NO_TOTALS: DayTotal[] = []
 const LOADING_AFTER_MS = 200
 
 // Lazy-load the custom date picker to avoid bloating initial Usage page evaluation.
-let dateRangePickerPromise: Promise<{
-  default: typeof import('@renderer/components/affect/date-range-picker').DateRangePicker
-}> | null = null
-
-function loadDateRangePicker() {
-  dateRangePickerPromise ??= import('@renderer/components/affect/date-range-picker').then((m) => ({
+const LazyDateRangePicker = lazyPart(() =>
+  import('@renderer/components/affect/date-range-picker').then((m) => ({
     default: m.DateRangePicker,
-  }))
-  return dateRangePickerPromise
-}
-
-const LazyDateRangePicker = lazy(loadDateRangePicker)
+  })),
+)
 
 function OverlayGeometryNotifier({ active }: { active: boolean }) {
   useLayoutEffect(() => {
@@ -543,7 +538,12 @@ function splitCompactCount(value: string): { num: string; unit: string | null } 
   return { num: match[1]!, unit: match[2]! }
 }
 
-/** Usage summary tile: today's tokens, last-30-days total and est. cost, and a 30-day sparkline. */
+const NO_TILE_DAYS: readonly number[] = Array.from({ length: TILE_SPARK_DAYS }, () => 0)
+
+/**
+ * Usage summary tile: today's tokens, last-30-days total and est. cost, and a 30-day sparkline. The
+ * day under the pointer takes the place of today and of the total.
+ */
 function UsageSummaryTile({
   tile,
   loading,
@@ -565,6 +565,8 @@ function UsageSummaryTile({
 }) {
   const { t } = useTranslation('usage')
   const tokenUnit = useTokenUnit()
+  const reading = useBarReading(TILE_SPARK_DAYS)
+  const read = tile && reading.at !== null ? tile.days[reading.at] : undefined
 
   let num: ReactNode
   let foot: ReactNode
@@ -574,7 +576,12 @@ function UsageSummaryTile({
     num = <span aria-hidden className="k-u-tile__sknum" />
     foot = <span aria-hidden className="k-u-tile__skfoot" />
     viz = (
-      <span aria-hidden className="k-u-spark" data-skeleton="">
+      <span
+        aria-hidden
+        className="k-u-spark"
+        data-skeleton=""
+        style={{ '--n': TILE_SPARK_DAYS, '--gap': '2px' } as CSSProperties}
+      >
         {Array.from({ length: TILE_SPARK_DAYS }, (_, i) => (
           <i key={i} style={{ height: `${24 + ((i * 19) % 52)}%` }} />
         ))}
@@ -584,9 +591,7 @@ function UsageSummaryTile({
     const todayCount = tile?.todayTokens ?? 0
     const last30Tokens = tile?.last30Tokens ?? 0
     const last30Cost = tile?.last30Cost ?? null
-    const bars = tile?.bars ?? Array.from<number>({ length: TILE_SPARK_DAYS }).fill(0)
-    const max = Math.max(0, ...bars)
-    const { num: digits, unit } = splitCompactCount(tokens(todayCount, tokenUnit))
+    const { num: digits, unit } = splitCompactCount(tokens(read?.tokens ?? todayCount, tokenUnit))
 
     num = (
       <>
@@ -594,10 +599,26 @@ function UsageSummaryTile({
           {digits}
           {unit && <small>{unit}</small>}
         </span>
-        <em>{t('tabs.todayTokens')}</em>
+        <em>{read && read.day !== tile?.today ? dayText(read.day) : t('tabs.todayTokens')}</em>
       </>
     )
-    if (last30Tokens === 0) {
+    if (read) {
+      foot =
+        read.tokens === 0 ? (
+          t('figures.none')
+        ) : (
+          <Trans
+            t={t}
+            i18nKey={read.cost ? 'tabs.dayCost' : 'tabs.day'}
+            values={{
+              count: read.requests,
+              requests: tokens(read.requests, tokenUnit),
+              cost: usd(read.cost ?? 0),
+            }}
+            components={{ b: <b /> }}
+          />
+        )
+    } else if (last30Tokens === 0) {
       foot = t('tabs.noRecentUsage')
     } else if (last30Cost !== null && last30Cost > 0) {
       foot = (
@@ -619,18 +640,7 @@ function UsageSummaryTile({
       )
     }
     viz = (
-      <span aria-hidden className="k-u-spark">
-        {bars.map((val, i) => {
-          const pct = max > 0 ? Math.max(6, (val / max) * 100) : 6
-          return (
-            <i
-              key={i}
-              style={{ height: `${pct.toFixed(1)}%` }}
-              data-today={i === bars.length - 1 ? '' : undefined}
-            />
-          )
-        })}
-      </span>
+      <Bars values={tile ? tile.days.map((day) => day.tokens) : NO_TILE_DAYS} reading={reading} />
     )
   }
 
@@ -651,16 +661,16 @@ function UsageSummaryTile({
         <span className="k-u-tile__head">
           <Icon icon={ChartLineData01Icon} size={15} />
           <b>{t('tabs.usage')}</b>
+          {!selected && (
+            <span className="k-u-tile__go">
+              <Icon icon={ArrowRight01Icon} size={14} />
+            </span>
+          )}
         </span>
         <span className="k-u-tile__num k-num">{num}</span>
         <span className="k-u-tile__foot">{foot}</span>
       </span>
       <span className="k-u-tile__viz">{viz}</span>
-      {!selected && (
-        <span aria-hidden className="k-u-tile__go">
-          <Icon icon={ArrowRight01Icon} size={14} />
-        </span>
-      )}
     </button>
   )
 }
@@ -1157,9 +1167,9 @@ function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<
     <CalendarStubButton
       label={t('picker.label')}
       expanded={calendarOpen}
-      onPrefetch={() => void loadDateRangePicker()}
+      onPrefetch={() => void LazyDateRangePicker.preload().catch(() => {})}
       onOpen={() => {
-        void loadDateRangePicker()
+        void LazyDateRangePicker.preload().catch(() => {})
         setPickerActivated(true)
         setCalendarOpen(true)
       }}
@@ -1184,7 +1194,7 @@ function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<
         }))}
       />
       {mountPicker ? (
-        <Suspense fallback={calendarFallback}>
+        <PartBoundary fallback={calendarFallback}>
           <LazyDateRangePicker
             className={custom ? 'k-u__cal k-u__cal--custom' : 'k-u__cal'}
             align="start"
@@ -1221,7 +1231,7 @@ function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<
             }
           />
           <OverlayGeometryNotifier active={calendarOpen} />
-        </Suspense>
+        </PartBoundary>
       ) : (
         calendarFallback
       )}

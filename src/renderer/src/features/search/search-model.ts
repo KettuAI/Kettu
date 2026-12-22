@@ -30,6 +30,7 @@ export type SearchKind = GlobalSearchKind
 
 export type SearchAction =
   | 'newSession'
+  | 'restartSession'
   | 'newBot'
   | 'newWorkflow'
   | 'manageRoles'
@@ -49,6 +50,7 @@ export type SearchAction =
 
 export const SEARCH_ACTIONS: readonly SearchAction[] = [
   'newSession',
+  'restartSession',
   'newBot',
   'newWorkflow',
   'manageRoles',
@@ -159,7 +161,13 @@ export type SearchEntry = EntryBase &
           plugin: SearchPlugin
         }
       }
-    | { kind: 'action'; action: SearchAction; shortcut: string | null }
+    | {
+        kind: 'action'
+        action: SearchAction
+        shortcut: string | null
+        /** What it does, for an action on what the window shows. */
+        run?: () => void
+      }
     | {
         /** An action a plugin declares, which its script runs on the host that has it. */
         kind: 'pluginAction'

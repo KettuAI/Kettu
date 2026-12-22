@@ -1,10 +1,11 @@
-import { lazy, Suspense } from 'react'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import type { DiffHunk } from '@shared/thread'
 import { cn } from '@renderer/lib/utils'
 import { loadedMarkdown, loadMarkdown } from './preload'
 
-const MarkdownImpl = lazy(loadMarkdown)
-const DiffImpl = lazy(() => import('./diff-impl'))
+const MarkdownImpl = lazyPart(loadMarkdown)
+const DiffImpl = lazyPart(() => import('./diff-impl'))
 
 export interface MarkdownProps {
   markdown: string
@@ -16,6 +17,8 @@ export interface MarkdownProps {
   remarkPlugins?: import('streamdown').StreamdownProps['remarkPlugins']
   /** Whether single newlines render as hard breaks; defaults to true for session prose. */
   hardBreaks?: boolean
+  /** Shows a finished text that is nothing but multi-line JSON as a `json` code block. */
+  bareJson?: boolean
   /** Mounts long settled multi-chunk content progressively across frames (`'paused'` holds while hidden). */
   progressive?: boolean | 'paused'
 }
@@ -27,7 +30,7 @@ export function Markdown(props: MarkdownProps) {
   // eslint-disable-next-line react-hooks/static-components
   if (Loaded) return <Loaded {...props} />
   return (
-    <Suspense
+    <PartBoundary
       fallback={
         <div
           className={cn(
@@ -41,7 +44,7 @@ export function Markdown(props: MarkdownProps) {
       }
     >
       <MarkdownImpl {...props} />
-    </Suspense>
+    </PartBoundary>
   )
 }
 
@@ -79,8 +82,8 @@ export interface DiffProps {
  */
 export function Diff(props: DiffProps) {
   return (
-    <Suspense fallback={<div className="h-16" />}>
+    <PartBoundary fallback={<div className="h-16" />}>
       <DiffImpl {...props} />
-    </Suspense>
+    </PartBoundary>
   )
 }

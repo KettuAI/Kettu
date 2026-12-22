@@ -240,9 +240,21 @@
         "answered": "This request was already answered",
         "notRelayable": "This request can only be answered in Kettu"
       }
+    },
+    "restart": {
+      "unsupported": "{{agent}} cannot close a session and resume it, so it cannot be restarted",
+      "subagent": "A subagent restarts with the session that started it",
+      "stillExiting": "{{agent}}'s old process has not exited yet. Try again in a moment."
     }
   },
   "notice": {
+    "worktreeKept": {
+      "title": "Worktree kept",
+      "uncommitted": "{{path}} has uncommitted changes, so Kettu did not clean it up.",
+      "unpushed": "{{path}} has commits that are neither pushed nor merged, so Kettu did not clean it up.",
+      "unknown": "Kettu could not check {{path}} for unsaved work, so it did not clean it up.",
+      "turn": "This session went on after its work had ended, so Kettu did not clean up {{path}}."
+    },
     "historyUnavailable": {
       "title": "Earlier history is not available",
       "description": "{{agent}} cannot replay sessions, so this one continues without its history."
@@ -410,6 +422,19 @@
     "workflowApproved": {
       "title": "Approved workflow “{{name}}” {{version}}",
       "description": "This session is in Full access, so the version this agent brought in was approved without asking."
+    },
+    "restarted": {
+      "title": "Session restarted",
+      "fewer_one": "{{count}} tool fewer",
+      "fewer_other": "{{count}} tools fewer",
+      "more_one": "{{count}} tool more",
+      "more_other": "{{count}} tools more",
+      "andMore_one": ", {{count}} new",
+      "andMore_other": ", {{count}} new"
+    },
+    "restartFailed": {
+      "title": "Could not restart the session",
+      "description": "{{reason}} Your conversation is safe: send a message to open the session again."
     }
   },
   "attention": {
@@ -715,6 +740,8 @@
     "uvxNotInstalled": "{{agent}} is not installed. Install it in Settings › Harnesses.",
     "npmMissing": "Kettu installs {{agent}} with npm, and npm was not found on PATH. {{hint}}",
     "programUnusable": "The program chosen for {{agent}} ({{path}}) cannot be run.",
+    "programGone": "The program chosen before for {{agent}} is no longer there: {{path}}. Choose it again in Settings › Harnesses.",
+    "programGoneFound": "The program chosen before for {{agent}} is no longer there: {{path}}. {{found}} was found on PATH. Use it, or choose another in Settings › Harnesses.",
     "programDesktopApp": "The program chosen for {{agent}} ({{path}}) is a desktop app, not a command-line program.",
     "programDesktopAppCommand": "The program chosen for {{agent}} ({{path}}) is a desktop app. Choose the {{command}} command-line program instead.",
     "commandMissing": "{{command}} was not found on PATH. {{hint}}",
@@ -760,6 +787,7 @@
     "cliOutdated": "{{agent}} needs {{command}} {{required}} or later; {{installed}} is installed. Update it in Settings › Harnesses.",
     "notInstalledByKettu": "{{agent}} is not installed by Kettu.",
     "why": {
+      "chosenGone": "the program chosen before is no longer at {{path}}",
       "chosenUnusable": "{{path}} is missing or not executable",
       "desktopApp": "{{path}} is a desktop app, not a command-line program",
       "desktopAppCommand": "{{path}} is a desktop app; choose the {{command}} CLI instead",
@@ -1887,6 +1915,9 @@
     "notFound": "No such task",
     "noStep": "No such step on this task",
     "cannotStep": "{{agent}} cannot do workflow steps",
+    "missingRole": "{{role}} ({{steps}})",
+    "missingRoleStepOn": "{{step}} on {{host}}",
+    "missingRoles": "Not started: these roles are missing: {{roles}}. Add them, or change the steps that use them.",
     "notReviewing": "This step waits for no review",
     "notPerson": "This step waits for no answer",
     "notCollab": "This step is not waiting for collaborative completion",
@@ -1952,7 +1983,9 @@
       "check_failed": "The Kettu Marketplace’s check didn’t pass.",
       "conflict": "Something else changed it at the same time. Try again.",
       "script_not_allowed": "A plugin with a script can only be published by Kettu’s own publisher for now.",
-      "kind_closed": "Claude Code and Codex plugins take no new versions. Convert it to a Kettu plugin instead."
+      "kind_closed": "Claude Code and Codex plugins take no new versions. Convert it to a Kettu plugin instead.",
+      "draftGone": "This version isn’t waiting any more. It may have been published or put away on another computer.",
+      "privateDraft": "This computer can’t read a private repository, so its new version can’t be checked and published here yet."
     },
     "check": {
       "link": "It is a link. Replace it with the file itself, or remove it.",
@@ -2043,7 +2076,8 @@
         "nameWide": "The name ({{language}}) is {{over}} CJK characters too long to fit on one line in a list. Shorten it: Kettu doesn’t cut it.",
         "description": "The one-line description ({{language}}) is {{over}} characters too long to fit on one line in a list. Shorten it: Kettu doesn’t cut it.",
         "descriptionWide": "The one-line description ({{language}}) is {{over}} CJK characters too long to fit on one line in a list. Shorten it: Kettu doesn’t cut it."
-      }
+      },
+      "versionNotRelease": "It says version {{version}}, but the release is {{tag}}. Make them the same."
     }
   },
   "marketCommunity": {
@@ -2246,6 +2280,7 @@
   "marketSkills": {
     "nameTaken": "You’ve already added a skill named {{name}}, from {{from}}. Remove that one first: an agent keeps only one of two skills with the same name.",
     "badName": "\"{{name}}\" is not a skill name: lowercase letters, digits and hyphens",
+    "needsName": "No skill name can be made from \"{{name}}\" or its folder. Add it in the Marketplace, where you can type one.",
     "noDescription": "The skill {{name}} has no description",
     "sameName": "{{path}} has its name, {{name}}",
     "notInCatalog": "{{id}} is not in the skills catalog",
@@ -2255,6 +2290,7 @@
     "needsGithub": "Give a github.com repository, or a folder in one",
     "noSkillFile": "There is no {{file}} in {{url}}",
     "manySkills": "{{url}} holds {{count}} skills; give the folder of one of them",
+    "copyGone": "The unpacked copy of this .zip is gone. Choose the .zip again.",
     "notFolder": "{{folder}} is not a folder",
     "folderNoSkillFile": "{{folder}} has no {{file}}",
     "folderChildSkills_one": "{{folder}} has no {{file}}, but contains 1 skill subfolder; choose a subfolder containing {{file}}",
@@ -2272,6 +2308,9 @@
       "status": "GitHub answered {{status}}",
       "tooLarge": "The repository is larger than {{mb}} MB",
       "unpackedTooLarge": "The repository is larger than {{mb}} MB unpacked",
+      "limited": "GitHub’s hourly limit of requests from this network is used up. It resets within the hour.",
+      "treeTooLarge": "The repository holds more files than GitHub lists at once",
+      "unexpected": "GitHub sent something other than what was asked for: {{url}}",
       "notTarball": "The download is not a tarball: {{reason}}",
       "unsafePath": "The archive holds an unsafe path: {{path}}"
     }
@@ -2681,6 +2720,7 @@
     "helperNotTrusted": "This version of Kettu carries no trusted checksum for the migration helper (kettu-migrate.mjs), so it does not download or run it. You can still import a migration folder or a Bot export (.zip).",
     "helperAddressNotHttps": "The migration helper can only be downloaded from an https address. Check KETTU_MIGRATE_BASE_URL.",
     "packageGone": "Kettu can no longer read the package you chose. Choose the file or folder again, then import it.",
+    "severalBots": "This package holds more than one Bot, in these folders: {{folders}}. Import each folder on its own.",
     "isolatedHistoryMissing": "Its history could not be read from {{path}}, a folder no agent in Kettu uses. Add that folder as an agent, then run the migration again.",
     "folderMissing": "Its folder no longer exists: {{path}}",
     "noAgent": "No agent is turned on in Kettu. Turn one on, then import it again.",

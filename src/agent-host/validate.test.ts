@@ -1173,6 +1173,12 @@ describe('createValidators', () => {
     })
     rejects(() => posix['market.checkGithubPublish']({ url: 'acme/repo', subpath: '../escape' }))
     rejects(() => posix['market.checkGithubPublish']({ url: 'acme/repo', subpath: '/abs' }))
+    const commit = 'a'.repeat(40)
+    expect(posix['market.checkGithubPublish']({ url: 'acme/repo', commit })).toEqual({
+      url: 'acme/repo',
+      commit,
+    })
+    rejects(() => posix['market.checkGithubPublish']({ url: 'acme/repo', commit: 'main' }))
     expect(posix['market.checkZipPublish']({ fileName: 'theme.zip', dataBase64: 'UEs=' })).toEqual({
       fileName: 'theme.zip',
       dataBase64: 'UEs=',
@@ -1714,6 +1720,12 @@ describe('createValidators', () => {
       agentId: 'claude-code',
       models: [],
     })
+    expect(set({ agentId: 'opencode', models: ['opus'], reorder: true })).toEqual({
+      agentId: 'opencode',
+      models: ['opus'],
+      reorder: true,
+    })
+    rejects(() => set({ agentId: 'opencode', models: ['opus'], reorder: 'yes' }))
     rejects(() => set({ agentId: 'opencode', models: ['a', 'b', 'c', 'd', 'e'] }))
     rejects(() => set({ agentId: 'opencode', models: ['opus', 'opus'] }))
     rejects(() => set({ agentId: 'opencode', models: ['opus', ''] }))
@@ -1851,6 +1863,11 @@ describe('createValidators', () => {
 
   it('checks the file requests', () => {
     expect(posix['files.list']({ projectPath: '/p', extra: 1 })).toEqual({ projectPath: '/p' })
+    expect(posix['files.list']({ projectPath: '/p', known: 'ab' })).toEqual({
+      projectPath: '/p',
+      known: 'ab',
+    })
+    rejects(() => posix['files.list']({ projectPath: '/p', known: 1 }))
     rejects(() => posix['files.list']({ projectPath: 'p' }))
 
     const listFolder = posix['files.listFolder']
@@ -3823,6 +3840,26 @@ describe('worktree requests', () => {
     }
     rejects(() => set({ ...settings, waitForSetup: 'yes' }))
     rejects(() => posix['projects.setWorktreeSettings']({ path: 'repo', settings }))
+
+    const change = (changes: unknown) =>
+      posix['projects.updateWorktreeSettings']({ path: '/repo', changes })
+    expect(change({ branchTemplate: 'alpha/{slug}' })).toEqual({
+      path: '/repo',
+      changes: { branchTemplate: 'alpha/{slug}' },
+    })
+    expect(change({ copy: ['./.env'], setup: null, botsOnCurrentBranch: false })).toEqual({
+      path: '/repo',
+      changes: { copy: ['.env'], setup: null, botsOnCurrentBranch: false },
+    })
+    rejects(() => change({ branchTemplate: '{user}/{slug}' }))
+    rejects(() => change({ copy: ['../secret'] }))
+    rejects(() => change({ setup: 'a\0b' }))
+    rejects(() => change({ waitForSetup: 'yes' }))
+    rejects(() => change({ repositories: ['relative/path'] }))
+    rejects(() => change({ unknown: true }))
+    rejects(() => change({}))
+    rejects(() => change(undefined))
+    rejects(() => posix['projects.updateWorktreeSettings']({ path: 'repo', changes: { copy: [] } }))
   })
 
   it("keeps a queued message's comment summary only when it reads", () => {
@@ -3837,6 +3874,14 @@ describe('worktree requests', () => {
       sessionId: 's',
       content,
     })
+    const start = { agentId: 'codex', projectPath: null }
+    expect(posix['sessions.create']({ ...start, requestId: 'm-1' })).toEqual({
+      ...start,
+      requestId: 'm-1',
+    })
+    for (const requestId of ['', '   ', 42]) {
+      rejects(() => posix['sessions.create']({ ...start, requestId }))
+    }
     expect(posix['sessions.queue']({ sessionId: 's', content, requestId: 'op-1' })).toEqual({
       sessionId: 's',
       content,
@@ -4226,6 +4271,31 @@ describe('worktree requests', () => {
           language: bad,
         }),
       )
+    }
+  })
+
+  it('validates the roles chosen for one task on tasks.checkRoles and tasks.start (#8623)', () => {
+    const start = {
+      projectPath: '/repo',
+      workflowId: 'reviewed',
+      text: 'Ship feature',
+      agentId: 'codex',
+    }
+    const stepRoles = { plan: 'release:shipper', build: null }
+    expect(posix['tasks.start']({ ...start, stepRoles, rolesChecked: true })).toMatchObject({
+      stepRoles,
+      rolesChecked: true,
+    })
+    expect(posix['tasks.checkRoles']({ workflowId: 'reviewed', stepRoles })).toEqual({
+      workflowId: 'reviewed',
+      stepRoles,
+    })
+    expect(posix['tasks.checkRoles']({ text: 'format: 2' })).toEqual({ text: 'format: 2' })
+    rejects(() => posix['tasks.checkRoles']({}))
+    rejects(() => posix['tasks.checkRoles']({ workflowId: '../x' }))
+    for (const bad of [{ plan: 3 }, { plan: 'a b' }, { ['x'.repeat(65)]: null }, []]) {
+      rejects(() => posix['tasks.checkRoles']({ workflowId: 'reviewed', stepRoles: bad }))
+      rejects(() => posix['tasks.start']({ ...start, stepRoles: bad }))
     }
   })
 

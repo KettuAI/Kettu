@@ -39,6 +39,7 @@ import {
   reconcileProjectSortPreference,
   type ProjectSortMode,
 } from '@shared/project-sort'
+import { defaultAgentChoice, startingAgent } from '@shared/agent-availability'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import {
   readActivityViewCollapsed,
@@ -1379,12 +1380,14 @@ useSettingsStore.subscribe((state, previous) => {
       return floatingBoardAutoHidden === s.floatingBoardAutoHidden ? s : { floatingBoardAutoHidden }
     })
   }
+  const starting = startingAgent(state.settings.general)
   if (
     previous.loaded &&
-    (state.settings.general.defaultAgent !== previous.settings.general.defaultAgent ||
-      (state.settings.general.defaultAgent !== null &&
-        state.settings.disabledAgents.includes(state.settings.general.defaultAgent) !==
-          previous.settings.disabledAgents.includes(state.settings.general.defaultAgent)))
+    // A session started elsewhere changes the last used agent, which leaves an open draft alone.
+    (defaultAgentChoice(state.settings.general) !== defaultAgentChoice(previous.settings.general) ||
+      (starting !== null &&
+        state.settings.disabledAgents.includes(starting) !==
+          previous.settings.disabledAgents.includes(starting)))
   ) {
     resetNewSessionDefaultAgent(null)
   }

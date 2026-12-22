@@ -446,7 +446,14 @@ export interface SshToolsDeps {
   /** Applies what the user allowed on a Bot's SSH ask: for this session, or added to its grants. */
   grantBotAccess?(
     sessionId: string,
-    grant: { serverId: string; level: SshAccessLevel; name: string; permanent: boolean },
+    grant: {
+      serverId: string
+      level: SshAccessLevel
+      name: string
+      permanent: boolean
+      /** Someone else's text set off the turn that asked, so later turns like it may use it too. */
+      outside: boolean
+    },
   ): Promise<void>
   /** Reports the outcome of an SSH approval card back to the session after its turn ended. */
   tell?(sessionId: string, text: string): void | Promise<void>
@@ -1110,6 +1117,8 @@ export class SshTools {
       })
     }
     const sessionInfo = this.sessionInfoOf(caller.sessionId, bot)
+    // Kept from here on: the card may be answered in a later turn.
+    const outside = sessionInfo.outside === true
     if (directAccess(sessionInfo.tier, [server]) && this.deps.grantBotAccess) {
       try {
         await this.deps.grantBotAccess(caller.sessionId, {
@@ -1117,6 +1126,7 @@ export class SshTools {
           level,
           name: server.alias,
           permanent: false,
+          outside,
         })
       } catch (error) {
         return failed(`Could not grant access to ${server.alias}: ${(error as Error).message}`)
@@ -1148,7 +1158,7 @@ export class SshTools {
     }
     return this.runSegmentedJob(
       {
-        key: `bot-access:${caller.sessionId}:${level}:${server.id}`,
+        key: `bot-access:${caller.sessionId}:${level}:${server.id}${outside ? ':outside' : ''}`,
         sessionId: caller.sessionId,
         kindLabel: 'SSH authorization',
         summaryLabel: `Bot SSH access request for "${server.alias}"`,
@@ -1173,6 +1183,7 @@ export class SshTools {
               level: answer.level,
               name: server.alias,
               permanent,
+              outside,
             })
           } catch (error) {
             return failed(`Could not grant access to ${server.alias}: ${(error as Error).message}`)

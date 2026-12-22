@@ -213,6 +213,14 @@ function InstallRows({
   }
 
   if (install.kind === 'skill') {
+    const added = install.sourceKind === 'local' || install.sourceKind === 'github'
+    if (added && install.title !== install.name) {
+      rows.push({
+        label: t('session:extensionChange.installsAs'),
+        value: install.name,
+        mono: true,
+      })
+    }
     rows.push({
       label: t('session:extensionChange.agents'),
       value:

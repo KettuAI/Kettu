@@ -10,6 +10,7 @@ import {
   applySlashChoice,
   botDraftSlashCommands,
   keepsCompletedSlash,
+  leadingCommands,
   mergeCommands,
   nextSlashPopoverState,
   slashAt,
@@ -338,5 +339,85 @@ describe('mergeCommands and command invocation disambiguation (#7487)', () => {
     expect(skillsOnly).toEqual([
       { name: '$codex-skill', description: 'Codex skill', kind: 'skill' },
     ])
+  })
+})
+
+describe('commands that stack at the start of a message', () => {
+  const stack = (name: string): SlashCommand => ({ name, description: name, stackable: true })
+  const PLAN = stack('plan')
+  const GRILL = stack('grill-me')
+  const LEARN = stack('learn')
+  const USAGE: SlashCommand = { name: 'usage', description: 'Usage' }
+  const AGY = [PLAN, GRILL, LEARN, COMPACT, USAGE, REVIEW_SKILL]
+  const NAMES = ['plan', 'grill-me', 'learn', 'compact', 'usage']
+  const STACKABLE = ['plan', 'grill-me', 'learn']
+
+  /** `text` with the word at `|` replaced by the choice, and `|` where the caret goes. */
+  const pick = (text: string, chosen: SlashCommand, commands: readonly SlashCommand[] = AGY) => {
+    const caret = text.indexOf('|')
+    const typed = text.replace('|', '')
+    const next = applySlashChoice(typed, slashAt(typed, caret)!, chosen, commands)
+    expect(next.text.startsWith(`/${chosen.name}`, next.start)).toBe(true)
+    return `${next.text.slice(0, next.caret)}|${next.text.slice(next.caret)}`
+  }
+  const leading = (text: string, stackable: readonly string[] = STACKABLE) =>
+    leadingCommands(text, NAMES, stackable).map((command) => {
+      expect(text.slice(command.from, command.to)).toBe(`/${command.name}`)
+      return command.name
+    })
+
+  it('reads the leading commands of a typed or pasted text in order', () => {
+    expect(leading('/plan /grill-me add a cache')).toEqual(['plan', 'grill-me'])
+    expect(leading('/grill-me  /plan')).toEqual(['grill-me', 'plan'])
+    expect(leading('/plan /plan x')).toEqual(['plan', 'plan'])
+    expect(leading('/plan\n/grill-me x')).toEqual(['plan'])
+    expect(leading('/plan first /grill-me x')).toEqual(['plan'])
+    expect(leading('/plan /compact x')).toEqual(['plan'])
+    expect(leading('/compact /plan x')).toEqual(['compact'])
+    expect(leading('/plan /grill-meow x')).toEqual(['plan'])
+    expect(leading('/plan /grill-me x', [])).toEqual(['plan'])
+    expect(leading('add /plan x')).toEqual([])
+  })
+
+  it('adds a chosen command after those already there and keeps the task', () => {
+    expect(pick('/pl|', PLAN)).toBe('/plan |')
+    expect(pick('/plan /gri|', GRILL)).toBe('/plan /grill-me |')
+    expect(pick('/plan /gri| add a cache', GRILL)).toBe('/plan /grill-me |add a cache')
+    expect(pick('/gri| /plan add a cache', GRILL)).toBe('/grill-me |/plan add a cache')
+    expect(pick('/plan add a cache /gri|', GRILL)).toBe('/plan /grill-me add a cache |')
+    expect(pick('/plan /grill-me add /le| tests', LEARN)).toBe('/plan /grill-me /learn add |tests')
+    expect(pick('/plan\n/gri|', GRILL)).toBe('/plan /grill-me\n|')
+    expect(pick('add a cache /pl|', PLAN)).toBe('/plan add a cache |')
+    expect(pick('/plan /code-review /gri|', GRILL)).toBe('/plan /grill-me /code-review |')
+  })
+
+  it('adds a command that is already there only once', () => {
+    expect(pick('/plan /pl|', PLAN)).toBe('/plan |')
+    expect(pick('/plan /grill-me /pl|', PLAN)).toBe('/plan /grill-me |')
+    expect(pick('/plan add a cache /pl|', PLAN)).toBe('/plan add a cache |')
+    expect(pick('/pla|n /grill-me x', PLAN)).toBe('/plan |/grill-me x')
+  })
+
+  it('keeps a command that does not stack alone, whichever is chosen first', () => {
+    expect(pick('/compact /pl|', PLAN)).toBe('/plan |')
+    expect(pick('/pl| /compact keep the API', PLAN)).toBe('/plan |keep the API')
+    expect(pick('/plan /grill-me keep the API /comp|', COMPACT)).toBe('/compact keep the API |')
+    expect(pick('/comp| /plan /grill-me keep the API', COMPACT)).toBe('/compact |keep the API')
+    expect(pick('/plan /us| /grill-me', USAGE)).toBe('/usage |')
+  })
+
+  it('replaces only the first command for an agent that stacks none', () => {
+    const plain = AGY.map((command): SlashCommand => ({
+      name: command.name,
+      description: command.description,
+    }))
+    expect(pick('/plan /gri|', plain[1]!, plain)).toBe('/grill-me |')
+    expect(pick('/plan /grill-me x /us|', plain[4]!, plain)).toBe('/usage /grill-me x |')
+  })
+
+  it('does not reopen the list on a stacked command the caret moves back to', () => {
+    const text = '/plan /grill-me x'
+    expect(slashPopoverAt(text, '/plan /grill-me'.length, AGY)).toBeNull()
+    expect(slashPopoverAt('/plan x /grill-me y', '/plan x /grill-me'.length, AGY)).not.toBeNull()
   })
 })

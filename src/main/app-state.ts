@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import type { SignedOutReason } from '@shared/account'
+import { normalizeReleaseVersion } from '@shared/updates'
 import {
   JsonFileWriter,
   quarantineFile,
@@ -46,6 +47,7 @@ const SIGNED_OUT_REASONS: ReadonlySet<SignedOutReason> = new Set([
 export interface AppState {
   lastRunVersion: string | null // the version that ran last, to tell a launch after an update
   dismissedUpdate: string | null // the version whose update notice was dismissed
+  skippedUpdate: string | null // the version the user skipped, until a newer one runs
   updateAfterMove: string | null // the version Update moved the app to /Applications for
   notifiedUpdate: string | null // the version the island or a notification announced, once
   updateSources: SignedSourceList | null // the latest source list, checked again when read
@@ -58,6 +60,7 @@ export interface AppState {
   betaPromptSnooze: BetaPromptSnooze | null // beta version whose prompt was snoozed until an active-minute target
   dismissedBrowserExtensionUpdate: string | null // offline browser extension version dismissed locally
   lastSignedOut: PersistedSignedOut | null // last passive account sign-out reason preserved across restarts
+  localStateMoved: boolean // whether the window's local storage is at the app's scheme by now
 }
 
 interface AppStateFile extends AppState {
@@ -141,6 +144,7 @@ function parseAppState(raw: unknown): AppState | null {
     version,
     lastRunVersion,
     dismissedUpdate,
+    skippedUpdate = null,
     updateAfterMove = null,
     updateSources = null,
     notifiedUpdate = null,
@@ -153,6 +157,7 @@ function parseAppState(raw: unknown): AppState | null {
     betaPromptSnooze = null,
     dismissedBrowserExtensionUpdate = null,
     lastSignedOut = null,
+    localStateMoved = false,
   } = raw as Record<string, unknown>
   const optionalString = (value: unknown): value is string | null =>
     value === null || (typeof value === 'string' && value.length <= 256)
@@ -172,6 +177,7 @@ function parseAppState(raw: unknown): AppState | null {
   return {
     lastRunVersion,
     dismissedUpdate,
+    skippedUpdate: normalizeReleaseVersion(skippedUpdate),
     updateAfterMove,
     updateSources: signedList(updateSources),
     notifiedUpdate,
@@ -184,6 +190,7 @@ function parseAppState(raw: unknown): AppState | null {
     betaPromptSnooze: parseBetaPromptSnooze(betaPromptSnooze),
     dismissedBrowserExtensionUpdate,
     lastSignedOut: parsePersistedSignedOut(lastSignedOut),
+    localStateMoved: localStateMoved === true,
   }
 }
 
@@ -209,6 +216,7 @@ export class AppStateStore {
     const empty: AppState = {
       lastRunVersion: null,
       dismissedUpdate: null,
+      skippedUpdate: null,
       updateAfterMove: null,
       updateSources: null,
       notifiedUpdate: null,
@@ -221,6 +229,7 @@ export class AppStateStore {
       betaPromptSnooze: null,
       dismissedBrowserExtensionUpdate: null,
       lastSignedOut: null,
+      localStateMoved: false,
     }
     const read = await readJsonFile(path)
     let state = empty
@@ -257,6 +266,7 @@ export class AppStateStore {
     if (
       next.lastRunVersion === this.state.lastRunVersion &&
       next.dismissedUpdate === this.state.dismissedUpdate &&
+      next.skippedUpdate === this.state.skippedUpdate &&
       next.updateAfterMove === this.state.updateAfterMove &&
       next.updateSources === this.state.updateSources &&
       next.notifiedUpdate === this.state.notifiedUpdate &&
@@ -268,7 +278,8 @@ export class AppStateStore {
       next.dismissedBetaPromptVersion === this.state.dismissedBetaPromptVersion &&
       sameBetaPromptSnooze(next.betaPromptSnooze, this.state.betaPromptSnooze) &&
       next.dismissedBrowserExtensionUpdate === this.state.dismissedBrowserExtensionUpdate &&
-      samePersistedSignedOut(next.lastSignedOut, this.state.lastSignedOut)
+      samePersistedSignedOut(next.lastSignedOut, this.state.lastSignedOut) &&
+      next.localStateMoved === this.state.localStateMoved
     ) {
       return
     }

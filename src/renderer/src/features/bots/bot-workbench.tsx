@@ -1,6 +1,4 @@
 import {
-  lazy,
-  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -32,6 +30,8 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { highestGrantLevel } from '@shared/bot-grants'
 import { resolveBotHomeHostId } from '@shared/bot-memory-access'
@@ -249,8 +249,8 @@ function currentWindowWidth(): number {
   return typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 0
 }
 
-const BotSettings = lazy(() => import('./bot-settings'))
-const TerminalBottomDock = lazy(() =>
+const BotSettings = lazyPart(() => import('./bot-settings'))
+const TerminalBottomDock = lazyPart(() =>
   import('@renderer/features/terminal/terminal-bottom-dock').then((module) => ({
     default: module.TerminalBottomDock,
   })),
@@ -766,9 +766,9 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     content = (
       <div className="ks-session relative flex h-full min-h-0 flex-col">
         {topBar}
-        <Suspense fallback={null}>
+        <PartBoundary>
           <BotSettings botId={botId} page={settingsPage} />
-        </Suspense>
+        </PartBoundary>
       </div>
     )
   } else if (recordShown) {
@@ -867,14 +867,14 @@ export default function BotWorkbench({ botId }: { botId: string }) {
             </RowEndContext>
           </OverlayBoundaryContext>
           {showBottomTerminal && projectPath && (
-            <Suspense fallback={null}>
+            <PartBoundary>
               <TerminalBottomDock
                 panel={panel}
                 projectPath={projectPath}
                 containerRef={chatColRef}
                 allowMoveToSide={false}
               />
-            </Suspense>
+            </PartBoundary>
           )}
         </div>
 

@@ -1,3 +1,4 @@
+import { startingAgent } from '@shared/agent-availability'
 import { join } from 'node:path'
 import {
   isKettuBuiltinGroup,
@@ -131,6 +132,7 @@ import {
   USER_FONT_KEYS,
   ZOOM_PERCENT_MAX,
   ZOOM_PERCENT_MIN,
+  DEFAULT_AGENT_UNSET,
 } from '@shared/settings'
 import { isComputerApp, isStopShortcut } from '@shared/computer-use'
 import { REMOTE_DESKTOP_QUALITIES } from '@shared/remote-desktop'
@@ -154,6 +156,7 @@ import { LANGUAGE_SETTINGS, resolveLocale, type Locale } from '@shared/locale'
 import {
   catalogSkillId,
   MARKET_NAME,
+  MAX_SKILL_DISPLAY_NAME,
   MCP_RUN_LIMITS,
   MCP_RUN_MODES,
   type MarketServer,
@@ -845,6 +848,8 @@ const SECTION_FIELDS = {
   general: {
     language: oneOf(...LANGUAGE_SETTINGS),
     defaultAgent: isAgentChoice,
+    defaultAgentUnset: oneOf(...DEFAULT_AGENT_UNSET),
+    lastUsedAgent: isAgentChoice,
     sendKey: oneOf('enter', 'mod-enter'),
     runningSend: oneOf(...RUNNING_SENDS),
     restoreLastSession: isBoolean,
@@ -912,6 +917,7 @@ const SECTION_FIELDS = {
     codeBlockWrap: isBoolean,
     codeBlockExpand: isBoolean,
     reduceMotion: oneOf('system', 'always'),
+    backgroundMotion: isBoolean,
     zoom: isZoomChoice,
     alwaysOnTop: isBoolean,
     sidebarStyle: oneOf(...SIDEBAR_STYLES),
@@ -956,6 +962,7 @@ const SECTION_FIELDS = {
     source: oneOf('auto', 'github'),
     channel: oneOf(...UPDATE_CHANNELS),
     autoUpdateSafeExtensions: isBoolean,
+    checkAgents: isBoolean,
   },
   privacy: { hideAccount: isBoolean },
   diagnostics: { verboseUntil: isVerboseUntil },
@@ -1754,10 +1761,20 @@ function isHttpsUrl(value: unknown): value is string {
 /** A skill of the Marketplace as a patch or the file gives it, or why it is not one. */
 function parseMarketSkill(raw: unknown, path: string, strict: boolean): MarketSkill | string {
   if (!isRecord(raw)) return `"${path}" must be an object`
-  const allowed = ['id', 'name', 'description', 'source', 'origin', 'version', 'agents', 'on']
+  const allowed = [
+    'id',
+    'name',
+    'displayName',
+    'description',
+    'source',
+    'origin',
+    'version',
+    'agents',
+    'on',
+  ]
   const extra = extraKey(raw, allowed, path, strict)
   if (extra) return extra
-  const { id, name, description, source, origin, version, on } = raw
+  const { id, name, displayName, description, source, origin, version, on } = raw
   const sourceProblem = oneOf(
     'catalog',
     'github',
@@ -1771,6 +1788,10 @@ function parseMarketSkill(raw: unknown, path: string, strict: boolean): MarketSk
     return `"${path}.id" must be ${SKILL_IDS[from]}`
   if (typeof name !== 'string' || !SKILL_NAME.test(name)) {
     return `"${path}.name" must be 1 to 64 lowercase letters, digits and -, not starting or ending with -`
+  }
+  const shown = isText(displayName, MAX_SKILL_DISPLAY_NAME * 2)
+  if (displayName !== undefined && !shown && strict) {
+    return `"${path}.displayName" must be 1 to ${MAX_SKILL_DISPLAY_NAME} characters`
   }
   if (
     typeof description !== 'string' ||
@@ -1807,6 +1828,7 @@ function parseMarketSkill(raw: unknown, path: string, strict: boolean): MarketSk
   return {
     id,
     name,
+    ...(shown ? { displayName } : {}),
     description,
     source: from,
     origin: origin as string,
@@ -3104,8 +3126,8 @@ export function withAgentSharedConfig(
  * Adds the default agents of the harnesses whose own program a host's first start found, in
  * catalog order, which starts with Claude Code, Codex, OpenCode and Pi, and records the first
  * start as done; it does nothing once it is. A harness that was added or removed before is left as
- * it is. The first one added becomes the default agent when none is chosen, so New session can
- * start at once.
+ * it is. With no default agent chosen, the first one added stands in as the last used one, so New
+ * session can start at once.
  */
 export function withFirstStart(current: SettingsFile, found: unknown): SettingsFile {
   if (current.initialSetup.done) return current
@@ -3119,9 +3141,17 @@ export function withFirstStart(current: SettingsFile, found: unknown): SettingsF
       next.agents[id]?.enabled === undefined,
   )
   for (const id of added) next.agents[id] = { ...next.agents[id], enabled: true }
-  if (added.length > 0 && next.general.defaultAgent === null) next.general.defaultAgent = added[0]!
+  if (added.length > 0 && startingAgent(next.general) === null) {
+    next.general.lastUsedAgent = added[0]!
+  }
   next.initialSetup = { done: true }
   return next
+}
+
+/** Records the agent the user last started or switched a session to, from the agent host's word. */
+export function withUsedAgent(current: SettingsFile, agentId: unknown): SettingsFile {
+  if (!isAgentId(agentId) || current.general.lastUsedAgent === agentId) return current
+  return { ...current, general: { ...current.general, lastUsedAgent: agentId } }
 }
 
 /** 重命名智能体：同时支持默认智能体（写入 agents[harnessId].name）与新增智能体（写入 addedAgents）。 */
@@ -3997,11 +4027,12 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     scratchRoot: settings.general.scratchRoot,
     scratchSessionSubdirs: settings.general.scratchSessionSubdirs,
     terminalShellPath: settings.terminal.shellPath ?? null,
-    defaultAgent: settings.general.defaultAgent,
+    defaultAgent: startingAgent(settings.general),
     computerUse: structuredClone(settings.computerUse),
     downloadService: settings.cloud.enabled && settings.updates.source === 'auto',
     marketplaceCatalog: marketplaceCatalogEnabled(settings.cloud),
     autoUpdateSafeExtensions: settings.updates.autoUpdateSafeExtensions !== false,
+    checkAgentUpdates: settings.updates.checkAgents !== false,
   }
 }
 

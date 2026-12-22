@@ -147,6 +147,7 @@ import { clearRuntimeDaemonRecord, writeRuntimeDaemonRecord } from './runtime'
 import { clearReports, daemonReport, reportsFolder, submitBundle } from './problem-report'
 import { RESUME_CACHE_DIR_NAME } from './package-download'
 import { DaemonUpdater, runsFromDockerImage } from './remote-updater'
+import { readSkippedUpdate, writeSkippedUpdate } from './skipped-update'
 import { readSshPort, writeSshPort } from './ssh-port'
 import { installedVersions } from './update'
 import { createStorageCleanupService, type StorageCleanupOptions } from '../main/storage-cleanup'
@@ -879,6 +880,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       }
     }
     sshPort = await readSshPort(options.dataPath)
+    const skippedUpdate = await readSkippedUpdate(options.dataPath)
     // The daemon always serves devices; the first run picks the direct connections' port, which
     // hold on while the relay is not in use.
     if (!settings.get().remote.enabled) settings.update({ remote: { enabled: true } })
@@ -1172,6 +1174,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           (error: unknown) => (error as Error).message,
         ),
       firstStart: (harnesses) => settings.firstStart(harnesses),
+      agentUsed: (agentId) => settings.agentUsed(agentId),
       pluginThemes: () => admin?.refreshThemes(),
       privateKey: identity.privateKey,
       deviceKey: deviceKey?.privateKey ?? null,
@@ -1610,6 +1613,12 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       busyWork: (timeoutMs) => collectBusyWork(timeoutMs),
       isInitiatorOnline: (deviceId) => running.remoteAccess().online.includes(deviceId),
       onChanged: (next) => admin?.updatesChanged(next),
+      skipped: skippedUpdate,
+      saveSkipped: (version) => {
+        writeSkippedUpdate(options.dataPath, version).catch((error: unknown) => {
+          log.warn(`Could not keep the skipped update: ${String(error)}`)
+        })
+      },
     })
     updaterRef = updater
     running.onBusyChanged(() => updater.notifyBusyChanged())

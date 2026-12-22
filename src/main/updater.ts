@@ -13,7 +13,9 @@ import {
   MAX_RELEASE_NOTES_RANGE_COUNT,
   isAdjacentPatchUpgrade,
   isPrereleaseVersion,
+  isUpdateSkipped,
   normalizeReleaseVersion,
+  skipTarget,
   parseReleaseVersion,
   releaseApiUrl,
   releaseUrl,
@@ -544,6 +546,8 @@ export class Updater {
    * the update it prepared before, as electron-updater only knows that one was prepared.
    */
   private squirrelPreparing: Promise<void> | null = null
+  /** macOS: the version Squirrel.Mac was handed, which it installs on any quit from then on. */
+  private squirrelVersion: string | null = null
   /** Active or most recently settled request id for remote/local update tracking. */
   private activeRequestId: string | null = null
   /** Initiator of the current or most recent update operation. */
@@ -590,7 +594,10 @@ export class Updater {
 
   constructor(private readonly deps: UpdaterDeps) {
     const current = app.getVersion()
-    const { lastRunVersion, dismissedUpdate, updateAfterMove } = deps.appState.get()
+    const { lastRunVersion, dismissedUpdate, skippedUpdate, updateAfterMove } = deps.appState.get()
+    if (skippedUpdate && !skipTarget(skippedUpdate, current)) {
+      deps.appState.update({ skippedUpdate: null })
+    }
     this.platform = deps.platform ?? process.platform
     this.arch = deps.arch ?? process.arch
     this.now = deps.now ?? (() => Date.now())
@@ -931,6 +938,7 @@ export class Updater {
           ? this.lastAvailable
           : null
     if (!version) throw new Error(t('updater.nothingToDownload'))
+    this.endSkip(version)
     const requestId = randomUUID()
     this.activeRequestId = requestId
     this.activeInitiator = initiator
@@ -1069,6 +1077,7 @@ export class Updater {
     if (this.acceptedPhase || this.confirmation || this.hostConfirmation || this.restartingPhase) {
       return this.status
     }
+    this.endSkip(this.status.state.version)
     this.stopWaiting(false)
     const requestId = randomUUID()
     this.activeRequestId = requestId
@@ -1434,6 +1443,7 @@ export class Updater {
       return
     }
     if (this.waitingForIdle) return
+    this.endSkip(this.status.state.version)
     log.info('The restart to update waits for the running work to finish')
     this.clearConfirmationWatch()
     this.waitingForIdle = true
@@ -1638,6 +1648,53 @@ export class Updater {
     if (!target || target === this.status.dismissed) return
     this.deps.appState.update({ dismissedUpdate: target })
     this.publish({ ...this.status, dismissed: target })
+  }
+
+  /**
+   * Skips a version on this computer, or with null stops skipping. A skipped one is still found and
+   * shown in Settings, but nothing reminds of it, downloads it or installs it by itself, one that
+   * is downloaded already included; only a package Squirrel.Mac was handed cannot be taken back.
+   */
+  skip(rawVersion: string | null): UpdateStatus {
+    const version = rawVersion === null ? null : skipTarget(rawVersion, app.getVersion())
+    if (rawVersion !== null && !version) throw new Error(t('updater.invalidVersion'))
+    const previous = this.skippedVersion()
+    if (version === previous) return this.status
+    if (version) this.stopWaiting(false)
+    this.deps.appState.update({ skippedUpdate: version })
+    // Without the skip its reminder is back, even if it was dismissed before.
+    const dismissed =
+      previous && this.status.dismissed === previous && !version ? null : this.status.dismissed
+    if (dismissed !== this.status.dismissed) this.deps.appState.update({ dismissedUpdate: null })
+    this.publish({ ...this.status, dismissed })
+    this.applyUpdateChoice(this.deps.settings())
+    return this.status
+  }
+
+  private skippedVersion(): string | null {
+    return this.deps.appState.get().skippedUpdate ?? null
+  }
+
+  private isSkipped(version: string): boolean {
+    return isUpdateSkipped({ skipped: this.skippedVersion() }, version)
+  }
+
+  /** Update or Restart on a skipped version ends the skip, as the user chose it after all. */
+  private endSkip(version: string): void {
+    if (this.isSkipped(version)) this.deps.appState.update({ skippedUpdate: null })
+  }
+
+  /** What the automatic updates choice and a skip mean for the update found or downloaded. */
+  private applyUpdateChoice(settings: SettingsFile): void {
+    if (!this.updater) return
+    void this.updater.then((updater) => {
+      this.applyInstallOnQuit(updater, settings)
+      const { state } = this.status
+      if (state.kind === 'available' && this.autoDownload(settings, state.version)) {
+        this.manual = false
+        void this.startDownload(state.version, 'auto').catch(() => undefined)
+      }
+    })
   }
 
   /** Flushes any pending persistent updater metadata (such as cached release notes) to disk. */
@@ -2571,7 +2628,10 @@ export class Updater {
       }
       const prepared = (): void => finish(`Squirrel.Mac prepared ${version}`)
       // electron-updater reports the error itself.
-      const failed = (): void => finish(`Squirrel.Mac could not prepare ${version}`)
+      const failed = (): void => {
+        if (this.squirrelVersion === version) this.squirrelVersion = null
+        finish(`Squirrel.Mac could not prepare ${version}`)
+      }
       const timer = setTimeout(
         () => finish(`Squirrel.Mac did not prepare ${version} in ${SQUIRREL_PREPARE_MS / 1000} s`),
         SQUIRREL_PREPARE_MS,
@@ -2580,6 +2640,7 @@ export class Updater {
       squirrel.on('error', failed)
     })
     this.squirrelPreparing = preparing
+    this.squirrelVersion = version
   }
 
   /** The system is shutting down, which could kill an installer halfway. */
@@ -2648,12 +2709,7 @@ export class Updater {
         }
         return
       }
-      this.applyInstallOnQuit(updater, settings)
-      const { state } = this.status
-      if (this.autoDownload(settings) && state.kind === 'available') {
-        this.manual = false
-        void this.startDownload(state.version, 'auto')
-      }
+      this.applyUpdateChoice(settings)
     })
   }
 
@@ -2739,11 +2795,15 @@ export class Updater {
     return this.deps.settings().updates.channel === 'beta' ? 'beta' : 'stable'
   }
 
-  /** Today's finished check on Stable, the user's own included; null when there was none. */
+  /**
+   * Today's finished check on Stable, the user's own included; null when there was none. One that
+   * found only the skipped version does not count, as it reminded of nothing.
+   */
   private stableCheckToday(): StableCheck | null {
     if (this.updateChannel() !== 'stable') return null
     const check = this.deps.appState.get().stableCheck
-    return check && localDay(check.at) === localDay(this.now()) ? check : null
+    if (!check || this.isSkipped(check.latest)) return null
+    return localDay(check.at) === localDay(this.now()) ? check : null
   }
 
   /** Today's check on Stable, unless it found an update that is not installed yet. */
@@ -2754,7 +2814,8 @@ export class Updater {
 
   /** An update that should have downloaded by itself is still only found, as its download failed. */
   private downloadFailed(): boolean {
-    return this.status.state.kind === 'available' && this.autoDownload(this.deps.settings())
+    const { state } = this.status
+    return state.kind === 'available' && this.autoDownload(this.deps.settings(), state.version)
   }
 
   private recordCheck(latest: string): void {
@@ -2796,7 +2857,9 @@ export class Updater {
     this.leaveSource?.()
   }
 
-  private autoDownload(settings: SettingsFile): boolean {
+  /** Whether a version found downloads by itself, which a skipped one never does. */
+  private autoDownload(settings: SettingsFile, version: string | null): boolean {
+    if (version && this.isSkipped(version)) return false
     const { automatic } = settings.updates
     // Where it is not installed, Squirrel.Mac must not even prepare it, as it installs what it
     // prepared on any quit, and the launch after a move downloads as Update.
@@ -2814,13 +2877,15 @@ export class Updater {
    * outside downloading/ready states it stays off so a discarded package can never install on quit.
    */
   private applyInstallOnQuit(updater: AppUpdater, settings: SettingsFile): void {
-    const { kind } = this.status.state
+    const { state } = this.status
+    const { kind } = state
     updater.autoInstallOnAppQuit =
       this.mode === 'install' &&
       !this.readOnly &&
       !this.shuttingDown &&
       (kind === 'downloading' ||
         (kind === 'ready' &&
+          !this.isSkipped(state.version) &&
           installOnQuit({ choice: settings.updates.automatic, startedBy: this.startedBy })))
   }
 
@@ -3177,7 +3242,10 @@ export class Updater {
       .then(
         (result) => {
           if (checkGen !== this.channelGeneration) return
-          if (!result?.isUpdateAvailable || !this.autoDownload(this.deps.settings())) {
+          if (
+            !result?.isUpdateAvailable ||
+            !this.autoDownload(this.deps.settings(), result.updateInfo.version)
+          ) {
             // Recover if update-available moved into downloading before autoDownload was turned off.
             if (this.status.state.kind === 'downloading' && !this.downloadActive) {
               this.publish({
@@ -3650,7 +3718,10 @@ export class Updater {
   private dispatch(event: UpdaterEvent): void {
     const state = nextState(this.status.state, event, {
       mode: this.mode,
-      autoDownload: this.autoDownload(this.deps.settings()),
+      autoDownload: this.autoDownload(
+        this.deps.settings(),
+        event.type === 'available' ? event.version : null,
+      ),
       lastCheckedAt: this.lastCheckedAt,
       lastAvailable: this.lastAvailable,
     })
@@ -3771,6 +3842,12 @@ export class Updater {
       current: base.current,
       updatedFrom: base.updatedFrom,
       dismissed: base.dismissed,
+      skipped: this.skippedVersion(),
+      ...(state.kind === 'ready' &&
+      state.version === this.squirrelVersion &&
+      this.isSkipped(state.version)
+        ? { skippedInstallsOnQuit: true }
+        : {}),
       restartWhenIdle: base.restartWhenIdle,
       phase,
       requestId: this.confirmation?.requestId ?? this.activeRequestId,

@@ -1080,6 +1080,7 @@
     "copyMessage": "Copy message",
     "label": "Message actions",
     "edit": "Edit from here",
+    "editSteered": "Can't edit a steered message. Edit the one that started this turn.",
     "editShort": "Edit"
   },
   "editFrom": {
@@ -1730,7 +1731,27 @@
         "collab": "Collab",
         "review": "Review"
       },
-      "approveOnPage": "Review and approve"
+      "approveOnPage": "Review and approve",
+      "roles": {
+        "title": "Some roles are missing",
+        "ready": "Every missing role has a replacement. Press Start to go on.",
+        "hint": "A role gives the instructions and an agent does the work. Choose another role, or use no role and choose an agent. This changes this run only, not the workflow.",
+        "edit": "Edit workflow",
+        "choose": "Choose a role",
+        "chooseFor": "Replace the role {{role}}",
+        "none": "No role, choose an agent",
+        "noneChosen": "No role",
+        "chooseAgent": "Choose an agent",
+        "chooseAgentPerStep": "Select each step to choose its agent",
+        "sameName": "There is an agent called {{agent}}. If the workflow meant that agent, use no role and choose it.",
+        "unchecked": "Can’t confirm the roles on {{host}}",
+        "why": {
+          "offline": "It is offline.",
+          "unsupported": "Its version of Kettu is too old to check.",
+          "failed": "It couldn’t be reached."
+        },
+        "startAnyway": "You can still start: press Start again."
+      }
     }
   },
   "signIn": {
@@ -1843,6 +1864,13 @@
     "coldCacheDetailNoTokens": "Context is large and the prompt cache will expire before then, so auto-continue is paused to avoid a costly cold-cache rewrite. Continue manually after reset, or switch agents, compact context, or start a new session.",
     "coldCacheDetailReset": "Context is ~{{tokens}} tokens and the prompt cache expired while waiting, so auto-continue was paused to avoid a costly cold-cache rewrite. Continue manually now, or switch agents, compact context, or start a new session.",
     "coldCacheDetailResetNoTokens": "Context is large and the prompt cache expired while waiting, so auto-continue was paused to avoid a costly cold-cache rewrite. Continue manually now, or switch agents, compact context, or start a new session."
+  },
+  "continueTurn": {
+    "continue": "Continue",
+    "now": "Continue now",
+    "planned": "Continues automatically at {{time}}",
+    "nowPlanned": "Continue now · continues automatically at {{time}}",
+    "message": "Continue"
   },
   "protocolConversion": {
     "useAnotherProvider": "Use another provider"
@@ -3235,6 +3263,7 @@
     "undoLabel": "Undo the change to {{name}}"
   },
   "extensionChange": {
+    "installsAs": "Installs as",
     "title_install_plugin": "Install plugin",
     "title_install_skill": "Install skill",
     "title_install_theme": "Install theme",

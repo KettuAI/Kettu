@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { ConversationHit, Project, SessionSummary } from '@shared/agent-host'
+import { runRestartOption, useRestartOption } from '@renderer/features/sidebar/restart-model'
+import { focusedPane } from '@renderer/features/split/layout'
+import { useViewStore } from '@renderer/stores/view'
 import {
   botHandleTag,
   buildBotSearchHaystack,
@@ -25,7 +28,7 @@ import { projectNameHints } from '@renderer/features/session/project-names'
 import { shortcutList, type ShortcutAction } from '@renderer/features/shell/shortcuts'
 import { basename, dirname, shortAgo } from '@renderer/lib/format'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
-import { i18n } from '@renderer/lib/i18n'
+import { i18n, useHasEnglish } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useWindowArtifacts } from '@renderer/features/artifacts/window-artifacts'
 import { useShownRoutines } from '@renderer/features/routines/window-routines'
@@ -860,12 +863,24 @@ function useOnlyHost(): string | null | undefined {
   return host.kind === 'one' ? host.hostId : undefined
 }
 
+/** The session in the focused pane, which the palette's session actions are for. */
+function useFrontSession(): SessionSummary | null {
+  const id = useViewStore((s) => {
+    const { view } = focusedPane(s.layout)
+    return !s.settings.open && view.kind === 'session' ? view.sessionId : null
+  })
+  return useSessionsStore((s) => (id === null ? null : (s.byId[id] ?? null)))
+}
+
 function useActionEntries(): SearchEntry[] {
+  const front = useFrontSession()
+  const restart = useRestartOption(front)
   const { t } = useTranslation('sidebar')
   const starred = useGitHubStarStore((s) => s.state?.starred ?? false)
   const overrides = useSettingsStore((s) => s.settings.shortcuts?.overrides)
   const sidebarHidden = useSettingsStore((s) => s.settings.appearance.sidebarHidden)
   const remoteDesktopAvailable = useRemoteDesktopAvailability().available
+  const hasEnglish = useHasEnglish()
   return useMemo(() => {
     const english = i18n.getFixedT('en', 'sidebar')
     const keys = new Map(
@@ -876,10 +891,14 @@ function useActionEntries(): SearchEntry[] {
     )
     const listed = (action: SearchAction): boolean =>
       !(isWeb && action === 'openProject') &&
+      !(action === 'restartSession' && (!restart || restart.state === 'running')) &&
       !(starred && action === 'starKettu') &&
       !(!remoteDesktopAvailable && action === 'openRemoteDesktop')
     return SEARCH_ACTIONS.filter(listed).map((action): SearchEntry => {
-      const title = t(`search.action.${action}`)
+      const title =
+        action === 'restartSession' && restart?.state === 'waiting'
+          ? t('restart.cancelLong')
+          : t(`search.action.${action}`)
       const shortcut = ACTION_SHORTCUT[action]
       const page = sidebarPageForSearchAction(action)
       const isHidden = page !== null && sidebarHidden.includes(page)
@@ -888,20 +907,24 @@ function useActionEntries(): SearchEntry[] {
         kind: 'action',
         key: `action:${action}`,
         title,
-        meta: hiddenMeta,
+        meta:
+          action === 'restartSession' && restart?.state === 'refused' ? restart.reason : hiddenMeta,
         trailing: null,
         haystack: haystackOf(
           title,
-          english(`search.action.${action}`),
+          hasEnglish ? english(`search.action.${action}`) : null,
           hiddenMeta,
-          isHidden ? english('nav.hiddenMeta') : null,
+          isHidden && hasEnglish ? english('nav.hiddenMeta') : null,
         ),
         at: 0,
         action,
         shortcut: (shortcut && keys.get(shortcut)) || null,
+        ...(action === 'restartSession' && front && restart
+          ? { run: () => runRestartOption(front, restart) }
+          : {}),
       }
     })
-  }, [overrides, sidebarHidden, t, starred, remoteDesktopAvailable])
+  }, [overrides, sidebarHidden, t, starred, remoteDesktopAvailable, hasEnglish, front, restart])
 }
 
 /** The hosts Search reads plugins from: the narrowed host, or every reachable shown host. */
@@ -1039,11 +1062,12 @@ function usePluginSettingEntries(): SearchEntry[] {
 
 function useSectionEntries(): SearchEntry[] {
   const { t } = useTranslation(['settings', 'usage'])
+  const hasEnglish = useHasEnglish()
   return useMemo(() => {
     const english = i18n.getFixedT('en', ['settings', 'usage'])
     return SETTINGS_SECTIONS.filter((id) => !(isWeb && id === 'account')).map((id): SearchEntry => {
       const title = t(`settings:sections.${id}`)
-      const inEnglish = english(`settings:sections.${id}`)
+      const inEnglish = hasEnglish ? english(`settings:sections.${id}`) : null
       const description = t(
         id === 'artifacts' ? 'settings:pages.artifactsSection' : `settings:pages.${id}`,
       )
@@ -1059,5 +1083,5 @@ function useSectionEntries(): SearchEntry[] {
         section: id,
       }
     })
-  }, [t])
+  }, [t, hasEnglish])
 }

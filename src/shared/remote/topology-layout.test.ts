@@ -5,7 +5,6 @@ import {
   boxOf,
   CHIP_H,
   columnsOf,
-  GRID,
   hopPoint,
   idleSpecs,
   layoutEdges,
@@ -13,13 +12,14 @@ import {
   linkSpecs,
   place,
   relaySides,
+  standbyRelays,
   type EdgeGeom,
   type GraphLayout,
   type NodeBox,
   type Point,
   type Unfolded,
 } from './topology-layout'
-import { relayBand } from './topology-relays'
+import { MORE_RELAYS, poolNodeId, relayBand } from './topology-relays'
 
 const HOST = 'computer:local'
 const DEVICES = ['Phone', 'Browser', 'Pixel 12 Pro']
@@ -98,32 +98,36 @@ function nodeSize(end: TopoEnd | undefined, layout: GraphLayout): { w: number; h
   return { w: Math.min(200, room + name.length * 7), h: layout === 'compact' ? 38 : 50 }
 }
 
+interface SceneOptions {
+  near?: string[]
+  unfolded?: Unfolded
+  showStandby?: boolean
+}
+
 function scene(
   topology: Topology,
   layout: GraphLayout,
   width: number,
-  near: string[] = [],
-  unfolded?: Unfolded,
+  { near = [], unfolded, showStandby = false }: SceneOptions = {},
 ) {
   const compact = layout === 'compact'
   const metrics = BAND[compact ? 'compact' : 'full']
   const columns = columnsOf(topology, layout, unfolded)
   const band = relayBand({
     topology,
-    wanted: new Set(),
-    before: [],
+    wanted: showStandby && !compact ? standbyRelays(topology) : new Set(),
     sides: relaySides(topology, columns),
     width: width - 2 * (metrics.side + metrics.pad),
     gap: metrics.gap,
     row: metrics.row,
-    chip: { y: metrics.chipY, h: CHIP_H },
-    nodeWidth: () => (compact ? 92 : 152),
+    chipH: CHIP_H,
+    label: compact ? 0 : 80,
+    empty: 180,
+    nodeWidth: () => (compact ? 130 : 170),
     chipWidth: () => 112,
-    ...(compact ? {} : { grid: { ...GRID, cell: () => 120 } }),
   })
   const ends = new Map(topology.ends.map((end) => [end.id, end]))
   const slots = new Map(band.slots.map((slot) => [slot.id, slot]))
-  const chips = new Set(band.chips.map((chip) => chip.id))
   const ids = [
     ...(columns.center ? [columns.center] : []),
     ...band.slots.map((slot) => slot.id),
@@ -136,8 +140,7 @@ function scene(
     ids.map((id) => {
       const slot = slots.get(id)
       if (slot) {
-        const h = slot.h ?? (chips.has(id) ? CHIP_H : metrics.row.h)
-        return [id, { w: slot.w, h }]
+        return [id, { w: slot.w, h: id === MORE_RELAYS ? CHIP_H : metrics.row.h }]
       }
       const size = nodeSize(ends.get(id), layout)
       return [id, { ...size, w: id === HOST ? size.w : Math.min(most, size.w) }]
@@ -148,14 +151,9 @@ function scene(
     ids.map((id) => [id, boxOf(id, placement.anchors.get(id)!, sizes[id]!)]),
   )
   const shown = new Set(ids)
-  const { edges, plan } = layoutEdges(
-    linkSpecs(topology, shown, band.chips),
-    boxes,
-    placement.ways,
-    HOST,
-  )
-  const idle = idleSpecs(topology, shown, band.chips, {
-    showStandby: false,
+  const { edges, plan } = layoutEdges(linkSpecs(topology, shown), boxes, placement.ways, HOST)
+  const idle = idleSpecs(topology, shown, {
+    showStandby,
     near: new Set(near),
     compact,
   })
@@ -276,7 +274,6 @@ describe('the topology layout', () => {
       expect(scene(topology, layout, widths[2]!)).toEqual(first)
       const second = scene(shuffled, layout, widths[2]!)
       for (const id of first.ids) {
-        // A group lists its relays by round trip, but it stands where it did.
         expect(second.boxes.get(id), id).toEqual(first.boxes.get(id))
       }
       const drawn = (edges: EdgeGeom[]) => edges.map((e) => [e.key, e.geo.map((hop) => hop.d)])
@@ -299,13 +296,13 @@ describe('the topology layout', () => {
     expect(after.right.slice(0, -1)).toEqual(before.right.filter((id) => id !== gone))
   })
 
-  it('stands the computers of one relay together', () => {
+  it('stands the computers of one pool together', () => {
     const topology = network(8, 2)
-    const relayOf = (id: string): string =>
-      topology.links.find((link) => link.to === id)?.relay ?? 'straight'
+    const poolOf = (id: string): string =>
+      topology.links.find((link) => link.to === id)?.path ?? 'straight'
     const runs = columnsOf(topology, 'full')
-      .right.map(relayOf)
-      .filter((relay, i, all) => relay !== all[i - 1])
+      .right.map(poolOf)
+      .filter((pool, i, all) => pool !== all[i - 1])
     expect(runs).toEqual([...new Set(runs)])
   })
 
@@ -321,8 +318,9 @@ describe('the topology layout', () => {
       })),
     )
     const folded = columnsOf(topology, 'full')
-    expect([folded.left.length, folded.right.length]).toEqual([6, 10])
-    expect([folded.more, folded.moreRight]).toEqual([27, 30])
+    // Every device that is offline is folded.
+    expect([folded.left.length, folded.right.length]).toEqual([3, 10])
+    expect([folded.more, folded.moreRight]).toEqual([30, 30])
 
     const left = columnsOf(topology, 'full', { left: true, right: false })
     expect(left.left).toHaveLength(33)
@@ -331,14 +329,20 @@ describe('the topology layout', () => {
     expect(right.right).toHaveLength(40)
     expect(right.left).toEqual(folded.left)
     // The chips stay, to fold them again.
-    expect([left.more, right.moreRight]).toEqual([27, 30])
+    expect([left.more, right.moreRight]).toEqual([30, 30])
+    // The selected one stays in sight, such as a device that was just disconnected.
+    const chosen = columnsOf(topology, 'full', undefined, 'device:off7')
+    expect(chosen.left).toEqual([...folded.left, 'device:off7'])
+    expect(chosen.more).toBe(29)
 
     const few = columnsOf(network(3, 1), 'full', { left: true, right: true })
     expect([few.more, few.moreRight]).toEqual([0, 0])
 
     for (const layout of ['full', 'fleet'] as const) {
       for (const width of [372, 902]) {
-        const { boxes, edges } = scene(topology, layout, width, [], { left: true, right: true })
+        const { boxes, edges } = scene(topology, layout, width, {
+          unfolded: { left: true, right: true },
+        })
         expect(boxes.has('device:off29')).toBe(true)
         expect(behind(edges, boxes), `${layout} at ${width}`).toEqual([])
         const cards = [...boxes.values()].filter((box) => box.slot !== 'relay')
@@ -353,19 +357,44 @@ describe('the topology layout', () => {
     }
   })
 
-  it('draws the idle paths of a relay only when asked, and moves nothing for them', () => {
+  it('draws the standby paths only when asked, and moves nothing for the ones it has a node for', () => {
+    // Its three links run through one pool, and their standby relay is in the same one.
     const topology = network(3, 1)
+    topology.links = topology.links.map((link) =>
+      link.relay
+        ? link
+        : {
+            ...link,
+            standby: { via: 'official-relay', path: 'official', relay: topology.relays[0]!.id },
+          },
+    )
+    const official = poolNodeId('official')
+    const straight = network(12, 4)
     for (const [layout, widths] of LAYOUTS) {
       for (const width of widths) {
         const quiet = scene(topology, layout, width)
         expect(quiet.more).toEqual([])
-        const chip = quiet.band.chips[0]!.id
-        const asked = scene(topology, layout, width, [chip])
-        expect(asked.more.map((edge) => edge.hops)).toEqual([[[HOST, chip]]])
+        const asked = scene(topology, layout, width, { near: [official] })
+        expect(asked.more.every((edge) => edge.state === 'standby')).toBe(true)
         expect(asked.edges).toEqual(quiet.edges)
         expect(behind(asked.more, asked.boxes), `${layout} at ${width}`).toEqual([])
+        const all = scene(straight, layout, width, { showStandby: true })
+        expect(all.more.length > 0).toBe(layout !== 'compact')
+        expect(behind([...all.edges, ...all.more], all.boxes), `${layout} at ${width}`).toEqual([])
       }
     }
+  })
+
+  it('draws a trunk in the color of what works while one of its relays is down', () => {
+    const topology = network(8, 4)
+    const down = topology.links.find((link) => link.path === 'official')!.relay
+    topology.relays = topology.relays.map((relay) =>
+      relay.id === down ? { ...relay, state: 'down' as const } : relay,
+    )
+    const specs = linkSpecs(topology, new Set(topology.ends.map((end) => end.id)))
+    const states = specs.map((spec) => spec.state)
+    expect(new Set(states)).toEqual(new Set(['active', 'failed']))
+    expect(states.lastIndexOf('active')).toBeLessThan(states.indexOf('failed'))
   })
 
   it('draws the trunk that links share once', () => {

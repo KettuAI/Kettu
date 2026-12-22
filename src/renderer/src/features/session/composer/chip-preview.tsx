@@ -17,6 +17,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { compactAgo, fileUrlPath, relativePath } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { hostPlatform, isMac } from '@renderer/lib/platform'
+import { useSiteDomains } from '@renderer/lib/site-domain'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { agentName as resolveAgentName } from '@renderer/stores/agents'
@@ -235,6 +236,7 @@ export function ChipPreview({
 }) {
   const { t } = useTranslation('composer')
   const thread = useSettingsStore((s) => s.settings.thread)
+  useSiteDomains()
   if (chip.kind === 'command') return null
   if (chip.kind === 'quote') {
     const canJump = Boolean(chip.quote.entryId && onOpen)

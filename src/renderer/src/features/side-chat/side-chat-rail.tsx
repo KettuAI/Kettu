@@ -73,6 +73,7 @@ import { useStoredImage } from '@renderer/features/session/media/stored-image'
 import { isQueueSendNowShortcut } from '@renderer/features/session/queue-send'
 import {
   attachReturnAnchor,
+  attachScaleHold,
   itemAtTop,
   leaveThread,
   readingPosition,
@@ -399,7 +400,18 @@ const SideChat = memo(function SideChat({
         onDone: () => {},
       })
     }
+    const hold = attachScaleHold({
+      viewport: box,
+      content: column,
+      toEnd: () => {
+        box.scrollTop = box.scrollHeight
+      },
+    })
+    const onScroll = (): void => void hold.scrolled()
+    box.addEventListener('scroll', onScroll, { passive: true })
     return () => {
+      box.removeEventListener('scroll', onScroll)
+      hold.dispose()
       stopReturn.current?.()
       stopReturn.current = null
       // A deleted session leaves the list before its pane closes, and keeps no place.

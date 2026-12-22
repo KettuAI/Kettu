@@ -11,7 +11,7 @@ import type {
 } from '@shared/agent-host'
 import type { BotRequest, BotView } from '@shared/bots'
 import type { FileContent } from '@shared/files'
-import type { FileDiff } from '@shared/git'
+import type { FileDiff, ProjectWorktreeSettings } from '@shared/git'
 import type { RoutineView } from '@shared/routines'
 import { resolveRoutineBot } from '@shared/routine-bot'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
@@ -6186,6 +6186,18 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
   })
 
   describe('long-session auto-fold pagination budget, replica trimming, and estimate caching (#6358)', () => {
+    it('keeps the line at the top in place when the zoom or the text size changes (#9450)', async () => {
+      const { shiftToSpot } = await import('@renderer/features/session/reading-position')
+      // Text above the line wrapped anew and pushed it down.
+      expect(shiftToSpot({ offset: 12, height: 20 }, { top: 60, height: 20 })).toBe(48)
+      expect(shiftToSpot({ offset: 12, height: 20 }, { top: 12, height: 20 })).toBe(0)
+      // A line cut off by half stays cut off by half once it is taller.
+      expect(shiftToSpot({ offset: -10, height: 20 }, { top: -10, height: 30 })).toBe(5)
+      // In view, its top edge stays, however much it grew.
+      expect(shiftToSpot({ offset: 8, height: 20 }, { top: 8, height: 40 })).toBe(0)
+      expect(shiftToSpot({ offset: -10, height: 0 }, { top: -4, height: 30 })).toBe(6)
+    })
+
     it('caps restingAtBottom auto loadOlder and pauses stalled collapsed turns while allowing manual pagination', async () => {
       const rp = await import('@renderer/features/session/reading-position')
       const shortViewport = { scrollTop: 0, clientHeight: 800, scrollHeight: 160 }
@@ -17874,10 +17886,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
       worktreeSettings.useWorktreeSettings.setState({ shown: null })
 
-      const saveADeferred = deferred<void>()
-      const saveBDeferred = deferred<void>()
+      const saveADeferred = deferred<ProjectWorktreeSettings>()
+      const saveBDeferred = deferred<ProjectWorktreeSettings>()
       hostMock.mockImplementation((method: string, params?: { path?: string }) => {
-        if (method === 'projects.setWorktreeSettings') {
+        if (method === 'projects.updateWorktreeSettings') {
           if (params?.path === projectA.path) return saveADeferred.promise
           if (params?.path === projectB.path) return saveBDeferred.promise
         }
@@ -17908,7 +17920,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(worktreeSettings.useWorktreeSettings.getState().shown).toEqual(dialogB)
 
       // 3. Project A's slow save succeeds: A's caches update, but Project B's dialog stays open.
-      saveADeferred.resolve(undefined)
+      saveADeferred.resolve(settingsA)
       await expect(saveAPromise).resolves.toEqual({ closed: false })
 
       expect(worktreeSettings.useWorktreeSettings.getState().shown).toEqual(dialogB)
@@ -17934,7 +17946,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         projectB.path,
         settingsB,
       )
-      saveBDeferred.resolve(undefined)
+      saveBDeferred.resolve(settingsB)
       await expect(saveBPromise).resolves.toEqual({ closed: true })
       expect(worktreeSettings.useWorktreeSettings.getState().shown).toBeNull()
       expect(worktreeChoice.useWorktreeChoice.getState().settings[projectB.path]).toEqual(settingsB)
@@ -17965,11 +17977,11 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
       worktreeSettings.useWorktreeSettings.setState({ shown: null })
 
-      const firstSave = deferred<void>()
-      const failingSave = deferred<void>()
+      const firstSave = deferred<ProjectWorktreeSettings>()
+      const failingSave = deferred<ProjectWorktreeSettings>()
       let calls = 0
       hostMock.mockImplementation((method: string) => {
-        if (method === 'projects.setWorktreeSettings') {
+        if (method === 'projects.updateWorktreeSettings') {
           calls += 1
           return calls === 1 ? firstSave.promise : failingSave.promise
         }
@@ -17993,7 +18005,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const reopened = worktreeSettings.openWorktreeSettings(projectA)
       expect(reopened.id).not.toBe(firstOpen.id)
 
-      firstSave.resolve(undefined)
+      firstSave.resolve(firstSettings)
       await expect(firstPromise).resolves.toEqual({ closed: false })
       expect(worktreeSettings.useWorktreeSettings.getState().shown).toEqual(reopened)
       expect(worktreeChoice.useWorktreeChoice.getState().settings[projectA.path]).toEqual(
@@ -18014,6 +18026,208 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(worktreeChoice.useWorktreeChoice.getState().settings[projectA.path]).toEqual(
         firstSettings,
       )
+    })
+  })
+
+  describe('branch prefix saves (#9377, #9378, #9379)', () => {
+    const projectPath = '/repo/prefix'
+    const stored: ProjectWorktreeSettings = {
+      branchTemplate: 'kettu/{slug}',
+      copy: ['.env'],
+      setup: null,
+      waitForSetup: false,
+      defaultWorkspace: 'worktree',
+      botsOnCurrentBranch: true,
+    }
+
+    /** A host whose saves the test answers one by one, and the name page's editor over it. */
+    async function openNamePage() {
+      const [choice, settings, { createPrefixEditor }] = await Promise.all([
+        import('./worktree-choice'),
+        import('./worktree-settings'),
+        import('@renderer/features/session/new-session/prefix-editor'),
+      ])
+      let onHost = { ...stored }
+      const sent: string[] = []
+      const answers: ((ok: boolean) => void)[] = []
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'projects.worktreeSettings') return Promise.resolve({ ...onHost })
+        if (method !== 'projects.updateWorktreeSettings') return Promise.resolve(undefined)
+        const { changes } = params as HostParams<'projects.updateWorktreeSettings'>
+        expect(Object.keys(changes)).toEqual(['branchTemplate'])
+        sent.push(changes.branchTemplate!)
+        return new Promise((resolve, reject) => {
+          answers.push((ok) => {
+            if (!ok) return reject(new Error('save failed'))
+            onHost = { ...onHost, ...changes }
+            resolve({ ...onHost })
+          })
+        })
+      })
+      choice.useWorktreeChoice.setState({
+        slug: 'demo',
+        base: {},
+        template: { [projectPath]: 'kettu/{slug}' },
+        templateEdit: {},
+        templateError: {},
+        settings: {},
+      })
+
+      let draft: string | null = null
+      const editor = createPrefixEditor((next) => {
+        draft = next
+      })
+      editor.open()
+      const results: string[] = []
+      const target = () => ({
+        template: choice.shownTemplate(choice.useWorktreeChoice.getState(), projectPath),
+        save: async (template: string) => {
+          const { kind } = await settings.saveBranchTemplate({
+            settingsPath: projectPath,
+            projectPath,
+            template,
+            isEditing: editor.isEditing,
+          })
+          results.push(kind)
+          return kind
+        },
+      })
+      const answer = async (ok: boolean) => {
+        await vi.waitFor(() => expect(answers.length).toBeGreaterThan(0))
+        answers.shift()!(ok)
+        await flushMicrotasks()
+      }
+      return {
+        editor,
+        target,
+        sent,
+        results,
+        answer,
+        settled: () => settings.worktreeSettingsSettled(projectPath),
+        draft: () => draft,
+        shown: () => choice.namedBranch(choice.useWorktreeChoice.getState(), projectPath),
+        requested: () => choice.worktreeRequest(projectPath, 'worktree', 'main')?.branch,
+        submit: (prefix: string) => {
+          editor.write(prefix)
+          editor.commit(target())
+        },
+      }
+    }
+
+    it('ignores a stale failure and saves nothing more on close', async () => {
+      const page = await openNamePage()
+      page.submit('alpha')
+      page.submit('beta')
+      await page.answer(false)
+      expect(page.draft()).toBeNull()
+      await page.answer(true)
+      expect(page.results).toEqual(['stale', 'saved'])
+      expect(page.shown()).toBe('beta/demo')
+      page.editor.close(page.target())
+      await page.settled()
+      expect(page.sent).toEqual(['alpha/{slug}', 'beta/{slug}'])
+      expect(page.requested()).toBe('beta/demo')
+    })
+
+    it('keeps what is being typed when an earlier save fails, and submits it on close', async () => {
+      const page = await openNamePage()
+      page.submit('alpha')
+      page.editor.write('beta')
+      await page.answer(false)
+      expect(page.results).toEqual(['stale'])
+      expect(page.draft()).toBe('beta')
+      page.editor.close(page.target())
+      await page.answer(true)
+      expect(page.sent).toEqual(['alpha/{slug}', 'beta/{slug}'])
+      expect(page.requested()).toBe('beta/demo')
+    })
+
+    it('goes back to the confirmed prefix when every save fails, then retries', async () => {
+      const page = await openNamePage()
+      page.submit('alpha')
+      page.submit('beta')
+      expect(page.shown()).toBe('beta/demo')
+      // A session started now never takes a prefix the host has not confirmed.
+      expect(page.requested()).toBe('kettu/demo')
+      await page.answer(false)
+      expect(page.requested()).toBe('kettu/demo')
+      await page.answer(false)
+      expect(page.results).toEqual(['stale', 'failed'])
+      await vi.waitFor(() => expect(page.draft()).toBe('beta'))
+      expect(page.shown()).toBe('kettu/demo')
+      expect(page.requested()).toBe('kettu/demo')
+
+      page.editor.commit(page.target())
+      await page.settled()
+      expect(page.sent).toHaveLength(2)
+      page.editor.commit(page.target(), { retry: true })
+      await page.answer(true)
+      expect(page.draft()).toBeNull()
+      expect(page.requested()).toBe('beta/demo')
+    })
+
+    it('waits for the save under way before a session starts', async () => {
+      const page = await openNamePage()
+      page.submit('alpha')
+      let settled = false
+      const waiting = page.settled().then(() => {
+        settled = true
+      })
+      await flushMicrotasks()
+      expect(settled).toBe(false)
+      await page.answer(true)
+      await waiting
+      expect(page.requested()).toBe('alpha/demo')
+    })
+
+    it('saves nothing when closed untouched or after a failed save', async () => {
+      const page = await openNamePage()
+      page.editor.close(page.target())
+      await page.settled()
+      expect(page.sent).toEqual([])
+      page.editor.open()
+      page.submit('alpha')
+      await page.answer(false)
+      await vi.waitFor(() => expect(page.draft()).toBe('alpha'))
+      page.editor.close(page.target())
+      await page.settled()
+      expect(page.sent).toEqual(['alpha/{slug}'])
+    })
+
+    it("merges into an older host's latest settings, leaving its Bots answer alone", async () => {
+      const settings = await import('./worktree-settings')
+      const saved: unknown[] = []
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'projects.updateWorktreeSettings') {
+          return Promise.reject(Object.assign(new Error('Unknown'), { code: 'unknown_method' }))
+        }
+        if (method === 'projects.worktreeSettings') return Promise.resolve({ ...stored })
+        if (method === 'projects.setWorktreeSettings') saved.push(params)
+        return Promise.resolve(undefined)
+      })
+      await settings.changeWorktreeSettings(projectPath, { branchTemplate: 'alpha/{slug}' })
+      const expected: Partial<ProjectWorktreeSettings> = {
+        ...stored,
+        branchTemplate: 'alpha/{slug}',
+      }
+      delete expected.botsOnCurrentBranch
+      expect(saved).toEqual([{ path: projectPath, settings: expected }])
+    })
+
+    it('sends only the settings and project fields that were changed in their dialogs', async () => {
+      const [{ changedWorktreeSettings }, { buildProjectUpdatePatch }] = await Promise.all([
+        import('@renderer/features/worktrees/worktree-settings-model'),
+        import('@renderer/features/sidebar/edit-project-model'),
+      ])
+      expect(changedWorktreeSettings(stored, { ...stored, copy: [], setup: 'make' })).toEqual({
+        copy: [],
+        setup: 'make',
+      })
+      expect(changedWorktreeSettings(stored, { ...stored })).toEqual({})
+      const opened = { path: projectPath, name: 'Prefix' } as Project
+      const draft = { name: 'Prefix', folders: [projectPath], icon: null, ignoreRepositories: [] }
+      expect(buildProjectUpdatePatch(opened, draft)).toEqual({})
+      expect(buildProjectUpdatePatch(opened, { ...draft, name: ' New ' })).toEqual({ name: 'New' })
     })
   })
 
@@ -18081,6 +18295,85 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         if (predicate()) return
       }
     }
+
+    it('starts New session with the agent last used on its own computer (#8054, #6874)', async () => {
+      const { resolveHostDefaultAgent } =
+        await import('@renderer/features/session/new-session/default-agent')
+      const { startingAgent } = await import('@shared/agent-availability')
+      const { newSession } = await import('@renderer/app/actions')
+      const { useAgentsStore } = await import('./agents')
+      const { useSettingsStore } = await import('./settings')
+      const { useViewStore, resetLayout } = await import('./view')
+      const { focusedPane } = await import('@renderer/features/split/layout')
+
+      const status = (id: string, changes: object = {}) =>
+        ({
+          id,
+          harnessId: id.split('~')[0],
+          name: id,
+          isDefault: !id.includes('~'),
+          registered: true,
+          disabled: false,
+          hidden: false,
+          state: 'ready',
+          version: '1.0.0',
+          package: null,
+          release: null,
+          cli: null,
+          ...changes,
+        }) as unknown as AgentStatus
+      const agents = (...list: AgentStatus[]) => ({
+        order: list.map((item) => item.id),
+        byId: Object.fromEntries(list.map((item) => [item.id, item])),
+      })
+      const before = { agents: useAgentsStore.getState(), settings: useSettingsStore.getState() }
+      const general = (changes: object) =>
+        useSettingsStore.setState((s) => ({
+          loaded: true,
+          settings: { ...s.settings, general: { ...s.settings.general, ...changes } },
+        }))
+      const opened = (): AgentId | null => {
+        newSession('/repo/last-used')
+        const { view } = focusedPane(useViewStore.getState().layout)
+        return view.kind === 'new' ? view.agentId : null
+      }
+      try {
+        const work = status('codex~work')
+        useAgentsStore.setState({ loaded: true, ...agents(status('claude-code'), work) })
+        general({ defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: null })
+        resetLayout('/repo/last-used', null)
+        expect(opened()).toBeNull()
+        general({ lastUsedAgent: 'codex~work' })
+        expect(opened()).toBe('codex~work')
+        general({ defaultAgent: 'claude-code' })
+        expect(opened()).toBe('claude-code')
+        general({ defaultAgent: null, defaultAgentUnset: 'ask' })
+        expect(opened()).toBeNull()
+
+        // Removed or turned off: the first agent that can start, as for a default agent that is.
+        general({ defaultAgentUnset: 'last' })
+        useAgentsStore.setState(agents(status('claude-code'), status('pi')))
+        expect(opened()).toBe('claude-code')
+        useAgentsStore.setState(
+          agents(status('claude-code'), status('codex~work', { disabled: true })),
+        )
+        expect(opened()).toBe('claude-code')
+
+        // Another computer goes by its own record.
+        const state = { ...useAgentsStore.getState(), hosts: { h1: agents(status('pi'), work) } }
+        const there = { defaultAgent: null, defaultAgentUnset: 'last' as const }
+        expect(
+          resolveHostDefaultAgent('h1', state as never, {
+            defaultAgent: startingAgent({ ...there, lastUsedAgent: 'pi' }),
+            loaded: true,
+            disabled: false,
+          }),
+        ).toBe('pi')
+      } finally {
+        useAgentsStore.setState(before.agents, true)
+        useSettingsStore.setState(before.settings, true)
+      }
+    })
 
     it('preserves full worktree (base, branch, repositories) and createSession options across retry, isolated from caller mutation', async () => {
       const actionsMod = await import('@renderer/app/actions')
@@ -18445,6 +18738,349 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       retryDone.resolve(makeCreatedSummary('sess-base-only', projectPath))
       await settlePendingRetry(() => !pendingMod.hasPendingSessions())
       expect(pendingMod.hasPendingSessions()).toBe(false)
+    })
+
+    describe('first messages that failed to start leave the draft once sent (#9517)', () => {
+      const PROJECT = '/repo/failed-first'
+      const wide = { width: 1600, height: 900 }
+
+      const image = (id: string): Attachment => ({
+        id,
+        type: 'image',
+        name: `${id}.png`,
+        uri: null,
+        mimeType: 'image/png',
+        size: 256,
+        sent: null,
+        thumb: null,
+        blob: null,
+      })
+
+      /** Two New session panes of one project, and the creates the host was asked for, unanswered. */
+      const setup = async () => {
+        const actions = await import('@renderer/app/actions')
+        const pending = await import('./pending-sessions')
+        const view = await import('./view')
+        const layout = await import('@renderer/features/split/layout')
+        const drafts = await import('@renderer/features/session/composer/drafts')
+        const quotes = await import('@renderer/features/session/composer/draft-quotes')
+        const attachments = await import('./attachments')
+        const { NO_SURFACES } = await import('@renderer/features/session/composer/chips')
+        const { buildNewSessionFirstPrompt } =
+          await import('@renderer/features/session/new-session/first-prompt')
+
+        const creates: Array<{
+          params: HostParams<'sessions.create'>
+          answer: ReturnType<typeof deferred<SessionSummary>>
+        }> = []
+        hostMock.mockImplementation((method: string, params?: unknown) => {
+          if (method === 'sessions.create') {
+            const answer = deferred<SessionSummary>()
+            creates.push({ params: params as HostParams<'sessions.create'>, answer })
+            return answer.promise
+          }
+          if (method === 'sessions.snapshot') {
+            const { sessionId } = params as { sessionId: string }
+            return Promise.resolve(makeCreatedSnapshot(sessionId, PROJECT))
+          }
+          return Promise.resolve(undefined)
+        })
+
+        const pane = {
+          kind: 'new' as const,
+          projectPath: PROJECT,
+          agentId: 'claude-code' as AgentId,
+          noProject: false,
+          hostId: null,
+        }
+        const split = layout.openBeside(layout.createLayout(pane), pane, 'right', wide)!
+        view.restoreLayout(split)
+        view.useViewStore.setState({ projectPath: PROJECT })
+        const panes = layout.allPanes(split).map((item) => item.id)
+        const draft = drafts.newSessionDraftId({ projectPath: PROJECT })
+
+        /** Sends what the composer of pane `at` holds, after `text` and `ids` are put in it. */
+        const send = (at: number, text: string, ids: readonly string[] = []) => {
+          drafts.writeDraft(draft, text)
+          attachments.setDraftAttachments(
+            draft,
+            ids.map((id) => ({
+              key: `tile-${id}`,
+              name: `${id}.png`,
+              kind: 'image' as const,
+              status: 'ready' as const,
+              attachment: image(id),
+              thumb: null,
+              size: 256,
+              pixels: null,
+              scaled: null,
+              error: null,
+            })),
+          )
+          const { baseText, content } = buildNewSessionFirstPrompt({
+            rawText: text,
+            quotes: quotes.draftQuotes(draft),
+            modelMentions: [],
+            browserAnnotations: [],
+            artifacts: [],
+            attachments: attachments.draftAttachments(draft),
+            surfaces: NO_SURFACES,
+            pluginMentions: [],
+          })
+          void actions.startNewSession(
+            'claude-code',
+            PROJECT,
+            content,
+            null,
+            null,
+            null,
+            null,
+            null,
+            panes[at],
+            { draft, text: baseText },
+          )
+          expect(drafts.readDraft(draft)).toBe('')
+        }
+        const shown = (at: number) =>
+          pending.pendingForPane(pending.usePendingSession.getState(), panes[at]!)
+        const fail = async (index: number, message = 'could not start') => {
+          creates[index]!.answer.reject(new Error(message))
+          await flushMicrotasks()
+        }
+        const start = async (index: number) => {
+          creates[index]!.answer.resolve(makeCreatedSummary(`sess-${index}`, PROJECT))
+          const before = Object.keys(pending.usePendingSession.getState().byId).length
+          await settlePendingRetry(
+            () => Object.keys(pending.usePendingSession.getState().byId).length < before,
+          )
+        }
+        const retry = (at: number) => actions.retryPendingSession(shown(at)!.id)
+        const text = () => drafts.readDraft(draft)
+        const files = () => attachments.draftAttachments(draft).map((item) => item.attachment?.id)
+        const type = (next: string) => drafts.writeDraft(draft, next)
+        return {
+          actions,
+          attachments,
+          creates,
+          draft,
+          drafts,
+          fail,
+          files,
+          panes,
+          quotes,
+          retry,
+          send,
+          shown,
+          start,
+          text,
+          type,
+        }
+      }
+
+      it.each(['desktop', 'web'] as const)(
+        'takes out each of two failed messages as its own retry goes (%s)',
+        async (client) => {
+          kettuClient = client
+          const s = await setup()
+          s.send(0, 'First')
+          s.send(1, 'Second')
+          await s.fail(0)
+          await s.fail(1)
+          expect(s.text()).toBe('Second\n\nFirst')
+
+          s.retry(0)
+          await s.start(2)
+          expect(s.creates[2]!.params.prompt).toEqual([{ type: 'text', text: 'First' }])
+          expect(s.text()).toBe('Second')
+
+          s.retry(1)
+          await s.start(3)
+          expect(s.text()).toBe('')
+          expect(localStorage.getItem(`draft:${s.draft}`)).toBeNull()
+        },
+      )
+
+      it('keeps the message that is not retried, and the model picked since', async () => {
+        const s = await setup()
+        const pending = await import('./pending-sessions')
+        const { pickOption, picksOf, useAgentOptionsStore } = await import('./agent-options')
+        s.send(0, 'First')
+        s.send(1, 'Second')
+        // The first goes on in the background, where its failure leaves nothing to press Retry on.
+        pending.detachPendingPane(s.panes[0])
+        await s.fail(0)
+        await s.fail(1)
+        expect(s.shown(0)).toBeNull()
+        pickOption(null, 'claude-code', 'model', 'opus')
+        s.retry(1)
+        await s.start(2)
+        expect(s.text()).toBe('First')
+        expect(picksOf(useAgentOptionsStore.getState(), null, 'claude-code')).toEqual({
+          model: 'opus',
+        })
+      })
+
+      it('takes a message out after its retries failed more than once', async () => {
+        const s = await setup()
+        s.send(0, 'First')
+        s.send(1, 'Second')
+        await s.fail(0)
+        await s.fail(1)
+        s.retry(0)
+        expect(s.text()).toBe('Second')
+        await s.fail(2)
+        expect(s.text()).toBe('First\n\nSecond')
+        s.retry(1)
+        await s.fail(3)
+        s.retry(0)
+        await s.fail(4)
+        expect(s.text()).toBe('First\n\nSecond')
+        s.retry(0)
+        await s.start(5)
+        expect(s.text()).toBe('Second')
+        s.retry(1)
+        await s.start(6)
+        expect(s.text()).toBe('')
+      })
+
+      it('tells two messages with the same text apart', async () => {
+        const s = await setup()
+        s.send(0, 'Same', ['one'])
+        s.send(1, 'Same', ['two'])
+        await s.fail(0)
+        await s.fail(1)
+        expect(s.text()).toBe('Same\n\nSame')
+        expect(s.files()).toEqual(['two', 'one'])
+
+        s.retry(0)
+        await s.start(2)
+        expect(s.text()).toBe('Same')
+        expect(s.files()).toEqual(['two'])
+
+        // The user writes the same words once more: those are not the message's.
+        s.type('Same\n\nSame')
+        s.retry(1)
+        await s.start(3)
+        expect(s.text()).toBe('Same')
+        expect(s.files()).toEqual([])
+      })
+
+      it('keeps what the user writes around and into the messages, before and during a retry', async () => {
+        const s = await setup()
+        s.send(0, 'First')
+        s.send(1, 'Fix it')
+        await s.fail(0)
+        await s.fail(1)
+        // Shares its first letter with the message under it, so where it went in is ambiguous.
+        s.type('For later\n\nFix it\n\nFirst')
+        s.type('For later\n\nFix it\n\nFirst\n\nAnd more')
+        s.retry(1)
+        expect(s.text()).toBe('For later\n\nFirst\n\nAnd more')
+        s.type('For later!\n\nFirst\n\nAnd more')
+        await s.start(2)
+        expect(s.text()).toBe('For later!\n\nFirst\n\nAnd more')
+        s.type('For later!\n\nFi(note)rst\n\nAnd more')
+        s.retry(0)
+        await s.start(3)
+        expect(s.text()).toBe('For later!\n\n(note)\n\nAnd more')
+      })
+
+      it('leaves a message the user rewrote, which is theirs now', async () => {
+        const s = await setup()
+        s.send(0, 'First')
+        s.send(1, 'Second')
+        await s.fail(0)
+        await s.fail(1)
+        s.type('Second\n\nFire them all')
+        s.retry(0)
+        await s.start(2)
+        expect(s.text()).toBe('Second\n\nFire them all')
+        s.retry(1)
+        await s.start(3)
+        expect(s.text()).toBe('Fire them all')
+      })
+
+      it('keeps the attachments and quotes of the other message', async () => {
+        const s = await setup()
+        s.send(0, 'First', ['one'])
+        const quote = s.quotes.addDraftQuote(s.draft, '', { text: 'Quoted' })!
+        const quoted = `See ${s.quotes.quoteToken(quote.id)}`
+        s.send(1, quoted, ['two'])
+        await s.fail(0)
+        await s.fail(1)
+        const added = { ...s.attachments.draftAttachments(s.draft)[0]!, key: 'tile-own' }
+        s.attachments.setDraftAttachments(s.draft, [
+          ...s.attachments.draftAttachments(s.draft),
+          { ...added, attachment: image('own') },
+        ])
+        s.retry(0)
+        await s.start(2)
+        expect(s.text()).toBe(quoted)
+        expect(s.files()).toEqual(['two', 'own'])
+        expect(s.quotes.draftQuotes(s.draft)).toEqual([quote])
+        s.retry(1)
+        await s.start(3)
+        expect(s.text()).toBe('')
+        expect(s.files()).toEqual(['own'])
+        expect(s.quotes.draftQuotes(s.draft)).toEqual([])
+      })
+
+      it('sends once for a second press, and names one request over every retry', async () => {
+        const s = await setup()
+        s.send(0, 'First')
+        s.send(1, 'First')
+        await s.fail(0)
+        await s.fail(1)
+        const failed = s.shown(0)!.id
+        s.actions.retryPendingSession(failed)
+        s.actions.retryPendingSession(failed)
+        s.actions.retryPendingSession(s.shown(0)!.id)
+        expect(s.creates).toHaveLength(3)
+        const ids = s.creates.map(({ params }) => params.requestId)
+        expect(ids[0]).toBeTruthy()
+        expect(ids[2]).toBe(ids[0])
+        expect(ids[1]).not.toBe(ids[0])
+      })
+
+      it('takes the message out of the project its draft was moved to', async () => {
+        const s = await setup()
+        const { transferNewSessionDraft } =
+          await import('@renderer/features/session/new-session/draft-transfer')
+        s.send(0, 'First')
+        s.send(1, 'Second')
+        await s.fail(0)
+        await s.fail(1)
+        const toDraftKey = s.drafts.newSessionDraftId({ projectPath: '/repo/other' })
+        transferNewSessionDraft({
+          fromDraftKey: s.draft,
+          fromHostId: null,
+          toDraftKey,
+          toHostId: null,
+        })
+        s.retry(0)
+        await s.start(2)
+        expect(s.drafts.readDraft(toDraftKey)).toBe('Second')
+        expect(s.text()).toBe('')
+      })
+
+      it('offers after a reload only what was not on its way', async () => {
+        const s = await setup()
+        const { restoreDraftAttachments } =
+          await import('@renderer/features/session/composer/attachments')
+        await restoreDraftAttachments()
+        s.send(0, 'First', ['one'])
+        s.send(1, 'Second', ['two'])
+        await s.fail(0)
+        await s.fail(1)
+        s.retry(0)
+
+        vi.resetModules()
+        const drafts = await import('@renderer/features/session/composer/drafts')
+        expect(drafts.readDraft(s.draft)).toBe('Second')
+        expect(drafts.readDraftAttachments(s.draft).map((item) => item.attachment.id)).toEqual([
+          'two',
+        ])
+      })
     })
   })
 
@@ -20686,6 +21322,9 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(fontLoads).toHaveLength(1)
         fontLoads[0]!.gate.resolve(fontLoads[0]!.face)
         await flushMicrotasks()
+        // The theme's CSS parser loads with the first theme that has CSS.
+        await vi.dynamicImportSettled()
+        await flushMicrotasks()
 
         const customEl = fakeHead.children.find(
           (el) => el.attrs.get('data-kettu-theme-style') === 'custom',
@@ -20733,6 +21372,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(fontEl.textContent).toContain('kettu-tf-aurora-pack-aurora-sans')
 
         fontLoads[1]!.gate.resolve(fontLoads[1]!.face)
+        await flushMicrotasks()
+        await vi.dynamicImportSettled()
         await flushMicrotasks()
         expect(fakeDoc.fonts.faces.has(fontLoads[1]!.face)).toBe(true)
         expect(fakeDoc.fonts.deleted).toEqual([fontLoads[0]!.face])

@@ -138,6 +138,7 @@ describe('sync provider whitelist & sanitization', () => {
         colorTheme: 'nord',
         macSyncAppBundleIcon: true,
         trayIconStyle: 'brand',
+        backgroundMotion: true,
         trayIconColor: '#3C85E9',
         textSize: 'large',
         codeSize: 'default',
@@ -224,12 +225,18 @@ describe('sync provider whitelist & sanitization', () => {
     // 严禁泄漏本机字段与随机添加 Agent ID
     expect(portable['updates.channel']).toBeUndefined()
     expect(portable['general.defaultAgent']).toBeUndefined()
+    expect(
+      extractPortableSettings({
+        general: { defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: 'codex' },
+      }),
+    ).toEqual({ 'general.defaultAgent': null, 'general.defaultAgentUnset': 'last' })
     expect(portable['general.lightModel']).toBeUndefined()
     expect(portable['general.openAtLogin']).toBeUndefined()
     expect(portable['general.agentPasswords']).toBeUndefined()
     expect(portable['appearance.macSyncAppBundleIcon']).toBeUndefined()
     expect(portable['appearance.trayIconStyle']).toBeUndefined()
     expect(portable['appearance.trayIconColor']).toBeUndefined()
+    expect(portable['appearance.backgroundMotion']).toBeUndefined()
     expect(portable['general.scratchRoot']).toBeUndefined()
     expect(portable['general.scratchSessionSubdirs']).toBeUndefined()
     expect(portable['terminal.shellPath']).toBeUndefined()

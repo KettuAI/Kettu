@@ -1,4 +1,3 @@
-import { getDomain } from 'tldts'
 import {
   isLinkSite,
   MAX_LINK_SITES,
@@ -6,6 +5,7 @@ import {
   type SettingsFile,
 } from '@shared/settings'
 import { readableRest } from '@renderer/features/browser/address'
+import { hasSiteDomains, siteDomain } from '@renderer/lib/site-domain'
 
 /** The settings a link's click follows. */
 export type LinkPrefs = Pick<
@@ -53,7 +53,10 @@ export function isLocalLink(url: string): boolean {
 export interface LinkHost {
   /** What comes before the registrable domain, such as "docs."; empty when the host is it. */
   prefix: string
-  /** The registrable domain, or the whole host when it has none, such as an IP address. */
+  /**
+   * The registrable domain, or the whole host when it has none, such as an IP address, or while
+   * the list is not here yet.
+   */
   domain: string
   /** ":8080" for an address that names a port. */
   port: string
@@ -64,7 +67,7 @@ export function linkHost(url: string): LinkHost | null {
   const parsed = webUrl(url)
   if (!parsed) return null
   const host = parsed.hostname
-  const domain = getDomain(host, { allowPrivateDomains: true })
+  const domain = siteDomain(host)
   const split = !!domain && domain !== host && host.endsWith(`.${domain}`)
   return {
     prefix: split ? host.slice(0, host.length - domain.length) : '',
@@ -75,9 +78,11 @@ export function linkHost(url: string): LinkHost | null {
 
 /**
  * The site "Always open" remembers a link by: its registrable domain, or the whole host where
- * that is the domain, as on `*.vercel.app`. Null for a host that cannot be remembered.
+ * that is the domain, as on `*.vercel.app`. Null for a host that cannot be remembered, and for
+ * every host while the list that tells its domain is not here.
  */
 export function linkSite(url: string): string | null {
+  if (!hasSiteDomains()) return null
   const host = linkHost(url)
   if (!host) return null
   return isLinkSite(host.domain) ? host.domain : null
@@ -90,8 +95,9 @@ export function rememberedDestination(
 ): LinkDestination | undefined {
   // Spares the Public Suffix List lookup on every link drawn while no site is remembered.
   if (Object.keys(alwaysOpenIn).length === 0) return undefined
-  const site = linkSite(url)
-  return site !== null && Object.hasOwn(alwaysOpenIn, site) ? alwaysOpenIn[site] : undefined
+  // Without the list this is the whole host, so a remembered site covers itself and nothing more.
+  const site = linkHost(url)?.domain
+  return site !== undefined && Object.hasOwn(alwaysOpenIn, site) ? alwaysOpenIn[site] : undefined
 }
 
 export function otherDestination(destination: LinkDestination): LinkDestination {

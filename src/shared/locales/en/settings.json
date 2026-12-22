@@ -70,6 +70,7 @@
     "defaultAgent": {
       "name": "Default agent",
       "description": "Which agent New session starts with.",
+      "lastUsed": "Last used",
       "askEachTime": "Ask each time",
       "disabledFallback": "Default agent is turned off. New sessions currently use {{fallback}}, and it will restore automatically once turned back on.",
       "disabledNoFallback": "Default agent is turned off and no other agent is available. It will restore automatically once turned back on."
@@ -160,7 +161,8 @@
       "name": "Session title naming constraints (optional)",
       "description": "Leave empty to keep the default prompt. When set, appended to the lightweight model’s title prompt for new sessions, upstream title localization, and manual AI title regeneration.",
       "placeholder": "Always use English, max 6 words, keep technical terms",
-      "keywords": "title session naming prompt constraint style language format custom light model"
+      "dateHint": "Dates filled in when the title is generated: {{formats}}. Other placeholders stay as typed.",
+      "keywords": "title session naming prompt constraint style language format custom date placeholder light model"
     },
     "thinkingTranslationModel": {
       "name": "Thinking translation model",
@@ -652,6 +654,11 @@
       "always": "Always",
       "descriptionOther": "System follows your operating system. Always removes movement everywhere."
     },
+    "backgroundMotion": {
+      "name": "Keep animations in the background",
+      "description": "Off, animations pause while another app is in front, which saves power. They always pause while the window is out of sight.",
+      "keywords": "animation focus blur unfocused inactive window pause performance battery gpu"
+    },
     "alwaysOnTop": {
       "name": "Always on top",
       "description": "Keep the Kettu window above other apps. {{shortcut}} toggles it from anywhere.",
@@ -768,7 +775,7 @@
     },
     "zoom": {
       "name": "Zoom",
-      "description": "How large the whole window draws. {{zoomIn}} and {{zoomOut}} work anywhere.",
+      "description": "How large the whole window draws. {{zoomIn}} and {{zoomOut}} work anywhere; over a conversation, scrolling with {{mod}} held works too.",
       "keywords": "zoom scale size bigger smaller",
       "zoomIn": "Zoom in",
       "zoomOut": "Zoom out",
@@ -2185,9 +2192,6 @@
       "again": "Sign in again",
       "logOut": "Log out",
       "setKey": "Add key…",
-      "copyCommand": "Copy command",
-      "copied": "Sign-in command copied",
-      "copyFailed": "Couldn’t copy the command",
       "command": "Copy sign-in command",
       "unavailable": "No sign-in method",
       "methods": {
@@ -2220,8 +2224,21 @@
         "balancesStaleNoTime": "Showing the last balances; a refresh failed."
       }
     },
-    "signInCopied": "No project is open, so the sign-in command was copied.",
-    "signInCopyFailed": "No project is open and the sign-in command could not be copied.",
+    "signInTerminal": {
+      "title": "Sign in to {{name}}",
+      "here": "The sign-in command runs in your home folder on this computer.",
+      "onHost": "The sign-in command runs in the home folder on {{host}}.",
+      "opening": "Opening a terminal…",
+      "running": "The status updates when the command ends.",
+      "checking": "Checking the sign-in…",
+      "signedIn": "{{name}} is signed in.",
+      "notSignedIn": "The command ended, but {{name}} is not signed in.",
+      "unknown": "The command ended. {{name}} does not report whether it is signed in.",
+      "stopped": "The terminal stopped before the sign-in ended.",
+      "copied": "Couldn’t open a terminal, so the sign-in command was copied. {{reason}}",
+      "copyFailed": "Couldn’t open a terminal or copy the sign-in command. {{reason}}",
+      "hostTooOld": "Update Kettu on that computer to sign in from here."
+    },
     "idle": {
       "group": "Idle sessions",
       "keywords": "idle release memory process prompt cache Claude Code",
@@ -2642,7 +2659,12 @@
       "readyWaitingSoon": "Restarts by itself in a moment.",
       "awaitingConfirmation": "Waiting for confirmation before restarting…",
       "awaitingHostConfirmation": "Waiting for system confirmation on the host…",
-      "restarting": "Restarting to install the update…"
+      "restarting": "Restarting to install the update…",
+      "skip": "Skip this version",
+      "stopSkipping": "Stop skipping",
+      "skippedNote": "Skipped · you’ll hear about the next version",
+      "skippedVersion": "{{version}} is skipped",
+      "skippedInstalls": "Skipped, but already prepared: it installs when Kettu quits"
     },
     "channel": {
       "name": "Update mode",
@@ -3154,6 +3176,7 @@
       "connecting": "Connecting…",
       "offline": "Offline",
       "offlineSince": "Offline · {{ago}}",
+      "disconnected": "Disconnected",
       "removed": "Removed",
       "update_client": "Update Kettu here",
       "update_host": "Update Kettu on it",
@@ -4447,6 +4470,7 @@
     "topology": {
       "group": "Connection topology",
       "description": "Who connects to this computer, which computers it connects to, and the path each connection takes.",
+      "description_web": "Who connects to {{host}}, which computers it connects to, and the path each connection takes.",
       "keywords": "topology, network, graph, path, relay, latency, connections, map",
       "hint": "Click any one to see how it connects. A line that goes up through a relay is relayed; one that stays below is direct.",
       "expand": "Expand",
@@ -4459,7 +4483,17 @@
       "oldHost": "Older version",
       "cloud": "Cloud · relays",
       "noRelays": "Not signed in to any relay",
+      "allDirect": "All direct now, through no relay",
+      "noneRelayed": "No connection runs through a relay now",
+      "moreRelays_one": "{{count}} more relay",
+      "moreRelays_other": "{{count}} more relays",
+      "idleRelays_one": "{{count}} relay on standby",
+      "idleRelays_other": "{{count}} relays on standby",
+      "twoRelays": "{{first}}, {{second}}",
+      "relaysAndMore_one": "{{name}} and {{count}} more",
+      "relaysAndMore_other": "{{name}} and {{count}} more",
       "zoneIn": "Devices connected to this computer",
+      "zoneInOther": "Devices connected to <name>{{name}}</name>",
       "zoneOut": "Your other computers",
       "accountComputer": "Computer of the same account",
       "account": {
@@ -4470,22 +4504,21 @@
       "zoneDevices": "Devices",
       "more_one": "{{count}} more",
       "more_other": "{{count}} more",
+      "offlineCount_one": "{{count}} offline",
+      "offlineCount_other": "{{count}} offline",
       "fold": "Show less",
-      "relayChip_one": "{{pool}} · {{count}} more",
-      "relayChip_other": "{{pool}} · {{count}} more",
-      "relayChipAll_one": "{{pool}} · {{count}}",
-      "relayChipAll_other": "{{pool}} · {{count}}",
-      "relayChipAllLabel_one": "{{pool}}: {{count}} relay. Show it in a list.",
-      "relayChipAllLabel_other": "{{pool}}: {{count}} relays. Show them in a list.",
-      "relayChipLabel_one": "{{pool}}: {{count}} more relay. Show it in a list.",
-      "relayChipLabel_other": "{{pool}}: {{count}} more relays. Show them in a list.",
       "empty": "No device is connected right now.",
       "remoteOff": "Remote access is off, so no device connects here; only the connections this computer makes are drawn.",
+      "remoteOffOther": "Remote access is off on {{name}}, so no device connects to it; only this computer's connection to it is drawn.",
       "ms": "{{ms}} ms",
       "relayMs": "relay {{ms}} ms",
       "standby": "standby",
       "failed": "Not responding",
       "close": "Close",
+      "details": "Details",
+      "viewDetails": "View details",
+      "hideDetails": "Hide details",
+      "allDetails": "All details",
       "showStandby": "Show standby paths",
       "testAll": "Test all",
       "zoom": "Zoom",
@@ -4504,25 +4537,11 @@
         "computers_one": "{{count}} computer",
         "computers_other": "{{count}} computers",
         "devices_one": "{{count}} device online",
-        "devices_other": "{{count}} devices online",
-        "links_one": "{{count}} connection",
-        "links_other": "{{count}} connections"
+        "devices_other": "{{count}} devices online"
       },
       "meta": {
-        "devices_one": "{{count}} device online",
-        "devices_other": "{{count}} devices online",
-        "computers_one": "{{count}} computer",
-        "computers_other": "{{count}} computers",
         "relays_one": "{{count}} relay",
         "relays_other": "{{count}} relays"
-      },
-      "stats": {
-        "devices_one": "device online",
-        "devices_other": "devices online",
-        "computers_one": "computer online",
-        "computers_other": "computers online",
-        "links_one": "connection",
-        "links_other": "connections"
       },
       "path": {
         "lan": "LAN direct",
@@ -4546,12 +4565,6 @@
         "community": "Sponsor",
         "main": "Main relay"
       },
-      "pool": {
-        "own": "Self-hosted",
-        "official": "Premium",
-        "community": "Sponsor",
-        "main": "Fallback"
-      },
       "legend": {
         "direct": "Direct",
         "p2p": "P2P",
@@ -4561,15 +4574,6 @@
         "community": "Sponsor pool",
         "main": "Main relay",
         "standby": "Standby"
-      },
-      "breakdown": {
-        "direct": "Direct (LAN or VPN)",
-        "p2p": "P2P",
-        "ssh": "SSH",
-        "own": "Self-hosted relay",
-        "official": "Premium relay pool",
-        "community": "Sponsor relay pool",
-        "main": "Fallback main relay"
       },
       "how": {
         "lan": "Straight across the same network, through no relay.",
@@ -4594,7 +4598,6 @@
         "e2e": "End-to-end encrypted",
         "relayLinks_one": "{{count}} connection through it",
         "relayLinks_other": "{{count}} connections through it",
-        "relayIdle": "Signed in, on standby",
         "hostOn": "Remote access is on",
         "hostOff": "Remote access is off"
       },
@@ -4611,7 +4614,7 @@
         "community": "Free, with no quality guarantee; it does not carry Remote Desktop video.",
         "main": "The fallback relay for when none of the others connect; it does not carry Remote Desktop video.",
         "own": "Your own server, signed in to with its access key and needing no Kettu account; Remote Desktop and heavy traffic may use it.",
-        "ciphertext": "A relay only forwards end-to-end encrypted ciphertext."
+        "ciphertext": "{{rule}} A relay only forwards end-to-end encrypted ciphertext."
       },
       "signIn": {
         "official": "Kettu account",
@@ -4625,16 +4628,28 @@
           "available": "It is signed in to the same account but not connected to this computer yet. Connect to open its projects and sessions here.",
           "remote_off": "It is on, but its remote access is off or hidden from the account. Turn it on there to connect to it."
         },
-        "byPath": "How these connections run",
+        "links": "Connections",
         "noLinks": "No connections right now.",
         "count_one": "{{count}} connection",
         "count_other": "{{count}} connections",
-        "relays": "Relays this computer signs in to",
-        "relaysFleet": "Relays",
+        "allLinks_one": "Show {{count}} connection",
+        "allLinks_other": "Show all {{count}} connections",
+        "relays": "Relays",
+        "relayCount_one": "{{count}}",
+        "relayCount_other": "{{count}}",
+        "nowThrough": "Now through {{relays}}",
+        "fastest": "fastest {{ms}} ms",
+        "relayNote": "When the relay in use cannot be reached, the connection moves to the next one on standby by itself.",
+        "find": "Find a relay by name",
+        "found_one": "{{count}} found",
+        "found_other": "{{count}} found",
+        "noneFound": "No relay has this name.",
+        "inUse": "In use",
+        "fastestOnes_one": "On standby, the fastest",
+        "fastestOnes_other": "On standby, the {{count}} fastest",
+        "allRelays_one": "Show {{count}} relay",
+        "allRelays_other": "Show all {{count}} relays",
         "relaySettings": "Relay settings",
-        "relayNote": "This computer stays signed in to these relays at once: when one cannot be reached, devices move to the next without reconnecting from scratch.",
-        "howTo": "How to read it",
-        "howToText": "A line that goes up through the cloud went through a relay; one that stays below is direct, P2P or SSH and passes no relay. Moving dots are data on its way; dashed lines are standby paths. Click any node to see how it connects.",
         "how": "How this connection runs",
         "ciphertext": "Only forwards ciphertext and cannot read it",
         "natPunched": "NAT punched · peer to peer",
@@ -4665,13 +4680,14 @@
         "lastSeenAgo": "Last connected {{time}} ago.",
         "notConnected": "Not connected right now.",
         "fromHere": "From this computer",
+        "fromOther": "From {{name}}",
         "through": "Through it",
         "signedIn": "Computers signed in",
         "signIn": "Signs in with",
         "throughIt": "Connections through it",
         "relayIdle": "No connection goes through it right now. This computer stays signed in to it on standby, ready if the main path drops.",
+        "relayIdleOther": "No connection goes through it right now. {{name}} stays signed in to it on standby, ready if the main path drops.",
         "signalOf": "P2P signaling of {{name}}",
-        "fastestFirst": "Fastest first",
         "openRelay": "Open in relay settings",
         "rules": "Rules",
         "report": {
@@ -4685,6 +4701,22 @@
         "failing": "{{relay}} is not responding: looking for the next path in the failover order",
         "failedOver": "{{name}} failed over to {{path}}",
         "failBack": "It moves back to {{relay}} about a minute after that relay is stable again."
+      },
+      "disconnect": {
+        "button": "Disconnect…",
+        "confirm": "Disconnect",
+        "reconnect": "Reconnect",
+        "deviceTitle": "Disconnect “{{name}}”?",
+        "deviceBody": "All of its connections to this computer end now. It stays paired, so it can connect again after about 30 seconds, and an open app does so on its own. To keep it out for good, remove it in Settings › Remote control.",
+        "computerTitle": "Disconnect from {{name}}?",
+        "computerBody": "This computer stays disconnected from {{name}} until you reconnect it here or restart Kettu. Work already running on {{name}} goes on. To remove it for good, go to Settings › Computers.",
+        "computerAlso": "Its own connection to this computer ends too, and can come back after about 30 seconds. To keep it out for good, remove it in Settings › Remote control.",
+        "self": "You are using this one now, so it cannot be disconnected here.",
+        "elsewhere": "Only {{name}} itself can disconnect this device.",
+        "old": "Only {{name}} itself can disconnect this device, once Kettu there is updated to {{version}} or later.",
+        "failed": "It could not be disconnected. Try again in a moment.",
+        "deviceDone": "You disconnected it. It can connect again after about 30 seconds, and an open app does so on its own.",
+        "computerDone": "You disconnected it. This computer connects to it again once you reconnect it or restart Kettu."
       }
     }
   },
@@ -4847,7 +4879,13 @@
       "keepsAll": "Your own program, sign-ins, and config folders"
     },
     "updateAvailable": "Update available {{version}}",
-    "updateAvailableGeneric": "Update available"
+    "updateAvailableGeneric": "Update available",
+    "checkUpdates": {
+      "group": "Updates",
+      "name": "Check for agent updates",
+      "description": "Kettu looks for new versions of your agents once a day and tells you when there is one. Turned off, it does not check, notify you or show badges, and the copies it installed stay on their version. You can still check here yourself.",
+      "keywords": "update version check notify badge reminder harness agent"
+    }
   },
   "memory": {
     "keywords": "memory remember forget notes facts preferences global project",
@@ -6522,8 +6560,11 @@
       "emptyDescription": "No projects, sessions, Bots, or init scripts were found in the selected directory.",
       "willMigrateHeading": "Will migrate (switches choose what to bring)",
       "autoDeduplicated": "Auto-deduplicated",
-      "projectsCount": "{{count}} projects",
+      "projectsCount_one": "{{count}} project",
+      "projectsCount_other": "{{count}} projects",
       "projectsAlreadyAdded": "({{count}} already in sidebar, will skip)",
+      "projectsRepeated_one": "({{count}} duplicate, will skip)",
+      "projectsRepeated_other": "({{count}} duplicates, will skip)",
       "projectsDescWithWorktrees": "{{names}} (auto-detected & preserved {{worktrees}} external worktrees)",
       "projectsToggleLabel": "Migrate projects",
       "sessionsCount": "{{count}} sessions",
@@ -6561,6 +6602,8 @@
       "receiptCount": "{{count}}",
       "receiptNotImported": "{{count}} not imported",
       "receiptExisting": "{{count}} already in Kettu",
+      "receiptRepeated_one": "{{count}} duplicate in this migration",
+      "receiptRepeated_other": "{{count}} duplicates in this migration",
       "skipReasons": {
         "credential": "Left out because it holds or points to sign-in details.",
         "secret": "Left out because it may contain a password or key.",
@@ -6601,12 +6644,18 @@
       "new": "New role",
       "edit": "Edit",
       "copyAsCustom": "Copy as custom",
-      "deleteAria": "Delete role {{title}}"
+      "duplicate": "Duplicate",
+      "delete": "Delete",
+      "moreAria": "More actions for {{title}}"
     },
     "editor": {
       "newTitle": "New role",
       "editTitle": "Edit role",
       "copyTitle": "Copy role as custom",
+      "duplicateTitle": "Duplicate role",
+      "duplicateSubtitle": "Prefilled from “{{title}}”. Nothing is created until you save, and the original stays as it is.",
+      "copyName": "{{name}} (Copy)",
+      "copyNameNumbered": "{{name}} (Copy {{n}})",
       "subtitle": "Saved as a Markdown file with YAML frontmatter in marketplace/roles/.",
       "copySubtitle": "Prefilled from plugin “{{plugin}}”. Saving creates an editable custom copy.",
       "titleLabel": "Name",

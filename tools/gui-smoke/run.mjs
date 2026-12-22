@@ -305,9 +305,29 @@ async function walkSettings() {
       await page.locator(`[data-settings-section="${id}"][aria-current="page"]`).waitFor()
     })
     if (id === 'remote') await walkTopology()
+    if (id === 'advanced') await walkToast()
   }
   await walkSshAddDialog(ids)
   await step('settings: close', () => page.keyboard.press('Escape'))
+}
+
+/**
+ * A toast raised from Settings shows above its window, and its button takes the click without
+ * closing Settings.
+ */
+async function walkToast() {
+  // Deleting the detailed records, of which this profile has none, always answers with a toast.
+  const remove = page.locator('[data-setting-row="detailed-records"] button:not([role="switch"])')
+  await step('settings: advanced › toast', async () => {
+    await remove.first().click()
+    const toast = page.locator('[data-toast-id]:not([data-removing])').first()
+    // Playwright clicks only what no other element covers, so a toast under the window fails here.
+    await toast.locator('button').last().click()
+    await toast.waitFor({ state: 'detached' })
+    if (!(await page.locator('[data-settings-dialog]').isVisible())) {
+      throw new Error('clicking a toast closed Settings')
+    }
+  })
 }
 
 /** Network topology over Settings: opened from its card, in both of its views. */
@@ -317,6 +337,10 @@ async function walkTopology() {
   await step('settings: remote › network topology', async () => {
     await expand.click()
     await page.locator('.topo-sheet').first().waitFor()
+  })
+  await step('settings: remote › network topology › details', async () => {
+    await page.locator('[data-topology-details]').click()
+    await page.locator('.topo-side').waitFor()
   })
   const fleet = page.locator('.topo-head [role="radio"]').nth(1)
   if ((await fleet.count()) > 0) {
@@ -428,7 +452,7 @@ async function findMainWindow() {
   while (Date.now() < until) {
     for (const context of browser.contexts()) {
       for (const candidate of context.pages()) {
-        if (/\/renderer\/index\.html/.test(candidate.url())) return candidate
+        if (/(?:\/renderer|^kettu-app:\/\/app)\/index\.html/.test(candidate.url())) return candidate
       }
     }
     if (appExit) break

@@ -1,6 +1,6 @@
 import { createContext, type ReactNode } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
-import { i18n } from '@renderer/lib/i18n'
+import { hasLanguage, i18n } from '@renderer/lib/i18n'
 import type { SettingsPart } from '@renderer/stores/view'
 import type { Platform } from '@shared/platform'
 import {
@@ -116,11 +116,13 @@ function descriptionKey(description: RowDef['description']): string {
 }
 
 function resolvedRowText(row: RowDef): CachedRowText {
-  const lang = i18n.resolvedLanguage ?? i18n.language ?? ''
+  const hasEnglish = hasLanguage('en')
+  const lang = `${i18n.resolvedLanguage ?? i18n.language ?? ''}${hasEnglish ? '+en' : ''}`
   if (lang !== cachedLang || !cachedT || !cachedEn) {
     cachedLang = lang
     cachedT = i18n.getFixedT(null, 'settings') as unknown as Words
-    cachedEn = i18n.getFixedT('en', 'settings') as unknown as Words
+    // Another language's window reads the English strings after launch.
+    cachedEn = hasEnglish ? (i18n.getFixedT('en', 'settings') as unknown as Words) : () => ''
     rowTextCache.clear()
   }
   const cacheKey = `${row.setting}\x1f${descriptionKey(row.description)}\x1f${itemKey(row.item)}\x1f${paramsKey(row.params)}`

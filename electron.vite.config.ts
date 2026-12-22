@@ -8,6 +8,7 @@ import { noCircularChunks } from './tools/build/no-circular-chunks'
 import { pageRuntime } from './tools/build/page-runtime'
 import { pdfjsData } from './tools/build/pdfjs-data'
 import { ssh2PureJs } from './tools/build/ssh2-pure-js'
+import { startupGroup } from './tools/build/startup-groups'
 import { themeIcons } from './tools/build/theme-icons'
 import { thirdPartyNotices } from './tools/build/third-party-notices'
 
@@ -51,19 +52,8 @@ const LIGHTWEIGHT_ENTRY_ICONS = new Set([
   'VolumeOffIcon',
 ])
 
-const LIGHTWEIGHT_LOCALE_FILES = new Set(['control.json', 'session.json', 'tray.json'])
-
 const INDEX_CORE_PRELOAD_RE =
-  /^assets\/(?:vendor-|app-locales-|theme-shared-|control-shared-|tray-shared-|rolldown-runtime-|preload-helper-)/
-
-function isAppLocaleModule(id: string): boolean {
-  const path = normalizeId(id)
-  const marker = '/src/shared/locales/'
-  const idx = path.indexOf(marker)
-  if (idx < 0 || !path.endsWith('.json')) return false
-  const file = path.slice(path.lastIndexOf('/') + 1)
-  return !LIGHTWEIGHT_LOCALE_FILES.has(file)
-}
+  /^assets\/(?:vendor-|theme-shared-|control-shared-|tray-shared-|startup-|rolldown-runtime-|preload-helper-)/
 
 function isMainVendorIcon(id: string): boolean {
   const path = normalizeId(id)
@@ -74,6 +64,13 @@ function isMainVendorIcon(id: string): boolean {
   return !LIGHTWEIGHT_ENTRY_ICONS.has(name)
 }
 
+const PAGES = {
+  index: resolve('src/renderer/index.html'),
+  tray: resolve('src/renderer/tray.html'),
+  overlay: resolve('src/renderer/overlay.html'),
+  computer: resolve('src/renderer/computer-overlay.html'),
+}
+
 export default defineConfig({
   main: {
     resolve: { alias: sharedAlias },
@@ -81,7 +78,9 @@ export default defineConfig({
     build: {
       rolldownOptions: {
         input: {
-          index: resolve('src/main/index.ts'),
+          index: resolve('src/main/boot.ts'),
+          // The app itself, which boot.ts loads by this name.
+          app: resolve('src/main/index.ts'),
           // Run by its path from outside the app, so it keeps one name.
           'agents-cli': resolve('src/daemon/agents-cli-main.ts'),
         },
@@ -143,12 +142,7 @@ export default defineConfig({
         },
       },
       rolldownOptions: {
-        input: {
-          index: resolve('src/renderer/index.html'),
-          tray: resolve('src/renderer/tray.html'),
-          overlay: resolve('src/renderer/overlay.html'),
-          'computer-overlay': resolve('src/renderer/computer-overlay.html'),
-        },
+        input: { ...PAGES, storage: resolve('src/renderer/storage.html') },
         output: {
           codeSplitting: {
             groups: [
@@ -166,6 +160,14 @@ export default defineConfig({
                 name: 'vendor-i18n',
                 test: /node_modules[\\/](?:i18next|react-i18next|html-parse-stringify)[\\/]/,
                 priority: 40,
+              },
+              // Loaded for a theme with its own CSS. theme-shared takes its modules' imports along,
+              // which would bring the parser into every window's launch.
+              {
+                name: 'theme-css',
+                test: /[\\/](?:src[\\/]shared[\\/]theme-css\.ts|node_modules[\\/](?:css-tree|mdn-data|source-map-js)[\\/].*)$/,
+                includeDependenciesRecursively: false,
+                priority: 41,
               },
               {
                 name: 'theme-shared',
@@ -190,12 +192,6 @@ export default defineConfig({
                 priority: 34,
               },
               {
-                name: 'app-locales',
-                test: isAppLocaleModule,
-                tags: ['$initial'],
-                priority: 32,
-              },
-              {
                 name: 'vendor-icons',
                 test: isMainVendorIcon,
                 tags: ['$initial'],
@@ -208,6 +204,7 @@ export default defineConfig({
                 includeDependenciesRecursively: false,
                 priority: 25,
               },
+              startupGroup('index', PAGES, 10),
             ],
           },
         },

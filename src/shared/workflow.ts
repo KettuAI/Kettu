@@ -13,6 +13,9 @@ import {
 } from './permission-modes'
 import type { AgentId, HarnessId } from './thread'
 
+/** How a step names an MCP server, a skill or a role. */
+export const TOOL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/
+
 export const WORKFLOW_FORMAT_V1 = 1
 export const WORKFLOW_FORMAT_V2 = 2
 export const WORKFLOW_FORMAT = WORKFLOW_FORMAT_V2
@@ -908,6 +911,13 @@ export interface TaskStart {
   pins?: Record<string, StepPick>
   /** Simplified 2-layer per-step overrides (Agent/Model/Effort/Host/Permission); merged with `pins`. */
   stepOverrides?: Record<string, StepPick>
+  /** Roles for this task only, by step id: another role's reference, or null for none. */
+  stepRoles?: Record<string, string | null>
+  /**
+   * The client ran `tasks.checkRoles` and the user saw its answer. Without it, the start checks
+   * the roles itself and refuses when one is missing.
+   */
+  rolesChecked?: boolean
   /** Optional per-task step model policy (`follow` or `auto` with optional `pool`). */
   stepModel?: TaskStepModelPolicy
   /** 为本次工作流跳过本地套餐限额预检（默认关闭，保留套餐耗尽时的保护等待）。 */
@@ -920,6 +930,58 @@ export interface TaskStart {
   worktree?: TaskWorktreeChoice
   /** Optional BCP 47 UI language tag of the client starting the task, for auto-generated titles. */
   language?: string
+}
+
+/** A step that names a role, with the computer it runs on: null for the task's own. */
+export interface RoleCheckStep {
+  id: string
+  hostId: string | null
+  host: string | null
+}
+
+/** A role its steps' computers do not have. */
+export interface MissingRole {
+  role: string
+  steps: RoleCheckStep[]
+  /** The roles every one of those computers has, to choose another from. */
+  roles: { ref: string; title: string }[]
+  /** An agent there with the same name, which may be what the workflow meant. */
+  sameNameAgent: string | null
+}
+
+/** Why a computer could not say which roles it has. */
+export type RoleCheckGap = 'offline' | 'unsupported' | 'failed'
+
+export interface UncheckedRoles {
+  /** The computer's name; null for the task's own. */
+  host: string | null
+  why: RoleCheckGap
+  steps: RoleCheckStep[]
+}
+
+export interface RoleCheck {
+  missing: MissingRole[]
+  /** Steps whose computer could not be asked, which does not keep the task from starting. */
+  unchecked: UncheckedRoles[]
+}
+
+/** The workflow with a task's own `stepRoles` in place of what its steps name. */
+export function withStepRoles(
+  workflow: Workflow,
+  roles: Readonly<Record<string, string | null>> | undefined,
+): Workflow {
+  if (!roles || Object.keys(roles).length === 0) return workflow
+  return {
+    ...workflow,
+    steps: workflow.steps.map((step) => {
+      if (step.by !== 'agent' || !Object.hasOwn(roles, step.id)) return step
+      const next = { ...step }
+      const role = roles[step.id]
+      if (role) next.role = role
+      else delete next.role
+      return next
+    }),
+  }
 }
 
 // Suggestions: the cards an agent's suggest_workflow and create_workflow show in its session.
@@ -1061,6 +1123,8 @@ export interface SessionTaskRef {
   generatedTitle?: string | null
   /** True once the user manually renamed this step session's suffix. */
   titleLocked?: boolean
+  /** The turn that started the workflow was set off by someone else's text, so its steps are too. */
+  outside?: true
 }
 
 // The checks Kettu shows on a report's or a pick's card.

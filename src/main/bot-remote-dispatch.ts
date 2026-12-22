@@ -784,6 +784,8 @@ function remoteSessionState(summary: SessionSummary): BotWorkSessionState {
     lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
     lastTurnReason: summary.lastTurn?.reason ?? null,
     workPending: summary.workPending === true,
+    agentId: summary.agentId,
+    ...(summary.botOutsideOnly ? { outsideOnly: true as const } : {}),
     ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
     ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
   }
@@ -1045,6 +1047,7 @@ export function botRemoteSessionUpdateEvent(
     lastTurnReason: summary.lastTurn?.reason ?? null,
     ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
     ...(summary.botDeliveryAt !== undefined ? { deliveryAt: summary.botDeliveryAt } : {}),
+    ...(summary.botResumedAt !== undefined ? { resumedAt: summary.botResumedAt } : {}),
     ...(summary.bot?.role === 'work' && summary.bot.requestId
       ? { botId: summary.bot.botId, botRequestId: summary.bot.requestId }
       : {}),

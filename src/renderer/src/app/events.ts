@@ -47,6 +47,8 @@ export type AppEvent =
   | { kind: 'command-into-composer'; sessionId: string; name: string; skill?: boolean } // a sent command or skill, clicked
   // Sends what the session's composer holds, comments included, in the pane `paneId` or any.
   | { kind: 'send-composer'; sessionId: string; paneId: string | null }
+  // Continue at the end of a turn that stopped early, which the session's composer carries out.
+  | { kind: 'continue-turn'; sessionId: string; paneId: string | null }
   // Scrolls the thread to the passage a comment in the composer is on.
   | { kind: 'reveal-comment'; sessionId: string; paneId: string | null; commentId: string }
   // Scrolls the thread to a quoted passage and briefly highlights it.
@@ -87,6 +89,8 @@ export type AppEvent =
   | { kind: 'sign-in-terminal'; panel: string; command: string; agentId: string }
   // The sign-in command's terminal exited, on the host `hostId` (null for this computer).
   | { kind: 'sign-in-finished'; agentId: string; hostId: string | null }
+  // The account was read again after it, or could not be.
+  | { kind: 'sign-in-checked'; agentId: string; hostId: string | null }
 
 const listeners = new Set<(event: AppEvent) => void>()
 

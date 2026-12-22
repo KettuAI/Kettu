@@ -1,5 +1,6 @@
 import tokensCss from '@renderer/styles/tokens.css?raw'
 import themeCss from '@renderer/styles/theme.css?raw'
+import { APP_SCHEME } from '@shared/app-scheme'
 import {
   BASE_UI_ARIA_HIDDEN_SELECTOR,
   buildBuiltinRootFallbackCss,
@@ -40,6 +41,7 @@ interface MirrorEntry {
 
 const mirrors = new Set<MirrorEntry>()
 const registeredSurfaces = new Set<RegisteredProtectedSurface>()
+const overlayShadowRoots = new Set<ShadowRoot>()
 const overlayListeners = new Set<() => void>()
 
 let headObserver: MutationObserver | null = null
@@ -104,7 +106,9 @@ function descriptorOf(element: Element): StylesheetDescriptor {
   }
 }
 
+/** The rules of a linked sheet, or null for one to clone: the built app's, read again as a file. */
 function readLinkCssText(link: HTMLLinkElement): string | null {
+  if (link.href.startsWith(`${APP_SCHEME}:`)) return null
   try {
     const sheet = link.sheet
     if (!sheet) return null
@@ -193,7 +197,7 @@ function applyStylesToMirror(entry: MirrorEntry): void {
     return
   }
 
-  // Fallback `<link>` clones are only created when CSSOM rules on `file://` links are unreadable.
+  // `<link>` clones are only made of the sheets `readLinkCssText` answers null for.
   const wantFallback = cachedFallbackLinkHrefs.length > 0
   if (
     entry.linkClones.length !== cachedFallbackLinkHrefs.length ||
@@ -439,12 +443,26 @@ export function queryProtectedEntryControl(
   return null
 }
 
+// Tracks isolated overlays that are no trust surface, such as toasts over a protected dialog, so
+// browser overlay cover checks pierce them too.
+export function registerOverlayShadowRoot(shadowRoot: ShadowRoot): () => void {
+  overlayShadowRoots.add(shadowRoot)
+  notifyOverlayListeners()
+  return () => {
+    overlayShadowRoots.delete(shadowRoot)
+    notifyOverlayListeners()
+  }
+}
+
 export function queryProtectedOverlayLayers(selector: string): Element[] {
   const result: Element[] = []
   for (const surface of registeredSurfaces) {
     for (const el of surface.shadowRoot.querySelectorAll(selector)) {
       result.push(el)
     }
+  }
+  for (const shadowRoot of overlayShadowRoots) {
+    result.push(...shadowRoot.querySelectorAll(selector))
   }
   return result
 }
@@ -459,6 +477,7 @@ export function getProtectedOverlayRoots(): ParentNode[] {
       roots.push(root)
     }
   }
+  roots.push(...overlayShadowRoots)
   return roots
 }
 

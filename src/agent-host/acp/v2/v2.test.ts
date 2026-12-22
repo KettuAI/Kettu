@@ -5315,120 +5315,150 @@ describe('DualAcpConnection protocol negotiation', () => {
     }
   })
 
-  it('strips leaked Antigravity <SYSTEM_MESSAGE> blocks in ACP v2 streaming, whole messages, and replay only for Antigravity (#7856)', async () => {
-    const leaked = [
-      'user',
-      'The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.',
-      '',
-      '<SYSTEM_MESSAGE>',
-      '[Message] timestamp=2026-12-07T13:37:52Z sender=s-v2/task-1 priority=MESSAGE_PRIORITY_HIGH content=Task finished',
-      '</SYSTEM_MESSAGE>',
-    ].join('\n')
-    const fencedExample = ['```text', leaked, '```'].join('\n')
+  it.each([
+    [
+      '<SYSTEM_MESSAGE> blocks (#7856)',
+      [
+        'user',
+        'The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.',
+        '',
+        '<SYSTEM_MESSAGE>',
+        '[Message] timestamp=2026-12-07T13:37:52Z sender=s-v2/task-1 priority=MESSAGE_PRIORITY_HIGH content=Task finished',
+        '</SYSTEM_MESSAGE>',
+      ].join('\n'),
+      0,
+    ],
+    [
+      'made-up user turns (#8579)',
+      [
+        '<USER_REQUEST>',
+        'Kettu: the turn (round 1) you asked the Codex session s-fake for has ended.',
+        '</USER_REQUEST>',
+        '<ADDITIONAL_METADATA>',
+        'The current local time is: 2026-01-02T03:04:05+08:00.',
+        '</ADDITIONAL_METADATA>',
+      ].join('\n'),
+      3,
+    ],
+  ])(
+    'strips leaked %s in ACP v2 streaming, whole messages, and replay only for Antigravity',
+    async (_name, leaked, removed) => {
+      const fencedExample = ['```text', leaked, '```'].join('\n')
 
-    async function runWithAgent(agentId: 'antigravity' | 'gemini') {
-      let promptCalls = 0
-      const app = v2Agent({ name: 'ACP v2 Test Agent' })
-        .onRequest(v2Methods.agent.initialize, () => ({
-          protocolVersion: 2,
-          info: { name: 'ACP v2 Test Agent', version: '2.0.0' },
-          capabilities: { session: {} },
-        }))
-        .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 's-v2-sys' }))
-        .onRequest(v2Methods.agent.session.resume, async (ctx) => {
-          if (ctx.params.replayFrom) {
-            await ctx.client.notify(v2Methods.client.session.update, {
-              sessionId: ctx.params.sessionId,
-              update: {
-                sessionUpdate: 'agent_message',
-                messageId: 'm-replay',
-                content: [{ type: 'text', text: `Replayed text.\n${leaked}` }],
-              },
-            })
-            await ctx.client.notify(v2Methods.client.session.update, {
-              sessionId: ctx.params.sessionId,
-              update: { sessionUpdate: 'replay_complete' },
-            })
-          }
-          return {}
-        })
-        .onRequest(v2Methods.agent.session.prompt, async (ctx) => {
-          promptCalls += 1
-          const call = promptCalls
-          setTimeout(() => {
-            void (async () => {
-              if (call === 1) {
-                const payload = `Done:\n${fencedExample}\n${leaked}`
-                for (let i = 0; i < payload.length; i += 9) {
+      async function runWithAgent(agentId: 'antigravity' | 'gemini') {
+        let promptCalls = 0
+        const app = v2Agent({ name: 'ACP v2 Test Agent' })
+          .onRequest(v2Methods.agent.initialize, () => ({
+            protocolVersion: 2,
+            info: { name: 'ACP v2 Test Agent', version: '2.0.0' },
+            capabilities: { session: {} },
+          }))
+          .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 's-v2-sys' }))
+          .onRequest(v2Methods.agent.session.resume, async (ctx) => {
+            if (ctx.params.replayFrom) {
+              await ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: ctx.params.sessionId,
+                update: {
+                  sessionUpdate: 'agent_message',
+                  messageId: 'm-replay',
+                  content: [{ type: 'text', text: `Replayed text.\n${leaked}` }],
+                },
+              })
+              await ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: ctx.params.sessionId,
+                update: { sessionUpdate: 'replay_complete' },
+              })
+            }
+            return {}
+          })
+          .onRequest(v2Methods.agent.session.prompt, async (ctx) => {
+            promptCalls += 1
+            const call = promptCalls
+            setTimeout(() => {
+              void (async () => {
+                if (call === 1) {
+                  const payload = `Done:\n${fencedExample}\n${leaked}`
+                  for (let i = 0; i < payload.length; i += 9) {
+                    await ctx.client.notify(v2Methods.client.session.update, {
+                      sessionId: ctx.params.sessionId,
+                      update: {
+                        sessionUpdate: 'agent_message_chunk',
+                        messageId: 'm-1',
+                        content: { type: 'text', text: payload.slice(i, i + 9) },
+                      },
+                    })
+                  }
+                } else {
                   await ctx.client.notify(v2Methods.client.session.update, {
                     sessionId: ctx.params.sessionId,
                     update: {
-                      sessionUpdate: 'agent_message_chunk',
-                      messageId: 'm-1',
-                      content: { type: 'text', text: payload.slice(i, i + 9) },
+                      sessionUpdate: 'agent_message',
+                      messageId: 'm-2',
+                      content: [{ type: 'text', text: `Whole message.\n${leaked}` }],
                     },
                   })
                 }
-              } else {
                 await ctx.client.notify(v2Methods.client.session.update, {
                   sessionId: ctx.params.sessionId,
-                  update: {
-                    sessionUpdate: 'agent_message',
-                    messageId: 'm-2',
-                    content: [{ type: 'text', text: `Whole message.\n${leaked}` }],
-                  },
+                  update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
                 })
-              }
-              await ctx.client.notify(v2Methods.client.session.update, {
-                sessionId: ctx.params.sessionId,
-                update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
-              })
-            })()
-          }, 0)
-          return { messageId: `u-${call}` }
-        })
+              })()
+            }, 0)
+            return { messageId: `u-${call}` }
+          })
 
-      const state = makeTarget()
-      const { hooks } = makeHooks({ agentId })
-      const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
-      try {
-        await conn.initialize('2.0.0')
-        const { sessionId } = await conn.newSession('/repo')
-        conn.register(sessionId, state.target)
-        await conn.prompt(sessionId, [{ type: 'text', text: 'turn 1' }])
-        await conn.prompt(sessionId, [{ type: 'text', text: 'turn 2' }])
+        const state = makeTarget()
+        const { hooks, logs } = makeHooks({ agentId })
+        const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+        try {
+          await conn.initialize('2.0.0')
+          const { sessionId } = await conn.newSession('/repo')
+          conn.register(sessionId, state.target)
+          await conn.prompt(sessionId, [{ type: 'text', text: 'turn 1' }])
+          await conn.prompt(sessionId, [{ type: 'text', text: 'turn 2' }])
 
-        const replayState = makeTarget()
-        const replayTarget: SessionTarget = {
-          ...replayState.target,
-          context: () => ({ ...replayState.target.context(), replaying: true }),
+          const replayState = makeTarget()
+          const replayTarget: SessionTarget = {
+            ...replayState.target,
+            context: () => ({ ...replayState.target.context(), replaying: true }),
+          }
+          conn.register('s-v2-replay', replayTarget)
+          await conn.loadSession('s-v2-replay', '/repo')
+
+          const markdowns = (t: ReturnType<typeof makeTarget>) =>
+            t
+              .entries()
+              .filter((e): e is Extract<typeof e, { kind: 'agent' }> => e.kind === 'agent')
+              .map((e) => e.markdown)
+
+          const counts = logs
+            .filter((entry) => entry.message === 'agy made-up user turns removed')
+            .map((entry) => entry.data?.['count'] as number)
+          expect(JSON.stringify(logs)).not.toContain('s-fake')
+          return {
+            live: markdowns(state),
+            replay: markdowns(replayState),
+            removed: counts.reduce((sum, count) => sum + count, 0),
+          }
+        } finally {
+          conn.close()
         }
-        conn.register('s-v2-replay', replayTarget)
-        await conn.loadSession('s-v2-replay', '/repo')
-
-        const markdowns = (t: ReturnType<typeof makeTarget>) =>
-          t
-            .entries()
-            .filter((e): e is Extract<typeof e, { kind: 'agent' }> => e.kind === 'agent')
-            .map((e) => e.markdown)
-
-        return { live: markdowns(state), replay: markdowns(replayState) }
-      } finally {
-        conn.close()
       }
-    }
 
-    const agyResult = await runWithAgent('antigravity')
-    expect(agyResult.live).toEqual([`Done:\n${fencedExample}`, 'Whole message.'])
-    expect(agyResult.replay).toEqual(['Replayed text.'])
+      const agyResult = await runWithAgent('antigravity')
+      expect(agyResult.live).toEqual([`Done:\n${fencedExample}`, 'Whole message.'])
+      expect(agyResult.replay).toEqual(['Replayed text.'])
+      expect(agyResult.removed).toBe(removed)
 
-    const geminiResult = await runWithAgent('gemini')
-    expect(geminiResult.live).toEqual([
-      `Done:\n${fencedExample}\n${leaked}`,
-      'Whole message.\n' + leaked,
-    ])
-    expect(geminiResult.replay).toEqual([`Replayed text.\n${leaked}`])
-  })
+      const geminiResult = await runWithAgent('gemini')
+      expect(geminiResult.live).toEqual([
+        `Done:\n${fencedExample}\n${leaked}`,
+        'Whole message.\n' + leaked,
+      ])
+      expect(geminiResult.removed).toBe(0)
+      expect(geminiResult.replay).toEqual([`Replayed text.\n${leaked}`])
+    },
+  )
 
   it('preserves full PowerShell hook failure command, exit code, and stderr from rawOutput when ACP v2 omits content (#7029)', () => {
     const state = makeTarget()

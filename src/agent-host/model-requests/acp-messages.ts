@@ -498,6 +498,8 @@ export function acpModelRequests(store: AcpMessages): ModelRequestsReader {
         source: 'acp',
         turns: acpTurns(store.of(target.agentId, target.acpSessionId)),
         before: null,
+        // Messages dropped to stay within the bounds take their turns with them.
+        whole: true,
       }
     },
     async summary(target) {

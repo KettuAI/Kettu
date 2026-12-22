@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { LISTING_LINE_CHARS } from './market-publish'
+import type { PublishPlan } from './agent-host'
+import { LISTING_LINE_CHARS, type MineListing } from './market-publish'
 import {
+  followedListing,
+  followedOrigins,
   languageState,
   listingTextOf,
   localesOf,
@@ -196,5 +199,58 @@ describe('listing text', () => {
     expect(text.texts.en).toMatchObject({ name: 'PR description', origin: 'original' })
     expect(text.texts['zh-CN']).toMatchObject({ name: 'PR 描述', origin: 'confirmed' })
     expect(text.texts.ja?.origin).toBe('machine')
+  })
+})
+
+describe('a listing that follows its repository', () => {
+  const listing = {
+    name: 'Tidy',
+    description: 'Tidies notes.',
+    language: 'en',
+    about: 'Old words.',
+    license: 'MIT',
+    locales: {
+      'zh-CN': { name: '整理', description: '我写的。', origin: 'author' },
+      ja: { description: '機械', origin: 'machine' },
+    },
+    pins: ['name', 'locales.zh-CN.description', 'license'],
+  } as unknown as MineListing
+  const given = {
+    about: 'New words.',
+    readmes: { 'zh-CN': '新的说明' },
+    listing: {
+      language: 'en',
+      license: 'ISC',
+      homepage: 'https://kit.example',
+      category: 'dev',
+      locales: { 'zh-CN': { name: '整理笔记', description: '仓库写的。' } },
+    },
+  } as unknown as Pick<PublishPlan, 'about' | 'listing' | 'readmes'>
+
+  it('takes what the repository gives, but for the fields and languages changed in Kettu', () => {
+    const next = followedListing(listing, { name: 'Tidy 2', description: 'New line.' }, given)
+    expect(next).toMatchObject({
+      name: 'Tidy',
+      description: 'New line.',
+      about: 'New words.',
+      license: 'MIT',
+      homepage: 'https://kit.example',
+      categories: ['dev'],
+    })
+    expect(next.locales?.['zh-CN']).toMatchObject({
+      name: '整理笔记',
+      description: '我写的。',
+      readme: '新的说明',
+    })
+    expect(next.locales?.ja).toEqual({ description: '機械', origin: 'machine' })
+  })
+
+  it('says where a block came from only while it follows', () => {
+    const file = { file: 'SKILL.md' }
+    const origins = { name: file, description: file, locales: { 'zh-CN': file, ja: file } }
+    expect(followedOrigins(origins, listing.pins!)).toEqual({
+      description: file,
+      locales: { ja: file },
+    })
   })
 })

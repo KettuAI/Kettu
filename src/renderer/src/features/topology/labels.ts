@@ -66,6 +66,27 @@ export function relayName(relay: TopoRelay | undefined, language: string): strin
   return localizedRegionName(relay.name, relay.names, language) ?? relayHostName(relay.origin)
 }
 
+/** A relay's round trip, or its state while there is none. */
+export function relayStateText(t: T, relay: TopoRelay): string {
+  return relay.state === 'down' || relay.rtt === null
+    ? t(`remote.topology.relayState.${relay.state}`)
+    : t('remote.topology.ms', { ms: relay.rtt })
+}
+
+/**
+ * The relays of a pool in a line: "Hangzhou 2 · 21 ms", "Hangzhou 2, Guangzhou 2", or the first and
+ * how many more. One that does not respond, which stands first, is all that matters.
+ */
+export function poolRelaysText(t: T, relays: readonly TopoRelay[], language: string): string {
+  const [first, second] = relays
+  if (!first) return ''
+  const name = relayName(first, language)
+  if (!second || first.state === 'down') return `${name} · ${relayStateText(t, first)}`
+  return relays.length === 2
+    ? t('remote.topology.twoRelays', { first: name, second: relayName(second, language) })
+    : t('remote.topology.relaysAndMore', { name, count: relays.length - 1 })
+}
+
 /** "18 ms", or the relay's leg when that is all this side measured. */
 export function rttText(t: T, link: TopoLink): string | null {
   if (link.rtt === null) return null
@@ -79,6 +100,20 @@ export function directionText(t: T, topology: Topology, link: TopoLink): string 
   const direction = linkDirection(topology, link)
   if (direction.kind === 'there') return t('remote.topology.tip.to', { name: direction.name })
   return t(direction.kind === 'both' ? 'remote.topology.tip.both' : 'remote.topology.tip.in')
+}
+
+/** The name of the computer at the center when that is another one than this. */
+export function otherCenter(topology: Topology): string | null {
+  const center = topology.ends.find((end) => end.id === topology.center)
+  return center && !center.self ? center.name : null
+}
+
+/** What the left column says while the computer at the center has remote access off. */
+export function remoteOffText(t: T, topology: Topology): string {
+  const name = otherCenter(topology)
+  return name === null
+    ? t('remote.topology.remoteOff')
+    : t('remote.topology.remoteOffOther', { name })
 }
 
 /** A link's path in a line: "Premium pool · Hangzhou 3 · 18 ms". */

@@ -240,9 +240,21 @@
         "answered": "这个授权请求已经回答过了",
         "notRelayable": "这个授权请求只能在 Kettu 里回答"
       }
+    },
+    "restart": {
+      "unsupported": "{{agent}} 不能关闭并恢复会话，因此无法重启",
+      "subagent": "子代理会随启动它的会话一起重启",
+      "stillExiting": "{{agent}} 的旧进程还没有退出，请稍后再试。"
     }
   },
   "notice": {
+    "worktreeKept": {
+      "title": "工作树已保留",
+      "uncommitted": "{{path}} 里有未提交的改动，Kettu 没有清理它。",
+      "unpushed": "{{path}} 里有既没推送也没合并的提交，Kettu 没有清理它。",
+      "unknown": "Kettu 无法确认 {{path}} 里是否还有未保存的工作，没有清理它。",
+      "turn": "这项工作结束后会话又继续了，Kettu 没有清理 {{path}}。"
+    },
     "historyUnavailable": {
       "title": "更早的历史记录不可用",
       "description": "{{agent}} 无法回放会话，这个会话将在没有历史记录的情况下继续。"
@@ -409,6 +421,16 @@
     "workflowApproved": {
       "title": "已批准工作流「{{name}}」{{version}}",
       "description": "这个会话是完全访问，智能体带来的这一版没有问你就批准了。"
+    },
+    "restarted": {
+      "title": "会话已重启",
+      "fewer_other": "少了 {{count}} 个工具",
+      "more_other": "多了 {{count}} 个工具",
+      "andMore_other": "，多了 {{count}} 个"
+    },
+    "restartFailed": {
+      "title": "会话重启失败",
+      "description": "{{reason}} 对话内容不受影响，发送消息即可重新打开会话。"
     }
   },
   "attention": {
@@ -707,6 +729,8 @@
     "uvxNotInstalled": "{{agent}} 尚未安装。请在「设置 › Harness」中安装。",
     "npmMissing": "Kettu 用 npm 安装 {{agent}}，但在 PATH 中找不到 npm。{{hint}}",
     "programUnusable": "为 {{agent}} 选择的程序（{{path}}）无法运行。",
+    "programGone": "之前为 {{agent}} 选的文件已经不在：{{path}}。请在「设置 › Harness」中重新选择。",
+    "programGoneFound": "之前为 {{agent}} 选的文件已经不在：{{path}}。在 PATH 中找到了 {{found}}。你可以改用它，或在「设置 › Harness」中重新选择。",
     "programDesktopApp": "为 {{agent}} 选择的程序（{{path}}）是桌面应用，不是命令行程序。",
     "programDesktopAppCommand": "为 {{agent}} 选择的程序（{{path}}）是桌面应用，请改选 {{command}} 命令行程序。",
     "commandMissing": "在 PATH 中找不到 {{command}}。{{hint}}",
@@ -752,6 +776,7 @@
     "cliOutdated": "{{agent}} 需要 {{command}} {{required}} 或更高版本，当前安装的是 {{installed}}。请在「设置 › Harness」中更新。",
     "notInstalledByKettu": "{{agent}} 不由 Kettu 安装。",
     "why": {
+      "chosenGone": "之前选的文件已经不在：{{path}}",
       "chosenUnusable": "{{path}} 不存在或不可执行",
       "desktopApp": "{{path}} 是桌面应用，不是命令行程序",
       "desktopAppCommand": "{{path}} 是桌面应用，请改选 {{command}} 命令行程序",
@@ -1874,6 +1899,9 @@
     "notFound": "没有这个需求",
     "noStep": "这个需求里没有这一步",
     "cannotStep": "{{agent}} 不能做 工作流 的步骤",
+    "missingRole": "{{role}}（{{steps}}）",
+    "missingRoleStepOn": "{{host}} 上的 {{step}}",
+    "missingRoles": "没有启动，缺少这些角色：{{roles}}。请先添加角色，或修改用到它们的步骤。",
     "notReviewing": "这一步没有在等你审阅",
     "notPerson": "这一步没有在等你回答",
     "notCollab": "这一步当前不支持手动完成推进",
@@ -1939,7 +1967,9 @@
       "check_failed": "没有通过 Kettu 市场的检查。",
       "conflict": "同时有别的改动，再试一次。",
       "script_not_allowed": "带脚本的插件暂时只有 Kettu 自己的发布者能发布。",
-      "kind_closed": "Harness 插件不再接收新版本，请转换成 Kettu 插件再发布。"
+      "kind_closed": "Harness 插件不再接收新版本，请转换成 Kettu 插件再发布。",
+      "draftGone": "这个新版本已经不在等了，可能在别的电脑上发布或收起了。",
+      "privateDraft": "这台电脑读不到私有仓库，暂时不能在这里检查和发布它的新版本。"
     },
     "check": {
       "link": "这是一个链接，请换成文件本身，或者删掉它。",
@@ -2030,7 +2060,8 @@
         "nameWide": "名称（{{language}}）超了 {{over}} 个字，列表里一行放不下。请改短，Kettu 不会截断。",
         "description": "一句话简介（{{language}}）超了 {{over}} 个字符，列表里一行放不下。请改短，Kettu 不会截断。",
         "descriptionWide": "一句话简介（{{language}}）超了 {{over}} 个字，列表里一行放不下。请改短，Kettu 不会截断。"
-      }
+      },
+      "versionNotRelease": "这里写的版本是 {{version}}，release 却是 {{tag}}，两边要改成一样。"
     }
   },
   "marketCommunity": {
@@ -2233,6 +2264,7 @@
   "marketSkills": {
     "nameTaken": "已经添加过名为 {{name}} 的技能，来自 {{from}}。先移除那一个：同名的两个技能，智能体只会保留一个。",
     "badName": "“{{name}}”不能做技能名：只能用小写字母、数字和连字符",
+    "needsName": "“{{name}}”和它的文件夹名都转换不出技能标识。请在市场里添加，那里可以自己填写。",
     "noDescription": "技能 {{name}} 没有描述",
     "sameName": "技能名 {{name}} 已被 {{path}} 使用",
     "notInCatalog": "{{id}} 不在技能目录里",
@@ -2242,6 +2274,7 @@
     "needsGithub": "请提供 github.com 上的仓库，或仓库里的某个文件夹",
     "noSkillFile": "{{url}} 里没有 {{file}}",
     "manySkills": "{{url}} 里有 {{count}} 个技能，请指定其中一个的文件夹",
+    "copyGone": "这个 .zip 解开的那一份已经删掉了，请重新选择这个 .zip。",
     "notFolder": "{{folder}} 不是文件夹",
     "folderNoSkillFile": "{{folder}} 里没有 {{file}}",
     "folderChildSkills_other": "{{folder}} 里没有 {{file}}，但包含 {{count}} 个技能子目录，请选择包含 {{file}} 的具体子目录",
@@ -2258,6 +2291,9 @@
       "status": "GitHub 返回了 {{status}}",
       "tooLarge": "仓库超过了 {{mb}} MB",
       "unpackedTooLarge": "仓库解压后超过了 {{mb}} MB",
+      "limited": "这个网络每小时能向 GitHub 发出的请求已经用完，一小时内会恢复。",
+      "treeTooLarge": "仓库的文件太多，GitHub 无法一次列全",
+      "unexpected": "GitHub 返回的内容与请求的不符：{{url}}",
       "notTarball": "下载的内容不是 tar 压缩包：{{reason}}",
       "unsafePath": "压缩包里有不安全的路径：{{path}}"
     }
@@ -2667,6 +2703,7 @@
     "helperNotTrusted": "当前版本的 Kettu 没有内置可信的迁移脚本（kettu-migrate.mjs）校验值，因此不会下载或运行它。你仍可以导入标准迁移文件夹或 Bot 导出包（.zip）。",
     "helperAddressNotHttps": "迁移脚本只能从 https 地址下载。请检查 KETTU_MIGRATE_BASE_URL。",
     "packageGone": "Kettu 已无法读取所选的包。请重新选择文件或文件夹，再导入。",
+    "severalBots": "这个包里不止一个 Bot，分别在这些文件夹中：{{folders}}。请逐个文件夹导入。",
     "isolatedHistoryMissing": "无法从 {{path}} 读取历史记录，Kettu 中没有智能体使用这个目录。请先把该目录添加为智能体，再重新迁移。",
     "folderMissing": "它的文件夹已不存在：{{path}}",
     "noAgent": "Kettu 中没有启用的智能体。请先启用一个，再重新导入。",

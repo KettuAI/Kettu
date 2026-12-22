@@ -2,7 +2,8 @@
 // Kettu's own copy of the thread, never summarized, within a budget counted as one token per UTF-8
 // byte. The same rendering serves the history tool, which reads the turns left out.
 
-import type { AgentId, ThreadEntry, ToolEntry, UserContent } from '@shared/thread'
+import { codeSpan, joinBlocks, messageMarkdown, numberRepeats } from '@shared/markdown-export'
+import type { AgentId, ContentRef, ThreadEntry, ToolEntry, UserContent } from '@shared/thread'
 import type { HistoryMessage } from './connection'
 
 /** About 16k tokens of history; the user's own message never counts against it. */
@@ -255,38 +256,50 @@ export function latestTurnReply(entries: readonly ThreadEntry[]): string | null 
   return parts.length > 0 ? parts.join('\n\n') : null
 }
 
+/** What stands for a reference in the text, its name as `named` writes it. */
+function refText(ref: ContentRef, named: (name: string) => string): string {
+  switch (ref.kind) {
+    case 'attachment': {
+      const where = ref.attachment.uri?.startsWith('file://')
+        ? ` at ${named(decodeURIComponent(new URL(ref.attachment.uri).pathname))}`
+        : ''
+      return `[attached ${named(ref.attachment.name)}${where}]`
+    }
+    case 'link':
+      return `[${named(ref.name)}](${ref.uri})`
+    case 'terminal':
+      return `[the user's terminal ${named(ref.name)}]`
+    case 'page':
+      return `[the user's browser tab ${named(ref.name)}]`
+    case 'device':
+      return `[the device ${named(ref.name)}]`
+    case 'plugin':
+      return `[${named(ref.name)}, from a plugin]`
+    case 'image':
+      return '[an image]'
+    case 'audio':
+    case 'video':
+      return `[${ref.kind}${ref.name ? ` ${named(ref.name)}` : ''}]`
+    default:
+      return `[${named(ref.label)}]`
+  }
+}
+
 function contentText(content: readonly UserContent[]): string {
   return content
-    .map((item) => {
-      if (item.type === 'text') return item.text
-      const ref = item.ref
-      switch (ref.kind) {
-        case 'attachment': {
-          const where = ref.attachment.uri?.startsWith('file://')
-            ? ` at ${decodeURIComponent(new URL(ref.attachment.uri).pathname)}`
-            : ''
-          return `[attached ${ref.attachment.name}${where}]`
-        }
-        case 'link':
-          return `[${ref.name}](${ref.uri})`
-        case 'terminal':
-          return `[the user's terminal ${ref.name}]`
-        case 'page':
-          return `[the user's browser tab ${ref.name}]`
-        case 'device':
-          return `[the device ${ref.name}]`
-        case 'plugin':
-          return `[${ref.name}, from a plugin]`
-        case 'image':
-          return '[an image]'
-        case 'audio':
-        case 'video':
-          return `[${ref.kind}${ref.name ? ` ${ref.name}` : ''}]`
-        default:
-          return `[${ref.label}]`
-      }
-    })
+    .map((item) => (item.type === 'text' ? item.text : refText(item.ref, (name) => name)))
     .join('')
+}
+
+/** A message for an exported file: its text, then what it refers to on a line of its own. */
+function contentMarkdown(content: readonly UserContent[]): string {
+  const text = content.flatMap((item) =>
+    item.type === 'text' && item.text.trim() !== '' ? [item.text] : [],
+  )
+  const refs = content.flatMap((item) =>
+    item.type === 'text' ? [] : [refText(item.ref, codeSpan)],
+  )
+  return joinBlocks([messageMarkdown(text.join('\n\n')), numberRepeats(refs).join(', ')])
 }
 
 /** The start of `text`, and its end where the detail asks for one. */
@@ -387,7 +400,10 @@ function assistantLine(
   entry: ThreadEntry,
   name: (agentId: AgentId) => string,
   detail: ToolDetail,
+  forFile: boolean,
 ): string | null {
+  const sent = (content: readonly UserContent[]): string =>
+    forFile ? `\n${contentMarkdown(content)}` : contentText(content)
   switch (entry.kind) {
     case 'agent':
       return entry.markdown.trim() === '' ? null : entry.markdown
@@ -395,9 +411,9 @@ function assistantLine(
       return toolLine(entry, detail)
     case 'user':
       // Sent into the running turn.
-      return `[the user, during the turn]\n${contentText(entry.content)}`
+      return `[the user, during the turn]\n${sent(entry.content)}`
     case 'session_message':
-      return `[a message from another session]\n${contentText(entry.content)}`
+      return `[a message from another session]\n${sent(entry.content)}`
     case 'git':
       switch (entry.event) {
         case 'commit':
@@ -458,35 +474,34 @@ function assistantLine(
   }
 }
 
-/** The thread's turns, numbered from 1, each with the agent that had the session in it. */
+/**
+ * The thread's turns, numbered from 1, each with the agent that had the session in it. `forFile`
+ * writes them for an exported Markdown file, where no message or step may run into the next one.
+ */
 export function threadTurns(
   entries: readonly ThreadEntry[],
   firstAgent: AgentId,
   agentName: (agentId: AgentId) => string,
   detail: ToolDetail = SWITCH_DETAIL,
   after?: string,
+  forFile = false,
 ): RenderedTurn[] {
+  const join = (texts: string[]): string => (forFile ? joinBlocks(texts) : texts.join('\n\n'))
   const turns: RenderedTurn[] = []
   let agentId = firstAgent
   let items: { kind: 'agent' | 'turn_end' | 'step'; text: string }[] = []
   const close = (): void => {
     const turn = turns[turns.length - 1]
     if (turn) {
-      turn.assistant = items.map((item) => item.text).join('\n\n')
+      turn.assistant = join(items.map((item) => item.text))
       let end = items.length
       while (end > 0 && items[end - 1]!.kind === 'turn_end') end -= 1
       if (end > 0 && items[end - 1]!.kind === 'agent') {
         let start = end - 1
         while (start > 0 && items[start - 1]!.kind === 'agent') start -= 1
-        turn.reply = items
-          .slice(start)
-          .map((item) => item.text)
-          .join('\n\n')
+        turn.reply = join(items.slice(start).map((item) => item.text))
         if (start > 0) {
-          turn.steps = items
-            .slice(0, start)
-            .map((item) => item.text)
-            .join('\n\n')
+          turn.steps = join(items.slice(0, start).map((item) => item.text))
         }
       }
     }
@@ -503,7 +518,7 @@ export function threadTurns(
       turns.push({
         number: turns.length + 1,
         agentId,
-        user: contentText(entry.content),
+        user: forFile ? contentMarkdown(entry.content) : contentText(entry.content),
         assistant: '',
       })
       continue
@@ -511,11 +526,11 @@ export function threadTurns(
     if (turns.length === 0) continue
     // What its turn did before a compaction inside it is in the agent's summary, not its record.
     if (entry.id === after) items = []
-    const line = assistantLine(entry, agentName, detail)
+    const line = assistantLine(entry, agentName, detail, forFile)
     if (line !== null) {
       const kind =
         entry.kind === 'agent' ? 'agent' : entry.kind === 'turn_end' ? 'turn_end' : 'step'
-      items.push({ kind, text: line })
+      items.push({ kind, text: forFile ? messageMarkdown(line) : line })
     }
   }
   close()

@@ -108,12 +108,13 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
     ]
   }, [receipt, t])
 
-  /** A count's text, with how many were not imported and how many Kettu already had. */
-  const receiptValue = (imported: string, failed: number, existing: number): string =>
+  /** A count's text, with how many were not imported, Kettu already had and came up again. */
+  const receiptValue = (imported: string, failed: number, existing: number, repeated = 0): string =>
     [
       imported,
       failed > 0 ? t('settings:migration.wizard.receiptNotImported', { count: failed }) : null,
       existing > 0 ? t('settings:migration.wizard.receiptExisting', { count: existing }) : null,
+      repeated > 0 ? t('settings:migration.wizard.receiptRepeated', { count: repeated }) : null,
     ]
       .filter((part) => part !== null)
       .join(' · ')
@@ -425,6 +426,13 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
                                           })}
                                         </span>
                                       )}
+                                      {(preview.summary.projectsRepeated ?? 0) > 0 && (
+                                        <span className="k-mig-wizard__inline-note">
+                                          {t('settings:migration.wizard.projectsRepeated', {
+                                            count: preview.summary.projectsRepeated,
+                                          })}
+                                        </span>
+                                      )}
                                     </span>
                                   }
                                   description={
@@ -672,6 +680,7 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
                       receipt.projectsFailed ?? 0,
                       // An older host counts projects it could not find among these.
                       receipt.projectsFailed === undefined ? 0 : receipt.projectsSkipped,
+                      receipt.projectsRepeated,
                     )}
                   </span>
                 </div>

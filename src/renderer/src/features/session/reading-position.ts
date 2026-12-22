@@ -312,6 +312,260 @@ function jumpViewportTop(viewport: HTMLElement, top: number): void {
   }
 }
 
+/** What the reader sees at the top of a viewport: a line of text, or the item there. */
+interface TopSpot {
+  /** A character of the line; null where there is no text, such as on a picture. */
+  line: Range | null
+  item: string
+  /** The box's top below the viewport's, and the viewport's `scrollTop` it was read at. */
+  offset: number
+  height: number
+  scrollTop: number
+}
+
+/**
+ * How far to scroll so a box that was `offset` below the viewport's top and `height` tall, now
+ * `top` below it and `newHeight` tall, shows at the same place: its top edge when that was in
+ * view, else the same part of it cut off.
+ */
+export function shiftToSpot(
+  was: { offset: number; height: number },
+  now: { top: number; height: number },
+): number {
+  const grown = was.offset < 0 && was.height > 0 ? now.height / was.height : 1
+  return now.top - was.offset * grown
+}
+
+/** How far below the top to look for a line, and where across the column. */
+const LINE_PROBES_Y = [1, 8, 16, 24, 36, 48, 64]
+const LINE_PROBES_X = [0.06, 0.3, 0.6, 0.92]
+
+function boxOf(range: Range): DOMRect | null {
+  const box = range.getClientRects()[0]
+  return box && box.height > 0 ? box : null
+}
+
+/** Whether `node` keeps its place on the screen while the thread scrolls, as a sticky header does. */
+function sticks(node: Element | null, content: HTMLElement): boolean {
+  for (let at = node; at && at !== content; at = at.parentElement) {
+    const { position } = getComputedStyle(at)
+    if (position === 'sticky' || position === 'fixed') return true
+  }
+  return false
+}
+
+function lineAt(content: HTMLElement, x: number, y: number, top: number): Range | null {
+  const caret = document.caretRangeFromPoint(x, y)
+  const node = caret?.startContainer
+  if (!caret || !(node instanceof Text) || node.length === 0 || !content.contains(node)) return null
+  const at = Math.min(caret.startOffset, node.length - 1)
+  const range = document.createRange()
+  range.setStart(node, at)
+  range.setEnd(node, at + 1)
+  // The nearest text answers for a point with none, however far away it is.
+  const box = boxOf(range)
+  if (!box || box.bottom <= top || box.top > y || box.bottom < y) return null
+  return sticks(node.parentElement, content) ? null : range
+}
+
+function topSpot(viewport: HTMLElement, content: HTMLElement): TopSpot | null {
+  const view = viewport.getBoundingClientRect()
+  const column = content.getBoundingClientRect()
+  const { scrollTop } = viewport
+  for (const dy of LINE_PROBES_Y) {
+    for (const across of LINE_PROBES_X) {
+      const line = lineAt(content, column.left + column.width * across, view.top + dy, view.top)
+      const item =
+        line?.startContainer.parentElement?.closest<HTMLElement>('[data-message-id]')?.dataset
+          .messageId
+      const box = line && boxOf(line)
+      if (!line || !item || !box) continue
+      return { line, item, offset: box.top - view.top, height: box.height, scrollTop }
+    }
+  }
+  const top = itemAtTop(viewport, content, { edgeThreshold: -1, detached: true })
+  const element = top && findMessageItem(content, top.item)
+  if (!top || !element) return null
+  const { height } = element.getBoundingClientRect()
+  return { line: null, item: top.item, offset: top.offset, height, scrollTop }
+}
+
+/**
+ * Before an element cut off by the thread's top is rendered anew at another height: what puts the
+ * same part of it back at the top afterwards. Null when nothing the reader sees would move, with
+ * the element's top in view or past the top altogether, and for a thread at its end, which stays
+ * there.
+ */
+export function holdCutOffElement(element: HTMLElement): (() => void) | null {
+  const viewport = element.closest<HTMLElement>('[data-slot="message-scroller-viewport"]')
+  const content = element.closest<HTMLElement>('[data-slot="message-scroller-content"]')
+  if (!viewport || !content) return null
+  const distance = distanceFromEnd(viewport, content)
+  if (distance === null || distance <= STICK_TO_BOTTOM_THRESHOLD) return null
+  const place = () => {
+    const box = element.getBoundingClientRect()
+    return { top: box.top - viewport.getBoundingClientRect().top, height: box.height }
+  }
+  const was = place()
+  if (was.top >= 0 || was.top + was.height <= 0) return null
+  return () => {
+    const shift = shiftToSpot({ offset: was.top, height: was.height }, place())
+    if (Math.abs(shift) > ALIGN_EPSILON_PX) jumpViewportTop(viewport, viewport.scrollTop + shift)
+  }
+}
+
+export interface ScaleHoldOptions {
+  viewport: HTMLElement
+  content: HTMLElement
+  /** Whether the thread follows its end, which then needs no measuring. */
+  following?: () => boolean
+  /** Whether something else places the thread for now, such as its return to where it was read. */
+  paused?: () => boolean
+  toEnd: () => void
+}
+
+export interface ScaleHold {
+  /** Tells of a scroll; true when it comes from a change of scale rather than from the reader. */
+  scrolled(): boolean
+  dispose(): void
+}
+
+const SPOT_READ_MS = 100
+
+/** What scales a thread: the page's zoom, by whichever way it is set, and the sizes of its text. */
+function scaleNow(): string {
+  const { textSize, codeSize } = document.documentElement.dataset
+  return `${window.devicePixelRatio}|${textSize ?? ''}|${codeSize ?? ''}`
+}
+
+/**
+ * Keeps what the reader sees when the scale changes: the end of a thread at its end, else the line
+ * at the top. The zoom can change without the page being told first, so the line is read after
+ * each scroll, and put back in the frame the new scale is laid out in, before it paints.
+ */
+export function attachScaleHold({
+  viewport,
+  content,
+  following,
+  paused,
+  toEnd,
+}: ScaleHoldOptions): ScaleHold {
+  let scale = scaleNow()
+  let spot: TopSpot | 'end' | null = null
+  let readTimer: ReturnType<typeof setTimeout> | null = null
+  /** Set while the place is held against what the new scale still moves, and until when. */
+  let holdUntil = 0
+  let quietAt = 0
+  /** Where the last placement left the thread, whose scroll event is not the reader's. */
+  let placedTop: number | null = null
+
+  const read = (): void => {
+    readTimer = null
+    if (viewport.clientHeight <= 0 || paused?.() || scaleNow() !== scale) return
+    const distance = distanceFromEnd(viewport, content)
+    const atEnd = distance !== null && distance <= STICK_TO_BOTTOM_THRESHOLD
+    spot = following?.() || atEnd ? 'end' : topSpot(viewport, content)
+  }
+  const readSoon = (): void => {
+    readTimer ??= setTimeout(read, SPOT_READ_MS)
+  }
+  const release = (): void => {
+    holdUntil = 0
+  }
+
+  const align = (at: TopSpot): void => {
+    // A line rendered anew since is gone from its range, and leaves the thread where it is.
+    const box = at.line
+      ? at.line.collapsed
+        ? null
+        : boxOf(at.line)
+      : findMessageItem(content, at.item)?.getBoundingClientRect()
+    if (!box) return
+    const top = box.top - viewport.getBoundingClientRect().top
+    const shift = shiftToSpot(at, { top, height: box.height })
+    if (Math.abs(shift) > ALIGN_EPSILON_PX) jumpViewportTop(viewport, viewport.scrollTop + shift)
+    placedTop = viewport.scrollTop
+    at.scrollTop = placedTop
+  }
+
+  const resized = (): void => {
+    if (viewport.clientHeight <= 0) return
+    const now = performance.now()
+    const next = scaleNow()
+    if (next !== scale) {
+      scale = next
+      if (readTimer !== null) clearTimeout(readTimer)
+      readTimer = null
+      if (paused?.()) return
+      if (following?.()) spot = 'end'
+      holdUntil = now + DEFAULT_MAX_SETTLE_MS
+    } else if (now >= holdUntil || now >= quietAt) {
+      release()
+      // What grows below the end leaves it.
+      if (spot === 'end' && !following?.()) readSoon()
+      return
+    }
+    quietAt = now + DEFAULT_QUIET_MS
+    if (spot === 'end') {
+      // Items above it lay out after a frame, and scroll anchoring then moves the end.
+      const distance = distanceFromEnd(viewport, content)
+      if (distance !== null && Math.abs(distance) > 1) toEnd()
+      placedTop = viewport.scrollTop
+    } else if (spot) {
+      align(spot)
+    }
+  }
+
+  const scrolled = (): boolean => {
+    if (scaleNow() !== scale) return true
+    if (following?.()) {
+      spot = 'end'
+      return false
+    }
+    const top = viewport.scrollTop
+    if (placedTop !== null && Math.abs(top - placedTop) < 1) return false
+    placedTop = null
+    release()
+    if (spot && spot !== 'end') {
+      spot.offset -= top - spot.scrollTop
+      spot.scrollTop = top
+    }
+    readSoon()
+    return false
+  }
+
+  const onIntent = (): void => {
+    release()
+    placedTop = null
+  }
+  const onPointerDown = (event: PointerEvent): void => {
+    if (event.target === viewport) onIntent()
+  }
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (SCROLL_INTENT_KEYS.has(event.key)) onIntent()
+  }
+  viewport.addEventListener('wheel', onIntent, { passive: true })
+  viewport.addEventListener('touchmove', onIntent, { passive: true })
+  viewport.addEventListener('pointerdown', onPointerDown, { passive: true })
+  viewport.addEventListener('keydown', onKeyDown, { passive: true })
+  const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(resized)
+  observer?.observe(content)
+  observer?.observe(viewport)
+  readSoon()
+
+  return {
+    scrolled,
+    dispose() {
+      if (readTimer !== null) clearTimeout(readTimer)
+      observer?.disconnect()
+      viewport.removeEventListener('wheel', onIntent)
+      viewport.removeEventListener('touchmove', onIntent)
+      viewport.removeEventListener('pointerdown', onPointerDown)
+      viewport.removeEventListener('keydown', onKeyDown)
+    },
+  }
+}
+
 export interface ReturnAnchorOptions {
   viewport: HTMLElement
   content: HTMLElement

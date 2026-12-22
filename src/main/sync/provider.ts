@@ -108,6 +108,7 @@ export const THEME_TWEAK_SYNC_PREFIX = 'tweak:'
 export const PORTABLE_SETTINGS_KEYS = [
   'general.language',
   'general.defaultAgent',
+  'general.defaultAgentUnset',
   'general.sendKey',
   'general.runningSend',
   'general.restoreLastSession',
@@ -135,6 +136,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   // onto a macOS .app bundle affects strict codesign verification and must be opted into per Mac.
   // Note: appearance.trayIconStyle and appearance.trayIconColor stay local-only so a Windows
   // colored tray choice does not overwrite a macOS monochrome template preference across machines.
+  // Note: appearance.backgroundMotion stays local-only: it depends on what each computer can spare.
   'appearance.effortStyle',
   'appearance.effortGlow',
   'appearance.textSize',
@@ -213,6 +215,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   // Note: updates.channel stays machine-local so opting one computer into beta never switches
   // other synced computers away from stable.
   'updates.autoUpdateSafeExtensions',
+  'updates.checkAgents',
   'memory.providers',
 ] as const
 
@@ -643,6 +646,7 @@ export type PortableOptionalItem =
 export const CLIENT_PREFS_KEYS = [
   'general.language',
   'general.defaultAgent',
+  'general.defaultAgentUnset',
   'general.sendKey',
   'appearance.theme',
   'appearance.colorTheme',

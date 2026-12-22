@@ -1,4 +1,6 @@
-import { lazy, memo, Suspense, type ReactNode } from 'react'
+import { memo, type ReactNode } from 'react'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
   AgentEntry,
@@ -19,106 +21,106 @@ import { ToolCard } from './tool-card'
 import { SessionStartedEntry } from './session-started-entry'
 
 // Rare and cross-feature entry cards load on demand when a thread contains that entry kind.
-const BrowserOriginEntry = lazy(() =>
+const BrowserOriginEntry = lazyPart(() =>
   import('./browser-origin-entry').then((m) => ({ default: m.BrowserOriginEntry })),
 )
-const ControlAskEntry = lazy(() =>
+const ControlAskEntry = lazyPart(() =>
   import('./control-ask-entry').then((m) => ({ default: m.ControlAskEntry })),
 )
-const ControlNoteEntry = lazy(() =>
+const ControlNoteEntry = lazyPart(() =>
   import('./control-note-entry').then((m) => ({ default: m.ControlNoteEntry })),
 )
-const DeviceAccessEntry = lazy(() =>
+const DeviceAccessEntry = lazyPart(() =>
   import('./device-access-entry').then((m) => ({ default: m.DeviceAccessEntry })),
 )
-const SurfaceAccessEntry = lazy(() =>
+const SurfaceAccessEntry = lazyPart(() =>
   import('./surface-access-entry').then((m) => ({ default: m.SurfaceAccessEntry })),
 )
-const MarketPublishEntry = lazy(() =>
+const MarketPublishEntry = lazyPart(() =>
   import('./market-publish-entry').then((m) => ({ default: m.MarketPublishEntry })),
 )
-const PluginDenialEntry = lazy(() =>
+const PluginDenialEntry = lazyPart(() =>
   import('./plugin-denial-entry').then((m) => ({ default: m.PluginDenialEntry })),
 )
-const RoutineChangeEntry = lazy(() =>
+const RoutineChangeEntry = lazyPart(() =>
   import('./routine-change-entry').then((m) => ({ default: m.RoutineChangeEntry })),
 )
-const McpChangeEntry = lazy(() =>
+const McpChangeEntry = lazyPart(() =>
   import('./mcp-change-entry').then((m) => ({ default: m.McpChangeEntry })),
 )
-const ExtensionChangeEntry = lazy(() =>
+const ExtensionChangeEntry = lazyPart(() =>
   import('./extension-change-entry').then((m) => ({ default: m.ExtensionChangeEntry })),
 )
-const BotChangeEntry = lazy(() =>
+const BotChangeEntry = lazyPart(() =>
   import('./bot-change-entry').then((m) => ({ default: m.BotChangeEntry })),
 )
-const BotTargetAccessEntry = lazy(() =>
+const BotTargetAccessEntry = lazyPart(() =>
   import('./bot-target-access-entry').then((m) => ({ default: m.BotTargetAccessEntry })),
 )
-const BotSshAccessEntry = lazy(() =>
+const BotSshAccessEntry = lazyPart(() =>
   import('./bot-ssh-access-entry').then((m) => ({ default: m.BotSshAccessEntry })),
 )
-const BotEventEntry = lazy(() =>
+const BotEventEntry = lazyPart(() =>
   import('./bot-event-entry').then((m) => ({ default: m.BotEventEntry })),
 )
-const BotDispatchEntry = lazy(() =>
+const BotDispatchEntry = lazyPart(() =>
   import('./bot-dispatch-entry').then((m) => ({ default: m.BotDispatchEntry })),
 )
-const BotReceiptEntry = lazy(() =>
+const BotReceiptEntry = lazyPart(() =>
   import('./bot-receipt-entry').then((m) => ({ default: m.BotReceiptEntry })),
 )
-const BotNoticeEntry = lazy(() =>
+const BotNoticeEntry = lazyPart(() =>
   import('./bot-notice-entry').then((m) => ({ default: m.BotNoticeEntry })),
 )
-const BotDeliveryEntry = lazy(() =>
+const BotDeliveryEntry = lazyPart(() =>
   import('./bot-delivery-entry').then((m) => ({ default: m.BotDeliveryEntry })),
 )
-const BotHandoffEntry = lazy(() =>
+const BotHandoffEntry = lazyPart(() =>
   import('./bot-handoff-entry').then((m) => ({ default: m.BotHandoffEntry })),
 )
-const BotWorkRequestEntry = lazy(() =>
+const BotWorkRequestEntry = lazyPart(() =>
   import('./bot-work-request-entry').then((m) => ({ default: m.BotWorkRequestEntry })),
 )
-const BotChannelReplyEntry = lazy(() =>
+const BotChannelReplyEntry = lazyPart(() =>
   import('./bot-channel-reply-entry').then((m) => ({ default: m.BotChannelReplyEntry })),
 )
-const SettingsChangeEntry = lazy(() =>
+const SettingsChangeEntry = lazyPart(() =>
   import('./settings-change-entry').then((m) => ({ default: m.SettingsChangeEntry })),
 )
-const ComputerAppEntry = lazy(() =>
+const ComputerAppEntry = lazyPart(() =>
   import('./computer-app-entry').then((m) => ({ default: m.ComputerAppEntry })),
 )
-const ProblemReportEntry = lazy(() =>
+const ProblemReportEntry = lazyPart(() =>
   import('./problem-report-entry').then((m) => ({ default: m.ProblemReportEntry })),
 )
-const ProjectHooksEntry = lazy(() =>
+const ProjectHooksEntry = lazyPart(() =>
   import('./project-hooks-entry').then((m) => ({ default: m.ProjectHooksEntry })),
 )
-const ProjectMcpEntry = lazy(() =>
+const ProjectMcpEntry = lazyPart(() =>
   import('./project-mcp-entry').then((m) => ({ default: m.ProjectMcpEntry })),
 )
-const ComputerSetupEntry = lazy(() =>
+const ComputerSetupEntry = lazyPart(() =>
   import('./computer-setup-entry').then((m) => ({ default: m.ComputerSetupEntry })),
 )
-const RemoteDelegationEntry = lazy(() =>
+const RemoteDelegationEntry = lazyPart(() =>
   import('./remote-delegation-entry').then((m) => ({ default: m.RemoteDelegationEntry })),
 )
-const SshAccessEntry = lazy(() =>
+const SshAccessEntry = lazyPart(() =>
   import('./ssh-access-entry').then((m) => ({ default: m.SshAccessEntry })),
 )
-const SshAlertEntry = lazy(() =>
+const SshAlertEntry = lazyPart(() =>
   import('./ssh-alert-entry').then((m) => ({ default: m.SshAlertEntry })),
 )
-const SshExecEntry = lazy(() =>
+const SshExecEntry = lazyPart(() =>
   import('./ssh-exec-entry').then((m) => ({ default: m.SshExecEntry })),
 )
-const TaskDeliveryEntry = lazy(() =>
+const TaskDeliveryEntry = lazyPart(() =>
   import('./task-delivery-entry').then((m) => ({ default: m.TaskDeliveryEntry })),
 )
-const GenUiEntry = lazy(() =>
+const GenUiEntry = lazyPart(() =>
   import('../genui/genui-card').then((m) => ({ default: m.GenUiEntry })),
 )
-const DecisionThreadCard = lazy(() =>
+const DecisionThreadCard = lazyPart(() =>
   import('../decision/decision-card').then((m) => ({ default: m.DecisionThreadCard })),
 )
 
@@ -283,5 +285,5 @@ export const Entry = memo(function Entry({
     default:
       return null
   }
-  return <Suspense fallback={null}>{lazyEntry}</Suspense>
+  return <PartBoundary>{lazyEntry}</PartBoundary>
 })

@@ -25,13 +25,45 @@ export interface TurnPrompt extends Pick<QueuedPrompt, 'from' | 'channel' | 'app
 
 type OriginRecord = Pick<
   SessionRecord,
-  'origin' | 'bot' | 'parentId' | 'startedBy' | 'remoteStartedBy' | 'turnOrigin'
+  'origin' | 'bot' | 'task' | 'parentId' | 'startedBy' | 'remoteStartedBy' | 'turnOrigin'
 >
 
-/** Whether the session exists to answer someone else: a group's chat, or work a call opened. */
-export function holdsOutsideText(record: Pick<SessionRecord, 'bot'>): boolean {
+/**
+ * Whether the session exists to answer someone else: a group's chat, work a call opened, or a step
+ * of a workflow that such a turn started.
+ */
+export function holdsOutsideText(record: Pick<SessionRecord, 'bot' | 'task'>): boolean {
+  if (record.task?.outside) return true
   const kind = record.bot?.sourceKind
   return kind === 'channel' || kind === 'webhook'
+}
+
+/** What `cameThroughChannel` reads of a session. */
+export interface SessionStart {
+  /** It answers a channel or a webhook, or started where that cannot be ruled out. */
+  channel: boolean
+  /** The sessions it was started from. */
+  from: readonly string[]
+}
+
+/**
+ * Whether the session, or any it was started from, came through a channel. It counts as such when
+ * one of them is gone or no session of this host, since nothing then tells where it began.
+ */
+export function cameThroughChannel(
+  sessionId: string,
+  startOf: (sessionId: string) => SessionStart | null,
+): boolean {
+  const seen = new Set<string>()
+  const left = [sessionId]
+  for (let id = left.pop(); id !== undefined; id = left.pop()) {
+    if (seen.has(id)) continue
+    seen.add(id)
+    const start = startOf(id)
+    if (!start || start.channel) return true
+    left.push(...start.from)
+  }
+  return false
 }
 
 /** What an unmarked turn of `record` is: never the owner's unless only the owner writes there. */
@@ -69,6 +101,8 @@ export function originOfPrompt(
   if (prompt.channel) {
     return prompt.channel.direct === true && !holdsOutsideText(record) ? 'owner_channel' : 'outside'
   }
+  // Kettu's prompts to a step carry on its workflow, not a message the user wrote there meanwhile.
+  if (record.task?.outside && prompt.kettu) return 'outside'
   if (carriesOn(prompt)) return turnOriginOf(record)
   if (prompt.from === undefined && prompt.own) return 'owner'
   if (holdsOutsideText(record) || (prompt.from && fromOutside(prompt.from))) return 'outside'

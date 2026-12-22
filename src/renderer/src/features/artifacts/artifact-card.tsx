@@ -1,7 +1,5 @@
 import {
-  lazy,
   memo,
-  Suspense,
   useEffect,
   useMemo,
   useRef,
@@ -23,6 +21,8 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import type { ArtifactSummary, ArtifactWritingPlace, ThumbnailPart } from '@shared/artifacts'
 import type { AgentId } from '@shared/thread'
 import { Icon, MenuList, Popover } from '@renderer/components/affect/app-shell'
@@ -55,7 +55,9 @@ import { useInView } from './use-in-view'
 import { useWaitingReplies } from './waiting-replies'
 import './artifact-card.css'
 
-const ShareButton = lazy(() => import('./share-popover').then((m) => ({ default: m.ShareButton })))
+const ShareButton = lazyPart(() =>
+  import('./share-popover').then((m) => ({ default: m.ShareButton })),
+)
 
 /**
  * How a card is drawn: the Artifacts page's tile; in the thread, across the column, by the write it
@@ -557,7 +559,7 @@ export const ArtifactCard = memo(function ArtifactCard({
       )}
       {sharing !== null && summary && (
         <span className="k-art__share">
-          <Suspense fallback={null}>
+          <PartBoundary>
             <ShareButton
               id={id}
               title={title}
@@ -566,7 +568,7 @@ export const ArtifactCard = memo(function ArtifactCard({
               open={sharing}
               onOpenChange={setSharing}
             />
-          </Suspense>
+          </PartBoundary>
         </span>
       )}
     </div>

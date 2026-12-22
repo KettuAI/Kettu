@@ -8,6 +8,7 @@ import {
   AgentOptionsStore,
   mergeStartValues,
   parseAgentOptionsFile,
+  stripKettuToolSkills,
   preValidateStartValues,
   sanitizeAgentOptionsEntry,
   wantedStartOptions,
@@ -684,6 +685,19 @@ describe('start option normalization, wanted deduplication, and pre-start valida
     expect(loadedModels?.choices).toEqual(piModels.choices)
   })
 
+  it('keeps which cached commands stack', () => {
+    const plan = { name: 'plan', description: 'Plan', stackable: true }
+    const compact = { name: 'compact', description: 'Compact' }
+    expect(stripKettuToolSkills([plan, compact])).toEqual([plan, compact])
+    const parsed = parseAgentOptionsFile({
+      version: 1,
+      agents: {},
+      commands: { antigravity: { latest: [plan, { ...compact, stackable: 'yes' }] } },
+    })
+    expect(parsed).toMatchObject({ commands: { antigravity: { latest: [plan, compact] } } })
+    expect(JSON.stringify(parsed)).not.toContain('yes')
+  })
+
   it('sanitizes legacy custom:kettu:* and group: "kettu" entries on load and blocks synthetic writes (#8383)', async () => {
     const pollutedEffort: ConfigOption = {
       id: 'reasoning_effort',
@@ -912,5 +926,32 @@ describe('start option normalization, wanted deduplication, and pre-start valida
     store.started('kimi', [models('kettu-model')], '/repo')
     store.opened('kimi', [models('kettu-model')])
     expect(store.get('kimi')?.config).toEqual([own])
+  })
+})
+
+describe('AgentOptionsStore.reorderPinned (#9499)', () => {
+  it('orders only the pins it has, dropping and adding none', async () => {
+    const root = await tempFolder('kettu-agent-options-pins-')
+    const open = () =>
+      new AgentOptionsStore({ file: agentOptionsFile(root, () => {}), changed: () => {} })
+    const store = open()
+    store.reorderPinned('antigravity', ['a'])
+    expect(store.get('antigravity')).toBeNull()
+
+    store.started('antigravity', [AGY_MODEL_OPTION], '/repo')
+    store.setPinned('antigravity', ['a', 'hidden', 'b', 'c'])
+    store.reorderPinned('antigravity', ['b', 'c', 'a'])
+    expect(store.get('antigravity')?.pinned).toEqual(['b', 'hidden', 'c', 'a'])
+
+    // Another window unpinned `c` before an order that still names it arrived.
+    store.pin('antigravity', 'c', false)
+    store.reorderPinned('antigravity', ['a', 'c', 'b'])
+    expect(store.get('antigravity')?.pinned).toEqual(['a', 'hidden', 'b'])
+    store.reorderPinned('antigravity', [])
+    await store.flush()
+
+    const reloaded = open()
+    await reloaded.load()
+    expect(reloaded.get('antigravity')?.pinned).toEqual(['a', 'hidden', 'b'])
   })
 })

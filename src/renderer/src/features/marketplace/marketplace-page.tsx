@@ -2,16 +2,9 @@
 // page column on the right (Discover, kind pages, Search results, Installed, Publish and item
 // pages), sharing one host scope, which follows only the app's computer picker, and the Add dialog.
 
-import {
-  lazy,
-  Suspense,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { isPublishedReadyForAccount, reviewVersions } from '@shared/market-publish'
 import { css as integrationsCss } from '@renderer/components/affect/integrations'
 import { useTranslation } from 'react-i18next'
@@ -42,6 +35,7 @@ import {
 } from '@renderer/stores/view'
 import { useHostAway } from '@renderer/stores/window-host'
 import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
+import { InstalledView, YourListingsPage } from './lazy-views'
 import { Directory } from './directory'
 import { useAttentionSummary } from './hooks'
 import { SkillSheetHost } from './skill-sheet'
@@ -72,14 +66,9 @@ import './marketplace-computers.css'
 import './marketplace-rail.css'
 
 const loadListingPage = () => import('./listing')
-const loadYourListings = () => import('./your-listings')
-const loadInstalledView = () => import('./installed')
 
-const ListingPage = lazy(() =>
+const ListingPage = lazyPart(() =>
   loadListingPage().then((module) => ({ default: module.ListingPage })),
-)
-const YourListingsPage = lazy(() =>
-  loadYourListings().then((module) => ({ default: module.YourListingsPage })),
 )
 
 const MARKETPLACE_STYLES: readonly PersistentStyleSheet[] = [
@@ -309,10 +298,10 @@ function MarketplaceShell({
   }, [cloudOff, tab, item])
 
   const prefetchInstalled = useCallback(() => {
-    void loadInstalledView()
+    void InstalledView.preload().catch(() => {})
   }, [])
   const prefetchListings = useCallback(() => {
-    void loadYourListings()
+    void YourListingsPage.preload().catch(() => {})
   }, [])
 
   const scrollKey = (): string => {
@@ -474,7 +463,7 @@ function MarketplaceShell({
           >
             <div className="k-mkt-page" data-width={isListWidth ? 'list' : 'wide'}>
               {item ? (
-                <Suspense fallback={null}>
+                <PartBoundary>
                   <ListingPage
                     key={`${scope.hostId ?? 'local'}|${item}`}
                     item={item}
@@ -483,7 +472,7 @@ function MarketplaceShell({
                     hostId={hostId}
                     from={from}
                   />
-                </Suspense>
+                </PartBoundary>
               ) : searching ? (
                 <Directory
                   key="search"
@@ -493,9 +482,9 @@ function MarketplaceShell({
                   onOpenAddGithub={addController.openAddGithub}
                 />
               ) : tab === 'published' && !cloudOff ? (
-                <Suspense fallback={null}>
+                <PartBoundary>
                   <YourListingsPage key={scope.hostId ?? 'local'} />
-                </Suspense>
+                </PartBoundary>
               ) : (
                 <Directory
                   key={scope.hostId ?? 'local'}

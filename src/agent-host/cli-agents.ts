@@ -30,11 +30,7 @@ import {
   type CliStatusResult,
   type CliWaitResult,
 } from '@shared/cli-agents'
-import type {
-  HostBridgeTarget,
-  RemoteHistoryTurn,
-  RemoteSessionInspect,
-} from '@shared/host-dispatch'
+import type { HostBridgeRef, RemoteHistoryTurn, RemoteSessionInspect } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
 import { formatPortErrorMessage } from '@shared/port-rpc'
 import { folded, type Caller } from './artifacts/tools'
@@ -473,7 +469,7 @@ export class CliAgentsService {
     }
   }
 
-  private async resolveRemoteHost(hostRef: string | undefined): Promise<HostBridgeTarget | null> {
+  private async resolveRemoteHost(hostRef: string | undefined): Promise<HostBridgeRef | null> {
     if (!hostRef) return null
     const norm = hostRef.trim().toLowerCase()
     if (norm === '' || norm === 'local' || norm === 'self' || norm === 'this') return null
@@ -484,7 +480,7 @@ export class CliAgentsService {
         `Remote host "${hostRef}" is not available on this host.`,
       )
     }
-    let resolved: HostBridgeTarget
+    let resolved: HostBridgeRef
     try {
       resolved = await dispatcher.resolveHost(hostRef)
     } catch (error) {
@@ -530,7 +526,7 @@ export class CliAgentsService {
     throw new CliAgentsError('not_found', `Session "${id}" was not found.`)
   }
 
-  private requireRemoteOwnedSession(remoteHost: HostBridgeTarget, id: string): void {
+  private requireRemoteOwnedSession(remoteHost: HostBridgeRef, id: string): void {
     const dispatcher = this.deps.sessions.dispatcher
     if (
       !remoteHost.hostId ||
@@ -785,7 +781,7 @@ export class CliAgentsService {
   }
 
   private formatRemoteShow(
-    remoteHost: HostBridgeTarget,
+    remoteHost: HostBridgeRef,
     inspected: RemoteSessionInspect,
     totalTurns: number,
   ): CliShowResult {
@@ -879,7 +875,8 @@ export class CliAgentsService {
       const dispatcher = this.deps.sessions.dispatcher!
       let resolvedProject: string | undefined
       if (req.project && req.project !== '*' && req.project.toLowerCase() !== 'all') {
-        const matched = dispatcher.resolveProject(remoteHost, req.project, null)
+        const target = await dispatcher.resolveTarget(remoteHost.hostId)
+        const matched = dispatcher.resolveProject(target, req.project, null)
         resolvedProject = matched.path ?? undefined
       }
       const summaries = await dispatcher.listRemoteSessions(remoteHost.hostId, resolvedProject)
@@ -921,12 +918,9 @@ export class CliAgentsService {
     if (req.project && req.project !== '*' && req.project.toLowerCase() !== 'all') {
       let targetPath = req.project
       if (this.deps.sessions.dispatcher) {
-        const targets = await this.deps.sessions.dispatcher.listTargets()
-        const local = targets[0]
-        if (local) {
-          const resolved = this.deps.sessions.dispatcher.resolveProject(local, req.project, null)
-          if (resolved.path) targetPath = resolved.path
-        }
+        const local = await this.deps.sessions.dispatcher.localTarget()
+        const resolved = this.deps.sessions.dispatcher.resolveProject(local, req.project, null)
+        if (resolved.path) targetPath = resolved.path
       }
       const pool = this.deps.sessions.listAll
         ? this.deps.sessions
@@ -1004,7 +998,7 @@ export class CliAgentsService {
   }
 
   private async evaluateWaitState(
-    remoteHost: HostBridgeTarget | null,
+    remoteHost: HostBridgeRef | null,
     sessionId: string,
     targetTurn: number | undefined,
   ): Promise<{ done: true; result: CliWaitResult } | { done: false; snapshot: CliWaitResult }> {

@@ -53,6 +53,7 @@ async function createDispatcher(options: {
   ) => Promise<HostBridgeAnswer>
   projectsScanned?: () => Promise<readonly Project[]>
   now?: () => number
+  turnFromOutside?: () => boolean
 }) {
   const ownsDir = options.userDataPath === undefined
   const dir = options.userDataPath ?? (await mkdtemp(path.join(os.tmpdir(), 'kettu-dispatcher-')))
@@ -75,6 +76,7 @@ async function createDispatcher(options: {
       scheduled?: number
       unnamed?: boolean
     } | null
+    outside?: boolean
   }[] = []
   const delegations: RemoteDelegationRecordParams[] = []
   const storedDelegations: RemoteDelegationRecordParams[] = []
@@ -100,6 +102,7 @@ async function createDispatcher(options: {
     agents: () => [],
     localWorkingSessions: () => 0,
     sessionTitle: () => 'Origin',
+    ...(options.turnFromOutside ? { turnFromOutside: options.turnFromOutside } : {}),
     log: () => {},
     now: options.now ?? (() => 1000),
     recordDelegation: async (params) => {
@@ -119,6 +122,7 @@ async function createDispatcher(options: {
         ...(report.failureReason !== undefined ? { failureReason: report.failureReason } : {}),
         ...(report.retryAt !== undefined ? { retryAt: report.retryAt } : {}),
         ...(report.pendingWork !== undefined ? { pendingWork: report.pendingWork } : {}),
+        ...(options.turnFromOutside ? { outside: report.outside === true } : {}),
       })
     },
     createLocalSession: async () => {
@@ -1723,5 +1727,80 @@ describe('SessionDispatcher.dispatchRemoteManual target host routing (#7686)', (
         pendingWork: { waitingRequests: 1, commands: 1 },
       },
     ])
+  })
+
+  it.each([
+    ['both sides say it is not', false, { outside: false }, false],
+    ['the turn that sent the work was', true, { outside: false }, true],
+    ['the turn it reports on was', false, { outside: true }, true],
+    ['the target is a version that does not say', false, {}, true],
+  ])('marks a report as from outside by its turns: %s', async (_case, sent, target, outside) => {
+    const env = await createDispatcher({
+      turnFromOutside: () => sent,
+      bridge: async (call) => {
+        if (call.kind === 'create_session') return { ok: true, data: makeSummary('running', 0) }
+        if (call.kind === 'inspect_session') {
+          return {
+            ok: true,
+            data: { summary: makeSummary('ready', 200), lastReply: 'ok', ...target },
+          }
+        }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+    await env.dispatcher.startRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetProjectPath: null,
+      targetProjectName: null,
+      agentId: 'codex',
+      agentName: 'Codex',
+      prompt: 'Run task',
+      report: true,
+    })
+    env.emitSummary(makeSummary('ready', 200))
+    await vi.waitFor(() => expect(env.reports).toHaveLength(1))
+    expect(env.reports[0]!.outside).toBe(outside)
+  })
+
+  it('counts work an earlier version sent, and a target that cannot be read, as outside', async () => {
+    for (const older of [true, false]) {
+      const bridge = async (call: HostBridgeCall): Promise<HostBridgeAnswer> => {
+        if (call.kind === 'create_session') return { ok: true, data: makeSummary('running', 0) }
+        if (call.kind === 'inspect_session' && older) {
+          const data = { summary: makeSummary('ready', 200), lastReply: 'ok', outside: false }
+          return { ok: true, data }
+        }
+        return { ok: false, code: 'offline', message: 'Offline' }
+      }
+      const first = await createDispatcher({ turnFromOutside: () => false, bridge })
+      await first.dispatcher.startRemoteFromTool({
+        originSessionId: 'origin',
+        targetHost: REMOTE_TARGET,
+        targetProjectPath: null,
+        targetProjectName: null,
+        agentId: 'codex',
+        agentName: 'Codex',
+        prompt: 'Run task',
+        report: true,
+      })
+      const ledger = await first.readLedger()
+      expect(ledger[0]!.outside).toBe(false)
+      if (older) delete ledger[0]!.outside
+      await writeFile(
+        path.join(first.userDataPath, 'state', 'dispatches.json'),
+        JSON.stringify({ version: 1, dispatches: ledger }),
+      )
+      const next = await createDispatcher({
+        userDataPath: first.userDataPath,
+        otherTaskKeepsEvents: true,
+        turnFromOutside: () => false,
+        bridge,
+      })
+      await next.dispatcher.load()
+      next.emitSummary(makeSummary('ready', 200))
+      await vi.waitFor(() => expect(next.reports).toHaveLength(1))
+      expect(next.reports[0]!.outside, String(older)).toBe(true)
+    }
   })
 })

@@ -30,6 +30,7 @@ describe('terminal-host PortServer', () => {
     const list = vi.fn(() => [])
     const handlers: Handlers = {
       'terminals.create': vi.fn(),
+      'terminals.signIn': vi.fn(),
       'terminals.list': list,
       'terminals.assign': vi.fn(),
       'terminals.attach': vi.fn(),
@@ -73,6 +74,7 @@ describe('terminal-host PortServer', () => {
     const input = vi.fn()
     const handlers: Handlers = {
       'terminals.create': vi.fn(),
+      'terminals.signIn': vi.fn(),
       'terminals.list': vi.fn(),
       'terminals.assign': vi.fn(),
       'terminals.attach': vi.fn(),
@@ -124,6 +126,7 @@ describe('terminal-host PortServer', () => {
     const onClose = vi.fn()
     const handlers: Handlers = {
       'terminals.create': create,
+      'terminals.signIn': vi.fn(),
       'terminals.list': vi.fn(),
       'terminals.assign': vi.fn(),
       'terminals.attach': vi.fn(),

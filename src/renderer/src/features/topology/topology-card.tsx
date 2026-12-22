@@ -5,6 +5,7 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { openTopology } from '@renderer/stores/topology'
 import { SetButton } from '../settings/controls'
 import { RowGroup } from '../settings/rows'
+import { remoteOffText } from './labels'
 import { TopologyGraph, TopologyLegend } from './topology-graph'
 import { useLocalTopology } from './use-topology'
 
@@ -25,7 +26,7 @@ export function TopologyCard() {
     Math.min(computers.length, 5),
     3,
   )
-  const height = 102 + rows * 48 + 20
+  const height = 90 + rows * 48 + 20
   return (
     <RowGroup rowId="topology" label={t('remote.topology.group')}>
       <div className="topo-card" style={{ ['--topo-card-height' as string]: `${height}px` }}>
@@ -33,13 +34,14 @@ export function TopologyCard() {
           topology={topology}
           layout="compact"
           remoteOn={remoteOn}
-          empty={remoteOn ? undefined : t('remote.topology.remoteOff')}
+          empty={remoteOn ? undefined : remoteOffText(t, topology)}
           onPick={(id) =>
             openTopology({ hostId, select: id && id !== topology.center ? id : null })
           }
+          onRelays={() => openTopology({ hostId, details: true })}
         />
         <div className="topo-card__foot">
-          <TopologyLegend compact />
+          <TopologyLegend topology={topology} />
           <span className="topo-live">{t('remote.topology.live')}</span>
         </div>
       </div>

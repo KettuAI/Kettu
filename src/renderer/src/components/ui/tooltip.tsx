@@ -88,7 +88,10 @@ type TooltipContentProps = TooltipPrimitive.Popup.Props &
   Pick<
     TooltipPrimitive.Positioner.Props,
     'align' | 'alignOffset' | 'anchor' | 'side' | 'sideOffset'
-  >
+  > & {
+    /** False over a mark too thin to be pointed at by the arrow, such as a chart's bar. */
+    arrow?: boolean
+  }
 
 function TooltipContent(props: TooltipContentProps) {
   const presence = useContext(TooltipPresenceContext)
@@ -107,6 +110,7 @@ function TooltipContentPortal({
   align = 'center',
   alignOffset = 0,
   anchor,
+  arrow = true,
   disableAnchorTracking,
   children,
   ...props
@@ -138,7 +142,9 @@ function TooltipContentPortal({
           >
             {children}
             {/* 旋转菱形中心对齐浮层 1px 描边中线，仅绘制外露两条边与尖端圆角，避免暗色下内伸毛刺 */}
-            <TooltipPrimitive.Arrow className="z-50 size-2 rotate-45 border-tooltip-border bg-tooltip-bg fill-tooltip-bg data-[side=bottom]:-top-[4.5px] data-[side=bottom]:rounded-tl-[2px] data-[side=bottom]:border-t data-[side=bottom]:border-l data-[side=inline-end]:top-1/2! data-[side=inline-end]:-left-[4.5px] data-[side=inline-end]:-translate-y-1/2 data-[side=inline-end]:rounded-bl-[2px] data-[side=inline-end]:border-b data-[side=inline-end]:border-l data-[side=inline-start]:top-1/2! data-[side=inline-start]:-right-[4.5px] data-[side=inline-start]:-translate-y-1/2 data-[side=inline-start]:rounded-tr-[2px] data-[side=inline-start]:border-t data-[side=inline-start]:border-r data-[side=left]:top-1/2! data-[side=left]:-right-[4.5px] data-[side=left]:-translate-y-1/2 data-[side=left]:rounded-tr-[2px] data-[side=left]:border-t data-[side=left]:border-r data-[side=right]:top-1/2! data-[side=right]:-left-[4.5px] data-[side=right]:-translate-y-1/2 data-[side=right]:rounded-bl-[2px] data-[side=right]:border-b data-[side=right]:border-l data-[side=top]:-bottom-[4.5px] data-[side=top]:rounded-br-[2px] data-[side=top]:border-r data-[side=top]:border-b" />
+            {arrow && (
+              <TooltipPrimitive.Arrow className="z-50 size-2 rotate-45 border-tooltip-border bg-tooltip-bg fill-tooltip-bg data-[side=bottom]:-top-[4.5px] data-[side=bottom]:rounded-tl-[2px] data-[side=bottom]:border-t data-[side=bottom]:border-l data-[side=inline-end]:top-1/2! data-[side=inline-end]:-left-[4.5px] data-[side=inline-end]:-translate-y-1/2 data-[side=inline-end]:rounded-bl-[2px] data-[side=inline-end]:border-b data-[side=inline-end]:border-l data-[side=inline-start]:top-1/2! data-[side=inline-start]:-right-[4.5px] data-[side=inline-start]:-translate-y-1/2 data-[side=inline-start]:rounded-tr-[2px] data-[side=inline-start]:border-t data-[side=inline-start]:border-r data-[side=left]:top-1/2! data-[side=left]:-right-[4.5px] data-[side=left]:-translate-y-1/2 data-[side=left]:rounded-tr-[2px] data-[side=left]:border-t data-[side=left]:border-r data-[side=right]:top-1/2! data-[side=right]:-left-[4.5px] data-[side=right]:-translate-y-1/2 data-[side=right]:rounded-bl-[2px] data-[side=right]:border-b data-[side=right]:border-l data-[side=top]:-bottom-[4.5px] data-[side=top]:rounded-br-[2px] data-[side=top]:border-r data-[side=top]:border-b" />
+            )}
           </TooltipPrimitive.Popup>
         </TooltipPrimitive.Positioner>
       </HostPopoverTopLayer>

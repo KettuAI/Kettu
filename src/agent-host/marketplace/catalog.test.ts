@@ -11,11 +11,13 @@ import {
   SECTIONS,
   type CatalogFile,
 } from './catalog'
-import { catalogServer } from './registry'
+import { catalogServer, REGISTRY_URL } from './registry'
 
 const KLING_GLOBAL_ID = 'io.github.klingai-dev/kling-ai'
 const KLING_CN_ID = 'io.github.klingai-dev/kling-ai-cn'
 const GITHUB_ID = 'io.github.github/github-mcp-server'
+
+const { KETTU_CHECK_REGISTRY } = process.env
 
 function registryEntry(name: string, title: string, url: string) {
   return {
@@ -398,4 +400,115 @@ describe('the command of a registry package', () => {
     expect(pypi(named('--from', 'a'), positional('python'), positional('other.py'))).toBeNull()
     expect(pypi(named('--index-url', 'https://pypi.example.com'))).toBeNull()
   })
+})
+
+interface WithdrawnListing {
+  id: string
+  status: string
+  /** The entry the Registry's note names in its place, when it names one. */
+  replacement: string | null
+  note: string
+}
+
+/** The curated entries the Registry has withdrawn, and those it gave no answer about. */
+async function withdrawnListings(
+  ids: readonly string[],
+  fetcher: typeof fetch,
+): Promise<{ withdrawn: WithdrawnListing[]; unchecked: string[] }> {
+  const withdrawn: WithdrawnListing[] = []
+  const unchecked: string[] = []
+  const waiting = [...ids]
+  const check = async (id: string): Promise<void> => {
+    const url = `${REGISTRY_URL}/servers/${encodeURIComponent(id)}/versions/latest`
+    const response = await fetcher(url, { signal: AbortSignal.timeout(15_000) })
+    if (response.status === 404) {
+      withdrawn.push({ id, status: 'missing', replacement: null, note: '' })
+      return
+    }
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    const entry = (await response.json()) as { _meta?: Record<string, Record<string, unknown>> }
+    const meta = entry._meta?.['io.modelcontextprotocol.registry/official']
+    if (typeof meta?.status !== 'string') throw new Error('the answer has no status')
+    if (meta.status === 'active') return
+    const note = typeof meta.statusMessage === 'string' ? meta.statusMessage : ''
+    const named =
+      note.match(/(?<![\w./:-])[\w-]+(?:\.[\w-]+)+\/[\w-]+(?:\.[\w-]+)*(?![\w/])/g) ?? []
+    const replacement = named.find((name) => name !== id && !/^(?:www\.)?git\w+\.com\//.test(name))
+    withdrawn.push({ id, status: meta.status, replacement: replacement ?? null, note })
+  }
+  await Promise.all(
+    Array.from({ length: 6 }, async () => {
+      for (let id = waiting.shift(); id !== undefined; id = waiting.shift()) {
+        try {
+          await check(id)
+        } catch (error) {
+          unchecked.push(`${id}: ${(error as Error).message}`)
+        }
+      }
+    }),
+  )
+  return { withdrawn, unchecked }
+}
+
+describe('curated entries the Registry has withdrawn', () => {
+  it('names each with its replacement, and tells no answer from a good one', async () => {
+    const official = (meta: object) => ({
+      _meta: { 'io.modelcontextprotocol.registry/official': meta },
+    })
+    const answers: Record<string, () => Response> = {
+      'a.b/active': () => jsonResponse(official({ status: 'active' })),
+      'a.b/old': () =>
+        jsonResponse(
+          official({ status: 'deprecated', statusMessage: 'Replaced by com.new/mcp, see docs.' }),
+        ),
+      'a.b/older': () =>
+        jsonResponse(
+          official({
+            status: 'deprecated',
+            statusMessage: 'See https://a.b/docs. Use a.b/older2.',
+          }),
+        ),
+      'a.b/unsaid': () => jsonResponse(official({ status: 'deprecated' })),
+      'a.b/gone': () => new Response(null, { status: 404 }),
+      'a.b/busy': () => new Response(null, { status: 503 }),
+      'a.b/odd': () => jsonResponse({}),
+    }
+    const { withdrawn, unchecked } = await withdrawnListings(
+      [...Object.keys(answers), 'a.b/offline'],
+      async (input) => {
+        const id = decodeURIComponent(String(input).split('/servers/')[1]!.split('/')[0]!)
+        if (!answers[id]) throw new Error('offline')
+        return answers[id]()
+      },
+    )
+    expect(withdrawn.map((item) => [item.id, item.status, item.replacement]).sort()).toEqual([
+      ['a.b/gone', 'missing', null],
+      ['a.b/old', 'deprecated', 'com.new/mcp'],
+      ['a.b/older', 'deprecated', 'a.b/older2'],
+      ['a.b/unsaid', 'deprecated', null],
+    ])
+    expect(unchecked.sort()).toEqual([
+      'a.b/busy: HTTP 503',
+      'a.b/odd: the answer has no status',
+      'a.b/offline: offline',
+    ])
+  })
+
+  // Reads the public Registry, so it runs only when asked for:
+  // KETTU_CHECK_REGISTRY=1 pnpm vitest run src/agent-host/marketplace/catalog.test.ts
+  it.runIf(KETTU_CHECK_REGISTRY === '1')(
+    'has none among the listed servers',
+    async () => {
+      const { withdrawn, unchecked } = await withdrawnListings(Object.keys(LISTINGS), fetch)
+      const lines = [
+        ...withdrawn.map(
+          ({ id, status, replacement, note }) =>
+            `${status}: ${id} -> ${replacement ?? 'no replacement named'}${note && ` (${note})`}`,
+        ),
+        ...unchecked.map((line) => `NOT CHECKED, the Registry gave no answer: ${line}`),
+      ]
+      expect(lines.sort(), lines.join('\n')).toEqual([])
+    },
+    300_000,
+  )
 })

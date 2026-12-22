@@ -251,7 +251,12 @@ export function matchesText(parts: (string | null | undefined)[], query: string)
 
 export function skillMatches(skill: CatalogSkill | MarketSkill, query: string): boolean {
   return matchesText(
-    [skill.name, 'publisher' in skill ? skill.publisher : null, skill.description],
+    [
+      skill.name,
+      'displayName' in skill ? skill.displayName : null,
+      'publisher' in skill ? skill.publisher : null,
+      skill.description,
+    ],
     query,
   )
 }

@@ -1999,6 +1999,7 @@ describe('AgentHostSyncBridge', () => {
     } finally {
       devA.projects.dispose()
       devB.projects.dispose()
+      await Promise.all([devA.file.flush(), devB.file.flush()])
     }
   }, 15_000)
 

@@ -405,6 +405,7 @@ export function connectionText(
     case 'connecting':
       return t('hosts.state.connecting')
     case 'offline':
+      if (connection.disconnected) return t('hosts.state.disconnected')
       if (connection.wslPaused) {
         return t(`hosts.state.wsl.${connection.wslPaused}`)
       }

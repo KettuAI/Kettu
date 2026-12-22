@@ -41,6 +41,7 @@ import {
 import { formatBotHandoffResources, stripLeadingBotMention } from '@shared/mention-menu'
 import { botModeAllowedByCeiling } from '@shared/permission-modes'
 import { isGeminiUntrustedFolderError } from '@shared/project-config-consent'
+import { continueResends } from '@shared/continue-turn'
 import { cacheExpiry, knownExpiry, shouldShowCacheDropNotice } from '@shared/prompt-cache'
 import { isUsableExistingWorktree, runningSessionsInWorktree } from '@shared/existing-worktree'
 import { visibleRewoundTurns } from '@shared/rewound-header'
@@ -68,6 +69,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { useCachePhase } from '@renderer/features/prompt-cache/cache-phase'
 import { BranchTrayLink } from '@renderer/features/git/git-status'
 import { limitPhrase, resetTime } from '@renderer/lib/format'
+import { retrySession } from '@renderer/app/actions'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { attachmentHost, botHost, errorMessage, host, hostAt } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
@@ -86,7 +88,13 @@ import {
 import { agentsOn, usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
-import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import { beginContinue, endContinue, useStoppedTurn } from '@renderer/stores/continue-turn'
+import {
+  hostOfSession,
+  resumeInterruptedSession,
+  sessionTitle,
+  useSessionsStore,
+} from '@renderer/stores/sessions'
 import { taskFrom, useTasksStore } from '@renderer/stores/tasks'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
@@ -199,7 +207,7 @@ import {
   ProviderDownNotice,
   ProviderSwitchNotice,
 } from './cache-notice'
-import { QueueButton, SendButton, StopButton } from './send-button'
+import { ContinueButton, QueueButton, SendButton, StopButton } from './send-button'
 import { SessionPlace } from './session-place'
 import { useTrayFold } from './tray-fold'
 import { SwitchConfirm } from './switch-confirm'
@@ -212,7 +220,7 @@ import { useSharedAccount } from './use-shared-account'
 import { pickScopeKey, type Select } from './use-pick'
 import { useBlockedEnter } from './use-blocked-enter'
 import { useSlashCommands } from './use-slash-commands'
-import { useBoxText, usePromptBox } from './use-prompt-box'
+import { useBoxText, usePromptBox, type Taken } from './use-prompt-box'
 import { useSessionFolder } from '@renderer/lib/session-folder'
 import { firstWaiting, pressWaitingCard } from '../waiting-card'
 import { inFlightQueuedSend, resolveEmptyComposerQueueSend, runQueuedSendNow } from '../queue-send'
@@ -873,6 +881,7 @@ const ComposerMeters = memo(function ComposerMeters({
           live={live}
           estimates={estimates}
           usage={meters.usage}
+          lastRequest={meters.lastRequest}
           context={meters.context}
           limits={limits ?? []}
           holding={modelLimits}
@@ -1467,6 +1476,10 @@ function ComposerInner({
       pending === null &&
       !mustSwitch,
   })
+  const { turn: stopped, continuing } = useStoppedTurn(sessionId, {
+    mustSwitch,
+    hasPendingSwitch: pending !== null || providerSwitch?.mode === 'handoff',
+  })
   // Comments on passages go with the message, so with one, Send works on an empty box.
   const commented = useReplyComments(sessionId).length > 0
   // Read as values, so typing renders the composer only when one of them changes.
@@ -1943,65 +1956,9 @@ function ComposerInner({
     })
   }
 
-  // Both go through the host's queue, which sends at once when the session is free; a message
-  // with a selected delegation recipient spawns a child session directly; a message that hands the
-  // session to another agent goes as that agent's first turn.
-  const send = (now = { canDelegateSend, canSend, canQueue }) => {
-    if (openSwarmBoardLocally()) return
-    if (!activeDelegate && (askBeside() || handoffToBot())) return
-    const sends = activeDelegate ? now.canDelegateSend : now.canSend || now.canQueue
-    if (!sends || !sharedAccount.applies()) {
-      sendToAgent(now)
-      return
-    }
-    void sharedAccount.ready().then((ready) => {
-      if (ready) sendHeld()
-    })
-  }
-  const sendToAgent = (now: { canDelegateSend: boolean; canSend: boolean; canQueue: boolean }) => {
-    if (activeDelegate) {
-      if (now.canDelegateSend) delegateNow()
-      return
-    }
-    if (pending && now.canSend) handOver()
-    else if (providerSwitch?.mode === 'handoff') {
-      if (now.canSend) {
-        providerHandoffNow()
-      } else {
-        // 空闲态暂存的交接若在发送瞬间遇到会话进入运行中，明确提示拦截而非静默排进旧会话。
-        const targetLabel = providerSwitch.targetModel
-          ? `${providerSwitch.targetProviderName} · ${providerSwitch.targetModel}`
-          : providerSwitch.targetProviderName
-        showBlockedHandoffToast(providerSwitch.reason ?? 'official-boundary', targetLabel)
-      }
-    } else if (now.canSend || now.canQueue) {
-      queue(
-        now.canQueue && !waitingBackground && effectiveSteerDefault,
-        now.canSend || waitingBackground,
-      )
-    }
-  }
-  const sendHeld = useStableCallback(() => sendToAgent(live()))
-  const sharedAccount = useSharedAccount({
-    hostId,
-    scope: sessionId,
-    agentId: activeDelegate
-      ? activeDelegate.agentId
-      : activeEffortProvider
-        ? null
-        : (pending?.agentId ?? session.agentId),
-    onContinue: sendHeld,
-  })
-  const blockedEnter = useBlockedEnter({
-    reason: unsendable,
-    waiting: unsendable !== null && unsendable === blocked?.message && blocked.adding,
-    source: box.source,
-    attachments,
-    send: () => send(live()),
-  })
-
   // The comments stay in the composer until the message is sent, and with it when it fails.
-  const takeContent = () => {
+  const takeContent = (carriesOn = false) => {
+    if (carriesOn) return continueContent()
     const taken = box.take()
     const expandedPrompt = serializeComposerQuotes(taken.prompt, taken.quotes)
     const withModels = serializeModelMentionsPrompt(expandedPrompt, taken.modelMentions, {
@@ -2045,13 +2002,45 @@ function ComposerInner({
       ),
     ]
     const commentIds = comments.map((c) => c.id)
-    return { taken, sent, content, commentIds, summary }
+    const giveBack = (reason: unknown) => box.restore(taken)(reason)
+    return { taken, sent, content, commentIds, summary, giveBack }
+  }
+  // Continue's message leaves what the composer holds where it is.
+  const continueContent = () => {
+    const prompt = tSession('continueTurn.message')
+    const taken: Taken = {
+      prompt,
+      held: [],
+      mentions: [],
+      quotes: [],
+      sessionMentions: [],
+      modelMentions: [],
+      artifacts: [],
+      browserAnnotations: [],
+      delegateTarget: null,
+    }
+    const content: UserContent[] = [{ type: 'text', text: prompt }]
+    return {
+      taken,
+      sent: null,
+      content,
+      commentIds: [],
+      summary: null,
+      giveBack: continueFailed,
+    }
+  }
+  const continueFailed = (reason: unknown) => {
+    endContinue(sessionId)
+    setError(errorMessage(reason))
   }
 
   // The background work the session's agent would stop by switching, while the user is asked.
-  const [switchWork, setSwitchWork] = useState<{ items: WorkItem[]; unverified: boolean } | null>(
-    null,
-  )
+  const [switchWork, setSwitchWork] = useState<{
+    items: WorkItem[]
+    unverified: boolean
+    /** The switch goes with Continue, not with what the composer holds. */
+    continues: boolean
+  } | null>(null)
   const [sendingFor, setSendingFor] = useState<{ sessionId: string; count: number }>({
     sessionId,
     count: 0,
@@ -2074,7 +2063,7 @@ function ComposerInner({
     }
   }
   const checkingSwitch = useRef(false)
-  const handOver = () => {
+  const handOver = (go: () => void, continues = false) => {
     if (!pending || checkingSwitch.current) return
     checkingSwitch.current = true
     void runningWorkOf([sessionId])
@@ -2084,11 +2073,11 @@ function ComposerInner({
           .filter((item) => item.sessionId === sessionId)
           .flatMap((item) => workItems(item, true))
         const unverified = work.failures.length > 0
-        if (items.length > 0 || unverified) setSwitchWork({ items, unverified })
-        else switchNow()
+        if (items.length > 0 || unverified) setSwitchWork({ items, unverified, continues })
+        else go()
       })
       .catch(() => {
-        setSwitchWork({ items: [], unverified: true })
+        setSwitchWork({ items: [], unverified: true, continues })
       })
       .finally(() => {
         checkingSwitch.current = false
@@ -2096,10 +2085,13 @@ function ComposerInner({
   }
 
   // Reads the pending switch again: the user may have changed it while the work was read.
-  const switchNow = () => {
+  const switchNow = (carriesOn = false) => {
     const now = useAgentSwitchStore.getState().pending[sessionId]
-    if (!now) return
-    const { taken, sent, content, commentIds } = takeContent()
+    if (!now) {
+      if (carriesOn) endContinue(sessionId)
+      return
+    }
+    const { taken, sent, content, commentIds, giveBack } = takeContent(carriesOn)
     const trackedId = trackComposerSend(sessionId, { taken, content, hostId })
     useSuggestionsStore.getState().stopEditing(sessionId)
     const releaseSuggestion = suppressSuggestion(sessionId)
@@ -2127,7 +2119,7 @@ function ComposerInner({
         releaseSuggestion(true)
         if (sent) setPaneSelection(sent)
         captureProviderDownError(reason)
-        box.restore(taken)(reason)
+        giveBack(reason)
       })
       .finally(finishSend)
   }
@@ -2150,14 +2142,10 @@ function ComposerInner({
     }
   }
 
-  const providerHandoffNow = () => {
-    if (!providerSwitch || providerSwitch.mode !== 'handoff') return
-    const { taken, sent, content, commentIds } = takeContent()
-    const trackedId = trackComposerSend(sessionId, { taken, content, hostId })
-    useSuggestionsStore.getState().stopEditing(sessionId)
-    const releaseSuggestion = suppressSuggestion(sessionId)
-    const language = i18n.language || undefined
-    const targetProvider: SessionProviderView | null =
+  // Where the staged handoff to another provider, or back to the agent's own sign-in, goes.
+  const handoffTarget = () => {
+    if (providerSwitch?.mode !== 'handoff') return null
+    const provider: SessionProviderView | null =
       providerSwitch.target.kind === 'provider'
         ? {
             providerId: providerSwitch.target.providerId,
@@ -2165,17 +2153,28 @@ function ComposerInner({
             model: providerSwitch.targetModel,
           }
         : null
-    const options =
-      targetProvider === null && model && providerSwitch.targetModel
+    return {
+      agentId: session.agentId,
+      provider,
+      ...(provider === null && model && providerSwitch.targetModel
         ? { options: { [model.id]: providerSwitch.targetModel } }
-        : {}
+        : {}),
+    }
+  }
+
+  const providerHandoffNow = (carriesOn = false) => {
+    const target = handoffTarget()
+    if (!target) return
+    const { taken, sent, content, commentIds, giveBack } = takeContent(carriesOn)
+    const trackedId = trackComposerSend(sessionId, { taken, content, hostId })
+    useSuggestionsStore.getState().stopEditing(sessionId)
+    const releaseSuggestion = suppressSuggestion(sessionId)
+    const language = i18n.language || undefined
     const finishSend = trackSendStart()
     host('sessions.switchAgent', {
       sessionId,
-      agentId: session.agentId,
       content,
-      provider: targetProvider,
-      ...options,
+      ...target,
       ...(language ? { language } : {}),
     })
       .then(() => {
@@ -2189,7 +2188,7 @@ function ComposerInner({
         releaseSuggestion(true)
         if (sent) setPaneSelection(sent)
         captureProviderDownError(reason)
-        box.restore(taken)(reason)
+        giveBack(reason)
       })
       .finally(finishSend)
   }
@@ -2650,8 +2649,8 @@ function ComposerInner({
   }
 
   /** With `shown`, the session is free, so the message shows in the thread as it goes. */
-  const queue = (steer: boolean, shown = false) => {
-    const { taken, sent, content, commentIds, summary } = takeContent()
+  const queue = (steer: boolean, shown = false, carriesOn = false) => {
+    const { taken, sent, content, commentIds, summary, giveBack } = takeContent(carriesOn)
     const trackedId = trackComposerSend(sessionId, {
       taken,
       content,
@@ -2678,6 +2677,7 @@ function ComposerInner({
         setProviderDown(null)
         // It waits in the queue after all, which shows it there.
         if (itemId) unshow?.()
+        if (itemId && carriesOn) endContinue(sessionId)
         // Once queued, a failed steer leaves the message in the queue, not lost.
         if (steer && itemId) {
           host('sessions.steer', { sessionId, itemId })
@@ -2691,10 +2691,129 @@ function ComposerInner({
         releaseSuggestion?.(true)
         if (sent) setPaneSelection(sent)
         captureProviderDownError(reason)
-        box.restore(taken)(reason)
+        giveBack(reason)
       })
       .finally(finishSend)
   }
+
+  /** Carries the stopped turn on with the agent, account and model picked now. */
+  const carryOn = () => {
+    if (!stopped || !beginContinue(sessionId, stopped)) return
+    setError(null)
+    const state = useThreadsStore.getState().replicas[sessionId]?.state
+    const target = handoffTarget()
+    if (state && continueResends(state)) {
+      const language = i18n.language || undefined
+      retrySession(
+        sessionId,
+        target ? { switchAgent: { ...target, ...(language ? { language } : {}) } } : undefined,
+      )
+        .then(() => {
+          if (target) setProviderSwitch(null)
+          setProviderDown(null)
+        })
+        .catch((reason: unknown) => {
+          captureProviderDownError(reason)
+          continueFailed(reason)
+        })
+    } else if (pending) switchNow(true)
+    else if (target) providerHandoffNow(true)
+    else if (
+      stopped.reason === 'interrupted' &&
+      useSessionsStore.getState().byId[sessionId]?.worktree?.state !== 'gone'
+    ) {
+      resumeInterruptedSession(sessionId)
+        .then(({ resumed }) => {
+          if (!resumed) endContinue(sessionId)
+        })
+        .catch(continueFailed)
+    } else queue(false, true, true)
+  }
+  // Continue waits for the shared sign-in's check as a message does.
+  const continueHeld = useRef(false)
+
+  // Both go through the host's queue, which sends at once when the session is free; a message
+  // with a selected delegation recipient spawns a child session directly; a message that hands the
+  // session to another agent goes as that agent's first turn.
+  const send = (now = { canDelegateSend, canSend, canQueue }) => {
+    continueHeld.current = false
+    if (openSwarmBoardLocally()) return
+    if (!activeDelegate && (askBeside() || handoffToBot())) return
+    const sends = activeDelegate ? now.canDelegateSend : now.canSend || now.canQueue
+    if (!sends || !sharedAccount.applies()) {
+      sendToAgent(now)
+      return
+    }
+    void sharedAccount.ready().then((ready) => {
+      if (ready) sendHeld()
+    })
+  }
+  const sendToAgent = (now: { canDelegateSend: boolean; canSend: boolean; canQueue: boolean }) => {
+    if (activeDelegate) {
+      if (now.canDelegateSend) delegateNow()
+      return
+    }
+    if (pending && now.canSend) handOver(switchNow)
+    else if (providerSwitch?.mode === 'handoff') {
+      if (now.canSend) {
+        providerHandoffNow()
+      } else {
+        // 空闲态暂存的交接若在发送瞬间遇到会话进入运行中，明确提示拦截而非静默排进旧会话。
+        const targetLabel = providerSwitch.targetModel
+          ? `${providerSwitch.targetProviderName} · ${providerSwitch.targetModel}`
+          : providerSwitch.targetProviderName
+        showBlockedHandoffToast(providerSwitch.reason ?? 'official-boundary', targetLabel)
+      }
+    } else if (now.canSend || now.canQueue) {
+      queue(
+        now.canQueue && !waitingBackground && effectiveSteerDefault,
+        now.canSend || waitingBackground,
+      )
+    }
+  }
+  const sendHeld = useStableCallback(() => {
+    if (!continueHeld.current) {
+      sendToAgent(live())
+      return
+    }
+    continueHeld.current = false
+    if (pending) handOver(carryOn, true)
+    else carryOn()
+  })
+  const sharedAccount = useSharedAccount({
+    hostId,
+    scope: sessionId,
+    agentId: activeDelegate
+      ? activeDelegate.agentId
+      : activeEffortProvider
+        ? null
+        : (pending?.agentId ?? session.agentId),
+    onContinue: sendHeld,
+  })
+  const blockedEnter = useBlockedEnter({
+    reason: unsendable,
+    waiting: unsendable !== null && unsendable === blocked?.message && blocked.adding,
+    source: box.source,
+    attachments,
+    send: () => send(live()),
+  })
+
+  const continueTurn = () => {
+    if (!stopped || continuing) return
+    continueHeld.current = true
+    if (!sharedAccount.applies()) {
+      sendHeld()
+      return
+    }
+    void sharedAccount.ready().then((ready) => {
+      if (ready) sendHeld()
+    })
+  }
+  // A turn started, or the ending changed: its Continue is over.
+  const stoppedKey = stopped?.key ?? null
+  useEffect(() => {
+    if (stoppedKey === null) endContinue(sessionId)
+  }, [sessionId, stoppedKey])
 
   const cancel = () => {
     cancelTurnWithRestore({
@@ -2731,6 +2850,15 @@ function ComposerInner({
       onAppEvent((event) => {
         if (event.kind !== 'send-composer' || event.sessionId !== sessionId) return
         if (event.paneId === null || event.paneId === paneId) sendFromReply()
+      }),
+    [sessionId, paneId],
+  )
+  const continueFromThread = useEffectEvent(continueTurn)
+  useEffect(
+    () =>
+      onAppEvent((event) => {
+        if (event.kind !== 'continue-turn' || event.sessionId !== sessionId) return
+        if (event.paneId === null || event.paneId === paneId) continueFromThread()
       }),
     [sessionId, paneId],
   )
@@ -2993,6 +3121,16 @@ function ComposerInner({
       </TooltipTrigger>
       <TooltipContent>{blocked.message}</TooltipContent>
     </Tooltip>
+  ) : stopped && !holdsMessage && !editingSuggestion ? (
+    <ContinueButton
+      busy={continuing}
+      label={
+        stopped.continuesAt === null
+          ? tSession('continueTurn.continue')
+          : tSession('continueTurn.nowPlanned', { time: resetTime(stopped.continuesAt) })
+      }
+      onClick={continueTurn}
+    />
   ) : (
     <SendButton
       key="send"
@@ -3548,7 +3686,9 @@ function ComposerInner({
         currentName={ownName}
         onAnswer={(go) => {
           setSwitchWork(null)
-          if (go) switchNow()
+          if (!go) return
+          if (switchWork?.continues) carryOn()
+          else switchNow()
         }}
       />
       {crossHostOpen && (

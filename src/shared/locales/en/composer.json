@@ -344,7 +344,8 @@
     },
     "lastRequest": {
       "title": "Last request",
-      "running": "running"
+      "running": "running",
+      "cacheHit": "Last request: {{percent}} cache hit"
     },
     "everyRequest": "Every request",
     "mcp": {
@@ -736,6 +737,7 @@
     "clickToJump": "Click to jump",
     "removeQuote": "Remove quote",
     "removeSession": "Remove session reference",
+    "removeCommand": "Remove /{{name}}",
     "sessionLabel": "Referenced sessions",
     "sessionId": "Session ID",
     "sessionProject": "Project",

@@ -9,10 +9,14 @@ interface TopologyStore {
   /** The computer the local view centers on: null for this one, else a host's id. */
   hostId: string | null
   scope: TopologyScope
-  /** The node selected when it opened, which the inspector shows. */
+  /** The selected node, which the details show; they are open while one is. */
   select: string | null
-  /** Whether the standby paths are drawn for every link, not only the selected one's. */
+  /** Whether the details stay open with no node selected. */
+  details: boolean
+  /** Whether the standby paths are drawn. */
   showStandby: boolean
+  /** When the user disconnected each device from here, by its id, which the inspector notes. */
+  dropped: Record<string, number>
 }
 
 export const useTopologyStore = create<TopologyStore>()(() => ({
@@ -20,19 +24,34 @@ export const useTopologyStore = create<TopologyStore>()(() => ({
   hostId: null,
   scope: 'local',
   select: null,
+  details: false,
   showStandby: false,
+  dropped: {},
 }))
 
-/** Opens Network topology over the window, centered on `hostId`, with `select` selected. */
+/**
+ * Opens Network topology over the window, centered on `hostId`, with `select` selected. It shows
+ * the graph alone unless a node is selected or `details` asks for more.
+ */
 export function openTopology(
-  options: { hostId?: string | null; select?: string | null; scope?: TopologyScope } = {},
+  options: {
+    hostId?: string | null
+    select?: string | null
+    details?: boolean
+    scope?: TopologyScope
+  } = {},
 ): void {
   useTopologyStore.setState({
     open: true,
     hostId: options.hostId ?? null,
     select: options.select ?? null,
+    details: options.details ?? false,
     scope: options.scope ?? 'local',
   })
+}
+
+export function noteDropped(device: string): void {
+  useTopologyStore.setState((s) => ({ dropped: { ...s.dropped, [device]: Date.now() } }))
 }
 
 export function closeTopology(): void {
