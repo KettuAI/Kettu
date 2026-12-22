@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { guardKettuFetch } from '@shared/kettu-hosts'
+import { listingField } from '@shared/listing-locale'
 import type { PublishManifest } from '@shared/market-publish'
 import {
   MarketApi,
@@ -904,6 +905,70 @@ describe('runMarketCall', () => {
       },
     })
     expect(listing.source).not.toHaveProperty('url')
+  })
+
+  /** The listing as read from a body whose `locales` is this JSON, so `__proto__` is a key. */
+  const withLocales = async (locales: string) => {
+    const body = `{"listing":${JSON.stringify(PUBLIC).slice(0, -1)},"locales":${locales}}}`
+    return api(fake(() => new Response(body, { status: 200 })).fetch).listing('abcdefgh23')
+  }
+
+  it('keeps a language that has only example requests', async () => {
+    const { locales } = await withLocales('{"ja":{"examples":["Sum up"]},"ko":{"examples":[]}}')
+    expect(locales).toEqual({ ja: { examples: ['Sum up'] } })
+  })
+
+  it('reads languages by canonical tag, leaving out keys that are none', async () => {
+    const { locales } = await withLocales(
+      '{"__proto__":{"name":"Evil"},"not a tag":{"name":"Bad"},"zh_cn":{"name":"Notes ZH"}}',
+    )
+    expect(Object.getPrototypeOf(locales)).toBe(Object.prototype)
+    expect(Object.keys(locales!)).toEqual(['zh-CN'])
+    expect(locales!['zh-CN']?.name).toBe('Notes ZH')
+    expect((await withLocales('{"__proto__":{"name":"Evil"}}')).locales).toBeUndefined()
+  })
+
+  const inBothOrders = async (a: string, b: string) => [
+    await withLocales(`{${a},${b}}`),
+    await withLocales(`{${b},${a}}`),
+  ]
+
+  it('never gives one spelling’s text the origin of another', async () => {
+    const author = '{"name":"Author","origin":"author"}'
+    const machine = '{"name":"Machine","description":"Translated.","origin":"machine"}'
+    for (const [first, second] of [
+      [`"zh-cn":${machine}`, `"zh-CN":${author}`],
+      [`"zh-cn":${author}`, `"zh-CN":${machine}`],
+    ] as const) {
+      for (const listing of await inBothOrders(first, second)) {
+        expect(Object.keys(listing.locales!)).toEqual(['zh-CN'])
+        expect(listingField(listing, 'name', 'zh-CN')).toMatchObject({
+          value: 'Author',
+          machine: false,
+        })
+        // The translation's line is not taken for the author's: the original shows instead.
+        expect(listingField(listing, 'description', 'zh-CN')).toMatchObject({
+          value: PUBLIC.description,
+          machine: false,
+        })
+      }
+    }
+  })
+
+  it('fills the gaps between spellings of one origin, the canonical one first', async () => {
+    for (const listing of await inBothOrders(
+      '"zh-cn":{"name":"Other","description":"Line.","origin":"machine"}',
+      '"zh-CN":{"name":"Canonical","origin":"machine"}',
+    )) {
+      expect(listingField(listing, 'name', 'zh-CN')).toMatchObject({
+        value: 'Canonical',
+        machine: true,
+      })
+      expect(listingField(listing, 'description', 'zh-CN')).toMatchObject({
+        value: 'Line.',
+        machine: true,
+      })
+    }
   })
 
   it('reads Featured picks in order, and none from a service without the list', async () => {
