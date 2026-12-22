@@ -99,6 +99,7 @@ export interface ScopeApi {
     | 'chooseExtensionFile'
     | 'choosePublishZip'
     | 'chooseAgentBinary'
+    | 'useFoundBinary'
     | 'chooseShell'
     | 'openProject'
     | 'chooseScratchRoot'
@@ -1038,6 +1039,8 @@ function createScope(hostId: string): OtherScope {
             settings.getState().settings.agents[harnessId]?.binaryPath ?? null,
             async (path) => takePart(await admin('settings.setAgentBinary', { harnessId, path })),
           ),
+        useFoundBinary: async (harnessId, path) =>
+          takePart(await admin('settings.setAgentBinary', { harnessId, path })),
         chooseShell: () =>
           askPath('shell', settings.getState().settings.terminal.shellPath ?? null, async (path) =>
             takePart(await admin('settings.setShellPath', { path })),

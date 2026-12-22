@@ -49,6 +49,7 @@ import {
   showsCurrent,
 } from '@renderer/features/agents/readiness'
 import {
+  foundBinary,
   harnessProblem,
   programCopy,
   programHere,
@@ -78,6 +79,7 @@ import {
   Log,
   LogCopyButton,
   MovedAccountsNotice,
+  FoundProgram,
   ProblemFixButton,
   TaskLog,
   WithCode,
@@ -389,6 +391,8 @@ export function HarnessListItem({ status }: { status: AgentStatus }) {
     ) : kind === 'package' && status.package?.isSdk ? (
       // Beside the user's own CLI the SDK installs itself on the first start.
       [version, t('harnesses.sdkOnFirstUse')].filter(Boolean).join(' · ')
+    ) : problem?.reason.kind === 'cannot-run' && problem.reason.missing ? (
+      problem.label
     ) : problem ? (
       <WithCode text={problem.text} />
     ) : r.kind === 'failed' ? (
@@ -1252,16 +1256,25 @@ function FailedTaskNotice({ status, task }: { status: AgentStatus; task: AgentTa
 
 /** Why the harness cannot run when installing it would not help, the host's words and the fix. */
 function ProblemNotice({ status, problem }: { status: AgentStatus; problem: HarnessProblem }) {
+  const found = foundBinary(status)
+  const gone = problem.reason.kind === 'cannot-run' && !!problem.reason.missing
   return (
     <Notice
       variant={problem.fix ? 'warning' : 'info'}
       title={problem.label}
       action={
-        problem.fix && <ProblemFixButton status={status} fix={problem.fix} variant="primary" />
+        problem.fix && (
+          <ProblemFixButton
+            status={status}
+            fix={problem.fix}
+            variant={found ? 'secondary' : 'primary'}
+          />
+        )
       }
+      more={found && <FoundProgram status={status} />}
     >
       <span data-selectable="">
-        <WithCode text={status.detail ?? problem.text} />
+        <WithCode text={gone ? problem.text : (status.detail ?? problem.text)} />
       </span>
     </Notice>
   )
@@ -1403,7 +1416,10 @@ function ProgramGroup({ status }: { status: AgentStatus }) {
   const kettuCopy = kettuInstalls && !status.cli && !override
   const version = unused && kettuCopy ? unused.version : harnessVersion(status)
   const method = status.cli?.method ?? null
-  const path = override ?? installed?.path ?? status.binaryPath ?? unused?.path ?? null
+  // A picked program that an app's update moved shows where it is now.
+  const moved = status.movedBinary
+  const chosen = override && moved?.from === override ? moved.to : override
+  const path = chosen ?? installed?.path ?? status.binaryPath ?? unused?.path ?? null
   const problem = installed?.problem
   const note = installed?.variable
     ? t('agents.setBy', { env: installed.variable })

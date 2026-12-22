@@ -715,6 +715,8 @@
     "uvxNotInstalled": "{{agent}} is not installed. Install it in Settings › Harnesses.",
     "npmMissing": "Kettu installs {{agent}} with npm, and npm was not found on PATH. {{hint}}",
     "programUnusable": "The program chosen for {{agent}} ({{path}}) cannot be run.",
+    "programGone": "The program chosen before for {{agent}} is no longer there: {{path}}. Choose it again in Settings › Harnesses.",
+    "programGoneFound": "The program chosen before for {{agent}} is no longer there: {{path}}. {{found}} was found on PATH. Use it, or choose another in Settings › Harnesses.",
     "programDesktopApp": "The program chosen for {{agent}} ({{path}}) is a desktop app, not a command-line program.",
     "programDesktopAppCommand": "The program chosen for {{agent}} ({{path}}) is a desktop app. Choose the {{command}} command-line program instead.",
     "commandMissing": "{{command}} was not found on PATH. {{hint}}",
@@ -760,6 +762,7 @@
     "cliOutdated": "{{agent}} needs {{command}} {{required}} or later; {{installed}} is installed. Update it in Settings › Harnesses.",
     "notInstalledByKettu": "{{agent}} is not installed by Kettu.",
     "why": {
+      "chosenGone": "the program chosen before is no longer at {{path}}",
       "chosenUnusable": "{{path}} is missing or not executable",
       "desktopApp": "{{path}} is a desktop app, not a command-line program",
       "desktopAppCommand": "{{path}} is a desktop app; choose the {{command}} CLI instead",

@@ -23,7 +23,7 @@ import type {
   ArchivedBotWorkPruneSummary,
 } from '@shared/storage-cleanup'
 import type { HostBridgeAnswer, HostBridgeCall, HostBridgeEvent } from '@shared/host-dispatch'
-import { formatPortErrorMessage } from '@shared/port-rpc'
+import { formatPortErrorMessage, type PortError } from '@shared/port-rpc'
 import {
   isOriginDecision,
   type BrowserCallAnswer,
@@ -105,6 +105,8 @@ import { GrantRequests } from './grant-requests'
 import type { MarketKeysPush } from './market-keys'
 import { marketCallOf } from './market-api'
 import { t } from './i18n'
+import { IslandHostPort } from './island/host-port'
+import type { AgentStatus } from '@shared/agent-host'
 import { createLogger } from './log'
 import { protocolBridgeFailure } from './native-plugins/protocol-bridge'
 import { updaterUserAgent } from './update-sources'
@@ -740,6 +742,24 @@ export class AgentHost {
     port1.close()
     port2.close()
     return null
+  }
+
+  /** The agents' statuses as the host has them now, asked over a port of main's own. */
+  async agentStatuses(): Promise<AgentStatus[]> {
+    const port = this.connectMain([])
+    if (!port) throw new Error(t('island.hostNotConnected'))
+    const client = new IslandHostPort(
+      port,
+      () => {},
+      () => {},
+    )
+    try {
+      return await client.request('agents.list', undefined)
+    } catch (error) {
+      throw new Error((error as PortError).message, { cause: error })
+    } finally {
+      client.close()
+    }
   }
 
   restart(): void {

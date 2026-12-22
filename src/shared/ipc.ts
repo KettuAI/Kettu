@@ -491,6 +491,7 @@ export interface IpcInvokeContract {
   'dialog:choose-scratch-root': { args: [defaultPath: string | null]; result: string | null }
   'dialog:choose-repository': { args: [defaultPath: string | null]; result: string | null }
   'dialog:choose-agent-binary': { args: [harnessId: HarnessId]; result: string | null }
+  'agents:use-found-binary': { args: [harnessId: HarnessId, path: string]; result: void }
   // A folder for an agent to add, which `settings:add-agent` then accepts; null when cancelled.
   'dialog:choose-agent-folder': { args: []; result: string | null }
   'dialog:choose-mcpb-file': { args: []; result: string | null }
@@ -1856,6 +1857,11 @@ export interface KettuApi {
     chooseScratchRoot(defaultPath?: string | null): Promise<string | null>
     chooseRepository(defaultPath?: string | null): Promise<string | null>
     chooseAgentBinary(harnessId: HarnessId): Promise<string | null>
+    /**
+     * Runs the program of the same name found on PATH in place of the picked one that is gone.
+     * `path` is the one the page showed; main takes it only while the agent host names it too.
+     */
+    useFoundBinary(harnessId: HarnessId, path: string): Promise<void>
     /** Picks or creates a configuration folder for an agent to add, which `addAgent` accepts. */
     chooseAgentFolder(): Promise<string | null>
     chooseMcpbFile(): Promise<string | null>
