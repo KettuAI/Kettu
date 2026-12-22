@@ -45,7 +45,9 @@
   "sections": {
     "featured": "精选",
     "development": "开发工具",
+    "cloud": "云和监控",
     "data": "数据",
+    "search": "搜索和网页",
     "productivity": "效率",
     "design": "设计",
     "other": "更多服务器",
@@ -96,6 +98,9 @@
   "search": {
     "noneTitle": "没有找到",
     "none": "没有结果匹配“{{query}}”。",
+    "searchedRegistry": "没有结果匹配“{{query}}”。已搜索市场和 MCP Registry。",
+    "searchedShort": "没有结果匹配“{{query}}”。只搜索了市场，输入至少 3 个字符才会搜索 MCP Registry。",
+    "searchedFailed": "没有结果匹配“{{query}}”。只搜索了市场，MCP Registry 没有响应。",
     "noneLoadedYetTitle": "已加载结果中暂无匹配项",
     "noneLoadedYet": "目前已加载的结果中没有匹配“{{query}}”的{{kind}}，可继续加载后续结果。",
     "noneLoadedYetAll": "目前已加载的结果中没有匹配“{{query}}”的条目，可继续加载后续结果。",
@@ -426,11 +431,15 @@
     "categoriesLabel": "按用途筛选 MCP 服务器",
     "categories": {
       "development": "开发",
+      "cloud": "云和监控",
       "design": "设计",
       "data": "文档与数据",
+      "search": "搜索和网页",
       "productivity": "效率工具",
       "bots": "Bot 与通知"
-    }
+    },
+    "searchRegistry": "没找到？搜索 MCP Registry 里的全部服务器",
+    "searchRegistryAction": "搜索"
   },
   "kindIntro": {
     "plugins": "为你的所有智能体增加消息频道、工具与集成能力的扩展。",
@@ -3497,6 +3506,7 @@
     "kettuKeepsSignIn": "登录态由 Kettu 保管，智能体无法看到令牌。",
     "keysGoToKeychain": "密钥保存在系统钥匙串中，绝不会传给智能体。",
     "optionalTag": "可选",
+    "moreOptions": "更多选项",
     "placeholderSecret": "粘贴你的{{label}}",
     "placeholderValue": "输入你的{{label}}",
     "requiredError": "请输入{{label}}以继续安装。{{service}} 需要它才能访问你的账号。",

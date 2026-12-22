@@ -1846,7 +1846,6 @@ export class PluginsService {
     if (!github) return false
     const head = await branchHead(
       { owner: github.owner, repo: github.repo, branch: github.ref ?? 'HEAD' },
-      null,
       this.deps.fetch,
     )
     if (head.kind !== 'commit') return true

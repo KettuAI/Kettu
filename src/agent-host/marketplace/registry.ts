@@ -24,6 +24,10 @@ export interface Listing {
   spec?: McpSpec
   /** Text before an input's value, by input name, where the entry does not say, such as `Bearer `. */
   prefixes?: Record<string, string>
+  /** The remote signs in through the browser, so the headers its entry asks for are left out. */
+  signsIn?: boolean
+  /** Inputs of a package's environment that its entry does not declare. */
+  env?: readonly Extract<McpValue, { input: true }>[]
 }
 
 // The bounds main keeps a spec to when it is installed.
@@ -157,7 +161,9 @@ function remoteSpec(remotes: Fields[], listing: Listing | undefined): McpSpec | 
       if (!url || url.includes('{')) continue
       try {
         const headers = values(list(remote.headers), HEADER_NAME, listing)
-        if (headers) return withSignIn({ type: 'http', transport, url, headers })
+        if (!headers) continue
+        const sent = listing?.signsIn ? headers.filter((item) => !('input' in item)) : headers
+        return withSignIn({ type: 'http', transport, url, headers: sent })
       } catch (error) {
         if (!(error instanceof Unrunnable)) throw error
       }
@@ -166,15 +172,17 @@ function remoteSpec(remotes: Fields[], listing: Listing | undefined): McpSpec | 
   return null
 }
 
+/** Whether a header is a token the user would type in. */
+const authorizes = (header: McpValue): boolean =>
+  'input' in header && header.name.toLowerCase() === 'authorization'
+
 /**
  * A remote with no secret to type in signs in with OAuth, if it turns out to need any: GitHub's
  * through the device flow, without its token header, and every other through the browser.
  */
 function withSignIn(spec: Extract<McpSpec, { type: 'http' }>): McpSpec {
   if (DEVICE_HOSTS.has(new URL(spec.url).hostname)) {
-    const headers = spec.headers.filter(
-      (header) => !('input' in header && header.name.toLowerCase() === 'authorization'),
-    )
+    const headers = spec.headers.filter((header) => !authorizes(header))
     return { ...spec, headers, oauth: { flow: 'device' } }
   }
   const secret = spec.headers.some((header) => 'input' in header && header.secret)
@@ -230,6 +238,7 @@ function packageSpec(pkg: Fields, listing: Listing | undefined): McpSpec | null 
   try {
     const env = values(list(pkg.environmentVariables), ENV_NAME, listing)
     if (!env) return null
+    env.push(...(listing?.env ?? []).filter((input) => !env.some((v) => v.name === input.name)))
     const runtime: string[] = []
     for (const arg of list(pkg.runtimeArguments)) {
       const passed = kind === 'oci' ? dockerEnv(arg, listing) : null

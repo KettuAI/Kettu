@@ -46,6 +46,7 @@ import {
   DiscoverSearchView,
   FeaturedRow,
   McpKindPage,
+  PagedRows,
   PluginsKindPage,
   SkillsKindPage,
   SortDropdown,
@@ -531,7 +532,7 @@ function DiscoverBody({
               </span>
             )}
           </div>
-          <DiscoverRowColumns entries={expandedSection.entries} tab="all" />
+          <PagedRows entries={expandedSection.entries} scopeKey={expandedSection.id} tab="all" />
           {expandedSection.hasMorePages && expandedSection.communityScope && (
             <div className="mx-loadmore">
               <Button
