@@ -420,6 +420,13 @@ describe('pickSubrowColumns & computeWeightedTableLayout', () => {
     expect(naturalPx('★★★☆☆')).toBe(naturalPx('五个字的词'))
     expect(naturalPx('v12345')).toBe(naturalPx('vAAAAA'))
     expect(naturalPx('##**#')).toBe(naturalPx('eeeee'))
+
+    // So are pictographs drawn as text: heart, warning, check mark, and an emoji asked for as text.
+    for (const symbol of ['\u2764', '\u26a0', '\u2714', '\u2764\ufe0e', '\u2b50\ufe0e']) {
+      expect(naturalPx(symbol.repeat(5)), symbol).toBe(naturalPx('\u2605'.repeat(5)))
+    }
+    // Narrow signs keep theirs: copyright, registered, trademark.
+    expect(naturalPx('\u00a9\u00ae\u2122\u00a9\u00ae')).toBe(naturalPx('eeeee'))
   })
 
   it('skips data-subrow-detail rows when applying column marks', () => {
