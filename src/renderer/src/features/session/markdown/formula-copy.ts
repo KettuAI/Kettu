@@ -35,19 +35,33 @@ function wholeFormulas(selected: Range): Range {
   return range
 }
 
-/** The formula's source between dollar signs, as text a rich editor keeps the lines of. */
-function sourceOf(formula: Element): HTMLElement {
-  const tex = formula.getAttribute('data-tex') ?? ''
-  const block = formula.hasAttribute('data-math-block')
+/** A formula as Markdown writes it: `$...$` in a line and `$$...$$` on its own. */
+export function formulaSource(tex: string, block: boolean): string {
+  if (!block) return `$${tex}$`
   // Markdown reads the text after an opening `$$` as the formula only if it closes on that line.
-  const edge = block && tex.includes('\n') ? '\n' : ''
-  const text = block ? `$$${edge}${tex}${edge}$$` : `$${tex}$`
+  const edge = tex.includes('\n') ? '\n' : ''
+  return `$$${edge}${tex}${edge}$$`
+}
+
+/** The source of a formula drawn in a reply, whose element `data-tex` marks. */
+export function sourceOfDrawn(formula: Element): string {
+  return formulaSource(
+    formula.getAttribute('data-tex') ?? '',
+    formula.hasAttribute('data-math-block'),
+  )
+}
+
+/** The formula's source as text a rich editor keeps the lines of. */
+function sourceElement(formula: Element): HTMLElement {
+  const block = formula.hasAttribute('data-math-block')
   const element = formula.ownerDocument.createElement(block ? 'div' : 'span')
   element.style.whiteSpace = 'pre-wrap'
-  text.split('\n').forEach((line, i) => {
-    if (i > 0) element.append(formula.ownerDocument.createElement('br'))
-    element.append(line)
-  })
+  sourceOfDrawn(formula)
+    .split('\n')
+    .forEach((line, i) => {
+      if (i > 0) element.append(formula.ownerDocument.createElement('br'))
+      element.append(line)
+    })
   return element
 }
 
@@ -73,23 +87,23 @@ function dropUncopied(stage: HTMLElement): void {
   }
 }
 
-/**
- * Copies a selection that holds formulas with each as its LaTeX source, `$...$` in a line and
- * `$$...$$` on its own, in both the plain and the rich text. Any other selection is left to the
- * browser.
- */
-export function copyFormulas(event: ClipboardEvent): void {
-  if (event.defaultPrevented || !event.clipboardData) return
-  const target = event.target
-  if (target instanceof Element && target.closest('input,textarea,[contenteditable]')) return
-  const selection = document.getSelection()
-  if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return
+/** A selection that holds formulas, each taken whole, as text with their sources. */
+export interface FormulaSelection {
+  range: Range
+  plain: string
+  html: string
+}
 
-  const range = wholeFormulas(selection.getRangeAt(0))
+/**
+ * The selected range with each formula as its LaTeX source, for copying and quoting alike, or null
+ * when it holds none and the browser's own text is right.
+ */
+export function readFormulas(selected: Range): FormulaSelection | null {
+  const range = wholeFormulas(selected)
   const content = range.cloneContents()
   const formulas = content.querySelectorAll('[data-tex]')
-  if (formulas.length === 0) return
-  for (const formula of formulas) formula.replaceWith(sourceOf(formula))
+  if (formulas.length === 0) return null
+  for (const formula of formulas) formula.replaceWith(sourceElement(formula))
   for (const element of content.querySelectorAll(LOADS)) element.remove()
 
   const common = elementOf(range.commonAncestorContainer)
@@ -116,10 +130,25 @@ export function copyFormulas(event: ClipboardEvent): void {
   document.body.append(stage)
   try {
     dropUncopied(stage)
-    event.clipboardData.setData('text/plain', stage.innerText.replaceAll('\u00a0', ' '))
-    event.clipboardData.setData('text/html', stage.innerHTML)
-    event.preventDefault()
+    return { range, plain: stage.innerText.replaceAll('\u00a0', ' '), html: stage.innerHTML }
   } finally {
     stage.remove()
   }
+}
+
+/**
+ * Copies a selection that holds formulas with each as its LaTeX source, in both the plain and the
+ * rich text. Any other selection is left to the browser.
+ */
+export function copyFormulas(event: ClipboardEvent): void {
+  if (event.defaultPrevented || !event.clipboardData) return
+  const target = event.target
+  if (target instanceof Element && target.closest('input,textarea,[contenteditable]')) return
+  const selection = document.getSelection()
+  if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return
+  const read = readFormulas(selection.getRangeAt(0))
+  if (!read) return
+  event.clipboardData.setData('text/plain', read.plain)
+  event.clipboardData.setData('text/html', read.html)
+  event.preventDefault()
 }
