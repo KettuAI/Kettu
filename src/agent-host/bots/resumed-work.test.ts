@@ -69,9 +69,14 @@ async function startHost(dir: string, repo: string) {
   await projects.load()
   await projects.add(repo)
 
+  const { exec } = createExec(() => GIT_ENV)
+  let beforeRemoval: (() => Promise<void>) | null = null
   const worktrees = new WorktreeManager({
     git: createWorktreeGit({
-      exec: createExec(() => GIT_ENV).exec,
+      exec: async (file, args, options) => {
+        if (args.includes('worktree') && args.includes('remove')) await beforeRemoval?.()
+        return exec(file, args, options)
+      },
       platform: PLATFORM,
       homeDir: dir,
     }),
@@ -307,6 +312,10 @@ async function startHost(dir: string, repo: string) {
     end: (stopReason: StopReason = 'end_turn') => turns.shift()!(stopReason),
     refuse: (error: Error | null) => {
       refuse = error
+    },
+    /** Runs `hook` once git is about to delete a worktree, after the last check. */
+    beforeRemoval: (hook: () => Promise<void>) => {
+      beforeRemoval = hook
     },
   }
 }
@@ -562,20 +571,36 @@ describe('cleaning up a Bot work worktree (#9456)', { timeout: 30_000 }, () => {
     expect(existsSync(folder)).toBe(true)
     expect((await h.request(work.botId, work.id)).status).toBe('running')
 
+    // Sent while the removal waits for its turn: nothing is deleted yet, so the work goes on there.
     const remove = h.worktrees.remove.bind(h.worktrees)
     let sent: Promise<unknown> | undefined
-    const removed = vi.spyOn(h.worktrees, 'remove').mockImplementationOnce(async (...args) => {
+    const waited = vi.spyOn(h.worktrees, 'remove').mockImplementationOnce(async (...args) => {
       sent = h.say(work.sessionId)
       await new Promise((resolve) => setTimeout(resolve, 100))
       return remove(...args)
     })
     h.end()
-    await vi.waitFor(() => expect(removed).toHaveBeenCalled(), 10_000)
+    await vi.waitFor(() => expect(waited).toHaveBeenCalled(), 10_000)
+    await sent
+    await h.running()
+    expect(h.folder(work.sessionId)).toBe(folder)
+    expect(existsSync(folder)).toBe(true)
+
+    // Sent once the deletion runs: it waits, then goes on in a new worktree.
+    let deleting = false
+    h.beforeRemoval(async () => {
+      if (deleting) return
+      deleting = true
+      sent = h.say(work.sessionId)
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    })
+    h.end()
+    await vi.waitFor(() => expect(deleting).toBe(true), 10_000)
     await sent
     await h.running()
     const next = h.folder(work.sessionId)
     expect(next).not.toBe(folder)
     expect(existsSync(next)).toBe(true)
     expect(existsSync(folder)).toBe(false)
-  })
+  }, 30_000)
 })

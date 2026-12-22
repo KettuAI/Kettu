@@ -1650,7 +1650,7 @@ describe('multi-repository task-folder worktrees', () => {
     } finally {
       await rm(tmp, { recursive: true, force: true })
     }
-  })
+  }, 30_000)
 
   it('allows explicit deep sub-repositories (>= depth 3) inside ownerRoot across create and createDefault (#7852)', async () => {
     const tmp = await realpath(await mkdtemp(path.join(tmpdir(), 'kettu-deep-repo-7852-')))
