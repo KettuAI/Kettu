@@ -12,6 +12,7 @@ import {
   type TerminalCommand,
   type TerminalEvent,
   type TerminalInfo,
+  type TerminalOwner,
 } from '@shared/terminal-host'
 import { findLocalUrl } from '@shared/terminal-text'
 import { emitAppEvent } from '@renderer/app/events'
@@ -39,8 +40,11 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { foldSurface } from '@renderer/stores/surface-tabs'
 import {
   clearTerminalOpenRequest,
+  closeAgentOpenedPanel,
   consumeTerminalOpenRequest,
+  keepSidePanelOpen,
   newSessionPanel,
+  openAgentTerminal,
   panelSession,
   shownLayoutSessions,
   toggleTerminal,
@@ -228,7 +232,7 @@ function upsert(info: TerminalInfo, announceArrival = true): void {
   })
   if (!known && showOnArrival.delete(panel)) showTerminal(panel, info.id)
   else if (!known && info.owner && (announceArrival || info.control.kind !== 'idle')) {
-    agentTerminalArrived(panel, info.id, info.owner.sessionId)
+    agentTerminalArrived(panel, info.id, info.owner)
   }
   if (isAgentPasswordWaiting(info) && (!before || !isAgentPasswordWaiting(before))) {
     passwordAsked(panel, info)
@@ -280,12 +284,14 @@ function isSessionShownOnScreen(sessionId: string): boolean {
  * An agent's new terminal: in a session on screen the pane opens on its tab, without taking the
  * keyboard; elsewhere it only joins the tabs.
  */
-function agentTerminalArrived(panel: string, id: string, sessionId: string): void {
-  if (!isSessionShownOnScreen(sessionId)) return
+function agentTerminalArrived(panel: string, id: string, owner: TerminalOwner): void {
+  if (!isSessionShownOnScreen(owner.sessionId)) return
   useTerminalsStore.setState((s) =>
     s.split[panel] === id ? s : { active: { ...s.active, [panel]: id } },
   )
-  toggleTerminal(panel, true, { explicit: false })
+  openAgentTerminal(panel)
+  // A code block of a reply is the user's to run.
+  if (owner.fromReply) keepSidePanelOpen(panel)
 }
 
 /**
@@ -295,7 +301,7 @@ function agentTerminalArrived(panel: string, id: string, sessionId: string): voi
 function passwordAsked(panel: string, info: TerminalInfo): void {
   const sessionId = info.owner?.sessionId ?? info.sessionId
   if (!sessionId || !isSessionShownOnScreen(sessionId)) return
-  toggleTerminal(panel, true, { explicit: false })
+  openAgentTerminal(panel)
   showTerminal(panel, info.id)
 }
 
@@ -325,6 +331,7 @@ export function revealTerminal(id: string): void {
   const t = useTerminalsStore.getState().byId[id]
   if (!t) return
   const panel = terminalPanel(t)
+  keepSidePanelOpen(panel)
   toggleTerminal(panel, true, { explicit: false })
   showTerminal(panel, id)
 }
@@ -442,9 +449,10 @@ export function forgetTerminal(id: string): void {
     return { byId, active, order, controls }
   })
   if (!removedFrom || createInFlight(removedFrom)) return
-  if (terminalsOf(useTerminalsStore.getState().byId, removedFrom).length === 0) {
-    foldSurface(removedFrom, 'terminal')
-  }
+  const left = terminalsOf(useTerminalsStore.getState().byId, removedFrom)
+  const agents = left.some((t) => t.owner && !t.owner.fromReply)
+  if (!agents && closeAgentOpenedPanel(removedFrom)) return
+  if (left.length === 0) foldSurface(removedFrom, 'terminal')
 }
 
 function unsplit(s: TerminalsStore, panel: string): Pick<TerminalsStore, 'split' | 'focusedSide'> {
@@ -575,6 +583,7 @@ async function startTerminal(
   options?: CreateTerminalOptions & { split?: boolean },
 ): Promise<TerminalInfo | null> {
   clearTerminalOpenRequest(panel)
+  keepSidePanelOpen(panel)
   beginCreate(panel)
   setError([panel], null)
   const sessionId = panelSession(panel)

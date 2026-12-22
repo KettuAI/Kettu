@@ -1311,6 +1311,17 @@ useViewStore.subscribe((state, previous) => {
       }
     }
   }
+  if (agentOpenedPanels.size > 0) {
+    if (state.sidePane !== previous.sidePane) {
+      for (const panel of agentOpenedPanels) {
+        if (state.sidePane[panel] !== 'terminal') agentOpenedPanels.delete(panel)
+      }
+    }
+    if (state.sidePaneMaximized && !previous.sidePaneMaximized) {
+      const panel = shownPanel(state)
+      if (panel) agentOpenedPanels.delete(panel)
+    }
+  }
   if (state.retainedSidePanel === null) return
   if (
     state.sidePane === previous.sidePane &&
@@ -5346,11 +5357,47 @@ export function clearTerminalOpenRequest(panel: string): void {
   explicitTerminalOpenRequests.delete(panel)
 }
 
+// Side panels an agent's terminal opened while they were closed, and that the user has not touched
+// since: they close again with the last such terminal. Showing any other pane ends it too.
+const agentOpenedPanels = new Set<string>()
+
+/** Opens `panel` on an agent's terminal, remembering a closed side panel to close it again. */
+export function openAgentTerminal(panel: string): void {
+  const wasClosed = !useViewStore.getState().sidePane[panel]
+  toggleTerminal(panel, true, { explicit: false })
+  if (wasClosed && useViewStore.getState().sidePane[panel] === 'terminal') {
+    agentOpenedPanels.add(panel)
+  }
+}
+
+/** The user used `panel` or one of its tabs, so it stays open whoever opened it. */
+export function keepSidePanelOpen(panel: string): void {
+  agentOpenedPanels.delete(panel)
+}
+
+/**
+ * The last of an agent's terminals in `panel` closed: a panel open only for them closes again, its
+ * other tabs and what its button shows as they were before. False when it is not such a panel.
+ */
+export function closeAgentOpenedPanel(panel: string): boolean {
+  if (!agentOpenedPanels.has(panel)) return false
+  useViewStore.setState((s) => {
+    const sidePane = withPane(s.sidePane, panel, null)
+    return {
+      sidePane,
+      ...clearedRetained(s, panel, false),
+      ...withFloatingBoardAutoHide(s, sidePane, { panels: [panel] }),
+    }
+  })
+  return true
+}
+
 export function toggleTerminal(
   panel: string,
   open?: boolean,
   options?: { explicit?: boolean },
 ): void {
+  if (options?.explicit !== false) keepSidePanelOpen(panel)
   const state = useViewStore.getState()
   const botPanelActive = state.main.kind === 'bot' || isBotBoardPanel(state, panel)
   if ((state.terminalPlacement === 'bottom' && !isPhoneViewport()) || botPanelActive) {
