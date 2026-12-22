@@ -239,6 +239,131 @@ describe('zcodeDiskReader (#8300)', () => {
   })
 })
 
+describe('zcodeDiskReader message text', () => {
+  const ctxFor = (configDir: string): DiskReaderContext => ({
+    configDir,
+    env: {},
+    home: root,
+    platform: 'darwin',
+    now: () => 1_750_000_500_000,
+  })
+  const visible = {
+    origin: 'real_user',
+    kind: 'user_prompt',
+    uiVisibility: 'visible',
+    providerVisibility: 'visible',
+    transcriptVisibility: 'visible',
+  }
+
+  it('reads ZCode 4.2 text from the part table and skips hidden and synthetic messages', async () => {
+    const zcodeDir = path.join(root, '.zcode')
+    const dbFile = zcodeDbFile(zcodeDir, 'darwin')
+    await mkdir(path.dirname(dbFile), { recursive: true })
+    const db = new DatabaseSync(dbFile)
+    db.exec(`
+      CREATE TABLE session (id text primary key, directory text not null, title text not null,
+        parent_id text, time_created integer not null, time_updated integer not null);
+      CREATE TABLE message (id text primary key, session_id text not null,
+        time_created integer not null, time_updated integer not null, data text not null,
+        sequence integer);
+      CREATE TABLE part (id text primary key, message_id text not null, session_id text not null,
+        time_created integer not null, time_updated integer not null, data text not null,
+        sequence integer);
+      INSERT INTO session VALUES ('s1', '/Users/dev/app', 'Retry loop', NULL, 1000, 9000);
+    `)
+    const addMessage = db.prepare('INSERT INTO message VALUES (?, ?, ?, ?, ?, ?)')
+    const addPart = db.prepare('INSERT INTO part VALUES (?, ?, ?, ?, ?, ?, ?)')
+    let sequence = 0
+    const message = (id: string, data: unknown, parts: unknown[]): void => {
+      // One shared time: only `sequence` tells the order.
+      const text = typeof data === 'string' ? data : JSON.stringify(data)
+      addMessage.run(id, 's1', 1000, 1000, text, sequence++)
+      parts.forEach((part, i) => {
+        const body = typeof part === 'string' ? part : JSON.stringify(part)
+        // Ids run against the order, so sorting by them would show.
+        addPart.run(`${id}-${9 - i}`, id, 's1', 1000, 1000, body, i)
+      })
+    }
+    message('z-user', { role: 'user', time: { created: 1000 }, semantics: visible }, [
+      { type: 'text', text: 'Inspect the retry loop' },
+      { type: 'text', text: 'model reminder', synthetic: true },
+      { type: 'text', text: 'ignored text', ignored: true },
+    ])
+    message(
+      'y-hidden',
+      { role: 'user', semantics: { ...visible, transcriptVisibility: 'hidden' } },
+      [{ type: 'text', text: 'hidden from the transcript' }],
+    )
+    message('x-ui', { role: 'user', semantics: { ...visible, uiVisibility: 'hidden' } }, [
+      { type: 'text', text: 'hidden from the interface' },
+    ])
+    message('w-model', { role: 'user', visibility: 'model-only' }, [
+      { type: 'text', text: 'for the model only' },
+    ])
+    message('v-synthetic', { role: 'user', synthetic: true }, [
+      { type: 'text', text: 'made by the runtime' },
+    ])
+    message('u-compact', { role: 'assistant', summary: true }, [
+      { type: 'text', text: 'summary of the earlier conversation' },
+    ])
+    message('t-tools', { role: 'assistant' }, [
+      { type: 'tool', tool: 'Read', state: { status: 'completed', output: 'tool output' } },
+    ])
+    message('s-empty', { role: 'assistant', modelID: 'glm-5' }, [])
+    message('r-broken', '{"role":"user"', [{ type: 'text', text: 'role unknown' }])
+    message('q-broken-part', { role: 'assistant' }, ['{"type":"text","text":'])
+    message('p-reply', { role: 'assistant', modelID: 'glm-5' }, [
+      { type: 'reasoning', text: 'private thoughts', blockIndex: 0 },
+      { type: 'text', text: 'Second block.', blockIndex: 3 },
+      { type: 'text', text: 'First block.', blockIndex: 1 },
+    ])
+    // A reply that is JSON itself is still the conversation's text.
+    message('o-json', { role: 'assistant' }, [{ type: 'text', text: '{"ok":true}' }])
+    db.close()
+
+    const expected = [
+      { role: 'user', text: 'Inspect the retry loop', at: 1_000_000 },
+      { role: 'assistant', text: 'First block.\n\nSecond block.', at: 1_000_000 },
+      { role: 'assistant', text: '{"ok":true}', at: 1_000_000 },
+    ]
+    expect(await zcodeDiskReader.extractTurns!(ctxFor(zcodeDir), 's1')).toEqual(expected)
+    const preview = await zcodeDiskReader.preview!(ctxFor(zcodeDir), 's1')
+    expect(preview?.firstPrompt).toBe('Inspect the retry loop')
+    expect(preview?.recentTurns.map(({ role, text }) => ({ role, text }))).toEqual(
+      expected.map(({ role, text }) => ({ role, text })),
+    )
+    expect((await readdir(path.dirname(dbFile))).sort()).toEqual(['db.sqlite'])
+  })
+
+  it('reads message.data of older databases and never returns raw JSON', async () => {
+    const zcodeDir = path.join(root, '.zcode')
+    const dbFile = zcodeDbFile(zcodeDir, 'darwin')
+    await mkdir(path.dirname(dbFile), { recursive: true })
+    const db = new DatabaseSync(dbFile)
+    db.exec(`
+      CREATE TABLE session (id text primary key, directory text, title text,
+        time_created integer, time_updated integer);
+      CREATE TABLE message (id text primary key, session_id text, time_created integer, data text);
+      INSERT INTO session VALUES ('old', '/Users/dev/app', 'Old', 1000, 2000);
+    `)
+    const add = db.prepare('INSERT INTO message VALUES (?, ?, ?, ?)')
+    const rows = [
+      JSON.stringify({ role: 'user', content: 'Fix the parser' }),
+      JSON.stringify({ role: 'assistant', parts: [{ type: 'text', text: 'Fixed.' }] }),
+      JSON.stringify({ role: 'user', content: 'hidden', visibility: 'model-only' }),
+      JSON.stringify({ role: 'assistant', time: { created: 4 }, modelID: 'glm-5' }),
+      '{"role":"user","content":"cut o',
+    ]
+    rows.forEach((data, i) => add.run(`m${i}`, 'old', 1_750_000_000_000 + i, data))
+    db.close()
+
+    expect(await zcodeDiskReader.extractTurns!(ctxFor(zcodeDir), 'old')).toEqual([
+      { role: 'user', text: 'Fix the parser', at: 1_750_000_000_000 },
+      { role: 'assistant', text: 'Fixed.', at: 1_750_000_000_001 },
+    ])
+  })
+})
+
 describe('claudeDiskReader bounded head/tail, allFolders, cache TTL & holder', () => {
   it('scans multiple folders, parses multi-MB transcripts via bounded head/tail, and reads cache & holder', async () => {
     const claudeDir = path.join(root, '.claude')
