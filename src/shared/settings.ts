@@ -21,6 +21,7 @@ import {
   type NotificationSoundMap,
   type NotificationSoundTiming,
 } from './notification-sounds'
+import type { DirectListen } from './remote/listen'
 import type { DirectAddress } from './remote/protocol'
 import {
   isOwnRelayId,
@@ -697,6 +698,27 @@ export function orderedEnabledOwnRelays(
   return ordered
 }
 
+/** A relay switched on for devices to reach the host through: a cloud pool, or one of the owner's. */
+export type RelayTurnedOn = 'official' | 'community' | { name: string | null; url: string }
+
+/**
+ * The relays whose switches are on, in the order they stand. Local mode uses no cloud relay
+ * whatever its switches say. None left means devices only connect directly.
+ */
+export function relaysTurnedOn(
+  remote: Pick<
+    SettingsFile['remote'],
+    'officialRelay' | 'communityRelay' | 'ownRelays' | 'relayOrder' | 'ownRelayEnabled' | 'ownRelay'
+  >,
+  cloud: boolean,
+): RelayTurnedOn[] {
+  return [
+    ...(cloud && remote.officialRelay ? (['official'] as const) : []),
+    ...(cloud && remote.communityRelay ? (['community'] as const) : []),
+    ...orderedEnabledOwnRelays(remote).map(({ name, url }) => ({ name, url })),
+  ]
+}
+
 /** Keeps legacy single-relay fields (`relay`, `ownRelayEnabled`, `ownRelay`) synchronized with multi-relay fields. */
 export function syncLegacyRelayFields(remote: SettingsFile['remote']): void {
   if (!isRelayRoutingMode(remote.relayMode)) remote.relayMode = 'priority'
@@ -723,6 +745,8 @@ export interface DirectSettings {
   // forwarded ports stay valid.
   port: number | null
   addresses: DirectAddress[] // the owner's own, such as a forwarded port, listed before the found
+  // The interfaces and addresses to listen on; null, or absent in an older file, for every one.
+  listen?: DirectListen
 }
 
 /** Where a link opens: the system's default browser, or the session's page in Kettu's browser. */
@@ -1388,7 +1412,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   remote: {
     enabled: false,
     name: null,
-    direct: { enabled: true, web: false, port: null, addresses: [] },
+    direct: { enabled: true, web: false, port: null, addresses: [], listen: null },
     terminal: true,
     relay: true,
     relayMode: 'priority',
@@ -1537,7 +1561,13 @@ export interface SettingsPatch {
     enabled?: boolean
     name?: string | null
     // `port` from 1024: below it a port may need privileges; the list is replaced whole.
-    direct?: { enabled?: boolean; web?: boolean; port?: number; addresses?: DirectAddress[] }
+    direct?: {
+      enabled?: boolean
+      web?: boolean
+      port?: number
+      addresses?: DirectAddress[]
+      listen?: DirectListen
+    }
     terminal?: boolean
     // Boolean switches cloud relay pools; legacy choice strings remain accepted.
     relay?: RelayChoice | boolean

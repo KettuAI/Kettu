@@ -2,7 +2,7 @@
   "pair": {
     "title": "Use Kettu in this browser",
     "intro": "In Kettu on the computer, or on a device already added to it, open Settings › Remote control › Add device, choose Browser and scan its QR code with this device's camera, or paste its link here.",
-    "introHosted": "Choose a computer signed in to your Kettu account, or enter a pairing link or 8-character code from Add device or `kettu pair`.",
+    "introHosted": "Choose a computer signed in to your Kettu account, or enter a pairing link or 8-character code from Add device or `kettu pair --code`.",
     "introOwnRelay": "Enter this relay’s access key to list online computers with no Kettu account required, or pair with a link.",
     "linkLabel": "Pairing link",
     "linkLabelHosted": "Pairing link or 8-character code",
@@ -11,7 +11,7 @@
     "linkToggle": "Pair with a link instead",
     "linkToggleHosted": "Pair with a code or link instead",
     "notLink": "Enter a full Kettu pairing link from Add device or kettu pair.",
-    "notLinkHosted": "Enter a valid 8-character code or Kettu pairing link from Add device or kettu pair.",
+    "notLinkHosted": "Enter a valid 8-character code or Kettu pairing link from Add device or kettu pair --code.",
     "submit": "Pair",
     "connecting": "Connecting to the computer…",
     "waiting": "Confirm where the code is shown",

@@ -169,6 +169,7 @@ import {
 import { MAX_MCP_PROJECTS, MAX_TOOLS_OFF, type McpProjects } from '@shared/mcp-insight'
 import { PLUGIN_NAME, pluginItem } from '@shared/plugins'
 import { addressKey, isPort, MAX_OWN_ADDRESSES, parseDirectAddress } from '@shared/remote/address'
+import { checkListen, readListen } from '@shared/remote/listen'
 import type { DirectAddress } from '@shared/remote/protocol'
 import { DEVICE_NAME_CHARS, isDeviceName } from '@shared/remote/device'
 import { isRelayPin, ownRelayProblem } from '@shared/remote/own-relay'
@@ -2046,6 +2047,12 @@ function checkOwnAddresses(value: unknown, path: string): string | null {
   return null
 }
 
+/** Where to listen as a patch sets it: null for every address, or what the owner picked. */
+const isListen: Check = (value, path) => {
+  const listen = checkListen(value)
+  return typeof listen === 'string' ? `"${path}" ${listen}` : null
+}
+
 /** A port the owner picks; whether it is free shows only when the remote host listens on it. */
 const isOwnPort: Check = (value, path) =>
   isPort(value) && value >= 1024 ? null : `"${path}" must be a port from 1024 to 65535`
@@ -2440,7 +2447,9 @@ function checkRemote(value: unknown, problems: string[]): void {
               ? isOwnPort(directValue, path)
               : directKey === 'addresses'
                 ? checkOwnAddresses(directValue, path)
-                : `Unknown setting "${path}"`
+                : directKey === 'listen'
+                  ? isListen(directValue, path)
+                  : `Unknown setting "${path}"`
         if (problem) problems.push(problem)
       }
     } else {
@@ -3035,6 +3044,7 @@ export function mergeSettings(
     if (direct?.addresses) {
       remote.direct.addresses = direct.addresses.map(({ host, port }) => ({ host, port }))
     }
+    if (direct?.listen !== undefined) remote.direct.listen = readListen(direct.listen)
     syncLegacyRelayFields(remote)
   }
   holdForRemote(next, edit)
@@ -3822,6 +3832,10 @@ function readRemote(raw: Record<string, unknown>, problems: string[]): SettingsF
   read(direct.port, 'remote.direct.port', isStoredPort, () => {
     remote.direct.port = direct.port as number | null
   })
+  remote.direct.listen = readListen(direct.listen)
+  if (direct.listen !== undefined && typeof checkListen(direct.listen) === 'string') {
+    problems.push(`"remote.direct.listen" ${checkListen(direct.listen) as string}`)
+  }
   if (direct.addresses === undefined) return remote
   if (!Array.isArray(direct.addresses)) {
     problems.push('"remote.direct.addresses" must be an array')

@@ -56,7 +56,7 @@ import {
 } from './host-cli'
 import { NO_SYSTEM_ENCRYPTION, prepareDataFolder, privateFolder } from './key'
 import { followLogs, parseTime, readLogs, type LogFilter } from './logs'
-import { pairDevice, sshTarget } from './pair'
+import { forwardHost, pairDevice, sshTarget } from './pair'
 import { downloadVerifiedPackage, RESUME_CACHE_DIR_NAME } from './package-download'
 import { daemonPart, logsOnlyReport, reportsFolder, submitCliBundle } from './problem-report'
 import { runRequestCommand, watchRequests } from './requests'
@@ -243,6 +243,7 @@ async function pair(
       directWeb && status?.state === 'listening'
         ? {
             port: status.port,
+            host: forwardHost(status),
             target: sshTarget(process.env, os.userInfo().username, os.hostname()),
           }
         : null
@@ -250,6 +251,11 @@ async function pair(
     const shortConfig = settings.cloud.enabled
       ? shortPairingConfig(settings.proxy, ownRelayBypassUrls(settings))
       : null
+    if (command.code && !shortConfig) {
+      out(
+        "8-character codes need Kettu's cloud services, which are off here. Use the link instead.\n\n",
+      )
+    }
     return await pairDevice(
       client,
       { ...confirmTerminal(), write: out, ask: questions.ask },
@@ -263,7 +269,8 @@ async function pair(
         relayWarning: relayPairingWarning(relay),
         watchDiscovery: true,
         discoverable: relay.state === 'on',
-        ...(shortConfig
+        shortCodeOffered: shortConfig !== null && !command.code,
+        ...(command.code && shortConfig
           ? {
               createShortCode: async (link: string, expiresAt: number) =>
                 (
@@ -299,7 +306,10 @@ async function direct(
   socket: string,
   command: Extract<
     Command,
-    { kind: 'direct' | 'direct-port' | 'direct-add' | 'direct-remove' | 'direct-web' }
+    {
+      kind:
+        'direct' | 'direct-port' | 'direct-add' | 'direct-remove' | 'direct-listen' | 'direct-web'
+    }
   >,
 ): Promise<number> {
   try {
@@ -338,6 +348,11 @@ async function direct(
         await callControl(socket, 'direct.remove', command.address)
         out(`Removed ${addressText(command.address)}.\n`)
         return 0
+      case 'direct-listen': {
+        const report = await callControl(socket, 'direct.listen', { listen: command.listen })
+        out(directReport(report))
+        return report.status?.state === 'failed' ? 1 : 0
+      }
       case 'direct-web': {
         const report = await callControl(socket, 'direct.web', { enabled: command.enabled })
         out(directReport(report))
@@ -1212,6 +1227,7 @@ async function run(
     case 'direct-port':
     case 'direct-add':
     case 'direct-remove':
+    case 'direct-listen':
     case 'direct-web':
       return direct(socket, command)
 
@@ -1746,7 +1762,7 @@ async function remoteHosts(
         const messages = {
           invalid: 'That is not a valid 8-character short pairing code.',
           not_found:
-            'That pairing code is invalid, expired, or has already been used. Run `kettu pair` on the host for a new code.',
+            'That pairing code is invalid, expired, or has already been used. Run `kettu pair --code` on the host for a new code.',
           rate_limited: 'Too many pairing code attempts; wait a moment and try again.',
           unreachable: 'Could not reach Kettu to look up that pairing code. Check your connection.',
         } as const

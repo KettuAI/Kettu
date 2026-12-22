@@ -2,7 +2,7 @@
 // address, and a port. Main validates them in settings, the remote host again before it lists them;
 // the app and the daemon read them as the owner types them.
 
-import type { DirectStatus } from '../host-control'
+import type { DirectStatus, DirectUnavailable } from '../host-control'
 import type { DirectAddress } from './protocol'
 
 /** How many addresses of their own the owner may add. */
@@ -19,6 +19,11 @@ const IPV4_PART = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)'
 const IPV4 = new RegExp(`^(?:${IPV4_PART}\\.){3}${IPV4_PART}$`)
 const IPV6_CHARS = /^[0-9a-f:.]+$/i
 const LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/i
+
+/** An IPv4 address in its usual form of four parts. */
+export function isIpv4(value: string): boolean {
+  return IPV4.test(value)
+}
 
 /** A TCP port, 1 to 65535. */
 export function isPort(value: unknown): value is number {
@@ -92,17 +97,41 @@ export function parsePort(text: string): number | null {
   return isPort(port) && port >= MIN_OWN_PORT ? port : null
 }
 
+const FAILURES: readonly string[] = [
+  'port_in_use',
+  'not_permitted',
+  'address_missing',
+  'other',
+] satisfies DirectUnavailable['reason'][]
+
+function isUnavailableList(value: unknown): value is DirectUnavailable[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= MAX_LISTED &&
+    value.every(
+      (entry: unknown) =>
+        typeof entry === 'object' &&
+        entry !== null &&
+        typeof (entry as DirectUnavailable).target === 'string' &&
+        FAILURES.includes((entry as DirectUnavailable).reason),
+    )
+  )
+}
+
 /** Direct connections as the remote host reports them, checked before main or the daemon uses them. */
 export function isDirectStatus(value: unknown): value is DirectStatus {
   if (typeof value !== 'object' || value === null) return false
-  const { state, port, addresses, reason } = value as Record<string, unknown>
+  const { state, port, addresses, reason, on, unavailable } = value as Record<string, unknown>
   if (state === 'off') return true
-  if (state === 'failed') {
-    return isPort(port) && ['port_in_use', 'not_permitted', 'other'].includes(reason as string)
-  }
+  if (unavailable !== undefined && !isUnavailableList(unavailable)) return false
+  if (state === 'failed') return isPort(port) && FAILURES.includes(reason as string)
   return (
     state === 'listening' &&
     isPort(port) &&
+    (on === undefined ||
+      (Array.isArray(on) &&
+        on.length <= MAX_LISTED &&
+        on.every((host) => typeof host === 'string' && isDirectHost(host)))) &&
     Array.isArray(addresses) &&
     addresses.length <= MAX_LISTED &&
     addresses.every((address) => parseDirectAddress(address) !== null)

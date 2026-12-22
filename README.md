@@ -92,6 +92,14 @@ docker exec kettu kettu direct add <your-server-address>:4567
 docker exec -it kettu kettu pair
 ```
 
+Direct connections listen on every address by default. To listen only on Tailscale or another network, name its interface or address; Kettu waits while it is away and never opens the others:
+
+```sh
+kettu direct listen tailscale0   # or 100.x.y.z, eth0/ipv4; `all` goes back to every address
+```
+
+`kettu pair` shows a QR code and a link; what follows `#` in the link is never sent to the website. `kettu pair --code` also makes an 8-character code, which hands the link to the Kettu account service for a while.
+
 _(On a headless NAS or Docker host, pass `-e KETTU_WEB_REMOTE_ADMIN=1` or run `kettu web-admin on` to let paired web clients manage relays, discovery, and adding devices from **Settings › Remote access**.)_
 
 **Self-hosted relay** ([`KettuAI/relay`](https://github.com/KettuAI/relay) — run your own end-to-end encrypted relay and web client with no Kettu account):

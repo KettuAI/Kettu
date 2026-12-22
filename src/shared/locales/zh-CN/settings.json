@@ -3168,7 +3168,7 @@
     "add": {
       "button": "添加电脑…",
       "title": "添加电脑",
-      "hint": "在那台电脑的 Kettu 里打开 设置 › 远程控制 › 添加设备，或在 Linux 服务器上运行 <code>kettu pair</code>，把显示的 8 位配对码或链接填到这里。",
+      "hint": "在那台电脑的 Kettu 里打开 设置 › 远程控制 › 添加设备，或在 Linux 服务器上运行 <code>kettu pair</code>，把显示的链接粘贴到这里，也可以填在那边生成的 8 位配对码（<code>kettu pair --code</code>）。",
       "label": "配对链接或 8 位配对码",
       "placeholder": "K7M9-P4X2 或 https://kettu.sh/pair#…",
       "add": "添加",
@@ -3178,7 +3178,7 @@
       "confirmBody": "已连上，正在等那台电脑上点添加。确认之后才算添加，别人拿到这个链接也连不进来。",
       "confirmBodyCode": "确认那台电脑上显示相同的 6 位验证码后再点击添加。在那之前不会完成添加。",
       "invalid": "请输入有效的 8 位配对码（如 K7M9-P4X2）或完整的 Kettu 配对链接。",
-      "code_not_found": "这个配对码无效、已过期或已被使用。请在对方电脑重新打开“添加设备”或运行 kettu pair 获取新码。",
+      "code_not_found": "这个配对码无效、已过期或已被使用。请在对方电脑的“添加设备”里重新生成，或运行 kettu pair --code。",
       "code_rate_limited": "配对码尝试次数过多，请稍后再试。",
       "void": "这个配对码已经失效：过期了、用过了，或者那台电脑换了新码。在那台电脑上点添加设备，换一个新码再粘贴。",
       "rejected": "那台电脑没有添加这台电脑。",
@@ -3821,10 +3821,13 @@
       "failed": "远程访问没能打开",
       "failedHint": "系统没能解开这台电脑的密钥。关掉再打开远程访问重试。",
       "cannotListen": "没能在端口 {{port}} 监听",
+      "notListening": "直连没有在监听",
       "cannotListenHint": {
         "port_in_use": "这个端口被别的程序占用了。换个端口，或者关掉那个程序再重试。",
         "not_permitted": "系统不让在这个端口监听。换个端口，或者再重试。",
-        "other": "这台电脑上有东西挡住了 Kettu 在这个端口监听。换个端口，或者再重试。"
+        "other": "这台电脑上有东西挡住了 Kettu 在这个端口监听。换个端口，或者再重试。",
+        "address_missing": "这台电脑上现在没有：{{targets}}。恢复后会自动开始监听，不会改成监听全部地址。",
+        "nothing_picked": "没有选要监听的网卡或地址。"
       },
       "changePort": "换个端口",
       "retry": "重试",
@@ -3898,6 +3901,27 @@
         "confirmBody": "在线的设备会收到新端口，不在线的设备要重新添加；做了端口转发的话，也要跟着改。",
         "confirm": "换端口"
       },
+      "listen": {
+        "name": "监听范围",
+        "description": "这台电脑的全部地址，或者只监听你选的网卡和地址，比如 Tailscale。已经连上的不会断开。",
+        "description_web": "{{host}} 的全部地址，或者只监听在那台电脑上选的网卡和地址。",
+        "keywords": "监听 绑定 地址 网卡 接口 tailscale VPN ipv4 ipv6 防火墙 listen bind interface",
+        "all": "全部地址",
+        "picked": "只监听选中的",
+        "pick": "至少选一个。选好之前仍监听全部地址。",
+        "keepOne": "至少要留一个。想监听全部，请选“全部地址”。",
+        "full": "最多选 {{count}} 个。",
+        "whole": "它的全部地址，地址变了也跟着变",
+        "none": "一个都没选，所以没有监听。",
+        "noChoices": "没有找到网卡。",
+        "unavailable": {
+          "address_missing": "现在不在",
+          "port_in_use": "端口被占用",
+          "not_permitted": "系统不允许",
+          "other": "没有监听"
+        },
+        "waiting": "现在不在的地址不会监听，恢复后会自动接上。"
+      },
       "found": {
         "name": "设备会试的地址",
         "description": "在这台电脑上找到的内网和 VPN 地址。",
@@ -3947,9 +3971,13 @@
       "title": "添加设备",
       "titleFor": "为 {{host}} 添加设备",
       "scan": "用 iPhone、iPad、Android 手机或鸿蒙设备上的 Kettu 扫这个码。",
-      "otherComputer": "也可以在手机 App 或另一台电脑的 设置 › 电脑 › 添加电脑 中输入 8 位配对码或粘贴链接。",
+      "otherComputer": "也可以在手机 App 或另一台电脑的 设置 › 电脑 › 添加电脑 中粘贴链接或输入 8 位配对码。",
       "shortCodeLabel": "8 位短配对码 {{code}}",
       "copyCode": "复制短码",
+      "shortCodeMake": "生成 8 位配对码",
+      "shortCodeFailed": "没能生成配对码。再试一次，或者用二维码或链接。",
+      "linkPrivacy": "# 后面的内容只在手机上读取，不会发给网站。",
+      "linkPrivacyCode": "# 后面的内容只在手机上读取，不会发给网站；生成 8 位配对码时，会把链接临时交给 Kettu 账号服务。",
       "target": "打开方式",
       "targets": {
         "app": "App",
@@ -4152,6 +4180,8 @@
       "signInHint": "登录 Kettu 账号后，在哪都连得上这台电脑。直连照样能用。",
       "signInHint_web": "在 {{host}} 上登录 Kettu 账号后，在哪都连得上它。直连照样能用。",
       "group": "中继",
+      "directOnly": "只使用直连，不经过任何中继。",
+      "turnedOn": "开着的中继：{{relays}}。",
       "groupDescription": "设备在别的网络怎么连到这台电脑：Kettu 中继、自建中继，或者两个同时开启自动择优。",
       "groupDescription_web": "设备在别的网络怎么连到 {{host}}：Kettu 中继、自建中继，或者两个同时开启自动择优。",
       "onlyKettu": "只在开启 Kettu 中继时可用。",

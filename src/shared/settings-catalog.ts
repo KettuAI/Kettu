@@ -3599,6 +3599,17 @@ const ENTRIES = {
     get: (file) => file.remote.direct.port,
     patch: (value) => ({ remote: { direct: { port: Number(value) } } }),
   },
+  'remote.direct-listen': {
+    section: 'remote',
+    row: 'direct-listen',
+    group: 'remote.direct.group',
+    name: 'remote.direct.listen.name',
+    description: 'remote.direct.listen.description',
+    keywords: 'remote.direct.listen.keywords',
+    part: 'host',
+    kind: 'list',
+    get: (file) => file.remote.direct.listen?.length ?? 'all',
+  },
   'remote.direct-found': {
     section: 'remote',
     row: 'direct-found',

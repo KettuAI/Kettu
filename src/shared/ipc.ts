@@ -80,6 +80,7 @@ import type {
 } from './remote/hosts'
 import type { PairingState } from './remote/pairing'
 import type { RedeemShortPairingResult, ShortPairingCode } from './remote/short-pairing'
+import type { ListenChoice } from './remote/listen'
 import type { DirectAddress } from './remote/protocol'
 import type { RemoteStatus } from './remote/status'
 import type { DiscoveredLoopbackPort, UserForwardsStatus } from './remote/user-forwards'
@@ -803,6 +804,8 @@ export interface IpcInvokeContract {
   'remote:reset': { args: []; result: void }
   // Listens for direct connections again on the same port, as after the port was in use.
   'remote:retry-direct': { args: []; result: void }
+  // This computer's interfaces and addresses, to pick where direct connections listen.
+  'remote:listen-choices': { args: []; result: ListenChoice[] }
   // Tries every relay now, as after a conflict with another copy of Kettu or an error.
   'remote:retry-relay': { args: []; result: void }
   // Measures latency to every official relay region and refreshes host region status.
@@ -1647,6 +1650,8 @@ export interface KettuApi {
     reset(): Promise<void>
     /** Tries the direct connections' port again. */
     retryDirect(): Promise<void>
+    /** This computer's interfaces with the addresses direct connections can listen on. */
+    listenChoices(): Promise<ListenChoice[]>
     /** Tries every relay again. */
     retryRelay(): Promise<void>
     /** Measures latency to every official relay region on the host. */

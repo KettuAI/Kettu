@@ -8,6 +8,7 @@ import type {
   RelayRoutingMode,
   SettingsFile,
 } from '@shared/settings'
+import type { DirectListen } from '@shared/remote/listen'
 import { LEGACY_DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
 import { HARNESS_IDS, isHarnessId, type AgentId, type HarnessId } from '@shared/thread'
 import { isRetiredHarness } from '@shared/agents'
@@ -19,6 +20,12 @@ import {
   type JsonFileFlushOptions,
 } from './json-file'
 import { createLogger } from './log'
+import {
+  directListenFile,
+  directListenPath,
+  readDirectListen,
+  saysWhereToListen,
+} from './direct-listen-file'
 import {
   changedSections,
   mergeSettings,
@@ -136,27 +143,36 @@ async function migrateAgentRegistration(
 /** Owns settings.json: read once at startup, validated on every change, written atomically. */
 export class SettingsStore {
   private readonly listeners = new Set<SettingsListener>()
+  private readonly listenWriter: JsonFileWriter | null
 
   private constructor(
     private current: SettingsFile,
     private readonly writer: JsonFileWriter | null,
     readonly dataPath: string,
-  ) {}
+    /** What direct-listen.json holds; undefined while there is no such file. */
+    private savedListen: DirectListen | undefined,
+  ) {
+    this.listenWriter = writer && new JsonFileWriter(directListenPath(dataPath), log)
+    this.saveListen()
+  }
 
   static async load(userDataPath: string): Promise<SettingsStore> {
     const path = join(userDataPath, 'settings.json')
     const read = await readJsonFile(path)
+    const savedListen = await readDirectListen(userDataPath)
     if (read.kind === 'missing') {
-      return new SettingsStore(
-        parseSettingsFile({ version: SETTINGS_VERSION }).settings,
-        writer(),
-        userDataPath,
-      )
+      const { settings } = parseSettingsFile({ version: SETTINGS_VERSION })
+      if (savedListen !== undefined) settings.remote.direct.listen = savedListen
+      return new SettingsStore(settings, writer(), userDataPath, savedListen)
     }
     const loaded =
       read.kind === 'ok'
         ? parseSettingsFile(read.value)
         : { ...parseSettingsFile(null), problems: [read.reason], readOnly: false }
+    if (savedListen !== undefined && !(read.kind === 'ok' && saysWhereToListen(read.value))) {
+      loaded.settings.remote.direct.listen = savedListen
+      if (savedListen) log.warn('Kept where direct connections may listen from its own copy')
+    }
     // A file saved before the first start was recorded belongs to a host already set up by hand.
     const recorded = read.kind === 'ok' && isRecord(read.value) && 'initialSetup' in read.value
     if (!recorded) {
@@ -200,7 +216,7 @@ export class SettingsStore {
     const settings = withDirectPort(loaded.settings, randomDirectPort)
     if (loaded.readOnly) {
       log.warn('settings.json comes from a newer version; changes this run are not saved')
-      return new SettingsStore(settings, null, userDataPath)
+      return new SettingsStore(settings, null, userDataPath, savedListen)
     }
     const savedMarker =
       read.kind === 'ok' && isRecord(read.value) ? read.value.agentRegistrationVersion : undefined
@@ -277,14 +293,14 @@ export class SettingsStore {
         rawAppearance.textSize !== settings.appearance.textSize) ||
         (rawAppearance.codeSize !== undefined &&
           rawAppearance.codeSize !== settings.appearance.codeSize))
-    const store = new SettingsStore(settings, writer(), userDataPath)
+    const store = new SettingsStore(settings, writer(), userDataPath, savedListen)
     if (loaded.problems.length > 0) {
       log.warn(`settings.json is invalid: ${loaded.problems.join('; ')}`)
       try {
         log.warn(`Moved the invalid file to ${await quarantineFile(path)}`)
       } catch (error) {
         log.error('Could not move the invalid settings.json aside', error)
-        return new SettingsStore(settings, null, userDataPath)
+        return new SettingsStore(settings, null, userDataPath, savedListen)
       }
       store.save()
     } else if (
@@ -433,11 +449,11 @@ export class SettingsStore {
   }
 
   get hasPendingWrite(): boolean {
-    return this.writer?.hasPending ?? false
+    return (this.writer?.hasPending ?? false) || (this.listenWriter?.hasPending ?? false)
   }
 
-  flush(options?: JsonFileFlushOptions): Promise<void> {
-    return this.writer?.flush(options) ?? Promise.resolve()
+  async flush(options?: JsonFileFlushOptions): Promise<void> {
+    await Promise.all([this.writer?.flush(options), this.listenWriter?.flush(options)])
   }
 
   private replace(next: SettingsFile): SettingsFile {
@@ -457,5 +473,15 @@ export class SettingsStore {
 
   private save(): void {
     this.writer?.schedule(this.current)
+    this.saveListen()
+  }
+
+  /** Keeps the copy of where direct connections may listen, once something was picked. */
+  private saveListen(): void {
+    const listen = this.current.remote.direct.listen ?? null
+    if (listen === null && !this.savedListen) return
+    if (JSON.stringify(listen) === JSON.stringify(this.savedListen)) return
+    this.savedListen = listen
+    this.listenWriter?.schedule(directListenFile(listen))
   }
 }
