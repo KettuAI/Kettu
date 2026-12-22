@@ -1956,7 +1956,11 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
             return {
               ok: false,
               code: 'failed',
-              message: 'Channel frame exceeded 32 MiB limit',
+              // The dispatch's own probe comes first and logs its failure apart from the sweeps'.
+              message:
+                findCalls.length === 1
+                  ? 'Probe after dispatch failed'
+                  : 'Channel frame exceeded 32 MiB limit',
             }
           }
           if (probeMode === 'malformed') {

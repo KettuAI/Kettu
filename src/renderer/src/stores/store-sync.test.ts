@@ -7804,6 +7804,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       return { base, routinesMod, updateCalls, mountPage }
     }
 
+    // Slow, not racing: as the first test here to load the settings pages it transforms them all,
+    // which takes seconds, and many times longer on a runner busy with the rest of the suite.
     it('saveName clears draft on success, preserves draft on failure across remount and allows retry, and cancels cleanly on Escape', async () => {
       const { base, routinesMod, updateCalls, mountPage } = await setupBotRoutineTest()
       const view = mountPage()
@@ -7899,7 +7901,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       } finally {
         remounted.unmount()
       }
-    })
+    }, 60_000)
 
     it('savePrompt deduplicates blur + button click, preserves draft and Save button on failure, and clears on retry success', async () => {
       const { base, routinesMod, updateCalls, mountPage } = await setupBotRoutineTest()
