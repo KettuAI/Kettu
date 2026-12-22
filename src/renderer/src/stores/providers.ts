@@ -178,6 +178,9 @@ function maybeRefreshRemotePresetsInBackground(scope: Pick<HostScope, 'hostId' |
     .catch(() => {})
 }
 
+/** The newest read of each host's library, so an older one's late reply changes nothing. */
+const latestReads = new Map<string, symbol>()
+
 /** 加载指定主机作用域下的模型服务商列表与内置预设清单。 */
 export async function loadHostProviders(
   scope: Pick<HostScope, 'hostId' | 'request'>,
@@ -185,11 +188,15 @@ export async function loadHostProviders(
   const { hostId, request } = scope
   const mHostKey = providerMutationHostKey(hostId)
   const listToken = providerMutationQueue.beginHostRead(mHostKey, 'providers')
+  const read = Symbol()
+  latestReads.set(mHostKey, read)
   patchHost(hostId, (prev) => ({ ...prev, loading: true, error: null, windowRevoked: false }))
   const [providersRes, presetsRes] = await Promise.allSettled([
     request('providers.list', undefined),
     request('providers.presets', undefined),
   ])
+
+  if (latestReads.get(mHostKey) !== read) return
 
   const firstError = [providersRes, presetsRes].find((r) => r.status === 'rejected') ?? null
   const errText =
@@ -217,6 +224,12 @@ export async function loadHostProviders(
   }))
 
   maybeRefreshRemotePresetsInBackground(scope)
+}
+
+/** A connection to the host opened: a library shown before, or that failed to load, is read again. */
+export function providersHostOpened(hostId: string): void {
+  if (!useProvidersStore.getState().byHost[hostKey(hostId)]) return
+  void loadHostProviders({ hostId, request: (method, params) => hostAt(hostId, method, params) })
 }
 
 export function receiveProvidersChanged(hostId: string | null): void {

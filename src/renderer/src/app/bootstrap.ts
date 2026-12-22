@@ -183,6 +183,7 @@ import {
 } from '@renderer/stores/sessions'
 import { initSettings, useSettingsStore } from '@renderer/stores/settings'
 import {
+  agentProvidersHostOpened,
   loadHostModelProviders,
   receiveAgentProviderHostEvent,
 } from '@renderer/stores/agent-providers'
@@ -621,7 +622,7 @@ export async function loadHostState(): Promise<void> {
     loadGitHubStar(),
     loadUsageStatus(),
     loadToday(),
-    loadHostModelProviders(null),
+    loadHostModelProviders(null, { force: true }),
     loadHostSshForwards(null),
     loadPendingPluginProjectAdds(null),
   ])
@@ -1059,6 +1060,7 @@ export function bootstrap(): Promise<unknown> {
         inboxHostOpened(hostId)
         agentInboxHostOpened(hostId)
         hostScopeOpened(hostId)
+        void agentProvidersHostOpened(hostId)
         fleetHostOpened(hostId)
         hostRequestsOpened(hostId)
         hostRestarted(hostId)

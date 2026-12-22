@@ -44,12 +44,17 @@ import { SortableGroup, SortableList } from '@renderer/features/sidebar/sortable
 import { errorMessage } from '@renderer/lib/host'
 import { useHostHas } from '@renderer/lib/host-features'
 import {
+  optionsFailed,
   optionsLoaded,
   optionsOn,
   readHostAgentOptions,
   useAgentOptionsStore,
 } from '@renderer/stores/agent-options'
-import { clearedBoundProvidersFor, useAgentProviderConfig } from '@renderer/stores/agent-providers'
+import {
+  clearedBoundProvidersFor,
+  officialSourceOff,
+  useAgentProviderConfig,
+} from '@renderer/stores/agent-providers'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { ValuePicker } from './auto-compact-rows'
 import { useAutoCompactState } from './use-auto-compact'
@@ -101,7 +106,13 @@ export const FavoriteModelsGroup = memo(
 
     const entry = useAgentOptionsStore((s) => optionsOn(s, hostId)[status.id])
     const loaded = useAgentOptionsStore((s) => optionsLoaded(s, hostId))
-    const { providers, config: providerConfig } = useAgentProviderConfig(hostId, status.id)
+    const optionsUnread = useAgentOptionsStore((s) => !entry && optionsFailed(s, hostId))
+    const sources = useAgentProviderConfig(hostId, status.id)
+    const { providers, config: providerConfig } = sources
+    // Which models are offered is not known until the host sent its providers, if it has any.
+    const sourcesKnown =
+      sources.loaded || sources.unsupported === true || !supportsModelProviders(status.harnessId)
+    const officialDisabled = officialSourceOff(sources, status)
 
     const cleared = clearedBoundProvidersFor(status.harnessId, providerConfig, providers)
 
@@ -138,6 +149,7 @@ export const FavoriteModelsGroup = memo(
 
     const allItems = useMemo<FavoriteModelItem[]>(() => {
       const items: FavoriteModelItem[] = []
+      if (!sourcesKnown) return items
       const officialLabel =
         status.account && status.account.kind !== 'none' && status.account.label
           ? status.account.label
@@ -155,8 +167,6 @@ export const FavoriteModelsGroup = memo(
             .filter((item): item is NonNullable<typeof item> => item !== null)
         : []
 
-      const officialDisabled =
-        supportsModelProviders(status.harnessId) && providerConfig.officialDisabled === true
       const hasOfficial = Boolean(!officialDisabled && lists && lists.all.length > 0)
       const multiSource = (hasOfficial ? 1 : 0) + enabledProviders.length > 1
 
@@ -226,8 +236,9 @@ export const FavoriteModelsGroup = memo(
       claude,
       lists,
       providerConfig.bindings,
-      providerConfig.officialDisabled,
+      officialDisabled,
       providers,
+      sourcesKnown,
       status.account,
       status.harnessId,
       status.id,
@@ -598,6 +609,14 @@ export const FavoriteModelsGroup = memo(
               </RowShell>
             )
           })}
+
+          {optionsUnread && !officialDisabled && (
+            <RowShell id="models-unread">
+              <p role="status" className="k-row-note" data-wrap="">
+                {t('agents.models.readFailed')}
+              </p>
+            </RowShell>
+          )}
 
           {cleared.length > 0 && (
             <RowShell id="cleared-providers">
