@@ -4441,12 +4441,22 @@
       "cloud": "Cloud · relays",
       "noRelays": "Not signed in to any relay",
       "zoneIn": "Devices connected to this computer",
-      "zoneOut": "Computers this one connects to",
+      "zoneOut": "Your other computers",
+      "accountComputer": "Computer of the same account",
+      "account": {
+        "available": "Not connected yet",
+        "remote_off": "Remote access is off",
+        "offline": "Offline"
+      },
       "zoneDevices": "Devices",
       "more_one": "{{count}} more",
       "more_other": "{{count}} more",
       "relayChip_one": "{{pool}} · {{count}} more",
       "relayChip_other": "{{pool}} · {{count}} more",
+      "relayChipAll_one": "{{pool}} · {{count}}",
+      "relayChipAll_other": "{{pool}} · {{count}}",
+      "relayChipAllLabel_one": "{{pool}}: {{count}} relay. Show it in a list.",
+      "relayChipAllLabel_other": "{{pool}}: {{count}} relays. Show them in a list.",
       "relayChipLabel_one": "{{pool}}: {{count}} more relay. Show it in a list.",
       "relayChipLabel_other": "{{pool}}: {{count}} more relays. Show them in a list.",
       "empty": "No device is connected right now.",
@@ -4590,6 +4600,11 @@
         "own": "Access key"
       },
       "inspector": {
+        "connect": "Connect",
+        "account": {
+          "available": "It is signed in to the same account but not connected to this computer yet. Connect to open its projects and sessions here.",
+          "remote_off": "It is on, but its remote access is off or hidden from the account. Turn it on there to connect to it."
+        },
         "byPath": "How these connections run",
         "noLinks": "No connections right now.",
         "count_one": "{{count}} connection",

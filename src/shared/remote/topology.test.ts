@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { PairedDevice } from './device'
+import type { DiscoveredHosts } from './discovery'
 import type { HostConnection } from './hosts'
 import { parseSessionReports, privateAddress, SESSION_VIAS, type SessionVia } from './sessions'
 import type { RemoteStatus } from './status'
@@ -311,6 +312,49 @@ describe('localTopology', () => {
     expect(link?.rtt).toBe(21)
     expect(link?.rttScope).toBe('relay')
     expect(topology.relays[0]?.name).toBe('Hangzhou 3')
+  })
+})
+
+describe("the account's computers", () => {
+  const account: DiscoveredHosts = {
+    state: 'ok',
+    hosts: [{ relayId: 'r1', publicKey: 'pk', name: 'Studio', platform: 'darwin' }],
+    computers: [
+      { name: 'Added', platform: 'darwin', state: 'added' },
+      { name: 'Laptop', platform: 'darwin', state: 'remote_off' },
+      { name: 'Box', platform: 'linux', state: 'offline', lastSeenAt: 5 },
+      { name: 'Paired', platform: 'darwin', state: 'remote_off' },
+    ],
+  }
+  const added: TopoComputer = {
+    hostId: 'h1',
+    name: 'Added',
+    platform: 'darwin',
+    online: false,
+    status: null,
+  }
+
+  it('draws the ones not added yet with no link, and none twice', () => {
+    // Paired is a desktop connected to this computer as a device already.
+    const own = self({ status: status({ devices: [device('p', 'Paired', 'desktop')] }) })
+    for (const draw of [localTopology, fleetTopology]) {
+      const view = draw({ computers: [own, added], account })
+      expect(view.ends.filter((end) => end.account)).toEqual([
+        expect.objectContaining({ name: 'Studio', account: 'available', relayId: 'r1' }),
+        expect.objectContaining({ name: 'Laptop', account: 'remote_off' }),
+        expect.objectContaining({ name: 'Box', account: 'offline', online: false, lastSeen: 5 }),
+      ])
+      expect(view.ends.filter((end) => end.name === 'Paired')).toHaveLength(1)
+      expect(view.ends.filter((end) => end.name === 'Added')).toHaveLength(1)
+      expect(view.links).toEqual([])
+    }
+  })
+
+  it('draws none while the account could not be read', () => {
+    for (const state of ['signed_out', 'unavailable'] as const) {
+      const view = localTopology({ computers: [self()], account: { state } })
+      expect(view.ends).toHaveLength(1)
+    }
   })
 })
 
