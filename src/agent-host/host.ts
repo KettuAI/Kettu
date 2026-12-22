@@ -5496,6 +5496,12 @@ export class AgentHost {
     this.options.send({ type: 'host:first-start', harnesses: this.agents.userPrograms() })
   }
 
+  /** The user started a session with this agent, or switched one to it. */
+  private noteAgentUsed(agentId: AgentId): void {
+    if (!this.agents.has(agentId) || this.agents.isDisabled(agentId)) return
+    this.options.send({ type: 'host:agent-used', agentId })
+  }
+
   /** The Claude Code agents of this host and their configuration folders, for memory's import. */
   private claudeAgents(): { agentId: AgentId; name: string; configDir: string }[] {
     return this.agents.ids().flatMap((agentId) => {
@@ -11345,10 +11351,21 @@ export class AgentHost {
           bot || from !== params.from
             ? { ...params, ...(bot ? { bot } : {}), ...(from ? { from } : {}) }
             : params
-        return sessions.create(
+        // Not a sub-session, nor one a Bot, a workflow or another session's agent asked for.
+        const own =
+          params.parentId === undefined &&
+          !params.bot &&
+          params.from === undefined &&
+          params.remoteStartedBy === undefined
+        // Noted before the agent answers, so the next New session has it while this one starts.
+        if (own) this.noteAgentUsed(params.agentId)
+        const summary = await sessions.create(
           device ? { ...withHome, device: fromDevice(device) } : withHome,
           portId,
         )
+        // A backup account may have taken it over from one at its limit.
+        if (own && summary.agentId !== params.agentId) this.noteAgentUsed(summary.agentId)
+        return summary
       },
       'sessions.prepare': (params, { portId }) => sessions.prepare(params, portId),
       'sessions.discard': ({ sessionId }) => sessions.discard(sessionId),
@@ -11583,12 +11600,13 @@ export class AgentHost {
           return worktree
         })
       },
-      'sessions.switchAgent': (params, { portId, device }) => {
+      'sessions.switchAgent': async (params, { portId, device }) => {
         sessions.assertUserWritable(params.sessionId)
         this.shareSurfaces(params.sessionId, params.content)
-        return this.userSends.run(params.sessionId, () =>
+        await this.userSends.run(params.sessionId, () =>
           sessions.switchAgent(params, portId, fromDevice(device)),
         )
+        if (sessions.isOwnSession(params.sessionId)) this.noteAgentUsed(params.agentId)
       },
       'sessions.delegateAgents': ({ sessionId }) =>
         sessions.delegateAgents(sessionId, this.agents.statuses(), (agentId, callerId) =>

@@ -18296,6 +18296,85 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     }
 
+    it('starts New session with the agent last used on its own computer (#8054, #6874)', async () => {
+      const { resolveHostDefaultAgent } =
+        await import('@renderer/features/session/new-session/default-agent')
+      const { startingAgent } = await import('@shared/agent-availability')
+      const { newSession } = await import('@renderer/app/actions')
+      const { useAgentsStore } = await import('./agents')
+      const { useSettingsStore } = await import('./settings')
+      const { useViewStore, resetLayout } = await import('./view')
+      const { focusedPane } = await import('@renderer/features/split/layout')
+
+      const status = (id: string, changes: object = {}) =>
+        ({
+          id,
+          harnessId: id.split('~')[0],
+          name: id,
+          isDefault: !id.includes('~'),
+          registered: true,
+          disabled: false,
+          hidden: false,
+          state: 'ready',
+          version: '1.0.0',
+          package: null,
+          release: null,
+          cli: null,
+          ...changes,
+        }) as unknown as AgentStatus
+      const agents = (...list: AgentStatus[]) => ({
+        order: list.map((item) => item.id),
+        byId: Object.fromEntries(list.map((item) => [item.id, item])),
+      })
+      const before = { agents: useAgentsStore.getState(), settings: useSettingsStore.getState() }
+      const general = (changes: object) =>
+        useSettingsStore.setState((s) => ({
+          loaded: true,
+          settings: { ...s.settings, general: { ...s.settings.general, ...changes } },
+        }))
+      const opened = (): AgentId | null => {
+        newSession('/repo/last-used')
+        const { view } = focusedPane(useViewStore.getState().layout)
+        return view.kind === 'new' ? view.agentId : null
+      }
+      try {
+        const work = status('codex~work')
+        useAgentsStore.setState({ loaded: true, ...agents(status('claude-code'), work) })
+        general({ defaultAgent: null, defaultAgentUnset: 'last', lastUsedAgent: null })
+        resetLayout('/repo/last-used', null)
+        expect(opened()).toBeNull()
+        general({ lastUsedAgent: 'codex~work' })
+        expect(opened()).toBe('codex~work')
+        general({ defaultAgent: 'claude-code' })
+        expect(opened()).toBe('claude-code')
+        general({ defaultAgent: null, defaultAgentUnset: 'ask' })
+        expect(opened()).toBeNull()
+
+        // Removed or turned off: the first agent that can start, as for a default agent that is.
+        general({ defaultAgentUnset: 'last' })
+        useAgentsStore.setState(agents(status('claude-code'), status('pi')))
+        expect(opened()).toBe('claude-code')
+        useAgentsStore.setState(
+          agents(status('claude-code'), status('codex~work', { disabled: true })),
+        )
+        expect(opened()).toBe('claude-code')
+
+        // Another computer goes by its own record.
+        const state = { ...useAgentsStore.getState(), hosts: { h1: agents(status('pi'), work) } }
+        const there = { defaultAgent: null, defaultAgentUnset: 'last' as const }
+        expect(
+          resolveHostDefaultAgent('h1', state as never, {
+            defaultAgent: startingAgent({ ...there, lastUsedAgent: 'pi' }),
+            loaded: true,
+            disabled: false,
+          }),
+        ).toBe('pi')
+      } finally {
+        useAgentsStore.setState(before.agents, true)
+        useSettingsStore.setState(before.settings, true)
+      }
+    })
+
     it('preserves full worktree (base, branch, repositories) and createSession options across retry, isolated from caller mutation', async () => {
       const actionsMod = await import('@renderer/app/actions')
       const pendingMod = await import('./pending-sessions')

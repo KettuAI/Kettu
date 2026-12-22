@@ -1474,3 +1474,59 @@ describe('Follow Codex permission mode end-to-end (#7378)', () => {
     )
   })
 })
+
+describe('the last used agent (#8054, #6874)', () => {
+  it('follows the sessions the user starts or switches, from any device, and no others', async () => {
+    const host = await startTestHost({ fakeAs: ['pi', 'opencode'] })
+    try {
+      const window = host.connect()
+      const phone = host.connect({
+        id: 'd'.repeat(32),
+        name: 'Phone',
+        platform: 'ios',
+      } as PortDevice)
+      const used = () =>
+        host.sent.flatMap((message) =>
+          message.type === 'host:agent-used' ? [message.agentId] : [],
+        )
+      const content = [{ type: 'text' as const, text: 'hello' }]
+      const start = { projectPath: host.project, prompt: content }
+
+      const own = await window.request('sessions.create', { ...start, agentId: 'pi' })
+      expect(used()).toEqual(['pi'])
+      await phone.request('sessions.create', { ...start, agentId: 'opencode' })
+      expect(used()).toEqual(['pi', 'opencode'])
+
+      const child = await window.request('sessions.create', {
+        ...start,
+        agentId: 'pi',
+        parentId: own.id,
+      })
+      await window.request('sessions.create', {
+        ...start,
+        agentId: 'pi',
+        remoteStartedBy: { hostId: 'e'.repeat(32), sessionId: 's-elsewhere' },
+      })
+      expect(used()).toEqual(['pi', 'opencode'])
+
+      await window.open(own.id)
+      await window.open(child.id)
+      await window.untilStatus(own.id, 'ready')
+      await window.untilStatus(child.id, 'ready')
+      await window.request('sessions.switchAgent', {
+        sessionId: child.id,
+        agentId: 'opencode',
+        content,
+      })
+      expect(used()).toEqual(['pi', 'opencode'])
+      await window.request('sessions.switchAgent', {
+        sessionId: own.id,
+        agentId: 'opencode',
+        content,
+      })
+      expect(used()).toEqual(['pi', 'opencode', 'opencode'])
+    } finally {
+      await host.stop()
+    }
+  })
+})

@@ -258,6 +258,9 @@ export function normalizeEffortStyle(value: unknown): EffortStyle | null {
   return isEffortStyle(value) ? value : null
 }
 
+export const DEFAULT_AGENT_UNSET = ['last', 'ask'] as const
+export type DefaultAgentUnset = (typeof DEFAULT_AGENT_UNSET)[number]
+
 export interface SettingsFile {
   version: 1
   agentRegistrationVersion?: 1
@@ -270,7 +273,17 @@ export interface SettingsFile {
   initialSetup: InitialSetup
   general: {
     language: LanguageSetting
-    defaultAgent: AgentId | null // null: pick one on the New session screen each time
+    defaultAgent: AgentId | null // the agent chosen for new sessions; null: see defaultAgentUnset
+    /**
+     * What New session starts with while no default agent is chosen: the agent the user last used on
+     * this computer, or none, so they pick one each time. Absent from older hosts, which ask.
+     */
+    defaultAgentUnset?: DefaultAgentUnset
+    /**
+     * The agent of the session the user last started or switched on this computer, which the agent
+     * host reports. It is never synced; absent from older hosts.
+     */
+    lastUsedAgent?: AgentId | null
     sendKey: 'enter' | 'mod-enter' // Shift+Enter adds a new line for 'enter'; Enter does for 'mod-enter'
     runningSend: RunningSend // what sending while a turn runs does; the other shortcut flips it
     restoreLastSession: boolean
@@ -1225,6 +1238,8 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   general: {
     language: 'system',
     defaultAgent: null,
+    defaultAgentUnset: 'last',
+    lastUsedAgent: null,
     sendKey: 'enter',
     runningSend: 'queue',
     restoreLastSession: true,
