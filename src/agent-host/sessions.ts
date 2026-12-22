@@ -11841,6 +11841,7 @@ export class SessionManager {
       runtime.init.capabilities,
       own.map((server) => server.name),
       project,
+      aside,
     )
     // Remembered while they are in the library, to count what a restart takes away.
     this.deps.mcp.toolNames?.(sessionId)

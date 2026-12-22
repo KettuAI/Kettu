@@ -1648,7 +1648,7 @@ export class AgentHost {
       runNow: (routineId) => this.routines.runNow(routineId),
       agents: () => this.agents.statuses(),
       agentOptions: (agentId) => this.toolAgentOptions(agentId),
-      hasRawOptions: (agentId) => this.agentOptions.get(agentId) !== null,
+      hasRawOptions: (agentId) => this.agentOptions.withConfig(agentId) !== null,
       optionsStale: (agentId) =>
         this.agentProviders?.isOfficialDisabled(agentId)
           ? Promise.resolve(false)
@@ -2808,7 +2808,7 @@ export class AgentHost {
         },
         carried: (callerId, agentId) => this.sessions.carriedOptions(callerId, agentId),
         agentOptions: (agentId) => this.toolAgentOptions(agentId),
-        hasRawOptions: (agentId) => this.agentOptions.get(agentId) !== null,
+        hasRawOptions: (agentId) => this.agentOptions.withConfig(agentId) !== null,
         optionsStale: (agentId) =>
           this.agentProviders?.isOfficialDisabled(agentId)
             ? Promise.resolve(false)
@@ -3446,10 +3446,12 @@ export class AgentHost {
               )
         },
         directTools: (sessionId) => this.artifactService.directToolsForSession(sessionId),
-        library: async (sessionId, record, connection, transports, taken, project = []) => {
+        library: async (sessionId, record, connection, transports, taken, project, aside) => {
           const handed = new Map<string, McpHanded>()
-          this.sessionMcp.set(sessionId, handed)
-          this.sessionToolNames.delete(sessionId)
+          if (!aside) {
+            this.sessionMcp.set(sessionId, handed)
+            this.sessionToolNames.delete(sessionId)
+          }
           const folder =
             record.worktree && record.worktree.removed !== 'branch'
               ? (record.worktree.cwd ?? record.worktree.path)
@@ -8715,7 +8717,7 @@ export class AgentHost {
    * disabled/signed-out official sources.
    */
   private toolAgentOptions(agentId: AgentId): AgentOptions | null {
-    const cached = this.agentOptions.get(agentId)
+    const cached = this.agentOptions.withConfig(agentId)
     if (!this.agentProviders) return cached
     const status = this.agents.has(agentId) ? this.agents.status(agentId) : null
     return mergeProviderToolOptions({
@@ -11545,7 +11547,7 @@ export class AgentHost {
               status.harnessId === 'cursor' ||
               status.harnessId === 'hermes' ||
               status.harnessId === 'zcode') &&
-            !this.agentOptions.get(status.id)
+            !this.agentOptions.withConfig(status.id)
           const stale = !missing && (await this.agents.hasStaleConfigOptions(status.id))
           if (missing || stale) {
             await this.agents.readFirstOptions(status.id).catch(() => {})

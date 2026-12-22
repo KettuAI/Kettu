@@ -14,6 +14,7 @@ import {
   type SessionUpdate,
 } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { MarketServer } from '@shared/marketplace'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import { inProcessTransport } from '../acp/connection'
@@ -1133,6 +1134,41 @@ describe('restarting a session in place (#8365)', () => {
     await window.request('sessions.context', { sessionId: id })
     expect(await session()).toMatchObject({ restartHint: true, mcpChanged: ['one'] })
     expect([...closed(), ...resumed()]).toEqual([])
+  })
+
+  it('keeps the servers a session was started with while its context is read (#9545)', async () => {
+    const { host, window, settings } = await openSession()
+    const router = (
+      host.host as unknown as { mcpRouter: { knownTools(server: MarketServer): unknown[] | null } }
+    ).mcpRouter
+    const tools: Record<string, string[]> = { one: ['a', 'b'], two: ['c'], three: ['d'] }
+    vi.spyOn(router, 'knownTools').mockImplementation((server) =>
+      (tools[server.name] ?? []).map((name) => ({ name, inputSchema: { type: 'object' } })),
+    )
+    await host.host.updateSettings(withServers(settings, 'one', 'two'))
+    const { id } = await window.request('sessions.create', {
+      agentId: 'antigravity',
+      projectPath: host.project,
+    })
+    await window.open(id)
+    await window.untilStatus(id, 'ready')
+    await window.request('sessions.context', { sessionId: id })
+    const names = async () =>
+      (await window.request('sessions.mcpServers', { sessionId: id })).map((s) => s.name)
+    expect(await names()).toEqual(['one', 'two'])
+
+    // One server is turned off and another added while the session's agent runs on.
+    const changed = withServers(settings, 'one', 'two', 'three')
+    changed.marketplace.mcp[0]!.on = false
+    await host.host.updateSettings(changed)
+    await window.request('sessions.context', { sessionId: id })
+    expect(await names()).toEqual(['one', 'two'])
+
+    await window.request('sessions.restart', { sessionId: id, when: 'now' })
+    const line = () => window.entries(id).find((e) => e.kind === 'notice' && e.restarted)
+    await window.until(() => line() !== undefined)
+    expect(line()).toMatchObject({ description: '2 tools fewer, 1 new' })
+    expect(await names()).toEqual(['two', 'three'])
   })
 
   it('offers a restart once for a change of the extensions, until dismissed or restarted', async () => {
