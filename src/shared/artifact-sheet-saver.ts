@@ -197,7 +197,9 @@ export function createSheetSaveController(
   let pendingText: string | null = null
   let pendingKept: BookKept | null = null
   let hadReportedKept = false
-  let queuedWrite: { text: string; generation: number } | null = null
+  // Drafts waiting for the write in flight, oldest first: at most one per generation, each with the
+  // version it was made on.
+  let queued: Array<{ base: SheetLoaded; text: string; generation: number }> = []
   let before: SheetLoaded | null = null
   let saveState: BookSaveState | null = null
   let savedVersion: number | null = null
@@ -230,17 +232,33 @@ export function createSheetSaveController(
     return null
   }
 
+  function unqueue(writeGen: number): void {
+    queued = queued.filter((draft) => draft.generation !== writeGen)
+  }
+
+  /** Writes what waited for the write that just ended: queued drafts first, then newer edits. */
+  function drain(): Promise<void> {
+    for (let next = queued.shift(); next; next = queued.shift()) {
+      const current = next.generation === generation
+      const base = current && shownState ? shownState : next.base
+      if (sameText(base.text, next.text)) continue
+      return startWrite(base, next.text, next.generation, { silent: !current || disposed })
+    }
+    if (!again) return Promise.resolve()
+    again = false
+    return disposed ? Promise.resolve() : flushInternal({ force: true })
+  }
+
   function startWrite(
     base: SheetLoaded,
     text: string,
     writeGen: number,
-    optionsArg: { silent?: boolean; keptOnFail?: BookKept | null } = {},
+    optionsArg: { silent?: boolean } = {},
   ): Promise<void> {
-    const keptForAttempt = optionsArg.keptOnFail ?? bookKeptOf(base.text, text, base.version, false)
     busy = true
     inFlightText = text
     inFlightGeneration = writeGen
-    before ??= base
+    if (writeGen === generation) before ??= base
     if (!optionsArg.silent && writeGen === generation) {
       reportSave('saving', null, false)
     }
@@ -278,34 +296,24 @@ export function createSheetSaveController(
           }
           reportSave('saved', result.version, true, null)
         }
-        const followUp = queuedWrite
-        if (followUp && followUp.generation === writeGen) {
-          queuedWrite = null
-          again = false
-          if (!sameText(nextLoaded.text, followUp.text)) {
-            await startWrite(nextLoaded, followUp.text, writeGen, {
-              silent: writeGen !== generation || disposed,
-            })
-          }
-        } else if (again && writeGen === generation && !disposed) {
-          again = false
-          await flushInternal({ force: true })
-        } else {
-          again = false
-          if (followUp && followUp.generation !== writeGen) queuedWrite = null
+        for (const draft of queued) {
+          if (draft.generation === writeGen) draft.base = nextLoaded
         }
+        await drain()
         return
       }
 
-      again = false
-      if (queuedWrite?.generation === writeGen) queuedWrite = null
+      unqueue(writeGen)
       if (writeGen === generation) {
+        again = false
         const code: BookSaveState =
           result.code === 'conflict' ? 'conflict' : result.code === 'invalid' ? 'refused' : 'failed'
-        pendingText = text
-        pendingKept = keptForAttempt ? { ...keptForAttempt, autoSave: false } : null
+        // Edits made while the write was in flight are newer than what it carried.
+        pendingText ??= text
+        pendingKept = bookKeptOf(base.text, pendingText, base.version, false)
         reportSave(code, null, false, pendingKept)
       }
+      await drain()
     })()
 
     inFlight = promise
@@ -343,13 +351,14 @@ export function createSheetSaveController(
           opts.explicitText !== undefined
             ? { text: opts.explicitText, unchanged: sameText(base.text, opts.explicitText) }
             : readDirtySnapshot(base)
-        const differs =
-          snap !== null &&
-          (inFlightText === null ? !snap.unchanged : !sameText(inFlightText, snap.text))
-        if (snap && differs) {
-          queuedWrite = {
-            text: snap.text,
-            generation: inFlightGeneration ?? generation,
+        if (snap) {
+          pendingText = snap.text
+          unqueue(generation)
+          // What is in flight only stands for the grid when it was written from the same version.
+          const landing = inFlightGeneration === generation ? inFlightText : null
+          if (landing === null ? !snap.unchanged : !sameText(landing, snap.text)) {
+            queued.push({ base, text: snap.text, generation })
+            again = false
           }
         }
         scheduled = false
@@ -387,6 +396,7 @@ export function createSheetSaveController(
       return Promise.resolve()
     }
 
+    pendingText = snap.text
     return startWrite(base, snap.text, generation, { silent: opts.silent })
   }
 
@@ -403,8 +413,11 @@ export function createSheetSaveController(
     }
     clearTimer()
     scheduled = false
+    again = false
     pendingText = null
     pendingKept = null
+    // Undo goes back to the version loaded here, never to one from before the switch.
+    before = null
     generation++
     shownState = loaded
     return 'load'
@@ -451,13 +464,13 @@ export function createSheetSaveController(
   }
 
   async function undo(): Promise<void> {
+    // An undo that cannot run leaves the edits waiting to be saved alone.
+    if (!before || !shownState || busy) return
     clearTimer()
     scheduled = false
     again = false
-    queuedWrite = null
     pendingText = null
     pendingKept = null
-    if (!before || !shownState || busy) return
     const target = before
     const baseVersion = shownState.version
     const writeGen = generation
@@ -469,11 +482,13 @@ export function createSheetSaveController(
       result = { ok: false, code: 'failed' }
     }
     busy = false
-    if (writeGen !== generation) return
+    if (result.ok) unqueue(writeGen)
+    if (writeGen !== generation) return drain()
     if (!result.ok) {
       reportSave('failed', null, false)
-      return
+      return drain()
     }
+    again = false
     before = null
     savedVersion = result.version
     shownState = { version: result.version, text: target.text }
