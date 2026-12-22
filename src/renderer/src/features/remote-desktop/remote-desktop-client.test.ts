@@ -1119,6 +1119,137 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     })
   })
 
+  describe('recent activity across reconnects (#9016, #9017)', () => {
+    function openLiveSession(connectTimeoutMs?: number) {
+      const opens: ReturnType<typeof createFakeBinaryHandle>[] = []
+      const request = vi.fn().mockResolvedValue(makeStatus())
+      resetRemoteDesktopSessionsForTest({
+        openBinaryViewer: () => {
+          const fake = createFakeBinaryHandle()
+          opens.push(fake)
+          return fake.handle
+        },
+        request,
+        subscribe: () => () => {},
+        supportsWebCodecs: () => true,
+        now: () => fakeNow,
+        monotonicMs: () => fakeNow,
+        idleSuspendMs: 5 * 60_000,
+        ...(connectTimeoutMs ? { connectTimeoutMs } : {}),
+      })
+      attachRemoteDesktopViewer('host-act', 'Mac', noopCanvasSink)
+      goLive(opens[0]!)
+      return { opens, request }
+    }
+
+    const goLive = (fake: ReturnType<typeof createFakeBinaryHandle>) =>
+      fake.emit({ type: 'phase', phase: 'live', routeKind: 'p2p' })
+    const drop = (fake: ReturnType<typeof createFakeBinaryHandle>) =>
+      fake.emit({ type: 'closed', transportDropped: true, routeKind: 'p2p' })
+    const activity = () => useRemoteDesktopSessionsStore.getState().recentActivity
+
+    it('continues one entry with its original start through an automatic reconnect', () => {
+      const { opens } = openLiveSession()
+      const startedAt = fakeNow
+      const id = activity()[0]!.id
+      fakeNow += 10_000
+      drop(opens[0]!)
+      vi.advanceTimersByTime(1_500)
+      fakeNow += 1_500
+      goLive(opens[1]!)
+      expect(activity()).toMatchObject([{ id, status: 'live', startedAt, endedAt: null }])
+
+      fakeNow += 5_000
+      disconnectRemoteDesktopSession('host-act')
+      expect(activity()).toMatchObject([{ id, status: 'closed', startedAt, endedAt: fakeNow }])
+    })
+
+    it('continues the entry when an automatic reconnect falls back to RPC', async () => {
+      const { opens, request } = openLiveSession()
+      const startedAt = fakeNow
+      const id = activity()[0]!.id
+      drop(opens[0]!)
+      vi.advanceTimersByTime(1_500)
+      fakeNow += 1_500
+      request.mockResolvedValue({
+        viewerId: 'v-rpc',
+        mode: 'control',
+        codec: 'h264',
+        displays: [],
+        activeDisplayIndex: 0,
+        activeController: null,
+        width: 0,
+        height: 0,
+      })
+      opens[1]!.emit({ type: 'fallback-rpc', routeKind: 'lan-direct' })
+      await vi.advanceTimersByTimeAsync(0)
+      const session = useRemoteDesktopSessionsStore.getState().byKey['host-act']
+      expect(session).toMatchObject({ phase: 'live', viewerId: 'v-rpc', connectedAt: startedAt })
+      expect(activity()).toMatchObject([{ id, status: 'live', startedAt }])
+    })
+
+    it('closes the previous entry when the user reconnects a live session', () => {
+      const { opens } = openLiveSession()
+      const firstId = activity()[0]!.id
+      fakeNow += 10_000
+      const endedAt = fakeNow
+      reconnectRemoteDesktopSession('host-act', 'Mac')
+      expect(activity()).toMatchObject([{ id: firstId, status: 'closed', endedAt }])
+      fakeNow += 2_000
+      goLive(opens[1]!)
+      expect(activity()).toMatchObject([
+        { status: 'live', startedAt: fakeNow },
+        { id: firstId, status: 'closed', endedAt },
+      ])
+    })
+
+    it.each(['error', 'timeout', 'rpc-error'] as const)(
+      'closes the entry when an automatic reconnect ends in %s',
+      async (failure) => {
+        const { opens, request } = openLiveSession(20_000)
+        const id = activity()[0]!.id
+        drop(opens[0]!)
+        vi.advanceTimersByTime(1_500)
+        fakeNow += 3_000
+        if (failure === 'error') {
+          opens[1]!.emit({ type: 'error', error: { code: 'unavailable', message: 'Failed' } })
+        } else if (failure === 'timeout') {
+          vi.advanceTimersByTime(20_000)
+        } else {
+          request.mockRejectedValue(new Error('Failed'))
+          opens[1]!.emit({ type: 'fallback-rpc', routeKind: 'lan-direct' })
+          await vi.advanceTimersByTimeAsync(0)
+        }
+        expect(useRemoteDesktopSessionsStore.getState().byKey['host-act']?.phase).toBe('error')
+        expect(activity()).toMatchObject([{ id, status: 'closed', endedAt: fakeNow }])
+      },
+    )
+
+    it('starts the duration of a manual reconnect when it goes live', () => {
+      const { opens } = openLiveSession()
+      fakeNow += 10_000
+      disconnectRemoteDesktopSession('host-act')
+      fakeNow += 60_000
+      reconnectRemoteDesktopSession('host-act', 'Mac')
+      fakeNow += 2_000
+      goLive(opens[1]!)
+      const startedAt = fakeNow
+      fakeNow += 5_000
+      disconnectRemoteDesktopSession('host-act')
+      expect(activity()).toHaveLength(2)
+      expect(activity()[0]).toMatchObject({ status: 'closed', startedAt, endedAt: fakeNow })
+    })
+
+    it('adds no entry when a reopened session is cancelled before it goes live', () => {
+      openLiveSession()
+      disconnectRemoteDesktopSession('host-act')
+      const before = activity()
+      attachRemoteDesktopViewer('host-act', 'Mac', noopCanvasSink)
+      detachRemoteDesktopViewer('host-act')
+      expect(activity()).toEqual(before)
+    })
+  })
+
   it('tracks viewer keys and emits key-ups plus input.releaseAll on blur, visibility hide, display switch, mode switch, and disconnect', async () => {
     const fake = createFakeBinaryHandle()
     resetRemoteDesktopSessionsForTest({

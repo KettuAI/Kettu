@@ -293,6 +293,13 @@ function upsertActivity(
   })
 }
 
+/** Closes the entry of a connection that went live, unless it is closed already. */
+function closeOpenActivity(entry: ManagedSession): void {
+  const { recentActivity } = useRemoteDesktopSessionsStore.getState()
+  const current = recentActivity.find((item) => item.id === entry.activityId)
+  if (current && current.status !== 'closed') upsertActivity(entry, 'closed', 'host_disconnected')
+}
+
 function clearPing(entry: ManagedSession): void {
   if (entry.pingTimer !== null) {
     clearInterval(entry.pingTimer)
@@ -490,6 +497,7 @@ function scheduleConnectTimeout(entry: ManagedSession, epoch: number): void {
       fps: 0,
       bitrateKbps: 0,
     })
+    closeOpenActivity(entry)
   }, timeoutMs)
 }
 
@@ -741,13 +749,21 @@ function teardownTransport(entry: ManagedSession, notifyRemoteClose: boolean): v
 
 function startConnection(
   entry: ManagedSession,
-  options?: { bypassP2pBackoff?: boolean; initialMode?: RemoteDesktopMode },
+  options?: {
+    bypassP2pBackoff?: boolean
+    initialMode?: RemoteDesktopMode
+    /** Continues the dropped connection: its activity entry and start time stay. */
+    automatic?: boolean
+  },
 ): void {
   // Reopening keeps the session's own mode, so a view-only session never regains input by itself.
   const requestedMode: RemoteDesktopMode = options?.initialMode ?? entry.snapshot.mode
   teardownTransport(entry, true)
   const epoch = ++entry.connectEpoch
-  entry.activityId = null
+  if (!options?.automatic) {
+    closeOpenActivity(entry)
+    entry.activityId = null
+  }
   entry.frameTimestamps = []
   entry.byteSamples = []
   entry.idrTimestamps = []
@@ -774,6 +790,7 @@ function startConnection(
       idrPerMin: 0,
       droppedFrames: 0,
       hostStats: null,
+      ...(options?.automatic ? {} : { connectedAt: null }),
       pausedAt: null,
       pauseExpiresAt: null,
     },
@@ -900,7 +917,7 @@ function startConnection(
           resolution:
             res.width > 0 && res.height > 0 ? { width: res.width, height: res.height } : null,
           phase: 'live',
-          connectedAt: transport.now(),
+          connectedAt: entry.snapshot.connectedAt ?? transport.now(),
         })
         upsertActivity(entry, 'live')
         scheduleFirstFrameWatchdog(entry, epoch)
@@ -924,6 +941,7 @@ function startConnection(
           },
           phase: 'error',
         })
+        closeOpenActivity(entry)
       })
   }
 
@@ -1080,6 +1098,7 @@ function startConnection(
             pausedAt: null,
             pauseExpiresAt: null,
           })
+          closeOpenActivity(entry)
           break
         case 'closed': {
           entry.keyTracker.clear()
@@ -1114,7 +1133,7 @@ function startConnection(
               entry.p2pRetryTimer = setTimeout(() => {
                 entry.p2pRetryTimer = null
                 if (entry.connectEpoch === epoch) {
-                  startConnection(entry, { bypassP2pBackoff: true })
+                  startConnection(entry, { bypassP2pBackoff: true, automatic: true })
                 }
               }, delay)
               return
