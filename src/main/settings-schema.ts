@@ -448,8 +448,8 @@ const isStopShortcutValue: Check = (value, path) =>
     ? null
     : `"${path}" must be empty or two or more modifiers and a key, such as Control+Alt+Command+.`
 
-/** Validates the optional desktop global toggle-window shortcut (empty = disabled). */
-const isToggleWindowShortcut: Check = (value, path) => {
+/** Validates an optional desktop global shortcut (empty = disabled). */
+const isOptionalGlobalShortcut: Check = (value, path) => {
   if (value === '') return null
   const checked = validateGlobalShortcut(value)
   if (checked.ok) return null
@@ -1035,7 +1035,9 @@ const SECTION_FIELDS = {
   },
   shortcuts: {
     overrides: isShortcutOverrides,
-    toggleWindow: isToggleWindowShortcut,
+    toggleWindow: isOptionalGlobalShortcut,
+    captureArea: isOptionalGlobalShortcut,
+    captureAreaGlobal: isBoolean,
   },
   cloud: { enabled: isBoolean, marketplaceCatalog: isBoolean },
   onboarding: { done: isBoolean, step: oneOf(...ONBOARDING_STEPS) },
@@ -2825,6 +2827,9 @@ export function mergeSettings(
   if (patch.shortcuts?.toggleWindow !== undefined) {
     edit('shortcuts').toggleWindow = sanitizeToggleWindowShortcut(patch.shortcuts.toggleWindow)
   }
+  if (patch.shortcuts?.captureArea !== undefined) {
+    edit('shortcuts').captureArea = sanitizeToggleWindowShortcut(patch.shortcuts.captureArea)
+  }
   if (patch.proxy) {
     next.proxy = normalizeProxy(patch.proxy)
     cloned.add('proxy')
@@ -3375,8 +3380,8 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
         target[key] = readShortcutOverrides(value[key], problems)
         continue
       }
-      if (section === 'shortcuts' && key === 'toggleWindow') {
-        const problem = isToggleWindowShortcut(value[key], 'shortcuts.toggleWindow')
+      if (section === 'shortcuts' && (key === 'toggleWindow' || key === 'captureArea')) {
+        const problem = isOptionalGlobalShortcut(value[key], `shortcuts.${key}`)
         if (problem) problems.push(problem)
         else target[key] = sanitizeToggleWindowShortcut(value[key])
         continue

@@ -137,7 +137,8 @@ import {
 import { findKettuDeepLinkInArgv } from '@shared/provider-links'
 import { broadcast, sendCommand } from './events'
 import { fullDiskAccessStatus } from './file-access'
-import { GlobalToggleShortcut, toggleMainWindow } from './global-shortcut'
+import { AreaCapture } from './area-capture'
+import { GlobalShortcut, toggleMainWindow } from './global-shortcut'
 import { HostAdmin } from './host-admin'
 import { HostMedia } from './host-media'
 import { HostSessions } from './host-sessions'
@@ -2821,6 +2822,7 @@ async function start(): Promise<void> {
     },
     viewersDir: join(__dirname, '../viewers'),
     shortcuts: () => settings.get().shortcuts.overrides,
+    captureArea: () => settings.get().shortcuts.captureArea,
     exportVersion: (ref, version, format, sheet, results) => {
       const { hostId, id } = artifactOn(ref)
       return hostId === null
@@ -3288,7 +3290,8 @@ async function start(): Promise<void> {
       (level, verbose) => agentHost.setLogLevel(level, verbose),
     )
   applyDiagnostics(settings.get().diagnostics.verboseUntil)
-  const globalToggleShortcut = new GlobalToggleShortcut({
+  const globalToggleShortcut = new GlobalShortcut({
+    name: 'toggle',
     registry: globalShortcut,
     onTrigger: () => {
       toggleMainWindow({
@@ -3307,9 +3310,36 @@ async function start(): Promise<void> {
         },
       })
     },
-    onStatusChange: (status) => broadcast('shortcuts:global-status-changed', status),
+    onStatusChange: (status) =>
+      broadcast('shortcuts:global-status-changed', { id: 'toggleWindow', status }),
   })
   globalToggleShortcut.sync(settings.get().shortcuts.toggleWindow)
+  const areaCapture = new AreaCapture({
+    platform: process.platform,
+    tempDir: app.getPath('temp'),
+    mayRecordScreen: () => systemPreferences.getMediaAccessStatus('screen') === 'granted',
+    onResult: () => {
+      if (isAppQuitting()) return
+      if (isAppHidden()) app.show()
+      sendCommand({ kind: 'area-captured' })
+      app.focus({ steal: true })
+    },
+  })
+  const globalCaptureShortcut = new GlobalShortcut({
+    name: 'area capture',
+    registry: globalShortcut,
+    onTrigger: () => {
+      if (!isAppQuitting()) void areaCapture.start()
+    },
+    onStatusChange: (status) =>
+      broadcast('shortcuts:global-status-changed', { id: 'captureArea', status }),
+  })
+  // Without the background switch the page handles the key itself, while Kettu has the focus.
+  const syncCaptureShortcut = ({ captureArea, captureAreaGlobal }: SettingsFile['shortcuts']) =>
+    globalCaptureShortcut.sync(
+      process.platform === 'darwin' && captureAreaGlobal ? captureArea : '',
+    )
+  syncCaptureShortcut(settings.get().shortcuts)
   settings.onChange((next, changed) => {
     broadcast('settings:changed', next)
     if (changed.has('appearance') || changed.has('general')) {
@@ -3333,6 +3363,7 @@ async function start(): Promise<void> {
     }
     if (changed.has('shortcuts')) {
       globalToggleShortcut.sync(next.shortcuts.toggleWindow)
+      syncCaptureShortcut(next.shortcuts)
     }
     if (
       !syncingIslandSetting &&
@@ -3544,7 +3575,8 @@ async function start(): Promise<void> {
     storage: storageCleanup,
     island,
     nativePlugins,
-    globalShortcut: globalToggleShortcut,
+    globalShortcuts: { toggleWindow: globalToggleShortcut, captureArea: globalCaptureShortcut },
+    areaCapture,
     onRetryRelay: () => {
       avatars.resetRetryState()
       accountAvatars.resetRetryState()
@@ -3593,6 +3625,8 @@ async function start(): Promise<void> {
   let stopWindowVisibilityWatch: (() => void) | null = null
   app.on('will-quit', () => {
     globalToggleShortcut.dispose()
+    globalCaptureShortcut.dispose()
+    areaCapture.dispose()
     stopWindowVisibilityWatch?.()
     stopWindowVisibilityWatch = null
     idleSleepBlocker.dispose()

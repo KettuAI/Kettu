@@ -6239,6 +6239,7 @@
     "conflictBadge": "冲突",
     "groups": {
       "global": "全局",
+      "captureArea": "截图",
       "general": "通用",
       "sessions": "会话",
       "composer": "输入框",
@@ -6260,11 +6261,23 @@
       "waylandHint": "在 Linux Wayland 会话中，桌面合成器可能会限制后台应用的全局快捷键。",
       "waylandLimited": "已注册，但当前 Linux Wayland 合成器可能会在其他应用聚焦时拦截全局快捷键。"
     },
+    "captureArea": {
+      "clearTitle": "清除快捷键"
+    },
     "items": {
       "toggleWindow": {
         "name": "呼出或隐藏 Kettu",
         "description": "在任意应用中将 Kettu 主窗口呼出到最前；窗口已聚焦时再次按下可快速隐藏。",
         "keywords": "全局 快捷键 热键 呼出 唤起 隐藏 切换 主窗口 global shortcut toggle window"
+      },
+      "captureArea": {
+        "name": "截取区域到输入框",
+        "description": "用 macOS 自带的区域截图，截完附加到当前会话的输入框，按 Esc 取消。需要屏幕录制权限。",
+        "keywords": "截图 截屏 屏幕 区域 框选 快捷键 热键 附件 输入框 screenshot capture area"
+      },
+      "captureAreaGlobal": {
+        "name": "在后台时也生效",
+        "description": "其他应用在前台时也能按下快捷键，截完会带着截图回到 Kettu。"
       },
       "newSession": {
         "name": "新建会话",
@@ -6348,7 +6361,8 @@
       "conflictCustom": "与“{{name}}”冲突，请先修改该项或改用其他按键。",
       "conflictBuiltin": "与内置快捷键“{{name}}”冲突，请改用其他按键。",
       "conflictStopShortcut": "与 Computer use 紧急停止快捷键冲突，请改用其他按键。",
-      "conflictToggleWindow": "与全局“呼出或隐藏 Kettu”快捷键冲突，请改用其他按键。"
+      "conflictToggleWindow": "与全局“呼出或隐藏 Kettu”快捷键冲突，请改用其他按键。",
+      "conflictCaptureArea": "与“截取区域到输入框”快捷键冲突。"
     },
     "filterPlaceholder": "筛选快捷键…",
     "fixedHint": "固定的快捷键，不能改",

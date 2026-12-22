@@ -6357,6 +6357,7 @@
     "conflictBadge": "Conflict",
     "groups": {
       "global": "Global",
+      "captureArea": "Screenshot",
       "general": "General",
       "sessions": "Sessions",
       "composer": "Composer",
@@ -6378,11 +6379,23 @@
       "waylandHint": "On Linux Wayland, compositors may restrict global shortcuts while other apps are focused.",
       "waylandLimited": "Registered, though Linux Wayland compositors may block global shortcuts while another app is focused."
     },
+    "captureArea": {
+      "clearTitle": "Clear shortcut"
+    },
     "items": {
       "toggleWindow": {
         "name": "Show or hide Kettu",
         "description": "Bring Kettu’s main window to the front from any app, or hide it when already focused.",
         "keywords": "global shortcut hotkey toggle show hide summon bring front window"
+      },
+      "captureArea": {
+        "name": "Capture an area to the composer",
+        "description": "Opens the macOS area picker and attaches the picture to the current session. Esc cancels. Needs Screen Recording permission.",
+        "keywords": "screenshot screen capture area region grab snip shortcut hotkey attach composer"
+      },
+      "captureAreaGlobal": {
+        "name": "Also in the background",
+        "description": "The shortcut works while another app is in front, then brings Kettu forward with the picture."
       },
       "newSession": {
         "name": "New session",
@@ -6466,7 +6479,8 @@
       "conflictCustom": "Conflicts with “{{name}}”. Change it first or pick another shortcut.",
       "conflictBuiltin": "Conflicts with built-in shortcut “{{name}}”. Pick another shortcut.",
       "conflictStopShortcut": "Conflicts with the Computer use emergency stop shortcut.",
-      "conflictToggleWindow": "Conflicts with the global “Show or hide Kettu” shortcut."
+      "conflictToggleWindow": "Conflicts with the global “Show or hide Kettu” shortcut.",
+      "conflictCaptureArea": "Conflicts with the “Capture an area to the composer” shortcut."
     },
     "filterPlaceholder": "Filter shortcuts…",
     "fixedHint": "Fixed shortcut, cannot be changed",

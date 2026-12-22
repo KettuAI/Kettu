@@ -128,6 +128,7 @@ import type { SiteIcons } from './browser/site-icons'
 import { originOf } from './browser/origins'
 import type { SignIns } from './browser/signins/service'
 import { offerUrl, signInChoice, signInRequest, signInSite } from './browser/signins/validate'
+import type { AreaCapture } from './area-capture'
 import { flushAppIconSync, getMacBundleIconStatus } from './app-icon'
 import { defaultBrowser } from './default-browser'
 import { readMacDockIconStatus } from './mac-dock-status'
@@ -187,7 +188,11 @@ import type {
   SshServerUpsertInput,
   SshTrustHostKeyEntry,
 } from '@shared/ssh-vault'
-import type { ToggleWindowShortcutStatus } from '@shared/shortcuts'
+import {
+  isGlobalShortcutId,
+  type GlobalShortcutId,
+  type GlobalShortcutStatus,
+} from '@shared/shortcuts'
 import type { MarketKeys } from './market-keys'
 import { computerAppIcon, computerUseStatus, requestComputerPermission } from './computer-use'
 import {
@@ -289,10 +294,11 @@ export interface IpcDeps {
   storage: AdminStorage
   island: Pick<IslandBridge, 'state' | 'retry'>
   nativePlugins: NativePluginIpcHost
-  globalShortcut: {
-    status(): ToggleWindowShortcutStatus
-    retry(): ToggleWindowShortcutStatus
-  }
+  globalShortcuts: Record<
+    GlobalShortcutId,
+    { status(): GlobalShortcutStatus; retry(): GlobalShortcutStatus }
+  >
+  areaCapture: Pick<AreaCapture, 'start' | 'take'>
   onPageVisibility?: (windowId: number, hidden: boolean) => void
   onWindowContent?: (contents: WebContents, content: WindowContent) => void
   /** 远程访问页点击重试中继时同步清除账号刷新冷却并触发中继凭证重刷。 */
@@ -1043,7 +1049,8 @@ export function registerIpcHandlers({
   storage,
   island,
   nativePlugins,
-  globalShortcut,
+  globalShortcuts,
+  areaCapture,
   onPageVisibility,
   onWindowContent,
   onRetryRelay,
@@ -2374,8 +2381,17 @@ export function registerIpcHandlers({
     return browserViews.revokeCertException(page, target)
   })
   handle('computer:status', 0, () => computerUseStatus())
-  handle('shortcuts:global-status', 0, () => globalShortcut.status())
-  handle('shortcuts:retry-global', 0, () => globalShortcut.retry())
+  const globalShortcut = (id: unknown) => {
+    if (!isGlobalShortcutId(id)) throw new Error('The shortcut must be a global one')
+    return globalShortcuts[id]
+  }
+  handle('shortcuts:global-status', 1, (_, id) => globalShortcut(id).status())
+  handle('shortcuts:retry-global', 1, (_, id) => globalShortcut(id).retry())
+  handle('area-capture:start', 0, () => {
+    // Runs as long as the user takes to choose, so the page does not wait for it.
+    void areaCapture.start()
+  })
+  handle('area-capture:take', 0, () => areaCapture.take())
   handle('computer:request-permission', 1, (_, kind) => {
     if (!isComputerPermissionKind(kind)) {
       throw new Error('The permission must be accessibility or screen-recording')

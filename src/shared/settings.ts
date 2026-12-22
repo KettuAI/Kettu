@@ -553,8 +553,15 @@ export interface SettingsFile {
   computerUse: ComputerUseSettings
   // Local host settings for optional remote desktop access (enabling is restricted to the local host).
   remoteDesktop: RemoteDesktopSettings
-  // Local/client customizable shortcut overrides and desktop global toggle-window shortcut (off by default).
-  shortcuts: { overrides: CustomShortcutOverrides; toggleWindow: string }
+  // Local/client customizable shortcut overrides and the desktop's own shortcuts, empty for off.
+  shortcuts: {
+    overrides: CustomShortcutOverrides
+    toggleWindow: string
+    // Captures an area of the screen into the composer; macOS only.
+    captureArea: string
+    // Whether it works while Kettu is in the background too.
+    captureAreaGlobal: boolean
+  }
   // Client-local saved multi-host workspaces for sidebar switching (not synced across devices).
   hostWorkspaces: HostWorkspace[]
   // Kettu's own services: the account, relay, push, sharing to Kettu and problem reports. Off is
@@ -1448,7 +1455,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     stopShortcut: '',
   },
   remoteDesktop: { ...DEFAULT_REMOTE_DESKTOP_SETTINGS },
-  shortcuts: { overrides: {}, toggleWindow: '' },
+  shortcuts: { overrides: {}, toggleWindow: '', captureArea: '', captureAreaGlobal: false },
   hostWorkspaces: [],
   cloud: { enabled: true, marketplaceCatalog: false },
   onboarding: { done: false, step: 'welcome' },
