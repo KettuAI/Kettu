@@ -6186,6 +6186,18 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
   })
 
   describe('long-session auto-fold pagination budget, replica trimming, and estimate caching (#6358)', () => {
+    it('keeps the line at the top in place when the zoom or the text size changes (#9450)', async () => {
+      const { shiftToSpot } = await import('@renderer/features/session/reading-position')
+      // Text above the line wrapped anew and pushed it down.
+      expect(shiftToSpot({ offset: 12, height: 20 }, { top: 60, height: 20 })).toBe(48)
+      expect(shiftToSpot({ offset: 12, height: 20 }, { top: 12, height: 20 })).toBe(0)
+      // A line cut off by half stays cut off by half once it is taller.
+      expect(shiftToSpot({ offset: -10, height: 20 }, { top: -10, height: 30 })).toBe(5)
+      // In view, its top edge stays, however much it grew.
+      expect(shiftToSpot({ offset: 8, height: 20 }, { top: 8, height: 40 })).toBe(0)
+      expect(shiftToSpot({ offset: -10, height: 0 }, { top: -4, height: 30 })).toBe(6)
+    })
+
     it('caps restingAtBottom auto loadOlder and pauses stalled collapsed turns while allowing manual pagination', async () => {
       const rp = await import('@renderer/features/session/reading-position')
       const shortViewport = { scrollTop: 0, clientHeight: 800, scrollHeight: 160 }
