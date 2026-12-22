@@ -49,6 +49,8 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
+    // Refuses requests to other computers; every project below takes it in.
+    setupFiles: ['tools/testing/setup.ts'],
     // Cap local concurrency to half the machine's cores so full test runs stay fast without
     // exhausting memory or starving interactive apps on developer laptops.
     maxWorkers: process.env.CI ? undefined : '50%',
