@@ -6,6 +6,7 @@ import {
   encodeProviderModelChoice,
   isKettuManagedModelChoice,
 } from '@shared/agent-providers'
+import { offeredProviderModels, type ModelProvider } from '@shared/providers'
 import type { AgentId } from '@shared/thread'
 import {
   canRunWorkflowSteps,
@@ -17,7 +18,11 @@ import {
 } from '@shared/workflow'
 import { resolveProviderModelName } from '@renderer/features/session/composer/model-list'
 import { agentKey, optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
-import { usableBoundProvidersFor, useHostModelProviders } from '@renderer/stores/agent-providers'
+import {
+  clearedBoundProvidersFor,
+  usableBoundProvidersFor,
+  useHostModelProviders,
+} from '@renderer/stores/agent-providers'
 import { agentsOn, menuAgents, useAgentsStore } from '@renderer/stores/agents'
 import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { useHostWorkflows } from '@renderer/stores/workflows'
@@ -42,6 +47,8 @@ export interface AgentPoolCatalog {
   removed: boolean
   reading: boolean
   models: CandidateModelEntry[]
+  /** The bound providers whose models the user unticked. */
+  cleared?: ModelProvider[]
 }
 
 export interface AutoPoolPreflight {
@@ -101,9 +108,7 @@ export function useAutoPoolCatalog(hostId: string | null): {
         providerConfig,
         hostProviders,
       )) {
-        const available = provider.models.filter((m) => !m.missingUpstream)
-        const enabled = available.filter((m) => m.enabled)
-        const candidates = enabled.length > 0 ? enabled : available
+        const candidates = offeredProviderModels(provider)
         const list =
           candidates.length > 0
             ? candidates
@@ -141,6 +146,7 @@ export function useAutoPoolCatalog(hostId: string | null): {
         removed: false,
         reading: !officialDisabled && firstReads[agentKey(hostId, agent.id)]?.reading === true,
         models: [...customEntries, ...discovered, ...providerEntries],
+        cleared: clearedBoundProvidersFor(agent.harnessId, providerConfig, hostProviders),
       }
     })
   }, [

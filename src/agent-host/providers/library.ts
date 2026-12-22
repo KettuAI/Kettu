@@ -19,6 +19,8 @@ import {
   normalizeProtocolEndpointUrl,
   normalizeProviderEndpoints,
   parseBalanceJsonPath,
+  providerModelsCleared,
+  withProviderModels,
   type ModelPrice,
   type ModelProvider,
   type ProviderAuthKind,
@@ -130,6 +132,7 @@ interface StoredProvider {
   budget: ProviderBudget | null
   status: ProviderStatus
   models: ProviderModel[]
+  modelsPicked?: boolean
   createdAt: number
   updatedAt: number
 }
@@ -342,6 +345,8 @@ export function mergeUpstreamModels(
     isLocalPreset?: boolean
     presetId: string | null
     complete?: boolean
+    /** The user unticked every model, so new ones arrive unticked too. */
+    cleared?: boolean
   },
 ): { changed: boolean; models: ProviderModel[] } {
   const complete = options.complete !== false
@@ -379,9 +384,10 @@ export function mergeUpstreamModels(
     addedCount <= AUTO_ENABLE_MAX_ADDED &&
     (allExistingEnabled || catalogSize <= AUTO_ENABLE_CURATED_MAX_UPSTREAM)
   const shouldAutoEnableNew =
-    isLocalLike ||
-    (options.presetId === null && isSmallCuratedCatalog) ||
-    (allExistingEnabled && addedCount <= AUTO_ENABLE_MAX_ADDED)
+    options.cleared !== true &&
+    (isLocalLike ||
+      (options.presetId === null && isSmallCuratedCatalog) ||
+      (allExistingEnabled && addedCount <= AUTO_ENABLE_MAX_ADDED))
 
   const nextModels: ProviderModel[] = []
   for (const model of currentModels) {
@@ -670,6 +676,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       budget: isRecord(raw.budget) ? (raw.budget as unknown as ProviderBudget) : null,
       status,
       models: Array.isArray(raw.models) ? (raw.models as ProviderModel[]) : [],
+      ...(raw.modelsPicked === true ? { modelsPicked: true } : {}),
       createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : this.now(),
       updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : this.now(),
     }
@@ -765,6 +772,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       budget: stored.budget ? { ...stored.budget } : null,
       status: structuredClone(stored.status),
       models: structuredClone(stored.models),
+      ...(stored.modelsPicked ? { modelsPicked: true } : {}),
       createdAt: stored.createdAt,
       updatedAt: stored.updatedAt,
     }
@@ -1110,7 +1118,9 @@ export class ProviderLibrary implements ProviderLibraryService {
       const balanceSpecChanged = !sameBalanceSpec(current.balanceSpec, nextBalanceSpec)
 
       const nextEntry: StoredProvider = {
-        ...cloneProvider(current),
+        ...(patch.models !== undefined
+          ? withProviderModels(cloneProvider(current), structuredClone([...patch.models]))
+          : cloneProvider(current)),
         ...(patch.name !== undefined ? { name: patch.name } : {}),
         ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
         routeId: nextRouteId,
@@ -1126,7 +1136,6 @@ export class ProviderLibrary implements ProviderLibraryService {
         ...(patch.budget !== undefined
           ? { budget: patch.budget ? { ...patch.budget } : null }
           : {}),
-        ...(patch.models !== undefined ? { models: structuredClone([...patch.models]) } : {}),
         kind:
           isLocal && current.kind !== 'plugin'
             ? 'local'
@@ -1427,6 +1436,7 @@ export class ProviderLibrary implements ProviderLibraryService {
           currency: typeof item.currency === 'string' ? item.currency : null,
           budget: item.budget ? { ...item.budget } : null,
           models,
+          ...(item.modelsPicked === true ? { modelsPicked: true } : {}),
           balanceSpec: isLocal ? null : current.balanceSpec,
           balance: isLocal || connectionConfigChanged ? null : current.balance,
           updatedAt: now,
@@ -1475,6 +1485,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         budget: item.budget ? { ...item.budget } : null,
         status: defaultStatus(),
         models,
+        ...(item.modelsPicked === true ? { modelsPicked: true } : {}),
         createdAt: now,
         updatedAt: now,
       }
@@ -1724,6 +1735,7 @@ export class ProviderLibrary implements ProviderLibraryService {
             isLocalPreset: preset?.category === 'local',
             presetId: current.presetId,
             complete: result.modelsComplete !== false,
+            cleared: providerModelsCleared(current),
           })
           if (merged.changed) {
             current.models = merged.models
@@ -1991,6 +2003,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         isLocalPreset: preset?.category === 'local',
         presetId: current.presetId,
         complete: probe.modelsComplete !== false,
+        cleared: providerModelsCleared(current),
       })
       const statusChanged = current.status.state !== 'connected'
       if (!merged.changed && !statusChanged) {

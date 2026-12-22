@@ -31,6 +31,7 @@ import {
 } from '@shared/workflow-custom-models'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark, AgentTile } from '@renderer/components/agents/agent-mark'
+import { ChooseModelsItems, ChooseModelsRows } from '@renderer/components/providers/choose-models'
 import {
   Combobox,
   ComboboxContent,
@@ -84,7 +85,7 @@ import {
 import { NumberField } from './number-field'
 import { BlockLine, ItemLine, PendingItemRow, RowLine, RowText, Thing } from './rows'
 import { supportsModelProviders } from '@shared/agent-providers'
-import { useHostModelProviders } from '@renderer/stores/agent-providers'
+import { clearedBoundProvidersFor, useHostModelProviders } from '@renderer/stores/agent-providers'
 import { modelGroups, modelName, pinnedValue } from './model-picker-options'
 import { useApply } from './use-apply'
 import { changedAgents, changeWorkflowSettings } from './workflow-data'
@@ -242,6 +243,11 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
                   config: hostProviderConfigs[agent.id],
                   officialLabel: t('agents.modelProviders.officialDefault'),
                 })
+                const cleared = clearedBoundProvidersFor(
+                  agent.id,
+                  hostProviderConfigs[agent.id],
+                  hostProviders,
+                )
                 const saved = customModels[agent.id] ?? []
                 const mark = <AgentMark agent={agent.id} size={15} hostId={hostId} />
                 return (
@@ -303,7 +309,7 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
                             })}
                           </DropdownMenuGroup>
                         ))}
-                        {groups.length === 0 && saved.length === 0 && (
+                        {groups.length === 0 && saved.length === 0 && cleared.length === 0 && (
                           <DropdownMenuItem disabled>
                             {t(
                               firstReads[agentKey(hostId, agent.id)]?.reading === true
@@ -313,6 +319,7 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
                           </DropdownMenuItem>
                         )}
                       </DropdownMenuRadioGroup>
+                      <ChooseModelsItems providers={cleared} hostId={hostId} />
                       <DropdownMenuSeparator />
                       {/* 支持在设置页直接手填自定义模型 ID 与可选思考深度 Effort。 */}
                       <div
@@ -972,6 +979,7 @@ export function AutoPickRow({
                   })
                 )}
               </div>
+              <ChooseModelsRows providers={agentCatalog?.cleared ?? []} hostId={scope.hostId} />
             </PopoverContent>
           </Popover>
         )}

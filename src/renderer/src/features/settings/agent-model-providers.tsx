@@ -39,6 +39,8 @@ import {
 } from '@shared/provider-mutation-queue'
 import {
   freeProviderName,
+  offeredProviderModels,
+  providerModelsCleared,
   type ModelProvider,
   type ProviderImportInput,
   type ProviderImportResult,
@@ -145,10 +147,7 @@ function terminalCommandName(harnessId: HarnessId): string {
 }
 
 function selectableModelsFor(provider: ModelProvider, currentModel?: string | null): string[] {
-  const available = provider.models.filter((m) => !m.missingUpstream)
-  const enabled = available.filter((m) => m.enabled).map((m) => m.id)
-  const base = enabled.length > 0 ? enabled : available.map((m) => m.id)
-  const list = [...base]
+  const list = offeredProviderModels(provider).map((m) => m.id)
   if (currentModel && !list.includes(currentModel)) {
     list.unshift(currentModel)
   }
@@ -632,7 +631,9 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
                 const modelsSummary =
                   totalCount === 0
                     ? t('agents.modelProviders.noModelsHint')
-                    : `${t('agents.modelProviders.modelCount', { count: enabledCount })} · ${previewModels.join(', ')}${enabledCount > previewModels.length ? '…' : ''}`
+                    : providerModelsCleared(provider)
+                      ? t('agents.modelProviders.noneTicked')
+                      : `${t('agents.modelProviders.modelCount', { count: enabledCount })} · ${previewModels.join(', ')}${enabledCount > previewModels.length ? '…' : ''}`
                 const balance = provider.isLocal
                   ? null
                   : formatProviderBalance(provider.balance, t('providers.detail.balance.unlimited'))

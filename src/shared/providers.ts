@@ -292,8 +292,52 @@ export interface ModelProvider {
   budget: ProviderBudget | null
   status: ProviderStatus
   models: readonly ProviderModel[]
+  /**
+   * True once the user has ticked or unticked a model, so that ticking none means none. Absent on
+   * a provider nobody picked from, whose unticked models are still offered.
+   */
+  modelsPicked?: boolean
   createdAt: number
   updatedAt: number
+}
+
+/** The part of a provider that says which of its models are offered. */
+export type ProviderModelSelection = Pick<ModelProvider, 'models' | 'modelsPicked'>
+
+/** Whether the user unticked every model of the provider, which then offers none. */
+export function providerModelsCleared(provider: Partial<ProviderModelSelection>): boolean {
+  const models = provider.models ?? []
+  return provider.modelsPicked === true && models.length > 0 && !models.some((m) => m.enabled)
+}
+
+/**
+ * The models a provider offers in menus and automatic picks: the ticked ones, or all of them while
+ * the user has not picked any, since a large catalog arrives unticked.
+ */
+export function offeredProviderModels(provider: ProviderModelSelection): ProviderModel[] {
+  const available = provider.models.filter((m) => !m.missingUpstream)
+  const enabled = available.filter((m) => m.enabled)
+  return enabled.length > 0 || provider.modelsPicked === true ? enabled : available
+}
+
+/** The model a provider starts with when none is named, or '' when it offers none. */
+export function defaultProviderModelId(provider: ProviderModelSelection): string {
+  if (providerModelsCleared(provider)) return ''
+  const model =
+    offeredProviderModels(provider)[0] ??
+    provider.models.find((m) => m.enabled) ??
+    provider.models[0]
+  return model?.id ?? ''
+}
+
+/** Replaces a provider's models, noting a pick when a model it already had is ticked or unticked. */
+export function withProviderModels<T extends ProviderModelSelection>(
+  provider: T,
+  models: readonly ProviderModel[],
+): T {
+  const before = new Map(provider.models.map((m) => [m.id, m.enabled]))
+  const picked = models.some((m) => before.has(m.id) && before.get(m.id) !== m.enabled)
+  return { ...provider, models: [...models], ...(picked ? { modelsPicked: true } : {}) }
 }
 
 export interface ProviderCreateInput {

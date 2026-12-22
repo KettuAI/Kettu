@@ -2425,6 +2425,7 @@
       "modelCount_one": "{{count}} model",
       "modelCount_other": "{{count}} models",
       "noModelsHint": "0 models · click to add",
+      "noneTicked": "No models ticked",
       "emptyModelsDesc": "No models yet. Sync from the API or add a model ID manually.",
       "openDetail": "Full settings",
       "editConnection": "Edit connection",

@@ -5,6 +5,7 @@
 import type { AgentOptions } from '@shared/agent-host'
 import {
   decodeProviderModelChoice,
+  effectiveDefaultSelection,
   encodeProviderModelChoice,
   isKettuManagedModelChoice,
   isKettuManagedModelValue,
@@ -14,7 +15,13 @@ import {
   type AgentProvidersConfig,
 } from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
-import type { ModelProvider, ProviderModel } from '@shared/providers'
+import {
+  defaultProviderModelId,
+  offeredProviderModels,
+  providerModelsCleared,
+  type ModelProvider,
+  type ProviderModel,
+} from '@shared/providers'
 import type { AgentId, ConfigOption } from '@shared/thread'
 
 type ModelChoice = NonNullable<ConfigOption['choices']>[number]
@@ -30,21 +37,17 @@ export interface MergeProviderToolOptionsParams {
 
 function resolveDefaultProviderChoice(
   config: AgentProvidersConfig | null | undefined,
+  def: AgentProvidersConfig['defaultSelection'],
   providersById: ReadonlyMap<string, ModelProvider>,
   providerChoices: readonly ModelChoice[],
   seenEncoded: ReadonlySet<string>,
 ): string | null {
-  const def = config?.defaultSelection
   if (def?.kind === 'provider') {
     const binding = config?.bindings.find((item) => item.providerId === def.providerId)
     const provider = binding ? providersById.get(binding.providerId) : undefined
     if (provider && binding) {
       const preferred =
-        def.model?.trim() ||
-        binding.mainModel?.trim() ||
-        provider.models.find((m) => m.enabled && !m.missingUpstream)?.id ||
-        provider.models.find((m) => !m.missingUpstream)?.id ||
-        ''
+        def.model?.trim() || binding.mainModel?.trim() || defaultProviderModelId(provider)
       if (preferred) {
         const encoded = encodeProviderModelChoice(provider.id, preferred)
         if (seenEncoded.has(encoded)) return encoded
@@ -83,12 +86,10 @@ export function mergeProviderToolOptions(
   if (config?.bindings.length) {
     for (const binding of config.bindings) {
       const provider = providersById.get(binding.providerId)
-      if (!provider) continue
+      if (!provider || providerModelsCleared(provider)) continue
       if (resolveProviderRoute(harnessId, provider, binding).kind === 'unavailable') continue
 
-      const available = provider.models.filter((model) => !model.missingUpstream)
-      const enabled = available.filter((model) => model.enabled)
-      const candidates = enabled.length > 0 ? enabled : available
+      const candidates = offeredProviderModels(provider)
       const list: Array<
         Pick<ProviderModel, 'id' | 'name' | 'reasoning' | 'reasoningLevels' | 'protocols'>
       > =
@@ -184,8 +185,10 @@ export function mergeProviderToolOptions(
     }
   }
 
+  const defaultSelection = effectiveDefaultSelection(config, providers)
   const defaultProvider = resolveDefaultProviderChoice(
     config,
+    defaultSelection,
     providersById,
     providerChoices,
     seenEncoded,
@@ -197,7 +200,7 @@ export function mergeProviderToolOptions(
       : null
   const defaultValue = excludeOfficial
     ? (defaultProvider ?? allChoices[0]!.value)
-    : config?.defaultSelection?.kind === 'provider' && defaultProvider
+    : defaultSelection?.kind === 'provider' && defaultProvider
       ? defaultProvider
       : (baseValue ?? defaultProvider ?? allChoices[0]!.value)
 

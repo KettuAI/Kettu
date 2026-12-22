@@ -22,6 +22,7 @@ import {
 } from '@shared/model-picker-fill'
 import {
   decodeProviderModelChoice,
+  effectiveDefaultSelection,
   encodeProviderModelChoice,
   isKettuManagedModelChoice,
   providerEffortOptionId,
@@ -30,10 +31,15 @@ import {
   type AgentProvidersConfig,
 } from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
-import type { ModelProvider } from '@shared/providers'
+import {
+  defaultProviderModelId,
+  offeredProviderModels,
+  type ModelProvider,
+} from '@shared/providers'
 import { booleanConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
+import { ChooseModelsRows } from '@renderer/components/providers/choose-models'
 import { SegmentedControl } from '@renderer/components/segmented-control'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -99,6 +105,7 @@ import {
   type OptionValues,
 } from '@renderer/stores/agent-options'
 import {
+  clearedBoundProvidersFor,
   usableBoundProvidersFor,
   useHostModelProviders,
   type UsableBoundProvider,
@@ -265,6 +272,8 @@ export function AgentMenu({
         officialDisabled: boolean
         usableBound: UsableBoundProvider[]
         hasBoundProvider: boolean
+        cleared: ModelProvider[]
+        defaultSelection: AgentProvidersConfig['defaultSelection']
         noModelSources: boolean
       }
     >()
@@ -282,6 +291,10 @@ export function AgentMenu({
         officialDisabled,
         usableBound,
         hasBoundProvider,
+        cleared: providerCapable
+          ? clearedBoundProvidersFor(status.harnessId, cfg, hostProviders)
+          : [],
+        defaultSelection: effectiveDefaultSelection(cfg, hostProviders),
         noModelSources: officialDisabled && !hasBoundProvider,
       })
     }
@@ -325,9 +338,7 @@ export function AgentMenu({
 
       const providerChoices: NonNullable<ConfigOption['choices']> = []
       for (const { provider, binding } of usableBound) {
-        const available = provider.models.filter((m) => !m.missingUpstream)
-        const enabled = available.filter((m) => m.enabled)
-        const candidates = enabled.length > 0 ? enabled : available
+        const candidates = offeredProviderModels(provider)
         const list =
           candidates.length > 0
             ? candidates
@@ -353,8 +364,14 @@ export function AgentMenu({
           : modelOptId !== 'model' && typeof own?.model === 'string'
             ? (own.model as string)
             : null
+      // A model picked here earlier goes with its provider's other models once all are unticked; a
+      // caller's own value and a running session's model stay.
+      const pickCleared =
+        rawOwnModel !== null &&
+        !(status.id === agentId && (values || liveOwn)) &&
+        info?.cleared.some((p) => p.id === decodeProviderModelChoice(rawOwnModel)?.providerId)
       const activeVal =
-        rawOwnModel ??
+        (pickCleared ? null : rawOwnModel) ??
         (liveOwn && status.id === agentId && typeof rawModelOpt?.value === 'string'
           ? rawModelOpt.value
           : null)
@@ -373,16 +390,14 @@ export function AgentMenu({
       }
 
       const defaultProviderValue = (() => {
-        const def = info?.config?.defaultSelection
+        const def = info?.defaultSelection
         if (def?.kind === 'provider') {
           const bound = usableBound.find((item) => item.provider.id === def.providerId)
           if (bound) {
             const preferredModel =
               def.model?.trim() ||
               bound.binding.mainModel?.trim() ||
-              bound.provider.models.find((m) => m.enabled && !m.missingUpstream)?.id ||
-              bound.provider.models.find((m) => !m.missingUpstream)?.id ||
-              ''
+              defaultProviderModelId(bound.provider)
             if (preferredModel) {
               const encoded = encodeProviderModelChoice(bound.provider.id, preferredModel)
               if (providerChoices.some((c) => c.value === encoded)) return encoded
@@ -461,9 +476,7 @@ export function AgentMenu({
           activeVal ??
           (officialDisabled
             ? (defaultProviderValue ?? '')
-            : !liveOwn &&
-                info?.config?.defaultSelection?.kind === 'provider' &&
-                defaultProviderValue
+            : !liveOwn && info?.defaultSelection?.kind === 'provider' && defaultProviderValue
               ? defaultProviderValue
               : opt.value)
         return {
@@ -978,6 +991,7 @@ export function AgentMenu({
                     config={shown ? (configs.get(shown) ?? null) : null}
                     officialDisabled={shownInfo?.officialDisabled === true}
                     hasBoundProvider={shownInfo?.hasBoundProvider === true}
+                    cleared={shownInfo?.cleared ?? []}
                     providerById={providerById}
                     agentSupportsEffort={Boolean(
                       shownStatus &&
@@ -1389,6 +1403,7 @@ function Pane({
   config,
   officialDisabled,
   hasBoundProvider,
+  cleared,
   providerById,
   agentSupportsEffort,
   loaded,
@@ -1412,6 +1427,8 @@ function Pane({
   config: ConfigOption[] | null
   officialDisabled: boolean
   hasBoundProvider: boolean
+  /** The bound providers whose models the user unticked. */
+  cleared: readonly ModelProvider[]
   providerById: ReadonlyMap<string, ModelProvider>
   /** Whether the agent supports adjustable effort on at least some models. */
   agentSupportsEffort: boolean
@@ -1529,7 +1546,11 @@ function Pane({
               {tc('agentPicker.noModelSourcesTitle', { agent: name })}
             </p>
             <p className="text-xs leading-relaxed text-muted-foreground">
-              {tc('agentPicker.noModelSourcesDesc')}
+              {tc(
+                cleared.length > 0
+                  ? 'agentPicker.noModelsTickedDesc'
+                  : 'agentPicker.noModelSourcesDesc',
+              )}
             </p>
           </div>
           {hostId === null && (
@@ -1668,6 +1689,7 @@ function Pane({
           </ComboboxList>
         </div>
       )}
+      {!searching && <ChooseModelsRows providers={cleared} hostId={hostId} onLeave={onLeave} />}
       {searching && groups.length === 0 && (
         <p className="px-2 py-5 text-center text-small text-muted-foreground">
           {t('newSession.agentMenu.noMatch')}

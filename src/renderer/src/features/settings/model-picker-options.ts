@@ -9,7 +9,7 @@ import {
   supportsModelProviders,
   type AgentProvidersConfig,
 } from '@shared/agent-providers'
-import type { ModelProvider } from '@shared/providers'
+import { offeredProviderModels, providerModelsCleared, type ModelProvider } from '@shared/providers'
 import {
   resolveModelDisambiguators,
   type ModelDisambiguationItem,
@@ -109,11 +109,9 @@ export function modelGroups(
     const byId = new Map(providerCtx.providers.map((p) => [p.id, p]))
     for (const binding of providerCtx.config.bindings) {
       const provider = byId.get(binding.providerId)
-      if (!provider) continue
+      if (!provider || providerModelsCleared(provider)) continue
       if (resolveProviderRoute(harnessId, provider, binding).kind === 'unavailable') continue
-      const available = provider.models.filter((m) => !m.missingUpstream)
-      const enabled = available.filter((m) => m.enabled)
-      const candidates = enabled.length > 0 ? enabled : available
+      const candidates = offeredProviderModels(provider)
       const list = (
         candidates.length > 0
           ? candidates

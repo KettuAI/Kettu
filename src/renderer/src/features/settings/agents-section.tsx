@@ -63,6 +63,7 @@ import {
 } from '@shared/agents'
 import { sortAgentsForSettingsList } from '@shared/agent-availability'
 import { summarizeAgentPlanLimits } from '@shared/plan-limits'
+import { providerModelsCleared } from '@shared/providers'
 import {
   AGENT_COLORS,
   AGENT_NAME_CHARS,
@@ -1543,7 +1544,9 @@ function AddAgentDialog({
                           const modelsSummary =
                             provider.models.length === 0
                               ? t('agents.modelProviders.noModelsHint')
-                              : t('agents.modelProviders.modelCount', { count: enabledCount })
+                              : providerModelsCleared(provider)
+                                ? t('agents.modelProviders.noneTicked')
+                                : t('agents.modelProviders.modelCount', { count: enabledCount })
                           const balance = provider.isLocal
                             ? null
                             : formatProviderBalance(
