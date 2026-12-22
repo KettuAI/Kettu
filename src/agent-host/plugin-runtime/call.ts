@@ -16,7 +16,7 @@ export interface PluginCallContext {
   /** Whether the installed plugin declares `syncBackend`. */
   syncBackend?: boolean
   /** Keeps what the call reached, for the plugin's page. */
-  record?(fact: PluginActivityFact): void
+  record?: (fact: PluginActivityFact) => void
 }
 
 export interface PluginApiCall {

@@ -1,6 +1,7 @@
 import { resolve } from 'node:path'
 import type { Plugin } from 'vite'
 import { defineConfig } from 'vitest/config'
+import { iconSet } from './tools/build/icon-set.ts'
 import { pageRuntime } from './tools/build/page-runtime.ts'
 import { sandboxShim } from './tools/build/sandbox-shim.ts'
 import { INTEGRATION_TESTS, ISOLATED_UNIT_TESTS } from './tools/testing/projects.mjs'
@@ -33,6 +34,7 @@ function hugeiconsStub(): Plugin {
 export default defineConfig({
   plugins: [
     hugeiconsStub(),
+    iconSet(resolve('.'), true),
     pageRuntime(resolve('src/shared/artifact-runtime/runtime.ts')),
     sandboxShim(resolve('src/renderer/src/web/sandbox-shim.ts')),
   ],

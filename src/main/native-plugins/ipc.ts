@@ -4,6 +4,7 @@
 
 import type { IpcInvokeChannel, IpcInvokeResult } from '@shared/ipc'
 import { isNativePluginId, type NativePluginId } from '@shared/native-plugins'
+import { isRecallId } from '../../agent-host/plugins/recall-match'
 import type { ClientNativePluginHost } from './host'
 
 /** IPC 层依赖的原生插件宿主能力子集。 */
@@ -46,13 +47,28 @@ export function nativePluginEnabledArg(value: unknown): boolean {
   return value
 }
 
+/** The id of the recall the user said yes to; null when they were not asked. */
+export function acceptedRecallArg(value: unknown): string | undefined {
+  if (value === null) return undefined
+  if (typeof value !== 'string' || !isRecallId(value)) {
+    throw new Error('acceptRecall must be the id of a recall, or null')
+  }
+  return value
+}
+
 /** 注册客户端原生插件的 9 个标准调用通道。 */
 export function registerNativePluginIpc(handle: SafeIpcHandle, host: NativePluginIpcHost): void {
   handle('native-plugins:list', 0, () => host.list())
-  handle('native-plugins:install', 1, (_, id) => host.install(nativePluginIdArg(id)))
+  handle('native-plugins:install', 2, (_, id, acceptRecall) =>
+    host.install(nativePluginIdArg(id), undefined, acceptedRecallArg(acceptRecall)),
+  )
   handle('native-plugins:uninstall', 1, (_, id) => host.uninstall(nativePluginIdArg(id)))
-  handle('native-plugins:set-enabled', 2, (_, id, enabled) =>
-    host.setEnabled(nativePluginIdArg(id), nativePluginEnabledArg(enabled)),
+  handle('native-plugins:set-enabled', 3, (_, id, enabled, acceptRecall) =>
+    host.setEnabled(
+      nativePluginIdArg(id),
+      nativePluginEnabledArg(enabled),
+      acceptedRecallArg(acceptRecall),
+    ),
   )
   handle('native-plugins:restart', 1, (_, id) => host.restart(nativePluginIdArg(id)))
   handle('native-plugins:check-updates', 1, (_, id) =>

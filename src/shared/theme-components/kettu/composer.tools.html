@@ -1,0 +1,16 @@
+<button class="add" k-action="add"><k-icon name="PlusSign" size="16" /></button>
+<button
+  class="mode"
+  k-if="permission"
+  k-action="permission"
+  title="{permission.name}"
+  data-full="{permission.full}"
+>
+  <k-part name="permission" />
+  <span k-fold="2">{permission.name}</span>
+</button>
+<k-part name="options" />
+<k-space />
+<k-part name="more" />
+<k-part name="model" class="model" />
+<k-part name="send" />

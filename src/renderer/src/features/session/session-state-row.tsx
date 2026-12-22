@@ -1,8 +1,7 @@
-import { AlertCircleIcon, Cancel01Icon } from '@hugeicons/core-free-icons'
+import { AlertCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import type { MissingProgram } from '@renderer/features/agents/harness-problem'
 import {
   fixAction,
@@ -12,7 +11,7 @@ import {
 import { openInstall, type MissingCopy } from '@renderer/features/settings/harness-install'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { openReport } from '@renderer/stores/report'
-import { StateDetailText, StateRow, TrayButton } from './tray-state'
+import { StateDetailText, StateRow, type StateAction } from './tray-state'
 import { useStartAccessFix } from './use-start-access-fix'
 
 const ALERT = <Glyph icon={AlertCircleIcon} size={15} />
@@ -49,25 +48,55 @@ export function FailedRow({
   const whole = detail ? `${message}\n\n${detail}` : message
   const accessFix = useStartAccessFix(whole, report.hostId)
   const note = accessFix?.note ?? message
-  const fix = accessFix ? (
-    <TrayButton variant="ink" onClick={accessFix.run}>
-      {accessFix.label}
-    </TrayButton>
-  ) : missingCopy ? (
-    <TrayButton
-      variant="ink"
-      disabled={missingCopy.installing}
-      onClick={() => void openInstall(missingCopy.harness)}
-    >
-      {t(missingCopy.installing ? 'failed.installing' : 'failed.install')}
-    </TrayButton>
-  ) : harness ? (
-    <TrayButton variant="ink" onClick={() => openHarnessPage(harness.status, harness.hostId)}>
-      {t('settings:agents.openHarness', { harness: harness.status.harnessName })}
-    </TrayButton>
-  ) : null
+  const found = accessFix
+    ? { label: accessFix.label, onPress: accessFix.run }
+    : missingCopy
+      ? {
+          label: t(missingCopy.installing ? 'failed.installing' : 'failed.install'),
+          disabled: missingCopy.installing,
+          onPress: () => void openInstall(missingCopy.harness),
+        }
+      : harness
+        ? {
+            label: t('settings:agents.openHarness', { harness: harness.status.harnessName }),
+            onPress: () => openHarnessPage(harness.status, harness.hostId),
+          }
+        : null
+  const actions: StateAction[] = [
+    {
+      id: 'report',
+      label: t('failed.reportProblem'),
+      variant: 'ghost',
+      onPress: () =>
+        void openReport({
+          hostId: report.hostId,
+          origin: 'error',
+          context: { sessionId: report.sessionId, agentId: report.agentId, error: whole },
+        }),
+    },
+  ]
+  if (onStartOver) {
+    actions.unshift({
+      id: 'start-over',
+      label: t('failed.startOver'),
+      variant: 'quiet',
+      tip: t('failed.startOverHint'),
+      onPress: onStartOver,
+    })
+  }
+  if (onRetry) {
+    actions.unshift({
+      id: 'retry',
+      label: t('common:actions.retry'),
+      variant: found ? 'quiet' : 'ink',
+      main: !found,
+      onPress: onRetry,
+    })
+  }
+  if (found) actions.unshift({ id: 'fix', variant: 'ink', main: true, ...found })
   return (
     <StateRow
+      kind="failed"
       tone="danger"
       data-state="failed"
       mark={ALERT}
@@ -75,36 +104,7 @@ export function FailedRow({
       note={note}
       error={error}
       hint={`${title} · ${error ?? note}`}
-      actions={
-        <>
-          {fix}
-          {onRetry && (
-            <TrayButton variant={fix ? 'quiet' : 'ink'} onClick={onRetry}>
-              {t('common:actions.retry')}
-            </TrayButton>
-          )}
-          {onStartOver && (
-            <Tooltip>
-              <TooltipTrigger render={<TrayButton variant="quiet" onClick={onStartOver} />}>
-                {t('failed.startOver')}
-              </TooltipTrigger>
-              <TooltipContent>{t('failed.startOverHint')}</TooltipContent>
-            </Tooltip>
-          )}
-          <TrayButton
-            variant="ghost"
-            onClick={() =>
-              void openReport({
-                hostId: report.hostId,
-                origin: 'error',
-                context: { sessionId: report.sessionId, agentId: report.agentId, error: whole },
-              })
-            }
-          >
-            {t('failed.reportProblem')}
-          </TrayButton>
-        </>
-      }
+      actions={actions}
       details={
         <StateDetailText>{accessFix ? `${accessFix.note}\n\n${whole}` : whole}</StateDetailText>
       }
@@ -136,8 +136,34 @@ export function ProgramGoneRow({
   const found = missing.found && t('problem.foundOnPath', { path: missing.found })
   const useFound = foundBinaryAction(status, hostId)
   const choose = fixAction(status, 'choose', hostId)
+  const actions: StateAction[] = [
+    {
+      id: 'choose',
+      label: choose.label,
+      variant: useFound ? 'quiet' : 'ink',
+      main: !useFound,
+      onPress: () => choose.run?.(),
+    },
+  ]
+  if (useFound) {
+    actions.unshift({
+      id: 'use-found',
+      label: useFound.label,
+      variant: 'ink',
+      main: true,
+      onPress: () => useFound.run?.(),
+    })
+  } else if (onRetry) {
+    actions.unshift({
+      id: 'retry',
+      label: t('common:actions.retry'),
+      variant: 'ghost',
+      onPress: onRetry,
+    })
+  }
   return (
     <StateRow
+      kind="program-gone"
       tone="danger"
       data-state="program-gone"
       mark={ALERT}
@@ -145,24 +171,7 @@ export function ProgramGoneRow({
       note={found ?? missing.path}
       error={error}
       hint={[lost, found].filter(Boolean).join('\n')}
-      actions={
-        <>
-          {useFound ? (
-            <TrayButton variant="ink" onClick={() => useFound.run?.()}>
-              {useFound.label}
-            </TrayButton>
-          ) : (
-            onRetry && (
-              <TrayButton variant="ghost" onClick={onRetry}>
-                {t('common:actions.retry')}
-              </TrayButton>
-            )
-          )}
-          <TrayButton variant={useFound ? 'quiet' : 'ink'} onClick={() => choose.run?.()}>
-            {choose.label}
-          </TrayButton>
-        </>
-      }
+      actions={actions}
       details={<StateDetailText>{[lost, found].filter(Boolean).join('\n\n')}</StateDetailText>}
     />
   )
@@ -189,6 +198,7 @@ export function AccountMovedRow({
   const title = t('view.accountMoved', { agent })
   return (
     <StateRow
+      kind="account-moved"
       tone="amber"
       data-state="account-moved"
       mark={ALERT}
@@ -196,18 +206,25 @@ export function AccountMovedRow({
       note={message}
       error={error}
       hint={`${title} · ${error ?? message}`}
-      actions={
-        <>
-          {onRetry && (
-            <TrayButton variant="ghost" onClick={onRetry}>
-              {t('common:actions.retry')}
-            </TrayButton>
-          )}
-          <TrayButton variant="amber" onClick={onOpen}>
-            {t('view.openHarness', { name: to })}
-          </TrayButton>
-        </>
-      }
+      actions={[
+        ...(onRetry
+          ? [
+              {
+                id: 'retry',
+                label: t('common:actions.retry'),
+                variant: 'ghost' as const,
+                onPress: onRetry,
+              },
+            ]
+          : []),
+        {
+          id: 'open',
+          label: t('view.openHarness', { name: to }),
+          variant: 'amber',
+          main: true,
+          onPress: onOpen,
+        },
+      ]}
     />
   )
 }
@@ -234,6 +251,7 @@ export function SignInRow({
   const expired = credentialExpired && !providerManaged
   return (
     <StateRow
+      kind="sign-in"
       tone="amber"
       data-state="sign-in"
       mark={ALERT}
@@ -247,18 +265,27 @@ export function SignInRow({
       )}
       note={t(expired ? 'stateRow.credentialsExpiredNote' : 'stateRow.signInNote')}
       error={error}
-      actions={
-        <>
-          {onRetry && (
-            <TrayButton variant="ghost" onClick={onRetry}>
-              {t('common:actions.retry')}
-            </TrayButton>
-          )}
-          <TrayButton variant="amber" onClick={onSignIn}>
-            {t(providerManaged ? 'view.addProvider' : expired ? 'view.reSignIn' : 'view.signIn')}
-          </TrayButton>
-        </>
-      }
+      actions={[
+        ...(onRetry
+          ? [
+              {
+                id: 'retry',
+                label: t('common:actions.retry'),
+                variant: 'ghost' as const,
+                onPress: onRetry,
+              },
+            ]
+          : []),
+        {
+          id: 'sign-in',
+          label: t(
+            providerManaged ? 'view.addProvider' : expired ? 'view.reSignIn' : 'view.signIn',
+          ),
+          variant: 'amber',
+          main: true,
+          onPress: onSignIn,
+        },
+      ]}
     />
   )
 }
@@ -276,16 +303,21 @@ export function AgentGoneRow({
   const { t } = useTranslation('session')
   return (
     <StateRow
+      kind={removed ? 'agent-removed' : 'agent-off'}
       tone="amber"
       data-state={removed ? 'agent-removed' : 'agent-off'}
       mark={ALERT}
       title={t(removed ? 'view.agentRemoved' : 'view.agentTurnedOff', { agent })}
       note={t(removed ? 'stateRow.removedNote' : 'stateRow.offNote')}
-      actions={
-        <TrayButton variant="amber" onClick={onOpen}>
-          {t(removed ? 'view.openAgents' : 'view.openAgent')}
-        </TrayButton>
-      }
+      actions={[
+        {
+          id: 'open',
+          label: t(removed ? 'view.openAgents' : 'view.openAgent'),
+          variant: 'amber',
+          main: true,
+          onPress: onOpen,
+        },
+      ]}
     />
   )
 }
@@ -295,22 +327,14 @@ export function ActionErrorRow({ error, onDismiss }: { error: string; onDismiss:
   const { t } = useTranslation(['session', 'common'])
   return (
     <StateRow
+      kind="action-error"
       tone="danger"
       data-state="action-error"
       mark={ALERT}
       title={t('stateRow.actionFailed')}
       error={error}
       hint={error}
-      actions={
-        <button
-          type="button"
-          className="ks-ibtn"
-          aria-label={t('common:actions.dismiss')}
-          onClick={onDismiss}
-        >
-          <Glyph icon={Cancel01Icon} size={14} />
-        </button>
-      }
+      close={{ label: t('common:actions.dismiss'), onPress: onDismiss, size: 14 }}
     />
   )
 }

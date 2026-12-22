@@ -1,18 +1,7 @@
 // Pure formatting and row-action helpers for Model Provider model lists.
 // Shared across desktop/web UI and tests without DOM or Node dependencies.
 
-import type { ModelPrice, ProviderModel } from './providers'
-
-export interface ModelRowAction {
-  /** Whether the model row exposes an edit trigger opening the metadata/pricing dialog. */
-  readonly showEditAction: boolean
-  /** Guides users to fill unknown context length, or offers a general edit entry otherwise. */
-  readonly editKind: 'fill-context' | 'edit'
-  /** Compact context window badge (e.g. `256K`, `1M`), or null when unknown. */
-  readonly contextLabel: string | null
-  /** Compact inline input/output price label (e.g. `$2.5 / $10`, `¥1 / ¥4`), or null when unpriced. */
-  readonly priceLabel: string | null
-}
+import type { ModelPrice } from './providers'
 
 /** Returns a compact currency symbol for common codes, or the uppercase ISO code otherwise. */
 export function currencySymbolPrefix(currency: string | null | undefined): string {
@@ -72,25 +61,6 @@ export function formatContextWindowCompact(tokens: number | null | undefined): s
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
   if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}K`
   return String(Math.round(tokens))
-}
-
-/**
- * Resolves the display badges and edit action for any provider model row.
- * Every model exposes an edit action when `editable` is true, regardless of whether its
- * context length is already known, so pricing and metadata can always be configured.
- */
-export function resolveModelRowAction(
-  model: Pick<ProviderModel, 'contextWindow' | 'price'>,
-  editable: boolean,
-): ModelRowAction {
-  const contextLabel = formatContextWindowCompact(model.contextWindow)
-  const priceLabel = formatInlineModelPrice(model.price)
-  return {
-    showEditAction: editable,
-    editKind: contextLabel === null ? 'fill-context' : 'edit',
-    contextLabel,
-    priceLabel,
-  }
 }
 
 export interface FloatingTooltipRect {
@@ -175,23 +145,6 @@ export function resolveFloatingTooltipPosition(
   const top = Math.min(Math.max(topPad, rawTop), maxTop)
 
   return { top, left, placement }
-}
-
-/**
- * Resolves the currently visible model chip matching `hoveredModelId`.
- * Returns null immediately when the model leaves the visible list (such as after unchecking on
- * the Selected tab, filtering, or collapsing its vendor), and always reflects the latest model
- * state when it remains visible.
- */
-export function resolveVisibleHoveredModel<T extends { readonly model: Pick<ProviderModel, 'id'> }>(
-  hoveredModelId: string | null,
-  visibleItems: readonly T[],
-): T | null {
-  if (!hoveredModelId) return null
-  for (const item of visibleItems) {
-    if (item.model.id === hoveredModelId) return item
-  }
-  return null
 }
 
 export interface ModelDisambiguationItem {

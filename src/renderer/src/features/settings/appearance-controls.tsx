@@ -68,6 +68,21 @@ export function BackgroundMotion({ label }: { label: string }) {
   )
 }
 
+export function TrustInKettuLook({ label }: { label: string }) {
+  const checked = useSettings().appearance.trustInKettuLook
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ appearance: { trustInKettuLook: v } })}
+      />
+    </>
+  )
+}
+
 export function AlwaysOnTop({ label }: { label: string }) {
   const checked = useSettings().appearance.alwaysOnTop
   const [apply, error] = useApply()

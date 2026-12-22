@@ -2,7 +2,7 @@
 "use client";
 
 import { createPortal } from "react-dom";
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type DragEvent as ReactDragEvent, type PointerEvent as ReactPointerEvent, type ReactElement, type ReactNode, type RefObject } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type DragEvent as ReactDragEvent, type PointerEvent as ReactPointerEvent, type ReactElement, type ReactNode, type RefObject } from "react";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
   ArrowDown01Icon,
@@ -77,6 +77,7 @@ import { armStopGuard } from "@renderer/features/session/composer/stop-guard";
 import { attachGlideFill, supportsFineHover } from "@renderer/lib/glide-fill";
 import { useProtectedContainer, useProtectedHostMode } from "@renderer/components/ui/protected-surface-context";
 import { useHostModalLayerId } from "@renderer/components/ui/top-layer-context";
+import { EmptyNote } from "@renderer/components/ui/empty";
 import { activateTopLayer, deactivateTopLayer, nextTopLayerId } from "@renderer/lib/top-layer";
 
 /*
@@ -233,6 +234,8 @@ export type AppShellProps = {
     mark?: ReactNode;
     /** Subtle row highlight (e.g. while a browser sign-in is in progress) */
     highlighted?: boolean;
+    /** Draws the row in the app's own way; it keeps what a press on `row` does */
+    draw?: (row: ReactElement<ComponentProps<"button">>, state: { picture: ReactNode; open: boolean }) => ReactNode;
   };
   /** "mac": the window's traffic lights in the top left corner, the sidebar toggle, Back and Forward right after them, all
    * staying put whether the sidebar shows or not; the sidebar's head only leaves them room */
@@ -630,36 +633,42 @@ export function AppShell({
   const email = user.email ?? `${(words[0] ?? "you").toLowerCase().replace(/[^a-z0-9]/g, "") || "you"}@${workspace.toLowerCase().replace(/[^a-z0-9]/g, "") || "example"}.com`;
   const [language, setLanguage] = useState("English");
   const [appearance, setAppearance] = useState("System");
-  const userTrigger = ({ open, toggle }: { open: boolean; toggle: () => void }) => (
-    <button type="button" className="ui-as-user" data-hl={user.highlighted ? "" : undefined} aria-haspopup="menu" aria-expanded={open} title={rail ? userName || labels?.account || "Account" : undefined} onClick={toggle}>
-      {user.mark ?? (showAvatar ? (
+  const userTrigger = ({ open, toggle }: { open: boolean; toggle: () => void }) => {
+    const picture =
+      user.mark ??
+      (showAvatar ? (
         <img src={user.avatar} alt="" width={21} height={21} onError={() => setAvatarFailed(user.avatar ?? null)} />
       ) : (
         <span className="ui-as-user__initials">{initials || <Icon icon={UserIcon} size={12} />}</span>
-      ))}
-      {user.meta ? (
-        <span className="ui-as-user__text">
+      ));
+    const row = (
+      <button type="button" className="ui-as-user" data-hl={user.highlighted ? "" : undefined} aria-haspopup="menu" aria-expanded={open} title={rail ? userName || labels?.account || "Account" : undefined} onClick={toggle}>
+        {picture}
+        {user.meta ? (
+          <span className="ui-as-user__text">
+            <span className="ui-as-user__name" title={userName || undefined}>
+              {userName || labels?.account || "Account"}
+            </span>
+            {user.metaIcon || user.metaEnd ? (
+              <small className="ui-as-user__meta" title={user.metaTitle ?? user.meta}>
+                {user.metaIcon}
+                <span className="ui-as-user__meta-label">{user.meta}</span>
+                {user.metaEnd}
+              </small>
+            ) : (
+              <small title={user.metaTitle ?? user.meta}>{user.meta}</small>
+            )}
+          </span>
+        ) : (
           <span className="ui-as-user__name" title={userName || undefined}>
             {userName || labels?.account || "Account"}
           </span>
-          {user.metaIcon || user.metaEnd ? (
-            <small className="ui-as-user__meta" title={user.metaTitle ?? user.meta}>
-              {user.metaIcon}
-              <span className="ui-as-user__meta-label">{user.meta}</span>
-              {user.metaEnd}
-            </small>
-          ) : (
-            <small title={user.metaTitle ?? user.meta}>{user.meta}</small>
-          )}
-        </span>
-      ) : (
-        <span className="ui-as-user__name" title={userName || undefined}>
-          {userName || labels?.account || "Account"}
-        </span>
-      )}
-      {!userAction && <Icon icon={ArrowDown01Icon} size={13} />}
-    </button>
-  );
+        )}
+        {!userAction && <Icon icon={ArrowDown01Icon} size={13} />}
+      </button>
+    );
+    return user.draw ? user.draw(row, { picture, open }) : row;
+  };
 
   // The workspace switcher – in the sidebar's head, or with a header in the sidebar's part of it.
   // A settings sidebar shows a way back instead
@@ -2161,14 +2170,9 @@ export function SectionHead({ title, count, left, right }: { title: string; coun
 /** `bare`: without the dashed frame – the page's only content, e.g. inside .ui-as-center */
 export function EmptyState({ title, text, action, tall, bare }: { title: string; text: string; action?: ReactNode; tall?: boolean; bare?: boolean }) {
   return (
-    <div className="ui-as-empty" data-tall={tall || undefined} data-bare={bare || undefined}>
-      <span className="ui-as-empty__icon">
-        <Icon icon={File02Icon} size={18} />
-      </span>
-      <b className="ui-as-empty__title">{title}</b>
-      <p className="ui-as-empty__text">{text}</p>
+    <EmptyNote icon={<Icon icon={File02Icon} size={18} />} title={title} text={text} tall={tall} bare={bare}>
       {action}
-    </div>
+    </EmptyNote>
   );
 }
 

@@ -20,7 +20,9 @@ import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { css as modelsCss } from '@renderer/components/affect/settings-models'
 import { css as prefsCss } from '@renderer/components/affect/settings-preferences'
+import { EmptyNote } from '@renderer/components/ui/empty'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
+import { useThemeComponent, useThemeLayout } from '@renderer/features/theme-components/hooks'
 import { useHasEnglish } from '@renderer/lib/i18n'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
 import { formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
@@ -38,6 +40,7 @@ import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { sortAgentsForSettingsList } from '@shared/agent-availability'
 import { FLEET_UPDATE_ROW } from '@shared/fleet-harness-updates'
+import { arrange } from '@shared/theme-components/layout'
 import { queryWords } from '@shared/word-match'
 import {
   closeSettings,
@@ -65,6 +68,7 @@ import { GroupLabel, Notice, PageHeader, RowFrame, RowGroup, RowText, SectionBod
 import { SettingsDialogFrame } from './settings-dialog'
 import { attachCardGlide, useSettingsNavGlide } from './settings-glide'
 import { SETTINGS_CORE_STYLES } from './settings-styles'
+import { ThemedNav } from './themed-nav'
 import { webClusters } from './web-sections'
 import { useClientParts, useSettingsSections, type ClientParts } from './pages'
 
@@ -185,6 +189,22 @@ function SettingsLayout({
         : clusters
     return { sections: flat, groups: grouped }
   }, [all, scope.hostId])
+  const themedNav = useThemeComponent('settings.nav')
+  const navLayout = useThemeLayout('settings.nav')
+  const arranged = useMemo(
+    () =>
+      groups.map((group) =>
+        // Whatever a theme hides, the way to change the theme stays.
+        arrange(
+          group,
+          (section) => section.id,
+          navLayout?.hide
+            ? { ...navLayout, hide: navLayout.hide.filter((id) => id !== 'appearance') }
+            : navLayout,
+        ),
+      ),
+    [groups, navLayout],
+  )
   const picker = !isWeb
   const [query, setQuery] = useState('')
   const needle = query.trim()
@@ -218,7 +238,7 @@ function SettingsLayout({
   const scroller = useRef<HTMLDivElement>(null)
   const navList = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
-  useSettingsNavGlide(navList, !phone)
+  useSettingsNavGlide(navList, !phone && !themedNav)
   const [jump, setJump] = useState<string | null>(null)
   const [flash, setFlash] = useState<string | null>(null)
   const lastItem = useRef(item)
@@ -436,53 +456,84 @@ function SettingsLayout({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
+  const navProps = {
+    'aria-label': t('page.sections'),
+    'data-kettu-region': 'settings-nav',
+    'data-phone-view': phoneView,
+  }
+  const ownNav = (
+    <nav {...navProps} className="kettu-settings__nav">
+      <div className="kettu-settings__head">
+        <h2 id={titleId} className="kettu-settings__title">
+          {t('page.title')}
+        </h2>
+        {phone && (
+          <button
+            type="button"
+            className="ui-as-icon-btn"
+            aria-label={t('page.close')}
+            onClick={closeSettings}
+          >
+            <Icon icon={Cancel01Icon} size={18} />
+          </button>
+        )}
+      </div>
+      <SettingsSearch value={query} onChange={setQuery} inputRef={search} />
+      <div ref={navList} className="kettu-settings__list">
+        <div className="kettu-settings__groups">
+          {arranged.map((group, i) => (
+            <div key={i} className="kettu-settings__group">
+              {picker && i === 1 && <HostPicker hostId={scope.hostId} />}
+              {group.map((section) => {
+                const count = hits.find((h) => h.id === section.id)?.rows.length ?? 0
+                return (
+                  <NavRow
+                    key={section.id}
+                    section={section}
+                    selected={!searching && section.id === page.id}
+                    dim={searching && count === 0}
+                    count={searching && count > 0 ? count : null}
+                    onChoose={() => choose(section.id)}
+                  />
+                )
+              })}
+            </div>
+          ))}
+        </div>
+      </div>
+    </nav>
+  )
   return (
     <>
-      <nav
-        aria-label={t('page.sections')}
-        data-kettu-region="settings-nav"
-        data-phone-view={phoneView}
-        className="kettu-settings__nav"
-      >
-        <div className="kettu-settings__head">
-          <h2 id={titleId} className="kettu-settings__title">
-            {t('page.title')}
-          </h2>
-          {phone && (
-            <button
-              type="button"
-              className="ui-as-icon-btn"
-              aria-label={t('page.close')}
-              onClick={closeSettings}
-            >
-              <Icon icon={Cancel01Icon} size={18} />
-            </button>
-          )}
-        </div>
-        <SettingsSearch value={query} onChange={setQuery} inputRef={search} />
-        <div ref={navList} className="kettu-settings__list">
-          <div className="kettu-settings__groups">
-            {groups.map((group, i) => (
-              <div key={i} className="kettu-settings__group">
-                {picker && i === 1 && <HostPicker hostId={scope.hostId} />}
-                {group.map((section) => {
-                  const count = hits.find((h) => h.id === section.id)?.rows.length ?? 0
-                  return (
-                    <NavRow
-                      key={section.id}
-                      section={section}
-                      selected={!searching && section.id === page.id}
-                      dim={searching && count === 0}
-                      count={searching && count > 0 ? count : null}
-                      onChoose={() => choose(section.id)}
-                    />
-                  )
-                })}
-              </div>
-            ))}
-          </div>
-        </div>
-      </nav>
+      {themedNav ? (
+        <ThemedNav
+          of={themedNav}
+          // A phone shows one of the two at a time, and which one is not the theme's to say.
+          nav={
+            <nav
+              {...navProps}
+              data-phone-view={phone ? phoneView : undefined}
+              style={phone && phoneView === 'page' ? { display: 'none' } : undefined}
+            />
+          }
+          listRef={navList}
+          groups={arranged}
+          current={searching ? null : page.id}
+          counts={searching ? new Map(hits.map((hit) => [hit.id, hit.rows.length])) : null}
+          phone={phone}
+          title={
+            <h2 id={titleId} className="k-inherit">
+              {t('page.title')}
+            </h2>
+          }
+          search={<SettingsSearch value={query} onChange={setQuery} inputRef={search} />}
+          scope={picker && <HostPicker hostId={scope.hostId} />}
+          onChoose={choose}
+          fallback={ownNav}
+        />
+      ) : (
+        ownNav
+      )}
       <div
         ref={scroller}
         data-kettu-region="settings-body"
@@ -738,13 +789,11 @@ function SearchResults({
         {count > 0 && t('page.resultsLine', { query, count })}
       </PageHeader>
       {count === 0 ? (
-        <div className="ui-as-empty">
-          <span className="ui-as-empty__icon">
-            <Icon icon={Search01Icon} size={18} />
-          </span>
-          <b className="ui-as-empty__title">{t('page.noMatch', { query })}</b>
-          <p className="ui-as-empty__text">{t('page.noMatchHint')}</p>
-        </div>
+        <EmptyNote
+          icon={<Icon icon={Search01Icon} size={18} />}
+          title={t('page.noMatch', { query })}
+          text={t('page.noMatchHint')}
+        />
       ) : (
         <div className="k-groups">
           {hits.map(

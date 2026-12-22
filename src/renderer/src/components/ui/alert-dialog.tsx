@@ -5,15 +5,20 @@ import { AlertDialog as AlertDialogPrimitive } from '@base-ui/react/alert-dialog
 import { cn } from 'cn'
 
 import { Button } from '@renderer/components/ui/button'
+import { useDialogFrame } from '@renderer/components/ui/dialog-frame-context'
+import { DialogPiece, ThemedDialog } from '@renderer/components/ui/themed-dialog'
+import { useThemedSurface } from '@renderer/components/ui/themed-surface'
 import {
   ProtectedDialogContext,
   ProtectedHostModeContext,
   ProtectedPortalContext,
+  TrustSurface,
   useProtectedContainer,
   useProtectedDialogState,
   useProtectedOverlayContainer,
   type ProtectedDialogProps,
 } from '@renderer/components/ui/protected-surface'
+import { useIsolatesTrust } from '@renderer/components/ui/protected-surface-context'
 import { HostModalLayerContext, useHostModalContainer } from '@renderer/components/ui/top-layer'
 import type { ProtectedSurfaceKind } from '@renderer/lib/protected-surface-core'
 import { useOverlayControl } from '@renderer/stores/back-layers'
@@ -66,9 +71,11 @@ function AlertDialogPortal({
 }) {
   const dialogState = useProtectedDialogState()
   const outerProtected = useProtectedContainer()
-  const isolate = Boolean(isProtected ?? dialogState?.protected) && container === undefined
-  const hostTopLayer = !isolate && outerProtected === null && container === undefined
   const resolvedSurface = surface ?? dialogState?.surface ?? 'confirm'
+  const asksForTrust = Boolean(isProtected ?? dialogState?.protected)
+  const isolate = useIsolatesTrust(resolvedSurface) && asksForTrust && container === undefined
+  const trust = asksForTrust && !isolate ? resolvedSurface : null
+  const hostTopLayer = !isolate && outerProtected === null && container === undefined
   const overlay = useProtectedOverlayContainer(
     isolate,
     dialogState?.open ?? true,
@@ -104,7 +111,9 @@ function AlertDialogPortal({
         {...props}
       >
         {hostModal.portalProbe}
-        <HostModalLayerContext value={hostModal.layerId}>{children}</HostModalLayerContext>
+        <HostModalLayerContext value={hostModal.layerId}>
+          <TrustSurface of={trust}>{children}</TrustSurface>
+        </HostModalLayerContext>
       </AlertDialogPrimitive.Portal>
     )
   }
@@ -114,7 +123,7 @@ function AlertDialogPortal({
       container={container ?? outerProtected ?? undefined}
       {...props}
     >
-      {children}
+      <TrustSurface of={trust}>{children}</TrustSurface>
     </AlertDialogPrimitive.Portal>
   )
 }
@@ -160,7 +169,17 @@ function mergeRefs<T>(...refs: Array<React.Ref<T> | undefined>): React.RefCallba
   }
 }
 
-function AlertDialogContent({
+function AlertDialogContent(props: AlertDialogPrimitive.Popup.Props & { size?: AlertDialogSize }) {
+  return (
+    <AlertDialogPortal>
+      <AlertDialogOverlay />
+      <AlertDialogPopup {...props} />
+    </AlertDialogPortal>
+  )
+}
+
+/** The popup itself, inside the portal, where it is known whether a theme may draw it. */
+function AlertDialogPopup({
   className,
   size = 'confirm',
   initialFocus,
@@ -189,32 +208,58 @@ function AlertDialogContent({
     }
     return true
   }, [])
+  const themed = useThemedSurface('dialog.frame')
+  const own = (
+    <AlertDialogPrimitive.Popup
+      ref={mergeRefs(popupRef, ref)}
+      data-slot="alert-dialog-content"
+      data-kettu-slot="dialog"
+      data-overlay-layer=""
+      data-size={size}
+      initialFocus={initialFocus ?? defaultInitialFocus}
+      className={cn(
+        'group/alert-dialog-content fixed top-1/2 left-1/2 z-50 grid max-h-(--dialog-room) -translate-x-1/2 -translate-y-1/2 grid-cols-1 gap-3.5 overflow-x-hidden overflow-y-auto rounded-dialog bg-app px-6 py-5 text-left text-ui text-(--shell-text) shadow-(--shell-dialog-shadow) duration-(--duration-fast) ease-standard outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+        ALERT_DIALOG_WIDTH[size],
+        className,
+      )}
+      {...props}
+    />
+  )
+  if (!themed) return own
   return (
-    <AlertDialogPortal>
-      <AlertDialogOverlay />
-      <AlertDialogPrimitive.Popup
-        ref={mergeRefs(popupRef, ref)}
-        data-slot="alert-dialog-content"
-        data-kettu-slot="dialog"
-        data-overlay-layer=""
-        data-size={size}
-        initialFocus={initialFocus ?? defaultInitialFocus}
-        className={cn(
-          'group/alert-dialog-content fixed top-1/2 left-1/2 z-50 grid max-h-(--dialog-room) -translate-x-1/2 -translate-y-1/2 grid-cols-1 gap-3.5 overflow-x-hidden overflow-y-auto rounded-dialog bg-app px-6 py-5 text-left text-ui text-(--shell-text) shadow-(--shell-dialog-shadow) duration-(--duration-fast) ease-standard outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
-          ALERT_DIALOG_WIDTH[size],
-          className,
-        )}
-        {...props}
-      />
-    </AlertDialogPortal>
+    <ThemedDialog
+      of={themed}
+      kind="alert"
+      size={size === 'default' || size === 'sm' ? 'confirm' : size}
+      width={ALERT_DIALOG_WIDTH[size]}
+      popup={
+        <AlertDialogPrimitive.Popup
+          ref={mergeRefs(popupRef, ref)}
+          data-slot="alert-dialog-content"
+          data-kettu-slot="dialog"
+          data-overlay-layer=""
+          initialFocus={initialFocus ?? defaultInitialFocus}
+          {...props}
+        />
+      }
+      className={typeof className === 'string' ? className : undefined}
+      fallback={own}
+    >
+      {props.children}
+    </ThemedDialog>
   )
 }
 
 function AlertDialogHeader({ className, ...props }: React.ComponentProps<'div'>) {
+  const framed = useDialogFrame() !== null
   return (
     <div
       data-slot="alert-dialog-header"
-      className={cn('grid min-w-0 shrink-0 grid-cols-1 gap-1.5 text-left', className)}
+      className={cn(
+        'grid min-w-0 shrink-0 grid-cols-1 gap-1.5 text-left',
+        framed && 'empty:hidden',
+        className,
+      )}
       {...props}
     />
   )
@@ -222,14 +267,21 @@ function AlertDialogHeader({ className, ...props }: React.ComponentProps<'div'>)
 
 function AlertDialogFooter({ className, ...props }: React.ComponentProps<'div'>) {
   return (
-    <div
-      data-slot="alert-dialog-footer"
-      className={cn(
-        'flex min-w-0 shrink-0 flex-col-reverse gap-2 pt-0.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end',
-        className,
+    <DialogPiece name="footer">
+      {(moved) => (
+        <div
+          data-slot="alert-dialog-footer"
+          className={cn(
+            moved
+              ? className && 'flex w-full flex-wrap items-center justify-end gap-2'
+              : 'flex min-w-0 shrink-0 flex-col-reverse gap-2 pt-0.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end',
+            moved && !className && 'contents',
+            className,
+          )}
+          {...props}
+        />
       )}
-      {...props}
-    />
+    </DialogPiece>
   )
 }
 
@@ -251,14 +303,20 @@ function AlertDialogTitle({
   ...props
 }: React.ComponentProps<typeof AlertDialogPrimitive.Title>) {
   return (
-    <AlertDialogPrimitive.Title
-      data-slot="alert-dialog-title"
-      className={cn(
-        'min-w-0 max-w-full text-[calc(16px*var(--type-scale-heading)*var(--ui-scale))] leading-6 font-medium tracking-[-0.1px] wrap-anywhere text-(--shell-strong)',
-        className,
+    <DialogPiece name="title">
+      {(moved) => (
+        <AlertDialogPrimitive.Title
+          data-slot="alert-dialog-title"
+          className={cn(
+            moved
+              ? 'm-0 min-w-0 max-w-full wrap-anywhere'
+              : 'min-w-0 max-w-full text-[calc(16px*var(--type-scale-heading)*var(--ui-scale))] leading-6 font-medium tracking-[-0.1px] wrap-anywhere text-(--shell-strong)',
+            className,
+          )}
+          {...props}
+        />
       )}
-      {...props}
-    />
+    </DialogPiece>
   )
 }
 
@@ -267,14 +325,20 @@ function AlertDialogDescription({
   ...props
 }: React.ComponentProps<typeof AlertDialogPrimitive.Description>) {
   return (
-    <AlertDialogPrimitive.Description
-      data-slot="alert-dialog-description"
-      className={cn(
-        'min-w-0 max-w-full text-ui leading-5 text-pretty wrap-anywhere text-(--shell-text) *:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground',
-        className,
+    <DialogPiece name="description">
+      {(moved) => (
+        <AlertDialogPrimitive.Description
+          data-slot="alert-dialog-description"
+          className={cn(
+            moved
+              ? 'm-0 min-w-0 max-w-full wrap-anywhere *:[a]:underline *:[a]:underline-offset-3'
+              : 'min-w-0 max-w-full text-ui leading-5 text-pretty wrap-anywhere text-(--shell-text) *:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground',
+            className,
+          )}
+          {...props}
+        />
       )}
-      {...props}
-    />
+    </DialogPiece>
   )
 }
 

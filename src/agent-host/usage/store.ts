@@ -6,7 +6,15 @@ import type { ClockRequest, ScanProgress, TokenParts } from '@shared/usage'
 import { isDiskFullText } from '../disk-full'
 import { t } from '../i18n'
 import { notifyStorageWrite, type LogFn } from '../storage'
-import type { DbSummary, DbSummaryFilter, SourceMap, SourceStats, UsageDbStatus } from './db'
+import type {
+  BucketPage,
+  BucketQuery,
+  DbSummary,
+  DbSummaryFilter,
+  SourceMap,
+  SourceStats,
+  UsageDbStatus,
+} from './db'
 import type { UsageRow } from './model'
 import type { ScanRequest, UsageReply, UsageRequest } from './protocol'
 import type { ScanOutcome } from './service'
@@ -179,6 +187,10 @@ export class UsageStore {
 
   projects(): Promise<string[]> {
     return this.request({ op: 'projects' })
+  }
+
+  buckets(query: BucketQuery): Promise<BucketPage> {
+    return this.request({ op: 'buckets', query })
   }
 
   totals(

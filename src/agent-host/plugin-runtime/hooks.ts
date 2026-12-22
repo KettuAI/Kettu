@@ -10,7 +10,8 @@ import { PLUGIN_HOOK_EVENTS, type PluginHookEvent } from '@shared/plugins'
 import { PLUGIN_VIEW_LIMITS } from '@shared/plugin-views'
 import type { PermissionOption, ToolEntry, ToolKind } from '@shared/thread'
 import type { PluginRefs } from './refs'
-import { sessionInfo } from './sessions-api'
+import { CONTENT_PERMISSION as CONTENT, type PluginSessionInfos } from './session-info'
+import { SessionWatch } from './session-watch'
 
 /** The most of a message a plugin is sent, cut at its end. */
 export const HOOK_TEXT_CHARS = 100_000
@@ -92,7 +93,10 @@ export function requestFacts(tool: ToolEntry | undefined): RequestFacts {
 
 /** The plugin host, as the hooks use it. */
 export interface HookClient {
-  subscribers(event: string, permission: string): { id: string; permissions: readonly string[] }[]
+  subscribers(
+    event: string,
+    permission: string,
+  ): readonly { id: string; permissions: readonly string[] }[]
   activate(pluginId: string, trigger: string): Promise<void>
   deliverEvent(pluginId: string, name: string, payload: unknown): Promise<void>
   hook(pluginId: string, name: string, payload: unknown): Promise<unknown[]>
@@ -102,12 +106,23 @@ export interface PluginHooksDeps {
   client: HookClient
   /** What the items the user mentioned add to a message. */
   refs: Pick<PluginRefs, 'content'>
+  /** Sessions as each plugin may see them. */
+  infos: Pick<PluginSessionInfos, 'one'>
   /** A plugin's title for the thread's lines; null when it is not installed. */
   title(pluginId: string): string | null
   log(level: 'info' | 'warn', message: string): void
 }
 
-const CONTENT = 'sessions.content'
+/** The events told of every session plugins may know of; the others only of the user's own. */
+const OF_EVERY_SESSION: ReadonlySet<PluginHookEvent> = new Set([
+  'session.created',
+  'session.renamed',
+  'session.archived',
+  'session.unarchived',
+  'session.activityChanged',
+])
+
+type Payload = Record<string, unknown>
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -115,8 +130,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export class PluginHooks {
   private readonly queues = new Map<string, { tail: Promise<void>; pending: number }>()
+  /** What the session manager tells of as its sessions change. */
+  readonly watch: SessionWatch
 
-  constructor(private readonly deps: PluginHooksDeps) {}
+  constructor(private readonly deps: PluginHooksDeps) {
+    this.watch = new SessionWatch({
+      wants: (event) => this.wants(event),
+      emit: (event, session, payload) => this.emit(event, session, payload),
+      listeners: () =>
+        deps.client.subscribers('session.output', PLUGIN_HOOK_EVENTS['session.output']),
+      send: (pluginId, payload) => this.enqueue(pluginId, 'session.output', payload),
+    })
+  }
 
   /** Whether any plugin would be sent the event, so nothing is worked out when none would. */
   wants(event: PluginHookEvent): boolean {
@@ -126,25 +151,37 @@ export class PluginHooks {
   /**
    * Tells the plugins that hold the event's permission, none of them waited for. `payload` is
    * what the permission shows, and `content` is added only for a plugin that may read the
-   * conversation.
+   * conversation. `extra` adds, by permission, what only a plugin that holds that one too may know.
    */
   emit(
     event: PluginHookEvent,
     session: SessionSummary | null,
-    payload: Record<string, unknown> = {},
-    content: Record<string, unknown> = {},
+    payload: Payload = {},
+    content: Payload = {},
+    extra: Readonly<Record<string, Payload>> = {},
   ): void {
-    if (session && session.origin !== 'user') return
-    const info = session ? { session: sessionInfo(session) } : {}
+    if (session && session.origin !== 'user' && !OF_EVERY_SESSION.has(event)) return
+    if (session && event === 'session.turnEnded') this.watch.settle(session.id)
     for (const { id, permissions } of this.deps.client.subscribers(
       event,
       PLUGIN_HOOK_EVENTS[event],
     )) {
-      this.enqueue(id, event, {
-        ...info,
+      const rest = {
         ...payload,
         ...(permissions.includes(CONTENT) ? content : {}),
-      })
+        ...Object.assign(
+          {},
+          ...Object.keys(extra)
+            .filter((permission) => permissions.includes(permission))
+            .map((permission) => extra[permission]),
+        ),
+      }
+      // The session as it is now, though its project's key may take a moment.
+      const info = session ? this.deps.infos.one(session, permissions) : null
+      void this.enqueue(id, event, async () => ({
+        ...(info ? { session: await info } : {}),
+        ...rest,
+      }))
     }
   }
 
@@ -155,9 +192,9 @@ export class PluginHooks {
    */
   async attachments(session: SessionSummary, text: string): Promise<PluginAttachment[]> {
     if (session.origin !== 'user') return []
-    const asked = await this.ask('session.beforeSend', (permissions) => ({
+    const asked = await this.ask('session.beforeSend', async (permissions) => ({
       sessionId: session.id,
-      ...(permissions.includes('sessions.summary') ? { session: sessionInfo(session) } : {}),
+      ...(await this.sessionFor(session, permissions)),
       ...(permissions.includes(CONTENT) ? { text: text.slice(0, HOOK_TEXT_CHARS) } : {}),
     }))
     const out: PluginAttachment[] = []
@@ -226,9 +263,9 @@ export class PluginHooks {
    */
   async check(session: SessionSummary, facts: RequestFacts): Promise<PluginDenial | null> {
     if (session.origin !== 'user') return null
-    const asked = await this.ask('session.permissionRequested', (permissions) => ({
+    const asked = await this.ask('session.permissionRequested', async (permissions) => ({
       sessionId: session.id,
-      ...(permissions.includes('sessions.summary') ? { session: sessionInfo(session) } : {}),
+      ...(await this.sessionFor(session, permissions)),
       request: facts,
     }))
     for (const { id, answers } of asked) {
@@ -245,6 +282,14 @@ export class PluginHooks {
     return null
   }
 
+  private async sessionFor(
+    session: SessionSummary,
+    permissions: readonly string[],
+  ): Promise<Payload> {
+    if (!permissions.includes('sessions.summary')) return {}
+    return { session: await this.deps.infos.one(session, permissions) }
+  }
+
   /**
    * Asks every plugin that holds the event's permission, all at once, and returns what the ones
    * that answered within the deadline said. The deadline counts from here and includes loading a
@@ -252,7 +297,7 @@ export class PluginHooks {
    */
   private async ask(
     event: PluginHookEvent,
-    payloadFor: (permissions: readonly string[]) => unknown,
+    payloadFor: (permissions: readonly string[]) => Promise<unknown>,
   ): Promise<{ id: string; answers: unknown[] }[]> {
     const subscribers = this.deps.client.subscribers(event, PLUGIN_HOOK_EVENTS[event])
     if (subscribers.length === 0) return []
@@ -272,9 +317,11 @@ export class PluginHooks {
       permissions: readonly string[]
     }): Promise<{ id: string; answers: unknown[] } | null> => {
       try {
+        const payload = payloadFor(permissions)
         await this.deps.client.activate(id, event)
+        const ready = await payload
         if (expired) return null
-        return { id, answers: await this.deps.client.hook(id, event, payloadFor(permissions)) }
+        return { id, answers: await this.deps.client.hook(id, event, ready) }
       } catch (error) {
         this.deps.log('warn', `${id} was skipped for ${event}: ${(error as Error).message}`)
         return null
@@ -298,22 +345,32 @@ export class PluginHooks {
    * without waiting for it; used for what is not one of Kettu's own events, such as a channel's.
    */
   tell(pluginId: string, trigger: string, event: string, payload: unknown): void {
-    this.enqueue(pluginId, event, payload, trigger)
+    void this.enqueue(pluginId, event, payload, trigger)
   }
 
-  /** One plugin hears its events in the order they happened. */
-  private enqueue(pluginId: string, event: string, payload: unknown, trigger = event): void {
+  /**
+   * One plugin hears its events in the order they happened. Settles once the plugin has it, or
+   * once it is clear that it will not.
+   */
+  private enqueue(
+    pluginId: string,
+    event: string,
+    payload: unknown,
+    trigger = event,
+  ): Promise<void> {
     const queue = this.queues.get(pluginId) ?? { tail: Promise.resolve(), pending: 0 }
     this.queues.set(pluginId, queue)
     if (queue.pending >= QUEUE_LIMIT) {
       this.deps.log('warn', `${pluginId} is too far behind and missed ${event}`)
-      return
+      return Promise.resolve()
     }
     queue.pending++
     queue.tail = queue.tail.then(async () => {
       try {
         await this.deps.client.activate(pluginId, trigger)
-        await this.deps.client.deliverEvent(pluginId, event, payload)
+        const ready: unknown =
+          typeof payload === 'function' ? await (payload as () => Promise<unknown>)() : payload
+        await this.deps.client.deliverEvent(pluginId, event, ready)
       } catch (error) {
         this.deps.log(
           'warn',
@@ -323,5 +380,6 @@ export class PluginHooks {
         queue.pending--
       }
     })
+    return queue.tail
   }
 }

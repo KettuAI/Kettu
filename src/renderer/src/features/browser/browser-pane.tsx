@@ -995,6 +995,8 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                 <PaneIcon icon={LinkSquare02Icon} />
               </PanelButton>
               {state.loading && (
+                // A line that runs along the address bar: it never says how far the page is.
+                // eslint-disable-next-line kettu/shared-parts
                 <span role="progressbar" aria-label={t('loading')} className="kp-load" />
               )}
             </div>

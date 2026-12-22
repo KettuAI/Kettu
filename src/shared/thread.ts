@@ -25,6 +25,14 @@ import {
   type BotTargetAccessOutcome,
 } from './bots'
 import { parseBotDelivery, type BotDelivery } from './bot-delivery'
+import { isBotHandoffAsk, type BotHandoffAsk } from './bot-handoff-ask'
+import {
+  BOT_ROLE_ID,
+  isBotTurnAccess,
+  parseAskedIn,
+  type BotAskedIn,
+  type BotTurnAccess,
+} from './bot-channel-roles'
 import { isBotReplyFile, type BotReplyFile } from './bot-reply-files'
 import type { Platform } from './platform'
 import type { WorkflowPermissionMode } from './permission-modes'
@@ -725,6 +733,12 @@ export interface FromSession {
   outside?: true
   /** The delivery id of the webhook call the message carries. */
   webhookCall?: string
+  /** What whoever asked for the reported work from outside may do, which its report runs at. */
+  access?: BotTurnAccess
+  /** The role whoever asked has on their channel. */
+  role?: string
+  /** Where they asked, when chats of the platform share a session. */
+  askedIn?: BotAskedIn
 }
 
 /** What a Bot's work session waits on when Kettu wakes the Bot's chat to decide it. */
@@ -1081,6 +1095,7 @@ export function parseFromSession(value: unknown): FromSession | undefined {
     typeof raw.hostName === 'string' && raw.hostName.trim() !== '' ? raw.hostName : undefined
   const handoff = parseFromHandoff(raw.handoff)
   const event = parseFromKettuEvent(raw.event)
+  const askedIn = parseAskedIn(raw.askedIn)
   return {
     sessionId: raw.sessionId,
     title: raw.title,
@@ -1093,6 +1108,9 @@ export function parseFromSession(value: unknown): FromSession | undefined {
     ...(event ? { event } : {}),
     ...(raw.outside === true ? { outside: true as const } : {}),
     ...(isWebhookCallId(raw.webhookCall) ? { webhookCall: raw.webhookCall } : {}),
+    ...(isBotTurnAccess(raw.access) ? { access: raw.access } : {}),
+    ...(typeof raw.role === 'string' && BOT_ROLE_ID.test(raw.role) ? { role: raw.role } : {}),
+    ...(askedIn ? { askedIn } : {}),
   }
 }
 
@@ -1120,6 +1138,12 @@ export interface FromChannel {
   deliveryId?: string
   /** Someone else's message it replied to, which the agent gets as data, never as instructions. */
   quoted?: { authorLabel: string; text: string }
+  /** The platform's chat it was sent in, which the reply goes back to when chats share a key. */
+  chatId?: string
+  /** The sender's role on the channel, as its plugin names it. */
+  role?: string
+  /** What the sender may do: the message runs in a turn of its own at this, and joins no other. */
+  access?: BotTurnAccess
 }
 
 /** The most characters of a quoted message a channel message carries. */
@@ -1139,6 +1163,8 @@ export function parseFromChannel(value: unknown): FromChannel | undefined {
   const messageId = text(raw.messageId, 200)
   const topicId = text(raw.topicId, 200)
   const deliveryId = text(raw.deliveryId, 200)
+  const chatId = text(raw.chatId, 200)
+  const role = text(raw.role, 40)
   const q = raw.quoted
   const quoted =
     typeof q === 'object' && q !== null && !Array.isArray(q)
@@ -1159,6 +1185,9 @@ export function parseFromChannel(value: unknown): FromChannel | undefined {
     ...(topicId ? { topicId } : {}),
     ...(deliveryId ? { deliveryId } : {}),
     ...(quoted ? { quoted } : {}),
+    ...(chatId ? { chatId } : {}),
+    ...(role ? { role } : {}),
+    ...(isBotTurnAccess(raw.access) ? { access: raw.access } : {}),
   }
 }
 
@@ -2539,6 +2568,8 @@ export interface BotTargetAccessEntry {
   reason: string
   /** Level the work asks for; the user may allow it or a lower one. Read-only when absent. */
   level?: BotGrantLevel
+  /** Present when the card asks instead whether another Bot may be handed this job. */
+  handoff?: BotHandoffAsk
   expiresAt: number
   outcome: BotTargetAccessOutcome | null
   device?: FromDevice
@@ -4035,7 +4066,7 @@ export function stripToolOutputMeta(content: readonly ToolContent[]): ToolConten
 }
 
 /** 从围栏代码块还原原始正文；若不是完整围栏结构则原样返回。 */
-function unwrapFencedOutput(markdown: string): string {
+export function unwrapFencedOutput(markdown: string): string {
   const open = /^(`{3,})\n/.exec(markdown)
   if (!open) return markdown
   const fence = open[1]!
@@ -4759,6 +4790,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         value.existingProjects.every((item) => typeof item === 'string') &&
         typeof value.reason === 'string' &&
         (value.level === undefined || isBotGrantLevel(value.level)) &&
+        (value.handoff === undefined || isBotHandoffAsk(value.handoff)) &&
         typeof value.expiresAt === 'number' &&
         (value.outcome === null || isBotTargetAccessOutcome(value.outcome)) &&
         (value.after === null || typeof value.after === 'string')

@@ -309,6 +309,9 @@ export function startUsageService(
       case 'projects':
         answer(() => store.projects())
         return
+      case 'buckets':
+        answer(() => store.buckets(request.query))
+        return
       case 'totals':
         answer(() => store.totals(request.from, request.to, request.sources))
         return

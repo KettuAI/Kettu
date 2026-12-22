@@ -1,0 +1,21 @@
+<div class="line" data-place="{place}" data-tone="{tone}">
+  <k-part class="icon" name="icon" size="15" />
+  <div class="words">
+    <b>{title}</b>
+    <span class="error" k-if="error">{error}</span>
+    <span class="note" k-if="note && !error">{note}</span>
+  </div>
+  <k-part name="control" />
+  <div class="buttons" k-if="buttons">
+    <k-each of="buttons" as="button">
+      <button k-action="{button.id}" data-main="{button.main}">{button.label}</button>
+    </k-each>
+    <button k-if="more" k-action="more">
+      {more.label} <k-icon name="{more.open ? 'ArrowDown01' : 'ArrowUp01'}" size="12" />
+    </button>
+  </div>
+  <button class="close" k-if="closable" k-action="close">
+    <k-icon name="Cancel01" size="13" />
+  </button>
+</div>
+<k-part class="details" name="details" />

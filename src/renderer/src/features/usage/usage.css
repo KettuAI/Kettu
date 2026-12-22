@@ -89,24 +89,8 @@
   outline: none;
   box-shadow: 0 0 0 2px var(--focus-ring-color);
 }
-.k-u__sync[data-turning] svg {
-  animation: k-u-spin calc(0.9s * var(--motion-scale)) linear infinite;
-}
 .k-u__sync[data-failed] svg {
   color: var(--plan-bad-text);
-}
-@keyframes k-u-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .k-u__sync[data-turning] svg {
-    animation: none;
-  }
-}
-:root[data-reduce-motion='always'] .k-u__sync[data-turning] svg {
-  animation: none;
 }
 
 /* Two summary tiles under the title acting as the tab switch between Usage and Quota */
@@ -2733,18 +2717,8 @@ button.k-u-legend__item:hover {
   color: var(--muted);
 }
 .k-u-import__bar {
-  height: 4px;
-  overflow: hidden;
-  border-radius: var(--radius-xs);
-  background: var(--chip);
-}
-.k-u-import__bar i {
-  display: block;
-  height: 100%;
-  border-radius: var(--radius-xs);
-  background: var(--accent);
-  transform-origin: left;
-  transition: transform var(--duration-morph) var(--ease);
+  --bar-track: var(--chip);
+  --bar-fill: var(--accent);
 }
 
 /* Smaller rings, then the two tiles stacked, before the lines beside the rings are cut */
@@ -2881,7 +2855,6 @@ button.k-u-legend__item:hover {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .k-u-import__bar i,
   .k-u__body,
   .k-u__fresh,
   .k-u-tile,

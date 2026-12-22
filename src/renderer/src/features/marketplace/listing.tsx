@@ -284,6 +284,7 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
   return (
     <ListingFrame back={back} label={backLabel} crumb={listing.title} rise>
       <ItemHero
+        kind="mcp"
         tile={<ItemTile subject={serverSubject(listing)} size="big" />}
         name={listing.title}
         publisher={publisherName}

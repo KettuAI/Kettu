@@ -1,0 +1,12 @@
+<k-part name="agent" size="14" class="agent" data-warning="{warning}" />
+<span class="role" k-if="role">{role}</span>
+<span class="name">{model}</span>
+<k-icon class="on" name="Flash" size="12" k-if="fast" />
+<k-each of="badges" as="badge">
+  <span class="on">{badge.label}</span>
+</k-each>
+<span class="more" k-if="effort">{effort}</span>
+<k-each of="extras" as="extra">
+  <span class="more">· {extra}</span>
+</k-each>
+<k-icon class="arrow" name="ArrowDown01" size="12" />

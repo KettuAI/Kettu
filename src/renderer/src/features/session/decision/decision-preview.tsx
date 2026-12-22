@@ -24,6 +24,7 @@ import {
   type DecisionOptionPreview,
 } from '@shared/decision'
 import { wrapDecisionSandboxedHtml } from '@shared/genui'
+import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { host } from '@renderer/lib/host'
 import { useStoredImage } from '../media/stored-image'
 import { optionShortTag } from './helpers'
@@ -351,13 +352,18 @@ export function DecisionCompareStage({
   return (
     <>
       <div className="ks-dec__cbar">
-        <div className="ks-dec__seg" role="group" aria-label={t('decision.compareModes')}>
-          {(['swipe', 'side', 'flip'] as const).map((m) => (
-            <button key={m} type="button" aria-pressed={mode === m} onClick={() => onModeChange(m)}>
-              {t(`decision.mode.${m}`)}
-            </button>
-          ))}
-        </div>
+        <SegmentedControl
+          variant="tray"
+          size="sm"
+          className="ui-segc--row"
+          aria-label={t('decision.compareModes')}
+          value={mode}
+          onChange={onModeChange}
+          options={(['swipe', 'side', 'flip'] as const).map((m) => ({
+            value: m,
+            label: t(`decision.mode.${m}`),
+          }))}
+        />
 
         {mode === 'swipe' && options.length >= 3 && (
           <div className="ks-dec__pair-wrap" ref={pairWrapRef}>

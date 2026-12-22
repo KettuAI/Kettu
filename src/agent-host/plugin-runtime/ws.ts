@@ -19,12 +19,14 @@ import {
   type ResolvedProxy,
   type SystemProxyResolver,
 } from '../proxy-resolve'
-import type { PluginApiCall } from './call'
+import type { PluginActivityFact } from './activity'
+import type { PluginApiCall, PluginCallContext } from './call'
 import {
   checkPluginNetworkTarget,
   FETCH_URL_CHARS,
   formatPluginNetworkError,
   publicLookup,
+  requestBytes,
 } from './network'
 
 const MAX_HEADERS = 32
@@ -68,6 +70,8 @@ interface ManagedSocket {
   id: string
   pluginId: string
   ws: WebSocket | null
+  /** Reports what goes over the connection. */
+  record: (fact: Pick<PluginActivityFact, 'count' | 'sent' | 'received'>) => void
   agent: http.Agent | https.Agent | null
   closed: boolean
 }
@@ -115,7 +119,12 @@ export class PluginWebSockets {
     return this.refused.get(pluginId) ?? null
   }
 
-  open(pluginId: string, permissions: readonly string[], rawOptions: unknown): { id: string } {
+  open(
+    pluginId: string,
+    permissions: readonly string[],
+    rawOptions: unknown,
+    record?: PluginCallContext['record'],
+  ): { id: string } {
     if (!isRecord(rawOptions) || typeof rawOptions.url !== 'string') {
       throw new Error('options.url must be a WebSocket URL')
     }
@@ -166,7 +175,14 @@ export class PluginWebSockets {
     }
 
     const id = `ws_${randomUUID().replace(/-/g, '').slice(0, 12)}`
-    const managed: ManagedSocket = { id, pluginId, ws: null, agent: null, closed: false }
+    const managed: ManagedSocket = {
+      id,
+      pluginId,
+      ws: null,
+      record: (fact) => record?.({ kind: 'network', target: url.host, ...fact }),
+      agent: null,
+      closed: false,
+    }
 
     const httpEquivalent = new URL(url.toString().replace(/^ws/, 'http'))
     const env = this.deps.env ? this.deps.env() : {}
@@ -207,6 +223,7 @@ export class PluginWebSockets {
     }
 
     if (this.refused.delete(pluginId)) this.deps.refusalChanged?.()
+    managed.record({ sent: requestBytes(url, headers) })
     return { id }
   }
 
@@ -263,6 +280,7 @@ export class PluginWebSockets {
         ws.close(1009, 'Frame too large')
         return
       }
+      managed.record({ count: 0, received: buf.length })
       this.deps.deliver(pluginId, PLUGIN_WS_EVENTS.message, {
         id,
         data: isBinary ? buf.toString('base64') : buf.toString('utf8'),
@@ -318,6 +336,7 @@ export class PluginWebSockets {
       throw new Error(`Frame exceeds ${PLUGIN_WS_LIMITS.maxFrameBytes / 1024} KB limit`)
     }
     managed.ws.send(payload)
+    managed.record({ count: 0, sent: byteLen })
     return null
   }
 
@@ -384,7 +403,8 @@ export function wsCalls(sockets: PluginWebSockets): Record<string, PluginApiCall
   return {
     'network.ws.open': {
       permission: 'network',
-      run: ({ pluginId, permissions }, [options]) => sockets.open(pluginId, permissions, options),
+      run: ({ pluginId, permissions, record }, [options]) =>
+        sockets.open(pluginId, permissions, options, record),
     },
     'network.ws.send': {
       permission: 'network',

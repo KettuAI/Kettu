@@ -234,6 +234,9 @@
     "list_extensions": "List extensions",
     "install_extension": "Install extension",
     "switch_extension": "Switch extensions",
+    "create_plugin": "Start plugin",
+    "reload_plugin": "Reload plugin",
+    "check_plugin": "Check plugin",
     "list_workflows": "List workflows",
     "get_workflow": "Inspect workflow",
     "list_tasks": "List workflow tasks",
@@ -3574,7 +3577,8 @@
   "channelSource": {
     "direct": "From {{channel}} · {{time}}",
     "group": "From {{channel}} · {{chat}} · {{time}}",
-    "quoted": "Replying to {{author}}: {{text}}"
+    "quoted": "Replying to {{author}}: {{text}}",
+    "asks": "Asks you first"
   },
   "headerOverflow": {
     "trigger_one": "1 more session detail",

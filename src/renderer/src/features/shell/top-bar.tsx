@@ -19,7 +19,8 @@ import { BackForward } from '@renderer/features/shell/back-forward'
 import { DebugMarker } from '@renderer/features/shell/debug-mode'
 import { TITLE_BUTTON } from '@renderer/features/shell/title-button'
 import { ToolbarButtonShell, ToolbarItemButton } from '@renderer/features/shell/toolbar-buttons'
-import { useToolbarStore, visibleToolbarItems } from '@renderer/features/shell/toolbar-model'
+import { useToolbarStore } from '@renderer/features/shell/toolbar-model'
+import { useToolbarItems, useWindowAction } from '@renderer/features/shell/window-actions'
 import { useNotices } from '@renderer/features/sidebar/notices'
 import { hasCaptionButtons, isWeb } from '@renderer/lib/platform'
 import { useAriaShortcut, useFormattedShortcut } from '@renderer/lib/shortcuts'
@@ -140,15 +141,12 @@ export function WindowPinButton({ className }: { className?: string }) {
  * them the history dialog and debug mode's mark in a debug run.
  */
 export function CornerControls() {
-  const toolbarLeft = useSettingsStore((s) => s.settings.appearance.toolbarLeft)
-  const toolbarRight = useSettingsStore((s) => s.settings.appearance.toolbarRight)
-  const toolbarHidden = useSettingsStore((s) => s.settings.appearance.toolbarHidden)
   const folded = useToolbarStore((s) => s.folded)
   const historyOpen = useHistoryDialog((s) => s.open)
   const [historyMounted, setHistoryMounted] = useState(historyOpen)
   if (historyOpen && !historyMounted) setHistoryMounted(true)
 
-  const { left, showHistory } = visibleToolbarItems({ toolbarLeft, toolbarRight, toolbarHidden })
+  const { left, showHistory } = useToolbarItems()
   const foldedSet = new Set(folded)
   const visibleLeft = left.filter((item) => !foldedSet.has(item))
 
@@ -314,6 +312,7 @@ export function SidebarToggle({ className }: { className?: string }) {
   const notices = shown ? null : summary
   const label = shown ? t('topBar.hideSidebar') : t('topBar.showSidebar')
   const sidebarShortcut = useFormattedShortcut('toggleSidebar')
+  const draw = useWindowAction()
   return (
     <ToolbarButtonShell
       tooltipDisabled={peeking}
@@ -330,7 +329,7 @@ export function SidebarToggle({ className }: { className?: string }) {
           ))}
         </>
       }
-      button={
+      {...draw(
         <button
           ref={button}
           type="button"
@@ -342,8 +341,16 @@ export function SidebarToggle({ className }: { className?: string }) {
           onPointerEnter={(event) => event.pointerType !== 'touch' && pointAtToggle()}
           onPointerLeave={leaveToggle}
           className={cn(TITLE_BUTTON, className)}
-        />
-      }
+        />,
+        {
+          id: 'sidebar',
+          place: 'left',
+          label,
+          pressed: shown,
+          mark: notices ? 'needs' : undefined,
+        },
+        (size = 16) => <Icon icon={SidebarLeftIcon} size={size} />,
+      )}
     >
       <Icon icon={SidebarLeftIcon} size={16} />
       {notices && (

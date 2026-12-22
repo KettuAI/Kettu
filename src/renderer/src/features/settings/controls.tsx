@@ -2,6 +2,7 @@ import {
   useRef,
   useState,
   type ComponentProps,
+  type MouseEvent,
   type ReactNode,
   type Ref,
   type RefObject,
@@ -23,10 +24,16 @@ import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button, css as buttonCss, type ButtonProps } from '@renderer/components/affect/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { css as securityCss } from '@renderer/components/affect/settings-security'
+import { ThemedBadge } from '@renderer/components/ui/badge'
+import { Bar } from '@renderer/components/ui/bar'
+import { ThemedSwitch } from '@renderer/components/ui/switch'
+import { ThemedLabelButton } from '@renderer/components/ui/themed-button'
+import { SheetInput } from '@renderer/components/ui/themed-field'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { useUiPart } from '@renderer/components/ui/ui-part'
 import { errorMessage, reloadAppWindow } from '@renderer/lib/host'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
-import { LIMIT_FILL, LIMIT_TEXT, type LimitLevel } from '@renderer/lib/plan-limit'
+import { LIMIT_TEXT, type LimitLevel } from '@renderer/lib/plan-limit'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -99,26 +106,46 @@ export function SettingSwitch({
   checked,
   onChange,
   disabled,
+  tabIndex,
+  alone = false,
 }: {
   label: string
   checked: boolean
   onChange: (checked: boolean) => void
   disabled?: boolean
+  tabIndex?: number
+  /** Keeps a press from what the switch stands on, such as a row that opens something. */
+  alone?: boolean
 }) {
-  return (
+  const themed = useUiPart('ui.switch')
+  const control = {
+    type: 'button',
+    role: 'switch',
+    'data-kettu-slot': 'switch',
+    'aria-checked': checked,
+    'aria-label': label,
+    disabled,
+    tabIndex,
+    onClick: (event: MouseEvent) => {
+      if (alone) event.stopPropagation()
+      onChange(!checked)
+    },
+  } as const
+  const drawn = (
     <>
       <SecurityStyles />
-      <button
-        type="button"
-        role="switch"
-        data-kettu-slot="switch"
-        aria-checked={checked}
-        aria-label={label}
-        disabled={disabled}
-        className="ui-ss-switch"
-        onClick={() => onChange(!checked)}
-      />
+      <button {...control} className="ui-ss-switch" />
     </>
+  )
+  if (!themed) return drawn
+  return (
+    <ThemedSwitch
+      of={themed}
+      checked={checked}
+      disabled={disabled}
+      render={<button {...control} data-checked={checked ? '' : undefined} />}
+      fallback={drawn}
+    />
   )
 }
 
@@ -185,11 +212,11 @@ export function LinkButton({
   children: ReactNode
 }) {
   usePersistentStyles(BUTTON_STYLES)
-  return (
+  const themed = useUiPart('ui.button')
+  const link = { href, target: '_blank', rel: 'noreferrer' }
+  const drawn = (
     <a
-      href={href}
-      target="_blank"
-      rel="noreferrer"
+      {...link}
       className="ui-buttonc"
       data-variant={variant}
       data-size={size}
@@ -203,6 +230,20 @@ export function LinkButton({
       <span className="ui-buttonc__label">{children}</span>
     </a>
   )
+  if (!themed) return drawn
+  return (
+    <ThemedLabelButton
+      of={themed}
+      variant={variant === 'secondary' ? 'outline' : variant === 'destructive' ? 'danger' : variant}
+      size={size}
+      icon={icon}
+      className="ui-buttonc"
+      render={<a {...link} />}
+      fallback={drawn}
+    >
+      {children}
+    </ThemedLabelButton>
+  )
 }
 
 /** A destructive action, in red on a red hairline, as the settings' danger zone draws it. */
@@ -213,17 +254,32 @@ export function DangerButton({
   disabled,
   ...props
 }: ComponentProps<'button'> & { busy?: boolean }) {
-  return (
-    <button
-      type="button"
-      className={cn('ui-sg-danger', className)}
-      aria-busy={busy || undefined}
-      disabled={disabled || busy}
-      {...props}
-    >
-      {busy && <LoadingDots decorative className="size-3 text-current" />}
+  const themed = useUiPart('ui.button')
+  const control = {
+    type: 'button',
+    'aria-busy': busy || undefined,
+    disabled: disabled || busy,
+    ...props,
+  } as const
+  const mark = busy && <LoadingDots decorative className="size-3 text-current" />
+  const drawn = (
+    <button {...control} className={cn('ui-sg-danger', className)}>
+      {mark}
       {children}
     </button>
+  )
+  if (!themed) return drawn
+  return (
+    <ThemedLabelButton
+      of={themed}
+      variant="danger-outline"
+      busy={busy}
+      className={className}
+      render={<button {...control} />}
+      fallback={drawn}
+    >
+      {children}
+    </ThemedLabelButton>
   )
 }
 
@@ -231,10 +287,13 @@ export function DangerButton({
 export function Pill({
   tone = 'neutral',
   className,
+  title,
   children,
 }: {
-  tone?: 'neutral' | 'attention' | 'success' | 'warning' | 'primary'
+  /** An error takes its red from the class it is given. */
+  tone?: 'neutral' | 'attention' | 'success' | 'warning' | 'error' | 'primary'
   className?: string
+  title?: string
   children: ReactNode
 }) {
   const dataTone =
@@ -242,13 +301,25 @@ export function Pill({
       ? 'ok'
       : tone === 'primary'
         ? 'primary'
-        : tone === 'neutral'
+        : tone === 'neutral' || tone === 'error'
           ? undefined
           : 'warn'
-  return (
-    <span data-kettu-slot="badge" className={cn('ui-ss-badge', className)} data-tone={dataTone}>
+  const themed = useUiPart('ui.badge')
+  const drawn = (
+    <span
+      data-kettu-slot="badge"
+      className={cn('ui-ss-badge', className)}
+      data-tone={dataTone}
+      title={title}
+    >
       {children}
     </span>
+  )
+  if (!themed) return drawn
+  return (
+    <ThemedBadge of={themed} tone={tone} className={className} fallback={drawn} props={{ title }}>
+      {children}
+    </ThemedBadge>
   )
 }
 
@@ -271,17 +342,12 @@ export function Meter({
 }) {
   return (
     <span className="k-meter">
-      <span
-        role="progressbar"
-        data-kettu-slot="progress"
-        aria-label={label}
-        aria-valuenow={Math.round(value)}
-        aria-valuemin={0}
-        aria-valuemax={100}
+      <Bar
         className={cn('k-meter__bar', long && 'k-meter__bar--long')}
-      >
-        <span className={LIMIT_FILL[level]} style={{ width: `${Math.min(100, value)}%` }} />
-      </span>
+        value={value}
+        level={level === 'ok' ? undefined : level}
+        label={label}
+      />
       <span className={cn('k-num k-meter__value', level !== 'ok' && LIMIT_TEXT[level])}>
         {text ?? `${Math.round(value)}%`}
       </span>
@@ -304,9 +370,7 @@ export function CommandLine({ command, label }: { command: string; label?: strin
 
 /** A field in a row, in the settings' look. */
 export function SetInput({ className, ...props }: ComponentProps<'input'>) {
-  return (
-    <input data-kettu-slot="input" className={cn('ui-sg-input k-input', className)} {...props} />
-  )
+  return <SheetInput className={cn('k-input', className)} {...props} />
 }
 
 function isComposingInput(event: Event): boolean {

@@ -1,0 +1,70 @@
+:scope {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: calc(36px * var(--ui-scale));
+  height: calc(36px * var(--ui-scale));
+  border-radius: 10px;
+  color: var(--muted);
+  transition:
+    background-color var(--duration-sm),
+    color var(--duration-sm);
+}
+:scope:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+:scope[aria-current='page'],
+:scope[data-open] {
+  background: var(--select);
+  color: var(--ink);
+}
+:scope:focus-visible {
+  outline: var(--border-width-focus) solid var(--ring);
+  outline-offset: -2px;
+}
+.count {
+  position: absolute;
+  top: 2px;
+  right: 1px;
+  min-width: calc(15px * var(--ui-scale));
+  height: calc(15px * var(--ui-scale));
+  padding: 0 4px;
+  border-radius: 99px;
+  background: var(--attention-dot);
+  box-shadow: 0 0 0 2px var(--bg-sidebar);
+  color: var(--on-fill);
+  font-size: calc(9.5px * var(--ui-scale));
+  font-weight: 600;
+  line-height: calc(15px * var(--ui-scale));
+  text-align: center;
+}
+.dot {
+  --tone: var(--muted);
+  position: absolute;
+  top: calc(50% - 12px);
+  right: calc(50% - 12px);
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--tone);
+  box-shadow: 0 0 0 2px var(--bg-sidebar);
+}
+.dot[data-tone='blue'] {
+  --tone: var(--shell-accent);
+}
+.dot[data-tone='fox'] {
+  --tone: var(--attention-dot);
+}
+.dot[data-tone='green'] {
+  --tone: var(--success);
+}
+.dot[data-tone='danger'] {
+  --tone: var(--danger);
+}
+.dot[data-tone='ring'] {
+  background: var(--bg-sidebar);
+  box-shadow:
+    inset 0 0 0 1.6px var(--success),
+    0 0 0 2px var(--bg-sidebar);
+}

@@ -1,0 +1,27 @@
+.box {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1.5px var(--border-strong);
+  color: var(--switch-thumb);
+}
+.box[data-invalid='true'] {
+  box-shadow: inset 0 0 0 1.5px var(--danger);
+}
+.box[data-state='on'],
+.box[data-state='mixed'] {
+  background: var(--control-on);
+  box-shadow: none;
+}
+.box[data-off='true'] {
+  opacity: 0.4;
+}
+.dash {
+  width: 8px;
+  height: 2px;
+  border-radius: 99px;
+  background: currentColor;
+}

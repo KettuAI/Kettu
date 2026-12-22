@@ -1,0 +1,7 @@
+<div class="label">{label}</div>
+<div class="track" style="--count: {count}; --index: {index}">
+  <span class="thumb"></span>
+  <k-each of="levels" as="level">
+    <button class="level" k-action="{level.id}" data-chosen="{level.chosen}">{level.name}</button>
+  </k-each>
+</div>

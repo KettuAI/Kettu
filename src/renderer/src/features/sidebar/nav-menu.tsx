@@ -18,6 +18,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
+import { drawnKey } from '@renderer/features/theme-components/hooks'
 import { MarketplaceSignalMark } from './nav-ends'
 import { customizeSidebar, hidePage, OPEN_PAGE, PAGE_ICON } from './sidebar-pages'
 
@@ -35,7 +36,7 @@ export function NavMenu({
   return (
     <ContextMenu>
       {tooltip ? (
-        <Tooltip>
+        <Tooltip key={drawnKey(row)}>
           <TooltipTrigger render={<ContextMenuTrigger render={row} />} delay={700} />
           <TooltipContent side="right">{tooltip}</TooltipContent>
         </Tooltip>

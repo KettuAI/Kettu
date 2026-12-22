@@ -62,6 +62,7 @@ import {
   type PluginBotChannelConnectionDecl,
   type PluginBotChannelDecl,
 } from '@shared/plugin-bot-channels'
+import { parseBotChannelRoles } from '@shared/bot-channel-roles'
 import {
   isMemoryLayer,
   PLUGIN_MEMORY_BACKEND_ID,
@@ -165,6 +166,8 @@ const BOT_CHANNEL_FIELDS = new Set([
   'capabilities',
   'howToAsk',
   'connection',
+  'roles',
+  'replyReview',
 ])
 const BOT_CONNECTION_FIELDS = new Set(['noun', 'help', 'fields', 'ownerIdentity'])
 
@@ -927,6 +930,15 @@ export function parseBotChannels(
     }
     if (raw.connection !== undefined) {
       decl.connection = parseBotChannelConnection(raw.connection, `${at}.connection`, id, warnings)
+    }
+    if (raw.roles !== undefined) {
+      const roles = parseBotChannelRoles(raw.roles)
+      if (!roles.ok) throw badField(`${at}.roles${roles.field}`)
+      if (roles.roles.length > 0) decl.roles = roles.roles
+    }
+    if (raw.replyReview !== undefined) {
+      if (typeof raw.replyReview !== 'boolean') throw badField(`${at}.replyReview`)
+      decl.replyReview = raw.replyReview
     }
     return decl
   })

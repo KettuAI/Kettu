@@ -1,7 +1,7 @@
 // A plugin's one home: its page in the Marketplace, which its listing turns into once it is
 // installed. One page from top to bottom: the state Kettu judges and the line its script sets,
 // its settings, the notices it is sent, its own views and actions, where else it shows up, what
-// its script may do, and Uninstall.
+// its script may do and what it did, and Uninstall.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
@@ -43,6 +43,7 @@ import {
 } from '@shared/plugins'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { toast } from '@renderer/components/ui/toast'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { PluginView } from '@renderer/features/plugin-views/plugin-view'
@@ -79,6 +80,7 @@ import { PluginToolAgentsDialog } from './dialogs'
 import { useAgentName, useBusy } from './hooks'
 import { glideListRows } from './list-glide'
 import { homeShort, itemKey, keptItemKey } from './model'
+import { PluginActivitySection } from './plugin-activity'
 import {
   applyAvailablePluginUpdate,
   pluginBusy,
@@ -98,6 +100,7 @@ import {
   SCRIPT_ICON,
   settingRow,
 } from './plugin-model'
+import { PluginRecallPanel } from './plugin-recall-panel'
 import { PluginChannelSection, PluginSettingRow } from './plugin-settings'
 import {
   PluginControls,
@@ -106,6 +109,7 @@ import {
   PluginUninstallDialog,
 } from './plugin-ui'
 import { backLabelForTab } from './item-page-model'
+import { InstalledItemPart } from './item-parts'
 import { ListingFrame, ListingSkeleton, Missing } from './parts'
 import { KindTag } from './rows'
 import { kettuPluginSubject } from './tile-art'
@@ -662,24 +666,18 @@ function PluginDiagnosticsSection({
         {open && (
           <div className="k-plug-diag__body">
             <div className="k-plug-diag__toolbar">
-              <div
-                className="k-plug-diag__seg"
-                role="group"
+              <SegmentedControl
+                variant="tray"
+                size="sm"
+                className="ui-segc--row"
                 aria-label={t('plugin.diagnostics.filterLabel')}
-              >
-                {(['all', 'warn', 'error'] as const).map((level) => (
-                  <button
-                    key={level}
-                    type="button"
-                    className="k-plug-diag__seg-btn"
-                    data-active={filter === level}
-                    aria-pressed={filter === level}
-                    onClick={() => setFilter(level)}
-                  >
-                    {t(`plugin.diagnostics.filter.${level}`)}
-                  </button>
-                ))}
-              </div>
+                value={filter}
+                onChange={setFilter}
+                options={(['all', 'warn', 'error'] as const).map((level) => ({
+                  value: level,
+                  label: t(`plugin.diagnostics.filter.${level}`),
+                }))}
+              />
               <div className="k-plug-diag__actions">
                 <Button
                   size="sm"
@@ -884,6 +882,7 @@ function PluginBody({
             </div>
           </section>
         )}
+        <PluginActivitySection plugin={plugin} />
         {contents.warnings.length > 0 && (
           <p className="k-mkt-section-note k-plug-devnote" data-selectable="">
             {t('plugin.note.warnings', { list: contents.warnings.slice(0, 3).join('; ') })}
@@ -1131,6 +1130,13 @@ export function PluginHome({
   const description = cleanItemCopy(pluginDescription(contents, locale))
   const state = pluginState(plugin)
   const crashSummary = state === 'error' ? latestErrorSummary(logsHandle.logs) : null
+  const icon = (
+    <ItemTile
+      subject={kettuPluginSubject({ name: contents.name, icon: contents.icon })}
+      size="big"
+    />
+  )
+  const actions = <PluginControls plugin={plugin} onRemoved={back} />
   return (
     <ListingFrame
       back={back}
@@ -1139,33 +1145,45 @@ export function PluginHome({
       preserveLabel={Boolean(backLabel)}
       rise
     >
-      <header className="k-mkt-head">
-        <ItemTile
-          subject={kettuPluginSubject({ name: contents.name, icon: contents.icon })}
-          size="big"
-        />
-        <span className="k-mkt-head__title">
-          <span className="k-mkt-head__name">
-            <h1>{title}</h1>
-            <KindTag kind="plugin" />
-            {plugin.development && <Pill>{t('plugin.install.dev')}</Pill>}
+      <InstalledItemPart
+        place="page"
+        kind="plugin"
+        kindName={t('kind.plugin')}
+        name={title}
+        publisher={publisher(plugin)}
+        description={description}
+        version={contents.version}
+        host={namesHosts ? hostName(hostId) : null}
+        tag={plugin.development ? t('plugin.install.dev') : null}
+        on={plugin.enabled}
+        parts={{ icon, actions }}
+      >
+        <header className="k-mkt-head">
+          {icon}
+          <span className="k-mkt-head__title">
+            <span className="k-mkt-head__name">
+              <h1>{title}</h1>
+              <KindTag kind="plugin" />
+              {plugin.development && <Pill>{t('plugin.install.dev')}</Pill>}
+            </span>
+            <span className="k-mkt-head__pub">
+              {publisher(plugin)}
+              {contents.version && <span className="k-mkt-head__trust">{contents.version}</span>}
+              {namesHosts && (
+                <span className="k-mkt-head__trust">
+                  {'· '}
+                  {hostName(hostId)}
+                </span>
+              )}
+            </span>
+            {description && <span className="k-mkt-head__line">{description}</span>}
           </span>
-          <span className="k-mkt-head__pub">
-            {publisher(plugin)}
-            {contents.version && <span className="k-mkt-head__trust">{contents.version}</span>}
-            {namesHosts && (
-              <span className="k-mkt-head__trust">
-                {'· '}
-                {hostName(hostId)}
-              </span>
-            )}
-          </span>
-          {description && <span className="k-mkt-head__line">{description}</span>}
-        </span>
-        <span className="k-mkt-head__act">
-          <PluginControls plugin={plugin} onRemoved={back} />
-        </span>
-      </header>
+          <span className="k-mkt-head__act">{actions}</span>
+        </header>
+      </InstalledItemPart>
+      {plugin.recall && (
+        <PluginRecallPanel plugin={plugin} recall={plugin.recall} onRemoved={back} />
+      )}
       <StatusLine plugin={plugin} state={state} />
       {state === 'error' && (
         <div className="k-plug-banner" data-tone="danger" role="status">

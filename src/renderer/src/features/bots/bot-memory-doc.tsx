@@ -27,7 +27,7 @@ import {
 } from '@shared/bot-memory-draft'
 import { guardBotMemoryMutation, switchBotLayerToBuiltinOnHost } from '@shared/bot-memory-access'
 import { defaultBotMemoryDocMode, type BotMemoryDocViewMode } from '@shared/bot-open-targets'
-import { botChatOfSession, botRequestSourceChat, type BotView } from '@shared/bots'
+import { botRequestSourceChat, type BotView } from '@shared/bots'
 import {
   MEMORY_BODY_CHARS,
   MEMORY_DESCRIPTION_CHARS,
@@ -82,6 +82,7 @@ import { agentName } from '@renderer/stores/agents'
 import { hydrateSessionSummary } from '@renderer/stores/archived-sessions'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import { closeBotMemoryDoc, type BotMemoryDocTarget } from '@renderer/stores/bot-panel'
+import { useBotChatOfSession } from '@renderer/stores/bot-pages'
 import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import { enqueueMemoryProvidersChange, useMemoryChanges } from '@renderer/stores/memory'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -543,10 +544,14 @@ export function BotMemoryDocPage({
     if (!canAccessHost || !sourceSessionId || sourceSummary) return
     void hydrateSessionSummary(sourceSessionId, home)
   }, [canAccessHost, sourceSessionId, sourceSummary, home])
+  const sourceChat = useBotChatOfSession(bot, sourceSessionId)
   const sourceLabel = useMemo(() => {
     if (!sourceSessionId) return null
-    const chat = botChatOfSession(bot, sourceSessionId)
-    if (chat) return chat.title || (chat.kind === 'main' ? t('chats.main') : t('chats.untitled'))
+    if (sourceChat) {
+      return (
+        sourceChat.title || (sourceChat.kind === 'main' ? t('chats.main') : t('chats.untitled'))
+      )
+    }
     const req = botRequests.find((item) => item.sessionId === sourceSessionId)
     if (req) {
       if (req.source.kind === 'channel' && req.source.channelTitle) return req.source.channelTitle
@@ -555,15 +560,14 @@ export function BotMemoryDocPage({
         return owner.title || (owner.kind === 'main' ? t('chats.main') : t('chats.untitled'))
     }
     return sourceSummary?.title ?? null
-  }, [bot, botRequests, sourceSessionId, sourceSummary, t])
+  }, [bot, botRequests, sourceChat, sourceSessionId, sourceSummary, t])
 
   const openSource = () => {
     if (!sourceSessionId) return
-    const chat = botChatOfSession(bot, sourceSessionId)
-    if (chat && !chat.archived) {
+    if (sourceChat && !sourceChat.archived) {
       guardMainNavigation(() => {
         closeBotMemoryDoc()
-        openBotChat(bot.id, chat.sessionId)
+        openBotChat(bot.id, sourceChat.sessionId)
       })
       return
     }

@@ -1,10 +1,14 @@
 // @ts-check
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { loadPlugin, loadPluginFromSource } from './testing.mjs'
 
 const SAMPLE_DIR = path.resolve(import.meta.dirname, 'sample')
+const SAMPLE_CHANNEL_DIR = path.resolve(import.meta.dirname, 'sample-channel')
 
 test('loadPlugin executes sample plugin hooks, views, mentions, links, and network allowlist', async () => {
   const plugin = loadPlugin(SAMPLE_DIR, {
@@ -65,6 +69,133 @@ test('loadPlugin executes sample plugin hooks, views, mentions, links, and netwo
 
   const card = /** @type {any} */ (await plugin.hook('link.card', { match: { state: 'running' } }))
   assert.equal(card.title, 'Sessions that are running')
+})
+
+/**
+ * The sample channel after it took one message in a topic from each of a member, a guest and a bot.
+ * @param {{ olderKettu?: boolean }} [options]
+ */
+async function runSampleChannel(options) {
+  const topic = { id: 'topic-7', name: 'Login fails' }
+  const from = { id: 'u1', name: 'Alex', guest: false, bot: false }
+  const messages = [
+    { id: 'm1', room: 'r1', topic, text: 'Why does it fail?', from },
+    { id: 'm2', room: 'r1', topic, text: 'Hi', from: { ...from, id: 'u2', guest: true } },
+    { id: 'm3', room: 'r1', topic, text: 'Beep', from: { ...from, id: 'u3', bot: true } },
+  ]
+  const plugin = loadPlugin(SAMPLE_CHANNEL_DIR, {
+    ...options,
+    credentials: { c1: { token: 'demo' } },
+    fetch: ({ url }) => ({
+      body: url.endsWith('/me')
+        ? { id: 'b1', name: '@dev' }
+        : { messages: url.endsWith('/messages') ? messages.splice(0) : [] },
+    }),
+  })
+  const connection = { id: 'c1', botId: 'bot-1', botName: 'Dev', botHandle: 'dev' }
+  await plugin.emit('botChannel.start', { channel: 'example-chat', connection })
+  await plugin.advance(0)
+  return { plugin, connection }
+}
+
+test('the sample channel passes on a key, a role and whether a bot wrote', async () => {
+  const { plugin, connection } = await runSampleChannel()
+  assert.deepEqual(
+    plugin.inbounds.map(({ key, keyTitle, role, fromBot }) => [key, keyTitle, role, fromBot]),
+    [
+      ['topic-7', 'Login fails', 'member', undefined],
+      ['topic-7', 'Login fails', 'guest', undefined],
+      ['topic-7', 'Login fails', 'member', true],
+    ],
+  )
+  const tested = await plugin.hook('botChannel.test', { channel: 'example-chat', connection })
+  assert.deepEqual(tested, { ok: true, identity: { id: 'b1', label: '@dev' } })
+
+  await plugin.emit('botChannel.reply', {
+    channel: 'example-chat',
+    connection: 'c1',
+    chatId: 'r1',
+    threadId: 'topic-7',
+    payload: { body: 'Fixed' },
+  })
+  const sent = plugin.requests.at(-1)
+  assert.equal(sent?.url, 'https://chat.example.com/send')
+  assert.deepEqual(sent?.body, { room: 'r1', topic: 'topic-7', text: 'Fixed' })
+
+  await plugin.emit('botChannel.stop', { channel: 'example-chat', connection: 'c1' })
+  await plugin.advance(5000)
+  assert.equal(plugin.pendingTimers(), 0)
+})
+
+test('an older Kettu says nothing of roles and gets no message of a bot', async () => {
+  const { plugin } = await runSampleChannel({ olderKettu: true })
+  const listed = await plugin.call('bots.list', { channel: 'example-chat', connection: 'c1' })
+  assert.equal(/** @type {any} */ (listed).roles, undefined)
+  assert.deepEqual(
+    plugin.inbounds.map(({ dedupId, key, role }) => [dedupId, key, role]),
+    [
+      ['m1', undefined, undefined],
+      ['m2', undefined, undefined],
+    ],
+  )
+})
+
+test('channel messages and roles are read as Kettu reads them', async () => {
+  const plugin = loadPlugin(SAMPLE_CHANNEL_DIR, { credentials: { c1: { token: 'demo' } } })
+  const place = { channel: 'example-chat', connection: 'c1' }
+  /** @param {object} message @returns {Promise<any>} */
+  const send = (message) => plugin.call('bots.inbound', { ...place, senderId: 'u1', ...message })
+  const silent = { accepted: false, action: 'ignored', reason: 'The sender gets no answer' }
+  const bot = { accepted: false, action: 'ignored', reason: 'Bots are not answered' }
+
+  assert.equal((await send({ key: ' k ', keyTitle: 'A\n B', role: 'member' })).action, 'routed')
+  assert.equal(plugin.inbounds[0]?.key, 'k')
+  assert.equal(plugin.inbounds[0]?.keyTitle, 'A B')
+  assert.equal((await send({})).action, 'routed')
+  assert.equal((await send({ key: 'k'.repeat(200) })).action, 'routed')
+  await assert.rejects(send({ key: 'k'.repeat(201) }), /key must be at most 200 characters/)
+  assert.deepEqual(await send({ role: 'guest' }), silent)
+  assert.deepEqual(await send({ role: 'Team member' }), silent)
+  assert.deepEqual(await send({ role: 'member', fromBot: true }), bot)
+
+  /** @param {unknown} roles */
+  const report = (roles) =>
+    plugin.call('bots.channelStatus', {
+      ...place,
+      state: 'connected',
+      identity: { id: 'b1', label: '@dev' },
+      roles,
+    })
+  await report([{ id: 'staff', title: 'Staff', default: 'act' }])
+  assert.deepEqual(await send({ senderId: 'b1', role: 'staff' }), bot)
+  assert.equal((await send({ role: 'staff' })).action, 'routed')
+  assert.deepEqual(await send({ role: 'member' }), silent)
+  await report([])
+  assert.equal((await send({ role: 'member' })).action, 'routed')
+
+  const staff = { id: 'staff', title: 'Staff', default: 'ask' }
+  await assert.rejects(report([{ ...staff, id: 'Staff' }]), /roles\[0\]\.id is not valid/)
+  await assert.rejects(report([staff, staff]), /roles\[1\]\.id is not valid/)
+  await assert.rejects(report([{ ...staff, title: ' ' }]), /roles\[0\]\.title is not valid/)
+  await assert.rejects(report([{ ...staff, default: 'full' }]), /roles\[0\]\.default is not valid/)
+  await assert.rejects(
+    report([{ ...staff, choices: ['ignore', 'act'] }]),
+    /roles\[0\]\.choices is not valid/,
+  )
+
+  const tester = loadPluginFromSource({
+    manifest: plugin.manifest,
+    source: `kettu.on('botChannel.test', ({ connection }) => ({
+      ok: true,
+      roles: [{ id: connection.id, title: 'Staff', default: 'ask' }],
+    }))`,
+  })
+  const test = (/** @type {string} */ id) =>
+    tester.hook('botChannel.test', { channel: 'example-chat', connection: { id } })
+  await test('c1')
+  const answer = await tester.call('bots.inbound', { ...place, senderId: 'u1', role: 'c1' })
+  assert.equal(/** @type {any} */ (answer).action, 'routed')
+  await assert.rejects(test('C1'), /roles\[0\]\.id is not valid/)
 })
 
 test('loadPluginFromSource enforces sandbox isolation, permissions, crypto, providers, and quota throttle', async () => {
@@ -215,4 +346,101 @@ test('files of a Bot message reach a channel plugin as handles that end with the
   plain.extensions['sh.kettu'].botChannels[0].capabilities.outboundFiles = false
   const old = loadPluginFromSource({ manifest: plain, source })
   assert.deepEqual(await old.emit('botChannel.reply', event), [null])
+})
+
+test('create.mjs starts a plugin whose own test passes', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'kettu-create-'))
+  try {
+    const plugin = path.join(root, 'my-first')
+    execFileSync(process.execPath, [path.resolve(import.meta.dirname, 'create.mjs'), plugin])
+    assert.equal(
+      JSON.parse(readFileSync(path.join(plugin, 'plugin.json'), 'utf8')).name,
+      'my-first',
+    )
+    mkdirSync(path.join(plugin, 'node_modules', '@kettuai'), { recursive: true })
+    symlinkSync(
+      import.meta.dirname,
+      path.join(plugin, 'node_modules', '@kettuai', 'plugin-api'),
+      'junction',
+    )
+    const env = { ...process.env }
+    // Set for the tests of this run; a run of its own must not report into it.
+    delete env.NODE_TEST_CONTEXT
+    execFileSync(process.execPath, ['--test'], { cwd: plugin, env })
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('shows sessions, use and what Kettu holds only as the permissions allow', async () => {
+  const source = {
+    source: '',
+    manifest: {
+      name: 'reader',
+      extensions: {
+        'sh.kettu': {
+          script: 'main.js',
+          permissions: ['sessions.summary', 'usage.read', 'workspace.read'],
+        },
+      },
+    },
+  }
+  const wider = structuredClone(source)
+  wider.manifest.extensions['sh.kettu'].permissions.push('sessions.content', 'projects.paths')
+  /** @type {import('./testing.d.ts').PluginHarnessOptions} */
+  const options = {
+    sessions: [
+      {
+        id: 's1',
+        projectKey: 'app',
+        projectPath: '/code/app',
+        activity: { entry: 't1', kind: 'execute', startedAt: 1, title: 'pnpm test' },
+      },
+      { id: 's2', origin: 'subagent', parentId: 's1' },
+    ],
+    turns: {
+      s1: [
+        { number: 1, agent: 'codex', user: 'Fix the clock', assistant: 'Done' },
+        { number: 2, agent: 'codex', user: 'Thanks', assistant: 'The clock runs' },
+      ],
+    },
+    usageBuckets: [{ quarterMs: 900_000 }, { quarterMs: 900_000 }, { quarterMs: 1_800_000 }],
+    workspace: {
+      tasks: /** @type {any} */ ([
+        { id: 'a', projectPath: '/code/app', archived: false },
+        { id: 'b', projectPath: '/code/app', archived: false },
+      ]),
+    },
+  }
+  const plugin = loadPluginFromSource(source, options)
+  const wide = loadPluginFromSource(wider, options)
+  const list = /** @type {any} */ (await plugin.call('sessions.list'))
+  assert.deepEqual(
+    list.sessions.map((/** @type {any} */ session) => session.id),
+    ['s1'],
+  )
+  assert.equal(list.sessions[0].projectPath, undefined)
+  assert.deepEqual(list.sessions[0].activity, { entry: 't1', kind: 'execute', startedAt: 1 })
+  const all = /** @type {any} */ (await wide.call('sessions.list', { includeSubagents: true }))
+  assert.equal(all.sessions.length, 2)
+  assert.equal(all.sessions[0].projectPath, '/code/app')
+  assert.equal(all.sessions[0].activity.title, 'pnpm test')
+  await assert.rejects(() => plugin.call('sessions.search', { id: 's1', text: 'clock' }))
+  const found = /** @type {any} */ (await wide.call('sessions.search', { id: 's1', text: 'CLOCK' }))
+  assert.deepEqual(
+    found.matches.map((/** @type {any} */ match) => [match.turn, match.role]),
+    [
+      [2, 'assistant'],
+      [1, 'user'],
+    ],
+  )
+  const range = { from: 0, to: 10_000_000, limit: 1 }
+  const page = /** @type {any} */ (await plugin.call('usage.buckets.list', range))
+  assert.equal(page.buckets.length, 2)
+  const rest = /** @type {any} */ (
+    await plugin.call('usage.buckets.list', { ...range, cursor: page.nextCursor })
+  )
+  assert.deepEqual([rest.buckets.length, rest.nextCursor], [1, null])
+  const tasks = /** @type {any} */ (await plugin.call('workspace.tasks', { limit: 1 }))
+  assert.deepEqual(tasks, { tasks: [{ id: 'a', archived: false }], nextCursor: 'a' })
 })

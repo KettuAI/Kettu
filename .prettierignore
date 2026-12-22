@@ -7,3 +7,4 @@ native/ios-device/target
 native/mcp-bridge/target
 src/renderer/src/components/affect
 packages/plugin-api/capabilities.json
+docs/theme-components.md

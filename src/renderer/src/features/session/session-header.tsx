@@ -22,6 +22,7 @@ import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { useSwarmApprovals } from '@renderer/features/swarm/use-swarm-approvals'
 import { StepRoundBadge, TaskCrumb, TaskCrumbLink } from '@renderer/features/tasks/step-crumb'
 import { useStepTitleParts } from '@renderer/features/tasks/use-step-title'
+import { HeaderChips } from './header-chip'
 import { BranchNavigator } from './branch-navigator'
 import { PlanChip } from './plan-chip'
 import { SessionFamilyMenu } from './session-family-menu'
@@ -526,53 +527,57 @@ export const SessionHeader = memo(function SessionHeader({
             className="ks-header-group ks-glide-zone ks-header-chips"
           >
             <GlideHighlight className={BAR_GLIDE} />
-            {swarm.hasSwarm && visibleChipSet.has('swarm') && (
-              <SwarmHeaderChip sessionId={summary.id} />
-            )}
-            {session && planEligible && visibleChipSet.has('plan') && (
-              <PlanChip sessionId={summary.id} status={session.status} planState={planState} />
-            )}
-            {family && !family.parent && visibleChipSet.has('family') && (
-              <SessionFamilyMenu family={family} variant="chip" />
-            )}
-            {visibleChipSet.has('pr') && <PrBarChip projectPath={folder} sessionId={summary.id} />}
-            {!botWork && visibleChipSet.has('branch') && (
-              <BranchNavigator
-                summary={summary}
-                session={session}
-                archived={archived}
-                state={branchState}
-              />
-            )}
-            {visibleChipSet.has('viewers') && (
-              <ViewersChip
-                sessionId={summary.id}
-                projectPath={summary.projectPath}
-                viewersState={viewersState}
-              />
-            )}
-            {visibleChipSet.has('workspace') && (
-              <SessionWorkspaceChip
-                summary={summary}
-                session={session}
-                model={workspaceModel}
-                open={workspaceOpen}
-                onOpenChange={setWorkspaceOpen}
-              />
-            )}
-            {layout.hiddenIds.length > 0 && (
-              <SessionHeaderOverflow
-                hiddenIds={layout.hiddenIds}
-                summary={summary}
-                family={family}
-                branchState={branchState}
-                workspaceModel={workspaceModel}
-                pr={pr}
-                planState={planState}
-                viewersState={viewersState}
-                swarmState={swarmOverflowState}
-              />
-            )}
+            <HeaderChips tier={layout.tier}>
+              {swarm.hasSwarm && visibleChipSet.has('swarm') && (
+                <SwarmHeaderChip sessionId={summary.id} />
+              )}
+              {session && planEligible && visibleChipSet.has('plan') && (
+                <PlanChip sessionId={summary.id} status={session.status} planState={planState} />
+              )}
+              {family && !family.parent && visibleChipSet.has('family') && (
+                <SessionFamilyMenu family={family} variant="chip" />
+              )}
+              {visibleChipSet.has('pr') && (
+                <PrBarChip projectPath={folder} sessionId={summary.id} />
+              )}
+              {!botWork && visibleChipSet.has('branch') && (
+                <BranchNavigator
+                  summary={summary}
+                  session={session}
+                  archived={archived}
+                  state={branchState}
+                />
+              )}
+              {visibleChipSet.has('viewers') && (
+                <ViewersChip
+                  sessionId={summary.id}
+                  projectPath={summary.projectPath}
+                  viewersState={viewersState}
+                />
+              )}
+              {visibleChipSet.has('workspace') && (
+                <SessionWorkspaceChip
+                  summary={summary}
+                  session={session}
+                  model={workspaceModel}
+                  open={workspaceOpen}
+                  onOpenChange={setWorkspaceOpen}
+                />
+              )}
+              {layout.hiddenIds.length > 0 && (
+                <SessionHeaderOverflow
+                  hiddenIds={layout.hiddenIds}
+                  summary={summary}
+                  family={family}
+                  branchState={branchState}
+                  workspaceModel={workspaceModel}
+                  pr={pr}
+                  planState={planState}
+                  viewersState={viewersState}
+                  swarmState={swarmOverflowState}
+                />
+              )}
+            </HeaderChips>
           </NoDrag>
           <span aria-hidden className="ks-header-sep" />
         </>

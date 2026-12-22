@@ -5,7 +5,9 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type KeyboardEvent,
+  type ReactElement,
   type ReactNode,
 } from 'react'
 import {
@@ -19,6 +21,7 @@ import {
   UserIcon,
   ViewOffSlashIcon,
 } from '@hugeicons/core-free-icons'
+import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { visibleBotsForHost } from '@shared/bot-sidebar-dedupe'
 import type { BotView } from '@shared/bots'
@@ -38,6 +41,7 @@ import {
   type ActivityBarBadge,
   type ActivityPageSignalsInput,
 } from '@shared/sidebar-activity-signals'
+import type { ComponentData } from '@shared/theme-components/catalog'
 import { newSession } from '@renderer/app/actions'
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
 import {
@@ -58,6 +62,9 @@ import { RemoteButton } from '@renderer/features/account/remote-button'
 import { useSettingsAttention, useThisComputerName } from '@renderer/features/account/use-account'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { useNarrowWindow } from '@renderer/features/shell/narrow'
+import type { ThemedPart } from '@renderer/features/theme-components/active'
+import { drawnKey, useThemeComponent } from '@renderer/features/theme-components/hooks'
+import { ThemedControl } from '@renderer/features/theme-components/themed-control'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { formatShortcut, isHosted, isWeb } from '@renderer/lib/platform'
 import { useAriaShortcut, useFormattedShortcut } from '@renderer/lib/shortcuts'
@@ -107,6 +114,40 @@ function ActivityCornerBadge({ badge }: { badge: ActivityBarBadge | null }) {
   }
   return <span aria-hidden className="kettu-ab-dot" data-tone={badge.tone} />
 }
+
+/** Gives a button of the bar as the theme draws it, or as it is while the theme has no template. */
+function useActivityDrawing() {
+  const themed = useThemeComponent('window.activity')
+  return (
+    button: ReactElement<ComponentProps<'button'>>,
+    data: Pick<ComponentData<'window.activity'>, 'id' | 'label' | 'current' | 'open'> & {
+      detail?: string | null
+    },
+    badge: ActivityBarBadge | null,
+    icon: ThemedPart,
+  ): ReactElement =>
+    themed ? (
+      <ThemedControl
+        of={themed}
+        control={button}
+        keep="app-region-no-drag"
+        data={{
+          ...data,
+          detail: data.detail ?? undefined,
+          count: badge?.kind === 'count' ? badge.label : undefined,
+          tone: badge?.kind === 'dot' ? badge.tone : undefined,
+        }}
+        parts={{ icon }}
+      />
+    ) : (
+      button
+    )
+}
+
+const barIcon = (icon: IconSvgElement) =>
+  function BarIcon(size = 20) {
+    return <Icon icon={icon} size={size} stroke={1.65} />
+  }
 
 /** Shared context menu tail for both New session and page buttons. */
 function ActivityBarCommonMenuItems({ page }: { page?: SidebarPage }) {
@@ -198,8 +239,9 @@ function ActivityPageButton({
   const ariaLabel = detail ? `${label} \u00b7 ${detail}` : label
   const ranked = resolveActivityPageSignal(page, signalsInput)
   const isCurrent = nav.active === page
+  const draw = useActivityDrawing()
 
-  const button = (
+  const button = draw(
     <button
       ref={handleRef}
       type="button"
@@ -217,12 +259,15 @@ function ActivityPageButton({
     >
       <Icon icon={PAGE_ICON[page]} size={20} stroke={1.65} />
       <ActivityCornerBadge badge={ranked?.badge ?? null} />
-    </button>
+    </button>,
+    { id: page, label, detail, current: isCurrent, open: menuOpen },
+    ranked?.badge ?? null,
+    barIcon(PAGE_ICON[page]),
   )
 
   return (
     <ContextMenu open={menuOpen} onOpenChange={setMenuOpen}>
-      <Tooltip disabled={menuOpen || dragging}>
+      <Tooltip key={drawnKey(button)} disabled={menuOpen || dragging}>
         <TooltipTrigger delay={500} render={<ContextMenuTrigger render={button} />} />
         <TooltipContent side="right" sideOffset={barTipOffset} className="kettu-ab-tip">
           <span>{label}</span>
@@ -270,8 +315,9 @@ function ActivityNewSessionButton({ nav, tabIndex }: { nav: SidebarNavModel; tab
   const ariaLabel = `${title} ${shortcut}`
   const badge = resolveNewSessionBadge(nav.hasNewSessionDraft)
   const isCurrent = nav.active === 'newSession'
+  const draw = useActivityDrawing()
 
-  const button = (
+  const button = draw(
     <button
       type="button"
       data-kettu-slot="sidebar-item"
@@ -286,12 +332,15 @@ function ActivityNewSessionButton({ nav, tabIndex }: { nav: SidebarNavModel; tab
     >
       <Icon icon={PencilEdit02Icon} size={20} stroke={1.65} />
       <ActivityCornerBadge badge={badge} />
-    </button>
+    </button>,
+    { id: 'newSession', label: title, current: isCurrent, open: menuOpen },
+    badge,
+    barIcon(PencilEdit02Icon),
   )
 
   return (
     <ContextMenu open={menuOpen} onOpenChange={setMenuOpen}>
-      <Tooltip disabled={menuOpen}>
+      <Tooltip key={drawnKey(button)} disabled={menuOpen}>
         <TooltipTrigger delay={500} render={<ContextMenuTrigger render={button} />} />
         <TooltipContent side="right" sideOffset={barTipOffset} className="kettu-ab-tip">
           <span>{title}</span>
@@ -463,7 +512,8 @@ function ActivitySessionsButton({ tabIndex }: { tabIndex: number }) {
     }
   }
 
-  const button = (
+  const draw = useActivityDrawing()
+  const button = draw(
     <button
       type="button"
       data-ab-item="sessions"
@@ -477,12 +527,15 @@ function ActivitySessionsButton({ tabIndex }: { tabIndex: number }) {
     >
       <Icon icon={MessageMultiple01Icon} size={20} stroke={1.65} />
       <ActivityCornerBadge badge={badge} />
-    </button>
+    </button>,
+    { id: 'sessions', label, detail, current: isLit, open: menuOpen },
+    badge,
+    barIcon(MessageMultiple01Icon),
   )
 
   return (
     <ContextMenu open={menuOpen} onOpenChange={setMenuOpen}>
-      <Tooltip disabled={menuOpen}>
+      <Tooltip key={drawnKey(button)} disabled={menuOpen}>
         <TooltipTrigger delay={500} render={<ContextMenuTrigger render={button} />} />
         <TooltipContent side="right" sideOffset={barTipOffset} className="kettu-ab-tip">
           <span>{label}</span>
@@ -520,7 +573,8 @@ function ActivityMoreButton({
     () => resolveHiddenPagesBadge(nav.hiddenPages, signalsInput),
     [nav.hiddenPages, signalsInput],
   )
-  const button = (
+  const draw = useActivityDrawing()
+  const button = draw(
     <button
       type="button"
       data-kettu-slot="sidebar-item"
@@ -533,10 +587,13 @@ function ActivityMoreButton({
     >
       <Icon icon={MoreHorizontalIcon} size={20} stroke={1.65} />
       <ActivityCornerBadge badge={badge} />
-    </button>
+    </button>,
+    { id: 'more', label: nav.labels.more, current: nav.moreActive, open },
+    badge,
+    barIcon(MoreHorizontalIcon),
   )
   return (
-    <Tooltip disabled={open}>
+    <Tooltip key={drawnKey(button)} disabled={open}>
       <HiddenPagesMenu
         row={<TooltipTrigger delay={500} render={button} />}
         pages={nav.hiddenPages}
@@ -581,6 +638,7 @@ function ActivityAccountButton({ tabIndex }: { tabIndex: number }) {
   const generic = plain || cloudOff || signingIn || !identity.name || hidden
   const showAvatar = !generic && Boolean(identity.avatar) && avatarFailed !== identity.avatar
 
+  const draw = useActivityDrawing()
   let avatarNode: ReactNode
   if (signingIn) {
     avatarNode = (
@@ -615,7 +673,7 @@ function ActivityAccountButton({ tabIndex }: { tabIndex: number }) {
       <Tooltip disabled={open}>
         <TooltipTrigger
           delay={500}
-          render={
+          render={draw(
             <button
               type="button"
               data-ab-item="account"
@@ -626,8 +684,11 @@ function ActivityAccountButton({ tabIndex }: { tabIndex: number }) {
               data-open={open ? '' : undefined}
               onClick={() => setOpen((o) => !o)}
               className="kettu-ab-btn"
-            />
-          }
+            />,
+            { id: 'account', label: name || t('activityBar.account'), current: false, open },
+            null,
+            avatarNode,
+          )}
         >
           {avatarNode}
         </TooltipTrigger>
@@ -660,12 +721,13 @@ function ActivitySettingsButton({ tabIndex }: { tabIndex: number }) {
     ? `${t('account.settingsAttention')} ${shortcut}`
     : `${label} ${shortcut}`
   const badge = resolveSettingsBadge(attention)
+  const draw = useActivityDrawing()
 
   return (
     <Tooltip>
       <TooltipTrigger
         delay={500}
-        render={
+        render={draw(
           <button
             type="button"
             data-kettu-slot="user-action"
@@ -676,8 +738,17 @@ function ActivitySettingsButton({ tabIndex }: { tabIndex: number }) {
             aria-current={settingsOpen ? 'page' : undefined}
             onClick={() => openSettings()}
             className="kettu-ab-btn"
-          />
-        }
+          />,
+          {
+            id: 'settings',
+            label,
+            detail: attention ? t('account.settingsAttention') : null,
+            current: settingsOpen,
+            open: false,
+          },
+          badge,
+          barIcon(Settings01Icon),
+        )}
       >
         <Icon icon={Settings01Icon} size={20} stroke={1.65} />
         <ActivityCornerBadge badge={badge} />

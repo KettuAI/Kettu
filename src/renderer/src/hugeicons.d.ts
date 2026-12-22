@@ -7,3 +7,11 @@ declare module '@hugeicons/core-free-icons/*' {
   const icon: IconSvgElement
   export default icon
 }
+
+declare module 'virtual:kettu-icon-set' {
+  import type { IconSvgElement } from '@hugeicons/react'
+
+  /** Every icon by its export name, such as `Timer02Icon`. */
+  const icons: Readonly<Record<string, IconSvgElement>>
+  export default icons
+}

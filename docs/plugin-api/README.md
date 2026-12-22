@@ -4,4 +4,10 @@ What a plugin's script can do with Kettu, one page for each part. [The developer
 
 Each page says which permission it needs and what the user sees before agreeing to it, then every call and event with an example that runs as written.
 
-A script asks for something with `await kettu.call(name, ...args)`, which rejects with an error that says why when it cannot be done, and hears of something with `kettu.on(name, listener)`. A call without its permission is refused with the name of the permission.
+A script asks for something with `await kettu.call(name, ...args)`, which rejects with an error that says why when it cannot be done, and hears of something with `kettu.on(name, listener)`. A call without its permission is refused with the name of the permission. A script runs from top to bottom once, when something wakes it, and has no `await` outside a function: ask from a listener or from a function a listener calls.
+
+| Page                               | What it covers                                                                                                   | Permissions                                              |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| [Reading sessions](./sessions.md)  | Sessions and what they do now, conversations, their tool calls and output, and how a plugin is told of a project | `sessions.summary`, `sessions.content`, `projects.paths` |
+| [What Kettu holds](./workspace.md) | Projects, tasks, workflows, Routines, artifacts, agents, MCP servers, commands, roles and Bots                   | `workspace.read`                                         |
+| [Use and limits](./usage.md)       | Tokens and cost by quarter hour, what a turn took, and what is left of a subscription                            | `usage.read`                                             |

@@ -27,7 +27,7 @@ import {
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { AgentStateLine } from '@renderer/features/agents/agent-state'
 import { programCopy } from '@renderer/features/agents/harness-problem'
-import { readiness } from '@renderer/features/agents/readiness'
+import { readiness, usesModelProviders } from '@renderer/features/agents/readiness'
 import { signInTerminal } from '@renderer/features/agents/sign-in-terminal'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
@@ -140,9 +140,11 @@ function AgentPageLine({ status }: { status: AgentStatus }) {
   const r = readiness(status)
   const ready = r.kind === 'ready'
   const officialDisabled = officialSourceOff(sources, status)
-  const usableProviders = officialDisabled
-    ? usableBoundProvidersFor(status.harnessId, providerConfig, hostProviders)
-    : []
+  const usableProviders =
+    officialDisabled || r.kind === 'sign-in'
+      ? usableBoundProvidersFor(status.harnessId, providerConfig, hostProviders)
+      : []
+  const onlyProviders = officialDisabled || usableProviders.length > 0
   const version = harnessVersion(status)
   const copy = programCopy(status)
   const harness = [
@@ -163,7 +165,7 @@ function AgentPageLine({ status }: { status: AgentStatus }) {
       </>
     )
   }
-  if (officialDisabled && r.kind !== 'missing' && r.kind !== 'failed') {
+  if (onlyProviders && r.kind !== 'missing' && r.kind !== 'failed') {
     if (usableProviders.length > 0) {
       return (
         <>
@@ -270,7 +272,12 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
   const { hostId, request } = useHostScope()
   const { t } = useTranslation(['settings', 'common'])
   const [act, busy, error] = useAction()
-  const officialDisabled = officialSourceOff(useAgentProviderConfig(hostId, status.id), status)
+  const sources = useAgentProviderConfig(hostId, status.id)
+  const officialDisabled = officialSourceOff(sources, status)
+  // One that signs in to vendors itself needs none of them while a provider of Kettu's is on.
+  const providersSuffice =
+    usesModelProviders(status) &&
+    usableBoundProvidersFor(status.harnessId, sources.config, sources.providers).length > 0
   const [expandedAccountFor, setExpandedAccountFor] = useState<AgentId | null>(null)
   const accountExpanded = officialDisabled && expandedAccountFor === status.id
   const r = readiness(status)
@@ -361,6 +368,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
         )}
         {(!officialDisabled || accountExpanded) &&
           !providerMode &&
+          !providersSuffice &&
           r.kind === 'sign-in' &&
           (status.authMethods.length > 0 || isAntigravity || status.credentialExpired) && (
             <div>

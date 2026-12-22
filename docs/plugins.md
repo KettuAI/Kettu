@@ -3,7 +3,7 @@
 This reference documents Kettu's plugin architecture, package format, manifest contract, permission model, QuickJS sandbox quotas, declarative UI primitives, pluggable backends, and Tier 3 native plugin boundaries.
 
 - TypeScript definitions for plugin scripts and manifests live in [`packages/plugin-api/index.d.ts`](../packages/plugin-api/index.d.ts) and `files.d.ts` beside it (MIT-licensed so plugin repositories may copy them directly).
-- A minimal working example lives in [`packages/plugin-api/sample/`](../packages/plugin-api/sample/).
+- A minimal working example lives in [`packages/plugin-api/sample/`](../packages/plugin-api/sample/), and a Bot channel in [`packages/plugin-api/sample-channel/`](../packages/plugin-api/sample-channel/).
 - Theme tokens and DOM selectors for bundled themes are documented in [`docs/themes.md`](./themes.md).
 
 ## 1. Plugin Tiers
@@ -144,8 +144,8 @@ The same table, with every call and event and the texts the user sees, is in [`p
 | _(none)_                            | —       | `api.version`, `app.locale`, `app.colorMode`, `settings.get`, `settings.secret`, `storage.*`, `status.set`, `random.bytes`, `crypto.sha256`, `crypto.hmacSha256`, `encoding.base64Encode`, `encoding.base64Decode` |
 | `network:<domain>`, `network:*.<d>` | normal  | `network.fetch`, `network.download`, `network.upload`, and `network.ws.*` to that domain or its subdomains (default-port HTTPS/WSS, public IPs only, no redirects)                                                 |
 | `network.custom`                    | high    | Extends `network.*` to origins explicitly saved by the user in `url` settings or Bot channel connection URL fields (may use `http://`, custom ports, or private/loopback addresses; still no redirects)            |
-| `sessions.summary`                  | normal  | `sessions.list` and read-only session, workflow step, and AutoFix summary events (no message text)                                                                                                                 |
-| `sessions.content`                  | high    | `sessions.read`, user prompt text in `session.beforeSend`, tool titles in `session.toolFinished`, and session text in channel notices                                                                              |
+| `sessions.summary`                  | normal  | [Sessions](./plugin-api/sessions.md): `sessions.list`, `sessions.get` and the session, workflow step and AutoFix events: state, progress, model, branch and pull requests, none of the conversation                |
+| `sessions.content`                  | high    | [Sessions](./plugin-api/sessions.md): `sessions.read` with tool calls, `sessions.search`, `session.output`, message text in `session.beforeSend`, tool titles and plan steps, and session text in channel notices  |
 | `sessions.start`                    | high    | `sessions.start` (capped at Auto mode, max 3 working at once, max 10 starts per rolling 24 hours) and `sessions.send` to plugin-started sessions                                                                   |
 | `tools`                             | normal  | Registers declared `tools` on Kettu's MCP service for agents to invoke                                                                                                                                             |
 | `prompt.attach`                     | caution | `session.beforeSend` hook (attach context; never mutates user prompt) and composer `@` `mentions`                                                                                                                  |
@@ -157,7 +157,10 @@ The same table, with every call and event and the texts the user sees, is in [`p
 | `remote.stream`                     | high    | `remote.inbox.status`, `remote.inbox.send`, `remote.stream.send`, `remote.message` events, and Tier 3 local stream bus                                                                                             |
 | `remote.forward`                    | high    | `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list` (loopback-only tunnels)                                                                                           |
 | `desktop.control`                   | high    | Desktop input injection and control mode for native remote-desktop plugins (checked at runtime on the host)                                                                                                        |
-| `usage.read`                        | normal  | `usage.limits.list` (cached per-account subscription quota snapshots using opaque non-PII keys; triggers no provider requests)                                                                                     |
+| `usage.read`                        | normal  | [Use and limits](./plugin-api/usage.md): `usage.buckets.list`, `usage.limits.list`, and a turn's numbers on `session.turnEnded` with `sessions.summary`; opaque keys, no provider requests                         |
+| `providers.read`                    | normal  | `providers.list` (sanitized summaries of the configured model providers; never API keys or custom headers)                                                                                                         |
+| `projects.paths`                    | caution | The folder of a project (`projectPath`) in what the session, task and `workspace.*` calls and events give; without it they name a project by `projectKey` and `projectName`                                        |
+| `workspace.read`                    | normal  | [What Kettu holds](./plugin-api/workspace.md): `workspace.*` lists of projects, tasks, workflows, Routines, artifacts, agents, MCP servers, commands, roles and Bots by name and state, and `workspace.changed`    |
 | `projects.add`                      | caution | `projects.add` (asks the user in a confirmation card to add a local folder as a Kettu sidebar project; blocks unsafe paths and never adds without explicit confirmation)                                           |
 
 ### Update Approval Gate
@@ -170,6 +173,14 @@ Background safe auto-updates (`updates.autoUpdateSafeExtensions`) only install r
 - Introduces or modifies a `native` declaration (`extensions["sh.kettu"].native`, `native.json`, `sh.kettu/native.json`, or bundled native binaries).
 
 When the user approves a held update, Kettu re-verifies the fetched package's permissions, server digests, and native digest before applying (TOCTOU guard) and refuses the install if the upstream revision changed since review.
+
+### Activity, Reports, and Recalls
+
+Kettu records what a plugin does through it and shows the record to the user on the plugin's page, under **What it did**: the hosts it connects to and the bytes sent and received, the sessions it starts or messages, and the permission requests it answers. An entry holds the target, a count, totals, and the first and last time, never the contents of a request, a URL's path or query, or a secret. The record stays on the user's computer with the plugin's data and goes with it on uninstall. Only the user can clear it; no call reads or clears it. What a program that Kettu starts for a plugin does by itself, such as a stdio MCP server, is not in the record.
+
+Users can report any installed plugin, including one added from GitHub or a folder, and may attach a shortened form of that record.
+
+A plugin confirmed to be malicious is recalled. Kettu then stops its script, MCP servers, and native helper on every computer that has it, tells the user why, and refuses to install or turn it on unless the user confirms knowing the risk. A recall deletes nothing, and one that is withdrawn turns back on what was on before. A recall names a Marketplace listing (optionally a version range), a GitHub repository, or the SHA-256 fingerprint of a package, computed by `packageFingerprint` in [`src/shared/plugin-recalls.ts`](../src/shared/plugin-recalls.ts).
 
 ## 5. QuickJS Sandbox Runtime and Quotas
 
@@ -201,7 +212,7 @@ Every Tier 2 script runs in an isolated QuickJS WebAssembly runtime inside the d
 
 ### Lifecycle and Lazy Activation
 
-Scripts are **never** loaded at startup; they wake lazily when a declared trigger occurs (`events`, `views`, `actions`, `mentions`, `links`, `tools`, `channels`, `botChannels`, `syncBackend`, `memoryBackend`, or `remote.stream`). Once loaded, the sandbox stays alive until the plugin is disabled, removed, updated, rolled back, reloaded, tripped by the crash breaker, or the host restarts. Persist durable state in `storage.*` rather than relying on in-memory variables or timers across reloads.
+Scripts are **never** loaded at startup; they wake lazily when a declared trigger occurs (`events`, `views`, `actions`, `mentions`, `links`, `tools`, `channels`, `botChannels`, `syncBackend`, `memoryBackend`, or `remote.stream`). Once loaded, the sandbox stays alive until the plugin is disabled, recalled, removed, updated, rolled back, reloaded, tripped by the crash breaker, or the host restarts. Persist durable state in `storage.*` rather than relying on in-memory variables or timers across reloads.
 
 ## 6. Host API (`kettu.call` and `kettu.on`)
 
@@ -287,6 +298,8 @@ Handle six hooks (activated via `syncBackend:<id>`):
 
 A plugin declaring `memoryBackend: { id, title, description?, layers, capabilities }` can back any subset of `global`, `project`, and `bot` memory layers in **Settings > Memory**. Project scopes carry portable `projectKey` + `projectName` identifiers (never local paths).
 
+A chosen backend receives the text of the user's memories in every layer it is used for. The install confirmation and **Settings > Memory** tell the user so.
+
 Handle seven hooks (activated via `memoryBackend:<id>`):
 
 - `memory.getStatus` (5,000 ms deadline) -> `{ healthy, summary?, counts?, quota? }`
@@ -297,6 +310,118 @@ Handle seven hooks (activated via `memoryBackend:<id>`):
 - `memory.delete` -> `{ ok: true, deleted }` or `{ ok: false, code, message }`
 
 ### Bidirectional Bot Channels (`botChannels`, requires `bots.bridge`)
+
+A Bot channel lets people talk to the user's Bots from a chat service. The plugin carries messages both ways and says what it knows of each: who wrote it, and what it is about. Kettu picks the session, applies what the Bot's owner allows and runs the agent. A plugin cannot choose the agent, the model or the effort; only the user does, in Kettu.
+
+[`packages/plugin-api/sample-channel/`](../packages/plugin-api/sample-channel/) is a complete channel with everything below.
+
+#### The smallest channel
+
+A channel works with no roles and no keys. Declare it, with the credentials each Bot needs:
+
+```json
+"permissions": ["bots.bridge", "network:chat.example.com"],
+"botChannels": [
+  {
+    "id": "example-chat",
+    "title": { "en": "Example Chat" },
+    "capabilities": { "direct": true, "group": true },
+    "connection": {
+      "ownerIdentity": "platform",
+      "fields": [{ "key": "token", "type": "secret", "title": "Bot token", "required": true }]
+    }
+  }
+]
+```
+
+Then answer four events and pass on what people write to the bot (`listen`, `stopListening`, `whoAmI` and `send` are yours):
+
+```js
+kettu.on('botChannel.test', async ({ connection }) => ({
+  ok: true,
+  identity: await whoAmI(connection.id), // { id, label }
+}))
+kettu.on('botChannel.start', ({ connection }) => void listen(connection.id))
+kettu.on('botChannel.stop', ({ connection }) => stopListening(connection))
+kettu.on('botChannel.reply', ({ connection, chatId, payload }) =>
+  send(connection, chatId, payload.body),
+)
+
+// In `listen`, for every message to the bot:
+await kettu.call('bots.inbound', {
+  channel: 'example-chat',
+  connection,
+  dedupId: message.id,
+  chatId: message.room,
+  senderId: message.from.id,
+  senderLabel: message.from.name,
+  isDirect: message.private,
+  text: message.text,
+})
+```
+
+The user pairs their own account by sending the bot `/pair` with the code Kettu shows, and is then its owner. Everyone else is `other` and gets no answer unless the owner allows it. Each private chat is one session, and so is each group.
+
+#### One session per topic: `key`
+
+Give a message a `key` when a group holds more than one conversation: a topic, a thread, an issue. `keyTitle` names the session.
+
+```js
+key: `${repo}#${issue.number}`,
+keyTitle: `#${issue.number} ${issue.title}`,
+```
+
+| Message                         | Session                                                         |
+| ------------------------------- | --------------------------------------------------------------- |
+| With a `key`                    | One for the key, also when its messages come from several chats |
+| Without one, in a group         | One for the group                                               |
+| Without one, in a private chat  | One for that chat                                               |
+| In the owner's own private chat | Always one of its own, whatever its `key`                       |
+
+A key has at most 200 characters, and a longer one fails the call. Keys are compared as they are, so put in all that makes one unique, such as the repository. When `keyTitle` changes, Kettu renames the session, unless the user named it.
+
+#### Who may do what: `roles`
+
+List the roles people have on the service and suggest what each may do, then name the sender's `role` with every message:
+
+```json
+"roles": [
+  { "id": "member", "title": { "en": "Team members" }, "default": "ask" },
+  { "id": "guest", "title": { "en": "Guests" }, "default": "ignore", "choices": ["ignore", "ask"] }
+]
+```
+
+| `default` | What the role gets                                                                 |
+| --------- | ---------------------------------------------------------------------------------- |
+| `ignore`  | No answer                                                                          |
+| `ask`     | An answer, with every change waiting for the owner                                 |
+| `act`     | The work done without asking, within what the owner lets the Bot do in the project |
+
+- **The owner decides.** A new connection starts at your suggestions, and the owner may change each, also for a single group. `choices` limits what they can pick, and must include `default`.
+- **A role you add in an update changes nothing by itself.** People with it get no answer until the owner agrees to it. A role the channel does not list never gets one. Only a connection from before roles on a channel with `"pairing": false` differs: it answered everyone, so its other roles are at `ask` until the owner chooses.
+- **`owner` is reserved.** With pairing, only a paired account is the owner, whatever `role` says, and a sender without a role is `other`; list `other` if you leave some senders without one. With `"pairing": false`, Kettu believes the plugin, so send `"role": "owner"` with the owner's messages. One without a role is `other`, and the owner's only where the channel lists no roles.
+- **Do not filter by role yourself.** Pass every message on with its role, or the owner's choice has no effect.
+- **Roles only the service or the user's server knows** go in `roles` of the `botChannel.test` answer or of `bots.channelStatus`. They replace the manifest's for that connection; an empty list goes back to the manifest's.
+- **Answers** to the owner and to roles at `act` are sent at once. The owner sees an answer to a role at `ask` first, unless they turn that off; `"replyReview": false` suggests it off.
+
+An id has lowercase letters, digits and hyphens, at most 40. A channel lists at most 24 roles, with titles of up to 40 characters and descriptions of up to 200.
+
+#### Other bots
+
+Pass a bot's message on with `fromBot: true`. Kettu drops it, so two bots in one group never answer each other. It also drops messages from its own bots on the channel, which it knows by the `identity` each connection reports.
+
+#### On an older Kettu
+
+`bots.list` answers `roles: true` on a Kettu that reads `key`, `keyTitle`, `role` and `fromBot`. An older one ignores all four and would answer another bot. Ask once when a connection starts and, without `roles: true`, pass on only what the plugin passed on before it had roles, and no messages of bots:
+
+```js
+const { roles } = await kettu.call('bots.list', { channel: 'example-chat', connection })
+if (!roles && message.from.bot) return
+```
+
+To test this, load the plugin in the [test harness](../packages/plugin-api/README.md#local-sandbox-testing-kettuaiplugin-apitesting) with `olderKettu: true`.
+
+#### Every hook and call
 
 Declare one or more chat integrations under `botChannels` with capabilities (`direct`, `group`, `pairing`, `replyModes`, `scopes`, `sharedApp`, `proactiveSend`, `outboundFiles`) and optional per-Bot `connection` credential schemas (`fields`, `ownerIdentity: 'platform' | 'connection'`).
 
@@ -350,7 +475,19 @@ A Tier 2 plugin can supply read-only plan quota cards to **Usage › Plan quota*
 
 ## 11. Local Development and Verification
 
-1. Create a folder with `plugin.json` (and `sh.kettu/main.js` for Tier 2).
-2. Copy [`packages/plugin-api/index.d.ts`](../packages/plugin-api/index.d.ts) and [`files.d.ts`](../packages/plugin-api/files.d.ts) beside it into your project or reference them via `/// <reference path="..." />` for full TypeScript checking of `kettu.call`, `kettu.on`, and manifest shapes.
-3. In Kettu, open **Marketplace > Installed** and add the local plugin folder. Local plugins are marked as **Dev**.
-4. After editing files in the folder, click **Reload** on the plugin's page (which re-reads the manifest/script and resets any crash circuit breaker) and inspect plugin logs in Kettu's logs under `plugin:<pluginId>`.
+### With an agent
+
+Ask an agent in Kettu for the plugin. Its `kettu-plugins` skill has it read this guide first and gives it three tools:
+
+| Tool            | What it does                                                                                                                                                                                                                                                                                                                           |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `create_plugin` | Writes a plugin that already works into a new folder inside the session's: manifest, script, test, `AGENTS.md`, and the types and test harness of this version of Kettu under `node_modules/@kettuai/plugin-api`. In a folder that holds a plugin it only writes the types and harness again                                           |
+| `reload_plugin` | Loads an installed plugin from its folder again, starts its script and returns its state and what it logged. When the folder now asks for more permissions, has a new script or MCP server, or holds a high-risk permission, the user agrees first in the card of `install_extension`, unless the session's mode lets installs through |
+| `check_plugin`  | Returns a plugin's state, what it still needs and its log. For one loaded from a folder, `view` returns what that view shows and `action` runs a Search action                                                                                                                                                                         |
+
+### By hand
+
+1. Start from the template: `node packages/plugin-api/create.mjs my-plugin` in a checkout of this repository, or make a folder with `plugin.json` (and `sh.kettu/main.js` for Tier 2).
+2. For completion and type checks of `kettu.call`, `kettu.on` and the hooks, add [`@kettuai/plugin-api`](../packages/plugin-api) as a development dependency, or copy its `index.d.ts` and `files.d.ts` and name them with `/// <reference path="..." />`.
+3. In Kettu, open **Marketplace > Installed** and add the local plugin folder. Local plugins are marked as **Dev**. `node_modules`, version control and caches in the folder are left out, as they are when it is published; a link anywhere else refuses the folder.
+4. After editing files in the folder, click **Reload** on the plugin's page (which re-reads the manifest/script and resets any crash circuit breaker). The page shows the plugin's recent output, which is also in Kettu's logs under `plugin:<pluginId>`.

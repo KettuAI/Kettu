@@ -1,0 +1,67 @@
+.card {
+  margin: 14px 0 6px;
+  padding: 8px;
+  border-radius: var(--radius-code);
+  background: var(--bg-code-block);
+  box-shadow: var(--code-block-ring);
+  color: var(--thread-ink);
+  font-size: var(--ui-size);
+}
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 6px;
+}
+.toggle,
+.button {
+  display: inline-flex;
+  align-items: center;
+  height: calc(26px * var(--ui-scale));
+  border: 0;
+  border-radius: 7px;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+}
+.toggle {
+  gap: 7px;
+  padding: 0 9px 0 6px;
+  background: none;
+  font-variant-numeric: tabular-nums;
+}
+.toggle:hover {
+  background: var(--thread-hover);
+}
+b {
+  font-weight: 500;
+}
+.chevron,
+.muted {
+  color: var(--thread-muted);
+}
+.added {
+  color: var(--thread-add);
+}
+.removed {
+  color: var(--thread-del);
+}
+.button {
+  padding: 0 9px;
+  background: none;
+  color: var(--thread-muted);
+  font-size: calc(12.5px * var(--ui-scale));
+  font-weight: 500;
+}
+.button:hover {
+  background: var(--thread-hover);
+  color: var(--thread-ink);
+}
+.button:disabled {
+  opacity: 0.5;
+}
+.button[data-main='true'] {
+  background: var(--primary-from);
+  color: var(--primary-foreground);
+}

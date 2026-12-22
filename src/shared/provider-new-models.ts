@@ -95,6 +95,21 @@ export function continuesSeries(id: string, inMenu: readonly string[]): boolean 
   return found
 }
 
+/** The newest model of the same series among `ids`, to take the place of one that is gone. */
+export function seriesSuccessor(id: string, ids: readonly string[]): string | null {
+  const { key } = modelSeries(id)
+  let best: { id: string; version: readonly number[] } | null = null
+  for (const other of ids) {
+    if (other === id) continue
+    const series = modelSeries(other)
+    if (series.key !== key) continue
+    if (!best || compareVersions(series.version, best.version) > 0) {
+      best = { id: other, version: series.version }
+    }
+  }
+  return best?.id ?? null
+}
+
 /** The series people reach for first, in the order they are offered. */
 const LEADING_SERIES: readonly RegExp[] = [
   /^claude-opus$/,

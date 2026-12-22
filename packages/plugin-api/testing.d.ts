@@ -16,9 +16,22 @@ import type {
   RemotePortSummary,
   RemoteStreamSendInput,
   SessionInfo,
+  SessionsListOptions,
+  SessionsReadOptions,
   SessionTurn,
+  UsageBucket,
   UsageLimitsListOptions,
   UsageLimitsListResult,
+  WorkspaceAgent,
+  WorkspaceArtifact,
+  WorkspaceBot,
+  WorkspaceCommand,
+  WorkspaceMcpServer,
+  WorkspaceProject,
+  WorkspaceRole,
+  WorkspaceRoutine,
+  WorkspaceTask,
+  WorkspaceWorkflow,
 } from './index.d.ts'
 
 export interface RecordedFetchRequest {
@@ -61,6 +74,23 @@ export interface RecordedWsFrame {
   encoding: 'text' | 'base64'
 }
 
+/** A session of a test: its id, and what matters of the rest. */
+export type TestSession = Partial<SessionInfo> & { id: string }
+
+/** What Kettu holds in a test, by the list that returns it. */
+export interface TestWorkspace {
+  projects?: WorkspaceProject[]
+  tasks?: WorkspaceTask[]
+  workflows?: WorkspaceWorkflow[]
+  routines?: WorkspaceRoutine[]
+  artifacts?: WorkspaceArtifact[]
+  agents?: WorkspaceAgent[]
+  mcpServers?: WorkspaceMcpServer[]
+  commands?: WorkspaceCommand[]
+  roles?: WorkspaceRole[]
+  bots?: WorkspaceBot[]
+}
+
 export interface PluginHarnessOptions {
   /** Initial non-secret settings keyed by setting key. */
   settings?: Record<string, string | boolean>
@@ -82,23 +112,25 @@ export interface PluginHarnessOptions {
   wsOpen?: (socket: FakeWsSocket) => void | Promise<void>
   /** Handler invoked on `network.ws.send`. */
   wsSend?: (frame: RecordedWsFrame) => void
-  /** Static sessions list returned by `sessions.list`. */
-  sessions?: SessionInfo[]
+  /**
+   * The sessions `sessions.list` filters and `sessions.get` finds; what one leaves out is filled
+   * in. Give `projectPath`, an activity's `title` and a plan's `step` as well: the plugin gets
+   * them only with the permission they need, as in Kettu.
+   */
+  sessions?: TestSession[]
   /** Dynamic handler for `sessions.list`. */
-  sessionsList?: (options: {
-    project?: string
-    includeArchived?: boolean
-    limit?: number
-  }) =>
-    | SessionInfo[]
-    | { sessions: SessionInfo[] }
-    | Promise<SessionInfo[] | { sessions: SessionInfo[] }>
+  sessionsList?: (
+    options: SessionsListOptions,
+  ) =>
+    | TestSession[]
+    | { sessions: TestSession[] }
+    | Promise<TestSession[] | { sessions: TestSession[] }>
+  /** The conversations `sessions.read` and `sessions.search` read, by session id. */
+  turns?: Record<string, SessionTurn[]>
   /** Dynamic handler for `sessions.read`. */
-  sessionsRead?: (options: {
-    id: string
-    before?: number
-    limit?: number
-  }) =>
+  sessionsRead?: (
+    options: SessionsReadOptions,
+  ) =>
     | { total: number; turns: SessionTurn[]; moreBefore: number | null }
     | Promise<{ total: number; turns: SessionTurn[]; moreBefore: number | null }>
   /** Dynamic handler for `sessions.start`. */
@@ -116,13 +148,24 @@ export interface PluginHarnessOptions {
   }) =>
     | { id: string; delivered: 'sent' | 'queued' | 'steered' | 'interrupted' }
     | Promise<{ id: string; delivered: 'sent' | 'queued' | 'steered' | 'interrupted' }>
-  /** Handler answering `bots.list`. */
+  /**
+   * Acts as a Kettu from before roles: `bots.list` answers without `roles: true`, and a message's
+   * `key`, `keyTitle`, `role` and `fromBot` are left out of `inbounds`, as nothing reads them.
+   */
+  olderKettu?: boolean
+  /** Handler answering `bots.list`; the harness adds `roles: true` unless `olderKettu` is set. */
   botsList?: (options: { channel: string; connection?: string }) => {
     bots: BotChannelBotSummary[]
     defaultBotId: string | null
   }
-  /** Handler answering `bots.inbound`. */
-  botsInbound?: (message: BotInboundInput) => BotInboundResult | Promise<BotInboundResult>
+  /**
+   * Handler answering `bots.inbound`. Without it, or when it returns nothing, a message is answered
+   * as on a new connection: one from a bot is ignored, and so is one whose role the channel does not
+   * list or suggests to ignore.
+   */
+  botsInbound?: (
+    message: BotInboundInput,
+  ) => BotInboundResult | undefined | Promise<BotInboundResult | undefined>
   /** Handler answering `connector.session`. */
   connectorSession?: () => ConnectorSessionResult | Promise<ConnectorSessionResult>
   /** Handler invoked on `requests.answer`. */
@@ -156,6 +199,10 @@ export interface PluginHarnessOptions {
   usageLimitsList?: (
     options: UsageLimitsListOptions,
   ) => UsageLimitsListResult | Promise<UsageLimitsListResult>
+  /** What `usage.buckets.list` pages through; what one leaves out is filled in. */
+  usageBuckets?: (Partial<UsageBucket> & { quarterMs: number })[]
+  /** What the calls of `workspace.*` return. */
+  workspace?: TestWorkspace
   /** Configured model providers returned by `providers.list`. */
   providers?: PluginProviderSummary[]
   /** Handler answering `projects.add`. */
@@ -196,6 +243,10 @@ export interface PluginTestHarness {
    * until it settles, and no files at all when the channel does not declare `outboundFiles`.
    */
   emit: (event: string, payload?: unknown) => Promise<unknown[]>
+  /**
+   * The first answer to a hook. The `roles` one gives to `botChannel.test` are checked and kept for
+   * its connection, like those reported with `bots.channelStatus`.
+   */
   hook: (event: string, payload?: unknown) => Promise<unknown>
   tool: (toolName: string, args?: unknown) => Promise<unknown>
   advance: (ms: number) => Promise<void>

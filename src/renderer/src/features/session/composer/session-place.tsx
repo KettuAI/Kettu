@@ -6,7 +6,6 @@ import {
   botAccessOfLevel,
   botChatCeiling,
   botChatLevel,
-  botChatOfSession,
   botLevelOfAccess,
   isBotPlaceGrant,
   type BotAccess,
@@ -25,21 +24,21 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { basename } from '@renderer/lib/format'
 import { botHost, errorMessage } from '@renderer/lib/host'
 import { openBotManage } from '@renderer/stores/view'
-import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
-import { findProjectForSession, projectFolders, useProjectsStore } from '@renderer/stores/projects'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { isProjectRepository } from '@renderer/stores/project-repos'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
+import { useBotChatOfSession } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useResolveHostLabel } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { WORKTREE_ICON } from '../worktree/worktree-icon'
 import { WorktreeHint } from '../worktree/worktree-tag'
 import { HostChip } from './host-chip'
+import { useSessionPlace } from './use-session-place'
 
 /**
  * Where the session runs, on the tray before its branch: the host and the project, shown and not
@@ -53,28 +52,7 @@ export function SessionPlace({
   sessionId: string
   projectPath: string
 }) {
-  const { t } = useTranslation(['composer', 'bots'])
-  const origin = useSessionsStore((s) => s.byId[sessionId]?.origin)
-  const scratch = useSessionsStore((s) => s.byId[sessionId]?.scratch ?? false)
-  const worktree = useSessionsStore((s) => s.byId[sessionId]?.worktree)
-  const projectOwner = useSessionsStore((s) => s.byId[sessionId]?.projectOwner)
-  const project = useProjectsStore((s) =>
-    findProjectForSession(s.projects, { projectPath, projectOwner }),
-  )
-  const path = hostPath(projectPath)
-  const folderLabel = basename(path)
-  const showFolder =
-    !scratch && !!project && (projectFolders(project).length > 1 || project.path !== projectPath)
-  const label =
-    origin === 'bot_main'
-      ? t('bots:workbench.space')
-      : scratch
-        ? t('place.noProject')
-        : project
-          ? showFolder && folderLabel !== project.name
-            ? `${project.name} · ${folderLabel}`
-            : project.name
-          : folderLabel
+  const { path, label, scratch, worktree, project } = useSessionPlace(sessionId, projectPath)
 
   return (
     <>
@@ -241,7 +219,7 @@ export function BotChatLevelMenu({
 export function BotSessionLevelMenu({ sessionId }: { sessionId: string }) {
   const botId = useSessionsStore((s) => s.byId[sessionId]?.bot?.botId)
   const bot = useBotsStore((s) => (botId ? s.byId[botId] : undefined))
-  const chat = bot ? botChatOfSession(bot, sessionId) : null
+  const chat = useBotChatOfSession(bot, sessionId)
   if (!bot || !chat) return null
   return (
     <BotChatLevelMenu

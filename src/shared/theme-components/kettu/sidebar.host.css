@@ -1,0 +1,82 @@
+:scope {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: var(--sidebar-row-height);
+  padding: 0 6px;
+  border-radius: var(--sidebar-item-radius);
+  color: var(--sidebar-item-fg);
+  font-size: var(--text-ui);
+  font-weight: 500;
+  text-align: left;
+}
+:scope:hover,
+:scope[data-popup-open] {
+  background: var(--sidebar-item-hover-bg);
+  color: var(--sidebar-item-hover-fg);
+}
+:scope[data-away] {
+  color: var(--faint);
+}
+:scope:focus-visible {
+  outline: var(--border-width-focus) solid var(--ring);
+  outline-offset: -2px;
+}
+.icon {
+  flex: none;
+}
+.name {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.end {
+  margin-left: auto;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: var(--faint);
+  font-size: var(--text-hint);
+}
+.tools {
+  position: absolute;
+  right: 4px;
+  display: flex;
+  opacity: 0;
+  pointer-events: none;
+}
+.tools button {
+  display: grid;
+  place-items: center;
+  width: calc(24px * var(--ui-scale));
+  height: calc(24px * var(--ui-scale));
+  border-radius: 6px;
+  color: var(--muted);
+}
+.tools button:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+:scope:is(:hover, :focus-visible, :has([data-popup-open])) .end {
+  visibility: hidden;
+}
+:scope:is(:hover, :focus-visible, :has([data-popup-open])) .tools {
+  opacity: 1;
+  pointer-events: auto;
+}
+.arrow {
+  color: var(--faint);
+  opacity: 0;
+  transition: rotate var(--duration-sm);
+}
+:scope:is(:hover, :focus-visible) .arrow {
+  opacity: 1;
+}
+:scope[data-open] .arrow {
+  rotate: 90deg;
+}

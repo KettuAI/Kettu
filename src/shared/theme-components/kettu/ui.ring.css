@@ -1,0 +1,14 @@
+.k-ring,
+.k-arc {
+  --k-color: var(--ring-fill, currentColor);
+  --k-track: var(--ring-track, color-mix(in srgb, currentColor 15%, transparent));
+}
+.disc {
+  fill: currentColor;
+  opacity: 0.2;
+}
+.wedge {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 7.5;
+}

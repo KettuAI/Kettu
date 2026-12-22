@@ -9,6 +9,7 @@ import {
   FETCH_REQUEST_BYTES,
   pluginTarget,
   readTimeout,
+  requestBytes,
   sentHeaders,
   type HttpTransport,
 } from './network'
@@ -82,7 +83,7 @@ export function networkUpload(
 ): PluginApiCall {
   return {
     permission: 'network',
-    async run({ pluginId, permissions }, [input]) {
+    async run({ pluginId, permissions, record }, [input]) {
       if (!isRecord(input)) throw new Error('network.upload takes an object')
       const { url, custom } = pluginTarget(input.url, pluginId, permissions, options.customOrigins)
       const method = input.method === undefined ? 'POST' : String(input.method).toUpperCase()
@@ -114,18 +115,31 @@ export function networkUpload(
           ? { type: type ?? given['content-type'] ?? file.mimeType, body: file.bytes }
           : await multipart(fields, field, name ?? file.name, type ?? file.mimeType, file)
       const active = custom ? (options.customTransport ?? customHttpTransport) : transport
-      return active({
+      const headers = {
+        'user-agent': 'Kettu',
+        'accept-encoding': 'identity',
+        ...given,
+        'content-type': sent.type,
+      }
+      record?.({
+        kind: 'network',
+        target: url.host,
+        sent: requestBytes(url, headers) + sent.body.byteLength,
+      })
+      const response = await active({
         url,
         method,
-        headers: {
-          'user-agent': 'Kettu',
-          'accept-encoding': 'identity',
-          ...given,
-          'content-type': sent.type,
-        },
+        headers,
         body: sent.body,
         signal: AbortSignal.timeout(timeoutMs),
       })
+      record?.({
+        kind: 'network',
+        target: url.host,
+        count: 0,
+        received: Buffer.byteLength(response.body),
+      })
+      return response
     },
   }
 }

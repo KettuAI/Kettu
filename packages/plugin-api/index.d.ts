@@ -28,13 +28,26 @@ export type SessionPhase =
   | 'approval'
   | 'question'
   | 'working'
+  /** Its own part is done and it waits for work it left in the background. */
+  | 'waiting_background'
+  /** The model has not answered for a while, or the request is sent again. */
+  | 'waiting_model'
 
-/** What a plugin sees of a session: nothing that was said in it. */
-export interface SessionInfo {
+/**
+ * What a plugin sees of a session: nothing that was said in it. All of it is what the session's
+ * row in Kettu shows, so asking for it costs nothing.
+ */
+export interface SessionInfo extends ProjectRef {
   id: string
   title: string | null
-  /** The project's folder, or the session's scratch folder. */
+  /**
+   * The project's folder, or the session's scratch folder.
+   * @deprecated Use `projectKey` and `projectName`, which are the same on each of the user's
+   * computers, and `projectPath` where a folder is really needed.
+   */
   project: string
+  /** The same folder; only with `projects.paths`. */
+  projectPath?: string
   agent: string
   state: SessionState
   /** What its running turn does now; null between turns. */
@@ -44,15 +57,48 @@ export interface SessionInfo {
   createdAt: number
   updatedAt: number
   archived: boolean
+  origin: SessionOrigin
+  /** The model, reasoning effort and permission mode by the agent's own ids; null when unknown. */
+  model: string | null
+  effort: string | null
+  mode: string | null
+  /** The branch checked out when its last turn ended. */
+  branch: string | null
+  /** The ones opened in it, then its branch's. */
+  pullRequests: SessionPullRequest[]
+  /**
+   * What the session's row asks of the user: `permission` when a request, a question or another
+   * card waits for an answer, `error` when it failed, `unread` when it has news.
+   */
+  attention: 'none' | 'permission' | 'unread' | 'error'
+  /** How many requests, questions and cards wait for the user. */
+  waiting: number
+  /** The tool its running turn calls now; null while none runs. */
+  activity: SessionActivity | null
+  /** How far its latest plan got; null without one and for a session that is closed. */
+  plan: SessionPlan | null
+  /** What still runs in the background, during a turn and after it; null when nothing does. */
+  background: SessionBackground | null
+  /** When the running turn started; null between turns. */
+  turnStartedAt: number | null
+  /** How the last turn ended; null while one runs and before any ended. */
+  lastTurn: SessionLastTurn | null
 }
 
 export interface SessionTurn {
   /** Counted from 1 over the whole conversation. */
   number: number
   agent: string
-  /** What the user sent and what the agent answered; a long one is cut at its start. */
+  /** What the user sent and what the agent answered; a long one is cut to 24 KB. */
   user: string
   assistant: string
+  /** Its tool calls in order; only when asked for with `tools`. */
+  tools?: SessionToolCall[]
+  /**
+   * How many of its first tool calls were left out, for one turn that made more than an answer can
+   * carry; absent when none were.
+   */
+  toolsOmitted?: number
 }
 
 export interface FetchInit {
@@ -107,6 +153,31 @@ export interface BotChannelIdentity {
   label: string
 }
 
+/**
+ * What someone on a channel may do: get no answer (`ignore`), ask, with every change waiting for the
+ * owner (`ask`), or have it done without asking (`act`).
+ */
+export type BotRoleAccess = 'ignore' | 'ask' | 'act'
+
+/**
+ * A role people have on the channel's platform. The plugin suggests what each may do and says with
+ * every message which one its sender has; the Bot's owner has the last word. A new connection starts
+ * at the suggestions. A role added later, as by an update, gets no answer until the owner agrees.
+ */
+export interface PluginManifestBotChannelRole {
+  /**
+   * Lower-case letters, digits and hyphens. `owner` is reserved for the Bot's owner: list it only
+   * to change its suggestion, `act`.
+   */
+  id: string
+  /** What the owner reads, such as "Same company"; may be left out for `owner` only. */
+  title?: string | PluginLocaleTexts
+  description?: string | PluginLocaleTexts
+  default: BotRoleAccess
+  /** What the owner may choose, `default` included; all three when absent. */
+  choices?: BotRoleAccess[]
+}
+
 /** 插件 API 支持的界面语言标签（随语言包扩展，不限于内建英文与简体中文）。 */
 export type PluginLocale = 'en' | 'zh-CN' | (string & {})
 
@@ -159,6 +230,29 @@ export interface BotInboundInput {
   deliveryId?: string | null
   /** Optional scope identifier (such as `owner/repo`) matched against Bot channel scopes. */
   scope?: string | null
+  /**
+   * What the message is about, such as a topic, a thread or `owner/repo#12`: messages with the same
+   * key go on in one session, also from different chats. At most 200 characters; a longer one fails
+   * the call. Without it, each private chat has one session and so has each group. The owner's own
+   * private chat always has its own, whatever its key.
+   */
+  key?: string | null
+  /**
+   * What `key` is called, such as the topic's name or `#12 Login fails`: names its session, and
+   * renames it when it changes, unless the user named the session. Cut at 120 characters. Without
+   * it, the session is named after the group and its first message.
+   */
+  keyTitle?: string | null
+  /**
+   * Which of the channel's roles the sender has. One the channel does not list, or the owner has not
+   * agreed to, gets no answer. With pairing, only a paired account is the `owner`, whatever is said
+   * here, and anyone else without a role is `other`. With `pairing: false`, Kettu believes the
+   * plugin: say `owner` for the owner's messages. One without a role is `other`, and the owner's
+   * only where the channel lists no roles.
+   */
+  role?: string | null
+  /** The sender is a bot: Kettu drops the message, so two bots never answer each other. */
+  fromBot?: boolean
 }
 
 export interface BotInboundResult {
@@ -234,6 +328,12 @@ export interface BotChannelTestResult {
   error?: string
   /** The platform says another place takes this bot's messages too. */
   conflict?: boolean
+  /**
+   * The roles this connection has, when only the platform or the user's server knows them: kept with
+   * the connection, in place of the manifest's. An empty list goes back to the manifest's; a list
+   * that is not valid fails the test.
+   */
+  roles?: PluginManifestBotChannelRole[]
 }
 
 export interface ConnectorSessionResult {
@@ -617,7 +717,7 @@ export interface UsageLimitsListResult {
 }
 
 /** Minimal project info returned by `projects.add`. */
-export interface ProjectInfo {
+export interface ProjectInfo extends ProjectRef {
   /** Canonical local folder path of the project. */
   path: string
   /** Sidebar display name of the project. */
@@ -783,14 +883,19 @@ export interface KettuCalls {
    * its bytes. The answer is what `network.fetch` gives.
    */
   'network.upload': { args: [input: UploadInput]; result: FetchResponse }
-  /** Needs `sessions.summary`: the sessions the sidebar lists, newest first. */
-  'sessions.list': {
-    args: [options?: { project?: string; includeArchived?: boolean; limit?: number }]
-    result: { sessions: SessionInfo[] }
-  }
-  /** Needs `sessions.content`: a session's turns, the latest first, 5 by default and at most 20. */
+  /**
+   * Needs `sessions.summary`: the sessions the user works in, the latest changed first. `origins`
+   * asks for other kinds, and `parentId` for all a session started, its subagents included. It
+   * fails for an option it does not know.
+   */
+  'sessions.list': { args: [options?: SessionsListOptions]; result: { sessions: SessionInfo[] } }
+  /**
+   * Needs `sessions.content`: a page of a session's turns, oldest first and ending with its latest,
+   * or before the turn `before`. Read the page before with `before: moreBefore` until that is null.
+   * It fails for a session that does not exist or that plugins do not see.
+   */
   'sessions.read': {
-    args: [options: { id: string; before?: number; limit?: number }]
+    args: [options: SessionsReadOptions]
     result: { total: number; turns: SessionTurn[]; moreBefore: number | null }
   }
   /**
@@ -849,7 +954,15 @@ export interface KettuCalls {
   /** Needs `bots.bridge`: lists Bots currently enabled for one of this plugin's Bot channels. */
   'bots.list': {
     args: [options: { channel: string; connection?: string }]
-    result: { bots: BotChannelBotSummary[]; defaultBotId: string | null }
+    result: {
+      bots: BotChannelBotSummary[]
+      defaultBotId: string | null
+      /**
+       * This Kettu reads the `key`, `keyTitle`, `role` and `fromBot` of a message. An older one lacks
+       * it and answers without looking at them, so pass on there only what you did before.
+       */
+      roles?: true
+    }
   }
   /**
    * Needs `bots.bridge`: delivers a normalized external message to Kettu's Bot router. Kettu
@@ -872,6 +985,12 @@ export interface KettuCalls {
         identity?: BotChannelIdentity
         /** With `error` or `reconnecting`: another place takes this bot's messages too. */
         conflict?: boolean
+        /**
+         * The roles this connection has, when they changed: kept with it, in place of the manifest's.
+         * Without this field the kept ones stay; an empty list goes back to the manifest's. A new
+         * one gets no answer until the owner agrees to it.
+         */
+        roles?: PluginManifestBotChannelRole[]
       },
     ]
     result: null
@@ -976,7 +1095,71 @@ export interface KettuCalls {
 
   // Reading sessions
 
+  /**
+   * Needs `sessions.summary`: one session by its id, as `sessions.list` gives it. It fails for a
+   * session that does not exist or that plugins do not see.
+   */
+  'sessions.get': { args: [id: string]; result: SessionInfo }
+  /**
+   * Needs `sessions.content`: the messages of one session that hold every word of `text`, whatever
+   * their case, the latest first. It searches what the user and the agent wrote, not the output of
+   * tools. `text` has 2 to 200 characters; `limit` is 20 by default and at most 100.
+   */
+  'sessions.search': {
+    args: [options: { id: string; text: string; limit?: number }]
+    result: { matches: SessionSearchMatch[]; more: boolean }
+  }
+
   // What Kettu holds
+
+  /**
+   * Needs `workspace.read`: the user's projects in the sidebar's order. An archived one only with
+   * `includeArchived`.
+   */
+  'workspace.projects': {
+    args: [options?: { includeArchived?: boolean }]
+    result: { projects: WorkspaceProject[] }
+  }
+  /**
+   * Needs `workspace.read`: the workflow tasks, the latest changed first, 200 at a time by default
+   * and at most 1,000. Read on with `cursor: nextCursor` until that is null; it fails when the task
+   * the cursor names is gone, and the list is then read again from its start.
+   */
+  'workspace.tasks': {
+    args: [options?: { includeArchived?: boolean; limit?: number; cursor?: string }]
+    result: { tasks: WorkspaceTask[]; nextCursor: string | null }
+  }
+  /** Needs `workspace.read`: the workflows of the library, without their steps or instructions. */
+  'workspace.workflows': { args: []; result: { workflows: WorkspaceWorkflow[] } }
+  /** Needs `workspace.read`: the Routines, without their prompts or what their runs answered. */
+  'workspace.routines': { args: []; result: { routines: WorkspaceRoutine[] } }
+  /**
+   * Needs `workspace.read`: the artifacts that are not in the trash, without their files. Paged as
+   * `workspace.tasks` is.
+   */
+  'workspace.artifacts': {
+    args: [options?: { limit?: number; cursor?: string }]
+    result: { artifacts: WorkspaceArtifact[]; nextCursor: string | null }
+  }
+  /** Needs `workspace.read`: the agents a new session offers, without their accounts. */
+  'workspace.agents': { args: []; result: { agents: WorkspaceAgent[] } }
+  /**
+   * Needs `workspace.read`: the MCP servers in Kettu, without their addresses, commands or keys.
+   */
+  'workspace.mcpServers': { args: []; result: { mcpServers: WorkspaceMcpServer[] } }
+  /** Needs `workspace.read`: Kettu's own slash commands, without what they expand to. */
+  'workspace.commands': { args: []; result: { commands: WorkspaceCommand[] } }
+  /** Needs `workspace.read`: the roles sessions can start as, without their instructions. */
+  'workspace.roles': { args: []; result: { roles: WorkspaceRole[] } }
+  /** Needs `workspace.read`: the Bots, without their roles, grants or channels. */
+  'workspace.bots': { args: []; result: { bots: WorkspaceBot[] } }
+  /**
+   * Needs `usage.read`: what the agents used in each quarter of an hour, by agent, model and
+   * project, oldest first. `from` and `to` are times in milliseconds; a quarter hour belongs to the
+   * range it starts in. A page never ends inside a quarter hour. Read on with `cursor: nextCursor`
+   * and the same options until that is null.
+   */
+  'usage.buckets.list': { args: [options: UsageBucketsListOptions]; result: UsageBucketsListResult }
 
   // Files
 
@@ -1388,7 +1571,18 @@ export interface AutoFixWatchInfo {
 
 /** What a step of a workflow task tells; none of the task's text, notes or reports. */
 export interface TaskStepInfo {
-  task: { id: string; title: string; workflow: string; project: string }
+  task: ProjectRef & {
+    id: string
+    title: string
+    workflow: string
+    /**
+     * The project's folder.
+     * @deprecated Use `projectKey` and `projectName`, and `projectPath` where a folder is needed.
+     */
+    project: string
+    /** The same folder; only with `projects.paths`. */
+    projectPath?: string
+  }
   step: {
     id: string
     name: string
@@ -1404,7 +1598,9 @@ export interface TaskStepInfo {
  * Every event by name, with the value its listeners get. Kettu's own events are sent only to a
  * plugin whose manifest names them under `events` and that has the permission noted here, and only
  * for sessions the user works in: not a routine's run, a workflow step's session or a subagent's.
- * Events are in the order they happened, and no listener is waited for unless it is a hook.
+ * The events that say otherwise are sent for every session plugins see, with its `origin`. Events
+ * are in the order they happened, and no listener is waited for unless it is a hook. A plugin more
+ * than 100 events behind misses the next ones.
  */
 export interface KettuEvents {
   'app.locale': { locale: PluginLocale }
@@ -1414,7 +1610,7 @@ export interface KettuEvents {
    * sent: `value` is null and `secret` true, and the script reads it with `settings.secret`.
    */
   'settings.changed': { key: string; secret: boolean; value: string | boolean | null }
-  /** Needs `sessions.summary`: a session came into the sidebar. */
+  /** Needs `sessions.summary`: the user or an agent started a session of the user's. */
   'session.started': { session: SessionInfo }
   /**
    * A hook, needs `prompt.attach`: a message the user wrote is about to go to the agent, after any
@@ -1464,6 +1660,8 @@ export interface KettuEvents {
     session: SessionInfo
     outcome: StopReason | 'error'
     durationMs: number
+    /** What it took, in numbers; only with `usage.read` too, and null when the agent reports none. */
+    usage?: TurnUsageSummary | null
   }
   /** Needs `sessions.summary`: something waits for the user, a request or an error. */
   'session.needsUser': { session: SessionInfo; reason: 'permission' | 'error' }
@@ -1588,7 +1786,42 @@ export interface KettuEvents {
 
   // Reading sessions
 
+  /**
+   * Needs `sessions.summary`: a session was made, of any origin; see `session.started` for only
+   * those the user works in. A new one often has no title yet: `session.renamed` tells it.
+   */
+  'session.created': { session: SessionInfo }
+  /** Needs `sessions.summary`: a session's title changed, by the user or by Kettu. Of any origin. */
+  'session.renamed': { session: SessionInfo; previous: string | null }
+  /**
+   * Needs `sessions.summary`: a session was archived, which stops it. The sessions under it leave
+   * with it and are not told apart. Of any origin.
+   */
+  'session.archived': { session: SessionInfo }
+  /** Needs `sessions.summary`: an archived session came back. Of any origin. */
+  'session.unarchived': { session: SessionInfo }
+  /**
+   * Needs `sessions.summary`: what a session does changed: a tool started or ended, a step of its
+   * plan, its phase, its state, what runs in the background or how much waits for the user. The
+   * first change is told at once, and those that follow within 400 ms come as one event with the
+   * session as it then is. Of any origin.
+   */
+  'session.activityChanged': { session: SessionInfo }
+  /**
+   * Needs `sessions.content`: what the agent writes and its tools print, as it comes. Gathered and
+   * sent about 4 times a second for each session, at most 64 KB for each entry and 256 KB in one
+   * event. The last of a turn comes before its `session.turnEnded`. Of any origin.
+   */
+  'session.output': SessionOutputEvent
+
   // What Kettu holds
+
+  /**
+   * Needs `workspace.read`: one or more of the lists that `workspace.*` returns changed. Told at
+   * most once a second; `lists` names the calls to make again. A command or role file changed by
+   * another program is not told.
+   */
+  'workspace.changed': { lists: WorkspaceList[] }
 
   // Files
 
@@ -1717,6 +1950,8 @@ export type PluginPermission =
   | 'usage.read'
   | 'providers.read'
   | 'projects.add'
+  | 'projects.paths'
+  | 'workspace.read'
   | `network:${string}`
 
 /** 插件在清单中声明的一条设置项。 */
@@ -1836,6 +2071,13 @@ export interface PluginManifestBotChannel {
   howToAsk?: string
   /** 按 Bot 独立绑定机器人/应用的连接声明。 */
   connection?: PluginManifestBotChannelConnection
+  /**
+   * The roles people have there and what each may do at first. Without any, the owner is known by
+   * pairing and everyone else is `other`, who gets no answer unless the owner allows it.
+   */
+  roles?: PluginManifestBotChannelRole[]
+  /** Whether the owner sees an answer to someone at `ask` before it is sent; true when absent. */
+  replyReview?: boolean
 }
 
 /** 插件在清单 `syncBackend` 中声明的可插拔 E2EE 云同步存储后端（需同时声明 `script`）。 */
@@ -2031,7 +2273,394 @@ export interface PluginManifest {
 
 // Reading sessions
 
+/** Which project something belongs to. Both are null for what has no project. */
+export interface ProjectRef {
+  /**
+   * The same for a project on each of the user's computers, and the one a memory backend gets.
+   * Keep what belongs to a project by it, and take it as it is: it is no path, but it can hold the
+   * name of the project's folder.
+   */
+  projectKey: string | null
+  projectName: string | null
+}
+
+/**
+ * Where a session comes from: the user or another session's agent (`user`), an agent's subagent,
+ * a Routine's run, a step of a workflow task, a Bot's own chat (`bot_main`), or work a Bot started
+ * (`bot_work`). A Bot's private work, and all under it, is never shown to a plugin.
+ */
+export type SessionOrigin = 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work'
+
+export interface SessionsListOptions {
+  /** Only the sessions of this project, by its key. */
+  projectKey?: string
+  /** Only the sessions of this folder. Give this or `projectKey`, not both. */
+  project?: string
+  /** The kinds to list; `['user']` by default, and every kind with `parentId`. */
+  origins?: SessionOrigin[]
+  /** Subagents too, beside `origins`. */
+  includeSubagents?: boolean
+  /** Only what this session started, one level down. */
+  parentId?: string
+  includeArchived?: boolean
+  /** 50 by default and at most 200. */
+  limit?: number
+}
+
+export interface SessionsReadOptions {
+  id: string
+  /** Only turns before this one, by its number. */
+  before?: number
+  /**
+   * How many turns, 5 by default and at most 20. With `tools` a page may hold fewer, as many as
+   * fit; `moreBefore` always says where the next one starts.
+   */
+  limit?: number
+  /** Adds each turn's tool calls. */
+  tools?: boolean
+  /** The most characters of one tool's output, 4,000 by default and at most 64,000. */
+  toolOutput?: number
+}
+
+/** One tool call of a turn. */
+export interface SessionToolCall {
+  id: string
+  /** As the conversation shows it, such as the command. */
+  title: string
+  kind: ToolKind
+  status: 'pending' | 'in_progress' | 'completed' | 'failed' | 'cancelled'
+  /** What the tool was given, cut to its first 8,000 characters or fewer; null when not known. */
+  input: string | null
+  /** The length of the whole input. */
+  inputChars: number
+  /**
+   * What it printed or returned, and for an edit the lines taken out and put in. A long one keeps
+   * its start and its end, with a line between them that says how much was left out.
+   */
+  output: string
+  /** The length of the whole output. */
+  outputChars: number
+}
+
+export interface SessionSearchMatch {
+  /** The turn's number, to read it with `sessions.read({ id, before: turn + 1, limit: 1 })`. */
+  turn: number
+  role: 'user' | 'assistant'
+  /** The text around the first word found. */
+  excerpt: string
+  /** How often the words occur in the message. */
+  count: number
+}
+
+export interface SessionActivity {
+  /** The tool call's id, the same as in `sessions.read` and `session.output`. */
+  entry: string
+  kind: ToolKind
+  startedAt: number
+  /** Its title and key argument, such as the command or the file; only with `sessions.content`. */
+  title?: string
+  detail?: string
+}
+
+export interface SessionPlan {
+  done: number
+  total: number
+  /** The number of the step under way, from 1; null when none is. */
+  current: number | null
+  /** The first line of that step; only with `sessions.content`. */
+  step?: string
+}
+
+export interface SessionBackground {
+  commands: number
+  subagents: number
+  monitors: number
+  workflows: number
+  /** Timers and recurring jobs the agent set. */
+  scheduled: number
+  /** Something runs that the agent does not name. */
+  other: boolean
+  /** The agent starts a turn of its own to report once the work ends. */
+  reportsBack: boolean
+}
+
+export interface SessionPullRequest {
+  url: string
+  owner: string
+  repo: string
+  number: number
+  /** Null until Kettu has read it. */
+  state: 'open' | 'draft' | 'merged' | 'closed' | null
+  /** An open one has a failing check. */
+  failing: boolean
+}
+
+export interface SessionLastTurn {
+  /** The agent's stop reason, `failed`, or `limit` when a plan's limit stopped it. */
+  outcome: StopReason | 'failed' | 'limit'
+  endedAt: number
+  durationMs: number | null
+  /** How many files it changed; null when not known. */
+  changedFiles: number | null
+}
+
+export interface SessionOutputEvent {
+  sessionId: string
+  origin: SessionOrigin
+  chunks: SessionOutputChunk[]
+}
+
+export interface SessionOutputChunk {
+  /** The part of the conversation it belongs to: add each chunk's text to what this one has. */
+  entry: string
+  /** What the agent answers, what it thinks, or what a tool prints. */
+  kind: 'reply' | 'thinking' | 'tool'
+  text: string
+  /** `text` stands in place of all this entry had, as when a tool's output is put in order. */
+  replace?: true
+  /** More came than one chunk holds, so the start of `text` was left out. */
+  cut?: true
+}
+
 // What Kettu holds
+
+export type WorkspaceList =
+  | 'projects'
+  | 'tasks'
+  | 'workflows'
+  | 'routines'
+  | 'artifacts'
+  | 'agents'
+  | 'mcpServers'
+  | 'commands'
+  | 'roles'
+  | 'bots'
+
+/** A project something in Kettu belongs to; `projectPath` only with `projects.paths`. */
+export interface WorkspacePlace extends ProjectRef {
+  /** Its folder on this computer; null for what has no project. */
+  projectPath?: string | null
+}
+
+export interface WorkspaceProject extends WorkspacePlace {
+  /** The folder is not there now. */
+  missing: boolean
+  pinned: boolean
+  archived: boolean
+  lastActivityAt: number | null
+}
+
+export interface WorkspaceTask extends WorkspacePlace {
+  id: string
+  title: string
+  workflowId: string
+  workflow: string
+  state: 'running' | 'done' | 'dropped' | 'cancelled'
+  end: 'done' | 'dropped' | null
+  /** The number of the furthest step that started, from 1; null before any. */
+  step: number | null
+  steps: {
+    id: string
+    name: string
+    state: 'not_reached' | 'waiting' | 'running' | 'needs_you' | 'error' | 'done'
+    agent: string | null
+    sessionId: string | null
+  }[]
+  /** Something on it waits for the user. */
+  needsUser: boolean
+  failed: boolean
+  branch: string | null
+  archived: boolean
+  createdAt: number
+  updatedAt: number
+  endedAt: number | null
+}
+
+export interface WorkspaceWorkflow {
+  id: string
+  name: string
+  source: 'github' | 'file' | 'agent' | 'user' | 'community' | 'plugin'
+  enabled: boolean
+  /** Whether the user approved it as it is now. */
+  approval: 'approved' | 'pending' | 'changed'
+  /** Its file reads and names nothing that is missing. */
+  usable: boolean
+}
+
+export type RoutineRunState =
+  | 'queued'
+  | 'starting'
+  | 'running'
+  | 'waiting'
+  | 'succeeded'
+  | 'failed'
+  | 'timed_out'
+  | 'cancelled'
+  | 'interrupted'
+  | 'skipped'
+
+export interface WorkspaceRoutine extends WorkspacePlace {
+  id: string
+  /** The user's name for it; without one, Kettu calls it by the first line of its prompt. */
+  name: string
+  state: 'on' | 'off' | 'done' | 'paused'
+  agent: string
+  botId: string | null
+  nextRunAt: number | null
+  /** How its run under way is; null while none is. */
+  running: RoutineRunState | null
+  lastRun: {
+    state: RoutineRunState
+    startedAt: number | null
+    endedAt: number | null
+    sessionId: string | null
+  } | null
+}
+
+export interface WorkspaceArtifact extends WorkspacePlace {
+  id: string
+  title: string
+  /** The type it was made from, such as `document`; null for a plain page. */
+  type: string | null
+  version: number
+  pages: number
+  files: number
+  /** The size of its latest version. */
+  bytes: number
+  /** The session it shows under; null when plugins do not see that one. */
+  sessionId: string | null
+  createdAt: number
+  updatedAt: number
+}
+
+export interface WorkspaceAgent {
+  id: string
+  name: string
+  /** The kind of agent; an agent added a second time has another id and the same harness. */
+  harness: string
+  state: 'ready' | 'needs_sign_in' | 'installing' | 'not_installed' | 'failed'
+  version: string | null
+  /** New sessions start with it. */
+  default: boolean
+}
+
+export interface WorkspaceMcpServer {
+  id: string
+  /** What agents call it. */
+  name: string
+  title: string
+  source: 'registry' | 'manual' | 'kettu' | 'plugin'
+  version: string | null
+  enabled: boolean
+  /** The agents that get it. */
+  agents: 'all' | string[]
+}
+
+export interface WorkspaceCommand {
+  name: string
+  source: 'user' | 'plugin'
+  /** The title of the plugin that brings it; null for the user's own. */
+  plugin: string | null
+}
+
+export interface WorkspaceRole {
+  name: string
+  title: string
+  source: 'user' | 'plugin'
+  /** The title of the plugin that brings it; null for the user's own. */
+  plugin: string | null
+}
+
+export interface WorkspaceBot {
+  id: string
+  name: string
+  handle: string
+  agent: string
+  state: 'needs_you' | 'running' | 'paused' | 'idle'
+  unread: boolean
+  /** How many of its requests are under way, and how many wait for the user. */
+  working: number
+  needsUser: number
+  /** Its own chat; null before the first message. */
+  sessionId: string | null
+}
+
+export interface UsageBucketsListOptions {
+  /** From this time, in milliseconds since the epoch. */
+  from: number
+  /** Up to this time, itself left out. */
+  to: number
+  /** One agent, such as `codex` or `codex~work`. */
+  agentId?: string
+  /** One project, by its key. */
+  projectKey?: string
+  /** `kettu` for what Kettu recorded, `log` for what the agents' own logs say; both by default. */
+  source?: 'kettu' | 'log'
+  /** Rows on a page, 500 by default and at most 2,000; more when one quarter hour has more. */
+  limit?: number
+  cursor?: string
+}
+
+/** What one agent used of one model in one project within a quarter of an hour. */
+export interface UsageBucket {
+  /** When the quarter hour starts. */
+  quarterMs: number
+  source: 'kettu' | 'log'
+  /**
+   * Whether Kettu's Usage page counts this row. A turn run in Kettu can be in both sources, so add
+   * up only the rows with `counted`, or only those of one source.
+   */
+  counted: boolean
+  agentId: string
+  harnessId: string
+  /** The account the agent is signed in to now, as `usage.limits.list` names it. */
+  accountKey: string
+  projectKey: string | null
+  /** Empty when the agent did not say. */
+  model: string
+  /** The requests, or for `kettu` the turns by model, that were added up. */
+  rows: number
+  turns: number
+  /** Input that was neither read from the prompt cache nor written to it. */
+  inputTokens: number
+  /** Without `reasoningTokens`, for an agent that reports those on their own. */
+  outputTokens: number
+  reasoningTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  /** The part of `cacheWriteTokens` kept for an hour. */
+  cacheWrite1hTokens: number
+  /** What it costs at API prices, or what the log says; null when no price is known. */
+  estUsd: number | null
+}
+
+export interface UsageBucketsListResult {
+  /** The same identifier as in `usage.limits.list`. */
+  hostId: string
+  buckets: UsageBucket[]
+  nextCursor: string | null
+}
+
+/** What a turn took, in numbers alone. */
+export interface TurnUsageSummary {
+  /** The model that took the most of it; null when the agent did not say. */
+  model: string | null
+  /** The account the agent is signed in to, as `usage.limits.list` names it. */
+  accountKey: string
+  /** How many requests it sent to the model; null when the agent does not tell them apart. */
+  requestCount: number | null
+  /** The most input one of those requests had, cached input included; null as above. */
+  peakContextTokens: number | null
+  inputTokens: number
+  outputTokens: number
+  reasoningTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  /** Null: no agent says it as a turn ends. `usage.buckets.list` has it from the logs. */
+  cacheWrite1hTokens: number | null
+  /** At API prices, for the models with a known price; null when none has one. */
+  estUsd: number | null
+}
 
 // Files
 

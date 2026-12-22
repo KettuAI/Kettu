@@ -323,7 +323,7 @@ describe('files through the plugin API', () => {
       colorMode: () => null,
       sessions: {},
       own: {},
-      channels: { answer: async () => null },
+      channels: { answer: () => '' },
       files,
       binaryTransport: okTransport(bytes(6, 9)).transport,
       bots: {

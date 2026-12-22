@@ -27,6 +27,7 @@ import {
 } from '@shared/host-load'
 import type { HostStatus } from '@shared/remote/hosts'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { Bar } from '@renderer/components/ui/bar'
 import type { LimitLevel } from '@renderer/lib/plan-limit'
 import { cn } from '@renderer/lib/utils'
 import {
@@ -298,9 +299,12 @@ function Tile({
 /** A thin bar under a tile, in its own color or its level's. */
 function TileBar({ value, tone }: { value: number; tone: 'memory' | 'disk' | LimitLevel }) {
   return (
-    <span className="k-load-bar" data-tone={tone} aria-hidden>
-      <span style={{ width: `${Math.max(0, Math.min(100, value))}%` }} />
-    </span>
+    <Bar
+      className="k-load-bar"
+      data-tone={tone}
+      value={value}
+      level={tone === 'warn' || tone === 'bad' ? tone : undefined}
+    />
   )
 }
 

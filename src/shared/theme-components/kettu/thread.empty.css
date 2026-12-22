@@ -1,0 +1,10 @@
+:scope {
+  margin: 0;
+  color: var(--ink);
+  font-size: calc(28px * var(--ui-scale));
+  font-weight: 500;
+  letter-spacing: -0.025em;
+  line-height: calc(34px * var(--ui-scale));
+  text-align: center;
+  text-wrap: balance;
+}

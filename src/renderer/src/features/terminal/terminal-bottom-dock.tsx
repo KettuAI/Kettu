@@ -65,6 +65,8 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { formatShortcut } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { pressPoint, useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
+import { ThemedControl } from '@renderer/features/theme-components/themed-control'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -668,6 +670,7 @@ function BottomTerminalTab({
   const button = useRef<HTMLButtonElement | null>(null)
   const refocus = useRef(false)
   const renameAfterMenu = useRef(false)
+  const themed = useThemeComponent('panel.tab')
   const { ref, handleRef, isDragging } = useSortable({ id: item.id, index, disabled: editing })
   const setButton = useCallback(
     (element: HTMLButtonElement | null) => {
@@ -699,6 +702,45 @@ function BottomTerminalTab({
 
   const closeLabel = t('terminal:tab.close', { name: item.name })
 
+  const mark = (
+    <TabMark icon={<PaneIcon icon={ComputerTerminal01Icon} size={14} />} control={item.control} />
+  )
+  const tab = (
+    <button
+      ref={setButton}
+      type="button"
+      role="tab"
+      aria-selected={item.selected}
+      title={item.title}
+      onClick={onSelect}
+      onDoubleClick={(event) => !readOnly && startRename(pressPoint(event))}
+      onAuxClick={(event) => event.button === 1 && onClose()}
+      className="kp-stab__btn"
+      style={editing ? { visibility: 'hidden' } : undefined}
+    >
+      <span className="kp-stab__icon">
+        {mark}
+        {item.dot && <span aria-hidden className="kp-stab__badge" data-tone={item.dot.tone} />}
+      </span>
+      <span className="kp-stab__name">{item.name}</span>
+      {item.code !== null && (
+        <span className="kp-stab__code" data-failed={item.code !== 0 || undefined}>
+          {item.code}
+        </span>
+      )}
+      {item.dot && (
+        <span
+          role="img"
+          aria-label={item.dot.label}
+          data-kettu-slot="status-dot"
+          data-status={item.dot.tone === 'live' ? 'live' : 'active'}
+          className="kp-stab__dot"
+          data-tone={item.dot.tone}
+        />
+      )}
+    </button>
+  )
+
   return (
     <ContextMenu
       disabled={editing}
@@ -711,49 +753,40 @@ function BottomTerminalTab({
       <ContextMenuTrigger
         ref={ref}
         data-kettu-slot="tab"
-        className="kp-stab"
+        className={themed ? 'kp-stab-place' : 'kp-stab'}
         data-kind="terminal"
         data-selected={item.selected || undefined}
         data-control={item.control ?? undefined}
         data-dragging={isDragging || undefined}
         data-editing={editing || undefined}
       >
-        <button
-          ref={setButton}
-          type="button"
-          role="tab"
-          aria-selected={item.selected}
-          title={item.title}
-          onClick={onSelect}
-          onDoubleClick={(event) => !readOnly && startRename(pressPoint(event))}
-          onAuxClick={(event) => event.button === 1 && onClose()}
-          className="kp-stab__btn"
-          style={editing ? { visibility: 'hidden' } : undefined}
-        >
-          <span className="kp-stab__icon">
-            <TabMark
-              icon={<PaneIcon icon={ComputerTerminal01Icon} size={14} />}
-              control={item.control}
-            />
-            {item.dot && <span aria-hidden className="kp-stab__badge" data-tone={item.dot.tone} />}
-          </span>
-          <span className="kp-stab__name">{item.name}</span>
-          {item.code !== null && (
-            <span className="kp-stab__code" data-failed={item.code !== 0 || undefined}>
-              {item.code}
-            </span>
-          )}
-          {item.dot && (
-            <span
-              role="img"
-              aria-label={item.dot.label}
-              data-kettu-slot="status-dot"
-              data-status={item.dot.tone === 'live' ? 'live' : 'active'}
-              className="kp-stab__dot"
-              data-tone={item.dot.tone}
-            />
-          )}
-        </button>
+        {themed ? (
+          <ThemedControl
+            of={themed}
+            control={tab}
+            holds
+            roving
+            data={{
+              kind: 'terminal',
+              name: item.name,
+              selected: item.selected,
+              preview: false,
+              dim: false,
+              dragging: isDragging,
+              control: item.control ?? undefined,
+              code: item.code === null ? undefined : String(item.code),
+              failed: item.code !== null && item.code !== 0,
+              tone: item.dot?.tone,
+              mark: item.dot?.label,
+              canClose: !readOnly && !editing,
+              closeLabel,
+            }}
+            actions={{ close: readOnly ? null : onClose }}
+            parts={{ icon: mark }}
+          />
+        ) : (
+          tab
+        )}
         {editing ? (
           <DockTabNameInput
             caretAt={caretAt}
@@ -761,7 +794,7 @@ function BottomTerminalTab({
             label={t('terminal:tab.nameLabel')}
             onFinish={finishRename}
           />
-        ) : !readOnly ? (
+        ) : !readOnly && !themed ? (
           <button
             type="button"
             aria-label={closeLabel}

@@ -71,6 +71,10 @@ import {
   visibleOrder,
   type SessionNode,
 } from '@renderer/stores/sessions'
+import { opens } from '@renderer/features/theme-components/active'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
+import { MenuPress, ThemedControl } from '@renderer/features/theme-components/themed-control'
+import { agentName } from '@renderer/stores/agents'
 import { useSessionDragSource } from '@renderer/features/split/session-drag-model'
 import {
   SIDEBAR_SORT_LAYOUT_TRANSITION,
@@ -101,6 +105,7 @@ import { isReturning, rowVariants } from './row-exit'
 import { badgeInUse } from './row-badges'
 import { RowToolTooltip } from './row-tool-tooltip'
 import { hasSessionIndicator, rowStatus, type RowStatus } from './row-status'
+import { statusFields } from './themed-rows'
 import { cacheGone, useGoneLabel, useSessionCache } from './session-cache'
 import { SessionCard } from './session-card'
 import { RowBody, RowEnd, SessionIndicator } from './session-indicator'
@@ -344,6 +349,7 @@ export const SessionRow = memo(function SessionRow({
   const touchStartPointRef = useRef<{ x: number; y: number } | null>(null)
 
   const row = useRef<HTMLDivElement>(null)
+  const themed = useThemeComponent('sidebar.session')
   const rename = useRenaming(() => row.current?.querySelector<HTMLElement>('[data-sidebar-row]'))
   const reorderGroup = branch ? undefined : sortGroupKey
   const drag = useSessionDragSource(summary.id, rename.renaming, reorderGroup)
@@ -725,51 +731,79 @@ export const SessionRow = memo(function SessionRow({
     </span>
   )
 
+  const titleText = regeneratingTitle ? (
+    <span
+      data-regenerating-title=""
+      aria-live="polite"
+      className="flex min-w-0 flex-1 items-center gap-1.5 text-tertiary"
+    >
+      <TurnDots phase="working" className="size-3 shrink-0" />
+      <span className="min-w-0 truncate">{t('row.regeneratingTitle')}</span>
+    </span>
+  ) : summary.task && !asBot ? (
+    <span className="ui-as-side__text min-w-0 flex-1 overflow-hidden">
+      <StepTitleDisplay
+        parts={stepTitleParts}
+        badgeClassName={current ? 'bg-surface text-primary' : undefined}
+      />
+    </span>
+  ) : (
+    <span className="ui-as-side__text" dir="auto">
+      {title}
+    </span>
+  )
+  const worktreeMark = summary.worktree && (
+    <WorktreeRowMark
+      worktree={summary.worktree}
+      onOpen={() => {
+        cancelCardTimers()
+        setCardOpen(false)
+      }}
+      onPopupOpenChange={(open) => setBadgeOpen(BADGE_WORKTREE, open)}
+    />
+  )
+  const pullsMark = hasPrBadge && (
+    <PrBadge
+      summary={summary}
+      onOpen={() => {
+        cancelCardTimers()
+        setCardOpen(false)
+      }}
+      onPopupOpenChange={(open) => setBadgeOpen(BADGE_PR, open)}
+    />
+  )
+  const subagentsMark = hasSubagentBadge && (
+    <SubagentBadge
+      parent={summary}
+      subagents={nonSwarmSubagents}
+      onOpen={() => {
+        cancelCardTimers()
+        setCardOpen(false)
+      }}
+      onPopupOpenChange={(open) => setBadgeOpen(BADGE_SUBAGENT, open)}
+    />
+  )
+  const indicatorLabel =
+    status.running && node.summary.phase === 'waiting_model'
+      ? node.summary.modelWait?.attempt !== undefined
+        ? t('indicator.retryingModel', { attempt: node.summary.modelWait.attempt })
+        : t(
+            modelWaitKind(node.summary.modelWait) === 'preparing'
+              ? 'indicator.preparingNext'
+              : 'indicator.waitingModel',
+          )
+      : undefined
+  const indicator = (
+    <SessionIndicator status={status} expiring={expiring} label={indicatorLabel} collapseEmpty />
+  )
+
   const rowBody = (
     <RowBody>
       {mark}
-      {regeneratingTitle ? (
-        <span
-          data-regenerating-title=""
-          aria-live="polite"
-          className="flex min-w-0 flex-1 items-center gap-1.5 text-tertiary"
-        >
-          <TurnDots phase="working" className="size-3 shrink-0" />
-          <span className="min-w-0 truncate">{t('row.regeneratingTitle')}</span>
-        </span>
-      ) : summary.task && !asBot ? (
-        <span className="ui-as-side__text min-w-0 flex-1 overflow-hidden">
-          <StepTitleDisplay
-            parts={stepTitleParts}
-            badgeClassName={current ? 'bg-surface text-primary' : undefined}
-          />
-        </span>
-      ) : (
-        <span className="ui-as-side__text" dir="auto">
-          {title}
-        </span>
-      )}
+      {titleText}
       <RowHostName hostId={hostId} />
-      {summary.worktree && (
-        <WorktreeRowMark
-          worktree={summary.worktree}
-          onOpen={() => {
-            cancelCardTimers()
-            setCardOpen(false)
-          }}
-          onPopupOpenChange={(open) => setBadgeOpen(BADGE_WORKTREE, open)}
-        />
-      )}
-      {hasPrBadge && (
-        <PrBadge
-          summary={summary}
-          onOpen={() => {
-            cancelCardTimers()
-            setCardOpen(false)
-          }}
-          onPopupOpenChange={(open) => setBadgeOpen(BADGE_PR, open)}
-        />
-      )}
+      {worktreeMark}
+      {pullsMark}
       {inlineChildToggle ? (
         <span
           role="button"
@@ -800,17 +834,7 @@ export const SessionRow = memo(function SessionRow({
         )
       )}
       {gone && <span className="sr-only">{gone}</span>}
-      {hasSubagentBadge && (
-        <SubagentBadge
-          parent={summary}
-          subagents={nonSwarmSubagents}
-          onOpen={() => {
-            cancelCardTimers()
-            setCardOpen(false)
-          }}
-          onPopupOpenChange={(open) => setBadgeOpen(BADGE_SUBAGENT, open)}
-        />
-      )}
+      {subagentsMark}
       <RowEnd empty={!hasEndContent}>
         {dirTag && (
           <span
@@ -882,22 +906,7 @@ export const SessionRow = memo(function SessionRow({
             <RingSpinner />
           </span>
         ) : hasIndicator ? (
-          <SessionIndicator
-            status={status}
-            expiring={expiring}
-            label={
-              status.running && node.summary.phase === 'waiting_model'
-                ? node.summary.modelWait?.attempt !== undefined
-                  ? t('indicator.retryingModel', { attempt: node.summary.modelWait.attempt })
-                  : t(
-                      modelWaitKind(node.summary.modelWait) === 'preparing'
-                        ? 'indicator.preparingNext'
-                        : 'indicator.waitingModel',
-                    )
-                : undefined
-            }
-            collapseEmpty
-          />
+          indicator
         ) : showActivityTime ? (
           <SessionRowTime updatedAt={summary.updatedAt} />
         ) : null}
@@ -1130,6 +1139,125 @@ export const SessionRow = memo(function SessionRow({
 
   // A row on a computer that is away keeps only More.
   const archiveTool = canQuickArchive && !away && !selecting
+  const moreMenu = moreMounted && (
+    <DropdownMenu
+      open={moreOpen}
+      onOpenChange={(open) => {
+        if (open) outputsPrefetch.cancel()
+        setMoreOpen(open)
+      }}
+      onOpenChangeComplete={(open) => {
+        if (!open) setMoreMounted(false)
+        rename.menu.onOpenChangeComplete(open)
+      }}
+    >
+      <DropdownMenuContent
+        anchor={themed ? () => moreButtonRef.current ?? buttonRef.current : moreButtonRef}
+        align="start"
+        finalFocus={menuFinalFocus}
+        onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
+      >
+        {menuItems}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+  const toggleMore = (open: boolean) => {
+    if (open) {
+      outputsPrefetch.cancel()
+      cancelCardTimers()
+      setCardOpen(false)
+    }
+    setMoreOpen(open)
+  }
+  const drawn = themed && (
+    <ThemedControl
+      of={themed}
+      control={button}
+      holds
+      roving
+      data={{
+        id: summary.id,
+        title,
+        agent: summary.agentId,
+        agentName: agentName(summary.agentId, hostId),
+        model: summary.model ?? undefined,
+        branch: summary.branch ?? undefined,
+        ...statusFields(t, away ? null : status, expiring, indicatorLabel),
+        current,
+        away,
+        host: remoteHostPill?.name,
+        selected: marked,
+        selecting,
+        split: inSplit,
+        unread: status.unread,
+        pinned: pinScope !== null,
+        draft: hasDraft,
+        archiving: archivePending,
+        canArchive: archiveTool,
+        depth,
+        children: nestedCount,
+        expanded,
+        gutter: !usesInlineChildToggle({ indent, branch, hasChildren: true }),
+        worktree: hasWorktreeBadge,
+        context,
+        folder: dirTag?.label,
+        updatedAt: summary.updatedAt,
+        showsTime: showActivityTime,
+        labels: {
+          more: t('row.moreFor', { title }),
+          archive: t('row.archive'),
+          toggle: expanded ? t('row.collapse') : t('row.expand'),
+          draft: t('row.draft'),
+        },
+      }}
+      actions={{
+        more: selecting
+          ? null
+          : opens((trigger) => (
+              <MenuPress
+                trigger={trigger}
+                open={moreOpen}
+                onPress={toggleMore}
+                ref={moreButtonRef}
+              />
+            )),
+        archive: archiveTool
+          ? () => {
+              outputsPrefetch.cancel()
+              cancelCardTimers()
+              setCardOpen(false)
+              quickArchiveSession(summary)
+            }
+          : null,
+        toggle: hasChildren && !selecting ? () => setExpanded(!expanded) : null,
+        draft:
+          hasSubDraft && !away
+            ? () => {
+                outputsPrefetch.cancel()
+                cancelCardTimers()
+                setCardOpen(false)
+                openNewSubSession(summary, summary.agentId)
+              }
+            : null,
+      }}
+      parts={{
+        agent: mark,
+        title: titleText,
+        worktree: worktreeMark,
+        pulls: pullsMark,
+        subagents: subagentsMark,
+        time: <SessionRowTime updatedAt={summary.updatedAt} />,
+        status: archivePending ? (
+          <span className="grid size-4 place-items-center" title={t('row.archive')}>
+            <RingSpinner />
+          </span>
+        ) : (
+          hasIndicator && indicator
+        ),
+      }}
+    />
+  )
+
   const isPresent = useIsPresent()
   const returning = isReturning(summary.id)
   const layoutActive =
@@ -1254,7 +1382,7 @@ export const SessionRow = memo(function SessionRow({
           </>
         ) : (
           <>
-            {button}
+            {drawn ?? button}
             {cardMounted && (
               <HoverCard
                 open={cardOpen && !sortState.dragging}
@@ -1316,84 +1444,67 @@ export const SessionRow = memo(function SessionRow({
               </DropdownMenu>
             )}
             {/* The row's hover tools: More, which is the right-click menu, then Archive. */}
-            <span className="ui-as-chat-row__tools">
-              <RowToolTooltip label={t('row.more')}>
-                <button
-                  ref={moreButtonRef}
-                  type="button"
-                  tabIndex={-1}
-                  aria-label={t('row.moreFor', { title })}
-                  aria-haspopup="menu"
-                  aria-expanded={moreOpen}
-                  data-popup-open={moreOpen ? '' : undefined}
-                  className="ui-as-chat-row__tool"
-                  onPointerDown={() => {
-                    moreOpenOnDownRef.current = moreOpen
-                  }}
-                  onClick={() => {
-                    if (moreOpenOnDownRef.current) {
-                      moreOpenOnDownRef.current = false
-                      return
-                    }
-                    outputsPrefetch.cancel()
-                    cancelCardTimers()
-                    setCardOpen(false)
-                    setMoreOpen(true)
-                  }}
-                >
-                  {archivePending && !archiveTool ? (
-                    <RingSpinner aria-hidden />
-                  ) : (
-                    <Glyph icon={MoreHorizontalIcon} size={15} />
-                  )}
-                </button>
-              </RowToolTooltip>
-              {moreMounted && (
-                <DropdownMenu
-                  open={moreOpen}
-                  onOpenChange={(open) => {
-                    if (open) outputsPrefetch.cancel()
-                    setMoreOpen(open)
-                  }}
-                  onOpenChangeComplete={(open) => {
-                    if (!open) setMoreMounted(false)
-                    rename.menu.onOpenChangeComplete(open)
-                  }}
-                >
-                  <DropdownMenuContent
-                    anchor={moreButtonRef}
-                    align="start"
-                    finalFocus={menuFinalFocus}
-                    onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
-                  >
-                    {menuItems}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              )}
-              {archiveTool && (
-                <RowToolTooltip label={t('row.archive')}>
+            {drawn ? (
+              moreMenu
+            ) : (
+              <span className="ui-as-chat-row__tools">
+                <RowToolTooltip label={t('row.more')}>
                   <button
+                    ref={moreButtonRef}
                     type="button"
-                    // One stop per row for the keyboard: archiving is also in the More menu.
                     tabIndex={-1}
-                    aria-label={t('row.archive')}
+                    aria-label={t('row.moreFor', { title })}
+                    aria-haspopup="menu"
+                    aria-expanded={moreOpen}
+                    data-popup-open={moreOpen ? '' : undefined}
+                    className="ui-as-chat-row__tool"
+                    onPointerDown={() => {
+                      moreOpenOnDownRef.current = moreOpen
+                    }}
                     onClick={() => {
+                      if (moreOpenOnDownRef.current) {
+                        moreOpenOnDownRef.current = false
+                        return
+                      }
                       outputsPrefetch.cancel()
                       cancelCardTimers()
                       setCardOpen(false)
-                      quickArchiveSession(summary)
+                      setMoreOpen(true)
                     }}
-                    className="ui-as-chat-row__tool ui-as-chat-row__archive"
                   >
-                    {archivePending ? (
+                    {archivePending && !archiveTool ? (
                       <RingSpinner aria-hidden />
                     ) : (
-                      <Glyph icon={Archive01Icon} size={14} />
+                      <Glyph icon={MoreHorizontalIcon} size={15} />
                     )}
                   </button>
                 </RowToolTooltip>
-              )}
-            </span>
+                {moreMenu}
+                {archiveTool && (
+                  <RowToolTooltip label={t('row.archive')}>
+                    <button
+                      type="button"
+                      // One stop per row for the keyboard: archiving is also in the More menu.
+                      tabIndex={-1}
+                      aria-label={t('row.archive')}
+                      onClick={() => {
+                        outputsPrefetch.cancel()
+                        cancelCardTimers()
+                        setCardOpen(false)
+                        quickArchiveSession(summary)
+                      }}
+                      className="ui-as-chat-row__tool ui-as-chat-row__archive"
+                    >
+                      {archivePending ? (
+                        <RingSpinner aria-hidden />
+                      ) : (
+                        <Glyph icon={Archive01Icon} size={14} />
+                      )}
+                    </button>
+                  </RowToolTooltip>
+                )}
+              </span>
+            )}
           </>
         )}
       </div>

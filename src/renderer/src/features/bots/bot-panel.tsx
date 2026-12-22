@@ -113,6 +113,7 @@ import {
   type BotSpaceFileFocus,
   type BotTaskFocus,
 } from '@renderer/stores/bot-panel'
+import { ensureBotChat, useBotChatOfSession, useBotRequest } from '@renderer/stores/bot-pages'
 import { requestsOfBot, useBotsStore, useBotWorkVisibility } from '@renderer/stores/bots'
 import { useResolvedHostLabel, useResolveHostLabel } from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
@@ -361,6 +362,8 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   const chatSummaries = useBotOpenChatSummaries(bot)
   const workflowTasks = useBotRunningWorkflowTasks(bot, requests)
   const avatarStatus = useBotAvatarStatus(bot, workflowTasks, Boolean(offlineHost))
+  // A task opened from an old card may be of a request this window has not loaded.
+  useBotRequest(bot.id, tasksPage.kind === 'task' ? tasksPage.id : null)
   const now = useNow()
   const extras = useBotTaskExtras(bot)
   const lists = useMemo(() => botTaskLists(requests, now), [requests, now])
@@ -874,6 +877,11 @@ interface TaskActions {
   copy(request: BotRequest): void
 }
 
+/** Whether work asks and reports in its own session, as a webhook's does, rather than in a chat. */
+function inOwnSession(request: BotRequest): boolean {
+  return request.source.kind === 'webhook' && !request.escalatedSessionId
+}
+
 function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): TaskActions {
   const { t } = useTranslation('bots')
   const retryPending = useBotsStore((s) => s.retryPending)
@@ -954,10 +962,20 @@ function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): T
     },
     openChat: (request) => {
       const sessionId = request.escalatedSessionId ?? botRequestChatSession(bot, request)
-      const chat = botChats(bot).find((item) => item.sessionId === sessionId)
-      if (!chat || !sessionId) return
-      void revealBotRequest(sessionId, request)
-      showChat(bot.id, chat.id)
+      // A webhook's work is in no chat: its own session asks and answers.
+      const openWork = () => {
+        if (hasUsableBotSession(request)) {
+          openSession(request.sessionId!, onHost(request.targetHostId, request.projectPath))
+        }
+      }
+      if (!sessionId) return openWork()
+      const open = () => {
+        const chat = botChatOfSession(useBotsStore.getState().byId[bot.id] ?? bot, sessionId)
+        if (!chat) return openWork()
+        void revealBotRequest(sessionId, request)
+        showChat(bot.id, chat.id)
+      }
+      void ensureBotChat(bot.id, { sessionId }).then(open, open)
     },
     copy: setCopy,
   }
@@ -1856,7 +1874,7 @@ function TaskRow({
                   disabled={busy}
                   onClick={() => actions.openChat(request)}
                 >
-                  {t('tasks.handleInChat')}
+                  {t(inOwnSession(request) ? 'tasks.openSession' : 'tasks.handleInChat')}
                 </Button>
               ))}
             <Button type="button" variant="ghost" size="xs" onClick={onOpen}>
@@ -2417,7 +2435,7 @@ function TaskDetail({
   const approvalWaiting = status === 'waiting_user' && !interruptedWaiting
   const sessionLost = isMissingSessionFailure(request)
   const reportSessionId = botRequestChatSession(bot, request)
-  const reportChat = botChatOfSession(bot, reportSessionId)
+  const reportChat = useBotChatOfSession(bot, reportSessionId)
   const resolvedSource = useBotRequestSource(bot, request, 'detail')
   const level = levelLabel(request, t)
   const agent = agentName(request.agentId, request.targetHostId)
@@ -2576,9 +2594,11 @@ function TaskDetail({
               ? sender
                 ? t('tasks.steps.handBackTo', { name: sender })
                 : t('tasks.steps.handBack')
-              : t('tasks.steps.deliverTo', {
-                  chat: reportChat ? chatName(reportChat, t) : t('chats.main'),
-                }),
+              : request.source.kind === 'webhook'
+                ? ''
+                : t('tasks.steps.deliverTo', {
+                    chat: reportChat ? chatName(reportChat, t) : t('chats.main'),
+                  }),
     })
   }
 
@@ -2743,7 +2763,13 @@ function TaskDetail({
             onClick={() => actions.openChat(request)}
           >
             {busy ? busyIcon : <Glyph icon={BubbleChatIcon} size={14} data-icon="inline-start" />}
-            <span>{choosing ? t('tasks.seeInChat') : t('tasks.handleInChat')}</span>
+            <span>
+              {inOwnSession(request)
+                ? t('tasks.openSession')
+                : choosing
+                  ? t('tasks.seeInChat')
+                  : t('tasks.handleInChat')}
+            </span>
           </Button>
           <Button
             type="button"
@@ -3004,6 +3030,8 @@ function WorkflowDetail({
   const taskHost = useTasksStore((s) => s.hosts[taskId] ?? null)
   const requests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
   const [stopping, setStopping] = useState(false)
+  const fromId = task?.from?.sessionId ?? null
+  const chat = useBotChatOfSession(bot, fromId)
   if (!task) {
     return (
       <div className="kbp-td-shell">
@@ -3021,8 +3049,6 @@ function WorkflowDetail({
   }
   const running = task.status === 'running'
   const current = task.at !== null ? task.steps[task.at - 1] : undefined
-  const fromId = task.from?.sessionId ?? null
-  const chat = fromId ? botChats(bot).find((item) => item.sessionId === fromId) : undefined
   const fromRequest = fromId ? requests.find((item) => item.sessionId === fromId) : undefined
   const from = chat ? chatName(chat, t) : (fromRequest?.title ?? t('chats.main'))
 

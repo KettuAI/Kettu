@@ -340,6 +340,9 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withCreatedHost((h) => h.protocolBridgeProgress(message.callId, message.percent))
         }
         break
+      case 'protocol-bridge-stop':
+        withCreatedHost((h) => void h.protocolBridge.halt())
+        break
       case 'protocol-bridge-result':
         if (Number.isSafeInteger(message.callId)) {
           const answer = protocolBridgeAnswerOf(message)

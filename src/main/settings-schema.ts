@@ -933,6 +933,7 @@ const SECTION_FIELDS = {
     colorTheme: isThemeId,
     themeMix: isThemeMix,
     themeComponents: isThemeComponents,
+    trustInKettuLook: isBoolean,
     appIcon: isAppIconChoice,
     macSyncAppBundleIcon: isBoolean,
     trayIconStyle: isTrayIconStyleChoice,

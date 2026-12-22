@@ -1080,9 +1080,12 @@ describe('ThemeStore refresh caching, single-flight coalescing, and invalidation
       userThemesCached: 2,
     })
     expect(fx.getPublishCount()).toBe(1)
+    const edits = (): (number | undefined)[] => fx.store.state().installed.map((t) => t.edits)
+    expect(edits()).toEqual([undefined, 1, undefined])
 
     // Subsequent passive read is fully cached again.
     await fx.store.refresh()
+    expect(edits()).toEqual([undefined, 1, undefined])
     expect(fx.statsLog.at(-1)).toMatchObject({
       filesOpened: 0,
       userThemesRead: 0,

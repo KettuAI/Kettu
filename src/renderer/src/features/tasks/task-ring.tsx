@@ -1,5 +1,5 @@
 import type { StepState, TaskSummary } from '@shared/workflow'
-import { cn } from '@renderer/lib/utils'
+import { StepRing, type RingStep } from '@renderer/components/ui/ring'
 
 /** A segment's look: a step's state, or `off` for a step an ended task never reached. */
 type Segment = StepState | 'off'
@@ -23,9 +23,8 @@ function taskSegments(task: Pick<TaskSummary, 'steps' | 'status'>): Segment[] {
 }
 
 /**
- * A task's progress as the plan chip's ring draws a plan: a segment per step, clockwise from the
- * top, green done, fox orange running, amber waiting for you, red stuck, gray not reached. Past
- * twelve steps the segments join.
+ * A task's progress as the plan chip's ring draws a plan: a piece per step, green done, fox orange
+ * running, amber waiting for you, red stuck, gray not reached.
  */
 export function TaskRing({
   task,
@@ -36,32 +35,9 @@ export function TaskRing({
   size?: number
   className?: string
 }) {
-  const segments = taskSegments(task)
-  const count = segments.length
-  const gap = count > 12 ? 0 : 0.2
-  return (
-    <svg
-      aria-hidden
-      viewBox="0 0 16 16"
-      width={size}
-      height={size}
-      className={cn('shrink-0 fill-none', className)}
-    >
-      {segments.map((segment, i) => {
-        const stroke = cn(STROKE[segment], '[stroke-linecap:round] [stroke-width:2.4]')
-        if (count === 1) return <circle key={i} cx="8" cy="8" r="6" className={stroke} />
-        const a0 = (i / count) * 2 * Math.PI - Math.PI / 2 + gap
-        const a1 = ((i + 1) / count) * 2 * Math.PI - Math.PI / 2 - gap
-        const p = (a: number) =>
-          `${(8 + 6 * Math.cos(a)).toFixed(2)} ${(8 + 6 * Math.sin(a)).toFixed(2)}`
-        return (
-          <path
-            key={i}
-            d={`M${p(a0)} A6 6 0 ${a1 - a0 > Math.PI ? 1 : 0} 1 ${p(a1)}`}
-            className={stroke}
-          />
-        )
-      })}
-    </svg>
-  )
+  const steps = taskSegments(task).map((segment): RingStep => ({
+    state: segment === 'not_reached' ? 'waiting' : segment,
+    look: STROKE[segment],
+  }))
+  return <StepRing steps={steps} size={size} className={className} />
 }

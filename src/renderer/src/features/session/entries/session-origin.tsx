@@ -16,11 +16,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import {
-  botChatOfSession,
-  botRequestChatSession,
-  type BotAvatar as BotAvatarSpec,
-} from '@shared/bots'
+import { botRequestChatSession, type BotAvatar as BotAvatarSpec } from '@shared/bots'
 import type {
   FromBot,
   FromKettuEvent,
@@ -38,12 +34,12 @@ import {
 import { Marker, MarkerContent, MarkerIcon } from '@renderer/components/ui/marker'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BrandIcon } from '@renderer/components/brand'
-import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
 import { rawBotId } from '@renderer/lib/host'
 import { useClock } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
+import { useBotChatOfSession, useBotWorkRequest } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useResolvedHostLabel } from '@renderer/stores/hosts'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
@@ -146,11 +142,8 @@ export function FromBotCard({
     }),
   )
   const explicitChatSessionId = from?.sessionId?.trim() || null
-  const inferredChatSessionId = useBotsStore((s) => {
-    if (explicitChatSessionId || !workSession || !known) return null
-    const request = findBotWorkRequest(s.requestsById, workSession)
-    return request ? botRequestChatSession(known, request) : null
-  })
+  const request = useBotWorkRequest(explicitChatSessionId ? null : workSession)
+  const inferredChatSessionId = known && request ? botRequestChatSession(known, request) : null
   const chatSessionId = explicitChatSessionId ?? inferredChatSessionId ?? null
   const sender = useSender(chatSessionId ?? '')
   const senderRawTitle = useSessionsStore((s) => {
@@ -174,7 +167,7 @@ export function FromBotCard({
   const name = known?.name ?? bot.name
   const avatar: BotAvatarSpec = known?.avatar ??
     bot.avatar ?? { kind: 'monogram', text: [...(name.trim() || 'B')][0]!, palette: 'slate' }
-  const chat = known && chatSessionId ? botChatOfSession(known, chatSessionId) : null
+  const chat = useBotChatOfSession(known, chatSessionId)
   const rawChatTitle = chat
     ? chat.title?.trim() || senderRawTitle || from?.title?.trim() || null
     : senderRawTitle || from?.title?.trim() || null

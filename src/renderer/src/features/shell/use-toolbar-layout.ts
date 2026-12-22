@@ -16,7 +16,8 @@ import {
   isShellResizing,
   type ShellResizeDeferrer,
 } from './shell-resize'
-import { useToolbarStore, visibleToolbarItems } from './toolbar-model'
+import { useToolbarStore } from './toolbar-model'
+import { useToolbarItems } from './window-actions'
 
 type MeasureSource = 'layout' | 'side' | 'tools'
 
@@ -57,18 +58,11 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
     ({ settings: { appearance } }) => `${appearance.zoom}|${appearance.uiSize}`,
   )
   const sidebarStyle = useSettingsStore((s) => s.settings.appearance.sidebarStyle)
-  const toolbarLeft = useSettingsStore((s) => s.settings.appearance.toolbarLeft)
-  const toolbarRight = useSettingsStore((s) => s.settings.appearance.toolbarRight)
-  const toolbarHidden = useSettingsStore((s) => s.settings.appearance.toolbarHidden)
   const hasFolded = useToolbarStore((s) => s.folded.length > 0)
   const debug = useDebugStore((s) => s.status.on)
   const fullScreen = useWindowFullScreen()
 
-  const { left, right, showHistory } = visibleToolbarItems({
-    toolbarLeft,
-    toolbarRight,
-    toolbarHidden,
-  })
+  const { left, right, showHistory } = useToolbarItems()
   const leftKey = left.join(',')
   const rightKey = right.join(',')
 

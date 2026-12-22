@@ -5,14 +5,17 @@
 import type { AttentionState, ComputerFacts, MatrixKind } from './marketplace-computers'
 
 /** Type filter buckets in the inbox toolbar. */
-export type InboxCategory = 'sign-in' | 'not-installed' | 'review' | 'setup'
+export type InboxCategory = 'recalled' | 'sign-in' | 'not-installed' | 'review' | 'setup'
 
 export type InboxCategoryFilter = 'all' | InboxCategory
 
 /** Grouping mode inside the inbox panel. */
 export type InboxGroupMode = 'thing' | 'computer'
 
-/** Blocking items interrupt agents and toast once; waiting items only raise the grey count. */
+/**
+ * Blocking items interrupt agents, or are a plugin Kettu recalled, and toast once; waiting items only
+ * raise the grey count.
+ */
 export type InboxSeverity = 'blocking' | 'waiting'
 
 export type InboxItemKind = MatrixKind | 'themes'
@@ -38,6 +41,8 @@ export interface InboxOccurrence {
   notInstalled: boolean
   reason: string | null
   sinceAt?: number | null
+  /** The Marketplace item its toast opens; Installed without one. */
+  item?: string
 }
 
 /** One deduplicated row in "By thing" view; the same thing across several computers counts once. */
@@ -87,6 +92,7 @@ export interface HandledEntry {
 
 export interface InboxCategoryCounts {
   all: number
+  recalled: number
   'sign-in': number
   'not-installed': number
   review: number
@@ -94,15 +100,18 @@ export interface InboxCategoryCounts {
 }
 
 const CATEGORY_PRIORITY: Record<InboxCategory, number> = {
-  'sign-in': 0,
-  'not-installed': 1,
-  review: 2,
-  setup: 3,
+  recalled: 0,
+  'sign-in': 1,
+  'not-installed': 2,
+  review: 3,
+  setup: 4,
 }
 
-/** Maps an attention state into one of the four inbox filter categories. */
+/** Maps an attention state into one of the inbox filter categories. */
 export function categoryOfAttention(why: AttentionState): InboxCategory {
   switch (why) {
+    case 'recalled':
+      return 'recalled'
     case 'sign-in':
       return 'sign-in'
     case 'failed':
@@ -114,9 +123,9 @@ export function categoryOfAttention(why: AttentionState): InboxCategory {
   }
 }
 
-/** Only sign-in and failed/not-installed items block agents; review and setup wait for decisions. */
+/** Recalled, sign-in and failed/not-installed items block; review and setup wait for decisions. */
 export function severityOfCategory(category: InboxCategory): InboxSeverity {
-  return category === 'sign-in' || category === 'not-installed' ? 'blocking' : 'waiting'
+  return category === 'review' || category === 'setup' ? 'waiting' : 'blocking'
 }
 
 /** Stable identifier for a thing's active issue across computers. */
@@ -127,7 +136,7 @@ export function inboxIssueId(thingKey: string, category: InboxCategory): string 
 /**
  * Merges per-computer occurrences into one deduplicated row per thing. When the same thing has
  * issues on multiple computers, it counts once and inherits the highest-priority category
- * (`sign-in` > `not-installed` > `review` > `setup`). Sorted blocking first, then waiting; within
+ * (`recalled` > `sign-in` > `not-installed` > `review` > `setup`). Sorted blocking first, then waiting; within
  * each group, more affected computers come first, then alphabetical by name.
  */
 export function mergeInboxThings(occurrences: readonly InboxOccurrence[]): InboxThing[] {
@@ -194,10 +203,11 @@ export function mergeInboxThings(occurrences: readonly InboxOccurrence[]): Inbox
   })
 }
 
-/** Counts deduplicated items per type chip (`all` plus each of the four categories). */
+/** Counts deduplicated items per type chip (`all` plus each category). */
 export function countByCategory(things: readonly InboxThing[]): InboxCategoryCounts {
   const counts: InboxCategoryCounts = {
     all: things.length,
+    recalled: 0,
     'sign-in': 0,
     'not-installed': 0,
     review: 0,
@@ -209,10 +219,11 @@ export function countByCategory(things: readonly InboxThing[]): InboxCategoryCou
   return counts
 }
 
-/** Counts per-computer occurrences per type chip (`all` plus each of the four categories). */
+/** Counts per-computer occurrences per type chip (`all` plus each category). */
 export function countOccurrencesByCategory(things: readonly InboxThing[]): InboxCategoryCounts {
   const counts: InboxCategoryCounts = {
     all: 0,
+    recalled: 0,
     'sign-in': 0,
     'not-installed': 0,
     review: 0,

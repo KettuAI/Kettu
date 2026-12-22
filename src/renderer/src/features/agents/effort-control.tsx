@@ -9,6 +9,7 @@ import {
   type CSSProperties,
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  type Ref,
   type RefObject,
 } from 'react'
 import {
@@ -38,6 +39,10 @@ import {
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
+import type { ActiveComponent, ThemedAction } from '@renderer/features/theme-components/active'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
+import { press } from '@renderer/features/theme-components/press'
+import { Themed } from '@renderer/features/theme-components/themed'
 import {
   isPageHidden,
   isWindowBlurred,
@@ -273,6 +278,9 @@ export function EffortControl({
     [disabled, count, activeIdx, levels, value, onChange],
   )
 
+  const themed = useThemeComponent('composer.effort')
+  const drawn = themed && appearanceMenu ? null : style
+
   if (count === 0 && !unavailable) return null
 
   const body =
@@ -290,7 +298,20 @@ export function EffortControl({
       </div>
     ) : (
       <div className="k-ef-wrap" data-disabled={disabled ? '' : undefined}>
-        {style === 'morph' && (
+        {themed && drawn === null && (
+          <ThemedEffort
+            of={themed}
+            levels={levels}
+            activeIdx={activeIdx}
+            label={label}
+            labelId={labelId}
+            disabled={disabled}
+            groupRef={groupRef}
+            onChoose={chooseIndex}
+            onRadioKeyDown={onRadioKeyDown}
+          />
+        )}
+        {drawn === 'morph' && (
           <MorphEffort
             levels={levels}
             activeIdx={activeIdx}
@@ -304,7 +325,7 @@ export function EffortControl({
           />
         )}
 
-        {style === 'vernier' && (
+        {drawn === 'vernier' && (
           <VernierEffort
             levels={levels}
             activeIdx={activeIdx}
@@ -317,7 +338,7 @@ export function EffortControl({
           />
         )}
 
-        {style === 'spectrum' && (
+        {drawn === 'spectrum' && (
           <SpectrumEffort
             levels={levels}
             activeIdx={activeIdx}
@@ -331,7 +352,7 @@ export function EffortControl({
           />
         )}
 
-        {style === 'harmonic' && (
+        {drawn === 'harmonic' && (
           <HarmonicEffort
             levels={levels}
             activeIdx={activeIdx}
@@ -345,7 +366,7 @@ export function EffortControl({
           />
         )}
 
-        {style === 'classic' && (
+        {drawn === 'classic' && (
           <ClassicEffort
             levels={levels}
             activeIdx={activeIdx}
@@ -408,6 +429,98 @@ interface VariantSharedProps {
   groupRef: RefObject<HTMLDivElement | null>
   onChoose: (idx: number) => void
   onRadioKeyDown: (e: KeyboardEvent<HTMLDivElement>) => void
+}
+
+/** The levels as the theme draws them, chosen, dragged across and stepped through as Kettu's are. */
+function ThemedEffort({
+  of,
+  levels,
+  activeIdx,
+  label,
+  labelId,
+  disabled,
+  groupRef,
+  onChoose,
+  onRadioKeyDown,
+}: VariantSharedProps & { of: ActiveComponent<'composer.effort'> }) {
+  const count = levels.length
+  const measureSegments = useCallback(
+    (): SegmentBound[] =>
+      Array.from(groupRef.current?.querySelectorAll('[data-ef-idx]') ?? [], (level) => {
+        const { left, width } = level.getBoundingClientRect()
+        return { left, width }
+      }),
+    [groupRef],
+  )
+  const scrub = useHorizontalScrub({
+    trackRef: groupRef,
+    count,
+    enabled: !disabled,
+    measureSegments,
+    onMove: (sample) => onChoose(sample.snapIdx),
+    onCommit: (sample) => onChoose(sample.snapIdx),
+  })
+  const step = (by: 1 | -1): ThemedAction => {
+    const next = levels[activeIdx + by]
+    return press({
+      label: next?.label ?? label,
+      disabled: disabled || !next,
+      onPress: () => onChoose(activeIdx + by),
+    })
+  }
+  return (
+    <Themed
+      of={of}
+      data={{
+        label,
+        level: levels[activeIdx]?.label ?? '',
+        index: activeIdx,
+        count,
+        levels: levels.map((level, i) => ({
+          id: level.id,
+          name: level.label,
+          chosen: i === activeIdx,
+          passed: i <= activeIdx,
+        })),
+        disabled,
+      }}
+      actions={{ up: step(1), down: step(-1) }}
+      actionOf={(id) => {
+        const i = levels.findIndex((level) => level.id === id)
+        if (i < 0) return null
+        return press({
+          label: levels[i]!.label,
+          disabled,
+          onPress: () => onChoose(i),
+          more: {
+            role: 'radio',
+            'aria-checked': i === activeIdx,
+            tabIndex: i === activeIdx ? 0 : -1,
+            'data-ef-idx': i,
+          },
+        })
+      }}
+      root={{
+        ref: groupRef as Ref<HTMLElement>,
+        role: 'radiogroup',
+        'aria-label': label,
+        onKeyDown: onRadioKeyDown,
+        ...scrub,
+      }}
+      fallback={
+        <ClassicEffort
+          levels={levels}
+          activeIdx={activeIdx}
+          label={label}
+          labelId={labelId}
+          disabled={disabled}
+          groupRef={groupRef}
+          onChoose={onChoose}
+          onRadioKeyDown={onRadioKeyDown}
+        />
+      }
+    />
+  )
 }
 
 const MAX_COMPACT_WIDTH_CACHE = 64

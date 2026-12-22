@@ -380,7 +380,7 @@ export function GrantAskRow({
         entryId: ask.entryId,
         decision,
         ...(decision === 'decline' || !requestedPath
-          ? {}
+          ? ask.handoff && { projectMode: 'all_projects' as const, projectPaths: [] }
           : {
               projectMode: 'selected_projects' as const,
               projectPaths: [requestedPath],
@@ -410,40 +410,44 @@ export function GrantAskRow({
     ? request.title
     : ask.ssh
       ? t('sshAccess.askRow', { name })
-      : ask.unregisterProjectOnly
-        ? ask.projectName
-          ? t('targetAccess.askRowUnregisterProject', { name })
-          : t('targetAccess.askRowUnregisterProjects', {
-              count: ask.unregisterProjectCount ?? 1,
-            })
-        : ask.registerProjectOnly
-          ? t('targetAccess.askRowRegisterProject', { name })
-          : isFolderMigration
-            ? t('targetAccess.askRowMigrateProject', { name })
-            : t('targetAccess.askRow', { what, name })
+      : ask.handoff
+        ? t('targetAccess.handoffTitle', { handle: ask.handoff.handle })
+        : ask.unregisterProjectOnly
+          ? ask.projectName
+            ? t('targetAccess.askRowUnregisterProject', { name })
+            : t('targetAccess.askRowUnregisterProjects', {
+                count: ask.unregisterProjectCount ?? 1,
+              })
+          : ask.registerProjectOnly
+            ? t('targetAccess.askRowRegisterProject', { name })
+            : isFolderMigration
+              ? t('targetAccess.askRowMigrateProject', { name })
+              : t('targetAccess.askRow', { what, name })
   const desc = ask.ssh
     ? t('profile.grantSsh', { name, bot: bot.name })
-    : ask.unregisterProjectOnly
-      ? ask.projectName
-        ? t('profile.grantUnregisterProject', { name, bot: bot.name })
-        : t('profile.grantUnregisterProjects', {
-            count: ask.unregisterProjectCount ?? 1,
-            bot: bot.name,
-          })
-      : ask.registerProjectOnly
-        ? t('profile.grantRegisterProject', { name, bot: bot.name })
-        : isFolderMigration && ask.existingFolderGrantLevel
-          ? t('profile.grantMigrateProject', {
-              name,
+    : ask.handoff
+      ? t('profile.grantHandoff', { ...ask.handoff, bot: bot.name })
+      : ask.unregisterProjectOnly
+        ? ask.projectName
+          ? t('profile.grantUnregisterProject', { name, bot: bot.name })
+          : t('profile.grantUnregisterProjects', {
+              count: ask.unregisterProjectCount ?? 1,
               bot: bot.name,
-              level: t(`grants.access.${botAccessOfLevel(ask.existingFolderGrantLevel)}`),
             })
-          : ask.projectName
-            ? t(ask.level === 'read' ? 'profile.grantRead' : 'profile.grantWrite', {
-                name: ask.projectName,
+        : ask.registerProjectOnly
+          ? t('profile.grantRegisterProject', { name, bot: bot.name })
+          : isFolderMigration && ask.existingFolderGrantLevel
+            ? t('profile.grantMigrateProject', {
+                name,
                 bot: bot.name,
+                level: t(`grants.access.${botAccessOfLevel(ask.existingFolderGrantLevel)}`),
               })
-            : t('profile.grantHost', { name: hostName, bot: bot.name })
+            : ask.projectName
+              ? t(ask.level === 'read' ? 'profile.grantRead' : 'profile.grantWrite', {
+                  name: ask.projectName,
+                  bot: bot.name,
+                })
+              : t('profile.grantHost', { name: hostName, bot: bot.name })
 
   const tile = request ? (
     <AgentMark
@@ -510,6 +514,26 @@ export function GrantAskRow({
                 onClick={() => void answerSsh('decline')}
               >
                 {t('targetAccess.decline')}
+              </Button>
+            </>
+          ) : ask.handoff ? (
+            <>
+              <Button
+                type="button"
+                size="xs"
+                disabled={busy}
+                onClick={() => void answerTarget('allow_once')}
+              >
+                {t('targetAccess.handoffAllow')}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                disabled={busy}
+                onClick={() => void answerTarget('decline')}
+              >
+                {t('targetAccess.handoffDecline')}
               </Button>
             </>
           ) : canAnswerTarget && ask.unregisterProjectOnly ? (

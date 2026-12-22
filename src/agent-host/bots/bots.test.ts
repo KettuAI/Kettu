@@ -1040,9 +1040,9 @@ describe('BotManager & BotTools', () => {
     })
 
     // Fresh Bot with no main thread or untouched empty main thread counts as 0 sessions.
-    expect(manager.countSessions(bot.id)).toBe(0)
+    expect(await manager.countSessions(bot.id)).toBe(0)
     const emptyMainId = await manager.ensureMainSession(bot.id)
-    expect(manager.countSessions(bot.id)).toBe(0)
+    expect(await manager.countSessions(bot.id)).toBe(0)
 
     // Resetting an untouched empty main thread deletes it rather than archiving an empty orphan.
     await manager.resetMain(bot.id)
@@ -1058,12 +1058,12 @@ describe('BotManager & BotTools', () => {
       sessionId: first.sessionId,
       title: 'Prepare release checklist',
     })
-    expect(manager.countSessions(bot.id)).toBe(1)
+    expect(await manager.countSessions(bot.id)).toBe(1)
 
     // Resetting a non-empty main thread keeps it as a chat to carry on, still counted.
     await manager.resetMain(bot.id)
     expect(sessions.archived).not.toContain(first.sessionId)
-    expect(manager.countSessions(bot.id)).toBe(1)
+    expect(await manager.countSessions(bot.id)).toBe(1)
 
     // Starting a second main thread + dispatching a local work session counts all 3.
     const second = await manager.sendMain({ botId: bot.id, text: 'Audit CI failures' })
@@ -1075,7 +1075,7 @@ describe('BotManager & BotTools', () => {
       title: 'Check flaky tests',
       prompt: 'Inspect CI logs',
     })
-    expect(manager.countSessions(bot.id)).toBe(3)
+    expect(await manager.countSessions(bot.id)).toBe(3)
 
     await manager.delete(bot.id)
     expect(sessions.releasedBots).toContain(bot.id)
@@ -1436,30 +1436,34 @@ describe('BotManager & BotTools', () => {
       expect(selPreamble).not.toContain('/Users/dev/other')
       expect(selPreamble).not.toContain('Linux Build Box')
 
-      // 8. resolveExternalTarget never scans unauthorized hosts or falls back outside authorized scope.
-      const resolveExternal = reloaded as unknown as {
-        resolveExternalTarget(
-          bot: unknown,
-          msg: { scope?: string | null },
-        ): Promise<{ targetHostId: string | null; projectPath: string; projectName: string } | null>
+      // 8. A channel message's target never scans unauthorized hosts or falls back outside authorized scope.
+      const { channelInbound: inbound } = reloaded as unknown as {
+        channelInbound: {
+          resolveTarget(
+            bot: unknown,
+            msg: { scope?: string | null },
+          ): Promise<{
+            targetHostId: string | null
+            projectPath: string
+            projectName: string
+          } | null>
+        }
       }
       // Local bot asked for scope 'org/api' (only on remote Linux host) must NOT resolve to Linux
       // host, nor to another project: unmatched work runs in the Bot's own folder.
-      const localExt = await resolveExternal.resolveExternalTarget(
-        await reloaded.get(localBot.id),
-        { scope: 'org/api' },
-      )
+      const localExt = await inbound.resolveTarget(await reloaded.get(localBot.id), {
+        scope: 'org/api',
+      })
       expect(localExt).toBeNull()
 
       // Selected bot with empty targets must return null (never fall back to local host project).
-      const emptyExt = await resolveExternal.resolveExternalTarget(
-        await reloaded.get(emptySelected.id),
-        { scope: 'org/app' },
-      )
+      const emptyExt = await inbound.resolveTarget(await reloaded.get(emptySelected.id), {
+        scope: 'org/app',
+      })
       expect(emptyExt).toBeNull()
 
       // Selected bot with only '/Users/dev/app' must NOT match '/Users/dev/other' or remote '/srv/api'.
-      const selExt = await resolveExternal.resolveExternalTarget(migratedList, {
+      const selExt = await inbound.resolveTarget(migratedList, {
         scope: 'org/other',
       })
       expect(selExt).toBeNull()
@@ -4756,28 +4760,28 @@ describe('BotManager & BotTools', () => {
     })
 
     const withWrite = await manager.bindChannel(bot.id, channelKey, { maxLevel: 'write' })
-    expect(withWrite.channels?.[channelKey]).toEqual({ enabled: false, maxLevel: 'full' })
+    expect(withWrite.channels?.[channelKey]).toMatchObject({ enabled: false, maxLevel: 'full' })
 
     const enabled = await manager.bindChannel(bot.id, channelKey, { enabled: true })
-    expect(enabled.channels?.[channelKey]).toEqual({ enabled: true, maxLevel: 'full' })
+    expect(enabled.channels?.[channelKey]).toMatchObject({ enabled: true, maxLevel: 'full' })
 
     const preserved = await manager.bindChannel(bot.id, channelKey, {
       enabled: true,
       maxLevel: undefined,
     })
-    expect(preserved.channels?.[channelKey]).toEqual({ enabled: true, maxLevel: 'full' })
+    expect(preserved.channels?.[channelKey]).toMatchObject({ enabled: true, maxLevel: 'full' })
 
     const withCommands = await manager.bindChannel(bot.id, channelKey, { maxLevel: 'commands' })
-    expect(withCommands.channels?.[channelKey]).toEqual({ enabled: true, maxLevel: 'full' })
+    expect(withCommands.channels?.[channelKey]).toMatchObject({ enabled: true, maxLevel: 'full' })
 
     // 允许用户将渠道级别上限放开至 full，并拒绝非法值。
     const withFull = await manager.bindChannel(bot.id, channelKey, { maxLevel: 'full' })
-    expect(withFull.channels?.[channelKey]).toEqual({ enabled: true, maxLevel: 'full' })
+    expect(withFull.channels?.[channelKey]).toMatchObject({ enabled: true, maxLevel: 'full' })
 
     await expect(
       manager.bindChannel(bot.id, channelKey, { maxLevel: 'bogus' as never }),
     ).rejects.toThrow(/maxLevel/)
-    expect((await manager.get(bot.id)).channels?.[channelKey]).toEqual({
+    expect((await manager.get(bot.id)).channels?.[channelKey]).toMatchObject({
       enabled: true,
       maxLevel: 'full',
     })
@@ -4793,7 +4797,7 @@ describe('BotManager & BotTools', () => {
       emit: () => {},
       log: () => {},
     })
-    expect((await reloaded.get(bot.id)).channels?.[channelKey]).toEqual({
+    expect((await reloaded.get(bot.id)).channels?.[channelKey]).toMatchObject({
       enabled: true,
       maxLevel: 'full',
     })
@@ -5478,13 +5482,15 @@ describe('Bot work finishes, reports and times out reliably (#3692)', () => {
     })
     expect(queued.status).toBe('queued')
     // The first is cancelled behind the host's back: its slot is free at the next start.
+    await first.dispose()
     const ledger = path.join(tmpDir, 'state', 'bots-requests.json')
     const stored = JSON.parse(await readFile(ledger, 'utf8')) as {
-      requests: { id: string; status: string }[]
+      requests: { id: string; status: string; updatedAt: number }[]
     }
-    for (const r of stored.requests) if (r.id === running.id) r.status = 'cancelled'
+    for (const r of stored.requests) {
+      if (r.id === running.id) Object.assign(r, { status: 'cancelled', updatedAt: r.updatedAt + 1 })
+    }
     await writeFile(ledger, JSON.stringify(stored))
-    await first.dispose()
 
     const second = makeManager()
     await second.load()
@@ -11840,6 +11846,7 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
           },
         ]
         ranks.set(groupSessionId, 4)
+        sessions.bridge.turnLevel = () => 'full'
         const groupReq = await manager.dispatch({
           botId: bot.id,
           targetHostId: null,
@@ -13896,12 +13903,10 @@ describe('Concurrent handoff_to_bot scope and lifecycle race (#6783)', () => {
         expect(req.status).toBe('running')
       }
 
-      // Persisted state/bots-requests.json matches full level and commands scope for every job.
-      const persistedLedger = JSON.parse(
-        await readFile(path.join(tmp, 'state', 'bots-requests.json'), 'utf8'),
-      ) as { requests: BotRequest[] }
-      expect(persistedLedger.requests).toHaveLength(4)
-      for (const persisted of persistedLedger.requests) {
+      // What is saved matches full level and commands scope for every job.
+      const persistedRequests = await new BotStorage(tmp, () => {}).loadRequests()
+      expect(persistedRequests).toHaveLength(4)
+      for (const persisted of persistedRequests) {
         expect(persisted.level).toBe('full')
         expect(persisted.scope).toEqual({ level: 'commands', web: true })
       }
@@ -15010,6 +15015,8 @@ describe('Authorized project subdirectory inheritance & owner handoff_to_bot lev
         },
       ]
       ranks.set(groupSessionId, 4)
+      expect(mgr.mainDispatchLevel(bot.id, groupSessionId)).toBe('read')
+      localSessions.bridge.turnLevel = () => 'full'
       expect(mgr.mainDispatchLevel(bot.id, groupSessionId)).toBe('commands')
     } finally {
       await mgr.dispose()
@@ -16098,7 +16105,7 @@ describe('Bot worktree source base branch delivery target and resilient discard 
 })
 
 describe('Cross-Bot handoff_to_bot Full access ceiling, optional mode narrowing, and fail-closed guards (#6722)', () => {
-  it('honors min(callerLevel, max(targetHighestGrant, targetConfiguredLevel)) without locking to stale default main chat, enforces narrowing-only mode, and blocks external escalation', async () => {
+  it('honors min(callerLevel, max(targetHighestGrant, targetConfiguredLevel)) without locking to stale default main chat, enforces narrowing-only mode, and keeps outside work at its level', async () => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-6722-'))
     const localSessions = makeFakeSessionBridge()
     const ranks = new Map<string, ModeRank | null>()
@@ -16480,14 +16487,15 @@ describe('Cross-Bot handoff_to_bot Full access ceiling, optional mode narrowing,
         prompt: 'Handle external channel',
         source: { kind: 'channel', channelKey: 'plugin:slack:bot', chatId: 'ext-1' },
       })
-      await expect(
-        mgr.handoff({
-          botId: specialist.id,
-          sessionId: channelWork.sessionId!,
-          text: 'Escalate from channel',
-          mode: 'full-access',
-        }),
-      ).rejects.toThrow('This work came from outside')
+      const channelHandoff = await mgr.handoff({
+        botId: specialist.id,
+        sessionId: channelWork.sessionId!,
+        text: 'Hand on from channel',
+        mode: 'full-access',
+      })
+      expect(
+        (await mgr.workOf(specialist.id)).find((r) => r.id === channelHandoff.requestId)?.level,
+      ).toBe('full')
 
       const hook = await mgr.createWebhook(coord.id, {
         name: 'Full Hook',
@@ -16503,14 +16511,15 @@ describe('Cross-Bot handoff_to_bot Full access ceiling, optional mode narrowing,
         prompt: 'Handle webhook',
         source: { kind: 'webhook', webhookId: hook.webhookId },
       })
-      await expect(
-        mgr.handoff({
-          botId: specialist.id,
-          sessionId: webhookWork.sessionId!,
-          text: 'Escalate from webhook',
-          mode: 'full-access',
-        }),
-      ).rejects.toThrow('This work came from outside')
+      const webhookHandoff = await mgr.handoff({
+        botId: specialist.id,
+        sessionId: webhookWork.sessionId!,
+        text: 'Hand on from webhook',
+        mode: 'full-access',
+      })
+      expect(
+        (await mgr.workOf(specialist.id)).find((r) => r.id === webhookHandoff.requestId)?.level,
+      ).toBe('full')
 
       const rawCoord = (mgr as unknown as { bots: Map<string, Bot> }).bots.get(coord.id)!
       const groupSessionId = 'outside-group-6722'

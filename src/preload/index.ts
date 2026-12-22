@@ -677,9 +677,10 @@ const api: KettuApi = {
   },
   nativePlugins: {
     list: () => invoke('native-plugins:list'),
-    install: (id) => invoke('native-plugins:install', id),
+    install: (id, acceptRecall) => invoke('native-plugins:install', id, acceptRecall ?? null),
     uninstall: (id) => invoke('native-plugins:uninstall', id),
-    setEnabled: (id, enabled) => invoke('native-plugins:set-enabled', id, enabled),
+    setEnabled: (id, enabled, acceptRecall) =>
+      invoke('native-plugins:set-enabled', id, enabled, acceptRecall ?? null),
     restart: (id) => invoke('native-plugins:restart', id),
     checkUpdates: (id) => invoke('native-plugins:check-updates', id ?? null),
     update: (id) => invoke('native-plugins:update', id),

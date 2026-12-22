@@ -47,6 +47,7 @@ import {
 import type { SessionView } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
+import { RingSpinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { KIND_GLYPH } from '@renderer/features/session/entries/tool-call-model'
 import {
@@ -500,7 +501,7 @@ function AcpBody({
                 onClick={() => onToggle(request.id)}
               >
                 {live ? (
-                  <span className="kr-spin" aria-hidden />
+                  <RingSpinner aria-hidden />
                 ) : (
                   <Glyph icon={ArrowRight01Icon} size={12} className="kr-row__chev" />
                 )}
@@ -858,7 +859,7 @@ function RequestRow({
         onClick={onToggle}
       >
         {running ? (
-          <span className="kr-spin" aria-hidden />
+          <RingSpinner aria-hidden />
         ) : (
           <Glyph icon={ArrowRight01Icon} size={12} className="kr-row__chev" />
         )}
@@ -1155,7 +1156,7 @@ function RawJson({ sessionId, raw }: { sessionId: string; raw: string }) {
             onClick={copy}
           >
             {copying ? (
-              <span className="kr-spin" aria-hidden />
+              <RingSpinner aria-hidden />
             ) : (
               <Glyph icon={copied ? Tick02Icon : Copy01Icon} size={14} />
             )}

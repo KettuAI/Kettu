@@ -55,11 +55,14 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import type { MarketplaceTab } from '@renderer/stores/view'
 import { ConfirmDialog } from './dialogs'
 import { backLabelForTab } from './item-page-model'
+import { InstalledItemPart } from './item-parts'
 import { PublisherField } from './market-card'
 import { useChosenComputerFacts } from './multi-host'
 import { NativePluginSessionGuardDialog } from './update-dialogs'
 import { useNativePlugin, useNativePluginsStore } from './native-plugin-hooks'
 import { ListingFrame, ListingSkeleton, Missing } from './parts'
+import { TurnOnRecalledDialog } from './plugin-recall'
+import { NativeRecallPanel } from './plugin-recall-panel'
 import { PluginSide } from './plugin-ui'
 import { KindTag } from './rows'
 import { nativeReady } from './native-install'
@@ -517,6 +520,7 @@ export function NativePluginHome({
   const [confirmUninstall, setConfirmUninstall] = useState(false)
   const [sessionGuardOpen, setSessionGuardOpen] = useState(false)
   const [askingInstall, setAskingInstall] = useState(false)
+  const [askingTurnOn, setAskingTurnOn] = useState(false)
   const resolvedBackLabel = backLabel ?? backLabelForTab(tab, t)
 
   if (!plugin) {
@@ -548,26 +552,29 @@ export function NativePluginHome({
     chosen.thisComputer && (installState === 'downloading' || installState === 'verifying')
   const sizeLabel = formatNativePluginBytes(plugin.diskBytes ?? manifest.sizeBytes)
 
+  const recalled = plugin.recall?.stopped ? plugin.recall : null
   const runStatusText = !installed
     ? t('nativePlugins.state.notInstalled')
-    : onDemand
-      ? t('nativePlugins.state.onDemand')
-      : runState.state === 'running'
-        ? isIsland
-          ? t('nativePlugins.state.running')
-          : t('nativePlugins.state.runningGeneric')
-        : runState.state === 'starting'
-          ? t('nativePlugins.state.starting')
-          : runState.state === 'failed'
-            ? t('nativePlugins.state.failed')
-            : t('nativePlugins.state.off')
+    : recalled
+      ? t('plugin.state.recalled')
+      : onDemand
+        ? t('nativePlugins.state.onDemand')
+        : runState.state === 'running'
+          ? isIsland
+            ? t('nativePlugins.state.running')
+            : t('nativePlugins.state.runningGeneric')
+          : runState.state === 'starting'
+            ? t('nativePlugins.state.starting')
+            : runState.state === 'failed'
+              ? t('nativePlugins.state.failed')
+              : t('nativePlugins.state.off')
 
-  const runDataState = !installed ? 'off' : runState.state
+  const runDataState = !installed ? 'off' : recalled ? 'failed' : runState.state
 
-  const handleInstall = async (): Promise<void> => {
+  const handleInstall = async (acceptRecall?: string): Promise<void> => {
     setBusy('install')
     try {
-      await window.kettu.nativePlugins.install(plugin.id)
+      await window.kettu.nativePlugins.install(plugin.id, acceptRecall)
       nativeReady(plugin, chosen.name)
     } catch (err) {
       toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
@@ -578,10 +585,10 @@ export function NativePluginHome({
     }
   }
 
-  const handleToggle = async (next: boolean): Promise<void> => {
+  const handleToggle = async (next: boolean, acceptRecall?: string): Promise<void> => {
     setBusy('toggle')
     try {
-      await window.kettu.nativePlugins.setEnabled(plugin.id, next)
+      await window.kettu.nativePlugins.setEnabled(plugin.id, next, acceptRecall)
     } catch (err) {
       toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
         tone: 'warning',
@@ -589,6 +596,12 @@ export function NativePluginHome({
     } finally {
       setBusy(null)
     }
+  }
+
+  /** Its switch: turning on one a recall keeps off asks first. */
+  const turn = (on: boolean): void => {
+    if (on && recalled) setAskingTurnOn(true)
+    else void handleToggle(on)
   }
 
   const handleRestart = async (): Promise<void> => {
@@ -797,6 +810,107 @@ export function NativePluginHome({
               }
             : null
 
+  const actions = (
+    <>
+      {!chosen.thisComputer ? (
+        <span className="mk4-cant">
+          {canRunOn(chosen, {
+            desktopOnly: !manifest.headless,
+            platforms: manifest.platforms,
+            remoteInstallable: false,
+          })
+            ? t('computers.otherNotHere.installItself', { name: chosen.name })
+            : t('computers.notOnPlatform', { system: platformName(chosen.platform) })}
+        </span>
+      ) : installed ? (
+        <>
+          {!onDemand && (
+            <SettingSwitch
+              label={t('listing.switch', { name: title })}
+              checked={plugin.enabled}
+              disabled={busy !== null}
+              onChange={turn}
+            />
+          )}
+          <Dropdown
+            align="end"
+            items={[
+              {
+                label:
+                  busy === 'check' || Boolean(plugin.checkingUpdate)
+                    ? t('updates.checking')
+                    : t('nativePlugins.checkUpdates'),
+                icon: ArrowReloadHorizontalIcon,
+                disabled: busy !== null || Boolean(plugin.checkingUpdate),
+                onSelect: () => void handleCheckUpdates(),
+              },
+              ...(onDemand
+                ? []
+                : [
+                    {
+                      label: t('nativePlugins.restart'),
+                      icon: ArrowReloadHorizontalIcon,
+                      disabled: busy !== null,
+                      onSelect: () => void handleRestart(),
+                    },
+                  ]),
+              ...(plugin.previousVersion
+                ? [
+                    {
+                      label: t('nativePlugins.rollback', { version: plugin.previousVersion }),
+                      icon: ArrowReloadHorizontalIcon,
+                      disabled: busy !== null,
+                      onSelect: () => void handleRollback(),
+                    },
+                  ]
+                : []),
+              {
+                label: t('listing.uninstall'),
+                icon: Delete02Icon,
+                danger: true,
+                divider: true,
+                disabled: busy !== null,
+                onSelect: () => setConfirmUninstall(true),
+              },
+            ]}
+            trigger={({ open, toggle }) => (
+              <button
+                type="button"
+                className="k-mkt-icon-btn"
+                aria-label={t('listing.more', { name: title })}
+                aria-haspopup="menu"
+                aria-expanded={open}
+                onClick={toggle}
+              >
+                <Icon icon={MoreHorizontalIcon} size={16} />
+              </button>
+            )}
+          />
+        </>
+      ) : (
+        <Button
+          size="md"
+          variant="primary"
+          disabled={busy !== null || installing}
+          icon={
+            installing ? (
+              <LoadingDots decorative className="size-3.5 text-current" />
+            ) : (
+              <Icon icon={Download04Icon} size={14} />
+            )
+          }
+          onClick={() => setAskingInstall(true)}
+        >
+          {installing
+            ? installProgress?.stage === 'verifying'
+              ? t('nativePlugins.verifying')
+              : t('nativePlugins.downloading', { percent: installProgress?.percent ?? 0 })
+            : t('nativePlugins.install')}
+        </Button>
+      )}
+    </>
+  )
+
   return (
     <ListingFrame
       back={back}
@@ -805,130 +919,65 @@ export function NativePluginHome({
       preserveLabel={Boolean(backLabel)}
       rise
     >
-      <header className="k-mkt-head">
-        <NativePluginIcon id={plugin.id} size="big" />
-        <span className="k-mkt-head__title">
-          <span className="k-mkt-head__name">
-            <h1>{title}</h1>
-            <KindTag kind="plugin" />
-          </span>
-          <span className="k-native-meta">
-            <PublisherField
-              name={manifest.official ? 'Kettu' : manifest.publisher}
-              verified={manifest.official}
-              size={13}
-            />
-            <span className="k-native-meta__sep">·</span>
-            <span className="k-mkt-mono">v{plugin.installedVersion ?? manifest.version}</span>
-            <span className="k-native-meta__sep">·</span>
-            <span className="k-native-run" data-state={runDataState}>
-              <span className="k-native-dot" aria-hidden />
-              {runStatusText}
+      <InstalledItemPart
+        place="page"
+        kind="plugin"
+        kindName={t('kind.plugin')}
+        name={title}
+        publisher={manifest.official ? 'Kettu' : manifest.publisher}
+        verified={manifest.official}
+        description={summary}
+        version={plugin.installedVersion ?? manifest.version}
+        on={plugin.enabled}
+        status={runStatusText}
+        parts={{ icon: <NativePluginIcon id={plugin.id} size="big" />, actions }}
+      >
+        <header className="k-mkt-head">
+          <NativePluginIcon id={plugin.id} size="big" />
+          <span className="k-mkt-head__title">
+            <span className="k-mkt-head__name">
+              <h1>{title}</h1>
+              <KindTag kind="plugin" />
             </span>
-          </span>
-          {summary && <span className="k-mkt-head__line">{summary}</span>}
-        </span>
-
-        <span className="k-mkt-head__act">
-          {!chosen.thisComputer ? (
-            <span className="mk4-cant">
-              {canRunOn(chosen, {
-                desktopOnly: !manifest.headless,
-                platforms: manifest.platforms,
-                remoteInstallable: false,
-              })
-                ? t('computers.otherNotHere.installItself', { name: chosen.name })
-                : t('computers.notOnPlatform', { system: platformName(chosen.platform) })}
-            </span>
-          ) : installed ? (
-            <>
-              {!onDemand && (
-                <SettingSwitch
-                  label={t('listing.switch', { name: title })}
-                  checked={plugin.enabled}
-                  disabled={busy !== null}
-                  onChange={(next) => void handleToggle(next)}
-                />
-              )}
-              <Dropdown
-                align="end"
-                items={[
-                  {
-                    label:
-                      busy === 'check' || Boolean(plugin.checkingUpdate)
-                        ? t('updates.checking')
-                        : t('nativePlugins.checkUpdates'),
-                    icon: ArrowReloadHorizontalIcon,
-                    disabled: busy !== null || Boolean(plugin.checkingUpdate),
-                    onSelect: () => void handleCheckUpdates(),
-                  },
-                  ...(onDemand
-                    ? []
-                    : [
-                        {
-                          label: t('nativePlugins.restart'),
-                          icon: ArrowReloadHorizontalIcon,
-                          disabled: busy !== null,
-                          onSelect: () => void handleRestart(),
-                        },
-                      ]),
-                  ...(plugin.previousVersion
-                    ? [
-                        {
-                          label: t('nativePlugins.rollback', { version: plugin.previousVersion }),
-                          icon: ArrowReloadHorizontalIcon,
-                          disabled: busy !== null,
-                          onSelect: () => void handleRollback(),
-                        },
-                      ]
-                    : []),
-                  {
-                    label: t('listing.uninstall'),
-                    icon: Delete02Icon,
-                    danger: true,
-                    divider: true,
-                    disabled: busy !== null,
-                    onSelect: () => setConfirmUninstall(true),
-                  },
-                ]}
-                trigger={({ open, toggle }) => (
-                  <button
-                    type="button"
-                    className="k-mkt-icon-btn"
-                    aria-label={t('listing.more', { name: title })}
-                    aria-haspopup="menu"
-                    aria-expanded={open}
-                    onClick={toggle}
-                  >
-                    <Icon icon={MoreHorizontalIcon} size={16} />
-                  </button>
-                )}
+            <span className="k-native-meta">
+              <PublisherField
+                name={manifest.official ? 'Kettu' : manifest.publisher}
+                verified={manifest.official}
+                size={13}
               />
-            </>
-          ) : (
-            <Button
-              size="md"
-              variant="primary"
-              disabled={busy !== null || installing}
-              icon={
-                installing ? (
-                  <LoadingDots decorative className="size-3.5 text-current" />
-                ) : (
-                  <Icon icon={Download04Icon} size={14} />
-                )
-              }
-              onClick={() => setAskingInstall(true)}
-            >
-              {installing
-                ? installProgress?.stage === 'verifying'
-                  ? t('nativePlugins.verifying')
-                  : t('nativePlugins.downloading', { percent: installProgress?.percent ?? 0 })
-                : t('nativePlugins.install')}
-            </Button>
-          )}
-        </span>
-      </header>
+              <span className="k-native-meta__sep">·</span>
+              <span className="k-mkt-mono">v{plugin.installedVersion ?? manifest.version}</span>
+              <span className="k-native-meta__sep">·</span>
+              <span className="k-native-run" data-state={runDataState}>
+                <span className="k-native-dot" aria-hidden />
+                {runStatusText}
+              </span>
+            </span>
+            {summary && <span className="k-mkt-head__line">{summary}</span>}
+          </span>
 
+          <span className="k-mkt-head__act">{actions}</span>
+        </header>
+      </InstalledItemPart>
+
+      {installed && plugin.recall && (
+        <NativeRecallPanel
+          plugin={plugin}
+          recall={plugin.recall}
+          busy={busy !== null}
+          onUninstall={() => setConfirmUninstall(true)}
+          onTurnOn={() => turn(true)}
+        />
+      )}
+      {recalled && (
+        <TurnOnRecalledDialog
+          name={title}
+          recall={recalled}
+          open={askingTurnOn}
+          onOpenChange={setAskingTurnOn}
+          action={() => handleToggle(true, recalled.id)}
+        />
+      )}
       {installed && !installing && plugin.updateAvailable && plugin.latestVersion && (
         <div className="k-native-progress" role="status" aria-live="polite">
           <div className="k-native-progress__text">
@@ -1140,9 +1189,9 @@ export function NativePluginHome({
               plugin={plugin}
               host={chosen.name}
               onCancel={() => setAskingInstall(false)}
-              onInstall={() => {
+              onInstall={(acceptRecall) => {
                 setAskingInstall(false)
-                void handleInstall()
+                void handleInstall(acceptRecall)
               }}
             />
           )}

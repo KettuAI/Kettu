@@ -289,20 +289,8 @@
   --meter: var(--danger);
 }
 .kettu-meter-ring {
-  flex: none;
-  width: 14px;
-  height: 14px;
-}
-.kettu-meter-ring__track {
-  fill: none;
-  stroke: var(--meter-track);
-  stroke-width: 2;
-}
-.kettu-meter-ring__arc {
-  fill: none;
-  stroke: var(--meter);
-  stroke-width: 2;
-  stroke-linecap: round;
+  --ring-fill: var(--meter);
+  --ring-track: var(--meter-track);
 }
 .kettu-tray-limit {
   padding: 0 5px;
@@ -318,26 +306,9 @@
   gap: var(--space-1);
 }
 .kettu-tray-quota__bar {
-  display: inline-flex;
+  --bar-track: var(--meter-track);
+  --bar-fill: var(--meter);
   width: 20px;
-  height: 4px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--meter-track);
-}
-.kettu-tray-quota__fill {
-  display: block;
-  width: 100%;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--meter);
-  transform-origin: left center;
-  transition: transform var(--duration-base) ease;
-}
-@media (prefers-reduced-motion: reduce) {
-  .kettu-tray-quota__fill {
-    transition: none;
-  }
 }
 .kettu-tray-quota__window {
   color: var(--faint);

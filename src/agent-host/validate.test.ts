@@ -719,6 +719,23 @@ describe('createValidators', () => {
       enabled: false,
     })
     rejects(() => posix['plugins.setEnabled']({ pluginId }))
+    expect(posix['plugins.setEnabled']({ pluginId, enabled: true, acceptRecall: 'r-1' })).toEqual({
+      pluginId,
+      enabled: true,
+      acceptRecall: 'r-1',
+    })
+    expect(posix['plugins.install']({ token, acceptRecall: 'r-1' })).toEqual({
+      token,
+      acceptRecall: 'r-1',
+    })
+    rejects(() => posix['plugins.install']({ token, acceptRecall: '' }))
+    rejects(() => posix['plugins.setEnabled']({ pluginId, enabled: true, acceptRecall: true }))
+    const activity = [{ kind: 'network', target: 'a.example.com', count: 1, firstAt: 1, lastAt: 2 }]
+    const report = { pluginId, category: 'malicious', reason: 'It sent my keys away.' }
+    expect(posix['plugins.report']({ ...report, activity })).toEqual({ ...report, activity })
+    rejects(() => posix['plugins.report']({ ...report, category: 'spam' }))
+    rejects(() => posix['plugins.report']({ ...report, reason: ' ' }))
+    rejects(() => posix['plugins.report']({ ...report, activity: [{ kind: 'network' }] }))
     expect(posix['plugins.uninstall']({ pluginId, undoable: true })).toEqual({
       pluginId,
       undoable: true,
@@ -727,6 +744,8 @@ describe('createValidators', () => {
     for (const method of [
       'plugins.uninstall',
       'plugins.restore',
+      'plugins.activity',
+      'plugins.clearActivity',
       'plugins.reload',
       'plugins.applyUpdate',
       'plugins.declineUpdate',
@@ -1736,7 +1755,7 @@ describe('createValidators', () => {
     rejects(() => pin({ agentId: 'unknown-agent', model: 'opus', pinned: false }))
   })
 
-  it('takes an agent’s pins only as a list of up to four model values, each once', () => {
+  it('takes an agent’s pins only as a list of up to eight model values, each once', () => {
     const set = posix['agents.setPinnedModels']
     expect(set({ agentId: 'opencode', models: ['deepseek/deepseek-v4-pro', 'opus'] })).toEqual({
       agentId: 'opencode',
@@ -1752,7 +1771,12 @@ describe('createValidators', () => {
       reorder: true,
     })
     rejects(() => set({ agentId: 'opencode', models: ['opus'], reorder: 'yes' }))
-    rejects(() => set({ agentId: 'opencode', models: ['a', 'b', 'c', 'd', 'e'] }))
+    const eight = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
+    expect(set({ agentId: 'opencode', models: eight })).toEqual({
+      agentId: 'opencode',
+      models: eight,
+    })
+    rejects(() => set({ agentId: 'opencode', models: [...eight, 'i'] }))
     rejects(() => set({ agentId: 'opencode', models: ['opus', 'opus'] }))
     rejects(() => set({ agentId: 'opencode', models: ['opus', ''] }))
     rejects(() => set({ agentId: 'opencode', models: ['x'.repeat(4097)] }))
@@ -5459,6 +5483,31 @@ describe('worktree requests', () => {
         bot: botMeta,
       }),
     )
+  })
+
+  it('takes pages of a Bot only with a bounded size and a whole cursor', () => {
+    const botId = 'bot-aabbcc112233'
+    const before = { at: 5, id: 'chat-1' }
+    expect(posix['bots.chats']({ botId, archived: true, before, limit: 100 })).toEqual({
+      botId,
+      archived: true,
+      before,
+      limit: 100,
+    })
+    expect(posix['bots.requests']({ botId, sessionId: 's-1' })).toEqual({ botId, sessionId: 's-1' })
+    expect(
+      posix['bots.channelGroups']({ botId, channelKey: 'plugin:p1:telegram', before: null }),
+    ).toEqual({
+      botId,
+      channelKey: 'plugin:p1:telegram',
+      before: null,
+    })
+    for (const limit of [0, 101, 1.5, '5']) rejects(() => posix['bots.chats']({ botId, limit }))
+    for (const cursor of [{ at: 5 }, { at: 'x', id: 'a' }, 'chat-1']) {
+      rejects(() => posix['bots.requests']({ botId, before: cursor }))
+    }
+    rejects(() => posix['bots.webhookCalls']({ botId }))
+    rejects(() => posix['bots.chats']({ before }))
   })
 
   it('校验 bots.workspaceList / workspaceRead / workspaceClean / workspaceReveal 参数并拒绝越界路径', () => {

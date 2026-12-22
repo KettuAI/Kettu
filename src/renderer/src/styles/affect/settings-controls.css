@@ -54,7 +54,7 @@
 :is(.kettu-settings, .kettu-sd) :is(.ui-sg-row, .k-block) .ui-as-menu__item[data-danger] {
   color: var(--danger);
 }
-:is(.kettu-settings, .kettu-sd) .k-input.ui-sg-input {
+:is(.kettu-settings, .kettu-sd) .k-input:is(.ui-sg-input, [data-kc]) {
   width: calc(200px * var(--ui-scale));
   height: calc(30px * var(--ui-scale));
 }
@@ -63,13 +63,13 @@
     inset 0 0 0 0.5px var(--danger),
     0 0 0 3px var(--danger-tint);
 }
-:is(.kettu-settings, .kettu-sd) .k-input--short.ui-sg-input {
+:is(.kettu-settings, .kettu-sd) .k-input--short:is(.ui-sg-input, [data-kc]) {
   width: calc(90px * var(--ui-scale));
 }
-:is(.kettu-settings, .kettu-sd) .k-input--wide.ui-sg-input {
+:is(.kettu-settings, .kettu-sd) .k-input--wide:is(.ui-sg-input, [data-kc]) {
   width: calc(260px * var(--ui-scale));
 }
-:is(.kettu-settings, .kettu-sd) .k-input--full.ui-sg-input {
+:is(.kettu-settings, .kettu-sd) .k-input--full:is(.ui-sg-input, [data-kc]) {
   width: 100%;
   height: calc(32px * var(--ui-scale));
 }
@@ -84,7 +84,7 @@
 :is(.kettu-settings, .kettu-sd) .k-numfield--full {
   width: 100%;
 }
-:is(.kettu-settings, .kettu-sd) .k-numfield .k-input.ui-sg-input {
+:is(.kettu-settings, .kettu-sd) .k-numfield .k-input:is(.ui-sg-input, [data-kc]) {
   width: 100%;
   height: calc(32px * var(--ui-scale));
   padding-left: 10px;
@@ -92,7 +92,7 @@
   font-size: var(--ui-size);
   font-variant-numeric: tabular-nums;
 }
-:is(.kettu-settings, .kettu-sd) .k-numfield--unit .k-input.ui-sg-input {
+:is(.kettu-settings, .kettu-sd) .k-numfield--unit .k-input:is(.ui-sg-input, [data-kc]) {
   padding-right: 50px;
 }
 :is(.kettu-settings, .kettu-sd)
@@ -266,23 +266,9 @@
   min-width: 34px;
 }
 :is(.kettu-settings, .kettu-sd) .k-meter__bar {
+  --bar-track: var(--chip);
+  --bar-fill: var(--usage-green);
   width: 72px;
-  height: 4px;
-  overflow: hidden;
-  border-radius: var(--radius-xs);
-  background: var(--chip);
-}
-:is(.kettu-settings, .kettu-sd) .k-meter__bar > span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--k-level, var(--usage-green));
-}
-:is(.kettu-settings, .kettu-sd) .k-meter__bar > .bg-limit-warn {
-  --k-level: var(--limit-warn);
-}
-:is(.kettu-settings, .kettu-sd) .k-meter__bar > .bg-limit-bad {
-  --k-level: var(--limit-bad);
 }
 
 /* An item's own page: the way back, then its mark, title and state */
@@ -1054,6 +1040,10 @@
   flex-direction: column;
   gap: calc(14px * var(--spacing-scale));
   padding: 14px 24px 4px;
+}
+/* A theme's frame has the margins around what is in it. */
+.kettu-sd[data-dialog-body] :is(.kettu-sd__body, .kettu-sd__foot) {
+  padding: 0;
 }
 .kettu-sd .kettu-sd__foot {
   display: flex;

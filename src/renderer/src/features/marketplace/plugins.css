@@ -573,43 +573,6 @@
   justify-content: space-between;
   gap: var(--space-2);
 }
-.k-plug-diag__seg {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: calc(var(--radius) * 4 / 3);
-  background: var(--segment-track);
-}
-.k-plug-diag__seg-btn {
-  display: inline-flex;
-  align-items: center;
-  height: calc(24px * var(--ui-scale));
-  padding: 0 9px;
-  border: 0;
-  border-radius: var(--radius);
-  background: transparent;
-  font: inherit;
-  font-size: var(--text-caption);
-  font-weight: var(--weight-medium);
-  color: var(--segment-text);
-  cursor: pointer;
-  transition:
-    background-color var(--duration-xs) ease,
-    color var(--duration-xs) ease;
-}
-.k-plug-diag__seg-btn:hover {
-  color: var(--segment-text-hover);
-}
-.k-plug-diag__seg-btn[data-active='true'] {
-  background: var(--segment-thumb);
-  box-shadow: var(--segment-thumb-shadow);
-  color: var(--segment-text-active);
-}
-.k-plug-diag__seg-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
 .k-plug-diag__actions {
   display: flex;
   align-items: center;

@@ -7,7 +7,6 @@
 // - View 3 (`done`): 820px natural-day grouped audit trail with one-click Reopen
 
 import {
-  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -25,10 +24,7 @@ import {
   CheckmarkCircle02Icon,
   ComputerIcon,
   GitBranchIcon,
-  Layers01Icon,
-  RefreshIcon,
   SidebarRightIcon,
-  Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
@@ -73,13 +69,12 @@ import {
   resolveOverviewBlockingCardCaptureKey,
 } from '@shared/ime-guard'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { useRefresh } from '@renderer/components/refresh'
+import { RefreshIcon as RefreshMark } from '@renderer/components/refresh-icon'
 import { SegmentedControl } from '@renderer/components/segmented-control'
 import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
-import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { deliveryBaseName } from '@renderer/features/bots/bot-tasks'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { DecisionFullCard } from '@renderer/features/session/decision/decision-card'
@@ -87,9 +82,8 @@ import { answeredBy, respondToPermission } from '@renderer/features/session/entr
 import { useCaptioned, useCornered } from '@renderer/features/shell/corner'
 import { SHEET_HEAD } from '@renderer/features/shell/sheet'
 import { CaptionSpace, CornerControlsSpace } from '@renderer/features/shell/top-bar'
-import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { eventOriginTarget } from '@renderer/lib/affect-popover'
-import { basename, longAgo, shortAgo } from '@renderer/lib/format'
+import { basename, longAgo } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { pageGlide } from '@renderer/lib/row-glide'
@@ -136,6 +130,7 @@ import {
 } from './inbox-model'
 import { OverviewAlertStrip } from './overview-alerts'
 import { PanoramaView } from './panorama-view'
+import { HomeMark, QueueBlockingRow, QueueBotDeliveryRow, QueueMessageRow } from './queue-rows'
 import { ResolvedView, type ResolvedHistoryEntry } from './resolved-view'
 import { useReviewContextChips, type ContextDrawerSubject } from './use-context-drawer'
 import { openRequestSession, refreshSessionRequests, useInboxRequests } from './use-inbox-requests'
@@ -2154,12 +2149,7 @@ export default function OverviewPage() {
               title={t('workbench.topbar.refresh')}
               onClick={handleRefreshPanorama}
             >
-              <span
-                className={refresh.phase === 'turning' ? 'inline-flex animate-spin' : 'inline-flex'}
-                aria-hidden="true"
-              >
-                <Icon icon={refresh.phase === 'done' ? Tick02Icon : RefreshIcon} size={15} />
-              </span>
+              <RefreshMark phase={refresh.phase} className="size-[15px]" />
             </Button>
           )}
           {captioned && <CaptionSpace />}
@@ -2808,334 +2798,3 @@ function SourceBar({
     </div>
   )
 }
-
-/* ---------- Agent / Bot / Workflow Mark ---------- */
-
-const HomeMark = memo(function HomeMark({
-  size,
-  agentId,
-  agentHostId = null,
-  botId,
-  sessionId,
-  fallbackBotFromSession = true,
-  task,
-}: {
-  size: number
-  agentId?: InboxEntryItem['agentId'] | null
-  agentHostId?: string | null
-  botId?: string | null
-  sessionId?: string | null
-  fallbackBotFromSession?: boolean
-  task?: Extract<InboxRequestItem, { source: 'task' }>['task']
-}) {
-  const fallbackAgentId = useSessionsStore((s) =>
-    !task && !agentId && sessionId ? (s.byId[sessionId]?.agentId ?? null) : null,
-  )
-  const fallbackBotId = useSessionsStore((s) =>
-    !task && fallbackBotFromSession && !botId && sessionId
-      ? (s.byId[sessionId]?.bot?.botId ?? null)
-      : null,
-  )
-  const resolvedAgentId = agentId ?? fallbackAgentId
-  const resolvedBotId = botId ?? fallbackBotId
-  const bot = useBotsStore((s) => (resolvedBotId ? s.byId[resolvedBotId] : undefined))
-
-  if (task) return <TaskRing task={task} size={size} />
-  if (bot) {
-    return (
-      <BotAvatar
-        avatar={bot.avatar}
-        name={bot.name}
-        botId={bot.id}
-        size={size >= 18 ? 20 : 16}
-        surface="sidebar"
-      />
-    )
-  }
-  if (resolvedAgentId) {
-    return <AgentMark agent={resolvedAgentId} size={size} hostId={agentHostId} />
-  }
-  return <Icon icon={Layers01Icon} size={size} />
-})
-
-/* ---------- Queue Rows (2-line compact, ZERO left colored stripe) ---------- */
-
-const QueueBlockingRow = memo(function QueueBlockingRow({
-  item,
-  selected,
-  checked,
-  sending,
-  tagLabel,
-  tagTone,
-  projectLabel,
-  remoteHost,
-  now,
-  onSelect,
-  onToggleBatch,
-}: {
-  item: InboxRequestItem
-  selected: boolean
-  checked: boolean
-  sending: boolean
-  tagLabel: string
-  tagTone: HomeTagTone
-  projectLabel: string
-  remoteHost: string | null
-  now: number
-  onSelect: (key: string) => void
-  onToggleBatch: (key: string) => void
-}) {
-  const batchable = item.source === 'entry' && isBatchEligible(item)
-  const botId = item.source !== 'task' ? (item.summary.bot?.botId ?? null) : null
-  const dotTone = tagTone === 'danger' ? 'danger' : 'waiting'
-
-  return (
-    <div
-      data-home-row-key={item.key}
-      role="option"
-      tabIndex={0}
-      aria-selected={selected || checked}
-      data-selected={selected || undefined}
-      data-batchable={batchable || undefined}
-      data-checked={checked || undefined}
-      data-sending={sending || undefined}
-      className="k-ov-q-row"
-      title={item.title}
-      onClick={() => onSelect(item.key)}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault()
-          onSelect(item.key)
-        }
-      }}
-    >
-      <span
-        className="k-ov-q-row__slot"
-        onClick={
-          batchable
-            ? (e) => {
-                e.stopPropagation()
-                onToggleBatch(item.key)
-              }
-            : undefined
-        }
-      >
-        <span className="k-ov-q-row__mark">
-          {sending ? (
-            <Icon icon={Tick02Icon} size={14} />
-          ) : item.source === 'task' ? (
-            <HomeMark size={16} task={item.task} />
-          ) : (
-            <HomeMark
-              size={14}
-              agentId={item.agentId}
-              agentHostId={item.agentHostId}
-              botId={botId}
-            />
-          )}
-        </span>
-        {batchable && (
-          <span
-            role="checkbox"
-            aria-checked={checked}
-            aria-label={item.title}
-            className="k-ov-q-row__check"
-            data-checked={checked || undefined}
-          >
-            {checked && <Icon icon={Tick02Icon} size={11} stroke={2.6} />}
-          </span>
-        )}
-      </span>
-
-      <div className="k-ov-q-row__content">
-        <div className="k-ov-q-row__top">
-          <span className="k-ov-q-row__title" data-mono={item.monoTitle || undefined} dir="auto">
-            {item.title}
-          </span>
-          <span className="k-ov-q-row__time k-ov-mono k-ov-num">{shortAgo(item.askedAt, now)}</span>
-        </div>
-        <div className="k-ov-q-row__sub">
-          <span className="k-ov-q-row__kind" data-danger={tagTone === 'danger' || undefined}>
-            <span className="k-ov-dot" data-tone={dotTone} aria-hidden="true" />
-            <span>{tagLabel}</span>
-          </span>
-          <span aria-hidden="true">·</span>
-          <span className="truncate" dir="auto">
-            {projectLabel}
-          </span>
-          {remoteHost && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="truncate">{remoteHost}</span>
-            </>
-          )}
-        </div>
-      </div>
-    </div>
-  )
-})
-
-const QueueBotDeliveryRow = memo(function QueueBotDeliveryRow({
-  rowKey,
-  request,
-  selected,
-  remoteHost,
-  now,
-  onSelect,
-}: {
-  rowKey: string
-  request: BotRequest
-  selected: boolean
-  remoteHost: string | null
-  now: number
-  onSelect: (key: string) => void
-}) {
-  const { t } = useTranslation('overview')
-  const askedAt = request.delivery?.reportedAt ?? request.endedAt ?? request.updatedAt
-  const title = request.delivery?.summary || request.title
-
-  return (
-    <div
-      data-home-row-key={rowKey}
-      role="option"
-      tabIndex={0}
-      aria-selected={selected}
-      data-selected={selected || undefined}
-      className="k-ov-q-row"
-      title={title}
-      onClick={() => onSelect(rowKey)}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault()
-          onSelect(rowKey)
-        }
-      }}
-    >
-      <span className="k-ov-q-row__slot">
-        <span className="k-ov-q-row__mark">
-          <HomeMark
-            size={16}
-            agentId={request.agentId}
-            agentHostId={request.targetHostId ?? null}
-            botId={request.botId}
-          />
-        </span>
-      </span>
-
-      <div className="k-ov-q-row__content">
-        <div className="k-ov-q-row__top">
-          <span className="k-ov-q-row__title" dir="auto">
-            {title}
-          </span>
-          <span className="k-ov-q-row__time k-ov-mono k-ov-num">{shortAgo(askedAt, now)}</span>
-        </div>
-        <div className="k-ov-q-row__sub">
-          <span className="k-ov-q-row__kind">
-            <span className="k-ov-dot" data-tone="primary" aria-hidden="true" />
-            <span>{t('workbench.stage.botDeliveryTag')}</span>
-          </span>
-          <span aria-hidden="true">·</span>
-          <span className="truncate" dir="auto">
-            {request.projectName}
-          </span>
-          {remoteHost && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="truncate">{remoteHost}</span>
-            </>
-          )}
-        </div>
-      </div>
-    </div>
-  )
-})
-
-const QueueMessageRow = memo(function QueueMessageRow({
-  rowKey,
-  msg,
-  msgHostId,
-  selected,
-  sending,
-  tagLabel,
-  tagTone,
-  remoteHost,
-  now,
-  onSelect,
-}: {
-  rowKey: string
-  msg: AgentInboxItem
-  msgHostId: string | null
-  selected: boolean
-  sending: boolean
-  tagLabel: string
-  tagTone: HomeTagTone
-  remoteHost: string | null
-  now: number
-  onSelect: (key: string) => void
-}) {
-  const dotTone = tagTone === 'danger' ? 'danger' : msg.unread ? 'primary' : 'ok'
-  const projectLabel = msg.projectPath ? basename(hostPath(msg.projectPath)) : msg.taskTitle
-
-  return (
-    <div
-      data-home-row-key={rowKey}
-      role="option"
-      tabIndex={0}
-      aria-selected={selected}
-      data-selected={selected || undefined}
-      data-sending={sending || undefined}
-      className="k-ov-q-row"
-      title={msg.title}
-      onClick={() => onSelect(rowKey)}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault()
-          onSelect(rowKey)
-        }
-      }}
-    >
-      <span className="k-ov-q-row__slot">
-        <span className="k-ov-q-row__mark">
-          {sending ? (
-            <Icon icon={Tick02Icon} size={14} />
-          ) : (
-            <HomeMark
-              size={14}
-              agentId={msg.agentId}
-              agentHostId={msgHostId}
-              botId={msg.botId}
-              sessionId={msg.sessionId}
-            />
-          )}
-        </span>
-      </span>
-
-      <div className="k-ov-q-row__content">
-        <div className="k-ov-q-row__top">
-          <span className="k-ov-q-row__title" dir="auto">
-            {msg.title}
-          </span>
-          <span className="k-ov-q-row__time k-ov-mono k-ov-num">
-            {shortAgo(msg.createdAt, now)}
-          </span>
-        </div>
-        <div className="k-ov-q-row__sub">
-          <span className="k-ov-q-row__kind" data-danger={tagTone === 'danger' || undefined}>
-            <span className="k-ov-dot" data-tone={dotTone} aria-hidden="true" />
-            <span>{tagLabel}</span>
-          </span>
-          <span aria-hidden="true">·</span>
-          <span className="truncate" dir="auto">
-            {projectLabel}
-          </span>
-          {remoteHost && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="truncate">{remoteHost}</span>
-            </>
-          )}
-        </div>
-      </div>
-    </div>
-  )
-})

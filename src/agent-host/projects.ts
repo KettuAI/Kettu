@@ -471,6 +471,11 @@ export class Projects {
     return this.ordered().map((record) => this.toProject(record, effectiveSnapshot))
   }
 
+  /** Every project's folder and name, archived ones included, without working out anything else. */
+  named(): { path: string; name: string }[] {
+    return this.records.map(({ path, name }) => ({ path, name }))
+  }
+
   /** The list with each project's repositories, scanning the projects not scanned yet. */
   async listScanned(): Promise<Project[]> {
     await this.scan(this.records)

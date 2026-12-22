@@ -1,0 +1,42 @@
+<div class="head">
+  <h3>{title}</h3>
+  <div class="legend">
+    <k-each of="agents" as="agent">
+      <span k-if="agents.length > 1" k-action="{agent.id}" aria-pressed="{!agent.hidden}"
+        ><i style="background: {agent.color}"></i>{agent.name} <b>{agent.value}</b></span
+      >
+      <span k-if="agents.length == 1"
+        ><i style="background: {agent.color}"></i>{agent.name} <b>{agent.value}</b></span
+      >
+    </k-each>
+  </div>
+</div>
+<p k-if="empty">{note}</p>
+<div class="plot" k-if="!empty">
+  <div class="line" style="bottom: 100%"><span>{topText}</span></div>
+  <div
+    class="line"
+    k-if="average && average < top * 0.9"
+    data-average=""
+    style="bottom: {(average / top) * 100}%"
+  >
+    <span>{averageText}</span>
+  </div>
+  <k-each of="bars" as="bar">
+    <div
+      class="slot"
+      data-weekend="{bar.weekend}"
+      data-now="{bar.now}"
+      data-later="{bar.later}"
+      title="{bar.label}: {bar.value}"
+    >
+      <div class="stack">
+        <k-each of="bar.agents" as="agent">
+          <i style="height: {agent.share * 100}%; background: {agent.color}"></i>
+        </k-each>
+      </div>
+      <b class="peak" k-if="bar.peak" style="bottom: {bar.share * 100}%">{bar.value}</b>
+      <span class="axis" k-if="bar.axis">{bar.axis}</span>
+    </div>
+  </k-each>
+</div>

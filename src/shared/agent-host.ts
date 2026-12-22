@@ -218,6 +218,17 @@ import type { ArtifactExportFormat, ArtifactTypeInfo } from './artifact-types'
 import type { SheetResults } from './artifact-sheet'
 import type { BotDeliveryAction } from './bot-delivery'
 import type {
+  BotChannelGroupsQuery,
+  BotChannelGroupsResult,
+  BotChatsQuery,
+  BotChatsResult,
+  BotKeptWork,
+  BotRequestsQuery,
+  BotRequestsResult,
+  BotWebhookCallsQuery,
+  BotWebhookCallsResult,
+} from './bot-paging'
+import type {
   BotAvatarMimeType,
   BotAvatarPalette,
   BotChannelBindingPatch,
@@ -385,6 +396,7 @@ import type {
   SourceDraft,
   SourceFollow,
 } from './market-publish'
+import type { PluginActivityEntry, PluginReportEntry } from './plugin-activity'
 import type { PluginNoticeKind } from './plugin-channels'
 import type { ConvertFrom, PluginConverted } from './plugin-convert'
 import type {
@@ -401,6 +413,7 @@ import type {
   PluginRefSource,
   WebLinkPreviewResult,
 } from './plugin-refs'
+import type { PluginReportCategory, PluginReportInput } from './plugin-recalls'
 import type {
   PluginViewActionInput,
   PluginViewActionResult,
@@ -1313,7 +1326,19 @@ export interface AgentOptions {
 }
 
 /** How many models an agent's model menu may have pinned, all of them in its main list. */
-export const MAX_PINNED_MODELS = 4
+export const MAX_PINNED_MODELS = 8
+/** The most a host takes that does not say how many, as `HostInfo.maxPinnedModels` does. */
+export const LEGACY_MAX_PINNED_MODELS = 4
+/**
+ * The pins to keep when a client sets `models` as the whole list. One that knows of only
+ * `LEGACY_MAX_PINNED_MODELS` shows no more than that and sends back just those, so the pins past
+ * them stay, after the ones it sent. An empty list clears them all.
+ */
+export function mergePinnedModels(pinned: readonly string[], models: readonly string[]): string[] {
+  const sent = new Set(models)
+  if (sent.size === 0 || sent.size > LEGACY_MAX_PINNED_MODELS) return [...sent]
+  return [...new Set([...sent, ...pinned.slice(LEGACY_MAX_PINNED_MODELS)])]
+}
 /**
  * `pinned` with the models `order` names in that order, in the places they held between them. A pin
  * `order` leaves out keeps its place, and a model that is no pin is not added.
@@ -1795,6 +1820,8 @@ export interface SessionSummary {
   bot?: BotSessionRef | null // Owning Bot metadata for bot_main and bot_work sessions
   /** A webhook's work session whose permissions the owner never changed, so its calls may go on in it. */
   botOutsideOnly?: true
+  /** A webhook's work session whose computer runs each call at that call's own level. */
+  botOutsideTurns?: true
   /** Webhook calls the session took but never ran, by delivery id, the latest last. */
   botDroppedCalls?: string[]
   description: string | null // a subagent's purpose, as its parent described it
@@ -2497,10 +2524,12 @@ export interface HostContract {
     result: { sessions: ImportableSession[]; nextCursor: string | null }
   }
   'agents.options': { params: void; result: AgentOptions[] }
-  // Pins a model to the top of the agent's model menu, or unpins it; a fifth pin is refused.
+  // Pins a model to the top of the agent's model menu, or unpins it; one more than the host's
+  // `maxPinnedModels` is refused.
   'agents.pinModel': { params: { agentId: AgentId; model: string; pinned: boolean }; result: void }
-  // Sets the agent's pins in the order given, at most four, or clears them with none; older hosts
-  // lack it, as their info's `pinnedModels` says. With `reorder` it only orders the pins the host
+  // Sets the agent's pins in the order given, at most the host's `maxPinnedModels`, or clears them
+  // with none; older hosts lack it, as their info's `pinnedModels` says. A list of up to four leaves
+  // the pins past the fourth, which older clients do not show: drop one with `agents.pinModel`. With `reorder` it only orders the pins the host
   // has, never adding or dropping one; hosts before it take `models` as the whole list, so it
   // names every pin the client knows of.
   'agents.setPinnedModels': {
@@ -2732,7 +2761,16 @@ export interface HostContract {
     params: { id: string; approve?: boolean }
     result: WireWorkflowEntry
   }
-  'market.reportCommunity': { params: { id: string; message: string }; result: void }
+  // Reports a listing; an older host reads only the message.
+  'market.reportCommunity': {
+    params: {
+      id: string
+      message: string
+      category?: PluginReportCategory
+      activity?: PluginReportEntry[]
+    }
+    result: void
+  }
   // A listing's description in `language` (a BCP 47 tag), translated by the lightweight model for
   // its page on demand; nothing is stored.
   'market.translateListing': {
@@ -3056,6 +3094,12 @@ export interface HostContract {
   // Bots: persistent coordinators, external channels, and dispatch ledger.
   'bots.list': { params: void; result: BotList }
   'bots.get': { params: { botId: string }; result: BotView }
+  /** What a Bot's view leaves out of lists that grow without end, a page at a time. */
+  'bots.chats': { params: BotChatsQuery; result: BotChatsResult }
+  'bots.requests': { params: BotRequestsQuery; result: BotRequestsResult }
+  'bots.keptWork': { params: { botId: string }; result: BotKeptWork }
+  'bots.webhookCalls': { params: BotWebhookCallsQuery; result: BotWebhookCallsResult }
+  'bots.channelGroups': { params: BotChannelGroupsQuery; result: BotChannelGroupsResult }
   /**
    * Reports which Bot workbench this port currently shows (null when viewing another page), and
    * which of its chats by session ID (the main chat when absent). `opened` says whether the user
@@ -3402,14 +3446,19 @@ export interface HostContract {
   'plugins.inspect': { params: { source: PluginSource }; result: PluginPlan }
   // Installs the package an inspection showed, once the user confirmed it: its skills and MCP
   // servers go into settings.marketplace marked with the plugin, its workflows into the library.
-  'plugins.install': { params: { token: string }; result: InstalledKettuPlugin }
+  // A plan with a recall is installed only with that recall's id as the user's yes to it.
+  'plugins.install': {
+    params: { token: string; acceptRecall?: string }
+    result: InstalledKettuPlugin
+  }
   'plugins.discard': { params: { token: string }; result: void }
   // Removes the plugin with every item it brought. An undoable uninstall keeps its folder, data
   // and secrets for a while, so plugins.restore brings it back as it was.
   'plugins.uninstall': { params: { pluginId: string; undoable?: boolean }; result: void }
   'plugins.restore': { params: { pluginId: string }; result: InstalledKettuPlugin }
+  // A plugin a recall stopped is turned on only with that recall's id as the user's yes to it.
   'plugins.setEnabled': {
-    params: { pluginId: string; enabled: boolean }
+    params: { pluginId: string; enabled: boolean; acceptRecall?: string }
     result: InstalledKettuPlugin
   }
   // Sets a setting the plugin declares, other than a secret, to a value its declaration takes.
@@ -3499,6 +3548,11 @@ export interface HostContract {
   }
   // Clears the in-memory runtime log buffer for one plugin.
   'plugins.clearLogs': { params: { pluginId: string }; result: void }
+  // What the plugin did on this host, the latest first: kept until the user clears it.
+  'plugins.activity': { params: { pluginId: string }; result: { entries: PluginActivityEntry[] } }
+  'plugins.clearActivity': { params: { pluginId: string }; result: void }
+  // Reports an installed plugin, wherever it came from, to the Kettu Marketplace.
+  'plugins.report': { params: { pluginId: string } & PluginReportInput; result: void }
   // Currently pending `projects.add` confirmation cards waiting for the user on this host.
   'plugins.pendingProjectAdds': { params: void; result: { asks: PluginProjectAddAsk[] } }
   // The user's answer to a `plugins.projectAddAsked` card; the first answer settles it everywhere.
@@ -5670,6 +5724,11 @@ export const HOST_METHODS = [
   'routines.markSeen',
   'bots.list',
   'bots.get',
+  'bots.chats',
+  'bots.requests',
+  'bots.keptWork',
+  'bots.webhookCalls',
+  'bots.channelGroups',
   'bots.show',
   'bots.create',
   'bots.update',
@@ -5771,6 +5830,9 @@ export const HOST_METHODS = [
   'plugins.templates',
   'plugins.logs',
   'plugins.clearLogs',
+  'plugins.activity',
+  'plugins.clearActivity',
+  'plugins.report',
   'plugins.pendingProjectAdds',
   'plugins.answerProjectAdd',
   'commands.list',

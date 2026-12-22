@@ -2,6 +2,10 @@ import type { TurnPhase } from './turn-phase'
 
 export type RunningPhase = Exclude<TurnPhase['phase'], 'approval' | 'question'>
 
+/** Whether the agent works, rather than waits for the user. */
+export const isRunningPhase = (phase: TurnPhase['phase']): phase is RunningPhase =>
+  phase !== 'approval' && phase !== 'question'
+
 // Each dot's loop as [offset, opacity] keyframes. A dot rests at 0.22.
 const KEYFRAMES = {
   'turn-dot-trail': [

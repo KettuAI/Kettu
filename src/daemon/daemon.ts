@@ -62,6 +62,7 @@ import {
   orderedEnabledOwnRelays,
   type OwnRelayConfig,
 } from '@shared/settings'
+import { themeChoice } from '@shared/theme-mix'
 import { BUILTIN_THEME_ID } from '@shared/themes'
 import { addOwnRelay, removeOwnRelay, updateOwnRelay, useOwnRelay } from '../main/own-relay'
 import { OwnRelayAccessKeysStore } from '../main/remote-identity'
@@ -79,6 +80,7 @@ import {
   ensureProtocolBridge,
   registerProtocolBridge,
 } from '../main/native-plugins/protocol-bridge'
+import { recallReader } from '../main/native-plugins/recalls'
 import { SshAuditLog, sshAuditFile } from '../main/ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from '../main/ssh-secrets'
 import { SshVault, sshVaultFile } from '../main/ssh-vault'
@@ -97,6 +99,7 @@ import {
   readThemeTweaksFolder,
   ThemeStore,
 } from '../main/themes'
+import { watchThemeFolder } from '../main/theme-watch'
 import { installDiscoveredMcp } from '../main/mcp-install'
 import { watchClockJump, type ClockJumpWatcher } from '../main/clock-jump'
 import { RelayFeatures, RelayToken, readRelayFeatures } from '../main/relay-token'
@@ -1101,15 +1104,24 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     })
     const sshAudit = new SshAuditLog(sshAuditFile(options.dataPath), createLogger('ssh-audit'))
     sshAuditToFlush = sshAudit
+    const nativePluginsLog = createLogger('native-plugins')
     const nativePlugins = createDaemonNativePlugins({
       dataPath: options.dataPath,
       version: options.version,
       settings,
       env: options.env,
-      log: createLogger('native-plugins'),
+      log: nativePluginsLog,
+      recalls: recallReader({
+        call: (call) => daemonMarketCall(call),
+        allowed: () => daemonMarketCatalogOn(),
+        log: (level, message) => nativePluginsLog[level](message),
+      }),
     })
     nativePluginsRef = nativePlugins
-    registerProtocolBridge(nativePlugins, { appVersion: options.version })
+    registerProtocolBridge(nativePlugins, {
+      appVersion: options.version,
+      stop: () => hosts?.stopProtocolBridge(),
+    })
     await nativePlugins.init().catch((error: unknown) => {
       log.warn(
         `Could not initialize headless native plugins: ${error instanceof Error ? error.message : String(error)}`,
@@ -1218,6 +1230,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       firstStart: (harnesses) => settings.firstStart(harnesses),
       agentUsed: (agentId) => settings.agentUsed(agentId),
       pluginThemes: () => admin?.refreshThemes(),
+      pluginRecalls: (list) => void nativePlugins.applyRecalls(list),
       privateKey: identity.privateKey,
       deviceKey: deviceKey?.privateKey ?? null,
       devicePlatform,
@@ -1268,8 +1281,10 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
               themes: themesRef,
               chosenId: () => settings.get().appearance.colorTheme,
               selectTheme: (id) => {
-                settings.update({ appearance: { colorTheme: id } })
-                themesRef?.choose(id)
+                const { colorTheme, themeComponents } = settings.get().appearance
+                const installed = themesRef?.state().installed ?? []
+                settings.update({ appearance: themeChoice(id, installed, themeComponents) })
+                if (settings.get().appearance.colorTheme !== colorTheme) themesRef?.choose(id)
               },
             })
           : Promise.resolve({ error: 'The daemon themes store is still starting.' }),
@@ -1880,6 +1895,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       `Kettu daemon ${options.version} running (pid ${process.pid}), data in ${options.dataPath}`,
     )
 
+    const stopWatchingThemes = watchThemeFolder(themesDir, () => themes.refresh({ rescan: true }))
     started = true
     let stopped: Promise<void> | null = null
     return {
@@ -1894,6 +1910,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           }
           clockJump.stop()
           updater.stop()
+          stopWatchingThemes()
           await configSync?.flushAutomatic()
           configSync?.stop()
           relayToken?.stop()

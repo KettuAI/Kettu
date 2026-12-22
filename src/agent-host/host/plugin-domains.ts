@@ -10,6 +10,7 @@ import type { AgentManager } from '../agents'
 import type { ArtifactService } from '../artifacts/service'
 import type { ArtifactStore } from '../artifacts/store'
 import type { BotManager } from '../bots/manager'
+import type { CommandsService } from '../commands/service'
 import type { Env } from '../find-command'
 import type { FilesService } from '../files'
 import type { GitServiceApi } from '../git/api'
@@ -32,10 +33,13 @@ import { systemDomain } from '../plugin-runtime/domains/system'
 import { uiDomain } from '../plugin-runtime/domains/ui'
 import { workspaceDomain } from '../plugin-runtime/domains/workspace'
 import type { PluginHostClient } from '../plugin-runtime/client'
+import type { PluginProjectRefs } from '../plugin-runtime/project-refs'
+import type { PluginSessionInfos } from '../plugin-runtime/session-info'
 import type { PluginsService } from '../plugins/service'
 import type { PortHub } from '../rpc'
 import type { Projects } from '../projects'
 import type { ProviderLibrary } from '../providers/library'
+import type { RolesService } from '../roles/service'
 import type { RoutinesManager } from '../routines/manager'
 import type { SessionManager } from '../sessions'
 import type { TaskEngine } from '../workflow/engine'
@@ -51,6 +55,7 @@ export interface PluginHostParts {
   artifacts: ArtifactStore
   artifactService: ArtifactService
   bots: BotManager
+  commands: CommandsService
   files: FilesService
   git: GitServiceApi | null
   hostFs: HostFsService
@@ -59,9 +64,14 @@ export interface PluginHostParts {
   pluginHost: PluginHostClient
   plugins: PluginsService
   projects: Projects
+  /** The key and name a plugin gets for a folder in place of its path. */
+  projectRefs: PluginProjectRefs
   providers: ProviderLibrary
+  roles: RolesService
   routines: RoutinesManager
   sessions: SessionManager
+  /** A session as a plugin with these permissions may see it. */
+  sessionInfos: PluginSessionInfos
   tasks: TaskEngine
   usage: UsageManager
   workflows: WorkflowLibrary

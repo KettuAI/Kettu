@@ -1,7 +1,7 @@
 // The parts every list tab of Marketplace › Installed is drawn with: column titles, a row with its
 // tile, name and author, the kind's middle column, its state and next step, and its switch.
 
-import type { ReactNode } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import { Alert02Icon, ArrowUp02Icon, InformationCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/thread'
@@ -13,6 +13,7 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { useAgentName, useChoosableAgents } from './hooks'
 import { formatSourceList } from './import-model'
 import { cardKeyDown } from './installed-common'
+import { InstalledItemPart } from './item-parts'
 
 const glideRows = pageGlide('.mk5-row')
 
@@ -34,14 +35,13 @@ export function InstalledTable({ middle, children }: { middle: string; children:
   )
 }
 
-/** A row's state: a dot and words, an update arrow, or a warning. */
-export function RowStatus({
-  tone,
-  children,
-}: {
+interface RowStatusProps {
   tone: 'ok' | 'off' | 'update' | 'warn' | 'info'
-  children: ReactNode
-}) {
+  children: string
+}
+
+/** A row's state: a dot and words, an update arrow, or a warning. */
+export function RowStatus({ tone, children }: RowStatusProps) {
   return (
     <span className="mk5-status" data-tone={tone}>
       {tone === 'warn' ? (
@@ -58,6 +58,17 @@ export function RowStatus({
   )
 }
 
+/** An installed item in plain words, beside the pieces Kettu's own row is made of. */
+export interface InstalledItem {
+  kind: 'plugin' | 'skill' | 'mcp' | 'workflow'
+  name: string
+  publisher?: string | null
+  verified?: boolean
+  description?: string | null
+  version?: string | null
+  tag?: string | null
+}
+
 /**
  * One row of an Installed list: tile with name and author, the kind's middle column, the state
  * with its next step, and the switch. Clicking the row opens the item's page, where it is managed.
@@ -72,6 +83,7 @@ export function InstalledRow({
   status,
   step,
   end,
+  item,
 }: {
   onOpen: () => void
   off?: boolean
@@ -79,39 +91,53 @@ export function InstalledRow({
   name: ReactNode
   author?: ReactNode
   middle: ReactNode
-  status: ReactNode
+  status: ReactElement<RowStatusProps>
   step?: ReactNode
   end?: ReactNode
+  /** What it is, for a theme that draws the row itself. */
+  item: InstalledItem
 }) {
+  const { t } = useTranslation('marketplace')
   const stop = {
     onClick: (event: { stopPropagation: () => void }) => event.stopPropagation(),
     onKeyDown: (event: { stopPropagation: () => void }) => event.stopPropagation(),
   }
   return (
-    <div
-      className="mk5-row"
-      data-off={off ? '' : undefined}
-      role="link"
-      tabIndex={0}
-      onClick={onOpen}
-      onKeyDown={cardKeyDown(onOpen)}
+    <InstalledItemPart
+      {...item}
+      place="list"
+      kindName={t(`kind.${item.kind}`)}
+      on={!off}
+      status={status.props.children}
+      tone={status.props.tone}
+      parts={{ icon: tile, about: middle, status, step, switch: end }}
+      onOpen={onOpen}
     >
-      <div className="mk5-row__name">
-        {tile}
-        <span className="mk5-row__id">
-          <b>{name}</b>
-          {author && <small>{author}</small>}
-        </span>
+      <div
+        className="mk5-row"
+        data-off={off ? '' : undefined}
+        role="link"
+        tabIndex={0}
+        onClick={onOpen}
+        onKeyDown={cardKeyDown(onOpen)}
+      >
+        <div className="mk5-row__name">
+          {tile}
+          <span className="mk5-row__id">
+            <b>{name}</b>
+            {author && <small>{author}</small>}
+          </span>
+        </div>
+        <div className="mk5-row__mid">{middle}</div>
+        <div className="mk5-row__status">
+          {status}
+          {step && <span {...stop}>{step}</span>}
+        </div>
+        <div className="mk5-row__end" {...stop}>
+          {end}
+        </div>
       </div>
-      <div className="mk5-row__mid">{middle}</div>
-      <div className="mk5-row__status">
-        {status}
-        {step && <span {...stop}>{step}</span>}
-      </div>
-      <div className="mk5-row__end" {...stop}>
-        {end}
-      </div>
-    </div>
+    </InstalledItemPart>
   )
 }
 

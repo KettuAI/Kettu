@@ -1,0 +1,21 @@
+<div class="step" data-rail="{rail}" data-open="{open}" data-status="{status}">
+  <i class="dot" k-if="rail"></i>
+  <div class="head" k-if="more" k-action="more">
+    <k-icon k-if="!rail" class="chevron" name="{open ? 'ArrowDown01' : 'ArrowRight01'}" size="12" />
+    <k-part class="icon" name="icon" size="14" />
+    <span class="name">{name}</span>
+    <k-part class="summary" name="summary" />
+    <span class="said" k-if="said">{said}</span>
+    <span class="time" k-if="seconds">{seconds | round(1)}s</span>
+    <k-icon k-if="rail" class="chevron" name="{open ? 'ArrowUp01' : 'ArrowDown01'}" size="12" />
+  </div>
+  <div class="head" k-if="!more">
+    <k-part class="icon" name="icon" size="14" />
+    <span class="name">{name}</span>
+    <k-part class="summary" name="summary" />
+    <span class="said" k-if="said">{said}</span>
+    <span class="time" k-if="seconds">{seconds | round(1)}s</span>
+  </div>
+  <k-part k-if="!open" class="pictures" name="pictures" />
+</div>
+<k-part class="body" name="body" />

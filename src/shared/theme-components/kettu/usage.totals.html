@@ -1,0 +1,33 @@
+<k-each of="figures" as="figure">
+  <div class="figure" k-if="figure.choice" k-action="{figure.id}" aria-pressed="{figure.selected}">
+    <div class="top">
+      <span class="name">{figure.label}</span>
+      <span class="against" k-if="figure.against" title="{figure.against}">{figure.against}</span>
+    </div>
+    <strong data-none="{!figure.value}">{figure.value ? figure.value : '—'}</strong>
+    <div class="bars">
+      <k-each of="figure.bars" as="bar"><i style="height: {bar * 100}%"></i></k-each>
+    </div>
+    <span class="detail">{figure.detail}</span>
+  </div>
+  <div class="figure" k-if="!figure.choice">
+    <div class="top">
+      <span class="name">{figure.label}</span>
+      <span class="against" k-if="figure.against" title="{figure.against}">{figure.against}</span>
+    </div>
+    <strong data-none="{!figure.value}">{figure.value ? figure.value : '—'}</strong>
+    <div class="made">
+      <div class="key">
+        <k-each of="kinds" as="kind">
+          <span title="{kind.value}"><i style="background: {kind.color}"></i>{kind.label}</span>
+        </k-each>
+      </div>
+      <div class="mix">
+        <k-each of="kinds" as="kind">
+          <i style="flex-grow: {kind.percent}; background: {kind.color}"></i>
+        </k-each>
+      </div>
+    </div>
+    <span class="detail">{figure.detail}</span>
+  </div>
+</k-each>

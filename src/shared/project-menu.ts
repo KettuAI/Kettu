@@ -21,14 +21,6 @@ export function hostImportsToNoProject(version: string | null | undefined): bool
   return hostIsSince(version, NO_PROJECT_IMPORT_SINCE)
 }
 
-/** First host version whose webhook calls may name a session with `sessionKey`. */
-export const WEBHOOK_SESSIONS_SINCE = '0.1.97'
-
-/** Whether a host reporting `version` lets webhook calls go on in a session. */
-export function hostKeepsWebhookSessions(version: string | null | undefined): boolean {
-  return hostIsSince(version, WEBHOOK_SESSIONS_SINCE)
-}
-
 /** Whether a host reporting `version` can give a project another folder. */
 export function hostChangesProjectFolder(version: string | null | undefined): boolean {
   return hostIsSince(version, PROJECT_FOLDER_CHANGE_SINCE)

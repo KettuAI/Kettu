@@ -507,7 +507,7 @@ export function BoardGitMultiRepoList({
                             : GitBranchIcon
                   }
                   size={12}
-                  spin={runningKind ? 'kb-icon-spin' : undefined}
+                  spin={runningKind ? 'animate-spin' : undefined}
                 />
               </span>
               <span className="kb-git-repo-row__main">
@@ -607,7 +607,7 @@ export function BoardGitAllCleanRow({ count, loading }: { count: number; loading
         <PaneIcon
           icon={loading ? RefreshIcon : CheckmarkCircle02Icon}
           size={12}
-          spin={loading ? 'kb-icon-spin' : undefined}
+          spin={loading ? 'animate-spin' : undefined}
         />
       </span>
       <span className="kb-git-all-clean__text">

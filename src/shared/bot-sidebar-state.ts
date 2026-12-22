@@ -125,11 +125,15 @@ export function resolveBotLiveSidebarState(input: BotLiveSidebarInput): BotLiveS
   }
 }
 
-/** Collects all non-archived running Workflow tasks initiated from any chat or work session of `bot`. */
+/**
+ * Collects all non-archived running Workflow tasks initiated from any chat or work session of
+ * `bot`. `botIdOf` names the Bot of a session whose chat or request is not loaded.
+ */
 export function collectBotWorkflowTasks(
   bot: BotView,
   requests: readonly BotRequest[],
   summaries: Readonly<Record<string, TaskSummary>>,
+  botIdOf?: (sessionId: string) => string | undefined,
 ): TaskSummary[] {
   const sessionIds = new Set<string>()
   if (bot.mainSessionId) sessionIds.add(bot.mainSessionId)
@@ -139,11 +143,11 @@ export function collectBotWorkflowTasks(
   for (const req of requests) {
     if (req.botId === bot.id && req.sessionId) sessionIds.add(req.sessionId)
   }
-  if (sessionIds.size === 0) return []
   const out: TaskSummary[] = []
   for (const task of Object.values(summaries)) {
-    if (task.archivedAt || task.status !== 'running') continue
-    if (task.from && sessionIds.has(task.from.sessionId)) out.push(task)
+    if (task.archivedAt || task.status !== 'running' || !task.from) continue
+    const { sessionId } = task.from
+    if (sessionIds.has(sessionId) || botIdOf?.(sessionId) === bot.id) out.push(task)
   }
   return out
 }

@@ -1156,6 +1156,12 @@ export function fromLocalHostEvent(event: HostEvent): HostEvent {
   return event
 }
 
+function learnChatHosts(hostId: string, chats: unknown): void {
+  for (const chat of Array.isArray(chats) ? (chats as { sessionId?: unknown }[]) : []) {
+    if (typeof chat?.sessionId === 'string') sessionHosts.set(chat.sessionId, hostId)
+  }
+}
+
 /** The Bots, requests and Bot sessions a host's result or event names, learned as that host's. */
 function learnBots(hostId: string, value: unknown): void {
   if (typeof value !== 'object' || value === null) return
@@ -1168,12 +1174,14 @@ function learnBots(hostId: string, value: unknown): void {
     bots?: unknown
     botId?: unknown
     channels?: unknown
+    chats?: unknown
     displayPath?: unknown
     request?: unknown
     requests?: unknown
     sessionId?: unknown
     botSessionId?: unknown
   }
+  learnChatHosts(hostId, record.chats)
   const bots = Array.isArray(record.bots) ? record.bots : [record.bot ?? value]
   for (const bot of bots) {
     const item = bot as {
@@ -1188,11 +1196,7 @@ function learnBots(hostId: string, value: unknown): void {
     const scopedId = item.id as string
     learnBotHost(scopedId, hostId)
     if (typeof item.mainSessionId === 'string') sessionHosts.set(item.mainSessionId, hostId)
-    if (Array.isArray(item.chats)) {
-      for (const chat of item.chats as { sessionId?: unknown }[]) {
-        if (typeof chat?.sessionId === 'string') sessionHosts.set(chat.sessionId, hostId)
-      }
-    }
+    learnChatHosts(hostId, item.chats)
     if (typeof item.workspacePath === 'string') {
       learnBotWorkspaceHost(scopedId, item.workspacePath, hostId)
     }
