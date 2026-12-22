@@ -715,7 +715,14 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
     await serviceB.start()
     await serviceB.restoreWithRecoveryCode(recovery.recoveryCode)
 
-    // A、B 两端同时修改 /ship.md 触发并发冲突
+    const setBase = (content: string) =>
+      adapterA.commandsRoles.set('base', { id: 'base', kind: 'command', name: 'base', content })
+    setBase('v1')
+    await serviceA.syncNow()
+    await serviceB.syncNow()
+
+    // A、B 两端同时修改 /ship.md 触发并发冲突；/base.md 只在 A 上改过，B 覆盖它之前建快照
+    setBase('v2')
     adapterA.commandsRoles.set('ship', {
       id: 'ship',
       kind: 'command',
