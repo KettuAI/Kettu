@@ -19256,6 +19256,39 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(toastMock).toHaveBeenCalledTimes(1)
     })
 
+    it('checks a stable remote host by itself once a day, and again only when this computer is ahead', async () => {
+      const NEVER_CHECKED = { kind: 'idle' as const, checkedAt: null }
+      let version = '0.1.85'
+      const requestMock = vi.fn(async (_hostId: string, method: string) => {
+        if (method === 'host.info') return makeHostInfo('Ubuntu Stable', version, true)
+        if (method === 'updates.status') {
+          return makeUpdateStatus({ current: version, state: NEVER_CHECKED })
+        }
+        if (method === 'updates.check') return makeUpdateStatus({ current: version })
+        throw new Error(`unexpected RPC ${method}`)
+      })
+      installKettuBridge(requestMock)
+      const checks = (): number =>
+        requestMock.mock.calls.filter(([, method]) => method === 'updates.check').length
+
+      const { useUpdatesStore } = await import('./updates')
+      const { resetSshAutoUpdateState, syncRemoteHostUpdates } = await import('./fleet-updates')
+      useUpdatesStore.setState({ status: makeUpdateStatus({ current: '0.1.86' }) })
+
+      await syncRemoteHostUpdates('remote-stable')
+      expect(checks()).toBe(1)
+
+      // It restarted into the version of this computer: anything newer waits for tomorrow.
+      version = '0.1.86'
+      resetSshAutoUpdateState()
+      await syncRemoteHostUpdates('remote-stable')
+      expect(checks()).toBe(1)
+
+      useUpdatesStore.setState({ status: makeUpdateStatus({ current: '0.1.87' }) })
+      await syncRemoteHostUpdates('remote-stable')
+      expect(checks()).toBe(2)
+    })
+
     it('opens the restart dialog when Retry follows a failed install of a ready update (#8491)', async () => {
       installKettuBridge(vi.fn())
       const { useHostsStore } = await import('./hosts')

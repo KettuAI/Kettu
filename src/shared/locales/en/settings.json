@@ -2645,16 +2645,16 @@
       "restarting": "Restarting to install the update…"
     },
     "channel": {
-      "name": "Release channel",
-      "description": "Try new features early and help verify stability. Applies to this computer only and does not sync across devices.",
-      "keywords": "release channel stable beta preview prerelease updates testing points",
+      "name": "Update mode",
+      "description": "Stable checks for updates once a day. Early access brings every version as soon as it is out, betas included. Applies to this computer only.",
+      "keywords": "update mode release channel frequency daily stable early access beta preview prerelease updates testing points",
       "stable": "Stable",
-      "beta": "Beta",
+      "beta": "Early access",
       "pointsTag": "Earn points testing",
       "calloutLead": "Earn points for beta testing (settled after release finalization):",
-      "calloutBody": "Switch to Beta and use a build for at least {{minutes}} minutes, then submit your feedback from the sidebar card or here. Accurate feedback earns {{points}} points once the release finalizes, and you can update your vote until then. Accepted bug reports earn additional tiered points.",
+      "calloutBody": "Switch to Early access and use a beta build for at least {{minutes}} minutes, then submit your feedback from the sidebar card or here. Accurate feedback earns {{points}} points once the release finalizes, and you can update your vote until then. Accepted bug reports earn additional tiered points.",
       "nonDowngradeNote": "Switched to Stable: keeping current version {{version}} without downgrading until a newer Stable release arrives.",
-      "switchedToBetaToast": "Switched to Beta. Checking for the latest beta build in the background.",
+      "switchedToBetaToast": "Switched to Early access. Checking for the latest version in the background.",
       "switchedToStableToast": "Switched to Stable. Keeping {{version}} without downgrading."
     },
     "automatic": {
