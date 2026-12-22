@@ -3,10 +3,8 @@ import 'streamdown/styles.css'
 import {
   createContext,
   isValidElement,
-  lazy,
   memo,
   startTransition,
-  Suspense,
   useContext,
   useDeferredValue,
   useEffect,
@@ -19,6 +17,8 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { createCodePlugin } from './code-plugin'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -93,7 +93,7 @@ import { InsideLink, LiveContext } from './live'
 import type { MarkdownProps } from './index'
 
 // KaTeX, its styles and fonts load with the first formula, not with every reply.
-const InlineMath = lazy(() => import('./math').then((m) => ({ default: m.InlineMath })))
+const InlineMath = lazyPart(() => import('./math').then((m) => ({ default: m.InlineMath })))
 
 // Fenced blocks go through BlockCode, which picks maths, SVG, diagrams or code by language.
 function createPlugins({ light, dark }: CodeThemes) {
@@ -378,9 +378,9 @@ function InlineCode({ className, children }: ComponentProps<'code'> & ExtraProps
   if (math) {
     const tex = textOf(children)
     return (
-      <Suspense fallback={<code data-streamdown="inline-code">{tex}</code>}>
+      <PartBoundary fallback={<code data-streamdown="inline-code">{tex}</code>}>
         <InlineMath tex={tex} />
-      </Suspense>
+      </PartBoundary>
     )
   }
   if (!insideLink && typeof children === 'string' && canBeInlineCodeRef(children)) {

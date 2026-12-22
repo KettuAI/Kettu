@@ -17,7 +17,7 @@ import type { AgentStatus } from '@shared/agent-host'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { inProcessTransport } from '../acp/connection'
 import type { ExitInfo } from '../agent-process'
-import type { AgentLauncher } from '../agents'
+import type { AgentLauncher } from '../agent-manager/deps'
 import { codebuddyCredentialFile } from '../codebuddy/credentials'
 import { startTestHost, type TestHost } from '../testing/harness'
 

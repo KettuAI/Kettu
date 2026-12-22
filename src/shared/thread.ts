@@ -193,6 +193,9 @@ export interface SessionProviderView {
   protocol?: ProviderProtocol
 }
 
+/** Where a restart of a session's agent the user asked for stands. */
+export type SessionRestartState = 'waiting' | 'running'
+
 /** 会话运行中预约在当前回合结束后生效的模型服务商切换目标（仅内存态，不持久化）。 */
 export interface PendingSessionProvider {
   provider: SessionProviderView | null
@@ -248,6 +251,13 @@ export interface SessionView {
    * reach the session once it attaches again; absent or empty when none.
    */
   mcpChanged?: string[]
+  /**
+   * Ephemeral: the agent runs with other servers or skills than it would start with now, and the
+   * user has not yet chosen to go on so; a restart takes them in.
+   */
+  restartHint?: boolean
+  /** Ephemeral: a restart of the agent waits for the turn to end, or is under way. */
+  restart?: SessionRestartState | null
   /**
    * Ephemeral: non-null when this session's project config (settings/skills, hooks, or MCP servers)
    * was previously skipped and is currently not loaded; absent or null for normal projects.
@@ -1277,6 +1287,11 @@ export interface SlashCommand {
   inputHint?: string
   /** Defaults to `'command'` when omitted. */
   kind?: SlashCommandKind
+  /**
+   * Set on an agent's command that only adds instructions to the prompt, which the agent takes
+   * together with others at the start of one message. Any other command stands alone.
+   */
+  stackable?: boolean
   /** Set on Kettu's own commands; an agent's carry none. */
   source?: CommandSource
 }
@@ -1284,6 +1299,11 @@ export interface SlashCommand {
 /** Whether a slash entry is a stackable skill rather than an exclusive command. */
 export function isSkillCommand(command: Pick<SlashCommand, 'kind'>): boolean {
   return command.kind === 'skill'
+}
+
+/** Whether a slash entry is a leading command that stacks with others like it. */
+export function isStackableCommand(command: Pick<SlashCommand, 'kind' | 'stackable'>): boolean {
+  return command.stackable === true && !isSkillCommand(command)
 }
 
 /**
@@ -1350,6 +1370,9 @@ export interface CommandRun {
   origin: CommandOrigin
   sent: string
 }
+
+/** What set a compaction off; clients take one they do not know as none. */
+export type CompactionTrigger = 'idle' | 'user'
 
 export type ThreadEntry =
   // `at`: when the message was sent or began, for live messages only; a replay carries no times.
@@ -1435,12 +1458,19 @@ export type ThreadEntry =
       configWarning?: ConfigWarningDetail
       /** True when the user permanently dismissed a recovered `turn_failed` notice. */
       dismissed?: boolean
+      /** The user restarted the session here: a small line, its description how the tools differ. */
+      restarted?: true
     }
   | {
       kind: 'compaction'
       id: string
       status: 'in_progress' | 'completed' | 'failed' | 'cancelled'
       summary: string
+      /**
+       * What set it off: Kettu while the session was idle, or the user's own command. Absent when
+       * neither is known, as in older threads and for one the agent ran on its own.
+       */
+      trigger?: CompactionTrigger
     }
   | {
       kind: 'turn_end'
@@ -3233,7 +3263,17 @@ export interface PatchBatch {
   seq: number
   /** The seq of the first batch, when this one merges several up to `seq`, as a slow device gets. */
   from?: number
+  /** The start of the host it comes from, as its snapshots name it; absent from older hosts. */
+  epoch?: string
   patches: Patch[]
+}
+
+/**
+ * Whether two parts of a session can come from one start of its host. A host counts `seq` in memory
+ * and begins again when it restarts, so numbers of two starts never compare. Older hosts do not say.
+ */
+export function sameEpoch(a: { epoch?: string }, b: { epoch?: string }): boolean {
+  return a.epoch === undefined || b.epoch === undefined || a.epoch === b.epoch
 }
 
 export type PlanEntry = Extract<ThreadEntry, { kind: 'plan' }>
@@ -3243,6 +3283,8 @@ export interface SessionSnapshot {
   session: SessionView
   entries: ThreadEntry[]
   seq: number
+  /** The start of the host that counts `seq`, new each time it starts; absent from older hosts. */
+  epoch?: string
   /** A live session's host clock when it was taken, so a client can correct for its own. */
   hostNow?: number
   /** The cursor for the page before `entries`, or null when they start the thread. */
@@ -4442,10 +4484,15 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.model === undefined || typeof value.model === 'string') &&
         (value.after === undefined || value.after === null || typeof value.after === 'string') &&
         (value.configWarning === undefined || isConfigWarningDetail(value.configWarning)) &&
-        (value.dismissed === undefined || typeof value.dismissed === 'boolean')
+        (value.dismissed === undefined || typeof value.dismissed === 'boolean') &&
+        (value.restarted === undefined || value.restarted === true)
       )
     case 'compaction':
-      return typeof value.status === 'string' && typeof value.summary === 'string'
+      return (
+        typeof value.status === 'string' &&
+        typeof value.summary === 'string' &&
+        (value.trigger === undefined || typeof value.trigger === 'string')
+      )
     case 'turn_end':
       return (
         typeof value.stopReason === 'string' &&

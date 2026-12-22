@@ -91,6 +91,8 @@ import { UpdatesHero, UpdatesOverview } from './updates-section'
 import { AppIconTiles } from './app-icon-section'
 import { EffortStyleSection } from './effort-style-section'
 import { TrayIconSection } from './tray-icon-section'
+import { useIdleArchiveChoice } from './idle-archive-choice'
+import { IdleArchive } from './idle-archive-row'
 import { useIdleSessionRows } from './idle-sessions'
 import { IslandManageRow } from './island-row'
 import { NotificationSoundRow } from './notification-sound-row'
@@ -485,6 +487,7 @@ export function useConversationSection(): SectionDef {
     (s) => s.settings.general.sessionTitles ?? DEFAULT_SETTINGS.general.sessionTitles,
   )
   const localizeUpstreamTitles = localizeUpstreamTitlesState({ sessionTitles })
+  const idleArchive = useIdleArchiveChoice()
   return {
     id: 'conversation',
     title: t('sections.conversation'),
@@ -640,6 +643,15 @@ export function useConversationSection(): SectionDef {
             label={t('conversation.autoArchiveFinishedSessions.name')}
           />
         ),
+      },
+      {
+        id: 'archive-inactive',
+        setting: 'conversation.archive-inactive',
+        description: idleArchive.waiting
+          ? t('conversation.archiveInactive.waiting', { days: idleArchive.days })
+          : undefined,
+        group: group('archive', t('conversation.groups.archive')),
+        render: () => <IdleArchive />,
       },
     ],
   }

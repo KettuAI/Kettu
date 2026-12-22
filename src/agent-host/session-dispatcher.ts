@@ -280,6 +280,14 @@ export class SessionDispatcher {
     void this.handleRemoteSessionSummary(hostId, cached.summary, cached.seq)
   }
 
+  /** Whether work the session started on another computer has not ended yet. */
+  hasOpenDispatchFrom(originSessionId: string): boolean {
+    for (const item of this.dispatches.values()) {
+      if (!item.settled && item.originSessionId === originSessionId) return true
+    }
+    return false
+  }
+
   private orderedUnsettledDispatches(hostId: string, sessionId: string): PersistedRemoteDispatch[] {
     const entries: { item: PersistedRemoteDispatch; index: number }[] = []
     let index = 0

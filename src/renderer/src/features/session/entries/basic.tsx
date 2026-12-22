@@ -494,6 +494,15 @@ export const NoticeEntry = memo(function NoticeEntry({
       />
     )
   }
+  if (entry.restarted) {
+    return (
+      <Marker variant="separator" className={cn('text-xs', animation)}>
+        <MarkerContent>
+          {[entry.title, entry.description].filter(Boolean).join(' \u00b7 ')}
+        </MarkerContent>
+      </Marker>
+    )
+  }
   if (entry.configWarning) {
     return (
       <ConfigWarningEntry
@@ -551,6 +560,13 @@ const COMPACTION_KEY = {
   cancelled: 'cancelled',
 } as const
 
+const COMPACTED_BY_KEY = { idle: 'completedIdle', user: 'completedByUser' } as const
+
+/** A host newer than this client may name a trigger it does not know, which reads as none. */
+function compactedKey(trigger: string | undefined) {
+  return trigger === 'idle' || trigger === 'user' ? COMPACTED_BY_KEY[trigger] : 'completed'
+}
+
 /**
  * A compaction divides the thread: rules on both sides of a pill, which opens the summary when
  * there is one.
@@ -577,7 +593,13 @@ export const CompactionEntry = memo(function CompactionEntry({ sessionId, entryI
           {t('compaction.inProgress')}
         </span>
         <span aria-hidden={running}>
-          {t(`compaction.${COMPACTION_KEY[running ? 'completed' : entry.status]}`)}
+          {t(
+            `compaction.${
+              running || entry.status === 'completed'
+                ? compactedKey(entry.trigger)
+                : COMPACTION_KEY[entry.status]
+            }`,
+          )}
         </span>
       </MarkerContent>
     </>

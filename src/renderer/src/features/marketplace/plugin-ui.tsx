@@ -15,6 +15,7 @@ import {
   Upload01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { authorLinks, sameLink } from '@shared/listing-links'
 import { PLUGIN_FORMAT, pluginState } from '@shared/plugins'
 import type { InstalledKettuPlugin, PluginContents } from '@shared/plugins'
 import { communityName, type CommunityItem } from '@shared/market-community'
@@ -569,7 +570,8 @@ export function PluginInstalledSide({ plugin }: { plugin: InstalledKettuPlugin }
 
 /**
  * The facts of an installed plugin, as its listing has them: its version,
- * where it is from, its license, whether it runs a script and the format it is in.
+ * where it is from, its license, whether it runs a script, the format it is in and the links its
+ * author filled in.
  */
 function installedSide(
   plugin: InstalledKettuPlugin,
@@ -613,16 +615,19 @@ function installedSide(
     label: t('plugin.side.format'),
     value: t('plugin.side.formatValue', { version: PLUGIN_FORMAT }),
   })
-  if (contents.homepage) {
-    rows.push({
-      label: t('listing.side.website'),
-      value: <ExternalLink href={contents.homepage} />,
-    })
+  const { homepage, repository, feedback } = authorLinks(contents)
+  // "From" links the address it was installed from already.
+  const shown = (link: string) => source.kind === 'github' && sameLink(source.url, link)
+  if (homepage && !shown(homepage)) {
+    rows.push({ label: t('listing.side.website'), value: <ExternalLink href={homepage} /> })
   }
-  if (contents.repository && contents.repository !== contents.homepage) {
+  if (repository && !shown(repository)) {
+    rows.push({ label: t('listing.side.repository'), value: <ExternalLink href={repository} /> })
+  }
+  if (feedback) {
     rows.push({
-      label: t('listing.side.repository'),
-      value: <ExternalLink href={contents.repository} />,
+      label: t('itemPage.v5.facts.feedback'),
+      value: <ExternalLink href={feedback} />,
     })
   }
   return rows

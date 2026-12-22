@@ -21,6 +21,7 @@ import {
 import type { FileDiff } from '@shared/git'
 import { mediaUrlVersion, sameMediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
+import type { TextEncoding } from '@shared/text-encoding'
 import {
   buildNfcPathMap,
   classifyReplyProjectRef,
@@ -313,6 +314,8 @@ export function ensureAgentFolder(sessionId: string, agentId: AgentId): void {
 export interface Buffer {
   path: string
   version: string
+  /** The encoding `base` was read in, since choosing another changes the text but not the file. */
+  encoding?: TextEncoding | null
   base: Text
   state: EditorState
   /** Serializes `state` back to disk text, preserving per-line breaks when tracked. */
@@ -2445,6 +2448,8 @@ function saveOnce(projectPath: string, path: string): InFlightSave {
                 text,
                 version: written.version,
                 editable: true,
+                ...(latestFile.content?.kind === 'text' &&
+                  latestFile.content.encoding && { encoding: latestFile.content.encoding }),
               },
             }),
           })

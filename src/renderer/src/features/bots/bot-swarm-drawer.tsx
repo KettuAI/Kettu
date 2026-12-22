@@ -1,14 +1,8 @@
-import {
-  lazy,
-  Suspense,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type CSSProperties,
-} from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { ArrowExpand01Icon, ArrowShrink01Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { onAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -27,7 +21,7 @@ import {
 const DEFAULT_BOT_SWARM_WIDTH = 640
 import { useOverlayStore } from '@renderer/stores/overlays'
 
-const SwarmPane = lazy(() =>
+const SwarmPane = lazyPart(() =>
   import('@renderer/features/swarm/swarm-pane').then((module) => ({
     default: module.SwarmPane,
   })),
@@ -286,9 +280,9 @@ export function BotSwarmDrawer({
         </header>
 
         <div className="kp-pane kbp-browser__pane" data-pane="swarm">
-          <Suspense fallback={<div className="min-h-0 flex-1" />}>
+          <PartBoundary fallback={<div className="min-h-0 flex-1" />}>
             <SwarmPane key={sessionId} panel={sessionId} maximized={maximized} />
-          </Suspense>
+          </PartBoundary>
         </div>
       </section>
     </>

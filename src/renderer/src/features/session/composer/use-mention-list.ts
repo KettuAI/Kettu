@@ -28,6 +28,8 @@ export interface MentionList {
   rows: MentionRow[]
   /** Nothing is typed, so the rows are the files the session used. */
   used: boolean
+  /** The rows are still those of the query before. */
+  matching: boolean
   files: ProjectFiles | undefined
   /** Number of folders searched (1 for single-folder projects, >1 for multi-folder projects). */
   folderCount?: number
@@ -427,8 +429,12 @@ export function useMentionList(
 
   // The same object while nothing changed, so the composer can tell when the list did.
   const noProject = projectPath === null
+  const matching = typed !== query
   return useMemo(() => {
-    const folderMeta = multiRoot ? { folderCount: roots.length, totalFiles } : {}
+    const folderMeta = {
+      matching,
+      ...(multiRoot ? { folderCount: roots.length, totalFiles } : {}),
+    }
     if (typed === null || noProject) {
       return { rows: NO_ROWS, used: false, files: activeFiles, noProject, ...folderMeta }
     }
@@ -457,6 +463,7 @@ export function useMentionList(
     }
   }, [
     typed,
+    matching,
     browseMode,
     browseRows,
     usedRows,

@@ -6,7 +6,7 @@ import type { AgentId } from '@shared/thread'
 import { cliAgentsCommand, type CliSessionEvent } from './cli-agents'
 import { ArtifactService, type ArtifactServiceDeps } from './artifacts/service'
 import type { RenderedTurn } from './carried-context'
-import type { ToolSession } from './session-tools'
+import type { ToolSession } from './session-tools/types'
 
 const services: ArtifactService[] = []
 

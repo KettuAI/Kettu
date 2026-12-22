@@ -13,7 +13,8 @@ import {
   type BotMoveBundle,
 } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
-import { BotManager, type BotSessionBridge } from './manager'
+import { BotManager } from './manager'
+import type { BotSessionBridge } from './manager-deps'
 import { signWebhookBody, type WebhookCall } from './webhooks'
 
 const BOT_ID = 'bot-held0001'

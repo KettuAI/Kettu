@@ -26,6 +26,7 @@ import {
   dayTotals,
   figures,
   fromCache,
+  hourBars,
   metricKind,
   metricValue,
   trend,
@@ -40,8 +41,12 @@ import { changePercent, dayText, sharePercent, usePeriodText, useRangeText } fro
 /** The days the bars show for a one-day range, whose trend is by hour: the week to it. */
 const WEEK = 7
 
-/** One day's totals per hour, the hour starts they were summed over, and whether clocks change. */
+/**
+ * One day's totals per hour, or a plan window's per hour or part of a day, the starts they were
+ * summed over, and whether clocks change.
+ */
 export interface HourTotals {
+  unit: 'hour' | 'day'
   totals: DayTotal[]
   starts: number[]
   zoned: boolean
@@ -58,10 +63,10 @@ export function FigureCards({
   onMetricChange,
 }: {
   page: PageData
-  /** The page's days for the agents the filter keeps. */
+  /** The page's days, or a plan window's own periods, for the agents the filter keeps. */
   days: DayTotal[]
   hours: HourTotals | null
-  /** The end of the hour under way, for a one-day range. */
+  /** The end of the period under way in `hours`. */
   begun: number
   agent: AgentFilter
   scope: UsageScope
@@ -89,32 +94,35 @@ export function FigureCards({
     return null
   }, [compare, days, page.sameTime, agent])
 
-  // The bars: the week up to a one-day range, else the trend's periods.
+  // The bars: a plan window's periods so far, the week up to a one-day range, else the trend's.
+  const window = page.filters.range.kind === 'window' ? hours : null
   const week = useMemo(
     () =>
-      hours
+      hours && !window
         ? days.filter((d) => d.day >= addDays(range.from, 1 - WEEK) && d.day <= range.from)
         : null,
-    [hours, days, range.from],
+    [hours, window, days, range.from],
   )
   const periods = useMemo(() => {
     const of = (metric: Metric) =>
-      week
-        ? week.map((d) => ({
-            from: d.day,
-            to: addDays(d.day, 1),
-            total: metricValue(d.parts, metric, scope) ?? 0,
-          }))
-        : trend(days, range, page.firstDay, metric, scope).bars
+      window
+        ? hourBars(window.totals, window.starts, metric, scope).filter((bar) => bar.from < begun)
+        : week
+          ? week.map((d) => ({
+              from: d.day,
+              to: addDays(d.day, 1),
+              total: metricValue(d.parts, metric, scope) ?? 0,
+            }))
+          : trend(days, range, page.firstDay, metric, scope).bars
     return { tokens: of('tokens'), requests: of('requests'), cost: of('cost') }
-  }, [week, days, range, page.firstDay, scope])
-  const unit = week ? 'day' : trend(days, range, page.firstDay).unit
-  const labels = usePeriodText(unit, periods.tokens)
+  }, [window, begun, week, days, range, page.firstDay, scope])
+  const unit = window ? window.unit : week ? 'day' : trend(days, range, page.firstDay).unit
+  const labels = usePeriodText(unit, periods.tokens, window?.zoned)
 
   const used = facts.activeDays > 0
   const requests = metricValue(facts.parts, 'requests', scope) ?? 0
   const cost = facts.parts.cost
-  const per = hours ? 'hour' : 'day'
+  const per = hours?.unit ?? 'day'
   const perPeriod = (value: number) => (span.activeDays > 0 ? value / span.activeDays : null)
   const unpriced = facts.parts.unpricedTokens
   const cache = fromCache(facts.parts)
@@ -124,7 +132,7 @@ export function FigureCards({
     if (compare.kind === 'since') {
       return { line: t('figures.since', { date: dayText(compare.from) }), when: null }
     }
-    if (previous === null) return null
+    if (previous === null || compare.kind === 'none') return null
     const shift = change(current, previous)
     const sameTime = compare.kind === 'sameTime'
     const days = Math.round((compare.range.to - compare.range.from) / 86_400_000)

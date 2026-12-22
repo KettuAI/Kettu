@@ -31,6 +31,11 @@ export interface SubmittedNewSessionDraft {
 export interface PendingSession {
   /** 本次创建请求的唯一标识，用于并发创建时精确匹配，避免不同请求互相覆盖。 */
   id: string
+  /**
+   * The first message's own id, the same over every retry: the host creates one session for it,
+   * and a draft it was put back in loses what is this message's once it is on its way again.
+   */
+  messageId: string
   /** 当前展示该启动态的 pane ID；用户切去其他会话或重新打开新建会话后为 null，改为后台静默创建。 */
   paneId: string | null
   agentId: AgentId
@@ -74,6 +79,13 @@ let sequence = 0
 function nextPendingId(): string {
   sequence += 1
   return `pending-${sequence}`
+}
+
+export function newMessageId(): string {
+  // A page served over plain HTTP has no `randomUUID`.
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 }
 
 /** 获取指定 pane 当前展示的待创建会话；未绑定时返回 null。 */

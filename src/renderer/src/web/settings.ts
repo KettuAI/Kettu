@@ -362,6 +362,9 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
   next.shortcuts = {
     overrides: sanitizeShortcutOverrides(givenOverrides),
     toggleWindow: sanitizeToggleWindowShortcut(givenToggleWindow),
+    // A browser captures no screen, so these stay as they are.
+    captureArea: settings.shortcuts.captureArea,
+    captureAreaGlobal: settings.shortcuts.captureAreaGlobal,
   }
   next.hostWorkspaces = sanitizeHostWorkspaces(
     patch.hostWorkspaces !== undefined ? patch.hostWorkspaces : settings.hostWorkspaces,

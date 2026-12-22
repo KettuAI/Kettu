@@ -20,6 +20,7 @@ import { KIND_ICON } from '@renderer/features/artifacts/kinds'
 import { artifactKind } from '@renderer/features/artifacts/model'
 import { basename, mediumAgo } from '@renderer/lib/format'
 import { menuCollisionPadding } from '@renderer/lib/platform'
+import { useLiveHighlight } from '@renderer/lib/use-live-highlight'
 import { useNow } from '@renderer/lib/use-now'
 import { artifactListShown, artifactStanding, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useBackLayer } from '@renderer/stores/back-layers'
@@ -179,7 +180,6 @@ export function ArtifactPickerPopover({
     setWasOpen(open)
     if (open) setQuery('')
   }
-  const [highlight, setHighlight] = useState({ key: '', index: 0 })
   const searchInput = useRef<HTMLInputElement>(null)
   const listId = useId()
 
@@ -204,9 +204,10 @@ export function ArtifactPickerPopover({
     query,
   })
 
-  const listKey = `${query}\0${rows.length}`
-  if (highlight.key !== listKey) setHighlight({ key: listKey, index: 0 })
-  const active = rows.length === 0 ? -1 : Math.min(highlight.index, rows.length - 1)
+  const { active, highlight, takeLost } = useLiveHighlight({
+    list: `${open}\0${query}`,
+    keys: rows.map((artifact) => artifact.id),
+  })
   const optionId = (index: number) => `${listId}-${index}`
 
   useLayoutEffect(() => {
@@ -244,11 +245,12 @@ export function ArtifactPickerPopover({
     }
     if (rows.length > 0 && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
       event.preventDefault()
-      setHighlight({ key: listKey, index: moveHighlight(active, rows.length, event.key) })
+      highlight(moveHighlight(active, rows.length, event.key))
       return
     }
     if (event.key === 'Enter' && active >= 0 && rows[active]) {
       event.preventDefault()
+      if (takeLost()) return
       choose(rows[active]!)
     }
   }
@@ -363,9 +365,7 @@ export function ArtifactPickerPopover({
                         aria-selected={highlighted}
                         data-highlighted={highlighted ? '' : undefined}
                         onMouseDown={(event) => event.preventDefault()}
-                        onMouseMove={() => {
-                          if (index !== active) setHighlight({ key: listKey, index })
-                        }}
+                        onMouseMove={() => highlight(index)}
                         onClick={() => choose(artifact)}
                         className="flex min-h-8.5 cursor-default items-center gap-2 rounded-lg px-2 py-1.25 text-menu outline-none select-none"
                       >

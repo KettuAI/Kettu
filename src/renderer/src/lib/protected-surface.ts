@@ -1,5 +1,6 @@
 import tokensCss from '@renderer/styles/tokens.css?raw'
 import themeCss from '@renderer/styles/theme.css?raw'
+import { APP_SCHEME } from '@shared/app-scheme'
 import {
   BASE_UI_ARIA_HIDDEN_SELECTOR,
   buildBuiltinRootFallbackCss,
@@ -105,7 +106,9 @@ function descriptorOf(element: Element): StylesheetDescriptor {
   }
 }
 
+/** The rules of a linked sheet, or null for one to clone: the built app's, read again as a file. */
 function readLinkCssText(link: HTMLLinkElement): string | null {
+  if (link.href.startsWith(`${APP_SCHEME}:`)) return null
   try {
     const sheet = link.sheet
     if (!sheet) return null
@@ -194,7 +197,7 @@ function applyStylesToMirror(entry: MirrorEntry): void {
     return
   }
 
-  // Fallback `<link>` clones are only created when CSSOM rules on `file://` links are unreadable.
+  // `<link>` clones are only made of the sheets `readLinkCssText` answers null for.
   const wantFallback = cachedFallbackLinkHrefs.length > 0
   if (
     entry.linkClones.length !== cachedFallbackLinkHrefs.length ||

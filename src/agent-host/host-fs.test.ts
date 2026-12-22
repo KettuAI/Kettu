@@ -8,6 +8,7 @@ import {
   hostFilePreviewReducer,
 } from '@shared/files'
 import { HostFsService } from './host-fs'
+import { encodeAs } from './testing/encode'
 
 const tempDirs: string[] = []
 
@@ -392,5 +393,13 @@ describe('HostFsService (fs.*)', () => {
       expect(diskBytes.length).toBe(tc.expectedBytes)
       expect(written.size).toBe(tc.expectedBytes)
     }
+  })
+
+  it('shows text in a legacy encoding, which cannot be saved over (#6679)', async () => {
+    const { home, service } = await createHarness()
+    const text = '// 初始化数据库连接，失败时返回错误\n'
+    const file = path.join(home, 'a.cs')
+    await writeFile(file, encodeAs(text, 'gb18030'))
+    expect(await service.read(file)).toMatchObject({ kind: 'text', text, editable: false })
   })
 })

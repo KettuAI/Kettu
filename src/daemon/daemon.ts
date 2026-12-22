@@ -34,6 +34,7 @@ import { parsePluginSyncBackendId } from '@shared/plugin-sync'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import { addressKey, MAX_OWN_ADDRESSES, parsePort } from '@shared/remote/address'
 import { deviceId } from '@shared/remote/device'
+import { parseListenWords, type DirectListen } from '@shared/remote/listen'
 import { normalizeHostDisplayName } from '@shared/remote/hosts'
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
 import {
@@ -159,6 +160,17 @@ export const SERVICE_ENV = 'KETTU_DAEMON_SERVICE'
 
 /** Names the direct connections' port at every start, in place of the one picked on the first. */
 export const DIRECT_PORT_ENV = 'KETTU_DIRECT_PORT'
+
+/** Names where direct connections listen at every start: `all`, or interfaces and addresses. */
+export const DIRECT_LISTEN_ENV = 'KETTU_DIRECT_LISTEN'
+
+/**
+ * Reads `KETTU_DIRECT_LISTEN`; null when it is not as it should be. Someone meant to restrict it
+ * then, so the daemon listens nowhere rather than everywhere.
+ */
+export function parseListenEnv(text: string): { listen: DirectListen } | null {
+  return parseListenWords(text.split(',').filter((word) => word.trim() !== ''))
+}
 
 /** Opts in to letting paired web clients manage relays, discovery, and device pairing at start. */
 export const WEB_REMOTE_ADMIN_ENV = 'KETTU_WEB_REMOTE_ADMIN'
@@ -534,6 +546,16 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       changeSettings({ remote: { direct: { addresses: kept } } })
       return directReport()
     },
+    'direct.listen': async ({ listen }) => {
+      const running = starting()
+      const before = running.directStatus()
+      const now = settings.get().remote.direct.listen ?? null
+      if (JSON.stringify(listen) !== JSON.stringify(now)) {
+        changeSettings({ remote: { direct: { listen } } })
+        await running.directSettled(before)
+      }
+      return directReport()
+    },
     'direct.web': async ({ enabled }) => {
       starting()
       changeSettings({ remote: { direct: { web: enabled } } })
@@ -859,6 +881,17 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       } else if (port !== settings.get().remote.direct.port) {
         settings.update({ remote: { direct: { port } } })
       }
+    }
+    const wantedListen = options.env[DIRECT_LISTEN_ENV]?.trim()
+    if (wantedListen) {
+      const parsed = parseListenEnv(wantedListen)
+      if (!parsed) {
+        log.error(
+          `${DIRECT_LISTEN_ENV} must be all, or names of interfaces and IP addresses separated ` +
+            'by commas; direct connections do not listen until it is',
+        )
+      }
+      settings.update({ remote: { direct: { listen: parsed ? parsed.listen : [] } } })
     }
     const wantedWebAdmin = options.env[WEB_REMOTE_ADMIN_ENV]?.trim()
     if (wantedWebAdmin) {
@@ -1948,8 +1981,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   }
 
   function directReport(): DirectReport {
-    const { port, web, addresses } = settings.get().remote.direct
-    return { port, web, own: addresses, status: starting().directStatus() }
+    const { port, web, addresses, listen = null } = settings.get().remote.direct
+    return { port, web, own: addresses, listen, status: starting().directStatus() }
   }
 
   function proxyReport(): ProxyReport {

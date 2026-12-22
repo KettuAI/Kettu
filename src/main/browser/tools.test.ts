@@ -71,6 +71,7 @@ describe('BrowserTools screenshot forwarding', () => {
       agentTab: () => 'tab-1',
       tabContents: (tabId: string) => (tabId === 'tab-1' ? target : null),
       pointScale: async () => 1,
+      unpinch: () => null,
       steady: async <T>(_tabId: string, capture: () => Promise<T>) => capture(),
     } as unknown as BrowserViews
 
@@ -108,6 +109,7 @@ describe('BrowserTools screenshot forwarding', () => {
       agentTab: () => 'tab-1',
       tabContents: (tabId: string) => (tabId === 'tab-1' ? target : null),
       pointScale: async () => 1,
+      unpinch: () => null,
       steady: async <T>(_tabId: string, capture: () => Promise<T>) => capture(),
     } as unknown as BrowserViews
 

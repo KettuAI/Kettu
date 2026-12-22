@@ -1,10 +1,10 @@
-// Desktop global shortcut manager for showing or hiding the main Kettu window.
+// Desktop global shortcuts: showing or hiding the main Kettu window, and capturing an area.
 
 import {
   normalizeShortcut,
   toElectronAccelerator,
   validateGlobalShortcut,
-  type ToggleWindowShortcutStatus,
+  type GlobalShortcutStatus,
 } from '@shared/shortcuts'
 import { createLogger } from './log'
 
@@ -81,26 +81,28 @@ export function toggleMainWindow(actions: ToggleWindowActions): 'hidden' | 'show
   return 'shown'
 }
 
-export interface GlobalToggleShortcutDeps {
+export interface GlobalShortcutDeps {
+  /** What the shortcut does, for the log. */
+  name: string
   registry: GlobalShortcutRegistry
   platform?: NodeJS.Platform
   env?: NodeJS.ProcessEnv
   onTrigger(): void
-  onStatusChange?(status: ToggleWindowShortcutStatus): void
+  onStatusChange?(status: GlobalShortcutStatus): void
 }
 
-function sameStatus(a: ToggleWindowShortcutStatus, b: ToggleWindowShortcutStatus): boolean {
+function sameStatus(a: GlobalShortcutStatus, b: GlobalShortcutStatus): boolean {
   return a.shortcut === b.shortcut && a.state === b.state && a.wayland === b.wayland
 }
 
-/** Owns registration of the user-configured global toggle-window shortcut and reports its status. */
-export class GlobalToggleShortcut {
+/** Owns the registration of one user-configured global shortcut and reports its status. */
+export class GlobalShortcut {
   private readonly platform: NodeJS.Platform
   private readonly env: NodeJS.ProcessEnv
   private registeredAccelerator: string | null = null
-  private currentStatus: ToggleWindowShortcutStatus
+  private currentStatus: GlobalShortcutStatus
 
-  constructor(private readonly deps: GlobalToggleShortcutDeps) {
+  constructor(private readonly deps: GlobalShortcutDeps) {
     this.platform = deps.platform ?? process.platform
     this.env = deps.env ?? process.env
     this.currentStatus = {
@@ -110,12 +112,12 @@ export class GlobalToggleShortcut {
     }
   }
 
-  status(): ToggleWindowShortcutStatus {
+  status(): GlobalShortcutStatus {
     return { ...this.currentStatus }
   }
 
-  /** Synchronizes OS registration with the configured `shortcuts.toggleWindow` string. */
-  sync(rawShortcut: string): ToggleWindowShortcutStatus {
+  /** Synchronizes OS registration with the configured shortcut string. */
+  sync(rawShortcut: string): GlobalShortcutStatus {
     const wayland = isWaylandSession(this.platform, this.env)
 
     if (!rawShortcut) {
@@ -127,7 +129,9 @@ export class GlobalToggleShortcut {
     if (!checked.ok) {
       this.unregisterCurrent()
       const display = normalizeShortcut(rawShortcut) ?? rawShortcut
-      log.warn(`Skipping invalid global toggle shortcut "${display}" (${checked.reason})`)
+      log.warn(
+        `Skipping invalid global ${this.deps.name} shortcut "${display}" (${checked.reason})`,
+      )
       return this.commit({ shortcut: display, state: 'error', wayland })
     }
 
@@ -148,16 +152,20 @@ export class GlobalToggleShortcut {
         this.registeredAccelerator = accelerator
         return this.commit({ shortcut: checked.normalized, state: 'registered', wayland })
       }
-      log.warn(`Global toggle shortcut "${accelerator}" could not be registered (already in use)`)
+      log.warn(
+        `Global ${this.deps.name} shortcut "${accelerator}" could not be registered (already in use)`,
+      )
       return this.commit({ shortcut: checked.normalized, state: 'conflict', wayland })
     } catch (error) {
-      log.warn(`Could not register global toggle shortcut "${accelerator}": ${String(error)}`)
+      log.warn(
+        `Could not register global ${this.deps.name} shortcut "${accelerator}": ${String(error)}`,
+      )
       return this.commit({ shortcut: checked.normalized, state: 'error', wayland })
     }
   }
 
   /** Retries OS registration when a configured shortcut failed due to conflict or error. */
-  retry(): ToggleWindowShortcutStatus {
+  retry(): GlobalShortcutStatus {
     if (
       this.currentStatus.shortcut &&
       (this.currentStatus.state === 'conflict' || this.currentStatus.state === 'error')
@@ -179,11 +187,13 @@ export class GlobalToggleShortcut {
     try {
       this.deps.registry.unregister(previous)
     } catch (error) {
-      log.warn(`Could not unregister global toggle shortcut "${previous}": ${String(error)}`)
+      log.warn(
+        `Could not unregister global ${this.deps.name} shortcut "${previous}": ${String(error)}`,
+      )
     }
   }
 
-  private commit(next: ToggleWindowShortcutStatus): ToggleWindowShortcutStatus {
+  private commit(next: GlobalShortcutStatus): GlobalShortcutStatus {
     if (!sameStatus(this.currentStatus, next)) {
       this.currentStatus = next
       this.deps.onStatusChange?.({ ...next })

@@ -1046,10 +1046,13 @@ span[data-slot='spinner'] {
   user-select: text;
 
   /* Each chunk establishes its own block formatting context so toggling content-visibility
-     between auto and visible never shifts vertical margins or scroll height. */
+     between auto and visible never shifts vertical margins or scroll height. The `auto` size is
+     set before a chunk is contained: only then is its height remembered, and a chunk contained
+     off-screen without one collapses to the estimate and grows back as the reader nears it. */
   & > .markdown-chunk {
     display: flow-root;
     min-width: 0;
+    contain-intrinsic-block-size: auto 360px;
   }
   /* Settled upper chunks of long replies skip off-screen layout, paint and accessibility work
      even when the enclosing tail MessageScrollerItem stays content-visibility: visible. Keep
@@ -1057,7 +1060,6 @@ span[data-slot='spinner'] {
      open popovers, sticky blocks, Find, and reading-position restore lift it explicitly below. */
   & > .markdown-chunk[data-chunk-contain] {
     content-visibility: auto;
-    contain-intrinsic-block-size: auto 360px;
     overflow-clip-margin: 48px;
   }
 

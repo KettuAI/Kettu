@@ -34,6 +34,12 @@ export const attachRelayNodesGlide = glideRef({
   resolve: (target) => target.closest('button.k-relay-node:not(:disabled)'),
 })
 
+/** Ref of the interfaces and addresses direct connections may listen on; a picked one has its fill. */
+export const attachListenGlide = glideRef({
+  resolve: (target) => target.closest('button.k-listen__row:not(:disabled)'),
+  ownsFill: (row) => row.matches('[data-selected]'),
+})
+
 /** Ref of a workspace's list of computers, whose rows reach over the gaps between them. */
 export const attachWorkspaceHostsGlide = glideRef({
   resolve: (target) => target.closest('.k-ws-check-row'),

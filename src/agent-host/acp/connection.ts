@@ -528,6 +528,8 @@ export interface AcpOptions {
   name?: string
   /** Accounts its vendor moved to another harness, whose refusal is no sign-in to ask for. */
   movedAccounts?: MovedAccounts
+  /** Its commands that stack at the start of a message, as its definition lists them. */
+  stackableCommands?: readonly string[]
   /** Where agy's sub-agents are read from, its own conversation store unless given. */
   agyStore?: AgyStore
   /** Explicit `--gemini-dir` of a provider-isolated agy process, so live summary reads follow its mirror. */
@@ -2233,7 +2235,7 @@ export class AcpConnection implements AgentConnection {
         const skills = cwd ? this.agySkillsForCwd(cwd) : undefined
         this.agyRawCommands.set(sessionId, { commands: update.availableCommands, skills })
         if (cwd) this.refreshAgySkillsIfStale(cwd)
-        return mapSessionUpdate(update, ctx, skills)
+        return mapSessionUpdate(update, ctx, skills, this.hooks.stackableCommands)
       }
       let mappedUpdate = update
       if (this.agy && update.sessionUpdate === 'usage_update' && !ctx.replaying) {
@@ -2250,7 +2252,7 @@ export class AcpConnection implements AgentConnection {
           mappedUpdate = { ...update, size: win.effectiveSize }
         }
       }
-      const mapped = mapSessionUpdate(mappedUpdate, ctx)
+      const mapped = mapSessionUpdate(mappedUpdate, ctx, undefined, this.hooks.stackableCommands)
       if (this.codebuddy && update.sessionUpdate === 'usage_update') {
         const model = ctx.thread.session.config.find((option) => option.category === 'model')?.value
         const breakdown = parseCodebuddyContextBreakdown(
@@ -2438,6 +2440,10 @@ export class AcpConnection implements AgentConnection {
     if (!state) return undefined
     const messageId = state.messageId
     const sysFlushed = state.systemMessageStripper.finish(mode)
+    const removed = state.systemMessageStripper.takeRemovedTurns()
+    if (removed > 0) {
+      this.hooks.log('info', 'agy made-up user turns removed', { sessionId, count: removed })
+    }
     const pushed = sysFlushed !== '' ? state.stripper.push(sysFlushed) : ''
     const result = state.stripper.finish(mode)
     const finalText = pushed + result.text
@@ -4081,7 +4087,10 @@ export class AcpConnection implements AgentConnection {
       entry.skills = names
       target.apply({
         patches: [
-          { op: 'session.update', changes: { commands: mapCommands(entry.commands, names) } },
+          {
+            op: 'session.update',
+            changes: { commands: mapCommands(entry.commands, names, this.hooks.stackableCommands) },
+          },
         ],
         effects: [],
       })

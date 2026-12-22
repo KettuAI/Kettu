@@ -190,6 +190,22 @@ export function RemoteStatusRow({ status }: { status: RemoteStatus | null }) {
     )
   }
   const { direct } = status
+  if (direct.state === 'failed' && direct.reason === 'address_missing') {
+    const targets = (direct.unavailable ?? []).map((entry) => entry.target)
+    return (
+      <StatusLine
+        hint={
+          targets.length > 0
+            ? t('remote.status.cannotListenHint.address_missing', { targets: targets.join(', ') })
+            : t('remote.status.cannotListenHint.nothing_picked')
+        }
+        failed
+      >
+        <Icon icon={AlertCircleIcon} size={14} />
+        {t('remote.status.notListening')}
+      </StatusLine>
+    )
+  }
   if (direct.state === 'failed') {
     return (
       <StatusLine

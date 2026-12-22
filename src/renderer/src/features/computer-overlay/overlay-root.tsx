@@ -1,10 +1,12 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { MotionConfig } from 'motion/react'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import type { ComputerOverlayApi, ComputerOverlayState } from '@shared/computer-overlay'
 import { useOverlaySettings } from '@renderer/components/control/overlay-runtime'
 import { WindowLight } from './window-light'
 
-const FloatingLabel = lazy(() => import('./floating-label'))
+const FloatingLabel = lazyPart(() => import('./floating-label'))
 
 const api = window.kettu as unknown as ComputerOverlayApi
 
@@ -18,9 +20,9 @@ export function OverlayRoot() {
       {api.part === 'light' ? (
         <WindowLight state={state} />
       ) : (
-        <Suspense fallback={null}>
+        <PartBoundary>
           <FloatingLabel state={state} api={api} />
-        </Suspense>
+        </PartBoundary>
       )}
     </MotionConfig>
   )

@@ -20,7 +20,7 @@ import {
   type BrowserUploadFileInfo,
 } from '@shared/browser'
 import type { PortDevice } from '@shared/remote/device'
-import type { TurnSender } from './sessions'
+import type { TurnSender } from './sessions/live'
 
 const ERROR_CODES = new Set([
   'user_has_control',

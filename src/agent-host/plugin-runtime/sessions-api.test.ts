@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, SessionSummary } from '@shared/agent-host'
 import type { AgentId, ThreadEntry } from '@shared/thread'
 import { historyPage, threadTurns, type RenderedTurn } from '../carried-context'
-import type { ToolSession } from '../session-tools'
+import type { ToolSession } from '../session-tools/types'
 import {
   PLUGIN_DAILY_START_LIMIT,
   PLUGIN_DAILY_START_WINDOW_MS,

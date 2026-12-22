@@ -10,7 +10,8 @@ import type { AgentStatus } from '@shared/agent-host'
 import { BOT_QUEUE_MAX, BOT_WEBHOOK_SESSIONS_MAX, type BotWebhookInput } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromSession } from '@shared/thread'
-import { BotManager, type BotSessionBridge } from './manager'
+import { BotManager } from './manager'
+import type { BotSessionBridge } from './manager-deps'
 import { signWebhookBody, webhookSessionOf, type WebhookCall } from './webhooks'
 
 const MINUTE = 60_000

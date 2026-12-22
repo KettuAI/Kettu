@@ -34,7 +34,8 @@ import {
 } from '@shared/thread'
 import { AcpConnection, inProcessTransport } from './acp/connection'
 import { agentOptionsFile, AgentOptionsStore } from './agent-options'
-import type { AgentManager, AgentRuntime, AgentSessionHooks } from './agents'
+import type { AgentManager } from './agents'
+import type { AgentRuntime, AgentSessionHooks } from './agent-manager/deps'
 import { writeAgyTokenFile } from './antigravity-token'
 import { Attachments } from './attachments'
 import { CLAUDE_CODE, DEEPSEEK } from './catalog'
@@ -74,26 +75,26 @@ import { folderServers, folderSettings, type FolderSettings } from './project-se
 import { Projects } from './projects'
 import { isScratchSubdirPath, ScratchFolders } from './scratch'
 import { HostError } from './errors'
-import { SessionTools, type SessionToolsDeps } from './session-tools'
+import { SessionTools } from './session-tools'
+import type { SessionToolsDeps } from './session-tools/types'
 import { SYNTHETIC_MODE_ID, toolEntryId } from './session-updates'
 import { SSH_EXEC, SSH_REQUEST_ACCESS, SshTools } from './ssh/tools'
+import { SessionManager } from './sessions'
+import { carriedBoundaryIndex, forkCut, forkSlice, isolateCopiedEntries } from './sessions/fork'
 import {
-  carriedBoundaryIndex,
   CONTINUE_COLD_CACHE_IDLE_MS,
   CONTINUE_COLD_CACHE_MIN_CONTEXT_TOKENS,
   CONTINUE_STAGGER_MS,
-  entryHolds,
-  fallbackTitle,
-  forkCut,
-  forkSlice,
-  isolateCopiedEntries,
-  opensWithCommand,
-  SessionManager,
-  type BotWorkPermissionSnapshot,
-  type SessionEvents,
-  type SessionManagerDeps,
-  type SessionTimings,
-} from './sessions'
+} from './sessions/constants'
+import { entryHolds } from './sessions/thread-activity'
+import { fallbackTitle } from './sessions/titles'
+import { opensWithCommand } from './sessions/prompt-queue'
+import type {
+  BotWorkPermissionSnapshot,
+  SessionEvents,
+  SessionManagerDeps,
+  SessionTimings,
+} from './sessions/deps'
 import {
   projectHooksFile,
   projectMcpFile,
@@ -37304,6 +37305,16 @@ describe('session.beforeSend slash command handling', () => {
         commands,
       ),
     ).toBe(false)
+
+    // Commands that stack skip the hooks only while no task follows them.
+    const stacking = ['plan', 'grill-me'].map((name) => ({
+      name,
+      description: name,
+      stackable: true,
+    }))
+    const stacked = (text: string) => opensWithCommand([{ type: 'text', text }], stacking)
+    expect(stacked('/plan /grill-me ')).toBe(true)
+    expect(stacked('/plan /grill-me add a cache')).toBe(false)
 
     // Trailing whitespace-only text block does not turn a bare command into a task prompt.
     expect(

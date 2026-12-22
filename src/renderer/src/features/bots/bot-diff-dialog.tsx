@@ -1,4 +1,5 @@
-import { lazy, Suspense } from 'react'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { useTranslation } from 'react-i18next'
 import {
   Dialog,
@@ -9,7 +10,7 @@ import {
 } from '@renderer/components/ui/dialog'
 import { closeBotDiffPreview, useBotPanelStore } from '@renderer/stores/bot-panel'
 
-const DiffPreview = lazy(() =>
+const DiffPreview = lazyPart(() =>
   import('@renderer/features/files/diff-preview').then((module) => ({
     default: module.DiffPreview,
   })),
@@ -36,9 +37,9 @@ export function BotDiffDialog({ botId }: { botId: string }) {
           <DialogDescription>{t('openTarget.diffReadOnly')}</DialogDescription>
         </DialogHeader>
         <div className="kp-pane kbp-diff-dialog__body">
-          <Suspense fallback={<div className="min-h-0 flex-1" />}>
+          <PartBoundary fallback={<div className="min-h-0 flex-1" />}>
             <DiffPreview projectPath={target.projectPath} tab={target.tab} />
-          </Suspense>
+          </PartBoundary>
         </div>
       </DialogContent>
     </Dialog>
