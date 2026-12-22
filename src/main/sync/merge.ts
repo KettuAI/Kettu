@@ -1,5 +1,4 @@
 // 细粒度合并引擎与本地增量快照回滚：
-// - 标量偏好字段按 Lamport 逻辑时钟 + 更新时间戳 + 设备 ID 确定性 LWW 合并；
 // - 集合条目按稳定 itemId 合并，支持 90 天 TTL 删除墓碑防复活与并发编辑双副本保留；
 // - 应用远端变更前自动原子落盘最近 N 份本地增量快照，支持一键回滚还原。
 
@@ -56,83 +55,21 @@ export function withoutLaterFields(value: unknown): unknown {
   return Object.fromEntries(Object.entries(value).filter(([key]) => !fields.includes(key)))
 }
 
-/** 单个标量偏好字段的 LWW 版本记录。 */
-export interface ScalarFieldRecord {
-  value: unknown
+/** The clocks a synced record carries. */
+export interface SyncClock {
   lamport: number
   updatedAt: number
   deviceId: string
-  deleted?: boolean
 }
-
-export type ScalarFieldMap = Record<string, ScalarFieldRecord>
 
 /**
  * 比较两个 LWW 版本时钟，返回正数表示 a 更新、负数表示 b 更新、0 表示完全一致。
  * 优先级：Lamport 逻辑时钟 > 更新时间戳 > 设备 ID 字典序（保证全端收敛确定性）。
  */
-export function compareLwwClock(
-  a: Pick<ScalarFieldRecord, 'lamport' | 'updatedAt' | 'deviceId'>,
-  b: Pick<ScalarFieldRecord, 'lamport' | 'updatedAt' | 'deviceId'>,
-): number {
+export function compareLwwClock(a: SyncClock, b: SyncClock): number {
   if (a.lamport !== b.lamport) return a.lamport - b.lamport
   if (a.updatedAt !== b.updatedAt) return a.updatedAt - b.updatedAt
   return a.deviceId.localeCompare(b.deviceId)
-}
-
-export interface MergeScalarFieldsResult {
-  merged: ScalarFieldMap
-  changedKeys: string[]
-  nextLamport: number
-}
-
-/** 对标量设置字段映射执行逐字段确定性 LWW 合并。 */
-export function mergeScalarFields(
-  local: ScalarFieldMap,
-  remote: ScalarFieldMap,
-  currentLamport = 0,
-): MergeScalarFieldsResult {
-  const merged: ScalarFieldMap = {}
-  const changedKeys: string[] = []
-  let maxLamport = currentLamport
-
-  const allKeys = new Set([...Object.keys(local), ...Object.keys(remote)])
-  for (const key of allKeys) {
-    const l = local[key]
-    const r = remote[key]
-    if (l) maxLamport = Math.max(maxLamport, l.lamport)
-    if (r) maxLamport = Math.max(maxLamport, r.lamport)
-
-    if (l && !r) {
-      merged[key] = structuredClone(l)
-      continue
-    }
-    if (!l && r) {
-      merged[key] = structuredClone(r)
-      changedKeys.push(key)
-      continue
-    }
-    if (l && r) {
-      const cmp = compareLwwClock(r, l)
-      if (cmp > 0) {
-        merged[key] = structuredClone(r)
-        if (
-          computeSyncChecksum(l.value) !== computeSyncChecksum(r.value) ||
-          l.deleted !== r.deleted
-        ) {
-          changedKeys.push(key)
-        }
-      } else {
-        merged[key] = structuredClone(l)
-      }
-    }
-  }
-
-  return {
-    merged,
-    changedKeys,
-    nextLamport: maxLamport,
-  }
 }
 
 /** 单个集合条目的本地/远端同步状态记录（含公共祖先基线与 90 天删除墓碑）。 */

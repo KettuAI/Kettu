@@ -6207,6 +6207,7 @@
         "description": "并发修改同一文本条目时自动保留两份副本，绝不静默覆盖；每次同步落盘前自动创建本地回滚快照。",
         "noConflicts": "当前没有未处理的文本并发冲突。",
         "badgeCommand": "斜杠命令并发修改",
+        "badgeSetting": "设置并发修改",
         "badgeWorkflow": "Workflow 并发修改",
         "occurredAt": "冲突发生于 {{age}}",
         "localVersion": "本机版本（{{device}}）",

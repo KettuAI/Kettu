@@ -9,11 +9,9 @@ import {
   createActiveRecord,
   createTombstoneRecord,
   mergeCollectionItem,
-  mergeScalarFields,
   pruneExpiredTombstones,
   SyncBackupIndexError,
   SyncBackupStore,
-  type ScalarFieldMap,
 } from './merge'
 
 const tempDirs: string[] = []
@@ -48,34 +46,6 @@ afterEach(async () => {
 })
 
 describe('sync merge engine & local backup rollback', () => {
-  it('merges scalar settings per-field with deterministic Lamport LWW', () => {
-    const local: ScalarFieldMap = {
-      'appearance.theme': { value: 'dark', lamport: 5, updatedAt: 1000, deviceId: 'dev_a' },
-      'appearance.zoom': { value: 1.0, lamport: 2, updatedAt: 1000, deviceId: 'dev_a' },
-      'general.sendKey': { value: 'enter', lamport: 3, updatedAt: 2000, deviceId: 'dev_a' },
-    }
-    const remote: ScalarFieldMap = {
-      'appearance.theme': { value: 'light', lamport: 4, updatedAt: 9999, deviceId: 'dev_b' },
-      'appearance.zoom': { value: 1.2, lamport: 3, updatedAt: 1000, deviceId: 'dev_b' },
-      'general.sendKey': { value: 'mod-enter', lamport: 3, updatedAt: 2000, deviceId: 'dev_b' },
-      'general.language': { value: 'zh-CN', lamport: 1, updatedAt: 500, deviceId: 'dev_b' },
-    }
-
-    const ab = mergeScalarFields(local, remote)
-    const ba = mergeScalarFields(remote, local)
-
-    // Lamport 更高者胜出
-    expect(ab.merged['appearance.theme']?.value).toBe('dark')
-    expect(ab.merged['appearance.zoom']?.value).toBe(1.2)
-    // 同 Lamport、同时间戳按 deviceId 确定性打破平局
-    expect(ab.merged['general.sendKey']?.value).toBe('mod-enter')
-    // 远端独有字段合入
-    expect(ab.merged['general.language']?.value).toBe('zh-CN')
-    expect(ab.nextLamport).toBe(5)
-    // 满足交换律，双端结果严格一致
-    expect(ab.merged).toEqual(ba.merged)
-  })
-
   it('prevents tombstone resurrection from stale offline devices and prunes expired tombstones after 90 days', () => {
     const baseVal = { id: 'cmd-1', content: '# Deploy\nrun deploy' }
     const baseChecksum = computeSyncChecksum(baseVal)
