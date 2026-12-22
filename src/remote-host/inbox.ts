@@ -538,16 +538,23 @@ export class HostInboxService {
           })
           return
         }
+        // The sender may have cancelled during the checks above: do not ask about it.
+        if (stream.closed) return
         let confirmed: boolean
         try {
           confirmed = await waitWithTimeout(
-            this.options.requestConfirmation(offer, request.device),
+            Promise.race([
+              this.options.requestConfirmation(offer, request.device),
+              stream.done.then(() => false),
+            ]),
             this.confirmTimeoutMs,
             false,
           )
         } catch {
           confirmed = false
         }
+        // A cancelled transfer frees its lock and slot now, even if the approval came with it.
+        if (stream.closed) return
         if (!confirmed) {
           await this.replyAndEnd(stream, {
             ok: false,

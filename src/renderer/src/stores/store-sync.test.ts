@@ -30764,4 +30764,59 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(state.floatingBoardOpen).toEqual({})
     })
   })
+
+  describe('tasks store read races (#8683)', () => {
+    const taskView = (title: string, updatedAt: number): TaskView =>
+      ({ id: 't1', title, updatedAt, steps: [], agents: [] }) as unknown as TaskView
+
+    /** Starts a read of the task that answers when `answer` is called. */
+    async function pendingRead() {
+      const { useTasksStore } = await import('./tasks')
+      let answer!: (view: TaskView) => void
+      hostAtMock.mockReturnValueOnce(new Promise<TaskView>((resolve) => (answer = resolve)))
+      const read = useTasksStore.getState().read('t1')
+      return { useTasksStore, read, answer }
+    }
+
+    it.each([
+      ['older', 200],
+      ['equally old', 300],
+    ])('keeps a task.changed over an %s tasks.get answer', async (_name, updatedAt) => {
+      const { useTasksStore, read, answer } = await pendingRead()
+      const live = taskView('live', 300)
+      useTasksStore.getState().receive(live, null)
+      answer(taskView('stale', updatedAt))
+
+      expect(await read).toBe(live)
+      expect(useTasksStore.getState().views.t1).toBe(live)
+      expect(useTasksStore.getState().summaries.t1?.title).toBe('live')
+    })
+
+    it('stores a tasks.get answer newer than the event', async () => {
+      const { useTasksStore, read, answer } = await pendingRead()
+      useTasksStore.getState().receive(taskView('live', 300), null)
+      answer(taskView('newer', 400))
+      await read
+      expect(useTasksStore.getState().views.t1?.title).toBe('newer')
+    })
+
+    it('does not bring back a task removed while it was read', async () => {
+      const { useTasksStore, read, answer } = await pendingRead()
+      useTasksStore.getState().removed('t1')
+      answer(taskView('stale', 200))
+      await read
+      expect(useTasksStore.getState().views).toEqual({})
+      expect(useTasksStore.getState().summaries).toEqual({})
+    })
+
+    it('ignores the view of another host with the same task id', async () => {
+      taskHosts.set('t1', 'host-a')
+      const { useTasksStore, read, answer } = await pendingRead()
+      useTasksStore.getState().receive(taskView('other host', 300), 'host-b')
+      answer(taskView('own host', 200))
+      await read
+      expect(useTasksStore.getState().views.t1?.title).toBe('own host')
+      expect(useTasksStore.getState().hosts.t1).toBe('host-a')
+    })
+  })
 })

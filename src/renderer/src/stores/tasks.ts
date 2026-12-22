@@ -133,6 +133,9 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
 
 let nextStepDraftTextVersion = 1
 
+/** Reads in flight, so one that answers after its task was removed does not bring it back. */
+const pendingReads = new Set<{ taskId: string; removed: boolean }>()
+
 export const useTasksStore = create<TasksStore>()((set, get) => ({
   summaries: {},
   views: {},
@@ -182,9 +185,23 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
     }
   },
   async read(taskId) {
-    const view = await hostAt(taskHost(taskId), 'tasks.get', { taskId })
-    get().receive(view, taskHost(taskId))
-    return view
+    const hostId = taskHost(taskId)
+    const before = get().views[taskId]
+    const pending = { taskId, removed: false }
+    pendingReads.add(pending)
+    try {
+      const view = await hostAt(hostId, 'tasks.get', { taskId })
+      if (pending.removed) return view
+      const { views, hosts } = get()
+      const current = hosts[taskId] === hostId ? views[taskId] : undefined
+      // Some host changes, such as archiving, keep updatedAt, so on a tie the view that arrived
+      // while this read was pending wins.
+      if (current && current !== before && current.updatedAt >= view.updatedAt) return current
+      get().receive(view, hostId)
+      return view
+    } finally {
+      pendingReads.delete(pending)
+    }
   },
   receive(view, hostId) {
     learnTaskHost(view.id, hostId)
@@ -199,6 +216,9 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
     })
   },
   removed(taskId) {
+    for (const pending of pendingReads) {
+      if (pending.taskId === taskId) pending.removed = true
+    }
     set((state) => {
       const summaries = { ...state.summaries }
       const views = { ...state.views }
