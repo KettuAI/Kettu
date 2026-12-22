@@ -97,6 +97,7 @@ import {
   useSessionImportStore,
 } from '@renderer/stores/session-import'
 import { showSearch, useViewStore } from '@renderer/stores/view'
+import { useSignInTerminalStore } from '@renderer/stores/sign-in-terminal'
 import { usePathRequest } from '@renderer/web/host-path-request'
 import { useKeyboardShortcuts } from './shortcuts'
 import { useAttentionNotices } from './attention-notices'
@@ -176,6 +177,11 @@ const MigrationWizardHost = lazy(() =>
 const ImportBotDialogHost = lazy(() =>
   import('@renderer/features/migration/import-bot-dialog').then((m) => ({
     default: m.ImportBotDialogHost,
+  })),
+)
+const SignInTerminalDialog = lazy(() =>
+  import('@renderer/features/agents/sign-in-terminal-dialog').then((m) => ({
+    default: m.SignInTerminalDialog,
   })),
 )
 const ArchiveConfirmDialog = lazy(() =>
@@ -299,6 +305,7 @@ export function App() {
   const signInsMounted = useMountedOnce(useSignInsStore((s) => !isWeb && s.dialog !== null))
   const gitDialogsMounted = useMountedOnce(useGitStore((s) => Object.keys(s.dialogs).length > 0))
   const migrationWizardMounted = useMountedOnce(useMigrationStore((s) => s.wizard !== null))
+  const signInTerminalMounted = useMountedOnce(useSignInTerminalStore((s) => s.signIn !== null))
   const importBotMounted = useMountedOnce(useImportBotStore((s) => s.open))
 
   useEffect(() => {
@@ -529,6 +536,11 @@ export function App() {
         {migrationWizardMounted && (
           <Suspense fallback={null}>
             <MigrationWizardHost />
+          </Suspense>
+        )}
+        {signInTerminalMounted && (
+          <Suspense fallback={null}>
+            <SignInTerminalDialog />
           </Suspense>
         )}
         {importBotMounted && (

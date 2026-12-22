@@ -467,7 +467,7 @@ function AntigravityLoginDialogBody({
                         { value: 'cmd', label: t('agents.antigravity.loginDialog.shellCmd') },
                       ]}
                     />
-                    {hostId === null && activeFallbackCommand && (
+                    {activeFallbackCommand && (
                       <SetButton
                         size="sm"
                         variant="secondary"
@@ -475,7 +475,7 @@ function AntigravityLoginDialogBody({
                         onClick={() => {
                           cancelActive()
                           onClose()
-                          signInTerminal(status, activeFallbackCommand)
+                          signInTerminal(status, activeFallbackCommand, hostId)
                         }}
                       >
                         {t('agents.antigravity.loginDialog.openInTerminal')}

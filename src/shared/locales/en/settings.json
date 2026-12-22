@@ -2186,9 +2186,6 @@
       "again": "Sign in again",
       "logOut": "Log out",
       "setKey": "Add key…",
-      "copyCommand": "Copy command",
-      "copied": "Sign-in command copied",
-      "copyFailed": "Couldn’t copy the command",
       "command": "Copy sign-in command",
       "unavailable": "No sign-in method",
       "methods": {
@@ -2221,8 +2218,21 @@
         "balancesStaleNoTime": "Showing the last balances; a refresh failed."
       }
     },
-    "signInCopied": "No project is open, so the sign-in command was copied.",
-    "signInCopyFailed": "No project is open and the sign-in command could not be copied.",
+    "signInTerminal": {
+      "title": "Sign in to {{name}}",
+      "here": "The sign-in command runs in your home folder on this computer.",
+      "onHost": "The sign-in command runs in the home folder on {{host}}.",
+      "opening": "Opening a terminal…",
+      "running": "The status updates when the command ends.",
+      "checking": "Checking the sign-in…",
+      "signedIn": "{{name}} is signed in.",
+      "notSignedIn": "The command ended, but {{name}} is not signed in.",
+      "unknown": "The command ended. {{name}} does not report whether it is signed in.",
+      "stopped": "The terminal stopped before the sign-in ended.",
+      "copied": "Couldn’t open a terminal, so the sign-in command was copied. {{reason}}",
+      "copyFailed": "Couldn’t open a terminal or copy the sign-in command. {{reason}}",
+      "hostTooOld": "Update Kettu on that computer to sign in from here."
+    },
     "idle": {
       "group": "Idle sessions",
       "keywords": "idle release memory process prompt cache Claude Code",

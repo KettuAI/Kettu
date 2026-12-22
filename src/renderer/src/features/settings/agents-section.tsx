@@ -2181,7 +2181,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
     !!status.apiKey ||
     !!status.isolation ||
     status.authMethods.some((m) => m.type === 'env' && (m.envVars?.length ?? 0) > 0) ||
-    (!!terminalSignIn && hostId === null) ||
+    !!terminalSignIn ||
     (status.canLogout && status.signIn === 'signed-in')
   const signInPage = useSignInPage(hostId, status.id)
 
@@ -2246,9 +2246,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                 page={signInPage}
                 remote={remote}
                 credentialsCleared={credentialsClearedFor === status.id}
-                {...(hostId === null && {
-                  onTerminal: (command: string) => signInTerminal(status, command),
-                })}
+                onTerminal={(command) => signInTerminal(status, command, hostId)}
                 {...(isAntigravity && {
                   onAgyLogin: () => setAgyLoginOpen(true),
                 })}
@@ -2265,7 +2263,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                         status,
                         methods: status.authMethods,
                         remote,
-                        canRunTerminal: hostId === null,
+                        canRunTerminal: true,
                         keyOnly: signsInWithKeyOnly(status.id),
                         modelProviders: modelProviderMode,
                       })
@@ -2273,8 +2271,8 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                       setCredentialsClearedFor(status.id)
                       if (recovery.postClearAction.kind === 'authenticate') {
                         await signInAgent(hostId, status.id, recovery.postClearAction.method.id)
-                      } else if (recovery.postClearAction.kind === 'terminal' && hostId === null) {
-                        signInTerminal(status, recovery.postClearAction.command)
+                      } else if (recovery.postClearAction.kind === 'terminal') {
+                        signInTerminal(status, recovery.postClearAction.command, hostId)
                       }
                     }),
                 })}
@@ -2332,13 +2330,13 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                 status={status}
                 reading={reading}
                 running={running}
-                onSignIn={(command) => signInTerminal(status, command)}
+                onSignIn={(command) => signInTerminal(status, command, hostId)}
               />
             ) : modelProviderMode ? (
               <ModelProviders
                 status={status}
                 reading={reading}
-                onSignIn={hostId === null ? (command) => signInTerminal(status, command) : null}
+                onSignIn={(command) => signInTerminal(status, command, hostId)}
               />
             ) : hasAccountRows ? (
               <section className="k-group" aria-label={t('agents.account')}>
@@ -2436,7 +2434,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                       )),
                     )}
                   {(isAntigravity ||
-                    (terminalSignIn && hostId === null) ||
+                    terminalSignIn ||
                     (status.canLogout && status.signIn === 'signed-in')) && (
                     <RowFrame
                       text={
@@ -2480,11 +2478,10 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                           )}
                         </SetButton>
                       ) : (
-                        terminalSignIn?.command &&
-                        hostId === null && (
+                        terminalSignIn?.command && (
                           <SetButton
                             icon={<Icon icon={ComputerTerminal01Icon} size={14} />}
-                            onClick={() => signInTerminal(status, terminalSignIn.command!)}
+                            onClick={() => signInTerminal(status, terminalSignIn.command!, hostId)}
                           >
                             {t('agents.signInAgain')}
                           </SetButton>
@@ -2927,7 +2924,7 @@ function AntigravityIsolationRows({ status }: { status: AgentStatus }) {
                 <SetButton
                   size="sm"
                   icon={<Icon icon={ComputerTerminal01Icon} size={13} />}
-                  onClick={() => signInTerminal(status, isolation.terminalCommand!)}
+                  onClick={() => signInTerminal(status, isolation.terminalCommand!, hostId)}
                 >
                   {t('agents.antigravity.openTerminalButton')}
                 </SetButton>

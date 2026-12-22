@@ -74,7 +74,8 @@ function isDraggingResizeHandle(element: Element | null): boolean {
 
 /**
  * A terminal's screen. Two show at once while the panel is split; only the focused one takes the
- * keyboard, and only when the user opened, started or picked it.
+ * keyboard, and only when the user opened, started or picked it. One for a sign-in is on its own:
+ * nothing of it goes to a session, and its command is not restarted from here.
  */
 export function TerminalView({
   terminal,
@@ -83,6 +84,7 @@ export function TerminalView({
   terminal: TerminalState
   focused?: boolean
 }) {
+  const signIn = terminal.signIn === true
   const { t } = useTranslation(['terminal', 'common'])
   const screenRef = useRef<HTMLDivElement>(null)
   const container = useRef<HTMLDivElement>(null)
@@ -330,14 +332,14 @@ export function TerminalView({
       onAppEvent((event) => {
         if (!instance) return
         if (event.kind === 'ask-selection') {
-          if (focused && !readOnly) askAboutSelection(instance)
+          if (focused && !readOnly && !signIn) askAboutSelection(instance)
         } else if (event.kind === 'find-in-terminal') {
           if (event.terminalId ? event.terminalId === terminal.id : focused) {
             openSearch(instance)
           }
         }
       }),
-    [instance, focused, readOnly, openSearch, terminal.id],
+    [instance, focused, readOnly, signIn, openSearch, terminal.id],
   )
 
   const exited = terminal.exitCode !== null
@@ -364,7 +366,7 @@ export function TerminalView({
               onClose={() => setSearchOpen(false)}
             />
           )}
-          {!readOnly && selection && instance && (
+          {!readOnly && !signIn && selection && instance && (
             <button
               type="button"
               className="kp-ask"
@@ -411,15 +413,19 @@ export function TerminalView({
                 <PaneIcon icon={Eraser01Icon} size={16} />
                 {t('view.clear')}
               </ContextMenuItem>
-              <ContextMenuSeparator />
-              <ContextMenuItem
-                disabled={!instance?.term.hasSelection()}
-                onClick={() => instance && askAboutSelection(instance)}
-              >
-                <PaneIcon icon={BubbleChatIcon} size={16} />
-                {ask.label}
-                <ContextMenuShortcut>{formatShortcut('Mod+L')}</ContextMenuShortcut>
-              </ContextMenuItem>
+              {!signIn && (
+                <>
+                  <ContextMenuSeparator />
+                  <ContextMenuItem
+                    disabled={!instance?.term.hasSelection()}
+                    onClick={() => instance && askAboutSelection(instance)}
+                  >
+                    <PaneIcon icon={BubbleChatIcon} size={16} />
+                    {ask.label}
+                    <ContextMenuShortcut>{formatShortcut('Mod+L')}</ContextMenuShortcut>
+                  </ContextMenuItem>
+                </>
+              )}
             </>
           )}
         </ContextMenuContent>
@@ -429,7 +435,7 @@ export function TerminalView({
           <span className="min-w-0 flex-1 truncate">
             {stopped ? t('view.stopped') : t('view.exited', { code: terminal.exitCode })}
           </span>
-          {!readOnly && (
+          {!readOnly && !signIn && (
             <button
               type="button"
               className="kp-btn kp-btn--sm"
