@@ -19656,7 +19656,9 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         const { configureSshAutoUpdateForTesting, node, updateFleetNode, updateWsl } =
           await setupWsl('0.1.90', unreachable)
         configureSshAutoUpdateForTesting({ busyProbe: async () => ({ ok: false }) })
-        await updateFleetNode(WSL_ID)
+        const update = updateFleetNode(WSL_ID)
+        await vi.advanceTimersByTimeAsync(2_000)
+        await update
         expect(node()).toMatchObject({
           phase: 'failed',
           error: 'work_check_failed',
@@ -19717,6 +19719,167 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         await updateFleetNode(WSL_ID)
         expect(requestMock).toHaveBeenCalledWith(WSL_ID, 'updates.download', undefined)
         expect(updateWsl).not.toHaveBeenCalled()
+      })
+    })
+
+    describe('a failed check of running work before a restart (#9257)', () => {
+      const HOST_ID = 'box'
+      const idle = { sessions: [], terminals: [] }
+      const background = { sessions: [], terminals: [{ background: true }] }
+      const coded = (code: string) => Object.assign(new Error(code), { code })
+
+      /** An SSH host updated with nobody watching, or a WSL host the user updates. */
+      async function setupHost(kind: 'ssh' | 'wsl', readWork: () => unknown) {
+        const unreachable = makeUpdateStatus({
+          current: '0.1.90',
+          phase: 'failed',
+          state: { kind: 'error', message: 'fetch failed', manual: true },
+          outcome: { kind: 'failed', code: 'check_failed', message: 'fetch failed', at: NOW },
+        })
+        const read = vi.fn(readWork)
+        installKettuBridge(
+          vi.fn(async (_hostId: string, method: string) => {
+            if (method === 'updates.runningWork') return read()
+            if (method === 'updates.check') return unreachable
+            throw new Error(`unexpected RPC ${method}`)
+          }),
+        )
+        const restart = vi.fn(async () => ({ ok: true }))
+        Object.assign((window as unknown as { kettu: { hosts: object } }).kettu.hosts, {
+          updateSsh: restart,
+          updateWsl: restart,
+        })
+        // What a host too old to know background terminals lists: nothing busy.
+        hostAtMock.mockResolvedValue([])
+        terminalsAtMock.mockResolvedValue([])
+
+        const { DEFAULT_SETTINGS } = await import('@shared/settings')
+        const { useSettingsStore } = await import('./settings')
+        const { useHostsStore } = await import('./hosts')
+        const { useUpdatesStore } = await import('./updates')
+        const fleet = await import('./fleet-updates')
+        const settings = structuredClone(DEFAULT_SETTINGS)
+        settings.remote.autoUpdateSshDaemons = true
+        useSettingsStore.setState({ settings, loaded: true })
+        useHostsStore.setState({
+          status: {
+            self: { deviceId: 'local', name: 'PC', platform: 'win32', version: '0.1.91' },
+            hosts: [
+              {
+                ...makeRemoteHost(HOST_ID, 'Box', '0.1.90'),
+                connection: { state: 'online', relay: 'self', terminal: true },
+                ...(kind === 'ssh'
+                  ? { ssh: { target: 'dev@box' } }
+                  : { wsl: { distro: 'Ubuntu', port: 4500, startup: 'on_launch' } }),
+              },
+            ],
+          } as never,
+          sshUpdates: {},
+          wslUpdates: {},
+        })
+        useUpdatesStore.setState({ status: makeUpdateStatus({ current: '0.1.91' }) })
+        fleet.useFleetUpdatesStore.setState({
+          hostInfos: { [HOST_ID]: makeHostInfo('Box', '0.1.90', kind === 'wsl') },
+          remoteStatuses: kind === 'wsl' ? { [HOST_ID]: unreachable } : {},
+        })
+        const settle = async (update: Promise<void>) => {
+          await vi.advanceTimersByTimeAsync(2_500)
+          await update
+        }
+        return {
+          ...fleet,
+          node: () => fleet.computeFleetSummary(NOW).nodes.find((n) => n.id === HOST_ID),
+          read,
+          restart,
+          settle,
+          start: () =>
+            settle(
+              kind === 'ssh'
+                ? fleet.evaluateAutoUpdateSshHosts(HOST_ID)
+                : fleet.updateFleetNode(HOST_ID),
+            ),
+        }
+      }
+
+      describe.each(['ssh', 'wsl'] as const)('on a computer reached over %s', (kind) => {
+        it('asks an older version, which does not know the request, for its lists', async () => {
+          const { read, restart, start } = await setupHost(kind, () => {
+            throw coded('unknown_method')
+          })
+          await start()
+          expect(read).toHaveBeenCalledOnce()
+          expect(hostAtMock).toHaveBeenCalledWith(HOST_ID, 'sessions.list', {})
+          expect(terminalsAtMock).toHaveBeenCalledWith(HOST_ID, 'terminals.list', {})
+          expect(restart).toHaveBeenCalledOnce()
+        })
+
+        it.each([
+          ['a timeout', () => Promise.reject(coded('timeout'))],
+          ['a dropped connection', () => Promise.reject(coded('host_offline'))],
+          ['an answer it cannot read', () => ({ sessions: 'none' })],
+          ['no answer', () => undefined],
+        ])('never restarts after %s, and says so', async (_name, readWork) => {
+          const { node, read, restart, start } = await setupHost(kind, readWork)
+          await start()
+          expect(read).toHaveBeenCalledTimes(3)
+          expect(hostAtMock).not.toHaveBeenCalled()
+          expect(restart).not.toHaveBeenCalled()
+          expect(node()).toMatchObject({
+            phase: 'failed',
+            error: 'work_check_failed',
+            canTrigger: true,
+          })
+        })
+
+        it('goes on when trying again succeeds', async () => {
+          let failures = 1
+          const { node, restart, start } = await setupHost(kind, () => {
+            if (failures-- > 0) throw coded('timeout')
+            return idle
+          })
+          await start()
+          expect(restart).toHaveBeenCalledOnce()
+          expect(node()?.error).toBeNull()
+        })
+
+        it('checks again on a retry, whatever the strategy of a batch', async () => {
+          let work: unknown = null
+          const { node, restart, retryFleetNode, settle, start, useFleetUpdatesStore } =
+            await setupHost(kind, () => work)
+          useFleetUpdatesStore.setState({ strategy: 'now' })
+          await start()
+          await settle(retryFleetNode(HOST_ID))
+          expect(node()?.error).toBe('work_check_failed')
+
+          work = background
+          await settle(retryFleetNode(HOST_ID))
+          expect(node()).toMatchObject({ phase: 'waiting_idle', backgroundTerminals: 1 })
+          await vi.advanceTimersByTimeAsync(9_000)
+          expect(restart).not.toHaveBeenCalled()
+
+          work = idle
+          await vi.advanceTimersByTimeAsync(6_000)
+          expect(restart).toHaveBeenCalledOnce()
+        })
+
+        it('shows a check that keeps failing while it waits', async () => {
+          let work: unknown = { sessions: [{}], terminals: [] }
+          const { node, restart, start } = await setupHost(kind, () => work)
+          await start()
+          expect(node()?.phase).toBe('waiting_idle')
+          work = null
+          await vi.advanceTimersByTimeAsync(9_000)
+          expect(node()).toMatchObject({ phase: 'failed', error: 'work_check_failed' })
+          expect(restart).not.toHaveBeenCalled()
+        })
+      })
+
+      it('leaves an SSH host with background work alone when nobody asked', async () => {
+        const { node, restart, start } = await setupHost('ssh', () => background)
+        await start()
+        await vi.advanceTimersByTimeAsync(9_000)
+        expect(restart).not.toHaveBeenCalled()
+        expect(node()).toMatchObject({ phase: 'available', error: null })
       })
     })
   })
