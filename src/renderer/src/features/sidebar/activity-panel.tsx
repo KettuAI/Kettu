@@ -96,6 +96,7 @@ import {
 } from './app-sidebar'
 import { CompletedSelectionBar } from './completed-pick'
 import { useFlatCollapsibleScope } from './flat-scope'
+import { useHeadingSortScope } from './heading-sort-scope'
 import { ArchiveProjectDialog } from './archive-project'
 import { archiveProjectWithCheck, type ProjectArchiveWorkState } from './archive-project-actions'
 import { BotList, GlobalBotList } from './bot-group'
@@ -819,13 +820,15 @@ export function ActivityPanel() {
     : singleHostAway
       ? []
       : [singleHostId]
+  const sortScope = useHeadingSortScope({
+    hosts: shownHostList,
+    projects: visibleProjects,
+    statusMatches,
+    pinned: showPinnedSortControl,
+  })
   const projectsHeadingMenu = () => (
     <ProjectsHeadingMenuItems
-      sort={{
-        projects: flat ? visibleProjects : singleHostProjects,
-        noProjectHosts: flat ? projectsOpenHosts : singleScratch ? [singleHostId] : [],
-        pinned: showPinnedSortControl,
-      }}
+      sort={sortScope}
       collapse={{ keys: projectsScope.allKeys, anyOpen: anyProjectOpen }}
       onNewGroup={canManageSingleGroups ? () => createGroup(singleHostId) : undefined}
       importHostId={singleHostAway ? undefined : flat ? null : singleHostId}

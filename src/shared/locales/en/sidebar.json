@@ -200,7 +200,6 @@
     "missing": "Missing",
     "newSessionIn": "New session in {{name}}",
     "noProject": "No project",
-    "noProjectTooltip": "Each runs in a scratch folder of its own",
     "newSessionNoProject": "New session with No project",
     "importSessions": "Import sessions…",
     "menu": {
@@ -408,12 +407,8 @@
       "bodyNoSessions": "It leaves the sidebar and can be opened again any time."
     },
     "repos": {
-      "headerCount_one": "{{count}} repository",
-      "headerCount_other": "{{count}} repositories",
-      "headerWithChanges": "{{repos}} repositories · {{changes}} changes",
       "moreClean_one": "+{{count}} clean repository",
-      "moreClean_other": "+{{count}} clean repositories",
-      "clickToOpenGit": "Click a repo to open in Git"
+      "moreClean_other": "+{{count}} clean repositories"
     }
   },
   "projectGroup": {
