@@ -383,6 +383,7 @@ import {
   type BackgroundTaskView,
   type ConfigOption,
   type FormValues,
+  type CompactionTrigger,
   type FromChannel,
   type FromDevice,
   type FromSession,
@@ -1010,6 +1011,7 @@ import {
   isBotWorkSearchExcluded,
   RETENTION_DAY_MS,
 } from './sessions/bot-work-retention'
+import { isUncontinuedOneOff, isWrittenMessage } from './sessions/one-off'
 import { originOf, originText, restoredOrigins, type StoredOrigin } from './threads/origins'
 import { markPageDigested } from './threads/digest'
 import { ThreadStoreError, type ThreadStore } from './threads/store'
@@ -6361,6 +6363,10 @@ export class SessionManager {
           )
           patch = { op: 'entry.add', entry: { ...patch.entry, id: repairedId } }
         }
+        if (patch.entry.kind === 'compaction' && patch.entry.trigger === undefined) {
+          const trigger = this.compactionTrigger(live)
+          if (trigger) patch = { op: 'entry.add', entry: { ...patch.entry, trigger } }
+        }
       }
       if (
         patch.op === 'session.update' &&
@@ -6442,6 +6448,20 @@ export class SessionManager {
     return shouldTouch
   }
 
+  /** What set off a compaction that begins now; undefined when the agent or an overflow did. */
+  private compactionTrigger(live: Live): CompactionTrigger | undefined {
+    if (live.replaying) return undefined
+    if (live.proactiveCompact !== null) return 'idle'
+    const { turn } = live
+    return turn &&
+      !turn.ended &&
+      turn.autoCompact === undefined &&
+      live.userTurn &&
+      isCompactCommand(turn.content)
+      ? 'user'
+      : undefined
+  }
+
   /** Applies one patch and queues it to send; false for one the thread could not take. */
   private apply(live: Live, patch: Patch): boolean {
     if (patch.op === 'entry.add') {
@@ -6477,6 +6497,15 @@ export class SessionManager {
       return false
     }
     const normalized = compactToolDiffPatch(live.thread, patch)
+    if (
+      normalized.op === 'entry.add' &&
+      !live.replaying &&
+      isUncontinuedOneOff(live.record) &&
+      isWrittenMessage(normalized.entry) &&
+      (live.record.hasMessages || this.userMessages(live) > 0)
+    ) {
+      live.record.continued = true
+    }
     try {
       live.thread = applyPatchInPlace(live.thread, normalized)
     } catch (error) {
@@ -12826,6 +12855,7 @@ export class SessionManager {
       'startedBy',
       'remoteStartedBy',
       'turnOrigin',
+      'continued',
       'queue',
       'rewound',
       'noRewind',
@@ -12949,6 +12979,7 @@ export class SessionManager {
       'startedBy',
       'remoteStartedBy',
       'turnOrigin',
+      'continued',
       'queue',
       'rewound',
       'noRewind',
@@ -36912,6 +36943,7 @@ export class SessionManager {
       'startedBy',
       'remoteStartedBy',
       'turnOrigin',
+      'continued',
       'queue',
       'rewound',
       'noRewind',
@@ -37043,6 +37075,7 @@ export class SessionManager {
         'startedBy',
         'remoteStartedBy',
         'turnOrigin',
+        'continued',
         'queue',
         'rewound',
         'noRewind',
@@ -38306,6 +38339,7 @@ export class SessionManager {
       this.isArchived(live.record) ||
       harnessOf(live.record.agentId) !== 'antigravity' ||
       live.record.origin === 'subagent' ||
+      isUncontinuedOneOff(live.record) ||
       live.record.rewound !== undefined ||
       live.replaying ||
       live.proactiveCompact !== null ||

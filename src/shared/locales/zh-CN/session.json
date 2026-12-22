@@ -976,6 +976,8 @@
   "compaction": {
     "inProgress": "正在压缩上下文…",
     "completed": "上下文已压缩",
+    "completedIdle": "空闲时已自动压缩上下文",
+    "completedByUser": "已按你的要求压缩上下文",
     "failed": "无法压缩上下文",
     "cancelled": "已取消压缩",
     "summary": "摘要"
