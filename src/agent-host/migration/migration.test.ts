@@ -1,15 +1,21 @@
 import { createHash } from 'node:crypto'
-import { mkdir, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import JSZip from 'jszip'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Project, SessionSummary } from '@shared/agent-host'
-import type { BotDraft, BotView } from '@shared/bots'
+import type { AgentId } from '@shared/agents'
+import type { BotDraft, BotMoveFile, BotView } from '@shared/bots'
 import type { MemoryDraft, MemoryScope } from '@shared/memory'
-import type { MigrationPlanV1, MigrationProgressEvent } from '@shared/migration-contract'
+import type {
+  MigratedSession,
+  MigrationPlanV1,
+  MigrationProgressEvent,
+} from '@shared/migration-contract'
 import type { ProjectScript } from '@shared/project-scripts'
 import type { RoutineDraft, RoutineView } from '@shared/routines'
 import type { SessionImportParams } from '@shared/session-import'
+import { HostError } from '../errors'
 import { tempFolder } from '../testing/temp'
 import { detectExternalWorkbenches } from './detect'
 import { MigratorCancelledError, MigratorIntegrityError, MigratorRunner } from './migrator-runner'
@@ -17,9 +23,11 @@ import { extractBotWorkspaceFilesFromTarget, inspectOfflineMigrationTarget } fro
 import {
   isMigrationCredentialPath,
   sanitizeMigrationPlanSecrets,
+  scanMigrationFileForSecrets,
   scanMigrationTextForSecrets,
 } from './secret-scan'
-import { MigrationService } from './service'
+import { MigrationService, OFFLINE_HANDLE_TTL_MS, type MigrationServiceDeps } from './service'
+import { BOT_ZIP_LIMITS, openZip } from './zip-reader'
 
 const cleanups: (() => Promise<void>)[] = []
 
@@ -724,8 +732,10 @@ describe('external migration engine (#3451)', () => {
       },
     })
 
+    const preview = await service.inspectOffline({ scanId: 'zip-1', targetPath: zipPath })
     const receipt = await service.apply({
-      plan: inspected.plan,
+      plan: preview.plan,
+      offlineHandle: preview.offlineHandle,
       options: {
         importProjects: false,
         importSessions: false,
@@ -756,5 +766,470 @@ describe('external migration engine (#3451)', () => {
     expect(writtenWorkspace).toEqual([{ botId: 'new-bot-rh2', paths: ['templates/notes.md'] }])
     expect(createdRoutines[0]?.enabled).toBe(false)
     expect(receipt.skippedItems.some((s) => s.path === 'secret.md')).toBe(true)
+  })
+})
+
+const PLATFORM = process.platform as 'darwin' | 'linux' | 'win32'
+
+const BOTS_ONLY = {
+  importProjects: false,
+  importSessions: false,
+  importBots: true,
+  importRepoInitScripts: false,
+}
+
+const SESSIONS_ONLY = { ...BOTS_ONLY, importSessions: true, importBots: false }
+
+function testService(home: string, overrides: Partial<MigrationServiceDeps> = {}) {
+  const bots: BotDraft[] = []
+  const written: BotMoveFile[] = []
+  const deps: MigrationServiceDeps = {
+    platform: PLATFORM,
+    homeDir: home,
+    env: () => ({}),
+    runner: { clearCache: async () => true } as unknown as MigratorRunner,
+    listProjects: () => [],
+    addProject: async (p) => ({ name: path.basename(p), path: p }) as Project,
+    updateProjectScripts: async (p) => ({ name: path.basename(p), path: p }) as Project,
+    listAgents: () => [
+      { id: 'claude-code', harnessId: 'claude-code', disabled: false, configDir: null },
+    ],
+    defaultAgentId: () => 'claude-code',
+    findImportedSession: () => null,
+    importSession: async () => ({}) as SessionSummary,
+    listBots: async () => [],
+    createBot: async (draft) => {
+      bots.push(draft)
+      return { id: `bot-${bots.length}`, name: draft.name, handle: draft.handle ?? '' } as BotView
+    },
+    writeBotWorkspaceFiles: async (_botId, files) => {
+      written.push(...files)
+    },
+    saveBotMemory: async () => ({}),
+    createRoutine: async () => ({ id: 'r1' }) as RoutineView,
+    ...overrides,
+  }
+  return { service: new MigrationService(deps), bots, written }
+}
+
+async function botFolder(root: string, name: string, files: Record<string, string>) {
+  const folder = path.join(root, name)
+  await mkdir(path.join(folder, 'space'), { recursive: true })
+  await writeFile(path.join(folder, 'ROLE.md'), `# ${name}\n`)
+  for (const [file, content] of Object.entries(files)) {
+    await writeFile(path.join(folder, 'space', file), content)
+  }
+  return folder
+}
+
+describe('offline Bot packages (#8691)', () => {
+  it('restores files only from the package the host inspected, whatever path the plan names', async () => {
+    const dir = await makeTempDir()
+    const chosen = await botFolder(dir, 'chosen', { 'guide.md': 'chosen' })
+    const other = await botFolder(dir, 'other', { 'private.md': 'other' })
+    const { service, bots, written } = testService(dir)
+    const preview = await service.inspectOffline({ scanId: 's1', targetPath: chosen })
+    const forged: MigrationPlanV1 = {
+      ...preview.plan,
+      bots: preview.plan.bots.map((bot) => ({ ...bot, sourcePath: other })),
+    }
+
+    await expect(service.apply({ plan: forged, options: BOTS_ONLY })).rejects.toMatchObject({
+      code: 'not_found',
+    })
+    await expect(
+      service.apply({ plan: forged, offlineHandle: 'made-up', options: BOTS_ONLY }),
+    ).rejects.toMatchObject({ code: 'not_found' })
+    expect(bots).toHaveLength(0)
+
+    await service.apply({
+      plan: forged,
+      offlineHandle: preview.offlineHandle,
+      options: BOTS_ONLY,
+    })
+    expect(written.map((file) => file.path)).toEqual(['guide.md'])
+  })
+
+  it('refuses a used, expired or restarted handle before creating anything', async () => {
+    const dir = await makeTempDir()
+    const folder = await botFolder(dir, 'helper', { 'guide.md': 'hello' })
+    let now = 1_000
+    const { service, bots } = testService(dir, { now: () => now })
+    const inspect = () => service.inspectOffline({ scanId: 's1', targetPath: folder })
+    const gone = {
+      code: 'not_found',
+      message: expect.stringContaining('Choose the file or folder'),
+    }
+
+    const used = await inspect()
+    const usedParams = {
+      plan: used.plan,
+      offlineHandle: used.offlineHandle,
+      options: BOTS_ONLY,
+    }
+    const both = await Promise.allSettled([service.apply(usedParams), service.apply(usedParams)])
+    expect(both.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected'])
+    await expect(service.apply(usedParams)).rejects.toMatchObject(gone)
+    expect(bots).toHaveLength(1)
+
+    const stale = await inspect()
+    now += OFFLINE_HANDLE_TTL_MS
+    const staleParams = {
+      plan: stale.plan,
+      offlineHandle: stale.offlineHandle,
+      options: BOTS_ONLY,
+    }
+    await expect(service.apply(staleParams)).rejects.toMatchObject(gone)
+
+    const beforeRestart = await inspect()
+    const restarted = testService(dir)
+    await expect(
+      restarted.service.apply({
+        plan: beforeRestart.plan,
+        offlineHandle: beforeRestart.offlineHandle,
+        options: BOTS_ONLY,
+      }),
+    ).rejects.toMatchObject(gone)
+    expect(restarted.bots).toHaveLength(0)
+  })
+
+  it('makes no Bot from a package that is gone, and lets the same choice be retried', async () => {
+    const dir = await makeTempDir()
+    const folder = await botFolder(dir, 'helper', { 'guide.md': 'hello' })
+    const { service, bots, written } = testService(dir)
+    const preview = await service.inspectOffline({ scanId: 's1', targetPath: folder })
+    const params = {
+      plan: preview.plan,
+      offlineHandle: preview.offlineHandle,
+      options: BOTS_ONLY,
+    }
+    await rm(folder, { recursive: true })
+    const failed = await service.apply(params)
+    expect(failed.errors[0]).toContain('Choose the file or folder again')
+    expect(bots).toHaveLength(0)
+
+    await botFolder(dir, 'helper', { 'guide.md': 'hello' })
+    expect((await service.apply(params)).botsCreated).toBe(1)
+    expect(written).toHaveLength(1)
+  })
+
+  it('does not take the workspace files a manifest claims for its Bots', async () => {
+    const dir = await makeTempDir()
+    const other = await botFolder(dir, 'other', { 'private.md': 'other' })
+    const { service, written } = testService(dir)
+    const { plan } = await service.inspectOffline({ scanId: 's1', targetPath: other })
+    const bundle = path.join(dir, 'bundle')
+    await mkdir(bundle)
+    await writeFile(path.join(bundle, 'kettu-migration.json'), JSON.stringify(plan))
+
+    const preview = await service.inspectOffline({ scanId: 's2', targetPath: bundle })
+    expect(preview.offlineHandle).toBeUndefined()
+    expect(preview.plan.bots[0]?.workspaceFileCount).toBe(0)
+    const receipt = await service.apply({ plan: preview.plan, options: BOTS_ONLY })
+    expect(receipt.botsCreated).toBe(1)
+    expect(receipt.warnings.map((w) => w.code)).toContain('bot_workspace_unavailable')
+    expect(written).toHaveLength(0)
+  })
+
+  it('scans every workspace file that is not clearly binary', async () => {
+    const dir = await makeTempDir()
+    const secret = `value ${FAKE_GITHUB_TOKEN}\n`
+    const folder = await botFolder(dir, 'helper', {
+      'deploy.sh': secret,
+      'main.py': secret,
+      Dockerfile: secret,
+      'clean.ts': 'export const answer = 42\n',
+    })
+    const zip = new JSZip()
+    zip.file('ROLE.md', '# Helper')
+    for (const name of ['deploy.sh', 'Dockerfile']) zip.file(`space/${name}`, secret)
+    zip.file('space/clean.ts', 'export {}\n')
+    const zipPath = path.join(dir, 'helper.zip')
+    await writeFile(zipPath, await zip.generateAsync({ type: 'nodebuffer' }))
+
+    for (const target of [folder, zipPath]) {
+      const extracted = await extractBotWorkspaceFilesFromTarget(target, 'Helper')
+      expect(extracted.files.map((file) => file.path)).toEqual(['clean.ts'])
+      expect(extracted.skipped.map((s) => s.path)).toContain('Dockerfile')
+    }
+
+    const utf16 = Buffer.from(`\ufeff${secret}`, 'utf16le')
+    expect(scanMigrationFileForSecrets(utf16)).not.toBeNull()
+    expect(scanMigrationFileForSecrets(Buffer.from(utf16).swap16())).not.toBeNull()
+    expect(scanMigrationFileForSecrets(Buffer.from(`\0PNG${secret}`))).toBeNull()
+  })
+
+  it('scans the largest file allowed without stalling on hostile text', () => {
+    const text = 'eyJabcdefgh-'.repeat(BOT_ZIP_LIMITS.entryBytes / 12)
+    expect(scanMigrationFileForSecrets(Buffer.from(text))).toBeNull()
+  })
+})
+
+describe('offline Bot archive limits (#8699)', () => {
+  const KB = 1024
+
+  async function writeZip(dir: string, files: Record<string, string | Buffer>): Promise<string> {
+    const zip = new JSZip()
+    for (const [name, content] of Object.entries(files)) zip.file(name, content)
+    const zipPath = path.join(dir, 'bot.zip')
+    await writeFile(
+      zipPath,
+      await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }),
+    )
+    return zipPath
+  }
+
+  it('stops inflating at the limit, whatever size the archive declares', async () => {
+    const dir = await makeTempDir()
+    const zipPath = await writeZip(dir, { 'ROLE.md': Buffer.alloc(1024 * KB) })
+    const raw = await readFile(zipPath)
+    const central = raw.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]))
+    raw.writeUInt32LE(1, central + 24)
+    await writeFile(zipPath, raw)
+    expect(raw.length).toBeLessThan(4 * KB)
+
+    const reader = await openZip(zipPath, { ...BOT_ZIP_LIMITS, entryBytes: 100 * KB })
+    await expect(reader.read(reader.entries[0]!)).rejects.toMatchObject({ limit: 'entry' })
+    expect(reader.inflatedBytes()).toBeLessThan(200 * KB)
+  })
+
+  it('adds up the bytes of every entry, those given up on included', async () => {
+    const dir = await makeTempDir()
+    const zipPath = await writeZip(dir, {
+      a: Buffer.alloc(300 * KB),
+      b: Buffer.alloc(80 * KB),
+      c: Buffer.alloc(80 * KB),
+    })
+    const reader = await openZip(zipPath, {
+      ...BOT_ZIP_LIMITS,
+      entryBytes: 100 * KB,
+      totalBytes: 250 * KB,
+    })
+    const [a, b, c] = reader.entries
+    await expect(reader.read(a!)).rejects.toMatchObject({ limit: 'entry' })
+    expect((await reader.read(b!)).length).toBe(80 * KB)
+    await expect(reader.read(c!)).rejects.toMatchObject({ limit: 'total' })
+  })
+
+  it('holds inspecting and extracting to the same entry count', async () => {
+    const dir = await makeTempDir()
+    const files: Record<string, string> = { 'ROLE.md': '# Bot' }
+    for (let i = 0; i < BOT_ZIP_LIMITS.entries; i++) files[`space/${i}.md`] = ''
+    const zipPath = await writeZip(dir, files)
+    await expect(inspectOfflineMigrationTarget(zipPath)).rejects.toMatchObject({ limit: 'entries' })
+    await expect(extractBotWorkspaceFilesFromTarget(zipPath, 'Bot')).rejects.toMatchObject({
+      limit: 'entries',
+    })
+    await expect(openZip(zipPath, { ...BOT_ZIP_LIMITS, records: 10 })).rejects.toMatchObject({
+      limit: 'entries',
+    })
+  })
+})
+
+describe('migrated session accounts (#8739)', () => {
+  function sessionPlan(cwd: string, sessions: Partial<MigratedSession>[]): MigrationPlanV1 {
+    return {
+      schemaVersion: 1,
+      migratorVersion: '0.1.0',
+      generatedAt: '2026-12-21T00:00:00.000Z',
+      sources: [],
+      projects: [],
+      sessions: sessions.map((session, i) => ({
+        dedupeKey: `key-${i}`,
+        source: 'orca',
+        harnessId: 'claude-code',
+        canonicalConfigDir: null,
+        nativeSessionId: `native-${i}`,
+        title: `Session ${i}`,
+        cwd,
+        projectRoot: cwd,
+        externalWorktree: false,
+        tier: 'A',
+        ...session,
+      })),
+      bots: [],
+      repoInitScripts: [],
+      skipped: [],
+      warnings: [],
+    }
+  }
+
+  it('resumes sessions only under the agent that uses their folder', async () => {
+    const dir = await realpath(await makeTempDir())
+    const folder = (name: string) => path.join(dir, name)
+    for (const name of ['.claude', '.claude-work', '.claude-lost']) await mkdir(folder(name))
+    const imported: SessionImportParams[] = []
+    const reads: unknown[] = []
+    const { service } = testService(dir, {
+      listAgents: () => [
+        {
+          id: 'claude-code~work' as AgentId,
+          harnessId: 'claude-code',
+          disabled: false,
+          configDir: folder('.claude-work'),
+        },
+        { id: 'claude-code', harnessId: 'claude-code', disabled: false, configDir: null },
+      ],
+      importSession: async (params) => {
+        imported.push(params)
+        return {} as SessionSummary
+      },
+      readSessionTurns: async (source) => {
+        reads.push(source)
+        return source.nativeSessionId === 'native-3'
+          ? [
+              { role: 'user', text: 'Hello' },
+              { role: 'assistant', text: `Leaked ${FAKE_GITHUB_TOKEN}` },
+            ]
+          : []
+      },
+    })
+    const plan = sessionPlan(dir, [
+      { canonicalConfigDir: null },
+      { canonicalConfigDir: folder('.claude') },
+      { canonicalConfigDir: folder('.claude-work') },
+      { canonicalConfigDir: folder('.claude-lost') },
+      { canonicalConfigDir: folder('.claude-lost') },
+    ])
+
+    const summary = await service.buildSummary(plan)
+    expect(summary).toMatchObject({ sessionsNativeCount: 3, sessionsReplicaCount: 2 })
+
+    const receipt = await service.apply({ plan, options: SESSIONS_ONLY })
+    expect(imported.map((p) => [p.acpSessionId, p.agentId, p.tier])).toEqual([
+      ['native-0', 'claude-code', 'native'],
+      ['native-1', 'claude-code', 'native'],
+      ['native-2', 'claude-code~work', 'native'],
+      ['native-3', 'claude-code~work', 'replica'],
+    ])
+    expect(imported[3]).toMatchObject({
+      configDir: folder('.claude-lost'),
+      replica: { title: 'Session 3', turns: [{ role: 'user', text: 'Hello' }] },
+    })
+    expect(reads).toHaveLength(2)
+    expect(receipt.sessionsFailed).toBe(1)
+    expect(receipt.errors[0]).toContain(folder('.claude-lost'))
+  })
+
+  it('looks up earlier imports by the folder and the agent that owns it', async () => {
+    const dir = await realpath(await makeTempDir())
+    const folder = (name: string) => path.join(dir, name)
+    const lookups: unknown[] = []
+    const { service } = testService(dir, {
+      listAgents: () => [
+        { id: 'claude-code', harnessId: 'claude-code', disabled: false, configDir: null },
+        {
+          id: 'claude-code~off' as AgentId,
+          harnessId: 'claude-code',
+          disabled: true,
+          configDir: folder('.claude-off'),
+        },
+      ],
+      findImportedSession: ({ agentId, canonicalConfigDir }) => {
+        lookups.push([agentId, canonicalConfigDir])
+        return null
+      },
+    })
+    await service.buildSummary(
+      sessionPlan(dir, [
+        {},
+        { canonicalConfigDir: folder('.claude') },
+        { canonicalConfigDir: folder('.claude-off') },
+        { canonicalConfigDir: folder('.claude-lost') },
+      ]),
+    )
+    expect(lookups).toEqual([
+      ['claude-code', folder('.claude')],
+      ['claude-code', folder('.claude')],
+      ['claude-code~off', folder('.claude-off')],
+      [null, folder('.claude-lost')],
+    ])
+  })
+
+  it('reports a folder the host refuses to read and imports the other sessions', async () => {
+    const dir = await realpath(await makeTempDir())
+    const imported: SessionImportParams[] = []
+    const refused = path.join(dir, 'elsewhere')
+    const { service } = testService(dir, {
+      importSession: async (params) => {
+        imported.push(params)
+        return {} as SessionSummary
+      },
+      readSessionTurns: async () => {
+        throw new HostError('restricted', 'Not a configuration directory')
+      },
+    })
+    const receipt = await service.apply({
+      plan: sessionPlan(dir, [{ canonicalConfigDir: refused }, {}]),
+      options: SESSIONS_ONLY,
+    })
+    expect(receipt).toMatchObject({ sessionsFailed: 1, sessionsImported: 1 })
+    expect(receipt.errors).toEqual([expect.stringContaining(refused)])
+    expect(imported.map((p) => p.acpSessionId)).toEqual(['native-1'])
+  })
+
+  it('does not take a moved default agent for the default folder', async () => {
+    const dir = await realpath(await makeTempDir())
+    const imported: SessionImportParams[] = []
+    const { service } = testService(dir, {
+      listAgents: () => [
+        {
+          id: 'claude-code',
+          harnessId: 'claude-code',
+          disabled: false,
+          configDir: path.join(dir, 'elsewhere'),
+        },
+      ],
+      importSession: async (params) => {
+        imported.push(params)
+        return {} as SessionSummary
+      },
+      readSessionTurns: async () => [{ role: 'user', text: 'Hello' }],
+    })
+    await service.apply({ plan: sessionPlan(dir, [{}]), options: SESSIONS_ONLY })
+    expect(imported[0]).toMatchObject({ tier: 'replica', configDir: path.join(dir, '.claude') })
+  })
+
+  it('finds sessions of an unknown harness again after the default agent changed', async () => {
+    const dir = await realpath(await makeTempDir())
+    const imported: SessionImportParams[] = []
+    let defaultAgent: AgentId = 'claude-code'
+    const { service } = testService(dir, {
+      listAgents: () => [
+        { id: 'claude-code', harnessId: 'claude-code', disabled: false, configDir: null },
+        { id: 'codex', harnessId: 'codex', disabled: false, configDir: null },
+      ],
+      defaultAgentId: () => defaultAgent,
+      // As the session store matches replicas: by the harness, folder and ID kept with the session.
+      findImportedSession: (lookup) =>
+        imported.some(
+          (p) =>
+            p.sourceHarnessId === lookup.harnessId &&
+            p.acpSessionId === lookup.nativeSessionId &&
+            p.configDir === lookup.canonicalConfigDir,
+        )
+          ? { sessionId: 's', projectPath: dir }
+          : null,
+      importSession: async (params) => {
+        imported.push(params)
+        return {} as SessionSummary
+      },
+    })
+    const plan = sessionPlan(dir, [
+      {
+        harnessId: 'some-new-tool',
+        dedupeKey: 'some-new-tool::default::abc',
+        nativeSessionId: 'abc',
+        transcript: [{ role: 'user', text: 'Hi' }],
+      },
+    ])
+
+    expect((await service.apply({ plan, options: SESSIONS_ONLY })).sessionsImported).toBe(1)
+    expect(imported[0]?.acpSessionId).toBe('some-new-tool::default::abc')
+    defaultAgent = 'codex'
+    expect((await service.buildSummary(plan)).sessionsAlreadyImported).toBe(1)
+    const second = await service.apply({ plan, options: SESSIONS_ONLY })
+    expect(second).toMatchObject({ sessionsImported: 0, sessionsSkipped: 1 })
+    expect(imported).toHaveLength(1)
   })
 })

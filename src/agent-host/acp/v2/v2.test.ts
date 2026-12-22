@@ -1277,6 +1277,56 @@ describe('ACP v2 connection end-to-end', () => {
     conn.close()
   })
 
+  it('keeps agy tool content when the last update has only raw output (#8460)', async () => {
+    const updates = [
+      { toolCallId: 'c1', title: 'Run mcp_figma_shot', status: 'in_progress' },
+      { toolCallId: 'c1', status: 'completed', rawOutput: 'plain' },
+      { toolCallId: 'c2', title: 'Run mcp_figma_shot', status: 'in_progress' },
+      { toolCallId: 'c2', status: 'completed', content: null, rawOutput: 'plain' },
+    ]
+    const app = v2Agent({ name: 'agy-v2-content' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'Antigravity ACP Server', version: '1.6.0' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 's' }))
+      .onRequest(v2Methods.agent.session.close, () => ({}))
+      .onRequest(v2Methods.agent.session.prompt, (ctx) => {
+        void (async () => {
+          const send = (update: unknown) =>
+            ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: 's',
+              update: update as never,
+            })
+          await send({ sessionUpdate: 'state_update', state: 'running' })
+          for (const update of updates) {
+            await send({ sessionUpdate: 'tool_call_update', ...update })
+            if (update.status !== 'in_progress') continue
+            await send({
+              sessionUpdate: 'tool_call_content_chunk',
+              toolCallId: update.toolCallId,
+              content: { type: 'content', content: { type: 'text', text: 'rich' } },
+            })
+          }
+          await send({ sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' })
+        })()
+        return { messageId: 'u1' }
+      })
+    const { hooks } = makeHooks({ agentId: 'antigravity', agyCleaner: async () => {} })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    await conn.initialize('1.0.0')
+    const { sessionId } = await conn.newSession('/repo')
+    const state = makeTarget()
+    conn.register(sessionId, state.target)
+    await conn.prompt(sessionId, [{ type: 'text', text: 'go' }])
+    expect(state.entries().filter((entry) => entry.kind === 'tool')).toMatchObject([
+      { status: 'completed', content: [{ type: 'markdown', markdown: 'rich' }] },
+      { status: 'completed', content: [{ type: 'markdown', markdown: 'plain' }] },
+    ])
+    conn.close()
+  })
+
   it('guards Antigravity v2 newSession, setConfigOption, and prompt against empty or placeholder models (#4960)', async () => {
     const setCalls: Array<{ sessionId: string; configId: string; value: unknown }> = []
     const promptCalls: string[] = []

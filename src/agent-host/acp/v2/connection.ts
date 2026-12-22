@@ -86,6 +86,7 @@ import {
   addTokenTotals,
   findMessageEntryId,
   findToolEntryId,
+  hasToolContent,
   isStopReason,
   mergeConfig,
   type MapperOutput,
@@ -1285,6 +1286,9 @@ export class AcpV2Connection implements AgentConnection {
       const shaped = fromAgy(
         unwrapAgyMcpTool(effectiveUpdate as unknown as V1ToolCallUpdate, context.scope),
         this.agyMcpServersFor(sessionId),
+        // A null content clears the call's, so only an omitted one keeps it.
+        effectiveUpdate.content === undefined &&
+          hasToolContent(context, effectiveUpdate.toolCallId),
       ) as unknown as typeof effectiveUpdate
       if (typeof shaped.title === 'string' && shaped.title !== '') {
         run.toolTitles.set(shaped.toolCallId, shaped.title)

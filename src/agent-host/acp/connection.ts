@@ -109,6 +109,7 @@ import {
   addTokenTotals,
   findMessageEntryId,
   findToolEntryId,
+  hasToolContent,
   isEntryOccupied,
   isStopReason,
   mergeConfig,
@@ -2277,7 +2278,11 @@ export class AcpConnection implements AgentConnection {
       if (plan !== null) return mapSessionUpdate({ sessionUpdate: 'plan', ...plan }, ctx)
     }
     const shaped = this.agy
-      ? fromAgy(unwrapAgyMcpTool(update, ctx.scope), this.agyKnownMcpServers(sessionId))
+      ? fromAgy(
+          unwrapAgyMcpTool(update, ctx.scope),
+          this.agyKnownMcpServers(sessionId),
+          update.content == null && hasToolContent(ctx, update.toolCallId),
+        )
       : this.codebuddy
         ? fromCodebuddy(update, ctx)
         : this.naming === 'code'

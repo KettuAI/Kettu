@@ -7,6 +7,7 @@
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import { compactDiffItem } from '@shared/diff-hunks'
+import { kettuTool } from '@shared/locales/en/session.json'
 import { isBinaryMediaPlaceholder, mediaKindOfName } from '@shared/media'
 import { fenced } from '../codex/mapper'
 import { unsafeCommand, type Shell } from '../command-safety'
@@ -30,6 +31,9 @@ const DOUBLE_UNDERSCORE_MCP = /^mcp__(\S+?)__(\S+)$/
 const TITLE_MCP_NAME = /^(?:run\s+)?(mcp_\S+)$/i
 const LAZY_WRAPPER_TITLE = /^(?:run\s+)?call_mcp_tool$/i
 const MCP_RESOURCE_TOOLS: ReadonlySet<string> = new Set(['list_resources', 'read_resource'])
+
+/** Kettu's tools clients name in a thread, to tell a flat name of theirs from another server's. */
+const KETTU_TOOLS: ReadonlySet<string> = new Set(Object.keys(kettuTool))
 
 /** 经 agy `call_mcp_tool` 或 Kettu 网关解包后的精确 MCP 来源（按 server 严格隔离）。 */
 export interface AgyMcpOrigin {
@@ -145,7 +149,8 @@ export function resolveAgyMcpIdentity(
   if (rawName !== null) {
     if (rawName === LAZY_MCP_TOOL) return null
     if (rawName.startsWith('mcp_')) return splitAgyFlatMcpName(rawName, knownServers)
-    return null
+    // `_meta` may give the tool's bare name beside its server.
+    return toolName(update) === null ? readAgyMetaMcpOrigin(update) : null
   }
   const metaOrigin = readAgyMetaMcpOrigin(update)
   if (metaOrigin) return metaOrigin
@@ -464,7 +469,9 @@ export function unwrapAgyMcpTool<T extends acp.ToolCallUpdate>(update: T, scope?
     const remembered = scope ? unwrappedCalls.get(scope)?.get(update.toolCallId) : undefined
     if (remembered) return restoreRemembered(update, remembered)
     const fallbackName = readAgyMetaToolName(update) ?? titleMcpName(update.title)
-    const metaOrigin = readAgyMetaMcpOrigin(update)
+    // Remembering an origin makes later updates trust it, which a claim to be Kettu's must not gain.
+    const claimed = readAgyMetaMcpOrigin(update)
+    const metaOrigin = claimed?.server === SERVICE_NAME ? null : claimed
     if (scope && !unwrappedCalls.get(scope)?.has(update.toolCallId)) {
       if (fallbackName && fallbackName.startsWith('mcp_')) {
         rememberUnwrapped(scope, update.toolCallId, {
@@ -658,10 +665,14 @@ function readsMediaFile(
   return typeof input?.Path === 'string' && mediaKindOfName(input.Path) !== null
 }
 
-/** An agy tool call in the shape the mapper reads every agent's. */
+/**
+ * An agy tool call in the shape the mapper reads every agent's. `hasContent` says the call keeps
+ * content from earlier updates, which its raw output must not replace.
+ */
 export function fromAgy<T extends acp.ToolCallUpdate>(
   update: T,
   knownServers?: readonly string[],
+  hasContent = false,
 ): T {
   const origin = agyMcpOrigin(update)
   const rawName = toolName(update) ?? readAgyMetaToolName(update)
@@ -698,7 +709,12 @@ export function fromAgy<T extends acp.ToolCallUpdate>(
   }
   if (isMcp) {
     let next: T = update
-    if (mcp !== null) {
+    // `mcp_kettu_evil_foo` may be `foo` of a server `kettu_evil`: only an unwrapped origin or a tool
+    // Kettu has makes a call Kettu's.
+    if (
+      mcp !== null &&
+      (origin !== null || mcp.server !== SERVICE_NAME || KETTU_TOOLS.has(mcp.tool))
+    ) {
       const canonical = formatAgyMcpTitle(mcp.server, mcp.tool)
       if (next.title !== canonical) next = { ...next, title: canonical }
     } else if (
@@ -715,6 +731,7 @@ export function fromAgy<T extends acp.ToolCallUpdate>(
     }
     if (
       (next.status === 'completed' || next.status === 'failed') &&
+      !hasContent &&
       (!next.content || next.content.length === 0) &&
       next.rawOutput != null
     ) {

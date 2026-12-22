@@ -55,6 +55,25 @@ export function scanMigrationTextForSecrets(text: string): string | null {
   return null
 }
 
+const BINARY_SAMPLE_BYTES = 8 * 1024
+
+/**
+ * Scans a file's bytes, whatever its name: anything not clearly binary is read as text. The caller
+ * bounds the size. A NUL byte marks a file as binary, except in UTF-16 text, which starts with a
+ * byte order mark.
+ */
+export function scanMigrationFileForSecrets(data: Buffer): string | null {
+  if (data.length >= 2 && data[0] === 0xff && data[1] === 0xfe) {
+    return scanMigrationTextForSecrets(data.toString('utf16le'))
+  }
+  if (data.length >= 2 && data[0] === 0xfe && data[1] === 0xff) {
+    const even = Buffer.from(data.subarray(0, data.length - (data.length % 2)))
+    return scanMigrationTextForSecrets(even.swap16().toString('utf16le'))
+  }
+  if (data.subarray(0, BINARY_SAMPLE_BYTES).includes(0)) return null
+  return scanMigrationTextForSecrets(data.toString('utf8'))
+}
+
 /**
  * Returns true if `filePath` refers to an isolated auth directory, credential file, or key file
  * that must never be read or migrated.

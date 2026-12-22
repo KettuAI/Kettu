@@ -29987,4 +29987,109 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(view.useViewStore.getState().sidePane.s).toBe('terminal')
     })
   })
+
+  describe('project group and move races across hosts (#8768, #8769, #8770)', () => {
+    const REMOTE = '0123456789abcdef0123456789abcdef'
+    const remotePath = (name: string): string => `kettu-host:${REMOTE}:/${name}`
+    const makeProject = (path: string, groupId?: string): Project => ({
+      path,
+      name: path,
+      missing: false,
+      lastOpenedAt: 1,
+      pinnedAt: null,
+      archivedAt: null,
+      ...(groupId === undefined ? {} : { groupId }),
+    })
+    const group = (id: string, order: number, name = id) => ({ id, name, order })
+
+    it('restores only the group a failed delete took away', async () => {
+      const { useProjectsStore } = await import('./projects')
+      useProjectsStore.setState({
+        projects: [makeProject('/a', 'a'), makeProject('/b'), makeProject(remotePath('c'))],
+        projectGroups: { '': [group('a', 0), group('b', 1)], [REMOTE]: [] },
+      })
+      const reply = deferred<void>()
+      hostAtMock.mockReturnValueOnce(reply.promise)
+      const deleting = useProjectsStore.getState().deleteGroup(null, 'a')
+      expect(useProjectsStore.getState().projects[0]?.groupId).toBeUndefined()
+
+      const store = useProjectsStore.getState()
+      store.setAll([makeProject(remotePath('c')), makeProject(remotePath('d'))], REMOTE)
+      store.setProjectGroups(REMOTE, [group('r', 0)])
+      reply.reject(new Error('offline'))
+      await expect(deleting).rejects.toThrow('offline')
+
+      const state = useProjectsStore.getState()
+      expect(state.projects.map((p) => [p.path, p.groupId])).toEqual([
+        ['/a', 'a'],
+        ['/b', undefined],
+        [remotePath('c'), undefined],
+        [remotePath('d'), undefined],
+      ])
+      expect(state.projectGroups).toEqual({
+        '': [group('a', 0), group('b', 1)],
+        [REMOTE]: [group('r', 0)],
+      })
+    })
+
+    it('keeps groups that changed while a reorder was being saved', async () => {
+      const { useProjectsStore } = await import('./projects')
+      useProjectsStore.setState({ projectGroups: { '': [group('a', 0), group('b', 1)] } })
+      const reply = deferred<unknown>()
+      hostAtMock.mockReturnValueOnce(reply.promise)
+      const reordering = useProjectsStore.getState().reorderGroups(null, ['b', 'a'])
+
+      const current = [group('b', 0, 'renamed'), group('a', 1), group('c', 2)]
+      useProjectsStore.getState().setProjectGroups(null, current)
+      reply.resolve([group('b', 0), group('a', 1)])
+      await reordering
+
+      expect(useProjectsStore.getState().projectGroups['']).toEqual(current)
+    })
+
+    it('rereads a host after its failed move even when another host changed', async () => {
+      const { useProjectsStore } = await import('./projects')
+      useProjectsStore.setState({
+        projects: [makeProject('/a'), makeProject('/b'), makeProject(remotePath('c'))],
+      })
+      const reply = deferred<void>()
+      hostMock.mockReturnValueOnce(reply.promise)
+      hostAtMock.mockResolvedValueOnce([makeProject('/a'), makeProject('/b')])
+      const moving = useProjectsStore.getState().move('/b', '/a')
+
+      useProjectsStore
+        .getState()
+        .setAll([makeProject(remotePath('c')), makeProject(remotePath('d'))], REMOTE)
+      reply.reject(new Error('offline'))
+      await expect(moving).rejects.toThrow('offline')
+      await flushMicrotasks()
+
+      expect(hostAtMock).toHaveBeenCalledWith(null, 'projects.list', undefined)
+      expect(useProjectsStore.getState().projects.map((p) => p.path)).toEqual([
+        '/a',
+        '/b',
+        remotePath('c'),
+        remotePath('d'),
+      ])
+    })
+
+    it('leaves a later move on the same host alone when an earlier one fails', async () => {
+      const { useProjectsStore } = await import('./projects')
+      useProjectsStore.setState({
+        projects: [makeProject('/a'), makeProject('/b'), makeProject('/c')],
+      })
+      const first = deferred<void>()
+      const second = deferred<void>()
+      hostMock.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+      const failing = useProjectsStore.getState().move('/b', '/a')
+      const later = useProjectsStore.getState().move('/c', '/a')
+      first.reject(new Error('offline'))
+      await expect(failing).rejects.toThrow('offline')
+      second.resolve()
+      await later
+
+      expect(hostAtMock).not.toHaveBeenCalled()
+      expect(useProjectsStore.getState().projects.map((p) => p.path)).toEqual(['/b', '/c', '/a'])
+    })
+  })
 })

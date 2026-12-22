@@ -23437,12 +23437,15 @@ export class SessionManager {
       const mapped = resolved?.mapped ?? false
       // When the session is already running on its Kettu-managed custom provider model (such as
       // `kettu_<id>/<model>` on OpenCode or Pi), keep it active instead of mapping the bare model
-      // id onto a colliding native model choice.
+      // id onto a colliding native model choice. OpenCode and Pi list a native model of the same
+      // name without that prefix, so there the bare id itself is not the provider's model.
+      const harness = harnessOf(agentId)
       const alreadyOnProviderModel =
         option?.category === 'model' &&
         typeof asked === 'string' &&
         live.record.provider !== undefined &&
-        this.providerModelFromConfig(live.record, config) === asked
+        this.providerModelFromConfig(live.record, config) === asked &&
+        !((harness === 'opencode' || harness === 'pi') && modelOf(config)?.trim() === asked)
       const offerMissing =
         restore &&
         option?.category === 'model' &&
@@ -46116,7 +46119,12 @@ export class SessionManager {
           this.update(live, { config: this.withPendingModel(live, next) })
           if (live.saved) this.persist(live)
           if (opts.remember && this.shouldRememberOption(live, option)) {
-            this.deps.options?.chose(live.record.agentId, option, value, next)
+            this.deps.options?.chose(
+              live.record.agentId,
+              option,
+              value,
+              this.configForOptionRemember(live, next),
+            )
           }
         } else {
           const previousConfig = live.thread.session.config
