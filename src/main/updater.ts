@@ -35,6 +35,7 @@ import {
   type UpdateStatus,
 } from '@shared/updates'
 import type { AppStateStore, StableCheck } from './app-state'
+import { relaunchArguments, startRelaunch } from './appimage'
 import { loadAutoUpdater } from './auto-updater'
 import { broadcast } from './events'
 import { t } from './i18n'
@@ -291,6 +292,11 @@ interface NsisUpdaterInternals {
     downloadedFileInfo?: { isAdminRightsRequired?: boolean } | null
     clear?: () => Promise<void>
   } | null
+}
+
+/** The step of electron-updater's AppImageUpdater that starts the new AppImage. */
+interface AppImageUpdaterInternals {
+  spawnLog?: (command: string, args?: string[], env?: NodeJS.ProcessEnv) => Promise<boolean>
 }
 
 /** Subset of electron-updater's AppUpdater internals cleared only if a cancelled download hangs. */
@@ -2470,7 +2476,8 @@ export class Updater {
     }
     try {
       // Silent, and start the new version afterwards.
-      updater.quitAndInstall(true, true)
+      if (this.platform === 'linux') await this.installOnLinux(updater)
+      else updater.quitAndInstall(true, true)
     } catch (error) {
       if (wroteWindowsHandoff) {
         await clearUpdateHandoff(this.userDataDir())
@@ -2487,6 +2494,31 @@ export class Updater {
       this.publish()
       await this.deps.clearUpdateResume?.()
       throw error
+    }
+  }
+
+  /**
+   * electron-updater starts a new AppImage from this process, which hands it this version's open
+   * files and pipes and so keeps this version's mount for good. A script that drops them and waits
+   * for this version to go starts it instead; electron-updater still does if the script cannot run.
+   */
+  private async installOnLinux(updater: AppUpdater): Promise<void> {
+    const internals = updater as unknown as AppImageUpdaterInternals
+    const spawnLog = internals.spawnLog
+    const args = spawnLog ? await relaunchArguments().catch(() => null) : null
+    if (!spawnLog || !args) {
+      updater.quitAndInstall(true, true)
+      return
+    }
+    internals.spawnLog = async (command, commandArgs = [], env = process.env) => {
+      if (commandArgs.length === 0 && startRelaunch(command, args, env)) return true
+      log.warn('Could not wait for this version to go before starting the new one')
+      return spawnLog.call(updater, command, commandArgs, env)
+    }
+    try {
+      updater.quitAndInstall(true, true)
+    } finally {
+      internals.spawnLog = spawnLog
     }
   }
 
