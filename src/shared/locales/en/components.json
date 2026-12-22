@@ -62,7 +62,13 @@
     "usage-limits": "Plan limits",
     "usage-totals": "Usage figures",
     "usage-chart": "Usage chart",
-    "board-card": "Board card"
+    "board-card": "Board card",
+    "routines-card": "Routine card",
+    "tasks-card": "Workflow task details",
+    "bots-profile": "Bot profile",
+    "browser-bar": "Browser bar",
+    "artifacts-card": "Artifact card",
+    "artifacts-bar": "Artifact bar"
   },
   "choose": {
     "title": "Components",

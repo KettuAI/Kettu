@@ -24,23 +24,40 @@
 }
 .top {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
 }
 .name {
+  display: flex;
   flex: none;
-  color: var(--text-secondary);
+  align-items: center;
+  gap: 6px;
 }
-.against,
+[aria-pressed='true'] .name {
+  color: var(--text-primary);
+}
 .detail {
   overflow: hidden;
+  color: var(--text-secondary);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A comparison there is no room for wraps out of sight instead of being cut. */
 .against {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  overflow: hidden;
+  height: calc(18px * var(--ui-scale));
   font-size: calc(11px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  white-space: nowrap;
+}
+.against::before {
+  content: '';
+  height: 100%;
 }
 strong {
   margin-top: 5px;
@@ -66,12 +83,13 @@ strong[data-none='true'] {
 }
 .bars i {
   flex: 1;
-  max-width: 12px;
+  max-width: 24px;
   min-height: 2px;
-  border-radius: 2px;
+  margin: 0 auto;
+  border-radius: 1.5px;
   background: var(--border-strong);
 }
-[aria-pressed='true'] .bars i {
+.bars i:last-child {
   background: var(--control-on);
 }
 .made {

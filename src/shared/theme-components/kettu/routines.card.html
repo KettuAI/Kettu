@@ -1,0 +1,48 @@
+<div class="top">
+  <k-part name="mark" />
+  <span class="who">
+    <b>{who}</b>
+    <span class="host" k-if="host" data-away="{away}">{host}</span>
+    <span k-if="project">{project}</span>
+  </span>
+  <span class="menu"><k-part name="menu" /></span>
+  <k-part name="switch" />
+</div>
+<h3>{name}</h3>
+<div class="next" data-state="{state}">
+  <span class="when">
+    <b>{status}</b>
+    <small k-if="detail">{detail}</small>
+  </span>
+  <span class="end">
+    <span class="wait" k-if="wait">{wait}</span>
+    <k-each of="buttons" as="button">
+      <button k-action="{button.id}" aria-disabled="{button.off}" data-over="{wait != ''}">
+        {button.label}
+      </button>
+    </k-each>
+  </span>
+  <p k-if="hint">{hint}</p>
+</div>
+<div class="runs">
+  <div class="strip"><k-part name="strip" /></div>
+  <div class="caption">
+    <span>{span}</span>
+    <span k-if="verdict" data-tone="{verdictTone}">{verdict}</span>
+  </div>
+</div>
+<div class="last">
+  <button k-if="last" k-action="last">
+    <span class="head">
+      <i data-bad="{last.bad}"></i>
+      <b data-bad="{last.bad}">{last.status}</b>
+      <span k-if="last.when">{last.when}</span>
+      <em k-if="news" data-bad="{newsBad}">{news}</em>
+    </span>
+    <span class="said">{last.said}</span>
+  </button>
+  <div k-if="noRuns">
+    <span class="head"><i data-none="true"></i><b>{noRuns}</b></span>
+    <span class="said">{noRunsHint}</span>
+  </div>
+</div>

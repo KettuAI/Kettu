@@ -1,0 +1,41 @@
+<div class="{place}" data-did="{did}" data-state="{state}">
+  <span class="picture"><k-part name="picture" /></span>
+  <span class="sheet" k-if="place == 'overview'">
+    <span class="kind">{kindName}</span>
+    <span>{versionText}</span>
+  </span>
+  <div class="text">
+    <div class="head">
+      <k-part name="check" />
+      <k-part k-if="place == 'panel' || place == 'sidebar'" name="icon" size="12" />
+      <b><i class="new" k-if="unseen"></i>{title}</b>
+      <span class="end"><k-part name="menu" /></span>
+    </div>
+    <div class="meta" k-if="writing">
+      <k-part name="dots" />
+      <span class="writing">{writingText}</span>
+    </div>
+    <div class="meta" k-if="!writing">
+      <k-part k-if="place == 'page'" name="agent" size="12" />
+      <k-part k-if="place == 'thread'" name="icon" size="12" />
+      <span class="fact" k-if="project">{project}</span>
+      <span class="fact" k-if="place != 'overview' && facts.length > 0">{facts | join(' · ')}</span>
+      <span class="fact time" k-if="time">{time}</span>
+      <span class="fact" k-if="host">{host}</span>
+      <k-icon
+        k-if="shared"
+        name="{shared == 'public' ? 'Globe02' : 'LockPassword'}"
+        size="12"
+        title="{sharedText}"
+      />
+      <span class="replies" k-if="replies > 0"><k-icon name="Comment01" size="12" />{replies}</span>
+    </div>
+    <p k-if="note">{note}</p>
+    <k-part name="changes" />
+  </div>
+  <div class="buttons" k-if="buttons.length > 0">
+    <k-each of="buttons" as="button">
+      <button k-action="{button.id}">{button.label}</button>
+    </k-each>
+  </div>
+</div>

@@ -11,7 +11,7 @@ import {
   placeTrendLabels,
 } from '@shared/usage-trend-layout'
 import type { ActiveComponent } from '@renderer/features/theme-components/active'
-import { known } from '@renderer/features/theme-components/data'
+import { known, plain } from '@renderer/features/theme-components/data'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { Themed } from '@renderer/features/theme-components/themed'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
@@ -657,10 +657,28 @@ function ThemedTrend({ of, ...props }: TrendProps & { of: ActiveComponent<'usage
   const past = bars.filter((bar) => !later(bar))
   const sum = (bar: TrendBar) => shown.reduce((all, id) => all + (bar.byAgent[id] ?? 0), 0)
   const sums = bars.map(sum)
+  const { hourAverage } = props
+  const usual = (bar: TrendBar) => hourAverage?.[new Date(bar.from).getHours()] ?? 0
+  const active = past.filter((bar) => bar.total > 0)
+  const perPeriod = activeAverage(past.map((bar) => bar.total))
+  const average = hourAverage ? null : perPeriod
   const top = Math.max(...bars.map((bar) => bar.total), 0)
   const share = (value: number) => (top > 0 ? value / top : 0)
   const highest = Math.max(...sums, 0)
-  const average = activeAverage(past.map(sum))
+  // The scale Kettu's own chart has: it holds the averages too, and ends on a round number.
+  const most = Math.max(top, ...(hourAverage ?? []), average ?? 0)
+  const step = niceStep(most / 2)
+  const ceiling = most > 0 ? Math.ceil(most / step) * step : 1
+  const axisFormat = kind === 'cost' ? usdAxis : (value: number) => tokens(value, tokenUnit)
+  const ticks: number[] = []
+  for (let value = 0; value <= ceiling + step / 1000; value += step) ticks.push(value)
+  const current = begun === null ? -1 : bars.findIndex((bar) => bar.from <= now && now < bar.to)
+  const under = bars[current]
+  const nowAt = under && (current + (now - under.from) / (under.to - under.from)) / bars.length
+  const busiest = active.reduce<TrendBar | null>(
+    (best, bar) => (!best || bar.total > best.total ? bar : best),
+    null,
+  )
   const empty = !past.some((bar) => bar.total > 0)
   const axis = new Map(
     axisLabels(
@@ -670,7 +688,7 @@ function ThemedTrend({ of, ...props }: TrendProps & { of: ActiveComponent<'usage
       THEMED_WIDTH / Math.max(1, bars.length),
       props.today,
       props.firstDay,
-    ).map(({ index, text }) => [index, text]),
+    ).map(({ index, text, end }) => [index, end ? t('trend.today') : text]),
   )
   const agent = (id: AgentId) => ({ id, name: usageAgentName(id, series), color: color(id) })
   const toggle = (id: AgentId) =>
@@ -683,6 +701,17 @@ function ThemedTrend({ of, ...props }: TrendProps & { of: ActiveComponent<'usage
       ),
     })
   const title = t(TITLE[kind][unit])
+  const facts = [
+    busiest &&
+      t('trend.busiest', {
+        when: (unit === 'hour' ? labels.short : labels.long)[bars.indexOf(busiest)],
+        value: format(busiest.total),
+      }),
+    t(`trend.active.${unit}`, { active: active.length, count: past.length }),
+    perPeriod !== null && t(`trend.per.${unit}`, { value: format(perPeriod) }),
+    hourAverage &&
+      t('trend.above', { count: active.filter((bar) => bar.total > usual(bar)).length }),
+  ]
 
   return (
     <Themed
@@ -696,9 +725,19 @@ function ThemedTrend({ of, ...props }: TrendProps & { of: ActiveComponent<'usage
           note: empty ? t(kind === 'cost' && props.tokensUsed ? 'noCost' : 'noUsage') : null,
           average,
           averageText: average === null ? null : format(average),
+          averageLabel: empty ? null : t(`trend.average.${unit}`),
+          nowAt,
+          nowText: nowAt === undefined ? null : t('trend.now'),
+          weekends: unit === 'day' ? t('trend.weekends') : null,
         }),
         top,
         topText: format(top),
+        ceiling,
+        scale: ticks.map((value) => ({
+          text: value === 0 ? '0' : axisFormat(value),
+          at: value / ceiling,
+        })),
+        facts: empty ? [] : facts.flatMap((fact) => (fact ? [plain(fact)] : [])),
         totals: bars.flatMap((bar, i) => (later(bar) ? [] : [sums[i]!])),
         bars: bars.map((bar, i) => ({
           label: labels.long[i]!,
@@ -708,7 +747,8 @@ function ThemedTrend({ of, ...props }: TrendProps & { of: ActiveComponent<'usage
           value: format(sums[i]!),
           share: share(sums[i]!),
           later: later(bar),
-          now: begun !== null && bar.from <= now && now < bar.to,
+          now: i === current,
+          ...known({ usual: hourAverage && usual(bar) }),
           peak: highest > 0 && sums[i] === highest,
           weekend: unit === 'day' && [0, 6].includes(new Date(bar.from).getDay()),
           agents: shown.flatMap((id) => {

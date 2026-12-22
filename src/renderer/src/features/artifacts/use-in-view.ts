@@ -28,12 +28,13 @@ export function observeInView(element: Element, onChange: (inView: boolean) => v
   }
 }
 
-export function useInView(ref: RefObject<Element | null>): boolean {
+/** `drawing` says who draws the element, so another one is watched when that changes. */
+export function useInView(ref: RefObject<Element | null>, drawing?: unknown): boolean {
   const [inView, setInView] = useState(false)
   useEffect(() => {
     const element = ref.current
     if (!element) return
     return observeInView(element, setInView)
-  }, [ref])
+  }, [ref, drawing])
   return inView
 }

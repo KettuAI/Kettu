@@ -1,8 +1,15 @@
 <k-each of="figures" as="figure">
   <div class="figure" k-if="figure.choice" k-action="{figure.id}" aria-pressed="{figure.selected}">
     <div class="top">
-      <span class="name">{figure.label}</span>
-      <span class="against" k-if="figure.against" title="{figure.against}">{figure.against}</span>
+      <span class="name"
+        ><k-icon
+          name="{figure.id == 'tokens' ? 'Activity01' : figure.id == 'requests' ? 'ArrowUpRight01' : figure.id == 'cost' ? 'Coins01' : 'Database'}"
+          size="13"
+        />{figure.label}</span
+      >
+      <span class="against" k-if="figure.against" title="{figure.against}"
+        ><span>{figure.against}</span></span
+      >
     </div>
     <strong data-none="{!figure.value}">{figure.value ? figure.value : '—'}</strong>
     <div class="bars">
@@ -12,8 +19,15 @@
   </div>
   <div class="figure" k-if="!figure.choice">
     <div class="top">
-      <span class="name">{figure.label}</span>
-      <span class="against" k-if="figure.against" title="{figure.against}">{figure.against}</span>
+      <span class="name"
+        ><k-icon
+          name="{figure.id == 'tokens' ? 'Activity01' : figure.id == 'requests' ? 'ArrowUpRight01' : figure.id == 'cost' ? 'Coins01' : 'Database'}"
+          size="13"
+        />{figure.label}</span
+      >
+      <span class="against" k-if="figure.against" title="{figure.against}"
+        ><span>{figure.against}</span></span
+      >
     </div>
     <strong data-none="{!figure.value}">{figure.value ? figure.value : '—'}</strong>
     <div class="made">
