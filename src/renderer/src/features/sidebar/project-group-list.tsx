@@ -69,6 +69,7 @@ import { HostFolderDialog } from '@renderer/features/session/new-session/host-fo
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { errorMessage } from '@renderer/lib/host'
+import { placeCaret } from '@renderer/lib/rename-caret'
 import { isProjectRepository } from '@renderer/stores/project-repos'
 import { ownedProjectFolders, useProjectsStore } from '@renderer/stores/projects'
 import {
@@ -892,8 +893,10 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
     if (!rename.renaming) return
     renameCommittedRef.current = false
     const frame = requestAnimationFrame(() => {
-      renameInputRef.current?.focus()
-      renameInputRef.current?.select()
+      const input = renameInputRef.current
+      if (!input) return
+      input.focus()
+      placeCaret(input)
     })
     return () => cancelAnimationFrame(frame)
   }, [rename.renaming])
@@ -1063,7 +1066,7 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
         data-drop={emptyState.dropState}
       >
         {rename.renaming ? (
-          <div className="kettu-pg-rename">
+          <div className="kettu-pg-rename" data-open={open || undefined}>
             <span className="kettu-pg-head__arrow" aria-hidden>
               <Glyph icon={ArrowRight01Icon} size={12} />
             </span>

@@ -63,6 +63,7 @@ import { host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { formatShortcut } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
+import { pressPoint, useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -662,6 +663,7 @@ function BottomTerminalTab({
 }) {
   const { t } = useTranslation(['terminal', 'shell', 'browser', 'common'])
   const [editing, setEditing] = useState(false)
+  const [caretAt, setCaretAt] = useState<CaretPoint | null>(null)
   const button = useRef<HTMLButtonElement | null>(null)
   const refocus = useRef(false)
   const renameAfterMenu = useRef(false)
@@ -684,6 +686,10 @@ function BottomTerminalTab({
     button.current?.focus()
   }, [editing])
 
+  const startRename = (at: CaretPoint | null) => {
+    setCaretAt(at)
+    setEditing(true)
+  }
   const finishRename = (value: string | null, restoreFocus: boolean) => {
     if (value !== null) void renameTerminal(item.id, value)
     refocus.current = restoreFocus
@@ -698,7 +704,7 @@ function BottomTerminalTab({
       onOpenChangeComplete={(open) => {
         if (open || !renameAfterMenu.current) return
         renameAfterMenu.current = false
-        setEditing(true)
+        startRename(null)
       }}
     >
       <ContextMenuTrigger
@@ -718,7 +724,7 @@ function BottomTerminalTab({
           aria-selected={item.selected}
           title={item.title}
           onClick={onSelect}
-          onDoubleClick={() => !readOnly && setEditing(true)}
+          onDoubleClick={(event) => !readOnly && startRename(pressPoint(event))}
           onAuxClick={(event) => event.button === 1 && onClose()}
           className="kp-stab__btn"
           style={editing ? { visibility: 'hidden' } : undefined}
@@ -749,6 +755,7 @@ function BottomTerminalTab({
         </button>
         {editing ? (
           <DockTabNameInput
+            caretAt={caretAt}
             initial={item.name}
             label={t('terminal:tab.nameLabel')}
             onFinish={finishRename}
@@ -855,15 +862,19 @@ function BottomTerminalTab({
 }
 
 function DockTabNameInput({
+  caretAt,
   initial,
   label,
   onFinish,
 }: {
+  caretAt: CaretPoint | null
   initial: string
   label: string
   onFinish: (value: string | null, restoreFocus: boolean) => void
 }) {
   const finished = useRef(false)
+  const field = useRef<HTMLInputElement>(null)
+  useRenameCaret(field, caretAt)
   const finish = (value: string | null, restoreFocus: boolean) => {
     if (finished.current) return
     finished.current = true
@@ -872,12 +883,12 @@ function DockTabNameInput({
   return (
     <div className="kp-stab__rename">
       <input
+        ref={field}
         autoFocus
         aria-label={label}
         defaultValue={initial}
         autoComplete="off"
         spellCheck={false}
-        onFocus={(e) => e.currentTarget.select()}
         onBlur={(e) => finish(e.currentTarget.value, false)}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing || e.keyCode === 229) return
