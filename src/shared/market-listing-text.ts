@@ -16,6 +16,7 @@ import {
   LISTING_LOCALES_MAX,
   type ListingLocales,
   type MarketLocaleText,
+  type UnsavedListing,
 } from './market-publish'
 
 /**
@@ -153,6 +154,21 @@ export function withDraftText(
     texts[code] = { ...text, origin: 'confirmed' }
   }
   return { original: draft.language, texts }
+}
+
+/** The listing's text with the changes laid over it that are not on the listing yet. */
+export function withUnsavedText(base: ListingText, unsaved: UnsavedListing): ListingText {
+  const texts = { ...base.texts }
+  const own = texts[base.original]
+  texts[base.original] = {
+    name: unsaved.name ?? own?.name ?? '',
+    description: unsaved.description ?? own?.description ?? '',
+    origin: 'original',
+  }
+  for (const [code, text] of Object.entries(unsaved.locales ?? {})) {
+    if (!sameCode(code, base.original)) texts[code] = { ...text, origin: 'confirmed' }
+  }
+  return { original: base.original, texts }
 }
 
 /** The languages other than the original the publisher wrote, as the service takes them. */

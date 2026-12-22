@@ -2,13 +2,20 @@ import { describe, expect, it } from 'vitest'
 import {
   LISTING_DESCRIPTION_CHARS,
   LISTING_LINE_CHARS,
+  addUnsaved,
+  clearUnsaved,
   isPublishedReadyForAccount,
+  isSpentDraft,
   lineLength,
   lineProblem,
   marketAccountIdentity,
+  parseDraftEdits,
   sameMarketAccount,
   type MarketAccount,
+  type MarketMine,
   type MarketPublished,
+  type PublishDraft,
+  type PublishDraftEdits,
 } from './market-publish'
 
 const fits = 'x'.repeat(LISTING_LINE_CHARS)
@@ -169,5 +176,84 @@ describe('marketAccountIdentity', () => {
       initial: null,
       avatar: null,
     })
+  })
+})
+
+describe('what a listing does not have yet', () => {
+  const edits: PublishDraftEdits = {
+    language: 'en',
+    name: 'PR',
+    description: 'PR.',
+    locales: {},
+    about: 'Saved already',
+    categories: ['coding'],
+    notes: null,
+    visibility: null,
+    examples: null,
+    homepage: null,
+    license: null,
+    updatedAt: 1,
+  }
+  const draft: PublishDraft = {
+    id: 'draft-1',
+    path: '/home/me/skill',
+    manifest: { slug: 'pr', name: 'PR', kind: 'skill', description: 'PR.', version: '1.1.0' },
+    listingId: 'abcdefghij',
+    sessionId: null,
+    sessionTitle: null,
+    agentId: null,
+    createdAt: 1,
+    error: null,
+    problems: [],
+    edits,
+  }
+  const mine = (categories?: string[]) =>
+    ({ listings: [{ id: 'abcdefghij', categories }] }) as unknown as MarketMine
+
+  it('clears what was saved, and keeps a field changed again and other languages', () => {
+    const now = addUnsaved(
+      { about: 'Two ', homepage: null, locales: { ja: { name: 'J', description: 'j' } } },
+      { locales: { fr: { name: 'F', description: 'f' } }, readmes: { ja: 'R' } },
+    )
+    expect(clearUnsaved(now, { about: 'One' })).toEqual(now)
+    expect(
+      clearUnsaved(now, {
+        about: 'Two',
+        homepage: null,
+        locales: { fr: { name: 'F', description: 'f' } },
+        readmes: { ja: 'R' },
+      }),
+    ).toEqual({ locales: { ja: { name: 'J', description: 'j' } } })
+  })
+
+  it('takes a draft with nothing left to publish as spent, and no other', () => {
+    expect(isSpentDraft(draft, mine(['coding']))).toBe(true)
+    // A service that takes the text with the next version has none of it yet.
+    expect(isSpentDraft(draft, mine())).toBe(false)
+    expect(isSpentDraft({ ...draft, listingId: null }, mine([]))).toBe(false)
+    expect(isSpentDraft({ ...draft, error: 'No' }, mine([]))).toBe(false)
+    expect(isSpentDraft({ ...draft, sessionId: 'sess-1' }, mine([]))).toBe(false)
+    expect(isSpentDraft({ ...draft, edits: { ...edits, notes: 'New' } }, mine([]))).toBe(false)
+    expect(isSpentDraft({ ...draft, edits: { ...edits, unsaved: {} } }, mine([]))).toBe(true)
+    expect(
+      isSpentDraft({ ...draft, edits: { ...edits, unsaved: { license: null } } }, mine([])),
+    ).toBe(false)
+  })
+
+  it('reads unsaved changes back field by field', () => {
+    const unsaved = {
+      about: 'A README',
+      homepage: null,
+      locales: { ja: { name: 'J', description: 'j' } },
+      readmes: { ja: 'R' },
+    }
+    expect(parseDraftEdits({ ...edits, unsaved })).toEqual({ ...edits, unsaved })
+    expect(
+      parseDraftEdits({
+        ...edits,
+        unsaved: { name: 1, license: 'not a license!', readmes: { '../x': 'R' } },
+      })?.unsaved,
+    ).toEqual({})
+    expect(parseDraftEdits(edits)).toEqual(edits)
   })
 })
