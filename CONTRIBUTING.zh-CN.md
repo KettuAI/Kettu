@@ -6,7 +6,7 @@
 
 ## 如何参与
 
-从 v0.2 起，Kettu 正式欢迎社区提交 Pull Request、Bug 反馈与功能建议。**所有 Pull Request 均须经过维护者（`@Amigoer`）Code Review 批准且通过检查后才能合并。**
+现在就欢迎提交 Bug 反馈与功能建议，采纳后会在更新说明里致谢。这个仓库暂时还不接受外部 Pull Request，GitHub 上只有协作者能提交；如果你已经有修复方案，请开一个 Issue，写明问题和重现方法。下文关于 Pull Request 的内容在开放之后适用，计划从 v0.2 开始。**届时所有 Pull Request 均须经过维护者（`@Amigoer`）Code Review 批准且通过检查后才能合并。**
 
 - **Bug 反馈与功能建议**：欢迎通过 [Issue 表单](https://github.com/KettuAI/Kettu/issues/new/choose)用任意语言提交，附带截图更佳。
 - **安全漏洞**：请遵循 [SECURITY.md](./SECURITY.md) 私下上报，切勿在公开 Issue 或 PR 中披露。
