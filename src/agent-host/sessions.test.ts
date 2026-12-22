@@ -24850,6 +24850,106 @@ describe('sendNow fallback on promptRequired and released cache TTL persistence'
     }
   })
 
+  it('delivers messages sent after a stop when an earlier steer never answered (#8585)', async () => {
+    const repo = path.join(dir, 'repo-stopped-steer')
+    await mkdir(repo, { recursive: true })
+    let resolvePrompt:
+      ((value: { stopReason: 'cancelled' | 'end_turn'; tokens: null; models: [] }) => void) | null =
+      null
+    const prompts: string[] = []
+    let steerCalls = 0
+    const conn = {
+      newSession: async () => ({ sessionId: 'acp-omp-1', config: [] }),
+      loadSession: async () => ({ config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      closeSession: async () => {},
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      rootOf: (id: string) => id,
+      prompt: async (_acpId: string, blocks: Array<{ type: string; text?: string }>) => {
+        prompts.push(blocks.map((b) => b.text ?? '').join(''))
+        if (prompts.length === 1) {
+          return new Promise((resolve) => {
+            resolvePrompt = resolve
+          })
+        }
+        return { stopReason: 'end_turn' as const, tokens: null, models: [] }
+      },
+      collect: async () => [],
+      steer: async () => {
+        steerCalls++
+        return new Promise(() => {})
+      },
+      cancel: async () => {
+        resolvePrompt?.({ stopReason: 'cancelled', tokens: null, models: [] })
+      },
+      setMode: async () => {},
+      setConfigOption: async () => [],
+      hiddenSessions: false,
+      unpromptedSessions: false,
+      removeHidden: async () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          closeSession: true,
+          steering: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: conn,
+    }
+    const agents = {
+      name: () => 'OMP',
+      has: () => true,
+      hasContext: () => false,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown) => config,
+    }
+
+    const { sessions } = manager({}, { agents, timings: { steerSettleMs: 50 } })
+    try {
+      const created = await sessions.create({ agentId: 'omp', projectPath: repo })
+      await sessions.open(created.id)
+      void sessions.prompt(created.id, [{ type: 'text', text: 'first turn' }])
+      await vi.waitFor(() => expect(prompts).toEqual(['first turn']))
+
+      const from = {
+        sessionId: 'bot-chat',
+        title: 'Bot chat',
+        bot: { id: 'bot-1', name: 'Bot', level: 'full' as const },
+      }
+      // A Bot's message always takes the inter-session channel, whose lock the steer holds.
+      const stuck = sessions.sendFromBot(created.id, 'stuck message', from, { now: true })
+      await vi.waitFor(() => expect(steerCalls).toBe(1))
+      await sessions.stopFromTool(created.id)
+      expect(sessions.summary(created.id).status).toBe('ready')
+
+      await sessions.sendFromBot(created.id, 'after stop', from)
+      await vi.waitFor(() => expect(prompts).toHaveLength(2))
+      expect(prompts[1]).toContain('after stop')
+      await stuck
+
+      await sessions.sendFromBot(created.id, 'once more', from)
+      await vi.waitFor(() => expect(prompts).toHaveLength(3))
+      expect(prompts.join()).not.toContain('stuck message')
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
   it('轮次结束立即被空闲释放后，延迟读出的 1h prompt cache TTL 仍能持久化并广播给观察者 (#4099)', async () => {
     const repo = path.join(dir, 'repo-cache-ttl-released')
     await mkdir(repo, { recursive: true })
