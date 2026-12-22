@@ -18,8 +18,17 @@ import {
 } from '@shared/thread'
 import type { MapperContext, MapperEffect, MapperOutput } from '../session-updates'
 import { newTurnScope } from '../session-updates'
-import { AcpConnection, inProcessTransport, type AcpTransport } from './connection'
-import { fromCodebuddy, parseCodebuddyContextBreakdown } from './codebuddy-tools'
+import {
+  AcpConnection,
+  inProcessTransport,
+  v1ClientCapabilities,
+  type AcpTransport,
+} from './connection'
+import {
+  CODEBUDDY_CLIENT_META,
+  fromCodebuddy,
+  parseCodebuddyContextBreakdown,
+} from './codebuddy-tools'
 import {
   CODEBUDDY_NO_PERSIST_FLAG,
   hiddenRemoval,
@@ -27,6 +36,7 @@ import {
   removesHiddenSessionsForVersion,
 } from './hidden-sessions'
 import { mapSessionUpdate } from './mapper'
+import { v2ClientCapabilities } from './v2/connection'
 
 function makeThread(id: string, agentId: AgentId, projectPath: string) {
   const session: SessionView = {
@@ -1397,6 +1407,140 @@ describe('CodeBuddy initial runtime model sync (#6629)', () => {
       } finally {
         conn.close()
       }
+    }
+  })
+
+  it('reads output speed from the model calls CodeBuddy 2.184+ times itself (#9271)', async () => {
+    // `usage_update` frames as 2.191.3 builds them: the provider's usage of one request, with its
+    // attempts under `model_calls`.
+    const frame = (messageId: string, usage: Record<string, unknown>) => ({
+      sessionUpdate: 'usage_update' as const,
+      used: 20_000,
+      size: 200_000,
+      _meta: { 'codebuddy.ai/requestId': 'r1', 'codebuddy.ai/messageId': messageId, usage },
+    })
+    const usage = (output: number, calls?: Record<string, unknown>[]) => ({
+      prompt_tokens: 20_000,
+      completion_tokens: output,
+      total_tokens: 20_000 + output,
+      credit: 0.12,
+      ...(calls ? { model_calls: calls } : {}),
+    })
+    const toolStep = frame(
+      'm1',
+      usage(200, [
+        {
+          attempt_no: 1,
+          duration_ms: 4_000,
+          time_to_first_token_ms: 1_000,
+          result: 'success',
+          finish_reason: 'tool_calls',
+          model: 'glm-5.3-flash',
+          output_tokens: 200,
+        },
+      ]),
+    )
+    const retried = frame(
+      'm2',
+      usage(300, [
+        { attempt_no: 1, duration_ms: 30_000, result: 'failed', model: 'glm-5.3-flash' },
+        {
+          attempt_no: 2,
+          duration_ms: 6_000,
+          time_to_first_token_ms: 2_000,
+          result: 'success',
+          finish_reason: 'stop',
+          model: 'glm-5.3-flash',
+          output_tokens: 300,
+        },
+      ]),
+    )
+    const unreadable = [
+      // An older version, or a client that declared nothing.
+      frame('m3', usage(400)),
+      // Stopped before its usage came.
+      frame('m4', usage(0, [{ attempt_no: 1, duration_ms: 5_000, result: 'cancelled' }])),
+      // Its tokens or its time unknown.
+      frame('m5', usage(400, [{ attempt_no: 1, duration_ms: 5_000, result: 'success' }])),
+      frame('m6', usage(400, [{ attempt_no: 1, result: 'success', output_tokens: 400 }])),
+    ]
+    const turns = [
+      [...unreadable, toolStep, toolStep, retried],
+      [frame('m7', toolStep._meta.usage)],
+      [frame('m8', toolStep._meta.usage)],
+    ]
+
+    let declared: unknown
+    const app = agent()
+      .onRequest(methods.agent.initialize, (ctx) => {
+        declared = ctx.params.clientCapabilities?._meta
+        return { protocolVersion: 1, agentCapabilities: { loadSession: true } }
+      })
+      .onRequest(methods.agent.session.new, () => ({ sessionId: 'cb-speed' }))
+      .onRequest(methods.agent.session.prompt, async (ctx) => {
+        for (const update of turns.shift() ?? []) {
+          await ctx.client.notify(methods.client.session.update, {
+            sessionId: ctx.params.sessionId,
+            update,
+          })
+        }
+        return { stopReason: 'end_turn' as const }
+      })
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      agentId: 'codebuddy',
+      name: 'Codebuddy Code',
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+    })
+    try {
+      await connection.initialize('0.1.96')
+      expect(declared).toMatchObject(CODEBUDDY_CLIENT_META)
+      expect(v2ClientCapabilities('codebuddy')._meta).toMatchObject(CODEBUDDY_CLIENT_META)
+      expect(v1ClientCapabilities('codex')._meta).not.toHaveProperty(['codebuddy.ai'])
+
+      const { sessionId } = await connection.newSession('/repo')
+      let thread = makeThread(sessionId, 'codebuddy', '/repo')
+      let replaying = false
+      let cancelling = false
+      const scope = newTurnScope()
+      connection.register(sessionId, {
+        context: () => ({
+          thread,
+          replaying,
+          cancelling,
+          scope,
+          now: 5_000,
+          nextId: () => 'e:1',
+          sessionIdFor: () => null,
+        }),
+        apply: (out: MapperOutput) => {
+          thread = applyPatches(thread, out.patches)
+        },
+        requestPermission: async () => 'cancelled',
+        send: () => {},
+        startMode: () => null,
+      })
+
+      // Two requests of one turn: the repeated report counts once, the failed attempt not at all.
+      await connection.prompt(sessionId, [{ type: 'text', text: 'hi' }])
+      const speed = thread.session.speed
+      expect(speed).toMatchObject({
+        last: { tokens: 300, ms: 6_000, firstTokenMs: 2_000 },
+        recent: [{ rate: 50 }, { rate: 50 }],
+        turn: { tokens: 500, ms: 10_000, requests: 2 },
+      })
+
+      // Neither a stopped turn nor replayed history adds a reading.
+      cancelling = true
+      await connection.prompt(sessionId, [{ type: 'text', text: 'stop' }])
+      cancelling = false
+      replaying = true
+      await connection.prompt(sessionId, [{ type: 'text', text: 'replay' }])
+      expect(thread.session.speed).toEqual(speed)
+    } finally {
+      connection.close()
     }
   })
 })
