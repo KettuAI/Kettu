@@ -687,10 +687,14 @@ describe('Running Now projection & Task Panel status', () => {
       sessionTitleOf: (s) => s.title || s.id,
       labels,
     })
-    // child-running is skipped because its idle parent still exists in sessionsById,
-    // while child-waiting is included because userWaitingCount > 0.
+    // child-running has no row of its own but keeps its idle parent listed, while child-waiting is
+    // included because userWaitingCount > 0.
     expect(indexed).toEqual(fullScan)
-    expect(indexed.map((t) => t.id)).toEqual(['session:child-waiting', 'session:s-run'])
+    expect(indexed.map((t) => t.id)).toEqual([
+      'session:child-waiting',
+      'session:s-run',
+      'session:parent-idle',
+    ])
   })
 
   it('shows Waiting on you in Task Panel ONLY when selected item is blocking', () => {

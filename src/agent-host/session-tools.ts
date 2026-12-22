@@ -794,9 +794,7 @@ const PROMPT: Schema = {
 }
 const AGENT: Schema = {
   type: 'string',
-  description:
-    'Agent id from list_agents. Omit to stay on the current account; pass another account of the ' +
-    'same agent only when the user asks for it.',
+  description: "list_agents id. Omit for current account; same agent's others only if user asks.",
 }
 const MODEL: Schema = {
   type: 'string',
@@ -1085,8 +1083,7 @@ export const SESSION_TOOLS: Tool[] = [
     name: 'list_agents',
     title: 'List agents',
     description:
-      'Lists agents on this/paired host: status, modes, models, efforts, service_tiers, roles. ' +
-      'is_you marks the current account, which start_session uses when agent is omitted.',
+      'Lists agents on this/paired host: status, modes, models, efforts, service_tiers, roles.',
     inputSchema: object({
       agent: { type: 'string', description: 'Only this agent id.' },
       host: HOST,
