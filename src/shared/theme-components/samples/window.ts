@@ -5,6 +5,8 @@ export const WINDOW_SAMPLES: {
   'window.actions': ComponentData<'window.actions'>
   'panel.launcher': ComponentData<'panel.launcher'>
   'panel.tab': ComponentData<'panel.tab'>
+  'search.result': ComponentData<'search.result'>
+  'window.toast': ComponentData<'window.toast'>
 } = {
   'window.activity': {
     id: 'overview',
@@ -40,5 +42,23 @@ export const WINDOW_SAMPLES: {
     mark: 'Running',
     canClose: true,
     closeLabel: 'Close pnpm dev',
+  },
+  'search.result': {
+    kind: 'session',
+    title: 'Fix the login page',
+    about: 'garden',
+    when: '2 h ago',
+    keys: [],
+    selected: true,
+    disabled: false,
+  },
+  'window.toast': {
+    tone: 'success',
+    title: 'Archived 3 sessions',
+    description: 'They stay in the archive until you delete them.',
+    buttons: [{ id: 'button-1', label: 'Undo' }],
+    behind: false,
+    seconds: 6,
+    closeLabel: 'Dismiss',
   },
 }

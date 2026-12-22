@@ -300,6 +300,13 @@
   width: 22px;
   height: 22px;
 }
+/* The picture alone, in an account row the theme draws. */
+.kettu-user-picture > :is(img, .ui-as-user__initials) {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  object-fit: cover;
+}
 /* The cards over the account row (features/sidebar/app-sidebar.tsx) lay out as the foot's own
    children. The rail's rule hides this box, and the cards inside go with it: the elevated update
    card's slot keeps itself shown against outside CSS, so hiding the slot alone would not work. */

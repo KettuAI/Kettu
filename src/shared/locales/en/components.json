@@ -27,7 +27,15 @@
     "thread-tool": "Tool call",
     "thread-thought": "Thought",
     "thread-subagent": "Sub-agent",
-    "thread-changes": "Changed files"
+    "thread-changes": "Changed files",
+    "sidebar-session": "Session row",
+    "sidebar-task": "Task row",
+    "sidebar-bot": "Bot row",
+    "sidebar-project": "Project row",
+    "sidebar-host": "Computer heading",
+    "sidebar-account": "Account row",
+    "window-toast": "Notification",
+    "search-result": "Search result"
   },
   "choose": {
     "title": "Components",

@@ -117,6 +117,12 @@
   margin-inline: auto;
   pointer-events: auto;
 }
+.ui-ts[data-x='left'] .ui-ts__toast {
+  margin-inline: 0 auto;
+}
+.ui-ts[data-x='right'] .ui-ts__toast {
+  margin-inline: auto 0;
+}
 .ui-ts .ui-ts__toast[data-removing] {
   pointer-events: none;
 }

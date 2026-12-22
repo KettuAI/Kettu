@@ -1,0 +1,15 @@
+<k-part name="icon" class="icon" data-tone="{tone}" />
+<div class="text">
+  <div class="title">{title}</div>
+  <div class="more" k-if="description">{description}</div>
+</div>
+<k-each of="buttons" as="button">
+  <button class="do" k-action="{button.id}">
+    <k-part name="{button.id}" class="mark" />
+    <span>{button.label}</span>
+  </button>
+</k-each>
+<button class="close" k-action="close" aria-label="{closeLabel}">
+  <k-icon name="Cancel01" size="12" width="2" />
+</button>
+<k-part name="timer" class="timer" />

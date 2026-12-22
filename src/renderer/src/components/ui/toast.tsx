@@ -20,6 +20,8 @@ import {
 } from '@renderer/components/affect/toaster'
 import { applyHostTopLayerWrapperStyle } from '@renderer/components/ui/top-layer'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
+import { ThemedToast, toastSpot } from '@renderer/features/shell/themed-toast'
+import { useThemeComponent, useThemeLayout } from '@renderer/features/theme-components/hooks'
 import { isComposerMenuOpen, subscribeComposerMenuOpen } from '@renderer/lib/composer-menu-state'
 import { deepActiveElement } from '@renderer/lib/affect-popover'
 import {
@@ -153,6 +155,7 @@ export function showToast(
     ) : undefined
   return track((settings) => show(title, settings), {
     icon: mark,
+    ...(tone === 'warning' && { tone }),
     ...(description !== undefined && { description }),
     ...(action && { action: actionOf(action) }),
     ...(secondaryAction && { secondaryAction: actionOf(secondaryAction) }),
@@ -207,6 +210,7 @@ export function undoToast(
   const id = show(content.title, {
     ...(options.id !== undefined && { id: options.id }),
     icon,
+    tone: tone === 'warning' ? tone : undefined,
     description: content.description,
     action: actionOf(action),
     duration: options.duration ?? 8000,
@@ -264,6 +268,7 @@ export function progressToast(title: string) {
             className="size-3.75 text-toast-warning"
           />
         ),
+        tone: 'warning',
         action: actionOf(action),
         duration: 6000,
         onDismiss,
@@ -293,6 +298,7 @@ export function eventToast(
         className="size-3.75 text-toast-warning"
       />
     ) : undefined,
+    tone: content.warning ? 'warning' : undefined,
     action: actionOf(action),
     duration: 6000,
     onDismiss: (closed) => {
@@ -323,6 +329,7 @@ export function noticeToast(
   )
   const id = affectToast(title, {
     icon: mark,
+    tone: 'warning',
     duration: Infinity,
     action: actionOf(action),
     onDismiss: (closed) => {
@@ -556,6 +563,9 @@ function moveToastMount(record: ToastHostRecord, parent: HTMLElement, show: () =
   focused?.focus({ preventScroll: true })
 }
 
+/** Whether the open dialogs keep the toasts in a layer the theme does not reach. */
+const standsApart = () => resolveToastTier(activeTopLayerTiers()) === 'protected-toast'
+
 /** Shows the toasts in the layer the open dialogs call for: always readable, above all of them. */
 function showToastLayer(record: ToastHostRecord): void {
   const tier = resolveToastTier(activeTopLayerTiers())
@@ -595,6 +605,10 @@ export function Toaster() {
   const composerMenuOpen = useSyncExternalStore(subscribeComposerMenuOpen, isComposerMenuOpen)
   const [placement, setPlacement] = useState<'bottom' | 'top'>('top')
   const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null)
+  // Over a trust surface the toasts stand apart from the theme, so Kettu draws them there.
+  const isolated = useSyncExternalStore(subscribeTopLayerChange, standsApart)
+  const themed = useThemeComponent('window.toast')
+  const spot = toastSpot(useThemeLayout('window.toast')?.at)
   const hostRef = useRef<ToastHostRecord | null>(null)
   const frame = useRef<HTMLDivElement>(null)
   const prevLayoutRef = useRef<ToastAnchorLayout | null>(null)
@@ -662,6 +676,8 @@ export function Toaster() {
           elevatedRects,
           topAnchorOffset: topAnchorOffsetOf(document.documentElement, toastInset),
           toastInset,
+          prefer: spot.edge,
+          align: spot.side,
         })
         prevLayoutRef.current = null
         floorAnimRef.current?.cancel()
@@ -699,6 +715,8 @@ export function Toaster() {
         ceilingRects,
         topAnchorOffset: topAnchorOffsetOf(area, toastInset),
         toastInset,
+        prefer: spot.edge,
+        align: spot.side,
       })
       const prevLayout = prevLayoutRef.current
       prevLayoutRef.current = resolved
@@ -780,7 +798,7 @@ export function Toaster() {
       window.removeEventListener('resize', fit)
       unsubscribeTopLayer()
     }
-  }, [area, floorElements, ceilingElements, shown, portalRoot])
+  }, [area, floorElements, ceilingElements, shown, portalRoot, spot.edge, spot.side])
 
   const hideForComposerMenu = placement === 'bottom' && composerMenuOpen
 
@@ -798,10 +816,13 @@ export function Toaster() {
     >
       <AffectToaster
         inline
-        position={placement === 'top' ? 'top-center' : 'bottom-center'}
+        position={`${placement}-${spot.side}`}
         label={t('toasts.region')}
         closeLabel={t('actions.dismiss')}
         overlayLayer={shown}
+        draw={
+          themed && !isolated ? (toast) => <ThemedToast of={themed} toast={toast} /> : undefined
+        }
         className="pointer-events-auto app-region-no-drag"
       />
     </div>,
