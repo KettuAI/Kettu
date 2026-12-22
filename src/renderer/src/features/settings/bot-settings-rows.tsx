@@ -4,21 +4,16 @@ import { useEffect, useMemo, type ReactNode } from 'react'
 import { Add01Icon, PlugSocketIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { sortedBotsForHost } from '@shared/bot-sidebar-dedupe'
-import {
-  BOT_CONCURRENT_MAX,
-  BOT_CONCURRENT_MIN,
-  parseBotMaxConcurrent,
-  resolveBotMaxConcurrentCommit,
-} from '@shared/settings-draft-input'
+import { BOT_CONCURRENT_NUMBER_FIELD } from '@shared/number-field'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { closeSettings, openBot, openBotEditor, openMarketplace } from '@renderer/stores/view'
-import { ControlError, SetButton, SetInput, SettingSwitch } from './controls'
+import { ControlError, SetButton, SettingSwitch } from './controls'
+import { NumberField } from './number-field'
 import { BlockLine } from './rows'
 import { useApply } from './use-apply'
-import { useBlurCommitDraft } from './use-blur-commit-draft'
 
 /** Entry row inside Settings > Bots so users can create, open, or extend Bots on the selected host. */
 export function BotManageRow({ text }: { text: ReactNode }) {
@@ -86,42 +81,21 @@ export function BotManageRow({ text }: { text: ReactNode }) {
   )
 }
 
-/** Host-wide maximum concurrent Bot work sessions numeric input (empty = unlimited). */
+/** Host-wide maximum concurrent Bot work sessions select-or-type field (empty = no limit). */
 export function BotMaxConcurrentField({ label }: { label: string }) {
-  const { t } = useTranslation('settings')
   const { useSettingsStore } = useHostScope()
   const value = useSettingsStore((s) => s.settings.bots.maxConcurrent)
   const [apply, error] = useApply()
-  const shown = value === null ? '' : String(value)
-  const { draft, inputProps } = useBlurCommitDraft({
-    value: shown,
-    onCommit: (currentDraft) => {
-      const resolved = resolveBotMaxConcurrentCommit(currentDraft, value)
-      if (resolved.changed) apply({ bots: { maxConcurrent: resolved.value } })
-      return resolved.outcome
-    },
-  })
-  const invalid = draft !== null && draft.trim() !== '' && parseBotMaxConcurrent(draft) === null
 
   return (
     <>
-      <ControlError
-        error={
-          invalid
-            ? t('agents.bots.invalid', { min: BOT_CONCURRENT_MIN, max: BOT_CONCURRENT_MAX })
-            : error
-        }
-      />
-      <SetInput
-        aria-label={label}
-        aria-invalid={invalid || undefined}
-        placeholder={t('agents.bots.unlimited')}
-        inputMode="numeric"
-        maxLength={2}
-        spellCheck={false}
-        autoComplete="off"
-        className="k-input--short"
-        {...inputProps}
+      <ControlError error={error} />
+      <NumberField
+        label={label}
+        value={value}
+        spec={BOT_CONCURRENT_NUMBER_FIELD}
+        data-number-field="bots-max-concurrent"
+        onChange={(next) => apply({ bots: { maxConcurrent: next } })}
       />
     </>
   )

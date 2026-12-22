@@ -2,7 +2,13 @@
 // each lives, and the user's own Cloudflare account.
 
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { CloudIcon, LockIcon, ShapesIcon, UserIcon } from '@hugeicons/core-free-icons'
+import {
+  ArrowRight01Icon,
+  CloudIcon,
+  LockIcon,
+  ShapesIcon,
+  UserIcon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   CLOUDFLARE_DASHBOARD_URL,
@@ -33,19 +39,18 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@renderer/components/ui/select'
-import { Progress } from '@renderer/components/ui/progress'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { mediumAgo, storageBytes } from '@renderer/lib/format'
+import { mediumAgo } from '@renderer/lib/format'
 import { useHostContext } from '@renderer/lib/host-features'
 import { useHostPlatform } from '@renderer/lib/host-platform'
 import { isWeb } from '@renderer/lib/platform'
-import { limitLevel, LIMIT_TEXT } from '@renderer/lib/plan-limit'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { signIn, useAccountStore } from '@renderer/stores/account'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { canChange } from '@renderer/stores/sharing'
+import { openSettingsRow } from '@renderer/stores/view'
 import { ControlError, Masked, Pill, SetButton, SetInput, SettingSwitch } from './controls'
 import { useCloudOffHere } from './use-cloud-off-here'
 import { BlockLine, EmptyCard, ItemLine, Notice, PendingCard, RowText, Thing } from './rows'
@@ -137,36 +142,18 @@ export function AutoPublishSwitch() {
   )
 }
 
-/** The Kettu account's cloud storage against its limit, as the service last said. */
+/** Link to cloud storage usage in Settings › Account (single home for storage quota). */
 export function KettuStorage() {
-  const { sharing } = useHostScope()
   const { t } = useTranslation('settings')
-  const storage = sharing.useSharingStore((s) => s.status?.kettu.storage ?? null)
-  if (!storage) {
-    return (
-      <span className="ui-sg-control">
-        <span className="k-muted">{t('sharing.kettu.storageChecking')}</span>
-      </span>
-    )
-  }
-  const share = storage.limit > 0 ? Math.min(1, storage.used / storage.limit) : 1
-  const level = limitLevel({ usedPercent: share * 100, state: share >= 1 ? 'reached' : 'ok' })
   return (
-    <span className="ui-sg-control k-storage">
-      {share >= 1 && <Pill tone="warning">{t('sharing.kettu.storageFull')}</Pill>}
-      <span className={cn('k-storage__text', LIMIT_TEXT[level])}>
-        {t('sharing.kettu.storageUsed', {
-          used: storageBytes(storage.used),
-          limit: storageBytes(storage.limit),
-        })}
-      </span>
-      <Progress
-        value={share * 100}
-        tone={`limit-${level}`}
-        aria-label={t('sharing.kettu.storage')}
-        className="k-storage__bar"
-      />
-    </span>
+    <SetButton
+      variant="ghost"
+      size="sm"
+      iconRight={<Icon icon={ArrowRight01Icon} size={13} />}
+      onClick={() => openSettingsRow('account', null, 'storage')}
+    >
+      {t('sharing.kettu.viewInAccount')}
+    </SetButton>
   )
 }
 
@@ -226,7 +213,7 @@ export function SharingAccount() {
           {t('sharing.account.remove')}
         </SetButton>
       </span>
-      <AlertDialog open={asking} onOpenChange={setAsking}>
+      <AlertDialog protected surface="confirm" open={asking} onOpenChange={setAsking}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('sharing.account.removeTitle')}</AlertDialogTitle>
@@ -562,7 +549,7 @@ export function PublishedRow({ page, title }: { page: PublishedArtifact; title?:
           button
         )}
       </span>
-      <AlertDialog open={asking} onOpenChange={setAsking}>
+      <AlertDialog protected surface="publish" open={asking} onOpenChange={setAsking}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>

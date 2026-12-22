@@ -1,6 +1,5 @@
 // Community Marketplace row component, split from community.tsx so the directory avoids loading detail views eagerly.
 
-import { useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   communityDescription,
@@ -9,13 +8,10 @@ import {
   type CommunityItem,
 } from '@shared/market-community'
 import type { PublishKind } from '@shared/market-publish'
-import { Button } from '@renderer/components/affect/button'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
-import { installSkill, type AgentChoice } from './actions'
 import { useBusy, useInstallsLabel, useKept, useKeptSkill } from './hooks'
-import { AgentPicker } from './install'
 import { itemKey } from './model'
 import { PluginRowAction } from './plugin-ui'
 import {
@@ -29,7 +25,8 @@ import {
 } from './rows'
 import { communitySubject } from './tile-art'
 import { ThemeRowAction } from './theme-cards'
-import { addCommunityWorkflow, useListingWorkflow } from './workflow-actions'
+import { getSkill, listingSkillGet } from './skill-get'
+import { useListingWorkflow } from './workflow-actions'
 
 const KIND = {
   skill: 'skill',
@@ -72,7 +69,7 @@ export function CommunityRow({
       extra={steps.length > 0 ? <StepsLine names={steps} waits={item.waits ?? []} /> : undefined}
       fresh={fresh}
       onOpen={open}
-      end={<CommunityAction item={item} name={name} tab={tab} onOpen={open} />}
+      end={<CommunityAction item={item} name={name} onOpen={open} />}
     />
   )
 }
@@ -80,17 +77,14 @@ export function CommunityRow({
 function CommunityAction({
   item,
   name,
-  tab,
   onOpen,
 }: {
   item: CommunityItem
   name: string
-  tab: MarketplaceTab
   onOpen: () => void
 }) {
   if (item.kind === 'skill') return <SkillAction item={item} name={name} onOpen={onOpen} />
-  if (item.kind === 'workflow')
-    return <WorkflowAction item={item} name={name} tab={tab} onOpen={onOpen} />
+  if (item.kind === 'workflow') return <WorkflowAction item={item} name={name} onOpen={onOpen} />
   if (item.kind === 'agent-plugin') return <PluginRowAction item={item} onOpen={onOpen} />
   if (item.kind === 'theme') return <ThemeRowAction item={item} name={name} />
   if (item.kind === 'mcp-server') return <ServerAction item={item} name={name} onOpen={onOpen} />
@@ -107,75 +101,41 @@ function SkillAction({
   onOpen: () => void
 }) {
   const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
   const id = kettuId(item.id)
   const kept = useKeptSkill(id)
   const busy = useBusy(busyKey('skill', id))
   return (
     <AddControl
       name={name}
-      label={t('row.add')}
+      label={t('get.verb.install')}
       state={busy ? 'busy' : kept ? 'on' : 'off'}
       onOpen={onOpen}
-      form={(close) => <SkillForm item={item} onDone={close} />}
+      onAdd={() => void getSkill(scope, listingSkillGet(item))}
     />
   )
 }
 
-/** Quick skill install form allowing the user to pick target agents before host installation. */
-export function CommunitySkillForm({
-  item,
-  onDone,
-}: {
-  item: Pick<CommunityItem, 'id' | 'name' | 'locales'>
-  onDone: () => void
-}) {
-  const { t, i18n } = useTranslation('marketplace')
-  const scope = useHostScope()
-  const [agents, setAgents] = useState<AgentChoice>('all')
-  const submit = (event: FormEvent) => {
-    event.preventDefault()
-    onDone()
-    void installSkill(scope, { kind: 'kettu', id: item.id }, agents, kettuId(item.id))
-  }
-  return (
-    <form className="k-mkt-install" onSubmit={submit}>
-      <b>{t('install.title', { name: communityName(item, i18n.language) })}</b>
-      <span>{t('community.skillNote')}</span>
-      <div className="k-mkt-install__field">
-        <small>{t('install.useIn')}</small>
-        <AgentPicker value={agents} onChange={setAgents} label={t('install.useIn')} forSkills />
-      </div>
-      <Button size="sm" type="submit">
-        {t('install.submit')}
-      </Button>
-    </form>
-  )
-}
-
-const SkillForm = CommunitySkillForm
-
 function WorkflowAction({
   item,
   name,
-  tab,
   onOpen,
 }: {
   item: CommunityItem
   name: string
-  tab: MarketplaceTab
   onOpen: () => void
 }) {
   const { t } = useTranslation('marketplace')
-  const scope = useHostScope()
   const added = useListingWorkflow(item.id)
   const busy = useBusy(busyKey('community', item.id))
+  // A workflow is never added from a row: its page shows the flow first, then asks to approve.
   return (
     <AddControl
       name={name}
-      label={t('row.add')}
+      label={t('get.verb.view')}
       state={busy ? 'busy' : added ? 'on' : 'off'}
       onOpen={onOpen}
-      onAdd={() => void addCommunityWorkflow(scope, item, { tab })}
+      onAdd={onOpen}
     />
   )
 }
@@ -196,7 +156,7 @@ function ServerAction({
   return (
     <AddControl
       name={name}
-      label={t('row.install')}
+      label={t('get.verb.install')}
       state={busy ? 'busy' : kept ? 'on' : 'off'}
       onOpen={onOpen}
       onAdd={onOpen}

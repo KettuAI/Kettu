@@ -1,6 +1,12 @@
 // What a Bot may touch and how far: grants, entry ceilings and the level a session runs at.
 
-import { FULL_ACCESS_MODES, harnessOf, isFullAccessMode, type AgentId } from './agents'
+import {
+  FULL_ACCESS_MODES,
+  harnessOf,
+  isFullAccessMode,
+  isUnrestrictedSandboxMode,
+  type AgentId,
+} from './agents'
 import {
   BOT_GATED_HARNESSES,
   BOT_MAX_GRANTS,
@@ -18,6 +24,7 @@ import {
   type BotRequestSourceKind,
   type BotSshGrantLevel,
   type BotTemporaryGrant,
+  upgradeBotGrantLevel,
 } from './bots'
 import {
   effectiveModeOf,
@@ -117,11 +124,11 @@ export function requestedModeGrantLevel(
   const harness = harnessOf(agentId)
   if (isRankedHarness(harness)) {
     const normalized = normalizeModeAlias(harness, trimmed)
-    if (isFullAccessModeString(normalized)) return 'full'
+    if (isFullAccessModeString(normalized) || isUnrestrictedSandboxMode(normalized)) return 'full'
     const rank = permissionModeRank(harness, normalized)
     if (rank !== null) return grantLevelOfModeRank(rank)
   }
-  if (isFullAccessModeString(trimmed)) return 'full'
+  if (isFullAccessModeString(trimmed) || isUnrestrictedSandboxMode(trimmed)) return 'full'
   if (
     lower === 'accept-edits' ||
     lower === 'accept_edits' ||
@@ -337,7 +344,8 @@ export function normalizeBotGrants(grants: readonly unknown[]): BotGrant[] {
         kind: 'ssh',
         serverId: raw.serverId.trim(),
         ...(raw.name?.trim() ? { name: raw.name.trim() } : {}),
-        level: raw.level,
+        // A granted server is full access; read-only SSH grants from before become exec.
+        level: 'exec',
       }
     } else if (raw.kind === 'mcp_tool') {
       grant = {
@@ -349,8 +357,9 @@ export function normalizeBotGrants(grants: readonly unknown[]): BotGrant[] {
     } else {
       const hostId = raw.hostId === null ? null : raw.hostId.trim()
       const hostName = raw.hostName?.trim() ? { hostName: raw.hostName.trim() } : {}
+      const level = upgradeBotGrantLevel(raw.level)
       if (raw.kind === 'computer') {
-        grant = { kind: 'computer', hostId, ...hostName, level: raw.level }
+        grant = { kind: 'computer', hostId, ...hostName, level }
       } else {
         grant = {
           kind: raw.kind,
@@ -358,7 +367,7 @@ export function normalizeBotGrants(grants: readonly unknown[]): BotGrant[] {
           ...hostName,
           path: raw.path.trim(),
           ...(raw.name?.trim() ? { name: raw.name.trim() } : {}),
-          level: raw.level,
+          level,
         }
       }
     }

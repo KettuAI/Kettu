@@ -1,3 +1,4 @@
+import { resolveBotSettingsPage, type BotSettingsPageId } from '@shared/bot-settings-sections'
 import { create } from 'zustand'
 import type { Project } from '@shared/agent-host'
 import {
@@ -46,6 +47,7 @@ import {
   type ActivityViewHeightsMap,
   type ActivityViewId,
 } from '@shared/sidebar-activity-layout'
+import type { LastViewedSessionTarget } from '@shared/sidebar-activity-signals'
 import {
   hasActiveSidebarViewOptions,
   readActiveSessionsFirst,
@@ -54,11 +56,13 @@ import {
   toggleSidebarStatusFilter,
   type SidebarStatusFilter,
 } from '@shared/sidebar-view'
-import { GLOBAL_BOTS_GROUP, shouldAutoExpandGlobalBotsGroup } from '@shared/sidebar-bots'
-import { readExpandedSettled } from '@shared/session-settle'
-import { shouldAutoExpandPinnedGroup } from '@shared/sidebar-pins'
+import { GLOBAL_BOTS_GROUP } from '@shared/sidebar-bots'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { ARRANGEMENTS, type ArtifactArrange } from '@renderer/features/artifacts/model'
+import {
+  clearArtifactScrollForPanelArtifact,
+  migrateArtifactScrollPanel,
+} from '@renderer/stores/artifact-viewer'
 import {
   allPanes,
   closePane as closePaneInLayout,
@@ -98,6 +102,7 @@ import {
 } from '@renderer/features/session/composer/drafts'
 import { draftAttachments } from '@renderer/stores/attachments'
 import { isFolderMissing, useProjectsStore } from '@renderer/stores/projects'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { getReenterableRemoteDesktopSession } from '@renderer/stores/remote-desktop-sessions'
 import type { RoutineExampleId } from '@renderer/features/routines/examples'
 import type { RoutineDuplicateDraft } from '@renderer/features/routines/model'
@@ -110,7 +115,12 @@ import { resetArtifactsListState, useArtifactsStore } from '@renderer/stores/art
 import { detachPendingPane, reconcilePendingPanes } from '@renderer/stores/pending-sessions'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import { guardNavigation, guardSettingsNavigation } from '@renderer/stores/unsaved-guard'
-import { settingsPlace, type SettingsPart, type SettingsSection } from '@shared/settings-catalog'
+import {
+  defaultRowOfPart,
+  settingsPlace,
+  type SettingsPart,
+  type SettingsSection,
+} from '@shared/settings-catalog'
 import type { UnsavedGuardScope } from '@shared/unsaved-guard'
 
 /** Pre-filled New Bot draft opened from "Edit first" on a create_bot proposal card. */
@@ -182,7 +192,7 @@ type PageView =
       kind: 'marketplace'
       item?: string
       tab?: MarketplaceTab
-      /** Installed 空间的二级分类标签，默认 overview。 */
+      /** The kind tab of Installed; set whenever `tab` is `installed`. */
       subtab?: MarketplaceInstalledTab
       hostId?: string | null
       from?: SessionView
@@ -217,20 +227,57 @@ export type RoutinesSectionView = Extract<PageView, { kind: 'routines' | 'routin
 
 /** The Marketplace section rail routes. */
 export type MarketplaceTab =
-  | 'all'
-  | 'plugins'
-  | 'skills'
-  | 'mcp'
-  | 'workflow'
-  | 'themes'
-  | 'installed'
-  | 'updates'
-  | 'builtin'
-  | 'published'
+  'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'themes' | 'installed' | 'published'
 
-/** Installed 空间下的二级子页签。 */
-export type MarketplaceInstalledTab =
-  'overview' | 'plugins' | 'mcp' | 'skills' | 'workflows' | 'themes' | 'commands' | 'builtin'
+/** Routes of earlier versions that links may still name; each opens its new home. */
+export type MarketplaceTabLink = MarketplaceTab | 'updates' | 'builtin'
+
+/** The kind tabs of Installed, in the order they show. */
+export const MARKETPLACE_INSTALLED_TABS = [
+  'plugins',
+  'mcp',
+  'skills',
+  'workflows',
+  'themes',
+  'avatars',
+] as const
+
+/** One kind tab of Installed. */
+export type MarketplaceInstalledTab = (typeof MARKETPLACE_INSTALLED_TABS)[number]
+
+/** Installed tabs of earlier versions that links may still name. */
+export type MarketplaceInstalledTabLink =
+  MarketplaceInstalledTab | 'overview' | 'commands' | 'builtin'
+
+/** The `item` of Kettu's own tools page (Installed › MCP servers' first row). */
+export const MARKETPLACE_KETTU_TOOLS_ITEM = 'builtin:kettu'
+
+function isInstalledTab(value: unknown): value is MarketplaceInstalledTab {
+  return (MARKETPLACE_INSTALLED_TABS as readonly unknown[]).includes(value)
+}
+
+/** Reads a stored Installed tab, falling back to the first one. */
+export function readMarketplaceInstalledTab(value: unknown): MarketplaceInstalledTab {
+  return isInstalledTab(value) ? value : 'plugins'
+}
+
+/**
+ * Maps a Marketplace route, old ones included, to the page it opens now: Updates opens Installed,
+ * Built into Kettu opens Kettu's tools page from Installed › MCP servers, and an Installed tab
+ * that no longer exists opens the last tab the user looked at.
+ */
+export function resolveMarketplaceRoute(
+  tab: MarketplaceTabLink | undefined,
+  subtab: MarketplaceInstalledTabLink | undefined,
+  lastInstalledTab: MarketplaceInstalledTab,
+): { tab: MarketplaceTab | undefined; subtab?: MarketplaceInstalledTab; item?: string } {
+  if (tab === 'builtin' || subtab === 'builtin') {
+    return { tab: 'installed', subtab: 'mcp', item: MARKETPLACE_KETTU_TOOLS_ITEM }
+  }
+  const next: MarketplaceTab | undefined = tab === 'updates' ? 'installed' : tab
+  if (next !== 'installed') return { tab: next }
+  return { tab: next, subtab: isInstalledTab(subtab) ? subtab : lastInstalledTab }
+}
 
 // An artifact in the viewer, which Back leaves for what the main area showed before; `history`
 // opens it with its version history.
@@ -407,19 +454,26 @@ export function readTerminalPlacement(value: unknown): TerminalPlacement {
   return value === 'bottom' ? 'bottom' : 'side'
 }
 
+import {
+  registerDefaultImportProjectReader,
+  SESSION_IMPORT_OPEN_EVENT,
+  closeSessionImportDialog,
+  openSessionImportDialog,
+  type OpenSessionImportOptions,
+} from '@renderer/stores/session-import'
+
+export {
+  SESSION_IMPORT_OPEN_EVENT,
+  closeSessionImportDialog,
+  openSessionImportDialog,
+  type OpenSessionImportOptions,
+}
+
 export {
   readBoardPlacement,
   readNewSessionBoardMode,
   type BoardPlacement,
   type NewSessionBoardMode,
-}
-
-/** Bot 侧边栏卡片的缩放密度档位：紧凑 S(30px)、舒适 M(38px)、详览 L(44px)。 */
-export type BotSidebarDensity = 'compact' | 'comfortable' | 'detailed'
-
-/** 校验并读取持久化的 Bot 侧边栏密度，无效值默认回退到舒适档。 */
-export function readBotSidebarDensity(value: unknown): BotSidebarDensity {
-  return value === 'compact' || value === 'detailed' ? value : 'comfortable'
 }
 
 /** Fallback tab when moving the terminal out of a side panel that may still hold other tabs. */
@@ -430,8 +484,8 @@ interface ViewStore {
   newSessionDraft: Extract<PaneView, { kind: 'new' }> | null
   /** 最近一次停留的市场视图状态；从其他页面或会话切回市场时用于恢复原位（非持久化）。 */
   lastMarketplaceView: MarketplaceView | null
-  /** Incremented when opening Marketplace from Settings › Updates to softly pulse the updates strip. */
-  marketplaceUpdatesPulse: number
+  /** The Installed tab the user looked at last, which Installed opens on. */
+  marketplaceInstalledTab: MarketplaceInstalledTab
   /** 最近一次停留的产出品板块视图状态；从其他页面或会话切回产出品时用于恢复原位（非持久化）。 */
   lastArtifactsView: ArtifactsSectionView | null
   /** 最近一次停留的例程板块视图状态；从其他页面或会话切回例程时用于恢复原位（非持久化）。 */
@@ -445,6 +499,8 @@ interface ViewStore {
   }
   projectPath: string | null
   main: MainView
+  /** Most recently viewed regular session or Bot conversation for Activity bar Sessions return (not persisted). */
+  lastViewedSession: LastViewedSessionTarget | null
   /** Columns of panes, and the pane in focus; the pane's view mirrors `main`. */
   layout: Layout
   /** The panes the split has room to show, as it measures its box. */
@@ -467,7 +523,9 @@ interface ViewStore {
    */
   archivedFilter: ArchivedFilterNavigation | null
   /** 当前展示的 Bot 配置中心标签页（非持久化）。 */
-  botManage: { botId: string; page: BotManageTab } | null
+  botManage: { botId: string; page: BotSettingsPageId } | null
+  /** The Bot whose settings open with its avatar picker open, until they do. Not persisted. */
+  botAvatarPick: string | null
   /** The side panel the shown Bot page uses: its main chat's once it has one. */
   botPagePanel: { botId: string; panel: string } | null
   /** The shortcuts dialog, over whatever the window shows. Not persisted. */
@@ -517,8 +575,6 @@ interface ViewStore {
    * device, separate from per-host `botOrder`.
    */
   globalBotOrder: string[]
-  /** 侧边栏 Bot 卡片缩放密度（紧凑 / 舒适 / 详览），按本设备持久化。 */
-  botDensity: BotSidebarDensity
   /** 用户在侧边栏中手动展开子对话列表的 Bot ID 集合。 */
   expandedBots: Record<string, boolean>
   /** Parent sessions the user collapsed or expanded; others follow activity. */
@@ -527,8 +583,6 @@ interface ViewStore {
   familyFinishedExpanded: Record<string, boolean>
   /** Groups whose every row shows, past the first few; by the group's key. Not persisted. */
   allRowsShown: Record<string, true>
-  /** Groups whose trailing settled section is expanded on this device, by group key. */
-  expandedSettled: Record<string, true>
   /** Whether a session's sub-agents list and count the finished ones too, not only running ones. */
   showFinishedSubagents: boolean
   /**
@@ -592,7 +646,6 @@ interface Persisted {
   lastSessionId: string | null
   sidebarCollapsed: boolean
   collapsedProjects: Record<string, true>
-  expandedSettled?: Record<string, true>
   activityViewCollapsed?: ActivityViewCollapsedMap
   activityViewHeights?: ActivityViewHeightsMap
   projectSort?: ProjectSortMode
@@ -604,7 +657,6 @@ interface Persisted {
   hostOrder?: string[]
   botOrder?: Record<string, string[]>
   globalBotOrder?: string[]
-  botDensity?: BotSidebarDensity
   expandedBots?: Record<string, boolean>
   expandedParents: Record<string, boolean>
   familyFinishedExpanded?: Record<string, boolean>
@@ -629,6 +681,7 @@ interface Persisted {
   layout?: unknown
   /** Under a new name since the page went flat: every run saved the old grouping as it was. */
   artifactsDisplay?: { arrange?: string; group?: string; sort?: string }
+  marketplaceInstalledTab?: MarketplaceInstalledTab
 }
 
 const KEY = 'view:v1'
@@ -647,17 +700,19 @@ export const lastSessionId = saved.lastSessionId ?? null
 export const useViewStore = create<ViewStore>()(() => ({
   newSessionDraft: null,
   lastMarketplaceView: null,
-  marketplaceUpdatesPulse: 0,
+  marketplaceInstalledTab: readMarketplaceInstalledTab(saved.marketplaceInstalledTab),
   lastArtifactsView: null,
   lastRoutinesView: null,
   sidebarResetSeq: { overview: 0, usage: 0, routines: 0, artifacts: 0 },
   projectPath: saved.projectPath ?? null,
   main: { kind: 'launch' },
+  lastViewedSession: null,
   layout: readLayout(saved.layout) ?? createLayout(),
   visiblePanes: [],
   settings: { open: false, section: null, item: null },
   archivedFilter: null,
   botManage: null,
+  botAvatarPick: null,
   botPagePanel: null,
   shortcutsOpen: false,
   searchOpen: false,
@@ -668,7 +723,6 @@ export const useViewStore = create<ViewStore>()(() => ({
   sidebarDrawer: false,
   sidebarPeek: null,
   collapsedProjects: saved.collapsedProjects ?? {},
-  expandedSettled: readExpandedSettled(saved.expandedSettled),
   activityViewCollapsed: readActivityViewCollapsed(saved.activityViewCollapsed),
   activityViewHeights: readActivityViewHeights(saved.activityViewHeights),
   projectSort: readProjectSortMode(saved.projectSort),
@@ -682,7 +736,6 @@ export const useViewStore = create<ViewStore>()(() => ({
   globalBotOrder: Array.isArray(saved.globalBotOrder)
     ? saved.globalBotOrder.filter((id): id is string => typeof id === 'string')
     : [],
-  botDensity: readBotSidebarDensity(saved.botDensity),
   expandedBots: savedBooleanMap(saved.expandedBots),
   expandedParents: saved.expandedParents ?? {},
   familyFinishedExpanded: savedBooleanMap(saved.familyFinishedExpanded),
@@ -700,6 +753,8 @@ export const useViewStore = create<ViewStore>()(() => ({
   retainedSidePanel: null,
   artifactsView: { arrange: savedArrange(saved.artifactsDisplay) },
 }))
+
+registerDefaultImportProjectReader(() => useViewStore.getState().projectPath)
 
 type SidePanels = Pick<
   ViewStore,
@@ -974,7 +1029,6 @@ function serializePersistedView(state: ViewStore): string {
     lastSessionId: state.main.kind === 'session' ? state.main.sessionId : null,
     sidebarCollapsed: state.sidebarCollapsed,
     collapsedProjects: state.collapsedProjects,
-    expandedSettled: state.expandedSettled,
     activityViewCollapsed: state.activityViewCollapsed,
     activityViewHeights: state.activityViewHeights,
     projectSort: state.projectSort,
@@ -985,7 +1039,6 @@ function serializePersistedView(state: ViewStore): string {
     hostOrder: state.hostOrder,
     botOrder: state.botOrder,
     globalBotOrder: state.globalBotOrder,
-    botDensity: state.botDensity,
     expandedBots: state.expandedBots,
     // Limit persisted expanded parents so 500+ parent sessions do not bloat localStorage.
     expandedParents: remembered(state.expandedParents),
@@ -1006,6 +1059,7 @@ function serializePersistedView(state: ViewStore): string {
     floatingBoardOpen: remembered(state.floatingBoardOpen),
     layout: saveLayout(state.layout),
     artifactsDisplay: state.artifactsView,
+    marketplaceInstalledTab: state.marketplaceInstalledTab,
   }
   return JSON.stringify(persisted)
 }
@@ -1038,7 +1092,6 @@ useViewStore.subscribe((state, previous) => {
     state.main === previous.main &&
     state.sidebarCollapsed === previous.sidebarCollapsed &&
     state.collapsedProjects === previous.collapsedProjects &&
-    state.expandedSettled === previous.expandedSettled &&
     state.activityViewCollapsed === previous.activityViewCollapsed &&
     state.activityViewHeights === previous.activityViewHeights &&
     state.projectSort === previous.projectSort &&
@@ -1048,7 +1101,6 @@ useViewStore.subscribe((state, previous) => {
     state.hostOrder === previous.hostOrder &&
     state.botOrder === previous.botOrder &&
     state.globalBotOrder === previous.globalBotOrder &&
-    state.botDensity === previous.botDensity &&
     state.expandedBots === previous.expandedBots &&
     state.expandedParents === previous.expandedParents &&
     state.familyFinishedExpanded === previous.familyFinishedExpanded &&
@@ -1067,7 +1119,8 @@ useViewStore.subscribe((state, previous) => {
     state.boardLastOpen === previous.boardLastOpen &&
     state.floatingBoardOpen === previous.floatingBoardOpen &&
     state.layout === previous.layout &&
-    state.artifactsView === previous.artifactsView
+    state.artifactsView === previous.artifactsView &&
+    state.marketplaceInstalledTab === previous.marketplaceInstalledTab
   ) {
     return
   }
@@ -1082,6 +1135,45 @@ useViewStore.subscribe((state, previous) => {
 
 useViewStore.subscribe((state, previous) => {
   if (!state.sidebarDrawer && previous.sidebarDrawer) armStopGuard()
+})
+
+useViewStore.subscribe((state, previous) => {
+  if (state.main === previous.main) return
+  let next: LastViewedSessionTarget | null = null
+  if (state.main.kind === 'bot') {
+    next = { kind: 'bot', botId: state.main.botId }
+  } else if (state.main.kind === 'bot-edit' && state.main.botId !== null) {
+    next = { kind: 'bot', botId: state.main.botId }
+  } else if (state.main.kind === 'session') {
+    const summary = useSessionsStore.getState().byId[state.main.sessionId]
+    if (summary?.origin === 'routine') return
+    if (summary?.origin === 'bot_main' && summary.archivedAt === null && summary.bot?.botId) {
+      next = { kind: 'bot', botId: summary.bot.botId }
+    } else {
+      const focused = focusedPane(state.layout).view
+      const projectPath =
+        summary?.projectPath ??
+        (focused.kind === 'session' && focused.sessionId === state.main.sessionId
+          ? focused.projectPath
+          : (state.projectPath ?? ''))
+      next = { kind: 'session', sessionId: state.main.sessionId, projectPath }
+    }
+  }
+  if (!next) return
+  const current = state.lastViewedSession
+  if (
+    current &&
+    current.kind === next.kind &&
+    (current.kind === 'bot'
+      ? current.botId === (next as Extract<LastViewedSessionTarget, { kind: 'bot' }>).botId
+      : current.sessionId ===
+          (next as Extract<LastViewedSessionTarget, { kind: 'session' }>).sessionId &&
+        current.projectPath ===
+          (next as Extract<LastViewedSessionTarget, { kind: 'session' }>).projectPath)
+  ) {
+    return
+  }
+  useViewStore.setState({ lastViewedSession: next })
 })
 
 useViewStore.subscribe((state, previous) => {
@@ -2083,6 +2175,7 @@ export function showCreatedSession(
       }
     }),
   )
+  if (from) migrateArtifactScrollPanel(from, sessionId)
   return true
 }
 
@@ -2643,6 +2736,9 @@ if (useSettingsStore.getState().loaded) {
   syncLoadedSettings(useSettingsStore.getState().settings.appearance.projectSort)
 }
 
+// Pins have no heading to fold them any more; one folded by an earlier version stays open.
+expandPinnedGroup()
+
 useSettingsStore.subscribe((state, previous) => {
   if (!previous.loaded && state.loaded) {
     syncLoadedSettings(state.settings.appearance.projectSort)
@@ -2650,18 +2746,8 @@ useSettingsStore.subscribe((state, previous) => {
   }
   if (!previous.loaded) return
   if (
-    shouldAutoExpandPinnedGroup(
-      previous.settings.appearance.sidebarPins,
-      state.settings.appearance.sidebarPins,
-    )
-  ) {
-    expandPinnedGroup()
-  }
-  if (
-    shouldAutoExpandGlobalBotsGroup(
-      previous.settings.appearance.sidebarBots,
-      state.settings.appearance.sidebarBots,
-    )
+    state.settings.appearance.sidebarArrangement === 'flat' &&
+    previous.settings.appearance.sidebarArrangement !== 'flat'
   ) {
     expandGlobalBotsGroup()
   }
@@ -2669,20 +2755,6 @@ useSettingsStore.subscribe((state, previous) => {
     applyProjectSortFromSettings(state.settings.appearance.projectSort)
   }
 })
-
-/** 设置侧边栏 Bot 列表的缩放密度档位。 */
-export function setBotDensity(botDensity: BotSidebarDensity): void {
-  useViewStore.setState({ botDensity })
-}
-
-/** 依次循环切换侧边栏 Bot 缩放密度：紧凑 S -> 舒适 M -> 详览 L。 */
-export function cycleBotDensity(): void {
-  const order: readonly BotSidebarDensity[] = ['compact', 'comfortable', 'detailed']
-  useViewStore.setState((s) => {
-    const next = order[(order.indexOf(s.botDensity) + 1) % order.length]!
-    return { botDensity: next }
-  })
-}
 
 export { GLOBAL_BOTS_GROUP }
 
@@ -2783,22 +2855,27 @@ export function setBotPagePanel(botId: string, panel: string): void {
   )
 }
 
-/** Bot v3 配置中心 4 个高内聚标签页：角色与大脑、授权与边界、入口与触发、运行与系统。 */
-export type BotManageTab = 'brain' | 'access' | 'triggers' | 'system'
+/** A page of Bot settings, or an older key that still opens the page it became. */
+export type BotManagePage =
+  | BotSettingsPageId
+  | 'brain'
+  | 'model'
+  | 'access'
+  | 'resources'
+  | 'triggers'
+  | 'entries'
+  | 'callers'
+  | 'collab'
+  | 'system'
+  | 'advanced'
 
-/** 兼容旧版 5 栏标识的入参类型，由 normalizeBotManagePage 统一收敛到新版 4 栏。 */
-export type BotManagePage = BotManageTab | 'role' | 'resources' | 'collab' | 'entries' | 'advanced'
-
-/** 将旧版设置标签键平滑映射到 Bot v3 4 栏配置中心。 */
-export function normalizeBotManagePage(page?: BotManagePage): BotManageTab {
-  if (page === 'access' || page === 'resources') return 'access'
-  if (page === 'triggers' || page === 'entries' || page === 'collab') return 'triggers'
-  if (page === 'system' || page === 'advanced') return 'system'
-  return 'brain'
+/** The Bot settings page a page key opens. */
+export function normalizeBotManagePage(page?: BotManagePage): BotSettingsPageId {
+  return resolveBotSettingsPage(page)
 }
 
 /** 打开指定 Bot 的配置中心并定位到对应标签（默认落入「角色与大脑」）。 */
-export function openBotManage(botId: string, page: BotManagePage = 'brain'): void {
+export function openBotManage(botId: string, page: BotManagePage = 'role'): void {
   const before = useViewStore.getState()
   const leavesMain = before.main.kind !== 'bot' || before.main.botId !== botId
   guardViewChange(
@@ -2809,6 +2886,16 @@ export function openBotManage(botId: string, page: BotManagePage = 'brain'): voi
     },
     { leavesMain },
   )
+}
+
+/** Opens a Bot's settings with its avatar picker open, as after an avatar pack is installed. */
+export function openBotAvatarPicker(botId: string): void {
+  openBotManage(botId, 'role')
+  useViewStore.setState({ botAvatarPick: botId })
+}
+
+export function clearBotAvatarPick(): void {
+  useViewStore.setState((s) => (s.botAvatarPick === null ? s : { botAvatarPick: null }))
 }
 
 export function closeBotManage(): void {
@@ -2861,14 +2948,12 @@ export function openBotEditor(
  */
 export function openMarketplace(options?: {
   item?: string
-  tab?: MarketplaceTab
-  subtab?: MarketplaceInstalledTab
+  tab?: MarketplaceTabLink
+  subtab?: MarketplaceInstalledTabLink
   hostId?: string | null
   from?: SessionView
   /** 返回目录页时是否恢复离开前的滚动位置。 */
   restoreScroll?: boolean
-  /** 跳转到 Installed 时轻柔高亮顶部的更新条。 */
-  focusUpdates?: boolean
 }): void {
   const before = useViewStore.getState()
   guardViewChange(
@@ -2879,8 +2964,7 @@ export function openMarketplace(options?: {
           options.tab !== undefined ||
           options.subtab !== undefined ||
           options.hostId !== undefined ||
-          options.from !== undefined ||
-          options.focusUpdates === true)
+          options.from !== undefined)
 
       let scrollRestoreView: MarketplaceView | null = null
 
@@ -2916,25 +3000,30 @@ export function openMarketplace(options?: {
           }
         }
 
-        const { item, tab, subtab, hostId, from, restoreScroll, focusUpdates } = options
+        const { hostId, from, restoreScroll } = options
+        // 在 Installed 某个页签下点进详情页时，自动继承当前页签，便于返回原分类。
+        const inheritedSubtab =
+          options.subtab === undefined &&
+          options.item &&
+          s.main.kind === 'marketplace' &&
+          s.main.tab === 'installed' &&
+          (options.tab ?? s.main.tab) === 'installed'
+            ? s.main.subtab
+            : options.subtab
+        const route = resolveMarketplaceRoute(
+          options.tab,
+          inheritedSubtab,
+          s.marketplaceInstalledTab,
+        )
+        const item = options.item ?? route.item
         const keptHost =
           hostId !== undefined
             ? hostId
             : item && s.main.kind === 'marketplace'
               ? s.main.hostId
               : undefined
-        // 在 Installed 某个二级子页签下点进详情页时，自动继承当前子页签，便于返回原分类。
-        const keptSubtab =
-          subtab !== undefined
-            ? subtab
-            : item &&
-                s.main.kind === 'marketplace' &&
-                (tab ?? s.main.tab) === 'installed' &&
-                s.main.tab === 'installed'
-              ? s.main.subtab
-              : undefined
         const next: MarketplaceView = {
-          ...marketplaceView(item, tab, keptHost, keptSubtab),
+          ...marketplaceView(item, route.tab, keptHost, route.subtab),
           ...(item && from ? { from } : {}),
         }
         if (restoreScroll) scrollRestoreView = next
@@ -2942,7 +3031,7 @@ export function openMarketplace(options?: {
           main: next,
           lastMarketplaceView: next,
           settings: { ...s.settings, open: false },
-          ...(focusUpdates ? { marketplaceUpdatesPulse: s.marketplaceUpdatesPulse + 1 } : {}),
+          ...(route.subtab ? { marketplaceInstalledTab: route.subtab } : {}),
         }
       })
 
@@ -2956,25 +3045,26 @@ export function openMarketplace(options?: {
 }
 
 /** Shows another section of the Marketplace in place, clearing any open item page. */
-export function setMarketplaceTab(tab: MarketplaceTab, subtab?: MarketplaceInstalledTab): void {
+export function setMarketplaceTab(tab: MarketplaceTabLink, subtab?: MarketplaceInstalledTab): void {
   useViewStore.setState((s) => {
     if (s.main.kind !== 'marketplace') return s
-    const next = marketplaceView(
-      undefined,
-      tab,
-      s.main.hostId,
-      tab === 'installed' ? (subtab ?? s.main.subtab) : undefined,
-    )
-    return { main: next, lastMarketplaceView: next }
+    const route = resolveMarketplaceRoute(tab, subtab, s.marketplaceInstalledTab)
+    // Navigating between Marketplace sections releases any temporary deep-link host pin.
+    const next = marketplaceView(route.item, route.tab, undefined, route.subtab)
+    return {
+      main: next,
+      lastMarketplaceView: next,
+      ...(route.subtab ? { marketplaceInstalledTab: route.subtab } : {}),
+    }
   })
 }
 
-/** 在 Installed 空间内切换二级分类，保持历史栈不新增条目。 */
+/** 在 Installed 空间内切换类型页签，保持历史栈不新增条目，并记住这一类供下次打开。 */
 export function setMarketplaceSubtab(subtab: MarketplaceInstalledTab): void {
   useViewStore.setState((s) => {
     if (s.main.kind !== 'marketplace' || s.main.item) return s
     const next = marketplaceView(undefined, 'installed', s.main.hostId, subtab)
-    return { main: next, lastMarketplaceView: next }
+    return { main: next, lastMarketplaceView: next, marketplaceInstalledTab: subtab }
   })
 }
 
@@ -3023,7 +3113,7 @@ function marketplaceView(
     kind: 'marketplace',
     ...(item ? { item } : {}),
     ...(tab && tab !== 'all' ? { tab } : {}),
-    ...(tab === 'installed' && subtab && subtab !== 'overview' ? { subtab } : {}),
+    ...(tab === 'installed' && subtab ? { subtab } : {}),
     ...(hostId !== undefined ? { hostId } : {}),
   }
 }
@@ -3602,16 +3692,17 @@ export function openSettings(section: SettingsPart | null = null): void {
   // A phone shows one screen at a time, so Settings opens at its list of sections there.
   const list = isPhoneWindow()
   const place = section ? settingsPlace(section, null) : null
+  const defaultRow = section ? defaultRowOfPart(section) : null
   const current = useViewStore.getState().settings
   const next = place
-    ? { open: true, ...place }
+    ? { open: true, ...place, ...(defaultRow ? { row: defaultRow } : {}) }
     : list
       ? { open: true, section: null, item: null }
       : { ...current, open: true }
   const apply = (): void => {
     useViewStore.setState((s) => {
       const settings = place
-        ? { open: true, ...place }
+        ? { open: true, ...place, ...(defaultRow ? { row: defaultRow } : {}) }
         : list
           ? { open: true, section: null, item: null }
           : { ...s.settings, open: true }
@@ -3721,27 +3812,6 @@ export function showAllRows(key: string, shown: boolean): void {
   })
 }
 
-/** Toggles whether a project or No-project group's trailing settled section is expanded. */
-export function toggleSettledExpanded(key: string): void {
-  useViewStore.setState((s) => {
-    const expandedSettled = { ...s.expandedSettled }
-    if (expandedSettled[key]) delete expandedSettled[key]
-    else expandedSettled[key] = true
-    return { expandedSettled }
-  })
-}
-
-/** Sets whether a project or No-project group's trailing settled section is expanded. */
-export function setSettledExpanded(key: string, expanded: boolean): void {
-  useViewStore.setState((s) => {
-    if (Boolean(s.expandedSettled[key]) === expanded) return s
-    const expandedSettled = { ...s.expandedSettled }
-    if (expanded) expandedSettled[key] = true
-    else delete expandedSettled[key]
-    return { expandedSettled }
-  })
-}
-
 export function setShowFinishedSubagents(shown: boolean): void {
   useViewStore.setState({ showFinishedSubagents: shown })
 }
@@ -3763,6 +3833,18 @@ export function toggleSidebar(): void {
   if (window.matchMedia(NARROW_WINDOW).matches)
     useViewStore.setState((s) => ({ sidebarDrawer: !s.sidebarDrawer }))
   else useViewStore.setState((s) => ({ sidebarCollapsed: !s.sidebarCollapsed }))
+}
+
+/** Explicitly opens or collapses the sidebar panel (or narrow drawer) to a target state. */
+export function setSidebarPanelOpen(open: boolean): void {
+  if (window.matchMedia(NARROW_WINDOW).matches) {
+    useViewStore.setState((s) => (s.sidebarDrawer === open ? s : { sidebarDrawer: open }))
+    return
+  }
+  const collapsed = !open
+  useViewStore.setState((s) =>
+    s.sidebarCollapsed === collapsed ? s : { sidebarCollapsed: collapsed },
+  )
 }
 
 /** Shows the shortcuts dialog, or closes it. */
@@ -4409,10 +4491,12 @@ export function closeFileTabInView(panel: string, key: string): FileDocTab | nul
  * tab after it in the row, else the one before, else the side panel's list.
  */
 export function closeDoc(panel: string, key: string): void {
+  let closedArtifactId: string | null = null
   useViewStore.setState((s) => {
     const docs = s.sideDocs[panel]
     const tab = docs?.find((other) => docKey(other) === key)
     if (!docs || !tab) return s
+    if (tab.kind === 'artifact') closedArtifactId = tab.id
     const left = docs.filter((other) => other !== tab)
     const sideDocs = withDocs(s.sideDocs, panel, left)
     if (s.sideDoc[panel] !== key) return { sideDocs }
@@ -4441,6 +4525,7 @@ export function closeDoc(panel: string, key: string): void {
     if (isDocKind(pane)) sideDoc[panel] = next
     return { sideDocs, sideDoc, sidePane: withPane(s.sidePane, panel, pane) }
   })
+  if (closedArtifactId) clearArtifactScrollForPanelArtifact(panel, closedArtifactId)
 }
 
 /** A plugin pane's id in the tab row: one tab per plugin and view. */

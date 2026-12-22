@@ -11,14 +11,13 @@ import {
   type ReactNode,
 } from 'react'
 import {
+  Archive01Icon,
   ArrowDown01Icon,
   ArrowRight01Icon,
   BubbleChatIcon,
   Copy01Icon,
   LinkSquare02Icon,
   MoreHorizontalIcon,
-  PinIcon,
-  PinOffIcon,
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { AnimatePresence, motion, useReducedMotionConfig } from 'motion/react'
@@ -27,7 +26,6 @@ import { useShallow } from 'zustand/react/shallow'
 import type { SessionPullRequest, SessionSummary } from '@shared/agent-host'
 import { isGloballyPinned } from '@shared/session-pin'
 import { nodeHasDraft } from '@shared/sidebar-drafts'
-import { resolvePinnedProjectChip } from '@shared/sidebar-pins'
 import type { TaskSummary, TaskView } from '@shared/workflow'
 import { allTaskStepSessionIds } from '@shared/workflow-step-rows'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -56,13 +54,13 @@ import { useStepTitleParts } from '@renderer/features/tasks/use-step-title'
 import { TaskCard } from '@renderer/features/tasks/task-card'
 import { badgeInUse } from './row-badges'
 import { hasSessionIndicator, joinBackground, rowStatus, type RowStatus } from './row-status'
+import { archiveTask } from '@renderer/features/tasks/actions'
 import {
   CancelTaskDialog,
   DeleteTaskDialog,
   TaskMenuItems,
   TaskTitleField,
 } from '@renderer/features/tasks/task-menu'
-import { updateTask } from '@renderer/features/tasks/actions'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { useTaskSessions, useTaskView } from '@renderer/features/tasks/use-task'
 import { errorMessage } from '@renderer/lib/host'
@@ -70,7 +68,6 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
-import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
 import { sessionTitle, useSessionsStore, type SessionNode } from '@renderer/stores/sessions'
 import { startedSteps, type StepRow } from '@renderer/stores/tasks'
 import { useTaskDragSource } from '@renderer/features/split/session-drag-model'
@@ -83,7 +80,6 @@ import { openSession, openTask, useViewStore } from '@renderer/stores/view'
 import { useDraftedSelector, useHasSessionDraft } from '@renderer/features/session/composer/drafts'
 import { RemoteHostPill } from './host-pill'
 import { resolveRemoteHostPill } from './host-pill-model'
-import { ProjectChip } from './project-chip'
 import { RenameHints } from './rename-hints'
 import { useRenameHints } from './rename-scope'
 import { isReturning, rowVariants } from './row-exit'
@@ -92,6 +88,7 @@ import { SessionRow } from './session-row'
 import { cacheGone, useGoneLabel, useSessionCache, type SessionCache } from './session-cache'
 import { RowBody, RowEnd, SessionIndicator } from './session-indicator'
 import { DeleteSessionDialog, SessionMenuItems } from './session-menu'
+import { MenuWhat } from './sidebar-menu-parts'
 import { runSessionMenuAccelerator } from './session-menu-model'
 import { sessionPullRequests } from './session-prs'
 import { INDENT_PAD, NESTED_STEP, ROW_PAD, TREE_LINE_OFFSET } from '@shared/sidebar-tree'
@@ -100,6 +97,7 @@ import { PullRequestsBadge } from './pr-badge'
 import { useIsSessionTabStop } from './tab-stop-store'
 import { useHoverOutputsPrefetch } from './use-hover-prefetch'
 import { useRenaming } from './use-renaming'
+import { RowHostName } from './row-host-name'
 
 const NOOP = () => {}
 const openNestedSession = (session: SessionSummary) => openSession(session.id, session.projectPath)
@@ -129,7 +127,6 @@ export const TaskRow = memo(function TaskRow({
   origin,
   tabStopDisabled = false,
   showHost = false,
-  showProject = false,
   context,
   footer,
   onOpen,
@@ -142,8 +139,6 @@ export const TaskRow = memo(function TaskRow({
   origin?: SessionNode
   tabStopDisabled?: boolean
   showHost?: boolean
-  /** The row shows its owning project's chip before the host pill, as in Pinned. */
-  showProject?: boolean
   /** 标题下方的次级上下文行（如活动视图中的项目与主机名）。 */
   context?: string
   /** 渲染在行按钮下方、列表项内部的扩展操作区（如被中断任务的快捷按钮）。 */
@@ -167,14 +162,6 @@ export const TaskRow = memo(function TaskRow({
     showHost,
     hostId,
     remoteHost: otherHost,
-    away,
-  })
-  const ownerProject = useProjectsStore((s) =>
-    showProject ? findProjectForPath(s.projects, task.projectPath) : undefined,
-  )
-  const projectChip = resolvePinnedProjectChip({
-    showProject,
-    projectName: ownerProject?.name,
     away,
   })
   const originId = flat ? undefined : origin?.summary.id
@@ -247,17 +234,15 @@ export const TaskRow = memo(function TaskRow({
     false,
   )
   const hasEndContent =
-    hasDraft ||
-    Boolean(projectChip) ||
-    Boolean(remoteHostPill) ||
-    (!away && hasSessionIndicator(status, null))
+    hasDraft || Boolean(remoteHostPill) || (!away && hasSessionIndicator(status, null))
   const stepCount = steps.length + (originId !== undefined ? 1 : 0)
   const progress =
     folded && task.status === 'running' && task.at !== null
       ? { at: task.at, total: task.steps.length }
       : null
   const tabStop = useIsSessionTabStop(task.id, !tabStopDisabled)
-  const pinned = !!task.pinnedAt
+  // Archive is the second tool where the menu offers it, never on a computer that is away.
+  const archiveTool = task.status !== 'running' && task.archivedAt == null && !away
 
   // 无项目文件夹缩进的顶层任务行（paddingLeft 仅 6px，如置顶分组与活动视图）左伸的折角箭头会被侧栏滚动盒裁切，
   // 与 SessionRow 保持一致，改为标题右侧的轻折叠标。
@@ -292,6 +277,7 @@ export const TaskRow = memo(function TaskRow({
       <span className="ui-as-side__text" dir="auto">
         {task.title}
       </span>
+      <RowHostName hostId={hostId} />
       {hasBadges && (
         <PullRequestsBadge
           prs={prs}
@@ -336,6 +322,7 @@ export const TaskRow = memo(function TaskRow({
       <RowEnd empty={!hasEndContent}>
         {hasDraft && (
           <span
+            data-kettu-slot="row-badge"
             data-session-draft-tag=""
             data-surface={current ? '' : undefined}
             title={t('sidebar:row.draftTooltip')}
@@ -343,9 +330,6 @@ export const TaskRow = memo(function TaskRow({
           >
             {t('sidebar:row.draft')}
           </span>
-        )}
-        {projectChip && (
-          <ProjectChip name={projectChip.name} icon={ownerProject?.icon} away={projectChip.away} />
         )}
         {remoteHostPill && <RemoteHostPill host={remoteHostPill} />}
         {!away && <SessionIndicator status={status} expiring={null} collapseEmpty />}
@@ -362,6 +346,7 @@ export const TaskRow = memo(function TaskRow({
         context && 'kettu-activity-row__link',
         away && 'text-(--faint)!',
       )}
+      data-kettu-slot="sidebar-item"
       data-sidebar-row=""
       data-task-id={task.id}
       tabIndex={tabStop ? 0 : -1}
@@ -418,12 +403,15 @@ export const TaskRow = memo(function TaskRow({
 
   const menuItems =
     menuMounted || moreMounted ? (
-      <TaskMenuItems
-        task={task}
-        onRename={rename.menu.onRename}
-        onCancel={() => setCancelling(true)}
-        onDelete={() => setDeleting(true)}
-      />
+      <>
+        <MenuWhat name={task.title} hostId={hostId} />
+        <TaskMenuItems
+          task={task}
+          onRename={rename.menu.onRename}
+          onCancel={() => setCancelling(true)}
+          onDelete={() => setDeleting(true)}
+        />
+      </>
     ) : null
 
   const layoutActive =
@@ -459,10 +447,11 @@ export const TaskRow = memo(function TaskRow({
     >
       <div
         ref={row}
+        data-kettu-slot="session-row"
         className="ui-as-chat-row"
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || undefined}
-        data-has-tools={!rename.renaming ? '2' : undefined}
+        data-has-tools={!rename.renaming ? (archiveTool ? '2' : '1') : undefined}
         data-has-badges={hasBadges || inlineStepsToggle ? '' : undefined}
         data-badge-open={activeBadgeOpen ? '' : undefined}
       >
@@ -551,17 +540,21 @@ export const TaskRow = memo(function TaskRow({
                   </DropdownMenuContent>
                 )}
               </DropdownMenu>
-              <button
-                type="button"
-                tabIndex={-1}
-                aria-label={pinned ? t('sidebar:row.unpin') : t('sidebar:row.pin')}
-                aria-pressed={pinned}
-                title={pinned ? t('sidebar:row.unpin') : t('sidebar:row.pin')}
-                onClick={() => void updateTask(task.id, { pinned: !pinned }).catch(() => {})}
-                className="ui-as-chat-row__tool ui-as-chat-row__pin"
-              >
-                <Glyph icon={pinned ? PinOffIcon : PinIcon} size={14} />
-              </button>
+              {archiveTool && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label={t('sidebar:row.archive')}
+                  title={t('sidebar:row.archive')}
+                  onClick={() => {
+                    setCardOpen(false)
+                    archiveTask(task)
+                  }}
+                  className="ui-as-chat-row__tool ui-as-chat-row__archive"
+                >
+                  <Glyph icon={Archive01Icon} size={14} />
+                </button>
+              )}
             </span>
           </>
         )}
@@ -996,6 +989,7 @@ function NestedSessionRow({
       summary ? (
         <SessionMenuItems
           summary={summary}
+          what
           onNewSubSession={NOOP}
           onDelete={() => setDeleting(true)}
           subagents={subagents}

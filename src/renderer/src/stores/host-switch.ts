@@ -26,7 +26,10 @@ export const useHostSwitchStore = create<HostSwitchStore>()(() => ({ switching: 
  */
 export function switchHost(choice: string | null, connecting: boolean): void {
   const from = useViewStore.getState().hostFilter
-  if (choice === from) return
+  if (choice === from) {
+    unpinMarketplaceHost()
+    return
+  }
   useViewStore.setState({ hostFilter: choice })
   unpinMarketplaceHost()
   const isWorkspace = isWorkspaceFilter(choice)

@@ -7,7 +7,9 @@ import {
   parseExternalQuotaResponse,
   quotaAccountIdentityHash,
   reconcileExternalQuotas,
+  selectComposerQuotaCandidate,
   selectDenoisedExternalCards,
+  selectPlanRingExternalCardKey,
   type ExternalQuotaCard,
   type ExternalQuotaSourceRef,
 } from './external-quotas'
@@ -542,5 +544,259 @@ describe('matchComposerExternalLimit', () => {
       ],
     })
     expect(match).toBeNull()
+  })
+})
+
+describe('selectComposerQuotaCandidate', () => {
+  const healthyBudget = makeLimit({
+    window: 'budget',
+    label: 'Budget',
+    usedPercent: 24.08,
+    resetsAt: null,
+    state: 'ok',
+    amount: { used: 72.24, total: 300, unit: 'CNY' },
+  })
+
+  it('matches healthy non-holding external quota cards below 90% usage', () => {
+    const candidates = [
+      {
+        key: 'ext:provider:capinfo:default',
+        sourceTitle: 'capinfo',
+        pooled: false,
+        limits: [healthyBudget],
+        routes: [{ providerId: 'capinfo', active: true }],
+      },
+    ]
+
+    const selected = selectComposerQuotaCandidate({
+      providerId: 'capinfo',
+      model: undefined,
+      candidates,
+    })
+    expect(selected).toEqual({
+      cardKey: 'ext:provider:capinfo:default',
+      sourceTitle: 'capinfo',
+      applicable: [healthyBudget],
+    })
+    // Confirm holding-only matching stays null when quota is healthy.
+    expect(
+      matchComposerExternalLimit({
+        providerId: 'capinfo',
+        model: undefined,
+        candidates,
+        now: 1_770_000_000_000,
+      }),
+    ).toBeNull()
+  })
+
+  it('supports balance-only cards only when allowBalanceOnly is enabled', () => {
+    const candidates = [
+      {
+        key: 'ext:provider:capinfo:wallet',
+        sourceTitle: 'capinfo',
+        pooled: false,
+        limits: [],
+        routes: [{ providerId: 'capinfo', active: true }],
+        hasBalances: true,
+      },
+    ]
+
+    expect(
+      selectComposerQuotaCandidate({
+        providerId: 'capinfo',
+        model: undefined,
+        candidates,
+      }),
+    ).toBeNull()
+    expect(
+      selectComposerQuotaCandidate({
+        providerId: 'capinfo',
+        model: undefined,
+        candidates,
+        allowBalanceOnly: true,
+      }),
+    ).toEqual({
+      cardKey: 'ext:provider:capinfo:wallet',
+      sourceTitle: 'capinfo',
+      applicable: [],
+    })
+  })
+
+  it('prefers an active pooled card over inactive pooled cards when individual cards are ambiguous', () => {
+    const selected = selectComposerQuotaCandidate({
+      providerId: 'gw',
+      model: undefined,
+      candidates: [
+        {
+          key: 'c1',
+          sourceTitle: 'Gateway',
+          pooled: false,
+          limits: [healthyBudget],
+          routes: [{ providerId: 'gw' }],
+        },
+        {
+          key: 'c2',
+          sourceTitle: 'Gateway',
+          pooled: false,
+          limits: [healthyBudget],
+          routes: [{ providerId: 'gw' }],
+        },
+        {
+          key: 'pool-standby',
+          sourceTitle: 'Gateway',
+          pooled: true,
+          limits: [healthyBudget],
+          routes: [{ providerId: 'gw', active: false }],
+        },
+        {
+          key: 'pool-active',
+          sourceTitle: 'Gateway',
+          pooled: true,
+          limits: [healthyBudget],
+          routes: [{ providerId: 'gw', active: true }],
+        },
+      ],
+    })
+    expect(selected?.cardKey).toBe('pool-active')
+  })
+})
+
+describe('selectPlanRingExternalCardKey', () => {
+  const budgetLimit = makeLimit({
+    window: 'budget',
+    label: 'Budget',
+    usedPercent: 24.08,
+    resetsAt: null,
+    state: 'ok',
+    amount: { used: 72.24, total: 300, unit: 'CNY' },
+  })
+
+  it('matches an external ring card bound to the active provider on the target host', () => {
+    const key = selectPlanRingExternalCardKey({
+      hostId: null,
+      providerId: 'capinfo',
+      model: undefined,
+      cards: [
+        {
+          key: 'remote-1\0ext:provider:capinfo:default',
+          hostId: 'remote-1',
+          hostIds: ['remote-1'],
+          name: 'Capinfo Remote',
+          externalSourceTitle: 'capinfo',
+          externalRoutes: [{ providerId: 'capinfo', active: true }],
+          limits: [budgetLimit],
+          hasBalances: false,
+          hasDisplay: true,
+        },
+        {
+          key: '\0ext:provider:capinfo:default',
+          hostId: null,
+          hostIds: [null],
+          name: 'Capinfo Local',
+          externalSourceTitle: 'capinfo',
+          externalRoutes: [{ providerId: 'capinfo', active: true }],
+          limits: [budgetLimit],
+          hasBalances: true,
+          hasDisplay: true,
+        },
+      ],
+    })
+    expect(key).toBe('\0ext:provider:capinfo:default')
+  })
+
+  it('matches a merged native ring card carrying inherited external routes and balance-only cards', () => {
+    const mergedKey = selectPlanRingExternalCardKey({
+      hostId: null,
+      providerId: 'my-gw',
+      model: undefined,
+      cards: [
+        {
+          key: 'account:claude:alice@example.com',
+          hostId: null,
+          hostIds: [null],
+          name: 'Claude Code',
+          externalRoutes: [{ providerId: 'my-gw', active: true }],
+          limits: [makeLimit({ usedPercent: 35 })],
+          hasBalances: false,
+          hasDisplay: true,
+        },
+      ],
+    })
+    expect(mergedKey).toBe('account:claude:alice@example.com')
+
+    const balanceOnlyKey = selectPlanRingExternalCardKey({
+      hostId: null,
+      providerId: 'wallet-gw',
+      model: undefined,
+      cards: [
+        {
+          key: '\0ext:provider:wallet-gw:wallet',
+          hostId: null,
+          hostIds: [null],
+          name: 'Wallet',
+          externalSourceTitle: 'Wallet',
+          externalRoutes: [{ providerId: 'wallet-gw', active: true }],
+          limits: [],
+          hasBalances: true,
+          hasDisplay: true,
+        },
+      ],
+    })
+    expect(balanceOnlyKey).toBe('\0ext:provider:wallet-gw:wallet')
+  })
+
+  it('returns null when matching cards are ambiguous, non-displayable, or bound elsewhere', () => {
+    expect(
+      selectPlanRingExternalCardKey({
+        hostId: null,
+        providerId: 'capinfo',
+        model: undefined,
+        cards: [
+          {
+            key: '\0ext:provider:capinfo:a',
+            hostId: null,
+            hostIds: [null],
+            name: 'Account A',
+            externalSourceTitle: 'capinfo',
+            externalRoutes: [{ providerId: 'capinfo' }],
+            limits: [budgetLimit],
+            hasBalances: false,
+            hasDisplay: true,
+          },
+          {
+            key: '\0ext:provider:capinfo:b',
+            hostId: null,
+            hostIds: [null],
+            name: 'Account B',
+            externalSourceTitle: 'capinfo',
+            externalRoutes: [{ providerId: 'capinfo' }],
+            limits: [budgetLimit],
+            hasBalances: false,
+            hasDisplay: true,
+          },
+        ],
+      }),
+    ).toBeNull()
+
+    expect(
+      selectPlanRingExternalCardKey({
+        hostId: null,
+        providerId: 'capinfo',
+        model: undefined,
+        cards: [
+          {
+            key: '\0ext:provider:capinfo:hidden',
+            hostId: null,
+            hostIds: [null],
+            name: 'Hidden',
+            externalSourceTitle: 'capinfo',
+            externalRoutes: [{ providerId: 'capinfo', active: true }],
+            limits: [budgetLimit],
+            hasBalances: false,
+            hasDisplay: false,
+          },
+        ],
+      }),
+    ).toBeNull()
   })
 })

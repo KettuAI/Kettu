@@ -901,6 +901,13 @@ export interface HostInfo extends AppInfo {
    * before it.
    */
   pinnedModels?: boolean
+  /**
+   * Session Import 2.0 host engine (`sessions.discoverImportable`, `sessions.previewImportable`,
+   * `sessions.importBatch`, `sessions.registerImportConfigDir`); absent from older hosts.
+   */
+  sessionImportV2?: boolean
+  /** External workbench migration engine (`migration.*`); absent from older hosts. */
+  migration?: boolean
   /** Listing a Windows host's drives, with `paths.drives`; absent from hosts before it. */
   drives?: boolean
   /** Creating a folder on the host with `paths.mkdir`; absent from hosts before it. */

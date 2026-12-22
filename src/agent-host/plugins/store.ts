@@ -23,6 +23,7 @@ import {
   type PluginItem,
   type PluginSettingValue,
   type PluginSkippedSkill,
+  type PluginSkippedUpdate,
   type PluginSource,
   type PluginTool,
 } from '@shared/plugins'
@@ -95,6 +96,8 @@ export interface PluginRecord {
   availableUpdate?: PluginAvailableUpdate | null
   /** The revision the user declined or rolled back from, which no check installs again. */
   declined: string | null
+  /** The version the user skipped, kept so it can be restored; absent from older files. */
+  skippedUpdate?: PluginSkippedUpdate | null
   updateError: string | null
   /** What the user set for the plugin's settings but a secret, by key. */
   values: Record<string, PluginSettingValue>
@@ -538,6 +541,18 @@ function heldOf(value: unknown): PluginHeldUpdate | null {
   }
 }
 
+function skippedUpdateOf(value: unknown): PluginSkippedUpdate | null {
+  if (!isRecord(value) || !text(value.revision, 200) || typeof value.skippedAt !== 'number') {
+    return null
+  }
+  return {
+    version: nullableText(value.version),
+    revision: value.revision,
+    held: heldOf(value.held),
+    skippedAt: value.skippedAt,
+  }
+}
+
 function availableUpdateOf(value: unknown): PluginAvailableUpdate | null {
   if (!isRecord(value) || !text(value.revision, 200) || typeof value.foundAt !== 'number') {
     return null
@@ -615,6 +630,7 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
       held: heldOf(raw.held),
       availableUpdate: availableUpdateOf(raw.availableUpdate),
       declined: nullableText(raw.declined),
+      skippedUpdate: skippedUpdateOf(raw.skippedUpdate),
       updateError: nullableText(raw.updateError),
       values: valuesOf(raw.values),
       channelKinds: channelKindsOf(raw.channelKinds, contents),

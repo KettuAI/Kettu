@@ -1,5 +1,6 @@
-// Theme listing detail page: large preview with light/dark & screen switcher, parts list,
-// amber contrast warning, custom CSS note, and install/use/update/remove actions.
+// Theme listing detail page: the big preview first (light / dark, a few typical views, the
+// package's picture for the mode when it has one), then the header, the facts grid, contrast and
+// custom CSS notes, what installing changes and the description.
 
 import { useMemo, useState, type CSSProperties } from 'react'
 import {
@@ -11,21 +12,15 @@ import {
   Flag02Icon,
   FolderOpenIcon,
   InformationCircleIcon,
-  Moon02Icon,
   MoreHorizontalIcon,
   PaintBoardIcon,
   RefreshIcon,
   Shield01Icon,
   SourceCodeIcon,
-  Sun03Icon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import {
-  communityDescription,
-  communityName,
-  resolveCommunityAbout,
-} from '@shared/market-community'
+import { communityDescription, communityName } from '@shared/market-community'
 import type { MarketListing, MarketThemePart } from '@shared/market-publish'
 import { cleanItemCopy } from '@shared/marketplace-item'
 import {
@@ -39,7 +34,6 @@ import {
 import { resolvePreviewStageColors } from '@shared/theme-style'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
-import { BrandIcon } from '@renderer/components/brand'
 import { Alert, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
 import { toast } from '@renderer/components/ui/toast'
 import {
@@ -51,22 +45,17 @@ import {
 import { ThemePreview } from '@renderer/features/settings/theme-preview'
 import { useReason } from '@renderer/features/settings/theme-reason'
 import { useDark } from '@renderer/hooks/use-dark'
-import { basename, dirname, mediumAgo } from '@renderer/lib/format'
+import { basename, dirname } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { checkCommunityListingUpdate } from './detail-update-check'
 import { formatPublisherLabel } from './discover-model'
-import { useInstallsLabel } from './hooks'
 import type { NeedItem } from './item-page-model'
-import {
-  BeforeYouInstallBox,
-  ItemFactsStrip,
-  ItemHero,
-  PublisherBox,
-  type FactItem,
-} from './item-page-parts'
+import { ItemFactsStrip, ItemHero, type FactItem } from './item-page-parts'
+import { listingFacts, listingTextLanguages, listingReadme } from './item-page-facts'
+import { ListingReadme, ScreenshotsSection, WhatHappensSection } from './item-page-sections'
 import { publisherItem } from './published-keys'
 import { ReportDialog } from './report-dialog'
 import { SaveThemeDialog } from './save-theme-dialog'
@@ -76,18 +65,23 @@ import {
   uninstallMarketplaceTheme,
   useMarketplaceThemeAction,
 } from './theme-hooks'
+import { useThemePreviewImage } from './theme-preview-image'
+import { ThemeStage } from './theme-stage'
 
 const formatRatio = (ratio: number) => (Math.floor(ratio * 100) / 100).toFixed(2)
 
 export function ThemeListingPage({
   listing,
   themeImage,
+  screenshots = [],
   tab,
   back,
   preview = false,
 }: {
   listing: MarketListing
   themeImage: string | null
+  /** The listing's screenshots as the host's data URLs. */
+  screenshots?: readonly string[]
   tab: MarketplaceTab
   back: () => void
   preview?: boolean
@@ -97,21 +91,13 @@ export function ThemeListingPage({
   const formatReason = useReason()
   const locale = i18n.language
   const appDark = useDark()
-  const installsLabel = useInstallsLabel()
   const [reporting, setReporting] = useState(false)
   const [savePackageOpen, setSavePackageOpen] = useState(false)
   const [checkingUpdates, setCheckingUpdates] = useState(false)
 
   const localizedName = communityName(listing, locale)
   const localizedDescription = communityDescription(listing, locale)
-  const resolvedAbout = resolveCommunityAbout(listing, locale)
   const publisherName = formatPublisherLabel(listing.handle, listing.official)
-  const installsText =
-    listing.visibility === 'private'
-      ? null
-      : listing.installs > 0
-        ? installsLabel(listing.installs)
-        : null
   const updated = Date.parse(listing.updatedAt)
 
   const action = useMarketplaceThemeAction(listing.id, localizedName)
@@ -135,7 +121,6 @@ export function ThemeListingPage({
   const [pickedMode, setPickedMode] = useState<ThemeMode | null>(null)
   const activeMode: ThemeMode =
     pickedMode && supportedModes.includes(pickedMode) ? pickedMode : defaultMode
-  const [showPhoto, setShowPhoto] = useState(false)
 
   const parts: MarketThemePart[] = useMemo(() => {
     if (summary?.parts && summary.parts.length > 0) return [...summary.parts]
@@ -197,38 +182,47 @@ export function ThemeListingPage({
   const hasCustomFonts = parts.includes('fonts')
   const changeParts = parts.filter((part) => part !== 'fonts')
 
-  const facts: FactItem[] = [
-    { label: t('marketplace:themes.facts.modes'), value: modesFact },
+  const facts: FactItem[] = listingFacts(
     {
-      label: t('marketplace:itemPage.facts.changes'),
-      value: (changeParts.length > 0 ? changeParts : parts)
-        .slice(0, 3)
-        .map((part) => t(`marketplace:themes.parts.${part}`))
-        .join(' · '),
+      version: listing.version,
+      updated: Number.isNaN(updated) ? null : updated,
+      installs: listing.visibility === 'private' ? null : listing.installs,
+      languages: listingTextLanguages(listing),
+      license: listing.license ?? installed?.theme.license ?? null,
+      swap: {
+        size: { label: t('marketplace:themes.facts.modes'), value: modesFact },
+        source: {
+          label: t('marketplace:itemPage.facts.changes'),
+          value: (changeParts.length > 0 ? changeParts : parts)
+            .map((part) => t(`marketplace:themes.parts.${part}`))
+            .join(' · '),
+        },
+        homepage: {
+          label: t('marketplace:itemPage.facts.fonts'),
+          value: hasCustomFonts
+            ? t('marketplace:itemPage.theme.fontsCustom')
+            : t('marketplace:itemPage.theme.fontsKeepsYours'),
+        },
+      },
     },
-    {
-      label: t('marketplace:itemPage.facts.fonts'),
-      value: hasCustomFonts
-        ? t('marketplace:itemPage.theme.fontsCustom')
-        : t('marketplace:itemPage.theme.fontsKeepsYours'),
-    },
-    {
-      label: t('marketplace:listing.facts.version'),
-      value: listing.version,
-    },
-    ...(!Number.isNaN(updated)
-      ? [{ label: t('marketplace:listing.facts.updated'), value: mediumAgo(updated) }]
-      : []),
-  ]
+    t,
+  )
+  const readme = listingReadme(listing)
+  const localLight = useThemePreviewImage(installed?.id ?? null, installed?.theme, 'light')
+  const localDark = useThemePreviewImage(installed?.id ?? null, installed?.theme, 'dark')
+  const imageFor = (mode: ThemeMode): string | null =>
+    (mode === 'light' ? localLight : localDark) ?? themeImage
 
   const needs: NeedItem[] = [
     hasCss
       ? {
+          group: 'adds',
           icon: SourceCodeIcon,
           title: t('marketplace:themes.before.cssTitle'),
           detail: t('marketplace:themes.before.cssDetail'),
         }
       : {
+          group: 'adds',
           icon: PaintBoardIcon,
           title: t('marketplace:itemPage.theme.colorsOnlyTitle'),
           detail: t('marketplace:itemPage.theme.colorsOnlyDetail'),
@@ -374,6 +368,15 @@ export function ThemeListingPage({
 
   return (
     <>
+      <ThemeStage
+        name={localizedName}
+        modes={supportedModes}
+        mode={activeMode}
+        onMode={setPickedMode}
+        imageFor={imageFor}
+        colorsStyle={stageStyle}
+      />
+
       <ItemHero
         tile={
           <ThemePreview
@@ -387,12 +390,14 @@ export function ThemeListingPage({
         publisher={publisherName}
         verified={listing.official}
         kindLabel={t('marketplace:kind.theme')}
-        installs={installsText}
         description={localizedDescription}
+        onPublisher={
+          preview ? undefined : () => openMarketplace({ item: publisherItem(listing.handle), tab })
+        }
         actions={
           <>
             {preview ? (
-              <Button disabled>{t('marketplace:row.install')}</Button>
+              <Button disabled>{t('marketplace:get.verb.use')}</Button>
             ) : installed ? (
               scope.hostId === null ? (
                 <>
@@ -418,7 +423,7 @@ export function ThemeListingPage({
                       loading={action.busy === 'use'}
                       onClick={() => void action.useTheme()}
                     >
-                      {t('marketplace:themes.home.useTheme')}
+                      {t('marketplace:get.verb.use')}
                     </Button>
                   )}
                 </>
@@ -434,9 +439,9 @@ export function ThemeListingPage({
                 variant="secondary"
                 disabled={action.cloudOff}
                 loading={action.busy === 'install'}
-                onClick={() => void action.install({ use: false })}
+                onClick={() => void action.install()}
               >
-                {t('marketplace:row.install')}
+                {t('marketplace:get.verb.use')}
               </Button>
             )}
             {overflowItems.length > 0 && (
@@ -463,205 +468,87 @@ export function ThemeListingPage({
       <ItemFactsStrip facts={facts} />
 
       <div className="mx-cols">
-        <div className="mx-main">
-          {hasContrastWarning && (
-            <Alert variant="warning" className="mx-theme-alert">
-              <Icon icon={Alert02Icon} size={16} />
-              <AlertTitle>{t('marketplace:themes.contrastWarningTitle')}</AlertTitle>
-              <AlertDescription>
-                {installedContrast ? (
-                  <>
-                    <p>
-                      {t('marketplace:themes.contrastWarningInstalled', {
-                        count: installedContrast.length,
-                      })}
-                    </p>
-                    <div className="mx-theme-contrast-list">
-                      {[...installedContrast]
-                        .sort((a, b) => a.ratio - b.ratio)
-                        .slice(0, 4)
-                        .map((issue) => (
-                          <span key={`${issue.mode}-${issue.fg}-${issue.bg}`}>
-                            {t('settings:appearance.theme.contrastPair', {
-                              mode: t(`settings:appearance.colorMode.${issue.mode}`),
-                              fg: issue.fg,
-                              bg: issue.bg,
-                              ratio: formatRatio(issue.ratio),
-                            })}
-                          </span>
-                        ))}
-                    </div>
-                  </>
-                ) : (
+        {hasContrastWarning && (
+          <Alert variant="warning" className="mx-theme-alert">
+            <Icon icon={Alert02Icon} size={16} />
+            <AlertTitle>{t('marketplace:themes.contrastWarningTitle')}</AlertTitle>
+            <AlertDescription>
+              {installedContrast ? (
+                <>
                   <p>
-                    {t('marketplace:themes.contrastWarningSummary', {
-                      count: summaryContrastCount,
+                    {t('marketplace:themes.contrastWarningInstalled', {
+                      count: installedContrast.length,
                     })}
                   </p>
-                )}
-              </AlertDescription>
-            </Alert>
-          )}
-
-          <section>
-            <div className="mx-tprev-head">
-              <h2>{t('marketplace:itemPage.theme.previewHeading')}</h2>
-              <div className="mx-tprev-controls">
-                {themeImage && (
-                  <button
-                    type="button"
-                    className="mx-inline-link"
-                    onClick={() => setShowPhoto((v) => !v)}
-                  >
-                    {showPhoto
-                      ? t('marketplace:themes.preview.screens.session')
-                      : t('marketplace:themes.preview.screens.image')}
-                  </button>
-                )}
-                {!showPhoto && (
-                  <div
-                    className="mx-tprev-mode"
-                    role="group"
-                    aria-label={t('settings:appearance.colorMode.name')}
-                  >
-                    {THEME_MODES.map((mode) => {
-                      const supported = supportedModes.includes(mode)
-                      return (
-                        <button
-                          key={mode}
-                          type="button"
-                          className="mx-tprev-mode__btn"
-                          disabled={!supported}
-                          aria-pressed={activeMode === mode}
-                          onClick={() => setPickedMode(mode)}
-                        >
-                          <Icon icon={mode === 'light' ? Sun03Icon : Moon02Icon} size={13} />
-                          <span>{t(`settings:appearance.colorMode.${mode}`)}</span>
-                        </button>
-                      )
-                    })}
+                  <div className="mx-theme-contrast-list">
+                    {[...installedContrast]
+                      .sort((a, b) => a.ratio - b.ratio)
+                      .slice(0, 4)
+                      .map((issue) => (
+                        <span key={`${issue.mode}-${issue.fg}-${issue.bg}`}>
+                          {t('settings:appearance.theme.contrastPair', {
+                            mode: t(`settings:appearance.colorMode.${issue.mode}`),
+                            fg: issue.fg,
+                            bg: issue.bg,
+                            ratio: formatRatio(issue.ratio),
+                          })}
+                        </span>
+                      ))}
                   </div>
-                )}
-              </div>
-            </div>
-
-            {showPhoto && themeImage ? (
-              <div className="mx-theme-stage mx-theme-stage--image">
-                <img
-                  src={themeImage}
-                  alt={localizedName}
-                  decoding="async"
-                  className="mx-theme-stage__photo"
-                />
-              </div>
-            ) : (
-              <div className="mx-tprev" data-theme={activeMode} style={stageStyle} aria-hidden>
-                <div className="mx-tprev__side">
-                  <span className="mx-tprev__side-lbl">
-                    {t('marketplace:itemPage.theme.previewSessions')}
-                  </span>
-                  <span className="mx-tprev__side-item" data-active="">
-                    {t('marketplace:itemPage.theme.previewSession1')}
-                  </span>
-                  <span className="mx-tprev__side-item">
-                    {t('marketplace:itemPage.theme.previewSession2')}
-                  </span>
-                  <span className="mx-tprev__side-item">
-                    {t('marketplace:itemPage.theme.previewSession3')}
-                  </span>
-                </div>
-                <div className="mx-tprev__main">
-                  <div className="mx-tprev__bubble">
-                    {t('marketplace:itemPage.theme.previewUserBubble')}
-                  </div>
-                  <div className="mx-tprev__text">
-                    {t('marketplace:itemPage.theme.previewReplyBefore')}
-                    <code>{t('marketplace:itemPage.theme.previewReplyCode')}</code>
-                    {t('marketplace:itemPage.theme.previewReplyAfter')}
-                  </div>
-                  <div className="mx-tprev__code">
-                    <span className="tok-kw">{t('marketplace:itemPage.theme.previewCodeCmd')}</span>{' '}
-                    <span className="tok-cmt">
-                      {t('marketplace:itemPage.theme.previewCodeComment')}
-                    </span>
-                  </div>
-                  <div className="mx-tprev__composer">
-                    <span>{t('marketplace:itemPage.theme.previewComposer')}</span>
-                    <span className="mx-tprev__send" />
-                  </div>
-                </div>
-              </div>
-            )}
-
-            <div className="mx-tprev-foot">
-              {swatches.length > 0 && (
-                <span className="mx-swatches" aria-hidden="true">
-                  {swatches.map((color, idx) => (
-                    <i key={`${color}-${idx}`} style={{ background: color }} />
-                  ))}
-                </span>
+                </>
+              ) : (
+                <p>
+                  {t('marketplace:themes.contrastWarningSummary', {
+                    count: summaryContrastCount,
+                  })}
+                </p>
               )}
-              <span className="mx-tprev-note">{t('marketplace:itemPage.theme.previewNote')}</span>
-            </div>
-          </section>
+            </AlertDescription>
+          </Alert>
+        )}
 
-          {hasCss && (
-            <Alert variant="info" className="mx-theme-alert">
-              <Icon icon={InformationCircleIcon} size={16} />
-              <AlertTitle>{t('marketplace:themes.cssNote.title')}</AlertTitle>
-              <AlertDescription>{t('marketplace:themes.cssNote.description')}</AlertDescription>
-            </Alert>
-          )}
+        {hasCss && (
+          <Alert variant="info" className="mx-theme-alert">
+            <Icon icon={InformationCircleIcon} size={16} />
+            <AlertTitle>{t('marketplace:themes.cssNote.title')}</AlertTitle>
+            <AlertDescription>{t('marketplace:themes.cssNote.description')}</AlertDescription>
+          </Alert>
+        )}
 
-          {resolvedAbout && (
-            <section className="mx-theme-section">
-              <div className="mx-about-head">
-                <h2>{t('marketplace:redesign.item.about')}</h2>
-                {resolvedAbout.englishFallback && (
-                  <span
-                    className="mx-pill"
-                    title={t('marketplace:redesign.item.originalLanguageHint')}
-                  >
-                    {t('marketplace:redesign.item.originalEnglish')}
-                  </span>
-                )}
-              </div>
-              <p
-                className="mx-prose mx-prose--pre"
-                lang={resolvedAbout.englishFallback ? 'en' : undefined}
-              >
-                {cleanItemCopy(resolvedAbout.text)}
-              </p>
-            </section>
-          )}
-        </div>
-
-        <aside className="mx-side">
-          <BeforeYouInstallBox items={needs} />
-          <PublisherBox
-            name={publisherName}
-            verified={listing.official}
-            avatar={
-              listing.official &&
-              (listing.handle === 'kettu-labs' || listing.handle === 'kettu') ? (
-                <BrandIcon icon="kettu" size={32} />
-              ) : undefined
-            }
-            subtitle={
-              listing.official
-                ? `@${listing.handle} · ${t('marketplace:itemPage.verifiedPublisher')}`
-                : `@${listing.handle}`
-            }
-            onOpenPublisher={() =>
-              openMarketplace({
-                item: publisherItem(listing.handle),
-                tab,
-              })
-            }
-            onReport={preview || !listing.mine ? () => setReporting(true) : undefined}
-            reportDisabled={preview}
+        {screenshots.length > 0 && (
+          <ScreenshotsSection
+            images={screenshots.map((src, index) => ({
+              src,
+              alt: t('marketplace:itemPage.v5.screenshotAlt', {
+                name: localizedName,
+                count: index + 1,
+              }),
+            }))}
           />
-        </aside>
+        )}
+
+        <WhatHappensSection items={needs} />
+
+        {readme && (
+          <ListingReadme
+            original={readme.original}
+            versions={readme.versions}
+            render={(text) => <p className="mx-prose mx-prose--pre">{cleanItemCopy(text)}</p>}
+          />
+        )}
+
+        <section>
+          <div className="mx-tprev-foot">
+            {swatches.length > 0 && (
+              <span className="mx-swatches" aria-hidden="true">
+                {swatches.map((color, idx) => (
+                  <i key={`${color}-${idx}`} style={{ background: color }} />
+                ))}
+              </span>
+            )}
+            <span className="mx-tprev-note">{t('marketplace:itemPage.theme.previewNote')}</span>
+          </div>
+        </section>
       </div>
 
       {action.conflictDialog}

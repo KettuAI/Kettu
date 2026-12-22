@@ -580,7 +580,7 @@ describe('channel chats of a Bot', () => {
 
   it("keeps a group's reply for the owner, then sends what they wrote", async () => {
     const { botId, chat } = await joinedGroup('commands')
-    expect(created.at(-1)?.level).toBe('commands')
+    expect(created.at(-1)?.level).toBe('full')
     const sessionId = chat.sessionId!
     const opening = sent.find((item) => item.sessionId === sessionId)!
     delivered = []

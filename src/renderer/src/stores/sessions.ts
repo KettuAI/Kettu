@@ -24,7 +24,6 @@ import {
   type HostSidebarEntry,
   type ProjectSortMode,
 } from '@shared/project-sort'
-import type { RoutineView } from '@shared/routines'
 import { harnessOf, type HarnessId } from '@shared/thread'
 import { userWaitingCount } from '@shared/session-groups'
 import {
@@ -43,7 +42,6 @@ import {
   type SidebarStatusFilter,
 } from '@shared/sidebar-view'
 import { hasMultiHostHeadings, pinsUnderHostHeadings } from '@shared/sidebar-pins'
-import { compareProjectRoutines } from '@shared/sidebar-project-routines'
 import type { TaskSummary } from '@shared/workflow'
 import { buildWorkflowStepRows } from '@shared/workflow-step-rows'
 import { draftedIds as getDraftedIds } from '@renderer/features/session/composer/drafts'
@@ -424,7 +422,7 @@ function isLiveActiveNode(summary: SessionSummary): boolean {
  * (`bot_main`, `bot_work`, `subagent`, `task`, `routine`) never clutter Completed permanently.
  */
 export function isPersistentCompletedSummary(summary: SessionSummary): boolean {
-  if (summary.archivedAt != null || summary.settledAt != null) return false
+  if (summary.archivedAt != null) return false
   if (summary.origin !== 'user') return false
   if (summary.prepared || summary.empty === true) return false
   if (
@@ -465,7 +463,6 @@ function activityBucketAffected(prev: SessionSummary, next: SessionSummary): boo
     Boolean(prev.interrupted) !== Boolean(next.interrupted) ||
     Boolean(prev.empty) !== Boolean(next.empty) ||
     Boolean(prev.lastTurn) !== Boolean(next.lastTurn) ||
-    Boolean(prev.settledAt) !== Boolean(next.settledAt) ||
     prev.task?.taskId !== next.task?.taskId
   )
 }
@@ -735,7 +732,7 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
     }
 
     const root = resolveRoot(s)
-    if (isGloballyPinned(root) && !root.archivedAt && !root.settledAt) {
+    if (isGloballyPinned(root) && !root.archivedAt) {
       pinnedRelated.push(s)
       pinnedIds.add(s.id)
     }
@@ -745,7 +742,7 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
       botWorkRelatedIds.add(s.id)
     }
 
-    if ((s.permissionCount > 0 || s.attention === 'error') && !root.settledAt) {
+    if (s.permissionCount > 0 || s.attention === 'error') {
       let at: SessionSummary | undefined = s
       while (at && !needsYouSet.has(at)) {
         needsYouSet.add(at)
@@ -1014,7 +1011,7 @@ function isRunningStatus(status: SessionSummary['status']): boolean {
 }
 
 function needsAttention(summary: SessionSummary): boolean {
-  return summary.settledAt == null && (summary.permissionCount > 0 || summary.attention === 'error')
+  return summary.permissionCount > 0 || summary.attention === 'error'
 }
 
 interface IndexChanges {
@@ -1213,7 +1210,6 @@ function applyIndexChanges(
       projectListedSession(prev) !== projectListedSession(next) ||
       prev.pinnedAt !== next.pinnedAt ||
       prev.pinScope !== next.pinScope ||
-      prev.settledAt !== next.settledAt ||
       Boolean(prev.prepared) !== Boolean(next.prepared) ||
       prev.bot?.botId !== next.bot?.botId ||
       prev.agentId !== next.agentId
@@ -2729,9 +2725,9 @@ export function hostOfSession(summary: Pick<SessionSummary, 'projectPath'>): str
 
 /**
  * The project's sessions as a tree, newest first, with attention summed up from descendants;
- * null for the sessions started with No project on `hostId`, across their scratch folders.
- * Globally pinned sessions stay listed here alongside Pinned; archived sessions are listed
- * elsewhere, with their sub-sessions. Routine runs keep their own lists.
+ * null for the sessions started with No project on `hostId`, across their scratch folders. Pinned
+ * and archived sessions are listed elsewhere, with their sub-sessions. Routine runs keep their own
+ * lists.
  */
 export function sessionTree(
   byId: Record<string, SessionSummary>,
@@ -2747,7 +2743,7 @@ export function sessionTree(
         byId,
         index.scratchByHost.get(hostId) ?? EMPTY_SUMMARIES,
         (s) => listedOrigin(s) && s.scratch && hostOfSession(s) === hostId,
-        (s) => !s.archivedAt,
+        (s) => !isGloballyPinned(s) && !s.archivedAt,
       ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
       index.scratchTrees.set(hostId, cached)
     }
@@ -2764,7 +2760,7 @@ export function sessionTree(
           projectListedSession(s) &&
           !s.scratch &&
           normalizeProjectPathKey(s.projectPath) === projectKey,
-        (s) => !s.archivedAt,
+        (s) => !isGloballyPinned(s) && !s.archivedAt,
       ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
       index.projectTrees.set(projectKey, cached)
     }
@@ -2777,7 +2773,7 @@ export function sessionTree(
       projectListedSession(s, shownBotIds) &&
       !s.scratch &&
       normalizeProjectPathKey(s.projectPath) === projectKey,
-    (s) => !s.archivedAt,
+    (s) => !isGloballyPinned(s) && !s.archivedAt,
   ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
 }
 
@@ -2806,7 +2802,7 @@ export function projectSessionTree(
       projectListedSession(s, shownBotIds) &&
       !s.scratch &&
       sessionBelongsToProject(s, project, allProjects),
-    (s) => !s.archivedAt,
+    (s) => !isGloballyPinned(s) && !s.archivedAt,
   ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
 }
 
@@ -2848,7 +2844,7 @@ export function groupSessionTree(
           projectListedSession(s, shownBotIds) &&
           !s.scratch &&
           normalizeProjectPathKey(s.projectPath) === projectKey,
-    (s) => !s.archivedAt,
+    (s) => !isGloballyPinned(s) && !s.archivedAt,
   ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
 }
 
@@ -2859,7 +2855,7 @@ export function pinnedTree(byId: Record<string, SessionSummary>): SessionNode[] 
     byId,
     index.pinnedRelated,
     (s) => listedOrigin(s),
-    (s) => isGloballyPinned(s) && !s.archivedAt && !s.settledAt,
+    (s) => isGloballyPinned(s) && !s.archivedAt,
   ).sort((a, b) => (a.summary.pinnedAt ?? 0) - (b.summary.pinnedAt ?? 0))
   return index.pinnedTree
 }
@@ -2874,7 +2870,7 @@ export function needsYouTree(byId: Record<string, SessionSummary>): SessionNode[
     byId,
     index.needsYouRelated,
     (s) => listedOrigin(s) || s.origin === 'bot_work' || s.origin === 'bot_main',
-    (s) => !s.archivedAt && !s.settledAt,
+    (s) => !s.archivedAt,
   )
     .filter((node) => {
       // Bot work session permissions are handled by the Bot or escalated into its main chat, so
@@ -3211,7 +3207,6 @@ export type SidebarRow =
   | { kind: 'session'; id: string; node: SessionNode }
   | { kind: 'task'; id: string; task: TaskSummary; origin?: SessionNode }
   | { kind: 'bot-work'; id: string; botId: string; nodes: SessionNode[] }
-  | { kind: 'routine'; id: string; routine: RoutineView }
 
 /** A row that stands for one session or one task. */
 export type ListedRow = Extract<SidebarRow, { kind: 'session' | 'task' }>
@@ -3269,26 +3264,23 @@ const newestOf = (nodes: readonly SessionNode[], at: (node: SessionNode) => numb
 function rowUpdatedAt(row: SidebarRow): number {
   if (row.kind === 'session') return row.node.summary.updatedAt
   if (row.kind === 'bot-work') return newestOf(row.nodes, (node) => node.summary.updatedAt)
-  if (row.kind === 'routine') return row.routine.updatedAt
   return Math.max(row.task.updatedAt, row.origin?.summary.updatedAt ?? 0)
 }
 
 function rowCreatedAt(row: SidebarRow): number {
   if (row.kind === 'session') return row.node.summary.createdAt
   if (row.kind === 'bot-work') return newestOf(row.nodes, (node) => node.summary.createdAt)
-  if (row.kind === 'routine') return row.routine.createdAt
   return row.task.createdAt
 }
 
 function rowPinnedAt(row: SidebarRow): number {
-  if (row.kind === 'bot-work' || row.kind === 'routine') return 0
+  if (row.kind === 'bot-work') return 0
   return (row.kind === 'session' ? row.node.summary.pinnedAt : row.task.pinnedAt) ?? 0
 }
 
 function rowTitle(row: SidebarRow): string {
   if (row.kind === 'session') return sessionTitle(row.node.summary)
   if (row.kind === 'bot-work') return row.nodes[0]?.summary.bot?.botName?.trim() || row.botId
-  if (row.kind === 'routine') return row.routine.name.trim() || row.routine.id
   return row.task.title?.trim() || row.task.id
 }
 
@@ -3347,8 +3339,12 @@ export function compareSidebarRows(
   unlistedPlacement: 'top' | 'bottom' = 'top',
   locale?: string,
 ): (a: SidebarRow, b: SidebarRow) => number {
-  const effectiveLocale = locale ?? (i18n.language || undefined)
-  const compare = compareSortableSidebarRows(mode, customOrder, unlistedPlacement, effectiveLocale)
+  const compare = compareSortableSidebarRows(
+    mode,
+    customOrder,
+    unlistedPlacement,
+    locale ?? (i18n.language || undefined),
+  )
   const needTitle = mode === 'name'
   const cache = new WeakMap<SidebarRow, SortableSidebarRow>()
   const keyOf = (row: SidebarRow): SortableSidebarRow => {
@@ -3359,22 +3355,13 @@ export function compareSidebarRows(
     }
     return key
   }
-  return (a, b) => {
-    if (a.kind === 'routine' || b.kind === 'routine') {
-      if (a.kind === 'routine' && b.kind === 'routine') {
-        return compareProjectRoutines(a.routine, b.routine, effectiveLocale)
-      }
-      return a.kind === 'routine' ? -1 : 1
-    }
-    return compare(keyOf(a), keyOf(b))
-  }
+  return (a, b) => compare(keyOf(a), keyOf(b))
 }
 
 /**
- * Builds a sidebar group's combined routine, session, and task rows sorted by `mode` and optional
- * `customOrder`. Project routines always sit first in routine-name order above all sessions and
- * tasks. With a project's key, the Bot work sessions of each Bot with two or more fold into one
- * row.
+ * Builds a sidebar group's combined session and task rows sorted by `mode` and optional
+ * `customOrder`. With a project's key, the Bot work sessions of each Bot with two or more fold
+ * into one row.
  */
 export function sortedSidebarRows(
   nodes: readonly SessionNode[],
@@ -3384,24 +3371,20 @@ export function sortedSidebarRows(
   unlistedPlacement: 'top' | 'bottom' = 'top',
   locale?: string,
   projectKey?: string,
-  routines?: readonly RoutineView[],
 ): SidebarRow[] {
-  const effectiveLocale = locale ?? (i18n.language || undefined)
-  const routineRows: SidebarRow[] =
-    routines && routines.length > 0
-      ? [...routines]
-          .sort((a, b) => compareProjectRoutines(a, b, effectiveLocale))
-          .map((routine): SidebarRow => ({ kind: 'routine', id: routine.id, routine }))
-      : []
   const built = buildSidebarRows(nodes, tasks)
-  const nonRoutineRows: SidebarRow[] =
-    projectKey === undefined ? built : foldBotWork(built, projectKey)
-  if (nonRoutineRows.length <= 1) return [...routineRows, ...nonRoutineRows]
-  const compare = compareSortableSidebarRows(mode, customOrder, unlistedPlacement, effectiveLocale)
+  const rows: SidebarRow[] = projectKey === undefined ? built : foldBotWork(built, projectKey)
+  if (rows.length <= 1) return rows
+  const compare = compareSortableSidebarRows(
+    mode,
+    customOrder,
+    unlistedPlacement,
+    locale ?? (i18n.language || undefined),
+  )
   const needTitle = mode === 'name'
-  const decorated = nonRoutineRows.map((row) => ({ row, key: toSortableRow(row, needTitle) }))
+  const decorated = rows.map((row) => ({ row, key: toSortableRow(row, needTitle) }))
   decorated.sort((a, b) => compare(a.key, b.key))
-  return [...routineRows, ...decorated.map((entry) => entry.row)]
+  return decorated.map((entry) => entry.row)
 }
 
 /**
@@ -3461,8 +3444,8 @@ export interface SidebarView {
   draftedIds?: ReadonlySet<string>
   /** Bot IDs whose project work sessions default to shown in the project sidebar. */
   shownBotIds?: ReadonlySet<string>
-  /** Collect pinned items from all shown hosts into one top-level Pinned group. */
-  globalPins?: boolean
+  /** Flat arrangement: no host headings; every shown host's pins sit together above the projects. */
+  flat?: boolean
 }
 
 /** The key of a host's No project group; this computer's is `NO_PROJECT_GROUP`. */
@@ -3477,11 +3460,11 @@ export function hostGroup(hostId: string | null): string {
 
 /** Render collapsible host headings only in multi-host views (2 or more shown hosts). */
 function hasHostHeadings(view: SidebarView): boolean {
-  return hasMultiHostHeadings(view.hosts)
+  return hasMultiHostHeadings(view.hosts, view.flat)
 }
 
 function pinsUnderHost(view: SidebarView): boolean {
-  return pinsUnderHostHeadings(view.hosts, view.globalPins)
+  return pinsUnderHostHeadings(view.hosts, view.flat)
 }
 
 type SessionProjectPathIndex = ProjectOwnershipIndex<Project>
@@ -3801,10 +3784,6 @@ export function visibleOrder(
     !isSessionInArchivedProject(node.summary, projects)
   const shownTask = (task: TaskSummary) =>
     hosts.includes(hostOfPath(task.projectPath)) && !isArchivedPath(task.projectPath)
-  const reachable = (path: string) => {
-    const hostId = hostOfPath(path)
-    return !(hostId !== null && awaySet.has(hostId))
-  }
   const computeProjectRows = (project: Project): SidebarRow[] => {
     const sortMode = projectSessionSort(project)
     const away = isHostAway(hostOfPath(project.path))
@@ -3843,12 +3822,6 @@ export function visibleOrder(
   }
 
   return collectVisibleSidebarOrder<Project, SessionNode, SidebarRow>(view, {
-    needsYouRows: () =>
-      sidebarRows(
-        needsYouTree(byId).filter((n) => shown(n) && reachable(n.summary.projectPath)),
-        needingTasks(tasks).filter((t) => shownTask(t) && reachable(t.projectPath)),
-        byActivity,
-      ),
     pinnedFolders: () => {
       const folders = pinnedFolders(visibleProjects, noProjects, hosts)
       if (!hasFilters) return folders
@@ -4001,8 +3974,8 @@ function isFastVisibleSession(
   for (const key in tasks) {
     if (tasks[key]?.from?.sessionId === sessionId) return false
   }
-  // With host headings and per-host pins, pins sit under their host's heading; with globalPins on,
-  // pins collect into the top-level Pinned group above the hosts.
+  // With host headings and per-host pins, pins sit under their host's heading; with flat on,
+  // pins sit together above the projects.
   const hostHidden = hasHostHeadings(view) && !!view.collapsedProjects[hostGroup(hostId)]
   const pinsHidden = pinsUnderHost(view) ? hostHidden : !!view.collapsedProjects[PINNED_GROUP]
   if (isGloballyPinned(s)) {
@@ -4367,8 +4340,16 @@ export function sidebarTabStop(
             away: isHostAway(hostOfPath(task.projectPath)),
           })),
     )
-  // With per-host pins under host headings, each host's heading takes the stop for its pins.
-  if (!pinsUnderHost(view) && hasPins(hosts)) return { kind: 'group', key: PINNED_GROUP }
+  // With per-host pins under host headings, each host's heading takes the stop for its pins;
+  // otherwise the pins have no heading, so their first folder takes it.
+  if (!pinsUnderHost(view) && hasPins(hosts)) {
+    const folder = pinnedFolders(visibleProjects, noProjects, hosts).find((entry) =>
+      entry.project ? !hasFilters || projectHasRows(entry.project) : noProjectHasRows(entry.hostId),
+    )
+    if (folder) {
+      return { kind: 'group', key: folder.project?.path ?? noProjectGroup(folder.hostId) }
+    }
+  }
   let firstStopKey: string | undefined
   for (const hostId of hosts) {
     if (

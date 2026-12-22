@@ -16,7 +16,7 @@ import { BotFigure, BotFigureMark, type FigureState } from './bot-figure'
 import { BotRig } from './bot-rig'
 
 export type BotAvatarSize =
-  12 | 14 | 16 | 18 | 20 | 22 | 24 | 26 | 28 | 30 | 32 | 36 | 38 | 40 | 44 | 56 | 64
+  12 | 14 | 16 | 18 | 20 | 22 | 24 | 26 | 28 | 30 | 32 | 36 | 38 | 40 | 42 | 44 | 56 | 64
 
 /** Palette background/foreground token styles for monogram and subtle backing fills. */
 const PALETTE_STYLE: Record<BotAvatarPalette, CSSProperties> = {
@@ -236,6 +236,7 @@ export function BotAvatar({
 
   return (
     <span
+      data-kettu-slot="avatar"
       className={cn('relative inline-flex shrink-0 select-none', className)}
       style={
         {

@@ -44,7 +44,8 @@ function Badge({
     props: mergeProps<'span'>(
       {
         className: cn(badgeVariants({ variant }), className),
-      },
+        'data-kettu-slot': 'badge',
+      } as React.ComponentProps<'span'>,
       props,
     ),
     render,

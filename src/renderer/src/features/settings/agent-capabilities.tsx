@@ -1,6 +1,6 @@
 // Unified harness integration completeness checklist shown inside Settings > Agents.
 
-import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
+import { ArrowDown01Icon, MinusSignIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
 import {
@@ -18,8 +18,9 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@renderer/components/ui/collapsible'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { PANEL } from '@renderer/features/session/entries/helpers'
-import { RowGroup, RowShell, RowText } from './rows'
+import { RowGroup } from './rows'
 
 const STATUS_KEYS: Readonly<Record<CapabilitySupport, string>> = {
   supported: 'agents.capabilities.status.supported',
@@ -73,7 +74,7 @@ const NOTE_KEYS: Readonly<Record<CapabilityNoteKey, string>> = {
   zcodeMcpMinVersion: 'agents.capabilities.notes.zcodeMcpMinVersion',
 }
 
-function CapabilityRow({ item }: { item: ResolvedHarnessCapability }) {
+function CapabilityCell({ item }: { item: ResolvedHarnessCapability }) {
   const { t } = useTranslation('settings')
   const title = t(ITEM_KEYS[item.id] as 'agents.capabilities.items.steering')
   const detail = item.note
@@ -84,29 +85,39 @@ function CapabilityRow({ item }: { item: ResolvedHarnessCapability }) {
       ? t(REASON_KEYS[item.gapReason] as 'agents.capabilities.reason.upstream')
       : null
   const statusLabel = t(STATUS_KEYS[item.status] as 'agents.capabilities.status.supported')
+  const tooltipText = [detail, reason].filter(Boolean).join(' · ')
+
+  const content = (
+    <div className="k-cap-cell" data-capability={item.id} data-status={item.status}>
+      <span className="k-cap-cell__icon" data-status={item.status} aria-hidden>
+        {item.status === 'supported' ? (
+          <Icon icon={Tick02Icon} size={13} />
+        ) : (
+          <Icon icon={MinusSignIcon} size={12} />
+        )}
+      </span>
+      <span className="k-cap-cell__name">{title}</span>
+      {item.status !== 'supported' && (
+        <span className="k-cap-cell__tag" data-status={item.status}>
+          {statusLabel}
+        </span>
+      )}
+    </div>
+  )
+
+  if (!tooltipText) return content
 
   return (
-    <RowShell>
-      <div className="ui-sg-row k-cap-row" data-capability={item.id} data-status={item.status}>
-        <RowText name={title} description={detail} />
-        <span className="k-cap-meta">
-          {reason && (
-            <span className="k-cap-reason" data-reason={item.gapReason}>
-              {reason}
-            </span>
-          )}
-          <span className="k-cap-status" data-status={item.status}>
-            {statusLabel}
-          </span>
-        </span>
-      </div>
-    </RowShell>
+    <Tooltip>
+      <TooltipTrigger render={content} />
+      <TooltipContent>{tooltipText}</TooltipContent>
+    </Tooltip>
   )
 }
 
 /**
- * Collapsible checklist of Kettu integration completeness for an agent's underlying harness.
- * Always keeps the summary counts visible in its header without crowding primary controls.
+ * Two-column capabilities checklist for an agent's underlying harness:
+ * green checks for supported features and muted labels for unavailable ones, with details in tooltips.
  */
 export function AgentCapabilitiesGroup({
   status,
@@ -119,11 +130,17 @@ export function AgentCapabilitiesGroup({
   const items = resolveHarnessCapabilities(status.id, status.capabilities)
   const summary = summarizeHarnessCapabilities(items)
   const title = t('agents.capabilities.title')
-  const summaryText = t('agents.capabilities.summary', {
-    supported: summary.supported,
-    partial: summary.partial,
-    unavailable: summary.unavailable,
-  })
+  const summaryText =
+    summary.partial > 0
+      ? t('agents.capabilities.summary', {
+          supported: summary.supported,
+          partial: summary.partial,
+          unavailable: summary.unavailable,
+        })
+      : t('agents.capabilities.summarySimple', {
+          supported: summary.supported,
+          unavailable: summary.unavailable,
+        })
 
   return (
     <section className="k-group" aria-label={title}>
@@ -138,9 +155,11 @@ export function AgentCapabilitiesGroup({
         <CollapsibleContent className={PANEL}>
           <div className="k-disclosure__body">
             <RowGroup label={title}>
-              {items.map((item) => (
-                <CapabilityRow key={item.id} item={item} />
-              ))}
+              <div className="k-cap-grid">
+                {items.map((item) => (
+                  <CapabilityCell key={item.id} item={item} />
+                ))}
+              </div>
             </RowGroup>
           </div>
         </CollapsibleContent>

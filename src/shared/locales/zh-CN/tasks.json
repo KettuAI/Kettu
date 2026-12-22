@@ -14,6 +14,7 @@
     "step": "{{task}} 的步骤：{{step}}"
   },
   "card": {
+    "project": "项目",
     "agents": "智能体",
     "branch": "分支",
     "lastActivity": "最近的动静"
@@ -148,7 +149,7 @@
     "no_kettu": "{{agent}} 没有 Kettu 的工具，步骤要用它上报。",
     "not_ready": "{{agent}} 还没准备好。",
     "tools": "它要用 {{tools}}，这台电脑上没装或已关掉。在市场里装好后重试。",
-    "noAgent": "没有允许 Auto 选的智能体。到「设置 › 智能体」里打开一个，或者固定一个。",
+    "noAgent": "没有允许 Auto 选的智能体。到「设置 › 工作流」里打开一个，或者固定一个。",
     "noPicker": "没有步骤交棒给它，需要你固定一个智能体。",
     "picking": "它在等前一步选人。",
     "hostOffline": "主机“{{host}}”当前离线，重新连上后自动开始。",

@@ -16,6 +16,7 @@ import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import {
+  botAccessOfLevel,
   BOT_NAME_CHARS,
   DEFAULT_BOT_LIMITS,
   botProjectBasename,
@@ -448,8 +449,8 @@ function grantName(
 function levelName(grant: BotGrant, t: T): string {
   if (grant.kind === 'mcp_tool') return t('bots:grants.mcpToolAlways')
   return grant.kind === 'ssh'
-    ? t(`bots:grants.sshLevels.${grant.level}`)
-    : t(`bots:grants.levels.${grant.level}`)
+    ? t('bots:grants.sshAll')
+    : t(`bots:grants.access.${botAccessOfLevel(grant.level)}`)
 }
 
 function grantKey(grant: BotGrant): string {

@@ -20,6 +20,7 @@ import { longEnough, queryWords } from '@shared/search-fold'
 import { onAppEvent } from '@renderer/app/events'
 import { IconAction } from '@renderer/components/copy-action'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { useToastCeiling } from '@renderer/components/ui/toast'
 import { usePaneFocused } from '@renderer/features/split/pane-context'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { clearFindReveal, revealFindEntry, showFind, useFindStore } from '@renderer/stores/find'
@@ -123,6 +124,7 @@ export function FindInSession({
   const [target, setTarget] = useState<Target | null>(null)
   const [focusTick, setFocusTick] = useState(0)
   const input = useRef<HTMLInputElement>(null)
+  const root = useRef<HTMLDivElement>(null)
   const leftFocus = useRef<HTMLElement | null>(null)
   const nonce = useRef(0)
   const owner = useRef({})
@@ -588,6 +590,8 @@ export function FindInSession({
     }
   }
 
+  useToastCeiling('find', root, open && focused)
+
   if (!open) return null
 
   const total = matches ? totalOccurrencesOf(matches, domCounts) : 0
@@ -610,7 +614,7 @@ export function FindInSession({
           : null
 
   return (
-    <div role="search" className="ks-find" onKeyDown={onKeyDown}>
+    <div ref={root} role="search" className="ks-find" onKeyDown={onKeyDown}>
       <div className="ks-find__bar">
         <HugeiconsIcon
           icon={Search01Icon}

@@ -29,7 +29,8 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { appIconUrl } from '@renderer/lib/app-icons'
 import { isMac, isWeb, isWindows, platform } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { ControlError, SetButton } from './controls'
+import { ControlError, SetButton, SettingSwitch } from './controls'
+import { RowGroup, RowLine, RowShell, RowText } from './rows'
 import { useApply } from './use-apply'
 
 interface PreviewScene {
@@ -335,29 +336,39 @@ export function TrayIconSection() {
   const activeAppIcon: AppIcon =
     normalizeAppIcon(storedAppIcon) ?? DEFAULT_SETTINGS.appearance.appIcon
 
+  const toggleTitle = t(
+    isMac
+      ? 'general.trayIcon.nameMac'
+      : isWindows
+        ? 'general.trayIcon.nameWindows'
+        : 'general.trayIcon.nameLinux',
+  )
+  const toggleDescription = t(
+    isMac
+      ? 'general.trayIcon.descriptionMac'
+      : isWindows
+        ? 'general.trayIcon.descriptionWindows'
+        : 'general.trayIcon.descriptionLinux',
+  )
+
+  const visibilityRow = (
+    <RowGroup>
+      <RowShell id="tray-icon">
+        <RowLine text={<RowText name={toggleTitle} description={toggleDescription} />}>
+          <SettingSwitch
+            label={toggleTitle}
+            checked={trayVisible}
+            onChange={(next) => apply({ general: { trayIcon: next } })}
+          />
+        </RowLine>
+      </RowShell>
+    </RowGroup>
+  )
+
   if (!trayVisible) {
-    const hiddenTitle = t(
-      isMac
-        ? 'appearance.trayIcon.hidden.titleMac'
-        : isWindows
-          ? 'appearance.trayIcon.hidden.titleWindows'
-          : 'appearance.trayIcon.hidden.titleLinux',
-    )
     return (
       <div className="k-tray-card">
-        <div className="k-tray-hidden-card">
-          <div className="k-tray-hidden-card__text">
-            <b>{hiddenTitle}</b>
-            <small>{t('appearance.trayIcon.hidden.description')}</small>
-          </div>
-          <SetButton
-            variant="primary"
-            size="sm"
-            onClick={() => apply({ general: { trayIcon: true } })}
-          >
-            {t('appearance.trayIcon.hidden.show')}
-          </SetButton>
-        </div>
+        {visibilityRow}
         <ControlError error={applyError} />
       </div>
     )
@@ -403,6 +414,7 @@ export function TrayIconSection() {
 
   return (
     <div className="k-tray-card">
+      {visibilityRow}
       <div className="k-tray-preview-box">
         <div className="k-tray-preview-bar">
           <div

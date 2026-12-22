@@ -93,7 +93,7 @@ export function ResolvedView({
             aria-label={t(`workbench.history.day.${day}`)}
           >
             <h3 className="k-ov-history-day">{t(`workbench.history.day.${day}`)}</h3>
-            <div className="k-ov-surface-card">
+            <div data-kettu-slot="overview-card" className="k-ov-surface-card">
               {rows.map((entry) => {
                 const isMsg = entry.kind === 'message'
                 const botId = isMsg ? (entry.item.botId ?? null) : entry.item.botId

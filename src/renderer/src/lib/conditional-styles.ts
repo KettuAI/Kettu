@@ -3,8 +3,8 @@
 
 import motionNoneCss from '@renderer/styles/motion-none.css?raw'
 import reduceMotionAlwaysCss from '@renderer/styles/reduce-motion-always.css?raw'
+import scrollbarsCss from '@renderer/styles/scrollbars.css?raw'
 import switchingThemeCss from '@renderer/styles/switching-theme.css?raw'
-import win32ScrollbarsCss from '@renderer/styles/win32-scrollbars.css?raw'
 
 // Reasserts the universal reduced-motion guard after any custom theme stylesheet.
 const THEME_GUARD_REDUCE_MOTION_CSS = `
@@ -76,11 +76,9 @@ function toggleConditionalSheet(
   }
 }
 
-/** Installs the Windows thin-scrollbar sheet only on win32. */
-export function syncPlatformStyles(platform: string): void {
-  toggleConditionalSheet('platform-win32', win32ScrollbarsCss, platform === 'win32', {
-    mirrorProtected: true,
-  })
+/** Installs the sheet that draws Kettu's own scrollbars, the same on every platform. */
+export function syncScrollbarStyles(): void {
+  toggleConditionalSheet('scrollbars', scrollbarsCss, true, { mirrorProtected: true })
 }
 
 /** Keeps universal reduce-motion rules active only while Reduce motion is set to always. */

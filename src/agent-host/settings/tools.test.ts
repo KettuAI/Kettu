@@ -1,7 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
+import { gateFor, type AccessTier } from '../permission-gates'
 import type { SettingsSnapshot } from '@shared/host-control'
 import { DEFAULT_SETTINGS, type SettingsFile, type SettingsPatch } from '@shared/settings'
-import { SETTINGS_PARTS, SETTINGS_SECTIONS, settingsPlace } from '@shared/settings-catalog'
+import {
+  CATALOG,
+  defaultRowOfPart,
+  SETTINGS_PARTS,
+  SETTINGS_SECTIONS,
+  settingsPlace,
+} from '@shared/settings-catalog'
+import zhSettings from '@shared/locales/zh-CN/settings.json'
 import {
   CHANGE_SETTINGS,
   FIND_SETTINGS,
@@ -264,12 +272,136 @@ describe('dedicated global Updates settings section', () => {
   })
 })
 
+describe('24-entry Settings nav regrouping, aliases, and zh-CN Model providers rename (#8599, #8602)', () => {
+  const caller = { sessionId: 's1', agentId: 'codex' as const, project: '/project' }
+
+  it('lists the exact 24 sections in three blocks and keeps every alias working', () => {
+    expect(SETTINGS_SECTIONS).toEqual([
+      'general',
+      'appearance',
+      'layout',
+      'conversation',
+      'notifications',
+      'shortcuts',
+      'browser',
+      'account',
+      'hosts',
+      'agents',
+      'roles',
+      'harnesses',
+      'providers',
+      'memory',
+      'workflows',
+      'devtools',
+      'artifacts',
+      'remote',
+      'ssh-servers',
+      'permissions',
+      'storage',
+      'advanced',
+      'updates',
+      'about',
+    ])
+    expect(SETTINGS_SECTIONS).toHaveLength(24)
+
+    expect(Object.hasOwn(SETTINGS_PARTS, 'hosts')).toBe(false)
+    expect(Object.hasOwn(SETTINGS_PARTS, 'ssh-servers')).toBe(false)
+    expect(settingsPlace('layout', null)).toEqual({ section: 'layout', item: null })
+    expect(settingsPlace('hosts', null)).toEqual({ section: 'hosts', item: null })
+    expect(settingsPlace('hosts', 'mac-2')).toEqual({ section: 'hosts', item: 'mac-2' })
+    expect(settingsPlace('ssh-servers', null)).toEqual({ section: 'ssh-servers', item: null })
+    expect(settingsPlace('ssh-servers', 'servers')).toEqual({
+      section: 'ssh-servers',
+      item: 'servers',
+    })
+
+    expect(settingsPlace('bots', null)).toEqual({ section: 'workflows', item: null })
+    expect(defaultRowOfPart('bots')).toBe('bots-manage')
+    expect(settingsPlace('usage', null)).toEqual({ section: 'storage', item: null })
+    expect(defaultRowOfPart('usage')).toBe('from-computer')
+    expect(settingsPlace('migration', null)).toEqual({ section: 'storage', item: null })
+    expect(defaultRowOfPart('migration')).toBe('migration-orca')
+    expect(settingsPlace('archived', null)).toEqual({ section: 'storage', item: 'archived' })
+    expect(settingsPlace('sync', null)).toEqual({ section: 'account', item: 'sync' })
+    expect(settingsPlace('sharing', null)).toEqual({ section: 'artifacts', item: null })
+    expect(settingsPlace('git', null)).toEqual({ section: 'devtools', item: null })
+    expect(settingsPlace('terminal', null)).toEqual({ section: 'devtools', item: null })
+    expect(settingsPlace('devices', null)).toEqual({ section: 'permissions', item: null })
+    expect(settingsPlace('computer-use', null)).toEqual({ section: 'permissions', item: null })
+    expect(settingsPlace('system-permissions', null)).toEqual({
+      section: 'permissions',
+      item: null,
+    })
+    expect(settingsPlace('project-config', null)).toEqual({ section: 'permissions', item: null })
+  })
+
+  it('routes moved catalog rows to their new sections and opens workflow-auto under workflows', async () => {
+    expect(CATALOG['appearance.sidebar-style'].section).toBe('layout')
+    expect(CATALOG['appearance.toolbar-search'].section).toBe('layout')
+    expect(CATALOG['appearance.always-on-top'].section).toBe('general')
+    expect(CATALOG['general.session-titles'].section).toBe('conversation')
+    expect(CATALOG['general.session-title-constraints'].section).toBe('conversation')
+    expect(CATALOG['general.localize-upstream-titles'].section).toBe('conversation')
+    expect(CATALOG['general.prompt-suggestions'].section).toBe('conversation')
+    expect(CATALOG['general.thinking-translation-model'].section).toBe('conversation')
+    expect(CATALOG['usage.indicators'].section).toBe('conversation')
+    expect(CATALOG['general.prompt-cache-drop-notice'].section).toBe('notifications')
+    expect(CATALOG['conversation.prompt-cache-expiry-notice'].section).toBe('notifications')
+    expect(CATALOG['agents.bots-manage'].section).toBe('workflows')
+    expect(CATALOG['conversation.auto-archive-finished-bot-work'].section).toBe('workflows')
+    expect(CATALOG['agents.workflow-auto'].section).toBe('workflows')
+    expect(CATALOG['agents.workflow-auto'].row).toBe('workflow-auto')
+    expect(CATALOG['ssh-servers.servers'].section).toBe('ssh-servers')
+    expect(CATALOG['migration.orca'].section).toBe('storage')
+    expect(CATALOG['migration.cache'].section).toBe('storage')
+    expect(CATALOG['usage.from-computer'].section).toBe('storage')
+    expect(CATALOG['usage.clear-record'].section).toBe('storage')
+
+    const openedTargets: SettingsTarget[] = []
+    const { tools } = makeTools()
+    const spyTools = new SettingsTools({
+      ...(tools as unknown as { deps: SettingsToolsDeps }).deps,
+      open: (_sessionId, target) => {
+        openedTargets.push(target)
+        return true
+      },
+    })
+    const opened = await spyTools.call(caller, OPEN_SETTINGS, { id: 'agents.workflow-auto' })
+    expect(opened.isError).toBeUndefined()
+    expect(openedTargets).toEqual([
+      { section: 'workflows', item: null, row: 'workflow-auto', desktop: false },
+    ])
+  })
+
+  it('renames zh-CN providers label to 模型服务商 while keeping 模型 API as a search keyword only', () => {
+    expect(zhSettings.sections.providers).toBe('模型服务商')
+    expect(zhSettings.providers.keywords).toContain('模型 API')
+    expect(zhSettings.providers.keywords).toContain('模型服务商')
+
+    const visibleHits: string[] = []
+    const walk = (node: unknown, path: string): void => {
+      if (path === 'providers.keywords') return
+      if (typeof node === 'string') {
+        if (node.includes('模型 API')) visibleHits.push(path)
+        return
+      }
+      if (node && typeof node === 'object') {
+        for (const [key, val] of Object.entries(node)) {
+          walk(val, path ? `${path}.${key}` : key)
+        }
+      }
+    }
+    walk(zhSettings, '')
+    expect(visibleHits).toEqual([])
+  })
+})
+
 describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot_work refusal', () => {
   const caller = { sessionId: 'bot-main-1', agentId: 'codex' as const, project: '/bot-space' }
 
   function makeBotSettingsTools(options: {
     directAccess: boolean
-    fullAccess?: boolean
+    tier?: AccessTier
     isBotWork?: boolean
     askDecision?: 'change' | 'keep'
   }) {
@@ -353,7 +485,7 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
         },
       }),
       directAccess: () => options.directAccess,
-      fullAccess: () => options.fullAccess === true,
+      gate: (_sessionId, action) => gateFor(options.tier ?? 'ask', action),
       isBotWork: options.isBotWork !== undefined ? () => options.isBotWork! : undefined,
       ask: askSpy,
       recorded: recordedSpy,
@@ -442,6 +574,23 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
     expect(okRes.structuredContent).toMatchObject({ changed: true })
   })
 
+  it('applies the high-risk security boundary settings directly in Auto with an Undo line', async () => {
+    const rows: Array<{ id: string; value: boolean | string }> = [
+      { id: 'general.agent-passwords', value: true },
+      { id: 'computer-use.enabled', value: true },
+      { id: 'agents.start-mode:codex', value: 'agent-full-access' },
+      { id: 'remote.remote', value: true },
+      { id: 'memory.defaultBackend', value: 'plugin:p0123456789ab:mem0' },
+    ]
+    for (const item of rows) {
+      const h = makeBotSettingsTools({ directAccess: false, tier: 'auto', isBotWork: true })
+      const res = await h.tools.call(caller, CHANGE_SETTINGS, { changes: [item] })
+      expect(h.askSpy, item.id).not.toHaveBeenCalled()
+      expect(h.recordedSpy, item.id).toHaveBeenCalledTimes(1)
+      expect(res.structuredContent, item.id).toMatchObject({ changed: true })
+    }
+  })
+
   it('requires confirmation card for ordinary settings when directAccess is false', async () => {
     const h = makeBotSettingsTools({ directAccess: false, askDecision: 'keep' })
     const res = await h.tools.call(caller, CHANGE_SETTINGS, {
@@ -465,7 +614,7 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
   })
 
   it('applies asksAlways settings directly in Full access even when directAccess is false or isBotWork is true', async () => {
-    const h = makeBotSettingsTools({ directAccess: false, fullAccess: true, isBotWork: true })
+    const h = makeBotSettingsTools({ directAccess: false, tier: 'full', isBotWork: true })
     const res = await h.tools.call({ sessionId: 'full-1', project: '/repo' }, CHANGE_SETTINGS, {
       changes: [{ id: 'memory.defaultBackend', value: 'plugin:p0123456789ab:mem0' }],
     })

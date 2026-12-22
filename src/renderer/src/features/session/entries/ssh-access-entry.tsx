@@ -24,7 +24,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, host, hostAt, sessionHost } from '@renderer/lib/host'
 import { containsActiveElement } from '@renderer/lib/protected-surface'
 import { cn } from '@renderer/lib/utils'
-import { loadHostSshLeases, useHostSshState } from '@renderer/stores/ssh-vault'
+import { loadHostSshLeases, useHostSshState, useSshServerName } from '@renderer/stores/ssh-vault'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
 import { useSessionHost } from './session-host'
@@ -70,7 +70,8 @@ function SshAccessCard({
 }) {
   const { t } = useTranslation('session')
   const { answering, error, away, send } = useAnswering(sessionId)
-  const { name: hostLabel } = useSessionHost(sessionId)
+  const { name: hostLabel, hostId: summaryHostId } = useSessionHost(sessionId)
+  const serverName = useSshServerName(resolveSshLeaseHostId(summaryHostId, sessionHost(sessionId)))
   const card = useRef<HTMLDivElement>(null)
   const [duration, setDuration] = useState<SshLeaseDurationMinutes>(entry.defaultDurationMinutes)
   const [expanded, setExpanded] = useState(false)
@@ -181,7 +182,7 @@ function SshAccessCard({
                         : 'border-border-subtle bg-surface text-foreground',
                     )}
                   >
-                    <span className="font-semibold">{target.alias}</span>
+                    <span className="font-semibold">{serverName(target.id, target.alias)}</span>
                     <span className="text-tertiary">{target.endpoint}</span>
                     {target.jumpAlias && (
                       <span className="text-tertiary">via {target.jumpAlias}</span>
@@ -320,6 +321,7 @@ function SshAccessLine({
   const { hostId: summaryHostId } = useSessionHost(sessionId)
   const hostId = resolveSshLeaseHostId(summaryHostId, sessionHost(sessionId))
   const { leases } = useHostSshState(hostId)
+  const serverName = useSshServerName(hostId)
   const [revoking, setRevoking] = useState(false)
   const revokingRef = useRef(false)
   const [expanded, setExpanded] = useState(false)
@@ -420,7 +422,7 @@ function SshAccessLine({
               key={target.id}
               className="rounded-md bg-subtle px-2 py-0.5 font-mono text-[11px] text-secondary"
             >
-              {target.alias} ({target.endpoint})
+              {serverName(target.id, target.alias)} ({target.endpoint})
             </span>
           ))}
         </div>

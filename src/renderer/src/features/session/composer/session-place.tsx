@@ -3,10 +3,13 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { TFunction } from 'i18next'
 import {
+  botAccessOfLevel,
   botChatCeiling,
   botChatLevel,
   botChatOfSession,
+  botLevelOfAccess,
   isBotPlaceGrant,
+  type BotAccess,
   type BotGrant,
   type BotGrantLevel,
   type BotHostTarget,
@@ -109,7 +112,8 @@ export function SessionPlace({
   )
 }
 
-const CHAT_LEVELS: readonly BotGrantLevel[] = ['read', 'write', 'commands', 'full']
+/** A chat reads or writes; writing is full access, within the Bot's grants in a project. */
+const CHAT_ACCESS: readonly BotAccess[] = ['read', 'write']
 
 /** Grants the level note names before it folds the rest into a count. */
 const NOTE_GRANTS = 3
@@ -130,7 +134,10 @@ function grantLevels(
       grant.kind === 'computer'
         ? host
         : (grant.name ?? grant.path.split(/[\\/]/).filter(Boolean).pop() ?? grant.path)
-    return t('chats.levelNoteItem', { name, level: t(`grants.levels.${grant.level}`) })
+    return t('chats.levelNoteItem', {
+      name,
+      level: t(`grants.access.${botAccessOfLevel(grant.level)}`),
+    })
   })
   const more = places.length - items.length
   if (more > 0) items.push(t('chats.levelNoteMore', { count: more }))
@@ -170,9 +177,10 @@ export function BotChatLevelMenu({
     useShallow((s) => (s.targetsHome === (s.homes[botId] ?? null) ? s.targets : [])),
   )
   const granted = grantLevels(grants, targets, resolveHostName, t)
-  const pick = (next: BotGrantLevel) => {
-    if (next === level) return
-    void setChatLevel(botId, chatId, next).catch((error: unknown) =>
+  const access = botAccessOfLevel(level)
+  const pick = (next: BotAccess) => {
+    if (next === access) return
+    void setChatLevel(botId, chatId, botLevelOfAccess(next)).catch((error: unknown) =>
       toast(errorMessage(error), undefined, { tone: 'warning' }),
     )
   }
@@ -189,22 +197,24 @@ export function BotChatLevelMenu({
         }
       >
         <Glyph icon={Shield01Icon} size={13} />
-        <span className="kettu-tray-link__text">{t(`grants.levels.${level}`)}</span>
+        <span className="kettu-tray-link__text">{t(`grants.access.${access}`)}</span>
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="start" sideOffset={6} className="w-80">
         <DropdownMenuGroup>
           <DropdownMenuLabel>{t('chats.levelTitle')}</DropdownMenuLabel>
-          {CHAT_LEVELS.map((item) => (
+          {CHAT_ACCESS.map((item) => (
             <DropdownMenuItem
               key={item}
-              disabled={CHAT_LEVELS.indexOf(item) > CHAT_LEVELS.indexOf(ceiling)}
+              disabled={item === 'write' && botAccessOfLevel(ceiling) === 'read'}
               onClick={() => pick(item)}
             >
               <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="truncate text-primary">{t(`grants.levels.${item}`)}</span>
-                <span className="text-[11.5px] text-tertiary">{t(`chats.levelHints.${item}`)}</span>
+                <span className="truncate text-primary">{t(`grants.access.${item}`)}</span>
+                <span className="text-[11.5px] text-tertiary">
+                  {t(`chats.accessHints.${item}`)}
+                </span>
               </div>
-              {item === level && (
+              {item === access && (
                 <Glyph icon={Tick02Icon} size={14} className="shrink-0 text-primary" />
               )}
             </DropdownMenuItem>
@@ -216,7 +226,7 @@ export function BotChatLevelMenu({
           <button
             type="button"
             className="text-secondary underline decoration-(--border-strong) underline-offset-2"
-            onClick={() => openBotManage(botId, 'access')}
+            onClick={() => openBotManage(botId, 'projects')}
           >
             {t('chats.levelNoteLink')}
           </button>

@@ -859,7 +859,12 @@ export default function WorkflowEditorPage({
   )
 
   const leftSheet = (
-    <div className={cn(SHEET, 'flex h-full min-h-0 flex-1 flex-col')}>
+    <div
+      data-kettu-region={
+        !narrow && (!editorReady || !inspectorOpen) ? 'workflow-editor' : undefined
+      }
+      className={cn(SHEET, 'flex h-full min-h-0 flex-1 flex-col')}
+    >
       {/* 52px 瘦身顶栏：左区 overflow-x-clip + 点击编辑自适应标题；右区配合 @container/top-bar 渐进降级零撞车 */}
       <TopBar className="border-b border-(--border-subtle)">
         <NoDrag className="min-w-0 flex-1 gap-1.5 overflow-x-clip">
@@ -1181,7 +1186,7 @@ export default function WorkflowEditorPage({
 
   if (narrow) {
     return (
-      <div className="relative flex h-full min-h-0 flex-1">
+      <div data-kettu-region="workflow-editor" className="relative flex h-full min-h-0 flex-1">
         {leftSheet}
         {editorReady && narrowInspectorOpen && (
           <div className="absolute inset-0 z-20 flex bg-(--bg-desk)">{rightSheet}</div>
@@ -1194,6 +1199,7 @@ export default function WorkflowEditorPage({
 
   return (
     <ResizablePanelGroup
+      data-kettu-region="workflow-editor"
       orientation="horizontal"
       defaultLayout={defaultLayout}
       onLayoutChanged={onLayoutChanged}

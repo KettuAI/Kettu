@@ -96,7 +96,10 @@ const DETAILS_BLOCK = /<details\b[^>]*>([\s\S]*?)<\/details>/gi
 const SUMMARY_TAG = /<summary\b[^>]*>([\s\S]*?)<\/summary>/i
 const CHINESE_SUMMARY = /中文|简体|更新说明|发行说明|更新日志/
 const CHINESE_HEADING = /^(?:简体)?中文(?:\s*(?:更新说明|发行说明|更新日志))?$/
-const ENGLISH_HEADING = /^(?:english|what changed)$/i
+const CHINESE_SECTION_HEADING = /^(?:更新内容|变更内容|更新说明|发行说明|更新日志|主要变更)$/
+const ENGLISH_HEADING = /^(?:english|what['’]?s changed|whats changed|what changed)$/i
+const HORIZONTAL_RULE_LINE = /^\s*(?:---+|\*\*\*+|___+)\s*$/
+const CJK_CHAR = /[\u4e00-\u9fff]/
 
 const HIGHLIGHT_HEADINGS = new Set(['highlight', '本次重点'])
 
@@ -188,8 +191,11 @@ const TRAILING_IGNORED_HEADINGS = new Set([
 const AREA_ALIASES: Readonly<Record<string, ReleaseAreaId>> = {
   'model api': 'model-api',
   'model apis': 'model-api',
+  'model provider': 'model-api',
+  'model providers': 'model-api',
   '模型 api': 'model-api',
   模型api: 'model-api',
+  模型服务商: 'model-api',
   agents: 'agents',
   agent: 'agents',
   智能体: 'agents',
@@ -282,11 +288,71 @@ function stripLanguageHeading(text: string): string {
   const first = HEADING_LINE.exec(lines[0]!.trim())
   if (first) {
     const key = normalizeHeadingKey(first[2]!)
-    if (CHINESE_HEADING.test(key) || ENGLISH_HEADING.test(key)) {
+    if (
+      CHINESE_HEADING.test(key) ||
+      CHINESE_SECTION_HEADING.test(key) ||
+      ENGLISH_HEADING.test(key)
+    ) {
       return lines.slice(1).join('\n').trim()
     }
   }
   return lines.join('\n').trim()
+}
+
+function isChineseStructuredHeading(key: string): boolean {
+  if (!CJK_CHAR.test(key)) return false
+  return (
+    HIGHLIGHT_HEADINGS.has(key) ||
+    ADDED_HEADINGS.has(key) ||
+    IMPROVED_HEADINGS.has(key) ||
+    FIX_HEADINGS.has(key) ||
+    MIXED_HEADINGS.has(key) ||
+    CHINESE_SECTION_HEADING.test(key)
+  )
+}
+
+/**
+ * Finds a horizontal rule (`---` / `***` / `___`) directly above `sectionStart` when only blank
+ * lines and optional plain intro prose sit between the divider and `sectionStart`.
+ * When `requireCjkProse` is true, any prose between the divider and `sectionStart` must contain
+ * CJK characters so English closing notes before `## 中文` are never pulled into the Chinese block.
+ */
+function findDividerBeforeHeading(
+  lines: readonly string[],
+  inFenceAt: readonly boolean[],
+  sectionStart: number,
+  lowerBound: number,
+  requireCjkProse: boolean,
+): number | null {
+  let sawProse = false
+  let sawCjkProse = false
+
+  for (let i = sectionStart - 1; i > lowerBound; i--) {
+    if (inFenceAt[i]) return null
+    const rawLine = lines[i]!
+    const trimmed = rawLine.trim()
+    if (!trimmed) continue
+
+    if (HORIZONTAL_RULE_LINE.test(trimmed)) {
+      if (sawProse && requireCjkProse && !sawCjkProse) return null
+      return i
+    }
+
+    if (
+      HEADING_LINE.test(trimmed) ||
+      BULLET_LINE.test(rawLine) ||
+      /^>/.test(trimmed) ||
+      /^\|.*\|$/.test(trimmed) ||
+      /^<[a-z]/i.test(trimmed)
+    ) {
+      return null
+    }
+
+    sawProse = true
+    if (CJK_CHAR.test(trimmed)) sawCjkProse = true
+  }
+
+  return null
 }
 
 /** Selects the active locale block from bilingual release notes, or returns the full Markdown. */
@@ -330,18 +396,22 @@ export function selectLocaleMarkdown(
   }
 
   const lines = normalized.split('\n')
+  const inFenceAt = new Array<boolean>(lines.length).fill(false)
   let inFence = false
   let fenceChar = ''
   let enStart: number | null = null
-  let zhStart: number | null = null
-  let zhLevel = 0
   let enLevel = 0
+  let zhExplicitStart: number | null = null
+  let zhExplicitLevel = 0
+  let zhSectionStart: number | null = null
+  let zhSectionLevel = 0
   const headings: Array<{ index: number; level: number; key: string }> = []
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
     const fence = FENCE_LINE.exec(line)
     if (fence) {
+      inFenceAt[i] = true
       if (!inFence) {
         inFence = true
         fenceChar = fence[1]![0]!
@@ -351,37 +421,100 @@ export function selectLocaleMarkdown(
       }
       continue
     }
-    if (inFence) continue
+    if (inFence) {
+      inFenceAt[i] = true
+      continue
+    }
     const heading = HEADING_LINE.exec(line.trim())
     if (!heading) continue
     const level = heading[1]!.length
     const key = normalizeHeadingKey(heading[2]!)
     headings.push({ index: i, level, key })
-    if (zhStart === null && CHINESE_HEADING.test(key)) {
-      zhStart = i
-      zhLevel = level
+    if (zhExplicitStart === null && CHINESE_HEADING.test(key)) {
+      zhExplicitStart = i
+      zhExplicitLevel = level
+    } else if (zhSectionStart === null && CHINESE_SECTION_HEADING.test(key)) {
+      zhSectionStart = i
+      zhSectionLevel = level
     } else if (enStart === null && ENGLISH_HEADING.test(key)) {
       enStart = i
       enLevel = level
     }
   }
 
-  if (zhStart !== null && enStart !== null) {
-    const endOfSection = (start: number, level: number): number => {
-      for (const heading of headings) {
-        if (heading.index <= start) continue
-        if (heading.level <= level) return heading.index
+  const endOfSection = (
+    start: number,
+    level: number,
+    allowChineseSectionContinuation = false,
+  ): number => {
+    for (const heading of headings) {
+      if (heading.index <= start) continue
+      if (heading.level <= level) {
+        if (allowChineseSectionContinuation && CHINESE_SECTION_HEADING.test(heading.key)) {
+          continue
+        }
+        return heading.index
       }
-      return lines.length
     }
-    const zhEnd = endOfSection(zhStart, zhLevel)
-    const enEnd = endOfSection(enStart, enLevel)
-    const zhText = stripLanguageHeading(lines.slice(zhStart, zhEnd).join('\n'))
-    const enText = stripLanguageHeading(lines.slice(enStart, enEnd).join('\n'))
+    return lines.length
+  }
+
+  const zhStart = zhExplicitStart ?? zhSectionStart
+  const zhLevel = zhExplicitStart !== null ? zhExplicitLevel : zhSectionLevel
+
+  if (zhStart !== null && enStart !== null) {
+    let enSliceStart = enStart
+    let enEnd = endOfSection(enStart, enLevel)
+    let zhSliceStart = zhStart
+    let zhEnd = endOfSection(zhStart, zhLevel, zhExplicitStart !== null)
+
+    if (enStart < zhStart) {
+      const divider = findDividerBeforeHeading(lines, inFenceAt, zhStart, enStart, true)
+      if (divider !== null) {
+        enEnd = Math.min(enEnd, divider)
+        zhSliceStart = divider + 1
+      }
+    } else {
+      const divider = findDividerBeforeHeading(lines, inFenceAt, enStart, zhStart, false)
+      if (divider !== null) {
+        zhEnd = Math.min(zhEnd, divider)
+        enSliceStart = divider + 1
+      }
+    }
+
+    const zhText = stripLanguageHeading(lines.slice(zhSliceStart, zhEnd).join('\n'))
+    const enText = stripLanguageHeading(lines.slice(enSliceStart, enEnd).join('\n'))
     if (zhText && enText) {
       return {
         markdown: locale === 'zh-CN' ? zhText : enText,
         bilingual: true,
+      }
+    }
+  }
+
+  if (enStart !== null && zhStart === null) {
+    const firstZhSubHeading = headings.find(
+      (heading) => heading.index > enStart! && isChineseStructuredHeading(heading.key),
+    )
+    if (firstZhSubHeading) {
+      const divider = findDividerBeforeHeading(
+        lines,
+        inFenceAt,
+        firstZhSubHeading.index,
+        enStart,
+        true,
+      )
+      if (divider !== null) {
+        const enEnd = Math.min(endOfSection(enStart, enLevel), divider)
+        const zhEnd = endOfSection(divider, enLevel, true)
+        const zhText = stripLanguageHeading(lines.slice(divider + 1, zhEnd).join('\n'))
+        const enText = stripLanguageHeading(lines.slice(enStart, enEnd).join('\n'))
+        if (zhText && enText) {
+          return {
+            markdown: locale === 'zh-CN' ? zhText : enText,
+            bilingual: true,
+          }
+        }
       }
     }
   }
@@ -397,7 +530,12 @@ function classifyHeading(
   if (ADDED_HEADINGS.has(key)) return 'added'
   if (IMPROVED_HEADINGS.has(key)) return 'improved'
   if (FIX_HEADINGS.has(key)) return 'fixed'
-  if (MIXED_HEADINGS.has(key) || CHINESE_HEADING.test(key) || ENGLISH_HEADING.test(key)) {
+  if (
+    MIXED_HEADINGS.has(key) ||
+    CHINESE_HEADING.test(key) ||
+    CHINESE_SECTION_HEADING.test(key) ||
+    ENGLISH_HEADING.test(key)
+  ) {
     return 'auto'
   }
   if (TRAILING_IGNORED_HEADINGS.has(key)) return 'ignored'
@@ -1033,7 +1171,11 @@ export function parseReleaseNotes(rawMarkdown: string, locale: Locale): ParsedRe
       continue
     }
 
-    if (section === 'none' && rawBullets.length === 0) {
+    if (
+      (section === 'none' || section === 'auto') &&
+      rawBullets.length === 0 &&
+      highlightLines.length === 0
+    ) {
       introLines.push(trimmed)
       continue
     }

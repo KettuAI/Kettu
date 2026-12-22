@@ -18,11 +18,16 @@ import { classifyMcpSignIn, curatedMcpPromptKey, urlHost } from '@shared/marketp
 import type { MarketplaceTab } from '@renderer/stores/view'
 import { asksFirst, oauthFlow } from './model'
 
+/** Where a need sits in "What happens after you install". */
+export type NeedGroup = 'adds' | 'prepare' | 'can' | 'who'
+
 export interface NeedItem {
   icon: IconSvgElement
   title: string
   detail: string
   tone?: 'ok' | 'warn'
+  /** Defaults to what it can do. */
+  group?: NeedGroup
 }
 
 /** Back link label reflecting the rail page the user came from. */
@@ -40,12 +45,8 @@ export function backLabelForTab(tab: MarketplaceTab, t: TFunction<'marketplace'>
       return t('page.tabs.themes')
     case 'installed':
       return t('v2.spaces.installed')
-    case 'updates':
-      return t('rail.updates')
-    case 'builtin':
-      return t('redesign.installed.builtIntoKettu')
     case 'published':
-      return t('redesign.you.yourListings')
+      return t('v5.rail.publish')
     case 'all':
     default:
       return t('v2.spaces.discover')
@@ -97,6 +98,7 @@ export function mcpNeedsFromSpec(
   if (oauth === 'browser') {
     const host = spec.type === 'http' ? extractHostname(spec.url, title) : title
     items.push({
+      group: 'prepare',
       icon: Login02Icon,
       title: several
         ? t('computers.needs.signInEach')
@@ -107,6 +109,7 @@ export function mcpNeedsFromSpec(
     })
   } else if (oauth === 'device') {
     items.push({
+      group: 'prepare',
       icon: Login02Icon,
       title: several
         ? t('computers.needs.signInEach')
@@ -119,12 +122,14 @@ export function mcpNeedsFromSpec(
     })
   } else if (hasInputs) {
     items.push({
+      group: 'prepare',
       icon: Key01Icon,
       title: t('redesign.needs.asksForKeys'),
       detail: several ? t('computers.needs.keysEach') : t('redesign.needs.asksForKeysDetail'),
     })
   } else {
     items.push({
+      group: 'prepare',
       icon: Tick02Icon,
       title: t('redesign.needs.nothingToSetUp'),
       detail: t('redesign.needs.noSignInDetail'),
@@ -226,6 +231,7 @@ export function pluginSandboxNeeds(
   }
   if (extra?.hasSettings) {
     items.push({
+      group: 'prepare',
       icon: Key01Icon,
       title: t('itemPage.pluginNeeds.settingsTitle'),
       detail: t('itemPage.pluginNeeds.settingsDetail'),

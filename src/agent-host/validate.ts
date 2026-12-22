@@ -2,7 +2,26 @@ import type { McpImportChoice } from '@shared/mcp-discovery'
 // Hand-written guards for every request on the agent host port. A validator returns a fresh
 // params object with only the known fields, or throws `invalid_params` before anything runs.
 
-import { START_MODE_CHARS } from '@shared/agents'
+import { isHarnessId, START_MODE_CHARS, type HarnessId } from '@shared/agents'
+import {
+  isMigrationSourceId,
+  MIGRATION_MAX_BOTS,
+  validateMigrationPlanV1,
+  type MigrationApplyOptions,
+  type MigrationBotImportOverride,
+} from '@shared/migration-contract'
+import {
+  isSessionImportTier,
+  MAX_DISCOVER_LIMIT,
+  MAX_IMPORT_BATCH_CONCURRENCY,
+  MAX_IMPORT_BATCH_ITEMS,
+  MAX_IMPORT_REPLICA_TEXT_CHARS,
+  MAX_IMPORT_REPLICA_TURNS,
+  type ImportReplicaPayload,
+  type ImportReplicaTurn,
+  type SessionImportBatchItem,
+} from '@shared/session-import'
+import { AGENT_NAME_CHARS } from '@shared/settings'
 import {
   isPinnedSessionSortMode,
   isSessionPinScope,
@@ -22,6 +41,15 @@ import {
   type SideChatImageInput,
 } from '@shared/agent-host'
 import { MAX_TERMINAL_COMMAND, replyCommandProblem } from '@shared/terminal-agent'
+import {
+  isValidSshAgentProvider,
+  isValidSshHost,
+  isValidSshPort,
+  isValidSshUsername,
+  type SshAgentProvider,
+  type SshDraftLogin,
+  type SshDraftProbeParams,
+} from '@shared/ssh-vault'
 import {
   COMMENT_CHARS,
   COMMENTS_PER_THREAD,
@@ -163,9 +191,20 @@ import {
 import {
   DIRECTORY_CURSOR,
   HANDLE,
+  CATEGORY_SLUG,
   LISTING_ABOUT_CHARS,
   LISTING_DESCRIPTION_CHARS,
   LISTING_ID,
+  DRAFT_ABOUT_CHARS,
+  parseDraftEdits,
+  LICENSE_ID,
+  LISTING_CATEGORIES_MAX,
+  LISTING_EXAMPLES_MAX,
+  LISTING_SCREENSHOTS,
+  MARKET_ICON_TYPES,
+  PUBLISH_VISIBILITIES,
+  LISTING_LOCALES_MAX,
+  LOCALE_CODE,
   LISTING_LINE_CHARS,
   LISTING_NAME_CHARS,
   LISTING_NOTES_CHARS,
@@ -173,7 +212,11 @@ import {
   isPublishableKind,
   lineLength,
   type ListingChange,
+  type ListingLocales,
+  type MarketIconType,
+  type ListingTextWrite,
   type ListingVisibility,
+  type PublishVisibility,
   type MarketDirectorySort,
   type MarketRuntimeTier,
   type PublishListingText,
@@ -364,6 +407,107 @@ import {
 
 const ID_CHARS = 256
 const ACP_ID_CHARS = 1_024
+
+function harnessIdField(o: Record<string, unknown>, key: string): HarnessId {
+  const value = o[key]
+  if (!isHarnessId(value)) throw invalidParams(`${key} must be a valid harness id`)
+  return value
+}
+
+function agentIdField(o: Record<string, unknown>, key: string): AgentId {
+  const value = o[key]
+  if (!isAgentId(value)) throw invalidParams(`${key} must be a valid agent id`)
+  return value
+}
+
+function validateImportReplica(value: unknown): ImportReplicaPayload {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw invalidParams('replica must be an object')
+  }
+  const o = value as Record<string, unknown>
+  if (!Array.isArray(o.turns) || o.turns.length > MAX_IMPORT_REPLICA_TURNS) {
+    throw invalidParams(
+      `replica.turns must be an array of at most ${MAX_IMPORT_REPLICA_TURNS} items`,
+    )
+  }
+  const turns: ImportReplicaTurn[] = o.turns.map((raw, index) => {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      throw invalidParams(`replica.turns[${index}] must be an object`)
+    }
+    const item = raw as Record<string, unknown>
+    if (item.role !== 'user' && item.role !== 'assistant') {
+      throw invalidParams(`replica.turns[${index}].role must be user or assistant`)
+    }
+    if (
+      typeof item.text !== 'string' ||
+      item.text.includes('\0') ||
+      item.text.length > MAX_IMPORT_REPLICA_TEXT_CHARS
+    ) {
+      throw invalidParams(
+        `replica.turns[${index}].text must be a string of at most ${MAX_IMPORT_REPLICA_TEXT_CHARS} characters`,
+      )
+    }
+    let at: number | undefined
+    if (item.at !== undefined) {
+      if (typeof item.at !== 'number' || !Number.isFinite(item.at) || item.at < 0) {
+        throw invalidParams(`replica.turns[${index}].at must be a non-negative number`)
+      }
+      at = Math.trunc(item.at)
+    }
+    return {
+      role: item.role,
+      text: item.text,
+      ...(at !== undefined ? { at } : {}),
+    }
+  })
+  let title: string | null | undefined
+  if (o.title !== undefined) {
+    if (o.title === null) title = null
+    else if (
+      typeof o.title === 'string' &&
+      !o.title.includes('\0') &&
+      o.title.length <= TEXT_CHARS
+    ) {
+      title = o.title
+    } else {
+      throw invalidParams(
+        `replica.title must be null or a string of at most ${TEXT_CHARS} characters`,
+      )
+    }
+  }
+  let model: string | null | undefined
+  if (o.model !== undefined) {
+    if (o.model === null) model = null
+    else if (typeof o.model === 'string' && !o.model.includes('\0') && o.model.length <= ID_CHARS) {
+      model = o.model
+    } else {
+      throw invalidParams(
+        `replica.model must be null or a string of at most ${ID_CHARS} characters`,
+      )
+    }
+  }
+  let createdAt: number | undefined
+  if (o.createdAt !== undefined) {
+    if (typeof o.createdAt !== 'number' || !Number.isFinite(o.createdAt) || o.createdAt < 0) {
+      throw invalidParams('replica.createdAt must be a non-negative number')
+    }
+    createdAt = Math.trunc(o.createdAt)
+  }
+  let updatedAt: number | undefined
+  if (o.updatedAt !== undefined) {
+    if (typeof o.updatedAt !== 'number' || !Number.isFinite(o.updatedAt) || o.updatedAt < 0) {
+      throw invalidParams('replica.updatedAt must be a non-negative number')
+    }
+    updatedAt = Math.trunc(o.updatedAt)
+  }
+  return {
+    turns,
+    ...(title !== undefined ? { title } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(createdAt !== undefined ? { createdAt } : {}),
+    ...(updatedAt !== undefined ? { updatedAt } : {}),
+  }
+}
 const TURN_UNDO_TOOL_LIMIT = 500
 const TURN_UNDO_DIGEST_LIMIT = 1_000
 const TURN_UNDO_PATH_CHARS = 4_096
@@ -438,6 +582,108 @@ function string(o: Fields, key: string, max: number): string {
 
 function optionalString(o: Fields, key: string, max: number): string | undefined {
   return o[key] === undefined ? undefined : string(o, key, max)
+}
+
+const SSH_REQUEST_ID_CHARS = 128
+const SSH_PASSWORD_CHARS = 4096
+const SSH_PRIVATE_KEY_CHARS = 64 * 1024
+const SSH_PUBLIC_KEY_CHARS = 16 * 1024
+const SSH_PATH_CHARS = 4096
+const SSH_KEY_ALGORITHM_RE = /^[A-Za-z0-9._@+-]{1,128}$/
+const SSH_FINGERPRINT_RE = /^SHA256:[A-Za-z0-9+/]{43}$/
+
+function sshPathField(o: Fields, key: string): string {
+  const value = string(o, key, SSH_PATH_CHARS)
+  if (value.includes('\0')) throw invalidParams(`${key} must not contain NUL`)
+  return value
+}
+
+function sshAgentProvider(value: unknown): SshAgentProvider {
+  if (!isValidSshAgentProvider(value)) {
+    throw invalidParams('agentProvider must be system, 1password or custom')
+  }
+  return value
+}
+
+function sshDraftLogin(value: unknown): SshDraftLogin {
+  const o = fields(value)
+  if (o.kind === 'saved') {
+    return { kind: 'saved', credentialId: string(o, 'credentialId', ID_CHARS) }
+  }
+  if (o.kind !== 'typed') throw invalidParams('login.kind must be saved or typed')
+  const passphrase = optionalString(o, 'passphrase', SSH_PASSWORD_CHARS)
+  switch (o.authType) {
+    case 'managed_password':
+      return {
+        kind: 'typed',
+        authType: 'managed_password',
+        password: string(o, 'password', SSH_PASSWORD_CHARS),
+      }
+    case 'managed_key':
+      return {
+        kind: 'typed',
+        authType: 'managed_key',
+        privateKey: string(o, 'privateKey', SSH_PRIVATE_KEY_CHARS),
+        ...(passphrase === undefined ? {} : { passphrase }),
+      }
+    case 'key_file':
+      return {
+        kind: 'typed',
+        authType: 'key_file',
+        keyFilePath: sshPathField(o, 'keyFilePath'),
+        ...(passphrase === undefined ? {} : { passphrase }),
+      }
+    case 'ssh_agent': {
+      const agentPublicKey = optionalString(o, 'agentPublicKey', SSH_PUBLIC_KEY_CHARS)
+      return {
+        kind: 'typed',
+        authType: 'ssh_agent',
+        agentProvider: sshAgentProvider(o.agentProvider),
+        ...(o.agentSocketPath === undefined
+          ? {}
+          : { agentSocketPath: sshPathField(o, 'agentSocketPath') }),
+        ...(agentPublicKey === undefined ? {} : { agentPublicKey }),
+      }
+    }
+    default:
+      throw invalidParams(
+        'login.authType must be managed_password, managed_key, key_file or ssh_agent',
+      )
+  }
+}
+
+function sshDraftProbeParams(params: unknown): SshDraftProbeParams {
+  const o = fields(params)
+  const host = string(o, 'host', 255)
+  if (!isValidSshHost(host)) throw invalidParams('host is not a valid SSH host')
+  const username = string(o, 'username', 255)
+  if (!isValidSshUsername(username)) throw invalidParams('username is not a valid SSH user name')
+  if (typeof o.port !== 'number' || !isValidSshPort(o.port)) {
+    throw invalidParams('port must be an integer from 1 to 65535')
+  }
+  const jumpServerId = optionalString(o, 'jumpServerId', ID_CHARS)
+  let trustedKey: SshDraftProbeParams['trustedKey']
+  if (o.trustedKey !== undefined) {
+    const k = fields(o.trustedKey)
+    const algorithm = string(k, 'algorithm', 128)
+    const fingerprint = string(k, 'fingerprint', 64)
+    if (!SSH_KEY_ALGORITHM_RE.test(algorithm)) {
+      throw invalidParams('trustedKey.algorithm is not a key algorithm')
+    }
+    if (!SSH_FINGERPRINT_RE.test(fingerprint)) {
+      throw invalidParams('trustedKey.fingerprint must be a SHA256 fingerprint')
+    }
+    trustedKey = { algorithm, fingerprint }
+  }
+  return {
+    requestId: string(o, 'requestId', SSH_REQUEST_ID_CHARS),
+    host,
+    port: o.port,
+    username,
+    ...(jumpServerId === undefined ? {} : { jumpServerId }),
+    login: sshDraftLogin(o.login),
+    ...(trustedKey ? { trustedKey } : {}),
+  }
 }
 
 function botChannelKeyField(o: Fields): string {
@@ -2835,6 +3081,38 @@ function listingVersion(o: Fields): string {
   return version
 }
 
+/** One language's text a publisher writes to their listing: only the parts given, each checked. */
+function listingTextWrite(value: unknown): ListingTextWrite {
+  const o = fields(value)
+  const text: ListingTextWrite = {}
+  const name = optionalString(o, 'name', LISTING_NAME_CHARS)
+  if (name !== undefined) text.name = name
+  const description = optionalString(o, 'description', LISTING_DESCRIPTION_CHARS)
+  if (description !== undefined) text.description = description
+  if (o.readme === null) text.readme = null
+  else {
+    const readme = optionalString(o, 'readme', DRAFT_ABOUT_CHARS)
+    if (readme !== undefined) text.readme = readme
+  }
+  if (o.examples === null) text.examples = null
+  else if (o.examples !== undefined) {
+    if (
+      !Array.isArray(o.examples) ||
+      o.examples.length > 6 ||
+      !o.examples.every((item) => typeof item === 'string' && item.length <= 240)
+    ) {
+      throw invalidParams('examples must be at most 6 short lines')
+    }
+    text.examples = o.examples as string[]
+  }
+  if (o.confirm !== undefined) {
+    if (o.confirm !== true) throw invalidParams('confirm must be true when given')
+    text.confirm = true
+  }
+  if (Object.keys(text).length === 0) throw invalidParams('text must change something')
+  return text
+}
+
 function publisherHandle(o: Fields, key: string): string | undefined {
   const handle = optionalString(o, key, 32)
   if (handle !== undefined && !HANDLE.test(handle)) {
@@ -2852,14 +3130,119 @@ function listingLine(o: Fields, key: string, max: number): string | undefined {
   return value
 }
 
-/** The text a first publish lists the item with: a name, a one line that fits, and an about. */
+/** A listing's name and one line in other languages, each that fits as the original's must. */
+function listingLocales(value: unknown, key: string): ListingLocales {
+  const o = fields(value)
+  const entries = Object.entries(o)
+  if (entries.length > LISTING_LOCALES_MAX) {
+    throw invalidParams(`${key} may name at most ${LISTING_LOCALES_MAX} languages`)
+  }
+  const out: ListingLocales = {}
+  for (const [code, raw] of entries) {
+    if (!LOCALE_CODE.test(code)) throw invalidParams(`${key} names a language code that is not one`)
+    const text = fields(raw)
+    const name = listingLine(text, 'name', LISTING_NAME_CHARS)
+    const description = listingLine(text, 'description', LISTING_DESCRIPTION_CHARS)
+    if (description !== undefined && lineLength(description.trim()) > LISTING_LINE_CHARS) {
+      throw invalidParams(
+        `${key}.${code}.description must be at most ${LISTING_LINE_CHARS} characters`,
+      )
+    }
+    if (name === undefined && description === undefined) continue
+    out[code] = {
+      ...(name !== undefined ? { name: name.trim() } : {}),
+      ...(description !== undefined ? { description: description.trim() } : {}),
+    }
+  }
+  return out
+}
+
+function listingCategory(o: Fields, key: string): string | undefined {
+  const value = optionalString(o, key, 40)
+  if (value !== undefined && !CATEGORY_SLUG.test(value)) {
+    throw invalidParams(`${key} must be lowercase letters, digits and hyphens`)
+  }
+  return value
+}
+
+/** The rest of a listing's text, as a first publish or a change gives it; each part optional. */
+function listingExtras(o: Fields): {
+  categories?: string[]
+  language?: string
+  examples?: string[]
+  homepage?: string | null
+  license?: string | null
+} {
+  const out: ReturnType<typeof listingExtras> = {}
+  if (o.categories !== undefined) {
+    if (
+      !Array.isArray(o.categories) ||
+      o.categories.length > LISTING_CATEGORIES_MAX ||
+      !o.categories.every((item) => typeof item === 'string' && CATEGORY_SLUG.test(item))
+    ) {
+      throw invalidParams(`categories must be at most ${LISTING_CATEGORIES_MAX} category slugs`)
+    }
+    out.categories = o.categories as string[]
+  }
+  if (o.language !== undefined) {
+    if (typeof o.language !== 'string' || !LOCALE_CODE.test(o.language)) {
+      throw invalidParams('language must be a language code')
+    }
+    out.language = o.language
+  }
+  if (o.examples !== undefined) {
+    if (
+      !Array.isArray(o.examples) ||
+      o.examples.length > LISTING_EXAMPLES_MAX ||
+      !o.examples.every(
+        (item) => typeof item === 'string' && item.length <= 240 && !/[\r\n]/.test(item),
+      )
+    ) {
+      throw invalidParams(`examples must be at most ${LISTING_EXAMPLES_MAX} short lines`)
+    }
+    out.examples = o.examples as string[]
+  }
+  if (o.homepage === null) out.homepage = null
+  else if (o.homepage !== undefined) {
+    if (
+      typeof o.homepage !== 'string' ||
+      o.homepage.length > 2048 ||
+      !/^https:\/\/[^\s]+$/.test(o.homepage)
+    ) {
+      throw invalidParams('homepage must be an https address')
+    }
+    out.homepage = o.homepage
+  }
+  if (o.license === null) out.license = null
+  else if (o.license !== undefined) {
+    if (typeof o.license !== 'string' || !LICENSE_ID.test(o.license)) {
+      throw invalidParams('license must be an SPDX identifier such as MIT')
+    }
+    out.license = o.license
+  }
+  return out
+}
+
+/**
+ * The text a first publish lists the item with: a name, a one line that fits, an about, its
+ * category and its text in other languages.
+ */
 function publishListingText(value: unknown): PublishListingText {
   const o = fields(value)
   const name = listingLine(o, 'name', LISTING_NAME_CHARS)
   const description = listingLine(o, 'description', LISTING_DESCRIPTION_CHARS)
-  if (description !== undefined && lineLength(description.trim()) > LISTING_LINE_CHARS) {
-    throw invalidParams(`listing.description must be at most ${LISTING_LINE_CHARS} characters`)
+  if (name !== undefined && lineLength(name.trim()) > LISTING_LINE_CHARS) {
+    throw invalidParams(
+      `listing.name must be at most ${LISTING_LINE_CHARS} characters wide (CJK counts as 2)`,
+    )
   }
+  if (description !== undefined && lineLength(description.trim()) > LISTING_LINE_CHARS) {
+    throw invalidParams(
+      `listing.description must be at most ${LISTING_LINE_CHARS} characters wide (CJK counts as 2)`,
+    )
+  }
+  const category = listingCategory(o, 'category')
+  const locales = o.locales === undefined ? undefined : listingLocales(o.locales, 'locales')
   if (
     o.about !== undefined &&
     (typeof o.about !== 'string' || o.about.length > LISTING_ABOUT_CHARS)
@@ -2872,10 +3255,31 @@ function publishListingText(value: unknown): PublishListingText {
     ...(name !== undefined ? { name: name.trim() } : {}),
     ...(description !== undefined ? { description: description.trim() } : {}),
     ...(o.about !== undefined ? { about: o.about as string } : {}),
+    ...(category !== undefined ? { category } : {}),
+    ...(locales !== undefined ? { locales } : {}),
+    ...withoutNull(listingExtras(o)),
   }
 }
 
-const LISTING_VISIBILITIES: readonly unknown[] = ['public', 'private', 'unlisted']
+/** A first publish's extras, which leave a part out rather than clear it. */
+function withoutNull<T extends object>(value: T): { [K in keyof T]: Exclude<T[K], null> } {
+  return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== null)) as {
+    [K in keyof T]: Exclude<T[K], null>
+  }
+}
+
+function screenshotHashes(value: unknown): string[] {
+  if (
+    !Array.isArray(value) ||
+    value.length > LISTING_SCREENSHOTS.max ||
+    !value.every((item) => typeof item === 'string' && /^[0-9a-f]{64}$/.test(item))
+  ) {
+    throw invalidParams(`screenshots must be at most ${LISTING_SCREENSHOTS.max} SHA-256 hashes`)
+  }
+  return value as string[]
+}
+
+const LISTING_VISIBILITIES: readonly unknown[] = ['public', 'link', 'private', 'unlisted']
 
 function listingChange(value: unknown): ListingChange {
   const o = fields(value)
@@ -2883,7 +3287,9 @@ function listingChange(value: unknown): ListingChange {
   const description = listingLine(o, 'description', LISTING_DESCRIPTION_CHARS)
   // A line already listed may be longer, but one that is changed has to fit.
   if (description !== undefined && lineLength(description.trim()) > LISTING_LINE_CHARS) {
-    throw invalidParams(`description must be at most ${LISTING_LINE_CHARS} characters`)
+    throw invalidParams(
+      `description must be at most ${LISTING_LINE_CHARS} characters wide (CJK counts as 2)`,
+    )
   }
   if (
     o.about !== undefined &&
@@ -2892,13 +3298,20 @@ function listingChange(value: unknown): ListingChange {
     throw invalidParams(`about must be a string of at most ${LISTING_ABOUT_CHARS} characters`)
   }
   if (o.visibility !== undefined && !LISTING_VISIBILITIES.includes(o.visibility)) {
-    throw invalidParams('visibility must be public, private or unlisted')
+    throw invalidParams('visibility must be public, link, private or unlisted')
   }
+  const category = o.category === null ? null : listingCategory(o, 'category')
+  const locales =
+    o.locales === undefined || o.locales === null ? o.locales : listingLocales(o.locales, 'locales')
   const change: ListingChange = {
     ...(name !== undefined ? { name } : {}),
     ...(description !== undefined ? { description } : {}),
     ...(o.about !== undefined ? { about: o.about as string } : {}),
     ...(o.visibility !== undefined ? { visibility: o.visibility as ListingVisibility } : {}),
+    ...(category !== undefined ? { category } : {}),
+    ...(locales !== undefined ? { locales } : {}),
+    ...listingExtras(o),
+    ...(o.screenshots !== undefined ? { screenshots: screenshotHashes(o.screenshots) } : {}),
   }
   if (Object.keys(change).length === 0) throw invalidParams('change names nothing to change')
   return change
@@ -3615,6 +4028,7 @@ export function createValidators(platform: Platform): Validators {
     },
     'market.skillUsage': none,
     'market.rollBackSkill': (params) => ({ id: string(fields(params), 'id', ID_CHARS) }),
+    'market.restoreSkill': (params) => ({ id: string(fields(params), 'id', ID_CHARS) }),
     'market.builtinSkills': none,
     'market.skillTerminal': none,
     'market.setSkillTerminal': (params) => {
@@ -3822,8 +4236,8 @@ export function createValidators(platform: Platform): Validators {
       if (o.decision !== 'confirm' && o.decision !== 'later') {
         throw invalidParams('decision must be confirm or later')
       }
-      if (o.visibility !== undefined && o.visibility !== 'public' && o.visibility !== 'private') {
-        throw invalidParams('visibility must be public or private')
+      if (o.visibility !== undefined && !PUBLISH_VISIBILITIES.includes(o.visibility as never)) {
+        throw invalidParams('visibility must be public, link or private')
       }
       if (
         o.notes !== undefined &&
@@ -3835,17 +4249,36 @@ export function createValidators(platform: Platform): Validators {
       if (handle !== undefined && !HANDLE.test(handle)) {
         throw invalidParams('handle must be lowercase letters, digits and hyphens')
       }
+      const listing = o.listing === undefined ? undefined : publishListingText(o.listing)
       return {
         sessionId: sessionId(o),
         entryId: string(o, 'entryId', ID_CHARS),
         decision: o.decision,
-        ...(o.visibility !== undefined ? { visibility: o.visibility } : {}),
+        ...(o.visibility !== undefined ? { visibility: o.visibility as PublishVisibility } : {}),
         ...(o.notes !== undefined ? { notes: o.notes as string } : {}),
         ...(handle !== undefined ? { handle } : {}),
+        ...(listing !== undefined ? { listing } : {}),
       }
     },
     'market.publishDrafts': none,
     'market.discardPublishDraft': (params) => ({ id: string(fields(params), 'id', ID_CHARS) }),
+    'market.saveDraftEdits': (params) => {
+      const o = fields(params)
+      const path = absolutePath(o, 'path', platform)
+      const listing = o.listingId === null ? null : listingId(fields({ id: o.listingId }))
+      const m = fields(o.manifest)
+      if (!isPublishableKind(m.kind)) throw invalidParams('manifest.kind is not a publishable kind')
+      const manifest = {
+        slug: string(m, 'slug', 64),
+        name: string(m, 'name', LISTING_NAME_CHARS * 4),
+        kind: m.kind,
+        description: optionalString(m, 'description', LISTING_DESCRIPTION_CHARS * 4) ?? '',
+        version: listingVersion(m),
+      }
+      const edits = parseDraftEdits(o.edits)
+      if (!edits) throw invalidParams('edits are not the publish page’s edits')
+      return { path, listingId: listing, manifest, edits }
+    },
     'market.community': (params) => {
       const o = params === undefined || params === null ? {} : fields(params)
       const q = optionalString(o, 'q', MARKET_QUERY_MAX)?.trim()
@@ -3892,6 +4325,10 @@ export function createValidators(platform: Platform): Validators {
       }
     },
     'market.communityListing': (params) => ({ id: listingId(fields(params)) }),
+    'market.communityFeatured': (params) => {
+      const { refresh } = marketRead(params)
+      return refresh === undefined ? {} : { refresh }
+    },
     'market.communityWorkflow': (params) => ({ id: listingId(fields(params)) }),
     'market.communityInstalled': (params) => {
       const refresh = optionalFlag(
@@ -3904,6 +4341,12 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       const approve = optionalFlag(o, 'approve')
       return { id: listingId(o), ...(approve !== undefined ? { approve } : {}) }
+    },
+    'market.translateListing': (params) => {
+      const o = fields(params)
+      const text = string(o, 'text', THOUGHT_TRANSLATE_MAX_CHARS)
+      if (text.trim() === '') throw invalidParams(t('validate.empty', { key: 'text' }))
+      return { text, language: languageTag(o) }
     },
     'market.reportCommunity': (params) => {
       const o = fields(params)
@@ -3953,6 +4396,36 @@ export function createValidators(platform: Platform): Validators {
     'market.updateListing': (params) => {
       const o = fields(params)
       return { id: listingId(o), change: listingChange(o.change) }
+    },
+    'market.uploadScreenshot': (params) => {
+      const o = fields(params)
+      if (!MARKET_ICON_TYPES.includes(o.type as MarketIconType)) {
+        throw invalidParams('type must be image/png, image/jpeg or image/webp')
+      }
+      const data = string(o, 'data', Math.ceil((LISTING_SCREENSHOTS.bytes * 4) / 3) + 4)
+      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw invalidParams('data must be base64')
+      return { id: listingId(o), type: o.type as MarketIconType, data }
+    },
+    'market.screenshot': (params) => {
+      const shot = fields(fields(params).shot)
+      const url = string(shot, 'url', 1024)
+      if (
+        !/^\/api\/v1\/marketplace\/listings\/[A-Za-z0-9_-]+\/screenshots\/[0-9a-f]{64}$/.test(url)
+      ) {
+        throw invalidParams('shot.url is not a listing screenshot')
+      }
+      const sha256 = string(shot, 'sha256', 64)
+      if (!/^[0-9a-f]{64}$/.test(sha256)) throw invalidParams('shot.sha256 is not a SHA-256')
+      if (!MARKET_ICON_TYPES.includes(shot.type as MarketIconType)) {
+        throw invalidParams('shot.type must be image/png, image/jpeg or image/webp')
+      }
+      return { shot: { url, sha256, type: shot.type as MarketIconType } }
+    },
+    'market.writeListingText': (params) => {
+      const o = fields(params)
+      const locale = string(o, 'locale', 35)
+      if (!LOCALE_CODE.test(locale)) throw invalidParams('locale must be a language code')
+      return { id: listingId(o), locale, text: listingTextWrite(o.text) }
     },
     'market.withdrawVersion': (params) => {
       const o = fields(params)
@@ -4033,11 +4506,38 @@ export function createValidators(platform: Platform): Validators {
     }),
     'market.convertFolder': (params) => ({ path: absolutePath(fields(params), 'path', platform) }),
     'market.convertListing': (params) => ({ id: listingId(fields(params)) }),
+    'market.writeListing': (params) => {
+      const o = fields(params)
+      const path = absolutePath(o, 'path', platform)
+      const name = string(o, 'name', LISTING_NAME_CHARS)
+      const description = string(o, 'description', LISTING_DESCRIPTION_CHARS)
+      const code = (key: string): string => {
+        const value = string(o, key, 35)
+        if (!LOCALE_CODE.test(value)) throw invalidParams(`${key} must be a language code`)
+        return value
+      }
+      if (o.task === 'readme') {
+        return { task: 'readme', path, name, description, language: code('language') }
+      }
+      if (o.task !== 'category') throw invalidParams('task must be category or readme')
+      const categories = o.categories
+      if (
+        !Array.isArray(categories) ||
+        categories.length === 0 ||
+        categories.length > 40 ||
+        !categories.every(
+          (item) => typeof item === 'string' && item.length <= 40 && CATEGORY_SLUG.test(item),
+        )
+      ) {
+        throw invalidParams('categories must be a list of at most 40 category slugs')
+      }
+      return { task: 'category', path, name, description, categories: categories as string[] }
+    },
     'market.publishFolder': (params) => {
       const o = fields(params)
       const draftId = optionalString(o, 'draftId', ID_CHARS)
-      if (o.visibility !== undefined && o.visibility !== 'public' && o.visibility !== 'private') {
-        throw invalidParams('visibility must be public or private')
+      if (o.visibility !== undefined && !PUBLISH_VISIBILITIES.includes(o.visibility as never)) {
+        throw invalidParams('visibility must be public, link or private')
       }
       if (
         o.notes !== undefined &&
@@ -4050,7 +4550,7 @@ export function createValidators(platform: Platform): Validators {
       return {
         path: absolutePath(o, 'path', platform),
         ...(draftId !== undefined ? { draftId } : {}),
-        ...(o.visibility !== undefined ? { visibility: o.visibility } : {}),
+        ...(o.visibility !== undefined ? { visibility: o.visibility as PublishVisibility } : {}),
         ...(o.notes !== undefined ? { notes: o.notes as string } : {}),
         ...(handle !== undefined ? { handle } : {}),
         ...(listing !== undefined ? { listing } : {}),
@@ -4620,11 +5120,226 @@ export function createValidators(platform: Platform): Validators {
     'sessions.discard': (params) => ({ sessionId: sessionId(fields(params)) }),
     'sessions.import': (params) => {
       const o = fields(params)
+      const projectPath =
+        o.projectPath === undefined ? undefined : absolutePath(o, 'projectPath', platform)
+      const overrideCwd =
+        o.overrideCwd === undefined ? undefined : absolutePath(o, 'overrideCwd', platform)
+      const sourceHarnessId =
+        o.sourceHarnessId === undefined ? undefined : harnessIdField(o, 'sourceHarnessId')
+      const configDir =
+        o.configDir === undefined || o.configDir === null
+          ? o.configDir
+          : absolutePath(o, 'configDir', platform)
+      const continueWithAgentId =
+        o.continueWithAgentId === undefined ? undefined : agentIdField(o, 'continueWithAgentId')
+      const remoteSessionId = optionalString(o, 'remoteSessionId', ACP_ID_CHARS)
+      let tier: 'native' | 'resumable' | 'replica' | undefined
+      if (o.tier !== undefined) {
+        if (!isSessionImportTier(o.tier)) {
+          throw invalidParams('tier must be one of native, resumable, or replica')
+        }
+        tier = o.tier
+      }
+      const autoAddProject = optionalFlag(o, 'autoAddProject')
+      const externalWorktree = optionalFlag(o, 'externalWorktree')
+      const replica = o.replica === undefined ? undefined : validateImportReplica(o.replica)
       return {
         agentId: agentId(o),
-        projectPath: absolutePath(o, 'projectPath', platform),
+        ...(projectPath !== undefined ? { projectPath } : {}),
         acpSessionId: string(o, 'acpSessionId', ACP_ID_CHARS),
         ...(o.fork === true ? { fork: true } : {}),
+        ...(tier !== undefined ? { tier } : {}),
+        ...(overrideCwd !== undefined ? { overrideCwd } : {}),
+        ...(sourceHarnessId !== undefined ? { sourceHarnessId } : {}),
+        ...(configDir !== undefined ? { configDir } : {}),
+        ...(continueWithAgentId !== undefined ? { continueWithAgentId } : {}),
+        ...(autoAddProject !== undefined ? { autoAddProject } : {}),
+        ...(externalWorktree === true ? { externalWorktree: true } : {}),
+        ...(remoteSessionId !== undefined ? { remoteSessionId } : {}),
+        ...(replica !== undefined ? { replica } : {}),
+      }
+    },
+    'sessions.discoverImportable': (params) => {
+      const o = params === undefined ? {} : fields(params)
+      const projectPath =
+        o.projectPath === undefined || o.projectPath === null
+          ? o.projectPath
+          : absolutePath(o, 'projectPath', platform)
+      let agentIds: AgentId[] | undefined
+      if (o.agentIds !== undefined) {
+        if (!Array.isArray(o.agentIds) || o.agentIds.length > 64) {
+          throw invalidParams('agentIds must be a list of at most 64 agent ids')
+        }
+        agentIds = o.agentIds.map((item, i) => {
+          if (!isAgentId(item)) throw invalidParams(`agentIds[${i}] is not a valid agent id`)
+          return item
+        })
+      }
+      let harnessIds: HarnessId[] | undefined
+      if (o.harnessIds !== undefined) {
+        if (!Array.isArray(o.harnessIds) || o.harnessIds.length > 64) {
+          throw invalidParams('harnessIds must be a list of at most 64 harness ids')
+        }
+        harnessIds = o.harnessIds.map((item, i) => {
+          if (!isHarnessId(item)) throw invalidParams(`harnessIds[${i}] is not a valid harness id`)
+          return item
+        })
+      }
+      const includeUnregistered = optionalFlag(o, 'includeUnregistered')
+      const includeProtocol = optionalFlag(o, 'includeProtocol')
+      const hideEmpty = optionalFlag(o, 'hideEmpty')
+      const hideImported = optionalFlag(o, 'hideImported')
+      const query = optionalString(o, 'query', TEXT_CHARS)
+      const cursor = optionalString(o, 'cursor', TEXT_CHARS)
+      let updatedAfter: number | undefined
+      if (o.updatedAfter !== undefined) {
+        if (
+          typeof o.updatedAfter !== 'number' ||
+          !Number.isFinite(o.updatedAfter) ||
+          o.updatedAfter < 0
+        ) {
+          throw invalidParams('updatedAfter must be a non-negative number')
+        }
+        updatedAfter = Math.trunc(o.updatedAfter)
+      }
+      let limit: number | undefined
+      if (o.limit !== undefined) {
+        if (
+          typeof o.limit !== 'number' ||
+          !Number.isInteger(o.limit) ||
+          o.limit < 1 ||
+          o.limit > MAX_DISCOVER_LIMIT
+        ) {
+          throw invalidParams(`limit must be an integer between 1 and ${MAX_DISCOVER_LIMIT}`)
+        }
+        limit = o.limit
+      }
+      return {
+        ...(projectPath !== undefined ? { projectPath } : {}),
+        ...(agentIds !== undefined ? { agentIds } : {}),
+        ...(harnessIds !== undefined ? { harnessIds } : {}),
+        ...(includeUnregistered !== undefined ? { includeUnregistered } : {}),
+        ...(includeProtocol !== undefined ? { includeProtocol } : {}),
+        ...(query !== undefined ? { query } : {}),
+        ...(hideEmpty !== undefined ? { hideEmpty } : {}),
+        ...(hideImported !== undefined ? { hideImported } : {}),
+        ...(updatedAfter !== undefined ? { updatedAfter } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        ...(cursor !== undefined ? { cursor } : {}),
+      }
+    },
+    'sessions.previewImportable': (params) => {
+      const o = fields(params)
+      const harnessId = harnessIdField(o, 'harnessId')
+      const nativeSessionId = string(o, 'nativeSessionId', ACP_ID_CHARS)
+      const agentIdValue =
+        o.agentId === undefined || o.agentId === null ? o.agentId : agentIdField(o, 'agentId')
+      const configDir =
+        o.configDir === undefined || o.configDir === null
+          ? o.configDir
+          : absolutePath(o, 'configDir', platform)
+      const cwd = o.cwd === undefined || o.cwd === null ? o.cwd : absolutePath(o, 'cwd', platform)
+      return {
+        harnessId,
+        nativeSessionId,
+        ...(agentIdValue !== undefined ? { agentId: agentIdValue } : {}),
+        ...(configDir !== undefined ? { configDir } : {}),
+        ...(cwd !== undefined ? { cwd } : {}),
+      }
+    },
+    'sessions.importBatch': (params) => {
+      const o = fields(params)
+      if (
+        !Array.isArray(o.items) ||
+        o.items.length === 0 ||
+        o.items.length > MAX_IMPORT_BATCH_ITEMS
+      ) {
+        throw invalidParams(`items must contain between 1 and ${MAX_IMPORT_BATCH_ITEMS} entries`)
+      }
+      let concurrency: number | undefined
+      if (o.concurrency !== undefined) {
+        if (
+          typeof o.concurrency !== 'number' ||
+          !Number.isInteger(o.concurrency) ||
+          o.concurrency < 1 ||
+          o.concurrency > MAX_IMPORT_BATCH_CONCURRENCY
+        ) {
+          throw invalidParams(
+            `concurrency must be an integer between 1 and ${MAX_IMPORT_BATCH_CONCURRENCY}`,
+          )
+        }
+        concurrency = o.concurrency
+      }
+      const autoAddProject = optionalFlag(o, 'autoAddProject')
+      const items: SessionImportBatchItem[] = o.items.map((raw, index) => {
+        if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+          throw invalidParams(`items[${index}] must be an object`)
+        }
+        const entry = raw as Record<string, unknown>
+        const clientKey = optionalString(entry, 'clientKey', ACP_ID_CHARS)
+        const harnessIdValue =
+          entry.harnessId === undefined ? undefined : harnessIdField(entry, 'harnessId')
+        const agentIdValue =
+          entry.agentId === undefined ? undefined : agentIdField(entry, 'agentId')
+        const continueWithAgentId =
+          entry.continueWithAgentId === undefined
+            ? undefined
+            : agentIdField(entry, 'continueWithAgentId')
+        if (!agentIdValue && !continueWithAgentId && !harnessIdValue) {
+          throw invalidParams(
+            `items[${index}] must specify agentId, continueWithAgentId, or harnessId`,
+          )
+        }
+        const projectPath =
+          entry.projectPath === undefined ? undefined : absolutePath(entry, 'projectPath', platform)
+        const overrideCwd =
+          entry.overrideCwd === undefined ? undefined : absolutePath(entry, 'overrideCwd', platform)
+        const configDir =
+          entry.configDir === undefined || entry.configDir === null
+            ? entry.configDir
+            : absolutePath(entry, 'configDir', platform)
+        const remoteSessionId = optionalString(entry, 'remoteSessionId', ACP_ID_CHARS)
+        let tier: 'native' | 'resumable' | 'replica' | undefined
+        if (entry.tier !== undefined) {
+          if (!isSessionImportTier(entry.tier)) {
+            throw invalidParams(`items[${index}].tier must be native, resumable, or replica`)
+          }
+          tier = entry.tier
+        }
+        const itemAutoAdd = optionalFlag(entry, 'autoAddProject')
+        const replica =
+          entry.replica === undefined ? undefined : validateImportReplica(entry.replica)
+        return {
+          ...(clientKey !== undefined ? { clientKey } : {}),
+          ...(harnessIdValue !== undefined ? { harnessId: harnessIdValue } : {}),
+          ...(agentIdValue !== undefined ? { agentId: agentIdValue } : {}),
+          acpSessionId: string(entry, 'acpSessionId', ACP_ID_CHARS),
+          ...(projectPath !== undefined ? { projectPath } : {}),
+          ...(overrideCwd !== undefined ? { overrideCwd } : {}),
+          ...(configDir !== undefined ? { configDir } : {}),
+          ...(entry.fork === true ? { fork: true } : {}),
+          ...(tier !== undefined ? { tier } : {}),
+          ...(continueWithAgentId !== undefined ? { continueWithAgentId } : {}),
+          ...(itemAutoAdd !== undefined ? { autoAddProject: itemAutoAdd } : {}),
+          ...(remoteSessionId !== undefined ? { remoteSessionId } : {}),
+          ...(replica !== undefined ? { replica } : {}),
+        }
+      })
+      return {
+        items,
+        ...(concurrency !== undefined ? { concurrency } : {}),
+        ...(autoAddProject !== undefined ? { autoAddProject } : {}),
+      }
+    },
+    'sessions.registerImportConfigDir': (params) => {
+      const o = fields(params)
+      const harnessId = harnessIdField(o, 'harnessId')
+      const configDir = absolutePath(o, 'configDir', platform)
+      const name = optionalString(o, 'name', AGENT_NAME_CHARS)
+      return {
+        harnessId,
+        configDir,
+        ...(name !== undefined ? { name } : {}),
       }
     },
     'sessions.open': session,
@@ -5370,10 +6085,6 @@ export function createValidators(platform: Platform): Validators {
         ...(scope === undefined ? {} : { scope }),
       }
     },
-    'sessions.settle': (params) => {
-      const o = fields(params)
-      return { sessionId: sessionId(o), settled: flag(o, 'settled') }
-    },
     'sessions.archive': (params) => {
       const o = fields(params)
       const subSessions = optionalFlag(o, 'subSessions')
@@ -6107,7 +6818,15 @@ export function createValidators(platform: Platform): Validators {
     'plugins.inspect': (params) => ({ source: pluginSource(fields(params).source, platform) }),
     'plugins.install': pluginToken,
     'plugins.discard': pluginToken,
-    'plugins.uninstall': installedPlugin,
+    'plugins.uninstall': (params) => {
+      const { pluginId } = installedPlugin(params)
+      const { undoable } = fields(params)
+      if (undoable !== undefined && typeof undoable !== 'boolean') {
+        throw invalidParams('undoable must be a boolean')
+      }
+      return undoable === undefined ? { pluginId } : { pluginId, undoable }
+    },
+    'plugins.restore': installedPlugin,
     'plugins.setEnabled': (params) => ({
       ...installedPlugin(params),
       enabled: flag(fields(params), 'enabled'),
@@ -6144,6 +6863,7 @@ export function createValidators(platform: Platform): Validators {
         : installedPlugin(params),
     'plugins.applyUpdate': installedPlugin,
     'plugins.declineUpdate': installedPlugin,
+    'plugins.restoreUpdate': installedPlugin,
     'plugins.rollBack': installedPlugin,
     'plugins.viewData': (params) => ({ ...pluginView(params), params: viewParams(params) }),
     'plugins.viewAction': pluginViewAction,
@@ -7678,6 +8398,20 @@ export function createValidators(platform: Platform): Validators {
       }
       return { serverIds: ids }
     },
+    'ssh.probeDraft': sshDraftProbeParams,
+    'ssh.cancelDraftProbe': (params) => ({
+      requestId: string(fields(params), 'requestId', SSH_REQUEST_ID_CHARS),
+    }),
+    'ssh.listKeyFiles': none,
+    'ssh.listAgentKeys': (params) => {
+      const o = fields(params)
+      return {
+        agentProvider: sshAgentProvider(o.agentProvider),
+        ...(o.agentSocketPath === undefined
+          ? {}
+          : { agentSocketPath: sshPathField(o, 'agentSocketPath') }),
+      }
+    },
     'memory.overview': none,
     'memory.list': (params) => memoryListParams(params, platform),
     'memory.query': (params) => memoryListParams(params, platform),
@@ -7872,6 +8606,85 @@ export function createValidators(platform: Platform): Validators {
         provider,
         ...(sameProtocol !== undefined ? { sameProtocol } : {}),
       }
+    },
+    'migration.detect': none,
+    'migration.cacheStatus': none,
+    'migration.clearCache': none,
+    'migration.scan': (params) => {
+      const o = fields(params)
+      const scanId = string(o, 'scanId', ID_CHARS)
+      if (!isMigrationSourceId(o.source)) {
+        throw invalidParams('source must be one of orca, t3, or paseo')
+      }
+      const sourceDir =
+        o.sourceDir === undefined ? undefined : absolutePath(o, 'sourceDir', platform)
+      return {
+        scanId,
+        source: o.source,
+        ...(sourceDir !== undefined ? { sourceDir } : {}),
+      }
+    },
+    'migration.cancelScan': (params) => {
+      const o = fields(params)
+      return { scanId: string(o, 'scanId', ID_CHARS) }
+    },
+    'migration.inspectOffline': (params) => {
+      const o = fields(params)
+      return {
+        scanId: string(o, 'scanId', ID_CHARS),
+        targetPath: absolutePath(o, 'targetPath', platform),
+      }
+    },
+    'migration.apply': (params) => {
+      const o = fields(params)
+      const validated = validateMigrationPlanV1(o.plan)
+      if (!validated.ok) throw invalidParams(validated.error)
+      const rawOpts = fields(o.options)
+      let botOverrides: MigrationBotImportOverride[] | undefined
+      if (rawOpts.botOverrides !== undefined) {
+        if (
+          !Array.isArray(rawOpts.botOverrides) ||
+          rawOpts.botOverrides.length > MIGRATION_MAX_BOTS
+        ) {
+          throw invalidParams('botOverrides must be a bounded array')
+        }
+        botOverrides = rawOpts.botOverrides.map((entry) => {
+          const item = fields(entry)
+          const botId = string(item, 'botId', 256)
+          const name = item.name === undefined ? undefined : string(item, 'name', BOT_NAME_CHARS)
+          const handle = item.handle === undefined ? undefined : string(item, 'handle', 128)
+          let avatar = undefined
+          if (item.avatar !== undefined) {
+            const normalized = normalizeBotAvatar(item.avatar)
+            if (!normalized || (normalized.kind !== 'preset' && normalized.kind !== 'monogram')) {
+              throw invalidParams('botOverrides[].avatar must be a preset or monogram avatar')
+            }
+            avatar = normalized
+          }
+          const grants =
+            item.grants === undefined
+              ? undefined
+              : botGrants(item.grants).filter((g) => g.kind === 'project')
+          return {
+            botId,
+            ...(name !== undefined ? { name } : {}),
+            ...(handle !== undefined ? { handle } : {}),
+            ...(avatar !== undefined ? { avatar } : {}),
+            ...(grants !== undefined ? { grants } : {}),
+          }
+        })
+      }
+      const options: MigrationApplyOptions = {
+        importProjects: rawOpts.importProjects === true,
+        importSessions: rawOpts.importSessions === true,
+        importBots: rawOpts.importBots === true,
+        importRepoInitScripts: rawOpts.importRepoInitScripts === true,
+        ...(typeof rawOpts.clearCacheAfter === 'boolean'
+          ? { clearCacheAfter: rawOpts.clearCacheAfter }
+          : {}),
+        ...(botOverrides !== undefined ? { botOverrides } : {}),
+      }
+      return { plan: validated.plan, options }
     },
   }
 }

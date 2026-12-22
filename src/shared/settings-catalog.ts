@@ -2,7 +2,7 @@
 // reads and changes, and what agents may do with it. The page draws its rows' words from here, and
 // Kettu's settings tools read the same entries, so a row added to the page is one agents see.
 
-import { isFullAccessMode, takesOptionalPermissionModes } from './agents'
+import { isFullAccessMode, isUnrestrictedSandboxMode, takesOptionalPermissionModes } from './agents'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
 import { takesAutoCompact } from './auto-compact'
 import { IDLE_RELEASE_MODES } from './idle-release'
@@ -22,7 +22,8 @@ import {
   AUTO_EXPAND_TOOLS,
   checkCustomProxyUrl,
   cjkFontKey,
-  CODE_SIZES,
+  CODE_SIZE_MAX,
+  CODE_SIZE_MIN,
   CONVERSATION_WIDTHS,
   DEFAULT_TRAY_ICON_COLOR,
   EFFORT_STYLES,
@@ -37,14 +38,18 @@ import {
   NEW_SESSION_WORKSPACES,
   REMOTE_PREVENT_SLEEP_MODES,
   RUNNING_SENDS,
-  SIDEBAR_BOTS_MODES,
-  SIDEBAR_PINS_MODES,
+  SIDEBAR_ARRANGEMENTS,
   SIDEBAR_STYLES,
+  TERMINAL_FONT_SIZE_MAX,
+  TERMINAL_FONT_SIZE_MIN,
+  TEXT_SIZE_MAX,
+  TEXT_SIZE_MIN,
   THIS_COMPUTER_NAMES,
   THOUGHT_EXPAND_MODES,
   TOKEN_UNITS,
   TRAY_ICON_STYLES,
-  ZOOM_LEVELS,
+  ZOOM_PERCENT_MAX,
+  ZOOM_PERCENT_MIN,
   type AgentProxySettings,
   type SidebarPage,
   type ToolbarHideableItem,
@@ -58,29 +63,30 @@ import {
 } from './shortcuts'
 import { STARTED_LIMIT_MAX, STARTED_LIMIT_MIN, type StartedLimitKey } from './started-sessions'
 import type { AgentId, HarnessId } from './thread'
-import { WORKING_STEP_LIMITS } from './workflow'
+import { WORKING_STEP_LIMITS, type WorkingStepLimit } from './workflow'
 
-/** The sections Settings lists, in its order: this client's, then a host's, then About. */
+/** The sections Settings lists, in its order: this client's, then a host's, then Updates & About. */
 export const SETTINGS_SECTIONS = [
   'general',
   'appearance',
+  'layout',
   'conversation',
   'notifications',
   'shortcuts',
-  'account',
   'browser',
-  'remote',
+  'account',
+  'hosts',
   'agents',
   'roles',
   'harnesses',
   'providers',
   'memory',
   'workflows',
-  'bots',
   'devtools',
-  'permissions',
   'artifacts',
-  'usage',
+  'remote',
+  'ssh-servers',
+  'permissions',
   'storage',
   'advanced',
   'updates',
@@ -93,14 +99,15 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]
  * now. Links, catalog rows and saved places still name them, so they open that part of it.
  */
 export const SETTINGS_PARTS = {
-  hosts: 'remote',
+  bots: 'workflows',
+  usage: 'storage',
+  migration: 'storage',
   devices: 'permissions',
   sync: 'account',
   sharing: 'artifacts',
   archived: 'storage',
   git: 'devtools',
   terminal: 'devtools',
-  'ssh-servers': 'devtools',
   'computer-use': 'permissions',
   'system-permissions': 'permissions',
   'project-config': 'permissions',
@@ -110,6 +117,18 @@ export type SettingsPart = SettingsSection | keyof typeof SETTINGS_PARTS
 
 /** Parts that are a page of their own inside their section, opened from a row there. */
 const PART_PAGES: ReadonlySet<SettingsPart> = new Set(['sync', 'archived'])
+
+/** First row to focus when opening a former top-level section by its legacy alias. */
+const PART_DEFAULT_ROWS: Partial<Record<SettingsPart, string>> = {
+  bots: 'bots-manage',
+  usage: 'from-computer',
+  migration: 'migration-orca',
+}
+
+/** The default row to scroll to and flash when opening a folded section alias directly. */
+export function defaultRowOfPart(part: SettingsPart): string | null {
+  return PART_DEFAULT_ROWS[part] ?? null
+}
 
 export function isSettingsPart(value: string): value is SettingsPart {
   return (
@@ -153,8 +172,8 @@ export type SettingKind =
   'switch' | 'choice' | 'number' | 'text' | 'path' | 'secret' | 'list' | 'info' | 'action'
 
 /**
- * `read`: agents never change it. `change`: as the session's mode allows. `ask`: always asks.
- * `raise`: a number that always asks when raised, and is lowered as the session's mode allows.
+ * `read`: agents never change it. `change`: as the session's mode allows. `ask`: asks below Auto.
+ * `raise`: a number that asks below Auto when raised, and is lowered as the session's mode allows.
  */
 export type SettingAccess = 'read' | 'change' | 'ask' | 'raise'
 
@@ -353,7 +372,7 @@ function userFont(role: UserFontRole): CatalogEntry {
   return {
     section: 'appearance',
     row: `font-${role}`,
-    group: 'appearance.groups.fonts',
+    group: 'appearance.groups.text',
     name: `appearance.fonts.${role}.name`,
     description: `appearance.fonts.${role}.description`,
     keywords: 'appearance.fonts.keywords',
@@ -378,7 +397,7 @@ function userCjkFont(role: UserFontRole): CatalogEntry {
   return {
     section: 'appearance',
     row: `font-${role}-cjk`,
-    group: 'appearance.groups.fonts',
+    group: 'appearance.groups.text',
     name: `appearance.fonts.${role}.cjkName`,
     description: `appearance.fonts.${role}.cjkDescription`,
     keywords: 'appearance.fonts.cjkKeywords',
@@ -400,7 +419,7 @@ function userCjkFont(role: UserFontRole): CatalogEntry {
 /** Whether the sidebar lists a page; its place among the others is set in the list only. */
 function sidebarPage(page: SidebarPage): CatalogEntry {
   return {
-    section: 'appearance',
+    section: 'layout',
     row: `sidebar-${page}`,
     group: 'appearance.groups.sidebar',
     name: `appearance.sidebarPages.${page}`,
@@ -438,7 +457,7 @@ function customShortcut(id: CustomizableShortcutId): CatalogEntry {
 /** Whether the title bar toolbar shows a button; order and side are changed in Settings. */
 function toolbarButton(item: ToolbarHideableItem): CatalogEntry {
   return {
-    section: 'appearance',
+    section: 'layout',
     row: `toolbar-${item}`,
     group: 'appearance.groups.toolbar',
     name: `appearance.toolbar.items.${item}`,
@@ -563,7 +582,7 @@ const ENTRIES = {
   'general.default-agent': {
     section: 'agents',
     row: 'default-agent',
-    group: 'agents.groups.sessions',
+    group: 'agents.groups.default',
     name: 'general.defaultAgent.name',
     description: 'general.defaultAgent.description',
     part: 'host',
@@ -618,7 +637,7 @@ const ENTRIES = {
   'general.confirm-quit': {
     section: 'general',
     row: 'confirm-quit',
-    group: 'general.groups.startup',
+    group: 'general.groups.window',
     name: 'general.confirmQuit.name',
     description: 'general.confirmQuit.description',
     keywords: 'general.confirmQuit.keywords',
@@ -649,9 +668,9 @@ const ENTRIES = {
     on: () => false,
   },
   'general.session-titles': {
-    section: 'agents',
+    section: 'conversation',
     row: 'session-titles',
-    group: 'agents.groups.sessions',
+    group: 'conversation.groups.sessionTitles',
     name: 'general.sessionTitles.name',
     description: 'general.sessionTitles.description',
     keywords: 'general.sessionTitles.keywords',
@@ -671,9 +690,9 @@ const ENTRIES = {
     ...flag('general', 'continueAfterLimit', (file) => file.general.continueAfterLimit),
   },
   'general.prompt-suggestions': {
-    section: 'agents',
+    section: 'conversation',
     row: 'prompt-suggestions',
-    group: 'agents.groups.sessions',
+    group: 'conversation.groups.composer',
     name: 'general.promptSuggestions.name',
     description: 'general.promptSuggestions.description',
     keywords: 'general.promptSuggestions.keywords',
@@ -707,7 +726,7 @@ const ENTRIES = {
   'general.light-model': {
     section: 'agents',
     row: 'light-model',
-    group: 'agents.groups.sessions',
+    group: 'agents.groups.default',
     name: 'general.lightModel.name',
     description: 'general.lightModel.description',
     keywords: 'general.lightModel.keywords',
@@ -715,9 +734,9 @@ const ENTRIES = {
     kind: 'info',
   },
   'general.localize-upstream-titles': {
-    section: 'agents',
+    section: 'conversation',
     row: 'localize-upstream-titles',
-    group: 'agents.groups.sessions',
+    group: 'conversation.groups.sessionTitles',
     name: 'general.localizeUpstreamTitles.name',
     description: 'general.localizeUpstreamTitles.description',
     keywords: 'general.localizeUpstreamTitles.keywords',
@@ -726,9 +745,9 @@ const ENTRIES = {
     ...flag('general', 'localizeUpstreamTitles', (file) => file.general.localizeUpstreamTitles),
   },
   'general.session-title-constraints': {
-    section: 'agents',
+    section: 'conversation',
     row: 'session-title-constraints',
-    group: 'agents.groups.sessions',
+    group: 'conversation.groups.sessionTitles',
     name: 'general.sessionTitleConstraints.name',
     description: 'general.sessionTitleConstraints.description',
     keywords: 'general.sessionTitleConstraints.keywords',
@@ -745,9 +764,9 @@ const ENTRIES = {
     }),
   },
   'general.thinking-translation-model': {
-    section: 'agents',
+    section: 'conversation',
     row: 'thinking-translation-model',
-    group: 'agents.groups.sessions',
+    group: 'conversation.groups.display',
     name: 'general.thinkingTranslationModel.name',
     description: 'general.thinkingTranslationModel.description',
     keywords: 'general.thinkingTranslationModel.keywords',
@@ -757,7 +776,7 @@ const ENTRIES = {
   'general.background': {
     section: 'general',
     row: 'background',
-    group: 'general.groups.startup',
+    group: 'general.groups.window',
     name: 'general.background.name',
     description: {
       mac: 'general.background.descriptionMac',
@@ -781,9 +800,9 @@ const ENTRIES = {
     ...flag('thread', 'outlineSummaries', (file) => file.thread.outlineSummaries),
   },
   'general.prompt-cache-drop-notice': {
-    section: 'conversation',
+    section: 'notifications',
     row: 'prompt-cache-drop-notice',
-    group: 'conversation.groups.promptCache',
+    group: 'notifications.groups.inSession',
     name: 'general.promptCacheDropNotice.name',
     description: 'general.promptCacheDropNotice.description',
     keywords: 'general.promptCacheDropNotice.keywords',
@@ -999,9 +1018,9 @@ const ENTRIES = {
     ),
   },
   'conversation.prompt-cache-expiry-notice': {
-    section: 'conversation',
+    section: 'notifications',
     row: 'prompt-cache-expiry-notice',
-    group: 'conversation.groups.promptCache',
+    group: 'notifications.groups.inSession',
     name: 'conversation.promptCacheExpiryNotice.name',
     description: 'conversation.promptCacheExpiryNotice.description',
     keywords: 'conversation.promptCacheExpiryNotice.keywords',
@@ -1021,9 +1040,9 @@ const ENTRIES = {
     ...flag('general', 'autoSwitchAccountOnLimit', (file) => file.general.autoSwitchAccountOnLimit),
   },
   'conversation.auto-archive-finished-bot-work': {
-    section: 'bots',
+    section: 'workflows',
     row: 'auto-archive-finished-bot-work',
-    group: 'bots.groups.work',
+    group: 'agents.bots.group',
     name: 'conversation.autoArchiveFinishedBotWork.name',
     description: 'conversation.autoArchiveFinishedBotWork.description',
     keywords: 'conversation.autoArchiveFinishedBotWork.keywords',
@@ -1189,7 +1208,7 @@ const ENTRIES = {
   'appearance.zoom': {
     section: 'appearance',
     row: 'zoom',
-    group: 'appearance.groups.scale',
+    group: 'appearance.groups.text',
     name: 'appearance.zoom.name',
     description: 'appearance.zoom.description',
     params: (platform) =>
@@ -1199,44 +1218,41 @@ const ENTRIES = {
     keywords: 'appearance.zoom.keywords',
     part: 'desktop',
     access: 'change',
-    ...pick(
-      'appearance',
-      'zoom',
-      (file) => file.appearance.zoom,
-      ZOOM_LEVELS.map((zoom) => ({ value: zoom, label: { text: `${Math.round(zoom * 100)}%` } })),
-    ),
+    kind: 'number',
+    min: ZOOM_PERCENT_MIN,
+    max: ZOOM_PERCENT_MAX,
+    get: (file) => Math.round(file.appearance.zoom * 100),
+    patch: (value) => ({ appearance: { zoom: Number(value) / 100 } }),
   },
   'appearance.text-size': {
     section: 'appearance',
     row: 'text-size',
-    group: 'appearance.groups.scale',
+    group: 'appearance.groups.text',
     name: 'appearance.textSize.name',
     description: 'appearance.textSize.description',
     keywords: 'appearance.textSize.keywords',
     part: 'desktop',
     access: 'change',
-    ...pick(
-      'appearance',
-      'textSize',
-      (file) => file.appearance.textSize,
-      choices(['small', 'default', 'large'], (size) => `appearance.textSize.${size}`),
-    ),
+    kind: 'number',
+    min: TEXT_SIZE_MIN,
+    max: TEXT_SIZE_MAX,
+    get: (file) => file.appearance.textSize,
+    patch: (value) => ({ appearance: { textSize: Number(value) } }),
   },
   'appearance.code-size': {
     section: 'appearance',
     row: 'code-size',
-    group: 'appearance.groups.scale',
+    group: 'appearance.groups.text',
     name: 'appearance.codeSize.name',
     description: 'appearance.codeSize.description',
     keywords: 'appearance.codeSize.keywords',
     part: 'desktop',
     access: 'change',
-    ...pick(
-      'appearance',
-      'codeSize',
-      (file) => file.appearance.codeSize,
-      choices(CODE_SIZES, (size) => `appearance.codeSize.${size}`),
-    ),
+    kind: 'number',
+    min: CODE_SIZE_MIN,
+    max: CODE_SIZE_MAX,
+    get: (file) => file.appearance.codeSize,
+    patch: (value) => ({ appearance: { codeSize: Number(value) } }),
   },
   'appearance.font-ui': userFont('ui'),
   'appearance.font-ui-cjk': userCjkFont('ui'),
@@ -1283,9 +1299,9 @@ const ENTRIES = {
     ...flag('appearance', 'codeBlockExpand', (file) => file.appearance.codeBlockExpand),
   },
   'appearance.always-on-top': {
-    section: 'appearance',
+    section: 'general',
     row: 'always-on-top',
-    group: 'appearance.groups.window',
+    group: 'general.groups.window',
     name: 'appearance.alwaysOnTop.name',
     description: 'appearance.alwaysOnTop.description',
     params: (platform) => ({ shortcut: platform === 'darwin' ? '⇧⌘P' : 'Ctrl+Shift+P' }),
@@ -1295,7 +1311,7 @@ const ENTRIES = {
     ...flag('appearance', 'alwaysOnTop', (file) => file.appearance.alwaysOnTop),
   },
   'appearance.toolbar-toggle': {
-    section: 'appearance',
+    section: 'layout',
     row: 'toolbar-toggle',
     group: 'appearance.groups.toolbar',
     name: 'appearance.toolbar.items.toggle',
@@ -1314,7 +1330,7 @@ const ENTRIES = {
   'appearance.toolbar-terminal': toolbarButton('terminal'),
   'appearance.toolbar-settings': toolbarButton('settings'),
   'appearance.sidebar-style': {
-    section: 'appearance',
+    section: 'layout',
     row: 'sidebar-style',
     group: 'appearance.groups.sidebar',
     name: 'appearance.sidebarStyle.name',
@@ -1330,7 +1346,7 @@ const ENTRIES = {
     ),
   },
   'appearance.sidebar-hover': {
-    section: 'appearance',
+    section: 'layout',
     row: 'sidebar-hover',
     group: 'appearance.groups.sidebar',
     name: 'appearance.sidebarHover.name',
@@ -1341,7 +1357,7 @@ const ENTRIES = {
     ...flag('appearance', 'sidebarHover', (file) => file.appearance.sidebarHover),
   },
   'appearance.sidebar-auto-follow': {
-    section: 'appearance',
+    section: 'layout',
     row: 'sidebar-auto-follow',
     group: 'appearance.groups.sidebar',
     name: 'appearance.sidebarAutoFollow.name',
@@ -1352,7 +1368,7 @@ const ENTRIES = {
     ...flag('appearance', 'sidebarAutoFollow', (file) => file.appearance.sidebarAutoFollow),
   },
   'appearance.sidebar-activity-time': {
-    section: 'appearance',
+    section: 'layout',
     row: 'sidebar-activity-time',
     group: 'appearance.groups.sidebar',
     name: 'appearance.sidebarActivityTime.name',
@@ -1363,7 +1379,7 @@ const ENTRIES = {
     ...flag('appearance', 'sidebarActivityTime', (file) => file.appearance.sidebarActivityTime),
   },
   'appearance.close-side-panel-with-last-tab': {
-    section: 'appearance',
+    section: 'layout',
     row: 'close-side-panel-with-last-tab',
     group: 'appearance.groups.sidebar',
     name: 'appearance.closeSidePanelWithLastTab.name',
@@ -1377,36 +1393,20 @@ const ENTRIES = {
       (file) => file.appearance.closeSidePanelWithLastTab,
     ),
   },
-  'appearance.sidebar-pins': {
-    section: 'appearance',
-    row: 'sidebar-pins',
+  'appearance.sidebar-arrangement': {
+    section: 'layout',
+    row: 'sidebar-arrangement',
     group: 'appearance.groups.sidebar',
-    name: 'appearance.sidebarPins.name',
-    description: 'appearance.sidebarPins.description',
-    keywords: 'appearance.sidebarPins.keywords',
+    name: 'appearance.sidebarArrangement.name',
+    description: 'appearance.sidebarArrangement.description',
+    keywords: 'appearance.sidebarArrangement.keywords',
     part: 'desktop',
     access: 'change',
     ...pick(
       'appearance',
-      'sidebarPins',
-      (file) => file.appearance.sidebarPins,
-      choices(SIDEBAR_PINS_MODES, (mode) => `appearance.sidebarPins.${mode}`),
-    ),
-  },
-  'appearance.sidebar-bots': {
-    section: 'appearance',
-    row: 'sidebar-bots',
-    group: 'appearance.groups.sidebar',
-    name: 'appearance.sidebarBots.name',
-    description: 'appearance.sidebarBots.description',
-    keywords: 'appearance.sidebarBots.keywords',
-    part: 'desktop',
-    access: 'change',
-    ...pick(
-      'appearance',
-      'sidebarBots',
-      (file) => file.appearance.sidebarBots,
-      choices(SIDEBAR_BOTS_MODES, (mode) => `appearance.sidebarBots.${mode}`),
+      'sidebarArrangement',
+      (file) => file.appearance.sidebarArrangement,
+      choices(SIDEBAR_ARRANGEMENTS, (mode) => `appearance.sidebarArrangement.${mode}`),
     ),
   },
   'appearance.sidebar-overview': sidebarPage('overview'),
@@ -1418,7 +1418,7 @@ const ENTRIES = {
   'appearance.reduce-motion': {
     section: 'appearance',
     row: 'reduce-motion',
-    group: 'appearance.groups.motion',
+    group: 'appearance.groups.theme',
     name: 'appearance.reduceMotion.name',
     description: {
       mac: 'appearance.reduceMotion.description',
@@ -2060,9 +2060,9 @@ const ENTRIES = {
     on: (ctx) => ctx.desktop && ctx.cloud,
   },
   'hosts.relay-nodes': {
-    section: 'hosts',
+    section: 'remote',
     row: 'relay-nodes',
-    group: 'hosts.relayNodes.group',
+    group: 'remote.relay.group',
     name: 'hosts.relayNodes.group',
     description: 'hosts.relayNodes.description',
     keywords: 'hosts.relayNodes.keywords',
@@ -2257,9 +2257,9 @@ const ENTRIES = {
     ...flag('thread', 'confirmLinks', (file) => file.thread.confirmLinks),
   },
   'browser.remembered-sites': {
-    section: 'browser',
+    section: 'permissions',
     row: 'remembered-sites',
-    group: 'browser.groups.links',
+    group: 'permissions.groups.alwaysAllow',
     name: 'browser.rememberedSites.name',
     description: 'browser.rememberedSites.description',
     keywords: 'browser.rememberedSites.keywords',
@@ -2277,10 +2277,20 @@ const ENTRIES = {
     part: 'desktop',
     kind: 'action',
   },
+  'bots.mcp-tools': {
+    section: 'permissions',
+    row: 'bot-mcp-tools',
+    group: 'botMcpTools.group',
+    name: 'botMcpTools.name',
+    description: 'botMcpTools.description',
+    keywords: 'botMcpTools.keywords',
+    part: 'host',
+    kind: 'list',
+  },
   'browser.allowed-sites': {
     section: 'permissions',
     row: 'allowed-sites',
-    group: 'browser.groups.allowedSites',
+    group: 'permissions.groups.alwaysAllow',
     name: 'browser.allowedSites.name',
     description: 'browser.allowedSites.description',
     keywords: 'browser.allowedSites.keywords',
@@ -2795,12 +2805,11 @@ const ENTRIES = {
     keywords: 'agents.workflow.keywords',
     part: 'host',
     access: 'change',
-    ...pick(
-      'workflow',
-      'maxWorkingSteps',
-      (file) => file.workflow.maxWorkingSteps,
-      WORKING_STEP_LIMITS.map((n) => ({ value: n, label: { text: String(n) } })),
-    ),
+    kind: 'number',
+    min: WORKING_STEP_LIMITS[0],
+    max: WORKING_STEP_LIMITS[WORKING_STEP_LIMITS.length - 1],
+    get: (file) => file.workflow.maxWorkingSteps,
+    patch: (value) => ({ workflow: { maxWorkingSteps: Number(value) as WorkingStepLimit } }),
   },
   'agents.workflow-default-step-agent': {
     section: 'workflows',
@@ -2813,17 +2822,17 @@ const ENTRIES = {
     kind: 'info',
   },
   'agents.workflow-custom-models': {
-    section: 'workflows',
+    section: 'agents',
     row: 'workflow-custom-models',
-    group: 'agents.workflow.group',
-    name: 'agents.workflow.customModels.name',
-    description: 'agents.workflow.customModels.description',
+    group: 'agents.models.group',
+    name: 'agents.models.customIds.name',
+    description: 'agents.models.customIds.description',
     keywords: 'agents.workflow.keywords',
     part: 'host',
     kind: 'info',
   },
   'agents.bots-manage': {
-    section: 'bots',
+    section: 'workflows',
     row: 'bots-manage',
     group: 'agents.bots.group',
     name: 'agents.bots.manage.name',
@@ -2833,7 +2842,7 @@ const ENTRIES = {
     kind: 'list',
   },
   'agents.bots-max-concurrent': {
-    section: 'bots',
+    section: 'workflows',
     row: 'bots-max-concurrent',
     group: 'agents.bots.group',
     name: 'agents.bots.maxConcurrent.name',
@@ -2849,7 +2858,7 @@ const ENTRIES = {
     patch: (value) => ({ bots: { maxConcurrent: value === null ? null : Number(value) } }),
   },
   'agents.bots-allow-handoff': {
-    section: 'bots',
+    section: 'workflows',
     row: 'bots-allow-handoff',
     group: 'agents.bots.group',
     name: 'agents.bots.allowHandoff.name',
@@ -3043,9 +3052,9 @@ const ENTRIES = {
 
   // ---- Usage
   'usage.from-computer': {
-    section: 'usage',
+    section: 'storage',
     row: 'from-computer',
-    group: 'usage:settings.groups.sources',
+    group: 'storage.groups.usage',
     name: 'usage:settings.fromComputer.name',
     description: 'usage:settings.fromComputer.description',
     keywords: 'usage:settings.fromComputer.keywords',
@@ -3054,7 +3063,7 @@ const ENTRIES = {
     ...flag('usage', 'fromComputer', (file) => file.usage.fromComputer),
   },
   'usage.logs': {
-    section: 'usage',
+    section: 'storage',
     row: 'from-computer',
     group: 'usage:settings.groups.logs',
     name: 'usage:settings.groups.logs',
@@ -3063,9 +3072,9 @@ const ENTRIES = {
     kind: 'list',
   },
   'usage.sidebar': {
-    section: 'usage',
+    section: 'storage',
     row: 'sidebar',
-    group: 'usage:settings.groups.display',
+    group: 'storage.groups.usage',
     name: 'usage:settings.sidebar.name',
     description: 'usage:settings.sidebar.description',
     part: 'desktop',
@@ -3078,9 +3087,9 @@ const ENTRIES = {
     ),
   },
   'usage.indicators': {
-    section: 'usage',
+    section: 'conversation',
     row: 'indicators',
-    group: 'usage:settings.groups.display',
+    group: 'conversation.groups.composer',
     name: 'usage:settings.indicators.name',
     description: 'usage:settings.indicators.description',
     keywords: 'usage:settings.indicators.keywords',
@@ -3088,9 +3097,9 @@ const ENTRIES = {
     kind: 'list',
   },
   'usage.token-unit': {
-    section: 'usage',
+    section: 'storage',
     row: 'token-unit',
-    group: 'usage:settings.groups.display',
+    group: 'storage.groups.usage',
     name: 'usage:settings.tokenUnit.name',
     description: 'usage:settings.tokenUnit.description',
     keywords: 'usage:settings.tokenUnit.keywords',
@@ -3104,9 +3113,9 @@ const ENTRIES = {
     ),
   },
   'usage.clear-record': {
-    section: 'usage',
+    section: 'storage',
     row: 'clear-record',
-    group: 'usage:settings.groups.danger',
+    group: 'advanced.groups.danger',
     name: 'usage:settings.clear.name',
     description: 'usage:settings.clear.description',
     part: 'host',
@@ -3117,7 +3126,7 @@ const ENTRIES = {
   'git.git': {
     section: 'git',
     row: 'git',
-    group: 'sections.git',
+    group: 'git.groups.gitAndGithub',
     name: 'git.git.name',
     description: 'git.git.description',
     part: 'host',
@@ -3126,7 +3135,7 @@ const ENTRIES = {
   'git.gh': {
     section: 'git',
     row: 'gh',
-    group: 'sections.git',
+    group: 'git.groups.gitAndGithub',
     name: 'git.gh.name',
     description: 'git.gh.description',
     keywords: 'git.gh.keywords',
@@ -3136,7 +3145,7 @@ const ENTRIES = {
   'git.fetch': {
     section: 'git',
     row: 'fetch',
-    group: 'sections.git',
+    group: 'git.groups.gitAndGithub',
     name: 'git.fetch.name',
     description: 'git.fetch.description',
     part: 'host',
@@ -3173,7 +3182,7 @@ const ENTRIES = {
   'git.autofix-max-failures': {
     section: 'git',
     row: 'autofix-max-failures',
-    group: 'git.groups.autofix',
+    group: 'git.groups.gitAndGithub',
     name: 'git.autoFixMaxFailures.name',
     description: 'git.autoFixMaxFailures.description',
     keywords: 'git.autoFixMaxFailures.keywords',
@@ -3208,17 +3217,79 @@ const ENTRIES = {
     kind: 'action',
   },
 
-  // ---- Artifacts
-  'artifacts.builtin-mcp': {
-    section: 'artifacts',
-    row: 'builtin-mcp',
-    group: 'artifacts.builtinMcp.group',
-    name: 'artifacts.builtinMcp.name',
-    description: 'artifacts.builtinMcp.description',
-    keywords: 'artifacts.builtinMcp.keywords',
+  // ---- Import & Migration
+  'migration.orca': {
+    section: 'storage',
+    row: 'migration-orca',
+    group: 'storage.groups.import',
+    name: 'migration.sources.orca.name',
+    description: 'migration.sources.orca.description',
+    keywords: 'migration.keywords',
     part: 'host',
     kind: 'action',
   },
+  'migration.t3': {
+    section: 'storage',
+    row: 'migration-t3',
+    group: 'storage.groups.import',
+    name: 'migration.sources.t3.name',
+    description: 'migration.sources.t3.description',
+    keywords: 'migration.keywords',
+    part: 'host',
+    kind: 'action',
+  },
+  'migration.paseo': {
+    section: 'storage',
+    row: 'migration-paseo',
+    group: 'storage.groups.import',
+    name: 'migration.sources.paseo.name',
+    description: 'migration.sources.paseo.description',
+    keywords: 'migration.keywords',
+    part: 'host',
+    kind: 'action',
+  },
+  'migration.offline': {
+    section: 'storage',
+    row: 'migration-offline',
+    group: 'storage.groups.import',
+    name: 'migration.offline.name',
+    description: 'migration.offline.description',
+    keywords: 'migration.keywords',
+    part: 'host',
+    kind: 'action',
+  },
+  'migration.cli-sessions': {
+    section: 'storage',
+    row: 'migration-cli-sessions',
+    group: 'storage.groups.import',
+    name: 'migration.cliSessions.name',
+    description: 'migration.cliSessions.description',
+    keywords: 'migration.keywords',
+    part: 'host',
+    kind: 'action',
+  },
+  'migration.other-settings': {
+    section: 'storage',
+    row: 'migration-other-settings',
+    group: 'storage.groups.import',
+    name: 'migration.otherSettings.name',
+    description: 'migration.otherSettings.description',
+    keywords: 'migration.keywords',
+    part: 'host',
+    kind: 'action',
+  },
+  'migration.cache': {
+    section: 'storage',
+    row: 'migration-cache',
+    group: 'storage.groups.space',
+    name: 'migration.cache.catalogName',
+    description: 'migration.cache.emptyDescription',
+    keywords: 'migration.keywords',
+    part: 'host',
+    kind: 'action',
+  },
+
+  // ---- Artifacts
   'artifacts.document-project-files': {
     section: 'artifacts',
     row: 'document-project-files',
@@ -3309,9 +3380,9 @@ const ENTRIES = {
     get: (file) => file.terminal.shellPath ?? null,
   },
   'terminal.font-family': {
-    section: 'terminal',
+    section: 'appearance',
     row: 'font-family',
-    group: 'sections.terminal',
+    group: 'appearance.groups.text',
     name: 'terminal.fontFamily.name',
     description: 'terminal.fontFamily.description',
     keywords: 'terminal.fontFamily.keywords',
@@ -3326,19 +3397,18 @@ const ENTRIES = {
     }),
   },
   'terminal.font-size': {
-    section: 'terminal',
+    section: 'appearance',
     row: 'font-size',
-    group: 'sections.terminal',
+    group: 'appearance.groups.text',
     name: 'terminal.fontSize.name',
     description: 'terminal.fontSize.description',
     part: 'desktop',
     access: 'change',
-    ...pick(
-      'terminal',
-      'fontSize',
-      (file) => file.terminal.fontSize,
-      [12, 13, 14].map((size) => ({ value: size, label: { text: `${size}` } })),
-    ),
+    kind: 'number',
+    min: TERMINAL_FONT_SIZE_MIN,
+    max: TERMINAL_FONT_SIZE_MAX,
+    get: (file) => file.terminal.fontSize,
+    patch: (value) => ({ terminal: { fontSize: Number(value) } }),
   },
   'terminal.ctrl-copy-paste': {
     section: 'terminal',
@@ -3354,6 +3424,16 @@ const ENTRIES = {
   },
 
   // ---- Remote access
+  'remote.topology': {
+    section: 'remote',
+    row: 'topology',
+    group: 'remote.topology.group',
+    name: 'remote.topology.group',
+    description: 'remote.topology.description',
+    keywords: 'remote.topology.keywords',
+    part: 'host',
+    kind: 'info',
+  },
   'remote.remote': {
     section: 'remote',
     row: 'remote',
@@ -3574,7 +3654,7 @@ const ENTRIES = {
   'remote.discoverable': {
     section: 'remote',
     row: 'discoverable',
-    group: 'remote.groups.permissions',
+    group: 'remote.switch',
     name: 'remote.discoverable.name',
     description: 'remote.discoverable.description',
     keywords: 'remote.discoverable.keywords',
@@ -3943,17 +4023,6 @@ const ENTRIES = {
     kind: 'list',
     access: 'read',
   },
-  'ssh-servers.credentials': {
-    section: 'ssh-servers',
-    row: 'credentials',
-    group: 'sections.ssh-servers',
-    name: 'sshServers.credentials.name',
-    description: 'sshServers.credentials.description',
-    keywords: 'sshServers.credentials.keywords',
-    part: 'host',
-    kind: 'list',
-    access: 'read',
-  },
   'ssh-servers.audit': {
     section: 'ssh-servers',
     row: 'audit',
@@ -4015,7 +4084,7 @@ export function changeable(entry: CatalogEntry): boolean {
   )
 }
 
-/** Whether changing a row from one value to another asks the user in every mode, Full access too. */
+/** Whether changing a row from one value to another asks the user in every mode below Auto. */
 export function asksAlways(entry: CatalogEntry, from: SettingScalar, to: SettingScalar): boolean {
   if (entry.access === 'ask') return true
   if (entry.access !== 'raise') return false
@@ -4126,7 +4195,7 @@ export function presentRows(ctx: CatalogContext): { id: SettingId; item: string 
 
 /** Whether a start mode is Full access, which a row that sets one names on its card. */
 export function namesFullAccess(value: SettingScalar): boolean {
-  return typeof value === 'string' && isFullAccessMode(value)
+  return typeof value === 'string' && (isFullAccessMode(value) || isUnrestrictedSandboxMode(value))
 }
 
 /**

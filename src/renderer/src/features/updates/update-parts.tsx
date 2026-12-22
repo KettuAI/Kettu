@@ -123,7 +123,7 @@ export function UpdateNowDialog({
   const count = open ? liveCount : lastCount
   const remoteHost = hostId !== null ? hostName?.trim() || hostId : null
   return (
-    <AlertDialog surface="update" open={open} onOpenChange={onOpenChange}>
+    <AlertDialog protected surface="update" open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>

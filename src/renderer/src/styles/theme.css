@@ -74,6 +74,95 @@
   initial-value: 0px;
 }
 
+/* Registered color properties read via getComputedStyle().getPropertyValue() by Canvas 2D
+   renderers (effort wave & canvas note handoff) so derived var()/color-mix() values compute to
+   concrete sRGB strings automatically. */
+@property --effort-wave-line {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --effort-wave-node {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --effort-wave-node-on {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --effort-wave-blue {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --effort-wave-violet {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --effort-wave-halo-blue {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --effort-wave-halo-violet {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --effort-wave-halo-clear {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --note-ink {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --note-red {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --note-orange {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --note-yellow {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --note-green {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --note-blue {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --note-violet {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --sticky-paper {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --sticky-ink {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+
 @theme inline {
   /* The faces the theme gives each kind of text, below. Page titles, a reply's first heading and
      dialog titles take the display face; other headings the prose face. */
@@ -467,11 +556,16 @@
   /* The corners of a layer over a sheet's whole inside (features/shell/sheet.ts). */
   --sheet-inside-radius: calc(var(--radius-card) - var(--border-width));
   --scroll-fade-size: 28px;
-  /* Scrollbar geometry and mode. */
+  /* Scrollbars (styles/scrollbars.css): the gutter a scroller keeps (narrower in menus, popovers
+     and text fields), the bar's gap to the edge, and its width while scrolling and under the
+     pointer. auto lets Kettu draw them; thin hands them to the system and none hides them. */
   --scrollbar-size: 10px;
-  --scrollbar-inset: 3px;
+  --scrollbar-size-tight: 8px;
+  --scrollbar-inset: 2px;
+  --scrollbar-thumb-size: 4px;
+  --scrollbar-thumb-size-hover: 8px;
   --scrollbar-radius: 9999px;
-  --scrollbar-width: thin;
+  --scrollbar-width: auto;
 
   /* Backdrop blur defaults (system prefers-reduced-transparency overrides these to 0). */
   --blur-surface: 0px;
@@ -731,21 +825,6 @@
 :root[data-user-font-prose] {
   --prose-features: normal;
   --prose-scale: 1;
-}
-
-:root[data-text-size='small'] {
-  --prose-size: 14px;
-}
-:root[data-text-size='large'] {
-  --prose-size: 16px;
-}
-:root[data-code-size='small'] {
-  --code-size-offset: -1px;
-  --code-line-height-offset: -2px;
-}
-:root[data-code-size='large'] {
-  --code-size-offset: 1px;
-  --code-line-height-offset: 2px;
 }
 
 /* The keyboard focus ring: the fox at half strength, 1.5 px, 2 px clear of the element. */

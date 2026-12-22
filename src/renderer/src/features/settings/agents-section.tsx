@@ -50,6 +50,7 @@ import {
 import {
   CODEBUDDY_SITES,
   isFullAccessMode,
+  isUnrestrictedSandboxMode,
   KEY_ONLY_ADDED_HARNESSES,
   reorderAgentOrder,
   signsInWithKeyOnly,
@@ -61,7 +62,6 @@ import {
   type CodebuddySite,
 } from '@shared/agents'
 import { sortAgentsForSettingsList } from '@shared/agent-availability'
-import { takesAutoCompact } from '@shared/auto-compact'
 import { summarizeAgentPlanLimits } from '@shared/plan-limits'
 import {
   AGENT_COLORS,
@@ -185,7 +185,6 @@ import {
 } from './controls'
 import { AntigravityLoginDialog } from './antigravity-login-dialog'
 import { consumePendingAgyLogin, requestAgyLoginDialog } from './antigravity-login-state'
-import { AutoCompactRows } from './auto-compact-rows'
 import { AgentCapabilitiesGroup } from './agent-capabilities'
 import { AgentProxyRow } from './agent-proxy-row'
 import { ClaudeSettingsRows } from './claude-settings-rows'
@@ -2454,7 +2453,9 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
 
         <FavoriteModelsGroup key={status.id} status={status} />
 
-        <ConfigurationGroup status={status} />
+        <RunGroup status={status} />
+
+        <FilesAndServersGroup status={status} />
 
         <AgentCapabilitiesGroup status={status} />
 
@@ -2468,7 +2469,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
         />
       )}
       {/* Signing out of an agent that shares its sign-in signs its vendor's own apps out too. */}
-      <AlertDialog open={signingOut} onOpenChange={setSigningOut}>
+      <AlertDialog protected surface="sign-in" open={signingOut} onOpenChange={setSigningOut}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
@@ -2706,18 +2707,17 @@ function ApiKeyDialog({
   )
 }
 
-/** Where the agent reads its configuration, and the harness it runs on. */
-function ConfigurationGroup({ status }: { status: AgentStatus }) {
-  const { hostId, useAgentsStore, useSettingsStore } = useHostScope()
+/** Settings › Agents › [Agent] › Run: harness link, start mode, proxy, and harness runtime options. */
+function RunGroup({ status }: { status: AgentStatus }) {
+  const { useSettingsStore } = useHostScope()
   const { t } = useTranslation('settings')
-  const details = useAgentsStore((s) => s.details[status.id])
   const piModesEnabled = useSettingsStore((s) => piPermissionModesEnabled(s.settings))
   const version = harnessVersion(status)
   const optionalModes = takesOptionalPermissionModes(status.id)
   const showStartMode = takesStartMode(status.id) && (!optionalModes || piModesEnabled)
   return (
-    <section className="k-group" aria-label={t('agents.configuration')}>
-      <GroupLabel group={{ id: 'configuration', label: t('agents.configuration') }} />
+    <section className="k-group" aria-label={t('agents.runGroup')}>
+      <GroupLabel group={{ id: 'run', label: t('agents.runGroup') }} />
       <RowGroup>
         <RowFrame text={<RowText name={t('agents.harness')} />}>
           <span className="k-fact">
@@ -2732,9 +2732,6 @@ function ConfigurationGroup({ status }: { status: AgentStatus }) {
         )}
         {showStartMode && <StartModeRow key={`start-mode-${status.id}`} status={status} />}
         <AgentProxyRow key={`proxy-${status.id}`} status={status} />
-        {takesAutoCompact(status.id) && (
-          <AutoCompactRows key={`auto-compact-${status.id}`} status={status} />
-        )}
         {takesClaudeSettings(status.id) && (
           <ClaudeSettingsRows key={`claude-settings-${status.id}`} status={status} />
         )}
@@ -2744,7 +2741,28 @@ function ConfigurationGroup({ status }: { status: AgentStatus }) {
         {!status.isDefault && status.harnessId === 'antigravity' && status.isolation && (
           <AntigravityIsolationRows key={`agy-isolation-${status.id}`} status={status} />
         )}
-        {/* 解除旧版 hostId === null 限制，远程主机也可直接管理自身的 MCP 服务器与终端同步 */}
+      </RowGroup>
+    </section>
+  )
+}
+
+/** Settings › Agents › [Agent] › Files & servers: config folder/files and MCP servers. */
+function FilesAndServersGroup({ status }: { status: AgentStatus }) {
+  const { hostId, useAgentsStore } = useHostScope()
+  const { t } = useTranslation('settings')
+  const details = useAgentsStore((s) => s.details[status.id])
+  return (
+    <section className="k-group" aria-label={t('agents.filesAndServersGroup')}>
+      <GroupLabel group={{ id: 'files-and-servers', label: t('agents.filesAndServersGroup') }} />
+      <RowGroup>
+        {details?.config.map((item) => (
+          <PlaceRow
+            key={item.id}
+            name={t(`agents.config.${item.id}`)}
+            item={item}
+            note={item.id === 'folder' && status.configDir?.created && t('agents.createdByKettu')}
+          />
+        ))}
         <RowFrame
           id="mcp-servers"
           text={
@@ -2761,19 +2779,6 @@ function ConfigurationGroup({ status }: { status: AgentStatus }) {
             {t('agents.mcpServers.open')}
           </SetButton>
         </RowFrame>
-        {details?.config.map((item) => (
-          <PlaceRow
-            key={item.id}
-            name={t(`agents.config.${item.id}`)}
-            item={item}
-            note={item.id === 'folder' && status.configDir?.created && t('agents.createdByKettu')}
-          />
-        ))}
-        {details && details.config.length === 0 && (
-          <RowShell>
-            <p className="ui-ss-empty">{t('agents.noConfig')}</p>
-          </RowShell>
-        )}
       </RowGroup>
     </section>
   )
@@ -2945,7 +2950,7 @@ function StartModeRow({ status }: { status: AgentStatus }) {
                 label: choice.offered
                   ? choice.name
                   : t('agents.startMode.unoffered', { mode: choice.name }),
-                danger: isFullAccessMode(choice.value),
+                danger: isFullAccessMode(choice.value) || isUnrestrictedSandboxMode(choice.value),
               })),
             ]}
             onChange={(next) =>
@@ -3068,7 +3073,7 @@ function RemoveDialog({
   const created = !!status.configDir?.created
   const [trash, setTrash] = useState(false)
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
+    <AlertDialog protected surface="confirm" open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('agents.remove.title', { name: status.name })}</AlertDialogTitle>

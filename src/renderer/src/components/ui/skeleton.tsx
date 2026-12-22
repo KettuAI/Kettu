@@ -8,7 +8,8 @@ function Skeleton({ className, render, ...props }: useRender.ComponentProps<'div
     props: mergeProps<'div'>(
       {
         className: cn('animate-pulse rounded-md bg-muted', className),
-      },
+        'data-kettu-slot': 'skeleton',
+      } as React.ComponentProps<'div'>,
       props,
     ),
     render,

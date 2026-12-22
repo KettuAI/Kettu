@@ -1,6 +1,6 @@
 // Marketplace top-level screen: persistent section rail on the left and independently scrolling
-// page column on the right (Discover, kind pages, Search results, Installed, Updates, Built into
-// Kettu, Your listings, and item pages), sharing one host scope and Add/Publish controllers.
+// page column on the right (Discover, kind pages, Search results, Installed, Publish and item
+// pages), sharing one host scope, which follows only the app's computer picker, and the Add dialog.
 
 import {
   lazy,
@@ -13,14 +13,11 @@ import {
   useState,
 } from 'react'
 import { isPublishedReadyForAccount, reviewVersions } from '@shared/market-publish'
-import { countInstalledOnComputer } from '@shared/marketplace-installed'
 import { css as integrationsCss } from '@renderer/components/affect/integrations'
 import { css as generalCss } from '@renderer/components/affect/settings-general'
 import { css as securityCss } from '@renderer/components/affect/settings-security'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
-import { AddHostDialog } from '@renderer/features/settings/host-add'
 import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
-import { isWeb } from '@renderer/lib/platform'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
 import { useAccountStore } from '@renderer/stores/account'
 import {
@@ -30,7 +27,6 @@ import {
   scopeOfHost,
   useHostScope,
 } from '@renderer/stores/host-scope'
-import { useThemesStore } from '@renderer/stores/themes'
 import {
   returnedTo,
   setMarketplaceTab,
@@ -38,11 +34,14 @@ import {
   type MarketplaceTab,
   type MarketplaceView,
   type SessionView,
+  useViewStore,
 } from '@renderer/stores/view'
 import { useHostAway } from '@renderer/stores/window-host'
 import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
 import { Directory } from './directory'
 import { useAttentionSummary } from './hooks'
+import { SkillSheetHost } from './skill-sheet'
+import { BotAvatarChooserHost } from './bot-avatar-chooser'
 import { QuickAgentsHost } from './install-dialogs'
 import { useMarketAddController } from './market-add-host'
 import { MarketRail, MarketRailOverlay } from './market-rail'
@@ -56,16 +55,9 @@ import {
   useMarketplaceScopeInfo,
   useResolvedMarketplaceScope,
 } from './multi-host'
-import { useNativePlugins } from './native-plugin-hooks'
-import { NeedsInboxDrawer } from './needs-inbox'
-import { useMarketInboxData } from './needs-inbox-data'
-import { closeMarketInbox, openMarketInbox } from './needs-inbox-store'
-import { useInstalledPlugins, usePluginRetryHost } from './plugin-hooks'
-import { openPublishSheet } from './publish-flow'
+import { usePluginRetryHost } from './plugin-hooks'
 import { PublishSheetHost } from './publish-sheet-host'
 import { usePublishedStore } from './published-hooks'
-import { useInstalledThemesForHost } from './theme-hooks'
-import { useWorkflows } from './workflow-actions'
 import './marketplace.css'
 import './plugins.css'
 import './redesign.css'
@@ -74,12 +66,9 @@ import './marketplace-item.css'
 import './marketplace-installed.css'
 import './marketplace-computers.css'
 import './marketplace-rail.css'
-import './marketplace-inbox.css'
 
 const loadListingPage = () => import('./listing')
 const loadYourListings = () => import('./your-listings')
-const loadUpdatesPage = () => import('./updates-page')
-const loadBuiltinPage = () => import('./builtin')
 const loadInstalledView = () => import('./installed')
 
 const ListingPage = lazy(() =>
@@ -87,12 +76,6 @@ const ListingPage = lazy(() =>
 )
 const YourListingsPage = lazy(() =>
   loadYourListings().then((module) => ({ default: module.YourListingsPage })),
-)
-const UpdatesPage = lazy(() =>
-  loadUpdatesPage().then((module) => ({ default: module.UpdatesPage })),
-)
-const BuiltinServerPage = lazy(() =>
-  loadBuiltinPage().then((module) => ({ default: module.BuiltinServerPage })),
 )
 
 const MARKETPLACE_STYLES: readonly PersistentStyleSheet[] = [
@@ -167,13 +150,13 @@ function MarketplaceShell({
   const scopeInfo = useMarketplaceScopeInfo()
   const hostAway = useHostAway(scope.hostId)
   const chosenOffline = hostAway !== null
-  const { useMarketplaceStore, useSettingsStore } = scope
+  const { useMarketplaceStore } = scope
   const cloudOff = useCloudOffHere()
 
+  const lastInstalledTab = useViewStore((s) => s.marketplaceInstalledTab)
   const railMode = useMarketRailMode()
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [focusSearchOnMount, setFocusSearchOnMount] = useState(false)
-  const [addingHost, setAddingHost] = useState(false)
   const effectiveDrawerOpen = railMode === 'hidden' && drawerOpen
 
   const openDrawer = useCallback((options?: { focusSearch?: boolean }) => {
@@ -191,8 +174,8 @@ function MarketplaceShell({
     [railMode, effectiveDrawerOpen, openDrawer, closeDrawer],
   )
 
-  // Hydrate Marketplace stores for online computers so the chosen computer, rail picker counts,
-  // "On your other computers", Compare, and search presence stay accurate across pages.
+  // Hydrate Marketplace stores for online computers so the chosen computer, an item page's
+  // "On your computers", Compare, and search presence stay accurate across pages.
   const isListing = item !== null
   const onlineHostKey = scopeInfo.allHosts
     .filter((h) => h.online)
@@ -267,52 +250,10 @@ function MarketplaceShell({
     return count
   }, [hostAccount, published])
 
-  // Rail badge counts: Installed inbox count across computers; Updates/installed total for chosen computer.
-  const singleSummary = useAttentionSummary()
-  const inboxData = useMarketInboxData(true)
-
-  const installedPlugins = useInstalledPlugins()
-  const keptSkills = useSettingsStore((s) => s.settings.marketplace.skills)
-  const keptMcp = useSettingsStore((s) => s.settings.marketplace.mcp)
-  const { entries: allWorkflows } = useWorkflows()
-  const localDesktop = scope.hostId === null && !isWeb
-  const nativeAll = useNativePlugins()
-  const nativeInstalledCount = useMemo(
-    () =>
-      localDesktop ? nativeAll.plugins.filter((p) => p.installState !== 'not-installed').length : 0,
-    [localDesktop, nativeAll.plugins],
-  )
-  const localThemesState = useThemesStore((s) => s.state)
-  const hostThemes = useInstalledThemesForHost(scope.hostId)
-  const installedThemes = scope.hostId === null ? localThemesState.installed : hostThemes
-
-  const singleInstalledCount = useMemo(
-    () =>
-      countInstalledOnComputer({
-        plugins: (installedPlugins ?? []).length,
-        nativePlugins: nativeInstalledCount,
-        skills: keptSkills.length,
-        mcp: keptMcp.length,
-        workflows: allWorkflows.length,
-        userThemes: scopeInfo.hasMultipleComputers ? 0 : installedThemes.length,
-        hasBuiltInTheme: !scopeInfo.hasMultipleComputers && scope.hostId === null,
-      }).summaryTotal,
-    [
-      installedPlugins,
-      nativeInstalledCount,
-      keptSkills.length,
-      keptMcp.length,
-      allWorkflows.length,
-      installedThemes.length,
-      scopeInfo.hasMultipleComputers,
-      scope.hostId,
-    ],
-  )
-
-  const installedNeeds = inboxData.activeCount
-  const installedNeedsBlocking = inboxData.blockingCount
-  const installedCount = singleInstalledCount
-  const updatesReady = singleSummary.readyUpdateCount
+  // Rail badge: what the Installed strip lists for the chosen computer (fixes and updates).
+  const summary = useAttentionSummary()
+  const installedNeeds = summary.attentionCount + summary.readyUpdateCount
+  const installedNeedsBlocking = summary.attentionCount
 
   const addController = useMarketAddController()
 
@@ -325,18 +266,10 @@ function MarketplaceShell({
       if (useMarketplaceStore.getState().query) {
         useMarketplaceStore.setState({ query: '' })
       }
-      if (nextTab !== 'installed') closeMarketInbox()
-      setMarketplaceTab(nextTab, nextTab === 'installed' ? 'overview' : undefined)
+      setMarketplaceTab(nextTab)
     },
     [useMarketplaceStore],
   )
-
-  const handleOpenInstalledInbox = useCallback(() => {
-    if (useMarketplaceStore.getState().query) {
-      useMarketplaceStore.setState({ query: '' })
-    }
-    openMarketInbox({ source: 'rail' })
-  }, [useMarketplaceStore])
 
   const handleSearchChange = useCallback(
     (next: string) => {
@@ -347,15 +280,6 @@ function MarketplaceShell({
     },
     [item, tab, useMarketplaceStore],
   )
-
-  const handlePublishFromRail = useCallback(() => {
-    if (cloudOff) return
-    if (signedIn) {
-      openPublishSheet()
-    } else {
-      handleSelectTab('published')
-    }
-  }, [cloudOff, signedIn, handleSelectTab])
 
   useEffect(() => {
     if (cloudOff && tab === 'published' && item === null) {
@@ -395,7 +319,7 @@ function MarketplaceShell({
       kind: 'marketplace',
       ...(item ? { item } : {}),
       ...(tab !== 'all' ? { tab } : {}),
-      ...(tab === 'installed' && subtab && subtab !== 'overview' ? { subtab } : {}),
+      ...(tab === 'installed' && subtab ? { subtab } : {}),
       ...(hostId !== undefined ? { hostId } : {}),
     }
     const key = scrollKey()
@@ -478,19 +402,10 @@ function MarketplaceShell({
     view.scrollTo({ top: 0 })
   }, [item, scope, tab, searching])
 
-  // Close the inbox when opening an item detail page or starting a search.
-  useEffect(() => {
-    if (item !== null || searching) {
-      closeMarketInbox()
-    }
-  }, [item, searching])
-
   const isListWidth =
     !item &&
     !searching &&
-    (tab === 'updates' ||
-      tab === 'published' ||
-      (tab === 'installed' && !scopeInfo.hasMultipleComputers))
+    (tab === 'published' || (tab === 'installed' && !scopeInfo.hasMultipleComputers))
 
   const railProps = {
     activeTab: tab,
@@ -498,28 +413,19 @@ function MarketplaceShell({
     searchQuery: query,
     onSearchChange: handleSearchChange,
     onSelectTab: handleSelectTab,
-    onPublish: handlePublishFromRail,
     showPublishing: !cloudOff,
     disabled: chosenOffline,
-    importCount: addController.importCount,
     installedNeeds,
     installedNeedsBlocking,
-    installedCount,
-    updatesReady,
     listingsNeeds: signedIn ? listingsNeeds : 0,
-    onOpenInstalledInbox: handleOpenInstalledInbox,
-    onAddGithub: addController.openAddGithub,
-    onAddLocal: addController.openAddLocal,
-    onAddMcp: () => addController.openAddMcp(''),
-    onImportAgents: () => addController.openImportAgents(scope.hostId),
-    onAddComputer: () => setAddingHost(true),
+    onAdd: addController.openAdd,
     onPrefetchInstalled: prefetchInstalled,
     onPrefetchListings: prefetchListings,
   }
 
   return (
     <MarketRailContext.Provider value={railContextValue}>
-      <div className="k-mkt-shell" data-rail-mode={railMode}>
+      <div data-kettu-region="marketplace" className="k-mkt-shell" data-rail-mode={railMode}>
         <div aria-hidden className="k-mkt-drag app-region-drag" />
         <MarketRail {...railProps} />
         <MarketRailOverlay open={effectiveDrawerOpen} onClose={closeDrawer}>
@@ -558,25 +464,10 @@ function MarketplaceShell({
               <Directory
                 key="search"
                 tab={tab}
-                subtab={subtab ?? 'overview'}
+                subtab={subtab ?? lastInstalledTab}
                 forceSearch
                 onOpenAddGithub={addController.openAddGithub}
-                onOpenAddMcp={() => addController.openAddMcp('')}
-                onOpenImport={addController.openImportAgents}
               />
-            ) : tab === 'updates' ? (
-              <Suspense fallback={null}>
-                <UpdatesPage key={scope.hostId ?? 'local'} />
-              </Suspense>
-            ) : tab === 'builtin' ? (
-              <Suspense fallback={null}>
-                <BuiltinServerPage
-                  key={scope.hostId ?? 'local'}
-                  tab="builtin"
-                  standalone
-                  back={() => handleSelectTab('all')}
-                />
-              </Suspense>
             ) : tab === 'published' && !cloudOff ? (
               <Suspense fallback={null}>
                 <YourListingsPage key={scope.hostId ?? 'local'} />
@@ -585,18 +476,17 @@ function MarketplaceShell({
               <Directory
                 key={scope.hostId ?? 'local'}
                 tab={tab}
-                subtab={subtab ?? 'overview'}
+                subtab={subtab ?? lastInstalledTab}
                 onOpenAddGithub={addController.openAddGithub}
-                onOpenAddMcp={() => addController.openAddMcp('')}
                 onOpenImport={addController.openImportAgents}
               />
             )}
           </div>
           <QuickAgentsHost />
           <PublishSheetHost />
-          <NeedsInboxDrawer />
           <PluginInstallHost />
-          <AddHostDialog open={addingHost} onOpenChange={setAddingHost} />
+          <SkillSheetHost />
+          <BotAvatarChooserHost />
           {addController.dialogs}
         </div>
       </div>

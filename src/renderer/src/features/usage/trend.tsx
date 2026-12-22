@@ -283,7 +283,11 @@ export function TrendCard({
   const chosenBar = chosen === null ? null : bars[chosen]
 
   return (
-    <section className={`k-u-card k-u-trend ${className ?? ''}`} aria-label={title}>
+    <section
+      data-kettu-slot="usage-chart"
+      className={`k-u-card k-u-trend ${className ?? ''}`}
+      aria-label={title}
+    >
       <header className="k-u-card__head">
         <h3>{title}</h3>
         <span role="group" aria-label={t('trend.legend')} className="k-u-legend">

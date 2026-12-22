@@ -3,6 +3,7 @@ import type { CatalogServer, MarketCatalog } from './marketplace'
 import {
   buildSearchKindChips,
   communityPaginationMeta,
+  computeMarketPagination,
   formatCatalogPublisher,
   inferMcpCategory,
   inferSkillScenario,
@@ -251,6 +252,7 @@ describe('communityPaginationMeta & buildSearchKindChips (#7157)', () => {
       isOpen: false,
       loaded: 0,
       hasMorePages: false,
+      nextCursor: null,
       loadingMore: false,
       moreError: null,
     })
@@ -270,6 +272,7 @@ describe('communityPaginationMeta & buildSearchKindChips (#7157)', () => {
       isOpen: true,
       loaded: 24,
       hasMorePages: true,
+      nextCursor: 'cursor-2',
       loadingMore: false,
       moreError: null,
     })
@@ -459,5 +462,127 @@ describe('resolveCatalogServerEntry & rememberCatalogServer (#7158)', () => {
     cache = rememberCatalogServer(cache, s1, 2)
     cache = rememberCatalogServer(cache, s3, 2)
     expect(Object.keys(cache)).toEqual(['s1', 's3'])
+  })
+})
+
+describe('communityPaginationMeta & computeMarketPagination', () => {
+  it('settles cleanly when capped is true so filtered pages never stall on skeletons', () => {
+    const uncapped = communityPaginationMeta({
+      items: ['a', 'b'],
+      next: 'cursor-2',
+      total: 100,
+      loading: false,
+      moreError: null,
+      at: 1,
+    })
+    expect(uncapped.hasMorePages).toBe(true)
+    expect(uncapped.nextCursor).toBe('cursor-2')
+
+    const capped = communityPaginationMeta({
+      items: ['a', 'b'],
+      next: 'cursor-21',
+      total: null,
+      loading: false,
+      moreError: null,
+      at: 1,
+      capped: true,
+    })
+    expect(capped.hasMorePages).toBe(false)
+    expect(capped.isOpen).toBe(false)
+    expect(capped.nextCursor).toBeNull()
+  })
+
+  it('drains full community buffer for client-filtered and A-Z views without reshuffling partial pages', () => {
+    const draining = computeMarketPagination({
+      rawPage: 1,
+      entries: ['b', 'd'],
+      totalCount: 2,
+      totalIsOpen: true,
+      hasMorePages: true,
+      needsFullBuffer: true,
+      loadingMore: false,
+      moreError: null,
+      pageSize: 24,
+      localCount: 0,
+      loadedCommunityCount: 50,
+    })
+    expect(draining.needsMore).toBe(true)
+    expect(draining.neededCommunity).toBe(Number.POSITIVE_INFINITY)
+    expect(draining.pageLoading).toBe(true)
+    expect(draining.shown).toEqual([])
+    expect(draining.pendingSlots).toBe(24)
+
+    // On mid-drain error, surface buffered matches alongside Retry rather than staying blank.
+    const failed = computeMarketPagination({
+      rawPage: 1,
+      entries: ['b', 'd'],
+      totalCount: 2,
+      totalIsOpen: true,
+      hasMorePages: true,
+      needsFullBuffer: true,
+      loadingMore: false,
+      moreError: 'network timeout',
+      pageSize: 24,
+      localCount: 0,
+      loadedCommunityCount: 50,
+    })
+    expect(failed.pageLoading).toBe(false)
+    expect(failed.shown).toEqual(['b', 'd'])
+
+    // Once drained, show complete sorted/filtered page cleanly with zero pending skeletons.
+    const ready = computeMarketPagination({
+      rawPage: 1,
+      entries: ['a', 'b', 'c', 'd'],
+      totalCount: 4,
+      totalIsOpen: false,
+      hasMorePages: false,
+      needsFullBuffer: true,
+      loadingMore: false,
+      moreError: null,
+      pageSize: 24,
+      localCount: 0,
+      loadedCommunityCount: 100,
+    })
+    expect(ready.needsMore).toBe(false)
+    expect(ready.pageLoading).toBe(false)
+    expect(ready.pendingSlots).toBe(0)
+    expect(ready.isLastPage).toBe(true)
+    expect(ready.shown).toEqual(['a', 'b', 'c', 'd'])
+  })
+
+  it('keeps unfiltered popular pages lazy and asks beyond loadedCommunityCount on sparse pages', () => {
+    const page1 = computeMarketPagination({
+      rawPage: 1,
+      entries: Array.from({ length: 30 }, (_, i) => `item-${i}`),
+      totalCount: 100,
+      totalIsOpen: false,
+      hasMorePages: true,
+      needsFullBuffer: false,
+      loadingMore: false,
+      moreError: null,
+      pageSize: 24,
+      localCount: 10,
+      loadedCommunityCount: 20,
+    })
+    expect(page1.needsMore).toBe(false)
+    expect(page1.pageLoading).toBe(false)
+    expect(page1.shown).toHaveLength(24)
+
+    const page2 = computeMarketPagination({
+      rawPage: 2,
+      entries: Array.from({ length: 30 }, (_, i) => `item-${i}`),
+      totalCount: 100,
+      totalIsOpen: false,
+      hasMorePages: true,
+      needsFullBuffer: false,
+      loadingMore: false,
+      moreError: null,
+      pageSize: 24,
+      localCount: 10,
+      loadedCommunityCount: 20,
+    })
+    expect(page2.needsMore).toBe(true)
+    expect(page2.neededCommunity).toBe(38)
+    expect(page2.pageLoading).toBe(true)
   })
 })

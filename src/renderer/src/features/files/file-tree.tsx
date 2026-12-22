@@ -1305,6 +1305,7 @@ function TreeItem({
       onPointerDown={onPointerDown}
       onFocus={onFocus}
       role="treeitem"
+      data-kettu-slot="file-tree-row"
       aria-level={row.depth + 1}
       aria-selected={chosen}
       aria-expanded={row.folder ? open : undefined}

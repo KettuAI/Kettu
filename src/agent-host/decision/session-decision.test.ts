@@ -1229,7 +1229,7 @@ describe('SessionManager cross-session entry-id waiter isolation (#7478)', () =>
       sshBSettled = true
     })
     h.sessions.answerBotSshAccess(sessionA.id, 'e:10', 'allow_once', 'read')
-    expect(await sshA.answer).toEqual({ decision: 'allow_once', level: 'read' })
+    expect(await sshA.answer).toEqual({ decision: 'allow_once', level: 'exec' })
     expect(sshBSettled).toBe(false)
     h.sessions.answerBotSshAccess(sessionB.id, 'e:10', 'decline')
     expect(await sshB.answer).toEqual({ decision: 'decline' })

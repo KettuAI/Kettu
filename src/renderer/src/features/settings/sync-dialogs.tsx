@@ -852,6 +852,8 @@ function SyncResetVaultDialog({ open, onClose }: { open: boolean; onClose: () =>
 
   return (
     <AlertDialog
+      protected
+      surface="confirm"
       open={open}
       onOpenChange={(next) => {
         if (!next) onClose()

@@ -215,11 +215,14 @@ export const THEME_VALUE_TOKENS: Readonly<Record<string, ThemeTokenSpec>> = {
   'switch-thumb-radius': { kind: 'length', min: 0, max: 9999, default: 4.5 },
   'switch-thumb-shadow': { kind: 'shadow', default: '0 1px 3px rgb(0 0 0 / 22%)' },
 
-  // Component slots: scrollbars.
+  // Component slots: scrollbars. auto draws Kettu's own bar, thin the system's, none hides it.
   'scrollbar-size': { kind: 'length', min: 4, max: 18, default: 10 },
-  'scrollbar-inset': { kind: 'length', min: 0, max: 6, default: 3 },
+  'scrollbar-size-tight': { kind: 'length', min: 4, max: 18, default: 8 },
+  'scrollbar-inset': { kind: 'length', min: 0, max: 6, default: 2 },
+  'scrollbar-thumb-size': { kind: 'length', min: 2, max: 14, default: 4 },
+  'scrollbar-thumb-size-hover': { kind: 'length', min: 2, max: 14, default: 8 },
   'scrollbar-radius': { kind: 'length', min: 0, max: 9999, default: 9999 },
-  'scrollbar-width': { kind: 'enum', values: ['thin', 'auto', 'none'], default: 'thin' },
+  'scrollbar-width': { kind: 'enum', values: ['auto', 'thin', 'none'], default: 'auto' },
 
   // Component slots: subagent results.
   'subagent-radius': { kind: 'length', min: 0, max: 24, default: 10 },

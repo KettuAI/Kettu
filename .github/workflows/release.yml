@@ -263,6 +263,38 @@ jobs:
           unzipped="$(mktemp -d)"
           ditto -x -k dist/*.zip "$unzipped"
           check "$unzipped/Kettu.app"
+      # No build is released unless it opens and every page of it does: the packaged app is opened
+      # in a throwaway profile and clicked through (the first run, the sidebar, the composer's menus
+      # and every Settings section), in English with the classic sidebar and in Chinese with the
+      # activity bar. Any crash fails this job, so publish never makes the draft.
+      - name: Install Xvfb
+        if: matrix.target == '--linux --x64'
+        run: command -v xvfb-run >/dev/null || (sudo apt-get update && sudo apt-get install -y xvfb)
+      - name: GUI smoke test
+        if: matrix.target == '--mac --arm64' || matrix.target == '--linux --x64'
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            app="$(ls -d dist/mac*/Kettu.app | head -n 1)/Contents/MacOS/Kettu"
+            run() { node tools/gui-smoke/run.mjs --app "$app" "$@"; }
+          else
+            app="$PWD/dist/linux-unpacked/kettu"
+            run() {
+              xvfb-run -a --server-args='-screen 0 1440x900x24' \
+                node tools/gui-smoke/run.mjs --app "$app" --no-sandbox "$@"
+            }
+          fi
+          status=0
+          run --locale en --sidebar classic --out "$RUNNER_TEMP/gui-smoke/en-classic" || status=1
+          run --locale zh-CN --sidebar activity --out "$RUNNER_TEMP/gui-smoke/zh-CN-activity" || status=1
+          exit "$status"
+      - name: Keep the GUI smoke screenshots
+        if: always() && (matrix.target == '--mac --arm64' || matrix.target == '--linux --x64')
+        uses: actions/upload-artifact@v7
+        with:
+          name: gui-smoke-${{ matrix.os }}
+          path: ${{ runner.temp }}/gui-smoke
+          if-no-files-found: ignore
       # Only the installers and the update file leave the runner. A signed macOS build adds the zip
       # that Squirrel.Mac installs from and its blockmap, from which electron-updater downloads only
       # the changed blocks; other blockmaps and unpacked apps stay behind.

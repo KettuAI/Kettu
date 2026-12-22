@@ -7,7 +7,7 @@ import {
   deriveBrowserExtensionUpdateOffer,
   type BrowserExtensionUpdateStatus,
 } from './browser-extension-updates'
-import { FLEET_UPDATE_ROW } from './fleet-harness-updates'
+import { FLEET_UPDATE_ROW, fleetHarnessRowId } from './fleet-harness-updates'
 import type { AgentId, HarnessId } from './thread'
 import type { UpdateStatus } from './updates'
 
@@ -222,9 +222,12 @@ export function resolveOpenUpdatesPlan(input: OpenUpdatesPlanInput): OpenUpdates
   if (input.local.activeHarnessIds.length > 0) {
     return {
       kind: 'open-settings',
-      section: 'harnesses',
-      item: input.local.activeHarnessIds.length === 1 ? input.local.activeHarnessIds[0]! : null,
-      row: null,
+      section: 'updates',
+      item: null,
+      row:
+        input.local.activeHarnessIds.length === 1
+          ? fleetHarnessRowId(null, input.local.activeHarnessIds[0]!)
+          : FLEET_UPDATE_ROW,
       hostId: null,
       closeModals: input.modalOpen,
     }
@@ -244,9 +247,12 @@ export function resolveOpenUpdatesPlan(input: OpenUpdatesPlanInput): OpenUpdates
   if (!input.local.hasAppUpdate && input.local.skippedHarnessIds.length > 0) {
     return {
       kind: 'open-settings',
-      section: 'harnesses',
-      item: input.local.skippedHarnessIds.length === 1 ? input.local.skippedHarnessIds[0]! : null,
-      row: null,
+      section: 'updates',
+      item: null,
+      row:
+        input.local.skippedHarnessIds.length === 1
+          ? fleetHarnessRowId(null, input.local.skippedHarnessIds[0]!)
+          : FLEET_UPDATE_ROW,
       hostId: null,
       closeModals: input.modalOpen,
     }

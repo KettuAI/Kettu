@@ -10,6 +10,7 @@ import {
   File01Icon,
   FlashIcon,
   FolderOpenIcon,
+  InboxDownloadIcon,
   KanbanIcon,
   KeyboardIcon,
   PaintBoardIcon,
@@ -57,7 +58,8 @@ import { revealMessage } from '@renderer/stores/reveal'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { useNamesHosts, useWindowHost } from '@renderer/stores/window-host'
+import { useNamesHosts, useWindowHost, windowHost } from '@renderer/stores/window-host'
+import { openSessionImportDialog } from '@renderer/stores/session-import'
 import {
   openArtifact,
   openArtifacts,
@@ -120,6 +122,7 @@ export function SearchDialog() {
       <DialogPortal>
         <DialogPrimitive.Backdrop className="kettu-search-scrim app-region-no-drag" />
         <DialogPrimitive.Popup
+          data-kettu-region="search"
           data-overlay-layer=""
           aria-label={t('nav.search')}
           className="kettu-search-popup"
@@ -152,6 +155,14 @@ function runAction(action: SearchAction): void {
     case 'openProject':
       void openProjectDialog()
       break
+    case 'importSessions': {
+      const current = windowHost()
+      openSessionImportDialog({
+        scope: 'all',
+        hostId: current.kind === 'one' ? current.hostId : null,
+      })
+      break
+    }
     case 'openOverview':
       openOverview()
       break
@@ -715,6 +726,7 @@ const ACTION_ICON: Record<SearchAction, IconSvgElement> = {
   manageRoles: UserStar01Icon,
   newRole: Add01Icon,
   openProject: FolderOpenIcon,
+  importSessions: InboxDownloadIcon,
   openOverview: KanbanIcon,
   openUsage: PieChartIcon,
   openArtifacts: StackStarIcon,

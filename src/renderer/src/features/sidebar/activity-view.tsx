@@ -246,7 +246,7 @@ export function ActivityView() {
       data-sidebar-activity-view=""
       className="ui-as-side__group kettu-activity-view"
     >
-      <div className="ui-as-side__label kettu-activity-head">
+      <div data-kettu-slot="sidebar-group" className="ui-as-side__label kettu-activity-head">
         <span className="kettu-activity-head__title">
           <span>{t('activity.title')}</span>
           {items.length > 0 && <span className="tabular-nums">{items.length}</span>}

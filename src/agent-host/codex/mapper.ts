@@ -304,7 +304,9 @@ function dynamicContent(item: Item<'dynamicToolCall'>): ToolContent[] {
 export const IMAGE_GENERATION_MAX_BYTES = CARRIED_MEDIA_BYTES
 
 const DATA_IMAGE_HEADER = /^data:image\/[a-z0-9][a-z0-9.+-]*(?:;[^;,]*)*;base64$/i
-const BASE64_BODY = /^[A-Za-z0-9+/]+={0,2}$/
+// A search for one stray character, not an anchored `^[...]+={0,2}$` match: on a payload of tens of
+// megabytes that pattern can overflow V8's regexp backtracking stack and throw a RangeError.
+const NON_BASE64 = /[^A-Za-z0-9+/]/
 
 export type ParsedGeneratedImage =
   | { ok: true; mimeType: Exclude<MediaImageType, 'image/svg+xml'>; data: string }
@@ -344,9 +346,11 @@ export function parseImageGenerationResult(
   }
 
   const compact = /\s/.test(payload) ? payload.replace(/\s+/g, '') : payload
-  if (compact.length === 0 || !BASE64_BODY.test(compact)) return { ok: false, reason: 'invalid' }
+  const trailing = compact.endsWith('==') ? 2 : compact.endsWith('=') ? 1 : 0
+  const body = compact.slice(0, compact.length - trailing)
+  if (body.length === 0 || NON_BASE64.test(body)) return { ok: false, reason: 'invalid' }
 
-  const hasPadding = compact.endsWith('=')
+  const hasPadding = trailing > 0
   const remainder = compact.length % 4
   if (remainder === 1 || (hasPadding && remainder !== 0)) return { ok: false, reason: 'invalid' }
   const normalized = remainder === 0 ? compact : compact + '='.repeat(4 - remainder)
@@ -900,7 +904,7 @@ export class ThreadMapper {
     }
     // A message starts empty, and a review's own messages never get past that.
     if (text === '') return
-    const id = messageEntryId(ctx, 'agent', itemId)!
+    const id = messageEntryId(ctx, 'agent', itemId) ?? ctx.nextId()
     const streaming = !ctx.replaying && !done
     addEntry(ctx, out, {
       kind: 'agent',
@@ -919,7 +923,7 @@ export class ThreadMapper {
     delta: string,
   ): void {
     if (!delta) return
-    const id = messageEntryId(ctx, 'agent', itemId)!
+    const id = messageEntryId(ctx, 'agent', itemId) ?? ctx.nextId()
     if (ctx.thread.byId[id]?.kind === 'agent') {
       out.patches.push({ op: 'entry.appendText', id, text: delta })
       return
@@ -1024,7 +1028,7 @@ export class ThreadMapper {
 
   /** The first part keeps the item's entry id, so a thought of one part keeps the id it always had. */
   private partId(ctx: MapperContext, itemId: string, n: number): string {
-    const base = messageEntryId(ctx, 'thought', itemId)!
+    const base = messageEntryId(ctx, 'thought', itemId) ?? ctx.nextId()
     if (n === 0) return base
     const id = `${base}#part${n}`
     ctx.scope?.claimed?.add(id)

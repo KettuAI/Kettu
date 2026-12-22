@@ -665,6 +665,16 @@
 .kbg-pop__gap {
   flex: 1;
 }
+/* A grant row's end: Read | Write, then remove. */
+.kbg-row__control {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+}
+.kbg-access .ui-segc__opt {
+  min-width: 44px;
+  justify-content: center;
+}
 
 /* ---------- Settings, in the Bot page's place ---------- */
 
@@ -714,8 +724,9 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-/* One-page scrolling Bot Settings with sticky left TOC (A3 layout, #4661). */
-.kbs-scroll--onepage {
+/* Bot Settings as pages: a sticky left nav of grouped pages, as App Settings has, and one page
+   at a time beside it. */
+.kbs-scroll--paged {
   container: kbs-settings / inline-size;
 }
 .kbs-shell {
@@ -766,59 +777,7 @@
 .kbs-toc__nav {
   display: flex;
   flex-direction: column;
-  gap: calc(2px * var(--spacing-scale));
-}
-.kbs-toc__entry {
-  display: flex;
-  flex-direction: column;
-}
-.kbs-toc__sep {
-  border: 0;
-  height: 1px;
-  margin: 8px 10px;
-  background: var(--line);
-}
-.kbs-toc__item {
-  display: flex;
-  align-items: center;
-  gap: calc(9px * var(--spacing-scale));
-  width: 100%;
-  height: 30px;
-  padding: 0 10px;
-  border-radius: calc(var(--radius) * 4 / 3);
-  font-size: var(--ui-size);
-  color: var(--text-primary);
-  text-align: left;
-  transition:
-    background-color var(--duration-fast) ease,
-    color var(--duration-fast) ease;
-}
-.kbs-toc__item > svg {
-  flex: none;
-  color: inherit;
-  transition: color var(--duration-fast) ease;
-}
-.kbs-toc__item:hover {
-  background: var(--bg-hover);
-  color: var(--ink);
-}
-.kbs-toc__item[data-active] {
-  background: var(--bg-selected);
-  color: var(--ink);
-  font-weight: var(--weight-medium);
-}
-.kbs-toc__label {
-  flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.kbs-toc__count {
-  flex: none;
-  font-size: calc(11.5px * var(--type-scale-caption));
-  font-variant-numeric: tabular-nums;
-  color: var(--text-tertiary);
 }
 .kbs-content {
   min-width: 0;
@@ -827,30 +786,11 @@
   container: ui-as-main / inline-size;
 }
 .kbs-sec {
-  scroll-margin-top: 20px;
-  padding: 24px 0 28px;
-  border-top: var(--border-width) solid var(--line);
+  padding: 4px 0 28px;
 }
-.kbs-sec--first {
-  padding-top: 4px;
-  border-top: 0;
-}
-.kbs-sec__head {
-  margin-bottom: 14px;
-}
-.kbs-sec__head h2 {
-  margin: 0;
-  font-size: calc(15.5px * var(--type-scale-heading));
-  font-weight: var(--weight-semibold);
-  line-height: 22px;
-  letter-spacing: -0.01em;
-  color: var(--ink);
-}
-.kbs-sec__sub {
-  margin: 3px 0 0;
-  font-size: calc(12.5px * var(--type-scale-small));
-  line-height: 18px;
-  color: var(--text-tertiary);
+/* The same 24 px from a page's head to its groups as a Settings page. */
+.kbs .k-page-head {
+  margin-bottom: 24px;
 }
 .kbs-ask-acts {
   display: inline-flex;
@@ -859,6 +799,7 @@
   justify-content: flex-end;
   gap: calc(6px * var(--spacing-scale));
 }
+/* Narrow: the nav becomes one scrolling row of pages above the page, its groups split by a rule. */
 @container kbs-settings (max-width: 780px) {
   .kbs-shell {
     grid-template-columns: minmax(0, 1fr);
@@ -877,32 +818,35 @@
   .kbs-toc__back.k-back {
     margin-bottom: 6px;
   }
-  .kbs-toc__who,
-  .kbs-toc__sep {
+  .kbs-toc__who {
     display: none;
   }
   .kbs-toc__nav {
-    flex-direction: row;
-    align-items: center;
-    gap: var(--space-1);
     overflow-x: auto;
     scrollbar-width: none;
   }
   .kbs-toc__nav::-webkit-scrollbar {
     display: none;
   }
-  .kbs-toc__entry {
-    flex: none;
+  .kbs-toc__nav .kettu-settings__groups {
+    display: flex;
+    align-items: center;
+    width: max-content;
   }
-  .kbs-toc__item {
+  .kbs-toc__nav .kettu-settings__group {
+    flex-direction: row;
+    gap: var(--space-1);
+  }
+  .kbs-toc__nav .kettu-settings__group + .kettu-settings__group {
+    margin: 0 0 0 8px;
+    padding: 0 0 0 8px;
+    box-shadow: inset 0.5px 0 0 var(--line);
+  }
+  .kbs-toc__nav .ui-as-side__item {
     width: auto;
-    height: 28px;
-    padding: 0 9px;
-    gap: calc(6px * var(--spacing-scale));
-    font-size: calc(12.5px * var(--type-scale-small));
   }
-  .kbs-sec {
-    scroll-margin-top: 88px;
+  .kbs-toc__nav .ui-as-side__text {
+    flex: none;
   }
 }
 .kbs-agent-field .ui-mdpc__trigger {

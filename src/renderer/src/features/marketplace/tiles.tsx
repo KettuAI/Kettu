@@ -4,6 +4,7 @@ import { useEffect, type CSSProperties, type ReactNode } from 'react'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { SiteIconImage } from '@renderer/components/site-icon-image'
 import { loadSiteIcons, requestSiteIcon, useSiteIcon } from '@renderer/stores/site-icons'
+import { AuthorTile } from './author-tile'
 import { tileArt, type TileSize, type TileSubject } from './tile-art'
 
 /**
@@ -32,8 +33,9 @@ export function PlainTile({ children }: { children: ReactNode }) {
 
 /**
  * An item's tile: 40 px in a row, 64 px at the top of its page, 20 px in a section's
- * "and N more". `quiet` is for what an agent keeps itself, which Kettu
- * only shows: its glyph on a plain tile.
+ * "and N more". An item with no icon of its own shows its author's avatar (`subject.author`), and
+ * the kind's glyph only when no author is known. `quiet` is for what an agent keeps itself, which
+ * Kettu only shows: its glyph on a plain tile.
  */
 export function ItemTile({
   subject,
@@ -109,6 +111,9 @@ export function ItemTile({
         {logo && <SiteIconImage className="k-mkt-tile__logo" src={logo} />}
       </span>
     )
+  }
+  if (!quiet && art.fallback && subject.author) {
+    return <AuthorTile author={subject.author} size={size} />
   }
   if (quiet || neutral) {
     return (

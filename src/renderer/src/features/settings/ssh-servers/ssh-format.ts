@@ -3,14 +3,11 @@
 import type { TFunction } from 'i18next'
 import {
   classifySshProbeError,
-  isConfigSshServer,
-  MAX_SSH_ALIAS_CHARS,
   sanitizeSshRawError,
   serverSignInMode,
+  sshServerDisplayName,
   type ManagedSshServer,
   type SshCredentialMeta,
-  type SshKeyFileInspection,
-  type SshManualServerValidationError,
   type SshProbeErrorCode,
   type SshRemoteOsFamily,
   type SshServerCheckStatus,
@@ -55,11 +52,6 @@ export function serverOsLogo(osFamily?: SshRemoteOsFamily): SystemLogoName | nul
   return null
 }
 
-/** True when a status requires user action (included in the "N servers need you" summary). */
-export function isNeedsYouStatus(status: SshRowDisplayStatus): boolean {
-  return status === 'new_host_key' || status === 'signin_failed' || status === 'host_key_changed'
-}
-
 /** Effective status of a server row given active in-flight check IDs. */
 export function effectiveServerStatus(
   server: ManagedSshServer,
@@ -88,24 +80,31 @@ export function displayConfigPath(raw?: string, fallback = '~/.ssh/config'): str
   return raw
 }
 
-/** Formats the sign-in method suffix shown on a server row only when not using SSH config. */
-export function formatCredentialRowSummary(
+/**
+ * The sign-in part of a row's second line, for servers that do not sign in through SSH config:
+ * the method, the key file, or the server it shares the login with.
+ */
+export function formatLoginRowSummary(
   cred: SshCredentialMeta | undefined,
+  sharedWith: ManagedSshServer[],
   t: TFunction<'settings'>,
 ): string | null {
-  if (!cred) return null
-  const kind =
-    cred.authType === 'managed_password'
-      ? t('sshServers.signIn.shortPassword')
-      : cred.authType === 'ssh_agent'
-        ? t('sshServers.signIn.shortAgent')
-        : t('sshServers.signIn.shortKey')
-  return `${kind} · ${cred.name}`
-}
-
-/** Formats a credential's type label for dropdown menus. */
-export function formatCredentialType(cred: SshCredentialMeta, t: TFunction<'settings'>): string {
-  return t(`sshServers.credentials.types.${cred.authType}`)
+  if (!cred) return t('sshServers.row.noLogin')
+  if (sharedWith.length > 0) {
+    const names = sharedWith.slice(0, 2).map(sshServerDisplayName).join('、')
+    return cred.authType === 'managed_password'
+      ? t('sshServers.row.sharedPassword', { names })
+      : t('sshServers.row.sharedKey', { names })
+  }
+  if (cred.authType === 'managed_password') return t('sshServers.login.methodPassword')
+  if (cred.authType === 'ssh_agent') {
+    return cred.agentProvider === '1password' ? '1Password' : t('sshServers.login.methodAgent')
+  }
+  if (cred.authType === 'key_file' && cred.keyFilePath) {
+    const base = cred.keyFilePath.split(/[\\/]/).pop()
+    return `${t('sshServers.login.methodKey')} ${base}`
+  }
+  return t('sshServers.login.methodKey')
 }
 
 /** Formats a relative "checked X ago" string for the Edit dialog subtitle. */
@@ -166,7 +165,10 @@ export function probeRawErrorText(server: ManagedSshServer): string | null {
   return sanitized.length > 0 ? sanitized : null
 }
 
-function shortProbeErrorLabel(code: SshProbeErrorCode, tSsh: TFunction<'ssh'>): string | null {
+export function shortProbeErrorLabel(
+  code: SshProbeErrorCode,
+  tSsh: TFunction<'ssh'>,
+): string | null {
   switch (code) {
     case 'unsupported_key_format':
       return tSsh('probeError.short.unsupportedKeyFormat')
@@ -246,151 +248,74 @@ export function formatProbeErrorSummary(
   tSsh: TFunction<'ssh'>,
 ): string {
   const mode = serverSignInMode(server)
+  const alias = sshServerDisplayName(server)
   const code = resolveProbeErrorCode(server)
   switch (code) {
     case 'no_credential':
-      return t('sshServers.fix.signinNoCredential', { alias: server.alias })
+      return t('sshServers.fix.signinNoCredential', { alias })
     case 'password_required':
       return mode === 'ssh_config'
-        ? t('sshServers.fix.signinNeedsPassword', { alias: server.alias })
-        : t('sshServers.fix.signinCredentialFailed', { alias: server.alias })
+        ? t('sshServers.fix.signinNeedsPassword', { alias })
+        : t('sshServers.fix.signinCredentialFailed', { alias })
     case 'too_many_failures':
-      return t('sshServers.fix.signinTooManyFailures', { alias: server.alias })
+      return t('sshServers.fix.signinTooManyFailures', { alias })
     case 'publickey_rejected':
       return mode === 'ssh_config'
-        ? t('sshServers.fix.signinConfigFailed', { alias: server.alias })
-        : tSsh('probeError.detail.publickeyRejected', { alias: server.alias })
+        ? t('sshServers.fix.signinConfigFailed', { alias })
+        : tSsh('probeError.detail.publickeyRejected', { alias })
     case 'auth_failed':
       return mode === 'ssh_config'
-        ? t('sshServers.fix.signinConfigFailed', { alias: server.alias })
-        : t('sshServers.fix.signinCredentialFailed', { alias: server.alias })
+        ? t('sshServers.fix.signinConfigFailed', { alias })
+        : t('sshServers.fix.signinCredentialFailed', { alias })
     case 'unsupported_key_format':
-      return tSsh('probeError.detail.unsupportedKeyFormat', { alias: server.alias })
+      return tSsh('probeError.detail.unsupportedKeyFormat', { alias })
     case 'key_file_missing':
-      return tSsh('probeError.detail.keyFileMissing', { alias: server.alias })
+      return tSsh('probeError.detail.keyFileMissing', { alias })
     case 'key_file_unreadable':
-      return tSsh('probeError.detail.keyFileUnreadable', { alias: server.alias })
+      return tSsh('probeError.detail.keyFileUnreadable', { alias })
     case 'passphrase_required':
-      return tSsh('probeError.detail.passphraseRequired', { alias: server.alias })
+      return tSsh('probeError.detail.passphraseRequired', { alias })
     case 'passphrase_invalid':
-      return tSsh('probeError.detail.passphraseInvalid', { alias: server.alias })
+      return tSsh('probeError.detail.passphraseInvalid', { alias })
     case 'agent_unavailable':
-      return tSsh('probeError.detail.agentUnavailable', { alias: server.alias })
+      return tSsh('probeError.detail.agentUnavailable', { alias })
     case 'host_key_untrusted':
-      return tSsh('probeError.detail.hostKeyUntrusted', { alias: server.alias })
+      return tSsh('probeError.detail.hostKeyUntrusted', { alias })
     case 'host_key_changed':
-      return tSsh('probeError.detail.hostKeyChanged', { alias: server.alias })
+      return tSsh('probeError.detail.hostKeyChanged', { alias })
     case 'timeout':
       return tSsh('probeError.detail.timeout', {
-        alias: server.alias,
+        alias,
         host: server.host,
         port: server.port,
       })
     case 'dns_failed':
       return tSsh('probeError.detail.dnsFailed', {
-        alias: server.alias,
+        alias,
         host: server.host,
       })
     case 'connection_refused':
       return tSsh('probeError.detail.connectionRefused', {
-        alias: server.alias,
+        alias,
         host: server.host,
         port: server.port,
       })
     case 'no_route':
       return tSsh('probeError.detail.noRoute', {
-        alias: server.alias,
+        alias,
         host: server.host,
       })
     case 'network_unreachable':
-      return tSsh('probeError.detail.networkUnreachable', { alias: server.alias })
+      return tSsh('probeError.detail.networkUnreachable', { alias })
     case 'jump_host_failed':
-      return tSsh('probeError.detail.jumpHostFailed', { alias: server.alias })
+      return tSsh('probeError.detail.jumpHostFailed', { alias })
     case 'connection_closed':
-      return tSsh('probeError.detail.connectionClosed', { alias: server.alias })
+      return tSsh('probeError.detail.connectionClosed', { alias })
     case 'ssh_config_missing':
-      return tSsh('probeError.detail.sshConfigMissing', { alias: server.alias })
+      return tSsh('probeError.detail.sshConfigMissing', { alias })
     case 'ssh_client_missing':
       return tSsh('probeError.detail.sshClientMissing')
     case 'unknown':
-      return tSsh('probeError.detail.unknown', { alias: server.alias })
-  }
-}
-
-/** Formats the sign-in failure explanation sentence shown under a server row. */
-export function formatSignInFailureReason(
-  server: ManagedSshServer,
-  t: TFunction<'settings'>,
-  tSsh: TFunction<'ssh'>,
-): string {
-  return formatProbeErrorSummary(server, t, tSsh)
-}
-
-/** Formats a local SSH key file inspection result into localized dialog feedback copy. */
-export function formatKeyFileInspectionMessage(
-  inspection: SshKeyFileInspection,
-  tSsh: TFunction<'ssh'>,
-): string {
-  switch (inspection.status) {
-    case 'valid': {
-      const format = inspection.format === 'pem' ? 'PEM' : 'OpenSSH'
-      const algorithm = inspection.algorithm
-      if (inspection.encrypted) {
-        return algorithm
-          ? tSsh('keyFile.check.validEncryptedWithAlgo', { format, algorithm })
-          : tSsh('keyFile.check.validEncrypted', { format })
-      }
-      return algorithm
-        ? tSsh('keyFile.check.validWithAlgo', { format, algorithm })
-        : tSsh('keyFile.check.valid', { format })
-    }
-    case 'invalid_path':
-      return tSsh('keyFile.check.invalidPath')
-    case 'not_found':
-      return tSsh('keyFile.check.notFound')
-    case 'unreadable':
-      return tSsh('keyFile.check.unreadable')
-    case 'is_directory':
-      return tSsh('keyFile.check.isDirectory')
-    case 'not_regular_file':
-      return tSsh('keyFile.check.notRegularFile')
-    case 'empty':
-      return tSsh('keyFile.check.empty')
-    case 'too_large':
-      return tSsh('keyFile.check.tooLarge')
-    case 'unsupported_ppk':
-      return tSsh('keyFile.check.unsupportedPpk')
-    case 'public_key':
-      return tSsh('keyFile.check.publicKey')
-    case 'unsupported_format':
-      return tSsh('keyFile.check.unsupportedFormat')
-  }
-}
-
-/** True when a server can offer "SSH config" as a sign-in option. */
-export function canUseSshConfigSignIn(server: ManagedSshServer): boolean {
-  return isConfigSshServer(server)
-}
-
-/** Maps a structured manual SSH server validation error to a localized message. */
-export function formatManualSshValidationError(
-  error: SshManualServerValidationError,
-  alias: string,
-  t: TFunction<'settings'>,
-): string {
-  switch (error.field) {
-    case 'alias':
-      if (error.code === 'duplicate') {
-        return t('sshServers.aliasError.duplicate', { alias: alias.trim() })
-      }
-      return t(`sshServers.aliasError.${error.code}`, { max: MAX_SSH_ALIAS_CHARS })
-    case 'host':
-      return t('sshServers.validation.invalidHost')
-    case 'username':
-      return t('sshServers.validation.invalidUsername')
-    case 'port':
-      return t('sshServers.validation.invalidPort')
-    case 'jump':
-      return error.message
+      return tSsh('probeError.detail.unknown', { alias })
   }
 }

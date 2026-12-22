@@ -67,7 +67,12 @@ export function DebugRestartDialog() {
     )
   }
   return (
-    <AlertDialog open={open} onOpenChange={(next) => !next && confirmDebugRestart(false)}>
+    <AlertDialog
+      protected
+      surface="permission"
+      open={open}
+      onOpenChange={(next) => !next && confirmDebugRestart(false)}
+    >
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('advanced.debugMode.confirm.title')}</AlertDialogTitle>

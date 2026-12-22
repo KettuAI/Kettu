@@ -56,7 +56,6 @@ import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { resolveHostLabel } from '@renderer/stores/hosts'
-import { toast } from '@renderer/components/ui/toast'
 import { setMarketplaceTab } from '@renderer/stores/view'
 import { useInstallFailures } from './computer-failures'
 import { pluginKeyOf } from './computer-things'
@@ -69,6 +68,7 @@ import {
 } from './plugin-actions'
 import { useMarketplaceScopeInfo } from './multi-host'
 import { landOnPlugin } from './plugin-landing'
+import { pluginReady } from './ready'
 import {
   ITEM_ICON,
   SCRIPT_ICON,
@@ -499,11 +499,17 @@ export function PluginConsent({
   onSettled,
   onInFlightChange,
   onClose,
+  queued,
+  onCancelRest,
 }: {
   plan: PluginPlan
   meta: PluginMeta
   /** Keeps the current page open instead of opening the plugin's page after installing. */
   stay?: PluginInstallStay
+  /** Where this card is in a queue of several added at once. */
+  queued?: { index: number; total: number }
+  /** Drops the cards waiting behind this one. */
+  onCancelRest?: () => void
   onInstalled?: (plugin: InstalledKettuPlugin) => void
   /** Called once the initial inspected plan token is consumed or discarded. */
   onSettled?: () => void
@@ -533,7 +539,10 @@ export function PluginConsent({
   const rows = permissionRows(contents.permissions)
   const targetHostLabel =
     hasMultipleComputers || scope.hostId !== null ? resolveHostLabel(scope.hostId) : null
-  const byline = useByline(plan, meta, targetHostLabel)
+  const ownByline = useByline(plan, meta, targetHostLabel)
+  const byline = queued
+    ? `${ownByline} · ${t('get.queue.position', { index: queued.index, total: queued.total })}`
+    : ownByline
 
   const releaseInitialPlan = () => {
     if (done.current) return
@@ -556,20 +565,16 @@ export function PluginConsent({
       done.current = true
       onSettled?.()
       useInstallFailures.getState().clear(scope.hostId, pluginKeyOf(plan.source))
-      const land = shouldLandAfterPluginInstall(stayRef.current)
+      // In a queue the next card follows, so the page stays where it is.
+      const land = !queued && shouldLandAfterPluginInstall(stayRef.current)
       onInstalled?.(plugin)
       onClose()
-      const undoAction = {
-        label: t('redesign.toast.undo'),
-        onClick: () => void uninstallPlugin(scope, plugin).catch(() => {}),
-      }
-      if (targetHostLabel) {
-        toast(t('multiHost.toast.pluginInstalledOn', { name, host: targetHostLabel }), undoAction, {
-          tone: 'success',
-        })
-      } else if (!land) {
-        toast(t('plugin.toast.installed', { name }), undoAction, { tone: 'success' })
-      }
+      pluginReady(
+        scope,
+        plugin,
+        land ? undefined : () => landOnPlugin(plugin, scope.hostId),
+        () => void uninstallPlugin(scope, plugin).catch(() => {}),
+      )
       if (land) landOnPlugin(plugin, scope.hostId)
     } catch (e) {
       if (!mountedRef.current) {
@@ -666,8 +671,21 @@ export function PluginConsent({
             </span>
           </span>
           <div className="mx-sheet-foot__acts">
+            {queued && onCancelRest && (
+              <SetButton
+                size="md"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => {
+                  onCancelRest()
+                  close()
+                }}
+              >
+                {t('get.queue.cancelRest')}
+              </SetButton>
+            )}
             <SetButton size="md" variant="ghost" disabled={busy} onClick={close}>
-              {t('common:actions.cancel')}
+              {queued ? t('get.queue.skip') : t('common:actions.cancel')}
             </SetButton>
             <SetButton
               size="md"
@@ -676,7 +694,7 @@ export function PluginConsent({
               disabled={plan.blocked !== null}
               onClick={() => void install()}
             >
-              {t('install.submit')}
+              {queued ? t('get.queue.installNext') : t('get.verb.install')}
             </SetButton>
           </div>
         </div>
@@ -706,7 +724,7 @@ export function PluginUpdateDialog({
   const { t } = useTranslation(['marketplace', 'common'])
   const scope = useHostScope()
   const held = plugin.held
-  const [busy, setBusy] = useState<'apply' | 'stay' | null>(null)
+  const [busy, setBusy] = useState<'apply' | 'skip' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [showUnchanged, setShowUnchanged] = useState(false)
   const id = useId()
@@ -722,7 +740,7 @@ export function PluginUpdateDialog({
   const addedNative = held.native === true
   const hasAddedDetails =
     addedRows.length > 0 || nowScript || addedServers.length > 0 || addedNative
-  const run = async (which: 'apply' | 'stay') => {
+  const run = async (which: 'apply' | 'skip') => {
     setBusy(which)
     setError(null)
     try {
@@ -844,16 +862,28 @@ export function PluginUpdateDialog({
               {error}
             </p>
           )}
+          <p className="k-plug-quiet">
+            <Icon icon={InformationCircleIcon} size={13} />
+            {next ? t('get.update.skipNote', { version: next }) : t('get.update.skipNoteNoVersion')}
+          </p>
         </SettingsDialogBody>
         <SettingsDialogFooter>
           <SetButton
             size="md"
             variant="ghost"
-            loading={busy === 'stay'}
+            loading={busy === 'skip'}
             disabled={busy !== null}
-            onClick={() => void run('stay')}
+            onClick={() => void run('skip')}
           >
-            {t('plugin.update.stay')}
+            {t('get.update.skip')}
+          </SetButton>
+          <SetButton
+            size="md"
+            variant="secondary"
+            disabled={busy !== null}
+            onClick={() => onOpenChange(false)}
+          >
+            {t('get.update.later')}
           </SetButton>
           <SetButton
             size="md"

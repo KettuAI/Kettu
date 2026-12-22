@@ -1001,6 +1001,11 @@ export interface SessionWorktree {
   kept?: WorktreeKeptRepository[]
   state: WorktreeState
   failure?: WorktreeFailure // with state 'setup-failed'
+  /**
+   * True when this worktree was imported from an external CLI session rather than created by Kettu.
+   * Kettu never includes external worktrees in automatic cleanup or deletion.
+   */
+  externalWorktree?: true
 }
 
 /** 判断工作树元数据是否损坏不可读（存储层空路径/空分支兜底占位，绝不可自动恢复或回落项目目录）。 */

@@ -8,6 +8,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useOverlayControl } from '@renderer/stores/back-layers'
 import { useOverlayRoot } from '@renderer/stores/overlays'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
+import { MenuScrollThumb, useMenuLook } from '@renderer/components/ui/menu-look'
 
 function ContextMenu({
   open,
@@ -61,6 +62,7 @@ function ContextMenuContent({
 }: ContextMenuPrimitive.Popup.Props &
   Pick<ContextMenuPrimitive.Positioner.Props, 'align' | 'alignOffset' | 'side' | 'sideOffset'>) {
   const protectedContainer = useProtectedContainer()
+  const look = useMenuLook()
   return (
     <ContextMenuPrimitive.Portal container={protectedContainer ?? undefined}>
       <HostPopoverTopLayer>
@@ -74,6 +76,7 @@ function ContextMenuContent({
           <ContextMenuPrimitive.Popup
             data-slot="context-menu-content"
             data-kettu-slot="popover"
+            data-menu-look={look === 'kettu' ? 'kettu' : undefined}
             data-overlay-layer=""
             className={cn(
               'relative z-50 max-h-(--available-height) min-w-40 origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-xl bg-popover p-1.25 text-popover-foreground shadow-menu transition-[opacity,transform] duration-(--duration-fast) ease-standard outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
@@ -83,6 +86,7 @@ function ContextMenuContent({
           >
             <GlideHighlight />
             {children}
+            {look === 'kettu' && <MenuScrollThumb />}
           </ContextMenuPrimitive.Popup>
         </ContextMenuPrimitive.Positioner>
       </HostPopoverTopLayer>
@@ -126,6 +130,7 @@ function ContextMenuItem({
   return (
     <ContextMenuPrimitive.Item
       data-slot="context-menu-item"
+      data-kettu-slot="menu-item"
       data-inset={inset}
       data-variant={variant}
       className={cn(
@@ -152,6 +157,7 @@ function ContextMenuSubTrigger({
   return (
     <ContextMenuPrimitive.SubmenuTrigger
       data-slot="context-menu-sub-trigger"
+      data-kettu-slot="menu-item"
       data-inset={inset}
       className={cn(
         "relative flex min-h-row cursor-default items-center gap-2.5 rounded-lg px-2 py-1 text-menu outline-hidden select-none focus:text-accent-foreground data-inset:pl-8.25 data-disabled:pointer-events-none data-disabled:opacity-40 [&>svg:not([class*='text-'])]:text-icon [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.75 data-popup-open:bg-selected data-popup-open:text-accent-foreground data-open:bg-selected data-open:text-accent-foreground",
@@ -199,6 +205,7 @@ function ContextMenuCheckboxItem({
   return (
     <ContextMenuPrimitive.CheckboxItem
       data-slot="context-menu-checkbox-item"
+      data-kettu-slot="menu-item"
       data-inset={inset}
       className={cn(
         "relative flex min-h-row cursor-default items-center gap-2.5 rounded-lg px-2 py-1 text-menu outline-hidden select-none focus:text-accent-foreground data-inset:pl-8.25 data-disabled:pointer-events-none data-disabled:opacity-40 [&>svg:not([class*='text-'])]:text-icon [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.75 pr-8",
@@ -232,6 +239,7 @@ function ContextMenuRadioItem({
   return (
     <ContextMenuPrimitive.RadioItem
       data-slot="context-menu-radio-item"
+      data-kettu-slot="menu-item"
       data-inset={inset}
       className={cn(
         "relative flex min-h-row cursor-default items-center gap-2.5 rounded-lg px-2 py-1 text-menu outline-hidden select-none focus:text-accent-foreground data-inset:pl-8.25 data-disabled:pointer-events-none data-disabled:opacity-40 [&>svg:not([class*='text-'])]:text-icon [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.75 pr-8",

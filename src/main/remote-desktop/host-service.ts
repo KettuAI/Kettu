@@ -251,7 +251,7 @@ interface InFlightAgentOpen {
   readonly key: string
   readonly deviceId: string
   readonly sourceSessionId: string
-  aborted: 'stopped' | 'released' | 'disconnected' | null
+  aborted: 'stopped' | 'released' | 'disconnected' | 'disabled' | null
   promise: Promise<AgentOpenOutcome>
 }
 
@@ -561,7 +561,10 @@ export class RemoteDesktopHostService {
 
   /** Notified by main when `settings.remoteDesktop` changes. */
   onSettingsChanged(next: RemoteDesktopSettings): void {
-    if (!next.enabled && this.viewers.size > 0) {
+    if (
+      !next.enabled &&
+      (this.viewers.size > 0 || this.agentOpenInFlight.size > 0 || this.agentSessions.size > 0)
+    ) {
       void this.disconnectAll('disabled')
     }
     for (const viewer of this.viewers.values()) {
@@ -592,20 +595,20 @@ export class RemoteDesktopHostService {
    * Notified by main when `settings.computerUse` changes: turning `enabled` off immediately ends
    * every active `caller.kind = 'agent'` vision session (local and cross-host); turning
    * `allowRemoteAgentAutomation` off immediately terminates cross-host agent vision sessions.
+   * Global setting toggles never write turn-scoped `stoppedAgentKeys`, so re-enabling allows the
+   * same session to resume without waiting for an explicit `release`.
    */
   onComputerUseSettingsChanged(next: ComputerUseSettings): void {
     if (next.enabled && next.allowRemoteAgentAutomation) return
     for (const entry of [...this.agentOpenInFlight.values()]) {
       if (next.enabled && entry.deviceId === 'local') continue
-      entry.aborted = 'stopped'
+      entry.aborted = 'disabled'
       this.agentOpenInFlight.delete(entry.key)
-      this.stoppedAgentKeys.add(entry.key)
-      this.agentControls.turnEnded(entry.key)
+      this.agentControls.forget(entry.key)
     }
     for (const session of [...this.agentSessions.values()]) {
       if (next.enabled && session.deviceId === 'local') continue
-      this.stoppedAgentKeys.add(session.key)
-      this.agentControls.turnEnded(session.key)
+      this.agentControls.forget(session.key)
       const viewer = this.viewers.get(session.viewerId)
       if (viewer) {
         void this.closeViewer(viewer, 'disabled', false)
@@ -769,6 +772,11 @@ export class RemoteDesktopHostService {
       session.lastAction = 'act'
       // Release active controller mutex so the user can interact with the remote screen immediately.
       await this.demoteAgentViewerToView(viewer)
+      const preAskDisallowed = this.checkAgentCallAllowed(key, isCrossHost, hostLabel)
+      if (preAskDisallowed) return preAskDisallowed
+      if (viewer.closing || this.viewers.get(viewer.viewerId) !== viewer) {
+        return agentFailure('unavailable', `Remote Desktop session on “${hostLabel}” ended.`)
+      }
       try {
         const outcome = await this.agentControls.ask(
           key,
@@ -788,6 +796,12 @@ export class RemoteDesktopHostService {
             'unavailable',
             `Remote Agent automation was turned off on “${hostLabel}”.`,
           )
+        }
+        if (!this.deps.getSettings().enabled) {
+          return agentFailure('unavailable', `Remote Desktop was turned off on “${hostLabel}”.`)
+        }
+        if (viewer.closing || this.viewers.get(viewer.viewerId) !== viewer) {
+          return agentFailure('unavailable', `Remote Desktop session on “${hostLabel}” ended.`)
         }
         await this.reacquireAgentControlIfFree(viewer)
         return {
@@ -817,7 +831,13 @@ export class RemoteDesktopHostService {
               hold: this.agentHoldSnapshot(session),
             }
           }
-          return agentStoppedFailure()
+          if (error.reason === 'stopped' || this.stoppedAgentKeys.has(key)) {
+            return agentStoppedFailure()
+          }
+          return (
+            this.checkAgentCallAllowed(key, isCrossHost, hostLabel) ??
+            agentFailure('unavailable', `Remote Desktop session on “${hostLabel}” ended.`)
+          )
         }
         return agentFailure('failed', error instanceof Error ? error.message : String(error))
       }
@@ -843,7 +863,13 @@ export class RemoteDesktopHostService {
             hold: this.agentHoldSnapshot(session),
           }
         }
-        return agentStoppedFailure()
+        if (error.reason === 'stopped' || this.stoppedAgentKeys.has(key)) {
+          return agentStoppedFailure()
+        }
+        return (
+          this.checkAgentCallAllowed(key, isCrossHost, hostLabel) ??
+          agentFailure('unavailable', `Remote Desktop session on “${hostLabel}” ended.`)
+        )
       }
       return agentFailure('failed', error instanceof Error ? error.message : String(error))
     }
@@ -952,6 +978,8 @@ export class RemoteDesktopHostService {
         hold: this.agentHoldSnapshot(session),
       }
     } catch (error) {
+      const disallowed = this.checkAgentCallAllowed(key, isCrossHost, hostLabel)
+      if (disallowed) return disallowed
       return agentFailure(
         'failed',
         `Remote Desktop screen action failed on “${hostLabel}”: ${
@@ -1255,22 +1283,27 @@ export class RemoteDesktopHostService {
     this.activeControllerId = null
     this.viewers.clear()
 
+    const isUserStop = reason === 'kicked_by_owner' || reason === 'host_disconnected'
+
     for (const entry of [...this.agentOpenInFlight.values()]) {
       this.agentOpenInFlight.delete(entry.key)
-      if (reason === 'kicked_by_owner' || reason === 'host_disconnected' || reason === 'disabled') {
+      if (isUserStop) {
         entry.aborted = 'stopped'
         this.stoppedAgentKeys.add(entry.key)
+        this.agentControls.turnEnded(entry.key)
       } else {
-        entry.aborted = 'disconnected'
+        entry.aborted = reason === 'disabled' ? 'disabled' : 'disconnected'
+        this.agentControls.forget(entry.key)
       }
-      this.agentControls.turnEnded(entry.key)
     }
 
     for (const session of [...this.agentSessions.values()]) {
-      if (reason === 'kicked_by_owner' || reason === 'host_disconnected' || reason === 'disabled') {
+      if (isUserStop) {
         this.stoppedAgentKeys.add(session.key)
+        this.agentControls.turnEnded(session.key)
+      } else {
+        this.agentControls.forget(session.key)
       }
-      this.agentControls.turnEnded(session.key)
       this.cleanupAgentSession(session, `Remote Desktop closed: ${reason}`)
     }
 
@@ -3119,10 +3152,16 @@ export class RemoteDesktopHostService {
       if (inFlight.aborted === 'stopped' || this.stoppedAgentKeys.has(key)) {
         return agentStoppedFailure()
       }
-      if (inFlight.aborted === 'released' || inFlight.aborted === 'disconnected') {
+      const disallowed = this.checkAgentCallAllowed(key, isCrossHost, hostLabel)
+      if (disallowed) return disallowed
+      if (
+        inFlight.aborted === 'released' ||
+        inFlight.aborted === 'disconnected' ||
+        inFlight.aborted === 'disabled'
+      ) {
         return agentFailure('unavailable', `Remote Desktop session on “${hostLabel}” ended.`)
       }
-      return this.checkAgentCallAllowed(key, isCrossHost, hostLabel)
+      return null
     }
 
     const displays = this.pluginState.displays

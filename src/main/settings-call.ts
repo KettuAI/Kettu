@@ -1,6 +1,7 @@
 // An agent's settings tools reach the settings through whoever keeps the file, the desktop app's
 // main or the daemon: a read, or a change that goes through the same checks as the Settings page.
 
+import { isHarnessId, type AgentId, type HarnessId } from '@shared/agents'
 import type { SettingFacts, SettingsCallAnswer } from '@shared/host-control'
 import type { SettingsStore } from './settings'
 
@@ -14,6 +15,8 @@ export interface SettingsOwner {
   beforeChange?(patch: unknown, options: { plugins: boolean }): Promise<void> | void
   /** A change was applied, for the action records. */
   changed?(patch: unknown): void
+  /** Registers an existing isolated config directory as an independent Kettu Agent without copying credentials. */
+  addAgent?(harnessId: HarnessId, name: string, configDir: string): Promise<AgentId>
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -24,10 +27,28 @@ export async function answerSettingsCall(
   call: unknown,
   owner: SettingsOwner,
 ): Promise<SettingsCallAnswer> {
-  if (!isRecord(call) || (call.kind !== 'read' && call.kind !== 'change')) {
+  if (
+    !isRecord(call) ||
+    (call.kind !== 'read' && call.kind !== 'change' && call.kind !== 'addAgent')
+  ) {
     return { error: 'Not a settings call.' }
   }
-  if (call.kind === 'change') {
+  let addedAgentId: AgentId | undefined
+  if (call.kind === 'addAgent') {
+    if (!owner.addAgent) return { error: 'This host cannot register isolated agent folders.' }
+    if (
+      !isHarnessId(call.harnessId) ||
+      typeof call.name !== 'string' ||
+      typeof call.configDir !== 'string'
+    ) {
+      return { error: 'Invalid addAgent parameters.' }
+    }
+    try {
+      addedAgentId = await owner.addAgent(call.harnessId, call.name, call.configDir)
+    } catch (error) {
+      return { error: (error as Error).message }
+    }
+  } else if (call.kind === 'change') {
     const plugins = call.plugins === true
     try {
       await owner.beforeChange?.(call.patch, { plugins })
@@ -43,5 +64,8 @@ export async function answerSettingsCall(
   } catch {
     // The rows the facts name read as not read here.
   }
-  return { result: { file: owner.settings.get(), desktop: owner.desktop, facts } }
+  return {
+    result: { file: owner.settings.get(), desktop: owner.desktop, facts },
+    ...(addedAgentId !== undefined ? { addedAgentId } : {}),
+  }
 }

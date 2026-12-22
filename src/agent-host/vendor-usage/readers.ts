@@ -19,8 +19,9 @@ const READERS: Partial<Record<HarnessId, StoredSignInReader>> = {
   cline: { version: '3.0.74', read: readClineUsage },
   codebuddy: { version: '2.189.0', read: readCodebuddyUsage },
   devin: { version: '3000.11.228', read: readDevinUsage },
-  // Its version carries the build, which semver would read as a prerelease of 2026.10.22.
-  cursor: { version: '2026.10.22-27dcf5f', read: readCursorUsage },
+  // CalVer date baseline (checked on 2026.10.22-27dcf5f); versionAtLeast strips Cursor's
+  // -<hash> build suffix so same-day builds compare by date rather than hash order.
+  cursor: { version: '2026.10.22', read: readCursorUsage },
 }
 
 export function storedSignInReader(harness: HarnessId): StoredSignInReader | null {

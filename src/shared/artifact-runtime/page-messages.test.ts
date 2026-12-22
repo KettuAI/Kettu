@@ -9,6 +9,7 @@ import {
 } from './document-sheet'
 import { DECK_NOTES_CHARS, mergeDeckKept, resolveDeckKept } from './deck-sheet'
 import { BOOK_KEPT_CHARS } from './workbook-sheet'
+import { MAX_ARTIFACT_SCROLL_PX } from '../artifact-scroll'
 import { MAX_MULTI_SELECT, SNIPPET_CHARS, parseSelectMessage } from './page-messages'
 
 const keyMessage = (extra: Record<string, unknown>) => ({
@@ -543,5 +544,55 @@ describe('document and deck kept-edit protocol and reconciliation', () => {
       { path: ['slides', 0, 'title'], text: 'Intro', version: 2, autoSave: true },
       noteKept,
     ])
+  })
+})
+
+describe('document scroll reports', () => {
+  it('accepts valid HTML scroll offsets and rounds fractional coordinates', () => {
+    expect(
+      parseSelectMessage(
+        keyMessage({ scroll: { path: 'pages/about.html', x: 12.346, y: 1480.25 } }),
+      )?.scroll,
+    ).toEqual({
+      path: 'pages/about.html',
+      x: 12.35,
+      y: 1480.25,
+    })
+  })
+
+  it('rejects malformed paths, out-of-range offsets, and mixed select payloads', () => {
+    expect(
+      parseSelectMessage(keyMessage({ scroll: { path: '../secret.html', x: 0, y: 100 } })),
+    ).toBeNull()
+    expect(
+      parseSelectMessage(keyMessage({ scroll: { path: 'data.json', x: 0, y: 100 } })),
+    ).toBeNull()
+    expect(
+      parseSelectMessage(keyMessage({ scroll: { path: 'index.html', x: -1, y: 100 } })),
+    ).toBeNull()
+    expect(
+      parseSelectMessage(
+        keyMessage({ scroll: { path: 'index.html', x: 0, y: MAX_ARTIFACT_SCROLL_PX + 1 } }),
+      ),
+    ).toBeNull()
+    expect(
+      parseSelectMessage(keyMessage({ scroll: { path: 'index.html', x: Number.NaN, y: 100 } })),
+    ).toBeNull()
+    expect(
+      parseSelectMessage(
+        keyMessage({
+          key: 'Escape',
+          scroll: { path: 'index.html', x: 0, y: 100 },
+        }),
+      ),
+    ).toBeNull()
+    expect(
+      parseSelectMessage(
+        keyMessage({
+          anchor: { box: null, viewport: { width: 800, height: 600 } },
+          scroll: { path: 'index.html', x: 0, y: 100 },
+        }),
+      ),
+    ).toBeNull()
   })
 })

@@ -73,8 +73,6 @@ export interface SidebarRevealPlan {
   expandParentIds: string[]
   /** Group key to mark `true` in `allRowsShown` when the target row falls past `rowsShown`. */
   showAllRowsKey: string | null
-  /** Group key to mark `true` in `expandedSettled` when the target session is settled. */
-  expandSettledKey?: string
 }
 
 export interface SidebarRevealUnavailable {
@@ -104,8 +102,8 @@ export interface SidebarRevealInput {
    * reported as `'host-filtered'` so user-selected host filters are never silently overwritten.
    */
   hosts?: readonly (string | null)[] | null
-  /** Collect pinned items from all shown hosts into one top-level Pinned group. */
-  globalPins?: boolean
+  /** Flat arrangement: no host headings; every shown host's pins sit together above the projects. */
+  flat?: boolean
   /**
    * Session IDs holding unsent composer drafts: drafted rows stay visible past `rowsShown` and
    * sort below project-pinned rows in non-`custom` modes.
@@ -128,7 +126,6 @@ export interface SidebarRevealViewState {
   collapsedProjects: Readonly<Record<string, true>>
   expandedParents: Readonly<Record<string, boolean>>
   allRowsShown: Readonly<Record<string, true>>
-  expandedSettled?: Readonly<Record<string, true>>
 }
 
 export interface SidebarRevealViewPatch {
@@ -136,7 +133,6 @@ export interface SidebarRevealViewPatch {
   collapsedProjects?: Record<string, true>
   expandedParents?: Record<string, boolean>
   allRowsShown?: Record<string, true>
-  expandedSettled?: Record<string, true>
 }
 
 function isListedOrigin(summary: Pick<SessionSummary, 'origin'>): boolean {
@@ -395,7 +391,7 @@ function resolveRevealContext(input: SidebarRevealInput): ResolvedRevealContext 
     return { ok: false, reason: 'host-filtered' }
   }
 
-  if (isGloballyPinned(rootSession) && rootSession.settledAt == null) {
+  if (isGloballyPinned(rootSession)) {
     if (!isListedOrigin(rootSession) || !isListedOrigin(displaySession)) {
       return { ok: false, reason: 'unlisted' }
     }
@@ -536,10 +532,10 @@ function projectRevealRows(params: {
     params
   const roots = new Map<string, SessionSummary>()
   for (const summary of Object.values(sessionsById)) {
-    if (summary.archivedAt != null || summary.settledAt != null) continue
+    if (summary.archivedAt != null) continue
     if (!sessionBelongsToProject(summary, project, allProjects, shownBotIds)) continue
     if (summary.parentId && sessionsById[summary.parentId]) continue
-    if (summary.origin === 'subagent') continue
+    if (summary.origin === 'subagent' || isGloballyPinned(summary)) continue
     roots.set(summary.id, summary)
   }
 
@@ -673,11 +669,11 @@ function isTopRowTruncatedInNoProject(params: {
   const draftedRowIds = new Set<string>()
   const rows: SortableSidebarRow[] = []
   for (const summary of Object.values(sessionsById)) {
-    if (summary.archivedAt != null || summary.settledAt != null) continue
+    if (summary.archivedAt != null) continue
     if (!summary.scratch || !isListedOrigin(summary)) continue
     if (hostOfPath(summary.projectPath) !== hostId) continue
     if (summary.parentId && sessionsById[summary.parentId]) continue
-    if (summary.origin === 'subagent') continue
+    if (summary.origin === 'subagent' || isGloballyPinned(summary)) continue
     if (draftedRoots.has(summary.id)) draftedRowIds.add(summary.id)
     rows.push({
       id: summary.id,
@@ -839,13 +835,12 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
   const getNoProjectGroup = input.keys?.noProjectGroup ?? noProjectGroupKey
   const getHostGroup = input.keys?.hostGroup ?? hostGroupKey
   const getNoProjectKey = input.keys?.noProjectKey ?? noProjectStoreKey
-  const hasHostHeadings = hasMultiHostHeadings(input.hosts)
-  const pinsUnderHost = pinsUnderHostHeadings(input.hosts, input.globalPins)
+  const hasHostHeadings = hasMultiHostHeadings(input.hosts, input.flat)
+  const pinsUnderHost = pinsUnderHostHeadings(input.hosts, input.flat)
 
   const expandCollapsedKeys: string[] = []
   const expandParentIds: string[] = []
   let showAllRowsKey: string | null = null
-  let expandSettledKey: string | null = null
 
   const openHost = (hostId: string | null) => {
     if (hasHostHeadings) pushUnique(expandCollapsedKeys, getHostGroup(hostId))
@@ -913,9 +908,7 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
       else openHost(resolved.hostId)
       pushUnique(expandCollapsedKeys, groupKey)
       for (const parentId of resolved.ancestorSessionIds) pushUnique(expandParentIds, parentId)
-      if (resolved.rootSession.settledAt != null) {
-        expandSettledKey = groupKey
-      } else if (
+      if (
         !bypassLimit &&
         isTopRowTruncatedInNoProject({
           topRowId: resolved.rootSession.id,
@@ -937,34 +930,30 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
       expandProjectFolder(resolved.project, resolved.hostId)
       if (resolved.adoptingTask) pushUnique(expandParentIds, resolved.adoptingTask.id)
       for (const parentId of resolved.ancestorSessionIds) pushUnique(expandParentIds, parentId)
-      if (resolved.rootSession.settledAt != null) {
-        expandSettledKey = resolved.project.path
-      } else {
-        const revealRows = projectRevealRows({
+      const revealRows = projectRevealRows({
+        project: resolved.project,
+        allProjects: input.projects,
+        sessionsById: input.sessionsById,
+        tasks,
+        draftedIds: input.draftedIds,
+        shownBotIds: input.shownBotIds,
+        fallbackTitle,
+      })
+      // A Bot's work folded into its row shows once that row opens, and the row stands for it.
+      const botWorkRow = revealRows.botWorkRowOf.get(resolved.rootSession.id)
+      if (botWorkRow !== undefined) pushUnique(expandParentIds, botWorkRow)
+      const topRowId = resolved.adoptingTask?.id ?? botWorkRow ?? resolved.rootSession.id
+      if (
+        !bypassLimit &&
+        isTopRowTruncatedInProject({
+          topRowId,
           project: resolved.project,
-          allProjects: input.projects,
-          sessionsById: input.sessionsById,
-          tasks,
-          draftedIds: input.draftedIds,
-          shownBotIds: input.shownBotIds,
-          fallbackTitle,
+          revealRows,
+          rowsShown,
+          locale: input.locale,
         })
-        // A Bot's work folded into its row shows once that row opens, and the row stands for it.
-        const botWorkRow = revealRows.botWorkRowOf.get(resolved.rootSession.id)
-        if (botWorkRow !== undefined) pushUnique(expandParentIds, botWorkRow)
-        const topRowId = resolved.adoptingTask?.id ?? botWorkRow ?? resolved.rootSession.id
-        if (
-          !bypassLimit &&
-          isTopRowTruncatedInProject({
-            topRowId,
-            project: resolved.project,
-            revealRows,
-            rowsShown,
-            locale: input.locale,
-          })
-        ) {
-          showAllRowsKey = resolved.project.path
-        }
+      ) {
+        showAllRowsKey = resolved.project.path
       }
       break
     }
@@ -978,7 +967,6 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
     expandCollapsedKeys,
     expandParentIds,
     showAllRowsKey,
-    ...(expandSettledKey !== null ? { expandSettledKey } : {}),
   }
 }
 
@@ -1033,22 +1021,13 @@ export function applyRevealPlanToViewState(
     allRowsShown = { ...state.allRowsShown, [plan.showAllRowsKey]: true }
   }
 
-  let expandedSettled: Record<string, true> | undefined
-  if (plan.expandSettledKey && !state.expandedSettled?.[plan.expandSettledKey]) {
-    expandedSettled = { ...(state.expandedSettled ?? {}), [plan.expandSettledKey]: true }
-  }
-
   const changed =
-    collapsedProjects !== undefined ||
-    expandedParents !== undefined ||
-    allRowsShown !== undefined ||
-    expandedSettled !== undefined
+    collapsedProjects !== undefined || expandedParents !== undefined || allRowsShown !== undefined
 
   return {
     changed,
     ...(collapsedProjects !== undefined ? { collapsedProjects } : {}),
     ...(expandedParents !== undefined ? { expandedParents } : {}),
     ...(allRowsShown !== undefined ? { allRowsShown } : {}),
-    ...(expandedSettled !== undefined ? { expandedSettled } : {}),
   }
 }

@@ -170,6 +170,7 @@ function TrayPanel({ api, controller }: { api: TrayPanelApi; controller: TrayCon
     <TipContext.Provider value={{ show: showTip, hide: hideTip }}>
       <div
         ref={rootRef}
+        data-kettu-region="tray"
         className={editing ? 'tray-root is-editing' : 'tray-root'}
         aria-label={t('label')}
       >

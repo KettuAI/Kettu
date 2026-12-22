@@ -114,6 +114,7 @@ export function ChangeRow({
     <button
       type="button"
       tabIndex={-1}
+      data-kettu-slot="git-change-row"
       data-git-row=""
       className={cn(ROW, 'h-7.5 gap-2.25', nested && 'pl-8')}
       title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}

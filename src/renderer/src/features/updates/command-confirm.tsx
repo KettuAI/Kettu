@@ -44,6 +44,7 @@ export function CommandConfirmDialog() {
   const showPerEntryHost = hasRemote && !sharedRemoteHost
   return (
     <AlertDialog
+      protected
       surface="command-approval"
       open={!!question}
       onOpenChange={(open) => !open && answer(false)}

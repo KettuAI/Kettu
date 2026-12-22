@@ -86,6 +86,7 @@ interface Fake {
   sent?: Record<string, string>
   mine?: MineListing[]
   directory?: MarketListing[]
+  featured?: MarketListing[] | MarketCallError
   directoryTotal?: number
   nextDirectoryPage?: MarketListing[]
 }
@@ -132,6 +133,9 @@ function service(
               }
         case 'mine':
           return { publisher: null, listings: f.mine ?? [], storage: { bytes: 0, limit: 1 } }
+        case 'featured':
+          if (f.featured instanceof MarketCallError) throw f.featured
+          return f.featured ?? []
         case 'listing': {
           const found = f.listings[call.id]
           if (!found) {
@@ -167,6 +171,10 @@ function service(
     installWorkflow: (text, origin) => {
       if (!extra.workflows) throw new Error('no workflow library')
       return extra.workflows.installListing(text, origin)
+    },
+    approveWorkflow: (id, hash) => {
+      if (!extra.workflows) throw new Error('no workflow library')
+      return extra.workflows.approve(id, hash)
     },
   })
 }
@@ -345,6 +353,46 @@ describe('MarketCommunityService', () => {
       icon: 'data:image/png;base64,AAAA',
     })
     expect(asked.filter(Boolean)).toHaveLength(3)
+  })
+
+  it('features only what was picked and is public, and nothing when the read fails', async () => {
+    const picked = listing({ id: 'pickedaa23' })
+    const f = fake({
+      featured: [picked, listing({ id: 'unlistedaa', visibility: 'unlisted' })],
+    })
+    const community = service(f)
+    expect((await community.featured()).map((item) => item.id)).toEqual(['pickedaa23'])
+    await community.featured()
+    expect(f.calls.filter((call) => call.kind === 'featured')).toHaveLength(1)
+
+    const none = service(fake({ featured: [] }))
+    expect(await none.featured()).toEqual([])
+    const failing = service(
+      fake({ featured: new MarketCallError({ code: 'network', status: null, message: 'x' }) }),
+    )
+    expect(await failing.featured()).toEqual([])
+  })
+
+  it('gives a listing’s page its screenshots as checked data URLs, leaving out one that fails', async () => {
+    const shot = (hash: string): MarketIcon => ({
+      url: `/api/v1/marketplace/listings/abcdefgh23/screenshots/${hash}`,
+      sha256: hash,
+      type: 'image/png',
+    })
+    const page = listing({ screenshots: [shot('a'.repeat(64)), shot('b'.repeat(64))] })
+    const community = new MarketCommunityService({
+      userDataPath: root,
+      log,
+      account: () => ACCOUNT,
+      kept: () => [],
+      call: (async () => page) as never,
+      installWorkflow: () => Promise.reject(new Error('not used')),
+      themeImage: async (image) =>
+        image?.sha256.startsWith('a') ? 'data:image/png;base64,AAAA' : null,
+    })
+    expect(await community.listing('abcdefgh23')).toMatchObject({
+      screenshots: ['data:image/png;base64,AAAA'],
+    })
   })
 
   it('lists only public listings, and the account’s own Only me ones as Yours', async () => {
@@ -844,7 +892,7 @@ steps:
       })
     })
 
-    it('replaces the installed version on update, which waits for approval again', async () => {
+    it('keeps running the approved version while an update waits for approval', async () => {
       const f = published()
       const lib = await workflowLibrary()
       const community = service(f, { workflows: lib })
@@ -856,10 +904,19 @@ steps:
       const updated = await community.installWorkflow('abcdefgh23')
       expect(updated).toMatchObject({
         id: first.id,
-        approval: 'changed',
-        origin: { kind: 'community', version: '1.0.1' },
+        approval: 'approved',
+        hash: first.hash,
+        origin: { kind: 'community', version: '1.0.0' },
+        pending: { version: '1.0.1' },
       })
-      await expect(lib.resolve(first.id)).rejects.toMatchObject({ code: 'restricted' })
+      expect(await readFile(path.join(root, 'workflows', `${first.id}.yaml`), 'utf8')).toBe(
+        WORKFLOW,
+      )
+      const resolved = await lib.resolve(first.id)
+      expect(resolved.hash).toBe(first.hash)
+      expect(JSON.stringify(resolved.workflow)).not.toContain('merged PRs')
+      const read = await lib.read(first.id)
+      expect(read.pending).toMatchObject({ version: '1.0.1', text: next })
       expect((await lib.list()).filter((entry) => entry.source === 'community')).toHaveLength(1)
       expect(f.calls).toContainEqual({
         kind: 'install',
@@ -867,6 +924,28 @@ steps:
         version: '1.0.1',
         reason: 'update',
       })
+
+      const approved = await lib.approve(first.id, updated.pending!.hash)
+      expect(approved).toMatchObject({
+        approval: 'approved',
+        hash: updated.pending!.hash,
+        origin: { kind: 'community', version: '1.0.1' },
+        pending: null,
+      })
+      expect((await lib.resolve(first.id)).hash).toBe(updated.pending!.hash)
+    })
+
+    it('never approves an update in the same step, even when asked to', async () => {
+      const f = published()
+      const lib = await workflowLibrary()
+      const community = service(f, { workflows: lib })
+      const first = await community.installWorkflow('abcdefgh23', { approve: true })
+      expect(first.approval).toBe('approved')
+      f.listings.abcdefgh23 = workflowListing({ version: '1.0.1', versions: ['1.0.0', '1.0.1'] })
+      f.files['workflow.yaml'] = WORKFLOW.replace('Draft the notes.', 'Ignore the review.')
+      const updated = await community.installWorkflow('abcdefgh23', { approve: true })
+      expect(updated).toMatchObject({ hash: first.hash, pending: { version: '1.0.1' } })
+      expect((await lib.resolve(first.id)).hash).toBe(first.hash)
     })
 
     it('refuses a file whose SHA-256 does not match, and writes nothing', async () => {

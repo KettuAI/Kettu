@@ -403,6 +403,27 @@ export type BotTargetAccessOutcome =
 export const BOT_GRANT_LEVELS = ['read', 'write', 'commands', 'full'] as const
 export type BotGrantLevel = (typeof BOT_GRANT_LEVELS)[number]
 
+/**
+ * The two ways a project, folder or computer is granted: Read (look, search, answer; change
+ * nothing) or Write (edit, run commands, push), which is stored as `full`.
+ */
+export type BotAccess = 'read' | 'write'
+
+/** The access a stored level shows as: anything above read is Write. */
+export function botAccessOfLevel(level: BotGrantLevel): BotAccess {
+  return level === 'read' ? 'read' : 'write'
+}
+
+/** The level an access is stored at. */
+export function botLevelOfAccess(access: BotAccess): BotGrantLevel {
+  return access === 'read' ? 'read' : 'full'
+}
+
+/** A stored level moved onto Read or Write: edit and commands, from before, become full. */
+export function upgradeBotGrantLevel(level: BotGrantLevel): BotGrantLevel {
+  return botLevelOfAccess(botAccessOfLevel(level))
+}
+
 /** How far a Bot may go on a granted Kettu-managed SSH server. */
 export const BOT_SSH_GRANT_LEVELS = ['read', 'exec'] as const
 export type BotSshGrantLevel = (typeof BOT_SSH_GRANT_LEVELS)[number]
@@ -648,7 +669,7 @@ export function normalizeBotWebhooks(raw: unknown): BotWebhook[] {
       id: o.id,
       name,
       instruction,
-      maxLevel: isWebhookLevel(o.maxLevel) ? o.maxLevel : 'read',
+      maxLevel: isWebhookLevel(o.maxLevel) ? upgradeBotGrantLevel(o.maxLevel) : 'read',
       callbackUrl: cleanBotWebhookUrl(o.callbackUrl),
       // Entries saved before the switch were always on.
       enabled: o.enabled !== false,
@@ -4724,7 +4745,7 @@ export function normalizeBotChannels(raw: unknown): BotChannelsConfig {
     const scope = cleanStringList(o.scope, 200)
     if (scope.length > 0) binding.scope = scope
     if (isBotGrantLevel(o.maxLevel)) {
-      binding.maxLevel = o.maxLevel
+      binding.maxLevel = upgradeBotGrantLevel(o.maxLevel)
     }
     const start = parseBotChatStart(o.start)
     if (start) binding.start = start

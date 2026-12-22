@@ -1,11 +1,10 @@
-// Marketplace's chosen computer store: defaults to the sidebar's single computer (or this computer
-// when the sidebar shows every computer), resets whenever the sidebar scope changes, and switches
-// inside the Marketplace without changing the sidebar or Settings.
+// The Marketplace's chosen computer: the app picker's single computer, or this computer when the
+// picker shows every computer. Choosing another one moves the app's picker, never the Marketplace
+// alone, so there is one picker that counts.
 
 import { create } from 'zustand'
 import {
   INITIAL_MARKETPLACE_COMPUTER_PICK,
-  pickMarketplaceComputer,
   reconcileMarketplaceComputerPick,
   resolveMarketplaceComputer,
   type MarketplaceComputerPickState,
@@ -13,7 +12,8 @@ import {
 import { isWeb } from '@renderer/lib/platform'
 import { LOCAL_SCOPE, scopeOfHost } from '@renderer/stores/host-scope'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
-import { unpinMarketplaceHost, useViewStore } from '@renderer/stores/view'
+import { switchHost } from '@renderer/stores/host-switch'
+import { THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
 import { useWindowHosts, windowHosts } from '@renderer/stores/window-host'
 
 interface MarketplaceComputerStore {
@@ -67,9 +67,9 @@ export function useMarketplaceComputerId(pinnedHostId?: string | null): string |
 }
 
 /**
- * Switches the Marketplace's chosen computer without changing the sidebar or Settings.
- * Copies any active search query to the newly selected computer's Marketplace store so search
- * results stay open with updated installed states and actions.
+ * Moves the app's computer picker to `nextHostId` (null being this computer), which the
+ * Marketplace follows, as "Manage on <computer>" on an item page does. Copies any active search
+ * query to that computer's Marketplace store so search results stay open there.
  */
 export function selectMarketplaceComputer(nextHostId: string | null): void {
   if (isWeb) return
@@ -82,8 +82,12 @@ export function selectMarketplaceComputer(nextHostId: string | null): void {
     const nextScope = nextHostId === null ? LOCAL_SCOPE : scopeOfHost(nextHostId)
     nextScope.useMarketplaceStore.setState({ query: activeQuery })
   }
-  useMarketplaceComputerStore.setState({
-    pick: pickMarketplaceComputer(nextHostId, view.hostFilter),
-  })
-  unpinMarketplaceHost()
+  const host =
+    nextHostId === null
+      ? null
+      : (otherHosts(useHostsStore.getState()).find((item) => item.id === nextHostId) ?? null)
+  switchHost(
+    nextHostId === null ? THIS_COMPUTER : nextHostId,
+    host?.connection.state === 'connecting',
+  )
 }

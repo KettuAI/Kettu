@@ -37,6 +37,7 @@ import { highestGrantLevel } from '@shared/bot-grants'
 import { resolveBotHomeHostId } from '@shared/bot-memory-access'
 import { shouldAnchorBotToastToChatColumn } from '@shared/bot-open-targets'
 import {
+  botAccessOfLevel,
   BOT_WORKING_STATUSES,
   botChatCeiling,
   botChatLevel,
@@ -663,6 +664,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   if (!bot || !chat) {
     return (
       <div
+        data-kettu-region="bot"
         className={cn(
           'flex h-full flex-col items-center justify-center gap-3 p-6 text-center',
           SHEET,
@@ -826,6 +828,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   return (
     <div
       ref={sheetRef}
+      data-kettu-region="bot"
       className={cn(
         'kbw-chat-sheet',
         SHEET,
@@ -2726,7 +2729,7 @@ export function BotEmptyComposer({
                     <Glyph icon={Shield01Icon} size={13} />
                     <span>
                       {t('workbench.maxGrantLevel', {
-                        level: t(`grants.levels.${highestGrant}`),
+                        level: t(`grants.access.${botAccessOfLevel(highestGrant)}`),
                       })}
                     </span>
                   </span>

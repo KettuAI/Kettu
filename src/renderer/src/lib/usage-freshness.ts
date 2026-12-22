@@ -4,7 +4,7 @@ import type { RangeChoice } from '@renderer/features/usage/model'
 /** 用量页重复切入时复用内存聚合结果的新鲜期，避免短时间内重复触发多路 SQL 聚合。 */
 export const USAGE_VISIT_FRESH_MS = 30_000
 /** 用量页重复切入时跳过自动磁盘日志扫描的节流窗口（显式点击同步按钮不受此限制）。 */
-export const USAGE_SYNC_FRESH_MS = 60_000
+export const USAGE_SYNC_FRESH_MS = 10_000
 
 export interface UsageFilterSnapshot {
   range: RangeChoice

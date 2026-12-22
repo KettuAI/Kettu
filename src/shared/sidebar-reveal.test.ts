@@ -426,7 +426,7 @@ describe('computeSessionRevealPlan', () => {
       sessionsById: scratchSessions,
       projects: [pinnedProject],
       hosts: [null, REMOTE_HOST_ID],
-      globalPins: true,
+      flat: true,
     })
     expect(multiHostTopPinnedPlan.ok && multiHostTopPinnedPlan.expandCollapsedKeys).toEqual([
       SIDEBAR_PINNED_GROUP,
@@ -450,7 +450,7 @@ describe('computeSessionRevealPlan', () => {
       projects: [pinnedProject],
       projectGroups: { '': [{ id: 'grp-ignored-while-pinned', name: 'G', order: 0 }] },
       hosts: [null, REMOTE_HOST_ID],
-      globalPins: true,
+      flat: true,
     })
     expect(pinnedProjGlobalPlan.ok && pinnedProjGlobalPlan.expandCollapsedKeys).toEqual([
       SIDEBAR_PINNED_GROUP,
@@ -820,7 +820,7 @@ describe('computeSessionRevealPlan', () => {
     expect(revealUnshiftedCustom.ok && revealUnshiftedCustom.showAllRowsKey).toBeNull()
   })
 
-  it('counts globally pinned duplicate rows when checking truncation in projects and No project', () => {
+  it('excludes globally pinned sessions from project and No-project truncation counts', () => {
     const project = makeProject({ path: '/workspace/alpha' })
     const sessionsById: Record<string, SessionSummary> = {
       gp0: makeSession({
@@ -840,8 +840,8 @@ describe('computeSessionRevealPlan', () => {
         pinScope: 'global',
       }),
     }
-    // With 1 globally pinned row + 6 unpinned rows = 7 total rows, index 5 (u4) and index 6 (u5)
-    // sit behind "Show 2 more".
+    // Globally pinned sessions leave their project and No-project groups, so 6 unpinned rows
+    // (only 1 past SIDEBAR_ROWS_SHOWN = 5, below MIN_HIDDEN_ROWS = 2) are NOT truncated.
     for (let i = 0; i < SIDEBAR_ROWS_SHOWN + 1; i++) {
       sessionsById[`u${i}`] = makeSession({
         id: `u${i}`,
@@ -857,7 +857,7 @@ describe('computeSessionRevealPlan', () => {
       })
     }
 
-    // Locating the globally pinned session itself still targets Pinned (not the project duplicate).
+    // Locating the globally pinned session targets Pinned.
     const pinnedPlan = computeSessionRevealPlan({
       sessionId: 'gp0',
       sessionsById,
@@ -873,25 +873,21 @@ describe('computeSessionRevealPlan', () => {
       showAllRowsKey: null,
     })
 
-    // Locating u4 (pushed to index 5 by gp0) must expand "Show more" in the project folder.
-    const truncatedProjectSibling = computeSessionRevealPlan({
+    // u4 is at index 4 (within the 5 visible rows) because gp0 is only in Pinned.
+    const projectSibling = computeSessionRevealPlan({
       sessionId: 'u4',
       sessionsById,
       projects: [project],
     })
-    expect(truncatedProjectSibling.ok && truncatedProjectSibling.showAllRowsKey).toBe(
-      '/workspace/alpha',
-    )
+    expect(projectSibling.ok && projectSibling.showAllRowsKey).toBeNull()
 
-    // Locating scratch-u4 (pushed to index 5 by scratch-gp0) must expand "Show more" in No project.
-    const truncatedScratchSibling = computeSessionRevealPlan({
+    // scratch-u4 is also within the visible rows because scratch-gp0 is only in Pinned.
+    const scratchSibling = computeSessionRevealPlan({
       sessionId: 'scratch-u4',
       sessionsById,
       projects: [project],
     })
-    expect(truncatedScratchSibling.ok && truncatedScratchSibling.showAllRowsKey).toBe(
-      noProjectGroupKey(null),
-    )
+    expect(scratchSibling.ok && scratchSibling.showAllRowsKey).toBeNull()
   })
 
   it('reports status-filtered when hidden by active status filters and bypasses the 5-row limit when matched', () => {
@@ -1060,115 +1056,5 @@ describe('computeSessionRevealPlan primary-path precedence (#8361)', () => {
       expandParentIds: [],
       showAllRowsKey: null,
     })
-  })
-})
-
-describe('computeSessionRevealPlan with settled sessions (#3439)', () => {
-  it('excludes settled sessions from the 5-row active limit and expands expandedSettled when revealing a settled session', () => {
-    const project = makeProject({ path: '/workspace/alpha', name: 'Alpha' })
-    const sessionsById: Record<string, SessionSummary> = {
-      'a-1': makeSession({ id: 'a-1', updatedAt: 500 }),
-      'a-2': makeSession({ id: 'a-2', updatedAt: 400 }),
-      'a-3': makeSession({ id: 'a-3', updatedAt: 300 }),
-      'a-4': makeSession({ id: 'a-4', updatedAt: 200 }),
-      'a-5': makeSession({ id: 'a-5', updatedAt: 100 }),
-      'settled-1': makeSession({ id: 'settled-1', updatedAt: 600, settledAt: 1_000 }),
-      'settled-2': makeSession({ id: 'settled-2', updatedAt: 550, settledAt: 2_000 }),
-      'scratch-settled': makeSession({
-        id: 'scratch-settled',
-        projectPath: '/scratch/s1',
-        scratch: true,
-        updatedAt: 500,
-        settledAt: 3_000,
-      }),
-    }
-
-    // Active row #5 is not truncated because the 2 settled sessions do not count toward the 5-row limit.
-    const activePlan = computeSessionRevealPlan({
-      sessionId: 'a-5',
-      sessionsById,
-      projects: [project],
-    })
-    expect(activePlan).toEqual({
-      ok: true,
-      targetSessionId: 'a-5',
-      resolvedViaParent: false,
-      hostId: null,
-      expandCollapsedKeys: ['/workspace/alpha'],
-      expandParentIds: [],
-      showAllRowsKey: null,
-    })
-
-    // Revealing a settled project session expands the project's trailing settled section.
-    const settledPlan = computeSessionRevealPlan({
-      sessionId: 'settled-1',
-      sessionsById,
-      projects: [project],
-    })
-    expect(settledPlan).toEqual({
-      ok: true,
-      targetSessionId: 'settled-1',
-      resolvedViaParent: false,
-      hostId: null,
-      expandCollapsedKeys: ['/workspace/alpha'],
-      expandParentIds: [],
-      showAllRowsKey: null,
-      expandSettledKey: '/workspace/alpha',
-    })
-
-    const patch = applyRevealPlanToViewState(
-      {
-        collapsedProjects: { '/workspace/alpha': true },
-        expandedParents: {},
-        allRowsShown: {},
-        expandedSettled: {},
-      },
-      settledPlan as Extract<typeof settledPlan, { ok: true }>,
-    )
-    expect(patch).toEqual({
-      changed: true,
-      collapsedProjects: {},
-      expandedSettled: { '/workspace/alpha': true },
-    })
-
-    // Re-applying once already expanded is a no-op.
-    expect(
-      applyRevealPlanToViewState(
-        {
-          collapsedProjects: {},
-          expandedParents: {},
-          allRowsShown: {},
-          expandedSettled: { '/workspace/alpha': true },
-        },
-        settledPlan as Extract<typeof settledPlan, { ok: true }>,
-      ),
-    ).toEqual({ changed: false })
-
-    // Revealing a settled No-project session expands the No-project settled section.
-    const scratchPlan = computeSessionRevealPlan({
-      sessionId: 'scratch-settled',
-      sessionsById,
-      projects: [project],
-    })
-    expect(scratchPlan).toEqual({
-      ok: true,
-      targetSessionId: 'scratch-settled',
-      resolvedViaParent: false,
-      hostId: null,
-      expandCollapsedKeys: [noProjectGroupKey(null)],
-      expandParentIds: [],
-      showAllRowsKey: null,
-      expandSettledKey: noProjectGroupKey(null),
-    })
-
-    // Status filters hide settled sessions consistently.
-    expect(
-      computeSessionRevealPlan({
-        sessionId: 'settled-1',
-        sessionsById,
-        projects: [project],
-        sessionStatusFilters: ['unread'],
-      }),
-    ).toEqual({ ok: false, reason: 'status-filtered' })
   })
 })

@@ -1,6 +1,10 @@
 // Composes a New session composer draft into the first-turn message payload and canonical text
 // used both when submitting `sessions.create` and when matching/recovering the submitted draft.
 
+import {
+  serializeSessionMentionsPrompt,
+  type SessionMentionRef,
+} from '@shared/bot-session-mentions'
 import type { BrowserElementAnnotation } from '@shared/browser'
 import { serializeModelMentionsPrompt, type ModelMentionRef } from '@shared/model-mentions'
 import type { PluginMentionRef } from '@shared/plugin-refs'
@@ -18,10 +22,12 @@ import {
   type MentionSurfaces,
 } from '../composer/chips'
 import { serializeComposerQuotes } from '../composer/draft-quotes'
+import { deletedSessionMentionIds } from '../composer/session-mentions'
 
 export interface NewSessionDraftTextInput {
   text: string
   quotes: readonly DraftQuote[]
+  sessionMentions?: readonly SessionMentionRef[]
   modelMentions: readonly ModelMentionRef[]
   browserAnnotations: readonly BrowserElementAnnotation[]
   artifacts: readonly AttachedArtifact[]
@@ -29,11 +35,13 @@ export interface NewSessionDraftTextInput {
 
 /**
  * Serializes a New session draft's raw text and inline metadata in canonical order:
- * inline quote chips -> inline model mentions -> browser annotations -> attached artifacts.
+ * inline quote chips -> inline model mentions -> inline session mentions -> browser annotations
+ * -> attached artifacts.
  */
 export function composeNewSessionDraftText({
   text,
   quotes,
+  sessionMentions = [],
   modelMentions,
   browserAnnotations,
   artifacts,
@@ -42,13 +50,17 @@ export function composeNewSessionDraftText({
   const withModels = serializeModelMentionsPrompt(expandedQuotes, modelMentions, {
     includeMode: true,
   })
-  const withBrowser = formatBrowserAnnotationsPrompt(withModels, browserAnnotations)
+  const withSessions = serializeSessionMentionsPrompt(withModels, sessionMentions, {
+    omitSessionIds: deletedSessionMentionIds(sessionMentions),
+  })
+  const withBrowser = formatBrowserAnnotationsPrompt(withSessions, browserAnnotations)
   return formatAttachedArtifactsPrompt(withBrowser, artifacts)
 }
 
 export interface BuildNewSessionFirstPromptInput {
   rawText: string
   quotes: readonly DraftQuote[]
+  sessionMentions?: readonly SessionMentionRef[]
   modelMentions: readonly ModelMentionRef[]
   browserAnnotations: readonly BrowserElementAnnotation[]
   artifacts: readonly AttachedArtifact[]
@@ -67,6 +79,7 @@ export interface BuildNewSessionFirstPromptInput {
 export function buildNewSessionFirstPrompt({
   rawText,
   quotes,
+  sessionMentions = [],
   modelMentions,
   browserAnnotations,
   artifacts,
@@ -78,6 +91,7 @@ export function buildNewSessionFirstPrompt({
   const baseText = composeNewSessionDraftText({
     text: rawText,
     quotes,
+    sessionMentions,
     modelMentions,
     browserAnnotations,
     artifacts,

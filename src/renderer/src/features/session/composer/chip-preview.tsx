@@ -1,4 +1,4 @@
-import { BubbleChatIcon, GlobalIcon, SparklesIcon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, BubbleChatIcon, GlobalIcon, SparklesIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { isFullAccessMode } from '@shared/agents'
 import { githubReferenceFromLink } from '@shared/git'
@@ -14,16 +14,141 @@ import {
 } from '@renderer/features/files/file-hover-preview'
 import { REFERENCE_CARD_CLASS, ReferenceCard } from '@renderer/features/git/gh-reference'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { fileUrlPath, relativePath } from '@renderer/lib/format'
+import { compactAgo, fileUrlPath, relativePath } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { hostPlatform, isMac } from '@renderer/lib/platform'
+import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { agentName as resolveAgentName } from '@renderer/stores/agents'
 import type { DraftAttachment } from '@renderer/stores/attachments'
+import { isAway, useOtherHost } from '@renderer/stores/hosts'
+import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { defaultDestination } from '../link-open'
 import type { Chip } from './chips'
 import { commandSourceName } from './command-source'
 import { MODE_GLYPH, modeLook } from './modes'
+import { isSessionMentionDeleted, useSessionMentionPreview } from './session-mentions'
+
+function SessionChipPreview({ chip }: { chip: Extract<Chip, { kind: 'session' }> }) {
+  const { t } = useTranslation('composer')
+  const now = useNow()
+  const summary = useSessionsStore((s) => s.byId[chip.session.sessionId])
+  const deleted = useSessionsStore((s) => isSessionMentionDeleted(chip.session.sessionId, s.byId))
+  const clientHostId =
+    summary !== undefined
+      ? hostOfSession(summary)
+      : chip.session.clientHostId !== undefined
+        ? chip.session.clientHostId
+        : chip.session.hostId
+  const remoteHost = useOtherHost(clientHostId)
+  const offline = clientHostId !== null && isAway(remoteHost?.connection ?? null)
+  const computerName =
+    remoteHost?.name?.trim() ||
+    chip.session.hostName ||
+    (clientHostId ? t('place.unknownHost') : null)
+  const { turnCount, lastReply } = useSessionMentionPreview(
+    chip.session.sessionId,
+    clientHostId,
+    offline || deleted,
+  )
+
+  const effectiveStatus = summary?.status ?? chip.session.status
+  const needsApproval =
+    !offline &&
+    !deleted &&
+    ((summary?.permissionCount ?? 0) > 0 || summary?.attention === 'permission')
+  const running =
+    !offline && !deleted && (effectiveStatus === 'running' || effectiveStatus === 'starting')
+  const archived = summary?.archivedAt != null
+
+  const statusNode = deleted ? (
+    <span className="text-tertiary">{t('chips.sessionDeleted')}</span>
+  ) : offline ? (
+    <span className="text-tertiary">{t('mentions.sessionsOffline')}</span>
+  ) : needsApproval ? (
+    <span className="inline-flex items-center gap-1 text-warning">
+      <span aria-hidden className="size-1.5 rounded-full bg-warning" />
+      <span>{t('mentions.sessionNeedsApproval')}</span>
+    </span>
+  ) : running ? (
+    <span className="inline-flex items-center gap-1 text-success">
+      <span aria-hidden className="size-1.5 rounded-full bg-success" />
+      <span>{t('mentions.sessionRunning')}</span>
+    </span>
+  ) : archived ? (
+    <span className="text-tertiary">{t('mentions.sessionsArchived')}</span>
+  ) : summary ? (
+    <span className="text-tertiary tabular-nums">{compactAgo(summary.updatedAt, now)}</span>
+  ) : null
+
+  return (
+    <div className="flex w-76 max-w-full flex-col gap-1.75 p-2.5">
+      <div className="flex items-center gap-1.75 text-small">
+        <Glyph
+          icon={BubbleChatIcon}
+          className={cn('size-3.5 shrink-0', deleted ? 'text-tertiary' : 'text-control-on')}
+        />
+        <span className="min-w-0 flex-1 truncate font-medium text-primary">
+          {summary?.title?.trim() || chip.session.title}
+        </span>
+      </div>
+      {(summary || statusNode || turnCount != null) && (
+        <div className="flex flex-wrap items-center gap-1.5 text-caption text-tertiary">
+          {summary && (
+            <span className="inline-flex items-center gap-1 text-secondary">
+              <AgentMark agent={summary.agentId} size={13} hostId={clientHostId} />
+              <span>{resolveAgentName(summary.agentId, clientHostId)}</span>
+            </span>
+          )}
+          {summary && statusNode && (
+            <span aria-hidden className="text-tertiary/60">
+              ·
+            </span>
+          )}
+          {statusNode}
+          {turnCount != null && !deleted && (
+            <>
+              {(summary || statusNode) && (
+                <span aria-hidden className="text-tertiary/60">
+                  ·
+                </span>
+              )}
+              <span className="tabular-nums">{t('chips.sessionTurn', { count: turnCount })}</span>
+            </>
+          )}
+        </div>
+      )}
+      <div className="flex flex-col gap-0.5 text-caption text-secondary">
+        <div className="truncate">
+          <span className="text-tertiary">{t('chips.sessionProject')}: </span>
+          <span className="font-mono">{chip.session.projectPath || t('place.noProject')}</span>
+        </div>
+        {computerName && (
+          <div className="truncate">
+            <span className="text-tertiary">{t('chips.sessionHost')}: </span>
+            <span>{computerName}</span>
+          </div>
+        )}
+      </div>
+      {offline && computerName && (
+        <div className="flex items-start gap-1.5 text-caption text-warning">
+          <Glyph icon={Alert02Icon} className="mt-0.25 size-3.25 shrink-0" />
+          <span>{t('chips.sessionOfflineWarning', { name: computerName })}</span>
+        </div>
+      )}
+      {lastReply && !deleted && (
+        <div className="line-clamp-2 rounded-lg bg-subtle px-2 py-1.5 text-hint leading-[1.45] text-secondary">
+          {lastReply}
+        </div>
+      )}
+      <div className="flex gap-3 text-caption text-tertiary">
+        {!deleted && <span>{t('chips.clickToOpen')}</span>}
+        <span>{t('chips.backspaceRemoves', { key: isMac ? '⌫' : 'Backspace' })}</span>
+      </div>
+    </div>
+  )
+}
 
 function ModelChipPreview({
   chip,
@@ -139,36 +264,7 @@ export function ChipPreview({
     )
   }
   if (chip.kind === 'session') {
-    return (
-      <div className="flex w-76 max-w-full flex-col gap-1.5 p-2.5">
-        <div className="flex items-center gap-1.75 text-small">
-          <Glyph icon={BubbleChatIcon} className="size-3.5 shrink-0 text-control-on" />
-          <span className="min-w-0 flex-1 truncate font-medium text-primary">
-            {chip.session.title}
-          </span>
-        </div>
-        <div className="flex flex-col gap-0.5 text-caption text-secondary">
-          <div className="truncate">
-            <span className="text-tertiary">{t('chips.sessionProject')}: </span>
-            <span className="font-mono">{chip.session.projectPath}</span>
-          </div>
-          {chip.session.hostName && (
-            <div className="truncate">
-              <span className="text-tertiary">{t('chips.sessionHost')}: </span>
-              <span>{chip.session.hostName}</span>
-            </div>
-          )}
-          <div className="truncate">
-            <span className="text-tertiary">{t('chips.sessionId')}: </span>
-            <span className="font-mono">{chip.session.sessionId}</span>
-          </div>
-        </div>
-        <div className="flex gap-3 text-caption text-tertiary">
-          <span>{t('chips.clickToOpen')}</span>
-          <span>{t('chips.backspaceRemoves', { key: isMac ? '⌫' : 'Backspace' })}</span>
-        </div>
-      </div>
-    )
+    return <SessionChipPreview chip={chip} />
   }
   if (chip.kind === 'model') {
     return <ModelChipPreview chip={chip} hostId={hostId} />

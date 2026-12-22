@@ -1,0 +1,183 @@
+/*
+ * The sidebar's one menu (data-menu-look="kettu"): every right-click, More, Add and submenu the
+ * sidebar opens. Radius 12, 30 px rows, 16 px icons, shortcuts and separators one step fainter,
+ * a width from the widest row between 200 and 300 px, and no native scrollbar: a menu that cannot
+ * fit draws a 4 px overlay thumb (MenuScrollThumb) that takes no width.
+ */
+[data-menu-look='kettu'] {
+  min-width: 200px;
+  max-width: 300px;
+  border-radius: 12px;
+  padding: 5px;
+  scrollbar-width: none;
+}
+[data-menu-look='kettu']::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+[data-menu-look='kettu'][data-slot$='sub-content'] {
+  min-width: 170px;
+}
+[data-menu-look='kettu']
+  :is(
+    [data-slot$='menu-item'],
+    [data-slot$='sub-trigger'],
+    [data-slot$='checkbox-item'],
+    [data-slot$='radio-item']
+  ) {
+  min-height: 30px;
+  height: 30px;
+  gap: 10px;
+  padding-block: 0;
+  border-radius: 8px;
+  white-space: nowrap;
+}
+[data-menu-look='kettu']
+  :is([data-slot$='menu-item'], [data-slot$='checkbox-item'], [data-slot$='radio-item'])
+  > svg:first-child,
+[data-menu-look='kettu'] [data-slot$='sub-trigger'] > svg:first-child:not(:last-child) {
+  width: 16px;
+  height: 16px;
+}
+[data-menu-look='kettu']
+  :is([data-slot$='menu-shortcut'], [data-slot$='sub-trigger'] > svg:last-child) {
+  color: var(--shell-faint);
+}
+[data-menu-look='kettu']
+  :is([data-slot$='checkbox-item-indicator'], [data-slot$='radio-item-indicator']) {
+  height: 30px;
+}
+[data-menu-look='kettu'] [data-slot$='menu-separator'] {
+  margin: 5px 8px;
+  opacity: 0.7;
+}
+[data-menu-look='kettu'] [data-slot$='menu-label'] {
+  height: 26px;
+  padding-top: 2px;
+  font-weight: 400;
+  color: var(--shell-faint);
+}
+
+/* R3: a row menu's first line names the thing and its computer; faint and inert. */
+.kettu-menu-what {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 26px;
+  padding: 2px 8px 0;
+  font-size: var(--text-small);
+  color: var(--shell-faint);
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+}
+.kettu-menu-what__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kettu-menu-what__where {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.kettu-menu-thumb {
+  position: absolute;
+  top: 0;
+  right: 1px;
+  z-index: 2;
+  width: 4px;
+  border-radius: 2px;
+  background: var(--scrollbar-thumb);
+  pointer-events: none;
+}
+
+/* While Show only is on: a faint chip after the heading's count, with × to clear it. */
+.kettu-filter-chip {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  height: 18px;
+  margin-left: 6px;
+  padding: 0 2px 0 7px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--shell-ink) 6%, transparent);
+  color: var(--shell-muted);
+  font-size: 11.5px;
+  font-weight: var(--weight-normal);
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: nowrap;
+}
+.kettu-filter-chip__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kettu-filter-chip__clear {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  color: var(--shell-faint);
+}
+.kettu-filter-chip__clear:hover {
+  background: color-mix(in srgb, var(--shell-ink) 8%, transparent);
+  color: var(--shell-ink);
+}
+.kettu-projects-label > .kettu-filter-chip {
+  margin-right: auto;
+}
+.kettu-ab-view__head > .kettu-filter-chip {
+  margin-right: auto;
+}
+.kettu-ab-view__head:has(> .kettu-filter-chip) > .kettu-ab-view__toggle {
+  flex: 0 1 auto;
+}
+
+/* R1 on the classic Projects label: name (and chip) at rest; More and Open project… on hover. */
+.kettu-projects-label .kettu-heading-tool {
+  flex: none;
+  margin: -4px 0;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity var(--duration-fast) ease,
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kettu-projects-label:is(:hover, :has(:focus-visible), [data-menu]) .kettu-heading-tool {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: none), (pointer: coarse), (max-width: 719px) {
+  .kettu-projects-label .kettu-heading-tool {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+.ui-as-app[data-collapsed] .kettu-heading-tool,
+.ui-as-app[data-collapsed] .kettu-filter-chip {
+  display: none;
+}
+
+/* A folded computer heading keeps its Bot avatars under the pointer, so they can be opened and
+   hovered: on hover only its state and route give way to More and New, which sit after them. */
+@media (hover: hover) and (pointer: fine) and (width > 719px) {
+  .kettu-host-row[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu])
+    .kettu-row-end:has(> .kettu-bot-fold) {
+    opacity: 1;
+    pointer-events: auto;
+    margin-right: 52px;
+  }
+  .kettu-host-row[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu])
+    .kettu-row-end:has(> .kettu-bot-fold)
+    > :not(.kettu-bot-fold) {
+    display: none;
+  }
+}

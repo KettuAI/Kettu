@@ -1,5 +1,5 @@
 // First section on Marketplace search results: matching installed items rendered as compact
-// grouped rows with live switches (and Use / In use for themes).
+// grouped rows that open the item; switching and using happen on Installed and the item page.
 
 import { useMemo } from 'react'
 import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
@@ -60,16 +60,9 @@ export function SearchInstalledSection({
               </div>
               <div className="mk4-r__s">{item.status}</div>
             </div>
-            <div
-              className="mk4-r__end"
-              onClick={(event) => event.stopPropagation()}
-              onKeyDown={(event) => event.stopPropagation()}
-            >
-              {item.end}
-              <span className="mk4-r__chev" aria-hidden="true">
-                <Icon icon={ArrowRight01Icon} size={16} />
-              </span>
-            </div>
+            <span className="mk4-r__chev" aria-hidden="true">
+              <Icon icon={ArrowRight01Icon} size={16} />
+            </span>
           </div>
         ))}
       </div>

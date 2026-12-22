@@ -1,5 +1,8 @@
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
+import { EditorView } from '@codemirror/view'
+import { BubbleChatIcon } from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
 import {
   DragDropProvider,
   DragOverlay,
@@ -9,6 +12,7 @@ import {
   type DragStartEvent,
 } from '@dnd-kit/react'
 import { computeLiftedRowTop, SIDEBAR_SORT_SETTLE_DURATION_MS } from '@shared/sidebar-reorder-shift'
+import '@renderer/features/board/drag-overlay.css'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { notifyOverlayGeometryChange } from '@renderer/features/browser/overlay-cover'
 import { SUBAGENT_ICON } from '@renderer/features/session/subagent/icon'
@@ -17,12 +21,14 @@ import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { dropViewAt } from '@renderer/stores/view'
 import {
+  clearSessionComposerSettling,
   splitSize,
   dragEnded,
   dragMoved,
   dragStarted,
   useSessionDragStore,
   viewOf,
+  type SessionComposerSettling,
   type SessionDragData,
 } from './session-drag-model'
 import {
@@ -86,6 +92,7 @@ export function SplitDragProvider({ children }: { children: React.ReactNode }) {
         <SessionChip />
       </DragOverlay>
       <SidebarLiftedRow />
+      <SessionComposerDragOverlay />
     </DragDropProvider>
   )
 }
@@ -267,8 +274,256 @@ function SidebarLiftedRow() {
   )
 }
 
+const SESSION_SETTLE_DURATION_MS = 230
+
+function findComposerElementForSettling(draft: string, paneId: string | null): HTMLElement | null {
+  if (paneId) {
+    const inPane = document.querySelector<HTMLElement>(
+      `[data-split-pane="${CSS.escape(paneId)}"] [data-composer]`,
+    )
+    if (inPane) return inPane
+  }
+  return (
+    document.querySelector<HTMLElement>(`[data-composer-session="${CSS.escape(draft)}"]`) ??
+    document.querySelector<HTMLElement>('[data-composer]')
+  )
+}
+
+function findInsertedSessionChip(
+  composer: HTMLElement | null,
+  beforeChips: Set<Element>,
+): HTMLElement | null {
+  if (!composer) return null
+  const chips = Array.from(composer.querySelectorAll<HTMLElement>('[data-chip]'))
+  const added = chips.find((chip) => !beforeChips.has(chip))
+  if (!added) return null
+  const rect = added.getBoundingClientRect()
+  return rect.width > 0 && rect.height > 0 ? added : null
+}
+
+function resolveSessionLandingPoint(
+  composer: HTMLElement | null,
+  fallbackX: number,
+  fallbackY: number,
+): { x: number; y: number; height: number } {
+  if (!composer) return { x: fallbackX, y: fallbackY, height: 24 }
+  const editorDom = composer.querySelector<HTMLElement>('.cm-editor')
+  const view = editorDom ? EditorView.findFromDOM(editorDom) : null
+  if (view) {
+    const head = Math.max(0, view.state.selection.main.head - 2)
+    const coords = view.coordsAtPos(head) ?? view.coordsAtPos(view.state.selection.main.head)
+    if (coords && (coords.bottom > coords.top || coords.left > 0)) {
+      const h = Math.max(18, coords.bottom - coords.top)
+      return { x: coords.left, y: coords.top + h / 2, height: h }
+    }
+  }
+  const content = composer.querySelector<HTMLElement>('.cm-content') ?? composer
+  const rect = content.getBoundingClientRect()
+  if (rect.width > 0 && rect.height > 0) {
+    return {
+      x: rect.left + Math.min(72, rect.width / 2),
+      y: rect.top + Math.min(20, rect.height / 2),
+      height: 24,
+    }
+  }
+  return { x: fallbackX, y: fallbackY, height: 24 }
+}
+
+/**
+ * Post-drop settle glide matching `FileDragOverlay`: glides the dragged session pill straight
+ * into the newly inserted composer session chip and cross-fades cleanly into place.
+ */
+function SettlingSessionChipGhost({
+  settling,
+  onDone,
+}: {
+  settling: SessionComposerSettling
+  onDone: (id: number) => void
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+
+    const halfW = (el.offsetWidth || 140) / 2
+    const halfH = (el.offsetHeight || 28) / 2
+    const pillH = el.offsetHeight || 28
+
+    el.style.opacity = '1'
+    el.style.transform = `translate3d(${(settling.fromX - halfW).toFixed(2)}px, ${(settling.fromY - halfH).toFixed(2)}px, 0) rotate(-2deg) scale(0.95)`
+
+    let softTarget: HTMLElement | null = null
+    let raf = 0
+
+    const restoreSoftTarget = () => {
+      if (softTarget) {
+        softTarget.style.opacity = ''
+        softTarget.style.transition = ''
+        softTarget = null
+      }
+    }
+
+    const composer = findComposerElementForSettling(settling.draft, settling.paneId)
+    const initial = resolveSessionLandingPoint(composer, settling.fromX, settling.fromY)
+    let targetX = initial.x
+    let targetY = initial.y
+    let targetScale = Math.max(0.66, Math.min(0.88, initial.height / pillH || 0.78))
+    let chipLocked = false
+
+    const lockChipIfMounted = () => {
+      if (chipLocked) return
+      const liveComposer = findComposerElementForSettling(settling.draft, settling.paneId)
+      const inserted = findInsertedSessionChip(liveComposer, settling.beforeChips)
+      if (!inserted) return
+      chipLocked = true
+      const rect = inserted.getBoundingClientRect()
+      targetX = rect.left + rect.width / 2
+      targetY = rect.top + rect.height / 2
+      targetScale = Math.max(0.66, Math.min(0.88, rect.height / pillH || 0.78))
+      softTarget = inserted
+      softTarget.style.opacity = '0.18'
+      softTarget.style.transition = `opacity ${SESSION_SETTLE_DURATION_MS}ms ease`
+      requestAnimationFrame(() => {
+        if (softTarget) softTarget.style.opacity = '1'
+      })
+    }
+
+    lockChipIfMounted()
+    const startTime = performance.now()
+    const step = (now: number) => {
+      if (!chipLocked) lockChipIfMounted()
+      const rawT = Math.min(1, (now - startTime) / SESSION_SETTLE_DURATION_MS)
+      const eased = 1 - Math.pow(1 - rawT, 3.5)
+
+      const x = settling.fromX + (targetX - settling.fromX) * eased
+      const y = settling.fromY + (targetY - settling.fromY) * eased
+      const angle = -2 * (1 - eased)
+      const scale = 0.95 + (targetScale - 0.95) * eased
+      const fade = Math.pow(Math.max(0, 1 - rawT), 1.35)
+
+      el.style.opacity = fade.toFixed(3)
+      el.style.transform = `translate3d(${(x - halfW).toFixed(2)}px, ${(y - halfH).toFixed(2)}px, 0) rotate(${angle.toFixed(2)}deg) scale(${scale.toFixed(3)})`
+
+      if (rawT < 1) {
+        raf = requestAnimationFrame(step)
+      } else {
+        restoreSoftTarget()
+        onDone(settling.id)
+      }
+    }
+
+    raf = requestAnimationFrame(step)
+    return () => {
+      cancelAnimationFrame(raf)
+      restoreSoftTarget()
+    }
+  }, [settling, onDone])
+
+  return (
+    <div
+      ref={ref}
+      data-overlay-layer=""
+      className="fixed top-0 left-0 z-90 inline-flex h-7 max-w-60 items-center gap-1.5 rounded-[7px] bg-raised px-2 text-ui font-medium text-primary shadow-menu pointer-events-none"
+      aria-hidden
+    >
+      <Glyph icon={BubbleChatIcon} className="size-3.25 shrink-0 text-control-on" />
+      <span className="min-w-0 truncate">{settling.title}</span>
+      {settling.count > 1 && (
+        <span className="shrink-0 text-caption text-tertiary">+{settling.count - 1}</span>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Global portal overlay for sidebar session drags into composers: draws dashed rings on every
+ * eligible composer as soon as drag starts (solid focus ring + tint on hover), a cursor reason
+ * tooltip when hovering over an ineligible composer, and the post-drop settle glide animation.
+ */
+function SessionComposerDragOverlay() {
+  const { t } = useTranslation('files')
+  const dragging = useSessionDragStore((s) => s.dragging)
+  const eligibleComposers = useSessionDragStore((s) => s.eligibleComposers)
+  const composerDrop = useSessionDragStore((s) => s.composerDrop)
+  const composerBlocked = useSessionDragStore((s) => s.composerBlocked)
+  const dragSessionIds = useSessionDragStore((s) => s.dragSessionIds)
+  const dragTitle = useSessionDragStore((s) => s.dragTitle)
+  const settling = useSessionDragStore((s) => s.composerSettling)
+
+  const hasRings = Boolean(dragging && !dragging.paneId && eligibleComposers.length > 0)
+  const visible = hasRings || Boolean(composerBlocked) || Boolean(settling)
+
+  useLayoutEffect(() => {
+    if (!visible) return
+    notifyOverlayGeometryChange()
+    return () => notifyOverlayGeometryChange()
+  }, [visible])
+
+  if (typeof document === 'undefined' || !visible) return null
+
+  const badgeText =
+    dragSessionIds.length > 1
+      ? t('drag.overlayMany', { count: dragSessionIds.length })
+      : t('drag.overlaySingle', { name: dragTitle })
+
+  return createPortal(
+    <>
+      {hasRings &&
+        eligibleComposers.map((ring) => {
+          const isOver =
+            composerDrop !== null &&
+            composerDrop.draft === ring.draft &&
+            composerDrop.paneId === ring.paneId
+          return (
+            <div
+              key={`${ring.paneId ?? 'main'}:${ring.draft}`}
+              data-overlay-layer=""
+              data-session-composer-ring=""
+              className="kb-mobile-composer-ring kb-desktop-composer-ring"
+              data-over={isOver || undefined}
+              style={{
+                left: ring.rect.left,
+                top: ring.rect.top,
+                width: ring.rect.right - ring.rect.left,
+                height: ring.rect.bottom - ring.rect.top,
+              }}
+            >
+              <span className="kb-mobile-composer-ring__badge">{badgeText}</span>
+            </div>
+          )
+        })}
+      {composerBlocked && (
+        <div
+          data-overlay-layer=""
+          data-session-composer-blocked=""
+          role="tooltip"
+          style={{
+            left: Math.min(composerBlocked.x + 14, window.innerWidth - 260),
+            top: Math.min(composerBlocked.y + 16, window.innerHeight - 40),
+          }}
+          className="pointer-events-none fixed z-95 max-w-64 rounded-lg bg-toast px-2.5 py-1 text-caption font-medium text-toast-foreground shadow-toast"
+        >
+          {composerBlocked.reason}
+        </div>
+      )}
+      {settling && (
+        <SettlingSessionChipGhost
+          key={settling.id}
+          settling={settling}
+          onDone={clearSessionComposerSettling}
+        />
+      )}
+    </>,
+    document.body,
+  )
+}
+
 function SessionChip() {
   const sessionId = useSessionDragStore((s) => (s.overSidebar ? undefined : s.dragging?.sessionId))
+  const overComposer = useSessionDragStore((s) => s.composerDrop !== null)
+  const blocked = useSessionDragStore((s) => s.composerBlocked !== null)
+  const count = useSessionDragStore((s) => s.dragSessionIds.length)
   const summary = useSessionsStore((s) => (sessionId ? s.byId[sessionId] : undefined))
   const visible = Boolean(summary)
   useLayoutEffect(() => {
@@ -276,7 +531,19 @@ function SessionChip() {
     notifyOverlayGeometryChange()
     return () => notifyOverlayGeometryChange()
   }, [visible])
-  if (!summary) return null
+  if (!summary || blocked) return null
+  if (overComposer) {
+    return (
+      <div
+        data-overlay-layer=""
+        className="flex h-7 max-w-60 -rotate-2 items-center gap-1.5 rounded-[7px] bg-raised px-2 text-ui font-medium text-primary shadow-menu"
+      >
+        <Glyph icon={BubbleChatIcon} className="size-3.25 shrink-0 text-control-on" />
+        <span className="min-w-0 truncate">{sessionTitle(summary)}</span>
+        {count > 1 && <span className="shrink-0 text-caption text-tertiary">+{count - 1}</span>}
+      </div>
+    )
+  }
   return (
     <div
       data-overlay-layer=""
@@ -288,6 +555,7 @@ function SessionChip() {
         <AgentMark agent={summary.agentId} size={14} hostId={hostOfSession(summary)} />
       )}
       <span className="min-w-0 truncate">{sessionTitle(summary)}</span>
+      {count > 1 && <span className="shrink-0 text-caption text-tertiary">+{count - 1}</span>}
     </div>
   )
 }

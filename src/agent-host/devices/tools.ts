@@ -311,8 +311,8 @@ export interface DeviceToolDeps {
   allowAlways(deviceId: string): void
   /** Full access (or relaxed surface access) uses a simulator/emulator without asking. */
   fullAccess?(sessionId: string): boolean
-  /** True only when the session is explicitly in Full access mode (also allows physical devices). */
-  isFullAccess?(sessionId: string): boolean
+  /** Whether Kettu's shared gate lets the session use a physical device without asking (Full access and Auto). */
+  physicalDirect?(sessionId: string): boolean
   /** Full access let the agent use a device without asking: the thread says so. */
   used?(sessionId: string, name: string): void
   /** The user referenced the device in a message to the session, which allows it. */
@@ -700,7 +700,7 @@ export class DeviceTools {
       return this.allow(sessionId, deviceId)
     }
     if (
-      this.deps.isFullAccess?.(sessionId) ||
+      this.deps.physicalDirect?.(sessionId) ||
       (device.kind !== 'physical' && this.deps.fullAccess?.(sessionId))
     ) {
       this.deps.used?.(sessionId, device.name)

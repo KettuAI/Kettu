@@ -122,6 +122,7 @@ export function ThemeDiscoverCard({
   return (
     <>
       <article
+        data-kettu-slot="marketplace-card"
         className={rich ? 'mx-card mx-theme-card' : 'mx-card'}
         tabIndex={0}
         role="link"
@@ -225,10 +226,10 @@ export function ThemeDiscoverCard({
                 variant="secondary"
                 disabled={action.cloudOff}
                 loading={action.busy === 'install'}
-                aria-label={t('row.action', { action: t('row.install'), name })}
-                onClick={() => void action.install({ use: scope.hostId === null })}
+                aria-label={t('row.action', { action: t('get.verb.use'), name })}
+                onClick={() => void action.install()}
               >
-                {t('row.install')}
+                {t('get.verb.use')}
               </Button>
             )}
           </div>
@@ -278,9 +279,9 @@ export function ThemeRowAction({ item, name }: { item: CommunityItem; name: stri
           variant="secondary"
           disabled={action.cloudOff}
           loading={action.busy === 'install'}
-          onClick={() => void action.install({ use: false })}
+          onClick={() => void action.install()}
         >
-          {t('row.install')}
+          {t('get.verb.use')}
         </Button>
       )}
       {action.conflictDialog}

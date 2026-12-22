@@ -33,6 +33,8 @@ import {
   type BotGrantLevel,
   type BotSessionRef,
 } from '@shared/bots'
+import { isSessionImportTier, type SessionImportInfo } from '@shared/session-import'
+import { isHarnessId } from '@shared/agents'
 import type { RemoteStarterRef } from '@shared/host-dispatch'
 import {
   isTaskPermissionPolicy,
@@ -577,6 +579,11 @@ export interface WorktreeRecord {
   repositories?: WorktreeRepositoryRecord[]
   removed?: 'worktree' | 'branch'
   pending?: true // its preparation has not finished, so a restart shows it as failed
+  /**
+   * True when this worktree was imported from an external CLI session rather than created by Kettu.
+   * External worktrees are strictly read-only to Kettu's lifecycle and must never be auto-cleaned.
+   */
+  externalWorktree?: true
 }
 
 export interface ProjectsFile {
@@ -676,7 +683,6 @@ export interface SessionRecord {
   pinnedAt?: number // when the user pinned it, which orders pinned sessions
   pinScope?: SessionPinScope // 'project' keeps it at top of its project; omitted means global Pinned group
   archivedAt?: number // when the user archived it; off the sidebar while set
-  settledAt?: number // when the user settled it; folded under its project while set
   /** Archived alone: the sub-sessions it left in the list, which restoring it puts back under it. */
   leftSubSessions?: string[]
   startedBy?: string // the session whose agent started it through start_session, or `plugin:<id>`
@@ -763,6 +769,10 @@ export interface SessionRecord {
   branchLeafId?: string | null
   /** Brought into Kettu via `sessions.import`, so its history comes from the agent on first open. */
   imported?: true
+  /** Explicit marker persisted on imported external worktree sessions; never auto-cleaned. */
+  externalWorktree?: true
+  /** Session Import 2.0 metadata (tier, original tool history flag, source harness/id). */
+  importInfo?: SessionImportInfo
   /** Entry ids of non-blocking decision cards still waiting for an answer while not live. */
   waitingDecisions?: string[]
   /** True once the session has recorded at least one conversation message or dispatch card. */
@@ -1920,6 +1930,7 @@ function worktreeRepositoriesOf(value: unknown): WorktreeRepositoryRecord[] | nu
 
 function worktreeOf(value: unknown): { worktree?: WorktreeRecord } {
   if (value === undefined) return {}
+  const isExternal = isRecord(value) && value.externalWorktree === true
   if (
     !isRecord(value) ||
     !isString(value.path) ||
@@ -1928,7 +1939,8 @@ function worktreeOf(value: unknown): { worktree?: WorktreeRecord } {
     value.branch === '' ||
     !isString(value.base) ||
     !isString(value.baseOid) ||
-    !OBJECT_ID.test(value.baseOid) ||
+    (!isExternal && !OBJECT_ID.test(value.baseOid)) ||
+    (isExternal && value.baseOid !== '' && !OBJECT_ID.test(value.baseOid)) ||
     (value.cwd !== undefined && (!isString(value.cwd) || value.cwd === '')) ||
     (value.removed !== undefined && value.removed !== 'worktree' && value.removed !== 'branch')
   ) {
@@ -1952,6 +1964,25 @@ function worktreeOf(value: unknown): { worktree?: WorktreeRecord } {
       ...(repositories ? { repositories } : {}),
       ...(value.removed === undefined ? {} : { removed: value.removed }),
       ...(value.pending === true ? { pending: true as const } : {}),
+      ...(isExternal ? { externalWorktree: true as const } : {}),
+    },
+  }
+}
+
+function importInfoOf(value: unknown): { importInfo?: SessionImportInfo } {
+  if (!isRecord(value) || !isSessionImportTier(value.tier)) return {}
+  return {
+    importInfo: {
+      tier: value.tier,
+      ...(isHarnessId(value.sourceHarness) ? { sourceHarness: value.sourceHarness } : {}),
+      ...(isString(value.sourceSessionId) && value.sourceSessionId !== ''
+        ? { sourceSessionId: value.sourceSessionId }
+        : {}),
+      ...(isString(value.sourceConfigDir) && value.sourceConfigDir !== ''
+        ? { sourceConfigDir: value.sourceConfigDir }
+        : {}),
+      ...(value.historyInOriginalTool === true ? { historyInOriginalTool: true as const } : {}),
+      ...(value.externalWorktree === true ? { externalWorktree: true as const } : {}),
     },
   }
 }
@@ -2086,7 +2117,6 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
         ? { pinScope: 'project' as const }
         : {}),
       ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
-      ...(isTime(item.settledAt) && !isTime(item.archivedAt) ? { settledAt: item.settledAt } : {}),
       ...leftSubSessionsOf(item.leftSubSessions),
       ...(isString(item.startedBy) ? { startedBy: item.startedBy } : {}),
       ...(parseRemoteStarter(item.remoteStartedBy)
@@ -2133,6 +2163,8 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
         ? { branchLeafId: item.branchLeafId }
         : {}),
       ...(item.imported === true ? { imported: true as const } : {}),
+      ...(item.externalWorktree === true ? { externalWorktree: true as const } : {}),
+      ...importInfoOf(item.importInfo),
       ...waitingDecisionsOf(item.waitingDecisions),
       ...(item.hasMessages === true ? { hasMessages: true as const } : {}),
       ...interruptedOf(item.interrupted),

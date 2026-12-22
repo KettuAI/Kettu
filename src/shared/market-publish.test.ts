@@ -15,12 +15,10 @@ const fits = 'x'.repeat(LISTING_LINE_CHARS)
 const over = 'x'.repeat(LISTING_LINE_CHARS + 1)
 
 describe('lineLength', () => {
-  it('counts characters, not UTF-16 units', () => {
+  it('counts display width, a CJK character or emoji as two, not UTF-16 units', () => {
     expect(lineLength('abc')).toBe(3)
-    expect(lineLength('写提交说明')).toBe(5)
-    // One emoji is two UTF-16 units but one character to the person typing it.
-    expect(lineLength('a\u{1F600}b')).toBe(3)
-    expect('a\u{1F600}b'.length).toBe(4)
+    expect(lineLength('写提交说明')).toBe(10)
+    expect(lineLength('a\u{1F600}b')).toBe(4)
   })
 
   it('counts nothing for an empty text', () => {
@@ -34,11 +32,12 @@ describe('lineProblem', () => {
     expect(lineProblem(over)).toBe('long')
   })
 
-  it('counts a line of emoji by characters', () => {
-    const emoji = '\u{1F600}'.repeat(LISTING_LINE_CHARS)
-    expect(emoji.length).toBe(LISTING_LINE_CHARS * 2)
+  it('counts a line of CJK or emoji by width, 30 of them to a line', () => {
+    const emoji = '\u{1F600}'.repeat(LISTING_LINE_CHARS / 2)
     expect(lineProblem(emoji)).toBeNull()
     expect(lineProblem(`${emoji}\u{1F600}`)).toBe('long')
+    expect(lineProblem('写'.repeat(30))).toBeNull()
+    expect(lineProblem('写'.repeat(31))).toBe('long')
   })
 
   it('ignores the spaces around a line', () => {

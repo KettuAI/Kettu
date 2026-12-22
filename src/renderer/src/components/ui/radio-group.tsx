@@ -21,6 +21,7 @@ function RadioGroupItem({ className, ...props }: RadioPrimitive.Root.Props) {
   return (
     <RadioPrimitive.Root
       data-slot="radio-group-item"
+      data-kettu-slot="radio"
       className={cn(
         DOT,
         'peer flex aspect-square outline-none after:absolute after:-inset-x-3 after:-inset-y-2 focus-ring disabled:cursor-not-allowed disabled:opacity-40 aria-invalid:shadow-[inset_0_0_0_1.5px_var(--danger)] data-checked:bg-control-on data-checked:shadow-none',
@@ -39,6 +40,8 @@ function RadioGroupTile({ className, children, ...props }: RadioPrimitive.Root.P
   return (
     <RadioPrimitive.Root
       data-slot="radio-group-tile"
+      data-kettu-slot="radio"
+      data-variant="tile"
       render={<div />}
       className={cn(
         'group/radio-group-tile flex min-w-0 items-start gap-2.25 rounded-tile bg-card px-2.75 py-2.5 text-left text-control shadow-[inset_0_0_0_var(--hairline)_var(--border-default)] transition-[background-color,box-shadow] duration-(--duration-fast) outline-none select-none focus-ring not-data-checked:not-data-disabled:hover:shadow-[inset_0_0_0_var(--hairline)_var(--border-strong)] data-checked:bg-control-on-tint data-checked:shadow-[inset_0_0_0_1.5px_var(--control-on)] data-disabled:cursor-not-allowed data-disabled:opacity-40',

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { Setting07Icon } from '@hugeicons/core-free-icons'
+import { SlidersHorizontalIcon } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import type { DiagnosticsStatus, HostInfo } from '@shared/remote/host-admin'
@@ -56,7 +56,7 @@ export function buildAdvancedSection({
     id: 'advanced',
     title: t('sections.advanced'),
     description: t('pages.advanced', onHost),
-    icon: Setting07Icon,
+    icon: SlidersHorizontalIcon,
     rows: [
       {
         id: 'proxy',

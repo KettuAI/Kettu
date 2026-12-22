@@ -503,6 +503,16 @@ export const COMMIT_MESSAGE_ERROR_KEYS: HiddenLightErrorKeys = {
   pinnedUnavailableReason: 'git.commitMessagePinnedUnavailableReason',
 }
 
+/** Localized error keys for the publish page's listing text. */
+export const MARKET_LISTING_ERROR_KEYS: HiddenLightErrorKeys = {
+  noAgent: 'marketPublish.writeNoAgent',
+  singleNoHidden: 'marketPublish.writeSingleNoHidden',
+  noHiddenAgent: 'marketPublish.writeNoHiddenAgent',
+  pinnedNoHidden: 'marketPublish.writePinnedNoHidden',
+  pinnedUnavailable: 'marketPublish.writePinnedUnavailable',
+  pinnedUnavailableReason: 'marketPublish.writePinnedUnavailableReason',
+}
+
 /** Localized error keys for Git pull request drafting. */
 export const PULL_REQUEST_DRAFT_ERROR_KEYS: HiddenLightErrorKeys = {
   noAgent: 'git.draftNoAgent',

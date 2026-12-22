@@ -196,6 +196,7 @@ function ComboboxItem({ className, children, ...props }: ComboboxPrimitive.Item.
   return (
     <ComboboxPrimitive.Item
       data-slot="combobox-item"
+      data-kettu-slot="menu-item"
       className={cn(
         "relative flex min-h-row w-full cursor-default items-center gap-2.5 rounded-lg py-1 pr-8 pl-2 text-menu outline-hidden select-none data-highlighted:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.75",
         className,

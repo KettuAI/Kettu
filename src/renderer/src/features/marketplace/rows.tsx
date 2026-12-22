@@ -20,10 +20,12 @@ import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import { installServer } from './actions'
 import { ConnectButton } from './connect'
 import { useConnectFlow, useInstalling, useMatchedServer } from './hooks'
 import { CatalogInstallConfirmation } from './install'
 import { asksFirst, keptItemKey, oauthFlow } from './model'
+import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import type { TileSubject } from './tile-art'
 import { ItemTile } from './tiles'
@@ -254,8 +256,8 @@ export function AddControl({
 }
 
 /**
- * An MCP server's action: Connect for one that signs in, Set up for one that asks for values,
- * Install at once for one that asks for nothing.
+ * An MCP server's action: Connect for one that signs in; Install for the rest, at once with Undo
+ * for one that asks for nothing, through the install form for one that asks for values.
  * 接入 mcpFingerprint 同源识别（#4024）：手动添加或外部导入的同源服务器同样显示柔和绿勾并直达管理页。
  */
 export function AddButton({
@@ -268,6 +270,7 @@ export function AddButton({
   tab?: MarketplaceTab
 }) {
   const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
   const matched = useMatchedServer(server.id, server.spec)
   const busy = useInstalling(server.id)
   const flow = useConnectFlow(server.id)
@@ -280,7 +283,11 @@ export function AddButton({
     return <InstalledCheck name={server.title} onOpen={openTarget} />
   }
   if (oauthFlow(server.spec)) return <ConnectButton server={server} />
-  const label = asksFirst(server.spec) ? t('row.setUp') : t('row.install')
+  const label = t('get.verb.install')
+  const get = () => {
+    if (asksFirst(server.spec)) setOpen(true)
+    else void installServer(scope, server, 'all', {})
+  }
   return (
     <>
       <Button
@@ -288,7 +295,7 @@ export function AddButton({
         variant="secondary"
         loading={busy}
         aria-label={t('row.action', { action: label, name: server.title })}
-        onClick={() => setOpen(true)}
+        onClick={get}
       >
         {label}
       </Button>

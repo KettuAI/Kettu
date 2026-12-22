@@ -1,6 +1,6 @@
 // Which of an agent's plan-limit windows hold back one of its models, and how full one is.
 
-import type { PlanLimit } from './agent-host'
+import type { AgentAccount, PlanLimit } from './agent-host'
 import type { ConfigOption } from './thread'
 
 type ModelFamily = 'gemini' | 'claude' | 'gpt'
@@ -1652,4 +1652,20 @@ export function groupPlanCardModelPools<T extends { model: string | null; window
 
   if (!hasScopedFiveHour || groups.length < 2) return null
   return groups
+}
+
+/**
+ * Whether composer quota surfaces (tray pill and context popover) should render plan limits for
+ * `account`: native subscription accounts always opt in, external quota accounts opt in when they
+ * carry limits (excluding cloud proxies with no limits such as AWS Bedrock or Azure AI Foundry),
+ * API keys / gateways / unauthenticated accounts stay hidden, and unknown accounts show whatever
+ * limits the agent reports.
+ */
+export function showsPlanLimitsForAccount(
+  account: Pick<AgentAccount, 'kind'> | null,
+  limits: readonly PlanLimit[],
+): boolean {
+  if (!account) return limits.length > 0
+  if (account.kind === 'account') return true
+  return account.kind === 'external' && limits.length > 0
 }

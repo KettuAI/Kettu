@@ -6,7 +6,6 @@ import {
   FolderOpenIcon,
   QrCodeIcon,
   Shield01Icon,
-  Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
@@ -17,7 +16,6 @@ import {
   hostOriginalName,
   MAX_HOST_ADDRESSES,
   type HostPairingState,
-  type HostRelayRoute,
   type HostStatus,
   type SshAddress,
   type SshRoute,
@@ -52,15 +50,7 @@ import { RemoteDesktopHostRow } from '@renderer/features/remote-desktop/remote-d
 import { PairedHostKettuRow } from '@renderer/features/updates/remote-host-update'
 import { uploadHostFiles } from '@renderer/stores/transfers'
 import { DialogLedger } from '@renderer/components/ui/dialog-parts'
-import {
-  ControlError,
-  DangerButton,
-  IconAction,
-  Pill,
-  Segmented,
-  SetButton,
-  SetInput,
-} from './controls'
+import { ControlError, DangerButton, IconAction, Pill, SetButton, SetInput } from './controls'
 import { AddHostBody, AddHostDialog, type AddHostStep } from './host-add'
 import {
   ChangeSshAddress,
@@ -80,7 +70,6 @@ import { openHostSettings } from './host-sections'
 import {
   changeHost,
   hostChainItemLabel,
-  hostHasDualRelay,
   hostOriginalNameText,
   hostVersionText,
   mainRelayOrigin,
@@ -89,31 +78,16 @@ import {
   routeName,
   routeText,
 } from './host-text'
-import { relayLatencyTier } from './relay-latency'
 import {
   buildHostRelayChain,
   classifyHostActiveRoute,
-  hostRelayRouteFromSlot,
   hostRemoteDesktopPath,
-  parseHostRelayRouteUi,
-  relayHostLabel,
-  type HostRelayPreferenceMode,
 } from './relay-ui-model'
 import { HostLoadGroup } from './host-load'
 import { HostRoutePill, HostState, InlineHostName } from './hosts-section'
 import { PairDialog } from './remote-pairing'
 import { DeviceTile, HostIcon } from './remote-parts'
-import {
-  BlockLine,
-  GroupLabel,
-  GroupNote,
-  ItemPageHeader,
-  Notice,
-  RowFrame,
-  RowGroup,
-  RowShell,
-  RowText,
-} from './rows'
+import { GroupLabel, GroupNote, ItemPageHeader, Notice, RowFrame, RowGroup, RowText } from './rows'
 import {
   DIALOG_MONO_FIELD,
   SettingsDialogBody,
@@ -144,7 +118,7 @@ export function HostPage({ id }: { id: string }) {
       ) : (
         <>
           <ItemPageHeader
-            back={t('sections.remote')}
+            back={t('sections.hosts')}
             onBack={back}
             item={id}
             icon={null}
@@ -176,7 +150,6 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
   const mainRelayUrl = mainRelayOrigin(relayNodes)
   const sshHost = host.ssh ? (host as HostStatus & { ssh: SshRoute }) : null
   const wslHost = host.wsl ? (host as HostStatus & { wsl: WslRoute }) : null
-  const multiRelay = hostHasDualRelay(host, mainRelayUrl, relayNodes)
   const activeRoute = classifyHostActiveRoute(host, relayNodes, mainRelayUrl)
   const rdPath = hostRemoteDesktopPath(host, relayNodes, mainRelayUrl)
   const [browserOpen, setBrowserOpen] = useState(false)
@@ -184,7 +157,7 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
   return (
     <>
       <ItemPageHeader
-        back={t('sections.remote')}
+        back={t('sections.hosts')}
         onBack={back}
         item={host.id}
         icon={<DeviceTile large icon={<HostIcon platform={host.platform} />} />}
@@ -356,7 +329,6 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                     )}
                   </Pill>
                 </RowFrame>
-                {multiRelay && <HostRelayPreferenceRow host={host} />}
                 <RowFrame
                   text={
                     <RowText
@@ -396,9 +368,7 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
               ? t('hosts.page.sshNote', { name, target: host.ssh.target })
               : host.wsl
                 ? t('hosts.page.wsl.note', { distro: host.wsl.distro })
-                : multiRelay
-                  ? `${t('hosts.page.dualRelayNote')} ${t('hosts.page.addressesNote', { name })}`
-                  : t('hosts.page.addressesNote', { name })}
+                : t('hosts.page.addressesNote', { name })}
           </GroupNote>
         </section>
         <section aria-label={t('hosts.page.self', { name })} className="k-group">
@@ -613,158 +583,6 @@ function DeviceNameField({ host }: { host: HostStatus }) {
   )
 }
 
-/**
- * Per-host relay preference override shown whenever a non-SSH host advertises >= 2 relays:
- * Follow host policy / Auto (fastest) / Prefer a specific relay in the host's configured chain.
- */
-function HostRelayPreferenceRow({ host }: { host: HostStatus }) {
-  const { t } = useTranslation('settings')
-  const name = hostDisplayName(host)
-  const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
-  const mainRelayUrl = mainRelayOrigin(relayNodes)
-  const chain = buildHostRelayChain(host, relayNodes, mainRelayUrl)
-  const persisted: HostRelayRoute = host.relayRoute ?? 'follow'
-  const [optimistic, setOptimistic] = useState<HostRelayRoute | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [seenHost, setSeenHost] = useState(persisted)
-  if (seenHost !== persisted) {
-    setSeenHost(persisted)
-    setOptimistic(null)
-  }
-  const value = optimistic ?? persisted
-  const ui = parseHostRelayRouteUi(value, chain)
-
-  const choose = async (next: HostRelayRoute): Promise<void> => {
-    setError(null)
-    setOptimistic(next)
-    const failed = await changeHost(t, host, () => window.kettu.hosts.setRelayRoute(host.id, next))
-    if (failed) {
-      setOptimistic(null)
-      setError(failed)
-    }
-  }
-
-  const chooseMode = (nextMode: HostRelayPreferenceMode): void => {
-    if (nextMode === 'follow') {
-      void choose('follow')
-      return
-    }
-    if (nextMode === 'auto') {
-      void choose('auto')
-      return
-    }
-    const defaultSlot = ui.preferredSlot ?? chain[0]?.slot
-    if (defaultSlot) void choose(hostRelayRouteFromSlot(defaultSlot))
-  }
-
-  const preferredItem = chain.find((item) => item.slot === ui.preferredSlot) ?? null
-  const explain =
-    ui.mode === 'follow'
-      ? t('hosts.page.relayPreference.noteFollow', { name })
-      : ui.mode === 'auto'
-        ? t('hosts.page.relayPreference.noteAuto')
-        : preferredItem
-          ? t('hosts.page.relayPreference.notePrefer', {
-              name,
-              target: hostChainItemLabel(t, preferredItem),
-            })
-          : t('hosts.page.relayPreference.noteAuto')
-
-  return (
-    <RowShell id="relay-route">
-      <div className="k-block">
-        <BlockLine
-          text={
-            <RowText
-              name={t('hosts.page.relayPreference.name')}
-              description={t('hosts.page.relayPreference.descriptionMulti')}
-            />
-          }
-        >
-          <ControlError error={error} />
-          <Segmented<HostRelayPreferenceMode>
-            size="md"
-            label={t('hosts.page.relayPreference.name')}
-            value={ui.mode}
-            options={[
-              { value: 'follow', label: t('hosts.page.relayPreference.follow') },
-              { value: 'auto', label: t('hosts.page.relayPreference.auto') },
-              { value: 'prefer', label: t('hosts.page.relayPreference.prefer') },
-            ]}
-            onChange={chooseMode}
-          />
-        </BlockLine>
-        {ui.mode === 'prefer' && chain.length > 0 && (
-          <ul
-            className="k-inset k-list k-relay-nodes"
-            role="radiogroup"
-            aria-label={t('hosts.page.relayPreference.preferList')}
-          >
-            {chain.map((item) => {
-              const selected = ui.preferredSlot === item.slot
-              const tier = relayLatencyTier(item.rtt)
-              const ms = tier !== null && item.rtt !== null ? Math.round(item.rtt) || 0 : null
-              const label = hostChainItemLabel(t, item)
-              const sub =
-                item.kind === 'own' && item.origin
-                  ? item.pinned
-                    ? `${relayHostLabel(item.origin)} · ${t('remote.relay.own.state.pinned')}`
-                    : relayHostLabel(item.origin)
-                  : item.kind === 'official'
-                    ? t('remote.relay.combo.supportsRd')
-                    : t('hosts.page.rdPath.communitySkippedShort')
-              return (
-                <li key={item.slot} className="k-relay-node-item">
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    className="k-list__row k-relay-node"
-                    data-selected={selected || undefined}
-                    onClick={() => void choose(hostRelayRouteFromSlot(item.slot))}
-                  >
-                    <span className="k-relay-node__check k-relay-node__check--radio" aria-hidden>
-                      {selected && <Icon icon={Tick02Icon} size={11} />}
-                    </span>
-                    <span className="k-relay-node__text">
-                      <span className="k-list__name k-relay-node__title">
-                        <span>{label}</span>
-                        {item.kind === 'official' && (
-                          <Pill className="ks-badge-pro">{t('remote.relay.combo.proBadge')}</Pill>
-                        )}
-                        {item.kind === 'community' && (
-                          <Pill>{t('remote.relay.combo.freeBadge')}</Pill>
-                        )}
-                        {item.kind === 'own' && (
-                          <Pill>{t('remote.relay.combo.selfHostedBadge')}</Pill>
-                        )}
-                      </span>
-                      <span className="k-relay-node__sub">{sub}</span>
-                    </span>
-                    {ms !== null && tier !== null ? (
-                      <Pill tone={item.active ? 'success' : undefined}>
-                        <span className="k-num k-relay-node__latency" data-latency-tier={tier}>
-                          {t('remote.relay.rtt', { ms })}
-                        </span>
-                      </Pill>
-                    ) : item.active ? (
-                      <Pill tone="success">{t('hosts.relayNodes.state.inUse')}</Pill>
-                    ) : null}
-                  </button>
-                </li>
-              )
-            })}
-          </ul>
-        )}
-        <div className="k-inset k-inset--callout k-inset--info">
-          <Icon icon={Shield01Icon} size={15} />
-          <span>{explain}</span>
-        </div>
-      </div>
-    </RowShell>
-  )
-}
-
 /** Synced host relay chain summary pills in host priority order; never leaks cloud relay hostnames. */
 function ConfiguredRelayPills({ host }: { host: HostStatus }) {
   const { t } = useTranslation('settings')
@@ -821,7 +639,7 @@ function UpdateHostRelay({ host }: { host: HostStatus }) {
       <SetButton ref={trigger} onClick={() => onOpenChange(true)}>
         {t('hosts.page.updateRelay.button')}
       </SetButton>
-      <Dialog open={open} onOpenChange={onOpenChange}>
+      <Dialog protected surface="sign-in" open={open} onOpenChange={onOpenChange}>
         <SettingsDialogContent finalFocus={trigger}>
           <UpdateHostRelayFlow key={round} host={host} open={open} onDone={() => setOpen(false)} />
         </SettingsDialogContent>
@@ -1136,7 +954,7 @@ function RemoveHost({ host }: { host: HostStatus }) {
       <DangerButton busy={busy} onClick={() => setOpen(true)}>
         {t('hosts.page.remove.button')}
       </DangerButton>
-      <AlertDialog open={open} onOpenChange={setOpen}>
+      <AlertDialog protected surface="confirm" open={open} onOpenChange={setOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('hosts.page.remove.title', { name })}</AlertDialogTitle>

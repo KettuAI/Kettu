@@ -4,7 +4,7 @@ import {
   emptyBrowserExtensionDownloadState,
   type BrowserExtensionUpdateStatus,
 } from '@shared/browser-extension-updates'
-import { FLEET_UPDATE_ROW } from '@shared/fleet-harness-updates'
+import { FLEET_UPDATE_ROW, fleetHarnessRowId } from '@shared/fleet-harness-updates'
 import type { AgentId, HarnessId } from '@shared/thread'
 import type { UpdateStatus } from '@shared/updates'
 import {
@@ -249,7 +249,7 @@ describe('resolveOpenUpdatesPlan (#6761)', () => {
       })
     })
 
-    it('routes single-computer dismissed multi-harness updates to Settings > Harnesses list', () => {
+    it('routes single-computer dismissed multi-harness updates to Settings > Updates', () => {
       const plan = resolveOpenUpdatesPlan(
         makePlanInput({
           hasMountedListCard: false,
@@ -262,15 +262,15 @@ describe('resolveOpenUpdatesPlan (#6761)', () => {
       )
       expect(plan).toEqual({
         kind: 'open-settings',
-        section: 'harnesses',
+        section: 'updates',
         item: null,
-        row: null,
+        row: FLEET_UPDATE_ROW,
         hostId: null,
         closeModals: false,
       })
     })
 
-    it('routes single-computer skipped harness updates to Settings > Harnesses when no app update exists', () => {
+    it('routes single-computer skipped harness updates to Settings > Updates when no app update exists', () => {
       const plan = resolveOpenUpdatesPlan(
         makePlanInput({
           hasMountedListCard: false,
@@ -283,9 +283,9 @@ describe('resolveOpenUpdatesPlan (#6761)', () => {
       )
       expect(plan).toEqual({
         kind: 'open-settings',
-        section: 'harnesses',
+        section: 'updates',
         item: null,
-        row: null,
+        row: FLEET_UPDATE_ROW,
         hostId: null,
         closeModals: false,
       })
@@ -332,7 +332,7 @@ describe('resolveOpenUpdatesPlan (#6761)', () => {
   })
 
   describe('Scenario 3: single update item card (HarnessCard / AppCard / BrowserExtensionCard)', () => {
-    it('routes a single local harness update directly to that harness page in Settings > Harnesses', () => {
+    it('routes a single local harness update directly to that harness row in Settings > Updates', () => {
       const plan = resolveOpenUpdatesPlan(
         makePlanInput({
           hasMountedListCard: false,
@@ -345,9 +345,9 @@ describe('resolveOpenUpdatesPlan (#6761)', () => {
       )
       expect(plan).toEqual({
         kind: 'open-settings',
-        section: 'harnesses',
-        item: 'codex',
-        row: null,
+        section: 'updates',
+        item: null,
+        row: fleetHarnessRowId(null, 'codex'),
         hostId: null,
         closeModals: false,
       })
@@ -368,9 +368,9 @@ describe('resolveOpenUpdatesPlan (#6761)', () => {
       )
       expect(plan).toEqual({
         kind: 'open-settings',
-        section: 'harnesses',
-        item: 'codex',
-        row: null,
+        section: 'updates',
+        item: null,
+        row: fleetHarnessRowId(null, 'codex'),
         hostId: null,
         closeModals: false,
       })

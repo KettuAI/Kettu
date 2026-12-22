@@ -1,10 +1,8 @@
-// The card a Bot sends when it needs an SSH server it has no grant for, or to run commands on one
-// it may only read: Deny, Just this once, or Add to grants at the level asked or read-only.
+// The card a Bot sends when it needs an SSH server it has no grant for: Deny, Just this once, or
+// Add to grants. A granted server is a full grant, so there is no level to pick.
 
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef } from 'react'
 import {
-  ArrowDown01Icon,
-  ArrowRight01Icon,
   Cancel01Icon,
   CancelCircleIcon,
   ServerStack01Icon,
@@ -14,9 +12,8 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
-import type { BotSshGrantLevel } from '@shared/bots'
 import type { BotSshAccessDecision, BotSshAccessEntry as Entry } from '@shared/thread'
-import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
+import { Icon } from '@renderer/components/affect/app-shell'
 import { PermissionRequest } from '@renderer/components/affect/permission-request'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { containsActiveElement } from '@renderer/lib/protected-surface'
@@ -59,9 +56,6 @@ function BotSshAccessCard({
   const { answering, error, away, send } = useAnswering(sessionId)
   const bot = useBotsStore((s) => s.byId[entry.botId])
   const card = useRef<HTMLDivElement>(null)
-  // The user may allow read-only instead of exec, never more than asked.
-  const levels: BotSshGrantLevel[] = entry.level === 'exec' ? ['read', 'exec'] : ['read']
-  const [level, setLevel] = useState<BotSshGrantLevel>(entry.level)
 
   useEffect(() => {
     revealWaiting(card.current)
@@ -77,19 +71,13 @@ function BotSshAccessCard({
         sessionId,
         entryId: entry.id,
         decision,
-        ...(decision === 'decline' ? {} : { level }),
+        ...(decision === 'decline' ? {} : { level: 'exec' as const }),
       }),
     )
     if (sent && focused) emitAppEvent({ kind: 'focus-composer' })
   }
 
-  const levelWord = t(`bots:grants.sshLevels.${level}`)
-  const now =
-    entry.current === 'none'
-      ? t('bots:sshAccess.nowNone')
-      : t('bots:sshAccess.now', { level: t(`bots:grants.sshLevels.${entry.current}`) })
-  const action =
-    entry.level === 'exec' ? t('bots:sshAccess.wantsExec') : t('bots:sshAccess.wantsRead')
+  const action = t('bots:sshAccess.wantsServer')
 
   return (
     <div ref={card} data-entry-id={entry.id} className={cn('min-w-0', className)}>
@@ -154,38 +142,8 @@ function BotSshAccessCard({
               {entry.production && (
                 <span className="ks-bot-access__prod">{t('bots:grants.production')}</span>
               )}
-              <span>{now}</span>
-              <Icon icon={ArrowRight01Icon} size={12} />
-              {levels.length > 1 ? (
-                <Dropdown
-                  align="start"
-                  items={levels.map((option) => ({
-                    label: t(`bots:grants.sshLevels.${option}`),
-                    checked: option === level,
-                    onSelect: () => setLevel(option),
-                  }))}
-                  trigger={({ open, toggle }) => (
-                    <button
-                      type="button"
-                      className="ks-bot-access__levelbtn"
-                      aria-haspopup="menu"
-                      aria-expanded={open}
-                      aria-label={t('bots:targetAccess.levelOf')}
-                      disabled={busy}
-                      onClick={toggle}
-                    >
-                      {levelWord}
-                      <Icon icon={ArrowDown01Icon} size={12} />
-                    </button>
-                  )}
-                />
-              ) : (
-                <b>{levelWord}</b>
-              )}
+              <span>{t('bots:sshAccess.fullNote')}</span>
             </div>
-            {entry.production && (
-              <p className="ks-bot-access__note">{t('bots:sshAccess.productionNote')}</p>
-            )}
           </div>
         </PermissionRequest>
         {error && (
@@ -222,7 +180,7 @@ function BotSshAccessLine({ entry, className }: { entry: Entry; className?: stri
                 ? 'targetAccess.addedLine'
                 : 'targetAccess.onceLine'
             }
-            values={{ name: entry.alias, level: t(`grants.sshLevels.${outcome.level}`) }}
+            values={{ name: entry.alias, level: t('grants.sshAll') }}
             components={{ b: <b /> }}
           />
         </span>

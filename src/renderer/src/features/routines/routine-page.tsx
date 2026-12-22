@@ -605,6 +605,8 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
         />
       )}
       <AlertDialog
+        protected
+        surface="confirm"
         open={trimming !== null}
         onOpenChange={(open) => {
           if (!open) setTrimming(null)
@@ -1156,6 +1158,7 @@ function RoutineShell({
   return (
     <div
       ref={scroller}
+      data-kettu-region="routines"
       className="k-scroll"
       onScroll={(event) => {
         if (scrollKey) rememberRoutineScroll(scrollKey, event.currentTarget.scrollTop)
@@ -1163,7 +1166,11 @@ function RoutineShell({
     >
       <SettingsStyles />
       <div className="k-routine">
-        <header className="k-routine__bar app-region-drag" data-cornered={cornered || undefined}>
+        <header
+          data-kettu-region="topbar"
+          className="k-routine__bar app-region-drag"
+          data-cornered={cornered || undefined}
+        >
           {cornered && <CornerControlsSpace />}
           <button type="button" className="k-back" onClick={leaveRoutine}>
             <Icon icon={ArrowLeft01Icon} size={15} />

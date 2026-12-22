@@ -37,6 +37,7 @@ export function ExternalSymlinkRow({
             type="button"
             tabIndex={tabIndex}
             role="treeitem"
+            data-kettu-slot="file-tree-row"
             aria-level={depth + 1}
             aria-disabled="true"
             title={title}

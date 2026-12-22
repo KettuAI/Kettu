@@ -10,90 +10,10 @@
   color: var(--shell-ink);
 }
 
-.ss-select {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  text-align: left;
-  color: var(--shell-ink);
-  cursor: pointer;
-}
-
-.ss-select svg {
-  flex: 0 0 auto;
-  color: var(--shell-muted);
-}
-
 .ss-addr {
   font-family: var(--font-mono);
   font-size: 11.5px;
   letter-spacing: -0.1px;
-}
-
-/* Toolbar under the Servers page header. */
-.ss-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin: 18px 0 22px;
-}
-
-.ss-bar > .ui-buttonc {
-  flex: 0 0 auto;
-}
-
-.ss-search {
-  position: relative;
-  flex: 0 1 240px;
-  min-width: 160px;
-}
-
-.ss-search > svg {
-  position: absolute;
-  left: 9px;
-  top: 50%;
-  transform: translateY(-50%);
-  color: var(--shell-muted);
-  pointer-events: none;
-}
-
-.ss-search input {
-  padding-left: 30px;
-}
-
-.ss-bar-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  margin-left: auto;
-}
-
-/* Borderless inline select trigger (group filter, add-dialog group picker). */
-.ss-plain {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 6px 4px 8px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  font: inherit;
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--shell-ink);
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color var(--duration-fast) ease;
-}
-
-.ss-plain:hover:not(:disabled) {
-  background: var(--bg-hover);
-}
-
-.ss-plain svg {
-  color: var(--shell-muted);
 }
 
 .ss-link {
@@ -311,6 +231,12 @@
   max-width: none;
 }
 
+/* The fingerprint someone compares before trusting is shown whole. */
+.ss-fp.ss-fp--form code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .ss-fp__algo {
   font-size: 11px;
   line-height: 16px;
@@ -335,187 +261,6 @@
 .ss-fp .ui-buttonc {
   width: 26px;
   height: 26px;
-}
-
-.ss-summary {
-  margin: 0 0 22px;
-}
-
-.ss-summary .k-alert small {
-  font-size: 12.5px;
-}
-
-/* Progress strip while batch-checking servers. */
-.ss-progress {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin: 0 0 22px;
-  padding: 12px 16px;
-  border-radius: 12px;
-  background: var(--shell-frame);
-  box-shadow: inset 0 0 0 0.5px var(--shell-line-strong);
-  overflow: hidden;
-}
-
-.ss-progress__lead {
-  display: grid;
-  place-items: center;
-  width: 18px;
-  color: var(--thread-fox);
-}
-
-.ss-progress__text {
-  display: grid;
-}
-
-.ss-progress__text b {
-  font-size: 13px;
-  line-height: 20px;
-  font-weight: 500;
-  color: var(--shell-strong);
-}
-
-.ss-progress__text small {
-  font-size: 12.5px;
-  line-height: 18px;
-  color: var(--shell-muted);
-}
-
-.ss-progress__bar {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 2px;
-  background: var(--border-subtle);
-}
-
-.ss-progress__bar > i {
-  display: block;
-  height: 100%;
-  background: var(--thread-fox);
-  border-radius: 0 2px 2px 0;
-  transition: width 240ms ease;
-}
-
-/* Add servers candidate list. */
-.ss-cands {
-  border-radius: 12px;
-  border: 1px solid var(--shell-line-strong);
-  overflow: hidden;
-}
-
-.ss-cands__head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  height: 38px;
-  padding: 0 14px;
-  background: var(--shell-frame);
-  box-shadow: inset 0 -0.5px 0 var(--shell-line-strong);
-  font-size: 12.5px;
-  color: var(--shell-ink);
-}
-
-.ss-cands__head b {
-  font-weight: 500;
-}
-
-.ss-cands__src {
-  margin-left: auto;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  color: var(--shell-muted);
-}
-
-.ss-cands__list {
-  max-height: 340px;
-  overflow-y: auto;
-}
-
-.ss-cand {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 44px;
-  padding: 5px 14px;
-  cursor: pointer;
-}
-
-.ss-cand:hover:not([data-disabled]) {
-  background: var(--bg-hover);
-}
-
-.ss-cand[data-disabled] {
-  cursor: default;
-}
-
-.ss-cand + .ss-cand {
-  box-shadow: inset 0 0.5px 0 var(--border-subtle);
-}
-
-.ss-cand__text {
-  display: grid;
-  flex: 1;
-  min-width: 0;
-}
-
-.ss-cand__text b {
-  font-size: 13px;
-  line-height: 19px;
-  font-weight: 500;
-  color: var(--shell-strong);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ss-cand__text small {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  line-height: 16px;
-  color: var(--shell-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ss-cand[data-dim] .ss-cand__text {
-  opacity: 0.55;
-}
-
-.ss-tag {
-  flex: 0 0 auto;
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--shell-muted);
-  white-space: nowrap;
-}
-
-.ss-opts {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 16px 28px;
-}
-
-.ss-opt {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--shell-ink);
-}
-
-.ss-opt > span:first-child {
-  color: var(--shell-muted);
-}
-
-.ss-opt__on {
-  color: var(--shell-ink);
-  cursor: pointer;
 }
 
 /* Sign in with… dropdown menu items. */
@@ -567,16 +312,6 @@
   color: var(--shell-muted);
 }
 
-.ss-keep {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--shell-muted);
-}
-
 .ss-ro {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -600,38 +335,6 @@
 }
 
 .ss-ro__src {
-  font-size: 12px;
-  line-height: 17px;
-  color: var(--shell-muted);
-}
-
-.ss-two {
-  display: grid;
-  grid-template-columns: 170px minmax(0, 1fr);
-  gap: 12px;
-}
-
-.ss-checkline {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  cursor: pointer;
-}
-
-.ss-checkline > span:first-child {
-  margin-top: 2px;
-}
-
-.ss-checkline b {
-  display: block;
-  font-size: 13px;
-  line-height: 20px;
-  font-weight: 500;
-  color: var(--shell-ink);
-}
-
-.ss-checkline small {
-  display: block;
   font-size: 12px;
   line-height: 17px;
   color: var(--shell-muted);
@@ -733,36 +436,554 @@
   height: 26px;
 }
 
-/* Local SSH key file picker row and inline header inspection hints. */
-.ss-path-row {
+/* Page body. */
+.ss-body .ss-attention {
+  margin: 10px 0 12px;
+}
+
+.ss-undo-list {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0 12px;
+}
+
+.ss-undo {
   display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 6px 6px 14px;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--shell-ink);
+}
+
+.ss-undo > svg {
+  flex: none;
+  color: var(--shell-muted);
+}
+
+.ss-undo > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ss-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 40px 0;
+  border-radius: 16px;
+  background: var(--bg-subtle);
+  font-size: 12.5px;
+  color: var(--shell-muted);
+}
+
+.ss-find {
+  margin: 0 0 12px;
+}
+
+.ss-server-group + .ss-server-group {
+  margin-top: 16px;
+}
+
+.ss-group-label {
+  margin: 0 0 6px 2px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--shell-muted);
+}
+
+.ss-server {
+  transition: background-color 240ms ease;
+}
+
+.ss-server[data-just],
+.ss-server[data-flash] {
+  background: var(--control-on-tint);
+}
+
+.ss-just {
+  flex: 0 0 auto;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--control-on);
+  background: var(--control-on-tint);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ss-server {
+    transition: none;
+  }
+}
+
+/* Delete confirmation popover. */
+.ss-confirm {
+  display: grid;
+  gap: 6px;
+  width: 300px;
+  padding: 12px 14px;
+}
+
+.ss-confirm b {
+  font-size: 13px;
+  line-height: 19px;
+  font-weight: 600;
+  color: var(--shell-strong);
+}
+
+.ss-confirm p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--shell-muted);
+}
+
+.ss-confirm__btns {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+/* Dialog fields. */
+.ss-addr-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 96px;
+  gap: 12px;
+}
+
+.ss-field__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ss-optional {
+  font-weight: 400;
+  color: var(--shell-muted);
+}
+
+.ss-field__error,
+.ss-field__ok {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.ss-field__error {
+  color: var(--danger);
+}
+
+.ss-field__ok {
+  color: var(--success);
+}
+
+.ss-field__hint--lock {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ss-secret {
+  position: relative;
+  display: block;
+}
+
+.ss-secret__eye {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--shell-muted);
+  transform: translateY(-50%);
+  cursor: pointer;
+}
+
+.ss-secret__eye:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--shell-ink);
+}
+
+.ss-textarea {
+  width: 100%;
+  min-width: 0;
+  resize: vertical;
+  padding: 8px 10px;
+  border: 1px solid var(--input);
+  border-radius: 8px;
+  background: var(--card);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--shell-ink);
+  outline: none;
+}
+
+.ss-textarea:focus {
+  border-color: var(--control-on);
+  box-shadow: 0 0 0 3px var(--control-on-tint);
+}
+
+.ss-link--menu {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-weight: 400;
+}
+
+.ss-mi-x {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-left: auto;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--shell-muted);
+  cursor: pointer;
+}
+
+.ss-mi-x:hover {
+  background: var(--bg-hover);
+  color: var(--danger);
+}
+
+.ss-menu-foot {
+  margin: 0;
+  padding: 4px 8px 6px;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--shell-muted);
+}
+
+.ss-shared {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--shell-frame);
+  box-shadow: inset 0 0 0 0.5px var(--shell-line-strong);
+  color: var(--shell-muted);
+}
+
+.ss-shared__text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.ss-shared__text b {
+  font-size: 13px;
+  line-height: 19px;
+  font-weight: 500;
+  color: var(--shell-ink);
+}
+
+.ss-shared__text small {
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.ss-shared__acts {
+  display: inline-flex;
   align-items: center;
   gap: 8px;
 }
 
-.ss-key-hint {
-  display: flex;
-  align-items: flex-start;
+.ss-more__toggle {
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
-  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--shell-ink);
+  cursor: pointer;
+}
+
+.ss-more__toggle small {
+  font-size: 12.5px;
+  color: var(--shell-muted);
+}
+
+.ss-more__toggle svg {
+  color: var(--shell-muted);
+  transition: transform 160ms ease;
+}
+
+.ss-more[data-open] .ss-more__toggle svg {
+  transform: rotate(90deg);
+}
+
+.ss-more__body {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.ss-switchline {
+  /* Dialogs render outside the settings shell, which is what gives a switch its off track. */
+  --toggle-off: var(--switch-off);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ss-switchline b {
+  display: block;
+  font-size: 12.5px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--shell-ink);
+}
+
+.ss-switchline small {
+  display: block;
   font-size: 12px;
   line-height: 17px;
   color: var(--shell-muted);
 }
 
-.ss-key-hint > svg {
-  flex: 0 0 auto;
-  margin-top: 2px;
+/* Connect flow: the summary card and the first-contact fingerprint. */
+.ss-summary-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 0.5px var(--shell-line-strong);
+  color: var(--shell-muted);
 }
 
-.ss-key-hint[data-state='valid'] > svg {
-  color: var(--success);
+.ss-summary-card__text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
 }
 
-.ss-key-hint[data-state='encrypted'] {
+.ss-summary-card__text b {
+  font-size: 13px;
+  line-height: 19px;
+  font-weight: 500;
+  color: var(--shell-strong);
+}
+
+.ss-firstkey {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--shell-frame);
+  color: var(--shell-muted);
+}
+
+.ss-firstkey__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex: 1;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ss-firstkey__body b {
+  font-size: 13px;
+  line-height: 19px;
+  font-weight: 600;
+  color: var(--shell-strong);
+}
+
+.ss-firstkey__body small {
+  font-size: 12.5px;
+  line-height: 19px;
+}
+
+.ss-firstkey .ss-fp {
+  margin-top: 6px;
+  background: var(--card);
+}
+
+/* Add several. */
+.ss-paste-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  color: var(--shell-strong);
+}
+
+.ss-paste-head .ss-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.ss-paste-list {
+  display: grid;
+  gap: 2px;
+  max-height: 160px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.ss-paste-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 24px;
+  font-size: 12px;
+}
+
+.ss-paste-list__what {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
   color: var(--shell-ink);
 }
 
-.ss-key-hint[data-state='encrypted'] > svg {
-  color: var(--tone-amber);
+.ss-paste-list__what b {
+  font-weight: 500;
+}
+
+.ss-paste-list__state {
+  flex: 0 0 auto;
+  color: var(--shell-muted);
+}
+
+.ss-paste-list li[data-status='ready'] .ss-paste-list__state {
+  color: var(--success);
+}
+
+.ss-paste-list li[data-status='missing_address'] .ss-paste-list__state,
+.ss-paste-list li[data-status='invalid'] .ss-paste-list__state {
+  color: var(--danger);
+}
+
+/* Import from SSH config: selectable cards, two columns. */
+.ss-import-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  color: var(--shell-ink);
+}
+
+.ss-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.ss-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 52px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--shell-line-strong);
+  cursor: pointer;
+  outline: none;
+}
+
+.ss-card:hover:not([data-off]) {
+  background: var(--bg-hover);
+}
+
+.ss-card:focus-visible {
+  box-shadow:
+    inset 0 0 0 1px var(--shell-line-strong),
+    0 0 0 3px var(--control-on-tint);
+}
+
+.ss-card[data-on] {
+  background: var(--control-on-tint);
+  box-shadow: inset 0 0 0 1.5px var(--control-on);
+}
+
+.ss-card[data-off] {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.ss-card__text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.ss-card__text b {
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 19px;
+  font-weight: 500;
+  color: var(--shell-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ss-card__text small {
+  overflow: hidden;
+  color: var(--shell-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ss-card__reason {
+  flex: 0 0 auto;
+  font-size: 11.5px;
+  color: var(--shell-muted);
+}
+
+.ss-card__check {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--control-on);
+  color: var(--accent-foreground);
+}
+
+.ss-import-opts {
+  display: grid;
+  grid-template-columns: minmax(0, 220px) minmax(0, 1fr);
+  align-items: end;
+  gap: 16px;
 }

@@ -2095,3 +2095,115 @@ describe('buildSessionProviderLaunch on Hermes (#8383)', () => {
     expect(yaml).toMatch(/plain-chat:\s*\n\s*reasoning_efforts:\s*\n\s*- none/)
   })
 })
+
+describe('buildSessionProviderLaunch on Antigravity (#8546)', () => {
+  it('expands catalog thinking variants per model metadata while keeping disabled and non-catalog models bare', () => {
+    const provider = makeProvider({
+      id: 'relay',
+      name: 'Custom Relay',
+      endpoints: { gemini: 'https://relay.example.com/v1beta' },
+      models: [
+        {
+          id: 'gemini-4-neon',
+          name: 'Gemini 4 Neon',
+          contextWindow: 1_000_000,
+          reasoning: true,
+          reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'gemini-4-carbon',
+          name: 'Gemini 4 Carbon',
+          contextWindow: 1_000_000,
+          reasoning: true,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'gemini-4-hydrogen',
+          name: 'Gemini 4 Hydrogen',
+          contextWindow: 1_000_000,
+          reasoning: false,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'gpt-5.2',
+          name: 'GPT-5.2',
+          contextWindow: 400_000,
+          reasoning: true,
+          reasoningLevels: ['low', 'medium', 'high'],
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'gemini-4-argon',
+          name: 'Disabled Argon',
+          contextWindow: 1_000_000,
+          reasoning: true,
+          price: null,
+          enabled: false,
+          source: 'custom',
+        },
+      ],
+    })
+    const spec = buildSessionProviderLaunch({
+      harnessId: 'antigravity',
+      provider,
+      binding: { providerId: 'relay' },
+      protocol: 'gemini',
+      model: 'gemini-4-neon',
+      baseUrl: 'https://relay.example.com/v1beta',
+      apiKey: 'sk-relay-secret',
+      user: { home: '/Users/me', env: {}, platform: 'darwin', configDir: null },
+    })
+    expect(spec.effortLevels).toEqual(['low', 'medium', 'high', 'xhigh'])
+    expect(spec.acpModel).toBe('gemini-4-neon')
+    expect(spec.env.AGY_LLM_GATEWAY_MODELS).toBe(
+      [
+        'gemini-4-neon-medium',
+        'gemini-4-neon-low',
+        'gemini-4-neon-high',
+        'gemini-4-neon-xhigh',
+        'gemini-4-carbon-medium',
+        'gemini-4-carbon-low',
+        'gemini-4-carbon-high',
+        'gemini-4-hydrogen',
+        'gpt-5.2',
+      ].join(','),
+    )
+    expect(spec.env.AGY_LLM_GATEWAY_TIER_PRO).toBe('gemini-4-neon-medium')
+    expect(spec.env.AGY_LLM_GATEWAY_TIER_FLASH).toBe('gemini-4-neon-medium')
+    expect(spec.env.AGY_LLM_GATEWAY_TIER_FLASH_LITE).toBe('gemini-4-neon-medium')
+  })
+
+  it("expands an ad-hoc binding mainModel when it matches agy's catalog even if absent from provider.models", () => {
+    const provider = makeProvider({
+      id: 'relay',
+      name: 'Custom Relay',
+      endpoints: { gemini: 'https://relay.example.com/v1beta' },
+      models: [],
+    })
+    const spec = buildSessionProviderLaunch({
+      harnessId: 'antigravity',
+      provider,
+      binding: { providerId: 'relay', mainModel: 'gemini-4-neon' },
+      protocol: 'gemini',
+      model: 'gemini-4-neon',
+      baseUrl: 'https://relay.example.com/v1beta',
+      apiKey: 'sk-relay-secret',
+      user: { home: '/Users/me', env: {}, platform: 'darwin', configDir: null },
+    })
+    expect(spec.effortLevels).toEqual(['low', 'medium', 'high', 'xhigh'])
+    expect(spec.env.AGY_LLM_GATEWAY_MODELS).toBe(
+      'gemini-4-neon-medium,gemini-4-neon-low,gemini-4-neon-high,gemini-4-neon-xhigh',
+    )
+    expect(spec.env.AGY_LLM_GATEWAY_TIER_PRO).toBe('gemini-4-neon-medium')
+    expect(spec.acpModel).toBe('gemini-4-neon')
+  })
+})

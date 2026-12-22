@@ -7,6 +7,7 @@ import {
   harnessOf,
   isAgentId,
   isFullAccessMode,
+  isUnrestrictedSandboxMode,
   type HarnessId,
 } from './agents'
 import {
@@ -76,6 +77,7 @@ const MODE_RANKS: Record<RankedHarness, Readonly<Record<string, ModeRank>>> = {
     'read-only': 1,
     'workspace-write': 2,
     agent: 3,
+    'danger-full-access-ask': 3,
     'agent-full-access': 4,
   },
   deepseek: {
@@ -205,7 +207,7 @@ export function botModeAllowedByCeiling(
   ceiling: 'read' | 'write' | 'commands' | 'full',
 ): boolean {
   if (ceiling === 'full') return true
-  if (isFullAccessMode(mode)) return false
+  if (isFullAccessMode(mode) || isUnrestrictedSandboxMode(mode)) return false
   const harness = harnessOf(agentId)
   if (isRankedHarness(harness)) {
     const rank = permissionModeRank(harness, mode)
@@ -338,7 +340,9 @@ export function resolveInheritedParentMode(input: {
       }
       const rank = permissionModeRank(targetHarness, parentMode.value)
       if (rank !== null) {
-        const allowedFull = !isFullAccessMode(parentMode.value) || allowFullAccess
+        const requiresFullAccess =
+          isFullAccessMode(parentMode.value) || isUnrestrictedSandboxMode(parentMode.value)
+        const allowedFull = !requiresFullAccess || allowFullAccess
         if (allowedFull && (!targetOption || isConfigValue(targetOption, parentMode.value))) {
           return { optionId, value: parentMode.value }
         }
@@ -583,7 +587,9 @@ export function resolveWorkflowStepPermission(input: {
     if (sourceHarness === targetHarness && policy.mode !== undefined && policy.mode !== PLAN_MODE) {
       const rank = permissionModeRank(targetHarness, policy.mode)
       if (rank !== null) {
-        const allowedFull = !isFullAccessMode(policy.mode) || allowFullAccess
+        const requiresFullAccess =
+          isFullAccessMode(policy.mode) || isUnrestrictedSandboxMode(policy.mode)
+        const allowedFull = !requiresFullAccess || allowFullAccess
         if (allowedFull && (!targetOption || isConfigValue(targetOption, policy.mode))) {
           return {
             mode: { optionId, value: policy.mode },

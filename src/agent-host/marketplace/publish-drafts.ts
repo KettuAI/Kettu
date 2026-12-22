@@ -2,14 +2,19 @@
 // off with Not now or left unanswered, and one the service refused, each with the folder it came
 // from, for Marketplace › Published to show and publish later. Beside them, where each listing was
 // last published from and the session each version came from, which the service never learns.
+// A draft also keeps what the publisher changed on the publish page, so the page reopens as they
+// left it after the window or the app closed.
 
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import {
   LISTING_ID,
   isPublishableKind,
+  parseDraftEdits,
   type MarketProblem,
   type PublishDraft,
+  type PublishDraftEdits,
+  type PublishManifest,
   type PublishOrigin,
 } from '@shared/market-publish'
 import { JsonFile, type LogFn } from '../storage'
@@ -69,11 +74,19 @@ function parseOrigins(value: unknown): Record<string, PublishOrigin> {
   return origins
 }
 
+/** A draft as read back, with its edits only when they still parse. */
+function withEdits(draft: PublishDraft): PublishDraft {
+  if (draft.edits === undefined) return draft
+  const { edits, ...rest } = draft
+  const parsed = parseDraftEdits(edits)
+  return parsed ? { ...rest, edits: parsed } : rest
+}
+
 export function parsePublishDraftsFile(data: Record<string, unknown>): PublishDraftsFile | string {
   if (!Array.isArray(data.drafts)) return '"drafts" must be a list'
   return {
     version: 1,
-    drafts: data.drafts.filter(isDraft).slice(-MAX_DRAFTS),
+    drafts: data.drafts.filter(isDraft).map(withEdits).slice(-MAX_DRAFTS),
     origins: parseOrigins(data.origins),
   }
 }
@@ -137,6 +150,39 @@ export class PublishDrafts {
       problems: draft.problems ?? [],
     }
     this.drafts = [...this.drafts.filter((d) => d.path !== draft.path), kept].slice(-MAX_DRAFTS)
+    this.save()
+    return kept
+  }
+
+  /**
+   * Keeps what the publisher changed on the publish page with the folder's draft: an existing
+   * draft keeps its id, its session and why it was refused; a folder with none gets one made from
+   * `manifest`, as it stands before the edits.
+   */
+  async saveEdits(
+    folder: string,
+    listingId: string | null,
+    manifest: PublishManifest,
+    edits: PublishDraftEdits,
+  ): Promise<PublishDraft> {
+    await this.ready
+    const was = this.drafts.find((d) => d.path === folder)
+    const kept: PublishDraft = was
+      ? { ...was, edits }
+      : {
+          id: randomUUID(),
+          path: folder,
+          manifest,
+          listingId,
+          sessionId: null,
+          sessionTitle: null,
+          agentId: null,
+          createdAt: this.now(),
+          error: null,
+          problems: [],
+          edits,
+        }
+    this.drafts = [...this.drafts.filter((d) => d.path !== folder), kept].slice(-MAX_DRAFTS)
     this.save()
     return kept
   }

@@ -215,6 +215,8 @@ export function BotSwarmDrawer({
       <section
         ref={drawerRef}
         aria-label={t('swarm.title')}
+        data-kettu-region="side-panel"
+        data-kettu-pane="swarm"
         data-bot-swarm-drawer=""
         data-side-panel={sessionId}
         data-pane="swarm"

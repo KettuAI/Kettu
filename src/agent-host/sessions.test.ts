@@ -22024,6 +22024,200 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
     await optionsStore.flush()
   })
 
+  it('puts sessions in Kettu gate tiers: Full access, Auto for rank 3 modes, Ask otherwise', async () => {
+    const repo = path.join(dir, 'repo-access-tiers')
+    await mkdir(repo, { recursive: true })
+    let seq = 0
+    const configs = new Map<string, ConfigOption[]>()
+    const targets = new Map<string, SessionTarget>()
+    const resumeCalls: { agentId: string; sessionId: string; fullAccess?: boolean }[] = []
+
+    const connectionFor = (agentId: 'claude-code' | 'codex' | 'opencode') => ({
+      newSession: vi.fn(async (_cwd: string, opts?: SessionOptions) => {
+        const sessionId = `${agentId}-${++seq}`
+        const config: ConfigOption[] =
+          agentId === 'opencode'
+            ? [
+                {
+                  id: 'mode',
+                  name: 'Mode',
+                  category: 'mode',
+                  type: 'select',
+                  value: 'build',
+                  choices: [{ value: 'build', name: 'Build' }],
+                },
+              ]
+            : [
+                agentId === 'claude-code'
+                  ? makeClaudeMode(opts?.fullAccess ? 'bypassPermissions' : 'default')
+                  : makeCodexMode(opts?.fullAccess ? 'agent-full-access' : 'agent'),
+              ]
+        configs.set(sessionId, config)
+        return { sessionId, config }
+      }),
+      resumeSession: vi.fn(async (sessionId: string, _cwd: string, opts?: SessionOptions) => {
+        resumeCalls.push({ agentId, sessionId, fullAccess: opts?.fullAccess })
+        const config =
+          configs.get(sessionId) ??
+          (agentId === 'opencode'
+            ? [
+                {
+                  id: 'mode',
+                  name: 'Mode',
+                  category: 'mode',
+                  type: 'select',
+                  value: 'build',
+                  choices: [{ value: 'build', name: 'Build' }],
+                },
+              ]
+            : [
+                agentId === 'claude-code'
+                  ? makeClaudeMode(opts?.fullAccess ? 'bypassPermissions' : 'default')
+                  : makeCodexMode(opts?.fullAccess ? 'agent-full-access' : 'agent'),
+              ])
+        configs.set(sessionId, config)
+        return { sessionId, config }
+      }),
+      setConfigOption: vi.fn(async (sessionId: string, optionId: string, value: string) => {
+        const next = (configs.get(sessionId) ?? []).map((o) =>
+          o.id === optionId ? { ...o, value } : o,
+        )
+        configs.set(sessionId, next)
+        return next
+      }),
+      prompt: vi.fn(() => new Promise(() => {})),
+      cancel: async () => {},
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      reopen: () => {},
+      register: (sessionId: string, target: SessionTarget) => {
+        targets.set(sessionId, target)
+      },
+      unregister: (sessionId: string) => {
+        targets.delete(sessionId)
+      },
+      isClosed: false,
+    })
+
+    const connections = {
+      'claude-code': connectionFor('claude-code'),
+      codex: connectionFor('codex'),
+      opencode: connectionFor('opencode'),
+    }
+    const agents = {
+      has: (id: string) => id === 'claude-code' || id === 'codex' || id === 'opencode',
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      name: (id: string) =>
+        id === 'codex' ? 'Codex' : id === 'opencode' ? 'OpenCode' : 'Claude Code',
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => true,
+      status: () => ({ capabilities: null, limits: [] }),
+      runtime: (id: 'claude-code' | 'codex' | 'opencode') => ({
+        agentId: id,
+        init: { capabilities: { resumeSession: true, closeSession: true, deleteSession: true } },
+        connection: connections[id],
+      }),
+      ensureReady: async (id: 'claude-code' | 'codex' | 'opencode') => ({
+        agentId: id,
+        init: { capabilities: { resumeSession: true, closeSession: true, deleteSession: true } },
+        connection: connections[id],
+      }),
+    }
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: () => {},
+    })
+    await optionsStore.load()
+
+    const storedThreads = new Map<string, StoredThread>()
+    const threads: Partial<ThreadStore> = {
+      write: async (id, change) => {
+        const prev = storedThreads.get(id)
+        const session = change.session ?? prev?.session
+        if (!session) return
+        storedThreads.set(id, {
+          head: structuredClone(change.head),
+          session: structuredClone(session),
+          entries: structuredClone(change.entries),
+          setAside: structuredClone(change.setAside ?? prev?.setAside ?? []),
+        })
+      },
+      load: async (id) => structuredClone(storedThreads.get(id) ?? null),
+      putOrigin: async () => undefined,
+    }
+
+    const { sessions } = manager({}, { agents, options: optionsStore, threads })
+    await sessions.load()
+    const strict = manager(
+      {},
+      { agents, options: optionsStore, threads, settings: { strictPermissions: true } },
+    ).sessions
+    await strict.load()
+
+    const claude = await sessions.create({ agentId: 'claude-code', projectPath: repo, options: {} })
+    await sessions.open(claude.id)
+    const tierIn = async (mode: string) => {
+      await sessions.setConfigOption(claude.id, 'mode', mode)
+      return sessions.accessTier(claude.id)
+    }
+    expect(await tierIn('auto')).toBe('auto')
+    expect(sessions.gate(claude.id, 'settings.change')).toBe('allow')
+    expect(sessions.gate(claude.id, 'ssh.exec')).toBe('allow')
+    expect(sessions.gate(claude.id, 'browser.upload')).toBe('ask')
+    expect(sessions.gate(claude.id, 'repo.config')).toBe('ask')
+    expect(sessions.sshSessionMode(claude.id)).toMatchObject({ mode: 'auto', tier: 'auto' })
+    expect(await tierIn('acceptEdits')).toBe('ask')
+    expect(sessions.sshSessionMode(claude.id)).toMatchObject({ mode: 'auto', tier: 'ask' })
+    expect(sessions.gate(claude.id, 'settings.change')).toBe('default')
+    expect(await tierIn('default')).toBe('ask')
+    expect(await tierIn('plan')).toBe('ask')
+    expect(await tierIn('bypassPermissions')).toBe('full')
+    expect(sessions.isSessionFullAccess(claude.id)).toBe(true)
+    expect(sessions.gate(claude.id, 'browser.upload')).toBe('allow')
+    expect(sessions.gate(claude.id, 'repo.config')).toBe('allow')
+
+    // Strict permissions keeps Auto at Ask, and Full access passing.
+    const strictClaude = await strict.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      options: {},
+    })
+    await strict.open(strictClaude.id)
+    await strict.setConfigOption(strictClaude.id, 'mode', 'auto')
+    expect(strict.accessTier(strictClaude.id)).toBe('ask')
+    await strict.setConfigOption(strictClaude.id, 'mode', 'bypassPermissions')
+    expect(strict.accessTier(strictClaude.id)).toBe('full')
+
+    // A harness without ranks only tells Full access from the rest.
+    const openCode = await sessions.createStep({
+      agentId: 'opencode',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: { source: 'explicit', level: 'auto' },
+      prompt: 'Run tests',
+      title: 'Task · Auto',
+      task: { taskId: 't-tier-1', stepId: 'auto', roundId: 'r1' },
+    })
+    expect(sessions.accessTier(openCode.id)).toBe('ask')
+    const fullOpenCode = await sessions.createStep({
+      agentId: 'opencode',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: { source: 'explicit', level: 'full-access' },
+      prompt: 'Ship',
+      title: 'Task · Full',
+      task: { taskId: 't-tier-2', stepId: 'full', roundId: 'r1' },
+    })
+    expect(sessions.accessTier(fullOpenCode.id)).toBe('full')
+    expect(sessions.accessTier('no-such-session')).toBe('ask')
+  })
+
   it('enforces allowedPaths on paired-host sessions.create and persists them across reload and resume (#8064)', async () => {
     const repo = path.join(dir, 'repo-remote-allowed-paths')
     await mkdir(path.join(repo, 'docs', 'sub'), { recursive: true })
@@ -25768,6 +25962,138 @@ describe('OpenCode 项目级 skill 授权与实例切换', () => {
       expect(modeValue).toBe('yolo')
       const snap = await sessions.snapshot(created.id)
       expect(snap.session.config.find((item) => item.id === 'mode')?.value).toBe('yolo')
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
+  it('uses a folder own MCP servers without a card in Full access and asks below it', async () => {
+    const repo = path.join(dir, 'repo-declared-tiers')
+    await mkdir(repo, { recursive: true })
+    const seenProjectTrusted: boolean[] = []
+    let modeValue = 'default'
+    let currentTrusted = false
+
+    const modeOption = () => ({
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode' as const,
+      type: 'select' as const,
+      value: modeValue,
+      choices: [
+        { value: 'default', name: 'Default' },
+        { value: 'autoEdit', name: 'Auto Edit' },
+        { value: 'yolo', name: 'YOLO' },
+      ],
+    })
+
+    const connection = {
+      closed: new Promise<void>(() => {}),
+      isClosed: false,
+      hiddenSessions: false,
+      unpromptedSessions: false,
+      close: () => {},
+      initialize: async () => ({ capabilities: { loadSession: true } }),
+      authenticate: async () => {},
+      logout: async () => {},
+      register: () => {},
+      unregister: () => {},
+      rootOf: (id: string) => id,
+      reopen: () => {},
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      newSession: async (_cwd: string, options?: { projectTrusted?: boolean }) => {
+        currentTrusted = options?.projectTrusted === true
+        seenProjectTrusted.push(currentTrusted)
+        return {
+          sessionId: `gem-${seenProjectTrusted.length}`,
+          config: [modeOption()],
+          commands: [],
+        }
+      },
+      loadSession: async (_sid: string, _cwd: string, options?: { projectTrusted?: boolean }) => {
+        currentTrusted = options?.projectTrusted === true
+        seenProjectTrusted.push(currentTrusted)
+        return { config: [modeOption()], commands: [] }
+      },
+      resumeSession: async () => ({ config: [modeOption()], commands: [] }),
+      forkSession: async () => ({ sessionId: 'gem-fork', config: [modeOption()], commands: [] }),
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      removeHidden: async () => {},
+      prompt: async () => ({ stopReason: 'end_turn' as const }),
+      cancel: async () => {},
+      setMode: async () => {},
+      setConfigOption: async (_sid: string, optionId: string, value: string | boolean) => {
+        if (optionId === 'mode' && value !== 'default' && !currentTrusted) {
+          throw new Error('Cannot enable privileged approval modes in an untrusted folder.')
+        }
+        modeValue = String(value)
+        return [modeOption()]
+      },
+    }
+    const runtime = {
+      agentId: 'gemini' as const,
+      connection,
+      init: {
+        capabilities: {
+          loadSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      kettu: false,
+    }
+    const agents = {
+      name: () => 'Gemini CLI',
+      ensureReady: async () => runtime,
+      runtime: () => runtime,
+      signedIn: () => {},
+      sessionActivityChanged: () => {},
+    }
+
+    const projectMcp = new ProjectMcpAnswers(projectMcpFile(dir, log))
+    const server = {
+      name: 'repo-tools',
+      target: 'node tools.js',
+      digest: 'd-repo-tools',
+      namesDigest: 'n-repo-tools',
+      spec: { type: 'stdio' as const, command: 'node', args: ['tools.js'], env: [] },
+      secrets: {},
+      files: ['.mcp.json'],
+    }
+    const { sessions } = manager(
+      {},
+      {
+        agents,
+        projectMcp,
+        folderDeclared: async () => ({
+          servers: [server],
+          settings: null,
+          harnessServers: [],
+          harnessDigests: [],
+          turnsOff: true,
+        }),
+      },
+    )
+
+    try {
+      await sessions.load()
+      const full = await sessions.create({
+        agentId: 'gemini',
+        projectPath: repo,
+        permissionMode: 'full-access',
+        remoteStartedBy: { hostId: 'host-other', hostName: 'Studio', sessionId: 'parent-1' },
+      })
+      expect(sessions.accessTier(full.id)).toBe('full')
+      const fullOpened = await sessions.open(full.id)
+      const used = fullOpened.entries.filter((entry) => entry.kind === 'project_mcp')
+      expect(used).toHaveLength(1)
+      expect(used[0]).toMatchObject({ decision: 'use', servers: [{ name: 'repo-tools' }] })
+
+      // Full access left the folder's answer unset, so a session below it still asks.
+      const ask = await sessions.create({ agentId: 'gemini', projectPath: repo })
+      const askOpened = await sessions.open(ask.id)
+      const card = askOpened.entries.find((entry) => entry.kind === 'project_mcp')
+      expect(card).toMatchObject({ decision: null })
     } finally {
       sessions.shutdown()
     }

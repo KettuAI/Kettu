@@ -1,33 +1,31 @@
-// Edit dialog for a single Managed SSH Server (opened from the row's pencil button).
-// Supports switching sign-in mode (SSH config, saved credentials, or creating a new password/key),
-// viewing read-only SSH config address with "Open config" or editing manual connection details,
-// changing group/note/production tier, and viewing/copying the trusted host key.
+// Edit a server: the Add dialog's fields, filled in. A login shared with other servers reads
+// "Same password as X" with Change password… (changes it for all) and Use its own (forks it).
+// Servers from ~/.ssh/config keep their address in the config and only change the display name,
+// the sign-in method and the options here. Saving checks the server again.
 
-import { useMemo, useState, type FormEvent } from 'react'
-import {
-  Add01Icon,
-  Alert02Icon,
-  ArrowDown01Icon,
-  Key01Icon,
-  ServerStack02Icon,
-  SquareLockPasswordIcon,
-  Tick02Icon,
-} from '@hugeicons/core-free-icons'
+import { useMemo, useRef, useState } from 'react'
+import { Alert02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
+  applySshLoginChange,
+  findDuplicateSshServer,
+  findSshServerNameConflict,
   formatSshDialogError,
   isConfigSshServer,
+  isValidSshHost,
+  isValidSshPort,
+  isValidSshUsername,
+  normalizeSshServerName,
+  rollbackCreatedSshLogin,
   serverSignInMode,
-  validateManualSshServerInput,
+  sshServerDisplayName,
   type ManagedSshServer,
   type SshCredentialMeta,
-  type SshManualServerField,
+  type SshLoginChange,
   type SshServerUpsertInput,
-  type SshSignInMode,
 } from '@shared/ssh-vault'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
-import { Checkbox } from '@renderer/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -37,598 +35,598 @@ import {
   DialogTitle,
 } from '@renderer/components/ui/dialog'
 import { Spinner } from '@renderer/components/ui/spinner'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@renderer/components/ui/dropdown-menu'
-import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { CopyAction } from '../controls'
-import type { SshQuickCredentialKind } from './ssh-credential-quick-dialog'
+import { SshDeleteConfirm } from './ssh-delete-confirm'
 import {
   displayConfigPath,
   formatCheckedAgo,
-  formatCredentialType,
   formatHostKeyTrustHint,
-  formatManualSshValidationError,
   formatServerAddress,
   shortHostKeyAlgo,
 } from './ssh-format'
+import {
+  defaultLoginName,
+  emptyLoginDraft,
+  loginDraftInput,
+  loginDraftReady,
+  loginMethodOf,
+  SSH_INPUT_CLASS,
+  type SshLoginDraft,
+} from './ssh-login-draft'
+import {
+  SavedLoginMenu,
+  SecretInput,
+  SharedLoginBox,
+  SshLoginFields,
+  type SavedLoginOption,
+} from './ssh-login-fields'
+import { SshMoreOptions } from './ssh-more-options'
 import './ssh-servers.css'
 
 export function SshEditDialog({
-  open,
   server,
+  onOpenChange,
   servers,
   credentials,
+  usage,
   allGroups,
-  onOpenChange,
   onSaved,
-  onCreateCredential,
+  onDelete,
+  onDeleteSavedLogin,
 }: {
-  open: boolean
   server: ManagedSshServer | null
+  onOpenChange: (open: boolean) => void
   servers: ManagedSshServer[]
   credentials: SshCredentialMeta[]
+  usage: Map<string, ManagedSshServer[]>
   allGroups: string[]
-  onOpenChange: (open: boolean) => void
-  onSaved: (server: ManagedSshServer, shouldRecheck: boolean) => void
-  onCreateCredential: (server: ManagedSshServer, kind: SshQuickCredentialKind) => void
+  onSaved: (serverIds: string[]) => void
+  onDelete: (server: ManagedSshServer) => void
+  onDeleteSavedLogin: (id: string) => void
 }) {
   return (
-    <Dialog open={open && server !== null} onOpenChange={onOpenChange}>
-      {open && server && (
+    <Dialog open={server !== null} onOpenChange={onOpenChange}>
+      {server && (
         <SshEditDialogBody
           key={server.id}
           server={server}
+          onClose={() => onOpenChange(false)}
           servers={servers}
           credentials={credentials}
+          usage={usage}
           allGroups={allGroups}
-          onOpenChange={onOpenChange}
           onSaved={onSaved}
-          onCreateCredential={onCreateCredential}
+          onDelete={onDelete}
+          onDeleteSavedLogin={onDeleteSavedLogin}
         />
       )}
     </Dialog>
   )
 }
 
+/** How the login section stands: as it is, its shared password being changed, or its own. */
+type LoginMode = 'current' | 'changeShared' | 'own'
+
+function draftFromCred(cred: SshCredentialMeta | undefined, fromConfig: boolean): SshLoginDraft {
+  if (!cred) return emptyLoginDraft(fromConfig ? 'ssh_config' : 'password')
+  const draft = emptyLoginDraft(loginMethodOf(cred))
+  if (cred.authType === 'key_file' && cred.keyFilePath) {
+    draft.keyPath = cred.keyFilePath
+    draft.keyEncrypted = false
+  }
+  if (cred.authType === 'managed_key') draft.keySource = 'text'
+  if (cred.authType === 'ssh_agent') {
+    draft.agentProvider = cred.agentProvider ?? 'system'
+    draft.agentSocket = cred.agentSocketPath ?? ''
+  }
+  return draft
+}
+
 function SshEditDialogBody({
   server,
+  onClose,
   servers,
   credentials,
+  usage,
   allGroups,
-  onOpenChange,
   onSaved,
-  onCreateCredential,
+  onDelete,
+  onDeleteSavedLogin,
 }: {
   server: ManagedSshServer
+  onClose: () => void
   servers: ManagedSshServer[]
   credentials: SshCredentialMeta[]
+  usage: Map<string, ManagedSshServer[]>
   allGroups: string[]
-  onOpenChange: (open: boolean) => void
-  onSaved: (server: ManagedSshServer, shouldRecheck: boolean) => void
-  onCreateCredential: (server: ManagedSshServer, kind: SshQuickCredentialKind) => void
+  onSaved: (serverIds: string[]) => void
+  onDelete: (server: ManagedSshServer) => void
+  onDeleteSavedLogin: (id: string) => void
 }) {
   const { t } = useTranslation('settings')
-  const { api, hostId } = useHostScope()
+  const scope = useHostScope()
   const fromConfig = isConfigSshServer(server)
-  const canOpenConfig = fromConfig && !isWeb && hostId === null
+  const configSignIn = serverSignInMode(server) === 'ssh_config'
+  const currentCred =
+    !configSignIn && server.credentialId
+      ? credentials.find((c) => c.id === server.credentialId)
+      : undefined
+  const others = currentCred
+    ? (usage.get(currentCred.id) ?? []).filter((s) => s.id !== server.id)
+    : []
+  const shared = others.length > 0
+  const othersText = others.slice(0, 2).map(sshServerDisplayName).join('、')
 
-  const initialMode = serverSignInMode(server)
-  const [signIn, setSignIn] = useState<SshSignInMode>(initialMode)
-  const [credentialId, setCredentialId] = useState<string>(server.credentialId ?? '')
-
-  // Editable connection fields for manually entered servers
-  const [alias, setAlias] = useState(server.alias)
-  const [host, setHost] = useState(server.host)
+  const [address, setAddress] = useState(server.host)
   const [port, setPort] = useState(String(server.port))
   const [username, setUsername] = useState(server.username)
+  const [name, setName] = useState(server.name ?? '')
+  const [loginMode, setLoginMode] = useState<LoginMode>('current')
+  const initialDraft = useMemo(
+    () => (configSignIn ? emptyLoginDraft('ssh_config') : draftFromCred(currentCred, fromConfig)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  )
+  const [login, setLogin] = useState<SshLoginDraft>(initialDraft)
+  const [newPassword, setNewPassword] = useState('')
   const [jumpServerId, setJumpServerId] = useState(server.jumpServerId ?? '')
-
-  // Shared metadata fields
-  const initialGroup = server.groups[0] ?? ''
-  const [group, setGroup] = useState(initialGroup)
-  const [creatingGroup, setCreatingGroup] = useState(false)
-  const [note, setNote] = useState(server.note)
-  const [isProduction, setIsProduction] = useState(server.tier === 'production')
+  const [group, setGroup] = useState(server.groups[0] ?? '')
+  const [production, setProduction] = useState(server.tier === 'production')
+  const nonDefault = Boolean(
+    server.jumpServerId || server.groups[0] || server.tier === 'production',
+  )
+  const [moreOpen, setMoreOpen] = useState(nonDefault)
   const [saving, setSaving] = useState(false)
-  const [submitError, setSubmitError] = useState<{
-    field?: SshManualServerField
-    message: string
-  } | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const newPasswordRef = useRef<HTMLInputElement>(null)
+  const [now] = useState(() => Date.now())
 
-  const [renderedAt] = useState(() => Date.now())
+  const trimmedName = normalizeSshServerName(name)
+  const nameTaken = trimmedName
+    ? findSshServerNameConflict(servers, trimmedName, server.id)
+    : undefined
+  const portNum = Number(port)
+  const host = address.trim()
+  const user = username.trim()
+  const addressOk =
+    fromConfig || (isValidSshHost(host) && isValidSshPort(portNum) && isValidSshUsername(user))
+  const duplicate =
+    !fromConfig && addressOk
+      ? findDuplicateSshServer(servers, { host, port: portNum, username: user }, server.id)
+      : undefined
 
-  const serverById = useMemo(() => new Map(servers.map((s) => [s.id, s])), [servers])
-  const credById = useMemo(() => new Map(credentials.map((c) => [c.id, c])), [credentials])
-  const jumpOptions = useMemo(() => servers.filter((s) => s.id !== server.id), [servers, server.id])
+  const savedOptions: SavedLoginOption[] = credentials
+    .filter((c) => c.id !== currentCred?.id)
+    .map((cred) => ({ cred, users: usage.get(cred.id) ?? [] }))
 
-  const selectedCred = credentialId ? credById.get(credentialId) : undefined
-  const signInLabel =
-    signIn === 'ssh_config'
-      ? t('sshServers.signIn.sshConfig')
-      : selectedCred
-        ? selectedCred.name
-        : t('sshServers.signIn.chooseCredential')
-
-  const signInHint =
-    signIn === 'ssh_config'
-      ? t('sshServers.edit.signInConfigHint')
-      : selectedCred
-        ? fromConfig
-          ? t('sshServers.edit.signInOverrideHint')
-          : t('sshServers.edit.signInCredentialHint')
-        : t('sshServers.edit.signInUnboundHint')
-
-  const jumpDisplay =
-    (server.jumpServerId ? serverById.get(server.jumpServerId)?.alias : undefined) ??
-    server.proxyJump
-
-  const subtitleParts = [
-    formatServerAddress(server),
-    server.remoteOsLabel,
-    (() => {
-      const ago = formatCheckedAgo(server.lastCheck?.checkedAt, renderedAt, t)
-      return ago ? t('sshServers.edit.checkedAgo', { ago }) : null
-    })(),
-  ].filter(Boolean)
-
-  const handleOpenConfig = async (): Promise<void> => {
-    setSubmitError(null)
-    try {
-      await api.sshVault.openConfig(server.id)
-    } catch (error) {
-      setSubmitError({ message: formatSshDialogError(error) })
+  // What the login section asks for, decided when saving.
+  const loginChange = (): SshLoginChange | 'invalid' => {
+    const displayName = trimmedName || server.alias
+    if (loginMode === 'changeShared') {
+      if (!newPassword || !currentCred) return 'invalid'
+      return {
+        kind: 'update',
+        credentialId: currentCred.id,
+        name: currentCred.name,
+        input: { authType: 'managed_password', password: newPassword },
+      }
     }
+    if (login.savedId) {
+      return login.savedId === server.credentialId
+        ? { kind: 'keep' }
+        : { kind: 'saved', credentialId: login.savedId }
+    }
+    if (login.method === 'ssh_config') return { kind: 'keep' }
+    if (loginMode === 'own') {
+      const input = loginDraftInput(login)
+      if (!input || !loginDraftReady(login)) return 'invalid'
+      return { kind: 'own', input, name: defaultLoginName(displayName, login.method, t) }
+    }
+    if (shared) return { kind: 'keep' }
+    // The server's own login, or none yet: a method or value typed replaces it in place.
+    const methodSame = currentCred && loginMethodOf(currentCred) === login.method && !configSignIn
+    const unchanged =
+      methodSame &&
+      login.password === '' &&
+      login.passphrase === '' &&
+      (login.method !== 'key' ||
+        (login.keySource === 'file'
+          ? login.keyPath === (currentCred?.keyFilePath ?? '')
+          : login.keyText.trim() === '')) &&
+      (login.method !== 'agent' ||
+        (login.agentProvider === (currentCred?.agentProvider ?? 'system') &&
+          login.agentSocket === (currentCred?.agentSocketPath ?? '')))
+    if (unchanged) return { kind: 'keep' }
+    const input = loginDraftInput(login)
+    if (!input || !loginDraftReady(login)) {
+      // Nothing typed for a server without a login leaves it as it is.
+      return !currentCred || methodSame ? { kind: 'keep' } : 'invalid'
+    }
+    if (currentCred) {
+      return { kind: 'update', credentialId: currentCred.id, name: currentCred.name, input }
+    }
+    return { kind: 'own', input, name: defaultLoginName(displayName, login.method, t) }
   }
 
-  const handleSubmit = async (event?: FormEvent): Promise<void> => {
-    event?.preventDefault()
-    if (saving) return
-    setSubmitError(null)
+  const change = loginChange()
+  const canSave = !saving && addressOk && !duplicate && !nameTaken && change !== 'invalid'
 
-    let finalAlias = server.alias
-    let nextHost = server.host
-    let nextUser = server.username
-    let nextPort = server.port
-    let nextJumpServerId = server.jumpServerId ?? null
-
-    if (!fromConfig) {
-      const checked = validateManualSshServerInput(
-        { alias, host, username, port, jumpServerId },
-        servers,
-        { editingServerId: server.id },
-      )
-      if (!checked.ok) {
-        setSubmitError({
-          field: checked.error.field,
-          message: formatManualSshValidationError(checked.error, alias, t),
-        })
-        return
-      }
-      finalAlias = checked.alias
-      nextHost = checked.host
-      nextUser = checked.username
-      nextPort = checked.port
-      nextJumpServerId = checked.jumpServerId
-    }
-
-    const nextGroups = (() => {
-      const trimmed = group.trim()
-      if (!trimmed) return []
-      // Preserve any extra groups after the primary one when editing
-      const rest = server.groups.slice(1).filter((g) => g !== trimmed)
-      return [trimmed, ...rest]
-    })()
-
-    const nextCredId = signIn === 'ssh_config' ? null : credentialId || null
-
-    const connectionChanged =
-      signIn !== initialMode ||
-      nextCredId !== server.credentialId ||
-      nextHost !== server.host ||
-      nextPort !== server.port ||
-      nextUser !== server.username ||
-      (!fromConfig && nextJumpServerId !== (server.jumpServerId ?? null))
-
+  const save = async (): Promise<void> => {
+    if (change === 'invalid') return
     setSaving(true)
+    setError(null)
+    const api = scope.api.sshVault
+    let created: string | undefined
     try {
+      const applied = await applySshLoginChange(api, change)
+      created = applied.created
+      const toConfig = fromConfig && login.method === 'ssh_config' && !login.savedId
       const input: SshServerUpsertInput = {
         id: server.id,
-        alias: finalAlias,
-        host: nextHost,
-        port: nextPort,
-        username: nextUser,
-        groups: nextGroups,
-        tier: isProduction ? 'production' : 'standard',
-        jumpServerId: nextJumpServerId,
-        proxyJump: server.proxyJump,
-        configFile: server.configFile,
-        source: server.source,
-        signIn,
-        credentialId: nextCredId,
-        note: note.trim(),
+        alias: server.alias,
+        name: trimmedName || null,
+        host: fromConfig ? server.host : host,
+        port: fromConfig ? server.port : portNum,
+        username: fromConfig ? server.username : user,
+        groups: group ? [group, ...server.groups.slice(1).filter((g) => g !== group)] : [],
+        tier: production ? 'production' : 'standard',
+        jumpServerId: jumpServerId || null,
+        note: server.note,
+        ...(toConfig
+          ? { signIn: 'ssh_config' as const, credentialId: null }
+          : applied.credentialId
+            ? { signIn: 'credential' as const, credentialId: applied.credentialId }
+            : {}),
       }
-      const saved = await api.sshVault.upsertServer(input)
-      onOpenChange(false)
-      onSaved(saved, connectionChanged)
-    } catch (error) {
-      setSubmitError({ message: formatSshDialogError(error) })
-    } finally {
+      const saved = await api.upsertServer(input)
+      onClose()
+      const sharing = change.kind === 'update' ? (usage.get(change.credentialId) ?? []) : []
+      onSaved([saved.id, ...sharing.map((s) => s.id)])
+    } catch (err) {
+      await rollbackCreatedSshLogin(api, created)
+      setError(formatSshDialogError(err))
       setSaving(false)
     }
   }
 
-  const canSubmit =
-    !saving &&
-    (fromConfig ||
-      (alias.trim().length > 0 && host.trim().length > 0 && username.trim().length > 0))
+  const subtitle = [
+    server.remoteOsLabel,
+    server.lastCheck?.checkedAt
+      ? t('sshServers.editDialog.checked', {
+          when: formatCheckedAgo(server.lastCheck.checkedAt, now, t),
+        })
+      : t('sshServers.status.unchecked'),
+  ]
+    .filter(Boolean)
+    .join(' · ')
 
-  const inputClass =
-    'h-(--button-height) w-full min-w-0 rounded-lg border border-input bg-card px-2.75 py-1 text-control shadow-field outline-none focus:border-(--control-on) focus:shadow-[0_0_0_3px_var(--control-on-tint)] aria-invalid:border-(--tone-red) aria-invalid:focus:border-(--tone-red)'
-  const selectClass =
-    'ss-select h-(--button-height) w-full min-w-0 rounded-lg border border-input bg-card px-2.75 py-1 text-control shadow-field outline-none focus-visible:border-(--control-on) focus-visible:shadow-[0_0_0_3px_var(--control-on-tint)] aria-invalid:border-(--tone-red)'
+  const methods: SshLoginDraft['method'][] = fromConfig
+    ? ['ssh_config', 'password', 'key']
+    : ['password', 'key', 'agent']
 
-  const configPathDisplay = displayConfigPath(server.configFile)
-  const failedOnConfig =
-    server.lastCheck?.status === 'signin_failed' && serverSignInMode(server) === 'ssh_config'
+  const loginSection = (() => {
+    if (loginMode === 'changeShared') {
+      return (
+        <>
+          <SecretInput
+            label={t('sshServers.editDialog.newPassword')}
+            value={newPassword}
+            onChange={setNewPassword}
+            placeholder={t('sshServers.editDialog.newPassword')}
+            autoFocus
+            inputRef={newPasswordRef}
+            disabled={saving}
+          />
+          <small className="ss-field__hint">
+            {t('sshServers.editDialog.bothChange', {
+              a: sshServerDisplayName(server),
+              b: othersText,
+            })}{' '}
+            <button type="button" className="ss-link" onClick={() => setLoginMode('own')}>
+              {t('sshServers.editDialog.useOwn')}
+            </button>
+            {' · '}
+            <button
+              type="button"
+              className="ss-link"
+              onClick={() => {
+                setNewPassword('')
+                setLoginMode('current')
+              }}
+            >
+              {t('sshServers.editDialog.keepIt')}
+            </button>
+          </small>
+        </>
+      )
+    }
+    if (login.savedId) {
+      const users = usage.get(login.savedId) ?? []
+      return (
+        <SharedLoginBox
+          title={t('sshServers.addDialog.sameAs', {
+            name: users.map(sshServerDisplayName)[0] ?? '',
+          })}
+          sub={t('sshServers.addDialog.sameAsSub', {
+            name: users.map(sshServerDisplayName).join('、'),
+          })}
+        >
+          <button
+            type="button"
+            className="ss-link"
+            aria-label={t('sshServers.addDialog.typeOwn')}
+            title={t('sshServers.addDialog.typeOwn')}
+            onClick={() => setLogin({ ...login, savedId: null })}
+          >
+            ×
+          </button>
+        </SharedLoginBox>
+      )
+    }
+    if (shared && loginMode === 'current' && currentCred) {
+      const word =
+        currentCred.authType === 'managed_password'
+          ? t('sshServers.editDialog.sharedPassword', { name: othersText })
+          : t('sshServers.editDialog.sharedKey', { name: othersText })
+      return (
+        <SharedLoginBox
+          title={word}
+          sub={t('sshServers.editDialog.sharedSub', { name: othersText })}
+        >
+          {currentCred.authType === 'managed_password' && (
+            <button
+              type="button"
+              className="ss-link"
+              disabled={saving}
+              onClick={() => {
+                setLoginMode('changeShared')
+                window.setTimeout(() => newPasswordRef.current?.focus(), 0)
+              }}
+            >
+              {t('sshServers.editDialog.changePassword')}
+            </button>
+          )}
+          <button
+            type="button"
+            className="ss-link"
+            disabled={saving}
+            onClick={() => {
+              setLogin(emptyLoginDraft(loginMethodOf(currentCred)))
+              setLoginMode('own')
+            }}
+          >
+            {t('sshServers.editDialog.useOwn')}
+          </button>
+        </SharedLoginBox>
+      )
+    }
+    return (
+      <>
+        <SshLoginFields
+          draft={login}
+          onChange={setLogin}
+          username={fromConfig ? server.username : user}
+          methods={methods}
+          disabled={saving}
+          hideHint={Boolean(currentCred) && loginMode === 'current'}
+          autoFocusSecret={loginMode === 'own'}
+        />
+        {currentCred &&
+          loginMode === 'current' &&
+          login.method === 'password' &&
+          loginMethodOf(currentCred) === 'password' && (
+            <small className="ss-field__hint">{t('sshServers.editDialog.passwordKeep')}</small>
+          )}
+      </>
+    )
+  })()
 
   return (
-    <DialogContent showCloseButton={false}>
-      <form noValidate onSubmit={(e) => void handleSubmit(e)} className="contents">
-        <DialogHeader>
-          <DialogTitle>{t('sshServers.edit.title', { alias: server.alias })}</DialogTitle>
-          <DialogDescription>{subtitleParts.join(' · ')}</DialogDescription>
-        </DialogHeader>
-
+    <DialogContent showCloseButton>
+      <DialogHeader>
+        <DialogTitle>
+          {t('sshServers.editDialog.title', { name: sshServerDisplayName(server) })}
+        </DialogTitle>
+        <DialogDescription>{subtitle}</DialogDescription>
+      </DialogHeader>
+      <form
+        noValidate
+        className="contents"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (canSave) void save()
+        }}
+      >
         <div className="ss-fields">
-          {/* Sign in with */}
-          <div className="ss-field">
-            <span>{t('sshServers.edit.signInWith')}</span>
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                render={
-                  <button type="button" className={selectClass} disabled={saving}>
-                    <span className="truncate">{signInLabel}</span>
-                    <Icon icon={ArrowDown01Icon} size={14} />
-                  </button>
-                }
-              />
-              <DropdownMenuContent align="start" className="w-[280px]">
-                {fromConfig && (
-                  <DropdownMenuItem
-                    onClick={() => {
-                      setSignIn('ssh_config')
-                      setCredentialId('')
-                    }}
-                  >
-                    <Icon icon={ServerStack02Icon} size={15} />
-                    <span className="ss-mi-text">
-                      <b>{t('sshServers.signIn.sshConfig')}</b>
-                      {failedOnConfig && <small>{t('sshServers.signIn.failedJustNow')}</small>}
-                    </span>
-                    {signIn === 'ssh_config' && <Icon icon={Tick02Icon} size={14} />}
-                  </DropdownMenuItem>
-                )}
-                {credentials.map((cred) => {
-                  const selected = signIn === 'credential' && credentialId === cred.id
-                  return (
-                    <DropdownMenuItem
-                      key={cred.id}
-                      onClick={() => {
-                        setSignIn('credential')
-                        setCredentialId(cred.id)
-                      }}
-                    >
-                      <Icon
-                        icon={
-                          cred.authType === 'managed_password' ? SquareLockPasswordIcon : Key01Icon
-                        }
-                        size={15}
-                      />
-                      <span className="ss-mi-text">
-                        <b>{cred.name}</b>
-                        <small>{formatCredentialType(cred, t)}</small>
-                      </span>
-                      {selected && <Icon icon={Tick02Icon} size={14} />}
-                    </DropdownMenuItem>
-                  )
-                })}
-                {(fromConfig || credentials.length > 0) && <DropdownMenuSeparator />}
-                <DropdownMenuItem
-                  onClick={() => {
-                    onOpenChange(false)
-                    onCreateCredential(server, 'password')
-                  }}
-                >
-                  <Icon icon={Add01Icon} size={15} />
-                  <span className="ss-mi-text">
-                    <b>{t('sshServers.signIn.newPassword')}</b>
-                  </span>
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onClick={() => {
-                    onOpenChange(false)
-                    onCreateCredential(server, 'key')
-                  }}
-                >
-                  <Icon icon={Add01Icon} size={15} />
-                  <span className="ss-mi-text">
-                    <b>{t('sshServers.signIn.newKey')}</b>
-                  </span>
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <small className="ss-field__hint">{signInHint}</small>
-          </div>
-
-          {/* Address: read-only from SSH config, or editable for manual servers */}
           {fromConfig ? (
             <div className="ss-field">
-              <span>{t('sshServers.edit.address')}</span>
+              <span>{t('sshServers.addDialog.address')}</span>
               <div className="ss-ro">
                 <span className="ss-ro__l">
                   <span className="ss-addr">{formatServerAddress(server, true)}</span>
-                  <span className="ss-ro__src">
-                    {jumpDisplay ? `${t('sshServers.row.via', { jump: jumpDisplay })} · ` : ''}
-                    <code className="ss-code">Host {server.alias}</code>{' '}
-                    {t('sshServers.edit.inFile', { path: configPathDisplay })}
-                  </span>
                 </span>
-                {canOpenConfig && (
-                  <button type="button" className="ss-link" onClick={() => void handleOpenConfig()}>
-                    {t('sshServers.edit.openConfig')}
+                {!scope.hostId && (
+                  <button
+                    type="button"
+                    className="ss-link"
+                    onClick={() => void scope.api.sshVault.openConfig(server.id).catch(() => {})}
+                  >
+                    {t('sshServers.editDialog.openConfig')}
                   </button>
                 )}
               </div>
-              <small className="ss-field__hint">{t('sshServers.edit.addressConfigHint')}</small>
+              <small className="ss-field__hint">
+                {t('sshServers.editDialog.configHint', {
+                  alias: server.alias,
+                  path: displayConfigPath(server.configFile),
+                })}
+              </small>
             </div>
           ) : (
-            <div className="grid grid-cols-2 gap-3">
+            <>
+              <div className="ss-addr-row">
+                <label className="ss-field">
+                  <span>{t('sshServers.addDialog.address')}</span>
+                  <input
+                    type="text"
+                    value={address}
+                    disabled={saving}
+                    spellCheck={false}
+                    aria-invalid={!isValidSshHost(host) || undefined}
+                    onChange={(e) => setAddress(e.target.value)}
+                    className={`${SSH_INPUT_CLASS} font-mono`}
+                  />
+                </label>
+                <label className="ss-field ss-field--port">
+                  <span>{t('sshServers.addDialog.port')}</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={port}
+                    disabled={saving}
+                    aria-invalid={!isValidSshPort(portNum) || undefined}
+                    onChange={(e) => setPort(e.target.value.replace(/[^\d]/g, '').slice(0, 5))}
+                    className={`${SSH_INPUT_CLASS} font-mono tabular-nums`}
+                  />
+                </label>
+              </div>
+              {duplicate && (
+                <small className="ss-field__error" role="alert">
+                  {t('sshServers.addDialog.duplicate', { name: sshServerDisplayName(duplicate) })}
+                </small>
+              )}
               <label className="ss-field">
-                <span>{t('sshServers.fields.alias')}</span>
-                <input
-                  type="text"
-                  value={alias}
-                  aria-invalid={submitError?.field === 'alias' || undefined}
-                  onChange={(e) => {
-                    setAlias(e.target.value)
-                    if (submitError) setSubmitError(null)
-                  }}
-                  className={`${inputClass} font-mono`}
-                  disabled={saving}
-                />
-              </label>
-              <label className="ss-field">
-                <span>{t('sshServers.fields.host')}</span>
-                <input
-                  type="text"
-                  value={host}
-                  aria-invalid={submitError?.field === 'host' || undefined}
-                  onChange={(e) => {
-                    setHost(e.target.value)
-                    if (submitError) setSubmitError(null)
-                  }}
-                  className={`${inputClass} font-mono`}
-                  disabled={saving}
-                />
-              </label>
-              <label className="ss-field">
-                <span>{t('sshServers.fields.username')}</span>
+                <span>{t('sshServers.addDialog.username')}</span>
                 <input
                   type="text"
                   value={username}
-                  aria-invalid={submitError?.field === 'username' || undefined}
-                  onChange={(e) => {
-                    setUsername(e.target.value)
-                    if (submitError) setSubmitError(null)
-                  }}
-                  className={`${inputClass} font-mono`}
                   disabled={saving}
+                  spellCheck={false}
+                  aria-invalid={!isValidSshUsername(user) || undefined}
+                  onChange={(e) => setUsername(e.target.value)}
+                  className={`${SSH_INPUT_CLASS} font-mono`}
                 />
               </label>
-              <label className="ss-field">
-                <span>{t('sshServers.fields.port')}</span>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={port}
-                  aria-invalid={submitError?.field === 'port' || undefined}
-                  onChange={(e) => {
-                    setPort(e.target.value)
-                    if (submitError) setSubmitError(null)
-                  }}
-                  placeholder="22"
-                  className={`${inputClass} font-mono tabular-nums`}
-                  disabled={saving}
-                />
-              </label>
-              {jumpOptions.length > 0 && (
-                <div className="ss-field col-span-2">
-                  <span>{t('sshServers.fields.jumpHost')}</span>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger
-                      render={
-                        <button
-                          type="button"
-                          className={selectClass}
-                          aria-invalid={submitError?.field === 'jump' || undefined}
-                          disabled={saving}
-                        >
-                          <span className="truncate">
-                            {jumpServerId
-                              ? (serverById.get(jumpServerId)?.alias ?? jumpServerId)
-                              : t('sshServers.fields.noJumpHost')}
-                          </span>
-                          <Icon icon={ArrowDown01Icon} size={14} />
-                        </button>
-                      }
-                    />
-                    <DropdownMenuContent align="start" className="w-[260px]">
-                      <DropdownMenuItem
-                        onClick={() => {
-                          setJumpServerId('')
-                          if (submitError) setSubmitError(null)
-                        }}
-                      >
-                        <span className="ss-mi-text">
-                          <b>{t('sshServers.fields.noJumpHost')}</b>
-                        </span>
-                        {!jumpServerId && <Icon icon={Tick02Icon} size={14} />}
-                      </DropdownMenuItem>
-                      {jumpOptions.map((opt) => (
-                        <DropdownMenuItem
-                          key={opt.id}
-                          onClick={() => {
-                            setJumpServerId(opt.id)
-                            if (submitError) setSubmitError(null)
-                          }}
-                        >
-                          <span className="ss-mi-text">
-                            <b>{opt.alias}</b>
-                            <small>{formatServerAddress(opt)}</small>
-                          </span>
-                          {jumpServerId === opt.id && <Icon icon={Tick02Icon} size={14} />}
-                        </DropdownMenuItem>
-                      ))}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </div>
-              )}
-            </div>
+            </>
           )}
 
-          {/* Group + Note */}
-          <div className="ss-two">
-            <div className="ss-field">
-              <span>{t('sshServers.fields.group')}</span>
-              {creatingGroup ? (
-                <input
-                  type="text"
-                  autoFocus
-                  value={group}
-                  onChange={(e) => setGroup(e.target.value)}
-                  onBlur={() => {
-                    if (!group.trim()) setCreatingGroup(false)
-                  }}
-                  placeholder={t('sshServers.edit.groupPlaceholder')}
-                  className={inputClass}
+          <div className="ss-field">
+            <span className="ss-field__head">
+              <span>{t('sshServers.addDialog.signIn')}</span>
+              {loginMode !== 'changeShared' && !login.savedId && (
+                <SavedLoginMenu
+                  options={savedOptions}
                   disabled={saving}
+                  onPick={(savedId) => {
+                    setLogin({ ...login, savedId })
+                    setLoginMode('current')
+                  }}
+                  onDelete={onDeleteSavedLogin}
                 />
-              ) : (
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    render={
-                      <button type="button" className={selectClass} disabled={saving}>
-                        <span className="truncate">{group || t('sshServers.groups.none')}</span>
-                        <Icon icon={ArrowDown01Icon} size={14} />
-                      </button>
-                    }
-                  />
-                  <DropdownMenuContent align="start" className="w-[200px]">
-                    <DropdownMenuItem onClick={() => setGroup('')}>
-                      <span className="ss-mi-text">
-                        <b>{t('sshServers.groups.none')}</b>
-                      </span>
-                      {!group && <Icon icon={Tick02Icon} size={14} />}
-                    </DropdownMenuItem>
-                    {allGroups.map((g) => (
-                      <DropdownMenuItem key={g} onClick={() => setGroup(g)}>
-                        <span className="ss-mi-text">
-                          <b>{g}</b>
-                        </span>
-                        {group === g && <Icon icon={Tick02Icon} size={14} />}
-                      </DropdownMenuItem>
-                    ))}
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      onClick={() => {
-                        setGroup('')
-                        setCreatingGroup(true)
-                      }}
-                    >
-                      <Icon icon={Add01Icon} size={14} />
-                      <span className="ss-mi-text">
-                        <b>{t('sshServers.groups.newGroup')}</b>
-                      </span>
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
               )}
-            </div>
-
-            <label className="ss-field">
-              <span>{t('sshServers.edit.note')}</span>
-              <input
-                type="text"
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-                placeholder={t('sshServers.fields.notePlaceholder')}
-                className={inputClass}
-                disabled={saving}
-              />
-            </label>
+            </span>
+            {loginSection}
           </div>
 
-          {/* Production checkbox */}
-          <label className="ss-checkline">
-            <Checkbox
-              checked={isProduction}
-              onCheckedChange={(checked) => setIsProduction(Boolean(checked))}
-              disabled={saving}
-            />
+          <label className="ss-field">
             <span>
-              <b>{t('sshServers.edit.production')}</b>
-              <small>{t('sshServers.edit.productionHint')}</small>
+              {t('sshServers.addDialog.name')}{' '}
+              <small className="ss-optional">{t('sshServers.addDialog.optional')}</small>
             </span>
+            <input
+              type="text"
+              value={name}
+              disabled={saving}
+              maxLength={80}
+              placeholder={fromConfig ? server.alias : t('sshServers.addDialog.namePlaceholder')}
+              aria-invalid={Boolean(nameTaken) || undefined}
+              onChange={(e) => setName(e.target.value)}
+              className={SSH_INPUT_CLASS}
+            />
+            {nameTaken ? (
+              <small className="ss-field__error" role="alert">
+                {t('sshServers.addDialog.nameTaken', { name: trimmedName })}
+              </small>
+            ) : (
+              <small className="ss-field__hint">
+                {fromConfig
+                  ? t('sshServers.editDialog.nameConfigHint')
+                  : t('sshServers.addDialog.nameHint')}
+              </small>
+            )}
           </label>
 
-          {/* Host key */}
-          <div className="ss-field">
-            <span>{t('sshServers.edit.hostKey')}</span>
-            {server.hostKey ? (
-              <div className="ss-fp ss-fp--form">
-                <span className="ss-fp__algo">{shortHostKeyAlgo(server.hostKey.algorithm)}</span>
-                <code data-selectable="" title={server.hostKey.fingerprint}>
-                  {server.hostKey.fingerprint}
-                </code>
-                <CopyAction
-                  text={server.hostKey.fingerprint}
-                  label={t('sshServers.actions.copy')}
-                />
-              </div>
-            ) : null}
-            <small className="ss-field__hint">{formatHostKeyTrustHint(server, t)}</small>
-          </div>
+          <SshMoreOptions
+            open={moreOpen}
+            onOpenChange={setMoreOpen}
+            servers={servers}
+            editingId={server.id}
+            allGroups={allGroups}
+            jumpServerId={jumpServerId}
+            onJumpChange={setJumpServerId}
+            group={group}
+            onGroupChange={setGroup}
+            production={production}
+            onProductionChange={setProduction}
+            disabled={saving}
+          >
+            <div className="ss-field">
+              <span>{t('sshServers.editDialog.hostKey')}</span>
+              {server.hostKey && (
+                <div className="ss-fp ss-fp--form">
+                  <span className="ss-fp__algo">{shortHostKeyAlgo(server.hostKey.algorithm)}</span>
+                  <code data-selectable="" title={server.hostKey.fingerprint}>
+                    {server.hostKey.fingerprint}
+                  </code>
+                  <CopyAction
+                    text={server.hostKey.fingerprint}
+                    label={t('sshServers.actions.copy')}
+                  />
+                </div>
+              )}
+              <small className="ss-field__hint">
+                {formatHostKeyTrustHint(server, t)}
+                {server.hostKey
+                  ? ` · ${formatCheckedAgo(server.hostKey.verifiedAt, now, t) ?? ''}`
+                  : ''}
+              </small>
+            </div>
+          </SshMoreOptions>
         </div>
 
-        {submitError && (
+        {error && (
           <div className="k-alert ss-form-error" data-tone="red" role="alert">
             <Icon icon={Alert02Icon} size={16} />
             <span className="k-alert__body">
-              <small>{submitError.message}</small>
+              <small>{error}</small>
             </span>
           </div>
         )}
 
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            size="md"
+        <DialogFooter className="ss-dialog-footer">
+          <SshDeleteConfirm
+            server={server}
+            credentials={credentials}
+            usage={usage}
+            variant="button"
             disabled={saving}
-            onClick={() => onOpenChange(false)}
-          >
-            {t('sshServers.actions.cancel')}
-          </Button>
-          <Button type="submit" size="md" disabled={!canSubmit || saving}>
-            {saving && <Spinner data-icon="inline-start" />}
-            {t('sshServers.actions.save')}
-          </Button>
+            onConfirm={() => {
+              onClose()
+              onDelete(server)
+            }}
+          />
+          <span className="ss-dialog-btns">
+            <Button type="button" variant="outline" size="md" disabled={saving} onClick={onClose}>
+              {t('sshServers.actions.cancel')}
+            </Button>
+            <Button type="submit" size="md" disabled={!canSave}>
+              {saving && <Spinner data-icon="inline-start" />}
+              {loginMode === 'changeShared'
+                ? t('sshServers.editDialog.saveAndCheck')
+                : t('sshServers.actions.save')}
+            </Button>
+          </span>
         </DialogFooter>
       </form>
     </DialogContent>

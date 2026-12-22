@@ -5,8 +5,8 @@ import {
   resolveStandaloneMermaidFontFamily,
 } from '@shared/mermaid-font'
 import type { SettingsFile } from '@shared/settings'
-import type { Theme } from '@shared/themes'
-import { createCssColorResolver, normalizeCssColor } from '@renderer/lib/css-color'
+import { luminance, type Theme } from '@shared/themes'
+import { createCssColorResolver, normalizeCssColor, parseCssColor } from '@renderer/lib/css-color'
 
 export interface MermaidPicture {
   url: string
@@ -23,8 +23,13 @@ export type MermaidRenderResult = MermaidPicture | { error: string }
 export const MERMAID_RENDER_ID_PREFIX = 'kettu-mermaid-'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
-const RENDER_CONFIG_VERSION = 'v3|strict|base|htmlLabels:false|padding:14|rx8|standalone-font'
+const RENDER_CONFIG_VERSION = 'v4|strict|base|htmlLabels:false|padding:14|rx8|standalone-font|dark'
 const IDLE_TIMEOUT_MS = 120
+// WCAG relative-luminance midpoint where black and white text have equal contrast.
+const DARK_LUMINANCE_THRESHOLD = 0.179
+
+export type MermaidThemeVariableValue = string | boolean
+export type MermaidThemeVariables = Record<string, MermaidThemeVariableValue>
 
 const DESKTOP_CACHE_LIMITS = {
   maxEntries: 96,
@@ -58,10 +63,10 @@ export function estimatePictureBytes(picture: MermaidPicture): number {
  * Stable signature covering the fixed Mermaid render config and resolved theme tokens.
  * Any change in light/dark mode, custom theme palette, or user font yields a distinct key.
  */
-export function mermaidThemeKey(variables: Record<string, string>): string {
+export function mermaidThemeKey(variables: MermaidThemeVariables): string {
   const tokens = Object.keys(variables)
     .sort()
-    .map((key) => `${key}=${variables[key] ?? ''}`)
+    .map((key) => `${key}=${String(variables[key] ?? '')}`)
   return `${RENDER_CONFIG_VERSION}|${tokens.join('|')}`
 }
 
@@ -72,18 +77,54 @@ export function mermaidCacheKey(code: string, themeKey: string): string {
 
 const NON_COLOR_THEME_VARS = new Set(['fontFamily', 'fontSize'])
 
+function parseBooleanThemeVar(value: MermaidThemeVariableValue): boolean | null {
+  if (typeof value === 'boolean') return value
+  const normalized = value.trim().toLowerCase()
+  if (normalized === 'true') return true
+  if (normalized === 'false') return false
+  return null
+}
+
+function isDarkColorValue(value: string): boolean | null {
+  const parsed = parseCssColor(value)
+  if (!parsed || parsed.a < 0.5) return null
+  return luminance(parsed) < DARK_LUMINANCE_THRESHOLD
+}
+
+/** Reports whether the host document is currently in dark mode via `data-theme` or media query. */
+export function isDocumentDarkMode(): boolean {
+  if (typeof document === 'undefined') return false
+  const root = document.documentElement
+  const attr =
+    typeof root?.getAttribute === 'function'
+      ? root.getAttribute('data-theme')
+      : root?.dataset?.theme
+  if (attr === 'dark') return true
+  if (attr === 'light') return false
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches
+  }
+  return false
+}
+
 /**
  * Normalizes every color entry in Mermaid's `themeVariables` to `#rrggbb` or comma-separated
- * `rgba(r, g, b, a)`, and omits empty or unparseable color values so Mermaid's internal `khroma`
- * color library never throws `Unsupported color format`.
+ * `rgba(r, g, b, a)`, preserves boolean `darkMode`, and omits empty or unparseable color values
+ * so Mermaid's internal `khroma` color library never throws `Unsupported color format`.
  */
 export function sanitizeMermaidThemeVariables(
-  variables: Record<string, string>,
-): Record<string, string> {
+  variables: MermaidThemeVariables,
+): MermaidThemeVariables {
   const resolver = createCssColorResolver()
   try {
-    const out: Record<string, string> = {}
+    const out: MermaidThemeVariables = {}
     for (const [key, value] of Object.entries(variables)) {
+      if (key === 'darkMode') {
+        const flag = parseBooleanThemeVar(value)
+        if (flag !== null) out.darkMode = flag
+        continue
+      }
+      if (typeof value !== 'string') continue
       const trimmed = value.trim()
       if (!trimmed) continue
       if (NON_COLOR_THEME_VARS.has(key)) {
@@ -114,11 +155,17 @@ function readPageFontFamilies(): string[] {
  * The diagram's colors from the theme's tokens, read as normalized sRGB values: Mermaid derives
  * shades via `khroma`, which rejects `var()` and modern CSS color functions such as `color-mix()`
  * or `oklch()`. Uses soft blue primary nodes and crisp neutral secondary/cluster surfaces so
- * diagrams read cleanly without heavy monochrome boxes.
+ * diagrams read cleanly without heavy monochrome boxes, and explicitly sets `darkMode` plus
+ * surface/note/grid/row variables so every Mermaid diagram kind follows light and dark themes.
  */
-export function readMermaidThemeVariables(): Record<string, string> {
+export function readMermaidThemeVariables(darkOverride?: boolean): MermaidThemeVariables {
+  const documentDark = darkOverride ?? isDocumentDarkMode()
   if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') {
-    return { fontFamily: DEFAULT_STANDALONE_MERMAID_FONT_FAMILY, fontSize: '12px' }
+    return {
+      darkMode: documentDark,
+      fontFamily: DEFAULT_STANDALONE_MERMAID_FONT_FAMILY,
+      fontSize: '12px',
+    }
   }
   const style = getComputedStyle(document.documentElement)
   const resolver = createCssColorResolver({
@@ -143,10 +190,14 @@ export function readMermaidThemeVariables(): Record<string, string> {
     const clusterBg = token('--diagram-cluster-bg') || subtle
     const edge = token('--diagram-edge') || strongLine
     const labelBg = token('--diagram-label-bg') || token('--bg-app') || surface
+    const resolvedBackground = labelBg || surface
+    const darkMode =
+      (resolvedBackground ? isDarkColorValue(resolvedBackground) : null) ?? documentDark
     const rawFontFamily =
       (document.body && getComputedStyle(document.body).fontFamily) || 'sans-serif'
     const fontFamily = resolveStandaloneMermaidFontFamily(rawFontFamily, readPageFontFamilies())
     return {
+      darkMode,
       background: labelBg,
       mainBkg: primaryBg,
       primaryColor: primaryBg,
@@ -163,8 +214,33 @@ export function readMermaidThemeVariables(): Record<string, string> {
       tertiaryTextColor: text,
       textColor: text,
       titleColor: text,
+      labelColor: text,
+      labelBackground: labelBg,
       edgeLabelBackground: labelBg,
       lineColor: edge,
+      arrowheadColor: edge,
+      noteBkgColor: nodeBg,
+      noteTextColor: text,
+      noteBorderColor: nodeBorder,
+      activationBorderColor: nodeBorder,
+      sequenceNumberColor: labelBg,
+      altSectionBkgColor: labelBg,
+      excludeBkgColor: clusterBg,
+      gridColor: nodeBorder,
+      doneTaskBkgColor: nodeBg,
+      doneTaskBorderColor: nodeBorder,
+      taskTextClickableColor: primaryInk,
+      rowOdd: nodeBg,
+      rowEven: clusterBg,
+      attributeBackgroundColorOdd: nodeBg,
+      attributeBackgroundColorEven: clusterBg,
+      pieStrokeColor: nodeBorder,
+      pieOuterStrokeColor: nodeBorder,
+      branchLabelColor: text,
+      emUiFill: nodeBg,
+      emUiStroke: nodeBorder,
+      emSwimlaneBackgroundOdd: clusterBg,
+      emSwimlaneBackgroundStroke: nodeBorder,
       fontFamily,
       fontSize: '12px',
     }
@@ -177,34 +253,44 @@ export interface MermaidThemeSnapshot {
   dark: boolean
   theme: Theme | null
   fonts: SettingsFile['appearance']['fonts']
-  variables: Record<string, string>
+  styleKey: string
+  variables: MermaidThemeVariables
   themeKey: string
 }
 
 let cachedThemeSnapshot: MermaidThemeSnapshot | null = null
 
+/** Clears the memoized theme token snapshot so the next render re-reads live CSS variables. */
+export function invalidateMermaidThemeSnapshot(): void {
+  cachedThemeSnapshot = null
+}
+
 /**
- * Memoizes resolved CSS tokens by `(dark, theme, fonts)` so remounting diagrams across session
- * switches avoids redundant `getComputedStyle` calls while keeping cache keys theme-isolated.
+ * Memoizes resolved CSS tokens by `(dark, theme, fonts, styleKey)` so remounting diagrams across
+ * session switches avoids redundant `getComputedStyle` calls while keeping cache keys
+ * theme-isolated across color-mode, custom-theme, and font changes.
  */
 export function getMermaidThemeSnapshot(
   dark: boolean,
   theme: Theme | null,
   fonts: SettingsFile['appearance']['fonts'],
+  styleKey = '',
 ): MermaidThemeSnapshot {
   if (
     cachedThemeSnapshot &&
     cachedThemeSnapshot.dark === dark &&
     cachedThemeSnapshot.theme === theme &&
-    cachedThemeSnapshot.fonts === fonts
+    cachedThemeSnapshot.fonts === fonts &&
+    cachedThemeSnapshot.styleKey === styleKey
   ) {
     return cachedThemeSnapshot
   }
-  const variables = readMermaidThemeVariables()
+  const variables = readMermaidThemeVariables(dark)
   cachedThemeSnapshot = {
     dark,
     theme,
     fonts,
+    styleKey,
     variables,
     themeKey: mermaidThemeKey(variables),
   }
@@ -216,10 +302,11 @@ export function refreshMermaidThemeSnapshot(
   dark: boolean,
   theme: Theme | null,
   fonts: SettingsFile['appearance']['fonts'],
+  styleKey = '',
 ): MermaidThemeSnapshot {
-  const variables = readMermaidThemeVariables()
+  const variables = readMermaidThemeVariables(dark)
   const themeKey = mermaidThemeKey(variables)
-  cachedThemeSnapshot = { dark, theme, fonts, variables, themeKey }
+  cachedThemeSnapshot = { dark, theme, fonts, styleKey, variables, themeKey }
   return cachedThemeSnapshot
 }
 
@@ -251,15 +338,17 @@ export function pictureOf(svg: string, background: string): MermaidRenderResult 
   root.removeAttribute('style')
   const viewXml = new XMLSerializer().serializeToString(root)
   const url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(viewXml)}`
-  const page = root.ownerDocument.createElementNS(SVG_NS, 'rect')
-  page.setAttribute('x', String(x))
-  page.setAttribute('y', String(y))
-  page.setAttribute('width', String(width))
-  page.setAttribute('height', String(height))
-  page.setAttribute('fill', background)
-  // The diagram's own styles may name `rect`.
-  page.setAttribute('style', `fill: ${background}`)
-  root.prepend(page)
+  if (background) {
+    const page = root.ownerDocument.createElementNS(SVG_NS, 'rect')
+    page.setAttribute('x', String(x))
+    page.setAttribute('y', String(y))
+    page.setAttribute('width', String(width))
+    page.setAttribute('height', String(height))
+    page.setAttribute('fill', background)
+    // The diagram's own styles may name `rect`.
+    page.setAttribute('style', `fill: ${background}`)
+    root.prepend(page)
+  }
   return { url, width, xml: new XMLSerializer().serializeToString(root), viewXml }
 }
 
@@ -328,7 +417,7 @@ export class MermaidPictureCache {
 export interface MermaidRenderRequest {
   code: string
   themeKey: string
-  variables: Record<string, string>
+  variables: MermaidThemeVariables
 }
 
 export interface MermaidRenderHandle {
@@ -340,7 +429,7 @@ export interface MermaidRendererDeps {
   renderSvg: (
     id: string,
     code: string,
-    variables: Record<string, string>,
+    variables: MermaidThemeVariables,
     themeKey: string,
   ) => Promise<{ svg: string }>
   toPicture?: (svg: string, background: string) => MermaidRenderResult
@@ -353,7 +442,7 @@ interface PendingJob {
   key: string
   code: string
   themeKey: string
-  variables: Record<string, string>
+  variables: MermaidThemeVariables
   subscribers: number
   started: boolean
   cancelled: boolean
@@ -416,15 +505,34 @@ function defaultCleanupTempNodes(renderId: string): void {
   document.getElementById(renderId)?.remove()
 }
 
-export function buildMermaidConfig(variables: Record<string, string>): MermaidConfig {
+export function buildMermaidConfig(variables: MermaidThemeVariables): MermaidConfig {
   const themeVariables = sanitizeMermaidThemeVariables(variables)
+  if (themeVariables.darkMode === undefined) {
+    const backgroundCandidate =
+      (typeof themeVariables.background === 'string' && themeVariables.background) ||
+      (typeof themeVariables.primaryColor === 'string' && themeVariables.primaryColor) ||
+      (typeof themeVariables.mainBkg === 'string' && themeVariables.mainBkg) ||
+      ''
+    const inferredDark = backgroundCandidate ? isDarkColorValue(backgroundCandidate) : null
+    if (inferredDark !== null) {
+      themeVariables.darkMode = inferredDark
+    }
+  }
+  const hasPaletteColors =
+    typeof themeVariables.primaryColor === 'string' ||
+    typeof themeVariables.mainBkg === 'string' ||
+    typeof themeVariables.background === 'string'
+  const theme = !hasPaletteColors && themeVariables.darkMode === true ? 'dark' : 'base'
+  const fontFamily =
+    (typeof themeVariables.fontFamily === 'string' && themeVariables.fontFamily) ||
+    DEFAULT_STANDALONE_MERMAID_FONT_FAMILY
   return {
     startOnLoad: false,
     securityLevel: 'strict',
-    theme: 'base',
+    theme,
     // Override @streamdown/mermaid's default `fontFamily: 'monospace'` so `--mermaid-font-family`
     // and diagram renderers that read top-level `config.fontFamily` match `themeVariables`.
-    fontFamily: themeVariables.fontFamily || DEFAULT_STANDALONE_MERMAID_FONT_FAMILY,
+    fontFamily,
     themeVariables,
     themeCSS:
       '.node rect, .node polygon { rx: 8px; ry: 8px; } .cluster rect { rx: 10px; ry: 10px; stroke-dasharray: 4 3; }',
@@ -478,7 +586,8 @@ export function createMermaidRenderer(deps: MermaidRendererDeps) {
         cleanupTempNodes,
       })
       activeRenderId = renderId
-      const rawBackground = job.variables.background ?? ''
+      const rawBackground =
+        typeof job.variables.background === 'string' ? job.variables.background : ''
       const background = rawBackground ? (normalizeCssColor(rawBackground) ?? rawBackground) : ''
       result = toPicture(rendered.svg, background)
       if (!('error' in result)) {
@@ -588,16 +697,22 @@ export function createMermaidRenderer(deps: MermaidRendererDeps) {
 }
 
 const plugin = createMermaidPlugin()
-let activePluginThemeKey: string | null = null
+type MermaidPluginInstance = ReturnType<typeof plugin.getMermaid>
+
+// @streamdown/mermaid v1.0.6 creates a fresh default-theme instance whenever getMermaid() is
+// called without a config. Retain the configured instance per themeKey so subsequent diagrams
+// and syntax-fallback retries keep Kettu's resolved light/dark theme config.
+let activePlugin: { themeKey: string; mermaid: MermaidPluginInstance } | null = null
 
 const defaultRenderer = createMermaidRenderer({
   renderSvg: async (id, code, variables, themeKey) => {
-    const mermaid =
-      activePluginThemeKey === themeKey
-        ? plugin.getMermaid()
-        : plugin.getMermaid(buildMermaidConfig(variables))
-    activePluginThemeKey = themeKey
-    return await mermaid.render(id, code)
+    if (!activePlugin || activePlugin.themeKey !== themeKey) {
+      activePlugin = {
+        themeKey,
+        mermaid: plugin.getMermaid(buildMermaidConfig(variables)),
+      }
+    }
+    return await activePlugin.mermaid.render(id, code)
   },
 })
 
@@ -624,7 +739,7 @@ export const _mermaidRenderForTests = {
     defaultRenderer.cache.set(mermaidCacheKey(code, themeKey), picture),
   clear: () => {
     defaultRenderer.clear()
-    activePluginThemeKey = null
+    activePlugin = null
     cachedThemeSnapshot = null
   },
 }

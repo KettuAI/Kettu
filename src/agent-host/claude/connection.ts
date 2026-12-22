@@ -2170,8 +2170,10 @@ export class ClaudeConnection implements AgentConnection {
   private rememberUuids(session: Session, history: readonly StoredMessage[]): void {
     for (const message of history) {
       if (message.type !== 'assistant' || message.parent_tool_use_id) continue
-      const id = (message.message as { id?: unknown } | undefined)?.id
-      if (typeof id === 'string') session.uuids.set(id, message.uuid)
+      if (typeof message.uuid !== 'string' || message.uuid === '') continue
+      const rawId = (message.message as { id?: unknown } | undefined)?.id
+      const id = typeof rawId === 'string' && rawId !== '' ? rawId : message.uuid
+      session.uuids.set(id, message.uuid)
     }
   }
 
@@ -2378,8 +2380,13 @@ export class ClaudeConnection implements AgentConnection {
         this.noteTurnResumedActivity(turn)
       }
       if (synthetic || assistant.error) {
-        const text = assistant.message.content
-          .flatMap((block) => (block.type === 'text' ? [(block as { text: string }).text] : []))
+        const blocks = Array.isArray(assistant.message.content) ? assistant.message.content : []
+        const text = blocks
+          .flatMap((block) =>
+            block.type === 'text' && typeof (block as { text?: unknown }).text === 'string'
+              ? [(block as { text: string }).text]
+              : [],
+          )
           .join('\n')
         if (turn && top) {
           turn.notice = text || assistant.error || null
@@ -2390,7 +2397,11 @@ export class ClaudeConnection implements AgentConnection {
       }
       if (top && !synthetic) {
         if (assistant.message.model) session.model = assistant.message.model
-        session.uuids.set(assistant.message.id, assistant.uuid)
+        if (typeof assistant.uuid === 'string' && assistant.uuid !== '') {
+          const rawId = assistant.message.id
+          const rememberedId = typeof rawId === 'string' && rawId !== '' ? rawId : assistant.uuid
+          session.uuids.set(rememberedId, assistant.uuid)
+        }
         const contentBlocks = Array.isArray(assistant.message.content)
           ? assistant.message.content
           : []
@@ -2458,9 +2469,9 @@ export class ClaudeConnection implements AgentConnection {
         if (event.type === 'message_start') {
           if (event.message?.model === SYNTHETIC_MODEL) {
             turn.lastReply = null
-          } else if (event.message?.id) {
+          } else if (event.message) {
             turn.lastReply = {
-              messageId: event.message.id,
+              messageId: typeof event.message.id === 'string' ? event.message.id : '',
               blocks: [],
               lastFrameBlocks: [],
               streamedBlocks: [],

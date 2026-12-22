@@ -1,0 +1,1034 @@
+/* Session Import 2.0 modal: unified discovery, split on-demand preview, narrow collapse,
+   and batch import progress. All colors come strictly from tokens.css (light + charcoal dark). */
+
+.kettu-imp-dialog.kettu-sd.ui-as {
+  display: flex;
+  flex-direction: column;
+  width: min(868px, calc(100vw - 32px));
+  height: min(656px, calc(100svh - 32px));
+  max-width: none;
+  max-height: calc(100svh - 32px);
+  overflow: hidden;
+  padding: 0;
+  gap: 0;
+  container-type: inline-size;
+  container-name: kettu-import-dialog;
+}
+
+.kettu-imp__head {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 4px;
+  padding: 18px 20px 14px 24px;
+}
+
+.kettu-imp__head-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.kettu-imp__title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: calc(16px * var(--type-scale-heading));
+  line-height: 22px;
+  font-weight: var(--weight-medium);
+  letter-spacing: -0.1px;
+  color: var(--strong);
+}
+
+.kettu-imp__subtitle {
+  margin: 0;
+  font-size: var(--ui-size);
+  line-height: 19px;
+  color: var(--text-secondary);
+}
+
+/* Toolbar tray: --bg-sidebar surface with 1px top and bottom --border-subtle hairlines. */
+.kettu-imp__toolbar {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 9px;
+  padding: 11px 24px;
+  background: var(--bg-sidebar);
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.kettu-imp__toolbar-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* Search input: neutral border deepens on focus ONLY — zero blue focus glow ring. */
+.kettu-imp__search {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  align-items: center;
+  gap: 7px;
+  padding: 0 8px 0 10px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  transition: border-color var(--duration-fast) ease;
+}
+
+.kettu-imp__search:hover {
+  border-color: var(--border-strong);
+}
+
+.kettu-imp__search:focus-within {
+  border-color: var(--border-strong);
+  outline: none;
+  box-shadow: none;
+}
+
+.kettu-imp__search-icon {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.kettu-imp__search-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  font-size: var(--ui-size);
+  color: var(--text-primary);
+  outline: none;
+}
+
+.kettu-imp__search-input:focus,
+.kettu-imp__search-input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.kettu-imp__search-kbd {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  color: var(--text-tertiary);
+}
+
+.kettu-imp__search-clear {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+
+.kettu-imp__search-clear:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.kettu-imp__scope {
+  flex: none;
+}
+
+.kettu-imp__refresh {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    border-color var(--duration-fast) ease,
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.kettu-imp__refresh:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.kettu-imp__refresh:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Row 2: text-only Agent filter chips with muted tabular counts (zero icons). */
+.kettu-imp__chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.kettu-imp__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  font-size: 12px;
+  line-height: 1;
+  font-weight: var(--weight-normal);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.kettu-imp__chip:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.kettu-imp__chip[data-active='true'] {
+  background: var(--bg-selected);
+  border-color: var(--border-strong);
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+}
+
+.kettu-imp__chip-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+
+.kettu-imp__chip[data-active='true'] .kettu-imp__chip-count {
+  color: var(--text-secondary);
+}
+
+/* Split body: 1.24fr list : 1fr preview separated by 1px --border-subtle hairline. */
+.kettu-imp__split {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  grid-template-columns: minmax(0, 1.24fr) minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.kettu-imp__list-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px 14px 16px;
+  gap: 14px;
+}
+
+.kettu-imp__preview-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-left: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.kettu-imp__preview-scroll {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px 20px;
+  gap: 14px;
+}
+
+/* Project group header: plain semibold name (no folder icon), optional blue pill, right count. */
+.kettu-imp__group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.kettu-imp__group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 8px 4px;
+}
+
+.kettu-imp__group-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.kettu-imp__group-name {
+  font-size: 12.5px;
+  line-height: 18px;
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kettu-imp__auto-add-pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 5px;
+  background: var(--primary-from);
+  font-size: 11px;
+  line-height: 1;
+  font-weight: var(--weight-medium);
+  color: var(--primary-foreground);
+  white-space: nowrap;
+}
+
+.kettu-imp__group-count {
+  flex: none;
+  font-size: 11.5px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+
+.kettu-imp__group-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* Session row: ZERO leading checkboxes, ZERO left accent stripes. */
+.kettu-imp__row {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease;
+}
+
+.kettu-imp__row:hover {
+  background: var(--bg-hover);
+}
+
+.kettu-imp__row[data-picked='true'] {
+  background: var(--bg-hover);
+}
+
+.kettu-imp__row[data-focused='true'] {
+  background: var(--bg-selected);
+  border-color: var(--border-default);
+}
+
+.kettu-imp__row-top {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.kettu-imp__row-title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--ui-size);
+  line-height: 19px;
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kettu-imp__row[data-imported='true'] .kettu-imp__row-title {
+  color: var(--text-secondary);
+}
+
+.kettu-imp__row-trail {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin-left: 4px;
+}
+
+.kettu-imp__row-age {
+  font-size: 11.5px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.kettu-imp__row-age--compact {
+  display: none;
+}
+
+.kettu-imp__row-tick {
+  flex: none;
+  color: var(--control-on);
+}
+
+/* Hover quick action overlays right edge without shifting the title. */
+.kettu-imp__row-quick {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast) ease;
+}
+
+.kettu-imp__row[data-pickable='true']:hover .kettu-imp__row-title,
+.kettu-imp__row[data-pickable='true']:focus-within .kettu-imp__row-title,
+.kettu-imp__row[data-busy='true'] .kettu-imp__row-title {
+  mask-image: linear-gradient(
+    90deg,
+    currentColor 0,
+    currentColor calc(100% - 92px),
+    transparent 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    currentColor 0,
+    currentColor calc(100% - 92px),
+    transparent 100%
+  );
+}
+
+.kettu-imp__row[data-pickable='true']:hover .kettu-imp__row-quick,
+.kettu-imp__row[data-pickable='true']:focus-within .kettu-imp__row-quick,
+.kettu-imp__row[data-busy='true'] .kettu-imp__row-quick {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.kettu-imp__row[data-pickable='true']:hover .kettu-imp__row-trail,
+.kettu-imp__row[data-pickable='true']:focus-within .kettu-imp__row-trail,
+.kettu-imp__row[data-busy='true'] .kettu-imp__row-trail {
+  opacity: 0;
+}
+
+.kettu-imp__row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-left: 22px;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+}
+
+.kettu-imp__pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.kettu-imp__pill--branch {
+  background: var(--bg-subtle);
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kettu-imp__pill--cache {
+  background: var(--success-tint);
+  color: var(--success);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--weight-medium);
+}
+
+.kettu-imp__cache-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 9999px;
+  background: var(--success);
+}
+
+.kettu-imp__pill--held {
+  background: var(--settings-warn-bg);
+  color: var(--settings-warn-ink);
+  font-weight: var(--weight-medium);
+}
+
+.kettu-imp__pill--tier {
+  background: var(--bg-subtle);
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+}
+
+.kettu-imp__pill--danger {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+
+.kettu-imp__pill--muted {
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.kettu-imp__meta-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kettu-imp__meta-cwd {
+  display: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 180px;
+}
+
+/* Inline preview bubble shown ONLY in narrow single-column mode (<= 680px). */
+.kettu-imp__inline-preview {
+  display: none;
+  margin-top: 4px;
+  margin-left: 22px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: var(--bg-subtle);
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--text-secondary);
+}
+
+.kettu-imp__inline-preview-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* Right preview pane */
+.kettu-imp__preview-title {
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: var(--weight-semibold);
+  color: var(--strong);
+  overflow-wrap: anywhere;
+}
+
+.kettu-imp__facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 5px 12px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--dialog-well);
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.kettu-imp__facts dt {
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.kettu-imp__facts dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.kettu-imp__fact-mono {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kettu-imp__fact-single {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kettu-imp__fact-strong {
+  font-weight: var(--weight-semibold);
+  color: var(--strong);
+}
+
+.kettu-imp__fact-muted {
+  color: var(--text-tertiary);
+}
+
+.kettu-imp__fact-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.kettu-imp__notice-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--settings-warn-bg);
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--text-primary);
+}
+
+.kettu-imp__notice-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.kettu-imp__block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.kettu-imp__block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.kettu-imp__block-label {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+}
+
+.kettu-imp__block-hint {
+  font-size: 11px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+
+.kettu-imp__bubble {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.kettu-imp__bubble--muted {
+  color: var(--text-tertiary);
+}
+
+.kettu-imp__inline-code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-code-inline);
+  color: var(--code-inline);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.kettu-imp__preview-foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 20px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+.kettu-imp__preview-foot > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kettu-imp__continue-link {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  border: 0;
+  padding: 2px 4px;
+  border-radius: 5px;
+  background: transparent;
+  font-size: 12px;
+  font-weight: var(--weight-medium);
+  color: var(--primary-foreground);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.kettu-imp__continue-link:hover:not(:disabled) {
+  background: var(--primary-from);
+}
+
+.kettu-imp__continue-link:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Footer: ZERO checkboxes; selected summary left, Cancel + soft-blue Primary button right. */
+.kettu-imp__foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 20px 14px 24px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+}
+
+.kettu-imp__foot-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-tertiary);
+}
+
+.kettu-imp__foot-count {
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.kettu-imp__foot-note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kettu-imp__foot-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Empty & No-match centered states */
+.kettu-imp__center {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 32px 24px;
+  text-align: center;
+}
+
+.kettu-imp__icon-tile {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  color: var(--text-tertiary);
+  margin-bottom: 2px;
+}
+
+.kettu-imp__center-title {
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: var(--weight-semibold);
+  color: var(--strong);
+}
+
+.kettu-imp__center-desc {
+  margin: 0;
+  max-width: 360px;
+  font-size: 12.5px;
+  line-height: 19px;
+  color: var(--text-tertiary);
+}
+
+.kettu-imp__center-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+/* Batch importing view */
+.kettu-imp__progress-track {
+  position: relative;
+  height: 3px;
+  width: 100%;
+  flex: none;
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+
+.kettu-imp__progress-fill {
+  height: 100%;
+  width: 100%;
+  background: var(--control-on);
+  transform-origin: left center;
+  transition: transform var(--duration-base) var(--ease-standard);
+}
+
+.kettu-imp__batch-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 18px 24px;
+}
+
+.kettu-imp__batch-list {
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.kettu-imp__batch-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 14px;
+  min-width: 0;
+}
+
+.kettu-imp__batch-row + .kettu-imp__batch-row {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.kettu-imp__batch-row[data-clickable='true'] {
+  cursor: pointer;
+}
+
+.kettu-imp__batch-row[data-clickable='true']:hover {
+  background: var(--bg-hover);
+}
+
+.kettu-imp__batch-main {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.kettu-imp__batch-title {
+  font-size: var(--ui-size);
+  line-height: 19px;
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kettu-imp__batch-err {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+.kettu-imp__batch-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  line-height: 1;
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+
+.kettu-imp__batch-badge--ok {
+  background: var(--success-tint);
+  color: var(--success);
+}
+
+.kettu-imp__batch-badge--muted {
+  background: var(--bg-subtle);
+  color: var(--text-tertiary);
+}
+
+.kettu-imp__batch-icon--ok {
+  flex: none;
+  color: var(--success);
+}
+
+.kettu-imp__batch-icon--err {
+  flex: none;
+  color: var(--danger);
+}
+
+.kettu-imp__batch-dot {
+  width: 8px;
+  height: 8px;
+  margin: 4px;
+  flex: none;
+  border-radius: 9999px;
+  background: var(--border-strong);
+}
+
+/* Sidebar Projects header icon button matches AddProjectButton. */
+.kettu-import-sessions-btn {
+  flex: none;
+  margin: -4px 0;
+}
+
+.ui-as-app[data-collapsed] .kettu-import-sessions-btn {
+  display: none;
+}
+
+.kettu-ab-view__tools > .kettu-import-sessions-btn {
+  margin: 0;
+}
+
+/* Narrow-width single-column collapse (~680px): hide right preview pane, show inline bubble under focused row. */
+@container kettu-import-dialog (max-width: 680px) {
+  .kettu-imp__head {
+    padding: 14px 16px 10px;
+  }
+
+  .kettu-imp__toolbar {
+    padding: 9px 16px;
+  }
+
+  .kettu-imp__search-kbd {
+    display: none;
+  }
+
+  .kettu-imp__split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .kettu-imp__preview-col {
+    display: none;
+  }
+
+  .kettu-imp__list-col {
+    padding: 10px 12px 14px;
+  }
+
+  .kettu-imp__row-age--full {
+    display: none;
+  }
+
+  .kettu-imp__row-age--compact {
+    display: inline;
+  }
+
+  .kettu-imp__meta-cwd {
+    display: inline;
+  }
+
+  .kettu-imp__row[data-focused='true'] .kettu-imp__inline-preview {
+    display: block;
+  }
+
+  .kettu-imp__foot {
+    padding: 10px 16px 12px;
+  }
+
+  .kettu-imp__foot-note {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kettu-imp__progress-fill {
+    transition: none;
+  }
+}
+
+:root[data-reduce-motion='always'] .kettu-imp__progress-fill {
+  transition: none;
+}

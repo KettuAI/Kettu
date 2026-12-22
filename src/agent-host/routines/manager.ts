@@ -552,6 +552,7 @@ export class RoutinesManager {
       allowSubsessions,
       reportPolicy,
       readRoots: draftReadRoots,
+      enabled: draftEnabled,
       ...rest
     } = draft
     const projectPath =
@@ -576,7 +577,7 @@ export class RoutinesManager {
       id: `r-${randomBytes(6).toString('hex')}`,
       name: routineName(draft.name, draft.prompt),
       projectPath,
-      enabled: true,
+      enabled: draftEnabled !== false,
       createdAt: now,
       updatedAt: now,
       checkedThrough: now,
@@ -1934,12 +1935,21 @@ export class RoutinesManager {
       unseen: { failed: stats.unseenFailed, ended: stats.unseenEnded },
       runs: stats.runs,
       sessions: stats.sessions,
+      recent: stats.recent,
     }
   }
 
   private async stats(routineId: string): Promise<RoutineRunStats> {
     if (!this.deps.threads) {
-      return { runs: 0, sessions: 0, unseenFailed: 0, unseenEnded: 0, last: null, active: null }
+      return {
+        runs: 0,
+        sessions: 0,
+        unseenFailed: 0,
+        unseenEnded: 0,
+        last: null,
+        active: null,
+        recent: [],
+      }
     }
     return this.deps.threads.routine('stats', { routineId })
   }

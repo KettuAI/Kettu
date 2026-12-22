@@ -31,7 +31,8 @@ import {
 } from '@renderer/lib/host'
 import { whenHostHas } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { syncPlatformStyles } from '@renderer/lib/conditional-styles'
+import { syncScrollbarStyles } from '@renderer/lib/conditional-styles'
+import { installScrollbars } from '@renderer/lib/scrollbars'
 import { isHosted, isWeb, platform } from '@renderer/lib/platform'
 import {
   followPageVisibility,
@@ -40,6 +41,7 @@ import {
   subscribeWindowBlurred,
 } from '@renderer/lib/page-visibility'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
+import { receiveMigrationProgress } from '@renderer/stores/migration'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
 import { toast } from '@renderer/components/ui/toast'
 import { identityOf } from '@renderer/features/account/model'
@@ -438,6 +440,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'protocolBridge.changed':
       useProtocolBridgeStore.getState().receive(hostId, event.status)
+      return
+    case 'migration.progress':
+      receiveMigrationProgress(hostId, event.progress)
       return
     case 'host.load':
       receiveLoad(hostId, event.load)
@@ -842,9 +847,9 @@ let wasDisconnected = false
 export function bootstrap(): Promise<unknown> {
   recoveredFromPageCrash = consumePageRecoveryHash(window.location, window.history)
   if (recoveredFromPageCrash) clearLayoutForPageRecovery()
-  // Platform styles, such as the Windows scrollbars, key off these.
   document.documentElement.dataset.platform = platform
-  syncPlatformStyles(platform)
+  syncScrollbarStyles()
+  installScrollbars()
   document.documentElement.dataset.client = window.kettu.client
   registerOpenSessionIdsReader(() => {
     const state = useViewStore.getState()

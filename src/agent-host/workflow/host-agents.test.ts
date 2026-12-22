@@ -478,6 +478,79 @@ describe('workflowAgents Model API integration and officialDisabled (#5870)', ()
     expect(fromConfig).toEqual({ model: encoded, reasoning_effort: 'high' })
   })
 
+  it('exposes Antigravity custom provider effort levels and thought_level option id in workflowAgents and optionsOfPick (#8546)', () => {
+    const relay = makeProvider({
+      id: 'p-relay',
+      name: 'Gemini Relay',
+      endpoints: { gemini: 'https://relay.example.com/v1beta' },
+      models: [
+        {
+          id: 'gemini-4-neon',
+          name: 'Gemini 4 Neon',
+          contextWindow: 1_000_000,
+          reasoning: true,
+          reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'gpt-5.2',
+          name: 'GPT-5.2',
+          contextWindow: 400_000,
+          reasoning: true,
+          reasoningLevels: ['low', 'medium', 'high'],
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    const encodedNeon = encodeProviderModelChoice(relay.id, 'gemini-4-neon')
+    const encodedGpt = encodeProviderModelChoice(relay.id, 'gpt-5.2')
+    const [agent] = workflowAgents({
+      statuses: [
+        makeStatus({
+          id: 'antigravity',
+          harnessId: 'antigravity',
+          harnessName: 'Google Antigravity',
+          name: 'Google Antigravity',
+        }),
+      ],
+      options: () => null,
+      catalog: [],
+      marketplace: { mcp: [], skills: [] },
+      agentProviders: () => ({
+        bindings: [{ providerId: relay.id }],
+        officialDisabled: true,
+      }),
+      providers: [relay],
+    })
+
+    expect(agent?.models).toEqual([
+      {
+        value: encodedNeon,
+        name: 'Gemini Relay · Gemini 4 Neon',
+        modelId: 'gemini-4-neon',
+        note: null,
+        efforts: ['low', 'medium', 'high', 'xhigh'],
+      },
+      {
+        value: encodedGpt,
+        name: 'Gemini Relay · GPT-5.2',
+        modelId: 'gpt-5.2',
+        note: null,
+        efforts: [],
+      },
+    ])
+    expect(
+      optionsOfPick(null, { agentId: 'antigravity', model: encodedNeon, effort: 'xhigh' }),
+    ).toEqual({
+      model: encodedNeon,
+      thought_level: 'xhigh',
+    })
+  })
+
   it('honors remembered speed in optionsOfPick when fast is omitted and carries same-agent fast in workflowOptionsFromConfig (#6953)', () => {
     const codexRememberedOff: AgentOptions = {
       ...codexOptions(true),

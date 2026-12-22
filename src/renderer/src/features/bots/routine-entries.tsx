@@ -548,7 +548,7 @@ export function NewBotRoutinePage({
     <>
       <RoutineSettingsStyles />
       <ItemPageHeader
-        back={t('manage.sections.callers')}
+        back={t('manage.pages.routines')}
         onBack={onBack}
         item="routine:new"
         icon={<Icon icon={Clock01Icon} size={24} />}
@@ -792,7 +792,7 @@ export function BotRoutinePage({
       <>
         <button type="button" onClick={onBack} className="k-back">
           <Icon icon={ArrowLeft01Icon} size={14} />
-          {t('manage.sections.callers')}
+          {t('manage.pages.routines')}
         </button>
         <Section label={t('manage.routines')}>
           <div className="k-row">
@@ -953,7 +953,7 @@ function BotRoutineBody({
     <>
       <RoutineSettingsStyles />
       <ItemPageHeader
-        back={t('manage.sections.callers')}
+        back={t('manage.pages.routines')}
         onBack={onBack}
         item={`routine:${routine.id}`}
         icon={<Icon icon={Clock01Icon} size={24} />}
@@ -1285,6 +1285,8 @@ function BotRoutineBody({
       )}
 
       <AlertDialog
+        protected
+        surface="confirm"
         open={trimming !== null}
         onOpenChange={(open) => {
           if (!open) setTrimming(null)

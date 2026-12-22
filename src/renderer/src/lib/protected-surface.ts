@@ -40,7 +40,6 @@ interface MirrorEntry {
 
 const mirrors = new Set<MirrorEntry>()
 const registeredSurfaces = new Set<RegisteredProtectedSurface>()
-const overlayShadowRoots = new Set<ShadowRoot>()
 const overlayListeners = new Set<() => void>()
 
 let headObserver: MutationObserver | null = null
@@ -247,6 +246,14 @@ export function syncProtectedRootAttributes(target: HTMLElement): void {
       target.setAttribute(attr, value)
     }
   }
+  for (const prop of ['--prose-size', '--code-size-offset', '--code-line-height-offset']) {
+    const value = html.style.getPropertyValue(prop)
+    if (value) {
+      if (target.style.getPropertyValue(prop) !== value) target.style.setProperty(prop, value)
+    } else if (target.style.getPropertyValue(prop)) {
+      target.style.removeProperty(prop)
+    }
+  }
 }
 
 function syncAllMirrors(): void {
@@ -432,25 +439,10 @@ export function queryProtectedEntryControl(
   return null
 }
 
-// Tracks non-trust overlay shadow roots (such as Toaster) so browser overlay cover checks pierce them.
-export function registerOverlayShadowRoot(shadowRoot: ShadowRoot): () => void {
-  overlayShadowRoots.add(shadowRoot)
-  notifyOverlayListeners()
-  return () => {
-    overlayShadowRoots.delete(shadowRoot)
-    notifyOverlayListeners()
-  }
-}
-
 export function queryProtectedOverlayLayers(selector: string): Element[] {
   const result: Element[] = []
   for (const surface of registeredSurfaces) {
     for (const el of surface.shadowRoot.querySelectorAll(selector)) {
-      result.push(el)
-    }
-  }
-  for (const shadowRoot of overlayShadowRoots) {
-    for (const el of shadowRoot.querySelectorAll(selector)) {
       result.push(el)
     }
   }
@@ -465,12 +457,6 @@ export function getProtectedOverlayRoots(): ParentNode[] {
     if (!seen.has(root)) {
       seen.add(root)
       roots.push(root)
-    }
-  }
-  for (const shadowRoot of overlayShadowRoots) {
-    if (!seen.has(shadowRoot)) {
-      seen.add(shadowRoot)
-      roots.push(shadowRoot)
     }
   }
   return roots

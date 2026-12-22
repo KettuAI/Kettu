@@ -200,7 +200,7 @@ export function InstallForm({
         )
       })}
       <Button size="sm" type="submit">
-        {t('row.install')}
+        {t('get.verb.install')}
       </Button>
     </form>
   )
@@ -236,19 +236,20 @@ export function CatalogInstallConfirmation({
   )
 }
 
-/** Install, at once or through the install form when the server asks for values. */
+/** Install, at once with Undo, or through the install form when the server asks for values. */
 export function InstallButton({ server }: { server: CatalogServer }) {
   const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
   const [open, setOpen] = useState(false)
   const busy = useInstalling(server.id)
+  const get = () => {
+    if (asksFirst(server.spec)) setOpen(true)
+    else void installServer(scope, server, 'all', {})
+  }
   return (
     <>
-      <Button loading={busy} onClick={() => setOpen(true)}>
-        {busy
-          ? t('install.installing')
-          : asksFirst(server.spec)
-            ? t('row.setUp')
-            : t('row.install')}
+      <Button loading={busy} onClick={get}>
+        {busy ? t('install.installing') : t('get.verb.install')}
       </Button>
       <CatalogInstallConfirmation server={server} open={open} setOpen={setOpen} />
     </>

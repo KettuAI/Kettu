@@ -478,7 +478,6 @@ export type DraftableSidebarRow<TNode extends DraftableSessionNode = DraftableSe
   | { kind: 'session'; id: string; node: TNode }
   | { kind: 'task'; id: string; task: TaskSummary; origin?: TNode }
   | { kind: 'bot-work'; id: string; nodes: readonly TNode[] }
-  | { kind: 'routine'; id: string }
 
 /** Extended session node shape carrying running/permission fields for `keepInSight` / `rowInSight`. */
 export interface SightSessionNode<
@@ -494,7 +493,6 @@ export type SightSidebarRow<TNode extends SightSessionNode = SightSessionNode> =
   | { kind: 'session'; id: string; node: TNode }
   | { kind: 'task'; id: string; task: TaskSummary; origin?: TNode }
   | { kind: 'bot-work'; id: string; nodes: readonly TNode[] }
-  | { kind: 'routine'; id: string }
 
 /** Whether a non-archived session node or any of its non-archived sub-sessions holds an unsent draft. */
 export function nodeHasDraft(
@@ -512,7 +510,6 @@ export function nodeHasDraft(
  */
 export function rowHasDraft(row: DraftableSidebarRow, draftedIds?: ReadonlySet<string>): boolean {
   if (!draftedIds || draftedIds.size === 0) return false
-  if (row.kind === 'routine') return false
   if (row.kind === 'session') return nodeHasDraft(row.node, draftedIds)
   if (row.kind === 'bot-work') return row.nodes.some((node) => nodeHasDraft(node, draftedIds))
   if (row.task.archivedAt != null) return false
@@ -554,9 +551,7 @@ export function draftedIdsKeyForRows(
   if (draftedIds.size === 0 || rows.length === 0) return ''
   const matched = new Set<string>()
   for (const row of rows) {
-    if (row.kind === 'routine') {
-      continue
-    } else if (row.kind === 'session') {
+    if (row.kind === 'session') {
       collectDraftedIdsInNode(row.node, draftedIds, matched)
     } else if (row.kind === 'bot-work') {
       for (const node of row.nodes) collectDraftedIdsInNode(node, draftedIds, matched)
@@ -587,14 +582,11 @@ export function prioritizeDraftRows<
   if (options?.sortMode === 'custom' || !draftedIds || draftedIds.size === 0 || rows.length < 2) {
     return [...rows]
   }
-  const routines: TRow[] = []
   const pinned: TRow[] = []
   const drafted: TRow[] = []
   const rest: TRow[] = []
   for (const row of rows) {
-    if (row.kind === 'routine') {
-      routines.push(row)
-    } else if (row.kind === 'session' && isProjectPinned(row.node.summary)) {
+    if (row.kind === 'session' && isProjectPinned(row.node.summary)) {
       pinned.push(row)
     } else if (rowHasDraft(row, draftedIds)) {
       drafted.push(row)
@@ -603,7 +595,7 @@ export function prioritizeDraftRows<
     }
   }
   if (drafted.length === 0) return [...rows]
-  return [...routines, ...pinned, ...drafted, ...rest]
+  return [...pinned, ...drafted, ...rest]
 }
 
 /**
@@ -648,22 +640,14 @@ export function resolveSidebarGroupRows<T extends SightSidebarRow>(
     rowsShown = SIDEBAR_ROWS_SHOWN,
     minHidden = SIDEBAR_MIN_HIDDEN_ROWS,
   } = options
-  const routineRows: T[] = []
-  const limitableRows: T[] = []
-  for (const row of rows) {
-    if (row.kind === 'routine') routineRows.push(row)
-    else limitableRows.push(row)
-  }
   const keepRow = (row: T) => rowInSight(row, shownId, draftedIds)
-  const limited = limitSidebarRows(limitableRows, allShown, keepRow, rowsShown, minHidden)
-  const combined = routineRows.length > 0 ? [...routineRows, ...limited.rows] : limited.rows
+  const limited = limitSidebarRows(rows, allShown, keepRow, rowsShown, minHidden)
   if (!allShown) {
-    return { rows: combined, hidden: limited.hidden, collapsible: limited.hidden > 0 }
+    return { ...limited, collapsible: limited.hidden > 0 }
   }
   const keepPersistent = (row: T) => rowInSight(row, null, draftedIds)
-  const collapsible =
-    limitSidebarRows(limitableRows, false, keepPersistent, rowsShown, minHidden).hidden > 0
-  return { rows: combined, hidden: limited.hidden, collapsible }
+  const collapsible = limitSidebarRows(rows, false, keepPersistent, rowsShown, minHidden).hidden > 0
+  return { ...limited, collapsible }
 }
 
 /**
@@ -695,7 +679,6 @@ export function rowInSight(
   shownId: string | null,
   draftedIds?: ReadonlySet<string>,
 ): boolean {
-  if (row.kind === 'routine') return true
   if (row.kind === 'session') return keepInSight(row.node, shownId, draftedIds)
   if (row.kind === 'bot-work') {
     return row.nodes.some((node) => keepInSight(node, shownId, draftedIds))

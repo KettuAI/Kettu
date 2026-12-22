@@ -37,7 +37,7 @@ import {
 } from '@shared/workflow'
 import { kettuId, listingIdOf } from '@shared/market-community'
 import type { Platform } from '@shared/platform'
-import type { AgentId } from '@shared/thread'
+import type { AgentId, ApprovedWorkflowNotice } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
 import { HostError } from '../errors'
 import { currentLocale } from '../i18n'
@@ -270,7 +270,8 @@ export const WORKFLOW_TOOLS: Tool[] = [
       'Writes a workflow as YAML (format: 2; format: 1 is also accepted for backward compatibility). ' +
       "By default it is for the requirement at hand: Kettu keeps it outside the user's library and " +
       'gives its id for suggest_workflow. With keep, when the user asked for a workflow to keep, ' +
-      'the user sees a card that saves it to their library. A file with problems is refused with ' +
+      'the user sees a card that saves it to their library; in Full access and Auto it is saved ' +
+      'and approved at once, with Undo in the thread. A file with problems is refused with ' +
       'each problem and where it is; fix them and call again. ' +
       'Format (`format: 2`): `format: 2`, `name`, optional `short_name` (compact prefix for flat views), ' +
       '`description`, optional `when` (one line), optional `limits`: `{ send_back?, max_rounds?, max_minutes? }`, ' +
@@ -485,6 +486,16 @@ export interface WorkflowToolsDeps {
   platform?: Platform
   /** Workflow 功能总开关（#2853）；未提供时默认开启。 */
   enabled?(): boolean
+  /** Whether Kettu's shared gate lets the session approve workflows at the moment of the call. */
+  approvesWorkflows?(sessionId: string): boolean
+  /**
+   * Saves a workflow the agent wrote to the user's library, approved, and records it in the thread
+   * with Undo: what keep does in place of the card when the gate passes. Null when it cannot.
+   */
+  saveApproved?(
+    sessionId: string,
+    text: string,
+  ): Promise<ApprovedWorkflowNotice | { problems: WorkflowProblem[] } | null>
 }
 
 type ErrorCode = 'invalid' | 'not_allowed' | 'not_found' | 'timeout' | 'cancelled'
@@ -1668,6 +1679,18 @@ export class WorkflowTools {
       )
     }
     if (o.keep === true) {
+      // The session's mode lets the agent approve workflows, so the save card would only confirm it.
+      if (this.deps.saveApproved && this.deps.approvesWorkflows?.(sessionId) === true) {
+        const saved = await this.deps.saveApproved(sessionId, yaml)
+        if (saved && 'problems' in saved) return refused(saved.problems)
+        if (saved) {
+          return result(
+            `Saved "${saved.name}" to the user's library and approved it, as this session's mode ` +
+              'lets it. The thread shows it with Undo.',
+            { saved: true, workflow_id: saved.id, name: saved.name },
+          )
+        }
+      }
       const card = await this.deps.suggestions.keep(sessionId, yaml)
       if ('problems' in card) return refused(card.problems)
       return result(

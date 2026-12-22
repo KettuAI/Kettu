@@ -5,6 +5,7 @@ import {
   NESTED_STEP,
   nestedChildTreeLeft,
   resolveTreeLevel,
+  ROW_BODY_GAP,
   ROW_MASK_FADE,
   ROW_PAD,
   ROW_TOOL_GAP,
@@ -151,6 +152,7 @@ describe('sidebar row hover tool reservation', () => {
     expect(sidebarRowToolsMetrics(1)).toEqual({
       toolsWidth: 28,
       bodyMarginRight: 26,
+      endSlotMinWidth: 18,
       totalRightInset: 32,
       maskFadeStart: 42,
       maskFadeEnd: 26,
@@ -158,6 +160,7 @@ describe('sidebar row hover tool reservation', () => {
     expect(sidebarRowToolsMetrics(2)).toEqual({
       toolsWidth: 54,
       bodyMarginRight: 52,
+      endSlotMinWidth: 44,
       totalRightInset: 58,
       maskFadeStart: 68,
       maskFadeEnd: 52,
@@ -165,6 +168,7 @@ describe('sidebar row hover tool reservation', () => {
     expect(sidebarRowToolsMetrics(3)).toEqual({
       toolsWidth: 80,
       bodyMarginRight: 78,
+      endSlotMinWidth: 70,
       totalRightInset: 84,
       maskFadeStart: 94,
       maskFadeEnd: 78,
@@ -176,6 +180,7 @@ describe('sidebar row hover tool reservation', () => {
         ROW_TOOLS_RIGHT + count * ROW_TOOL_SIZE + (count - 1) * ROW_TOOL_GAP,
       )
       expect(m.totalRightInset).toBe(ROW_PAD + m.bodyMarginRight)
+      expect(ROW_PAD + ROW_BODY_GAP + m.endSlotMinWidth).toBe(m.totalRightInset)
       expect(m.totalRightInset - m.toolsWidth).toBe(ROW_TOOLS_CLEARANCE)
       expect(m.maskFadeEnd + ROW_PAD).toBeGreaterThan(m.toolsWidth)
       expect(m.maskFadeStart - m.maskFadeEnd).toBe(ROW_MASK_FADE)

@@ -1680,7 +1680,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(orderNext).toEqual(orderNextFresh)
     })
 
-    it('keeps globally pinned sessions in project and No-project trees alongside Pinned while deduplicating visibleOrder', async () => {
+    it('moves globally pinned sessions out of project and No-project trees into Pinned while keeping project-pinned sessions in their project', async () => {
       const sessionsMod = await import('./sessions')
       const store = sessionsMod.useSessionsStore.getState()
       const projA: Project = {
@@ -1738,13 +1738,12 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         'gp-scratch',
       ])
       expect(sessionsMod.sessionTree(byId, '/proj-a').map((n) => n.summary.id)).toEqual([
-        'gp-proj',
         'plain-proj',
         'pp-proj',
       ])
       expect(
         sessionsMod.projectSessionTree(byId, projA, projects).map((n) => n.summary.id),
-      ).toEqual(['gp-proj', 'gp-extra', 'plain-proj', 'pp-proj'])
+      ).toEqual(['plain-proj', 'pp-proj'])
       expect(
         sessionsMod
           .groupSessionTree(
@@ -1754,16 +1753,15 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             projects,
           )
           .map((n) => n.summary.id),
-      ).toEqual(['gp-proj', 'gp-extra', 'plain-proj', 'pp-proj'])
+      ).toEqual(['plain-proj', 'pp-proj'])
       expect(sessionsMod.sessionTree(byId, null, null).map((n) => n.summary.id)).toEqual([
-        'gp-scratch',
         'plain-scratch',
       ])
       expect(
         sessionsMod
           .groupSessionTree(sessionsMod.projectGroupSummaries(byId, null, null), null, null)
           .map((n) => n.summary.id),
-      ).toEqual(['gp-scratch', 'plain-scratch'])
+      ).toEqual(['plain-scratch'])
 
       // visibleOrder visits globally pinned sessions once at their canonical Pinned position.
       const order = sessionsMod.visibleOrder(
@@ -1785,8 +1783,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         'plain-proj',
       ])
 
-      // Tab stop follows the canonical Pinned row when Pinned is open and falls back to the
-      // collapsed Pinned header (not the project duplicate) when Pinned is collapsed.
+      // Tab stop follows the canonical Pinned row; pins have no heading that could fold them.
       expect(
         sessionsMod.sidebarTabStop(
           {
@@ -1799,18 +1796,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           projects,
         ),
       ).toEqual({ kind: 'session', id: 'gp-proj' })
-      expect(
-        sessionsMod.sidebarTabStop(
-          {
-            main: { kind: 'session', sessionId: 'gp-proj' },
-            collapsedProjects: { pinned: true },
-            expandedParents: {},
-            hosts: null,
-          },
-          byId,
-          projects,
-        ),
-      ).toEqual({ kind: 'group', key: 'pinned' })
     })
 
     it('applies activeSessionsFirst and multi-select status filters across Pinned, projects, No project, and multi-host visibleOrder/sidebarTabStop (#3380)', async () => {
@@ -1948,21 +1933,14 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           expandedParents: {},
           hosts: [null, remoteHost],
           away: [],
-          globalPins: true,
+          flat: true,
           activeSessionsFirst: true,
           sessionStatusFilters: ['running', 'unread'],
         },
         byId,
         projects,
       )
-      expect(filteredOrder).toEqual([
-        'a-wait', // surfaced in multi-host NeedsYouGroup
-        'pin-unread',
-        'np-run',
-        'a-run',
-        'a-start',
-        'r-run',
-      ])
+      expect(filteredOrder).toEqual(['pin-unread', 'np-run', 'a-run', 'a-start', 'r-run'])
 
       // When remoteHost is away, its running session does not match live status filters.
       const filteredAwayOrder = sessionsMod.visibleOrder(
@@ -1972,14 +1950,14 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           expandedParents: {},
           hosts: [null, remoteHost],
           away: [remoteHost],
-          globalPins: true,
+          flat: true,
           activeSessionsFirst: true,
           sessionStatusFilters: ['running'],
         },
         byId,
         projects,
       )
-      expect(filteredAwayOrder).toEqual(['a-wait', 'np-run', 'a-run', 'a-start'])
+      expect(filteredAwayOrder).toEqual(['np-run', 'a-run', 'a-start'])
 
       // Tab stop skips filtered-out active session and lands on the first visible group header.
       expect(
@@ -10675,7 +10653,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         ...s,
         chatShown: { ...s.chatShown, [botId]: 'main' },
       }))
-      viewMod.useViewStore.setState({ botManage: { botId, page: 'brain' } })
+      viewMod.useViewStore.setState({ botManage: { botId, page: 'role' } })
       termsMod.takeTerminalEvent({
         type: 'terminal.info',
         info: makeTerminalInfo('t-bot-main-settings', mainChatSessionId),
@@ -27698,14 +27676,17 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     }
 
     it('places newInWorktree after fork in sessionMenuGroups when enabled and hides it on older hosts', async () => {
-      const { sessionMenuGroups } = await import('@renderer/features/sidebar/session-menu-model')
+      const { rowWorktreeItems, sessionMenuGroups } =
+        await import('@renderer/features/sidebar/session-menu-model')
       const summary = {
         status: 'ready' as const,
         parentId: null,
         origin: 'user' as const,
         pr: null,
       }
+      const forkGroup = (groups: string[][]) => groups.find((group) => group.includes('fork'))
 
+      // The row menu keeps the worktree choices in its Worktree submenu, after the fork.
       const withForkAndWorktree = sessionMenuGroups(summary, {
         canFork: true,
         local: true,
@@ -27715,46 +27696,250 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         newInWorktree: true,
         removeWorktree: true,
       })
-      const rowForkGroup = withForkAndWorktree.find((group) => group.includes('fork'))
+      const rowForkGroup = forkGroup(withForkAndWorktree)
       expect(rowForkGroup).toBeDefined()
-      expect(rowForkGroup!.indexOf('newInWorktree')).toBeGreaterThan(rowForkGroup!.indexOf('fork'))
-      expect(rowForkGroup).toEqual(['fork', 'forkSame', 'newInWorktree', 'newSubSession'])
+      expect(rowForkGroup!.indexOf('worktreeMenu')).toBeGreaterThan(rowForkGroup!.indexOf('fork'))
+      expect(
+        rowWorktreeItems({
+          topLevel: true,
+          canFork: true,
+          worktree: true,
+          newInWorktree: true,
+          removeWorktree: true,
+        }),
+      ).toEqual(['forkSame', 'newInWorktree', 'removeWorktree'])
+
+      // The top bar More menu lists it right after the forks.
+      const moreForkGroup = forkGroup(
+        sessionMenuGroups(summary, {
+          canFork: true,
+          local: true,
+          terminal: true,
+          resume: false,
+          place: 'more',
+          worktree: true,
+          newInWorktree: true,
+        }),
+      )
+      expect(moreForkGroup).toBeDefined()
+      expect(moreForkGroup!.indexOf('newInWorktree')).toBe(moreForkGroup!.indexOf('forkSame') + 1)
 
       // Still offered for agents without forkSession capability.
-      const withoutFork = sessionMenuGroups(summary, {
-        canFork: false,
-        local: true,
-        terminal: true,
-        resume: false,
-        worktree: true,
-        newInWorktree: true,
-      })
-      expect(withoutFork.flat()).toContain('newInWorktree')
-
-      // Hidden on older hosts (newInWorktree: false).
-      const olderHost = sessionMenuGroups(summary, {
-        canFork: true,
-        local: true,
-        terminal: true,
-        resume: false,
-        worktree: true,
-        newInWorktree: false,
-      })
-      expect(olderHost.flat()).not.toContain('newInWorktree')
-
-      // Hidden on sub-sessions even if flag were passed.
-      const subSession = sessionMenuGroups(
-        { ...summary, parentId: 'parent-1' },
-        {
-          canFork: true,
+      expect(
+        sessionMenuGroups(summary, {
+          canFork: false,
           local: true,
           terminal: true,
           resume: false,
           worktree: true,
           newInWorktree: true,
+        }).flat(),
+      ).toContain('worktreeMenu')
+      expect(
+        rowWorktreeItems({
+          topLevel: true,
+          canFork: false,
+          worktree: true,
+          newInWorktree: true,
+          removeWorktree: false,
+        }),
+      ).toEqual(['newInWorktree'])
+      expect(
+        sessionMenuGroups(summary, {
+          canFork: false,
+          local: true,
+          terminal: true,
+          resume: false,
+          place: 'more',
+          worktree: true,
+          newInWorktree: true,
+        }).flat(),
+      ).toContain('newInWorktree')
+
+      // Hidden on older hosts (newInWorktree: false).
+      expect(
+        rowWorktreeItems({
+          topLevel: true,
+          canFork: true,
+          worktree: true,
+          newInWorktree: false,
+          removeWorktree: false,
+        }),
+      ).not.toContain('newInWorktree')
+      expect(
+        sessionMenuGroups(summary, {
+          canFork: true,
+          local: true,
+          terminal: true,
+          resume: false,
+          place: 'more',
+          worktree: true,
+          newInWorktree: false,
+        }).flat(),
+      ).not.toContain('newInWorktree')
+
+      // Hidden on sub-sessions even if flag were passed.
+      expect(
+        rowWorktreeItems({
+          topLevel: false,
+          canFork: true,
+          worktree: true,
+          newInWorktree: true,
+          removeWorktree: false,
+        }),
+      ).not.toContain('newInWorktree')
+      expect(
+        sessionMenuGroups(
+          { ...summary, parentId: 'parent-1' },
+          {
+            canFork: true,
+            local: true,
+            terminal: true,
+            resume: false,
+            place: 'more',
+            worktree: true,
+            newInWorktree: true,
+          },
+        ).flat(),
+      ).not.toContain('newInWorktree')
+    })
+
+    it('places referenceInConversation first in the Open in split view group for row menus only, enforces dedupe & 12-session limit, and strips block in outlineText', async () => {
+      const { multiSessionMenuGroups, sessionMenuGroups } =
+        await import('@renderer/features/sidebar/session-menu-model')
+      const sessionMentionsMod =
+        await import('@renderer/features/session/composer/session-mentions')
+      const { SESSION_MENTION_LIMIT, serializeSessionMentionsPrompt } =
+        await import('@shared/bot-session-mentions')
+      const { outlineText } = await import('@shared/outline')
+
+      const base = { status: 'ready' as const, parentId: null, origin: 'user' as const, pr: null }
+      const rowGroups = sessionMenuGroups(base, {
+        canFork: false,
+        local: true,
+        terminal: true,
+        resume: false,
+        place: 'row',
+        current: false,
+      })
+      const splitGroup = rowGroups.find((g) => g.includes('openInSplit'))
+      expect(splitGroup?.[0]).toBe('referenceInConversation')
+      expect(splitGroup?.[1]).toBe('openInSplit')
+
+      // Hidden on the current session's own row and in the top bar More menu.
+      expect(
+        sessionMenuGroups(base, {
+          canFork: false,
+          local: true,
+          terminal: true,
+          resume: false,
+          place: 'row',
+          current: true,
+        }).flat(),
+      ).not.toContain('referenceInConversation')
+      expect(
+        sessionMenuGroups(base, {
+          canFork: false,
+          local: true,
+          terminal: true,
+          resume: false,
+          place: 'more',
+          current: false,
+        }).flat(),
+      ).not.toContain('referenceInConversation')
+
+      // Included for project-visible bot_work, hidden for bot_private, subagent, and bot_main.
+      expect(
+        sessionMenuGroups(
+          { ...base, origin: 'bot_work' },
+          {
+            canFork: false,
+            local: true,
+            terminal: false,
+            resume: false,
+            place: 'row',
+            botWorkVisibility: 'project',
+          },
+        ).flat(),
+      ).toContain('referenceInConversation')
+      expect(
+        sessionMenuGroups(
+          { ...base, origin: 'bot_work' },
+          {
+            canFork: false,
+            local: true,
+            terminal: false,
+            resume: false,
+            place: 'row',
+            botWorkVisibility: 'bot_private',
+          },
+        ).flat(),
+      ).not.toContain('referenceInConversation')
+      expect(
+        sessionMenuGroups(
+          { ...base, origin: 'subagent' },
+          { canFork: false, local: true, terminal: false, resume: false, place: 'row' },
+        ).flat(),
+      ).not.toContain('referenceInConversation')
+      expect(
+        sessionMenuGroups(
+          { ...base, origin: 'bot_main' },
+          { canFork: false, local: true, terminal: false, resume: false, place: 'row' },
+        ).flat(),
+      ).not.toContain('referenceInConversation')
+
+      // Multi-select offers referenceInConversation for top-level sessions.
+      const multi = multiSessionMenuGroups([
+        { ...base, attention: 'none', pinnedAt: null },
+        { ...base, attention: 'none', pinnedAt: null },
+      ])
+      expect(multi[0]).toEqual(['referenceInConversation'])
+
+      // Draft dedupe & 12-session limit.
+      const draftId = `test-session-mention-limit-${Date.now()}`
+      let text = ''
+      for (let i = 0; i < SESSION_MENTION_LIMIT; i++) {
+        const token = sessionMentionsMod.addDraftSessionMention(draftId, text, {
+          sessionId: `sess_${i}`,
+          hostId: null,
+          projectPath: '/Users/dev/kettu',
+          projectName: 'kettu',
+          title: `Session ${i}`,
+          status: 'ready',
+        })
+        expect(token).not.toBeNull()
+        text = `${text}${text ? ' ' : ''}${token}`
+      }
+      // 13th distinct session is rejected by the limit.
+      expect(
+        sessionMentionsMod.addDraftSessionMention(draftId, text, {
+          sessionId: 'sess_overflow',
+          hostId: null,
+          projectPath: '/Users/dev/kettu',
+          projectName: 'kettu',
+          title: 'Overflow',
+        }),
+      ).toBeNull()
+      // Existing session is located by findExistingSessionMentionEnd for caret movement.
+      const endPos = sessionMentionsMod.findExistingSessionMentionEnd(draftId, text, 'sess_0')
+      expect(endPos).not.toBeNull()
+      expect(text.slice(0, endPos!)).toMatch(/^\[\[session:[A-Za-z0-9_-]+\]\]$/)
+      sessionMentionsMod.setDraftSessionMentions(draftId, [])
+
+      // Outline strips the appended referenced-sessions block.
+      const serialized = serializeSessionMentionsPrompt('Compare [[session:s1]]', [
+        {
+          kind: 'session',
+          id: 's1',
+          sessionId: 'sess_outline',
+          hostId: null,
+          projectPath: '/Users/dev/kettu',
+          projectName: 'kettu',
+          title: 'Push retry',
+          status: 'running',
         },
-      )
-      expect(subSession.flat()).not.toContain('newInWorktree')
+      ])
+      expect(outlineText([{ type: 'text', text: serialized }])).toBe('Compare "Push retry"')
     })
 
     it('pre-selects an existing worktree via openNewSessionInWorktree, allows switching away and back, and restores on failed create', async () => {
@@ -28501,190 +28686,660 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         ;(window as unknown as { kettu?: unknown }).kettu = prevKettu
       }
     })
+  })
 
-    it('keeps settled sessions out of Needs you, Pinned, and Activity Completed while persisting expandedSettled per project (#3439)', async () => {
-      localStorage.setItem(
-        'view:v1',
-        JSON.stringify({
-          expandedSettled: {
-            '/workspace/alpha': true,
-            '/workspace/bad': false,
-          },
-        }),
-      )
-
-      vi.resetModules()
-      const sessionsMod = await import('@renderer/stores/sessions')
-      const viewMod = await import('@renderer/stores/view')
-
-      // Restores per-project expandedSettled cleanly and updates/persists toggles per project.
-      expect(viewMod.useViewStore.getState().expandedSettled).toEqual({
-        '/workspace/alpha': true,
-      })
-      viewMod.toggleSettledExpanded('/workspace/beta')
-      expect(viewMod.useViewStore.getState().expandedSettled).toEqual({
-        '/workspace/alpha': true,
-        '/workspace/beta': true,
-      })
-      viewMod.toggleSettledExpanded('/workspace/alpha')
-      expect(viewMod.useViewStore.getState().expandedSettled).toEqual({
-        '/workspace/beta': true,
-      })
-      viewMod.flushPersistedView()
-      const persisted = JSON.parse(localStorage.getItem('view:v1') ?? '{}') as {
-        expandedSettled?: Record<string, true>
-      }
-      expect(persisted.expandedSettled).toEqual({ '/workspace/beta': true })
-
-      const activeError: SessionSummary = {
-        id: 'active-error',
-        agentId: 'claude-code',
-        projectPath: '/workspace/alpha',
-        scratch: false,
-        title: 'Active Error',
-        status: 'failed',
-        attention: 'error',
-        permissionCount: 0,
-        createdAt: 100,
-        updatedAt: 200,
-        parentId: null,
-        origin: 'user',
-        routine: null,
-        description: null,
-        missing: false,
-        branch: null,
-        pr: null,
-        cache: null,
-        model: null,
-        pinnedAt: null,
-        archivedAt: null,
-        settledAt: null,
-        acpSessionId: null,
-      }
-      const settledError: SessionSummary = {
-        ...activeError,
-        id: 'settled-error',
-        title: 'Settled Error',
-        pinnedAt: 300,
-        settledAt: 500,
-      }
-      const settledDone: SessionSummary = {
-        ...activeError,
-        id: 'settled-done',
-        title: 'Settled Done',
-        status: 'closed',
-        attention: 'none',
-        settledAt: 600,
-      }
-
-      sessionsMod.useSessionsStore.getState().setAll([activeError, settledError, settledDone])
-      await flushMicrotasks()
-      let byId = sessionsMod.useSessionsStore.getState().byId
-      expect(sessionsMod.needsYouTree(byId).map((n) => n.summary.id)).toEqual(['active-error'])
-      expect(sessionsMod.pinnedTree(byId)).toEqual([])
-      expect(sessionsMod.isPersistentCompletedSummary(settledDone)).toBe(false)
-
-      // Settling active-error removes it from Needs you immediately; unsettling brings it back.
-      sessionsMod.useSessionsStore.getState().upsert({ ...activeError, settledAt: 900 })
-      await flushMicrotasks()
-      byId = sessionsMod.useSessionsStore.getState().byId
-      expect(sessionsMod.needsYouTree(byId)).toEqual([])
-
-      sessionsMod.useSessionsStore.getState().upsert({ ...activeError, settledAt: null })
-      await flushMicrotasks()
-      byId = sessionsMod.useSessionsStore.getState().byId
-      expect(sessionsMod.needsYouTree(byId).map((n) => n.summary.id)).toEqual(['active-error'])
+  describe('marketplace store checkAllUpdates stale-response guards (#8405)', () => {
+    const makeInstalledPlugin = (
+      id: string,
+      title: string,
+      overrides: Partial<import('@shared/plugins').InstalledKettuPlugin> = {},
+    ): import('@shared/plugins').InstalledKettuPlugin => ({
+      id,
+      source: { kind: 'kettu', id: `listing-${id}` },
+      development: false,
+      enabled: true,
+      installedAt: 1_000,
+      updatedAt: 1_000,
+      revision: '1.0.0',
+      origin: `@kettu/${id}`,
+      contents: {
+        name: id,
+        title,
+        description: `${title} description`,
+        version: '1.0.0',
+        author: 'kettu',
+        homepage: null,
+        repository: null,
+        license: 'MIT',
+        titles: {},
+        descriptions: {},
+        kettu: null,
+        icon: null,
+        skills: [],
+        servers: [],
+        commands: [],
+        roles: [],
+        workflows: [],
+        themes: [],
+        templates: [],
+        script: null,
+        permissions: [],
+        events: [],
+        settings: [],
+        tools: [],
+        views: [],
+        mentions: [],
+        links: [],
+        hooks: false,
+        warnings: [],
+      },
+      kept: { skills: [], servers: [], workflows: [] },
+      previous: null,
+      held: null,
+      updateError: null,
+      ...overrides,
     })
 
-    it('places settle right before archive in row and More menus and hides it on older hosts (#3439)', async () => {
-      const { sessionMenuGroups, multiSessionMenuGroups } =
-        await import('@renderer/features/sidebar/session-menu-model')
-      const base = {
+    const makeSkillUpdate = (
+      id: string,
+      hasUpdate: boolean,
+      latest: string | null = hasUpdate ? '2.0.0' : '1.0.0',
+    ): import('@shared/marketplace').SkillUpdateInfo => ({
+      id,
+      current: '1.0.0',
+      latest,
+      hasUpdate,
+    })
+
+    const emptyCommunityInstalled = (): import('@shared/market-community').CommunityInstalled => ({
+      plugins: [],
+      standings: {},
+    })
+
+    it('writes fresh plugins and clears pluginsError when no concurrent mutation occurs during checkAllUpdates', async () => {
+      const marketMod = await import('./marketplace')
+      const pluginA = makeInstalledPlugin('plugin-a', 'Alpha')
+      const pluginAWithUpdate = makeInstalledPlugin('plugin-a', 'Alpha', {
+        availableUpdate: { version: '1.1.0', revision: '1.1.0', foundAt: 2_000 },
+      })
+
+      let listCalls = 0
+      const request = vi.fn((method: string) => {
+        if (method === 'plugins.list') {
+          listCalls++
+          return listCalls === 1
+            ? Promise.reject(new Error('transient read error'))
+            : Promise.resolve({ plugins: [pluginA] })
+        }
+        if (method === 'plugins.checkUpdates') {
+          return Promise.resolve({ plugins: [pluginAWithUpdate] })
+        }
+        if (method === 'market.communityInstalled') {
+          return Promise.resolve(emptyCommunityInstalled())
+        }
+        if (method === 'market.checkSkillUpdates') {
+          return Promise.resolve({ updates: {} })
+        }
+        if (method === 'market.skillUsage') {
+          return Promise.resolve({ trackedSince: 100, usage: {}, recentUpdates: [] })
+        }
+        return Promise.resolve(undefined)
+      })
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      await store.getState().loadPlugins()
+      expect(store.getState().pluginsError).toBe('transient read error')
+
+      await store.getState().checkAllUpdates()
+      expect(store.getState().plugins).toEqual([pluginAWithUpdate])
+      expect(store.getState().pluginsError).toBeNull()
+      expect(store.getState().checkingUpdates).toBe(false)
+    })
+
+    it('does not let stale checkAllUpdates overwrite putPlugin mutations (toggle or install) made while in flight', async () => {
+      const marketMod = await import('./marketplace')
+      const pluginA = makeInstalledPlugin('plugin-a', 'Alpha', { enabled: true })
+      const pluginADisabled = makeInstalledPlugin('plugin-a', 'Alpha', { enabled: false })
+      const pluginB = makeInstalledPlugin('plugin-b', 'Beta', { enabled: true })
+      const checkDeferred = deferred<{
+        plugins: import('@shared/plugins').InstalledKettuPlugin[]
+      }>()
+
+      const request = vi.fn((method: string) => {
+        if (method === 'plugins.checkUpdates') return checkDeferred.promise
+        if (method === 'market.communityInstalled') {
+          return Promise.resolve(emptyCommunityInstalled())
+        }
+        if (method === 'market.checkSkillUpdates') {
+          return Promise.resolve({ updates: {} })
+        }
+        if (method === 'market.skillUsage') {
+          return Promise.resolve({ trackedSince: 100, usage: {}, recentUpdates: [] })
+        }
+        return Promise.resolve(undefined)
+      })
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      store.getState().putPlugin(pluginA)
+
+      const pendingCheck = store.getState().checkAllUpdates()
+      // User disables Alpha and installs Beta while checkAllUpdates() is still waiting.
+      store.getState().putPlugin(pluginADisabled)
+      store.getState().putPlugin(pluginB)
+
+      // Stale snapshot captured before the mutations resolves afterwards.
+      checkDeferred.resolve({ plugins: [pluginA] })
+      await pendingCheck
+
+      expect(store.getState().plugins).toEqual([pluginADisabled, pluginB])
+      expect(store.getState().checkingUpdates).toBe(false)
+    })
+
+    it('does not let stale checkAllUpdates resurrect a plugin removed via removePlugin while in flight', async () => {
+      const marketMod = await import('./marketplace')
+      const pluginA = makeInstalledPlugin('plugin-a', 'Alpha')
+      const pluginB = makeInstalledPlugin('plugin-b', 'Beta')
+      const checkDeferred = deferred<{
+        plugins: import('@shared/plugins').InstalledKettuPlugin[]
+      }>()
+
+      const request = vi.fn((method: string) => {
+        if (method === 'plugins.checkUpdates') return checkDeferred.promise
+        if (method === 'market.communityInstalled') {
+          return Promise.resolve(emptyCommunityInstalled())
+        }
+        if (method === 'market.checkSkillUpdates') {
+          return Promise.resolve({ updates: {} })
+        }
+        if (method === 'market.skillUsage') {
+          return Promise.resolve({ trackedSince: 100, usage: {}, recentUpdates: [] })
+        }
+        return Promise.resolve(undefined)
+      })
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      store.getState().putPlugin(pluginA)
+      store.getState().putPlugin(pluginB)
+
+      const pendingCheck = store.getState().checkAllUpdates()
+      // User uninstalls Alpha while checkAllUpdates() is still running.
+      store.getState().removePlugin('plugin-a')
+      expect(store.getState().plugins).toEqual([pluginB])
+
+      checkDeferred.resolve({ plugins: [pluginA, pluginB] })
+      await pendingCheck
+
+      expect(store.getState().plugins).toEqual([pluginB])
+    })
+
+    it('guards checkAllUpdates against overlapping loadPlugins in every resolution order', async () => {
+      const marketMod = await import('./marketplace')
+      const stalePlugin = makeInstalledPlugin('plugin-a', 'Alpha', { revision: '1.0.0' })
+      const freshPlugin = makeInstalledPlugin('plugin-a', 'Alpha', { revision: '2.0.0' })
+      const newerPlugin = makeInstalledPlugin('plugin-a', 'Alpha', { revision: '3.0.0' })
+
+      // Case 1: loadPlugins starts mid-flight and resolves BEFORE checkAllUpdates resolves.
+      const check1 = deferred<{ plugins: import('@shared/plugins').InstalledKettuPlugin[] }>()
+      const load1 = deferred<{ plugins: import('@shared/plugins').InstalledKettuPlugin[] }>()
+      const request1 = vi.fn((method: string) => {
+        if (method === 'plugins.checkUpdates') return check1.promise
+        if (method === 'plugins.list') return load1.promise
+        if (method === 'market.communityInstalled') {
+          return Promise.resolve(emptyCommunityInstalled())
+        }
+        if (method === 'market.checkSkillUpdates') return Promise.resolve({ updates: {} })
+        if (method === 'market.skillUsage') {
+          return Promise.resolve({ trackedSince: 100, usage: {}, recentUpdates: [] })
+        }
+        return Promise.resolve(undefined)
+      })
+      const store1 = marketMod.createMarketplaceStore(
+        request1 as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      const pendingCheck1 = store1.getState().checkAllUpdates()
+      const pendingLoad1 = store1.getState().loadPlugins()
+      load1.resolve({ plugins: [freshPlugin] })
+      await pendingLoad1
+      expect(store1.getState().plugins).toEqual([freshPlugin])
+
+      check1.resolve({ plugins: [stalePlugin] })
+      await pendingCheck1
+      expect(store1.getState().plugins).toEqual([freshPlugin])
+
+      // Case 2: loadPlugins starts mid-flight and resolves AFTER checkAllUpdates resolves.
+      // checkAllUpdates must neither overwrite nor bump pluginsRead and drop the newer loadPlugins.
+      const check2 = deferred<{ plugins: import('@shared/plugins').InstalledKettuPlugin[] }>()
+      const load2 = deferred<{ plugins: import('@shared/plugins').InstalledKettuPlugin[] }>()
+      const request2 = vi.fn((method: string) => {
+        if (method === 'plugins.checkUpdates') return check2.promise
+        if (method === 'plugins.list') return load2.promise
+        if (method === 'market.communityInstalled') {
+          return Promise.resolve(emptyCommunityInstalled())
+        }
+        if (method === 'market.checkSkillUpdates') return Promise.resolve({ updates: {} })
+        if (method === 'market.skillUsage') {
+          return Promise.resolve({ trackedSince: 100, usage: {}, recentUpdates: [] })
+        }
+        return Promise.resolve(undefined)
+      })
+      const store2 = marketMod.createMarketplaceStore(
+        request2 as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+      store2.getState().putPlugin(freshPlugin)
+
+      const pendingCheck2 = store2.getState().checkAllUpdates()
+      const pendingLoad2 = store2.getState().loadPlugins()
+
+      check2.resolve({ plugins: [stalePlugin] })
+      await pendingCheck2
+      // Stale checkAllUpdates did not overwrite freshPlugin.
+      expect(store2.getState().plugins).toEqual([freshPlugin])
+
+      // Still-in-flight loadPlugins was not invalidated and writes newerPlugin when it resolves.
+      load2.resolve({ plugins: [newerPlugin] })
+      await pendingLoad2
+      expect(store2.getState().plugins).toEqual([newerPlugin])
+
+      // Case 3: an earlier loadPlugins started BEFORE checkAllUpdates must not overwrite checkAllUpdates.
+      const earlyLoad = deferred<{ plugins: import('@shared/plugins').InstalledKettuPlugin[] }>()
+      const check3 = deferred<{ plugins: import('@shared/plugins').InstalledKettuPlugin[] }>()
+      const request3 = vi.fn((method: string) => {
+        if (method === 'plugins.list') return earlyLoad.promise
+        if (method === 'plugins.checkUpdates') return check3.promise
+        if (method === 'market.communityInstalled') {
+          return Promise.resolve(emptyCommunityInstalled())
+        }
+        if (method === 'market.checkSkillUpdates') return Promise.resolve({ updates: {} })
+        if (method === 'market.skillUsage') {
+          return Promise.resolve({ trackedSince: 100, usage: {}, recentUpdates: [] })
+        }
+        return Promise.resolve(undefined)
+      })
+      const store3 = marketMod.createMarketplaceStore(
+        request3 as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      const pendingEarlyLoad = store3.getState().loadPlugins()
+      const pendingCheck3 = store3.getState().checkAllUpdates()
+
+      check3.resolve({ plugins: [newerPlugin] })
+      await pendingCheck3
+      expect(store3.getState().plugins).toEqual([newerPlugin])
+
+      earlyLoad.resolve({ plugins: [stalePlugin] })
+      await pendingEarlyLoad
+      expect(store3.getState().plugins).toEqual([newerPlugin])
+    })
+
+    it('guards checkSkillUpdates and clearSkillUpdate against stale checkAllUpdates responses and preserves loading state', async () => {
+      const marketMod = await import('./marketplace')
+      const fullCheck1 = deferred<import('@shared/marketplace').SkillUpdatesResult>()
+      const targetedCheck = deferred<import('@shared/marketplace').SkillUpdatesResult>()
+      const fullCheck2 = deferred<import('@shared/marketplace').SkillUpdatesResult>()
+      const fullCheck3 = deferred<import('@shared/marketplace').SkillUpdatesResult>()
+      let skillCalls = 0
+
+      const request = vi.fn((method: string, params?: unknown) => {
+        if (method === 'market.checkSkillUpdates') {
+          skillCalls++
+          if (skillCalls === 1) return fullCheck1.promise
+          if (skillCalls === 2) {
+            expect(params).toEqual({ ids: ['skill-a'] })
+            return targetedCheck.promise
+          }
+          if (skillCalls === 3) return fullCheck2.promise
+          return fullCheck3.promise
+        }
+        if (method === 'plugins.checkUpdates') return Promise.resolve({ plugins: [] })
+        if (method === 'market.communityInstalled') {
+          return Promise.resolve(emptyCommunityInstalled())
+        }
+        if (method === 'market.skillUsage') {
+          return Promise.resolve({ trackedSince: 100, usage: {}, recentUpdates: [] })
+        }
+        return Promise.resolve(undefined)
+      })
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      // Start full checkAllUpdates (calls checkSkillUpdates() with no ids).
+      const pendingAll = store.getState().checkAllUpdates()
+      expect(store.getState().skillUpdatesLoading).toBe(true)
+
+      // Mid-flight: user updates/clears skill-c and runs a targeted check on skill-a.
+      store.getState().clearSkillUpdate('skill-c')
+      const pendingTargeted = store.getState().checkSkillUpdates(['skill-a'])
+
+      targetedCheck.resolve({
+        updates: { 'skill-a': makeSkillUpdate('skill-a', false, '2.0.0') },
+      })
+      await pendingTargeted
+
+      // Full check is still in flight, so skillUpdatesLoading stays true.
+      expect(store.getState().skillUpdatesLoading).toBe(true)
+      expect(store.getState().skillUpdates).toEqual({
+        'skill-a': makeSkillUpdate('skill-a', false, '2.0.0'),
+      })
+
+      // Stale full check finishes with old skill-a, fresh skill-b, and stale cleared skill-c.
+      fullCheck1.resolve({
+        updates: {
+          'skill-a': makeSkillUpdate('skill-a', true, '2.0.0'),
+          'skill-b': makeSkillUpdate('skill-b', true, '1.2.0'),
+          'skill-c': makeSkillUpdate('skill-c', true, '3.0.0'),
+        },
+      })
+      await pendingAll
+
+      // Newer targeted skill-a wins, cleared skill-c stays absent, and untouched skill-b applies.
+      expect(store.getState().skillUpdatesLoading).toBe(false)
+      expect(store.getState().skillUpdates).toEqual({
+        'skill-a': makeSkillUpdate('skill-a', false, '2.0.0'),
+        'skill-b': makeSkillUpdate('skill-b', true, '1.2.0'),
+      })
+
+      // Overlapping full checks: newer fullCheck3 resolves before older fullCheck2.
+      const pendingOlderFull = store.getState().checkSkillUpdates()
+      const pendingNewerFull = store.getState().checkSkillUpdates()
+
+      fullCheck3.resolve({
+        updates: { 'skill-b': makeSkillUpdate('skill-b', false, '1.2.0') },
+      })
+      await pendingNewerFull
+      // Older full check is still running, and uninstalled skill-a was pruned by newer full check.
+      expect(store.getState().skillUpdatesLoading).toBe(true)
+      expect(store.getState().skillUpdates).toEqual({
+        'skill-b': makeSkillUpdate('skill-b', false, '1.2.0'),
+      })
+
+      // Stale fullCheck2 resolving late must be discarded completely.
+      fullCheck2.resolve({
+        updates: {
+          'skill-a': makeSkillUpdate('skill-a', true, '2.0.0'),
+          'skill-b': makeSkillUpdate('skill-b', true, '1.2.0'),
+        },
+      })
+      await pendingOlderFull
+      expect(store.getState().skillUpdatesLoading).toBe(false)
+      expect(store.getState().skillUpdates).toEqual({
+        'skill-b': makeSkillUpdate('skill-b', false, '1.2.0'),
+      })
+    })
+
+    it('guards loadSkillUsage, loadCommunityInstalled, loadCommandsAndRoles, loadBuiltinSkills, loadCommunityListing, and setSkillTerminal against stale out-of-order responses', async () => {
+      const marketMod = await import('./marketplace')
+
+      const usage1 = deferred<{
+        trackedSince: number
+        usage: Record<string, number>
+        recentUpdates: import('@shared/marketplace').SkillRecentUpdate[]
+      }>()
+      const usage2 = deferred<{
+        trackedSince: number
+        usage: Record<string, number>
+        recentUpdates: import('@shared/marketplace').SkillRecentUpdate[]
+      }>()
+      const installed1 = deferred<import('@shared/market-community').CommunityInstalled>()
+      const installed2 = deferred<import('@shared/market-community').CommunityInstalled>()
+      const cmdRoles1 = deferred<import('@shared/marketplace').CommandsAndRolesResult>()
+      const cmdRoles2 = deferred<import('@shared/marketplace').CommandsAndRolesResult>()
+      const builtin1 = deferred<{ skills: import('@shared/marketplace').BuiltinSkillInfo[] }>()
+      const builtin2 = deferred<{ skills: import('@shared/marketplace').BuiltinSkillInfo[] }>()
+      const listing1 = deferred<import('@shared/market-community').CommunityListing>()
+      const listing2 = deferred<import('@shared/market-community').CommunityListing>()
+      const skillTermRead = deferred<import('@shared/skill-terminal').SkillTerminalRow[]>()
+      const skillTermWrite = deferred<import('@shared/skill-terminal').SkillTerminalRow[]>()
+
+      let usageCalls = 0
+      let installedCalls = 0
+      let cmdRolesCalls = 0
+      let builtinCalls = 0
+      let listingCalls = 0
+
+      const request = vi.fn((method: string) => {
+        if (method === 'plugins.checkUpdates') return Promise.resolve({ plugins: [] })
+        if (method === 'market.checkSkillUpdates') return Promise.resolve({ updates: {} })
+        if (method === 'market.skillUsage') {
+          usageCalls++
+          return usageCalls === 1 ? usage1.promise : usage2.promise
+        }
+        if (method === 'market.communityInstalled') {
+          installedCalls++
+          return installedCalls === 1 ? installed1.promise : installed2.promise
+        }
+        if (method === 'market.commandsAndRoles') {
+          cmdRolesCalls++
+          return cmdRolesCalls === 1 ? cmdRoles1.promise : cmdRoles2.promise
+        }
+        if (method === 'market.builtinSkills') {
+          builtinCalls++
+          return builtinCalls === 1 ? builtin1.promise : builtin2.promise
+        }
+        if (method === 'market.communityListing') {
+          listingCalls++
+          return listingCalls === 1 ? listing1.promise : listing2.promise
+        }
+        if (method === 'market.skillTerminal') return skillTermRead.promise
+        if (method === 'market.setSkillTerminal') return skillTermWrite.promise
+        return Promise.resolve(undefined)
+      })
+
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      // checkAllUpdates kicks off usage1 and installed1; newer reads resolve first.
+      const pendingAll = store.getState().checkAllUpdates()
+      const pendingUsage2 = store.getState().loadSkillUsage()
+      const pendingInstalled2 = store.getState().loadCommunityInstalled(true)
+
+      const freshRecent: import('@shared/marketplace').SkillRecentUpdate[] = [
+        {
+          id: 'skill-a',
+          name: 'Skill A',
+          fromVersion: '1.0.0',
+          toVersion: '2.0.0',
+          updatedAt: 5_000,
+        },
+      ]
+      usage2.resolve({ trackedSince: 200, usage: { 'skill-a': 5_000 }, recentUpdates: freshRecent })
+      await pendingUsage2
+      installed2.resolve({
+        plugins: [],
+        standings: { 'listing-1': { state: 'listed', current: '2.0.0', versions: ['2.0.0'] } },
+      })
+      await pendingInstalled2
+
+      // Older checkAllUpdates responses resolve afterwards and must not overwrite newer snapshots.
+      usage1.resolve({ trackedSince: 100, usage: { 'skill-a': 1_000 }, recentUpdates: [] })
+      installed1.resolve({
+        plugins: [],
+        standings: { 'listing-1': { state: 'listed', current: '1.0.0', versions: ['1.0.0'] } },
+      })
+      await pendingAll
+
+      expect(store.getState().skillUsage).toEqual({
+        trackedSince: 200,
+        usage: { 'skill-a': 5_000 },
+      })
+      expect(store.getState().recentSkillUpdates).toEqual(freshRecent)
+      expect(store.getState().communityInstalled).toEqual({
+        plugins: [],
+        standings: { 'listing-1': { state: 'listed', current: '2.0.0', versions: ['2.0.0'] } },
+      })
+
+      // Sibling readers: loadCommandsAndRoles, loadBuiltinSkills, loadCommunityListing, setSkillTerminal.
+      const pendingCmd1 = store.getState().loadCommandsAndRoles()
+      const pendingCmd2 = store.getState().loadCommandsAndRoles()
+      cmdRoles2.resolve({
+        commands: [{ name: 'fresh', description: '', source: 'user', file: '' }],
+        roles: [],
+      } as unknown as import('@shared/marketplace').CommandsAndRolesResult)
+      await pendingCmd2
+      cmdRoles1.resolve({
+        commands: [{ name: 'stale', description: '', source: 'user', file: '' }],
+        roles: [],
+      } as unknown as import('@shared/marketplace').CommandsAndRolesResult)
+      await pendingCmd1
+      expect(store.getState().commandsAndRoles?.commands.map((c) => c.name)).toEqual(['fresh'])
+
+      const pendingBuiltin1 = store.getState().loadBuiltinSkills()
+      const pendingBuiltin2 = store.getState().loadBuiltinSkills()
+      builtin2.resolve({
+        skills: [
+          { name: 'kettu-fresh' } as unknown as import('@shared/marketplace').BuiltinSkillInfo,
+        ],
+      })
+      await pendingBuiltin2
+      builtin1.resolve({
+        skills: [
+          { name: 'kettu-stale' } as unknown as import('@shared/marketplace').BuiltinSkillInfo,
+        ],
+      })
+      await pendingBuiltin1
+      expect(store.getState().builtinSkills?.map((s) => s.name)).toEqual(['kettu-fresh'])
+
+      const pendingListing1 = store.getState().loadCommunityListing('listing-x')
+      const pendingListing2 = store.getState().loadCommunityListing('listing-x', true)
+      listing2.resolve({ state: 'gone' })
+      await pendingListing2
+      listing1.resolve({ state: 'taken-down' })
+      await pendingListing1
+      expect(store.getState().communityListings['listing-x']).toEqual({
+        listing: { state: 'gone' },
+        error: null,
+      })
+
+      const pendingTermRead = store.getState().loadSkillTerminal()
+      const freshRows: import('@shared/skill-terminal').SkillTerminalRow[] = [
+        {
+          agentId: 'claude-code',
+          dir: '/tmp/claude',
+          on: true,
+          syncedCount: 1,
+          conflicts: [],
+          error: null,
+        },
+      ]
+      const staleRows: import('@shared/skill-terminal').SkillTerminalRow[] = [
+        {
+          agentId: 'claude-code',
+          dir: '/tmp/claude',
+          on: false,
+          syncedCount: 0,
+          conflicts: [],
+          error: null,
+        },
+      ]
+      const pendingTermWrite = store.getState().setSkillTerminal('claude-code', true)
+      skillTermWrite.resolve(freshRows)
+      await pendingTermWrite
+      skillTermRead.resolve(staleRows)
+      await pendingTermRead
+      expect(store.getState().skillTerminal).toEqual(freshRows)
+    })
+  })
+
+  describe('defensive renderer guards for null entry IDs (#8539)', () => {
+    it('does not throw startsWith TypeError on null entry IDs in forkEntry, showSending, or endedOnRejection', async () => {
+      vi.resetModules()
+      const { useThreadsStore, showSending } = await import('@renderer/stores/threads')
+      const { forkEntry, isCarriedForkEntry } =
+        await import('@renderer/features/session/entries/helpers')
+      const { endedOnRejection } = await import('@renderer/features/session/turn-phase')
+
+      // Historical or older-host corrupted state containing null in `order` / `agentIds`.
+      const nullId = null as unknown as string
+      const caps = { forkSession: true, forkAtMessage: true, forkAtMessageFallback: true }
+      expect(forkEntry({ latest: false, agentIds: [nullId] }, caps)).toBeNull()
+      expect(forkEntry({ latest: true, agentIds: [nullId] }, caps)).toBeNull()
+      expect(isCarriedForkEntry({ latest: false, agentIds: [nullId] }, caps)).toBe(false)
+      expect(forkEntry({ latest: false, agentIds: ['m:msg-1'] }, caps)).toBe('m:msg-1')
+
+      const session = {
+        id: 's-null-order',
+        agentId: 'claude-code' as const,
+        projectPath: '/tmp/project',
+        acpSessionId: 'claude-1',
         status: 'ready' as const,
+        title: null,
+        config: [],
+        commands: [],
+        usage: null,
+        error: null,
+        turnStartedAt: null,
+        turnStartUsed: null,
+        createdAt: 0,
+        updatedAt: 0,
         parentId: null,
         origin: 'user' as const,
-        attention: 'none' as const,
-        pinnedAt: null,
-        archivedAt: null,
-        settledAt: null,
-        pr: null,
-        prs: [],
+        subagent: null,
+        routine: null,
+        queue: [],
+        queuePaused: false,
       }
-      const rowWithSettle = sessionMenuGroups(base, {
-        canFork: false,
-        place: 'row',
-        local: true,
-        terminal: false,
-        resume: false,
-        canSettle: true,
-      }).flat()
-      expect(rowWithSettle.indexOf('settle')).toBeGreaterThan(-1)
-      expect(rowWithSettle.indexOf('settle')).toBe(rowWithSettle.indexOf('archive') - 1)
-
-      const moreWithSettle = sessionMenuGroups(base, {
-        canFork: false,
-        place: 'more',
-        local: true,
-        terminal: false,
-        resume: false,
-        canSettle: true,
-      }).flat()
-      expect(moreWithSettle.indexOf('settle')).toBe(moreWithSettle.indexOf('archive') - 1)
-
-      // Older host (canSettle: false) hides settle cleanly.
-      const olderHost = sessionMenuGroups(base, {
-        canFork: false,
-        place: 'row',
-        local: true,
-        terminal: false,
-        resume: false,
-        canSettle: false,
-      }).flat()
-      expect(olderHost).not.toContain('settle')
-      expect(olderHost).toContain('archive')
-
-      // Sub-sessions do not expose settle.
-      const subSession = sessionMenuGroups(
-        { ...base, parentId: 'parent-1' },
-        {
-          canFork: false,
-          place: 'row',
-          local: true,
-          terminal: false,
-          resume: false,
-          canSettle: true,
+      const toolWithNullKind = {
+        kind: 'tool' as const,
+        id: 't:1',
+        title: 'Bash',
+        toolKind: 'execute' as const,
+        status: 'failed' as const,
+        content: [],
+        locations: [],
+        permission: null,
+        permissionResult: { optionId: 'opt-1', kind: null as unknown as 'reject_once' },
+      }
+      const corruptedState = {
+        session,
+        order: ['u:1', nullId, 't:1'],
+        byId: {
+          'u:1': {
+            kind: 'user' as const,
+            id: 'u:1',
+            content: [{ type: 'text' as const, text: 'hi' }],
+          },
+          't:1': toolWithNullKind,
         },
-      ).flat()
-      expect(subSession).not.toContain('settle')
+      }
+      expect(endedOnRejection(corruptedState)).toBe(false)
 
-      // Multi-select menu places settle / unsettle right before archive when all hosts support it.
-      const multiSettle = multiSessionMenuGroups(
-        [base, { ...base }],
-        () => false,
-        () => false,
-        () => true,
-      ).flat()
-      expect(multiSettle.indexOf('settle')).toBe(multiSettle.indexOf('archive') - 1)
+      useThreadsStore.setState({
+        replicas: {
+          [session.id]: {
+            state: corruptedState,
+            seq: 1,
+            status: 'ready',
+            error: null,
+            older: null,
+            loadingOlder: false,
+            olderFailure: null,
+            gap: null,
+            plan: null,
+            writingStalled: false,
+          },
+        },
+      })
 
-      const multiUnsettle = multiSessionMenuGroups(
-        [
-          { ...base, settledAt: 100 },
-          { ...base, settledAt: 200 },
-        ],
-        () => false,
-        () => false,
-        () => true,
-      ).flat()
-      expect(multiUnsettle.indexOf('unsettle')).toBe(multiUnsettle.indexOf('archive') - 1)
-
-      const multiOlderHost = multiSessionMenuGroups(
-        [base, { ...base }],
-        () => false,
-        () => false,
-        (index) => index === 0,
-      ).flat()
-      expect(multiOlderHost).not.toContain('settle')
-      expect(multiOlderHost).not.toContain('unsettle')
+      const cancelSending = showSending(session.id, [{ type: 'text', text: 'follow-up' }])
+      const afterOrder = useThreadsStore.getState().replicas[session.id]?.state?.order ?? []
+      expect(afterOrder.at(-1)).toMatch(/^sending-/)
+      cancelSending()
     })
   })
 })

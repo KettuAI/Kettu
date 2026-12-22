@@ -3,13 +3,9 @@
 
 import { communityName } from '@shared/market-community'
 import type { MarketLocaleText } from '@shared/market-publish'
-import {
-  classifyWorkflowUpdateRisk,
-  type BatchUpdateOutcome,
-  type WorkflowUpdateRisk,
-} from '@shared/marketplace-updates'
-import { WORKFLOW_FILE_BYTES, type WireWorkflowEntry, type Workflow } from '@shared/workflow'
-import { diffWorkflows, type WorkflowSecurityDiff } from '@shared/workflow-diff'
+import { compareVersions } from '@shared/market-publish'
+import type { BatchUpdateOutcome } from '@shared/marketplace-updates'
+import { WORKFLOW_FILE_BYTES, type WireWorkflowEntry } from '@shared/workflow'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
@@ -20,6 +16,7 @@ import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { itemKey, updateFor } from './model'
 import { communityWorkflowName, listingOrigin, WORKFLOW_FILE_KB } from './workflow-model'
+import { workflowReady } from './ready'
 
 // Bound to the namespace only: each call reads the language shown at the time.
 const tm = i18n.getFixedT(null, 'marketplace')
@@ -56,48 +53,69 @@ export function useWorkflowStanding(entry: WireWorkflowEntry): {
   }
 }
 
-/** Pre-update inspection result for a community workflow before touching the installed copy. */
-export interface InspectedWorkflowUpdate {
-  entry: WireWorkflowEntry
-  listingId: string
-  fromVersion: string
-  toVersion: string
-  incoming: Workflow
-  diff: WorkflowSecurityDiff
-  risk: WorkflowUpdateRisk
+/**
+ * A new version of a workflow that the user has not approved yet: the one waiting beside the
+ * approved one, or a newer one on its listing. `version` is null for a source without versions.
+ */
+export function useNewWorkflowVersion(entry: WireWorkflowEntry): { version: string | null } | null {
+  const { update } = useWorkflowStanding(entry)
+  if (!entry.pending && !update) return null
+  return { version: newerVersion(entry.pending?.version ?? null, update) }
+}
+
+function newerVersion(a: string | null, b: string | null): string | null {
+  if (!a) return b
+  if (!b) return a
+  return compareVersions(b, a) > 0 ? b : a
 }
 
 /**
- * Fetches the incoming community workflow revision without modifying the installed file, computes
- * its security diff against the approved baseline, and classifies its update risk.
+ * Brings a Marketplace workflow's newer version beside the approved one, where it waits for the
+ * user's approval and is never used before it: the approved version keeps running. Nothing is
+ * fetched when the waiting version is already the newest. Opens the workflow's page, where the two
+ * flow charts are compared and the new version approved, unless `stay`.
  */
-export async function inspectCommunityWorkflowUpdate(
+export async function reviewWorkflowVersion(
   scope: HostScope,
   entry: WireWorkflowEntry,
-): Promise<InspectedWorkflowUpdate | { error: string }> {
+  name: string,
+  how: { tab?: MarketplaceTab; stay?: boolean; silentError?: boolean } = {},
+): Promise<Extract<BatchUpdateOutcome, 'needs-review' | 'failed' | 'skipped'>> {
   const origin = listingOrigin(entry)
-  if (!origin) return { error: tm('workflow.update.noListing') }
-  try {
-    const result = await scope.request('market.communityWorkflow', { id: origin.listingId })
-    if (!result.workflow) {
-      return { error: result.problem || tm('workflow.readFailedTitle') }
-    }
-    const baseline = entry.approval === 'approved' ? entry.workflow : null
-    const diff = diffWorkflows(baseline, result.workflow, entry.pins)
-    const risk = classifyWorkflowUpdateRisk(diff)
-    scope.useMarketplaceStore.getState().setWorkflowUpdateRisk(entry.id, risk)
-    return {
-      entry,
-      listingId: origin.listingId,
-      fromVersion: origin.version,
-      toVersion: result.version,
-      incoming: result.workflow,
-      diff,
-      risk,
-    }
-  } catch (error) {
-    return { error: errorMessage(error) }
+  const standing = origin
+    ? scope.useMarketplaceStore.getState().communityInstalled?.standings[origin.listingId]
+    : undefined
+  const listed = origin ? updateFor(standing, origin.version) : null
+  const waiting = entry.pending?.version ?? null
+  if (origin && listed && (!waiting || compareVersions(listed, waiting) > 0)) {
+    const outcome = await addCommunityWorkflow(
+      scope,
+      { id: origin.listingId, name },
+      { update: true, stay: true, silentSuccess: true, silentError: how.silentError },
+    )
+    if (outcome !== 'updated') return outcome
   }
+  if (!how.stay) {
+    openMarketplace({
+      item: itemKey({ kind: 'workflow', id: entry.id }),
+      tab: how.tab ?? 'installed',
+      ...(scope.hostId !== null ? { hostId: scope.hostId } : {}),
+    })
+  }
+  return 'needs-review'
+}
+
+/** Approves the new version the user compared, by the hash they were shown; it runs from then on. */
+export async function approveWorkflowVersion(
+  scope: HostScope,
+  entry: WireWorkflowEntry,
+  hash: string,
+  name: string,
+): Promise<void> {
+  await scope.request('workflows.approve', { workflowId: entry.id, hash })
+  await retryWorkflows(scope)
+  void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
+  toast(tm('workflow.version.approvedToast', { name }), undefined, { tone: 'success' })
 }
 
 /**
@@ -124,17 +142,15 @@ export async function addCommunityWorkflow(
   if (market.getState().busy.includes(busy)) return 'skipped'
   setBusy(market, busy, true)
   try {
+    // Approve covers a first install only: a new version of a workflow the user approved waits
+    // beside it until they compare the two and approve it.
+    const approve = how.approve === true && how.update !== true
     let entry = await scope.request('market.addCommunityWorkflow', {
       id: listing.id,
-      ...(how.approve ? { approve: true } : {}),
+      ...(approve ? { approve: true } : {}),
     })
-    // 兼容旧版宿主：若宿主未在安装时直接批准，则补发一次审批请求（同时覆盖首次 pending 与升级 changed）。
-    if (
-      how.approve &&
-      (entry.approval === 'pending' || entry.approval === 'changed') &&
-      entry.problems.length === 0 &&
-      entry.hash
-    ) {
+    // An older host may not approve on install: approve the first install it wrote, as shown.
+    if (approve && entry.approval === 'pending' && entry.problems.length === 0 && entry.hash) {
       try {
         entry = await scope.request('workflows.approve', {
           workflowId: entry.id,
@@ -144,7 +160,6 @@ export async function addCommunityWorkflow(
         // 若文件在瞬间发生变更则回退到常规审批卡片，不丢失已安装条目。
       }
     }
-    market.getState().setWorkflowUpdateRisk(entry.id, null)
     await retryWorkflows(scope)
     void market.getState().loadCommunityInstalled(true)
     const version = listingOrigin(entry)?.version ?? ''
@@ -175,19 +190,23 @@ export async function addCommunityWorkflow(
             },
           }
         : undefined
-      toast(
-        how.update
-          ? tm('toast.workflowUpdated', { name: displayName, version })
-          : how.approve && entry.approval === 'approved'
-            ? targetHost
-              ? tm('multiHost.toast.workflowInstalledOn', { name: displayName, host: targetHost })
-              : tm('toast.workflowInstalledApproved', { name: displayName })
-            : targetHost
-              ? tm('multiHost.toast.workflowAddedOn', { name: displayName, host: targetHost })
-              : tm('toast.workflowAdded', { name: displayName }),
-        undoAction,
-        { tone: 'success' },
-      )
+      if (!how.update && how.approve && entry.approval === 'approved' && undoAction) {
+        workflowReady(displayName, entry.id, undoAction.onClick)
+      } else {
+        toast(
+          how.update
+            ? tm('workflow.version.waitingToast', { name: displayName, version })
+            : how.approve && entry.approval === 'approved'
+              ? targetHost
+                ? tm('multiHost.toast.workflowInstalledOn', { name: displayName, host: targetHost })
+                : tm('toast.workflowInstalledApproved', { name: displayName })
+              : targetHost
+                ? tm('multiHost.toast.workflowAddedOn', { name: displayName, host: targetHost })
+                : tm('toast.workflowAdded', { name: displayName }),
+          undoAction,
+          { tone: 'success' },
+        )
+      }
     }
     if (!how.update && !how.stay) {
       openMarketplace({

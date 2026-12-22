@@ -18,13 +18,19 @@ import { BOT_AVATAR_PALETTES, type BotAvatarPalette } from '@shared/bots'
 import {
   DIRECTORY_CURSOR,
   HANDLE,
+  CATEGORY_SLUG,
+  LICENSE_ID,
+  LISTING_CATEGORIES_MAX,
   LISTING_ID,
+  LISTING_SCREENSHOTS,
+  LOCALE_CODE,
   MARKET_ICON_LIMITS,
   MARKET_ICON_TYPES,
   MARKET_PREVIEW_LIMITS,
   MARKET_THEME_PARTS,
   VERSION,
   type ListingChange,
+  type ListingTextWrite,
   type ListingVisibility,
   type MarketCall,
   type MarketCallAnswer,
@@ -65,6 +71,7 @@ import {
   THEME_MODES,
   type ThemeMode,
 } from '@shared/themes'
+import { languageTag } from '@shared/listing-locale'
 import { locale, t } from './i18n'
 import { readBody } from './read-body'
 
@@ -130,7 +137,7 @@ const KINDS: readonly PublishKind[] = [
 const THEME_PARTS: ReadonlySet<string> = new Set(MARKET_THEME_PARTS)
 const MAX_PREVIEW_COLOR = 100
 const MAX_PREVIEW_GRADIENT = 512
-const VISIBILITIES: readonly ListingVisibility[] = ['public', 'private', 'unlisted']
+const VISIBILITIES: readonly ListingVisibility[] = ['public', 'link', 'private', 'unlisted']
 
 function kindOf(value: unknown): PublishKind | null {
   return KINDS.includes(value as PublishKind) ? (value as PublishKind) : null
@@ -304,13 +311,76 @@ function parseFindings(value: unknown): { findings?: VersionFinding[] } {
   return findings.length > 0 ? { findings } : {}
 }
 
-function parseRefusal(value: unknown): { refusal?: { reason: string; at: string } } {
+/** A field path a refusal or a check names, such as `locales.zh-CN.description`. */
+const FIELD_PATH = /^[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+){0,2}$/
+
+function parseRefusal(value: unknown): {
+  refusal?: { reason: string; at: string; field?: string }
+} {
   const fields = record(value)
   const reason = text(fields?.reason)
   const at = text(fields?.at)
+  const field = text(fields?.field)
   return reason === null || at === null
     ? {}
-    : { refusal: { reason: reason.slice(0, MAX_MESSAGE), at } }
+    : {
+        refusal: {
+          reason: reason.slice(0, MAX_MESSAGE),
+          at,
+          ...(field !== null && FIELD_PATH.test(field) ? { field } : {}),
+        },
+      }
+}
+
+/** A listing's refusal of its newest version, as its publisher sees it. */
+function parseListingRefusal(value: unknown): Pick<MineListing, 'refusal'> {
+  const version = text(record(value)?.version)
+  const { refusal } = parseRefusal(value)
+  return refusal && version !== null && VERSION.test(version)
+    ? { refusal: { version, ...refusal } }
+    : {}
+}
+
+/**
+ * The listing text a service that stores it with the listing gives, field by field; an older
+ * service gives none of them, and each stays absent so the publish page leaves its block out.
+ */
+function parseMineListingText(fields: Record<string, unknown>): Partial<MineListing> {
+  const out: Partial<MineListing> = {}
+  if ('language' in fields) Object.assign(out, parseLanguage(fields.language))
+  if (Array.isArray(fields.examples)) out.examples = parseExamples(fields.examples) ?? []
+  if (Array.isArray(fields.categories)) {
+    out.categories = fields.categories
+      .filter((item): item is string => typeof item === 'string' && CATEGORY_SLUG.test(item))
+      .slice(0, LISTING_CATEGORIES_MAX)
+  }
+  const https = (value: unknown) => {
+    const url = text(value)
+    return url !== null && /^https:\/\/[^\s]+$/.test(url) && url.length <= 2048 ? url : null
+  }
+  if ('homepage' in fields) out.homepage = https(fields.homepage)
+  if ('license' in fields) {
+    const license = text(fields.license)
+    out.license = license !== null && LICENSE_ID.test(license) ? license : null
+  }
+  if ('source' in fields) {
+    const source = record(fields.source)
+    out.source = source
+      ? {
+          ...(https(source.url) ? { url: https(source.url)! } : {}),
+          ...(typeof source.repository === 'string' ? { repository: source.repository } : {}),
+          ...(typeof source.folder === 'string' ? { folder: source.folder } : {}),
+          ...(source.private === true ? { private: true as const } : {}),
+        }
+      : null
+  }
+  if (Array.isArray(fields.screenshots)) {
+    out.screenshots = fields.screenshots
+      .map(parseIcon)
+      .filter((shot): shot is MarketIcon => shot !== null)
+      .slice(0, LISTING_SCREENSHOTS.max)
+  }
+  return out
 }
 
 function parseVersion(value: unknown): MineVersion {
@@ -348,6 +418,10 @@ export function parseMineListing(value: unknown): MineListing {
     ...base,
     current: text(fields.current),
     icon: parseIcon(fields.icon),
+    ...parseCategory(fields.category),
+    ...parseLocales(fields.locales),
+    ...parseMineListingText(fields),
+    ...parseListingRefusal(fields.refusal),
     ...(base.kind === 'theme' ? parseThemeSummary(fields.theme) : {}),
     ...(base.kind === 'avatar-pack' ? parseAvatarPackSummary(fields.avatarPack) : {}),
     versions: Array.isArray(fields.versions) ? fields.versions.map(parseVersion) : [],
@@ -379,23 +453,102 @@ function parseLocales(value: unknown): { locales?: Record<string, MarketLocaleTe
   for (const [lang, raw] of Object.entries(fields)) {
     const entry = record(raw)
     if (!entry) continue
-    const rawTitle = text(entry.title)
-    const rawName = text(entry.name)
-    const title =
-      (rawTitle !== null && rawTitle.trim() !== '' ? rawTitle : null) ??
-      (rawName !== null && rawName.trim() !== '' ? rawName : null) ??
-      undefined
-    const description = text(entry.description) ?? undefined
-    const about = text(entry.about) ?? undefined
-    if (title !== undefined || description !== undefined || about !== undefined) {
-      locales[lang] = {
-        ...(title !== undefined ? { title } : {}),
-        ...(description !== undefined ? { description } : {}),
-        ...(about !== undefined ? { about } : {}),
-      }
+    // The service sends `name` and the same as `title` for older clients; older services `title`.
+    const name = filled(entry.title) ?? filled(entry.name)
+    const description = filled(entry.description)
+    const about = filled(entry.about)
+    const readme = filled(entry.readme)
+    const examples = parseExamples(entry.examples)
+    const origin =
+      entry.origin === 'author' || entry.origin === 'machine' ? entry.origin : undefined
+    if (name === undefined && description === undefined && about === undefined && !readme) continue
+    locales[lang] = {
+      ...(name !== undefined ? { name, title: name } : {}),
+      ...(description !== undefined ? { description } : {}),
+      ...(about !== undefined ? { about } : {}),
+      ...(readme !== undefined ? { readme } : {}),
+      ...(examples ? { examples } : {}),
+      ...(origin ? { origin } : {}),
+      ...(entry.reviewed === true ? { reviewed: true as const } : {}),
     }
   }
   return Object.keys(locales).length > 0 ? { locales } : {}
+}
+
+/** A string with something besides spaces in it; undefined for anything else. */
+function filled(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value : undefined
+}
+
+function parseExamples(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const examples = value.filter(
+    (item): item is string => typeof item === 'string' && item.trim() !== '',
+  )
+  return examples.length > 0 ? examples : undefined
+}
+
+function parseLanguage(value: unknown): { language?: string | null } {
+  if (value === null) return { language: null }
+  const tag = languageTag(typeof value === 'string' ? value : null)
+  return tag ? { language: tag } : {}
+}
+
+function nonEmpty(value: unknown, max: number): string | null {
+  const found = text(value)
+  return found !== null && found.trim() !== '' && found.length <= max ? found : null
+}
+
+/** An https address the page may link to; null for anything else. */
+function httpsUrl(value: unknown): string | null {
+  const found = text(value)
+  if (found === null || found.length > 2048) return null
+  try {
+    return new URL(found).protocol === 'https:' ? found : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * What a listing says of itself beyond its text: links, license, source, screenshots and
+ * categories.
+ */
+function parseListingText(fields: Fields): Partial<MarketListing> {
+  const homepage = httpsUrl(fields.homepage)
+  const license = nonEmpty(fields.license, 128)
+  const source = record(fields.source)
+  const sourceUrl = source ? httpsUrl(source.url) : null
+  const repository = source ? nonEmpty(source.repository, 200) : null
+  const screenshots = Array.isArray(fields.screenshots)
+    ? fields.screenshots
+        .map(parseIcon)
+        .filter((shot): shot is MarketIcon => shot !== null)
+        .slice(0, 8)
+    : []
+  const categories = Array.isArray(fields.categories)
+    ? [
+        ...new Set(
+          fields.categories
+            .map((slug) => nonEmpty(slug, 64))
+            .filter((slug): slug is string => slug !== null),
+        ),
+      ].slice(0, 2)
+    : []
+  return {
+    ...(homepage !== null ? { homepage } : {}),
+    ...(license !== null ? { license } : {}),
+    ...(sourceUrl !== null || repository !== null
+      ? {
+          source: {
+            ...(sourceUrl !== null ? { url: sourceUrl } : {}),
+            ...(repository !== null ? { repository } : {}),
+          },
+        }
+      : {}),
+    ...(screenshots.length > 0 ? { screenshots } : {}),
+    ...(categories.length > 0 ? { categories } : {}),
+  }
 }
 
 function parseRuntimeTier(value: unknown): { runtimeTier?: MarketRuntimeTier } {
@@ -549,6 +702,9 @@ function parseAvatarPackSummary(value: unknown): { avatarPack?: MarketAvatarPack
   }
 }
 
+/** The most Featured picks the Discover page shows. */
+const MAX_FEATURED = 12
+
 function parseListing(value: unknown): MarketListing {
   const { fields, base } = listingBase(value, 'listing')
   const version = text(fields.version)
@@ -558,7 +714,10 @@ function parseListing(value: unknown): MarketListing {
     ...parseCategory(fields.category),
     ...parseTags(fields.tags),
     ...parseLocales(fields.locales),
+    ...parseLanguage(fields.language),
+    ...(parseExamples(fields.examples) ? { examples: parseExamples(fields.examples) } : {}),
     ...parseRuntimeTier(fields.runtimeTier),
+    ...parseListingText(fields),
     version,
     versions: Array.isArray(fields.versions)
       ? fields.versions.filter((v): v is string => typeof v === 'string')
@@ -790,6 +949,34 @@ export class MarketApi {
     return parseMineListing(body?.listing)
   }
 
+  /** Adds a screenshot to a listing, after the ones it has. */
+  async uploadScreenshot(id: string, type: string, bytes: Uint8Array): Promise<MineListing> {
+    const data = new FormData()
+    const name = `screenshot.${type === 'image/jpeg' ? 'jpg' : type.slice('image/'.length)}`
+    data.append('file', new Blob([bytes as Uint8Array<ArrayBuffer>], { type }), name)
+    // Encoded up front with a fixed length, as a version's files are.
+    const encoded = new Response(data)
+    const contentType = encoded.headers.get('content-type')
+    const { body } = await this.answer(`/listings/${listing(id)}/screenshots`, {
+      method: 'POST',
+      headers: contentType ? { 'content-type': contentType } : undefined,
+      body: new Uint8Array(await encoded.arrayBuffer()),
+    })
+    return parseMineListing(body?.listing)
+  }
+
+  /** Writes one language's text of a listing, which takes effect at once with no new version. */
+  async writeText(id: string, locale: string, text: ListingTextWrite): Promise<MineListing> {
+    if (!LOCALE_CODE.test(locale)) {
+      throw new MarketApiError({ code: 'invalid', status: null, message: 'Not a language code.' })
+    }
+    const body = await this.json(`/listings/${listing(id)}/text/${encodeURIComponent(locale)}`, {
+      method: 'PUT',
+      json: text,
+    })
+    return parseMineListing(body?.listing)
+  }
+
   async withdraw(id: string, at: string): Promise<MineListing> {
     const body = await this.json(`/listings/${listing(id)}/versions/${version(at)}/withdraw`, {
       method: 'POST',
@@ -846,6 +1033,32 @@ export class MarketApi {
   async listing(id: string): Promise<MarketListing> {
     const body = await this.json(`/listings/${listing(id)}`, { method: 'GET' })
     return parseListing(body?.listing)
+  }
+
+  /**
+   * What a person at Kettu picked for Featured, in order. Empty when nobody did, and from a
+   * service without the list; a pick that does not read as a listing is left out.
+   */
+  async featured(): Promise<MarketListing[]> {
+    let body: Fields | null
+    try {
+      body = await this.json('/featured', { method: 'GET' })
+    } catch (error) {
+      if (error instanceof MarketApiError && error.failure.status === 404) return []
+      throw error
+    }
+    if (!Array.isArray(body?.items)) return []
+    return body.items
+      .flatMap((item: unknown) => {
+        const fields = record(item)
+        if (fields?.type !== 'listing') return []
+        try {
+          return [parseListing(fields.listing)]
+        } catch {
+          return []
+        }
+      })
+      .slice(0, MAX_FEATURED)
   }
 
   /** Batch-fetches listing standings and latest versions to avoid N+1 requests. */
@@ -1068,12 +1281,23 @@ export function marketCallOf(value: unknown): MarketCall | null {
         : null
     case 'update':
       return id() && record(call.change) ? (call as MarketCall) : null
+    case 'text':
+      return id() && isText(call.locale, 35) && record(call.text) ? (call as MarketCall) : null
+    case 'screenshot':
+      return id() &&
+        MARKET_ICON_TYPES.includes(call.type as MarketIconType) &&
+        typeof call.data === 'string' &&
+        call.data.length <= Math.ceil((LISTING_SCREENSHOTS.bytes * 4) / 3) + 4
+        ? (call as MarketCall)
+        : null
     case 'withdraw':
     case 'version':
       return id() && at() ? (call as MarketCall) : null
     case 'delete':
     case 'listing':
       return id() ? (call as MarketCall) : null
+    case 'featured':
+      return call as MarketCall
     case 'standings':
       return Array.isArray(call.ids) &&
         call.ids.length <= 100 &&
@@ -1189,6 +1413,10 @@ async function perform(api: MarketApi, call: MarketCall): Promise<unknown> {
       )
     case 'update':
       return api.update(call.id, call.change)
+    case 'text':
+      return api.writeText(call.id, call.locale, call.text)
+    case 'screenshot':
+      return api.uploadScreenshot(call.id, call.type, bytesOf(call.data))
     case 'withdraw':
       return api.withdraw(call.id, call.version)
     case 'delete':
@@ -1206,6 +1434,8 @@ async function perform(api: MarketApi, call: MarketCall): Promise<unknown> {
       })
     case 'listing':
       return api.listing(call.id)
+    case 'featured':
+      return api.featured()
     case 'standings':
       return api.standings(call.ids)
     case 'version':

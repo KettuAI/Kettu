@@ -4,6 +4,7 @@
 // listing and version.
 
 import type { AvatarPackState, MarketAvatarPackSummary } from './avatar-packs'
+import { listingField, pickLocalized } from './listing-locale'
 import type { CatalogServer } from './marketplace'
 import type { Workflow } from './workflow'
 import {
@@ -81,58 +82,46 @@ function matchesTargetScript(text: string, shortLocale: string): boolean {
   return false
 }
 
-/** 安全读取纯对象映射中的语言条目，避免命中原型链属性并兼容大小写差异。 */
-function ownLocaleText(
-  locales: Record<string, MarketLocaleText> | undefined,
-  key: string | undefined,
-): MarketLocaleText | undefined {
-  if (!locales || !key) return undefined
-  if (Object.hasOwn(locales, key)) return locales[key]
-  const lower = key.toLowerCase()
-  for (const [candidate, value] of Object.entries(locales)) {
-    if (candidate.toLowerCase() === lower) return value
-  }
-  return undefined
-}
+const MATCH_SOURCE = { exact: 'exact', region: 'prefix', english: 'en' } as const
 
 /**
- * 按「精确 locale -> 语言前缀 -> 默认英文（en）」顺序解析社区条目的本地化字段，
- * 跳过空字符串或仅含空白的值，并返回命中的层级。
+ * Resolves one localized field of a community listing in the shared listing fallback order
+ * (exact language, another region of it, English), skipping blank values; the caller falls back
+ * to the listing's own text.
  */
 function pickCommunityLocaleField(
   locales: Record<string, MarketLocaleText> | undefined,
   locale: string,
-  field: keyof MarketLocaleText,
+  field: 'title' | 'description' | 'about',
 ): { text: string; source: Exclude<CommunityLocaleMatch, 'raw'> } | null {
-  const { normalized, short, isEnglish } = normalizeLocale(locale)
-  const candidates: Array<{ key: string; source: Exclude<CommunityLocaleMatch, 'raw'> }> = []
-  if (normalized) candidates.push({ key: normalized, source: 'exact' })
-  if (short && short !== normalized) candidates.push({ key: short, source: 'prefix' })
-  if (!isEnglish) candidates.push({ key: 'en', source: 'en' })
-  for (const { key, source } of candidates) {
-    const value = ownLocaleText(locales, key)?.[field]?.trim()
-    if (value) return { text: value, source }
+  const texts: Record<string, string> = {}
+  for (const [language, entry] of Object.entries(locales ?? {})) {
+    // The service names a language's name `name`, and older ones `title` only.
+    const value = field === 'title' ? (entry?.name ?? entry?.title) : entry?.[field]
+    if (typeof value === 'string') texts[language] = value
   }
-  return null
+  const picked = pickLocalized(texts, locale)
+  if (!picked || picked.match === 'original') return null
+  return { text: picked.value.trim(), source: MATCH_SOURCE[picked.match] }
 }
 
-/** 返回社区条目在指定语言下的展示名称（精确 locale -> 语言前缀 -> 默认英文 -> 原始 name）。 */
+/**
+ * A community listing's name in `locale`, in the listing fallback order (that language, another
+ * region of it, English, the original); the original answers its own language first.
+ */
 export function communityName(
-  item: Pick<CommunityItem, 'name' | 'locales'>,
+  item: Pick<CommunityItem, 'name' | 'locales'> & { language?: string | null },
   locale: string,
 ): string {
-  return pickCommunityLocaleField(item.locales, locale, 'title')?.text ?? item.name
+  return listingField(item, 'name', locale)?.value ?? item.name
 }
 
-/** 返回社区条目在指定语言下的展示简介（精确 locale -> 语言前缀 -> 默认英文 -> 原始 description；无则返回 null）。 */
+/** A community listing's one line in `locale`, in the same order as its name; null without one. */
 export function communityDescription(
-  item: Pick<CommunityItem, 'description' | 'locales'>,
+  item: Pick<CommunityItem, 'description' | 'locales'> & { language?: string | null },
   locale: string,
 ): string | null {
-  return (
-    pickCommunityLocaleField(item.locales, locale, 'description')?.text ??
-    (item.description.trim() || null)
-  )
+  return listingField(item, 'description', locale)?.value || null
 }
 
 /**
@@ -266,6 +255,8 @@ export interface CommunityItem {
   tags?: string[]
   /** 多语言标题与简介映射（云端可选返回）。 */
   locales?: Record<string, MarketLocaleText>
+  /** The BCP 47 tag of the language `name` and `description` are written in, when known. */
+  language?: string | null
   /** 运行时分层等级（云端可选返回）。 */
   runtimeTier?: MarketRuntimeTier
   visibility: ListingVisibility
@@ -322,6 +313,8 @@ export type CommunityListing =
       themeImage?: string | null
       /** Checked preview data URLs for `avatarPack.sample` avatars, keyed by avatar id then state. */
       avatarPackPreviews?: Record<string, Partial<Record<AvatarPackState, string>>>
+      /** The listing's screenshots as data URLs, checked by the host, in order. */
+      screenshots?: string[]
     }
   | { state: 'taken-down' }
   // Deleted, never there, or another account's Only me listing.

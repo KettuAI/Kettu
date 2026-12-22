@@ -125,6 +125,7 @@ export class AgentFolders {
       throw new SettingsError(`Agents cannot be added to "${String(harness)}"`)
     }
     let sharedConfig = false
+    let readOnlyExisting = false
     if (options !== undefined && options !== null) {
       if (typeof options !== 'object' || Array.isArray(options)) {
         throw new SettingsError('Add agent options must be an object')
@@ -134,6 +135,8 @@ export class AgentFolders {
         throw new SettingsError('"sharedConfig" must be a boolean')
       }
       if (harness === 'antigravity' && raw === true) sharedConfig = true
+      const ro = (options as Record<string, unknown>).readOnlyExisting
+      if (ro === true) readOnlyExisting = true
     }
     const shown = agentName(name)
     const current = this.settings.get()
@@ -156,13 +159,13 @@ export class AgentFolders {
       configDir = folder
       created = false
     }
-    if (harness === 'antigravity') {
+    if (harness === 'antigravity' && !(readOnlyExisting && !created)) {
       await mkdir(join(configDir, '.gemini', 'antigravity-cli'), { recursive: true, mode: 0o700 })
       if (sharedConfig) {
         await ensureSharedAgyConfig(configDir, { homeDir: this.homeDir })
       }
     }
-    if (harness === 'zcode') {
+    if (harness === 'zcode' && !(readOnlyExisting && !created)) {
       // 为 Kettu 新增的 ZCode 多账号隔离目录预初始化受管 0600 私有密钥文件，避免与桌面端 OS Keychain 冲突。
       const v2Dir = join(configDir, '.zcode', 'v2')
       const sourceFile = join(v2Dir, 'credential-source')

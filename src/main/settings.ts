@@ -180,6 +180,21 @@ export class SettingsStore {
       }
       loaded.settings.remoteDirectVersion = 1
     }
+    // Usage on this computer now comes on by default, so agents run outside Kettu are counted
+    // too. Off was the old default, so a file from before turns it on once; the owner may turn it
+    // off again in Settings > Usage.
+    const needsUsageLogs = !(
+      read.kind === 'ok' &&
+      isRecord(read.value) &&
+      read.value.usageLogsVersion === 1
+    )
+    if (needsUsageLogs) {
+      if (!loaded.settings.usage.fromComputer) {
+        loaded.settings.usage.fromComputer = true
+        log.info('Turned Usage on this computer on, which is now the default')
+      }
+      loaded.settings.usageLogsVersion = 1
+    }
     // A file that turns direct connections on by hand gets its port as a change would.
     const settings = withDirectPort(loaded.settings, randomDirectPort)
     if (loaded.readOnly) {
@@ -250,6 +265,17 @@ export class SettingsStore {
     const clearedRetiredDefault =
       settings.general.defaultAgent !== null && isRetiredHarness(settings.general.defaultAgent)
     if (clearedRetiredDefault) settings.general.defaultAgent = null
+    // Persist legacy named/offset text and code sizes after migration to numeric pixel values.
+    const rawAppearance =
+      read.kind === 'ok' && isRecord(read.value) && isRecord(read.value.appearance)
+        ? read.value.appearance
+        : null
+    const migratedSizes =
+      rawAppearance !== null &&
+      ((rawAppearance.textSize !== undefined &&
+        rawAppearance.textSize !== settings.appearance.textSize) ||
+        (rawAppearance.codeSize !== undefined &&
+          rawAppearance.codeSize !== settings.appearance.codeSize))
     const store = new SettingsStore(settings, writer(), userDataPath)
     if (loaded.problems.length > 0) {
       log.warn(`settings.json is invalid: ${loaded.problems.join('; ')}`)
@@ -264,11 +290,13 @@ export class SettingsStore {
       settings !== loaded.settings ||
       needsRegistration ||
       needsDirect ||
+      needsUsageLogs ||
       clearedHide ||
       migratedTerminal ||
       needsStartedSessionsMigration ||
       migratedFigmaMcp ||
-      clearedRetiredDefault
+      clearedRetiredDefault ||
+      migratedSizes
     ) {
       store.save()
     }

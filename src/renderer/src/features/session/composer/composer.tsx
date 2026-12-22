@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from 'react'
 import { Alert02Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -51,6 +52,7 @@ import type { ModelProvider } from '@shared/providers'
 import type { PaneSelection } from '@renderer/stores/artifacts'
 import type { PendingSwitch } from '@renderer/stores/agent-switch'
 import {
+  isOptimisticSendingId,
   QUEUED_COMMENTS_TEXT,
   type AgentId,
   type ConfigOption,
@@ -113,6 +115,7 @@ import { SwarmWorkerModelControl } from '@renderer/features/swarm/swarm-worker-b
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { ComposerTray, type ComposerTrayStashProps } from '../composer-tray'
+import { QueueStack } from '../queue-stack'
 import { useSessionView } from '../use-thread'
 import { WORKTREE_ICON } from '../worktree/worktree-icon'
 import { WorktreeTrayTag } from '../worktree/worktree-tag'
@@ -153,6 +156,7 @@ import {
 } from './cross-host-delegation'
 import { canOfferDelegation, isDelegatableAgentStatus, setDraftDelegateTarget } from './delegation'
 import { draftQuotes, serializeComposerQuotes } from './draft-quotes'
+import { deletedSessionMentionIds } from './session-mentions'
 import { mentionSurfacesOf } from './mention-surfaces'
 import { OptionMenu } from './control-row'
 import { useModeControl } from './mode-control'
@@ -273,24 +277,71 @@ interface ComposerSessionSlice {
   subagentCanCancel: boolean | undefined
 }
 
+const ComposerQueueSlot = memo(function ComposerQueueSlot({
+  sessionId,
+  onBeforeOpen,
+  closeRef,
+}: {
+  sessionId: string
+  onBeforeOpen?: () => void
+  closeRef?: RefObject<(() => void) | null>
+}) {
+  const [queueError, setQueueError] = useState<string | null>(null)
+  const queueData = useThreadsStore(
+    useShallow((s) => {
+      const sess = s.replicas[sessionId]?.state?.session
+      if (!sess || sess.queue.length === 0) return null
+      return {
+        id: sess.id,
+        agentId: sess.agentId,
+        origin: sess.origin,
+        status: sess.status,
+        waitingBackground: sess.waitingBackground,
+        heldOutside: sess.heldOutside,
+        turnStartedAt: sess.turnStartedAt,
+        queue: sess.queue,
+        queuePaused: sess.queuePaused,
+      }
+    }),
+  )
+  const session = useThreadsStore.getState().replicas[sessionId]?.state?.session
+  if (!queueData || !session || session.queue.length === 0) return null
+  return (
+    <QueueStack
+      key={sessionId}
+      session={session}
+      error={queueError}
+      onError={setQueueError}
+      onBeforeOpen={onBeforeOpen}
+      closeRef={closeRef}
+    />
+  )
+})
+
 const ComposerTopTray = memo(function ComposerTopTray({
   sessionId,
   state,
+  notice,
   agentId,
   hostId,
   showComputer,
   showBackground,
   swarmWorker,
   stash,
+  onBeforeOpen,
+  closeRef,
 }: {
   sessionId: string
   state?: ReactNode
+  notice?: ReactNode
   agentId: AgentId
   hostId: string | null
   showComputer: boolean
   showBackground: boolean
   swarmWorker?: SwarmMemberInfo
   stash?: ComposerTrayStashProps
+  onBeforeOpen?: () => void
+  closeRef?: RefObject<(() => void) | null>
 }) {
   const trayData = useThreadsStore(
     useShallow((s) => {
@@ -305,8 +356,6 @@ const ComposerTopTray = memo(function ComposerTopTray({
         waitingBackground: sess.waitingBackground,
         heldOutside: sess.heldOutside,
         turnStartedAt: sess.turnStartedAt,
-        queue: sess.queue,
-        queuePaused: sess.queuePaused,
         pendingInterSession: sess.pendingInterSession,
         computer: showComputer ? (sess.computer ?? null) : null,
       }
@@ -318,6 +367,7 @@ const ComposerTopTray = memo(function ComposerTopTray({
     <ComposerTray
       key={sessionId}
       state={state}
+      notice={notice}
       session={session}
       agentId={agentId}
       hostId={hostId}
@@ -325,6 +375,8 @@ const ComposerTopTray = memo(function ComposerTopTray({
       showBackground={showBackground}
       swarmWorker={swarmWorker}
       stash={stash}
+      onBeforeOpen={onBeforeOpen}
+      closeRef={closeRef}
     />
   )
 })
@@ -352,10 +404,14 @@ const SwarmWorkerModelSlot = memo(function SwarmWorkerModelSlot({
   )
 })
 
-const ComposerNotices = memo(function ComposerNotices({
+/**
+ * The prompt cache notices, as the tray's bottom row: an expired cache once a message is started
+ * on it, or a sharp drop in measured cache hits after a turn. Neither shows while another notice
+ * stands over the composer.
+ */
+const ComposerCacheRow = memo(function ComposerCacheRow({
   sessionId,
   agentId,
-  folder,
   isSwarmWorker,
   activeRunning,
   starting,
@@ -365,25 +421,10 @@ const ComposerNotices = memo(function ComposerNotices({
   activeDelegate,
   config,
   agentAccount,
-  geminiTrustPrompt,
-  geminiTrustModeName,
-  trustingGeminiFolder,
-  onTrustGeminiFolder,
-  onDismissGeminiTrust,
-  activeProviderDown,
-  effectiveProviderModel,
-  retryingDown,
-  onRetryProviderDown,
-  onSwitchModelFromProviderDown,
-  onDismissProviderDown,
-  shownProviderSwitch,
-  currentProviderLabel,
-  onUndoProviderSwitch,
-  onDismissProviderSwitch,
+  blocked,
 }: {
   sessionId: string
   agentId: AgentId
-  folder: string
   isSwarmWorker: boolean
   activeRunning: boolean
   starting: boolean
@@ -393,21 +434,8 @@ const ComposerNotices = memo(function ComposerNotices({
   activeDelegate: boolean
   config: readonly ConfigOption[]
   agentAccount: AgentAccount | null
-  geminiTrustPrompt: { optionId: string; value: string | boolean } | null
-  geminiTrustModeName: string
-  trustingGeminiFolder: boolean
-  onTrustGeminiFolder: () => void
-  onDismissGeminiTrust: () => void
-  activeProviderDown: ProviderDownNoticeState | null
-  effectiveProviderModel: string | null
-  retryingDown: boolean
-  onRetryProviderDown: () => void
-  onSwitchModelFromProviderDown: (down: ProviderDownNoticeState) => void
-  onDismissProviderDown: (down: ProviderDownNoticeState) => void
-  shownProviderSwitch: PendingProviderSwitch | null
-  currentProviderLabel: string
-  onUndoProviderSwitch: () => void
-  onDismissProviderSwitch: () => void
+  /** Another notice stands over the composer, which takes precedence. */
+  blocked: boolean
 }) {
   // The cache write the notice was closed for, so it stays closed until the next one expires.
   const [noticeClosedFor, setNoticeClosedFor] = useState<number | null>(null)
@@ -420,6 +448,7 @@ const ComposerNotices = memo(function ComposerNotices({
     (s) => s.settings.thread.promptCacheDropNotice ?? DEFAULT_SETTINGS.thread.promptCacheDropNotice,
   )
   const canShowCacheNotices =
+    !blocked &&
     !isSwarmWorker &&
     !activeRunning &&
     !starting &&
@@ -471,6 +500,73 @@ const ComposerNotices = memo(function ComposerNotices({
       noticeKey: cacheDropKey,
     })
 
+  if (cacheNoticeShown && timed) {
+    return (
+      <CacheNotice
+        estimate={timed.estimate}
+        used={reread}
+        onDismiss={() => setNoticeClosedFor(timed.lastRequestAt)}
+        onDisable={() => {
+          setNoticeClosedFor(timed.lastRequestAt)
+          void useSettingsStore
+            .getState()
+            .update({ thread: { promptCacheExpiryNotice: false } })
+            .catch(() => {})
+        }}
+      />
+    )
+  }
+  if (cacheDropNoticeShown && cacheDrop && cacheDropKey) {
+    return (
+      <CacheDropNotice
+        key={cacheDropKey}
+        drop={cacheDrop}
+        onDismiss={() => setDropClosedFor(cacheDropKey)}
+      />
+    )
+  }
+  return null
+})
+
+const ComposerNotices = memo(function ComposerNotices({
+  sessionId,
+  agentId,
+  folder,
+  geminiTrustPrompt,
+  geminiTrustModeName,
+  trustingGeminiFolder,
+  onTrustGeminiFolder,
+  onDismissGeminiTrust,
+  activeProviderDown,
+  effectiveProviderModel,
+  retryingDown,
+  onRetryProviderDown,
+  onSwitchModelFromProviderDown,
+  onDismissProviderDown,
+  shownProviderSwitch,
+  currentProviderLabel,
+  onUndoProviderSwitch,
+  onDismissProviderSwitch,
+}: {
+  sessionId: string
+  agentId: AgentId
+  folder: string
+  geminiTrustPrompt: { optionId: string; value: string | boolean } | null
+  geminiTrustModeName: string
+  trustingGeminiFolder: boolean
+  onTrustGeminiFolder: () => void
+  onDismissGeminiTrust: () => void
+  activeProviderDown: ProviderDownNoticeState | null
+  effectiveProviderModel: string | null
+  retryingDown: boolean
+  onRetryProviderDown: () => void
+  onSwitchModelFromProviderDown: (down: ProviderDownNoticeState) => void
+  onDismissProviderDown: (down: ProviderDownNoticeState) => void
+  shownProviderSwitch: PendingProviderSwitch | null
+  currentProviderLabel: string
+  onUndoProviderSwitch: () => void
+  onDismissProviderSwitch: () => void
+}) {
   return (
     <AnimatePresence initial={false}>
       {geminiTrustPrompt && harnessOf(agentId) === 'gemini' ? (
@@ -499,26 +595,6 @@ const ComposerNotices = memo(function ComposerNotices({
           currentProviderName={currentProviderLabel}
           onUndo={onUndoProviderSwitch}
           onDismiss={onDismissProviderSwitch}
-        />
-      ) : cacheNoticeShown && timed ? (
-        <CacheNotice
-          key="cache-notice"
-          estimate={timed.estimate}
-          used={reread}
-          onDismiss={() => setNoticeClosedFor(timed.lastRequestAt)}
-          onDisable={() => {
-            setNoticeClosedFor(timed.lastRequestAt)
-            void useSettingsStore
-              .getState()
-              .update({ thread: { promptCacheExpiryNotice: false } })
-              .catch(() => {})
-          }}
-        />
-      ) : cacheDropNoticeShown && cacheDrop && cacheDropKey ? (
-        <CacheDropNotice
-          key={cacheDropKey}
-          drop={cacheDrop}
-          onDismiss={() => setDropClosedFor(cacheDropKey)}
         />
       ) : null}
     </AnimatePresence>
@@ -740,7 +816,12 @@ const ComposerMeters = memo(function ComposerMeters({
   )
   const effectiveLimitAccount: AgentAccount | null = activeProviderId
     ? externalMatch
-      ? { kind: 'external', label: externalMatch.sourceTitle, email: null }
+      ? {
+          kind: 'external',
+          label: externalMatch.sourceTitle,
+          email: null,
+          ...(externalMatch.tier ? { tier: externalMatch.tier } : {}),
+        }
       : null
     : limitAgentAccount
   const cache = cacheExpiry({ agentId, config: [...config], usage: meters.usage }, agentAccount)
@@ -761,6 +842,7 @@ const ComposerMeters = memo(function ComposerMeters({
           sessionId={sessionId}
           agentId={agentId}
           limitAgentId={activeProviderId ? null : limitAgentId}
+          externalSourceKey={activeProviderId ? (externalMatch?.sourceKey ?? null) : null}
           agentName={agentName}
           idle={!activeRunning && !starting}
           closed={closed}
@@ -1013,7 +1095,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
         role: sess.role ?? null,
         suggestion: sess.suggestion,
         rewound: sess.rewound,
-        hasOptimisticSending: lastEntryId !== undefined && lastEntryId.startsWith('sending-'),
+        hasOptimisticSending: isOptimisticSendingId(lastEntryId),
         turnStartedAt: sess.turnStartedAt,
         subagentModel: sess.subagent?.model,
         subagentCanCancel: sess.subagent?.canCancel,
@@ -1883,7 +1965,9 @@ function ComposerInner({
     const withModels = serializeModelMentionsPrompt(expandedPrompt, taken.modelMentions, {
       includeMode: !isBotMain,
     })
-    const withSessions = serializeSessionMentionsPrompt(withModels, taken.sessionMentions)
+    const withSessions = serializeSessionMentionsPrompt(withModels, taken.sessionMentions, {
+      omitSessionIds: deletedSessionMentionIds(taken.sessionMentions),
+    })
     const comments = commentsOf(sessionId)
     keepComments(sessionId)
     const withBrowser = formatBrowserAnnotationsPrompt(withSessions, taken.browserAnnotations)
@@ -3089,6 +3173,46 @@ function ComposerInner({
     if (!wt || !isUsableExistingWorktree(wt)) return 0
     return runningSessionsInWorktree(Object.values(s.byId), wt.path, sessionId)
   })
+  const closeQueueRef = useRef<(() => void) | null>(null)
+  const closeTrayRef = useRef<(() => void) | null>(null)
+  const closeQueueFan = useCallback(() => closeQueueRef.current?.(), [])
+  const closeTray = useCallback(() => closeTrayRef.current?.(), [])
+  const otherNoticeShown =
+    (geminiTrustPrompt !== null && harnessOf(session.agentId) === 'gemini') ||
+    activeProviderDown !== null ||
+    shownProviderSwitch !== null
+  const cacheRow = useMemo(
+    () => (
+      <ComposerCacheRow
+        sessionId={sessionId}
+        agentId={session.agentId}
+        isSwarmWorker={isSwarmWorker}
+        activeRunning={activeRunning}
+        starting={starting}
+        holdsMessage={holdsMessage}
+        hasPendingSwitch={pending !== null}
+        mustSwitch={mustSwitch}
+        activeDelegate={activeDelegate !== null}
+        config={session.config}
+        agentAccount={agentInfo.account}
+        blocked={otherNoticeShown}
+      />
+    ),
+    [
+      sessionId,
+      session.agentId,
+      isSwarmWorker,
+      activeRunning,
+      starting,
+      holdsMessage,
+      pending,
+      mustSwitch,
+      activeDelegate,
+      session.config,
+      agentInfo.account,
+      otherNoticeShown,
+    ],
+  )
   const topTray = useMemo(
     () => (
       <>
@@ -3107,12 +3231,15 @@ function ComposerInner({
         <ComposerTopTray
           sessionId={sessionId}
           state={trayState}
+          notice={cacheRow}
           agentId={trayAgentId}
           hostId={trayHostId}
           showComputer={trayShowComputer}
           showBackground={trayShowBackground}
           swarmWorker={swarmWorker}
           stash={trayStash}
+          onBeforeOpen={closeQueueFan}
+          closeRef={closeTrayRef}
         />
       </>
     ),
@@ -3121,12 +3248,14 @@ function ComposerInner({
       tSession,
       sessionId,
       trayState,
+      cacheRow,
       trayAgentId,
       trayHostId,
       trayShowComputer,
       trayShowBackground,
       swarmWorker,
       trayStash,
+      closeQueueFan,
     ],
   )
   const footTray = useMemo(
@@ -3217,15 +3346,6 @@ function ComposerInner({
         sessionId={sessionId}
         agentId={session.agentId}
         folder={folder}
-        isSwarmWorker={isSwarmWorker}
-        activeRunning={activeRunning}
-        starting={starting}
-        holdsMessage={holdsMessage}
-        hasPendingSwitch={pending !== null}
-        mustSwitch={mustSwitch}
-        activeDelegate={activeDelegate !== null}
-        config={session.config}
-        agentAccount={agentInfo.account}
         geminiTrustPrompt={geminiTrustPrompt}
         geminiTrustModeName={geminiTrustModeName}
         trustingGeminiFolder={trustingGeminiFolder}
@@ -3242,6 +3362,7 @@ function ComposerInner({
         onUndoProviderSwitch={stableUndoProviderSwitch}
         onDismissProviderSwitch={stableDismissProviderSwitch}
       />
+      <ComposerQueueSlot sessionId={sessionId} onBeforeOpen={closeTray} closeRef={closeQueueRef} />
       <ChatComposer
         field={
           <PromptBox

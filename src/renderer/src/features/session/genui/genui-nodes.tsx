@@ -245,7 +245,11 @@ export function GenUiNodeView({ node, ctx }: { node: GenUiNode; ctx: GenUiRender
 
     case 'callout':
       return (
-        <div className={cn('ks-genui-callout', node.tone && `ks-genui-callout--${node.tone}`)}>
+        <div
+          data-kettu-slot="callout"
+          data-tone={node.tone}
+          className={cn('ks-genui-callout', node.tone && `ks-genui-callout--${node.tone}`)}
+        >
           {node.title && (
             <div className="ks-genui-callout__title">
               {interpolateGenUiText(node.title, ctx.state)}

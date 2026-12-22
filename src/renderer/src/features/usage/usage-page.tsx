@@ -49,6 +49,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { chosenHost } from '@renderer/features/account/model'
 import { notifyOverlayGeometryChange } from '@renderer/features/browser/overlay-cover'
 import { Notice } from '@renderer/features/routines/kit'
+import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
 import { useCornered } from '@renderer/features/shell/corner'
 import { useToolbarStore } from '@renderer/features/shell/toolbar-model'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
@@ -60,7 +61,15 @@ import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
 import { useBackLayer } from '@renderer/stores/back-layers'
-import { hostScope, HostScopeContext, LOCAL_SCOPE, useHostScope } from '@renderer/stores/host-scope'
+import {
+  cachedHostScopeOf,
+  hostScope,
+  HostScopeContext,
+  LOCAL_SCOPE,
+  subscribeHostUsageStatus,
+  useHostScope,
+  type HostScope,
+} from '@renderer/stores/host-scope'
 import { useOtherHosts } from '@renderer/stores/hosts'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { openReport } from '@renderer/stores/report'
@@ -71,6 +80,8 @@ import {
   setUsageUi,
   setUsageView,
   syncUsage,
+  syncUsageHosts,
+  triggerUsageFocusSync,
   usageDayTurned,
   usagePageShown,
   useUsageHost,
@@ -262,7 +273,15 @@ function Page() {
 
   useEffect(() => {
     usagePageShown(true)
+    const onFocus = (): void => triggerUsageFocusSync()
+    const onVisibility = (): void => {
+      if (document.visibilityState === 'visible') triggerUsageFocusSync()
+    }
+    window.addEventListener('focus', onFocus)
+    document.addEventListener('visibilitychange', onVisibility)
     return () => {
+      window.removeEventListener('focus', onFocus)
+      document.removeEventListener('visibilitychange', onVisibility)
       if (
         scrollTopRef.current !== null &&
         useUsageStore.getState().ui.scrollTop !== scrollTopRef.current
@@ -410,6 +429,7 @@ function Page() {
   return (
     <div
       ref={scroller}
+      data-kettu-region="usage"
       className="k-u"
       onScroll={(event) => {
         const top = event.currentTarget.scrollTop
@@ -670,12 +690,74 @@ function QuotaRefreshControl({ quota, away }: { quota: PlanQuotaState; away: boo
   )
 }
 
+/** Aggregates usage sync state across all online hosts when viewing "All computers". */
+function useAllHostsSyncSnapshot(enabled: boolean): {
+  fromComputerHosts: (string | null)[]
+  hasKettuOnlyOnlineHost: boolean
+  synced: number | null
+  reading: boolean
+} {
+  const hosts = useOtherHosts()
+  const onlineIds = useMemo(
+    () => hosts.filter((h) => h.connection.state === 'online').map((h) => h.id),
+    [hosts],
+  )
+  const [, setTick] = useState(0)
+  useEffect(() => {
+    if (!enabled) return
+    const bump = () => setTick((n) => n + 1)
+    const unsubs: (() => void)[] = [
+      subscribeHostUsageStatus(null, bump),
+      LOCAL_SCOPE.useSettingsStore.subscribe(bump),
+    ]
+    for (const id of onlineIds) {
+      unsubs.push(
+        subscribeHostUsageStatus(id, bump),
+        hostScope(id).useSettingsStore.subscribe(bump),
+      )
+    }
+    return () => {
+      for (const unsub of unsubs) unsub()
+    }
+  }, [enabled, onlineIds])
+
+  if (!enabled) {
+    return { fromComputerHosts: [], hasKettuOnlyOnlineHost: false, synced: null, reading: false }
+  }
+  const scopes: { hostId: string | null; scope: HostScope }[] = [
+    { hostId: null, scope: LOCAL_SCOPE },
+  ]
+  for (const id of onlineIds) {
+    const scope = cachedHostScopeOf(id)
+    if (scope) scopes.push({ hostId: id, scope })
+  }
+  const fromComputerHosts: (string | null)[] = []
+  let hasKettuOnlyOnlineHost = false
+  let synced: number | null = null
+  let reading = false
+  for (const { hostId, scope } of scopes) {
+    const status = scope.useUsageStore.getState().status
+    const settingsOn = scope.useSettingsStore.getState().settings.usage.fromComputer
+    if (status?.fromComputer || settingsOn) fromComputerHosts.push(hostId)
+    else hasKettuOnlyOnlineHost = true
+    if (status?.scanning != null) reading = true
+    for (const log of status?.logs ?? []) {
+      if (log.syncedAt !== null && (synced === null || log.syncedAt > synced)) {
+        synced = log.syncedAt
+      }
+    }
+  }
+  return { fromComputerHosts, hasKettuOnlyOnlineHost, synced, reading }
+}
+
 /** Usage sync timestamp and sync/refresh button in the page header. */
 function UsageSyncControl({ away }: { away: boolean }) {
   const { t } = useTranslation('usage')
+  const usageHost = useUsageHost()
+  const allMode = usageHost.kind === 'all'
   const { hostId, useUsageStore: useStatusStore } = useHostScope()
-  const fromComputer = useStatusStore((s) => s.status?.fromComputer ?? false)
-  const synced = useStatusStore(
+  const singleFromComputer = useStatusStore((s) => s.status?.fromComputer ?? false)
+  const singleSynced = useStatusStore(
     (s) =>
       s.status?.logs.reduce<number | null>(
         (latest, log) =>
@@ -685,7 +767,13 @@ function UsageSyncControl({ away }: { away: boolean }) {
         null,
       ) ?? null,
   )
-  const reading = useStatusStore((s) => s.status?.scanning != null)
+  const singleReading = useStatusStore((s) => s.status?.scanning != null)
+  const allSnapshot = useAllHostsSyncSnapshot(allMode)
+
+  const fromComputer = allMode ? allSnapshot.fromComputerHosts.length > 0 : singleFromComputer
+  const synced = allMode ? allSnapshot.synced : singleSynced
+  const reading = allMode ? allSnapshot.reading : singleReading
+
   const now = useNow()
   const refresh = useRefresh({ busy: reading })
   const [failed, setFailed] = useState<string | null>(null)
@@ -720,7 +808,18 @@ function UsageSyncControl({ away }: { away: boolean }) {
               onClick={() => {
                 setFailed(null)
                 void refresh
-                  .run(() => (fromComputer ? syncUsage(hostId) : loadUsagePage()))
+                  .run(async () => {
+                    if (allMode) {
+                      if (allSnapshot.fromComputerHosts.length > 0) {
+                        await syncUsageHosts(allSnapshot.fromComputerHosts)
+                        if (allSnapshot.hasKettuOnlyOnlineHost) await loadUsagePage()
+                      } else {
+                        await loadUsagePage()
+                      }
+                      return
+                    }
+                    await (singleFromComputer ? syncUsage(hostId) : loadUsagePage())
+                  })
                   .catch((e: unknown) => setFailed(errorMessage(e)))
               }}
             />
@@ -981,7 +1080,7 @@ function ComputerPicker() {
 /** The logs and Kettu's record, or Kettu's record alone; always shown so users can enable logs in one click. */
 function SourcePicker() {
   const { t } = useTranslation('usage')
-  const { useUsageStore: useStatusStore, useSettingsStore } = useHostScope()
+  const { hostId, useUsageStore: useStatusStore, useSettingsStore } = useHostScope()
   const fromComputer = useStatusStore((s) => s.status?.fromComputer ?? false)
   const settingsFromComputer = useSettingsStore((s) => s.settings.usage.fromComputer)
   const logsOn = fromComputer || settingsFromComputer
@@ -1006,7 +1105,8 @@ function SourcePicker() {
       ]}
       onChange={(next) => {
         if (next === 'computer' && !logsOn) {
-          void useSettingsStore.getState().update({ usage: { fromComputer: true } })
+          openHostSettingsRow(hostId, 'storage', null, 'from-computer')
+          return
         }
         setUsageFilters({ scope: next })
       }}
@@ -1280,7 +1380,7 @@ function DrillFilterBar({ away }: { away: boolean }) {
 function ExternalLogsBanner() {
   const { t } = useTranslation('usage')
   const onHost = useHostContext()
-  const { useUsageStore: useStatusStore, useSettingsStore } = useHostScope()
+  const { hostId, useUsageStore: useStatusStore, useSettingsStore } = useHostScope()
   const host = useUsageHost()
   const hosts = useOtherHosts()
   const hostName = useHostName()
@@ -1335,12 +1435,9 @@ function ExternalLogsBanner() {
           <Button
             size="sm"
             variant="secondary"
-            onClick={() => {
-              void useSettingsStore.getState().update({ usage: { fromComputer: true } })
-              setUsageFilters({ scope: 'computer' })
-            }}
+            onClick={() => openHostSettingsRow(hostId, 'storage', null, 'from-computer')}
           >
-            {t('empty.fromComputer', onHost)}
+            {t('empty.openSettings')}
           </Button>
           <Button
             size="sm"
@@ -1483,7 +1580,7 @@ function LoadingState() {
 function FirstRun() {
   const { t } = useTranslation('usage')
   const onHost = useHostContext()
-  const { useSettingsStore } = useHostScope()
+  const { hostId, useSettingsStore } = useHostScope()
   const fromComputer = useSettingsStore((s) => s.settings.usage.fromComputer)
   return (
     <div className="ui-as-empty" data-tall>
@@ -1497,9 +1594,9 @@ function FirstRun() {
       {!fromComputer && (
         <Button
           size="md"
-          onClick={() => void useSettingsStore.getState().update({ usage: { fromComputer: true } })}
+          onClick={() => openHostSettingsRow(hostId, 'storage', null, 'from-computer')}
         >
-          {t('empty.fromComputer', onHost)}
+          {t('empty.openSettings')}
         </Button>
       )}
     </div>

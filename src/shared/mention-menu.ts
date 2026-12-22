@@ -15,6 +15,8 @@ export interface MentionMenuLayoutInput {
   inBotChat: boolean
   /** True when the user clicked into the dedicated "Reference files" browse view. */
   fileBrowseMode: boolean
+  /** True when the user opened the dedicated "Reference sessions" browse view. */
+  sessionBrowseMode?: boolean
   /** Number of matching Bot rows in the top section. */
   botCount: number
   /** Number of matching delegatable Agent rows in the top section. */
@@ -23,9 +25,11 @@ export interface MentionMenuLayoutInput {
   hasModelAssignEntry?: boolean
   /** Number of keyword-matched `agent × model` candidate rows in the top section. */
   modelCandidateCount?: number
-  /** Number of matching granted project session rows (Bot chat only). */
+  /** True when the "Reference sessions ›" entry or overflow row is displayed. */
+  hasBrowseSessionsEntry?: boolean
+  /** Number of matching session rows in the top section. */
   sessionCount: number
-  /** True when the Bot chat should display a muted empty note for Project sessions. */
+  /** True when the composer should display a muted empty note for Sessions. */
   showEmptySessionsNote: boolean
   /** True when the clickable "Reference files" browse entry row is displayed. */
   hasBrowseFilesEntry: boolean
@@ -62,6 +66,18 @@ export interface MentionMenuLayout {
  * resources sit below it without duplicate or orphaned dividers.
  */
 export function resolveMentionMenuLayout(input: MentionMenuLayoutInput): MentionMenuLayout {
+  if (input.sessionBrowseMode) {
+    return {
+      showTopZone: true,
+      showBottomZone: false,
+      showDivider: false,
+      showReferenceFilesHeading: false,
+      showBotsGroup: false,
+      showAgentsGroup: false,
+      showModelAssignGroup: false,
+      showSessionsGroup: true,
+    }
+  }
   if (input.fileBrowseMode) {
     return {
       showTopZone: false,
@@ -76,7 +92,7 @@ export function resolveMentionMenuLayout(input: MentionMenuLayoutInput): Mention
   }
 
   const showSessionsGroup =
-    input.inBotChat && (input.sessionCount > 0 || input.showEmptySessionsNote)
+    Boolean(input.hasBrowseSessionsEntry) || input.sessionCount > 0 || input.showEmptySessionsNote
   const showBotsGroup = input.botCount > 0
   const showModelAssignGroup =
     Boolean(input.hasModelAssignEntry) || (input.modelCandidateCount ?? 0) > 0
@@ -190,7 +206,12 @@ export interface MentionBreadcrumbTrail {
 }
 
 export type MentionArrowAction =
-  'none' | 'enter_browse_files' | 'enter_folder' | 'navigate_up' | 'open_model_picker'
+  | 'none'
+  | 'enter_browse_files'
+  | 'enter_browse_sessions'
+  | 'enter_folder'
+  | 'navigate_up'
+  | 'open_model_picker'
 
 /** Normalizes a workspace-relative path to slash-separated form without leading/trailing slashes. */
 export function normalizeWorkspacePath(raw: string): string {
@@ -380,8 +401,10 @@ export function resolveMentionArrowNavigation(input: {
   caret: number | null
   query: string
   fileBrowseMode: boolean
+  sessionBrowseMode?: boolean
   hasBrowseFolder: boolean
   activeIsBrowseFiles: boolean
+  activeIsBrowseSessions?: boolean
   activeIsFolder: boolean
   activeIsModelAssign?: boolean
 }): MentionArrowAction {
@@ -391,13 +414,17 @@ export function resolveMentionArrowNavigation(input: {
 
   if (input.key === 'ArrowRight') {
     if (input.activeIsModelAssign) return 'open_model_picker'
+    if (input.activeIsBrowseSessions) return 'enter_browse_sessions'
     if (input.activeIsFolder) return 'enter_folder'
     if (input.activeIsBrowseFiles) return 'enter_browse_files'
     return 'none'
   }
 
   // `ArrowLeft` only navigates up when there is no active filter query to move the caret through.
-  if (input.query === '' && (input.fileBrowseMode || input.hasBrowseFolder)) {
+  if (
+    input.query === '' &&
+    (input.fileBrowseMode || input.sessionBrowseMode || input.hasBrowseFolder)
+  ) {
     return 'navigate_up'
   }
   return 'none'

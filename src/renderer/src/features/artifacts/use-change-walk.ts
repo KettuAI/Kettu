@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { ArtifactChanges } from '@shared/artifact-changes'
+import { shouldSuppressKeptLanding } from '@shared/artifact-scroll'
 import type { ArtifactSummary, VersionSummary } from '@shared/artifacts'
 import { changesOf, useChanges } from '@renderer/features/session/entries/artifact-changes'
 import {
@@ -12,6 +13,7 @@ import {
 import { saveCamera } from '@renderer/stores/artifact-viewer'
 import {
   askedPlaceOf,
+  hasWalkChanges,
   landingOf,
   markVersions,
   placeOf,
@@ -64,6 +66,7 @@ export function useChangeWalk({
   ready,
   positioned,
   latest,
+  hasSavedScroll = false,
 }: {
   id: string
   /** The panel the viewer shows in, as landings name it. */
@@ -76,6 +79,8 @@ export function useChangeWalk({
   positioned: boolean
   /** Whether the newest version is shown, not an earlier one or a deleted artifact. */
   latest: boolean
+  /** Whether an exact in-memory scroll offset is ready to restore for this passive return. */
+  hasSavedScroll?: boolean
 }): {
   /** The last open request the viewer took. */
   request: OpenRequest | null
@@ -146,6 +151,7 @@ export function useChangeWalk({
 
   const changes = useChanges(id, range?.from ?? null, range?.to ?? null, range !== null && latest)
   const places = useMemo(() => (changes ? walkPlaces(changes) : []), [changes])
+  const hasChanges = changes ? hasWalkChanges(changes) : false
 
   // Each version's own changes in a range of several, for the version each place carries.
   const [stepsOf, setStepsOf] = useState<{
@@ -183,7 +189,13 @@ export function useChangeWalk({
   const [landedFor, setLandedFor] = useState<string | null>(null)
   const landKey = `${id}:${askedNow?.seq ?? 'open'}`
   const source = askedNow?.source ?? null
-  const fromList = source === null || source === 'list'
+  const suppressKept = shouldSuppressKeptLanding({
+    hasSavedScroll,
+    source,
+    hasRequestedPlace: askedNow?.place != null,
+    hasWalkChanges: range !== null && (changes === undefined || places.length > 0),
+  })
+  const fromList = !suppressKept && (source === null || source === 'list')
   const kept = useKeptPosition(id, fromList)
   const waitsForKept = fromList && kept === undefined
   if (
@@ -203,7 +215,7 @@ export function useChangeWalk({
             places,
             range,
             arrived: arrivedNow !== null,
-            kept: kept?.place ?? null,
+            kept: suppressKept ? null : (kept?.place ?? null),
           })
     setRinged(null)
     if (target?.kind === 'start') {
@@ -225,7 +237,7 @@ export function useChangeWalk({
     }
   }
 
-  const shown = !!range && !!changes && places.length > 0 && latest && dismissed !== rangeKey
+  const shown = !!range && hasChanges && latest && dismissed !== rangeKey
   // The change the pill is at, which the card that opened the viewer rings.
   const current = shown && ringed === rangeKey ? (places[atNow]?.key ?? null) : null
   useEffect(() => {
@@ -243,7 +255,7 @@ export function useChangeWalk({
   useEffect(() => () => setWalkRange(id, null), [id])
 
   const walk: ChangeWalk | null =
-    range && changes && places.length > 0 && latest
+    range && changes && hasChanges && latest
       ? {
           range,
           changes,
@@ -264,7 +276,7 @@ export function useChangeWalk({
     landed: landedFor === landKey,
     done: (seq) => setAsk((was) => (was?.seq === seq ? null : was)),
     step: (direction, open) => {
-      if (!walk) return
+      if (!walk || places.length === 0) return
       const next = stepFrom(atNow, places.length, direction)
       setAt({ key: rangeKey, at: next })
       setAsk(askOf(placeOf(places[next]!, walk.range.later === null), true, open))

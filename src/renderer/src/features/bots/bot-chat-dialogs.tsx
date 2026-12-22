@@ -165,6 +165,8 @@ export function BotChatDeleteDialog({
 
   return (
     <AlertDialog
+      protected
+      surface="confirm"
       open={target !== null}
       onOpenChange={(open) => {
         if (!open) onClose()

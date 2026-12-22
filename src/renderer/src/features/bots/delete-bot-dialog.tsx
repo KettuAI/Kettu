@@ -267,6 +267,8 @@ export function DeleteBotDialog({
 
   return (
     <AlertDialog
+      protected
+      surface="confirm"
       open={open}
       onOpenChange={(next) => {
         if (busy) return

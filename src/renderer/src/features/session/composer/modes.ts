@@ -32,6 +32,7 @@ const LOOKS: Record<string, ModeLook> = {
   plan: 'plan',
   auto: 'auto',
   agent: 'auto',
+  'danger-full-access-ask': 'full',
   'full-access': 'full',
 }
 

@@ -1,3 +1,4 @@
+import { gateFor, type AccessTier, type GateAction } from '../permission-gates'
 import { describe, expect, it, vi } from 'vitest'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { AgentStatus } from '@shared/agent-host'
@@ -95,7 +96,7 @@ function harness(
   insight: McpServerInsight = INSIGHT,
   options?: {
     directSwitch?: boolean
-    fullAccess?: boolean
+    tier?: AccessTier
     detectSignIn?: (url: string) => Promise<McpOAuth | null>
   },
 ) {
@@ -156,12 +157,14 @@ function harness(
       for (const server of next) byId.set(server.id, server)
       servers = [...byId.values()]
     },
-    ...(options?.directSwitch !== undefined || options?.fullAccess !== undefined
+    ...(options?.directSwitch !== undefined || options?.tier !== undefined
       ? {
           ...(options?.directSwitch !== undefined
             ? { directSwitch: () => options.directSwitch! }
             : {}),
-          ...(options?.fullAccess !== undefined ? { fullAccess: () => options.fullAccess! } : {}),
+          ...(options?.tier !== undefined
+            ? { gate: (_sessionId: string, action: GateAction) => gateFor(options.tier!, action) }
+            : {}),
           recorded: (_sessionId, ask, restore) => {
             recorded.push({ ask, restore })
             return 'rec-1'
@@ -574,8 +577,27 @@ describe('pre-approval outbound probe boundary for add_mcp_server', () => {
     await vi.waitFor(() => expect(h.checkedServers).toHaveLength(1))
   })
 
+  it('applies add_mcp_server directly without confirmation card in Auto', async () => {
+    const h = harness([], INSIGHT, { tier: 'auto' })
+    const url = 'https://mcp.auto.example.com/v1'
+    const res = await h.tools.call(CALLER, ADD_MCP_SERVER, { config: url })
+    expect(res.isError).toBeUndefined()
+    expect(h.asked).toHaveLength(0)
+    expect(h.puts).toHaveLength(1)
+    expect(h.recorded).toHaveLength(1)
+    await vi.waitFor(() => expect(h.checkedServers).toHaveLength(1))
+  })
+
+  it('still asks before add_mcp_server below Auto', async () => {
+    const h = harness([], INSIGHT, { tier: 'ask', directSwitch: true })
+    void h.tools.call(CALLER, ADD_MCP_SERVER, { config: 'https://mcp.ask.example.com/v1' })
+    await vi.waitFor(() => expect(h.asked).toHaveLength(1))
+    expect(h.puts).toHaveLength(0)
+    expect(h.recorded).toHaveLength(0)
+  })
+
   it('applies add_mcp_server directly without confirmation card in Full access', async () => {
-    const h = harness([], INSIGHT, { fullAccess: true })
+    const h = harness([], INSIGHT, { tier: 'full' })
     const url = 'https://mcp.fullaccess.example.com/v1'
     const res = await h.tools.call(CALLER, ADD_MCP_SERVER, { config: url })
     expect(res.isError).toBeUndefined()

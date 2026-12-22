@@ -121,6 +121,27 @@ const BrowserPane = lazy(() =>
   })),
 )
 
+// Stable kebab-case `data-kettu-pane` value for every side-panel pane kind.
+const SIDE_PANE_ATTR: Record<SidePane, string> = {
+  terminal: 'terminal',
+  files: 'files',
+  file: 'files',
+  diff: 'diff',
+  git: 'git',
+  gitGraph: 'git-graph',
+  browser: 'browser',
+  devices: 'devices',
+  surfaces: 'surfaces',
+  computer: 'computer',
+  requests: 'requests',
+  artifacts: 'artifacts',
+  artifact: 'artifact',
+  plugin: 'plugin',
+  board: 'board',
+  sideChat: 'side-chat',
+  swarm: 'swarm',
+}
+
 // The content and the panel share one minimum width.
 const MIN_WIDTH = 360
 // Latest measured pane area width; kept outside React state because it is only read when opening
@@ -866,6 +887,7 @@ export function SidePanelArea({
                   <div
                     ref={paneShellRef}
                     data-kettu-region="side-panel"
+                    data-kettu-pane={SIDE_PANE_ATTR[held]}
                     data-side-panel={renderPanel}
                     data-pane={held}
                     data-maximized={maximized || (glide === 'close' && wasMaximized) || undefined}

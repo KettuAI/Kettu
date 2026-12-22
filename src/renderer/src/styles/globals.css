@@ -11,6 +11,7 @@
 @import './tokens.css';
 @import './affect.css';
 @import './activity-bar.css';
+@import './sidebar-menu.css';
 @import './session.css';
 @import './control.css';
 @import './composer-tray.css';
@@ -18,6 +19,7 @@
 @import './genui.css';
 @import './decision.css';
 @import './sync-settings.css';
+@import './session-import.css';
 @import './theme.css';
 
 /* Streamdown and its code plugin style their elements with Tailwind classes. */
@@ -37,7 +39,6 @@
     font-feature-settings: var(--ui-features);
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
-    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
     scrollbar-width: var(--scrollbar-width);
     /* 窗口底层桌面色统一使用不透明 --bg-desk（即 --bg-sidebar），各面板作为实体卡片叠在其上。 */
     background-color: var(--bg-desk);
@@ -201,6 +202,20 @@
   .kettu-host-top-layer > [data-base-ui-portal] > * {
     pointer-events: auto;
   }
+}
+
+/* Kettu draws its scrollbars with ::-webkit-scrollbar (styles/scrollbars.css). scrollbar-color
+   would turn that off for the whole subtree, since it is inherited, so it is set only where the
+   pseudo-elements do not exist and the system's bar is all there is. */
+@supports not selector(::-webkit-scrollbar) {
+  html {
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+}
+
+/* A strip that scrolls sideways keeps no bar. */
+@utility no-scrollbar {
+  scrollbar-width: none;
 }
 
 @utility app-region-drag {
@@ -2638,8 +2653,20 @@ body > div[id^='dkettu-mermaid-'] {
 
 /* Diffs keep the code surface while the library styles the changes. */
 .diff {
-  --diffs-light-bg: var(--bg-code-block);
-  --diffs-dark-bg: var(--bg-code-block);
+  --diffs-light-bg: var(--diff-bg);
+  --diffs-dark-bg: var(--diff-bg);
+}
+:root[data-installed-theme] .diff,
+[data-installed-theme] [data-theme] .diff {
+  --diffs-addition-color-override: var(--code-success);
+  --diffs-deletion-color-override: var(--code-danger);
+  --diffs-modified-color-override: var(--diff-modified);
+  --diffs-fg-number-override: var(--diff-gutter-fg);
+  --diffs-fg-number-addition-override: var(--diff-gutter-fg);
+  --diffs-fg-number-deletion-override: var(--diff-gutter-fg);
+  --diffs-bg-selection-override: var(--diff-selection-bg);
+  --diffs-bg-selection-number-override: var(--diff-selection-bg);
+  --diffs-bg-separator-override: var(--diff-separator-bg);
 }
 
 /* Compact line height for inline working-tree previews inside the Git changes list. */
@@ -2650,22 +2677,23 @@ body > div[id^='dkettu-mermaid-'] {
 
 /* The Files pane keeps theme tints; lines picked to mention take the selection's fox tint. */
 .files-diff {
-  --diffs-light-bg: var(--bg-code-block);
-  --diffs-dark-bg: var(--bg-code-block);
+  --diffs-light-bg: var(--diff-bg);
+  --diffs-dark-bg: var(--diff-bg);
   --diffs-addition-color-override: var(--code-success);
   --diffs-deletion-color-override: var(--code-danger);
+  --diffs-modified-color-override: var(--diff-modified);
   --diffs-bg-addition-override: var(--diff-add);
   --diffs-bg-addition-number-override: var(--diff-add);
   --diffs-bg-addition-emphasis-override: var(--diff-add-word);
   --diffs-bg-deletion-override: var(--diff-del);
   --diffs-bg-deletion-number-override: var(--diff-del);
   --diffs-bg-deletion-emphasis-override: var(--diff-del-word);
-  --diffs-fg-number-override: var(--syntax-comment);
-  --diffs-fg-number-addition-override: var(--syntax-comment);
-  --diffs-fg-number-deletion-override: var(--syntax-comment);
-  --diffs-bg-selection-override: var(--selection);
-  --diffs-bg-selection-number-override: var(--selection);
-  --diffs-bg-separator-override: var(--bg-subtle);
+  --diffs-fg-number-override: var(--diff-gutter-fg);
+  --diffs-fg-number-addition-override: var(--diff-gutter-fg);
+  --diffs-fg-number-deletion-override: var(--diff-gutter-fg);
+  --diffs-bg-selection-override: var(--diff-selection-bg);
+  --diffs-bg-selection-number-override: var(--diff-selection-bg);
+  --diffs-bg-separator-override: var(--diff-separator-bg);
   --diffs-header-font-family: var(--font-mono);
   --diffs-line-height: calc(21px + var(--code-line-height-offset));
   /* A changed line's tint runs from the numbers into the code without a seam. */

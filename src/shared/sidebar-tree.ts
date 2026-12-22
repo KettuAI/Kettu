@@ -16,6 +16,8 @@ export const TREE_TICK_END = 16
 export const ROW_TOOL_SIZE = 24
 export const ROW_TOOL_GAP = 2
 export const ROW_TOOLS_RIGHT = 4
+/** Flex gap between items inside `.kettu-row-body` (`gap-2`). */
+export const ROW_BODY_GAP = 8
 /** Breathing room between trailing badges/text and the leftmost hover tool button. */
 export const ROW_TOOLS_CLEARANCE = 4
 /** Width of the plain-row gradient fade before the hover tools begin. */
@@ -28,6 +30,8 @@ export interface SidebarRowToolsMetrics {
   toolsWidth: number
   /** Right margin applied to `.kettu-row-body` inside the 6 px row padding on badged rows. */
   bodyMarginRight: number
+  /** Minimum width for a permanently reserved `.kettu-row-end` slot (`bodyMarginRight - ROW_BODY_GAP`). */
+  endSlotMinWidth: number
   /** Total distance reserved from the row's right edge (`ROW_PAD + bodyMarginRight`). */
   totalRightInset: number
   /** Distance from `.kettu-row-body`'s right edge where plain-row fade starts (fully opaque). */
@@ -43,11 +47,11 @@ export interface SidebarRowToolsMetrics {
 export function sidebarRowToolCount({
   renaming,
   canArchive,
-  canPin,
+  canPin = false,
 }: {
   renaming: boolean
   canArchive: boolean
-  canPin: boolean
+  canPin?: boolean
 }): SidebarRowToolCount | undefined {
   if (renaming) return undefined
   return (1 + Number(canArchive) + Number(canPin)) as SidebarRowToolCount
@@ -61,9 +65,11 @@ export function sidebarRowToolsMetrics(toolCount: SidebarRowToolCount): SidebarR
   const toolsWidth = ROW_TOOLS_RIGHT + toolCount * ROW_TOOL_SIZE + (toolCount - 1) * ROW_TOOL_GAP
   const totalRightInset = toolsWidth + ROW_TOOLS_CLEARANCE
   const bodyMarginRight = totalRightInset - ROW_PAD
+  const endSlotMinWidth = bodyMarginRight - ROW_BODY_GAP
   return {
     toolsWidth,
     bodyMarginRight,
+    endSlotMinWidth,
     totalRightInset,
     maskFadeStart: bodyMarginRight + ROW_MASK_FADE,
     maskFadeEnd: bodyMarginRight,

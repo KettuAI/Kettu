@@ -11,7 +11,6 @@ import {
   AgentsLoading,
   AutoModelPoolRow,
   AutoPickRow,
-  CustomModelsManager,
   DefaultStepAgentChoice,
   ReadFailed,
   ResetAuto,
@@ -20,10 +19,11 @@ import {
   WorkflowEnabledSwitch,
 } from './workflow-rows'
 
-/** The workflow group and the agents Auto can pick, for the end of Settings › Agents. */
+/** The workflow group and the agents Auto can pick, for Settings › Workflows. */
 export function useWorkflowRows(): RowDef[] {
   const { t } = useTranslation('settings')
-  const { hostId, useAgentsStore } = useHostScope()
+  const { hostId, useAgentsStore, useSettingsStore } = useHostScope()
+  const workflowEnabled = useSettingsStore((s) => s.settings.workflow.enabled)
   const { settings, loaded, error } = useHostWorkflows(hostId)
   const byId = useAgentsStore((s) => s.byId)
   const workflowGroup: GroupDef = { id: 'workflow', label: t('agents.workflow.group') }
@@ -45,6 +45,9 @@ export function useWorkflowRows(): RowDef[] {
       group: workflowGroup,
       render: () => <WorkflowEnabledSwitch label={t('agents.workflow.enabled.name')} />,
     },
+  ]
+  if (!workflowEnabled) return rows
+  rows.push(
     {
       id: 'workflow-suggest',
       setting: 'agents.workflow-suggest',
@@ -63,17 +66,10 @@ export function useWorkflowRows(): RowDef[] {
       group: workflowGroup,
       render: () => <DefaultStepAgentChoice label={t('agents.workflow.defaultStepAgent.name')} />,
     },
-    {
-      id: 'workflow-custom-models',
-      setting: 'agents.workflow-custom-models',
-      group: workflowGroup,
-      layout: 'block',
-      render: (text) => <CustomModelsManager text={text} />,
-    },
-  ]
+  )
   if (!settings) {
     rows.push({
-      id: 'workflow-auto-state',
+      id: 'workflow-auto',
       setting: 'agents.workflow-auto',
       group: autoGroup,
       layout: 'custom',
@@ -83,7 +79,7 @@ export function useWorkflowRows(): RowDef[] {
   }
   if (settings.agents.length === 0) {
     rows.push({
-      id: 'workflow-auto-none',
+      id: 'workflow-auto',
       setting: 'agents.workflow-auto',
       group: autoGroup,
       layout: 'custom',
@@ -97,7 +93,7 @@ export function useWorkflowRows(): RowDef[] {
     return rows
   }
   rows.push({
-    id: 'workflow-auto-pool',
+    id: 'workflow-auto',
     setting: 'agents.workflow-auto',
     item: {
       name: t('agents.workflow.auto.pool.name'),

@@ -16,6 +16,7 @@ import {
   readCursorUsage,
   type CursorPlace,
 } from './cursor'
+import { storedSignInReader } from './readers'
 import { askVendor, readerOpen, UsageReadError, type SignInPlace } from './stored-sign-in'
 
 const SECRET = 'sk-stored-secret-123'
@@ -112,10 +113,25 @@ describe('readerOpen', () => {
     expect(readerOpen(reader, '2.6.3')).toBe(true)
     expect(readerOpen(reader, '3.0.0')).toBe(true)
     expect(readerOpen(reader, '2.6.1')).toBe(false)
+    expect(readerOpen(reader, '2.6.2-beta.1')).toBe(false)
     expect(readerOpen(reader, null)).toBe(false)
     const devin = { version: '3000.11.228', read: vi.fn() }
     expect(readerOpen(devin, '3000.12.1')).toBe(true)
     expect(readerOpen(devin, '3000.11.200')).toBe(false)
+  })
+
+  it('opens Cursor reader for same-day and newer builds regardless of commit hash (#8402)', () => {
+    const cursor = storedSignInReader('cursor')
+    expect(cursor).not.toBeNull()
+    expect(readerOpen(cursor!, '2026.10.22-27dcf5f')).toBe(true)
+    expect(readerOpen(cursor!, '2026.10.22-1f9e8d7')).toBe(true)
+    expect(readerOpen(cursor!, '2026.10.22-9999999')).toBe(true)
+    expect(readerOpen(cursor!, '2026.10.22-0000000')).toBe(true)
+    expect(readerOpen(cursor!, '2026.10.22-aaaaaaa')).toBe(true)
+    expect(readerOpen(cursor!, '2026.10.22')).toBe(true)
+    expect(readerOpen(cursor!, '2026.10.23-0000000')).toBe(true)
+    expect(readerOpen(cursor!, '2026.10.21-fffffff')).toBe(false)
+    expect(readerOpen(cursor!, null)).toBe(false)
   })
 })
 

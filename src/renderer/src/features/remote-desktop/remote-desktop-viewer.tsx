@@ -821,8 +821,12 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
           : t('viewer.waitingFrame')
 
   return (
-    <div className="k-rd-page">
-      <header className="k-rd-header app-region-drag" data-cornered={cornered || undefined}>
+    <div data-kettu-region="remote-desktop" className="k-rd-page">
+      <header
+        data-kettu-region="topbar"
+        className="k-rd-header app-region-drag"
+        data-cornered={cornered || undefined}
+      >
         {cornered && <CornerControlsSpace />}
         <div className="k-rd-header__left app-region-no-drag">
           <button

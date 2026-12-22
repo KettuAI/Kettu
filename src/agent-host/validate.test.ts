@@ -599,11 +599,18 @@ describe('createValidators', () => {
       enabled: false,
     })
     rejects(() => posix['plugins.setEnabled']({ pluginId }))
+    expect(posix['plugins.uninstall']({ pluginId, undoable: true })).toEqual({
+      pluginId,
+      undoable: true,
+    })
+    rejects(() => posix['plugins.uninstall']({ pluginId, undoable: 'yes' }))
     for (const method of [
       'plugins.uninstall',
+      'plugins.restore',
       'plugins.reload',
       'plugins.applyUpdate',
       'plugins.declineUpdate',
+      'plugins.restoreUpdate',
       'plugins.rollBack',
       'plugins.logs',
       'plugins.clearLogs',
@@ -796,18 +803,111 @@ describe('createValidators', () => {
       id,
       change: { name: 'Changelog writer', description: 'One line.', about: '' },
     })
+    // The listing's own fields beyond its text: two categories at most, an SPDX license and an
+    // https homepage, examples and screenshots by hash.
+    expect(
+      update({
+        categories: ['development', 'documents'],
+        license: 'MIT',
+        homepage: 'https://example.com/pr',
+        examples: ['Write the PR description'],
+        screenshots: ['b'.repeat(64)],
+      }).change,
+    ).toEqual({
+      categories: ['development', 'documents'],
+      license: 'MIT',
+      homepage: 'https://example.com/pr',
+      examples: ['Write the PR description'],
+      screenshots: ['b'.repeat(64)],
+    })
+    rejects(() => update({ categories: ['a', 'b', 'c'] }))
+    rejects(() => update({ homepage: 'http://example.com' }))
+    rejects(() => update({ license: 'not a license!' }))
+    rejects(() => update({ screenshots: ['nope'] }))
+    // One language's text, written at once: only the parts given, each within its limit.
+    const text = (given: unknown, locale = 'zh-CN') =>
+      posix['market.writeListingText']({ id, locale, text: given })
+    expect(text({ description: '按改动写 PR 描述。', other: 1 })).toEqual({
+      id,
+      locale: 'zh-CN',
+      text: { description: '按改动写 PR 描述。' },
+    })
+    expect(text({ confirm: true }).text).toEqual({ confirm: true })
+    expect(text({ readme: null, examples: ['Write the PR'] }).text).toEqual({
+      readme: null,
+      examples: ['Write the PR'],
+    })
+    rejects(() => text({}))
+    rejects(() => text({ confirm: false }))
+    rejects(() => text({ examples: Array.from({ length: 7 }, () => 'x') }))
+    rejects(() => text({ name: 'x' }, 'zh CN'))
+
+    // A screenshot goes up as base64 of one of the image types, and comes back only from a
+    // listing's own screenshot address.
+    const upload = (given: Record<string, unknown>) =>
+      posix['market.uploadScreenshot']({ id, type: 'image/png', data: 'iVBORw0KGgo=', ...given })
+    expect(upload({})).toEqual({ id, type: 'image/png', data: 'iVBORw0KGgo=' })
+    rejects(() => upload({ type: 'image/svg+xml' }))
+    rejects(() => upload({ data: 'not base64!' }))
+    rejects(() => upload({ data: 'A'.repeat(3_000_000) }))
+    const sha = 'a'.repeat(64)
+    const shot = (url: string) =>
+      posix['market.screenshot']({ shot: { url, sha256: sha, type: 'image/webp' } })
+    expect(shot(`/api/v1/marketplace/listings/${id}/screenshots/${sha}`).shot.sha256).toBe(sha)
+    rejects(() => shot(`https://example.com/${sha}`))
+    rejects(() => shot(`/api/v1/marketplace/listings/${id}/screenshots/../icon`))
+
+    // The publish page's edits, kept with the folder's draft.
+    const edits = {
+      language: 'en',
+      name: 'PR description',
+      description: 'Writes PR descriptions.',
+      locales: {},
+      about: null,
+      categories: ['development'],
+      notes: null,
+      visibility: 'link',
+      updatedAt: 1,
+    }
+    const save = (given: Record<string, unknown>) =>
+      posix['market.saveDraftEdits']({
+        path: '/home/me/skill',
+        listingId: null,
+        manifest: { slug: 'pr', name: 'pr', kind: 'skill', description: 'PR.', version: '1.0.0' },
+        edits,
+        ...given,
+      })
+    expect(save({})).toMatchObject({ path: '/home/me/skill', listingId: null, edits })
+    rejects(() => save({ path: 'relative' }))
+    rejects(() => save({ edits: { name: 'no language' } }))
+    rejects(() => save({ manifest: { slug: 'pr', name: 'pr', kind: 'nope', version: '1.0.0' } }))
+    rejects(() => save({ listingId: '../x' }))
+
+    // Anyone with the link is its own value; unlisted stays a listing its publisher took out.
+    expect(update({ visibility: 'link' })).toEqual({ id, change: { visibility: 'link' } })
     rejects(() => update({}))
     rejects(() => update({ visibility: 'everyone' }))
     rejects(() => update({ name: '' }))
     rejects(() => update({ name: 'Two\nlines' }))
     rejects(() => update({ description: 'x'.repeat(121) }))
     // A changed line has to fit the one-line limit, counted in characters.
-    expect(update({ description: '\u{1F600}'.repeat(50) })).toMatchObject({
-      change: { description: '\u{1F600}'.repeat(50) },
+    // The limit is a width: 60 Latin letters, or 30 CJK characters or emoji.
+    expect(update({ description: '\u{1F600}'.repeat(30) })).toMatchObject({
+      change: { description: '\u{1F600}'.repeat(30) },
     })
-    rejects(() => update({ description: 'x'.repeat(51) }))
-    rejects(() => update({ description: '\u{1F600}'.repeat(51) }))
+    expect(update({ description: 'x'.repeat(60) })).toMatchObject({
+      change: { description: 'x'.repeat(60) },
+    })
+    rejects(() => update({ description: 'x'.repeat(61) }))
+    rejects(() => update({ description: '写'.repeat(31) }))
+    rejects(() => update({ description: '\u{1F600}'.repeat(31) }))
     rejects(() => update({ about: 'x'.repeat(4001) }))
+    expect(update({ category: null, locales: { 'zh-CN': { name: '日志', x: 1 } } })).toEqual({
+      id,
+      change: { category: null, locales: { 'zh-CN': { name: '日志' } } },
+    })
+    rejects(() => update({ category: 'Not a slug' }))
+    rejects(() => update({ locales: { '../en': { name: 'x' } } }))
   })
 
   it('takes only an absolute folder and a publish card’s own answers to publish from a folder', () => {
@@ -838,20 +938,112 @@ describe('createValidators', () => {
       listing: { about: '' },
     })
     // The one line is held to the shorter limit, counted in characters.
-    expect(publish({ listing: { description: '\u{1F600}'.repeat(50) } })).toMatchObject({
-      listing: { description: '\u{1F600}'.repeat(50) },
+    expect(publish({ listing: { description: '\u{1F600}'.repeat(30) } })).toMatchObject({
+      listing: { description: '\u{1F600}'.repeat(30) },
     })
-    rejects(() => publish({ listing: { description: 'x'.repeat(51) } }))
-    rejects(() => publish({ listing: { description: '\u{1F600}'.repeat(51) } }))
+    rejects(() => publish({ listing: { description: 'x'.repeat(61) } }))
+    rejects(() => publish({ listing: { description: '\u{1F600}'.repeat(31) } }))
+    rejects(() => publish({ listing: { name: '写'.repeat(31) } }))
     rejects(() => publish({ listing: { description: '  ' } }))
     rejects(() => publish({ listing: { name: 'Two\nlines' } }))
     rejects(() => publish({ listing: { name: 'x'.repeat(81) } }))
     rejects(() => publish({ listing: { about: 'x'.repeat(4001) } }))
     rejects(() => publish({ listing: 'name' }))
+    // Other languages and the category, as the service takes them.
+    expect(
+      publish({
+        listing: {
+          category: 'development',
+          locales: { 'zh-CN': { name: '日志', description: '写日志。' }, ja: {} },
+        },
+      }),
+    ).toEqual({
+      path: '/home/me/skill',
+      listing: {
+        category: 'development',
+        locales: { 'zh-CN': { name: '日志', description: '写日志。' } },
+      },
+    })
+    rejects(() => publish({ listing: { category: '-dev' } }))
+    rejects(() => publish({ listing: { locales: { 'en us': { name: 'x' } } } }))
+    rejects(() => publish({ listing: { locales: { en: { description: 'x'.repeat(61) } } } }))
+    rejects(() => publish({ listing: { locales: { en: { name: 'a\nb' } } } }))
+    rejects(() =>
+      publish({
+        listing: {
+          locales: Object.fromEntries(
+            Array.from({ length: 13 }, (_, i) => [`x${'abcdefghijklm'[i]}`, { name: 'x' }]),
+          ),
+        },
+      }),
+    )
+    expect(publish({ visibility: 'link' })).toMatchObject({ visibility: 'link' })
     rejects(() => publish({ visibility: 'unlisted' }))
     rejects(() => publish({ notes: 'x'.repeat(4001) }))
     rejects(() => publish({ handle: 'Not A Handle' }))
     rejects(() => posix['market.publishFolder']({ path: 'relative' }))
+
+    // The publish page answers an agent's card with the listing's text.
+    expect(
+      posix['market.answerPublish']({
+        sessionId: 's1',
+        entryId: 'e1',
+        decision: 'confirm',
+        listing: { name: 'Changelog', locales: { en: { description: 'Writes it.' } } },
+      }),
+    ).toEqual({
+      sessionId: 's1',
+      entryId: 'e1',
+      decision: 'confirm',
+      listing: { name: 'Changelog', locales: { en: { description: 'Writes it.' } } },
+    })
+    rejects(() =>
+      posix['market.answerPublish']({
+        sessionId: 's1',
+        entryId: 'e1',
+        decision: 'confirm',
+        listing: { description: 'x'.repeat(61) },
+      }),
+    )
+
+    // A lightweight model writes the listing's text from an absolute folder only.
+    const write = (params: Record<string, unknown>) =>
+      posix['market.writeListing']({
+        path: '/home/me/skill',
+        name: 'pr',
+        description: 'PR.',
+        ...params,
+      })
+    expect(write({ task: 'category', categories: ['development'] })).toEqual({
+      task: 'category',
+      path: '/home/me/skill',
+      name: 'pr',
+      description: 'PR.',
+      categories: ['development'],
+    })
+    expect(write({ task: 'readme', language: 'zh-CN' })).toEqual({
+      task: 'readme',
+      path: '/home/me/skill',
+      name: 'pr',
+      description: 'PR.',
+      language: 'zh-CN',
+    })
+    rejects(() => write({ task: 'readme', language: 'zh CN' }))
+    rejects(() => write({ task: 'category', categories: 'development' }))
+    rejects(() => write({ task: 'category', categories: [] }))
+    rejects(() => write({ task: 'category', categories: ['A B'] }))
+    // Translating is the Marketplace's; a request to translate is no task here.
+    rejects(() => write({ task: 'prepare', original: 'en', languages: ['zh-CN'], categories: [] }))
+    rejects(() => write({ task: 'shell', language: 'en' }))
+    rejects(() =>
+      posix['market.writeListing']({
+        task: 'readme',
+        path: 'rel',
+        name: 'n',
+        description: 'd',
+        language: 'en',
+      }),
+    )
 
     // Smart inspect, GitHub theme install, and staging publish validators.
     expect(posix['market.inspectGithub']({ url: 'acme/repo' })).toEqual({ url: 'acme/repo' })
@@ -2542,6 +2734,18 @@ describe('comment and direct edit requests', () => {
         position: { place: { kind: 'file', path: '../../etc/x.html' }, camera: null },
       }),
     )
+    rejects(() =>
+      posix['artifacts.keepPosition']({
+        id,
+        position: { place: { kind: 'file', path: 'imgs/a.png' }, camera: null },
+      }),
+    )
+    rejects(() =>
+      posix['artifacts.keepPosition']({
+        id,
+        position: { place: { kind: 'file', path: 'css/app.css' }, camera: null },
+      }),
+    )
     rejects(() => posix['artifacts.keepPosition']({ id, position: { place: null, camera: null } }))
   })
 
@@ -3678,6 +3882,20 @@ describe('worktree requests', () => {
         expectedDigests: [{ path: 'a.ts', exists: true, sha256: sha, size: -1 }],
       }),
     )
+  })
+
+  it('validates market.translateListing payloads strictly', () => {
+    expect(
+      posix['market.translateListing']({ text: 'Builds pages.', language: 'zh-CN', extra: 1 }),
+    ).toEqual({ text: 'Builds pages.', language: 'zh-CN' })
+    rejects(() => posix['market.translateListing']({ text: '  ', language: 'zh-CN' }))
+    rejects(() =>
+      posix['market.translateListing']({
+        text: 'x'.repeat(THOUGHT_TRANSLATE_MAX_CHARS + 1),
+        language: 'zh-CN',
+      }),
+    )
+    rejects(() => posix['market.translateListing']({ text: 'Hi', language: 'zh_CN; rm -rf /' }))
   })
 
   it('validates sessions.translateThought payloads strictly', () => {
@@ -6066,20 +6284,6 @@ describe('static model provider requests', () => {
     rejects(() => posix['sessions.pin']({ sessionId: 's1', pinned: true, scope: 1 }))
   })
 
-  it('validates sessions.settle parameters (#3439)', () => {
-    expect(posix['sessions.settle']({ sessionId: 's1', settled: true })).toEqual({
-      sessionId: 's1',
-      settled: true,
-    })
-    expect(posix['sessions.settle']({ sessionId: 's1', settled: false, extra: 1 })).toEqual({
-      sessionId: 's1',
-      settled: false,
-    })
-    rejects(() => posix['sessions.settle']({ sessionId: 's1' }))
-    rejects(() => posix['sessions.settle']({ sessionId: 's1', settled: 'yes' }))
-    rejects(() => posix['sessions.settle']({ sessionId: '', settled: true }))
-  })
-
   it('validates bots.deleteRequests requestIds array (#4936)', () => {
     expect(posix['bots.deleteRequests']({ requestIds: [' req-1 ', 'req-2'] })).toEqual({
       requestIds: ['req-1', 'req-2'],
@@ -6423,6 +6627,69 @@ describe('static model provider requests', () => {
     rejects(() => revoke({ all: true, leaseId: 'lease-1' }))
     rejects(() => revoke(undefined))
     rejects(() => revoke(null))
+  })
+
+  it('validates ssh.probeDraft logins, addresses, trusted keys and secret sizes', () => {
+    const probe = posix['ssh.probeDraft']
+    const base = {
+      requestId: 'req-1',
+      host: 'example.com',
+      port: 22,
+      username: 'deploy',
+      login: { kind: 'typed', authType: 'managed_password', password: 'secret' },
+    }
+    const fingerprint = `SHA256:${'A'.repeat(43)}`
+    expect(probe({ ...base, trustedKey: { algorithm: 'ssh-ed25519', fingerprint } })).toEqual({
+      ...base,
+      trustedKey: { algorithm: 'ssh-ed25519', fingerprint },
+    })
+    expect(probe({ ...base, login: { kind: 'saved', credentialId: 'cred-1', extra: 1 } })).toEqual({
+      ...base,
+      login: { kind: 'saved', credentialId: 'cred-1' },
+    })
+    expect(
+      probe({
+        ...base,
+        login: { kind: 'typed', authType: 'ssh_agent', agentProvider: '1password' },
+      }).login,
+    ).toEqual({ kind: 'typed', authType: 'ssh_agent', agentProvider: '1password' })
+
+    rejects(() => probe({ ...base, host: '-oProxyCommand=x' }))
+    rejects(() => probe({ ...base, username: '-x' }))
+    rejects(() => probe({ ...base, port: 0 }))
+    rejects(() => probe({ ...base, port: '22' }))
+    rejects(() => probe({ ...base, requestId: 'r'.repeat(129) }))
+    rejects(() => probe({ ...base, login: { kind: 'other' } }))
+    rejects(() => probe({ ...base, login: { kind: 'typed', authType: 'nope' } }))
+    rejects(() =>
+      probe({
+        ...base,
+        login: { kind: 'typed', authType: 'managed_password', password: 'p'.repeat(4097) },
+      }),
+    )
+    rejects(() =>
+      probe({
+        ...base,
+        login: { kind: 'typed', authType: 'managed_key', privateKey: 'k'.repeat(64 * 1024 + 1) },
+      }),
+    )
+    rejects(() =>
+      probe({
+        ...base,
+        login: { kind: 'typed', authType: 'ssh_agent', agentProvider: 'gpg' },
+      }),
+    )
+    rejects(() =>
+      probe({ ...base, trustedKey: { algorithm: 'ssh-ed25519', fingerprint: 'MD5:x' } }),
+    )
+    rejects(() => probe({ ...base, trustedKey: { algorithm: 'a b', fingerprint } }))
+
+    expect(posix['ssh.cancelDraftProbe']({ requestId: 'req-1' })).toEqual({ requestId: 'req-1' })
+    rejects(() => posix['ssh.cancelDraftProbe']({ requestId: '' }))
+    expect(posix['ssh.listAgentKeys']({ agentProvider: 'system' })).toEqual({
+      agentProvider: 'system',
+    })
+    rejects(() => posix['ssh.listAgentKeys']({ agentProvider: 'system', agentSocketPath: 'a\0b' }))
   })
 
   it('validates git.discardChanges for legacy paths and typed change entries (#7530)', () => {
@@ -6797,5 +7064,189 @@ describe('static model provider requests', () => {
     rejects(() => test({ url: 'http://127.0.0.1:7890\nHost: evil' }))
     rejects(() => test({ url: 'http://127.0.0.1:7890\0' }))
     rejects(() => test({ url: `http://example.com/${'a'.repeat(2049)}` }))
+  })
+
+  it('validates Session Import 2.0 RPCs and upgraded sessions.import options', () => {
+    const discover = posix['sessions.discoverImportable']
+    expect(discover(undefined)).toEqual({})
+    expect(
+      discover({
+        agentIds: ['claude-code'],
+        harnessIds: ['zcode', 'cline', 'cursor'],
+        projectPath: '/repo',
+        query: 'zcode --resume sid-1',
+        includeUnregistered: true,
+        includeProtocol: false,
+        hideEmpty: true,
+        hideImported: false,
+        updatedAfter: 1_750_000_000_000,
+        limit: 50,
+        cursor: '10',
+        extra: 'drop',
+      }),
+    ).toEqual({
+      agentIds: ['claude-code'],
+      harnessIds: ['zcode', 'cline', 'cursor'],
+      projectPath: '/repo',
+      query: 'zcode --resume sid-1',
+      includeUnregistered: true,
+      includeProtocol: false,
+      hideEmpty: true,
+      hideImported: false,
+      updatedAfter: 1_750_000_000_000,
+      limit: 50,
+      cursor: '10',
+    })
+    rejects(() => discover({ harnessIds: ['unknown-harness'] }))
+    rejects(() => discover({ limit: 0 }))
+    rejects(() => discover({ limit: 5000 }))
+    rejects(() => discover({ updatedAfter: -5 }))
+
+    const preview = posix['sessions.previewImportable']
+    expect(
+      preview({
+        harnessId: 'zcode',
+        agentId: 'zcode',
+        configDir: '/Users/dev/.zcode',
+        nativeSessionId: 'sid-1',
+        cwd: '/repo',
+        extra: 1,
+      }),
+    ).toEqual({
+      harnessId: 'zcode',
+      agentId: 'zcode',
+      configDir: '/Users/dev/.zcode',
+      nativeSessionId: 'sid-1',
+      cwd: '/repo',
+    })
+    rejects(() => preview({ harnessId: 'zcode', nativeSessionId: '' }))
+    rejects(() => preview({ harnessId: 'nope', nativeSessionId: 'sid-1' }))
+
+    const imp = posix['sessions.import']
+    expect(
+      imp({
+        agentId: 'zcode',
+        acpSessionId: 'sid-1',
+        overrideCwd: '/repo/wt',
+        sourceHarnessId: 'zcode',
+        configDir: '/Users/dev/.zcode',
+        tier: 'resumable',
+        continueWithAgentId: 'claude-code',
+        remoteSessionId: 'zcode-sid-1',
+        autoAddProject: false,
+        replica: {
+          title: 'Bundle',
+          turns: [{ role: 'user', text: 'hi' }],
+        },
+      }),
+    ).toEqual({
+      agentId: 'zcode',
+      acpSessionId: 'sid-1',
+      overrideCwd: '/repo/wt',
+      sourceHarnessId: 'zcode',
+      configDir: '/Users/dev/.zcode',
+      tier: 'resumable',
+      continueWithAgentId: 'claude-code',
+      remoteSessionId: 'zcode-sid-1',
+      autoAddProject: false,
+      replica: {
+        title: 'Bundle',
+        turns: [{ role: 'user', text: 'hi' }],
+      },
+    })
+    rejects(() => imp({ agentId: 'zcode', acpSessionId: 'sid-1', tier: 'invalid' }))
+    rejects(() => imp({ agentId: 'zcode', acpSessionId: 'sid-1', autoAddProject: 'yes' }))
+    rejects(() =>
+      imp({
+        agentId: 'zcode',
+        acpSessionId: 'sid-1',
+        replica: { turns: [{ role: 'system', text: 'nope' }] },
+      }),
+    )
+
+    const batch = posix['sessions.importBatch']
+    expect(
+      batch({
+        items: [{ harnessId: 'zcode', acpSessionId: 'sid-1', clientKey: 'k1' }],
+        concurrency: 4,
+        autoAddProject: true,
+      }),
+    ).toEqual({
+      items: [{ harnessId: 'zcode', acpSessionId: 'sid-1', clientKey: 'k1' }],
+      concurrency: 4,
+      autoAddProject: true,
+    })
+    rejects(() => batch({ items: [] }))
+    rejects(() => batch({ items: [{ acpSessionId: 'sid-1' }] }))
+    rejects(() =>
+      batch({ items: [{ harnessId: 'zcode', acpSessionId: 'sid-1' }], concurrency: 99 }),
+    )
+
+    const reg = posix['sessions.registerImportConfigDir']
+    expect(
+      reg({ harnessId: 'claude-code', configDir: '/Users/dev/.claude-work', name: 'Work' }),
+    ).toEqual({ harnessId: 'claude-code', configDir: '/Users/dev/.claude-work', name: 'Work' })
+    rejects(() => reg({ harnessId: 'unknown', configDir: '/Users/dev/.x' }))
+    rejects(() => reg({ harnessId: 'claude-code', configDir: '' }))
+
+    // External tool migration RPCs (#3451)
+    expect(posix['migration.detect'](undefined)).toBeUndefined()
+    expect(posix['migration.cacheStatus'](undefined)).toBeUndefined()
+    expect(posix['migration.clearCache'](undefined)).toBeUndefined()
+    expect(posix['migration.scan']({ scanId: 'mig-1', source: 'orca' })).toEqual({
+      scanId: 'mig-1',
+      source: 'orca',
+    })
+    expect(
+      posix['migration.scan']({ scanId: 'mig-2', source: 't3', sourceDir: '/Users/dev/.t3' }),
+    ).toEqual({
+      scanId: 'mig-2',
+      source: 't3',
+      sourceDir: '/Users/dev/.t3',
+    })
+    rejects(() => posix['migration.scan']({ scanId: 'mig-3', source: 'unknown' }))
+    rejects(() =>
+      posix['migration.scan']({ scanId: 'mig-4', source: 'paseo', sourceDir: 'relative/dir' }),
+    )
+    expect(posix['migration.cancelScan']({ scanId: 'mig-1' })).toEqual({ scanId: 'mig-1' })
+    expect(
+      posix['migration.inspectOffline']({ scanId: 'off-1', targetPath: '/Users/dev/bundle' }),
+    ).toEqual({ scanId: 'off-1', targetPath: '/Users/dev/bundle' })
+    rejects(() =>
+      posix['migration.inspectOffline']({ scanId: 'off-2', targetPath: 'relative/bundle' }),
+    )
+    const apply = posix['migration.apply']
+    expect(
+      apply({
+        plan: {
+          schemaVersion: 1,
+          migratorVersion: '0.1.0',
+          generatedAt: '2026-12-21T00:00:00.000Z',
+          sources: [],
+          projects: [],
+          sessions: [],
+          bots: [],
+          repoInitScripts: [],
+          skipped: [],
+          warnings: [],
+        },
+        options: {
+          importProjects: true,
+          importSessions: true,
+          importBots: false,
+          importRepoInitScripts: false,
+          clearCacheAfter: true,
+        },
+      }),
+    ).toMatchObject({
+      options: {
+        importProjects: true,
+        importSessions: true,
+        importBots: false,
+        importRepoInitScripts: false,
+        clearCacheAfter: true,
+      },
+    })
+    rejects(() => apply({ plan: { schemaVersion: 99 }, options: {} }))
   })
 })

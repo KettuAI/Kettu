@@ -5,6 +5,7 @@ import { useState, type ReactNode } from 'react'
 import {
   ArrowLeft01Icon,
   ArrowRight01Icon,
+  ArrowUpRight01Icon,
   CheckmarkCircle02Icon,
   Copy01Icon,
   Flag02Icon,
@@ -87,6 +88,7 @@ export function ItemHero({
   installs,
   description,
   actions,
+  onPublisher,
 }: {
   tile: ReactNode
   name: string
@@ -96,6 +98,8 @@ export function ItemHero({
   installs?: string | null
   description: string | null
   actions: ReactNode
+  /** Opens the publisher's page from their name. */
+  onPublisher?: () => void
 }) {
   const cleanDesc = cleanItemCopy(description)
   return (
@@ -104,12 +108,22 @@ export function ItemHero({
       <div className="mx-hero__text">
         <h1>{name}</h1>
         <div className="mx-hero__by">
-          {publisher && (
-            <span className="mx-hero__pub">
-              {publisher}
-              {verified && <VerifiedBadge />}
-            </span>
-          )}
+          {publisher &&
+            (onPublisher ? (
+              <button
+                type="button"
+                className="mx-hero__pub mx-hero__pub--btn"
+                onClick={onPublisher}
+              >
+                {publisher}
+                {verified && <VerifiedBadge />}
+              </button>
+            ) : (
+              <span className="mx-hero__pub">
+                {publisher}
+                {verified && <VerifiedBadge />}
+              </span>
+            ))}
           <span>{kindLabel}</span>
           {installs && <span>{installs}</span>}
         </div>
@@ -120,7 +134,7 @@ export function ItemHero({
   )
 }
 
-/** Horizontal facts strip separated by hairlines; values wrap cleanly without ellipsis. */
+/** The facts grid under the hero, four cells a row; values wrap, never cut off. */
 export function ItemFactsStrip({ facts }: { facts: FactItem[] }) {
   if (facts.length === 0) return null
   return (
@@ -132,6 +146,16 @@ export function ItemFactsStrip({ facts }: { facts: FactItem[] }) {
         </div>
       ))}
     </div>
+  )
+}
+
+/** A link in a facts cell that opens in the browser, with a small arrow. */
+export function FactLink({ href, children }: { href: string; children: ReactNode }) {
+  return (
+    <a href={href} target="_blank" rel="noreferrer">
+      {children}
+      <Icon icon={ArrowUpRight01Icon} size={11} />
+    </a>
   )
 }
 

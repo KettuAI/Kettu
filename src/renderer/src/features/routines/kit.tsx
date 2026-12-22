@@ -74,6 +74,7 @@ export function Toggle({
     <button
       type="button"
       role="switch"
+      data-kettu-slot="switch"
       aria-checked={on}
       aria-label={label}
       disabled={disabled}
@@ -117,6 +118,7 @@ export function Select<T extends string>({
       trigger={({ open, toggle }) => (
         <button
           type="button"
+          data-kettu-slot="select"
           className="ui-ss-select ui-spf-lang k-select"
           style={width ? { width } : undefined}
           aria-label={label}
@@ -148,7 +150,12 @@ export function Notice({
   action?: ReactNode
 }) {
   return (
-    <div className="k-alert" data-tone={tone} role={tone === 'red' ? 'alert' : 'status'}>
+    <div
+      data-kettu-slot="callout"
+      className="k-alert"
+      data-tone={tone}
+      role={tone === 'red' ? 'alert' : 'status'}
+    >
       {mark}
       <span className="k-alert__body">
         {title && <b>{title}</b>}

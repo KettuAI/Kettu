@@ -240,7 +240,7 @@
     "readingTime": "正在读取…",
     "allModels": "所有模型",
     "thisMonth": "本月",
-    "hoverHint": "悬停一行，看窗口的时间过去了多少",
+    "tickHint": "竖线：窗口的时间过去了多少",
     "viewAccountUsage": "看这个账号的用量",
     "usingCredits": "正在用积分",
     "usingExtraUsage": "正在用额外用量",
@@ -309,7 +309,7 @@
     "external": {
       "kindNative": "原生订阅",
       "kindPlugin": "插件",
-      "kindProvider": "模型 API",
+      "kindProvider": "模型服务商",
       "mergedCount_other": "已合并 {{count}} 个同账号",
       "includeInRing": "计入主圆环",
       "includeInRingAria": "将 {{source}} 计入侧边栏主圆环与摘要",
@@ -433,6 +433,7 @@
     "description_web": "从现在起，Kettu 会记下它运行的每一轮对话的 token。要算上安装前和在终端里的使用，可以从 {{host}} 上的智能体日志统计。",
     "fromComputer": "统计本机用量",
     "fromComputer_web": "统计 {{host}} 上的用量",
+    "openSettings": "前往设置开启",
     "waiting": "从现在起，Kettu 会记下它运行的每一轮对话的 token。"
   },
   "error": {
@@ -482,8 +483,8 @@
     "fromComputer": {
       "name": "统计本机用量",
       "name_web": "统计 {{host}} 上的用量",
-      "description": "同时统计 Claude Code、Codex、opencode、Pi、Google Antigravity、Grok 和 ZCode 在 Kettu 之外的日志。只读 token 数、模型和时间，不读内容。",
-      "description_web": "同时统计 Claude Code、Codex、opencode、Pi、Google Antigravity、Grok 和 ZCode 在 {{host}} 上、Kettu 之外的日志。只读 token 数、模型和时间，不读内容。",
+      "description": "同时统计本机各类智能体（Claude Code、Codex、opencode、Pi、Oh My Pi、Google Antigravity、Gemini CLI、GitHub Copilot、CodeBuddy、DeepSeek、Kimi Code、MiniMax、Grok、Qoder、Qoder CN、ZCode、Cline、Qwen Code、Kilo Code、goose、Hermes Agent、Mistral Vibe、Devin）在 Kettu 之外的日志，自动发现多配置目录。只读 token 数、模型和时间，不读内容。",
+      "description_web": "同时统计 {{host}} 上各类智能体（Claude Code、Codex、opencode、Pi、Oh My Pi、Google Antigravity、Gemini CLI、GitHub Copilot、CodeBuddy、DeepSeek、Kimi Code、MiniMax、Grok、Qoder、Qoder CN、ZCode、Cline、Qwen Code、Kilo Code、goose、Hermes Agent、Mistral Vibe、Devin）在 Kettu 之外的日志，自动发现多配置目录。只读 token 数、模型和时间，不读内容。",
       "keywords": "日志 历史 导入 token 统计"
     },
     "logToggle": "扫描 {{agent}} 的本地日志",

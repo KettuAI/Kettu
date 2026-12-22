@@ -521,6 +521,7 @@ const FileEntry = memo(function FileEntry({
 
   return (
     <div
+      data-kettu-slot="git-change-row"
       data-file-entry={file.path}
       data-expanded={expanded || undefined}
       aria-current={shown || undefined}

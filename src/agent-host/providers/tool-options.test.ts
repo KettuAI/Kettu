@@ -8,7 +8,12 @@ import {
 import { resolveToolAgentStatus } from '@shared/host-dispatch'
 import type { ModelProvider } from '@shared/providers'
 import type { ConfigOption } from '@shared/thread'
-import { offered, pickedValues, remotePickedValues } from '../started-options'
+import {
+  offered,
+  offeredEffortOptionId,
+  pickedValues,
+  remotePickedValues,
+} from '../started-options'
 import { mergeProviderToolOptions } from './tool-options'
 
 function makeProvider(overrides: Partial<ModelProvider> = {}): ModelProvider {
@@ -568,5 +573,141 @@ describe('mergeProviderToolOptions (#6793)', () => {
     })
     expect(offered(unbound).models).toBeNull()
     expect(unbound?.config.map((o) => o.id)).toEqual(['edit_approval_policy'])
+  })
+
+  it('exposes catalog thinking levels and thought_level option id for Antigravity custom provider models without leaking official cache (#8546)', () => {
+    const relayProvider = makeProvider({
+      id: 'prov-relay',
+      name: 'Gemini Relay',
+      endpoints: { gemini: 'https://relay.example.com/v1beta' },
+      models: [
+        {
+          id: 'gemini-4-neon',
+          name: 'Gemini 4 Neon',
+          contextWindow: 1_000_000,
+          reasoning: true,
+          reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'gemini-4-carbon',
+          name: 'Gemini 4 Carbon',
+          contextWindow: 1_000_000,
+          reasoning: true,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'claude-opus-5-5',
+          name: 'Claude Opus 5.5',
+          contextWindow: 200_000,
+          reasoning: true,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    const cachedOfficialAgy: AgentOptions = {
+      agentId: 'antigravity',
+      config: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'claude-opus-5-5',
+          choices: [{ value: 'claude-opus-5-5', name: 'Claude Opus 5.5' }],
+        },
+      ],
+      levels: {
+        'claude-opus-5-5': {
+          id: 'thought_level',
+          name: 'Thinking Level',
+          category: 'thought_level',
+          type: 'select',
+          value: 'high',
+          choices: [
+            { value: 'low', name: 'Low' },
+            { value: 'medium', name: 'Medium' },
+            { value: 'high', name: 'High' },
+            { value: 'max', name: 'Max' },
+          ],
+        },
+      },
+      remembered: {},
+      observedAt: 100,
+    }
+
+    const merged = mergeProviderToolOptions({
+      agentId: 'antigravity',
+      cached: cachedOfficialAgy,
+      config: { bindings: [{ providerId: relayProvider.id }], officialDisabled: false },
+      providers: [relayProvider],
+    })
+    const neonEncoded = encodeProviderModelChoice(relayProvider.id, 'gemini-4-neon')
+    const carbonEncoded = encodeProviderModelChoice(relayProvider.id, 'gemini-4-carbon')
+    const claudeEncoded = encodeProviderModelChoice(relayProvider.id, 'claude-opus-5-5')
+    expect(offered(merged).models).toEqual([
+      {
+        id: 'claude-opus-5-5',
+        name: 'Claude Opus 5.5',
+        efforts: ['low', 'medium', 'high', 'max'],
+      },
+      {
+        id: neonEncoded,
+        name: 'Gemini Relay · Gemini 4 Neon',
+        efforts: ['low', 'medium', 'high', 'xhigh'],
+      },
+      {
+        id: carbonEncoded,
+        name: 'Gemini Relay · Gemini 4 Carbon',
+        efforts: ['low', 'medium', 'high'],
+      },
+      {
+        id: claudeEncoded,
+        name: 'Gemini Relay · Claude Opus 5.5',
+        efforts: [],
+      },
+    ])
+
+    // Pure-provider Antigravity (no cached native options) still exposes thought_level option id
+    // and resolves effort picks cleanly for both local and remote callers.
+    const pureProvider = mergeProviderToolOptions({
+      agentId: 'antigravity',
+      cached: null,
+      config: { bindings: [{ providerId: relayProvider.id }], officialDisabled: true },
+      providers: [relayProvider],
+      officialSignedOut: true,
+    })
+    expect(offeredEffortOptionId(pureProvider)).toBe('thought_level')
+    expect(
+      pickedValues(
+        pureProvider,
+        {},
+        { model: 'gemini-4-neon', effort: 'xhigh' },
+        { id: 'antigravity', name: 'Google Antigravity' },
+      ),
+    ).toEqual({
+      values: { model: neonEncoded, thought_level: 'xhigh' },
+    })
+    expect(
+      remotePickedValues(
+        {
+          id: 'antigravity',
+          name: 'Google Antigravity',
+          models: offered(pureProvider).models,
+          efforts: offered(pureProvider).efforts,
+          effortOptionId: offeredEffortOptionId(pureProvider) ?? undefined,
+        },
+        { model: 'gemini-4-neon', effort: 'xhigh' },
+        'Remote Host',
+      ),
+    ).toEqual({
+      options: { model: neonEncoded, thought_level: 'xhigh' },
+    })
   })
 })

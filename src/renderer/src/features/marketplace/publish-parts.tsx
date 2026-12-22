@@ -2,7 +2,10 @@
 // gets a new version, and what a failed check or request shows (a title, why, and the way on).
 
 import type { ReactNode } from 'react'
+import { Alert02Icon, Cancel01Icon, Clock01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { MarketProblem } from '@shared/market-publish'
+import { Icon } from '@renderer/components/affect/app-shell'
+import type { CheckRow } from './publish-review-model'
 
 export function Pill({ children }: { children: ReactNode }) {
   return <span className="pf-pill">{children}</span>
@@ -92,5 +95,25 @@ export function FlowError({
         {action && <div className="pf-err__acts">{action}</div>}
       </div>
     </div>
+  )
+}
+
+/** A check's mark: passed, failed, something to know, or still to come. */
+export function CheckIcon({ state }: { state: CheckRow['state'] }) {
+  return (
+    <span className="pf-chk__ic" data-state={state} aria-hidden="true">
+      <Icon
+        icon={
+          state === 'ok'
+            ? Tick02Icon
+            : state === 'bad'
+              ? Cancel01Icon
+              : state === 'info'
+                ? Alert02Icon
+                : Clock01Icon
+        }
+        size={13}
+      />
+    </span>
   )
 }

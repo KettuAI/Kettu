@@ -1,4 +1,7 @@
+import { hasActiveBackgroundWork, isActivelyRunning, type SessionSummary } from './agent-host'
+import { botChatOfSession, type BotView } from './bots'
 import type { SidebarMarketplaceSignal } from './marketplace-updates'
+import { userWaitingCount } from './session-groups'
 import type { SidebarPage } from './settings'
 
 /**
@@ -196,4 +199,251 @@ export function resolveNewSessionBadge(hasDraft: boolean): ActivityBarBadge | nu
 /** Resolves the corner badge for the Settings Activity bar button (blue dot when pending update/attention). */
 export function resolveSettingsBadge(hasAttention: boolean): ActivityBarBadge | null {
   return hasAttention ? { kind: 'dot', tone: 'blue' } : null
+}
+
+/** Last viewed session or Bot conversation target restored by the Activity bar Sessions button. */
+export type LastViewedSessionTarget =
+  { kind: 'session'; sessionId: string; projectPath: string } | { kind: 'bot'; botId: string }
+
+/**
+ * Whether the main area currently shows a session (including Bot conversations) so the Activity
+ * bar Sessions button should light up. Mutually exclusive with New session, Settings, and every
+ * sidebar page (including routine-run sessions owned by the Routines page).
+ */
+export function isActivitySessionsMainView(params: {
+  mainKind: string
+  botEditHasBotId?: boolean
+  settingsOpen: boolean
+  isRoutineRunSession?: boolean
+}): boolean {
+  if (params.settingsOpen) return false
+  if (params.mainKind === 'session') return !params.isRoutineRunSession
+  if (params.mainKind === 'bot') return true
+  if (params.mainKind === 'bot-edit') return params.botEditHasBotId === true
+  return false
+}
+
+/** Aggregated live attention/activity signals across visible non-archived sessions and Bots. */
+export interface ActivitySessionsSignalInput {
+  waitingCount: number
+  hasError: boolean
+  hasRunning: boolean
+  hasUnread: boolean
+}
+
+export type ActivitySessionSignalSummary = Pick<
+  SessionSummary,
+  | 'id'
+  | 'archivedAt'
+  | 'origin'
+  | 'status'
+  | 'phase'
+  | 'attention'
+  | 'permissionCount'
+  | 'directPermissionCount'
+  | 'stillRunning'
+  | 'workPending'
+  | 'projectPath'
+  | 'bot'
+>
+
+export type ActivityBotSignalView = Pick<
+  BotView,
+  | 'id'
+  | 'paused'
+  | 'status'
+  | 'needsYouCount'
+  | 'activeCount'
+  | 'unread'
+  | 'chats'
+  | 'createdAt'
+  | 'defaultChatId'
+  | 'mainSessionId'
+>
+
+/**
+ * Aggregates waiting, error, running, and unread signals across non-archived sessions and Bots
+ * visible in the Activity bar explorer panel, excluding routine runs and avoiding double-counting
+ * Bot waiting/unread state with `bot_main` or `bot_work` sessions.
+ */
+export function aggregateActivitySessionsSignal<
+  TSession extends ActivitySessionSignalSummary,
+>(params: {
+  sessions: Iterable<TSession>
+  bots: Iterable<ActivityBotSignalView>
+  hasPendingBotStart?: boolean
+  isSessionExcluded?: (session: TSession) => boolean
+}): ActivitySessionsSignalInput {
+  let waitingCount = 0
+  let hasError = false
+  let hasRunning = params.hasPendingBotStart === true
+  let hasUnread = false
+
+  const visibleBotsById = new Map<string, ActivityBotSignalView>()
+  for (const bot of params.bots) {
+    visibleBotsById.set(bot.id, bot)
+    if (bot.needsYouCount > 0) waitingCount += bot.needsYouCount
+    if (!bot.paused && (bot.status === 'running' || bot.activeCount > 0)) hasRunning = true
+    if (bot.unread) hasUnread = true
+  }
+
+  for (const session of params.sessions) {
+    if (session.archivedAt !== null) continue
+    if (session.origin === 'routine' || session.origin === 'task') continue
+    if (session.origin === 'bot_work') continue
+    if (session.origin === 'bot_main') {
+      const botId = session.bot?.botId
+      const bot = botId ? visibleBotsById.get(botId) : undefined
+      if (!bot) continue
+      if (botChatOfSession(bot, session.id)?.archived) continue
+      if (session.status === 'failed' || session.attention === 'error') hasError = true
+      if (!bot.paused && (isActivelyRunning(session) || session.status === 'starting')) {
+        hasRunning = true
+      }
+      continue
+    }
+    if (params.isSessionExcluded?.(session)) continue
+
+    const waiting = userWaitingCount(session)
+    if (waiting > 0) {
+      waitingCount += waiting
+    } else if (session.attention === 'permission' || session.status === 'awaiting_permission') {
+      waitingCount += 1
+    }
+    if (session.status === 'failed' || session.attention === 'error') {
+      hasError = true
+    }
+    if (
+      isActivelyRunning(session) ||
+      session.status === 'starting' ||
+      session.workPending === true ||
+      hasActiveBackgroundWork(session)
+    ) {
+      hasRunning = true
+    }
+    if (session.attention === 'unread') {
+      hasUnread = true
+    }
+  }
+
+  return { waitingCount, hasError, hasRunning, hasUnread }
+}
+
+/**
+ * Resolves the corner signal badge for the Activity bar Sessions button.
+ * Shown ONLY while the explorer panel is collapsed; strongest priority wins:
+ *   1. Needs you -> fox dot
+ *   2. Error     -> danger dot
+ *   3. Running   -> nine dots (same as Routines)
+ *   4. Unread    -> blue dot
+ * Dots only (no numeric count), matching the 2 px sidebar ring of other bar badges.
+ */
+export function resolveSessionsButtonBadge(
+  input: ActivitySessionsSignalInput,
+  options: { collapsed: boolean },
+): ActivityBarBadge | null {
+  if (!options.collapsed) return null
+  if (input.waitingCount > 0) return { kind: 'dot', tone: 'fox' }
+  if (input.hasError) return { kind: 'dot', tone: 'danger' }
+  if (input.hasRunning) return { kind: 'running' }
+  if (input.hasUnread) return { kind: 'dot', tone: 'blue' }
+  return null
+}
+
+export interface ValidatedLastViewedSession {
+  target: LastViewedSessionTarget
+  title: string
+}
+
+/**
+ * Validates that the last viewed session or Bot still exists and is neither deleted nor archived
+ * (and its project is not archived), returning its live target and display title, or null.
+ */
+export function resolveLastViewedSessionTarget<
+  TSession extends Pick<
+    SessionSummary,
+    'id' | 'archivedAt' | 'origin' | 'projectPath' | 'title' | 'task' | 'bot'
+  >,
+>(params: {
+  target: LastViewedSessionTarget | null
+  sessionsById: Readonly<Record<string, TSession>>
+  botsById: Readonly<Record<string, Pick<BotView, 'id' | 'name'>>>
+  isSessionProjectArchived?: (session: TSession) => boolean
+  sessionTitleOf: (session: Pick<SessionSummary, 'title' | 'task'>) => string
+}): ValidatedLastViewedSession | null {
+  const { target } = params
+  if (!target) return null
+  if (target.kind === 'bot') {
+    const bot = params.botsById[target.botId]
+    if (!bot) return null
+    return { target, title: bot.name }
+  }
+  const summary = params.sessionsById[target.sessionId]
+  if (!summary || summary.archivedAt !== null || summary.origin === 'routine') return null
+  if (summary.origin === 'bot_main') {
+    const botId = summary.bot?.botId
+    const bot = botId ? params.botsById[botId] : undefined
+    if (!bot) return null
+    return { target: { kind: 'bot', botId: bot.id }, title: bot.name }
+  }
+  if (params.isSessionProjectArchived?.(summary)) return null
+  return {
+    target: { kind: 'session', sessionId: summary.id, projectPath: summary.projectPath },
+    title: params.sessionTitleOf(summary),
+  }
+}
+
+export type SessionsClickAction =
+  | { kind: 'open-session'; target: LastViewedSessionTarget; openPanel: boolean }
+  | { kind: 'toggle-panel'; openPanel: boolean }
+  | { kind: 'open-panel-only' }
+  | { kind: 'noop' }
+
+/**
+ * Resolves the exact click action for the Activity bar Sessions button across all 4 states plus
+ * fallback when no valid last viewed session exists:
+ *   1. Main = page/New session, Panel = Open      -> go back to last session; panel stays open
+ *   2. Main = page/New session, Panel = Collapsed -> open panel AND go back to last session
+ *   3. Main = session,          Panel = Collapsed -> open panel (same as toggleSidebar)
+ *   4. Main = session,          Panel = Open      -> collapse panel (same as toggleSidebar)
+ *   Fallback (no valid last session)              -> open panel only; main area stays
+ */
+export function resolveSessionsClickAction(params: {
+  mainIsSession: boolean
+  panelCollapsed: boolean
+  lastSession: LastViewedSessionTarget | null
+}): SessionsClickAction {
+  if (params.mainIsSession) {
+    return { kind: 'toggle-panel', openPanel: params.panelCollapsed }
+  }
+  if (params.lastSession) {
+    return { kind: 'open-session', target: params.lastSession, openPanel: params.panelCollapsed }
+  }
+  return params.panelCollapsed ? { kind: 'open-panel-only' } : { kind: 'noop' }
+}
+
+export type SessionsTooltipState =
+  | { kind: 'waiting'; count: number }
+  | { kind: 'back-to'; title: string }
+  | { kind: 'hide-list' }
+  | { kind: 'show-list' }
+  | { kind: 'label-only' }
+
+/** Resolves the Activity bar Sessions button tooltip content variant. */
+export function resolveSessionsTooltipState(params: {
+  isLit: boolean
+  panelCollapsed: boolean
+  waitingCount: number
+  lastSessionTitle: string | null
+}): SessionsTooltipState {
+  if (params.panelCollapsed && params.waitingCount > 0) {
+    return { kind: 'waiting', count: params.waitingCount }
+  }
+  if (!params.isLit) {
+    if (params.lastSessionTitle) {
+      return { kind: 'back-to', title: params.lastSessionTitle }
+    }
+    return params.panelCollapsed ? { kind: 'show-list' } : { kind: 'label-only' }
+  }
+  return params.panelCollapsed ? { kind: 'show-list' } : { kind: 'hide-list' }
 }

@@ -393,6 +393,25 @@ interface KeysFile {
   contents: string | MarketKeysPush
 }
 
+/**
+ * How long the keys and sign-in of an uninstalled server are held, in memory only, so Undo of the
+ * uninstall brings the server back as it was.
+ */
+export const UNINSTALL_HOLD_MS = 10 * 60_000
+
+/** The keys and sign-in of an uninstalled server, held for Undo. */
+interface HeldServer {
+  /** The server's spec as it was, so only that same server takes them back. */
+  spec: string
+  keys: Map<string, string> | undefined
+  oauth: string | undefined
+  at: number
+}
+
+function specOf(server: MarketServer): string {
+  return JSON.stringify(server.spec)
+}
+
 export interface MarketKeysOptions {
   file: string
   cipher: IdentityCipher
@@ -403,6 +422,7 @@ export interface MarketKeysOptions {
   /** The contents changed, for the agent host, which is sent them whole. */
   changed(contents: MarketKeysPush): void
   log: Logger
+  now?: () => number
 }
 
 function changedInputs(
@@ -432,6 +452,10 @@ function changedInputs(
 /** Owns `market-keys.json`. Every change runs in turn, so none is lost to another. */
 export class MarketKeys {
   private queue: Promise<unknown> = Promise.resolve()
+  /** The servers the settings kept at the last prune, by id, with their specs. */
+  private known = new Map<string, string>()
+  /** The keys and sign-in of servers uninstalled lately, by id. */
+  private readonly held = new Map<string, HeldServer>()
 
   private constructor(
     private readonly options: MarketKeysOptions,
@@ -1015,14 +1039,68 @@ export class MarketKeys {
     })
   }
 
-  /** Drops the keys of servers and inputs the settings no longer have, as after an uninstall. */
+  /**
+   * Drops the keys of servers and inputs the settings no longer have, as after an uninstall. Those
+   * of a server that is gone are held for a while, and come back if the same server does.
+   */
   prune(): void {
     void this.run(async () => {
-      const next = pruned(this.contents, this.options.servers())
+      const servers = this.options.servers()
+      const next = pruned(this.withHeld(servers), servers)
+      this.hold(servers)
       if (!sameContents(next, this.contents)) await this.commit(next, false)
     }).catch((error: unknown) => {
       this.options.log.error(`Could not write ${this.options.file}`, error)
     })
+  }
+
+  /** The contents with the held keys of the servers that came back as they were. */
+  private withHeld(servers: readonly MarketServer[]): Contents {
+    const now = (this.options.now ?? Date.now)()
+    let keys: Keys | null = null
+    let oauth: Map<string, string> | null = null
+    for (const server of servers) {
+      const held = this.held.get(server.id)
+      if (!held) continue
+      this.held.delete(server.id)
+      if (now - held.at >= UNINSTALL_HOLD_MS || held.spec !== specOf(server)) continue
+      if (held.keys && !this.contents.keys.has(server.id)) {
+        keys ??= new Map(this.contents.keys)
+        keys.set(server.id, held.keys)
+      }
+      if (held.oauth !== undefined && !this.contents.oauth.has(server.id)) {
+        oauth ??= new Map(this.contents.oauth)
+        oauth.set(server.id, held.oauth)
+      }
+    }
+    if (!keys && !oauth) return this.contents
+    return {
+      ...this.contents,
+      keys: keys ?? this.contents.keys,
+      oauth: oauth ?? this.contents.oauth,
+    }
+  }
+
+  /** Holds the keys and sign-in of the servers that left the settings since the last prune. */
+  private hold(servers: readonly MarketServer[]): void {
+    const now = (this.options.now ?? Date.now)()
+    const ids = new Set(servers.map((server) => server.id))
+    for (const [id, spec] of this.known) {
+      if (ids.has(id)) continue
+      const keys = this.contents.keys.get(id)
+      const oauth = this.contents.oauth.get(id)
+      if (keys === undefined && oauth === undefined) continue
+      const entry: HeldServer = { spec, keys, oauth, at: now }
+      this.held.set(id, entry)
+      // Lets go of the values once Undo can no longer take them, prune or not.
+      setTimeout(() => {
+        if (this.held.get(id) === entry) this.held.delete(id)
+      }, UNINSTALL_HOLD_MS).unref?.()
+    }
+    for (const [id, held] of this.held) {
+      if (now - held.at >= UNINSTALL_HOLD_MS) this.held.delete(id)
+    }
+    this.known = new Map(servers.map((server) => [server.id, specOf(server)]))
   }
 
   /** Resolves once every change asked for so far is written. */

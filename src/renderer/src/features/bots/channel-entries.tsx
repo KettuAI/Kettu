@@ -18,6 +18,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import {
+  botAccessOfLevel,
   botChannelConnection,
   botChats,
   channelModeOf,
@@ -27,7 +28,6 @@ import {
   type BotChannelConnectionView,
   type BotChat,
   type BotChannelView,
-  type BotGrantLevel,
   type BotPairingCode,
   type BotView,
 } from '@shared/bots'
@@ -95,6 +95,7 @@ import { closeBotManage, openMarketplace } from '@renderer/stores/view'
 import { AgentModelPicker } from './agent-model-picker'
 import { useBotChannels } from './bot-page-model'
 import { botChannelTodayCount } from './bot-tasks'
+import { PlaceMark } from './grant-rows'
 import {
   grantedProjects,
   isPrivateEntry,
@@ -103,8 +104,6 @@ import {
   usesChannel,
 } from './channel-view'
 
-const LEVELS = ['read', 'write', 'commands', 'full'] as const satisfies readonly BotGrantLevel[]
-type Level = (typeof LEVELS)[number]
 type T = TFunction<'bots'>
 
 function warn(error: unknown): void {
@@ -391,19 +390,10 @@ export function ChannelEntryRows({
               trouble(conn, t) ?? chatsLine(channel, t),
             ]
           : [formatChannelHowToAsk(channel.howToAsk, bot.handle), t('channel.perThing')]
-        const level: Level = binding?.maxLevel ?? 'read'
+        const canChange = botAccessOfLevel(binding?.maxLevel ?? 'read') === 'write'
         const controls = (
           <span className="kbm-pair">
-            <SettingSelect
-              label={t('manage.channelLevel', { name })}
-              value={level}
-              className="kbm-select"
-              options={LEVELS.map((value) => ({
-                value,
-                label: t(`manage.channelMax.${value}`),
-              }))}
-              onChange={(maxLevel) => bind(channel, { maxLevel })}
-            />
+            <Fact>{canChange ? t('channel.canChangeShort') : t('channel.readOnlyShort')}</Fact>
             <SettingSwitch
               label={t('manage.channelEnabled', { name })}
               checked={binding?.enabled === true}
@@ -635,7 +625,7 @@ export function ChannelEntryPage({
     return () => window.removeEventListener('keydown', onKey, true)
   }, [onBack])
 
-  const entries = t('manage.pages.entries')
+  const entries = t('manage.pages.channels')
   if (!channel) {
     return (
       <>
@@ -843,7 +833,7 @@ export function ChannelEntryPage({
         )}
       </Dialog>
 
-      <AlertDialog open={leaving} onOpenChange={setLeaving}>
+      <AlertDialog protected surface="confirm" open={leaving} onOpenChange={setLeaving}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
@@ -1357,6 +1347,15 @@ function ChannelChatSections({ bot, channel }: { bot: BotView; channel: BotChann
                   ...grantedProjects(bot, binding?.project).map((project) => ({
                     value: projectKey(project),
                     label: project.name,
+                    icon: (
+                      <PlaceMark
+                        kind="project"
+                        hostId={project.hostId}
+                        path={project.path}
+                        home={home}
+                        size={16}
+                      />
+                    ),
                   })),
                 ]}
                 onChange={(value) =>
@@ -1369,16 +1368,11 @@ function ChannelChatSections({ bot, channel }: { bot: BotView; channel: BotChann
                 }
               />
             </PlainRow>
-            <PlainRow name={t('channel.ceiling')} line={t('channel.ceilingHint')}>
-              <SettingSelect
-                label={t('channel.ceiling')}
-                value={binding?.maxLevel ?? 'read'}
-                className="kbm-select"
-                options={LEVELS.map((value) => ({
-                  value,
-                  label: t(`manage.channelMax.${value}`),
-                }))}
-                onChange={(maxLevel) => bind({ maxLevel })}
+            <PlainRow name={t('channel.canChange')} line={t('channel.canChangeHint')}>
+              <SettingSwitch
+                label={t('channel.canChange')}
+                checked={botAccessOfLevel(binding?.maxLevel ?? 'read') === 'write'}
+                onChange={(on) => bind({ maxLevel: on ? 'full' : 'read' })}
               />
             </PlainRow>
           </Section>

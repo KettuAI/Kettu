@@ -1,9 +1,14 @@
 import { useSyncExternalStore } from 'react'
 import {
+  DEFAULT_CODE_SIZE,
   DEFAULT_SETTINGS,
+  DEFAULT_TEXT_SIZE,
+  migrateCodeSize,
+  normalizeTextSize,
   type CodeSize,
   type ConversationWidth,
   type SettingsFile,
+  type TextSize,
 } from '@shared/settings'
 import { syncReduceMotionStyles } from '@renderer/lib/conditional-styles'
 import { showColorMode } from '@renderer/lib/color-mode'
@@ -53,9 +58,21 @@ function getOsReducedMotion(): boolean {
   return reducedMotionQuery?.matches ?? false
 }
 
-/** Applies the selected code font size preset onto `:root`. */
+/** Applies the selected text size in px onto `:root` (composer size; thread prose is 1 px less). */
+export function applyTextSize(root: HTMLElement, size: TextSize): void {
+  const px = normalizeTextSize(size) ?? DEFAULT_TEXT_SIZE
+  root.dataset.textSize = String(px)
+  root.style.setProperty('--prose-size', `${px}px`)
+}
+
+/** Applies the selected code font size in px onto `:root` via `--code-size-offset`. */
 export function applyCodeSize(root: HTMLElement, size: CodeSize): void {
-  root.dataset.codeSize = size
+  const px = migrateCodeSize(size) ?? DEFAULT_CODE_SIZE
+  const offset = px - DEFAULT_CODE_SIZE
+  const lineHeightOffset = Math.round(offset * 1.7)
+  root.dataset.codeSize = String(px)
+  root.style.setProperty('--code-size-offset', `${offset}px`)
+  root.style.setProperty('--code-line-height-offset', `${lineHeightOffset}px`)
 }
 
 /** Applies the selected conversation width preset onto `:root`. */
@@ -69,7 +86,7 @@ export function applyAppearance(settings: SettingsFile, fade = false): void {
     settings.appearance
   const dark = theme === 'dark' || (theme === 'system' && (darkQuery?.matches ?? false))
   showColorMode(dark ? 'dark' : 'light', fade)
-  root.dataset.textSize = textSize
+  applyTextSize(root, textSize)
   applyCodeSize(root, codeSize)
   applyConversationWidth(root, conversationWidth)
   root.dataset.reduceMotion = reduceMotion

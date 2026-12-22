@@ -17,7 +17,7 @@ const DAY = 24 * HOUR
 /** Minimum elapsed share of a window before projecting its run-out time. */
 export const PACE_PROJECT_FROM = 0.05
 
-/** Minimum elapsed share of a window before drawing the hover time-gone marker. */
+/** Minimum elapsed share of a window before drawing the time-gone marker on its bar. */
 export const TIME_GONE_MIN = 0.03
 
 export type QuotaSortMode = 'risk' | 'reset' | 'name' | 'custom'
@@ -150,7 +150,7 @@ export interface QuotaWindowAnalysis {
 }
 
 /**
- * Computes a quota bar row's single status hue, pace projection, hover time-gone visibility, and
+ * Computes a quota bar row's single status hue, pace projection, time-gone visibility, and
  * status sentence kind. Percent stays ink; only the bar and warning sentences take a status hue.
  */
 export function analyzeQuotaWindow(input: QuotaWindowInput, now: number): QuotaWindowAnalysis {

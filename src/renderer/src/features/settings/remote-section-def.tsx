@@ -1,14 +1,18 @@
+import { useEffect } from 'react'
 import { Wifi01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
-import { isMac, isWeb, isWindows } from '@renderer/lib/platform'
+import { isHosted, isMac, isWeb, isWindows } from '@renderer/lib/platform'
+import { shouldShowSyncRelayPushRow, useConfigSyncStore } from '@renderer/stores/config-sync'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { loadHosts, useHostsStore } from '@renderer/stores/hosts'
 import {
   isRemoteDataReadOnly,
   remoteDataScopeKey,
   useRemoteDataServicesStore,
 } from '@renderer/stores/remote-data-services'
-import { openSettingsItem } from '@renderer/stores/view'
+import { openSettingsItem, useViewStore } from '@renderer/stores/view'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import type { GroupDef, RowDef, SectionDef } from './model'
 import { DevicePage } from './remote-device'
 import { RemoteDesktopManageRow } from './remote-desktop-row'
@@ -26,6 +30,7 @@ import {
 } from './remote-data-section'
 import { DirectSwitch, DirectWebSwitch, DiscoverableSwitch, MeasureRelays } from './remote-relay'
 import { DevicesCliGuide } from './remote-cli-guide'
+import { ExpandTopology, TopologyCard } from '../topology/topology-card'
 import { useWebRemoteAdmin } from './remote-web-admin'
 import { RelayCard, RelayNote } from './remote-relay-choice'
 import { relayInUse } from './relay-text'
@@ -61,6 +66,7 @@ export function useRemoteSection(): SectionDef {
   const dataScopeKey = remoteDataScopeKey(isWeb, hostId)
   const enabled = useSettingsStore((s) => s.settings.remote.enabled)
   const allowUserForwards = useSettingsStore((s) => s.settings.remote.allowUserForwards)
+  const directEnabled = useSettingsStore((s) => s.settings.remote.direct.enabled)
   const officialRelay = useSettingsStore(
     (s) =>
       s.settings.remote.officialRelay ||
@@ -90,15 +96,64 @@ export function useRemoteSection(): SectionDef {
   const resettable = useHostHas('remoteReset')
   // Finding this computer and the relay are the account's, so self-hosted it shows neither.
   const cloudOff = useCloudOffHere()
+  const isLocalDesktop = !isWeb && hostId === null
+  const active = useViewStore((s) => s.settings.open && s.settings.section === 'remote')
+  useEffect(() => {
+    if (!active || !isLocalDesktop) return
+    void loadHosts()
+  }, [active, isLocalDesktop])
+  const desktopHasOfficialNodes = useHostsStore(
+    (s) => (s.status?.relayNodes?.official.length ?? 0) > 0,
+  )
+  const webHasOfficialNodes = useWebHostStore(
+    (s) => isHosted && (s.relayNodes?.official.length ?? 0) > 0,
+  )
+  const webHasConfigSync = useWebHostStore((s) => s.info?.configSync !== false)
+  const showSync = !isWeb || webHasConfigSync
+  const syncState = useConfigSyncStore((s) => s.state)
+  const showSyncPush =
+    enabled && isLocalDesktop && showSync && shouldShowSyncRelayPushRow(syncState)
+  const hasOutgoingRelay = isLocalDesktop || (isWeb && webHasOfficialNodes)
+  const showOutgoingNodes =
+    (isLocalDesktop && !cloudOff && desktopHasOfficialNodes) || (isWeb && webHasOfficialNodes)
+  const discoverableNote =
+    enabled && discoverableReadOnly && hostKindKnown ? (
+      <GroupNote>
+        {t(
+          isWeb && isDaemon
+            ? hostName
+              ? 'remote.cliGuide.discoverableWeb'
+              : 'remote.cliGuide.discoverableWebGeneric'
+            : hostName
+              ? 'remote.cliGuide.discoverableHost'
+              : 'remote.cliGuide.discoverableHostGeneric',
+          { host: hostName },
+        )}
+      </GroupNote>
+    ) : null
   const state = group('status', t('remote.switch'), {
     unlabeled: true,
     note: (
       <>
         {readOnly && <RemoteReadOnlyNote />}
         {enabled && <PlainKeyNote />}
+        {discoverableNote}
       </>
     ),
   })
+  const topologyGroup = group('topology', t('remote.topology.group'), {
+    description: t('remote.topology.description'),
+    actions: <ExpandTopology />,
+    note: <GroupNote>{t('remote.topology.hint')}</GroupNote>,
+    card: () => <TopologyCard />,
+  })
+  const topologyRow: RowDef = {
+    id: 'topology',
+    setting: 'remote.topology',
+    group: topologyGroup,
+    layout: 'custom',
+    render: () => null,
+  }
   const switchRow: RowDef = {
     id: 'remote',
     setting: 'remote.remote',
@@ -128,19 +183,14 @@ export function useRemoteSection(): SectionDef {
   const online = status?.online ?? []
   const list = group('devices', t('remote.devices.group'), {
     count: devices.length > 0 ? devices.length : undefined,
-    actions: canPair && devices.length > 0 && <AddDeviceButton disabled={!enabled} />,
+    actions: canPair && <AddDeviceButton disabled={!enabled} />,
     note: readOnly ? (
       <>
         <StaleNote />
         <RemoteDevicesReadOnlyNote />
       </>
-    ) : enabled ? (
-      <StaleNote />
     ) : (
-      <>
-        <StaleNote />
-        <GroupNote>{t('remote.devices.addOff')}</GroupNote>
-      </>
+      <StaleNote />
     ),
   })
   const deviceRows: RowDef[] = [
@@ -167,26 +217,61 @@ export function useRemoteSection(): SectionDef {
         ]
       : []),
   ]
-  // Off, the devices are still listed to rename and remove; only adding one waits.
-  if (!enabled) {
-    const topRows = remoteDesktopRow ? [switchRow, remoteDesktopRow] : [switchRow]
-    return { ...base, rows: devices.length > 0 ? [...topRows, ...deviceRows] : topRows }
-  }
-  const direct = group('direct', t('remote.direct.group'))
   // The card draws its rows itself, since the choice decides which rows follow it.
   const relayGroup = group(
     'relay',
-    t(multiRelay ? 'remote.relay.comboGroup' : 'remote.relay.group'),
+    t(enabled && multiRelay ? 'remote.relay.comboGroup' : 'remote.relay.group'),
     {
-      description: multiRelay ? t('remote.relay.comboDescription', onHost) : undefined,
+      description: enabled && multiRelay ? t('remote.relay.comboDescription', onHost) : undefined,
       actions:
-        multiRelay && relayInUse(status) ? (
+        enabled && multiRelay && relayInUse(status) ? (
           <MeasureRelays label={t('remote.relay.measureAll')} />
         ) : undefined,
-      note: <RelayNote />,
-      card: () => <RelayCard />,
+      note: <RelayNote enabled={enabled} />,
+      card: () => <RelayCard enabled={enabled} showSync={showSync} />,
     },
   )
+  const outgoingRelayRows: RowDef[] = [
+    ...(showOutgoingNodes
+      ? [
+          {
+            id: 'relay-nodes',
+            setting: 'hosts.relay-nodes',
+            group: relayGroup,
+            here: true,
+            render: () => null,
+          } satisfies RowDef,
+        ]
+      : []),
+    ...(isLocalDesktop
+      ? [
+          {
+            id: 'relay-overrides',
+            setting: 'remote.relay',
+            item: {
+              name: t('remote.relay.overrides.name'),
+              description: t('remote.relay.overrides.dialogDescription'),
+            },
+            group: relayGroup,
+            here: true,
+            render: () => null,
+          } satisfies RowDef,
+        ]
+      : []),
+  ]
+  // When Remote access is off, hide inbound rows and devices; keep the outgoing relay section.
+  if (!enabled) {
+    const topRows = remoteDesktopRow
+      ? [topologyRow, switchRow, remoteDesktopRow]
+      : [topologyRow, switchRow]
+    return {
+      ...base,
+      rows: hasOutgoingRelay ? [...topRows, ...outgoingRelayRows] : topRows,
+    }
+  }
+  const direct = group('direct', t('remote.direct.group'))
+  const directFree = relayInUse(status) && (!cloudOff || ownRelayEnabled)
+  const directActive = !directFree || directEnabled
   const tunnelsGroup = group('tunnels', t('remote.tunnels.group'), {
     description: t('remote.tunnels.description'),
     note: dataReadOnly ? <RemoteDataReadOnlyNote /> : undefined,
@@ -195,24 +280,8 @@ export function useRemoteSection(): SectionDef {
     description: t('remote.inbox.description'),
     note: dataReadOnly ? <RemoteDataReadOnlyNote /> : undefined,
   })
-  const permissions = group('permissions', t('remote.groups.permissions'), {
-    note:
-      discoverableReadOnly && hostKindKnown ? (
-        <GroupNote>
-          {t(
-            isWeb && isDaemon
-              ? hostName
-                ? 'remote.cliGuide.discoverableWeb'
-                : 'remote.cliGuide.discoverableWebGeneric'
-              : hostName
-                ? 'remote.cliGuide.discoverableHost'
-                : 'remote.cliGuide.discoverableHostGeneric',
-            { host: hostName },
-          )}
-        </GroupNote>
-      ) : undefined,
-  })
   const rows: RowDef[] = [
+    topologyRow,
     switchRow,
     {
       id: 'host-name',
@@ -232,6 +301,20 @@ export function useRemoteSection(): SectionDef {
           } satisfies RowDef,
         ]
       : []),
+    {
+      id: 'discoverable',
+      setting: 'remote.discoverable',
+      params: onHost,
+      // Discoverable works whenever any cloud relay (with cloud on) or self-hosted relay is active.
+      description:
+        (!cloudOff && officialRelay) || ownRelayEnabled
+          ? !cloudOff && officialRelay
+            ? undefined
+            : t('remote.discoverable.ownDescription', onHost)
+          : t('remote.relay.needAnyRelay'),
+      group: state,
+      render: () => <DiscoverableSwitch label={t('remote.discoverable.name')} />,
+    } satisfies RowDef,
     ...(remoteDesktopRow ? [remoteDesktopRow] : []),
     ...deviceRows,
     {
@@ -261,6 +344,19 @@ export function useRemoteSection(): SectionDef {
           } satisfies RowDef,
         ]
       : []),
+    ...(showSyncPush
+      ? [
+          {
+            id: 'relay-push',
+            setting: 'sync.relay-push',
+            group: relayGroup,
+            here: true,
+            searchOnly: true,
+            render: () => null,
+          } satisfies RowDef,
+        ]
+      : []),
+    ...outgoingRelayRows,
     {
       id: 'direct',
       setting: 'remote.direct',
@@ -272,33 +368,37 @@ export function useRemoteSection(): SectionDef {
       group: direct,
       render: () => <DirectSwitch label={t('remote.direct.name')} />,
     },
-    {
-      id: 'direct-web',
-      setting: 'remote.direct-web',
-      group: direct,
-      render: () => <DirectWebSwitch label={t('remote.direct.web.name')} />,
-    },
-    {
-      id: 'direct-port',
-      setting: 'remote.direct-port',
-      group: direct,
-      render: () => <DirectPortField label={t('remote.direct.port.name')} />,
-    },
-    {
-      id: 'direct-found',
-      setting: 'remote.direct-found',
-      params: onHost,
-      group: direct,
-      layout: 'block',
-      render: (text) => <FoundAddresses text={text} />,
-    },
-    {
-      id: 'direct-own',
-      setting: 'remote.direct-own',
-      group: direct,
-      layout: 'block',
-      render: (text) => <OwnAddresses text={text} />,
-    },
+    ...(directActive
+      ? ([
+          {
+            id: 'direct-web',
+            setting: 'remote.direct-web',
+            group: direct,
+            render: () => <DirectWebSwitch label={t('remote.direct.web.name')} />,
+          },
+          {
+            id: 'direct-port',
+            setting: 'remote.direct-port',
+            group: direct,
+            render: () => <DirectPortField label={t('remote.direct.port.name')} />,
+          },
+          {
+            id: 'direct-found',
+            setting: 'remote.direct-found',
+            params: onHost,
+            group: direct,
+            layout: 'block',
+            render: (text) => <FoundAddresses text={text} />,
+          },
+          {
+            id: 'direct-own',
+            setting: 'remote.direct-own',
+            group: direct,
+            layout: 'block',
+            render: (text) => <OwnAddresses text={text} />,
+          },
+        ] satisfies RowDef[])
+      : []),
     {
       id: 'user-forwards',
       setting: 'remote.user-forwards',
@@ -371,20 +471,6 @@ export function useRemoteSection(): SectionDef {
           } satisfies RowDef,
         ]
       : []),
-    {
-      id: 'discoverable',
-      setting: 'remote.discoverable',
-      params: onHost,
-      // 官方中继（云服务开启时）或自建中继任一开启时均可被发现；全关时禁用并提示。
-      description:
-        (!cloudOff && officialRelay) || ownRelayEnabled
-          ? !cloudOff && officialRelay
-            ? undefined
-            : t('remote.discoverable.ownDescription', onHost)
-          : t('remote.relay.needAnyRelay'),
-      group: permissions,
-      render: () => <DiscoverableSwitch label={t('remote.discoverable.name')} />,
-    } satisfies RowDef,
   ]
   if (!readOnly && resettable !== false) {
     rows.push({

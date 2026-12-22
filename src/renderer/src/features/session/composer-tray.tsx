@@ -7,6 +7,7 @@ import {
   useState,
   type CSSProperties,
   type ReactNode,
+  type RefObject,
 } from 'react'
 import type { SwarmMemberInfo } from '@shared/swarm'
 import type { AgentId, ComputerUseView, SessionView } from '@shared/thread'
@@ -20,12 +21,11 @@ import { useBackLayer } from '@renderer/stores/back-layers'
 import type { StashedPrompt } from '@renderer/stores/prompt-stash'
 import { StashTraySection } from './composer/prompt-stash-tray'
 import { InterSessionQueueStack } from './inter-session-queue'
-import { QueueStack } from './queue-stack'
 import { SessionLiveDock } from './session-live-dock'
 import { SshForwardsBar } from './ssh-forwards-bar'
 import { TrayStateContext } from './tray-state-context'
 
-type TrayKind = 'state' | 'live' | 'ssh-forwards' | 'inter-session' | 'stash' | 'queue'
+type TrayKind = 'state' | 'live' | 'ssh-forwards' | 'inter-session' | 'stash'
 
 export interface ComposerTrayStashProps {
   items: readonly StashedPrompt[]
@@ -39,6 +39,12 @@ export interface ComposerTrayStashProps {
 type TrayProps = {
   /** The session's state row, the tray's topmost. */
   state?: ReactNode
+  /** A notice about the message being written, such as an expired prompt cache: the bottom row. */
+  notice?: ReactNode
+  /** Called before opening a tray panel so an adjacent queue fan closes first. */
+  onBeforeOpen?: () => void
+  /** Imperative close handle so fanning the queue open closes any open tray panel. */
+  closeRef?: RefObject<(() => void) | null>
 } & (
   | {
       /** Only the state row (and optional active SSH forwards or read-only inter-session queue), standing above a non-composer bar. */
@@ -57,19 +63,20 @@ type TrayProps = {
       showBackground: boolean
       /** Active Swarm worker metadata for direct-message sub-sessions. */
       swarmWorker?: SwarmMemberInfo
-      /** Session-scoped prompt stash entries and actions for the tray row above the queue. */
+      /** Session-scoped prompt stash entries and actions for the tray row above the input. */
       stash?: ComposerTrayStashProps
     }
 )
 
 /**
- * The rows in the composer's tray above the input, from the bottom up: the queue, then who is
- * operating or the background work, then the session's state. One kind opens at a time; the tray
- * then grows upward over the thread at the height it had at rest, so the input never moves.
- * Collapse, Esc or a click outside closes it.
+ * The rows in the composer's tray above the input, from the bottom up: a notice about the message
+ * being written, stash, inter-session waiting tasks, Swarm worker banner, who is operating or
+ * background work, SSH forwards, and the session's state. One kind opens at a time; the tray then
+ * grows upward over the thread at the height it had at rest, so the input never moves. Collapse,
+ * Esc or a click outside closes it.
  */
 export function ComposerTray(props: TrayProps) {
-  const { state } = props
+  const { state, notice, onBeforeOpen, closeRef } = props
   const session = props.alone ? (props.session ?? null) : props.session
   const pane = usePane()
   const focused = pane?.focused ?? true
@@ -82,12 +89,9 @@ export function ComposerTray(props: TrayProps) {
   const [restHeight, setRestHeight] = useState<number | null>(null)
   const [listMax, setListMax] = useState<number | null>(null)
   const [liveError, setLiveError] = useState<string | null>(null)
-  const [queueError, setQueueError] = useState<string | null>(null)
-  const hasQueue = !props.alone && (session?.queue.length ?? 0) > 0
   const hasStash = !props.alone && (props.stash?.items.length ?? 0) > 0
   const hasInterSessionQueue = (session?.pendingInterSession?.length ?? 0) > 0
   if (
-    (open === 'queue' && !hasQueue) ||
     (open === 'stash' && !hasStash) ||
     (open === 'inter-session' && !hasInterSessionQueue) ||
     (open === 'state' && !state)
@@ -95,6 +99,18 @@ export function ComposerTray(props: TrayProps) {
     setOpen(null)
     setRestHeight(null)
   }
+
+  const closeImmediate = useCallback(() => {
+    setOpen(null)
+    setRestHeight(null)
+  }, [])
+  useLayoutEffect(() => {
+    if (!closeRef) return
+    closeRef.current = closeImmediate
+    return () => {
+      if (closeRef.current === closeImmediate) closeRef.current = null
+    }
+  }, [closeRef, closeImmediate])
 
   const close = useCallback(() => {
     const refocus = root.current?.contains(document.activeElement) ?? false
@@ -104,10 +120,11 @@ export function ComposerTray(props: TrayProps) {
   }, [])
   const show = useCallback(
     (kind: TrayKind) => {
+      onBeforeOpen?.()
       if (open === null) setRestHeight(stack.current?.offsetHeight ?? null)
       setOpen(kind)
     },
-    [open],
+    [open, onBeforeOpen],
   )
   const onLiveOpen = useCallback((next: boolean) => (next ? show('live') : close()), [show, close])
   const onSshForwardsOpen = useCallback(
@@ -120,10 +137,6 @@ export function ComposerTray(props: TrayProps) {
   )
   const onStashOpen = useCallback(
     (next: boolean) => (next ? show('stash') : close()),
-    [show, close],
-  )
-  const onQueueOpen = useCallback(
-    (next: boolean) => (next ? show('queue') : close()),
     [show, close],
   )
   const onStateOpen = useCallback(
@@ -201,9 +214,9 @@ export function ComposerTray(props: TrayProps) {
     }
   }, [open])
 
-  // The open queue or stash keeps the whole tray within half of the session area.
+  // The open inter-session queue or stash keeps the whole tray within half of the session area.
   useLayoutEffect(() => {
-    if ((open !== 'queue' && open !== 'inter-session' && open !== 'stash') || restHeight === null) {
+    if ((open !== 'inter-session' && open !== 'stash') || restHeight === null) {
       return
     }
     const el = root.current
@@ -295,16 +308,7 @@ export function ComposerTray(props: TrayProps) {
             maxListHeight={open === 'stash' ? listMax : null}
           />
         )}
-        {session && hasQueue && (
-          <QueueStack
-            session={session}
-            open={open === 'queue'}
-            onOpenChange={onQueueOpen}
-            error={queueError}
-            onError={setQueueError}
-            maxListHeight={open === 'queue' ? listMax : null}
-          />
-        )}
+        {notice}
       </div>
     </div>
   )

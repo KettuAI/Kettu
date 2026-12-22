@@ -898,7 +898,11 @@ export async function connectControl(socketPath: string): Promise<ControlClient>
     port = await connectPort(socketPath)
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
-    if (code === 'ENOENT' || code === 'ECONNREFUSED') throw new NotRunning()
+    // macOS/BSD returns ENOTSOCK when a stray non-socket entry occupies a Unix socket path
+    // (Linux returns ECONNREFUSED); either way, no daemon is listening there.
+    if (code === 'ENOENT' || code === 'ECONNREFUSED' || code === 'ENOTSOCK') {
+      throw new NotRunning()
+    }
     throw error
   }
   const pending = new Map<number, (reply: Reply | null) => void>()

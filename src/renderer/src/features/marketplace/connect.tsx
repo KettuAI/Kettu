@@ -23,7 +23,6 @@ import { useHostName } from '@renderer/stores/window-host'
 import {
   cancelConnect,
   connectServer,
-  disconnectServer,
   dismissConnect,
   openPage,
   opensBrowserOnHost,
@@ -32,6 +31,7 @@ import {
   type AgentChoice,
 } from './actions'
 import { AgentsDialog, UninstallDialog } from './dialogs'
+import { useSignOut } from './sign-out'
 import { useConnectFlow, useConnection } from './hooks'
 import { AgentPicker } from './install'
 import { oauthFlow } from './model'
@@ -400,6 +400,7 @@ export function ConnectionControls({
   const [dialog, setDialog] = useState<'agents' | 'remove' | null>(null)
   const busy = flow !== null && flow.phase !== 'failed'
   const connected = connection?.state === 'connected'
+  const signOut = useSignOut(server, connected ? connection.account : null)
   const reconnect = () => {
     void connectServer(scope, server, server.agents)
     setOpen(true)
@@ -449,9 +450,9 @@ export function ConnectionControls({
           ...(connected
             ? [
                 {
-                  label: t('connection.disconnect'),
+                  label: t('get.signOut.action'),
                   icon: Unlink04Icon,
-                  onSelect: () => void disconnectServer(scope, server),
+                  onSelect: signOut.ask,
                 },
               ]
             : []),
@@ -489,6 +490,7 @@ export function ConnectionControls({
         onOpenChange={close}
         onUninstalled={() => onRemoved?.()}
       />
+      {signOut.dialog}
     </span>
   )
 }

@@ -84,5 +84,12 @@
     "thisComputer": "这台电脑",
     "thisComputerHint": "这台电脑 · 你的智能体在这里运行",
     "caption": "Kettu 只转交加密后的会话，读不到内容"
+  },
+  "migrationStrip": {
+    "conjunction": " 与 ",
+    "title": "检测到本机装有 {{tools}}",
+    "description": "可现在或稍后在「设置 › 存储 › 导入」里只读带入项目、历史会话与 Bot。",
+    "notNow": "暂不",
+    "migrate": "去迁移…"
   }
 }

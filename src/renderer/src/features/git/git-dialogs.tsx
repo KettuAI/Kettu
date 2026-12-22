@@ -351,7 +351,12 @@ function DropStashDialog({
   const drop = dialog?.kind === 'dropStash' ? dialog : null
   const entry = drop?.entry ?? null
   return (
-    <AlertDialog open={!!drop} onOpenChange={(open) => !open && onClose()}>
+    <AlertDialog
+      protected
+      surface="confirm"
+      open={!!drop}
+      onOpenChange={(open) => !open && onClose()}
+    >
       <AlertDialogContent finalFocus={returnFocus}>
         <AlertDialogHeader>
           <AlertDialogTitle>

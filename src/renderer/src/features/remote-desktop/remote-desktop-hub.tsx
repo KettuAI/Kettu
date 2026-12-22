@@ -6,7 +6,6 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Add01Icon,
   ArrowReloadHorizontalIcon,
   ComputerIcon,
   Cursor02Icon,
@@ -25,7 +24,6 @@ import { Switch } from '@renderer/components/ui/switch'
 import { toast } from '@renderer/components/ui/toast'
 import { nativePluginItemKey } from '@renderer/features/marketplace/native-plugin-hooks'
 import { TurnDots } from '@renderer/features/session/turn-dots'
-import { AddHostDialog } from '@renderer/features/settings/host-add'
 import {
   connectionText,
   mainRelayOrigin,
@@ -99,7 +97,6 @@ export function RemoteDesktopHub() {
   )
 
   const [refreshing, setRefreshing] = useState(false)
-  const [addingHost, setAddingHost] = useState(false)
   const [disconnectingLocal, setDisconnectingLocal] = useState(false)
   const spinTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -225,7 +222,7 @@ export function RemoteDesktopHub() {
           : { label: t('hub.local.ready'), tone: 'success' as const }
 
   return (
-    <div className="k-rd-hub">
+    <div data-kettu-region="remote-desktop" className="k-rd-hub">
       <div className="k-rd-hub__scroll" data-cornered={cornered || undefined}>
         <div className="k-rd-hub__col">
           <header className="k-rd-hub__header">
@@ -246,16 +243,6 @@ export function RemoteDesktopHub() {
               >
                 {t('hub.refresh')}
               </Button>
-              {!isWeb && (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  icon={<Icon icon={Add01Icon} size={14} />}
-                  onClick={() => setAddingHost(true)}
-                >
-                  {t('hub.addComputer')}
-                </Button>
-              )}
             </div>
           </header>
 
@@ -319,14 +306,6 @@ export function RemoteDesktopHub() {
                   </span>
                   <h3>{t('hub.hosts.emptyTitle')}</h3>
                   <p>{t('hub.hosts.emptyDesc')}</p>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    icon={<Icon icon={Add01Icon} size={14} />}
-                    onClick={() => setAddingHost(true)}
-                  >
-                    {t('hub.addComputer')}
-                  </Button>
                 </div>
               ) : (
                 desktopHosts.map((host) => (
@@ -485,8 +464,6 @@ export function RemoteDesktopHub() {
           )}
         </div>
       </div>
-
-      {!isWeb && <AddHostDialog open={addingHost} onOpenChange={setAddingHost} />}
     </div>
   )
 }

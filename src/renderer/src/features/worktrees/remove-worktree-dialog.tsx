@@ -43,7 +43,12 @@ export function RemoveWorktreeDialog() {
   const [shown, setShown] = useState(question)
   if (question && question !== shown) setShown(question)
   return (
-    <AlertDialog open={!!question} onOpenChange={(open) => !open && !busy && closeRemoval()}>
+    <AlertDialog
+      protected
+      surface="confirm"
+      open={!!question}
+      onOpenChange={(open) => !open && !busy && closeRemoval()}
+    >
       {shown && <RemovalForm key={shown.id} question={shown} />}
     </AlertDialog>
   )

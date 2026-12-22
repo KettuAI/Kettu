@@ -180,7 +180,12 @@ export function WebLockPasswordRow() {
         )}
       </div>
 
-      <Dialog open={modal !== null} onOpenChange={(open) => !open && closeModal()}>
+      <Dialog
+        protected
+        surface="secret-entry"
+        open={modal !== null}
+        onOpenChange={(open) => !open && closeModal()}
+      >
         <DialogContent showCloseButton={false}>
           <form onSubmit={(e) => void handleSubmit(e)} className="contents">
             <DialogHeader>

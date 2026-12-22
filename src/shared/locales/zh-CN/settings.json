@@ -1,4 +1,10 @@
 {
+  "numberField": {
+    "typeRange": "可输入 {{min}}–{{max}}",
+    "defaultBadge": "默认",
+    "noLimit": "无限制",
+    "openOptions": "选择{{label}}"
+  },
   "sections": {
     "general": "通用",
     "conversation": "对话",
@@ -21,7 +27,7 @@
     "marketplace": "市场",
     "browser": "浏览器",
     "harnesses": "Harness",
-    "providers": "模型 API",
+    "providers": "模型服务商",
     "memory": "记忆",
     "hosts": "电脑",
     "devices": "模拟器与真机",
@@ -33,7 +39,9 @@
     "bots": "Bots",
     "devtools": "开发工具",
     "permissions": "权限",
-    "storage": "存储"
+    "migration": "导入与迁移",
+    "storage": "存储",
+    "layout": "布局"
   },
   "page": {
     "title": "设置",
@@ -122,7 +130,7 @@
     },
     "agentPasswords": {
       "name": "允许智能体输入密码",
-      "description": "智能体可以输入你给它的或项目里写着的密码和验证码，比如测试账号的。它输入的内容会经过它的模型 API。",
+      "description": "智能体可以输入你给它的或项目里写着的密码和验证码，比如测试账号的。它输入的内容会经过它的模型服务商。",
       "keywords": "密码 登录 验证码 测试账号 password sudo ssh sign in login test account code"
     },
     "lightModel": {
@@ -288,12 +296,13 @@
       "input": "语言与输入",
       "sessions": "会话",
       "thread": "对话",
-      "startup": "启动和退出",
+      "startup": "启动",
       "menuBar": "菜单栏",
       "notificationArea": "通知区域",
       "systemTray": "系统托盘",
       "cloud": "Kettu 云服务",
-      "language": "语言"
+      "language": "语言",
+      "window": "窗口"
     }
   },
   "conversation": {
@@ -304,7 +313,8 @@
       "limits": "限额与接力",
       "archive": "会话归档",
       "display": "消息显示",
-      "promptCache": "Prompt cache 提醒"
+      "promptCache": "Prompt cache 提醒",
+      "sessionTitles": "会话标题"
     },
     "boardPlacement": {
       "name": "看板显示位置",
@@ -344,9 +354,9 @@
       "keywords": "输入框 打断 停止 取消 回填 附件 图片 文件 composer stop cancel interrupt restore attachments"
     },
     "promptCacheExpiryNotice": {
-      "name": "提示词缓存过期提醒横幅",
-      "description": "提示词缓存过期后开始输入时，在输入框上方弹出提醒横幅。关闭后不再弹出横幅，底栏缓存状态位仍保留可查看。",
-      "keywords": "提示词 缓存 过期 提醒 横幅 弹窗 输入框 关闭 静默 不再提示 prompt cache expired banner notice"
+      "name": "提示词缓存过期提醒",
+      "description": "提示词缓存过期后开始输入时，在输入框上方的托盘里显示一行提醒和重新读取的代价。关闭后不再显示，底栏的缓存状态仍可查看。",
+      "keywords": "提示词 缓存 过期 提醒 托盘 输入框 关闭 静默 不再提示 prompt cache expired reminder notice"
     },
     "autoSwitchAccountOnLimit": {
       "name": "遇限额自动切换同模型备用账号",
@@ -675,19 +685,20 @@
       "description": "关掉侧边栏最后一个标签页时直接收起侧边栏，不再停留在面板列表。",
       "keywords": "侧边栏 侧边面板 右侧 面板 关闭 收起 折叠 最后一个 标签页 面板列表 side panel sidebar close collapse last tab"
     },
-    "sidebarPins": {
-      "name": "多电脑置顶位置",
-      "description": "显示全部电脑时，置顶的项目和会话归在各自电脑下，或汇总到侧边栏顶部。",
-      "keywords": "侧边栏 置顶 全局置顶 全局 按电脑 电脑 顶部 多电脑 sidebar pinned global host",
-      "byHost": "按电脑",
-      "global": "全局顶部"
-    },
-    "sidebarBots": {
-      "name": "Bot 位置",
-      "description": "显示全部电脑时，将 Bot 留在各自电脑下，或汇总到侧边栏顶部。",
-      "keywords": "侧边栏 Bot 位置 全局顶部 按电脑 置顶 电脑 顶部 多电脑 sidebar bots placement global host",
-      "byHost": "按电脑",
-      "global": "全局顶部"
+    "sidebarArrangement": {
+      "name": "多台电脑时怎么排",
+      "description": "看「全部电脑」时生效；只看一台电脑时两种一样。选电脑在侧边栏最下面。",
+      "single": "只有一台电脑时两种一样，添加电脑后才用得上。",
+      "keywords": "侧边栏 排法 排列 平铺 按电脑 多台电脑 多电脑 全部电脑 置顶 Bot 位置 sidebar arrangement flat by computer multi-host pinned bots",
+      "default": "默认",
+      "byHost": {
+        "name": "按电脑",
+        "description": "每台电脑一组，里面是它的 Bot 和项目"
+      },
+      "flat": {
+        "name": "平铺",
+        "description": "Bot 在上，所有电脑的项目排在一起"
+      }
     },
     "sidebarPages": {
       "headingClassic": "侧边栏里的页面",
@@ -746,7 +757,8 @@
       "toolbar": "工具栏",
       "sidebar": "侧边栏",
       "motion": "动态效果",
-      "fonts": "字体"
+      "fonts": "字体",
+      "text": "文字"
     },
     "zoom": {
       "name": "界面缩放",
@@ -794,6 +806,15 @@
         "cjkName": "代码中文字体",
         "cjkDescription": "代码块、行内代码、差异和编辑器用的可选中文字体，排在主代码字体之后；留空时按系统中文字体回退。"
       }
+    },
+    "text": {
+      "columns": {
+        "font": "字体",
+        "cjk": "中文字体",
+        "size": "大小"
+      },
+      "terminalLabel": "终端",
+      "sameAsCode": "跟代码一样"
     }
   },
   "terminal": {
@@ -869,7 +890,7 @@
     },
     "autoFixMaxFailures": {
       "name": "默认 AutoFix 熔断次数",
-      "description": "连续修复失败达到此次数后自动熔断挂起当前 PR，等待手动重试（1–20 次）。",
+      "description": "连续修复失败达到此次数后自动熔断挂起当前 PR，等待手动重试。",
       "keywords": "autofix 熔断 次数 重试 上限 pr 自动修复",
       "invalid": "请输入 {{min}} 到 {{max}} 之间的整数。"
     },
@@ -877,7 +898,8 @@
       "tools": "工具",
       "sync": "同步",
       "worktrees": "工作树",
-      "autofix": "AutoFix 自动修复"
+      "autofix": "AutoFix 自动修复",
+      "gitAndGithub": "Git 与 GitHub"
     }
   },
   "notifications": {
@@ -995,7 +1017,8 @@
       "preview": "预览",
       "when": "提醒我",
       "how": "提醒方式",
-      "alsoSent": "也发到"
+      "alsoSent": "也发到",
+      "inSession": "会话里的提醒"
     },
     "test": "发送测试通知",
     "testUnsupported": "这个系统不显示通知",
@@ -1158,7 +1181,12 @@
       "portReady": "远程调试已开启",
       "installed": "已安装",
       "notInstalled": "未检测到",
-      "chromiumNote": "仅支持 Chrome、Edge、Brave、Arc、Dia、Vivaldi 等 Chromium 系浏览器；Firefox 与 Safari 可继续使用内置浏览器或下方“带来登录”。"
+      "chromiumNote": "仅支持 Chrome、Edge、Brave、Arc、Dia、Vivaldi 等 Chromium 系浏览器；Firefox 与 Safari 可继续使用内置浏览器或下方“带来登录”。",
+      "modeDescriptions": {
+        "builtin": "Kettu 独立内置浏览器窗口，Cookie 与登录态与日常浏览器隔离。",
+        "extension": "通过 Kettu 浏览器扩展直接操作你日常使用的 Chromium 浏览器标签页。",
+        "autoconnect": "通过内置远程调试通道直接连接 Chrome 144+。"
+      }
     },
     "externalSafety": {
       "isolateTabs": {
@@ -1643,9 +1671,10 @@
     "groups": {
       "list": "这台电脑上的",
       "list_web": "{{host}} 上的",
-      "sessions": "会话与运行",
+      "sessions": "默认",
       "commandsAndRoles": "自定义命令",
-      "limits": "限额"
+      "limits": "额度用完时",
+      "default": "默认"
     },
     "order": {
       "name": "智能体顺序",
@@ -1677,18 +1706,18 @@
       "vendor-disallows": "Google 不允许其他应用读取此用量。",
       "harness-does-not-offer": "此智能体未提供套餐用量读取方式。",
       "administrator-managed": "套餐用量由管理员管理。",
-      "model-provider-managed": "套餐用量由你的模型 API 管理。",
+      "model-provider-managed": "套餐用量由你的模型服务商 管理。",
       "not-yet-supported": "Kettu 暂时还不能读取这个智能体的套餐用量。",
       "console-managed": "用这种方式登录时，用量在 Google AI Studio 或 Google Cloud 里查看。"
     },
     "modelApiReasons": {
-      "vendor-models-only": "{{name}} 只能用 {{vendor}} 账号自带的模型，接不了模型 API。",
-      "approved-partners": "{{name}} 只接受其厂商审核过的合作方自定义模型，接不了模型 API。",
-      "vendor-cloud": "{{name}} 的每个请求都经厂商的云端和你连接的账号发出，接不了模型 API。",
-      "vendor-gateway": "{{name}} 的每个请求都发往厂商自己的网关，接不了模型 API。",
-      "vendor-account": "{{name}} 的自备密钥配在厂商账号上，由厂商的服务器运行，接不了模型 API。",
-      "stored-key-first": "{{name}} 会优先使用本机已存的 {{vendor}} 密钥，而不是自定义端点，无法保证走模型 API。",
-      "test-switch-only": "{{name}} 只有通过供测试用的开关才能连到自定义端点，接不了模型 API。"
+      "vendor-models-only": "{{name}} 只能用 {{vendor}} 账号自带的模型，接不了模型服务商。",
+      "approved-partners": "{{name}} 只接受其厂商审核过的合作方自定义模型，接不了模型服务商。",
+      "vendor-cloud": "{{name}} 的每个请求都经厂商的云端和你连接的账号发出，接不了模型服务商。",
+      "vendor-gateway": "{{name}} 的每个请求都发往厂商自己的网关，接不了模型服务商。",
+      "vendor-account": "{{name}} 的自备密钥配在厂商账号上，由厂商的服务器运行，接不了模型服务商。",
+      "stored-key-first": "{{name}} 会优先使用本机已存的 {{vendor}} 密钥，而不是自定义端点，无法保证走模型服务商。",
+      "test-switch-only": "{{name}} 只有通过供测试用的开关才能连到自定义端点，接不了模型服务商。"
     },
     "verifyAccount": {
       "antigravityTitle": "需要先验证 Google 账号",
@@ -2046,10 +2075,10 @@
         "label": "模型来源",
         "officialEnabledHint": "使用该智能体的官方订阅与原生模型",
         "nativeEnabledHint": "使用 CLI 内置的原生服务商与模型",
-        "emptyProvidersHint": "尚未配置模型 API，添加后可在智能体详情页添加。",
-        "effectProviderOnly_other": "建好即通过已选的 {{count}} 个模型 API 运行，不提示官方登录，也不展示官方模型。",
-        "effectNone": "已关闭官方来源且尚未选择模型 API，建好后可在智能体详情页添加并开启模型 API。",
-        "effectBoth_other": "将同时启用官方来源与已选的 {{count}} 个模型 API。"
+        "emptyProvidersHint": "尚未配置模型服务商，添加后可在智能体详情页添加。",
+        "effectProviderOnly_other": "建好即通过已选的 {{count}} 个模型服务商 运行，不提示官方登录，也不展示官方模型。",
+        "effectNone": "已关闭官方来源且尚未选择模型服务商，建好后可在智能体详情页添加并开启模型服务商。",
+        "effectBoth_other": "将同时启用官方来源与已选的 {{count}} 个模型服务商。"
       },
       "submit": "添加智能体",
       "retrySetup": "重试配置",
@@ -2060,7 +2089,7 @@
       "partialCreatedHint": "点击「重试配置」将复用该智能体并仅补齐未完成步骤，不会重复创建。",
       "partialFailedProxy": "设置代理失败：{{error}}",
       "partialFailedListed": "等待主机刷新智能体列表失败：{{error}}",
-      "partialFailedProviders": "绑定所选模型 API 失败：{{error}}",
+      "partialFailedProviders": "绑定所选模型服务商 失败：{{error}}",
       "partialFailedOfficialDisabled": "关闭官方来源失败：{{error}}",
       "partialFailedNativeDisabled": "关闭 CLI 原生模型失败：{{error}}",
       "partialFailedCodebuddySite": "设置 Codebuddy 站点失败：{{error}}",
@@ -2212,25 +2241,25 @@
     },
     "started": {
       "group": "智能体开的会话",
-      "note": "默认不限制，按需填写防跑飞上限；留空表示无限制，放宽上限会多用你的套餐。",
+      "note": "默认不限制，按需设防跑飞的上限；上限放得越宽，会多用你的套餐。",
       "keywords": "智能体 开的会话 子会话 上限 同时 回报 未归档 start_session",
       "unlimited": "无限制",
       "invalid": "留空表示无限制，或填 {{min}} 到 {{max}} 之间的整数。",
       "working": {
         "name": "同时工作的个数",
-        "description": "一个会话的智能体开的会话里，最多几个同时在工作（留空表示无限制）。"
+        "description": "一个会话的智能体开的会话里，最多几个同时在工作。"
       },
       "reports": {
         "name": "每条消息后的回报次数",
-        "description": "你在一个会话里发消息后，它开的会话的回报最多唤醒它几次（留空表示无限制）。"
+        "description": "你在一个会话里发消息后，它开的会话的回报最多唤醒它几次。"
       },
       "unarchived": {
         "name": "未归档的子会话数",
-        "description": "一个父会话下最多同时保留几个未归档的子会话（留空表示无限制）。"
+        "description": "一个父会话下最多同时保留几个未归档的子会话。"
       }
     },
     "workflow": {
-      "group": "工作流",
+      "group": "使用工作流",
       "keywords": "工作流 建议 Auto 选人 步骤 需求 流程 自定义模型",
       "enabled": {
         "name": "启用工作流功能",
@@ -2317,7 +2346,7 @@
       }
     },
     "bots": {
-      "group": "这台电脑上的 Bot",
+      "group": "Bots",
       "note": "可选防跑飞限额对这台电脑上所有 Bot 共同生效。",
       "keywords": "bot bots 协调 派发 并发 交接",
       "unlimited": "无限制",
@@ -2328,7 +2357,7 @@
       },
       "maxConcurrent": {
         "name": "同时工作的 Bot 会话",
-        "description": "这台电脑上所有 Bot 合起来最多同时运行多少个工作会话（留空表示无限制）。"
+        "description": "这台电脑上所有 Bot 合起来最多同时运行多少个工作会话。"
       },
       "allowHandoff": {
         "name": "智能体能把活交接给 Bot",
@@ -2344,15 +2373,15 @@
       "models_other": "{{count}} 个模型",
       "unread": "{{name}} 启动过一次后显示。",
       "hint": "{{name}} 自己登录每个厂商：点添加厂商会在终端里打开 {{name}}，在里面用 /login 登录订阅或设好 API key。Kettu 看不到这些凭据。",
-      "title": "模型 API",
+      "title": "模型服务商",
       "sectionSubtitle": "打开后，它的模型就出现在 {{agent}} 的模型菜单里",
       "pickButton": "选 API",
-      "emptyTitle": "还没选模型 API",
-      "emptyCatalogLead": "还没有添加模型 API。选一个直接添加并在这里打开：",
-      "emptyHintPick": "从已添加的模型 API 里勾选，就能在这个智能体的会话里选用它们的模型。",
-      "emptyHintLibrary": "可以直接在这里新建模型 API，或前往「设置 › 模型 API」统一管理。",
-      "addNewProvider": "新建模型 API",
-      "manageLibrary": "前往模型 API 库",
+      "emptyTitle": "还没选模型服务商",
+      "emptyCatalogLead": "还没有添加模型服务商。选一个直接添加并在这里打开：",
+      "emptyHintPick": "从已添加的模型服务商 里勾选，就能在这个智能体的会话里选用它们的模型。",
+      "emptyHintLibrary": "可以直接在这里新建模型服务商，或前往「设置 › 模型服务商」统一管理。",
+      "addNewProvider": "新建模型服务商",
+      "manageLibrary": "前往模型服务商 库",
       "fastTag": "快 {{model}}",
       "terminalDirectShort": "已写进终端配置",
       "notRunning": "未在运行",
@@ -2367,7 +2396,7 @@
       "importButton": "导入",
       "pickTitle": "为 {{name}} 选 API",
       "pickDescription": "勾选已添加的 API 并指定主模型与快速模型，也可以直接在下方新建 API。",
-      "libraryEmpty": "还没有添加任何模型 API，可以直接点击下方新建。",
+      "libraryEmpty": "还没有添加任何模型服务商，可以直接点击下方新建。",
       "localTag": "本机反代",
       "modelCount": "{{count}} 个模型",
       "modelCount_other": "{{count}} 个模型",
@@ -2432,14 +2461,14 @@
         "disabledNativeSubtitle": "已停用 · 隐藏全部 CLI 原生模型",
         "notSignedInPill": "未登录",
         "officialExplain": "关闭后将隐藏全部官方原生模型，不再检查官方登录状态或拉取套餐限额；不会清除终端里的登录文件，随时可以重新打开。",
-        "nativeExplain": "关闭后将隐藏全部 CLI 原生模型，仅使用下方开启的模型 API；不会修改终端配置文件，随时可以重新打开。"
+        "nativeExplain": "关闭后将隐藏全部 CLI 原生模型，仅使用下方开启的模型服务商；不会修改终端配置文件，随时可以重新打开。"
       },
-      "onlyApiLine": "仅使用模型 API · {{names}}",
+      "onlyApiLine": "仅使用模型服务商 · {{names}}",
       "noSourcesLine": "未启用任何模型来源",
       "noSourcesPill": "无模型来源",
       "expandAccount": "展开管理",
       "collapseAccount": "收起",
-      "accountBypassedTitle": "已停用官方来源 · 仅通过下方模型 API 运行",
+      "accountBypassedTitle": "已停用官方来源 · 仅通过下方模型服务商 运行",
       "accountBypassedDesc": "不检查官方登录，也不拉取套餐限额；原有终端登录文件保持不变。",
       "officialDisabledPill": "已停用"
     },
@@ -2486,13 +2515,31 @@
         "dependsOnAcpAdapter": "取决于 ACP 适配器启动时声明的能力",
         "limitsAdministratorManaged": "套餐用量由管理员统一管理",
         "limitsHarnessDoesNotOffer": "上游未提供套餐用量读取接口",
-        "limitsModelProviderManaged": "套餐用量由各模型 API 自行管理",
+        "limitsModelProviderManaged": "套餐用量由各模型服务商 自行管理",
         "limitsNotYetSupported": "Kettu 尚未接入该智能体的套餐用量读取",
         "limitsVendorDisallows": "厂商不允许第三方应用读取套餐用量",
         "noSilentSessionDelete": "上游不支持静默删除临时侧边会话",
         "piExtensionRequired": "通过 Kettu 的 Pi 扩展接入（需 Pi 1.0 及以上）",
         "sideChatHiddenCopyOnly": "通过隐藏会话携带对话摘要副本回答",
         "zcodeMcpMinVersion": "需要 ZCode CLI 0.16.9 或更高版本"
+      },
+      "summarySimple": "{{supported}} 项支持 · {{unavailable}} 项不可用"
+    },
+    "runGroup": "运行",
+    "filesAndServersGroup": "文件与服务",
+    "models": {
+      "group": "模型",
+      "description": "选择模型菜单首页显示的模型、设置自动压缩窗口，并添加你自己的模型 ID。",
+      "customOnlyDescription": "为此智能体添加自定义或中转模型 ID。",
+      "columns": {
+        "model": "模型",
+        "menuHome": "菜单首页",
+        "autoCompact": "自动压缩窗口"
+      },
+      "customIds": {
+        "name": "你自己的模型 ID",
+        "description": "添加未出现在内置列表中的自定义或中转模型 ID。",
+        "addButton": "添加模型 ID…"
       }
     }
   },
@@ -2592,7 +2639,7 @@
     },
     "autoUpdateSafeExtensions": {
       "name": "自动更新安全扩展",
-      "description": "在后台自动更新技能、主题与权限未变化的插件，并保留回退版本。桌面插件与新增权限的更新始终由你确认。",
+      "description": "在后台自动更新技能、主题与权限未变化的插件，并保留回退版本。桌面插件、新增权限的更新和工作流的新版本始终由你确认。",
       "keywords": "市场 插件 技能 主题 扩展 自动更新 后台 marketplace plugins extensions"
     },
     "github": {
@@ -2631,11 +2678,11 @@
     }
   },
   "pages": {
-    "general": "界面语言，以及 Kettu 怎么启动和退出。",
-    "conversation": "输入框、消息怎么显示、看板和问答。",
+    "general": "界面语言、Kettu 怎么启动，以及窗口的行为。",
+    "conversation": "输入框、消息怎么显示、会话标题、看板和问答。",
     "appearance": "主题、颜色模式、缩放和文字大小。改动立即生效。",
     "shortcuts": "自定义高频核心操作的快捷键。录制时自动暂停全局热键，并在内置终端与输入框内严格隔离，防止劫持常规输入。",
-    "notifications": "智能体需要你或完成时，Kettu 如何通知你。",
+    "notifications": "什么时候提醒你、怎么提醒，以及会话里的提醒横幅。",
     "notifications_web": "{{host}} 上的智能体需要你或完成时，这个页面如何通知你。",
     "account": "你的 Kettu 账号、云端存储、Kettu 云服务和云同步。",
     "sync": "经官方 Kettu 云、自建中继或存储插件，以端到端加密方式同步全量工作环境；主密钥仅保存在你自己的设备上。",
@@ -2644,7 +2691,7 @@
     "roles": "可复用的角色身份配置，包含专属指令、推荐智能体/模型以及可选依赖的 Skills 与 MCP。",
     "roles_web": "{{host}} 上可复用的角色身份配置，包含专属指令、推荐智能体/模型以及可选依赖的 Skills 与 MCP。",
     "terminal": "侧边面板的终端运行哪个 shell，以及它的外观。",
-    "git": "顶栏的分支与更改、PR 和它的检查结果，都靠下面两个工具。",
+    "git": "顶栏的分支与更改、PR 和它的检查结果；检查没过时，AutoFix 会自己修。",
     "advanced": "网络代理和诊断。",
     "advanced_web": "{{host}} 的网络代理和诊断。",
     "updates": "管理本机与已配对电脑的 Kettu 及智能体 Harness 更新，以及自动更新偏好。",
@@ -2665,24 +2712,27 @@
     "hosts": "这台电脑连接的、运行 Kettu 的其他电脑。它们的会话会显示在侧边栏中。",
     "hostsWeb": "这个页面连着的电脑。会话、项目和智能体都在那台电脑上，这里只管这个浏览器怎么连它。",
     "devices": "智能体不用先问就能使用的模拟器和手机。",
-    "ssh-servers": "按本机托管远程 SSH 服务器清单，凭据隔离存储、主机指纹固定，并通过会话卡片分级授权。",
+    "ssh-servers": "智能体能登录上去执行命令的服务器。",
     "computer-use": "让智能体读取并操作这台电脑上的桌面应用，同一时间只用一个应用、只给一个会话。",
     "computer-use_web": "让智能体读取并操作 {{host}} 上的桌面应用，同一时间只用一个应用、只给一个会话。",
     "system-permissions": "macOS 允许 Kettu 在这台 Mac 上使用的系统权限，Kettu 里的智能体和终端会继承这些权限。",
     "system-permissions_web": "macOS 允许 Kettu 在 {{host}} 上使用的系统权限，Kettu 里的智能体和终端会继承这些权限。",
     "project-config": "各项目目录的项目级配置、技能、Hook 与 MCP 服务器授权决定，可随时切换允许或重置。",
     "project-config_web": "{{host}} 上各项目目录的项目级配置、技能、Hook 与 MCP 服务器授权决定，可随时切换允许或重置。",
-    "workflows": "智能体能不能发起工作流、步骤怎么跑，以及 Auto 能选哪些智能体。",
-    "workflows_web": "{{host}} 上的智能体能不能发起工作流、步骤怎么跑，以及 Auto 能选哪些智能体。",
+    "workflows": "让智能体按步骤把一件事做完。Bot 的几项设置也在这里。",
+    "workflows_web": "让 {{host}} 上的智能体按步骤把一件事做完。Bot 的几项设置也在这里。",
     "bots": "这台电脑上的 Bot，以及它们开的工作会话。",
     "bots_web": "{{host}} 上的 Bot，以及它们开的工作会话。",
-    "devtools": "智能体用到的 Git、工作树、终端和 SSH 服务器。",
-    "devtools_web": "{{host}} 上智能体用到的 Git、工作树、终端和 SSH 服务器。",
+    "devtools": "智能体用到的 Git、工作树和终端。",
+    "devtools_web": "{{host}} 上智能体用到的 Git、工作树和终端。",
     "permissions": "Kettu 和智能体在这台电脑上能做什么，以及哪些不用先问就能用。",
     "permissions_web": "Kettu 和智能体在 {{host}} 上能做什么，以及哪些不用先问就能用。",
-    "storage": "已归档会话、没有项目的会话把文件放在哪，以及 Kettu 在这台电脑上占的空间。",
-    "storage_web": "已归档会话、没有项目的会话把文件放在哪，以及 Kettu 在 {{host}} 上占的空间。",
-    "artifactsSection": "智能体写进项目的文档，以及发布成链接的页面。"
+    "migration": "外部迁移器按需下载（~30 KB 纯脚本，经 SHA-256 校验），仅只读扫描、绝不迁凭据，用完即可清缓存。",
+    "migration_web": "{{host}} 上的外部迁移器按需下载（~30 KB 纯脚本，经 SHA-256 校验），仅只读扫描、绝不迁凭据，用完即可清缓存。",
+    "storage": "Kettu 在这台电脑上记下和占用的东西：会话、导入、用量记录、磁盘空间和数据文件夹。",
+    "storage_web": "Kettu 在 {{host}} 上记下和占用的东西：会话、导入、用量记录、磁盘空间和数据文件夹。",
+    "artifactsSection": "智能体写进项目的文档，以及发布成链接的页面。",
+    "layout": "侧边栏和顶栏怎么摆：样式、页面、按钮和它们怎么动。改动立即生效。"
   },
   "archived": {
     "description": "{{project}} · {{when}}归档",
@@ -2851,7 +2901,8 @@
       "storage": "云端存储",
       "storageUsed": "已用 {{used}}，共 {{limit}}",
       "storageChecking": "正在检查…",
-      "storageFull": "已满"
+      "storageFull": "已满",
+      "viewInAccount": "前往账号查看"
     },
     "account": {
       "name": "Cloudflare 账号",
@@ -2907,7 +2958,7 @@
   "hosts": {
     "goToUpdates": "前往更新",
     "keywords": "主机 电脑 连接 配对 链接 远程 别的电脑 开发机 hosts host computer connect pair link ssh",
-    "connectedGroup": "已连接电脑",
+    "connectedGroup": "电脑",
     "connectPhone": {
       "button": "连接手机…",
       "title": "连接手机",
@@ -3064,7 +3115,7 @@
         "stopped_externally": "已在外部停止"
       }
     },
-    "note": "要从手机或其他电脑连接这台电脑，请点击上方「连接手机…」或使用本页顶部的<link>远程访问</link>。「添加电脑…」仅用于粘贴配对链接或 SSH 添加。",
+    "note": "要从手机或其他电脑连接这台电脑，请点击上方「连接手机…」或前往<link>远程控制</link>。「添加电脑…」仅用于粘贴配对链接或 SSH 添加。",
     "plainTextKey": "这台电脑连别的电脑用的密钥存在只有当前用户能读的文件里，因为系统没有钥匙串。",
     "otherAccount": {
       "title_other": "另一个账号的 {{count}} 台电脑",
@@ -3156,7 +3207,7 @@
           "via": "经 {{jump}}",
           "pick": "添加 {{alias}}",
           "added": "已添加",
-          "openHost": "在 设置 › 远程控制 里打开 {{alias}}",
+          "openHost": "在 设置 › 电脑 里打开 {{alias}}",
           "waiting": "等待中",
           "addCount": "添加 {{count}} 台"
         },
@@ -3209,7 +3260,7 @@
           "failed": "读取 WSL 发行版失败：{{detail}}",
           "pick": "添加 {{distro}}",
           "added": "已添加",
-          "openHost": "在 设置 › 远程控制 里打开 {{distro}}",
+          "openHost": "在 设置 › 电脑 里打开 {{distro}}",
           "waiting": "等待中",
           "addCount": "添加 {{count}} 个",
           "linkedExisting": "已关联至已有主机「{{name}}」，保留全部原有项目与会话。"
@@ -3500,7 +3551,7 @@
       "connectAllLabel": "连接全部 {{count}} 台电脑",
       "reverse": "也让 {{name}} 用这台电脑",
       "reverseAdded": "{{name}} 也能用这台电脑了。",
-      "reverseFailed": "没能让 {{name}} 用这台电脑。还想这样的话，在设置 › 远程控制里添加它。",
+      "reverseFailed": "没能让 {{name}} 用这台电脑。还想这样的话，在设置 › 电脑里添加它。",
       "reverseUnsupported": "{{name}} 上的 Kettu 没有窗口，用不了别的电脑。",
       "pairAll": {
         "title": "连接 {{count}} 台电脑",
@@ -3764,7 +3815,7 @@
     "devices": {
       "group": "设备",
       "emptyTitle": "还没有设备",
-      "emptyHint": "用 iPhone、iPad 或 Android 手机上的 Kettu 扫码，或者在另一台电脑的 Kettu 里打开 设置 › 远程控制 › 添加电脑…，粘贴链接。",
+      "emptyHint": "用 iPhone、iPad 或 Android 手机上的 Kettu 扫码，或者在另一台电脑的 Kettu 里打开 设置 › 电脑 › 添加电脑…，粘贴链接。",
       "add": "添加设备…",
       "addOff": "打开远程访问后才能添加设备。",
       "online": "在线",
@@ -3847,7 +3898,7 @@
       "title": "添加设备",
       "titleFor": "为 {{host}} 添加设备",
       "scan": "用 iPhone、iPad、Android 手机或鸿蒙设备上的 Kettu 扫这个码。",
-      "otherComputer": "也可以在手机 App 或另一台电脑的 设置 › 远程控制 › 添加电脑 中输入 8 位配对码或粘贴链接。",
+      "otherComputer": "也可以在手机 App 或另一台电脑的 设置 › 电脑 › 添加电脑 中输入 8 位配对码或粘贴链接。",
       "shortCodeLabel": "8 位短配对码 {{code}}",
       "copyCode": "复制短码",
       "target": "打开方式",
@@ -3995,7 +4046,7 @@
     "other": {
       "offBody": "所有设备马上断开，这台电脑也一样。要等 {{host}} 上再打开远程访问才会重新连上。",
       "resetBody": "这台电脑也是其中之一，之后要重新添加到 {{host}}。",
-      "portBody": "这台电脑也用旧端口连 {{host}}，可能会断开；没再连上的话，到 设置 › 远程控制 里 {{host}} 的页上改地址。"
+      "portBody": "这台电脑也用旧端口连 {{host}}，可能会断开；没再连上的话，到 设置 › 电脑 里 {{host}} 的页上改地址。"
     },
     "groups": {
       "permissions": "权限",
@@ -4244,6 +4295,19 @@
         "disableOneOfflineBody": "其余中继照常连着，在线设备马上同步；不在线的 {{names}} 会继续试它，直到经其他中继或局域网连上。",
         "removeLastBody_other": "会删掉它的访问密钥；它是最后一个启用的中继，之后 {{count}} 台已配对设备只能在同一网络、经 VPN 或 SSH 直连。",
         "removeOfflineBody": "会删掉它的访问密钥；不在线的 {{names}} 会继续试它，直到经其他中继或局域网连上。"
+      },
+      "outgoing": {
+        "heading": "这台电脑去连别的电脑时",
+        "headingWeb": "这个浏览器连接时"
+      },
+      "overrides": {
+        "name": "按电脑覆盖",
+        "none": "配对电脑开启多个中继后可在这里单独设置。",
+        "allFollow_other": "全部 {{count}} 台电脑都跟随各自的中继顺序。",
+        "customized": "{{total}} 台电脑中有 {{count}} 台用了单独设置。",
+        "manage_other": "{{count}} 台电脑",
+        "dialogTitle": "按电脑覆盖中继路线",
+        "dialogDescription": "当配对电脑开启了多个中继时，可以覆盖这台电脑连接它们的方式。"
       }
     },
     "discoverable": {
@@ -4288,6 +4352,212 @@
     "joined": {
       "toast": "{{name}} 已加入 {{host}}",
       "remove": "移除"
+    },
+    "topology": {
+      "group": "连接拓扑",
+      "description": "谁连着这台电脑、这台电脑连着谁，每条连接走的哪条路。",
+      "keywords": "拓扑, 网络, 连接图, 路径, 中继, 延迟, 连接",
+      "hint": "点任意一台看它怎么连；往上经过中继的是绕了一圈，留在下面的是直连。",
+      "expand": "展开",
+      "live": "实时",
+      "title": "网络拓扑",
+      "thisComputer": "本机",
+      "selfName": "{{name}}（本机）",
+      "computer": "电脑",
+      "offline": "离线",
+      "oldHost": "旧版本",
+      "cloud": "云端 · 中继",
+      "noRelays": "没有登录任何中继",
+      "zoneIn": "连到本机的设备",
+      "zoneOut": "本机连出去的电脑",
+      "zoneDevices": "设备",
+      "more_other": "另有 {{count}} 台",
+      "empty": "现在没有设备连进来。",
+      "remoteOff": "远程访问关着，没有设备能连进来；只画这台电脑连出去的连接。",
+      "ms": "{{ms}} ms",
+      "relayMs": "到中继 {{ms}} ms",
+      "standby": "待命",
+      "failed": "无响应",
+      "close": "关闭",
+      "showStandby": "显示待命的路",
+      "testAll": "全部测速",
+      "zoom": "缩放",
+      "zoomIn": "放大",
+      "zoomOut": "缩小",
+      "scope": {
+        "label": "看哪些电脑",
+        "local": "本机",
+        "fleet": "全部电脑"
+      },
+      "summary": {
+        "devicesIn_other": "{{count}} 台设备连进来",
+        "computersOut_other": "连着 {{count}} 台电脑",
+        "computers_other": "{{count}} 台电脑",
+        "devices_other": "{{count}} 台设备在线",
+        "links_other": "{{count}} 条连接"
+      },
+      "meta": {
+        "devices_other": "{{count}} 台设备在线",
+        "computers_other": "{{count}} 台电脑",
+        "relays_other": "{{count}} 个中继"
+      },
+      "stats": {
+        "devices_other": "台设备在线",
+        "computers_other": "台电脑在线",
+        "links_other": "条连接"
+      },
+      "path": {
+        "lan": "局域网直连",
+        "vpn": "VPN / 自己的地址",
+        "direct": "直连",
+        "p2p": "P2P 打洞",
+        "ssh": "SSH",
+        "own": "自建中继",
+        "official": "优质中继池",
+        "community": "赞助中继池",
+        "main": "保底主中继"
+      },
+      "short": {
+        "direct": "直连",
+        "lan": "局域网",
+        "vpn": "VPN",
+        "p2p": "P2P",
+        "ssh": "SSH",
+        "own": "自建",
+        "official": "优质池",
+        "community": "赞助池",
+        "main": "主中继"
+      },
+      "pool": {
+        "own": "自建",
+        "official": "优质池",
+        "community": "赞助池",
+        "main": "保底"
+      },
+      "legend": {
+        "direct": "直连",
+        "p2p": "P2P",
+        "ssh": "SSH",
+        "own": "自建中继",
+        "official": "优质池",
+        "community": "赞助池",
+        "main": "主中继",
+        "standby": "待命"
+      },
+      "breakdown": {
+        "direct": "直连（局域网 / VPN）",
+        "p2p": "P2P 打洞",
+        "ssh": "SSH",
+        "own": "自建中继",
+        "official": "优质中继池",
+        "community": "赞助中继池",
+        "main": "保底主中继"
+      },
+      "how": {
+        "lan": "同一个网络里直接连，不经过任何中继。",
+        "vpn": "经你自己的 VPN 或添加的地址直接连，不经过中继。",
+        "p2p": "两边不在一个网络，打通 NAT 后点对点直连；中继只传了几条信令。",
+        "ssh": "用你的 SSH 配置连过去，里面照常是端到端加密通道。",
+        "own": "经你自己部署的中继转发，中继只看得到密文。",
+        "official": "经 Kettu 优质中继池转发，有品质保障，中继只看得到密文。",
+        "community": "经社区赞助节点转发，免费、不保证品质，中继只看得到密文。",
+        "main": "经保底主中继转发，别的路都连不上时兜底，它只看得到密文。"
+      },
+      "relayState": {
+        "connected": "已登录",
+        "connecting": "连接中",
+        "standby": "待命",
+        "down": "无响应"
+      },
+      "tip": {
+        "in": "连到本机",
+        "out": "本机连过去",
+        "both": "互相连着",
+        "e2e": "端到端加密",
+        "relayLinks_other": "经它的连接 {{count}} 条",
+        "relayIdle": "已登录，待命中",
+        "hostOn": "远程访问已打开",
+        "hostOff": "远程访问已关闭"
+      },
+      "since": {
+        "now": "刚刚",
+        "minutes_other": "{{count}} 分",
+        "hours": "{{hours}} 小时 {{minutes}} 分",
+        "days_other": "{{count}} 天"
+      },
+      "rule": {
+        "official": "有品质保障；远程桌面可以走。",
+        "community": "免费、不保证品质；不承载远程桌面画面。",
+        "main": "别的都连不上时兜底的保底中继；不承载远程桌面画面。",
+        "own": "你自己的服务器，用访问密钥登录，不需要 Kettu 账号；远程桌面和大流量都能走。",
+        "ciphertext": "中继只转发端到端加密后的密文。"
+      },
+      "signIn": {
+        "official": "Kettu 账号",
+        "community": "Kettu 账号",
+        "main": "Kettu 账号",
+        "own": "访问密钥"
+      },
+      "inspector": {
+        "byPath": "这些连接怎么走",
+        "noLinks": "现在没有连接。",
+        "count_other": "{{count}} 条",
+        "relays": "本机登录着的中继",
+        "relaysFleet": "中继",
+        "relaySettings": "中继设置",
+        "relayNote": "本机同时登录着这些中继热备：一个连不上，设备马上换下一个，不用等重连。",
+        "howTo": "怎么看",
+        "howToText": "往上经过「云端」的线走了中继；留在下面的线是直连、P2P 或 SSH，不经过任何中继。流动的点是正在传的数据，虚线是待命的路。点任意节点看它怎么走。",
+        "how": "这条连接怎么走",
+        "ciphertext": "只转发密文，看不到内容",
+        "natPunched": "NAT 已打通 · 点对点",
+        "signalVia": "信令经 {{relay}}，数据不经过中继",
+        "noRelay": "不经过中继",
+        "sshForward": "SSH 端口转发 → 电脑的本机端口",
+        "address": "地址 {{address}}",
+        "rtt": "延迟",
+        "rttRelay": "到中继的延迟",
+        "rttPending": "下一次测量或点「测速」后显示延迟。",
+        "connected": "已连接",
+        "transferred": "这次传了",
+        "encryption": "加密",
+        "e2e": "端到端",
+        "standby": "待命",
+        "standbyRow": "主路断了立刻接上",
+        "noStandby": "没有待命的路。",
+        "failover": "故障切换顺序",
+        "changeOrder": "改顺序",
+        "failoverNote": "同一个网络里永远先走直连；高一档恢复稳定后自动切回。",
+        "remoteDesktop": "远程桌面",
+        "rdYes": "远程桌面可以走这条路。",
+        "rdNo": "{{path}}不承载远程桌面画面，开远程桌面时会改走 P2P 或别的中继。",
+        "test": "测速",
+        "deviceDetails": "设备详情",
+        "computerDetails": "电脑详情",
+        "lastSeen": "上次连接",
+        "lastSeenAgo": "{{time}}前连过。",
+        "notConnected": "现在没有连接。",
+        "fromHere": "本机到它",
+        "through": "经它的连接",
+        "signedIn": "登录着它的电脑",
+        "signIn": "登录方式",
+        "throughIt": "经过它的",
+        "relayIdle": "现在没有连接经过它。本机登录着它热备，主路断了马上能用。",
+        "signalOf": "{{name}} 的 P2P 信令",
+        "openRelay": "在中继设置里查看",
+        "rules": "规则",
+        "report": {
+          "old": "这台电脑的版本较旧，不上报它的设备，所以只画本机到它的那条线。",
+          "offline": "这台电脑现在连不上，所以只画本机知道的部分。"
+        }
+      },
+      "toast": {
+        "switched": "{{name}} 换到了{{path}}",
+        "makeBeforeBreak": "先在新路上接上，再放下旧路；旧路留作待命，对话没有中断。",
+        "failing": "{{relay}} 无响应，正在按故障切换顺序找下一条路",
+        "failedOver": "{{name}} 已切到 {{path}}",
+        "failBack": "{{relay}} 恢复稳定约 60 秒后自动切回。"
+      }
     }
   },
   "usage": {
@@ -4446,7 +4716,9 @@
       "keepsSessions": "这些智能体的会话，仍可查看",
       "keepsConfig": "你自己的登录和配置目录",
       "keepsAll": "你自己的程序、登录和配置目录"
-    }
+    },
+    "updateAvailable": "有新版本 {{version}}",
+    "updateAvailableGeneric": "有新版本"
   },
   "memory": {
     "keywords": "记忆 记住 忘掉 笔记 偏好 全局 项目 memory remember forget notes global project",
@@ -4704,57 +4976,18 @@
   },
   "sshServers": {
     "groups": {
-      "general": "托管 SSH",
-      "servers": "服务器",
-      "other": "其他",
-      "none": "无",
-      "newGroup": "新建分组…"
+      "other": "其他"
     },
     "enabled": {
       "name": "让智能体使用 SSH 服务器",
-      "description": "智能体连接前会先征得你同意，每条命令都会记入审计日志。",
-      "keywords": "ssh 服务器 远程 跳板机 sftp 密钥 托管"
+      "description": "智能体每次连接先问你，每条命令都记进审计日志。",
+      "keywords": "ssh 服务器 远程 跳板机 sftp 密钥 托管",
+      "offDescription": "关着：智能体连不上任何服务器，已有的连接都断开了。服务器还在，照常可以添加和编辑。"
     },
     "servers": {
       "name": "服务器",
       "description": "照 ssh 的方式连接，沿用你的密钥和配置。",
       "keywords": "ssh 主机 清单 服务器 生产 跳板机 配置"
-    },
-    "devtools": {
-      "serversName": "服务器",
-      "serversDesc": "照 <code>ssh</code> 的方式连接，沿用你的密钥和配置",
-      "readyCount": "{{count}} 台可用",
-      "serverCount_other": "{{count}} 台服务器",
-      "credentialsName": "凭据",
-      "credentialsDesc": "给 SSH 配置无法自动登录的服务器存密码和密钥",
-      "auditName": "审计日志",
-      "auditDesc": "智能体在各台服务器上执行了什么",
-      "auditToday": "今日 {{count}} 条"
-    },
-    "page": {
-      "emptySub": "还没有服务器",
-      "emptyTitle": "还没有服务器",
-      "emptyHint": "从 SSH 配置导入，或者手动添加一台。",
-      "totalOnly_other": "{{count}} 台服务器",
-      "allReady_other": "{{count}} 台服务器 · 全部可用",
-      "readyPart": "{{count}} 台可用",
-      "needYouPart": "{{count}} 台需要你处理",
-      "unreachablePart": "{{count}} 台连不上",
-      "configHint": "从 SSH 配置加入的服务器照终端里 <code>ssh</code> 的方式登录：沿用你的密钥、Agent、跳板机和 known_hosts，Kettu 不会复制密钥。"
-    },
-    "checking": {
-      "title_other": "正在检测 {{count}} 台服务器",
-      "sub": "已有 {{ready}} 台可用 · 每台都用你的 SSH 配置登录"
-    },
-    "summary": {
-      "title_other": "{{count}} 台服务器需要你处理",
-      "newKey_other": "{{count}} 台有新的主机密钥",
-      "signin": "{{count}} 台登录失败",
-      "changed": "{{count}} 台主机密钥已变",
-      "sep": "，",
-      "join": "{{list}}。",
-      "showOnlyThese": "只看这些",
-      "showAll": "查看全部"
     },
     "status": {
       "ready": "可用",
@@ -4764,165 +4997,46 @@
       "hostKeyChanged": "主机密钥已变",
       "unreachable": "连不上",
       "gitOnly": "仅用于 Git",
-      "unchecked": "未检测"
+      "unchecked": "未检测",
+      "readyChecked": "可用 · {{when}}检测"
     },
     "badges": {
       "production": "生产"
     },
     "row": {
-      "via": "经 {{jump}}"
+      "via": "经 {{jump}}",
+      "sharedPassword": "和 {{names}} 共用密码",
+      "sharedKey": "和 {{names}} 共用密钥",
+      "noLogin": "还没设登录方式"
     },
     "fix": {
       "newKeyDesc": "首次连接 {{alias}}：它的主机密钥还不在 <code>known_hosts</code> 里，请核对是否与服务器一致。",
       "trust": "信任",
       "notNow": "暂不",
-      "signInWith": "登录方式…",
       "checkAgain": "重新检测",
       "signinNeedsPassword": "{{alias}} 未接受你 SSH 配置中的密钥，需要输入密码。",
       "signinTooManyFailures": "{{alias}} 在尝试过多密钥后断开了连接。",
       "signinConfigFailed": "{{alias}} 未接受你 SSH 配置中的登录方式。",
       "signinNoCredential": "{{alias}} 尚未绑定用于登录的凭据。",
-      "signinCredentialFailed": "{{alias}} 拒绝了已保存的凭据。",
+      "signinCredentialFailed": "服务器没接受这个密码，可能在服务器上改过了。",
       "changedTitle": "主机密钥已变，已停止连接",
       "changedBody": "预期 <code1>{{expected}}</code1>，实际收到 <code2>{{received}}</code2>。重装系统后会出现这种情况；如果未重装，请不要信任。",
       "trustNewKey": "信任新密钥",
-      "copyBoth": "复制两者"
-    },
-    "signIn": {
-      "menuTitle": "选择 {{alias}} 的登录方式",
-      "sshConfig": "SSH 配置",
-      "failedJustNow": "刚刚失败",
-      "chooseCredential": "选择凭据",
-      "newPassword": "新建密码…",
-      "newKey": "新建密钥…",
-      "shortPassword": "密码",
-      "shortKey": "密钥",
-      "shortAgent": "SSH Agent"
-    },
-    "quickCred": {
-      "passwordTitle": "用密码登录 {{alias}}",
-      "keyTitle": "用密钥登录 {{alias}}",
-      "subtitleConfig": "{{address}} · 来自 SSH 配置",
-      "name": "名称",
-      "user": "用户名",
-      "password": "密码",
-      "saveAndCheck": "保存并检测",
-      "retryBindAndCheck": "重试绑定",
-      "updateAndBind": "更新并绑定",
-      "saveFailedTitle": "凭据创建失败",
-      "updateFailedTitle": "已保存的凭据“{{name}}”更新失败",
-      "bindFailedTitle": "凭据“{{name}}”已保存，但未能绑定到该服务器",
-      "savedReuseNote": "凭据“{{name}}”已保存，重试会直接复用该凭据完成绑定，不会重复创建。",
-      "savedUpdateNote": "凭据“{{name}}”已保存，提交会原地更新该凭据并重试绑定，不会重复创建。",
-      "keepMacKeychain": "保存在这台 Mac 的钥匙串中，智能体看不到。",
-      "keepKeychain": "保存在这台电脑的系统钥匙串中，智能体看不到。",
-      "keepFile": "以 0600 权限保存在 Kettu 数据目录中，智能体看不到。"
+      "copyBoth": "复制两者",
+      "changePassword": "改密码…",
+      "changeSignIn": "换登录方式…"
     },
     "edit": {
-      "title": "编辑 {{alias}}",
-      "checkedAgo": "{{ago}}检测",
-      "signInWith": "登录方式",
-      "signInConfigHint": "由你的 SSH 配置决定密钥、Agent 和跳板机，与终端一致。",
-      "signInOverrideHint": "Kettu 会用这份已保存的凭据登录，不再走 SSH 配置。",
-      "signInCredentialHint": "Kettu 会用这份已保存的凭据登录。",
-      "signInUnboundHint": "选择已保存的凭据，或直接新建密码或密钥。",
-      "address": "地址",
-      "inFile": "位于 {{path}}",
-      "openConfig": "打开配置",
-      "addressConfigHint": "来自你的 SSH 配置，要改请直接在配置里改。",
-      "groupPlaceholder": "例如：生产集群",
-      "note": "备注",
-      "production": "生产环境",
-      "productionHint": "智能体每条命令都要先问你，只读命令也不例外。",
-      "hostKey": "主机密钥",
       "hostKeyUnchecked": "尚未检测。",
       "trustedInKnownHosts": "已在 {{path}} 中信任。",
       "trustedInKettuKnownHosts": "已在 Kettu 的 known_hosts 中信任。",
       "trustedInKettu": "已在 Kettu 中固定。"
-    },
-    "add": {
-      "title": "添加服务器",
-      "descConfig": "Kettu 会像终端里的 <code>ssh</code> 一样登录这些服务器，无需额外配置；添加后每台都会检测。",
-      "descManual": "手动填写一台服务器，添加后 Kettu 会立刻检测。",
-      "descCsv": "每行粘贴一台服务器，添加后每台都会检测。",
-      "tabs": {
-        "sshConfig": "SSH 配置",
-        "manual": "手动填写",
-        "csv": "粘贴列表"
-      },
-      "selectedOf": "已选 {{selected}} / {{total}}",
-      "tagAdded": "已添加",
-      "markProduction": "标记为生产环境",
-      "footNote": "添加后每台都会检测。",
-      "submitCount_other": "添加 {{count}} 台服务器",
-      "submitOne": "添加服务器",
-      "submitNone": "添加服务器"
     },
     "time": {
       "justNow": "刚刚",
       "minutesAgo": "{{count}} 分钟前",
       "hoursAgo": "{{count}} 小时前",
       "daysAgo_other": "{{count}} 天前"
-    },
-    "credentials": {
-      "name": "凭据",
-      "description": "给 SSH 配置无法自动登录的服务器存密码和密钥。",
-      "keywords": "ssh 密钥 私钥 密码 钥匙串 凭据 1password agent 代理",
-      "title": "凭据",
-      "subtitle": "给 SSH 配置无法自动登录的服务器存密码和密钥。通过系统钥匙串加密保存（无头守护进程写入 0600 权限文件）。",
-      "add": "新建凭据",
-      "addTitle": "新建 SSH 凭据",
-      "editTitle": "轮换或编辑凭据",
-      "dialogDesc": "托管密钥与密码仅支持写入更新并存放在 ~/.ssh 之外；SSH Agent 凭据仅请求本地代理签名，不复制私钥。",
-      "nameLabel": "凭据名称",
-      "types": {
-        "managed_key": "私钥",
-        "managed_password": "密码",
-        "key_file": "密钥文件",
-        "ssh_agent": "SSH Agent"
-      },
-      "agentProviderLabel": "代理来源",
-      "agentProviders": {
-        "1password": "1Password",
-        "system": "系统 Agent",
-        "custom": "自定义路径"
-      },
-      "agentDefaultEndpoint": "1Password 默认地址",
-      "agentHint1Password": "在负责连接服务器的主机上启用 1Password 的 SSH Agent 即可，Kettu 会自动使用当前系统（macOS / Linux / Windows）的默认地址。",
-      "agentHintSystem": "使用负责连接服务器的主机环境变量 SSH_AUTH_SOCK（Windows 下使用 \\\\.\\pipe\\openssh-ssh-agent）。",
-      "agentSocketPathLabel": "SSH Agent 套接字路径",
-      "agentSocketPathPlaceholder": "~/.1password/agent.sock",
-      "agentHintCustom": "支持绝对路径、~/ 开头路径或 Windows 命名管道（可直接粘贴 ~/.ssh/config 中的 IdentityAgent 路径）。",
-      "agentPublicKeyLabel": "限定公钥或指纹（选填）",
-      "agentPublicKeyPlaceholder": "ssh-ed25519 AAAA… 或 SHA256:…",
-      "agentPublicKeyHint": "留空将按顺序尝试 Agent 提供的全部密钥。若 Agent 内密钥超过 6 把，建议粘贴对应公钥或 SHA256 指纹以避开服务器认证次数上限。",
-      "pemLabel": "私钥内容（OpenSSH / PEM）",
-      "importFile": "从文件读取",
-      "passphraseLabel": "私钥口令（Passphrase）",
-      "passwordLabel": "登录密码",
-      "keyFilePathLabel": "本地私钥文件路径",
-      "optional": "选填",
-      "keepExistingPlaceholder": "留空则保留现有密钥/密码",
-      "clearPassphraseAction": "清除已保存口令",
-      "keepPassphraseAction": "保留已保存口令",
-      "passphraseWillClearPlaceholder": "保存时将清除已保存口令",
-      "localFileWarning": "本地密钥文件仍保留在磁盘上，同用户进程可能直接读取。建议导入为托管私钥以实现完全隔离。",
-      "plainTextNote": "当前主机不可用系统钥匙串加密，凭据将以 0600 权限保存在 Kettu 数据目录中。",
-      "emptyTitle": "还没有凭据",
-      "emptyHint": "添加私钥、密码或 SSH Agent 凭据后，即可绑定到任意服务器。",
-      "badgeKeychain": "钥匙串隔离",
-      "badgeFile0600": "0600 隔离文件",
-      "badgeLocalFile": "本地文件",
-      "badgeAgent1Password": "1Password",
-      "badgeAgentSystem": "系统 Agent",
-      "badgeAgentCustom": "SSH Agent",
-      "usedBy_other": "已用于 {{count}} 台服务器",
-      "passwordMasked": "密码 · ••••••••",
-      "rotate": "轮换",
-      "keyTooLarge": "私钥文件超过 64 KB 上限。",
-      "toastCreated": "凭据已保存。",
-      "toastUpdated": "凭据已更新。",
-      "toastDeleted": "已删除凭据“{{name}}”。"
     },
     "audit": {
       "name": "审计日志",
@@ -4950,140 +5064,22 @@
       }
     },
     "actions": {
-      "addServers": "添加服务器",
       "check": "检测",
-      "checkAll": "全部检测",
-      "credentials": "凭据",
-      "manageCredentials": "管理凭据",
-      "auditLog": "审计日志",
-      "verifyUnverified_other": "校验 {{count}} 台未验证",
-      "test": "检测连接",
       "edit": "编辑",
       "remove": "移除",
-      "delete": "删除",
       "copy": "复制",
       "cancel": "取消",
-      "close": "关闭",
-      "save": "保存",
-      "import": "导入",
-      "apply": "应用",
-      "back": "返回"
+      "save": "保存"
     },
     "loading": "正在加载 SSH 服务器…",
-    "empty": {
-      "title": "还没有服务器",
-      "description": "从 SSH 配置导入，或者手动添加一台。"
-    },
-    "filter": {
-      "searchShort": "搜索服务器",
-      "searchPlaceholder": "搜索别名、主机、用户名、分组或备注…",
-      "allGroups": "全部分组",
-      "noMatches": "没有符合当前筛选条件的服务器。",
-      "tier": {
-        "all": "全部",
-        "standard": "普通",
-        "production": "生产"
-      }
-    },
-    "bulk": {
-      "selectAll": "全选当前显示的服务器",
-      "selected_other": "已选 {{count}} 台服务器",
-      "addGroup": "添加分组",
-      "addGroupTitle": "为所选服务器添加分组",
-      "markProd": "标记为生产",
-      "markStandard": "标记为普通",
-      "bindCredential": "绑定凭据",
-      "bindCredentialTitle": "为所选服务器绑定凭据",
-      "testSelected": "批量检测"
-    },
-    "table": {
-      "server": "服务器",
-      "statusAndActions": "凭据、指纹与操作",
-      "activeLease": "已授权",
-      "noCredential": "未绑凭据",
-      "verified": "已校验",
-      "unverified": "待校验指纹"
-    },
-    "tier": {
-      "standard": "普通（Standard）",
-      "standardDesc": "开发、测试或预发环境。在 Auto 下持有执行租约且 ≤3 台非高危命令可自动执行；完全访问下全部直接执行。",
-      "production": "生产（Production）",
-      "productionDesc": "非完全访问模式下任何命令都需要弹窗审批，批量时默认开启单台试跑。"
-    },
-    "fields": {
-      "alias": "别名",
-      "aliasPlaceholder": "英文/数字开头，支持 . _ -，最多 {{max}} 位",
-      "host": "主机 / IP",
-      "port": "端口",
-      "username": "用户名",
-      "group": "分组",
-      "groups": "分组（逗号分隔）",
-      "tier": "环境分级",
-      "jumpHost": "跳板机（选填）",
-      "noJumpHost": "直连",
-      "credential": "凭据",
-      "unboundCredential": "暂不绑定",
-      "note": "备注",
-      "notePlaceholder": "例如：Nginx 反向代理"
-    },
-    "aliasError": {
-      "empty": "请输入服务器别名：需以英文字母或数字开头，仅支持英文字母、数字及 . _ -，最长 {{max}} 位。",
-      "nonAscii": "服务器别名不支持中文等非 ASCII 字符。仅支持英文字母、数字及 . _ -，以英文字母或数字开头，最长 {{max}} 位。",
-      "whitespace": "服务器别名不能包含空格。仅支持英文字母、数字及 . _ -，以英文字母或数字开头，最长 {{max}} 位。",
-      "invalidChars": "服务器别名包含不支持的字符。仅支持英文字母、数字及 . _ -，不能包含中文、空格或其他符号，最长 {{max}} 位。",
-      "invalidStart": "服务器别名必须以英文字母或数字开头，不能以 . _ - 开头。",
-      "tooLong": "服务器别名不能超过 {{max}} 个字符。",
-      "duplicate": "已存在名为“{{alias}}”的服务器。"
-    },
-    "validation": {
-      "invalidHost": "请输入有效的主机名或 IP 地址（不能包含空格、斜杠或以“-”开头）。",
-      "invalidUsername": "请输入有效的 SSH 用户名（不能包含空格、“@”或以“-”开头）。",
-      "invalidPort": "端口必须为 1 到 65535 之间的整数。"
-    },
-    "dialog": {
-      "addTitle": "添加服务器",
-      "editTitle": "编辑服务器",
-      "description": "服务器配置保存在本机。",
-      "tabs": {
-        "ssh-config": "SSH 配置",
-        "manual": "手动填写",
-        "csv": "粘贴列表"
-      },
-      "discovering": "正在读取 ~/.ssh/config…",
-      "discoverFailed": "无法读取 ~/.ssh/config",
-      "discoverEmpty": "未在 ~/.ssh/config 中发现可用主机，请切换到手动填写或粘贴列表。",
-      "alreadyAdded": "已添加",
-      "csvHelp": "每行一台：别名, user@host:port, 分组, 分级（standard|production），或直接写 user@host:port",
-      "csvBindCredential": "为导入的服务器统一绑定凭据",
-      "csvReady_other": "共 {{count}} 台服务器待添加",
-      "autoProbe": "添加后立即检测连接"
-    },
     "fingerprint": {
-      "title": "校验 SSH 主机指纹",
-      "description": "Kettu 会将服务器公钥指纹固定在本机，阻止智能体连接到未知或被劫持的主机。",
-      "probing": "正在握手探测并获取主机公钥…",
-      "probingHint": "仅执行 SSH 握手与公钥校验，不会在目标主机上运行任何命令。",
-      "mismatchTitle_other": "{{count}} 台主机指纹已变更 —— 可能存在中间人攻击或系统重装",
-      "mismatchHint": "变更指纹不会默认勾选。请务必确认是否为主动重装系统或轮换密钥后再手动替换。",
-      "replaceKey": "替换指纹…",
-      "replaceArmed": "将替换为新指纹",
       "expected": "预期指纹",
-      "received": "收到指纹",
-      "newKeysTitle_other": "发现首次连接的主机指纹（{{count}} 台）",
-      "verifiedSummary_other": "{{count}} 台服务器指纹一致，验证通过",
-      "failedSummary_other": "{{count}} 台服务器连接失败",
-      "trustSelected_other": "信任所选 {{count}} 项指纹"
+      "received": "收到指纹"
     },
     "leases": {
       "groupTitle": "智能体访问权限",
-      "title": "活跃会话租约",
-      "empty": "当前主机没有活跃的 SSH 会话租约。",
-      "levelRead": "仅只读",
-      "levelExec": "只读 + 执行",
       "readOnly": "只读",
       "runCommands": "运行命令",
-      "expiresIn": "剩余 {{remaining}}",
-      "untilSessionEnds": "本次会话",
       "thisSession": "本次会话",
       "leftHoursMins": "剩余 {{hours}} 小时 {{minutes}} 分钟",
       "leftHours": "剩余 {{hours}} 小时",
@@ -5101,18 +5097,202 @@
     },
     "toast": {
       "disabledDisconnected": "已关闭托管 SSH，全部活跃连接已立即断开。",
-      "serverAdded": "已添加 SSH 服务器。",
-      "serverUpdated": "已更新 SSH 服务器。",
-      "imported": "已导入 {{count}} 台服务器（跳过 {{skipped}} 台）。",
-      "trusted_other": "已信任 {{count}} 台主机指纹。",
-      "bulkUpdated_other": "已批量更新 {{count}} 台服务器。",
-      "removed_other": "已移除 {{count}} 台服务器。",
       "leaseRevoked": "已撤销该 SSH 租约并强制断连。",
       "allLeasesRevoked": "已撤销全部 SSH 租约并强制断连。",
       "forwardStopped": "已断开该 SSH 端口转发隧道。",
       "allForwardsStopped": "已断开全部 SSH 端口转发隧道。",
       "forwardCopied": "已复制 {{url}}",
-      "copiedBoth": "已复制两个指纹。"
+      "copiedBoth": "已复制两个指纹。",
+      "added": "已添加 {{name}}，可以用了",
+      "addedUnreachable": "已添加 {{name}}，还连不上",
+      "addedMany_other": "已添加 {{count}} 台，正在检测",
+      "deleted": "已删除 {{name}}",
+      "undo": "撤销"
+    },
+    "list": {
+      "title": "服务器",
+      "allReady_other": "{{count}} 台都可用。",
+      "readyPart_other": "{{count}} 台可用",
+      "attentionPart_other": "{{count}} 台需要你处理",
+      "notChecked_other": "{{count}} 台还没检测。",
+      "summary": "{{parts}}。",
+      "sep": "，",
+      "checkAll": "全部检测",
+      "checkingAll": "检测中…",
+      "add": "添加服务器",
+      "search": "按名称、地址或分组筛选",
+      "clearSearch": "清除",
+      "noMatches": "没有符合的服务器",
+      "emptyTitle": "还没有服务器",
+      "emptyHint": "加一台，智能体就能登录上去执行命令。只要地址、用户名和密码。",
+      "configNote": "从 SSH 配置加的服务器（{{names}}）照终端里 <code>ssh</code> 的方式登录，沿用你的密钥、跳板机和 known_hosts，不用填密码。",
+      "justAdded": "刚加的",
+      "records": "记录",
+      "auditDesc": "智能体在各台服务器上执行了什么，只存在这台电脑上，保留 30 天",
+      "auditToday_other": "今天 {{count}} 条"
+    },
+    "attention": {
+      "title_other": "{{count}} 台服务器需要你处理",
+      "detail": "{{list}}。办法写在每台下面。",
+      "signin_other": "{{count}} 台登录失败",
+      "newKey_other": "{{count}} 台新的主机密钥",
+      "unreachable_other": "{{count}} 台连不上",
+      "changed_other": "{{count}} 台主机密钥变了",
+      "showOnly": "只看这些",
+      "showAll": "查看全部"
+    },
+    "deleteConfirm": {
+      "title": "删除 {{name}}？",
+      "bodyOwn": "智能体以后连不上它。它的{{login}}只有它在用，会一起删掉；服务器本身不受影响。",
+      "bodyShared": "智能体以后连不上它。{{other}} 还在用这个{{login}}，{{login}}留着；服务器本身不受影响。",
+      "bodyPlain": "智能体以后连不上它。服务器本身不受影响。",
+      "password": "密码",
+      "key": "密钥",
+      "delete": "删除",
+      "deleteServer": "删除服务器"
+    },
+    "addDialog": {
+      "title": "添加服务器",
+      "tabManual": "手动填写",
+      "tabImport": "从 SSH 配置导入 · {{count}}",
+      "address": "地址",
+      "addressPlaceholder": "IP 或域名",
+      "addressHint": "也可以直接粘贴 root@1.2.3.4:2222，会自动拆开。",
+      "split": "从 {{source}} 拆出了用户名和端口。",
+      "invalidAddress": "这不是 IP 或域名。",
+      "port": "端口",
+      "portError": "端口要在 1 到 65535 之间",
+      "duplicate": "这台已经加过了，叫「{{name}}」。",
+      "showIt": "去看看",
+      "username": "用户名",
+      "signIn": "登录方式",
+      "name": "名称",
+      "optional": "可选",
+      "namePlaceholder": "不填就用地址",
+      "nameHint": "列表里显示这个名字，可以写中文。",
+      "nameTaken": "已经有一台叫「{{name}}」了",
+      "sameAs": "和 {{name}} 用同一个密码",
+      "sameAsSub": "{{name}} 改密码时，这台也跟着改",
+      "change": "换一个",
+      "typeOwn": "改回自己填",
+      "pasteLink": "一次加多台：粘贴列表",
+      "connect": "连接并添加",
+      "connecting": "正在连接…",
+      "connectingFoot": "正在连 {{host}}:{{port}}，最多等 10 秒。",
+      "saving": "登录成功，正在保存…",
+      "back": "返回修改",
+      "firstTitle": "第一次连接这台服务器",
+      "firstBody": "连上了，还没登录。它不在你的 known_hosts 里，先确认这是你的服务器：和服务商控制台里显示的指纹对一下。",
+      "firstFoot": "确认之后才会把密码发过去。",
+      "trust": "信任并登录",
+      "mismatchTitle": "主机密钥变了",
+      "mismatchBody": "原来是 {{expected}}，现在是 {{received}}。没重装过系统就可能有人在中间，不能添加。",
+      "wrongPassword": "密码不对，服务器拒绝了 {{user}} 登录。改好再点一次，别的不用重填。",
+      "unreachableTitle": "连不上 {{host}}:{{port}}",
+      "gitOnly": "这台只能用于 Git，智能体在上面执行不了命令。",
+      "tryAgain": "再试一次",
+      "addAnyway": "仍然添加"
+    },
+    "login": {
+      "method": "登录方式",
+      "methodPassword": "密码",
+      "methodKey": "密钥",
+      "methodAgent": "SSH Agent",
+      "methodConfig": "SSH 配置",
+      "passwordPlaceholder": "{{user}} 的密码",
+      "passwordPlaceholderAny": "密码",
+      "passwordHint": "存在这台电脑的钥匙串里，智能体看不到。",
+      "passwordHintRemote": "存在那台电脑上，智能体看不到。",
+      "show": "显示",
+      "hide": "隐藏",
+      "useSaved": "用已保存的",
+      "savedMenuTitle": "和另一台服务器用同一个密码或密钥",
+      "savedMenuFoot": "选了以后，改这个密码会几台一起改。",
+      "usedBy": "{{names}} 在用",
+      "usedByNone": "没有服务器在用",
+      "andMore_other": " 等 {{count}} 台",
+      "deleteSaved": "删除 {{name}}",
+      "passwordOf": "{{name}} 的密码",
+      "keyOf": "{{name}} 的密钥",
+      "agentOf": "{{name}} 的 SSH Agent",
+      "chooseFile": "选择文件…",
+      "pasteKey": "粘贴私钥…",
+      "lookingForKeys": "正在找 ~/.ssh 里的密钥…",
+      "noKeysFound": "~/.ssh 里没找到密钥",
+      "noKeysHint": "选一个密钥文件，或粘贴私钥。",
+      "keyHint": "密钥文件留在原处，连接时才读取。",
+      "passphrase": "口令",
+      "passphraseHint": "这把密钥加了口令，口令存进钥匙串。",
+      "agentSystem": "系统的 ssh-agent",
+      "agentCustom": "自定义套接字…",
+      "agentSocket": "Agent 套接字",
+      "agentCustomHint": "填 agent 套接字的路径。",
+      "agentLooking": "正在问 agent 有哪些密钥…",
+      "agentUnavailable": "连不上 agent，看看它开着、解锁了没有。",
+      "agentEmpty": "agent 里还没有密钥。",
+      "agentKeys_other": "agent 里有 {{count}} 把：{{names}}",
+      "configHint": "照终端里 ssh 的方式登录，沿用你的密钥和配置。"
+    },
+    "more": {
+      "title": "更多选项",
+      "summary": "跳板机、分组、生产环境",
+      "jump": "跳板机",
+      "direct": "直连",
+      "jumpHint": "经列表里的另一台服务器，最多 {{count}} 跳。",
+      "group": "分组",
+      "noGroup": "不分组",
+      "newGroup": "新建分组…",
+      "newGroupPlaceholder": "分组名",
+      "production": "生产环境",
+      "productionHint": "智能体每条命令都要先问你，只读命令也一样"
+    },
+    "editDialog": {
+      "title": "编辑 {{name}}",
+      "checked": "{{when}}检测",
+      "openConfig": "打开配置",
+      "configHint": "来自 {{path}} 的 Host {{alias}}。要改地址、用户名或端口，改配置文件。",
+      "nameConfigHint": "只改显示的名字，连接仍用 Host 名。",
+      "sharedPassword": "和 {{name}} 用同一个密码",
+      "sharedKey": "和 {{name}} 用同一把密钥",
+      "sharedSub": "在这里改，{{name}} 也会一起改",
+      "changePassword": "改密码…",
+      "useOwn": "这台单独设",
+      "keepIt": "不改了",
+      "newPassword": "新密码",
+      "bothChange": "{{a}} 和 {{b}} 都会换成新密码。只改这台？",
+      "passwordKeep": "不改就留空，沿用原来的密码。",
+      "saveAndCheck": "保存并检测",
+      "hostKey": "主机密钥"
+    },
+    "passwordDialog": {
+      "title": "改密码：{{name}}",
+      "sub": "服务器没接受原来的密码",
+      "sharedNote": "{{other}} 也会一起改"
+    },
+    "importTab": {
+      "found": "在 ~/.ssh/config 里找到 {{total}} 台，选了 {{selected}} 台",
+      "selectAll": "全选",
+      "selectNone": "全不选",
+      "added": "已添加",
+      "gitOnly": "只能用于 Git",
+      "group": "放进分组",
+      "production": "标记为生产环境",
+      "foot": "照终端里 ssh 的方式登录，不用填密码。加好后每台检测一次。",
+      "submit_other": "导入 {{count}} 台"
+    },
+    "paste": {
+      "title": "一次加多台",
+      "back": "一台一台填",
+      "hint": "一行一台：名称（可选）, 用户名@地址:端口。端口不写就是 22。",
+      "placeholder": "东京 VPS, root@198.51.100.24\nroot@203.0.113.42:2222",
+      "ready": "能加",
+      "missing": "第 {{line}} 行缺地址",
+      "invalid": "第 {{line}} 行的地址认不出",
+      "duplicate": "已经加过（{{name}}），跳过",
+      "howSignIn_other": "这 {{count}} 台怎么登录",
+      "foot": "逐台连接，结果出现在各自的行上。",
+      "submit_other": "连接并添加 {{count}} 台",
+      "loginName": "{{name}} 等 {{count}} 台的密码"
     }
   },
   "providers": {
@@ -5271,7 +5451,7 @@
       "tipEditAction": "点击编辑图标或右键修改上下文与价格"
     },
     "empty": {
-      "title": "还没有模型 API",
+      "title": "还没有模型服务商",
       "description": "智能体现在用的是它们自己的登录。可以直接选下面的常用预设，或添加自定义接口与本机反代（如 Magpie、CLIProxy、Ollama）。",
       "more": "自定义或本机反代"
     },
@@ -5306,7 +5486,7 @@
       }
     },
     "detail": {
-      "back": "模型 API",
+      "back": "模型服务商",
       "sourcePreset": "预设",
       "sourceCustom": "自定义",
       "sourceLocal": "本机反代",
@@ -5462,9 +5642,9 @@
       "nextFromSettings": "添加后，在智能体设置页打开就能在模型菜单里选用。",
       "disableOfficialTitle": "同时关闭 {{agent}} 的官方账号",
       "disableNativeTitle": "同时关闭 {{agent}} 的 CLI 原生模型",
-      "disableOfficialDesc": "隐藏全部官方原生模型，仅使用模型 API 运行（不清除终端登录，可随时在详情页重新开启）。",
-      "disableOfficialSignedOutDesc": "当前官方账号未登录；勾选后将隐藏全部官方原生模型，仅使用模型 API 运行（不清除终端登录，可随时在详情页重新开启）。",
-      "disableNativeDesc": "隐藏全部 CLI 原生模型，仅使用模型 API 运行（不清除终端配置，可随时在详情页重新开启）。",
+      "disableOfficialDesc": "隐藏全部官方原生模型，仅使用模型服务商 运行（不清除终端登录，可随时在详情页重新开启）。",
+      "disableOfficialSignedOutDesc": "当前官方账号未登录；勾选后将隐藏全部官方原生模型，仅使用模型服务商 运行（不清除终端登录，可随时在详情页重新开启）。",
+      "disableNativeDesc": "隐藏全部 CLI 原生模型，仅使用模型服务商 运行（不清除终端配置，可随时在详情页重新开启）。",
       "submitNamed": "添加 {{name}}",
       "retryBind": "重试绑定",
       "bindFailed": "{{provider}} 已创建，但绑定到 {{agent}} 失败：{{error}}。点击「重试绑定」可继续绑定，不会重复创建。",
@@ -5553,7 +5733,7 @@
       "addTypedModel": "添加“{{id}}”",
       "contextUnknownWarning": "上下文长度未知，用之前要选一个；Claude Code 不知道时会按 1M 算，自动压缩就不准了",
       "pickContext": "选上下文",
-      "nextStepHint": "加好以后，在智能体的页里选用 {{name}}：设置 › 智能体 › 某个智能体 › 模型 API。",
+      "nextStepHint": "加好以后，在智能体的页里选用 {{name}}：设置 › 智能体 › 某个智能体 › 模型服务商。",
       "back": "上一步",
       "next": "下一步",
       "finish": "完成"
@@ -5683,7 +5863,7 @@
       },
       "secrets": {
         "name": "E2EE 凭据库",
-        "description": "使用独立 HKDF 子密钥端到端加密同步模型 API API Key、MCP 密钥与 OAuth、插件密钥、Agent 环境变量、Bot 密钥、SSH 凭据与自建中继密钥（绝不包含主机/设备身份私钥）。"
+        "description": "使用独立 HKDF 子密钥端到端加密同步模型服务商 API Key、MCP 密钥与 OAuth、插件密钥、Agent 环境变量、Bot 密钥、SSH 凭据与自建中继密钥（绝不包含主机/设备身份私钥）。"
       },
       "hostsNetwork": {
         "name": "主机、SSH 与中继偏好",
@@ -5725,7 +5905,7 @@
         "description": "同步别名、地址、端口与主机指纹；SSH 私钥与口令仅经「E2EE 凭据库」同步。"
       },
       "modelProviders": {
-        "name": "模型 API 定义",
+        "name": "模型服务商 定义",
         "description": "同步 API 地址、自定义模型清单与价格，与「E2EE 凭据库」中的 API Key 自动配对。"
       }
     },
@@ -5922,7 +6102,8 @@
       "general": "通用",
       "sessions": "会话",
       "composer": "输入框",
-      "terminal": "终端"
+      "terminal": "终端",
+      "inApp": "应用内"
     },
     "global": {
       "groupDescription": "在任意应用界面下均生效，默认关闭以避免抢占系统或其他工具热键。",
@@ -6028,7 +6209,12 @@
       "conflictBuiltin": "与内置快捷键“{{name}}”冲突，请改用其他按键。",
       "conflictStopShortcut": "与 Computer use 紧急停止快捷键冲突，请改用其他按键。",
       "conflictToggleWindow": "与全局“呼出或隐藏 Kettu”快捷键冲突，请改用其他按键。"
-    }
+    },
+    "filterPlaceholder": "筛选快捷键…",
+    "fixedHint": "固定的快捷键，不能改",
+    "noMatch": "没有匹配的快捷键。",
+    "sendKeyNote": "发送与换行跟随输入框偏好。",
+    "sendKeyLink": "对话 › 输入框"
   },
   "systemPermissions": {
     "on": "已开启",
@@ -6051,13 +6237,156 @@
   },
   "permissions": {
     "groups": {
-      "agents": "智能体"
+      "agents": "智能体",
+      "alwaysAllow": "始终允许"
+    },
+    "alwaysAllow": {
+      "none": "暂无",
+      "sites": {
+        "name": "网站",
+        "description": "智能体无需询问即可打开的网站，以及已记住的链接打开方式。"
+      },
+      "devices": {
+        "name": "模拟器与设备",
+        "description": "智能体可始终控制的手机、模拟器与仿真器。"
+      },
+      "apps": {
+        "name": "应用",
+        "description": "智能体无需每次确认即可控制的桌面应用。"
+      },
+      "artifacts": {
+        "name": "产物页面权限",
+        "description": "已获准读取项目文件或调用智能体的产物页面。"
+      },
+      "projectConfig": {
+        "name": "项目配置",
+        "description": "已授权加载本地设置、钩子、技能与 MCP 服务器的项目文件夹。"
+      }
     }
   },
   "storage": {
     "groups": {
       "sessions": "会话",
-      "space": "存储空间"
+      "space": "存储空间",
+      "import": "导入",
+      "usage": "用量记录"
+    },
+    "import": {
+      "description": "从别的工具把项目、会话和 Bot 搬进来。账号和凭据不迁。"
+    }
+  },
+  "migration": {
+    "keywords": "导入 迁移 import migrate migration orca t3 code paseo worktree bot 角色 记忆 离线包 zip 缓存",
+    "groups": {
+      "workbenches": "从其他编码工作台迁移",
+      "offline": "离线包与标准目录",
+      "cliAndOther": "本机 CLI 会话与其他配置",
+      "cache": "按需迁移器缓存"
+    },
+    "detected": "已检测到目录",
+    "notDetected": "未检测到",
+    "migrateButton": "迁移…",
+    "chooseFolderButton": "指定目录…",
+    "sources": {
+      "orca": {
+        "name": "Orca",
+        "description": "项目、Worktree 历史会话、Bot 人设 (SOUL.md) 与 Markdown 记忆"
+      },
+      "t3": {
+        "name": "T3 Code",
+        "description": "项目列表、~/.t3/worktrees 归属与线程消息记录"
+      },
+      "paseo": {
+        "name": "Paseo",
+        "description": "项目、工作区与各 Agent 会话配置，可手动指定目录扫描"
+      }
+    },
+    "offline": {
+      "name": "导入标准迁移目录或 Bot 导出包",
+      "description": "支持 Kettu Bot 导出 .zip、kettu-migration.json 标准目录或含 ROLE.md / SOUL.md 的文件夹。",
+      "chooseFileButton": "选择文件…",
+      "chooseArchiveItem": "选择 .zip 或 JSON 文件…",
+      "chooseFolderItem": "选择标准迁移目录或 Bot 文件夹…"
+    },
+    "cliSessions": {
+      "name": "导入本机 CLI 会话",
+      "description": "Claude Code、Codex、OpenCode、ZCode 等 16+ 工具历史直接发现与热接续"
+    },
+    "otherSettings": {
+      "name": "MCP 服务器 / Claude 记忆 / 浏览器登录态",
+      "description": "前往各自原有设置分区管理，不重复搬运",
+      "mcpServers": "MCP 服务器",
+      "claudeMemories": "Claude 记忆",
+      "browserProfiles": "浏览器登录态"
+    },
+    "cache": {
+      "catalogName": "按需迁移器缓存",
+      "sha256Verified": "SHA-256 已校验",
+      "cachedDescription": "按需下载并在执行前经 SHA-256 严格校验，迁移完成后自动清理。",
+      "emptyTitle": "暂无本地缓存",
+      "emptyDescription": "仅在点击迁移时按需下载（~30 KB），迁移完成后会自动清理。",
+      "clearButton": "清理缓存",
+      "clearedToast": "已清理迁移器缓存"
+    },
+    "wizard": {
+      "offlineSource": "离线包",
+      "offlineBadge": "离线迁移包",
+      "preparingTitle": "准备从 {{tool}} 迁移",
+      "preparingSubtitle": "正按需获取轻量只读脚本，主程序本身不内置第三方解析代码。",
+      "stepDownload": "正在下载 kettu-migrate.mjs…",
+      "stepDownloadDone": "已下载 kettu-migrate.mjs v{{version}}（{{size}}）",
+      "stepVerify": "正在校验 SHA-256 摘要…",
+      "stepVerifyDone": "SHA-256 校验通过（{{hash}}…）",
+      "stepScan": "正在隔离 Node 只读子进程中扫描 {{tool}} 数据与 Bot 目录…",
+      "scanFailedTitle": "迁移扫描失败",
+      "readOnlyFooterNote": "只读模式 · 不修改原目录",
+      "reviewTitle": "从 {{tool}} 迁移",
+      "reviewSubtitle": "只读扫描完成，不会改动 {{tool}} 原目录、数据库或已有账户配置。",
+      "emptyTitle": "未在 {{tool}} 中发现可迁移内容",
+      "emptyDescription": "所选目录中没有检测到项目、历史会话、Bot 或仓库初始化脚本。",
+      "willMigrateHeading": "将迁移（开关决定要带来的内容）",
+      "autoDeduplicated": "已自动去重",
+      "projectsCount": "{{count}} 个项目",
+      "projectsAlreadyAdded": "（{{count}} 个已在侧边栏，将跳过）",
+      "projectsDescWithWorktrees": "{{names}}（自动识别并保留 {{worktrees}} 个外部 worktree）",
+      "projectsToggleLabel": "迁移项目",
+      "sessionsCount": "{{count}} 条历史会话",
+      "sessionsNativePill": "{{count}} 原生热接续",
+      "sessionsReplicaPill": "{{count}} 副本续聊",
+      "sessionsAlreadyImported": "（{{count}} 条已导入，将跳过）",
+      "sessionsDesc": "保留原始执行目录用于续接，绝不纳入 Kettu 自动清理范围",
+      "sessionsToggleLabel": "迁移历史会话",
+      "botsCount": "{{count}} 个 Bot：{{names}}",
+      "botsRoutinesPausedPill": "{{count}} 条定时默认暂停",
+      "botsDesc": "SOUL.md → ROLE.md、{{memories}} 条干净记忆、{{skills}} 个 Skill 提示；默认新建独立 Bot，不授权项目",
+      "botsToggleLabel": "迁移 Bot",
+      "reviewOrSkippedHeading": "需要审阅或已跳过",
+      "initScriptsCount": "{{count}} 份仓库初始化脚本（{{files}}）",
+      "offByDefaultPill": "默认关闭",
+      "initScriptsDesc": "{{preview}} · 开启后仅保存配置，迁移期间不会运行",
+      "initScriptsToggleLabel": "保存仓库初始化脚本",
+      "skippedSensitiveSummary": "已自动跳过 {{count}} 项敏感内容：{{items}}。",
+      "autoClearFooter": "完成后自动清理迁移器缓存",
+      "autoClearFooterWithSize": "完成后自动清理迁移器缓存（{{size}}）",
+      "confirmMigration": "确认迁移",
+      "applyFailedTitle": "写入迁移数据失败",
+      "doneTitle": "已完成从 {{tool}} 迁移",
+      "doneSubtitle": "所有已选数据已幂等写入 Kettu。",
+      "doneSubtitleCacheCleared": "所有数据已幂等写入 Kettu，并已自动清理本地迁移器缓存。",
+      "receiptProjects": "新增项目",
+      "receiptSessions": "导入历史会话",
+      "receiptSessionsDetail": "{{count}} 条（{{native}} 热接续 · {{replica}} 副本）",
+      "receiptBots": "新建独立 Bot",
+      "receiptBotsPaused": "{{count}} 个（定时规则保持暂停）",
+      "receiptInitScripts": "保存初始化脚本",
+      "receiptInitScriptsValue": "{{count}} 份（仅保存配置，未运行）",
+      "receiptSkipped": "跳过敏感项",
+      "receiptSkippedValue": "{{count}} 项（凭据与疑似密钥记忆）",
+      "receiptCount": "{{count}} 个",
+      "partialErrorsTitle": "部分条目未能导入",
+      "sourceUntouchedFooter": "原 {{tool}} 目录未做任何修改",
+      "viewSkipped": "查看跳过详情",
+      "hideSkipped": "收起跳过详情"
     }
   },
   "bots": {
@@ -6158,5 +6487,15 @@
         "instructions": "你是一位专注于软件工程文档、产品界面文案和发版说明的技术翻译专家。\n\n在严格保留 Markdown 结构、代码块、标识符与业界通用术语的前提下，产出准确、自然、符合目标语言技术表达习惯的译文；遇到歧义术语时优先保持上下文一致并简要注明。"
       }
     }
+  },
+  "botMcpTools": {
+    "group": "Bot 的 MCP 工具",
+    "name": "Bot 始终允许的 MCP 工具",
+    "description": "Bot 不用再问就能调用的 MCP 工具；撤销后下次会再来问你。",
+    "keywords": "bot mcp 工具 始终允许 撤销 授权",
+    "empty": "还没有始终允许的 MCP 工具",
+    "emptyHint": "Bot 调用 MCP 工具时你选了「始终允许」，就会列在这里。",
+    "line": "{{name}} 始终允许",
+    "revoke": "撤销"
   }
 }
