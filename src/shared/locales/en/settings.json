@@ -5956,6 +5956,8 @@
       "syncedWithRelay": "Synced · {{age}} · Live push over relay · Official cloud for offline",
       "syncedCloudOnly": "Synced · {{age}} · Synced via encrypted cloud vault",
       "error": "Sync failed: {{message}}",
+      "keyMismatch": "This computer’s sync key doesn’t match the data in the cloud. Replace it with the key of a computer that syncs normally.",
+      "replaceKey": "Replace key",
       "quotaName": "Encrypted vault storage",
       "quotaCatalogDesc": "Encrypted object count and zero-knowledge vault quota usage.",
       "quotaDesc": "{{objects}} encrypted objects ({{domains}} domains) · Zero-knowledge server, AES-256-GCM ciphertext only"
@@ -6207,6 +6209,7 @@
         "handoffToNewDesc": "Start “Transfer key from online computer” on the new device and a 6-digit security code will appear here for approval.",
         "handoffFromPeerTitle": "Request master key from an online paired computer",
         "handoffFromPeerDesc": "Choose an online paired computer that already has sync enabled to perform a one-time transfer over Noise.",
+        "receiveWarn": "The transferred key replaces this computer’s sync key. Data encrypted with the old key can then be read only with its recovery code. Local files will not be deleted.",
         "sasHintOutgoing": "Confirm that “{{device}}” shows this same 6-digit security code and approve:",
         "handoffDone": "Master key transfer completed and saved to your OS keychain.",
         "handoffFailed": "Key transfer did not complete. Retry or use your recovery code instead.",
