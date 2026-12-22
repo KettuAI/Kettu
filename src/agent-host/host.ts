@@ -313,7 +313,7 @@ import { Diagnostics } from './diagnostics'
 import { isDiskFullError } from './disk-full'
 import { HostError, invalidParams, notFound } from './errors'
 import { setLocale, t, tSettings, tSettingsEnglish } from './i18n'
-import { FilesService } from './files'
+import { answerFileList, FilesService } from './files'
 import { statOutsidePath } from './outside-path'
 import { FilesWatches } from './files-watch'
 import { HostFsService } from './host-fs'
@@ -354,7 +354,12 @@ import { PluginThemeIndex } from './plugins/theme-index'
 import { pluginsFile as kettuPluginsFile } from './plugins/store'
 import { PublishDrafts } from './marketplace/publish-drafts'
 import { PluginConverter } from './marketplace/plugin-conversions'
-import { extractGithubThemeFiles, inspectGithubRepo, inspectLocalPath } from './marketplace/inspect'
+import {
+  extractGithubThemeFiles,
+  inspectGithubRepo,
+  inspectGithubToAdd,
+  inspectLocalPath,
+} from './marketplace/inspect'
 import { PublishStaging } from './marketplace/publish-staging'
 import { MarketCallError, MarketTools } from './marketplace/publish-tools'
 import { ROUTINE_WAIT_MS, RoutineTools } from './routines/tools'
@@ -417,6 +422,7 @@ import { PluginRefs } from './plugin-runtime/refs'
 import { PluginViews } from './plugin-runtime/views'
 import { PluginFiles } from './plugin-runtime/files'
 import { PluginProjectAddService } from './plugin-runtime/projects-api'
+import { agentLimitWindows } from './plugin-runtime/usage-api'
 import { createPluginApi, type ColorMode, type PLUGIN_EVENTS } from './plugin-runtime/functions'
 import {
   createBinaryHttpsTransport,
@@ -3063,6 +3069,9 @@ export class AgentHost {
         agentName: (sessionId) => this.sessions.agentName(sessionId),
         agentLabel: (agentId) => this.agents.name(agentId),
         agents: () => this.agents.statuses(),
+        planLimits: (agentId) => agentLimitWindows(this.agents.cachedUsageLimits(agentId)),
+        cameThroughChannel: (sessionId) =>
+          this.sessions.cameThroughChannel(sessionId, (id) => this.bots.sessionStart(id)),
         defaultAgent: () => this.settings.defaultAgent,
         roles: () => this.roles.list(),
         role: (ref) => this.roles.get(ref),
@@ -10990,10 +10999,7 @@ export class AgentHost {
         }
         return this.marketTools.checkFolder(folder, draftId ?? null)
       },
-      'market.inspectGithub': async ({ url }) => {
-        const { result } = await inspectGithubRepo(url, this.options.appVersion)
-        return result
-      },
+      'market.inspectGithub': ({ url }) => inspectGithubToAdd(url, this.options.appVersion),
       'market.inspectLocal': ({ path: targetPath }) =>
         inspectLocalPath(targetPath, this.options.appVersion),
       'market.installGithubTheme': async ({ url, use }) => {
@@ -11297,6 +11303,8 @@ export class AgentHost {
         projects.worktreeSettings(projects.match(path).path),
       'projects.setWorktreeSettings': ({ path, settings }) =>
         projects.setWorktreeSettings(projects.match(path).path, settings),
+      'projects.updateWorktreeSettings': ({ path, changes }) =>
+        projects.updateWorktreeSettings(projects.match(path).path, changes),
       'projects.mcp': ({ path }) => sessions.inspectProjectMcp(projects.match(path).path),
       'paths.complete': ({ path }) =>
         completePath(path, this.options.platform, this.options.homeDir ?? os.homedir()),
@@ -11622,7 +11630,7 @@ export class AgentHost {
         return summary
       },
       'sessions.recordRemoteDelegation': (params) => sessions.recordRemoteDelegation(params),
-      'sessions.toolCatalog': async ({ agentId }): Promise<RemoteAgentCatalog> => {
+      'sessions.toolCatalog': async ({ agentId, limits }): Promise<RemoteAgentCatalog> => {
         const listed = this.agents
           .statuses()
           .filter((status) => agentId === undefined || status.id === agentId)
@@ -11682,7 +11690,11 @@ export class AgentHost {
           description: role.description,
           ...role.suggests,
         }))
-        return { agents, roles }
+        return {
+          agents,
+          roles,
+          ...(limits ? { limits: agentLimitWindows(this.agents.cachedUsageLimits(agentId)) } : {}),
+        }
       },
       'sessions.toolInspect': ({ sessionId }) => sessions.toolInspectSession(sessionId),
       'sessions.recordStepPaths': ({ sessionId }) => sessions.recordStepPaths(sessionId),
@@ -12584,11 +12596,11 @@ export class AgentHost {
       'attachments.update': ({ id, thumb, scaled }) => this.attachments.update(id, thumb, scaled),
       'attachments.remove': ({ id }) => this.attachments.remove(id),
       'attachments.held': ({ ids }) => this.attachments.held(ids),
-      'files.list': ({ projectPath }) =>
+      'files.list': ({ projectPath, known }) =>
         this.filesCall(projectPath, async (root) => {
           const list = await this.files.list(root)
           this.fileWatches.listed(root, list)
-          return list
+          return answerFileList(list, known)
         }),
       'files.watch': async ({ projectPath }, { portId }) => {
         const root = await projects.resolveDirectory(projectPath)

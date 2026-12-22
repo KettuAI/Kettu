@@ -455,6 +455,7 @@
     "communityMore": "没能读到 Kettu 市场后面的内容：{{error}}",
     "skillRepository": "无法读取 {{repository}}：{{error}}",
     "skillRepositoryStale": "无法重新读取 {{repository}}，下面的可能不是最新的：{{error}}",
+    "skillRepositories_other": "有 {{count}} 个技能仓库没能读到，部分技能可能缺失或不是最新的：{{error}}",
     "harnessPlugins": "Claude Code 和 Codex 的插件现在由 Claude Code 和 Codex 自己管理，已安装的插件在那里照常可用。Kettu 插件在每个智能体上都能用。",
     "harnessPluginsDismiss": "知道了",
     "plugins": "无法读取插件：{{error}}"

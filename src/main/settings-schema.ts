@@ -913,6 +913,7 @@ const SECTION_FIELDS = {
     codeBlockWrap: isBoolean,
     codeBlockExpand: isBoolean,
     reduceMotion: oneOf('system', 'always'),
+    backgroundMotion: isBoolean,
     zoom: isZoomChoice,
     alwaysOnTop: isBoolean,
     sidebarStyle: oneOf(...SIDEBAR_STYLES),
@@ -957,6 +958,7 @@ const SECTION_FIELDS = {
     source: oneOf('auto', 'github'),
     channel: oneOf(...UPDATE_CHANNELS),
     autoUpdateSafeExtensions: isBoolean,
+    checkAgents: isBoolean,
   },
   privacy: { hideAccount: isBoolean },
   diagnostics: { verboseUntil: isVerboseUntil },
@@ -4018,6 +4020,7 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     downloadService: settings.cloud.enabled && settings.updates.source === 'auto',
     marketplaceCatalog: marketplaceCatalogEnabled(settings.cloud),
     autoUpdateSafeExtensions: settings.updates.autoUpdateSafeExtensions !== false,
+    checkAgentUpdates: settings.updates.checkAgents !== false,
   }
 }
 

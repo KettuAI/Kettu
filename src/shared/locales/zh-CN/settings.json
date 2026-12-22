@@ -159,7 +159,8 @@
       "name": "会话标题命名约束（可选）",
       "description": "留空时保持默认提示词不变；填写后附加到轻量模型的标题提示词中，统一作用于新会话自动命名、上游标题本地化及手动 AI 重新生成标题。",
       "placeholder": "始终使用简体中文，12 字以内，保留英文技术词",
-      "keywords": "标题 会话 命名 提示词 约束 风格 语言 格式 自定义 轻量模型 title session naming prompt constraint style language format light model"
+      "dateHint": "生成标题时会填入当天日期：{{formats}}。其他占位符原样保留。",
+      "keywords": "标题 会话 命名 提示词 约束 风格 语言 格式 自定义 日期 占位符 轻量模型 title session naming prompt constraint style language format light model"
     },
     "thinkingTranslationModel": {
       "name": "思考翻译模型",
@@ -651,6 +652,11 @@
       "always": "始终",
       "descriptionOther": "“跟随系统”遵循操作系统的设置；“始终”会去掉所有动态效果。"
     },
+    "backgroundMotion": {
+      "name": "窗口失焦时继续播放动效",
+      "description": "关闭时，切到别的应用后动效会暂停，更省电。窗口最小化或看不见时始终暂停。",
+      "keywords": "动画 动效 失焦 后台 暂停 性能 省电 显卡 animation focus blur background performance battery"
+    },
     "alwaysOnTop": {
       "name": "窗口置顶",
       "description": "让 Kettu 主窗口始终悬浮在其他应用之上。按 {{shortcut}} 可随时切换。",
@@ -767,7 +773,7 @@
     },
     "zoom": {
       "name": "界面缩放",
-      "description": "整个窗口的显示大小。{{zoomIn}} 和 {{zoomOut}} 在任何地方都可用。",
+      "description": "整个窗口的显示大小。{{zoomIn}} 和 {{zoomOut}} 在任何地方都可用；指针在对话上时，也可以按住 {{mod}} 滚动滚轮。",
       "keywords": "缩放 放大 缩小 zoom scale",
       "zoomIn": "放大",
       "zoomOut": "缩小",
@@ -2171,9 +2177,6 @@
       "again": "重新登录",
       "logOut": "退出登录",
       "setKey": "添加 key…",
-      "copyCommand": "复制命令",
-      "copied": "已复制登录命令",
-      "copyFailed": "无法复制命令",
       "command": "复制登录命令",
       "unavailable": "没有登录方式",
       "methods": {
@@ -2206,8 +2209,21 @@
         "balancesStaleNoTime": "显示的是上次读取的余额，刷新失败。"
       }
     },
-    "signInCopied": "当前没有打开项目，已复制登录命令。",
-    "signInCopyFailed": "当前没有打开项目，也无法复制登录命令。",
+    "signInTerminal": {
+      "title": "登录 {{name}}",
+      "here": "登录命令在这台电脑的用户主目录里运行。",
+      "onHost": "登录命令在 {{host}} 的用户主目录里运行。",
+      "opening": "正在打开终端…",
+      "running": "命令结束后会自动更新登录状态。",
+      "checking": "正在检查登录状态…",
+      "signedIn": "{{name}} 已登录。",
+      "notSignedIn": "命令已结束，但 {{name}} 还没有登录。",
+      "unknown": "命令已结束。{{name}} 不提供登录状态。",
+      "stopped": "登录还没结束，终端就停止了。",
+      "copied": "没能打开终端，已复制登录命令。{{reason}}",
+      "copyFailed": "没能打开终端，也没能复制登录命令。{{reason}}",
+      "hostTooOld": "请先更新那台电脑上的 Kettu，再从这里登录。"
+    },
     "idle": {
       "group": "空闲会话",
       "keywords": "空闲 释放 内存 进程 prompt cache Claude Code",
@@ -4761,7 +4777,13 @@
       "keepsAll": "你自己的程序、登录和配置目录"
     },
     "updateAvailable": "有新版本 {{version}}",
-    "updateAvailableGeneric": "有新版本"
+    "updateAvailableGeneric": "有新版本",
+    "checkUpdates": {
+      "group": "更新",
+      "name": "检查智能体的更新",
+      "description": "Kettu 每天查一次智能体有没有新版本，有就提醒你。关掉后不检查、不提醒、不显示角标，Kettu 自己装的那几份也停在当前版本。你仍然可以在这里手动检查。",
+      "keywords": "更新 版本 检查 提醒 角标 红点 harness 智能体"
+    }
   },
   "memory": {
     "keywords": "记忆 记住 忘掉 笔记 偏好 全局 项目 memory remember forget notes global project",
@@ -6404,8 +6426,9 @@
       "emptyDescription": "所选目录中没有检测到项目、历史会话、Bot 或仓库初始化脚本。",
       "willMigrateHeading": "将迁移（开关决定要带来的内容）",
       "autoDeduplicated": "已自动去重",
-      "projectsCount": "{{count}} 个项目",
+      "projectsCount_other": "{{count}} 个项目",
       "projectsAlreadyAdded": "（{{count}} 个已在侧边栏，将跳过）",
+      "projectsRepeated_other": "（{{count}} 个重复，将跳过）",
       "projectsDescWithWorktrees": "{{names}}（自动识别并保留 {{worktrees}} 个外部 worktree）",
       "projectsToggleLabel": "迁移项目",
       "sessionsCount": "{{count}} 条历史会话",
@@ -6443,6 +6466,7 @@
       "receiptCount": "{{count}} 个",
       "receiptNotImported": "{{count}} 个未导入",
       "receiptExisting": "{{count}} 个已在 Kettu 中",
+      "receiptRepeated_other": "{{count}} 个在这次迁移中重复",
       "skipReasons": {
         "credential": "包含或指向登录凭据，未导入。",
         "secret": "可能含有密码或密钥，未导入。",
@@ -6483,12 +6507,18 @@
       "new": "新建角色",
       "edit": "编辑",
       "copyAsCustom": "复制为自定义",
-      "deleteAria": "删除角色 {{title}}"
+      "duplicate": "复制",
+      "delete": "删除",
+      "moreAria": "{{title}} 的更多操作"
     },
     "editor": {
       "newTitle": "新建角色",
       "editTitle": "编辑角色",
       "copyTitle": "复制为自定义角色",
+      "duplicateTitle": "复制角色",
+      "duplicateSubtitle": "已从「{{title}}」预填内容，保存后才会创建，原角色保持不变。",
+      "copyName": "{{name}}（副本）",
+      "copyNameNumbered": "{{name}}（副本 {{n}}）",
       "subtitle": "将以带 YAML frontmatter 的 Markdown 文件保存至 marketplace/roles/。",
       "copySubtitle": "已从插件「{{plugin}}」预填内容，保存后将创建独立的自定义角色。",
       "titleLabel": "角色名称",

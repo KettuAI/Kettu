@@ -38,9 +38,11 @@ import { MANIFEST_FILE, readPackage, safePackagePath, type PackageFile } from '.
 import { parseWorkflow, problemText } from '../workflow/format'
 import { frontmatter } from './frontmatter'
 import { SKILL_FILE, SKILL_MD_BYTES, importedSkillFields } from './skill-catalog'
-import { isIgnoredSkillEntry } from './skills'
+import { commitAt, filesAt, treeAt } from './github-tree'
+import { isIgnoredSkillEntry, skillDirs } from './skills'
 import {
   DEFAULT_GITHUB_REF,
+  archiveTooLarge,
   downloadTarball,
   folderFiles,
   githubOriginUrl,
@@ -488,6 +490,12 @@ function inspectSkillFiles(
   }
 }
 
+/** A skill found on GitHub, refused without an identifier: its install has no step to type one. */
+function named(item: MarketInspectItem): MarketInspectItem {
+  if (!item.valid || item.installName !== null) return item
+  return { ...item, valid: false, problem: t('marketSkills.badName', { name: item.name }) }
+}
+
 function inspectServerFile(
   file: { path: string; data: Buffer },
   subpath: string,
@@ -730,13 +738,8 @@ export function discoverTarballItems(
     }
     if (byBase.has(SKILL_FILE)) {
       const files = filesUnderDir(tarball, dir)
-      const item = inspectSkillFiles(files, dir, fallbackName, linkFound)
+      const item = named(inspectSkillFiles(files, dir, fallbackName, linkFound))
       item.githubUrl = githubOriginUrl(source, dir)
-      // An install from GitHub has no step that asks for a name.
-      if (item.valid && item.installName === null) {
-        item.valid = false
-        item.problem = t('marketSkills.badName', { name: item.name })
-      }
       items.push(item)
       continue
     }
@@ -834,6 +837,77 @@ export async function inspectGithubRepo(
     },
   }
 }
+
+/**
+ * As `inspectGithubRepo` for what a user adds, where a repository whose archive is over the limit is
+ * read by its file tree instead, for the skills in it; one that holds none stays refused.
+ */
+export async function inspectGithubToAdd(
+  url: string,
+  appVersion: string,
+  fetcher: typeof fetch = fetch,
+): Promise<MarketInspectGithubResult> {
+  try {
+    return (await inspectGithubRepo(url, appVersion, fetcher)).result
+  } catch (error) {
+    const source = parseGithubInput(url)
+    if (!source || !archiveTooLarge(error)) throw error
+    const commit = await commitAt(source, source.ref ?? DEFAULT_GITHUB_REF, fetcher)
+    const items = await treeSkillItems(source, commit, fetcher)
+    if (items.length === 0) throw error
+    return {
+      owner: source.owner,
+      repo: source.repo,
+      ref: source.ref,
+      commit,
+      rootPath: source.path,
+      canonicalUrl: source.canonicalUrl,
+      items,
+    }
+  }
+}
+
+/** The skills under a source's folder, found where `discoverTarballItems` looks for them. */
+async function treeSkillItems(
+  source: ParsedGithubInput,
+  commit: string,
+  fetcher: typeof fetch,
+): Promise<MarketInspectItem[]> {
+  const tree = await treeAt(source, commit, fetcher)
+  const below = (dir: string) =>
+    (source.path === '' ? dir : dir.slice(source.path.length + 1)).split('/').filter(Boolean)
+  const all = skillDirs(tree, source.path).filter(
+    (dir) =>
+      below(dir).length <= MAX_DISCOVER_DEPTH && !below(dir).some((part) => IGNORED_DIRS.has(part)),
+  )
+  // A SKILL.md inside another skill's folder is one of its files.
+  const dirs = all
+    .filter((dir) => !all.some((outer) => dir !== outer && within(outer, dir)))
+    .sort((a, b) => below(a).length - below(b).length)
+    .slice(0, MAX_DISCOVER_ITEMS)
+  const main = (dir: string) =>
+    tree.files.find((file) => file.path === (dir === '' ? SKILL_FILE : `${dir}/${SKILL_FILE}`))!
+  const read = await filesAt(source, commit, dirs.map(main), fetcher)
+  const items = dirs.map((dir): MarketInspectItem => {
+    const files = tree.files.filter((file) => within(dir, file.path))
+    const link = tree.links.find((file) => within(dir, file)) ?? null
+    const unsafe = tree.unsafe.find((file) => within(dir, file))
+    const text = { path: SKILL_FILE, data: read.get(main(dir).sha)! }
+    return {
+      ...named(inspectSkillFiles([text], dir, dir.split('/').pop() || source.repo, link)),
+      summary: {
+        fileCount: files.length,
+        bytes: files.reduce((sum, file) => sum + file.size, 0),
+      },
+      githubUrl: githubOriginUrl(source, dir),
+      ...(unsafe !== undefined && { valid: false, problem: `Unsafe path (${unsafe})` }),
+    }
+  })
+  return items.sort((a, b) => a.subpath.localeCompare(b.subpath))
+}
+
+const within = (folder: string, file: string): boolean =>
+  folder === '' || file.startsWith(`${folder}/`)
 
 /**
  * Fetches and validates a theme package (folder with `theme.json` + optional `theme.css`/`assets/`)

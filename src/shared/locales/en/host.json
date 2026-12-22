@@ -2273,6 +2273,9 @@
       "status": "GitHub answered {{status}}",
       "tooLarge": "The repository is larger than {{mb}} MB",
       "unpackedTooLarge": "The repository is larger than {{mb}} MB unpacked",
+      "limited": "GitHub’s hourly limit of requests from this network is used up. It resets within the hour.",
+      "treeTooLarge": "The repository holds more files than GitHub lists at once",
+      "unexpected": "GitHub sent something other than what was asked for: {{url}}",
       "notTarball": "The download is not a tarball: {{reason}}",
       "unsafePath": "The archive holds an unsafe path: {{path}}"
     }
@@ -2682,6 +2685,7 @@
     "helperNotTrusted": "This version of Kettu carries no trusted checksum for the migration helper (kettu-migrate.mjs), so it does not download or run it. You can still import a migration folder or a Bot export (.zip).",
     "helperAddressNotHttps": "The migration helper can only be downloaded from an https address. Check KETTU_MIGRATE_BASE_URL.",
     "packageGone": "Kettu can no longer read the package you chose. Choose the file or folder again, then import it.",
+    "severalBots": "This package holds more than one Bot, in these folders: {{folders}}. Import each folder on its own.",
     "isolatedHistoryMissing": "Its history could not be read from {{path}}, a folder no agent in Kettu uses. Add that folder as an agent, then run the migration again.",
     "folderMissing": "Its folder no longer exists: {{path}}",
     "noAgent": "No agent is turned on in Kettu. Turn one on, then import it again.",

@@ -4779,6 +4779,17 @@ li[data-row-exit='dust'] > * {
 .kp-texit[data-failed] > span {
   color: var(--danger);
 }
+/* The sign-in dialog's terminal, which has no side panel around it. */
+.kp-tsign-in {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: min(360px, 50vh);
+  overflow: hidden;
+  border: var(--hairline) solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--terminal-background);
+}
 /* While its program waits for a password: float over the terminal foot so xterm never resizes. */
 .kp-tpassword {
   position: absolute;

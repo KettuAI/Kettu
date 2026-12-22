@@ -782,9 +782,12 @@ import {
 } from './started-mode'
 import { gateFor, type AccessTier, type GateAction, type GateDecision } from './permission-gates'
 import {
+  cameThroughChannel,
+  holdsOutsideText,
   joinedOrigin,
   originOfPrompt,
   turnOriginOf,
+  type SessionStart,
   type TurnOrigin,
   type TurnPrompt,
 } from './turn-origin'
@@ -13028,6 +13031,15 @@ export class SessionManager {
     const added = prompts
       .map((prompt) => originOfPrompt(record, prompt, (from) => this.isFromOutside(from)))
       .reduce(joinedOrigin)
+    if (
+      added === 'outside' &&
+      record.turnOrigin === undefined &&
+      (record.parentId !== null ||
+        record.startedBy !== undefined ||
+        record.remoteStartedBy !== undefined)
+    ) {
+      record.startedOutside = true
+    }
     record.turnOrigin = options?.joins ? joinedOrigin(turnOriginOf(record), added) : added
   }
 
@@ -13056,6 +13068,29 @@ export class SessionManager {
   isExternalBotSession(sessionId: string): boolean {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     return isExternalBotSource(record?.bot?.sourceKind)
+  }
+
+  /**
+   * Whether the session came through a channel, itself or through the sessions that started it.
+   * `botStart` adds what the Bots know. One another computer started counts too, since only that
+   * computer knows where it began.
+   */
+  cameThroughChannel(sessionId: string, botStart: (sessionId: string) => SessionStart): boolean {
+    if (this.isChannelTurn(sessionId)) return true
+    return cameThroughChannel(sessionId, (id) => {
+      const record = this.live.get(id)?.record ?? this.records.get(id)
+      if (!record) return null
+      const bot = botStart(id)
+      return {
+        channel:
+          bot.channel ||
+          holdsOutsideText(record) ||
+          record.startedOutside === true ||
+          record.remoteStartedBy !== undefined ||
+          record.bot?.homeHostId != null,
+        from: [record.parentId, record.startedBy, ...bot.from].filter((from) => from != null),
+      }
+    })
   }
 
   /** Returns the owning Bot ID for either a Bot main session or a Bot work session. */
@@ -39792,7 +39827,11 @@ export class SessionManager {
       if (live.turn) return
     }
     try {
-      await this.sendFromKettu(sessionId, CONTINUE_PROMPT)
+      // Dropped when the user carried the session on meanwhile, so it does not go twice.
+      await this.sendFromKettu(sessionId, CONTINUE_PROMPT, () => {
+        const last = this.records.get(sessionId)?.lastTurn
+        return last?.reason === 'limit' && last.endedAt === current.endedAt
+      })
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',

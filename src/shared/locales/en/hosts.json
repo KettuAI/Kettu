@@ -39,6 +39,8 @@
     "tooMany": "Too many terminal requests are waiting",
     "unknownProject": "Terminals open only in a known project folder",
     "outsideProject": "Terminals open only in a folder of their project",
+    "notSignIn": "Only an agent's sign-in command runs outside a project",
+    "noHome": "The home folder could not be opened",
     "shellExited": "The shell has exited",
     "noSuchTerminal": "This session has no terminal \"{{id}}\"",
     "terminalGone": "No terminal \"{{id}}\"",

@@ -411,6 +411,13 @@
       "draft": "Open as a draft",
       "action": "Create pull request",
       "notOnGitHub": "The branch isn’t on GitHub yet.",
+      "failure": {
+        "unknown": "Couldn’t create the pull request.",
+        "openPr": "Open pull request #{{number}}",
+        "openLink": "Open {{host}}",
+        "showOutput": "Show full output",
+        "hideOutput": "Hide full output"
+      },
       "pushesFirst": "Pushes first",
       "sameBranchNotice": "Base and head branches are both {{branch}}, so a pull request can’t be created. Choose a different base branch or switch to a feature branch first.",
       "sameBranchTitlePlaceholder": "Base and head branches are identical",
@@ -556,6 +563,7 @@
     "stashedAndPulled": "Stashed changes and pulled",
     "pushRejected": "Push rejected · new commits on {{remote}}",
     "prCreated": "Pull request #{{number}} created",
+    "prExists": "This branch already has pull request #{{number}}",
     "createPr": "Create PR",
     "openPr": "Open",
     "pullAndRetry": "Pull and retry",

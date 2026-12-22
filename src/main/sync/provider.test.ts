@@ -138,6 +138,7 @@ describe('sync provider whitelist & sanitization', () => {
         colorTheme: 'nord',
         macSyncAppBundleIcon: true,
         trayIconStyle: 'brand',
+        backgroundMotion: true,
         trayIconColor: '#3C85E9',
         textSize: 'large',
         codeSize: 'default',
@@ -230,6 +231,7 @@ describe('sync provider whitelist & sanitization', () => {
     expect(portable['appearance.macSyncAppBundleIcon']).toBeUndefined()
     expect(portable['appearance.trayIconStyle']).toBeUndefined()
     expect(portable['appearance.trayIconColor']).toBeUndefined()
+    expect(portable['appearance.backgroundMotion']).toBeUndefined()
     expect(portable['general.scratchRoot']).toBeUndefined()
     expect(portable['general.scratchSessionSubdirs']).toBeUndefined()
     expect(portable['terminal.shellPath']).toBeUndefined()

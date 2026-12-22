@@ -3,7 +3,7 @@
 //   分组式出口路由（下一步并行多选 / 退回前置步骤 + 禁止误点空目标）、以及可折叠高级区（模型提示、审阅、工具/角色、跨主机）。
 // - 「流程设置」：完整承接原顶栏下方的简介、适用场景 when、全局退回上限、来源与无损多语言保留状态。
 
-import { useState } from 'react'
+import { useImperativeHandle, useState, type ComponentProps, type Ref } from 'react'
 import {
   Add01Icon,
   ArrowDown01Icon,
@@ -41,6 +41,7 @@ import {
   type WorkflowAstOutcome,
   type WorkflowAstStep,
 } from '@shared/workflow-ast'
+import { shownFieldText, type TypedText } from '@shared/workflow-editor'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Button } from '@renderer/components/ui/button'
 import { Switch } from '@renderer/components/ui/switch'
@@ -57,7 +58,13 @@ interface HostChoice {
   name: string
 }
 
+export interface StepInspectorHandle {
+  /** Commits the fields that otherwise wait for Enter or blur. */
+  commitDrafts: () => void
+}
+
 export interface StepInspectorProps {
+  ref?: Ref<StepInspectorHandle>
   tab: InspectorTab
   onTabChange: (tab: InspectorTab) => void
   step: WorkflowAstStep | null
@@ -116,7 +123,46 @@ function stepIdErrorKey(
   return 'editor.stepIdErrorFormat'
 }
 
+type TypedFieldProps = {
+  /** The step or branch the text belongs to, so one's spaces never show in another. */
+  owner: string
+  value: string
+  onValueChange: (text: string) => void
+}
+
+/** Holds a text as typed until blur, while each change goes to a document that trims it. */
+function useTypedField({ owner, value, onValueChange }: TypedFieldProps) {
+  const [typed, setTyped] = useState<TypedText | null>(null)
+  return {
+    value: shownFieldText(typed, owner, value),
+    onChange: (e: { target: { value: string } }) => {
+      setTyped({ owner, text: e.target.value })
+      onValueChange(e.target.value)
+    },
+    onBlur: () => setTyped(null),
+  }
+}
+
+function TypedInput({
+  owner,
+  value,
+  onValueChange,
+  ...props
+}: TypedFieldProps & Omit<ComponentProps<'input'>, 'value' | 'onChange' | 'onBlur'>) {
+  return <input type="text" {...props} {...useTypedField({ owner, value, onValueChange })} />
+}
+
+function TypedTextarea({
+  owner,
+  value,
+  onValueChange,
+  ...props
+}: TypedFieldProps & Omit<ComponentProps<'textarea'>, 'value' | 'onChange' | 'onBlur'>) {
+  return <textarea {...props} {...useTypedField({ owner, value, onValueChange })} />
+}
+
 export function StepInspector({
+  ref,
   tab,
   onTabChange,
   step,
@@ -203,6 +249,16 @@ export function StepInspector({
     }
     setProjectDraftState(null)
   }
+
+  // Only one can be pending, since leaving a field commits it. The ID goes last: it renames the
+  // step the others are written to.
+  useImperativeHandle(ref, () => ({
+    commitDrafts: () => {
+      commitRole()
+      commitProject()
+      commitStepId()
+    },
+  }))
 
   const otherSteps = step ? allSteps.filter((s) => s.id !== step.id) : []
   const stepIndex = step ? allSteps.findIndex((s) => s.id === step.id) : -1
@@ -430,14 +486,14 @@ export function StepInspector({
                 <span className="text-small font-medium text-tertiary">
                   {t('editor.stepPrefixLabel')}
                 </span>
-                <input
-                  type="text"
+                <TypedInput
                   maxLength={STEP_PREFIX_CHARS}
+                  owner={step.id}
                   value={step.prefix}
                   placeholder={t('editor.stepPrefixPlaceholder', {
                     fallback: `${String(stepIndex + 1).padStart(2, '0')} ${step.name || step.id}`,
                   })}
-                  onChange={(e) => onPatchStep({ prefix: e.target.value })}
+                  onValueChange={(prefix) => onPatchStep({ prefix })}
                   className="h-8 rounded-lg border border-(--border-subtle) bg-surface px-2.5 text-meta text-primary shadow-(--thread-card-shadow) outline-none focus:border-(--focus) focus:ring-[2px] focus:ring-(--control-on-tint)"
                 />
               </label>
@@ -492,13 +548,11 @@ export function StepInspector({
                     <span className="text-small text-tertiary">
                       {t('editor.inputPlaceholderLabel')}
                     </span>
-                    <input
-                      type="text"
+                    <TypedInput
+                      owner={step.id}
                       value={step.input?.placeholder ?? ''}
                       placeholder={t('editor.inputPlaceholderHint')}
-                      onChange={(e) =>
-                        patchInputConfig({ placeholder: e.target.value || undefined })
-                      }
+                      onValueChange={(text) => patchInputConfig({ placeholder: text || undefined })}
                       className="h-8 rounded-lg bg-subtle px-2.5 text-small text-primary outline-none focus:ring-[1.5px] focus:ring-(--focus)"
                     />
                   </label>
@@ -611,11 +665,11 @@ export function StepInspector({
                         )}
                       >
                         <div className="flex items-center gap-1.5">
-                          <input
-                            type="text"
+                          <TypedInput
+                            owner={step.id}
                             value={outcome.name}
                             placeholder={t('editor.outcomeNamePlaceholder')}
-                            onChange={(e) => updateOutcome(oi, { name: e.target.value })}
+                            onValueChange={(name) => updateOutcome(oi, { name })}
                             className="h-7 min-w-0 flex-1 rounded-md border border-(--border-subtle) bg-surface px-2 text-small font-medium text-primary shadow-(--thread-card-shadow) outline-none focus:border-(--focus)"
                           />
                           <select
@@ -793,11 +847,11 @@ export function StepInspector({
                             {t('editor.modelAutoPill')}
                           </span>
                         </div>
-                        <input
-                          type="text"
+                        <TypedInput
+                          owner={step.id}
                           value={step.hint}
                           placeholder={t('editor.hintPlaceholder')}
-                          onChange={(e) => onPatchStep({ hint: e.target.value })}
+                          onValueChange={(hint) => onPatchStep({ hint })}
                           className="h-8 rounded-lg bg-subtle px-2.5 text-meta text-primary outline-none focus:ring-[1.5px] focus:ring-(--focus)"
                         />
                         <div className="flex flex-wrap gap-1.5">
@@ -1069,12 +1123,12 @@ export function StepInspector({
                 <span className="text-small font-medium text-tertiary">
                   {t('editor.shortNameLabel')}
                 </span>
-                <input
-                  type="text"
+                <TypedInput
                   maxLength={WORKFLOW_SHORT_NAME_CHARS}
+                  owner="workflow"
                   value={workflowShortName}
                   placeholder={t('editor.shortNamePlaceholder')}
-                  onChange={(e) => onPatchMeta({ shortName: e.target.value })}
+                  onValueChange={(shortName) => onPatchMeta({ shortName })}
                   className="h-8 rounded-lg border border-(--border-subtle) bg-surface px-2.5 text-meta text-primary shadow-(--thread-card-shadow) outline-none focus:border-(--focus) focus:ring-[2px] focus:ring-(--control-on-tint)"
                 />
               </label>
@@ -1083,11 +1137,12 @@ export function StepInspector({
                 <span className="text-small font-medium text-tertiary">
                   {t('editor.workflowDescLabel')}
                 </span>
-                <textarea
+                <TypedTextarea
                   rows={3}
+                  owner="workflow"
                   value={workflowDescription}
                   placeholder={t('editor.descPlaceholder')}
-                  onChange={(e) => onPatchMeta({ description: e.target.value })}
+                  onValueChange={(description) => onPatchMeta({ description })}
                   className="min-h-20 resize-y rounded-lg border border-(--border-subtle) bg-surface p-2.5 text-meta leading-relaxed text-primary shadow-(--thread-card-shadow) outline-none focus:border-(--focus) focus:ring-[2px] focus:ring-(--control-on-tint)"
                 />
               </label>
@@ -1096,11 +1151,11 @@ export function StepInspector({
                 <span className="text-small font-medium text-tertiary">
                   {t('editor.workflowWhenLabel')}
                 </span>
-                <input
-                  type="text"
+                <TypedInput
+                  owner="workflow"
                   value={workflowWhen}
                   placeholder={t('editor.workflowWhenPlaceholder')}
-                  onChange={(e) => onPatchMeta({ when: e.target.value })}
+                  onValueChange={(when) => onPatchMeta({ when })}
                   className="h-8 rounded-lg border border-(--border-subtle) bg-surface px-2.5 text-meta text-primary shadow-(--thread-card-shadow) outline-none focus:border-(--focus) focus:ring-[2px] focus:ring-(--control-on-tint)"
                 />
               </label>

@@ -36,7 +36,7 @@ import {
   extractRunIdFromUrl,
   issueArgs,
   issueLocationArgs,
-  LIST_ARGS,
+  listArgs,
   logFailedArgs,
   mapAvatarUrl,
   mapBranchPullRequests,
@@ -51,9 +51,15 @@ import {
   stackArgs,
   userArgs,
   viewArgs,
+  viewHeadArgs,
 } from './github'
 import { isNoPullRequestMessage, parseGhAccount, parseGhVersion, parseGitVersion } from './parse'
 import { probeGlab } from './glab'
+import {
+  ghRepository,
+  type PullRequestListing,
+  type PullRequestLookup,
+} from './pull-request-target'
 
 /** A failure has `message` for the user's language and `log` in English. */
 export type GhOutcome<T> =
@@ -173,12 +179,28 @@ function mapped<T>(result: ExecResult, map: (json: unknown) => T): GhOutcome<T> 
   }
 }
 
-/** The pull request of the branch checked out in `cwd`, or null when the branch has none. */
-export async function viewCurrentPullRequest(
+function viewLookup(
   exec: Exec,
   cwd: string,
+  lookup: PullRequestLookup | null,
+): Promise<ExecResult> {
+  if (!lookup) return exec('gh', viewArgs(), { cwd, timeoutMs: GH_TIMEOUT_MS })
+  const repo = ghRepository(lookup.repository)
+  const { head } = lookup
+  if (head.kind === 'branch' && /^\d+$/.test(head.name)) {
+    // gh reads an argument of digits as a pull request's number, so it takes the branch itself.
+    return exec('gh', viewArgs(), { cwd, timeoutMs: GH_TIMEOUT_MS, env: { GH_REPO: repo } })
+  }
+  const selector = head.kind === 'branch' ? head.name : String(head.number)
+  return exec('gh', viewHeadArgs(repo, selector), { cwd, timeoutMs: GH_TIMEOUT_MS })
+}
+
+async function viewPullRequestOf(
+  exec: Exec,
+  cwd: string,
+  lookup: PullRequestLookup | null,
 ): Promise<GhOutcome<PullRequest | null>> {
-  const result = await exec('gh', viewArgs(), { cwd, timeoutMs: GH_TIMEOUT_MS })
+  const result = await viewLookup(exec, cwd, lookup)
   if (result.failure === null && result.code === 1 && isNoPullRequestMessage(result.stderr)) {
     return { ok: true, value: null }
   }
@@ -186,14 +208,33 @@ export async function viewCurrentPullRequest(
   return mapped(result, mapPullRequest)
 }
 
-/** Pull requests of the repository by head branch, newest 50 in any state. */
+/**
+ * The pull request of the branch checked out in `cwd`, or null when none of the `lookups` finds
+ * one. Without lookups gh finds the repository and the branch itself.
+ */
+export async function viewCurrentPullRequest(
+  exec: Exec,
+  cwd: string,
+  lookups: readonly PullRequestLookup[],
+): Promise<GhOutcome<PullRequest | null>> {
+  if (lookups.length === 0) return viewPullRequestOf(exec, cwd, null)
+  for (const lookup of lookups) {
+    const outcome = await viewPullRequestOf(exec, cwd, lookup)
+    if (!outcome.ok || outcome.value) return outcome
+  }
+  return { ok: true, value: null }
+}
+
+/** Pull requests of the listed repository by head branch, newest 50 in any state. */
 export async function listBranchPullRequests(
   exec: Exec,
   cwd: string,
+  listing: PullRequestListing,
 ): Promise<GhOutcome<Map<string, BranchPullRequest>>> {
-  const result = await exec('gh', LIST_ARGS, { cwd, timeoutMs: GH_TIMEOUT_MS })
+  const args = listArgs(ghRepository(listing.repository))
+  const result = await exec('gh', args, { cwd, timeoutMs: GH_TIMEOUT_MS })
   if (result.failure !== null || result.code !== 0) return failure(result)
-  return mapped(result, mapBranchPullRequests)
+  return mapped(result, (json) => mapBranchPullRequests(json, listing.headOwner))
 }
 
 /** Delay before retrying once after a transient `gh` timeout or connection drop. */

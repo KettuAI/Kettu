@@ -492,6 +492,8 @@
     "backLimitTimes": "Up to {{count}} times",
     "moveUp": "Move up",
     "moveDown": "Move down",
+    "moveBlockedParallel": "“{{name}}” starts parallel steps, so it must stay before all of them",
+    "moveBlockedLinks": "Moving the step here would break a connection between steps",
     "removeStep": "Delete step",
     "minStepsToast": "A workflow needs at least 1 step",
     "savedToast": "Saved and approved \"{{name}}\"",

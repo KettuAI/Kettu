@@ -802,6 +802,16 @@ describe('project update and multi-folder host path qualification', () => {
       },
     })
     expect(
+      toHost(
+        'projects.updateWorktreeSettings',
+        {
+          path: onHost(HOST_A, '/work/ws'),
+          changes: { repositories: [onHost(HOST_A, '/work/ws/a')] },
+        },
+        0,
+      ),
+    ).toEqual({ path: '/work/ws', changes: { repositories: ['/work/ws/a'] } })
+    expect(
       fromHost(HOST_A, 'projects.worktreeSettings', {
         branchTemplate: 'kettu/{slug}',
         copy: [],

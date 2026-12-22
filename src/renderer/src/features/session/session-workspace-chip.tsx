@@ -364,12 +364,20 @@ export function SessionWorkspacePopoverContent({
     toast(t('session:workspace.scripts.deleted', { name: script.name }), {
       label: t('sidebar:row.undo'),
       onClick: () => {
-        if (model.ownerProjectPath) {
-          void useProjectsStore
-            .getState()
-            .update(model.ownerProjectPath, { scripts: previous })
-            .catch((failure: unknown) => toast(errorMessage(failure)))
-        }
+        const owner = model.ownerProjectPath
+        if (!owner) return
+        // Only this script comes back; the others stay as they are by now.
+        const store = useProjectsStore.getState()
+        const now = store.projects.find((item) => item.path === owner)?.scripts ?? []
+        if (now.some((item) => item.id === script.id)) return
+        const scripts = now.toSpliced(
+          previous.findIndex((item) => item.id === script.id),
+          0,
+          script,
+        )
+        void store
+          .update(owner, { scripts })
+          .catch((failure: unknown) => toast(errorMessage(failure)))
       },
     })
   }

@@ -314,6 +314,7 @@ import { t, tEnglish } from '../i18n'
 import { canonicalizePath, pathKey, samePath } from '../paths'
 import { matchServiceTier, offeredServiceTierMeta } from '../started-options'
 import type { LogFn } from '../storage'
+import type { SessionStart } from '../turn-origin'
 import {
   BotChannelError,
   BotChannelManager,
@@ -3545,6 +3546,32 @@ export class BotManager {
       request = request.parentRequestId ? this.requests.get(request.parentRequestId) : undefined
     }
     return false
+  }
+
+  /**
+   * What the Bots know of where `sessionId` began: whether it is a channel's chat, the owner's
+   * private one included, or work a channel or webhook opened, and the sessions it came from.
+   */
+  sessionStart(sessionId: string): SessionStart {
+    const own = this.findBotChatBySession(sessionId)
+    let channel = own?.chat.kind === 'channel'
+    const from: string[] = []
+    const answering = own ? this.activeHandoffOfMain(own.bot.id, sessionId) : undefined
+    if (answering) from.push(answering.sourceSessionId)
+    const seen = new Set<string>()
+    let request = this.findRequestBySession(sessionId)
+    // Work whose request is gone no longer tells which chat it came from.
+    if (!request && this.deps.sessions.botRefOf?.(sessionId)?.role === 'work') channel = true
+    while (request && !seen.has(request.id)) {
+      seen.add(request.id)
+      const { kind, sessionId: source, hostId } = request.source
+      if (kind === 'channel' || kind === 'webhook' || hostId) channel = true
+      else if (source) from.push(source)
+      const serving = this.handoffServing(request.id)
+      if (serving) from.push(serving.sourceSessionId)
+      request = request.parentRequestId ? this.requests.get(request.parentRequestId) : undefined
+    }
+    return { channel, from }
   }
 
   /**

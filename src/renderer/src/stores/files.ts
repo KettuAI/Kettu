@@ -395,6 +395,9 @@ const isTrackedRoot = (projectPath: string): boolean =>
 /** Projects whose working tree changed since their list was read, while nothing showed it. */
 const staleLists = new Set<string>()
 
+/** The host's digest of each list read from it, which goes with that very snapshot. */
+const listDigests = new WeakMap<ProjectFiles, string>()
+
 const samePaths = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((path, i) => path === b[i])
 
@@ -412,9 +415,13 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
     return running
   }
   staleLists.delete(projectPath)
-  const request = host('files.list', { projectPath })
+  const held = useFilesStore.getState().byProject[projectPath]
+  const known = held && listDigests.get(held)
+  const request = host('files.list', { projectPath, ...(known && { known }) })
     .then(
       ({
+        digest,
+        unchanged,
         paths,
         folders = [],
         ignored = [],
@@ -424,6 +431,7 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
         truncated,
       }): ProjectFiles => {
         // An unchanged list keeps its arrays, so nothing that indexes them works again.
+        if (unchanged && held) return held
         const before = useFilesStore.getState().byProject[projectPath]
         if (
           before &&
@@ -436,6 +444,7 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
           samePaths(before.partialFolders, partialFolders) &&
           samePaths(before.externalSymlinks, externalSymlinks)
         ) {
+          if (digest) listDigests.set(before, digest)
           return before
         }
         const knownFolders = collectKnownFolders(
@@ -449,7 +458,7 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
         const normalizedKnown = buildNfcPathMap(paths)
         const normalizedIgnored = buildNfcPathMap(ignored)
         const normalizedFolders = buildNfcPathMap(knownFolders)
-        return {
+        const files: ProjectFiles = {
           paths,
           folders,
           ignored,
@@ -464,6 +473,8 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
           truncated,
           error: null,
         }
+        if (digest) listDigests.set(files, digest)
+        return files
       },
     )
     .catch((error: unknown) => {
