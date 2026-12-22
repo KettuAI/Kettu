@@ -157,7 +157,7 @@ To start from:
   <k-part name="branch" />
   <span class="error" k-if="error" role="alert" title="{error}">{error}</span>
   <k-space />
-  <k-part name="mode" />
+  <k-part class="mode" name="mode" />
   <button class="link" k-if="speed" k-action="speed" k-fold="2">
     <k-icon name="DashboardSpeed02" size="13" />
     <span>{speed.rate | round}<small> tok/s</small></span>
@@ -170,9 +170,9 @@ To start from:
     <span class="hit" k-if="hit" k-fold="1"
       ><k-icon name="Database01" size="12" />{hit | percent}</span
     >
-    <span class="limit" k-if="tightest" data-level="{tightest.level}" k-fold="3">
+    <span class="limit" k-if="tightest" data-level="{tightest.level}" k-fold="4">
       {tightest.label}
-      <k-bar value="{tightest.used / 100}" width="28" level="{tightest.level}" />
+      <k-bar value="{tightest.used / 100}" width="28" level="{tightest.level}" k-fold="3" />
       {tightest.used | percent}
     </span>
     <span class="context" k-if="context" data-level="{context.level}">
@@ -806,9 +806,22 @@ To start from:
       <span class="removed" k-if="removed != null">−{removed}</span>
     </button>
     <k-space />
-    <button class="button" k-if="undo" k-action="undo">{undo}</button>
-    <button class="button" k-if="review" k-action="review">{review}</button>
-    <button class="button" k-if="commit" k-action="commit" data-main="true">{commit}</button>
+    <button class="button" k-if="undo" k-action="undo" aria-label="{undo}" title="{undo}">
+      <k-icon name="Undo02" size="14" /><span>{undo}</span>
+    </button>
+    <button class="button" k-if="review" k-action="review" aria-label="{review}" title="{review}">
+      <k-icon name="View" size="14" /><span>{review}</span>
+    </button>
+    <button
+      class="button"
+      k-if="commit"
+      k-action="commit"
+      data-main="true"
+      aria-label="{commit}"
+      title="{commit}"
+    >
+      <k-icon name="GitPullRequest" size="14" /><span>{commit}</span>
+    </button>
   </div>
   <k-part name="list" />
 </div>
