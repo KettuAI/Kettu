@@ -154,6 +154,7 @@ import { LANGUAGE_SETTINGS, resolveLocale, type Locale } from '@shared/locale'
 import {
   catalogSkillId,
   MARKET_NAME,
+  MAX_SKILL_DISPLAY_NAME,
   MCP_RUN_LIMITS,
   MCP_RUN_MODES,
   type MarketServer,
@@ -912,6 +913,7 @@ const SECTION_FIELDS = {
     codeBlockWrap: isBoolean,
     codeBlockExpand: isBoolean,
     reduceMotion: oneOf('system', 'always'),
+    backgroundMotion: isBoolean,
     zoom: isZoomChoice,
     alwaysOnTop: isBoolean,
     sidebarStyle: oneOf(...SIDEBAR_STYLES),
@@ -956,6 +958,7 @@ const SECTION_FIELDS = {
     source: oneOf('auto', 'github'),
     channel: oneOf(...UPDATE_CHANNELS),
     autoUpdateSafeExtensions: isBoolean,
+    checkAgents: isBoolean,
   },
   privacy: { hideAccount: isBoolean },
   diagnostics: { verboseUntil: isVerboseUntil },
@@ -1754,10 +1757,20 @@ function isHttpsUrl(value: unknown): value is string {
 /** A skill of the Marketplace as a patch or the file gives it, or why it is not one. */
 function parseMarketSkill(raw: unknown, path: string, strict: boolean): MarketSkill | string {
   if (!isRecord(raw)) return `"${path}" must be an object`
-  const allowed = ['id', 'name', 'description', 'source', 'origin', 'version', 'agents', 'on']
+  const allowed = [
+    'id',
+    'name',
+    'displayName',
+    'description',
+    'source',
+    'origin',
+    'version',
+    'agents',
+    'on',
+  ]
   const extra = extraKey(raw, allowed, path, strict)
   if (extra) return extra
-  const { id, name, description, source, origin, version, on } = raw
+  const { id, name, displayName, description, source, origin, version, on } = raw
   const sourceProblem = oneOf(
     'catalog',
     'github',
@@ -1771,6 +1784,10 @@ function parseMarketSkill(raw: unknown, path: string, strict: boolean): MarketSk
     return `"${path}.id" must be ${SKILL_IDS[from]}`
   if (typeof name !== 'string' || !SKILL_NAME.test(name)) {
     return `"${path}.name" must be 1 to 64 lowercase letters, digits and -, not starting or ending with -`
+  }
+  const shown = isText(displayName, MAX_SKILL_DISPLAY_NAME * 2)
+  if (displayName !== undefined && !shown && strict) {
+    return `"${path}.displayName" must be 1 to ${MAX_SKILL_DISPLAY_NAME} characters`
   }
   if (
     typeof description !== 'string' ||
@@ -1807,6 +1824,7 @@ function parseMarketSkill(raw: unknown, path: string, strict: boolean): MarketSk
   return {
     id,
     name,
+    ...(shown ? { displayName } : {}),
     description,
     source: from,
     origin: origin as string,
@@ -4002,6 +4020,7 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     downloadService: settings.cloud.enabled && settings.updates.source === 'auto',
     marketplaceCatalog: marketplaceCatalogEnabled(settings.cloud),
     autoUpdateSafeExtensions: settings.updates.autoUpdateSafeExtensions !== false,
+    checkAgentUpdates: settings.updates.checkAgents !== false,
   }
 }
 

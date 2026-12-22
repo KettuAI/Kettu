@@ -11,6 +11,7 @@ import {
 import { Progress as ProgressPrimitive } from '@base-ui/react/progress'
 import { ArrowRight01Icon, Cancel01Icon, Clock01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { AgentId } from '@shared/thread'
+import { skippableVersion } from '@shared/updates'
 import { useTranslation } from 'react-i18next'
 import { CommandLine } from '@renderer/components/command-line'
 import { Button } from '@renderer/components/ui/button'
@@ -71,6 +72,7 @@ import {
   UpdateNowDialog,
 } from './update-parts'
 import { BetaMiniPill } from './beta-verification-well'
+import { skipVersionOn } from './skip-version'
 import { runAppAction } from './update-actions'
 import { UpdateReview } from './update-review'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -473,6 +475,7 @@ function AppCard({
 }) {
   const { t } = useTranslation('updates')
   const text = appUpdateText(notice)
+  const canSkip = useUpdatesStore((s) => skippableVersion(s.status) !== null)
   const hit = () => runAppAction(text.action, notice)
   return (
     <CardFrame
@@ -490,7 +493,22 @@ function AppCard({
       }
       note={<span title={text.note}>{text.note}</span>}
       action={<AppAction notice={notice} />}
-      below={updated > 0 && <UpdatedLine text={t('batch.updated', { count: updated })} />}
+      below={
+        (updated > 0 || canSkip) && (
+          <div className="flex items-center gap-2">
+            {updated > 0 && <UpdatedLine text={t('batch.updated', { count: updated })} />}
+            {canSkip && (
+              <button
+                type="button"
+                onClick={() => void skipVersionOn([null])}
+                className="ml-7.5 cursor-pointer rounded-sm border-0 bg-transparent p-0 text-small text-(--shell-muted) transition-colors duration-(--duration-fast) hover:text-(--shell-ink) focus-visible:focus-ring"
+              >
+                {t('version.skip')}
+              </button>
+            )}
+          </div>
+        )
+      }
       hit={hitButton(text.actionLabel, hit)}
       onClose={() => closeItems([{ kind: 'app', notice }])}
     />

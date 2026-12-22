@@ -25,7 +25,12 @@ import {
   type FleetNodeSnapshot,
   type FleetSummary,
 } from '@shared/fleet-updates'
-import { resolveSelfFleetReleaseNotesTarget, shouldShowUpdatesHeroActions } from '@shared/updates'
+import {
+  resolveSelfFleetReleaseNotesTarget,
+  shouldShowUpdatesHeroActions,
+  shownSkippedVersion,
+  skippableVersion,
+} from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { CommandLine } from '@renderer/components/command-line'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -48,6 +53,8 @@ import {
   BetaChannelPill,
   BetaVerificationWell,
 } from '@renderer/features/updates/beta-verification-well'
+import { manualUpdateText } from '@renderer/features/updates/manual-update'
+import { skipVersionOn, stopSkippingOn } from '@renderer/features/updates/skip-version'
 import { UpdateMark, UpdateNowDialog } from '@renderer/features/updates/update-parts'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
@@ -86,7 +93,7 @@ import {
   useIsLocalBetaBuild,
   useUpdatesStore,
 } from '@renderer/stores/updates'
-import { useAgentsStore } from '@renderer/stores/agents'
+import { agentChecksOff, useAgentsStore } from '@renderer/stores/agents'
 import { useMarketplaceStore } from '@renderer/stores/marketplace'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSettings } from '@renderer/stores/view'
@@ -196,6 +203,11 @@ function nodeSubtext(
     case 'unknown':
       return t('fleet.nodeUnknown')
     case 'skipped':
+      if (node.skipReason === 'version_skipped') {
+        return node.status?.skippedInstallsOnQuit
+          ? t('version.skippedInstalls')
+          : t('version.skippedNote')
+      }
       if (node.skipReason === 'container') return t('fleet.nodeContainer')
       if (node.skipReason === 'foreground') return t('fleet.nodeForeground')
       if (node.skipReason === 'old_daemon') return t('fleet.nodeOldDaemon')
@@ -205,7 +217,9 @@ function nodeSubtext(
       if (node.skipReason === 'offline') return t('fleet.nodeOffline')
       return t('fleet.nodeUpToDate')
     default:
-      return t('fleet.nodeUpToDate')
+      return shownSkippedVersion(node.status)
+        ? t('version.skippedVersion', { version: node.status?.skipped ?? '' })
+        : t('fleet.nodeUpToDate')
   }
 }
 
@@ -221,7 +235,7 @@ function harnessSubtext(item: FleetHarnessItem, t: TFunction<'updates'>): string
     case 'failed':
       return `${host} · ${item.failure?.error || t('fleet.failedCauseGeneric')}`
     case 'manual':
-      return `${host} · ${t('fleet.harnessManual')}`
+      return `${host} · ${manualUpdateText(t, item.name, item.manual)}`
     case 'updated':
       return `${host} · ${t('review.updatedNote')}`
     default:
@@ -256,13 +270,16 @@ export function UpdatesHero() {
       void checkAllFleetUpdates()
     } else {
       setCheckingLocal(true)
-      const tasks: Promise<unknown>[] = [
-        checkForUpdates().catch(() => {}),
-        useAgentsStore
-          .getState()
-          .checkUpdates()
-          .catch(() => {}),
-      ]
+      const tasks: Promise<unknown>[] = [checkForUpdates().catch(() => {})]
+      // Turned off, they are checked only from the Harnesses page.
+      if (!agentChecksOff(useAgentsStore.getState().byId)) {
+        tasks.push(
+          useAgentsStore
+            .getState()
+            .checkUpdates()
+            .catch(() => {}),
+        )
+      }
       if (!isWeb && useBrowserExtensionUpdatesStore.getState().status?.hasOfflineExtension) {
         tasks.push(checkBrowserExtensionUpdates().catch(() => {}))
       }
@@ -652,6 +669,7 @@ export function UpdatesOverview() {
     }
   }
 
+  const checksOff = useAgentsStore((s) => agentChecksOff(s.byId))
   const harnessGroupSection = !isWeb ? (
     <section className="k-group" aria-label={t('updates:fleet.harnessGroupTitle')}>
       <GroupLabel
@@ -687,10 +705,16 @@ export function UpdatesOverview() {
             <div className="ui-sg-row">
               <div className="ui-sg-label">
                 <b className="k-row-title">
-                  <span className="k-ok">
-                    <Icon icon={Tick02Icon} size={14} />
-                  </span>
-                  {t('updates:fleet.allHarnessesUpToDate')}
+                  {!checksOff && (
+                    <span className="k-ok">
+                      <Icon icon={Tick02Icon} size={14} />
+                    </span>
+                  )}
+                  {t(
+                    checksOff
+                      ? 'updates:fleet.harnessChecksOff'
+                      : 'updates:fleet.allHarnessesUpToDate',
+                  )}
                 </b>
               </div>
               <div className="ui-sg-control">
@@ -1138,6 +1162,49 @@ export function UpdatesOverview() {
                           }
                         >
                           {t('updates:whatsNew')}
+                        </SetButton>
+                      )}
+                      {(node.phase === 'available' || node.phase === 'ready') &&
+                        skippableVersion(node.status) && (
+                          <SetButton
+                            variant="ghost"
+                            size="sm"
+                            disabled={busy}
+                            onClick={() => void skipVersionOn([node.id])}
+                          >
+                            {t('updates:version.skip')}
+                          </SetButton>
+                        )}
+                      {(node.phase === 'skipped' ||
+                        node.phase === 'uptodate' ||
+                        node.phase === 'unknown') &&
+                        node.skipReason !== 'offline' &&
+                        shownSkippedVersion(node.status) && (
+                          <SetButton
+                            variant="ghost"
+                            size="sm"
+                            disabled={busy}
+                            onClick={() => void stopSkippingOn(node.id)}
+                          >
+                            {t('updates:version.stopSkipping')}
+                          </SetButton>
+                        )}
+                      {node.skipReason === 'version_skipped' && (
+                        <SetButton
+                          variant="secondary"
+                          size="sm"
+                          loading={busy}
+                          onClick={() =>
+                            node.status?.state.kind === 'ready' && node.id
+                              ? void restartFleetNodeNow(node.id)
+                              : void updateFleetNode(node.id)
+                          }
+                        >
+                          {node.status?.state.kind === 'ready'
+                            ? t('updates:app.restart')
+                            : node.channel === 'manual-link'
+                              ? t('updates:app.download')
+                              : t('updates:app.update')}
                         </SetButton>
                       )}
                       {node.phase === 'available' && (

@@ -1751,15 +1751,18 @@ function send(projectPath: string, request: GitOperationRequest): Promise<GitOpe
   }
 }
 
-/** Opens a pull request with gh; it shows in the popover and the top bar at once. */
+/**
+ * Opens a pull request with gh, or takes the one already open; it shows in the popover and the
+ * top bar at once.
+ */
 export async function createPullRequest(
   projectPath: string,
   draft: { title: string; body: string; base: string; draft: boolean },
-): Promise<PullRequest> {
-  const pr = await host('git.createPullRequest', { projectPath, ...draft })
+): Promise<{ pr: PullRequest; existing: boolean }> {
+  const { existing = false, ...pr } = await host('git.createPullRequest', { projectPath, ...draft })
   receiveCurrentPr(projectPath, pr)
   receivePullRequest(pr, pr.url, hostOfPath(projectPath))
-  return pr
+  return { pr, existing }
 }
 
 /** Reads the project's repository and pull request again, as opening the popover or pane does. */

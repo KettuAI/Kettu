@@ -2,7 +2,18 @@
 // 支持并排渲染并行分支、汇合圆点、多出口分支与琥珀退回轨道；
 // 融合左上新增/撤销重做悬浮工具条、右上来源轻角标与右下带缩放百分比的适配栏。
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+  type Ref,
+} from 'react'
 import {
   Background,
   BackgroundVariant,
@@ -41,8 +52,9 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { StepMode, StepOutput, TaskEnd, Workflow } from '@shared/workflow'
-import type { WorkflowAstStep } from '@shared/workflow-ast'
+import type { StepMoveBlock, WorkflowAstStep } from '@shared/workflow-ast'
 import { Button } from '@renderer/components/ui/button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { hostNoticeRoom } from '@renderer/features/shell/host-notice'
 import {
@@ -77,17 +89,24 @@ const MIN_FIT = 0.35
 const MARGIN = 24
 const TOP = 60
 
+/** The control of the selected step's node that gets the focus back after a change it made. */
+type NodeControl = 'up' | 'down' | 'node'
+
 type StepNodeData = {
   step: WorkflowAstStep
   index: number
   selected: boolean
   canMoveUp: boolean
   canMoveDown: boolean
+  moveUpBlock: StepMoveBlock | null
+  moveDownBlock: StepMoveBlock | null
   canDelete: boolean
   localHostLabel: string
   onSelect: (id: string) => void
   onMove: (id: string, dir: -1 | 1) => void
   onRemove: (id: string) => void
+  refocus: NodeControl | null
+  onRefocused: () => void
 }
 
 type EndNodeData = {
@@ -132,6 +151,9 @@ export interface EditorDagCanvasProps {
   workflow: Workflow | null
   steps: WorkflowAstStep[]
   selectedStepId: string
+  /** Why the selected step cannot move in a direction, or null when it can. */
+  moveUpBlock: StepMoveBlock | null
+  moveDownBlock: StepMoveBlock | null
   localHostLabel: string
   syntaxError: string | null
   canUndo: boolean
@@ -160,6 +182,8 @@ function CanvasInner({
   workflow,
   steps,
   selectedStepId,
+  moveUpBlock,
+  moveDownBlock,
   localHostLabel,
   syntaxError,
   canUndo,
@@ -180,6 +204,29 @@ function CanvasInner({
   const box = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ width: 0, height: 0 })
   const [zoomPct, setZoomPct] = useState(100)
+  // The steps come deferred: the focus waits for the ones the change made.
+  const [pending, setPending] = useState<{
+    control: NodeControl
+    before: WorkflowAstStep[]
+  } | null>(null)
+  const refocus = pending && pending.before !== steps ? pending.control : null
+
+  const handleMove = useCallback(
+    (stepId: string, dir: -1 | 1) => {
+      onMoveStep(stepId, dir)
+      setPending({ control: dir < 0 ? 'up' : 'down', before: steps })
+    },
+    [onMoveStep, steps],
+  )
+  // The step's node goes with its buttons, so the node selected in its place takes the focus.
+  const handleRemove = useCallback(
+    (stepId: string) => {
+      onRemoveStep(stepId)
+      setPending({ control: 'node', before: steps })
+    },
+    [onRemoveStep, steps],
+  )
+  const handleRefocused = useCallback(() => setPending(null), [])
 
   const drawn = useMemo(() => {
     if (!workflow || workflow.steps.length === 0) return null
@@ -215,11 +262,15 @@ function CanvasInner({
           selected: selectedStepId === n.id,
           canMoveUp: entry.index > 0,
           canMoveDown: entry.index < steps.length - 1,
+          moveUpBlock: selectedStepId === n.id ? moveUpBlock : null,
+          moveDownBlock: selectedStepId === n.id ? moveDownBlock : null,
           canDelete,
           localHostLabel,
           onSelect: onSelectStep,
-          onMove: onMoveStep,
-          onRemove: onRemoveStep,
+          onMove: handleMove,
+          onRemove: handleRemove,
+          refocus: selectedStepId === n.id ? refocus : null,
+          onRefocused: handleRefocused,
         } satisfies StepNodeData,
       })
     }
@@ -237,11 +288,15 @@ function CanvasInner({
     stepMap,
     steps.length,
     selectedStepId,
+    moveUpBlock,
+    moveDownBlock,
     canDelete,
     localHostLabel,
     onSelectStep,
-    onMoveStep,
-    onRemoveStep,
+    handleMove,
+    handleRemove,
+    refocus,
+    handleRefocused,
   ])
 
   const edges = useMemo<Edge[]>(() => {
@@ -488,6 +543,65 @@ function CanvasInner({
   )
 }
 
+function MoveButton({
+  ref,
+  icon,
+  label,
+  disabled,
+  block,
+  onMove,
+}: {
+  ref: Ref<HTMLButtonElement>
+  icon: typeof ArrowUp01Icon
+  label: string
+  disabled: boolean
+  block: StepMoveBlock | null
+  onMove: () => void
+}) {
+  const { t } = useTranslation('tasks')
+  const reasonId = useId()
+  const blocked = block !== null && !disabled
+  const reason = !blocked
+    ? null
+    : block.reason === 'parallel'
+      ? t('editor.moveBlockedParallel', { name: block.stepName })
+      : t('editor.moveBlockedLinks')
+  // Blocked is not `disabled`: the button keeps its focus and hover, or the reason could not be
+  // reached. It is one element either way, since a move can block the very button that has focus.
+  return (
+    <>
+      <Tooltip disabled={!blocked}>
+        <TooltipTrigger
+          render={
+            <button
+              ref={ref}
+              type="button"
+              disabled={disabled}
+              aria-disabled={blocked || undefined}
+              aria-label={label}
+              aria-describedby={blocked ? reasonId : undefined}
+              title={blocked ? undefined : label}
+              onClick={blocked ? undefined : onMove}
+              className={cn(
+                'grid size-5 place-items-center rounded hover:bg-hover disabled:opacity-35 aria-disabled:opacity-35',
+                blocked && 'cursor-default hover:bg-transparent',
+              )}
+            />
+          }
+        >
+          <Glyph icon={icon} size={11} />
+        </TooltipTrigger>
+        <TooltipContent>{reason}</TooltipContent>
+      </Tooltip>
+      {blocked && (
+        <span id={reasonId} className="sr-only">
+          {reason}
+        </span>
+      )}
+    </>
+  )
+}
+
 const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
   const {
     step,
@@ -495,18 +609,39 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
     selected,
     canMoveUp,
     canMoveDown,
+    moveUpBlock,
+    moveDownBlock,
     canDelete,
     localHostLabel,
     onSelect,
     onMove,
     onRemove,
+    refocus,
+    onRefocused,
   } = data as StepNodeData
   const { t } = useTranslation('tasks')
+  const node = useRef<HTMLDivElement>(null)
+  const up = useRef<HTMLButtonElement>(null)
+  const down = useRef<HTMLButtonElement>(null)
   const toolCount = step.tools.mcp.length + step.tools.skills.length
   const parallelCount = step.outcomes.reduce((max, o) => Math.max(max, o.to.length), 0)
 
+  // Reordering the nodes takes the focus off the pressed button, and so does disabling it at an end.
+  useLayoutEffect(() => {
+    if (!refocus) return
+    const held = document.activeElement
+    // Only a focus that was lost or is still in the canvas: it may have moved on meanwhile.
+    if (!held || held === document.body || held.closest('.react-flow')) {
+      const button = refocus === 'up' ? up.current : refocus === 'down' ? down.current : null
+      const target = button && !button.disabled ? button : node.current
+      target?.focus({ preventScroll: true })
+    }
+    onRefocused()
+  }, [refocus, onRefocused])
+
   return (
     <div
+      ref={node}
       role="button"
       tabIndex={0}
       onClick={(e) => {
@@ -514,6 +649,8 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
         onSelect(step.id)
       }}
       onKeyDown={(e) => {
+        // The buttons inside take their own keys.
+        if (e.target !== e.currentTarget) return
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault()
           onSelect(step.id)
@@ -572,24 +709,22 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
             className="nodrag nopan inline-flex shrink-0 items-center gap-0.5"
             onClick={(e) => e.stopPropagation()}
           >
-            <button
-              type="button"
+            <MoveButton
+              ref={up}
+              icon={ArrowUp01Icon}
+              label={t('editor.moveUp')}
               disabled={!canMoveUp}
-              title={t('editor.moveUp')}
-              onClick={() => onMove(step.id, -1)}
-              className="grid size-5 place-items-center rounded hover:bg-hover disabled:opacity-35"
-            >
-              <Glyph icon={ArrowUp01Icon} size={11} />
-            </button>
-            <button
-              type="button"
+              block={moveUpBlock}
+              onMove={() => onMove(step.id, -1)}
+            />
+            <MoveButton
+              ref={down}
+              icon={ArrowDown01Icon}
+              label={t('editor.moveDown')}
               disabled={!canMoveDown}
-              title={t('editor.moveDown')}
-              onClick={() => onMove(step.id, 1)}
-              className="grid size-5 place-items-center rounded hover:bg-hover disabled:opacity-35"
-            >
-              <Glyph icon={ArrowDown01Icon} size={11} />
-            </button>
+              block={moveDownBlock}
+              onMove={() => onMove(step.id, 1)}
+            />
             <button
               type="button"
               disabled={!canDelete}

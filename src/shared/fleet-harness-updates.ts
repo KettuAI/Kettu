@@ -1,7 +1,7 @@
 // Pure multi-host harness update aggregation, deduplication, cross-host version drift detection,
 // and per-host serialized / cross-host parallel idle-aware queue orchestration.
 
-import type { AgentStatus, AgentTask } from './agent-host'
+import type { AgentCliManual, AgentStatus, AgentTask } from './agent-host'
 import { listsUpdate, updateOffer, type AgentUpdateOffer } from './agent-update-offer'
 import { browserExtensionDismissId } from './browser-extension-updates'
 import type { Platform } from './platform'
@@ -108,6 +108,8 @@ export interface FleetHarnessItem {
   command: string | null
   requiresConfirm: boolean
   phase: FleetHarnessPhase
+  /** Why a `manual` one has no update command; absent for the others and from older hosts. */
+  manual?: AgentCliManual
   running: number
   agents: number
   skipped: boolean
@@ -681,6 +683,7 @@ export function deriveFleetHarnessSummary(input: FleetHarnessSummaryInput): Flee
         command,
         requiresConfirm: command !== null,
         phase,
+        ...(phase === 'manual' && status.cli?.manual ? { manual: status.cli.manual } : {}),
         running,
         agents,
         skipped: phase === 'skipped',

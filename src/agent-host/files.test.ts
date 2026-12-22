@@ -25,6 +25,7 @@ import {
   isDirectoryReadError,
 } from '@shared/files'
 import {
+  answerFileList,
   atomicWriteTempPathFor,
   copyName,
   createMacosExtendedAttributesOps,
@@ -119,6 +120,24 @@ describe('copyName', () => {
     // Returns null when the extension + suffix leaves no room for even one stem character.
     expect(copyName(`a.${'x'.repeat(253)}`, 1, false, 'win32')).toBeNull()
     expect(copyName(`a.${'x'.repeat(253)}`, 1, false, 'linux')).toBeNull()
+  })
+})
+
+describe('answerFileList', () => {
+  it('leaves the list out only for a caller that holds that very list', () => {
+    const list = { paths: ['a.ts', 'b.ts'], folders: ['empty'], truncated: false }
+    const first = answerFileList(list, undefined)
+    expect(first).toEqual({ ...list, digest: expect.any(String) })
+    expect(answerFileList({ ...list }, first.digest)).toEqual({
+      paths: [],
+      folders: [],
+      truncated: false,
+      digest: first.digest,
+      unchanged: true,
+    })
+    const changed = answerFileList({ ...list, folders: [] }, first.digest)
+    expect(changed).toEqual({ ...list, folders: [], digest: expect.any(String) })
+    expect(changed.digest).not.toBe(first.digest)
   })
 })
 

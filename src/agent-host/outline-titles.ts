@@ -282,10 +282,14 @@ export async function askSmallModelWithModel(
         ? (option?.choices?.find((choice) => choice.value === effectiveValue)?.name ??
           effectiveValue)
         : null
-    const messages = activityAware
-      ? await connection.collect(setup.sessionId, request.prompt, { onActivity })
-      : await connection.collect(setup.sessionId, request.prompt)
-    return { messages, model: resolvedModel }
+    const options = activityAware ? { onActivity } : undefined
+    if (!connection.collectWithUsage) {
+      const messages = await connection.collect(setup.sessionId, request.prompt, options)
+      return { messages, model: resolvedModel }
+    }
+    const turn = await connection.collectWithUsage(setup.sessionId, request.prompt, options)
+    runtime.used?.({ ...turn, model: turn.model ?? effectiveValue }, setup.sessionId)
+    return { messages: turn.texts, model: resolvedModel }
   }
   const guard = new Promise<never>((_, reject) => {
     failGuard = reject

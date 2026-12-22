@@ -122,6 +122,7 @@ describe('AppIconController deferred Windows shortcut sync with cached pinnedApp
         version: 1,
         lastRunVersion: '0.1.60',
         dismissedUpdate: null,
+        skippedUpdate: null,
       }),
       'utf8',
     )

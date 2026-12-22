@@ -196,7 +196,7 @@ export interface PublishManifest {
   tags?: string[]
   /** The language `name` and `description` are written in, a BCP 47 tag. */
   language?: string
-  locales?: Record<string, { name?: string; description?: string }>
+  locales?: Record<string, { name?: string; description?: string; readme?: string }>
   examples?: Record<string, string[]>
   homepage?: string
   license?: string

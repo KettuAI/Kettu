@@ -21,6 +21,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { css as modelsCss } from '@renderer/components/affect/settings-models'
 import { css as prefsCss } from '@renderer/components/affect/settings-preferences'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
+import { useHasEnglish } from '@renderer/lib/i18n'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
 import { formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
@@ -188,6 +189,7 @@ function SettingsLayout({
   const [query, setQuery] = useState('')
   const needle = query.trim()
   const searching = needle.length > 0
+  const hasEnglish = useHasEnglish()
   // Outside search, the sections' rows are not filtered at all.
   const { hits, hitCount } = useMemo(() => {
     if (!searching) return { hits: [] as SectionDef[], hitCount: 0 }
@@ -199,7 +201,8 @@ function SettingsLayout({
       return { ...s, rows: matched }
     })
     return { hits: filtered, hitCount: count }
-  }, [searching, needle, sections])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the rows' words gain their English names
+  }, [searching, needle, sections, hasEnglish])
   const shown = useViewStore((s) => s.settings.section)
   const active = shown ?? 'general'
   const phone = usePhoneWindow()

@@ -496,7 +496,8 @@ describe('WorkflowLibrary new versions wait for approval beside the approved one
     const file = parsed as Exclude<typeof parsed, string>
     expect(file.entries.a?.pending).toBeUndefined()
     expect(file.entries.b?.pending).toBeUndefined()
-    expect(file.entries.c?.pending).toBeUndefined()
+    // One never approved keeps it: the version waits beside the user's edits.
+    expect(file.entries.c?.pending).toEqual({ hash: 'b'.repeat(64), origin: null, at: 2 })
   })
 })
 

@@ -528,6 +528,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
           setExpandedId((cur) => (cur === AGENT_OFFICIAL_ROW_ID ? null : AGENT_OFFICIAL_ROW_ID))
         }
         onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault()
             setExpandedId((cur) => (cur === AGENT_OFFICIAL_ROW_ID ? null : AGENT_OFFICIAL_ROW_ID))
@@ -737,6 +738,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
                         setExpandedId((cur) => (cur === provider.id ? null : provider.id))
                       }
                       onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault()
                           setExpandedId((cur) => (cur === provider.id ? null : provider.id))

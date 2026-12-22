@@ -1,6 +1,7 @@
 // Plan quota view, summary tile, toolbar, and bar account cards for the Usage page.
 
 import {
+  Fragment,
   useCallback,
   useId,
   useMemo,
@@ -32,6 +33,7 @@ import { associatedProfilesSummary } from '@shared/plan-accounts'
 import {
   classifyQuotaReadError,
   projectedAtResetDisplay,
+  windowLength,
   type QuotaReadErrorKind,
   type QuotaSortMode,
   type QuotaWindowGroup,
@@ -58,7 +60,7 @@ import {
   shortAgo,
 } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
-import { shownPercent, type LimitView } from '@renderer/lib/plan-limit'
+import { shownPercent, type LimitLevel, type LimitView } from '@renderer/lib/plan-limit'
 import { agentsOn, isRunnableHarness, useAgentsStore } from '@renderer/stores/agents'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import {
@@ -75,7 +77,7 @@ import {
 } from '@renderer/features/settings/host-sections'
 import { openMarketplace, openProviderSettings, openSettings } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
-import { ringStroke, type UsageCard } from './plan-cards'
+import type { UsageCard } from './plan-cards'
 import { SpendResetDialog } from './spend-reset'
 import type {
   ExternalQuotaSectionModel,
@@ -87,7 +89,11 @@ import type {
 /** A reading older than this displays its age in the card header. */
 const STALE = 60 * 60_000
 const HOUR = 60 * 60_000
+const DAY = 24 * HOUR
+/** With more accounts than this, the last place in the tile says how many are left out. */
 const MAX_TILE_RINGS = 5
+/** The lines the tile has under an account's name. */
+const TILE_LINES = 4
 
 const pointerDefaults = PointerSensor.defaults.activationConstraints
 const CARD_DRAG_SENSORS = [
@@ -129,11 +135,6 @@ function resetWithWeekday(at: number, locale: string): string {
     hour: 'numeric',
     minute: '2-digit',
   }).format(at)
-}
-
-function miniRingStroke(count: number): { stroke: number; gap: number } {
-  if (count > 4) return ringStroke(count, 34)
-  return count > 2 ? { stroke: 2.6, gap: 1.3 } : { stroke: 3.2, gap: 2 }
 }
 
 function formatUnit(unit: string, t: TFunction<'usage'>): string {
@@ -213,6 +214,12 @@ export function QuotaSummaryTile({
   const { t } = useTranslation('usage')
   const view = useLimitView()
   const { summary, summaryCards: cards, now } = quota
+  const [readKey, setReadKey] = useState<string | null>(null)
+  const extra = cards.length > MAX_TILE_RINGS ? cards.length - MAX_TILE_RINGS + 1 : 0
+  const shown = extra > 0 ? cards.slice(0, -extra) : cards
+  // One account has its windows beside its ring already.
+  const alone = shown.length === 1 ? shown[0]! : null
+  const read = alone ? undefined : shown.find((item) => item.key === readKey)
 
   let num: ReactNode
   let foot: ReactNode
@@ -225,15 +232,21 @@ export function QuotaSummaryTile({
       </span>
     )
     foot = t('quota.tile.noneFoot')
-    viz = <span aria-hidden className="k-u-tile__ghost" />
+    viz = (
+      <span aria-hidden className="k-u-ring">
+        <span className="k-u-ring__dial" data-empty="" />
+      </span>
+    )
   } else if (summary.kind === 'loading') {
     num = <span aria-hidden className="k-u-tile__sknum" />
     foot = <span aria-hidden className="k-u-tile__skfoot" />
     const slots = Math.min(Math.max(summary.count, 4), MAX_TILE_RINGS)
     viz = (
-      <span aria-hidden className="k-u-clus">
+      <span aria-hidden className="k-u-rings">
         {Array.from({ length: slots }, (_, i) => (
-          <span key={i} className="k-u-tile__skmini" />
+          <span key={i} className="k-u-ring">
+            <span className="k-u-ring__dial" data-skeleton="" />
+          </span>
         ))}
       </span>
     )
@@ -329,14 +342,30 @@ export function QuotaSummaryTile({
         )
     }
 
-    const shown = cards.slice(0, MAX_TILE_RINGS)
-    const extra = cards.length - shown.length
     viz = (
-      <span className="k-u-clus">
+      <span
+        aria-hidden
+        className="k-u-rings"
+        data-reading={read ? '' : undefined}
+        onPointerLeave={() => setReadKey(null)}
+      >
         {shown.map((item) => (
-          <MiniAccountRing key={item.key} model={item} view={view} now={now} />
+          <AccountRing
+            key={item.key}
+            model={item}
+            view={view}
+            on={item === read}
+            onRead={() => setReadKey(item.key)}
+          />
         ))}
-        {extra > 0 && <span className="k-u-clus__more">+{extra}</span>}
+        {extra > 0 && (
+          <span className="k-u-ring" onPointerEnter={() => setReadKey(null)}>
+            <span className="k-u-ring__dial" data-more="">
+              +{extra}
+            </span>
+            <b>{t('quota.tile.more')}</b>
+          </span>
+        )}
       </span>
     )
   }
@@ -350,30 +379,131 @@ export function QuotaSummaryTile({
       aria-selected={selected}
       aria-controls={panelId}
       tabIndex={selected ? 0 : -1}
-      className="k-u-tile"
+      className="k-u-tile k-u-tile--quota"
+      data-alone={alone ? '' : undefined}
       onClick={onSelect}
       onKeyDown={onKeyDown}
     >
-      <span className="k-u-tile__txt">
-        <span className="k-u-tile__head">
-          <Icon icon={DashboardSpeed02Icon} size={15} />
-          <b>{t('quota.title')}</b>
+      {read ? (
+        <span className="k-u-tile__txt">
+          <span className="k-u-tile__head k-u-who">
+            <AccountMark card={read.card} size={15} />
+            <b>{read.name}</b>
+            {read.tier && <span>{read.tier}</span>}
+          </span>
+          <AccountWindows model={read} view={view} now={now} />
         </span>
-        <span className="k-u-tile__num k-num">{num}</span>
-        <span className="k-u-tile__foot">{foot}</span>
-      </span>
-      <span className="k-u-tile__viz">{viz}</span>
-      {!selected && (
-        <span aria-hidden className="k-u-tile__go">
-          <Icon icon={ArrowRight01Icon} size={14} />
+      ) : (
+        <span className="k-u-tile__txt">
+          <span className="k-u-tile__head">
+            <Icon icon={DashboardSpeed02Icon} size={15} />
+            <b>{t('quota.title')}</b>
+            {!selected && (
+              <span className="k-u-tile__go">
+                <Icon icon={ArrowRight01Icon} size={14} />
+              </span>
+            )}
+          </span>
+          <span className="k-u-tile__num k-num">{num}</span>
+          <span className="k-u-tile__foot">{foot}</span>
         </span>
       )}
+      {alone && summary.kind !== 'loading' && (
+        <span className="k-u-tile__alone">
+          <span className="k-u-who">
+            <b>{alone.name}</b>
+            {alone.tier && <span>{alone.tier}</span>}
+          </span>
+          <AccountWindows model={alone} view={view} now={now} />
+        </span>
+      )}
+      <span className="k-u-tile__viz">{viz}</span>
     </button>
   )
 }
 
-/** One 34px concentric mini ring inside the Quota summary tile, with hover details for its account. */
-function MiniAccountRing({
+function AccountMark({ card, size }: { card: UsageCard; size: number }) {
+  return card.externalSource ? (
+    <ProviderMark id={card.externalBrand ?? undefined} name={card.name} size={size} />
+  ) : (
+    <AgentMark agent={card.agentId} hostId={card.hostId} size={size} />
+  )
+}
+
+const LEVEL_RANK: Record<LimitLevel, number> = { ok: 0, warn: 1, bad: 2 }
+
+/**
+ * An account's circles in the tile, innermost first: its longest windows are the outer one and the
+ * shorter ones the inner, each at the fullest of its windows and in the color of the worst. Extra
+ * usage counts only without a window of the plan's own.
+ */
+function accountCircles(
+  windows: readonly QuotaWindowItem[],
+): { id: string; percent: number; level: LimitLevel }[] {
+  const own = windows.filter((item) => !item.analysis.isOverage)
+  const timed = (own.length > 0 ? own : windows).map((item) => ({
+    item,
+    length: windowLength(item.ring.limit),
+  }))
+  const longest = Math.max(0, ...timed.map((w) => w.length ?? 0))
+  const isLong = (w: { length: number | null }) => w.length === null || w.length === longest
+  return [
+    { id: 'short', group: timed.filter((w) => !isLong(w)) },
+    { id: 'long', group: timed.filter(isLong) },
+  ]
+    .filter(({ group }) => group.length > 0)
+    .map(({ id, group }) => ({
+      id,
+      percent: Math.max(...group.map((w) => w.item.percent)),
+      level: group
+        .map((w) => w.item.analysis.ringLevel)
+        .reduce((worst, level) => (LEVEL_RANK[level] > LEVEL_RANK[worst] ? level : worst)),
+    }))
+}
+
+/** An account in the Quota summary tile: its circles around its agent's icon, its fullest window. */
+function AccountRing({
+  model,
+  view,
+  on,
+  onRead,
+}: {
+  model: QuotaCardModel
+  view: LimitView
+  on: boolean
+  onRead: () => void
+}) {
+  const { card, windows } = model
+  const circles = useMemo(() => accountCircles(windows), [windows])
+  return (
+    <span className="k-u-ring" data-on={on || undefined} onPointerEnter={onRead}>
+      <span
+        className="k-u-ring__dial"
+        data-skeleton={circles.length === 0 && card.state === 'reading' ? '' : undefined}
+        data-empty={circles.length === 0 && card.state !== 'reading' ? '' : undefined}
+      >
+        {circles.length > 0 && (
+          <PlanRings
+            rings={circles.map((c) => ({ ...c, percent: shownPercent(c.percent, view) }))}
+            size={44}
+            stroke={3.2}
+            gap={1.8}
+            track="neutral"
+          />
+        )}
+        <AccountMark card={card} size={16} />
+      </span>
+      <b className="k-num">
+        {circles.length > 0
+          ? `${shownPercent(Math.max(...circles.map((c) => c.percent)), view)}%`
+          : '—'}
+      </b>
+    </span>
+  )
+}
+
+/** An account's windows in the tile, a line each: how much is used and what comes next. */
+function AccountWindows({
   model,
   view,
   now,
@@ -383,109 +513,79 @@ function MiniAccountRing({
   now: number
 }) {
   const { t } = useTranslation('usage')
-  const { card, windows, groups } = model
-  const failure = useMemo(
-    () => (card.state === 'failed' ? formatCardFailure(card, t) : null),
-    [card, t],
-  )
-  const [hovered, setHovered] = useState(false)
-  const ringEntries = useMemo(
-    () =>
-      [...windows].reverse().map((w) => ({
-        id: w.ring.limit.window,
-        percent: shownPercent(w.percent, view),
-        level: w.analysis.ringLevel,
-        passed: view === 'used' && !w.analysis.idle ? w.analysis.passed : null,
-      })),
-    [windows, view],
-  )
-
+  const { card, groups } = model
+  const failure = card.state === 'failed' ? formatCardFailure(card, t) : null
+  const items = groups.flatMap((group) => group.items.map((item) => ({ item, group })))
+  if (items.length === 0) {
+    return (
+      <span className="k-u-wins__note" data-tone={failure ? 'bad' : undefined}>
+        {failure
+          ? failure.summary
+          : t(card.state === 'reading' ? 'limits.readingShort' : 'limits.notYet')}
+      </span>
+    )
+  }
+  const lines = failure ? TILE_LINES - 1 : TILE_LINES
+  const listed =
+    items.length > lines
+      ? [...items].sort((a, b) => b.item.percent - a.item.percent).slice(0, lines - 1)
+      : items
   return (
-    <HoverCard open={hovered} onOpenChange={setHovered}>
-      <HoverCardTrigger
-        delay={80}
-        closeDelay={60}
-        render={<span className="k-u-clus__i" data-hover={hovered || undefined} />}
-      >
-        {ringEntries.length > 0 ? (
-          <PlanRings rings={ringEntries} size={34} {...miniRingStroke(ringEntries.length)} />
-        ) : (
-          <span
-            aria-hidden
-            className={card.state === 'reading' ? 'k-u-tile__skmini' : 'k-u-tile__ghost'}
-          />
-        )}
-      </HoverCardTrigger>
-      <HoverCardContent
-        side="bottom"
-        align="end"
-        sideOffset={8}
-        className="pointer-events-none w-auto min-w-[268px] max-w-[340px] p-2.5"
-      >
-        <div className="k-u-qtip">
-          <div className="k-u-qtip__title">
-            {card.externalSource ? (
-              <ProviderMark id={card.externalBrand ?? undefined} name={card.name} size={13} />
-            ) : (
-              <AgentMark agent={card.agentId} hostId={card.hostId} size={13} />
-            )}
-            <span className="truncate">{card.name}</span>
-            {card.tier && <span className="k-u-qtip__tier">· {card.tier}</span>}
-          </div>
-          {windows.length === 0 ? (
-            <div
-              className="k-u-qtip__empty"
-              data-tone={card.state === 'failed' ? 'bad' : undefined}
-              title={failure?.title ?? undefined}
-            >
-              {card.state === 'reading'
-                ? t('limits.readingShort')
-                : card.state === 'failed'
-                  ? (failure?.summary ?? t('limits.failedNote'))
-                  : t('limits.notYet')}
-            </div>
-          ) : (
-            <>
-              <div className="k-u-qtip__rows" data-grouped={model.showGroupHeadings || undefined}>
-                {groups.map((group) =>
-                  group.items.map((item, idx) => {
-                    const groupText =
-                      model.showGroupHeadings && idx === 0 ? groupHeadingText(group, t) : ''
-                    const winName = item.analysis.isOverage
-                      ? t('quota.thisMonth')
-                      : limitLength(item.ring.limit)
-                    const status = formatRowStatus(item, now, t)
-                    const pctTone =
-                      item.analysis.tone === 'bad' || item.analysis.tone === 'warn'
-                        ? item.analysis.tone
-                        : undefined
-                    return (
-                      <div key={item.ring.limit.window} className="k-u-qtip__mrow">
-                        {model.showGroupHeadings && (
-                          <span className="k-u-qtip__mg">{groupText}</span>
-                        )}
-                        <b className="k-u-qtip__mp k-num" data-tone={pctTone}>
-                          {shownPercent(item.percent, view)}%
-                        </b>
-                        <span className="k-u-qtip__ms">
-                          {status.text ? `${winName} · ${status.text}` : winName}
-                        </span>
-                      </div>
-                    )
-                  }),
-                )}
-              </div>
-              {failure && (
-                <div className="k-u-qtip__err" title={failure.title ?? undefined}>
-                  {failure.summary}
-                </div>
+    <span className="k-u-wins">
+      {listed.map(({ item, group }) => {
+        const length = limitLength(item.ring.limit)
+        const status = tileStatus(item, now, t)
+        return (
+          <Fragment key={item.ring.limit.window}>
+            <span className="k-u-wins__name">
+              {group.kind === 'overage' ? (
+                <i>{t('limits.extraUsage')}</i>
+              ) : (
+                <>
+                  {group.name && <i>{group.name}</i>} {length}
+                </>
               )}
-            </>
-          )}
-        </div>
-      </HoverCardContent>
-    </HoverCard>
+            </span>
+            <b className="k-num">{shownPercent(item.percent, view)}%</b>
+            <em data-tone={status.tone || undefined}>{status.text}</em>
+          </Fragment>
+        )
+      })}
+      {listed.length < items.length && (
+        <span className="k-u-wins__line">
+          {t('quota.tile.moreWindows', { count: items.length - listed.length })}
+        </span>
+      )}
+      {failure && (
+        <span className="k-u-wins__line" data-tone="bad">
+          {failure.summary}
+        </span>
+      )}
+    </span>
   )
+}
+
+/** `formatRowStatus` for the tile, which has room for a time in one unit: "5h", "3d". */
+function tileStatus(
+  item: QuotaWindowItem,
+  now: number,
+  t: TFunction<'usage'>,
+): ReturnType<typeof formatRowStatus> {
+  const { status } = item.analysis
+  const ahead = (at: number): number => {
+    const unit = at - now >= DAY ? DAY : at - now >= HOUR ? HOUR : 60_000
+    return Math.max(1, Math.round((at - now) / unit)) * unit
+  }
+  if (status.kind === 'paceOut') {
+    const time = countdown(ahead(status.outAt))
+    if (time) return { text: t('quota.tile.outIn', { time }), tone: status.tone }
+  } else if (status.kind === 'reset') {
+    return { text: planReset(now + ahead(status.resetsAt), now) ?? '', tone: '' }
+  } else if (status.kind === 'recover' && status.resetsAt !== null) {
+    const time = countdown(ahead(status.resetsAt))
+    if (time) return { text: t('limits.recoverIn', { time }), tone: 'bad' }
+  }
+  return formatRowStatus(item, now, t)
 }
 
 /** Sticky toolbar for the Quota view: Used/Left switch, sort picker, and what the bars' tick means. */
@@ -1370,11 +1470,7 @@ function QuotaBarRow({
       >
         <div className="k-u-qtip">
           <div className="k-u-qtip__title">
-            {card.externalSource ? (
-              <ProviderMark id={card.externalBrand ?? undefined} name={card.name} size={13} />
-            ) : (
-              <AgentMark agent={card.agentId} hostId={card.hostId} size={13} />
-            )}
+            <AccountMark card={card} size={13} />
             <span>{tipTitle}</span>
           </div>
           <div className="k-u-qtip__r">

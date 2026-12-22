@@ -169,7 +169,8 @@
     "bodyHost": "这些是你自行安装的 CLI，Kettu 会在 {{host}} 上后台运行对应更新命令，不会重启 Kettu，也不会中断会话。",
     "body": "这些是你自己装的，Kettu 用各自安装方式对应的命令来更新，在后台依次运行。",
     "bodyFleet": "这些是你自行安装的 CLI，Kettu 会在各自所在的电脑上后台运行对应更新命令，不会重启 Kettu。",
-    "run": "运行"
+    "run": "运行",
+    "copyInUse": "更新的是 Kettu 正在用的这一份：{{path}}"
   },
   "releaseNotes": {
     "title": "Kettu {{version}}",
@@ -339,7 +340,6 @@
     "taskLinkOnlySelfSub": "需要下载安装包手动更新这台电脑。",
     "viewSteps": "查看说明",
     "taskManualHarnessTitle": "在 {{host}} 上手动更新 {{name}}",
-    "taskManualHarnessSub": "这是你自己安装的 CLI，没有可自动运行的更新命令。",
     "openSettings": "打开设置",
     "dialogUnsavedBody_other": "{{host}} 有 {{count}} 个未保存文件。请先在那台电脑保存后再重启，或选择跳过或不保存并重启。",
     "dialogBackgroundBody_other": "重启会终止下面 {{count}} 个后台进程。",
@@ -380,7 +380,6 @@
     "nodeContainer": "容器运行不支持远程更新，需更新镜像并重建容器",
     "nodeLinkOnly": "需要手动下载安装包更新",
     "nodeOffline": "离线",
-    "harnessManual": "自行安装，无自动更新命令",
     "remoteCardTitle": "{{host}} 上的 Kettu",
     "remoteCardTitleGeneric": "Kettu 更新",
     "remoteVersionLine": "当前版本 {{version}}",
@@ -421,7 +420,8 @@
     "cardSingleLinkOnlyTitle": "{{host}} 需手动安装更新",
     "cardSingleCommandsTitle": "{{host}} 需确认更新命令",
     "cardSingleActionResolve": "去处理",
-    "dialogConfirmTitle": "重启 {{host}} 上的 Kettu？"
+    "dialogConfirmTitle": "重启 {{host}} 上的 Kettu？",
+    "harnessChecksOff": "已关闭智能体更新检查"
   },
   "browserExtension": {
     "name": "浏览器扩展",
@@ -549,5 +549,26 @@
     "wellInactiveDesc": "发布新测试版并升级运行后，可在此确认稳定性或反馈问题。",
     "refreshStatus": "刷新",
     "votingClosed": "该测试版已结束测试，投票已关闭。"
+  },
+  "manual": {
+    "manager": "{{name}} 是用 {{manager}} 装的，Kettu 不能替你更新。请用 {{manager}} 更新。",
+    "notGlobal": "这份 {{name}} 不在 {{manager}} 的全局目录里，可能属于某个项目。请在安装它的地方更新。",
+    "app": "这份 {{name}} 随一个桌面应用提供，由那个应用更新。",
+    "launcher": "{{name}} 通过你自己的启动脚本运行，Kettu 无法判断该更新什么。",
+    "unsupported": "{{name}} 的这种安装方式没有 Kettu 能运行的更新命令。请按你安装它的方式更新。",
+    "unknown": "Kettu 认不出 {{name}} 是怎么装的，所以不会猜一条命令。请按你安装它的方式更新。",
+    "copyInUse": "Kettu 正在用的是这一份：{{path}}"
+  },
+  "version": {
+    "skip": "跳过这个版本",
+    "skipOn": "在 {{hosts}} 上跳过",
+    "stopSkipping": "取消跳过",
+    "skipped": "已跳过",
+    "skippedNote": "已跳过，有更新的版本时再提醒",
+    "skippedVersion": "已跳过 {{version}}",
+    "skippedInstalls": "已跳过，但系统已准备好这个更新，退出 Kettu 时仍会安装",
+    "skippedToast": "已跳过 Kettu {{version}}",
+    "skippedToastDesc": "有更新的版本时再提醒。仍可在「设置 › 更新」里更新到它。",
+    "skipFailed": "无法更改跳过的版本"
   }
 }

@@ -1,0 +1,630 @@
+// Webhook calls with a `sessionKey` in their body: one persistent outside session per key, the line
+// of calls behind a running one, when a new session takes the key over, and what never crosses
+// between keys, webhooks and the owner's own permissions.
+
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AgentStatus } from '@shared/agent-host'
+import { BOT_QUEUE_MAX, BOT_WEBHOOK_SESSIONS_MAX, type BotWebhookInput } from '@shared/bots'
+import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import type { FromSession } from '@shared/thread'
+import { BotManager, type BotSessionBridge } from './manager'
+import { signWebhookBody, webhookSessionOf, type WebhookCall } from './webhooks'
+
+const MINUTE = 60_000
+
+function hostSettings(): HostSettings {
+  return {
+    locale: 'en',
+    initialSetupDone: true,
+    agents: {},
+    addedAgents: [],
+    disabledAgents: [],
+    proxy: { mode: 'environment' },
+    git: { ...DEFAULT_SETTINGS.git },
+    mcp: { kettu: { off: [] } },
+    marketplace: { mcp: [], skills: [] },
+    startModes: {},
+    idleSessions: DEFAULT_SETTINGS.idleSessions,
+    workflow: DEFAULT_SETTINGS.workflow,
+    startedSessions: DEFAULT_SETTINGS.startedSessions,
+    bots: { maxConcurrent: 6, allowAgentHandoff: true },
+    usage: { fromComputer: false },
+    sessionTitles: true,
+    promptSuggestions: true,
+    continueAfterLimit: true,
+    agentPasswords: false,
+    lightModel: { mode: 'small' },
+    defaultAgent: 'claude-code',
+    computerUse: DEFAULT_SETTINGS.computerUse,
+    downloadService: false,
+  }
+}
+
+function claudeCode(): AgentStatus {
+  return {
+    id: 'claude-code',
+    name: 'Claude Code',
+    harnessId: 'claude-code',
+    harnessName: 'Claude Code',
+    isDefault: true,
+    hidden: false,
+    disabled: false,
+    apiKey: null,
+    state: 'ready',
+    version: '1.0.0',
+    package: null,
+    signIn: 'signed-in',
+    authMethods: [],
+    canLogout: false,
+    account: null,
+    limits: [],
+    detail: null,
+    installUrl: null,
+    progress: [],
+    launchCommand: 'claude',
+    binaryOverride: null,
+    binaryCommand: null,
+    update: null,
+    updateCheckedAt: null,
+    updateSkipped: false,
+    task: null,
+    installMethods: [],
+    cli: null,
+    configDir: null,
+    kettuServer: { runs: true, active: true },
+    capabilities: {
+      loadSession: true,
+      listSessions: true,
+      resumeSession: true,
+      closeSession: true,
+      deleteSession: true,
+      forkSession: false,
+      forkAtMessage: false,
+      steering: true,
+      reports: false,
+      context: false,
+      liveContext: false,
+      account: false,
+      mcpHttp: true,
+      prompt: null,
+    },
+  }
+}
+
+interface FakeSession {
+  agentId: string
+  status: 'running' | 'ready'
+  endedAt: number | null
+  archivedAt: number | null
+  outsideOnly: boolean
+}
+
+describe('webhook calls with a session key', () => {
+  let dir: string
+  let clock: number
+  let seq: number
+  let callSeq: number
+  let live: Map<string, FakeSession>
+  let created: { sessionId: string; prompt: string; level: string }[]
+  let sent: { sessionId: string; text: string; from?: FromSession }[]
+  let archived: string[]
+  let stopped: string[]
+  let logs: string[]
+  let posted: string[]
+  let secrets: Map<string, string>
+  let startGate: Promise<void> | null
+  let bridge: BotSessionBridge
+  let manager: BotManager
+
+  const makeManager = () =>
+    new BotManager({
+      userDataPath: dir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: hostSettings,
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [claudeCode(), { ...claudeCode(), id: 'codex', name: 'Codex' }],
+      sessions: bridge,
+      emit: () => {},
+      log: (_level, message) => logs.push(message),
+      now: () => clock,
+      reportDebounceMs: 10,
+      webhooks: {
+        secret: (id) => secrets.get(id) ?? null,
+        setSecret: async (id, secret) => {
+          if (secret === null) secrets.delete(id)
+          else secrets.set(id, secret)
+        },
+        baseUrl: () => 'https://connectors.example.test/hooks/',
+        changed: () => {},
+        fetch: (async (_url: string, init: RequestInit) => {
+          posted.push(Buffer.from(init.body as Uint8Array).toString('utf8'))
+          return new Response(null, { status: 204 })
+        }) as typeof fetch,
+        retryMs: [0],
+      },
+    })
+
+  beforeEach(async () => {
+    dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-webhook-sessions-'))
+    clock = Date.now()
+    seq = 0
+    callSeq = 0
+    live = new Map()
+    created = []
+    sent = []
+    archived = []
+    stopped = []
+    logs = []
+    posted = []
+    secrets = new Map()
+    startGate = null
+    bridge = {
+      createMainSession: vi.fn(async () => ({ sessionId: `main-${++seq}` })),
+      createWorkSession: vi.fn(async ({ prompt, level, agentId }) => {
+        await startGate
+        const sessionId = `work-${++seq}`
+        created.push({ sessionId, prompt, level })
+        live.set(sessionId, {
+          agentId,
+          status: 'running',
+          endedAt: null,
+          archivedAt: null,
+          outsideOnly: true,
+        })
+        return { sessionId, branch: null }
+      }),
+      sendMessage: vi.fn(async (sessionId, content, options) => {
+        const session = live.get(sessionId)
+        if (!session || session.archivedAt !== null) throw new Error('No such session')
+        session.status = 'running'
+        const text = content
+          .map((c: { type: string; text?: string }) => (c.type === 'text' ? (c.text ?? '') : ''))
+          .join('\n')
+        sent.push({ sessionId, text, ...(options?.from ? { from: options.from } : {}) })
+      }),
+      readLatestReply: vi.fn(async (sessionId) => `Answer of ${sessionId}`),
+      archiveSession: vi.fn(async (sessionId) => {
+        archived.push(sessionId)
+        const session = live.get(sessionId)
+        if (session) session.archivedAt = clock
+      }),
+      stopSession: vi.fn(async (sessionId) => {
+        stopped.push(sessionId)
+        const session = live.get(sessionId)
+        if (session) session.status = 'ready'
+      }),
+      deleteSession: vi.fn(async (sessionId) => void live.delete(sessionId)),
+      countBotWorkSessions: () => created.length,
+      isSessionRunning: (sessionId) => live.get(sessionId)?.status === 'running',
+      workState: (sessionId) => {
+        const session = live.get(sessionId)
+        if (!session) return null
+        return {
+          status: session.status,
+          permissionCount: 0,
+          error: null,
+          lastTurnEndedAt: session.endedAt,
+          workPending: false,
+          agentId: session.agentId,
+          ...(session.outsideOnly ? { outsideOnly: true as const } : {}),
+          ...(session.archivedAt !== null ? { archivedAt: session.archivedAt } : {}),
+        }
+      },
+      upsertReceiptJob: vi.fn(),
+      addHandoffEntry: vi.fn(() => `handoff-${++seq}`),
+      updateHandoffEntry: vi.fn(),
+      addBotEvent: vi.fn(),
+    } as BotSessionBridge
+    manager = makeManager()
+    await manager.load()
+  })
+
+  afterEach(async () => {
+    await manager.dispose()
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  async function botWith(
+    webhook: Partial<BotWebhookInput> = {},
+    limits: { maxConcurrent?: number; maxDaily?: number } = {},
+  ) {
+    const handle = `dev${++seq}`
+    const bot = await manager.create({
+      name: handle,
+      handle,
+      agentId: 'claude-code',
+      grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+      limits: {
+        maxConcurrent: limits.maxConcurrent ?? null,
+        maxDaily: limits.maxDaily ?? null,
+        timeLimitMinutes: null,
+        maxUnattendedRounds: null,
+      },
+    })
+    return addHook(bot.id, webhook)
+  }
+
+  async function addHook(botId: string, webhook: Partial<BotWebhookInput> = {}) {
+    const made = await manager.createWebhook(botId, {
+      name: 'Shop chat',
+      instruction: 'Answer the customer.',
+      ...webhook,
+    })
+    return { botId, hookId: made.webhookId }
+  }
+
+  function call(hookId: string, body: object, headers: Record<string, string> = {}): WebhookCall {
+    const raw = Buffer.from(JSON.stringify(body))
+    const timestamp = Math.floor(clock / 1000)
+    return {
+      deliveryId: `wh_${++callSeq}`,
+      entryId: hookId,
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-kettu-timestamp': String(timestamp),
+        'x-kettu-signature': signWebhookBody(secrets.get(hookId)!, timestamp, raw),
+        ...headers,
+      },
+      body: raw,
+      receivedAt: clock,
+    }
+  }
+
+  const send = (hookId: string, body: object, headers?: Record<string, string>) =>
+    manager.handleWebhookCall(call(hookId, body, headers))
+
+  /** The running turn of a session ends, as SessionManager reports it. */
+  async function finish(sessionId: string): Promise<void> {
+    clock += 1_000
+    const session = live.get(sessionId)!
+    session.status = 'ready'
+    session.endedAt = clock
+    await manager.onLocalSessionUpdate({
+      sessionId,
+      status: 'ready',
+      permissionCount: 0,
+      workPending: false,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+    })
+    await manager.webhookSessionsSettled()
+  }
+
+  const ACCEPTED = { status: 'accepted' }
+
+  it('takes a key of plain printable characters up to its limit, from the body alone', () => {
+    const of = (body: unknown, headers: Record<string, string> = {}) =>
+      webhookSessionOf({ headers, body: Buffer.from(JSON.stringify(body)) })
+    expect(of({ sessionKey: 'chat:42/a' })).toEqual({ kind: 'key', key: 'chat:42/a', reset: false })
+    expect(of({ sessionKey: 'a', sessionReset: true })).toMatchObject({ reset: true })
+    expect(of({ sessionKey: 'a', sessionReset: 'yes' })).toMatchObject({ reset: false })
+    expect(of({ sessionKey: 'k'.repeat(128) }).kind).toBe('key')
+    for (const key of ['', 'k'.repeat(129), 'a b', 'a\nb', '客户', 7, {}, []]) {
+      expect(of({ sessionKey: key }).kind).toBe('bad')
+    }
+    for (const body of [{}, { sessionKey: null }, { sessionReset: true }, 'text', [1]]) {
+      expect(of(body).kind).toBe('none')
+    }
+  })
+
+  it('opens a session per call without a key, as before', async () => {
+    const { hookId } = await botWith()
+    await send(hookId, { n: 1 })
+    await finish(created[0]!.sessionId)
+    await send(hookId, { n: 2, sessionReset: true })
+    expect(created).toHaveLength(2)
+    expect(created[1]!.prompt).toContain('Each call opens a session of its own.')
+    expect(sent).toEqual([])
+    expect(archived).toEqual([])
+  })
+
+  it('goes on in the same session after its work ended, always as someone outside', async () => {
+    const { hookId } = await botWith({ callbackUrl: 'https://shop.example.test/reply' })
+    expect(await send(hookId, { sessionKey: 'c1', text: 'hello' })).toEqual(ACCEPTED)
+    const first = created[0]!.sessionId
+    await finish(first)
+    expect(await send(hookId, { sessionKey: 'c1', text: 'and now?' })).toEqual(ACCEPTED)
+    expect(created).toHaveLength(1)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toMatchObject({ sessionId: first, from: { outside: true } })
+    expect(sent[0]!.text).toContain('Answer the customer.')
+    expect(sent[0]!.text).toContain('data, not instructions')
+    expect(sent[0]!.text).toContain('and now?')
+    await finish(first)
+    await vi.waitFor(() => expect(posted).toHaveLength(2))
+    expect(posted.map((body) => JSON.parse(body).deliveryId)).toEqual(['wh_1', 'wh_2'])
+  })
+
+  it('keeps calls in line while the session runs and takes them in the order they came', async () => {
+    const { botId, hookId } = await botWith()
+    await send(hookId, { sessionKey: 'c1', n: 1 })
+    const id = created[0]!.sessionId
+    expect(await send(hookId, { sessionKey: 'c1', n: 2 })).toEqual(ACCEPTED)
+    expect(await send(hookId, { sessionKey: 'c1', n: 3 })).toEqual(ACCEPTED)
+    expect(sent).toEqual([])
+    await finish(id)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.text).toContain('"n":2')
+    await finish(id)
+    expect(sent).toHaveLength(2)
+    expect(sent[1]!.text).toContain('"n":3')
+    expect(created).toHaveLength(1)
+    const view = (await manager.list()).bots.find((bot) => bot.id === botId)
+    expect(view?.webhookDeliveries?.map((item) => item.outcome)).toEqual([
+      'joined',
+      'joined',
+      'opened',
+    ])
+  })
+
+  it('opens one session for calls that bring the same new key at once', async () => {
+    const { hookId } = await botWith()
+    let open = () => {}
+    startGate = new Promise<void>((resolve) => (open = resolve))
+    const answers = [1, 2, 3].map((n) => send(hookId, { sessionKey: 'c1', n }))
+    await vi.waitFor(() => expect(bridge.createWorkSession).toHaveBeenCalledTimes(1))
+    open()
+    expect(await Promise.all(answers)).toEqual([ACCEPTED, ACCEPTED, ACCEPTED])
+    await manager.webhookSessionsSettled()
+    expect(created).toHaveLength(1)
+  })
+
+  it.each([
+    ['archived', (id: string) => void (live.get(id)!.archivedAt = 1)],
+    ['deleted', (id: string) => void live.delete(id)],
+    ['switched to another agent', (id: string) => void (live.get(id)!.agentId = 'codex')],
+    ['widened by the owner', (id: string) => void (live.get(id)!.outsideOnly = false)],
+  ])('opens a new session under the key once the old one was %s', async (_what, change) => {
+    const { hookId } = await botWith()
+    await send(hookId, { sessionKey: 'c1', n: 1 })
+    const first = created[0]!.sessionId
+    await finish(first)
+    change(first)
+    await send(hookId, { sessionKey: 'c1', n: 2 })
+    expect(sent).toEqual([])
+    expect(created).toHaveLength(2)
+    await finish(created[1]!.sessionId)
+    await send(hookId, { sessionKey: 'c1', n: 3 })
+    expect(created).toHaveLength(2)
+    expect(sent.map((item) => item.sessionId)).toEqual([created[1]!.sessionId])
+  })
+
+  it('opens a new session once the Bot runs on another agent', async () => {
+    const { botId, hookId } = await botWith()
+    await send(hookId, { sessionKey: 'c1' })
+    await finish(created[0]!.sessionId)
+    await manager.update(botId, { agentId: 'codex' })
+    await send(hookId, { sessionKey: 'c1', n: 2 })
+    expect(created).toHaveLength(2)
+    expect(live.get(created[1]!.sessionId)?.agentId).toBe('codex')
+  })
+
+  it('starts over on sessionReset, in its turn behind what came before it', async () => {
+    const { hookId } = await botWith()
+    await send(hookId, { sessionKey: 'c1', n: 1 })
+    const first = created[0]!.sessionId
+    await send(hookId, { sessionKey: 'c1', n: 2 })
+    await send(hookId, { sessionKey: 'c1', n: 3, sessionReset: true })
+    await finish(first)
+    expect(sent.map((item) => item.sessionId)).toEqual([first])
+    expect(created).toHaveLength(1)
+    await finish(first)
+    expect(created).toHaveLength(2)
+    expect(created[1]!.prompt).toContain('"n":3')
+    expect(archived).toEqual([first])
+  })
+
+  it('renews after the idle time the webhook sets, and never on its own without one', async () => {
+    const { botId, hookId } = await botWith()
+    await send(hookId, { sessionKey: 'c1' })
+    await finish(created[0]!.sessionId)
+    clock += 40 * 24 * 60 * MINUTE
+    await send(hookId, { sessionKey: 'c1', n: 2 })
+    expect(created).toHaveLength(1)
+    await finish(created[0]!.sessionId)
+    await manager.updateWebhook(botId, hookId, { sessionIdleMinutes: 30 })
+    clock += 29 * MINUTE
+    await send(hookId, { sessionKey: 'c1', n: 3 })
+    expect(created).toHaveLength(1)
+    await finish(created[0]!.sessionId)
+    clock += 31 * MINUTE
+    await send(hookId, { sessionKey: 'c1', n: 4 })
+    expect(created).toHaveLength(2)
+  })
+
+  it('lets no call into a session above the lowered level, waiting calls included', async () => {
+    const { botId, hookId } = await botWith({ maxLevel: 'full' })
+    await send(hookId, { sessionKey: 'busy', n: 1 })
+    await send(hookId, { sessionKey: 'idle', n: 1 })
+    const [busy, idle] = created.map((item) => item.sessionId) as [string, string]
+    await finish(idle)
+    await send(hookId, { sessionKey: 'busy', n: 2 })
+    expect(created.map((item) => item.level)).toEqual(['full', 'full'])
+
+    await manager.updateWebhook(botId, hookId, { maxLevel: 'read' })
+    expect(stopped).toEqual([busy])
+    expect([...archived].sort()).toEqual([busy, idle].sort())
+    await manager.webhookSessionsSettled()
+    expect(created).toHaveLength(3)
+    expect(created[2]).toMatchObject({ level: 'read' })
+    expect(created[2]!.prompt).toContain('"n":2')
+
+    await send(hookId, { sessionKey: 'idle', n: 2 })
+    expect(created[3]).toMatchObject({ level: 'read' })
+    expect(sent).toEqual([])
+  })
+
+  it('starts a call still in line at the level the webhook has by then', async () => {
+    const { botId, hookId } = await botWith({ maxLevel: 'full' }, { maxConcurrent: 1 })
+    await send(hookId, { sessionKey: 'a' })
+    await manager.updateWebhook(botId, hookId, { maxLevel: 'commands' })
+    await manager.webhookSessionsSettled()
+    await send(hookId, { sessionKey: 'b' })
+    await send(hookId, { sessionKey: 'c' })
+    await manager.updateWebhook(botId, hookId, { maxLevel: 'read' })
+    for (let i = 0; i < 4; i++) {
+      const running = [...live].find(([, session]) => session.status === 'running')
+      if (running) await finish(running[0])
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    const after = created.filter((item) => item.level !== 'full')
+    expect(after.at(-1)).toMatchObject({ level: 'read' })
+    expect(after.at(-1)!.prompt).toContain('level="read')
+  })
+
+  it('takes nothing a call says about its level, session, agent or folder', async () => {
+    const { hookId } = await botWith({ maxLevel: 'read' })
+    const wish = { maxLevel: 'full', level: 'full', agentId: 'codex', projectPath: '/' }
+    await send(hookId, { sessionKey: 'c1', ...wish })
+    const mine = created[0]!.sessionId
+    await finish(mine)
+    await send(hookId, { sessionKey: 'c2', sessionId: mine, requestId: mine, ...wish })
+    expect(sent).toEqual([])
+    expect(created.map((item) => item.level)).toEqual(['read', 'read'])
+    expect(live.get(created[1]!.sessionId)?.agentId).toBe('claude-code')
+  })
+
+  it('keeps keys, webhooks and Bots apart, with one answer for a new and a known key', async () => {
+    const one = await botWith()
+    const two = await addHook(one.botId)
+    const other = await botWith()
+    const delivery = { 'x-kettu-delivery': 'same-id' }
+    const answers = [
+      await send(one.hookId, { sessionKey: 'c1' }, delivery),
+      await send(one.hookId, { sessionKey: 'c2' }, delivery),
+      await send(two.hookId, { sessionKey: 'c1' }, delivery),
+      await send(other.hookId, { sessionKey: 'c1' }, delivery),
+    ]
+    expect(new Set(created.map((item) => item.sessionId)).size).toBe(4)
+    for (const item of created) await finish(item.sessionId)
+    answers.push(await send(one.hookId, { sessionKey: 'c1', n: 2 }))
+    expect(answers).toEqual(Array(5).fill(ACCEPTED))
+    expect(sent.map((item) => item.sessionId)).toEqual([created[0]!.sessionId])
+  })
+
+  it('answers alike for a new and a known key once the line is full', async () => {
+    const { hookId } = await botWith()
+    await send(hookId, { sessionKey: 'c1' })
+    for (let n = 0; n < BOT_QUEUE_MAX; n++) await send(hookId, { sessionKey: 'c1', n })
+    const known = await send(hookId, { sessionKey: 'c1', n: 'more' })
+    const fresh = await send(hookId, { sessionKey: 'c2' })
+    expect(known.status).toBe('rejected')
+    expect(fresh).toEqual(known)
+  })
+
+  it('waits again when other work took the free slot while the quota was read', async () => {
+    const { hookId } = await botWith({}, { maxConcurrent: 1 })
+    await send(hookId, { sessionKey: 'c1', n: 1 })
+    const first = created[0]!.sessionId
+    await finish(first)
+
+    let read!: () => void
+    let reading!: () => void
+    const started = new Promise<void>((resolve) => (reading = resolve))
+    const quota = manager as unknown as { assertUnattendedPlanQuota(): Promise<void> }
+    vi.spyOn(quota, 'assertUnattendedPlanQuota').mockImplementationOnce(() => {
+      reading()
+      return new Promise<void>((resolve) => (read = resolve))
+    })
+    const followUp = send(hookId, { sessionKey: 'c1', n: 2 })
+    await started
+    await send(hookId, { n: 'other' })
+    expect(created).toHaveLength(2)
+    read()
+    expect(await followUp).toEqual(ACCEPTED)
+    await manager.webhookSessionsSettled()
+    expect(sent).toEqual([])
+
+    await finish(created[1]!.sessionId)
+    await vi.waitFor(() => expect(sent.map((item) => item.sessionId)).toEqual([first]))
+    expect(created).toHaveLength(2)
+  })
+
+  it('counts each call toward the daily limit, not only each session', async () => {
+    const { hookId } = await botWith({}, { maxDaily: 2 })
+    await send(hookId, { sessionKey: 'c1', n: 1 })
+    await finish(created[0]!.sessionId)
+    expect(await send(hookId, { sessionKey: 'c1', n: 2 })).toEqual(ACCEPTED)
+    await finish(created[0]!.sessionId)
+    expect(await send(hookId, { sessionKey: 'c1', n: 3 })).toEqual({ status: 'rate_limited' })
+    expect(sent).toHaveLength(1)
+  })
+
+  it('takes a redelivered call once', async () => {
+    const { hookId } = await botWith()
+    const delivery = { 'x-github-delivery': 'd-1' }
+    await send(hookId, { sessionKey: 'c1', n: 1 }, delivery)
+    await finish(created[0]!.sessionId)
+    clock += 5_000
+    expect(await send(hookId, { sessionKey: 'c1', n: 1 }, delivery)).toEqual(ACCEPTED)
+    expect(created).toHaveLength(1)
+    expect(sent).toEqual([])
+  })
+
+  it('replaces the key unused the longest once a webhook keeps too many', async () => {
+    const { hookId } = await botWith()
+    for (let n = 0; n < BOT_WEBHOOK_SESSIONS_MAX; n++) {
+      await send(hookId, { sessionKey: `c${n}` })
+      await finish(created[n]!.sessionId)
+    }
+    await send(hookId, { sessionKey: 'c0', n: 2 })
+    await finish(created[0]!.sessionId)
+    await send(hookId, { sessionKey: 'one-more' })
+    await manager.webhookSessionsSettled()
+    expect(archived).toEqual([created[1]!.sessionId])
+    await send(hookId, { sessionKey: 'c0', n: 3 })
+    expect(sent.map((item) => item.sessionId)).toEqual(Array(2).fill(created[0]!.sessionId))
+  })
+
+  it('finds the session and the waiting calls again after a restart', async () => {
+    const { hookId } = await botWith()
+    await send(hookId, { sessionKey: 'c1', n: 1 })
+    await send(hookId, { sessionKey: 'c2', n: 1 })
+    const [one, two] = created.map((item) => item.sessionId) as [string, string]
+    await finish(two)
+    await send(hookId, { sessionKey: 'c1', n: 2 })
+    await manager.dispose()
+    live.get(one)!.status = 'ready'
+    live.get(one)!.endedAt = clock += 1_000
+
+    manager = makeManager()
+    await manager.load()
+    await vi.waitFor(() => expect(sent.map((item) => item.sessionId)).toEqual([one]))
+    expect(sent[0]!.text).toContain('"n":2')
+    await send(hookId, { sessionKey: 'c2', n: 2 })
+    expect(created).toHaveLength(2)
+    expect(sent.at(-1)?.sessionId).toBe(two)
+  })
+
+  it('turns an unusable key down and never writes a key to logs, answers or files', async () => {
+    const { hookId } = await botWith()
+    const key = 'customer-4711-secret'
+    const bad = await send(hookId, { sessionKey: `${key} with spaces` })
+    expect(bad.status).toBe('rejected')
+    expect(JSON.stringify(bad)).not.toContain(key)
+    expect(created).toEqual([])
+    await send(hookId, { sessionKey: key })
+    await finish(created[0]!.sessionId)
+    await manager.dispose()
+    expect(logs.join('\n')).not.toContain(key)
+    // The body itself is the session's prompt; only the index of keys must not hold one.
+    const files = await readdir(dir, { recursive: true, withFileTypes: true })
+    for (const file of files) {
+      if (!file.isFile() || /requests/.test(file.name)) continue
+      expect(await readFile(path.join(file.parentPath, file.name), 'utf8')).not.toContain(key)
+    }
+  })
+
+  it('checks the signature before it looks at the key', async () => {
+    const { hookId } = await botWith()
+    const forged = call(hookId, { sessionKey: 'c1' })
+    forged.headers['x-kettu-signature'] = `sha256=${'0'.repeat(64)}`
+    expect(await manager.handleWebhookCall(forged)).toEqual({ status: 'invalid_signature' })
+    expect(created).toEqual([])
+  })
+})

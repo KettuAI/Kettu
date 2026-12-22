@@ -56,7 +56,9 @@ export function OpenInEditorMenu({ path }: { path: string }) {
       </DropdownMenuSubTrigger>
       <DropdownMenuSubContent className="w-50">
         {error ? (
-          <DropdownMenuItem disabled>{error}</DropdownMenuItem>
+          <DropdownMenuItem data-reason="" disabled>
+            <span className="min-w-0 wrap-anywhere">{error}</span>
+          </DropdownMenuItem>
         ) : codeEditors === null ? (
           <DropdownMenuItem disabled>{t('row.findingEditors')}</DropdownMenuItem>
         ) : codeEditors.length === 0 ? (

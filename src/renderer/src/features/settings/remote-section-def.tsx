@@ -142,7 +142,7 @@ export function useRemoteSection(): SectionDef {
     ),
   })
   const topologyGroup = group('topology', t('remote.topology.group'), {
-    description: t('remote.topology.description'),
+    description: t('remote.topology.description', onHost),
     actions: <ExpandTopology />,
     note: <GroupNote>{t('remote.topology.hint')}</GroupNote>,
     card: () => <TopologyCard />,

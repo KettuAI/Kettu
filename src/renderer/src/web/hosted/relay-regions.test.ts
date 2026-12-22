@@ -495,6 +495,10 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
         put: async (value) => {
           storedRecord = structuredClone(value)
         },
+        replace: async (value) => {
+          storedRecord = structuredClone(value)
+          return true
+        },
         remove: async () => {
           storedRecord = undefined
         },

@@ -223,15 +223,16 @@ function runNext(projectPath: string, next: NextStep, sessionId?: string | null)
   }
 }
 
-/** Toasts a pull request that was just created, with Open. */
+/** Toasts a pull request that was just created, or that the branch already had, with Open. */
 export function showCreatedPr(
   projectPath: string,
   number: number,
   sessionId?: string | null,
+  existing = false,
 ): void {
   toast(
-    i18n.t('git:result.prCreated', { number }),
+    i18n.t(existing ? 'git:result.prExists' : 'git:result.prCreated', { number }),
     { label: i18n.t(LABEL.openPr), onClick: () => runNext(projectPath, 'openPr', sessionId) },
-    { tone: 'success' },
+    { tone: existing ? 'info' : 'success' },
   )
 }

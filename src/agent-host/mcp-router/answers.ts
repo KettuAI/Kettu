@@ -28,6 +28,8 @@ export interface AnswersFile {
 /** The most kept of one server, as JSON; a larger answer is not kept and the process starts. */
 export const MAX_ANSWER_BYTES = 1024 * 1024
 export const MAX_ANSWER_SERVERS = 200
+/** How long a server that speaks only the old protocol is opened in it before the new is tried. */
+const OLD_PROTOCOL_MS = 24 * 60 * 60 * 1000
 
 /**
  * What a command server runs, without any value: the command, its arguments and the names of its
@@ -86,6 +88,8 @@ export function answersFile(userDataPath: string, log: LogFn): JsonFile<AnswersF
 /** The answers in memory, written behind as they change. */
 export class Answers {
   private data: AnswersFile = { version: 1, servers: {} }
+  /** Which servers turned the new protocol down, and when. In memory, so a restart asks again. */
+  private readonly oldOnly = new Map<string, { spec: string; at: number }>()
 
   constructor(
     private readonly file: JsonFile<AnswersFile> | null,
@@ -108,6 +112,17 @@ export class Answers {
     const answers: ServerAnswers = { spec, era, init, lists: held?.lists ?? {}, at: this.now() }
     if (bytes(answers) > MAX_ANSWER_BYTES) return
     this.put(serverId, answers)
+  }
+
+  /** Asked for the new protocol, the server answered only the old one. */
+  refusedModern(serverId: string, spec: string): void {
+    this.oldOnly.set(serverId, { spec, at: this.now() })
+  }
+
+  /** Whether to open the server in the old protocol without trying the new one first. */
+  opensLegacy(serverId: string, spec: string): boolean {
+    const refused = this.oldOnly.get(serverId)
+    return refused?.spec === spec && this.now() - refused.at < OLD_PROTOCOL_MS
   }
 
   listed(
@@ -134,6 +149,7 @@ export class Answers {
 
   /** Only the servers the library still keeps stay. */
   keep(serverIds: ReadonlySet<string>): void {
+    for (const id of this.oldOnly.keys()) if (!serverIds.has(id)) this.oldOnly.delete(id)
     const gone = Object.keys(this.data.servers).filter((id) => !serverIds.has(id))
     if (gone.length === 0) return
     const servers = { ...this.data.servers }

@@ -94,7 +94,9 @@ export function RemoteDesktopMenuItem({
   return (
     <div role="none" title={!enabled ? reasonText : undefined}>
       <DropdownMenuItem
+        data-reason={reasonText ? '' : undefined}
         disabled={!enabled}
+        className={reasonText ? 'h-auto items-start py-1.5' : undefined}
         onClick={() => {
           if (isOpen) {
             closeRemoteDesktop(hostId, canShow)
@@ -107,9 +109,7 @@ export function RemoteDesktopMenuItem({
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="truncate">{actionLabel}</span>
           {reasonText && (
-            <span title={reasonText} className="truncate text-[11px] text-muted-foreground">
-              {reasonText}
-            </span>
+            <span className="mt-0.5 text-caption leading-snug text-tertiary">{reasonText}</span>
           )}
         </span>
       </DropdownMenuItem>

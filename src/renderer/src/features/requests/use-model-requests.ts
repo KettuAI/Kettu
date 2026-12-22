@@ -20,6 +20,8 @@ export interface ModelRequestsState {
   source: RequestsSource | null
   turns: RequestTurn[]
   overview: ModelRequestsOverview | null
+  /** Whether the turns are all the source holds, not the pages read of it so far. */
+  whole: boolean
   /** Whether turns before these remain to be read. */
   more: boolean
   loadingOlder: boolean
@@ -83,6 +85,7 @@ export function useModelRequests(sessionId: string): ModelRequestsState & {
     source: null,
     turns: [],
     overview: null,
+    whole: false,
     more: false,
     loadingOlder: false,
     olderFailed: false,
@@ -93,25 +96,38 @@ export function useModelRequests(sessionId: string): ModelRequestsState & {
   // Whether a page has arrived: an agent may have no record yet when the pane opens.
   const started = useRef(false)
   const olderInFlight = useRef(false)
+  // Whether the rows are a source's whole answer, which the next answer replaces.
+  const whole = useRef(false)
+  // The newest reads asked for, and the latest of them that was taken.
+  const asked = useRef(0)
+  const taken = useRef(0)
   const [attempt, setAttempt] = useState(0)
 
   const readNewest = useCallback(async () => {
+    const read = ++asked.current
     try {
       const page = await host('sessions.modelRequests', { sessionId })
       if (!page) {
         setState((s) => ({ ...s, available: false, error: null }))
         return
       }
-      // The first page sets where older pages start; later reads only refresh the newest.
-      const initial = !started.current
+      // Answers may arrive out of order, and an earlier one must not replace a later one.
+      if (page.whole && read < taken.current) return
+      taken.current = Math.max(taken.current, read)
+      // The first page sets where older pages start; later reads only refresh the newest, unless
+      // the source answers with all it holds, or did so before this page.
+      const replace = !started.current || page.whole === true || whole.current
       started.current = true
-      if (initial) before.current = page.before
+      whole.current = page.whole === true
+      if (replace) before.current = page.before
       setState((s) => ({
         ...s,
         available: true,
         source: page.source,
-        turns: initial ? page.turns : mergeTurns(s.turns, page.turns),
-        more: initial ? page.before !== null : s.more,
+        turns: replace ? page.turns : mergeTurns(s.turns, page.turns),
+        whole: page.whole === true,
+        more: replace ? page.before !== null : s.more,
+        olderFailed: replace ? false : s.olderFailed,
         error: null,
       }))
     } catch (error) {
@@ -167,6 +183,11 @@ export function useModelRequests(sessionId: string): ModelRequestsState & {
     setState((s) => ({ ...s, loadingOlder: true, olderFailed: false }))
     host('sessions.modelRequests', { sessionId, before: from })
       .then((page) => {
+        // A whole answer has replaced the rows this page goes before.
+        if (before.current !== from) {
+          setState((s) => ({ ...s, loadingOlder: false }))
+          return
+        }
         before.current = page?.before ?? null
         setState((s) => {
           const turns = page ? mergeTurns(page.turns, s.turns) : s.turns
@@ -181,7 +202,10 @@ export function useModelRequests(sessionId: string): ModelRequestsState & {
           }
         })
       })
-      .catch(() => setState((s) => ({ ...s, loadingOlder: false, olderFailed: true })))
+      .catch(() => {
+        const olderFailed = before.current === from
+        setState((s) => ({ ...s, loadingOlder: false, olderFailed }))
+      })
       .finally(() => {
         olderInFlight.current = false
       })
@@ -221,22 +245,25 @@ export function useOlderInView(
   }, [scroller, sentinel, more, loadingOlder, olderFailed, loadOlder])
 }
 
+/** Why a copy did not happen: its records could not be read, or the clipboard not written. */
+export type RequestCopyError = { kind: 'read'; error: string } | { kind: 'write' }
+
 export interface RequestRawState {
   value: ModelRequestRaw | null
   error: string | null
   fullError: string | null
   loadingFull: boolean
-  full: () => Promise<ModelRequestRaw>
+  /** Whether a copy waits for the records to be read whole. */
+  copying: boolean
+  /** Set for a moment once the clipboard holds the records. */
+  copied: boolean
+  copyError: RequestCopyError | null
   showFull: () => void
+  /** Copies the records whole, reading them first when the preview is folded. */
+  copy: () => void
 }
 
-interface RawEntryState {
-  key: string | null
-  value: ModelRequestRaw | null
-  error: string | null
-  fullError: string | null
-  loadingFull: boolean
-}
+type RawEntryState = Omit<RequestRawState, 'showFull' | 'copy'> & { key: string | null }
 
 const EMPTY_RAW: RawEntryState = {
   key: null,
@@ -244,115 +271,149 @@ const EMPTY_RAW: RawEntryState = {
   error: null,
   fullError: null,
   loadingFull: false,
+  copying: false,
+  copied: false,
+  copyError: null,
 }
+
+const COPIED_MS = 1500
 
 /**
  * A request's records as the agent wrote them, read when it opens; whole once asked. Initial
- * preview reads and full-text expansion keep separate error states so a failed expansion never
- * discards an already loaded preview.
+ * preview reads, full-text expansion and copying keep separate error states so a failure of the
+ * latter two never discards an already loaded preview. Both take the whole records from one read.
  */
 export function useRequestRaw(sessionId: string, raw: string | null): RequestRawState {
   const activeKey = raw === null ? null : `${sessionId}\0${raw}`
   const [state, setState] = useState<RawEntryState>(EMPTY_RAW)
   const epochRef = useRef(0)
-  const fullInFlightRef = useRef(false)
+  // The whole records: being read, or read. A failed read is dropped, for a retry to read again.
+  const wholeRef = useRef<Promise<ModelRequestRaw> | null>(null)
+  const showingRef = useRef(false)
+  const copyingRef = useRef(false)
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   useEffect(() => {
-    epochRef.current += 1
-    fullInFlightRef.current = false
+    const reset = () => {
+      epochRef.current += 1
+      wholeRef.current = null
+      showingRef.current = false
+      copyingRef.current = false
+      clearTimeout(copiedTimer.current)
+    }
+    reset()
     if (raw === null || activeKey === null) {
       return () => {
-        epochRef.current += 1
-        fullInFlightRef.current = false
+        reset()
         setState(EMPTY_RAW)
       }
     }
     const requestEpoch = epochRef.current
-    const requestKey = activeKey
     host('sessions.modelRequestRaw', { sessionId, raw })
       .then((result) => {
         if (epochRef.current !== requestEpoch) return
         setState((prev) => {
-          if (prev.key === requestKey && prev.value !== null && !prev.value.folded) {
-            return prev
-          }
-          return {
-            key: requestKey,
-            value: result,
-            error: null,
-            fullError: prev.key === requestKey ? prev.fullError : null,
-            loadingFull: prev.key === requestKey ? prev.loadingFull : false,
-          }
+          if (prev.key !== activeKey) return { ...EMPTY_RAW, key: activeKey, value: result }
+          if (prev.value !== null && !prev.value.folded) return prev
+          return { ...prev, value: result, error: null }
         })
       })
       .catch((e: unknown) => {
         if (epochRef.current !== requestEpoch) return
         const message = errorMessage(e)
-        setState((prev) => {
-          if (prev.key === requestKey && prev.value !== null) return prev
-          return {
-            key: requestKey,
-            value: null,
-            error: message,
-            fullError: null,
-            loadingFull: false,
-          }
-        })
+        setState((prev) =>
+          prev.key === activeKey && prev.value !== null
+            ? prev
+            : { ...EMPTY_RAW, key: activeKey, error: message },
+        )
       })
     return () => {
-      epochRef.current += 1
-      fullInFlightRef.current = false
+      reset()
       setState(EMPTY_RAW)
     }
   }, [activeKey, sessionId, raw])
 
-  const full = useCallback(
-    () => host('sessions.modelRequestRaw', { sessionId, raw: raw ?? '', full: true }),
-    [sessionId, raw],
+  /** Changes the state of the request asked about, unless another has opened since. */
+  const patch = useCallback(
+    (epoch: number, change: Partial<RawEntryState>) => {
+      if (epochRef.current !== epoch) return
+      setState((prev) => ({
+        ...(prev.key === activeKey ? prev : { ...EMPTY_RAW, key: activeKey }),
+        ...change,
+      }))
+    },
+    [activeKey],
   )
 
-  const showFull = useCallback(() => {
-    if (raw === null || activeKey === null || fullInFlightRef.current) return
-    const requestEpoch = epochRef.current
-    const requestKey = activeKey
-    fullInFlightRef.current = true
-    setState((prev) => ({
-      ...(prev.key === requestKey ? prev : { ...EMPTY_RAW, key: requestKey }),
-      fullError: null,
-      loadingFull: true,
-    }))
-    full()
-      .then((result) => {
-        if (epochRef.current !== requestEpoch) return
-        setState((prev) => ({
-          ...(prev.key === requestKey ? prev : { ...EMPTY_RAW, key: requestKey }),
-          value: result,
-          error: null,
-          fullError: null,
-          loadingFull: false,
-        }))
-      })
-      .catch((e: unknown) => {
-        if (epochRef.current !== requestEpoch) return
-        const message = errorMessage(e)
-        setState((prev) => ({
-          ...(prev.key === requestKey ? prev : { ...EMPTY_RAW, key: requestKey }),
-          fullError: message,
-          loadingFull: false,
-        }))
-      })
-      .finally(() => {
-        if (epochRef.current === requestEpoch) fullInFlightRef.current = false
-      })
-  }, [activeKey, raw, full])
+  const readWhole = useCallback((): Promise<ModelRequestRaw> => {
+    if (wholeRef.current) return wholeRef.current
+    const read = host('sessions.modelRequestRaw', { sessionId, raw: raw ?? '', full: true })
+    wholeRef.current = read
+    read.catch(() => {
+      if (wholeRef.current === read) wholeRef.current = null
+    })
+    return read
+  }, [sessionId, raw])
 
-  const current = activeKey !== null && state.key === activeKey ? state : EMPTY_RAW
+  const showFull = useCallback(() => {
+    if (raw === null || showingRef.current) return
+    const epoch = epochRef.current
+    showingRef.current = true
+    patch(epoch, { fullError: null, loadingFull: true })
+    readWhole()
+      .then(
+        (value) => patch(epoch, { value, error: null, fullError: null, loadingFull: false }),
+        (e: unknown) => patch(epoch, { fullError: errorMessage(e), loadingFull: false }),
+      )
+      .finally(() => {
+        if (epochRef.current === epoch) showingRef.current = false
+      })
+  }, [raw, patch, readWhole])
+
+  const shown = activeKey !== null && state.key === activeKey ? state : EMPTY_RAW
+  const { value } = shown
+  const copy = useCallback(() => {
+    if (value === null || copyingRef.current) return
+    const epoch = epochRef.current
+    copyingRef.current = true
+    clearTimeout(copiedTimer.current)
+    patch(epoch, { copying: value.folded, copied: false, copyError: null })
+    const run = async () => {
+      let whole = value
+      if (value.folded) {
+        try {
+          whole = await readWhole()
+        } catch (e) {
+          patch(epoch, { copying: false, copyError: { kind: 'read', error: errorMessage(e) } })
+          return
+        }
+        // The card closed or moved on while it was read, so nothing asks for the copy any more.
+        if (epochRef.current !== epoch) return
+      }
+      try {
+        await navigator.clipboard.writeText(JSON.stringify(whole.records, null, 2))
+      } catch {
+        patch(epoch, { copying: false, copyError: { kind: 'write' } })
+        return
+      }
+      if (epochRef.current !== epoch) return
+      patch(epoch, { copying: false, copied: true })
+      copiedTimer.current = setTimeout(() => patch(epoch, { copied: false }), COPIED_MS)
+    }
+    void run().finally(() => {
+      if (epochRef.current === epoch) copyingRef.current = false
+    })
+  }, [value, patch, readWhole])
+
   return {
-    value: current.value,
-    error: current.error,
-    fullError: current.fullError,
-    loadingFull: current.loadingFull,
-    full,
+    value,
+    error: shown.error,
+    fullError: shown.fullError,
+    loadingFull: shown.loadingFull,
+    copying: shown.copying,
+    copied: shown.copied,
+    copyError: shown.copyError,
     showFull,
+    copy,
   }
 }

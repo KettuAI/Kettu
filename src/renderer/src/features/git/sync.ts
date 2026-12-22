@@ -1,7 +1,7 @@
 // What the branch popover's Pull and Push buttons offer for a repository's state, and how a
 // failed operation is said in the user's terms. Pure, so the rules are tested on their own.
 
-import type { GitStatus, GitTools, PushTarget } from '@shared/git'
+import { pullRequestTargetOf, type GitStatus, type GitTools, type PushTarget } from '@shared/git'
 import { hostPath } from '@renderer/lib/host-paths'
 
 export type OperationKind = 'fetch' | 'pull' | 'push' | 'publishBranch' | 'publishRepo'
@@ -170,12 +170,11 @@ export function commandOf(status: GitStatus, kind: OperationKind): string {
  * branch is not on GitHub yet or is the base itself.
  */
 export function pullRequestHead(status: GitStatus): string | null {
-  const base = status.remote?.github
-  const target = pushTargetOf(status)
-  if (!base || !target || target.setUpstream || !target.github) return null
-  const sameRepo = target.github.owner === base.owner && target.github.repo === base.repo
-  if (sameRepo && target.branch === status.defaultBranch) return null
-  return sameRepo ? target.branch : `${target.github.owner}:${target.branch}`
+  const push = pushTargetOf(status)
+  const target = pullRequestTargetOf(status)
+  if (!push || push.setUpstream || !target) return null
+  if (!target.crossRepository && target.branch === status.defaultBranch) return null
+  return target.head
 }
 
 export type FailureKind =
@@ -231,6 +230,33 @@ export function lastLine(log: string): string {
     .map((line) => line.trim())
     .filter(Boolean)
   return lines.find((line) => /^(fatal|error):/i.test(line)) ?? lines.at(-1) ?? ''
+}
+
+/**
+ * The first sentence that says why a command failed: git's `fatal:` or `error:` line, else the
+ * first line that is neither a warning gh prints before it starts nor only a link.
+ */
+export function failureSentence(log: string): string {
+  const lines = log
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+  const said = lines.filter(
+    (line) => !/^(?:warning|hint):/i.test(line) && !/^\S+:\/\/\S+$/.test(line),
+  )
+  return said.find((line) => /^(fatal|error):/i.test(line)) ?? said[0] ?? lines[0] ?? ''
+}
+
+const MAX_FAILURE_LINKS = 3
+
+/** The https links a failure names, each once and without any that carries a sign-in. */
+export function failureLinks(log: string): string[] {
+  const links = new Set<string>()
+  for (const [match] of log.matchAll(/https:\/\/[^\s<>"'`]+/g)) {
+    const url = URL.parse(match.replace(/[.,;:!?)\]}]+$/, ''))
+    if (url?.protocol === 'https:' && !url.username && !url.password) links.add(url.href)
+  }
+  return [...links].slice(0, MAX_FAILURE_LINKS)
 }
 
 /**

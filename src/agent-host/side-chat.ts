@@ -652,10 +652,15 @@ export async function answerHidden(
       throw new LocalizedError({ key: 'light.noAnswer', params: { seconds: timeoutMs / 1000 } })
     }
     signal.throwIfAborted()
-    const messages = await connection.collect(
-      setup.sessionId,
-      request.images && request.images.length > 0 ? blocks : request.prompt,
-    )
+    const prompt = request.images && request.images.length > 0 ? blocks : request.prompt
+    let messages: string[]
+    if (connection.collectWithUsage) {
+      const turn = await connection.collectWithUsage(setup.sessionId, prompt)
+      runtime.used?.(turn, setup.sessionId)
+      messages = turn.texts
+    } else {
+      messages = await connection.collect(setup.sessionId, prompt)
+    }
     if (timeout.aborted) {
       throw new LocalizedError({ key: 'light.noAnswer', params: { seconds: timeoutMs / 1000 } })
     }
@@ -717,6 +722,8 @@ function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 export interface ForkAnswerResult {
+  /** The fork, whose usage is its own and not the session's it was made from. */
+  sessionId: string
   text: string
   tokens: TokenTotals | null
   model: string | null
@@ -859,6 +866,7 @@ export async function answerForkWithUsage(
       request.model ??
       null
     return {
+      sessionId: setup.sessionId,
       text: answer,
       tokens: collected.tokens ?? null,
       model: resolvedModel,

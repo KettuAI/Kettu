@@ -138,7 +138,7 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
     } else if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
       event.preventDefault()
       state.expandFocused(event.key === 'ArrowRight')
-    } else if (event.key === ' ') {
+    } else if (event.key === ' ' && event.target === event.currentTarget) {
       event.preventDefault()
       state.toggleFocusedSelection()
     }

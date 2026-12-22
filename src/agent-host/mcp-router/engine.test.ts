@@ -650,6 +650,23 @@ describe('the two eras of the protocol', () => {
     })
   })
 
+  it('opens a server that turned the new protocol down in the old one, and asks again a day later', async () => {
+    let now = 1_000
+    const answers = new Answers(null, () => now)
+    const tries = async (): Promise<number> => {
+      const { opened, link } = setup({ handler: legacyServer(), answers })
+      const { client } = link()
+      client.deliver(call('c1', 'live', { _meta: { [META_VERSION]: MODERN_VERSION } }))
+      await settle()
+      expect(client.answer('c1')).toMatchObject({ result: { content: [{ text: 'called live' }] } })
+      return opened[0]!.requests('server/discover').length
+    }
+    expect(await tries()).toBe(1)
+    expect(await tries()).toBe(0)
+    now += 24 * 60 * 60 * 1000
+    expect(await tries()).toBe(1)
+  })
+
   it('falls back to legacy and strips modern _meta when a slow legacy server ignores server/discover', async () => {
     vi.useFakeTimers()
     const { opened, link } = setup({

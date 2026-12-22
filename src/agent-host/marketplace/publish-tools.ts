@@ -46,6 +46,7 @@ import {
 } from '@shared/market-publish'
 import { listingTextIssues } from '@shared/listing-locale'
 import type { PublishListingFacts } from '@shared/listing-manifest'
+import type { ListingOrigins } from '@shared/market-inspect'
 import type { Platform } from '@shared/platform'
 import type { PluginConverted } from '@shared/plugin-convert'
 import { WORKFLOW_FILE_BYTES } from '@shared/workflow'
@@ -58,6 +59,7 @@ import { pathKey } from '../paths'
 import { writeFileAtomic } from '../storage'
 import { parseWorkflow } from '../workflow/format'
 import { sameFlow } from '../workflow/graph'
+import { applyGithubFields, githubNotes, tagVersion, type GithubItem } from './github-fields'
 import { forAgent, problemOf, problemWith } from './localized-error'
 import type { PluginConverter } from './plugin-conversions'
 import {
@@ -569,6 +571,9 @@ interface Plan {
   listing: MineListing | null
   version: string | null
   problems: MarketProblem[]
+  /** The repository the folder was staged from, and where it gave each field. */
+  github: GithubItem | null
+  origins: ListingOrigins | null
 }
 
 /**
@@ -709,22 +714,33 @@ export class MarketTools {
     return Object.fromEntries(found.filter((entry): entry is [string, string] => entry[1] !== null))
   }
 
-  /** From a folder: the same check and what to confirm as a session's card, uploading nothing. */
-  async checkFolder(target: string, draftId: string | null): Promise<PublishPlan> {
+  /**
+   * From a folder: the same check and what to confirm as a session's card, uploading nothing.
+   * `github` is what the repository a staged folder came from says of it.
+   */
+  async checkFolder(
+    target: string,
+    draftId: string | null,
+    github: GithubItem | null = null,
+  ): Promise<PublishPlan> {
     this.signedIn()
     const draft = this.draftFor(draftId, target)
-    const plan = await this.plan(target, null, draftVersion(draft), true)
+    const plan = await this.plan(target, null, draftVersion(draft), true, github)
     const problems = [...plan.problems]
     if (plan.check.slug && !plan.mine && plan.mineError) {
       problems.push(problemOf(plan.mineError, plan.mineText ?? plan.mineError))
     }
+    const notes = github ? githubNotes(github, plan.version) : null
     const ask = await this.askOf(
       plan,
       draft?.manifest.visibility ?? null,
-      draft?.manifest.notes ?? null,
+      draft?.manifest.notes ?? notes?.notes ?? null,
     )
     return {
       ask,
+      ...(plan.origins
+        ? { origins: { ...plan.origins, ...(notes ? { notes: notes.origin } : {}) } }
+        : {}),
       ...(plan.check.about ? { about: plan.check.about } : {}),
       ...(plan.check.listing ? { listing: publishListingFacts(plan.check) } : {}),
       problems,
@@ -744,11 +760,13 @@ export class MarketTools {
       listing?: PublishListingText | null
       /** True for temporary staged snapshots (GitHub / `.zip`) whose path must not be saved as an origin. */
       ephemeral?: boolean
+      /** What the repository a staged snapshot came from says of it. */
+      github?: GithubItem | null
     },
   ): Promise<PublishResult> {
     this.signedIn()
     const draft = this.draftFor(answer.draftId, target)
-    const plan = await this.plan(target, null, draftVersion(draft), true)
+    const plan = await this.plan(target, null, draftVersion(draft), true, answer.github ?? null)
     // The name and one line a first publish lists the item with, as the publisher left them.
     const text = plan.listing ? null : (answer.listing ?? null)
     const long =
@@ -918,8 +936,10 @@ export class MarketTools {
     base: string | null,
     wanted: string | null,
     soft = false,
+    github: GithubItem | null = null,
   ): Promise<Plan> {
     const check = await checkFolder(target, this.deps.appVersion)
+    const origins = github ? applyGithubFields(check, github) : null
     const problems = [...check.problems]
     let mine: MarketMine | null = null
     let mineError: string | null = null
@@ -963,7 +983,10 @@ export class MarketTools {
     const taken = listing?.versions.map((v) => v.version) ?? []
     if (soft && wanted !== null && taken.includes(wanted)) wanted = null
     let version: string | null = check.version
-    if (numbered(check.kind) || (check.kind === 'theme' && check.version === null)) {
+    // A release names the version of what has none of its own.
+    const released = numbered(check.kind) && github ? tagVersion(github.tag) : null
+    if (released !== null) version = released
+    else if (numbered(check.kind) || (check.kind === 'theme' && check.version === null)) {
       version = wanted ?? (listing ? nextPatch(taken) : '1.0.0')
     } else if (wanted !== null && check.version !== null && wanted !== check.version) {
       const passed = { version: check.version, wanted }
@@ -1002,6 +1025,8 @@ export class MarketTools {
       listing,
       version,
       problems,
+      github,
+      origins,
     }
   }
 
@@ -1404,7 +1429,7 @@ export class MarketTools {
     text: PublishListingText | null = null,
   ): PublishManifest {
     const { check, listing } = plan
-    return {
+    const manifest: PublishManifest = {
       slug: check.slug!,
       name: check.name!,
       kind: check.kind!,
@@ -1421,6 +1446,7 @@ export class MarketTools {
       ...(text ? this.listingText(plan, text) : {}),
       ...from,
     }
+    return listing || !plan.github ? manifest : withReadmes(manifest, plan.check, plan.github)
   }
 
   /**
@@ -2265,6 +2291,30 @@ function firstListingText(check: FolderCheck): Partial<PublishManifest> {
     ...(license ? { license } : {}),
     ...(repository ? { repository } : {}),
     ...(facts && facts.screenshots.length > 0 ? { screenshots: facts.screenshots } : {}),
+  }
+}
+
+/**
+ * A first publish's manifest with the repository's READMEs, whose links point at the commit; the
+ * package's own would show them broken. The original goes here only when the page had no room for
+ * it, since what the page shows is the publisher's.
+ */
+function withReadmes(
+  manifest: PublishManifest,
+  check: FolderCheck,
+  github: GithubItem,
+): PublishManifest {
+  const original = github.readmes['']
+  const locales = { ...manifest.locales }
+  for (const [language, { text }] of Object.entries(github.readmes)) {
+    if (language !== '' && language !== manifest.language) {
+      locales[language] = { ...locales[language], readme: text }
+    }
+  }
+  return {
+    ...manifest,
+    ...(original && !manifest.about && check.about === null ? { about: original.text } : {}),
+    ...(Object.keys(locales).length > 0 ? { locales } : {}),
   }
 }
 

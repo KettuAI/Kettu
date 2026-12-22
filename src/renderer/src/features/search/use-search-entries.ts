@@ -25,7 +25,7 @@ import { projectNameHints } from '@renderer/features/session/project-names'
 import { shortcutList, type ShortcutAction } from '@renderer/features/shell/shortcuts'
 import { basename, dirname, shortAgo } from '@renderer/lib/format'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
-import { i18n } from '@renderer/lib/i18n'
+import { i18n, useHasEnglish } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useWindowArtifacts } from '@renderer/features/artifacts/window-artifacts'
 import { useShownRoutines } from '@renderer/features/routines/window-routines'
@@ -866,6 +866,7 @@ function useActionEntries(): SearchEntry[] {
   const overrides = useSettingsStore((s) => s.settings.shortcuts?.overrides)
   const sidebarHidden = useSettingsStore((s) => s.settings.appearance.sidebarHidden)
   const remoteDesktopAvailable = useRemoteDesktopAvailability().available
+  const hasEnglish = useHasEnglish()
   return useMemo(() => {
     const english = i18n.getFixedT('en', 'sidebar')
     const keys = new Map(
@@ -892,16 +893,16 @@ function useActionEntries(): SearchEntry[] {
         trailing: null,
         haystack: haystackOf(
           title,
-          english(`search.action.${action}`),
+          hasEnglish ? english(`search.action.${action}`) : null,
           hiddenMeta,
-          isHidden ? english('nav.hiddenMeta') : null,
+          isHidden && hasEnglish ? english('nav.hiddenMeta') : null,
         ),
         at: 0,
         action,
         shortcut: (shortcut && keys.get(shortcut)) || null,
       }
     })
-  }, [overrides, sidebarHidden, t, starred, remoteDesktopAvailable])
+  }, [overrides, sidebarHidden, t, starred, remoteDesktopAvailable, hasEnglish])
 }
 
 /** The hosts Search reads plugins from: the narrowed host, or every reachable shown host. */
@@ -1039,11 +1040,12 @@ function usePluginSettingEntries(): SearchEntry[] {
 
 function useSectionEntries(): SearchEntry[] {
   const { t } = useTranslation(['settings', 'usage'])
+  const hasEnglish = useHasEnglish()
   return useMemo(() => {
     const english = i18n.getFixedT('en', ['settings', 'usage'])
     return SETTINGS_SECTIONS.filter((id) => !(isWeb && id === 'account')).map((id): SearchEntry => {
       const title = t(`settings:sections.${id}`)
-      const inEnglish = english(`settings:sections.${id}`)
+      const inEnglish = hasEnglish ? english(`settings:sections.${id}`) : null
       const description = t(
         id === 'artifacts' ? 'settings:pages.artifactsSection' : `settings:pages.${id}`,
       )
@@ -1059,5 +1061,5 @@ function useSectionEntries(): SearchEntry[] {
         section: id,
       }
     })
-  }, [t])
+  }, [t, hasEnglish])
 }

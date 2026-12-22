@@ -3,7 +3,7 @@
 
 import { listingIdOf, type CommunityStanding } from '@shared/market-community'
 import {
-  displayTitle,
+  skillTitle,
   type MarketServer,
   type MarketSkill,
   type SkillUpdateInfo,
@@ -122,7 +122,7 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
         list.push({
           key,
           kind: 'skills',
-          name: displayTitle(skill.name),
+          name: skillTitle(skill),
           run: () =>
             skill.source === 'kettu'
               ? updateCommunitySkill(scope, skill, { silentSuccess: true })

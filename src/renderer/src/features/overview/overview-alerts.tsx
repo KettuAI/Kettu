@@ -11,6 +11,7 @@ import { selectOverviewSignInAgents } from '@shared/home-inbox'
 import { isLimitExhausted } from '@shared/plan-limits'
 import { isActiveRun } from '@shared/routines'
 import { userWaitingCount } from '@shared/session-groups'
+import { isUpdateSkipped } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
@@ -159,7 +160,9 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
 
   // 5. Downloaded Kettu update ready to install.
   const readyUpdateVersion = useUpdatesStore((s) =>
-    s.status?.state.kind === 'ready' ? s.status.state.version : null,
+    s.status?.state.kind === 'ready' && !isUpdateSkipped(s.status, s.status.state.version)
+      ? s.status.state.version
+      : null,
   )
 
   const alerts = useMemo<SystemAlertItem[]>(() => {

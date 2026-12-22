@@ -94,6 +94,28 @@ describe('main host-bridge', () => {
     })
   })
 
+  it('names the paired hosts without asking any of them', async () => {
+    const callHost = vi.fn(async () => null)
+    const answer = await handleHostBridgeCall({
+      call: { kind: 'list_targets', hostsOnly: true },
+      hosts: [
+        makeHost({ id: 'host-online', name: 'Office Linux', platform: 'linux' }),
+        makeHost({ id: 'host-offline', name: 'Home Mac', connection: { state: 'offline' } }),
+        makeHost({ id: 'host-removed', name: 'Old PC', removed: true }),
+      ],
+      openHostIds: new Set(['host-online']),
+      callHost,
+    })
+    expect(answer).toMatchObject({
+      ok: true,
+      data: [
+        { hostId: 'host-online', name: 'Office Linux', online: true },
+        { hostId: 'host-offline', name: 'Home Mac', online: false },
+      ],
+    })
+    expect(callHost).not.toHaveBeenCalled()
+  })
+
   it('degrades gracefully when calling an older target host that lacks the new tool RPCs', async () => {
     const hosts: HostStatus[] = [makeHost({ id: 'old-host', name: 'Legacy Host' })]
     const openHostIds = new Set(['old-host'])

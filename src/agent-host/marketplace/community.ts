@@ -49,7 +49,7 @@ import {
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { renameWithRetry, type LogFn } from '../storage'
-import { parseWorkflow, problemText } from '../workflow/format'
+import { parseWorkflow, problemText, workflowHash } from '../workflow/format'
 import type { CommunityOrigin } from '../workflow/library'
 import { WORKFLOW_FILE, publishLimitsFor, utf8 } from './publish-check'
 import { MarketCallError } from './publish-tools'
@@ -963,6 +963,8 @@ export class MarketCommunityService {
     if (
       options?.approve &&
       entry.approval === 'pending' &&
+      // The library may have kept a file of the user's own instead of the one just shown.
+      entry.hash === workflowHash(text) &&
       this.deps.approveWorkflow &&
       entry.workflow &&
       entry.problems.length === 0

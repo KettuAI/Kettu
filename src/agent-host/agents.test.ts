@@ -8330,3 +8330,252 @@ describe('Codex transient spawn EBUSY startup retry (#7028)', () => {
     }
   })
 })
+
+describe('agent update checks and the copy an update changes (#6633)', () => {
+  const PACKAGE = path.join('node_modules', '@opencode', 'cli', 'bin', 'opencode.exe')
+
+  async function executable(file: string): Promise<string> {
+    await mkdir(path.dirname(file), { recursive: true })
+    await writeFile(file, 'program')
+    await chmod(file, 0o755)
+    return file
+  }
+
+  /** A manager whose OpenCode is `program`, with every request and command recorded, none run. */
+  async function fixture(root: string, program: string, extraEnv: Record<string, string> = {}) {
+    const tools = path.join(root, 'tools')
+    for (const tool of ['npm', 'pnpm', 'yarn', 'bun']) await executable(path.join(tools, tool))
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const env = new EnvironmentService({
+      platform: 'linux',
+      nodeRuntime,
+      baseEnv: { PATH: tools, HOME: root, ...extraEnv },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({
+        nodeVersion: process.version,
+        npmPath: path.join(tools, 'npm'),
+        nodePath: process.execPath,
+      }),
+    })
+    const requests: string[] = []
+    const ran: { program: string; args: string[]; bunInstall: string | undefined }[] = []
+    const state = { version: '2.5.1', settings: makeSettings() }
+    const agents = new AgentManager({
+      catalog: [OPENCODE],
+      platform: 'linux',
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env,
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('not launched in this test')
+        },
+      },
+      timings: { updateDelayMs: 5, updateIntervalMs: 5, registryIntervalMs: 5 },
+      settings: () => state.settings,
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: path.join(root, 'adapters'),
+      detect: async () => ({
+        ...availableBinaryDetection(program),
+        cli: { path: program, version: state.version, variable: null, problem: null },
+      }),
+      fetchLatest: async ({ package: name }) => {
+        requests.push(name)
+        return { adapterVersion: '2.6.3', cliVersion: null }
+      },
+      fetchProgramLatest: async ({ name }) => {
+        requests.push(name)
+        return '2.6.3'
+      },
+      fetchRegistry: async () => {
+        requests.push('registry')
+        return new Map()
+      },
+      runProgram: async (run) => {
+        ran.push({ program: run.program, args: [...run.args], bunInstall: run.env.BUN_INSTALL })
+        state.version = '2.6.3'
+        return {
+          code: 0,
+          signal: null,
+          output: new TextRing(1024),
+          stdout: '',
+          timedOut: false,
+          aborted: false,
+        }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+    const change = async (overrides: Partial<HostSettings>): Promise<void> => {
+      const previous = state.settings
+      state.settings = { ...previous, ...overrides }
+      await agents.settingsChanged(previous, state.settings)
+    }
+    return { agents, requests, ran, tools, change }
+  }
+
+  it('updates the copy in use with the package manager that installed it', async () => {
+    const latest = '@opencode/cli@latest'
+    const cases = [
+      {
+        manager: 'npm',
+        folder: 'prefix/lib',
+        args: (root: string) => ['install', '-g', '--prefix', path.join(root, 'prefix'), latest],
+      },
+      {
+        manager: 'pnpm',
+        folder: 'pnpm/global/5',
+        args: (root: string) => [
+          'add',
+          '-g',
+          '--global-dir',
+          path.join(root, 'pnpm/global'),
+          latest,
+        ],
+      },
+      {
+        manager: 'yarn',
+        folder: '.config/yarn/global',
+        args: (root: string) => [
+          'global',
+          'add',
+          '--global-folder',
+          path.join(root, '.config/yarn/global'),
+          latest,
+        ],
+      },
+      { manager: 'bun', folder: '.bun/install/global', args: () => ['add', '-g', latest] },
+      {
+        manager: 'bun',
+        folder: 'other-bun/install/global',
+        args: () => ['add', '-g', latest],
+        bunInstall: 'other-bun',
+      },
+    ]
+    for (const { manager, folder, args, bunInstall } of cases) {
+      const root = await realpath(await tempFolder('kettu-update-route-'))
+      // A second copy, which npm installed, stays as it is.
+      await executable(path.join(root, 'second/lib', PACKAGE))
+      const target = await executable(path.join(root, folder, PACKAGE))
+      const program = path.join(root, 'bin', 'opencode')
+      await mkdir(path.dirname(program))
+      await symlink(target, program)
+      const { agents, ran, tools } = await fixture(root, program)
+      try {
+        await agents.checkUpdates()
+        await vi.waitFor(() => expect(agents.status('opencode').cli?.update).toBeTruthy())
+        const { cli } = agents.status('opencode')
+        expect(cli?.method).toBe(manager)
+        expect(cli?.installed?.path).toBe(program)
+        const folderOfBun = bunInstall ? path.join(root, bunInstall) : undefined
+        expect(cli?.update?.command).toBe(
+          formatCommand(
+            {
+              command: manager,
+              args: args(root),
+              ...(folderOfBun ? { env: { BUN_INSTALL: folderOfBun } } : {}),
+            },
+            'linux',
+          ),
+        )
+        await agents.updateCli('opencode')
+        expect(ran).toHaveLength(1)
+        expect(ran[0]?.program).toBe(path.join(tools, manager))
+        expect(ran[0]?.args.slice(0, args(root).length)).toEqual(args(root))
+        expect(ran[0]?.bunInstall).toBe(folderOfBun)
+      } finally {
+        await agents.stopAll()
+      }
+    }
+  })
+
+  it('offers no command, and says why, for a copy it cannot place', async () => {
+    const cases = [
+      {
+        folder: '.volta/tools/image/packages/@opencode/cli/lib',
+        manual: { reason: 'manager', manager: 'Volta' },
+      },
+      {
+        folder: 'mise/installs/npm-opencode-cli/2.5.1/lib',
+        manual: { reason: 'manager', manager: 'mise' },
+      },
+      { folder: 'project', manual: { reason: 'not-global', manager: 'npm' } },
+      { folder: 'app/lib', project: true, manual: { reason: 'not-global', manager: 'npm' } },
+      {
+        folder: 'pnpm/store/v11/links/@opencode/cli/2.5.1/abc',
+        manual: { reason: 'not-global', manager: 'pnpm' },
+      },
+    ]
+    for (const { folder, project, manual } of cases) {
+      const root = await realpath(await tempFolder('kettu-update-unplaced-'))
+      const program = await executable(path.join(root, folder, PACKAGE))
+      if (project) await writeFile(path.join(root, folder, 'package.json'), '{}')
+      const { agents, ran } = await fixture(root, program)
+      try {
+        await agents.checkUpdates()
+        const { cli } = agents.status('opencode')
+        expect(cli?.newerVersion).toBe('2.6.3')
+        expect(cli?.update).toBeNull()
+        expect(cli?.manual).toEqual(manual)
+        await expect(agents.updateCli('opencode')).rejects.toThrow()
+        expect(ran).toEqual([])
+      } finally {
+        await agents.stopAll()
+      }
+    }
+  })
+
+  it('asks for nothing by itself while the checks are off, and still checks by hand', async () => {
+    const root = await realpath(await tempFolder('kettu-update-switch-'))
+    const program = await executable(path.join(root, 'prefix/lib', PACKAGE))
+    const { agents, requests, change } = await fixture(root, program)
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 60))
+    try {
+      await agents.list()
+      agents.scheduleUpdateChecks()
+      agents.scheduleRegistryReads()
+      await vi.waitFor(() => expect(agents.status('opencode').cli?.update).toBeTruthy())
+      await vi.waitFor(() => expect(requests).toContain('registry'))
+      expect(agents.status('opencode').updateSkipped).toBe(false)
+
+      // Off: the offer shown goes at once, and no timer asks again.
+      await change({ checkAgentUpdates: false })
+      const off = agents.status('opencode')
+      expect(off).toMatchObject({ updateChecksOff: true, update: null, updateCheckedAt: null })
+      expect(off.cli).toMatchObject({ update: null, newerVersion: null })
+      await pause()
+      requests.length = 0
+      agents.scheduleUpdateChecks()
+      agents.scheduleRegistryReads()
+      await agents.redetect()
+      await pause()
+      expect(requests).toEqual([])
+
+      // By hand: what it finds shows on the agent's page, but counts as no notice.
+      await agents.checkUpdates()
+      expect(requests).not.toEqual([])
+      const byHand = agents.status('opencode')
+      expect(byHand.cli?.update?.version).toBe('2.6.3')
+      expect(byHand.updateSkipped).toBe(true)
+      requests.length = 0
+      await pause()
+      expect(requests).toEqual([])
+
+      // On again without a restart.
+      await change({ checkAgentUpdates: true })
+      expect(agents.status('opencode').updateChecksOff).toBeUndefined()
+      expect(agents.status('opencode').updateSkipped).toBe(false)
+      await vi.waitFor(() => expect(requests).toContain('registry'))
+    } finally {
+      await agents.stopAll()
+    }
+  })
+})

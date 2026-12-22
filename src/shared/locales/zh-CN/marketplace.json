@@ -455,6 +455,7 @@
     "communityMore": "没能读到 Kettu 市场后面的内容：{{error}}",
     "skillRepository": "无法读取 {{repository}}：{{error}}",
     "skillRepositoryStale": "无法重新读取 {{repository}}，下面的可能不是最新的：{{error}}",
+    "skillRepositories_other": "有 {{count}} 个技能仓库没能读到，部分技能可能缺失或不是最新的：{{error}}",
     "harnessPlugins": "Claude Code 和 Codex 的插件现在由 Claude Code 和 Codex 自己管理，已安装的插件在那里照常可用。Kettu 插件在每个智能体上都能用。",
     "harnessPluginsDismiss": "知道了",
     "plugins": "无法读取插件：{{error}}"
@@ -830,6 +831,7 @@
     "howItWorks": "智能体只在任务需要时才读取技能，在那之前几乎不占用上下文。",
     "side": {
       "path": "文件夹",
+      "knownAs": "智能体看到的标识是 {{name}}",
       "folder": "复制自",
       "license": "许可证"
     },
@@ -971,6 +973,8 @@
       "check": "检查更新",
       "checking": "正在检查…",
       "changed": "{{name}} 有新版本等你批准，批准前照常用已批准的那一版",
+      "edited": "你改过「{{name}}」，上游也有新版本。到它的页面选择用哪一版。",
+      "kept": "「{{name}}」保留着你的版本，上游没有更新的版本",
       "same": "{{name}} 已是最新",
       "failed": "无法检查 {{name}} 的更新：{{error}}",
       "noListing": "这个工作流没有关联市场发布条目。",
@@ -1146,6 +1150,17 @@
       "replacesEdits": "你改过这个工作流，批准会替换你的修改。",
       "mayReplaceEdits": "如果你改过这个工作流，批准会替换你的修改。",
       "copyKept": "已先为你那一版保存了副本。",
+      "editedTitle": "你改过这个工作流，上游也有新版本",
+      "mayEditedTitle": "你可能改过这个工作流，上游也有新版本",
+      "editedText": "你的文件没有动，需求照常用它。对比之后，可以用上游的，也可以保留自己的。",
+      "editedTextUnapproved": "你的文件没有动。对比之后，可以用上游的，也可以保留自己的；保留的话，还要你批准才能用来做需求。",
+      "yours": "你的版本",
+      "useNew": "用上游的",
+      "useNewNote": "会先为你那一版留一份副本，可以撤销。",
+      "keepMine": "保留自己的",
+      "keptToast": "「{{name}}」保留了你的版本",
+      "keptNote": "这个新版本不会再提示，出了更新的才会。",
+      "keepFailed": "没能保留你的版本：{{error}}",
       "undoneToast": "「{{name}}」已恢复成你那一版",
       "undoFailed": "没能撤销：{{error}}"
     }
@@ -2117,6 +2132,12 @@
     "localPreview": {
       "title": "从文件夹添加技能",
       "checking": "正在预检目录与 SKILL.md…",
+      "installsAs": "将以 {{name}} 安装",
+      "nameLabel": "安装时使用的标识",
+      "nameEmpty": "从文件夹名和 SKILL.md 都得不出可用的标识，请填写一个：只用小写字母、数字和连字符。",
+      "nameLength": "标识最多 64 个字符。",
+      "nameCharacters": "只能用小写字母、数字和连字符，且不能以连字符开头或结尾。",
+      "nameReserved": "这是 Windows 的保留名，请换一个。",
       "files": "待复制文件（{{count}}）",
       "batchTitle": "从文件夹批量添加 {{count}} 个技能",
       "batchSubtitle": "复制到 Kettu 托管库前，请先确认以下所选本地技能。",

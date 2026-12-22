@@ -1153,6 +1153,8 @@ export interface HostAdminContract {
     result: UpdateStatus
   }
   'updates.dismiss': { params: undefined; result: null }
+  /** Skips a version on this computer, or with null stops; `UpdateStatus.skipped` says it can. */
+  'updates.skip': { params: { version: string | null }; result: UpdateStatus }
   'updates.releaseNotes': {
     params: { version: string; revalidate?: boolean }
     result: ReleaseNotes
@@ -1390,6 +1392,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'updates.restart': true,
   'updates.confirm': true,
   'updates.dismiss': true,
+  'updates.skip': true,
   'updates.releaseNotes': true,
   'updates.releaseNotesRange': true,
   'updates.releaseNotesHighlight': true,
