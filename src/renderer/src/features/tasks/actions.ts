@@ -28,6 +28,13 @@ export async function updateTask(taskId: string, change: TaskChange): Promise<vo
   }
 }
 
+/** Archives or brings back one of several tasks; the caller reports a failure with the rest. */
+export async function setTaskArchived(taskId: string, archived: boolean): Promise<void> {
+  await useTasksStore
+    .getState()
+    .request(taskHost(taskId), () => host('tasks.update', { taskId, archived }))
+}
+
 /** Archives with a toast that undoes it. */
 export function archiveTask(task: TaskSummary): void {
   void updateTask(task.id, { archived: true }).then(

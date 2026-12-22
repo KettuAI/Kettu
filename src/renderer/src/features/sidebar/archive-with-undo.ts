@@ -1,8 +1,9 @@
 import { Archive01Icon } from '@hugeicons/core-free-icons'
 import type { SessionSummary } from '@shared/agent-host'
-import { archiveSession, unarchiveSession } from '@renderer/app/actions'
+import { archiveMany, archiveSession, unarchiveSession } from '@renderer/app/actions'
 import type { ToastId } from '@renderer/components/affect/toaster'
 import { toast, undoToast } from '@renderer/components/ui/toast'
+import { setTaskArchived } from '@renderer/features/tasks/actions'
 import { offerWorktreeRemoval } from '@renderer/features/worktrees/remove-worktree-model'
 import { errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
@@ -30,6 +31,73 @@ export function archiveWithUndo(
       toast(errorMessage(error))
     },
   )
+}
+
+/**
+ * Archives the sessions, with their sub-sessions, and workflow tasks picked in Activity's Completed
+ * section, confirmed first when anything of theirs runs. One toast undoes them all. Resolves to
+ * whether every one archived, so a selection the user kept or that failed stays picked.
+ */
+export async function archivePickedWithUndo(
+  sessionIds: readonly string[],
+  taskIds: readonly string[],
+): Promise<boolean> {
+  let subSessions = true
+  if (sessionIds.length > 0) {
+    try {
+      const answer = await confirmArchive(sessionIds, true)
+      if (!answer) return false
+      subSessions = answer.subSessions
+    } catch (error) {
+      toast(errorMessage(error))
+      return false
+    }
+  }
+  const { byId } = useSessionsStore.getState()
+  const before = sessionIds.flatMap((id) => (byId[id] ? [byId[id]] : []))
+  const [sessionResults, tasks] = await Promise.all([
+    archiveMany(sessionIds, subSessions),
+    settle(taskIds, (id) => setTaskArchived(id, true)),
+  ])
+  const sessions = sessionIds.filter((_, index) => sessionResults[index]?.status === 'fulfilled')
+  const errors = [
+    ...sessionResults.flatMap((result) => (result.status === 'rejected' ? [result.reason] : [])),
+    ...tasks.errors,
+  ]
+  const failure = errors.length > 0 ? errorMessage(errors[0]) : null
+  const done = sessions.length + tasks.done.length
+  if (done === 0) {
+    if (failure) toast(failure)
+    return false
+  }
+  toast(
+    failure
+      ? i18n.t('sidebar:activity.archivedSome', {
+          done,
+          total: sessionIds.length + taskIds.length,
+          error: failure,
+        })
+      : i18n.t('sidebar:activity.archivedCompleted', { count: done }),
+    {
+      label: i18n.t('sidebar:row.undo'),
+      onClick: () => {
+        markReturning([...sessions, ...tasks.done])
+        void Promise.all([
+          settle(sessions, unarchiveSession),
+          settle(tasks.done, (id) => setTaskArchived(id, false)),
+        ]).then((results) => {
+          const failed = results.flatMap((result) => result.errors)
+          if (failed.length > 0) toast(errorMessage(failed[0]))
+        })
+      },
+    },
+    { icon: Archive01Icon },
+  )
+  void offerWorktreeRemoval(
+    before.filter((s) => sessions.includes(s.id)),
+    'archived',
+  )
+  return failure === null
 }
 
 /** The rows' Archive tool's sessions while its toast is up, which one Undo brings back together. */
