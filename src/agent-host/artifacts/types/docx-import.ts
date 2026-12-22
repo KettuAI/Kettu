@@ -33,7 +33,7 @@ export type DocxElement =
   | { type: 'noteReference'; noteType: string; noteId: string }
   | { type: 'table'; children: DocxElement[] }
   | { type: 'tableRow'; children: DocxElement[]; isHeader?: boolean }
-  | { type: 'tableCell'; children: DocxElement[]; colSpan?: number }
+  | { type: 'tableCell'; children: DocxElement[]; colSpan?: number; rowSpan?: number }
   | { type: string; children?: DocxElement[] }
 
 export interface DocxNotes {
@@ -178,27 +178,7 @@ export class DocxMarkdown {
 
   /** A GitHub table; its first row is the header row, as GitHub tables need one. */
   private table(rows: DocxElement[]): string {
-    const grid: string[][] = []
-    for (const row of rows) {
-      if (row.type !== 'tableRow') continue
-      const cells: string[] = []
-      for (const cell of (row as Extract<DocxElement, { type: 'tableRow' }>).children) {
-        if (cell.type !== 'tableCell') continue
-        const parts = (cell.children ?? [])
-          .map((child) =>
-            child.type === 'paragraph'
-              ? this.inline((child as { children: DocxElement[] }).children, false)
-              : child.type === 'table'
-                ? this.cellsText(child)
-                : '',
-          )
-          .filter((part) => part.trim() !== '')
-        cells.push(parts.join(' ').replace(/\n/g, ' ').trim())
-        const span = Math.max(1, (cell as { colSpan?: number }).colSpan ?? 1)
-        for (let i = 1; i < span; i++) cells.push('')
-      }
-      grid.push(cells)
-    }
+    const grid = this.grid(rows)
     const width = Math.max(0, ...grid.map((row) => row.length))
     if (width === 0) return ''
     const line = (cells: string[]) =>
@@ -208,6 +188,49 @@ export class DocxMarkdown {
       `|${' --- |'.repeat(width)}`,
       ...grid.slice(1).map((row) => line(row)),
     ].join('\n')
+  }
+
+  /** The text of a table's cells by row and column; a merged cell leaves the rest it covers empty. */
+  private grid(rows: DocxElement[]): string[][] {
+    const grid: string[][] = []
+    // The first row each column is free in again: mammoth drops the cells a merged one continues in.
+    const freeFrom: number[] = []
+    for (const row of rows) {
+      if (row.type !== 'tableRow') continue
+      const cells: string[] = []
+      for (const cell of (row as Extract<DocxElement, { type: 'tableRow' }>).children) {
+        if (cell.type !== 'tableCell') continue
+        while ((freeFrom[cells.length] ?? 0) > grid.length) cells.push('')
+        const parts = (cell.children ?? [])
+          .map((child) =>
+            child.type === 'paragraph'
+              ? this.inline((child as { children: DocxElement[] }).children, false)
+              : child.type === 'table'
+                ? this.cellsText(child)
+                : '',
+          )
+          .filter((part) => part.trim() !== '')
+        const { colSpan, rowSpan } = cell as Extract<DocxElement, { type: 'tableCell' }>
+        const end = grid.length + Math.max(1, rowSpan ?? 1)
+        freeFrom[cells.length] = end
+        cells.push(parts.join(' ').replace(/\n/g, ' ').trim())
+        const span = Math.max(1, colSpan ?? 1)
+        for (let i = 1; i < span; i++) {
+          freeFrom[cells.length] = end
+          cells.push('')
+        }
+      }
+      grid.push(cells)
+    }
+    return grid
+  }
+
+  /** A table on one line, for a footnote: a document's footnote is a single line of text. */
+  private rowsText(rows: DocxElement[]): string {
+    return this.grid(rows)
+      .filter((cells) => cells.some((cell) => cell !== ''))
+      .map((cells) => cells.join(' \\| ').trim())
+      .join('; ')
   }
 
   /** The text of a table inside a cell, its cells one after another. */
@@ -309,7 +332,9 @@ export class DocxMarkdown {
       .map((block) =>
         block.type === 'paragraph'
           ? this.inline((block as { children: DocxElement[] }).children, false)
-          : '',
+          : block.type === 'table'
+            ? this.rowsText((block as { children: DocxElement[] }).children)
+            : '',
       )
       .filter((part) => part.trim() !== '')
       .join(' ')
