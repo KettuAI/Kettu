@@ -17,7 +17,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import JSZip from 'jszip'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isDirectoryReadError } from '@shared/files'
 import { PortRequestError } from '@shared/port-rpc'
 import { generateKeyPair } from '@shared/remote/noise'
@@ -58,7 +58,10 @@ afterEach(async () => {
   }
 })
 
-async function setupFileTransferEnv() {
+async function setupFileTransferEnv(
+  serviceOptions: Partial<HostFileTransferServiceOptions> = {},
+  requireConfirm = false,
+) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-file-transfer-'))
   const log = () => {}
   const hostDir = path.join(dir, 'host')
@@ -94,7 +97,7 @@ async function setupFileTransferEnv() {
 
   const inboxConfig: RemoteInboxSettings = {
     dir: inboxDir,
-    requireConfirm: false,
+    requireConfirm,
     minFreeBytes: DEFAULT_INBOX_MIN_FREE_BYTES,
   }
 
@@ -102,6 +105,7 @@ async function setupFileTransferEnv() {
   const service = new HostFileTransferService({
     getInboxConfig: () => inboxConfig,
     log,
+    ...serviceOptions,
   })
   service.register(router)
 
@@ -1097,6 +1101,103 @@ describe('writeAll (#7526)', () => {
       ),
     ).rejects.toThrow(/aborted/i)
     expect(writeCalls).toBe(1)
+  })
+})
+
+describe('uploads into the inbox while it asks first', () => {
+  type Env = Awaited<ReturnType<typeof setupFileTransferEnv>>
+  type Target = { targetDir?: string; projectPath?: string }
+  const saved = (dir: string) => readdir(dir).catch(() => [] as string[])
+  const upload = async (env: Env, target: Target = {}, signal?: AbortSignal) => {
+    const localPath = path.join(env.localOutDir, 'note.txt')
+    await writeFile(localPath, 'hello')
+    return pushLocalFileToRemote(
+      env.openDataStream,
+      env.knownHost.id,
+      { localPath, ...target },
+      signal ? { signal } : undefined,
+    )
+  }
+
+  it('asks about every way to name the inbox and saves nothing before the answer', async () => {
+    const asked: string[] = []
+    const savedWhenAsked: string[][] = []
+    let allow = false
+    const env: Env = await setupFileTransferEnv(
+      {
+        requestConfirmation: async (offer, device) => {
+          asked.push(`${device.name}:${offer.filename}:${offer.sizeBytes}`)
+          savedWhenAsked.push(await saved(env.inboxDir))
+          return allow
+        },
+      },
+      true,
+    )
+    const alias = path.join(env.dir, 'alias')
+    await mkdir(env.inboxDir, { recursive: true })
+    await symlink(env.inboxDir, alias, 'junction')
+    const targets: Target[] = [
+      {},
+      { targetDir: env.inboxDir },
+      { targetDir: alias },
+      { projectPath: env.inboxDir },
+      { projectPath: env.dir, targetDir: 'inbox' },
+    ]
+    for (const target of targets) {
+      await expect(upload(env, target)).rejects.toThrow('declined')
+    }
+    expect(asked).toEqual(targets.map(() => 'Laptop:note.txt:5'))
+    expect(savedWhenAsked).toEqual(targets.map(() => []))
+    expect(await saved(env.inboxDir)).toEqual([])
+
+    allow = true
+    await expect(upload(env)).resolves.toMatchObject({ savedName: 'note.txt' })
+    expect(await saved(env.inboxDir)).toEqual(['note.txt'])
+  })
+
+  it('declines when the host cannot ask or nobody answers in time', async () => {
+    const mute = await setupFileTransferEnv({}, true)
+    await expect(upload(mute)).rejects.toThrow('requires confirmation')
+    expect(await saved(mute.inboxDir)).toEqual([])
+
+    const unanswered = await setupFileTransferEnv(
+      { confirmTimeoutMs: 20, requestConfirmation: () => new Promise(() => {}) },
+      true,
+    )
+    await expect(upload(unanswered)).rejects.toThrow('timed out')
+    expect(await saved(unanswered.inboxDir)).toEqual([])
+  })
+
+  it('withdraws the question when the sender cancels, and ignores a late approval', async () => {
+    let answer: ((receive: boolean) => void) | undefined
+    let withdrawn = false
+    const env = await setupFileTransferEnv(
+      {
+        requestConfirmation: (_offer, _device, signal) =>
+          new Promise((resolve) => {
+            answer = resolve
+            signal.addEventListener('abort', () => (withdrawn = true), { once: true })
+          }),
+      },
+      true,
+    )
+    const controller = new AbortController()
+    const cancelled = expect(upload(env, {}, controller.signal)).rejects.toThrow()
+    await vi.waitFor(() => expect(answer).toBeDefined())
+    controller.abort()
+    await cancelled
+    await vi.waitFor(() => expect(withdrawn).toBe(true))
+    answer!(true)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(await saved(env.inboxDir)).toEqual([])
+  })
+
+  it('leaves uploads into another folder alone', async () => {
+    const requestConfirmation = vi.fn(async () => false)
+    const env = await setupFileTransferEnv({ requestConfirmation }, true)
+    await upload(env, { targetDir: env.remoteFilesDir })
+    expect(requestConfirmation).not.toHaveBeenCalled()
+    expect(await saved(env.remoteFilesDir)).toEqual(['note.txt'])
   })
 })
 
