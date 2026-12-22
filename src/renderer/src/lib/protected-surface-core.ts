@@ -591,15 +591,38 @@ export function reconcileElevatedSlotGeometry({
 }
 
 // Controlled Top Layer tiers enforce: Protected Modal > Modal > Popover/Menu > ElevatedInlineSurface > Toaster.
-// Keeping toasts below elevated inline trust cards ensures themed toast CSS can never cover them.
-export type TopLayerTier = 'toast' | 'elevated-inline' | 'popover' | 'modal' | 'protected-modal'
+// The toaster leaves the bottom only while a dialog is open, for one of the two tiers above dialogs
+// (resolveToastTier). A themed toast never ranks above a protected modal.
+export type TopLayerTier =
+  | 'toast'
+  | 'elevated-inline'
+  | 'popover'
+  | 'modal'
+  | 'modal-toast'
+  | 'protected-modal'
+  | 'protected-toast'
 
 export const TOP_LAYER_TIER_RANK: Readonly<Record<TopLayerTier, number>> = {
   toast: 10,
   'elevated-inline': 20,
   popover: 30,
   modal: 40,
+  'modal-toast': 45,
   'protected-modal': 50,
+  'protected-toast': 60,
+}
+
+export type ToastTier = Extract<TopLayerTier, 'toast' | 'modal-toast' | 'protected-toast'>
+
+/**
+ * The toaster's tier among the active ones. Toasts stay readable over every dialog, and take the
+ * built-in look (`protected-toast`) over one that carries a trust surface, so themed toast CSS can
+ * never cover it. An elevated inline card is active under a dialog only when it is inside it.
+ */
+export function resolveToastTier(active: ReadonlySet<TopLayerTier>): ToastTier {
+  if (active.has('protected-modal')) return 'protected-toast'
+  if (!active.has('modal')) return 'toast'
+  return active.has('elevated-inline') ? 'protected-toast' : 'modal-toast'
 }
 
 export interface TopLayerEntrySpec<T = unknown> {

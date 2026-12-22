@@ -32,6 +32,7 @@ import {
   shouldBringModalToFront,
   shouldSuppressElevatedPlaceholder,
   SUPPRESSION_OBSERVED_ATTRS,
+  resolveToastTier,
   TOP_LAYER_TIER_RANK,
 } from './protected-surface-core'
 import {
@@ -554,6 +555,43 @@ describe('createTopLayerCoordinator', () => {
       'settings',
       'confirm',
     ])
+  })
+
+  it('keeps toasts above every dialog, in the built-in look over a trust surface (#9436)', () => {
+    expect(resolveToastTier(new Set())).toBe('toast')
+    expect(resolveToastTier(new Set(['toast', 'elevated-inline', 'popover']))).toBe('toast')
+    expect(resolveToastTier(new Set(['toast', 'modal', 'popover']))).toBe('modal-toast')
+    expect(resolveToastTier(new Set(['modal', 'elevated-inline']))).toBe('protected-toast')
+    expect(resolveToastTier(new Set(['modal-toast', 'protected-modal']))).toBe('protected-toast')
+    // A themed toast can cover a themed dialog, never a protected one.
+    expect(TOP_LAYER_TIER_RANK['modal-toast']).toBeGreaterThan(TOP_LAYER_TIER_RANK.modal)
+    expect(TOP_LAYER_TIER_RANK['modal-toast']).toBeLessThan(TOP_LAYER_TIER_RANK['protected-modal'])
+
+    const env = createFakeBrowserTopLayer()
+    const toast = { name: 'toast', connected: true }
+    const isolatedToast = { name: 'isolated-toast', connected: true }
+    env.coordinator.activate({ id: 'toast', handle: toast, tier: 'modal-toast' })
+    env.coordinator.activate({
+      id: 'settings',
+      handle: { name: 'settings', connected: true },
+      tier: 'modal',
+    })
+    env.coordinator.activate({
+      id: 'select',
+      handle: { name: 'select', connected: true },
+      tier: 'popover',
+      ownerId: 'settings',
+    })
+    expect(env.stackNames()).toEqual(['settings', 'select', 'toast'])
+
+    env.coordinator.activate({
+      id: 'confirm',
+      handle: { name: 'confirm', connected: true },
+      tier: 'protected-modal',
+    })
+    expect(env.stackNames()).toEqual(['settings', 'select', 'toast', 'confirm'])
+    env.coordinator.activate({ id: 'toast', handle: isolatedToast, tier: 'protected-toast' })
+    expect(env.stackNames()).toEqual(['settings', 'select', 'confirm', 'isolated-toast'])
   })
 
   it('re-promotes only displaced upper tiers and keeps elevated trust cards above newly opened toasts', () => {

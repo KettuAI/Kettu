@@ -525,6 +525,9 @@ function ToastItem({
 
 /* ---------- The stack ---------- */
 
+// A dialog traps Tab, so the focus a toast took from one has to be given back
+const DIALOG = '[role="dialog"], [role="alertdialog"]';
+
 const POSITIONS: ToastPosition[] = ["top-left", "top-center", "top-right", "bottom-left", "bottom-center", "bottom-right"];
 const PEEK = 10; // px each toast behind peeks out
 const SHRINK = 0.05; // scale step per toast behind
@@ -648,6 +651,24 @@ export function Toaster({
 
   const toastNodes = () => Array.from(sectionRef.current?.querySelectorAll<HTMLElement>("[data-toast-id]:not([data-removing])") ?? []);
 
+  const rememberFocus = () => {
+    const active = deepActiveElement();
+    if (!sectionRef.current?.contains(active)) returnFocus.current = active as HTMLElement | null;
+  };
+  /** Gives focus back to the dialog it came from; false when it came from elsewhere */
+  const backToDialog = () => {
+    const from = returnFocus.current;
+    if (!from?.isConnected || !from.closest(DIALOG)) return false;
+    from.focus({ preventScroll: true });
+    return true;
+  };
+
+  // A focused toast that closes would leave the focus on the page behind the dialog
+  useLayoutEffect(() => {
+    const active = deepActiveElement();
+    if (sectionRef.current?.contains(active) && active?.closest("[data-removing]")) backToDialog();
+  }, [all]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // The hotkey jumps to the newest toast; Esc or Tab out gives focus back
   useEffect(() => {
     if (!hotkey) return;
@@ -656,15 +677,21 @@ export function Toaster({
       const first = toastNodes().find((el) => !el.inert);
       if (!first) return;
       e.preventDefault();
-      const active = deepActiveElement();
-      if (!sectionRef.current?.contains(active)) returnFocus.current = active as HTMLElement | null;
+      rememberFocus();
       first.focus();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [hotkey]);
+  }, [hotkey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLElement>) => {
+    if (e.key === "Tab") {
+      const stops = toastNodes()
+        .filter((el) => !el.inert)
+        .flatMap((el) => [el, ...el.querySelectorAll<HTMLElement>("button")]);
+      if (e.target === (e.shiftKey ? stops[0] : stops[stops.length - 1]) && backToDialog()) e.preventDefault();
+      return;
+    }
     if (e.key !== "Escape" || !live.length) return;
     e.preventDefault();
     e.stopPropagation();
@@ -710,7 +737,10 @@ export function Toaster({
       onKeyDown={onKeyDown}
       onFocus={onFocus}
       onBlur={onBlur}
-      onPointerDownCapture={(e) => (pointerType.current = e.pointerType)}
+      onPointerDownCapture={(e) => {
+        pointerType.current = e.pointerType;
+        rememberFocus();
+      }}
       onPointerEnter={(e) =>
         e.pointerType === "mouse" && dispatchInteraction({ type: "hover", active: true, liveCount: live.length })
       }

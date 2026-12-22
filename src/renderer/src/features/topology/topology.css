@@ -812,8 +812,10 @@
 }
 
 /* The settings card */
+/* Its canvas and foot have backgrounds of their own, cut to the settings card's corners. */
 .topo-card {
   overflow: hidden;
+  border-radius: inherit;
   padding: 0;
 }
 
