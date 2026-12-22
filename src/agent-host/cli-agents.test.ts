@@ -3,7 +3,7 @@ import { CLI_AGENTS_PATH, CLI_AGENTS_STARTER } from '@shared/cli-agents'
 import { EXTERNAL_MCP_STARTER } from '@shared/external-mcp'
 import type { AgentStatus } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
-import type { CliSessionEvent } from './cli-agents'
+import { cliAgentsCommand, type CliSessionEvent } from './cli-agents'
 import { ArtifactService, type ArtifactServiceDeps } from './artifacts/service'
 import type { RenderedTurn } from './carried-context'
 import type { ToolSession } from './session-tools'
@@ -309,6 +309,48 @@ describe('CliAgentsService & ArtifactService /cli/agents security and RPC flows'
     const listRes = await h.post({ action: 'list' })
     expect(listRes.status).toBe(200)
     expect(listRes.json).toMatchObject({ ok: true })
+  })
+
+  it('stops working the moment it is turned off, a running wait included', async () => {
+    const h = await createCliHarness()
+    h.service.configureCliAgents({ enabled: true })
+    h.addSession('cli-sess', { status: 'running' })
+    const waiting = h.post({ action: 'wait', id: 'cli-sess', timeoutSec: 5 })
+    await vi.waitFor(() => expect(h.listeners.size).toBe(1))
+
+    h.service.configureCliAgents({ enabled: false })
+    const waited = await waiting
+    expect(waited.status).toBe(403)
+    expect(waited.json).toMatchObject({ ok: false, code: 'disabled' })
+    expect(h.listeners.size).toBe(0)
+    const listed = await h.post({ action: 'list' })
+    expect(listed.json).toMatchObject({ ok: false, code: 'disabled' })
+    expect(String(listed.json?.message)).toContain('Command line')
+
+    h.service.configureCliAgents({ enabled: true })
+    expect((await h.post({ action: 'list' })).status).toBe(200)
+  })
+
+  it('names a command for each way Kettu is installed', () => {
+    const none = { daemonCommand: null, bridge: null, appImage: null, dataArg: null }
+    expect(cliAgentsCommand(none)).toBeNull()
+    expect(cliAgentsCommand({ ...none, bridge: '/app/bridge', dataArg: '/my data' })).toEqual({
+      command: '/app/bridge',
+      args: ['agents', '--data', '/my data'],
+    })
+    expect(cliAgentsCommand({ ...none, daemonCommand: '/d/kettu', bridge: '/d/bridge' })).toEqual({
+      command: '/d/kettu',
+      args: ['agents'],
+    })
+    // The bridge's own path is inside the mount, which is gone after a restart.
+    const image = cliAgentsCommand({
+      ...none,
+      bridge: '/tmp/.mount_Kettu/resources/helpers/kettu-mcp-bridge',
+      appImage: '/home/me/Kettu.AppImage',
+    })!
+    expect(JSON.stringify(image)).not.toContain('.mount_')
+    expect(image.args).toContain('/home/me/Kettu.AppImage')
+    expect(image.args.at(-1)).toBe('agents')
   })
 
   it('rejects unauthenticated, wrong-token, browser Origin, and non-POST requests', async () => {

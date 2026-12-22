@@ -3780,6 +3780,33 @@
     "letOtherAppsDesc": "Claude Desktop, Cursor and other MCP clients could then drive your sessions and artifacts.",
     "connectionDetails": "Connection details",
     "connectionDetailsTitle": "Other apps on this computer",
+    "commandLine": {
+      "title": "Command line",
+      "desc": "Scripts and other tools on this computer could start sessions in your projects with a command.",
+      "missing": "This build of Kettu has no command line.",
+      "prompt": "Describe the task here",
+      "more": "More commands",
+      "copyFor": {
+        "powershell": "Copy for PowerShell",
+        "cmd": "Copy for Command Prompt"
+      },
+      "dialogDesc": "Paste a command into a terminal, or call it from your own tools, while Kettu is running.",
+      "examples": {
+        "run": {
+          "title": "Start a session",
+          "desc": "Change the project, agent and prompt to your own. It prints the new session’s ID."
+        },
+        "list": {
+          "title": "List agents",
+          "desc": "The agents you can name, with their models and permission modes."
+        },
+        "help": {
+          "title": "See every command",
+          "desc": "Send a follow-up, wait for a reply, read the history and more."
+        }
+      },
+      "boundary": "Commands only reach sessions started from the command line, never your other sessions, and cannot use Full access. Turning this off stops them at once. Kettu does not change your PATH or shell settings."
+    },
     "openGuide": "View guide",
     "groupNames": {
       "sessions": "Sessions",

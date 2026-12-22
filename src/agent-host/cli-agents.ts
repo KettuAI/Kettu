@@ -12,6 +12,7 @@ import {
   CLI_AGENTS_STARTER,
   DEFAULT_CLI_AGENTS_SETTINGS,
   type CliAgentEntry,
+  type CliAgentsCommand,
   type CliAgentsErrorCode,
   type CliAgentsRpcRequest,
   type CliAgentsRpcResponse,
@@ -229,9 +230,40 @@ function parseModeValue(value: unknown): { id: string; name: string } | null {
   return null
 }
 
+/**
+ * The command that runs `kettu agents` here: the daemon's own `kettu`, else the desktop app's
+ * bridge. An AppImage mounts its files at a new path every start, so there the image itself runs,
+ * as Node.js, whether or not the app is open.
+ */
+export function cliAgentsCommand(options: {
+  daemonCommand: string | null
+  bridge: string | null
+  appImage: string | null
+  dataArg: string | null
+}): CliAgentsCommand | null {
+  const args = ['agents', ...(options.dataArg ? ['--data', options.dataArg] : [])]
+  if (options.daemonCommand) return { command: options.daemonCommand, args }
+  if (options.appImage) {
+    const load =
+      'require(require("path").join(process.execPath,"../resources/app.asar/out/main/agents-cli.js"))'
+    return {
+      command: 'env',
+      // Without a --no-sandbox among the arguments the image's launcher may put one first, which
+      // Node.js refuses; after the `--` it only tells the launcher not to.
+      args: ['ELECTRON_RUN_AS_NODE=1', options.appImage, '-e', load, '--', '--no-sandbox', ...args],
+    }
+  }
+  return options.bridge ? { command: options.bridge, args } : null
+}
+
+const DISABLED_MESSAGE =
+  'Local CLI agent control is disabled. In the Kettu app, turn on "Command line" under Marketplace > Installed > Built into Kettu; on a daemon, run `kettu agents on`.'
+
 /** Handles local `/cli/agents` RPC requests with strict opt-in gating and CLI ownership checks. */
 export class CliAgentsService {
   private config: CliAgentsSettings = { ...DEFAULT_CLI_AGENTS_SETTINGS }
+  /** Aborted when the switch goes off, so a running `wait` ends with it. */
+  private turnedOff = new AbortController()
   private readonly platform: Platform
   private readonly now: () => number
 
@@ -246,6 +278,10 @@ export class CliAgentsService {
 
   configure(settings: CliAgentsSettings): void {
     this.config = { enabled: settings.enabled === true }
+    if (!this.config.enabled) {
+      this.turnedOff.abort()
+      this.turnedOff = new AbortController()
+    }
   }
 
   /**
@@ -268,8 +304,7 @@ export class CliAgentsService {
           body: {
             ok: false,
             code: 'disabled',
-            message:
-              'Local CLI agent control is disabled. Enable cli.agents.enabled in Kettu settings (or run `kettu agents on` on the daemon) first.',
+            message: DISABLED_MESSAGE,
           },
         }
       }
@@ -1270,6 +1305,7 @@ export class CliAgentsService {
     req: Extract<CliAgentsRpcRequest, { action: 'wait' }>,
     signal?: AbortSignal,
   ): Promise<CliWaitResult> {
+    const off = this.turnedOff.signal
     const remoteHost = await this.resolveRemoteHost(req.host)
     let targetId = req.id
     if (remoteHost && remoteHost.hostId) {
@@ -1288,6 +1324,7 @@ export class CliAgentsService {
     if (signal?.aborted) {
       throw new CliAgentsError('unavailable', 'Wait cancelled by client.')
     }
+    if (off.aborted) throw new CliAgentsError('disabled', DISABLED_MESSAGE)
 
     return new Promise<CliWaitResult>((resolve, reject) => {
       let settled = false
@@ -1307,6 +1344,7 @@ export class CliAgentsService {
           fn()
         }
         signal?.removeEventListener('abort', onAbort)
+        off.removeEventListener('abort', onOff)
       }
 
       const finish = (result: CliWaitResult): void => {
@@ -1325,6 +1363,10 @@ export class CliAgentsService {
 
       const onAbort = (): void => {
         fail(new CliAgentsError('unavailable', 'Wait cancelled by client.'))
+      }
+
+      const onOff = (): void => {
+        fail(new CliAgentsError('disabled', DISABLED_MESSAGE))
       }
 
       const runCheck = async (): Promise<void> => {
@@ -1384,6 +1426,7 @@ export class CliAgentsService {
       }
 
       signal?.addEventListener('abort', onAbort, { once: true })
+      off.addEventListener('abort', onOff, { once: true })
 
       timer = setTimeout(() => {
         if (settled) return

@@ -597,14 +597,14 @@ import {
   readExternalMcpToken,
   rotateExternalMcpToken,
 } from './external-mcp-token'
-import { resolveCliAgentsSettings } from '@shared/cli-agents'
+import { resolveCliAgentsSettings, type CliAgentsCommand } from '@shared/cli-agents'
 import {
   EXTERNAL_MCP_SERVER_NAME,
   isExternalStarter,
   resolveExternalMcpSettings,
   type ExternalMcpStatus,
 } from '@shared/external-mcp'
-import type { CliSessionEvent } from './cli-agents'
+import { cliAgentsCommand, type CliSessionEvent } from './cli-agents'
 import type { RouterCaller } from './mcp-router/router'
 import { installedTerminalApps } from './marketplace/mcp-terminal-apps'
 import {
@@ -745,6 +745,8 @@ export interface HostOptions {
    * run the bridge itself.
    */
   mcpCommandPath?: string | null
+  /** The AppImage the desktop app runs from; null elsewhere. */
+  appImagePath?: string | null
   settings: HostSettings
   baseEnv: Env
   send(message: HostToMain): void
@@ -7386,12 +7388,7 @@ export class AgentHost {
       await this.findBridge(this.options.mcpBridgePath ?? null)
     }
     const command = this.mcpCommand ?? this.mcpBridge
-    const dataArg = bridgeDataArg(
-      this.options.platform ?? process.platform,
-      this.options.homeDir ?? os.homedir(),
-      process.env,
-      this.options.userDataPath,
-    )
+    const dataArg = this.bridgeData()
     const bridgeArgs = [
       'mcp',
       'connect',
@@ -7411,6 +7408,29 @@ export class AgentHost {
       toolCount: this.artifactService.externalTools().length,
       activeConnections: this.artifactService.externalActiveConnections,
     }
+  }
+
+  /** The data folder a copied command names, or null where it finds this host's by itself. */
+  private bridgeData(): string | null {
+    return bridgeDataArg(
+      this.options.platform ?? process.platform,
+      this.options.homeDir ?? os.homedir(),
+      process.env,
+      this.options.userDataPath,
+    )
+  }
+
+  /** What runs `kettu agents` on this computer, for the switch that turns it on. */
+  private async cliCommand(): Promise<CliAgentsCommand | null> {
+    if (this.mcpCommand === null && this.mcpBridge === null) {
+      await this.findBridge(this.options.mcpBridgePath ?? null)
+    }
+    return cliAgentsCommand({
+      daemonCommand: this.mcpCommand,
+      bridge: this.mcpBridge,
+      appImage: this.options.appImagePath ?? null,
+      dataArg: this.bridgeData(),
+    })
   }
 
   /** The connect file a terminal's bridge reads: this start's port and a fresh key. */
@@ -10554,6 +10574,7 @@ export class AgentHost {
       ],
       places: await this.agents.mcpPlaces(),
       external: await this.externalMcpStatus(),
+      cli: await this.cliCommand(),
     }
   }
 

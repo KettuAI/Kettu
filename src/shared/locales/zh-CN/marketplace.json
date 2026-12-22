@@ -3668,6 +3668,33 @@
     "letOtherAppsDesc": "开启后，Claude Desktop、Cursor 等本机 MCP 客户端即可驱动你的会话与产物。",
     "connectionDetails": "连接详情",
     "connectionDetailsTitle": "本机其他应用接入",
+    "commandLine": {
+      "title": "命令行",
+      "desc": "开启后，本机的脚本和其他工具可以用命令在你的项目里新建会话。",
+      "missing": "这个版本的 Kettu 不带命令行。",
+      "prompt": "在这里写要做的事",
+      "more": "更多命令",
+      "copyFor": {
+        "powershell": "复制 PowerShell 命令",
+        "cmd": "复制命令提示符命令"
+      },
+      "dialogDesc": "Kettu 运行时，把命令粘贴到终端，或在你自己的工具里调用。",
+      "examples": {
+        "run": {
+          "title": "新建会话",
+          "desc": "把项目、智能体和提示词换成你自己的，命令会输出新会话的 ID。"
+        },
+        "list": {
+          "title": "列出智能体",
+          "desc": "可以使用的智能体，以及它们的模型和权限模式。"
+        },
+        "help": {
+          "title": "查看全部命令",
+          "desc": "继续发消息、等待回复、读取历史等。"
+        }
+      },
+      "boundary": "命令只能操作由命令行新建的会话，碰不到你的其他会话，也不能使用完全访问。关闭后命令立刻不可用。Kettu 不会改动系统 PATH 或 shell 配置。"
+    },
     "openGuide": "查看说明",
     "groupNames": {
       "sessions": "会话",
