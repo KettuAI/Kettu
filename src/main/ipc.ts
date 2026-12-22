@@ -14,6 +14,7 @@ import {
 } from 'electron'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import type { Platform } from '@shared/platform'
+import { windowContent, type WindowContent } from '@shared/window-content'
 import { normalizeWindowsUrlPathname } from '@shared/windows-path'
 import { addressKey, parseDirectAddress } from '@shared/remote/address'
 import { DEVICE_ID } from '@shared/remote/device'
@@ -290,6 +291,7 @@ export interface IpcDeps {
     retry(): ToggleWindowShortcutStatus
   }
   onPageVisibility?: (windowId: number, hidden: boolean) => void
+  onWindowContent?: (contents: WebContents, content: WindowContent) => void
   /** 远程访问页点击重试中继时同步清除账号刷新冷却并触发中继凭证重刷。 */
   onRetryRelay?: () => void
 }
@@ -1040,6 +1042,7 @@ export function registerIpcHandlers({
   nativePlugins,
   globalShortcut,
   onPageVisibility,
+  onWindowContent,
   onRetryRelay,
 }: IpcDeps): void {
   handle('app:get-info', 0, () => appInfo())
@@ -2518,6 +2521,12 @@ export function registerIpcHandlers({
     }
     const window = BrowserWindow.fromWebContents(event.sender)
     if (window) syncWindowColorMode(window, mode)
+  })
+
+  on('window:content', (event, main, side) => {
+    const content = windowContent(main, side)
+    if (content) onWindowContent?.(event.sender, content)
+    else log.warn('Rejected "window:content" with an unknown kind')
   })
 
   on('app:close-window', (event) => BrowserWindow.fromWebContents(event.sender)?.close())

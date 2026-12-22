@@ -256,6 +256,7 @@ import {
 } from '@renderer/features/settings/host-requests'
 import { goneHosts, hostListed, initHostSessions } from './host-sessions'
 import { isAutomaticNavigation, withAutomaticNavigation } from './navigation-context'
+import { reportWindowContent } from './window-content'
 import { followWindowTitle } from './window-title'
 
 /** Refreshes a host's plugin-backed commands, roles, surfaces and link/mention refs. */
@@ -1132,6 +1133,7 @@ export function bootstrap(): Promise<unknown> {
     void initRemoteDataServices()
     void initConfigSync()
     followWindowTitle()
+    reportWindowContent()
   }
   if (isHosted) void initAccount()
   initTerminals()

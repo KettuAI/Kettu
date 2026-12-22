@@ -165,6 +165,7 @@ import type {
   TrayTarget,
   TrayWidgetItem,
 } from './tray'
+import type { WindowMainKind, WindowSideKind } from './window-content'
 import type {
   BetaVerificationSnapshot,
   BetaVoteRequest,
@@ -1302,6 +1303,8 @@ export interface IpcSendContract {
   'app:page-visibility': [hidden: boolean]
   /** Windows 渲染端在主题翻转帧上报生效明暗模式，用于将 titleBarOverlay 符号色与页面过渡对齐。 */
   'window:color-mode': [mode: 'light' | 'dark']
+  /** What the page shows, by kind only, for the log to name when it stops responding. */
+  'window:content': [main: WindowMainKind, side: WindowSideKind | null]
   /** Closes the sender's window, as the menu's Close Window does. */
   'app:close-window': []
   /** Reloads the sender's own main window, allowed even while subframe revocation refuses normal IPC. */
@@ -1399,6 +1402,8 @@ export interface KettuApi {
     setPageVisibility?(hidden: boolean): void
     /** 渲染端在主题翻转帧通知主进程对齐原生窗口主题色（仅 Windows 桌面端生效）。 */
     syncColorMode?(mode: 'light' | 'dark'): void
+    /** Tells main what the page shows, by kind only. */
+    reportContent?(main: WindowMainKind, side: WindowSideKind | null): void
     closeWindow(): void
     /** Reloads the current app window without restarting background hosts. */
     reloadWindow(): void

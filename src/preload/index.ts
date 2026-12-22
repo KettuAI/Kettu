@@ -351,6 +351,7 @@ const api: KettuApi = {
     setUnsavedGuards: (names) => send('app:set-unsaved-guards', names),
     setPageVisibility: (hidden) => send('app:page-visibility', Boolean(hidden)),
     syncColorMode: (mode) => send('window:color-mode', mode),
+    reportContent: (main, side) => send('window:content', main, side),
     closeWindow: () => send('app:close-window'),
     reloadWindow: () => send('app:reload-window'),
     quitByShortcut: () => send('app:quit-shortcut'),
