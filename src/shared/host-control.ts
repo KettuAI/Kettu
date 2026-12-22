@@ -865,6 +865,8 @@ export type HostToMain =
       result: HostSyncApplyResult | null
       error?: string
     }
+  // Something cloud sync covers may have changed in the agent host's stores.
+  | { type: 'host:sync-local-changed' }
   // agent-host 推送当前已启用插件的同步后端列表与权限快照（插件启停/增删或语言变化时触发）。
   | {
       type: 'host:plugin-state'

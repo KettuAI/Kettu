@@ -431,6 +431,7 @@ import { PluginQuotaSourceDispatcher } from './plugin-runtime/quota-source'
 import { ExternalQuotaRegistry } from './external-quotas'
 import { PluginSyncBackendDispatcher } from './plugin-runtime/sync-backend'
 import { AgentHostSyncBridge } from './sync-bridge'
+import { watchSyncedChanges } from './sync-changes'
 import { PluginTools } from './plugin-runtime/tools'
 import { PluginWebSockets } from './plugin-runtime/ws'
 import { WebPreviewService } from './web-preview'
@@ -4852,6 +4853,7 @@ export class AgentHost {
       handlers: this.handlers(),
       validators: createValidators(platform),
       closed: (portId) => this.portClosed(portId),
+      broadcasted: watchSyncedChanges(() => options.send({ type: 'host:sync-local-changed' })),
       log,
     })
     this.projects.setActivityLookup(() => {
