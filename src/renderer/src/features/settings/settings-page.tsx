@@ -20,6 +20,7 @@ import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { css as modelsCss } from '@renderer/components/affect/settings-models'
 import { css as prefsCss } from '@renderer/components/affect/settings-preferences'
+import { EmptyNote } from '@renderer/components/ui/empty'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { useHasEnglish } from '@renderer/lib/i18n'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
@@ -738,13 +739,11 @@ function SearchResults({
         {count > 0 && t('page.resultsLine', { query, count })}
       </PageHeader>
       {count === 0 ? (
-        <div className="ui-as-empty">
-          <span className="ui-as-empty__icon">
-            <Icon icon={Search01Icon} size={18} />
-          </span>
-          <b className="ui-as-empty__title">{t('page.noMatch', { query })}</b>
-          <p className="ui-as-empty__text">{t('page.noMatchHint')}</p>
-        </div>
+        <EmptyNote
+          icon={<Icon icon={Search01Icon} size={18} />}
+          title={t('page.noMatch', { query })}
+          text={t('page.noMatchHint')}
+        />
       ) : (
         <div className="k-groups">
           {hits.map(

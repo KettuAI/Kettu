@@ -35,7 +35,19 @@
     "sidebar-host": "电脑标题行",
     "sidebar-account": "账号行",
     "window-toast": "通知",
-    "search-result": "搜索结果"
+    "search-result": "搜索结果",
+    "ui-button": "按钮",
+    "ui-switch": "开关",
+    "ui-checkbox": "复选框",
+    "ui-segmented": "分段控件",
+    "ui-input": "输入框",
+    "ui-badge": "标签",
+    "ui-avatar": "头像",
+    "ui-empty": "空状态",
+    "ui-ring": "圆环",
+    "ui-steps": "步骤圆环",
+    "ui-bar": "进度条",
+    "ui-spinner": "加载动画"
   },
   "choose": {
     "title": "组件",

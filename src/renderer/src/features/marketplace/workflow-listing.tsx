@@ -44,6 +44,7 @@ import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
+import { EmptyNote } from '@renderer/components/ui/empty'
 import { IconAction, SettingSwitch } from '@renderer/features/settings/controls'
 import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
 import { PlaceAction } from '@renderer/features/settings/places'
@@ -147,13 +148,10 @@ export function WorkflowListing({
         {!loaded ? (
           <ListingSkeleton />
         ) : (
-          <div className="ui-as-empty">
-            <b className="ui-as-empty__title">
-              {error ? t('workflow.readFailedTitle') : t('workflow.missingTitle')}
-            </b>
-            <p className="ui-as-empty__text">
-              {error ? t('workflow.readFailed', { error }) : t('workflow.missingText')}
-            </p>
+          <EmptyNote
+            title={error ? t('workflow.readFailedTitle') : t('workflow.missingTitle')}
+            text={error ? t('workflow.readFailed', { error }) : t('workflow.missingText')}
+          >
             <Button
               size="md"
               variant="secondary"
@@ -161,7 +159,7 @@ export function WorkflowListing({
             >
               {error ? t('common:actions.retry') : t('listing.backToDirectory')}
             </Button>
-          </div>
+          </EmptyNote>
         )}
       </ListingFrame>
     )

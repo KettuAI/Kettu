@@ -47,6 +47,7 @@ import { pluginListingKey, workflowListingKey } from './computer-things'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { EmptyNote } from '@renderer/components/ui/empty'
 import { backTo } from '@renderer/app/history'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
@@ -356,12 +357,7 @@ function PreviewBar({ line, back }: { line: string | null; back: () => void }) {
 }
 
 function Gone({ title, text }: { title: string; text?: string }) {
-  return (
-    <div className="ui-as-empty">
-      <b className="ui-as-empty__title">{title}</b>
-      {text && <p className="ui-as-empty__text">{text}</p>}
-    </div>
-  )
+  return <EmptyNote title={title} text={text} />
 }
 
 /** Install as others would see it, drawn but off, since the owner previews and installs elsewhere. */
@@ -395,9 +391,7 @@ function ListingProblem({
 }) {
   const { t } = useTranslation('common')
   return (
-    <div className="ui-as-empty">
-      <b className="ui-as-empty__title">{title}</b>
-      <p className="ui-as-empty__text">{text}</p>
+    <EmptyNote title={title} text={text}>
       {retry && (
         <Button
           size="md"
@@ -408,7 +402,7 @@ function ListingProblem({
           {t('actions.retry')}
         </Button>
       )}
-    </div>
+    </EmptyNote>
   )
 }
 

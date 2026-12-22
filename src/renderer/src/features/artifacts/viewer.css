@@ -526,7 +526,7 @@
 .k-av-prop .k-select {
   min-width: 0;
 }
-.k-av-input.ui-sg-input {
+.k-av-input:is(.ui-sg-input, [data-kc]) {
   width: 100%;
   min-width: 0;
   height: calc(30px * var(--ui-scale));
@@ -586,7 +586,7 @@
 .k-av-color__empty[data-shown] {
   display: block;
 }
-.k-av-input--hex.ui-sg-input {
+.k-av-input--hex:is(.ui-sg-input, [data-kc]) {
   padding-left: 32px;
   font-family: var(--font-mono);
   text-transform: uppercase;

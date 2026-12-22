@@ -16,7 +16,7 @@ import {
 } from '@renderer/components/affect/agent-trail'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
-import { StepRing } from '@renderer/components/ui/ring'
+import { StepRing, type RingStep } from '@renderer/components/ui/ring'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { useNoHover } from '@renderer/hooks/use-no-hover'
 import { shortDuration } from '@renderer/lib/format'
@@ -510,13 +510,16 @@ export function PlanPopoverBody({
   )
 }
 
-const PLAN_STROKE: Record<PlanItem['status'], string> = {
-  completed: 'stroke-(--thread-trail)',
-  in_progress: 'stroke-[color-mix(in_srgb,var(--thread-trail)_45%,transparent)]',
-  pending: 'stroke-(--shell-line-strong)',
+const PLAN_STEP: Record<PlanItem['status'], RingStep> = {
+  completed: { state: 'done', look: 'stroke-(--thread-trail)' },
+  in_progress: {
+    state: 'running',
+    look: 'stroke-[color-mix(in_srgb,var(--thread-trail)_45%,transparent)]',
+  },
+  pending: { state: 'waiting', look: 'stroke-(--shell-line-strong)' },
 }
 
 /** A plan's steps as a ring, a piece for each. */
 export function PlanRing({ items }: { items: PlanItem[] }) {
-  return <StepRing steps={items.map((item) => PLAN_STROKE[item.status])} />
+  return <StepRing steps={items.map((item) => PLAN_STEP[item.status])} />
 }

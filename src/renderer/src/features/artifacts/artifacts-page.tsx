@@ -55,6 +55,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { EmptyNote } from '@renderer/components/ui/empty'
 import { Notice } from '@renderer/features/routines/kit'
 import {
   GROUP_HEAD_HEIGHT,
@@ -2035,17 +2036,13 @@ function NoMatch({ query, onClear }: { query: string; onClear: () => void }) {
   const { t } = useTranslation('artifacts')
   return (
     <div className="k-arts__none">
-      <div className="ui-as-empty">
-        <span className="ui-as-empty__icon">
-          <Icon icon={Search01Icon} size={18} />
-        </span>
-        <b className="ui-as-empty__title">{t('page.noMatch')}</b>
-        <p className="ui-as-empty__text">
-          {query.trim()
-            ? t('page.noMatchQuery', { query: query.trim() })
-            : t('page.noMatchFilters')}
-        </p>
-      </div>
+      <EmptyNote
+        icon={<Icon icon={Search01Icon} size={18} />}
+        title={t('page.noMatch')}
+        text={
+          query.trim() ? t('page.noMatchQuery', { query: query.trim() }) : t('page.noMatchFilters')
+        }
+      />
       <Button size="md" variant="secondary" onClick={onClear}>
         {t('page.clearFilters')}
       </Button>

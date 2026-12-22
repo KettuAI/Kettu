@@ -1,14 +1,76 @@
 import * as React from 'react'
 import { Avatar as AvatarPrimitive } from '@base-ui/react/avatar'
 import { cn } from 'cn'
+import type { ComponentData } from '@shared/theme-components/catalog'
+import type { ActiveComponent } from '@renderer/features/theme-components/active'
+import { Themed } from '@renderer/features/theme-components/themed'
+import { useUiPart } from './ui-part'
 
-function Avatar({
+type AvatarProps = AvatarPrimitive.Root.Props & { size?: 'default' | 'sm' | 'lg' }
+
+const PIXELS = { sm: 24, default: 32, lg: 40 }
+
+function Avatar(props: AvatarProps) {
+  const of = useUiPart('ui.avatar')
+  if (!of) return <KettuAvatar {...props} />
+  const { size = 'default', className, children, ...rest } = props
+  return (
+    <ThemedAvatar
+      of={of}
+      data={{ size: PIXELS[size], kind: 'person' }}
+      className={cn(
+        'size-8 data-[size=lg]:size-10 data-[size=sm]:size-6',
+        typeof className === 'string' && className,
+      )}
+      picture={children}
+      render={<AvatarPrimitive.Root data-size={size} {...rest} />}
+      fallback={<KettuAvatar {...props} />}
+    />
+  )
+}
+
+/** An avatar as the theme draws it, for every avatar of Kettu's whatever draws it otherwise. */
+function ThemedAvatar({
+  of,
+  data,
   className,
-  size = 'default',
-  ...props
-}: AvatarPrimitive.Root.Props & {
-  size?: 'default' | 'sm' | 'lg'
+  picture,
+  mark,
+  render = <span />,
+  fallback,
+}: {
+  of: ActiveComponent<'ui.avatar'>
+  data: ComponentData<'ui.avatar'>
+  className?: string
+  picture: React.ReactNode
+  mark?: React.ReactNode
+  render?: React.ReactElement<Record<string, unknown>>
+  fallback: React.ReactNode
 }) {
+  return (
+    <Themed
+      of={of}
+      data={data}
+      parts={{
+        picture: (
+          <span className="group/avatar relative grid size-full place-items-center">{picture}</span>
+        ),
+        mark,
+      }}
+      fallback={fallback}
+      root={{
+        render: React.cloneElement(render, {
+          'data-slot': 'avatar',
+          'data-kettu-slot': 'avatar',
+          'data-kind': data.kind,
+          className: cn('relative inline-flex shrink-0 select-none', className),
+        }),
+      }}
+    />
+  )
+}
+
+function KettuAvatar({ className, size = 'default', ...props }: AvatarProps) {
   return (
     <AvatarPrimitive.Root
       data-slot="avatar"
@@ -88,4 +150,12 @@ function AvatarGroupCount({ className, ...props }: React.ComponentProps<'div'>) 
   )
 }
 
-export { Avatar, AvatarImage, AvatarFallback, AvatarGroup, AvatarGroupCount, AvatarBadge }
+export {
+  Avatar,
+  AvatarImage,
+  AvatarFallback,
+  AvatarGroup,
+  AvatarGroupCount,
+  AvatarBadge,
+  ThemedAvatar,
+}

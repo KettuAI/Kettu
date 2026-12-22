@@ -1804,3 +1804,293 @@ To start from:
   <div class="end"><k-part name="switch" /><k-part class="actions" name="actions" /></div>
 </div>
 ```
+
+## Small parts used everywhere
+
+### `ui.button`
+
+Every button. The element around it is the button itself: it keeps its keys, its focus ring and its size, and has `data-variant`, `data-size`, `data-icon-only` and `data-danger`, so most of the look is a rule on `:scope`.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `variant` | text | `primary`, `outline`, `secondary`, `ghost`, `quiet`, `link`, `danger`, `danger-outline` or `danger-tint` |
+| `size` | text | `xs`, `sm`, `md` or `lg`: 24, 28, 32 or 36 pixels high |
+| `label` | text | Its words, when it shows nothing else (may be missing) |
+| `iconOnly` | flag | Whether it is an icon alone |
+| `danger` | flag | Whether it deletes, stops or gives up something |
+| `disabled` | flag | Whether it cannot be pressed |
+| `busy` | flag | Whether what it started still runs, with no spinner among its content |
+| `on` | flag | Whether it is pressed in, for a button that stays so (may be missing) |
+| `open` | flag | Whether what it opens is open, for a button that opens something (may be missing) |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `content` | Its icon and words. With `display: contents` they lie in the button's own row, as Kettu lays them out |
+
+To start from:
+
+```html
+<span class="busy" k-if="busy"></span>
+<k-part class="content" name="content" />
+```
+
+### `ui.switch`
+
+Every switch. The element around it is the switch itself, with its keys and its size.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `checked` | flag | Whether it is on |
+| `disabled` | flag | Whether it cannot be changed |
+| `size` | text | `sm` in menus, `md` everywhere else |
+
+To start from:
+
+```html
+<span class="track" data-on="{checked}" data-off="{disabled}">
+  <span class="thumb"></span>
+</span>
+```
+
+### `ui.checkbox`
+
+Every checkbox. The element around it is the checkbox itself, 16 pixels wide.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `state` | text | `on`, `off` or `mixed` |
+| `disabled` | flag | Whether it cannot be changed |
+| `invalid` | flag | Whether what is chosen is not allowed |
+
+To start from:
+
+```html
+<span class="box" data-state="{state}" data-off="{disabled}" data-invalid="{invalid}">
+  <k-icon k-if="state == 'on'" name="Tick02" size="11" width="2.4" />
+  <span class="dash" k-if="state == 'mixed'"></span>
+</span>
+```
+
+### `ui.segmented`
+
+A few choices side by side, one of them chosen. Kettu gives the choices their role and their arrow keys.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `look` | text | `tray`, `buttons` or `underline`, as Kettu draws it here |
+| `size` | text | `sm`, `md` or `lg`: 24, 28 or 32 pixels high |
+| `full` | flag | Whether it takes the whole width, in equal pieces |
+| `pages` | flag | Whether it switches pages, not a setting |
+| `disabled` | flag | Whether nothing can be chosen |
+| `options` | list | The choices, in order |
+| `options[].id` | text | Its name, and the action that chooses it: `k-action="{option.id}"` |
+| `options[].label` | text | Its words, when it has nothing but words (may be missing) |
+| `options[].content` | text | The part with its words, or with what it shows in place of them |
+| `options[].icon` | text | The part with its icon (may be missing) |
+| `options[].count` | text | A small number after its words (may be missing) |
+| `options[].chosen` | flag | Whether it is the one chosen |
+| `options[].disabled` | flag | Whether it cannot be chosen |
+
+To start from:
+
+```html
+<div class="track" data-look="{look}" data-size="{size}" data-full="{full}">
+  <k-each of="options" as="option">
+    <button
+      class="choice"
+      k-action="{option.id}"
+      data-chosen="{option.chosen}"
+      data-off="{option.disabled}"
+    >
+      <k-part k-if="option.icon" name="{option.icon}" />
+      <k-part class="label" name="{option.content}" />
+      <span class="count" k-if="option.count">{option.count}</span>
+    </button>
+  </k-each>
+</div>
+```
+
+### `ui.input`
+
+The frame around a text field, of one line or more. The field itself, with what is typed in it, stays with Kettu; `:scope:focus-within` is the frame while someone types, and it has `data-invalid` and `data-disabled`.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `lines` | flag | Whether it takes more than one line |
+| `disabled` | flag | Whether it cannot be used |
+| `invalid` | flag | Whether what is typed is not allowed |
+| `readOnly` | flag | Whether its text can only be copied |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `field` | The text field, with the icons and buttons it has inside |
+
+To start from:
+
+```html
+<k-part class="field" data-lines="{lines}" name="field" />
+```
+
+### `ui.badge`
+
+A short state or count on a tint, such as Recommended or Beta. The element around it has `data-tone`.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `tone` | text | `neutral`, `primary`, `info`, `success`, `warning`, `error`, `attention`, `recommended`, `outline`, `ghost` or `link` |
+| `label` | text | Its words, when it shows nothing else (may be missing) |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `content` | Its icon and words |
+
+To start from:
+
+```html
+<k-part class="content" name="content" />
+```
+
+### `ui.avatar`
+
+The frame around the picture of a person or a Bot.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `size` | number | Its width in pixels |
+| `kind` | text | `person` or `bot` |
+| `name` | text | Whose it is, when that is known (may be missing) |
+| `state` | text | What a Bot does: `idle`, `running`, `needs_you` or `paused` (may be missing) |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `picture` | The picture, the letter or the animal, as large as the frame |
+| `mark` | The small mark of what a Bot does, on the frame's corner |
+
+To start from:
+
+```html
+<k-part class="picture" data-kind="{kind}" name="picture" />
+<k-part name="mark" />
+```
+
+### `ui.empty`
+
+What a page or a pane shows while it has nothing, or could not load. The element around it has `data-card` where it stands in place of a list.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `title` | text | Its title, when it is words alone (may be missing) |
+| `text` | text | What it says under the title, when it is words alone (may be missing) |
+| `icon` | flag | Whether it has an icon |
+| `actions` | flag | Whether something can be pressed under it |
+| `card` | flag | Whether it stands where a list would, on a card of its own |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `icon` | Its icon |
+| `title` | Its title |
+| `text` | What it says under the title |
+| `actions` | Its buttons |
+
+To start from:
+
+```html
+<k-part class="icon" name="icon" />
+<k-part class="title" name="title" />
+<k-part class="text" name="text" />
+<k-part class="actions" name="actions" />
+```
+
+### `ui.ring`
+
+How much of a whole is used or done, as a ring: a plan limit, the context window, the prompt cache. Its color is that of the text, or `--ring-fill` and `--ring-track` where Kettu sets them.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `value` | number | How much is filled, 0 to 1 |
+| `size` | number | Its width in pixels |
+| `width` | number | The width of its line in pixels |
+| `gap` | number | The share of the turn left open at the bottom, as on a gauge |
+| `look` | text | `ring`, `pie` or `arc`, half a circle, as Kettu draws it here |
+
+To start from:
+
+```html
+<k-ring k-if="look == 'ring'" value="{value}" size="{size}" width="{width}" gap="{gap}" />
+<k-arc k-if="look == 'arc'" value="{value}" size="{size}" width="{width}" />
+<svg k-if="look == 'pie'" viewBox="0 0 16 16" width="{size}" height="{size}">
+  <circle class="disc" cx="8" cy="8" r="7.5" />
+  <circle
+    class="wedge"
+    cx="8"
+    cy="8"
+    r="3.75"
+    pathLength="100"
+    stroke-dasharray="{value * 100} 100"
+    transform="rotate(-90 8 8)"
+  />
+</svg>
+```
+
+### `ui.steps`
+
+The steps of a plan or a task as a small ring, a piece for each.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `size` | number | Its width in pixels |
+| `count` | number | How many steps there are |
+| `done` | number | How many are done |
+| `steps` | list | Each step, in order |
+| `steps[].state` | text | `done`, `running`, `needs_you`, `error`, `waiting` or `off` |
+
+To start from:
+
+```html
+<svg viewBox="0 0 16 16" width="{size}" height="{size}">
+  <k-each of="steps" as="step">
+    <circle
+      class="step"
+      cx="8"
+      cy="8"
+      r="6"
+      pathLength="{count}"
+      stroke-dasharray="{count > 12 || count == 1 ? 1 : 0.8} {count}"
+      transform="rotate({((index + (count > 12 || count == 1 ? 0 : 0.1)) / count) * 360 - 90} 8 8)"
+      data-state="{step.state}"
+    />
+  </k-each>
+</svg>
+```
+
+### `ui.bar`
+
+How much of a whole is used or done, as a bar. It takes the width it is given; Kettu sets `--bar-height`, `--bar-fill` and `--bar-track` where a bar has a height or colors of its own.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `value` | number | How much is filled, 0 to 1; missing while work runs that does not say (may be missing) |
+| `level` | text | `ok`, `high` or `full`, for how much of a plan limit is left (may be missing) |
+| `label` | text | What it measures (may be missing) |
+
+To start from:
+
+```html
+<k-bar k-if="value >= 0" value="{value}" />
+<span class="busy" k-if="!(value >= 0)"></span>
+```
+
+### `ui.spinner`
+
+The mark of something that runs. It takes the size it is given.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `label` | text | What a screen reader says, such as `Loading` |
+| `look` | text | `work` for an agent at work, `wait` for something that loads |
+
+To start from:
+
+```html
+<span class="ring" data-look="{look}"></span>
+```

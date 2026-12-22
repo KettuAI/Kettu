@@ -1,5 +1,5 @@
 import type { StepState, TaskSummary } from '@shared/workflow'
-import { StepRing } from '@renderer/components/ui/ring'
+import { StepRing, type RingStep } from '@renderer/components/ui/ring'
 
 /** A segment's look: a step's state, or `off` for a step an ended task never reached. */
 type Segment = StepState | 'off'
@@ -35,6 +35,9 @@ export function TaskRing({
   size?: number
   className?: string
 }) {
-  const steps = taskSegments(task).map((segment) => STROKE[segment])
+  const steps = taskSegments(task).map((segment): RingStep => ({
+    state: segment === 'not_reached' ? 'waiting' : segment,
+    look: STROKE[segment],
+  }))
   return <StepRing steps={steps} size={size} className={className} />
 }

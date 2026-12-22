@@ -77,6 +77,7 @@ import { armStopGuard } from "@renderer/features/session/composer/stop-guard";
 import { attachGlideFill, supportsFineHover } from "@renderer/lib/glide-fill";
 import { useProtectedContainer, useProtectedHostMode } from "@renderer/components/ui/protected-surface-context";
 import { useHostModalLayerId } from "@renderer/components/ui/top-layer-context";
+import { EmptyNote } from "@renderer/components/ui/empty";
 import { activateTopLayer, deactivateTopLayer, nextTopLayerId } from "@renderer/lib/top-layer";
 
 /*
@@ -2169,14 +2170,9 @@ export function SectionHead({ title, count, left, right }: { title: string; coun
 /** `bare`: without the dashed frame – the page's only content, e.g. inside .ui-as-center */
 export function EmptyState({ title, text, action, tall, bare }: { title: string; text: string; action?: ReactNode; tall?: boolean; bare?: boolean }) {
   return (
-    <div className="ui-as-empty" data-tall={tall || undefined} data-bare={bare || undefined}>
-      <span className="ui-as-empty__icon">
-        <Icon icon={File02Icon} size={18} />
-      </span>
-      <b className="ui-as-empty__title">{title}</b>
-      <p className="ui-as-empty__text">{text}</p>
+    <EmptyNote icon={<Icon icon={File02Icon} size={18} />} title={title} text={text} tall={tall} bare={bare}>
       {action}
-    </div>
+    </EmptyNote>
   );
 }
 

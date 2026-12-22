@@ -54,7 +54,7 @@
 :is(.kettu-settings, .kettu-sd) :is(.ui-sg-row, .k-block) .ui-as-menu__item[data-danger] {
   color: var(--danger);
 }
-:is(.kettu-settings, .kettu-sd) .k-input.ui-sg-input {
+:is(.kettu-settings, .kettu-sd) .k-input:is(.ui-sg-input, [data-kc]) {
   width: calc(200px * var(--ui-scale));
   height: calc(30px * var(--ui-scale));
 }
@@ -63,13 +63,13 @@
     inset 0 0 0 0.5px var(--danger),
     0 0 0 3px var(--danger-tint);
 }
-:is(.kettu-settings, .kettu-sd) .k-input--short.ui-sg-input {
+:is(.kettu-settings, .kettu-sd) .k-input--short:is(.ui-sg-input, [data-kc]) {
   width: calc(90px * var(--ui-scale));
 }
-:is(.kettu-settings, .kettu-sd) .k-input--wide.ui-sg-input {
+:is(.kettu-settings, .kettu-sd) .k-input--wide:is(.ui-sg-input, [data-kc]) {
   width: calc(260px * var(--ui-scale));
 }
-:is(.kettu-settings, .kettu-sd) .k-input--full.ui-sg-input {
+:is(.kettu-settings, .kettu-sd) .k-input--full:is(.ui-sg-input, [data-kc]) {
   width: 100%;
   height: calc(32px * var(--ui-scale));
 }
@@ -84,7 +84,7 @@
 :is(.kettu-settings, .kettu-sd) .k-numfield--full {
   width: 100%;
 }
-:is(.kettu-settings, .kettu-sd) .k-numfield .k-input.ui-sg-input {
+:is(.kettu-settings, .kettu-sd) .k-numfield .k-input:is(.ui-sg-input, [data-kc]) {
   width: 100%;
   height: calc(32px * var(--ui-scale));
   padding-left: 10px;
@@ -92,7 +92,7 @@
   font-size: var(--ui-size);
   font-variant-numeric: tabular-nums;
 }
-:is(.kettu-settings, .kettu-sd) .k-numfield--unit .k-input.ui-sg-input {
+:is(.kettu-settings, .kettu-sd) .k-numfield--unit .k-input:is(.ui-sg-input, [data-kc]) {
   padding-right: 50px;
 }
 :is(.kettu-settings, .kettu-sd)

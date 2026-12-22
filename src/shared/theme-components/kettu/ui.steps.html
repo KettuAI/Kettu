@@ -1,0 +1,14 @@
+<svg viewBox="0 0 16 16" width="{size}" height="{size}">
+  <k-each of="steps" as="step">
+    <circle
+      class="step"
+      cx="8"
+      cy="8"
+      r="6"
+      pathLength="{count}"
+      stroke-dasharray="{count > 12 || count == 1 ? 1 : 0.8} {count}"
+      transform="rotate({((index + (count > 12 || count == 1 ? 0 : 0.1)) / count) * 360 - 90} 8 8)"
+      data-state="{step.state}"
+    />
+  </k-each>
+</svg>

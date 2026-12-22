@@ -1,6 +1,8 @@
 import type { CSSProperties, ReactNode } from 'react'
+import { ThemedSegments } from '@renderer/components/ui/themed-segments'
 import { ToggleGroup, ToggleGroupItem } from '@renderer/components/ui/toggle-group'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { useUiPart } from '@renderer/components/ui/ui-part'
 import { useSegmentThumb, type SegmentBox } from '@renderer/hooks/use-segment-thumb'
 import { cn } from '@renderer/lib/utils'
 
@@ -55,23 +57,7 @@ export function SegmentThumb({
   )
 }
 
-/**
- * Segments on a recessed track, each as wide as its label and sharing any room left, with one
- * thumb that slides to the chosen segment and follows a press dragged across them.
- */
-export function SegmentedControl<T extends string>({
-  value,
-  segments,
-  onChange,
-  thumbClassName,
-  thumb,
-  size = 'default',
-  wrap = false,
-  className,
-  itemClassName,
-  tooltipSide = 'top',
-  ...aria
-}: {
+interface SegmentedControlProps<T extends string> {
   value: T
   segments: readonly Segment<T>[]
   onChange: (value: T) => void
@@ -90,7 +76,49 @@ export function SegmentedControl<T extends string>({
   tooltipSide?: 'top' | 'bottom'
   'aria-label'?: string
   'aria-labelledby'?: string
-}) {
+}
+
+/**
+ * Segments on a recessed track, each as wide as its label and sharing any room left, with one
+ * thumb that slides to the chosen segment and follows a press dragged across them.
+ */
+export function SegmentedControl<T extends string>(props: SegmentedControlProps<T>) {
+  const of = useUiPart('ui.segmented')
+  if (!of) return <KettuSegmentedControl {...props} />
+  const { value, segments, onChange, size } = props
+  return (
+    <ThemedSegments
+      of={of}
+      segments={segments.map((s) => ({
+        id: s.value,
+        label: typeof s.label === 'function' ? s.label(s.value === value) : s.label,
+        disabled: s.disabled,
+        hint: s.tooltip,
+      }))}
+      chosen={value}
+      onChoose={(id) => onChange(id as T)}
+      size={size === 'small' ? 'sm' : 'md'}
+      className={cn(props.wrap && 'flex-wrap', props.className)}
+      aria-label={props['aria-label']}
+      aria-labelledby={props['aria-labelledby']}
+      fallback={<KettuSegmentedControl {...props} />}
+    />
+  )
+}
+
+function KettuSegmentedControl<T extends string>({
+  value,
+  segments,
+  onChange,
+  thumbClassName,
+  thumb,
+  size = 'default',
+  wrap = false,
+  className,
+  itemClassName,
+  tooltipSide = 'top',
+  ...aria
+}: SegmentedControlProps<T>) {
   const index = segments.findIndex((s) => s.value === value)
   const {
     group,
