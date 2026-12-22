@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_SCHEDULE, type Schedule } from '@shared/routines'
+import { DEFAULT_SCHEDULE, isOutdatedRoutine, revisedAt, type Schedule } from '@shared/routines'
 import { nextRuns } from '@shared/schedule'
 import {
   acceptRemoteSchedule,
@@ -846,5 +846,39 @@ describe('routine schedule editor: retyping the counted-from time (#8761)', () =
     const finished = setScheduleEveryFromText(state, '14:30', context)
     expect(finished.emitSchedule).toEqual(saved)
     expect(nextRuns(finished.state.draft, now)).toEqual(nextRuns(saved, now))
+  })
+})
+
+describe('routine schedule editor: answers in reverse order (#8763)', () => {
+  it('keeps the last edit when the answer to an earlier one arrives after it', () => {
+    const now = Date.UTC(2026, 11, 22, 12)
+    const every = (minutes: number): Schedule => ({ kind: 'every', minutes, from: now })
+    const saved = every(50)
+    const context = { saved, liveNow: now }
+    let held = { updatedAt: now, schedule: saved }
+    let state = createScheduleEditorState({ schedule: saved, saved, clockNow: now })
+    // The page shows the routine it holds, which only a routine that is not outdated replaces.
+    const receive = (incoming: typeof held): void => {
+      if (!isOutdatedRoutine(held, incoming)) held = incoming
+      state = syncExternalSchedule(state, held.schedule, { saved: held.schedule })
+    }
+
+    const first = setScheduleEveryMinutes(state, 20, context)
+    const second = setScheduleEveryMinutes(first.state, 30, context)
+    state = second.state
+
+    // The host saves both within one millisecond, and answers the second first.
+    const early = { updatedAt: revisedAt(held, now), schedule: first.emitSchedule! }
+    const late = { updatedAt: revisedAt(early, now), schedule: second.emitSchedule! }
+    receive(late)
+    receive(early)
+    expect(held.schedule).toEqual(every(30))
+    expect(state.draft).toEqual(every(30))
+    expect(state.minutes).toBe(30)
+    expect(isScheduleEditorDirty(state)).toBe(false)
+
+    // A change made elsewhere afterwards still shows, even back to the earlier value.
+    receive({ updatedAt: revisedAt(late, now - 60_000), schedule: every(20) })
+    expect(state.draft).toEqual(every(20))
   })
 })
