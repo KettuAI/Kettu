@@ -20,6 +20,7 @@ import { formatCatalogPublisher } from '@shared/marketplace-discover'
 import { cleanItemCopy } from '@shared/marketplace-item'
 import { specInputs, specRuns, type MarketServer, type McpSpec } from '@shared/marketplace'
 import { thingKey } from '@shared/marketplace-computers'
+import { authorLinks } from '@shared/listing-links'
 import { guessLanguage } from '@shared/listing-locale'
 import { backTo } from '@renderer/app/history'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
@@ -54,7 +55,7 @@ import {
   SingleColumnMoreSection,
   TryAskingSection,
 } from './item-page-parts'
-import { listingFacts, repoLabel } from './item-page-facts'
+import { listingFacts } from './item-page-facts'
 import { ListingReadme, WhatHappensSection } from './item-page-sections'
 import { useMarketplaceScopeInfo, useMultiHostMcpStatus } from './multi-host'
 import { ComputerRail } from './computer-rail'
@@ -232,10 +233,7 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
     {
       version: listing.version,
       updated: Number.isNaN(updated) ? null : updated,
-      source: listing.repository
-        ? { label: repoLabel(listing.repository), href: listing.repository }
-        : null,
-      homepage: listing.website,
+      links: authorLinks({ homepage: listing.website, repository: listing.repository }),
       swap: {
         size: {
           label: t('itemPage.v5.facts.runsOn'),

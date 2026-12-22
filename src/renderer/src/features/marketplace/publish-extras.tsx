@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Alert02Icon, Cancel01Icon, ImageUploadIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { authorLink } from '@shared/listing-links'
 import { CATEGORIES } from '@shared/market-categories'
 import {
   LICENSE_ID,
@@ -319,11 +320,16 @@ export function LinksBlock({
         invalidText={t('publishPage.links.badHomepage')}
         onChange={onHomepage}
         tag={tags.homepage}
-        show={(value) => (
-          <a href={value} target="_blank" rel="noreferrer" data-selectable="">
-            {value}
-          </a>
-        )}
+        show={(value) => {
+          const href = authorLink(value)
+          return href ? (
+            <a {...sessionLinkProps(href, null)} data-selectable="">
+              {href}
+            </a>
+          ) : (
+            <span data-selectable="">{value}</span>
+          )
+        }}
       />
     </div>
   )

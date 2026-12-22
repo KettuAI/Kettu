@@ -22,6 +22,7 @@ import { cleanItemCopy, firstCompleteSentence, stripUrlScheme } from '@shared/ma
 import { stepName, type Workflow } from '@shared/workflow'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { currentLocale } from '@renderer/lib/i18n'
 import { pageGlide } from '@renderer/lib/row-glide'
 import { useChoosableAgents } from './hooks'
@@ -152,10 +153,10 @@ export function ItemFactsStrip({ facts }: { facts: FactItem[] }) {
   )
 }
 
-/** A link in a facts cell that opens in the browser, with a small arrow. */
+/** A link in a facts cell that opens in the browser as links elsewhere do, with a small arrow. */
 export function FactLink({ href, children }: { href: string; children: ReactNode }) {
   return (
-    <a href={href} target="_blank" rel="noreferrer">
+    <a {...sessionLinkProps(href, null)} title={href}>
       {children}
       <Icon icon={ArrowUpRight01Icon} size={11} />
     </a>

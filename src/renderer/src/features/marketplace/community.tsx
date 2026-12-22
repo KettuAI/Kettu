@@ -91,7 +91,7 @@ import {
   listingFacts,
   listingTextLanguages,
   listingReadme,
-  listingSource,
+  listingLinks,
 } from './item-page-facts'
 import { ListingReadme, ScreenshotsSection, WhatHappensSection } from './item-page-sections'
 import { KeptControls, Runs } from './listing'
@@ -712,8 +712,7 @@ function ListedOther({
       installs: listing.visibility === 'private' ? null : listing.installs,
       languages: languageTags,
       license: listing.license ?? null,
-      homepage: listing.homepage ?? null,
-      source: listingSource(listing),
+      links: listingLinks(listing),
       swap:
         listing.kind === 'workflow' && wfStepCount > 0
           ? {

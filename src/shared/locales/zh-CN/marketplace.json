@@ -3479,6 +3479,7 @@
         "languages": "语言",
         "license": "许可证",
         "homepage": "主页",
+        "feedback": "反馈问题",
         "steps": "步骤",
         "runsOn": "运行在",
         "files": "{{size}} · {{count}} 个文件",
