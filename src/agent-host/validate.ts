@@ -5458,6 +5458,7 @@ export function createValidators(platform: Platform): Validators {
         entryId: string(o, 'entryId', ACP_ID_CHARS),
         text,
         language,
+        ...(o.auto === true ? { auto: true } : {}),
       }
     },
     'sessions.watch': session,

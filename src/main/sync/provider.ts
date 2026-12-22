@@ -163,6 +163,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.trayWidgets',
   'appearance.fonts',
   'thread.outlineSummaries',
+  'thread.autoTranslateThoughts',
   'thread.promptCacheExpiryNotice',
   'thread.promptCacheDropNotice',
   'thread.guidedQuestions',

@@ -193,6 +193,7 @@ import type {
   ThreadEntry,
   UserContent,
 } from '@shared/thread'
+import { TranslationRuns } from '@shared/thought-auto-translate'
 import {
   defaultAgentInboxAnswerLabel,
   formatAgentInboxFollowUpPrompt,
@@ -1059,10 +1060,12 @@ export class AgentHost {
   /** The checks going now, by server id, which a second ask joins. */
   private readonly mcpChecking = new Map<string, Promise<McpCheck>>()
   private readonly inFlightListingTranslations = new Map<string, Promise<{ translation: string }>>()
-  private readonly inFlightThoughtTranslations = new Map<
-    string,
-    Promise<{ translation: string; agent: string; model: string | null; fallbackFrom?: string }>
-  >()
+  private readonly thoughtTranslations = new TranslationRuns<{
+    translation: string
+    agent: string
+    model: string | null
+    fallbackFrom?: string
+  }>()
   /** When each server was last checked after a failed call. */
   private readonly failureChecks = new Map<string, number>()
   private readonly mcpInstallCalls = new Map<number, (error: string | null) => void>()
@@ -9156,7 +9159,7 @@ export class AgentHost {
   /**
    * Translates a displayed thinking summary for a session using the dedicated thinking translation
    * model (or falling back to the lightweight task model) without modifying the stored thread
-   * entry. Concurrent identical requests share one run.
+   * entry. Concurrent identical requests share one run, and an automatic one runs only once.
    */
   private translateThought(
     params: HostParams<'sessions.translateThought'>,
@@ -9166,16 +9169,9 @@ export class AgentHost {
     }
     const digest = createHash('sha256').update(params.text).digest('hex')
     const key = `${params.sessionId}\0${params.entryId}\0${params.language}\0${digest}`
-    const existing = this.inFlightThoughtTranslations.get(key)
-    if (existing) return existing
-
-    const run = this.runThoughtTranslation(params).finally(() => {
-      if (this.inFlightThoughtTranslations.get(key) === run) {
-        this.inFlightThoughtTranslations.delete(key)
-      }
-    })
-    this.inFlightThoughtTranslations.set(key, run)
-    return run
+    return this.thoughtTranslations.run(key, params.auto === true, () =>
+      this.runThoughtTranslation(params),
+    )
   }
 
   private async runThoughtTranslation(
@@ -9231,7 +9227,7 @@ export class AgentHost {
       if (error instanceof HostError) throw error
       if (error instanceof HiddenLightTargetError) {
         throw new HostError(
-          'agent_error',
+          params.auto ? 'unavailable' : 'agent_error',
           formatHiddenLightTargetError(error, THOUGHT_TRANSLATION_ERROR_KEYS, (id) =>
             this.agents.name(id),
           ),

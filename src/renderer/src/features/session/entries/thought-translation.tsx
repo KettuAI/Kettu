@@ -234,7 +234,7 @@ export const ThoughtTranslationHeaderAction = memo(function ThoughtTranslationHe
 
 /**
  * 渲染智能体思考摘要并支持按需手动翻译与原文/译文切换。
- * 默认不自动翻译；在步骤卡片内（controlsPlacement="external"）正文顶格紧贴标题栏，
+ * 自动翻译由线程 store 触发，不在这里；在步骤卡片内（controlsPlacement="external"）正文顶格紧贴标题栏，
  * 翻译动作由卡片标题栏承载，仅译文态在正文底部轻放来源注脚。
  */
 export const ThoughtSummaryView = memo(function ThoughtSummaryView({

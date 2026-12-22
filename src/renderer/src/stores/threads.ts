@@ -23,6 +23,7 @@ import {
   type ThreadState,
   type UserContent,
 } from '@shared/thread'
+import { finishedThought, type ThoughtEntry } from '@shared/thought-auto-translate'
 import {
   advanceWritingActivity,
   isWritingStalled,
@@ -45,7 +46,7 @@ import {
   scheduleFrameFlush,
   type ThreadFlushMode,
 } from './frame-batch'
-import { useThoughtTranslationsStore } from './thought-translations'
+import { translateFinishedThought, useThoughtTranslationsStore } from './thought-translations'
 import { clearSessionContext } from './usage'
 
 // The renderer's replicas of the sessions it shows. Each starts from a snapshot of the latest
@@ -658,6 +659,7 @@ function flush(mode: ThreadFlushMode = 'all'): void {
   const now = performance.now()
   let next: Record<string, Replica> | null = null
   const refetch = new Set<string>()
+  const finished = new Map<string, ThoughtEntry>()
 
   for (const batch of batches) {
     const replica = (next ?? replicas)[batch.sessionId]
@@ -735,6 +737,8 @@ function flush(mode: ThreadFlushMode = 'all'): void {
         now,
       )
       const writingStalled = setWritingActivity(batch.sessionId, activity, now)
+      const thought = finishedThought(prevState, state, batch.patches)
+      if (thought) finished.set(batch.sessionId, thought)
       next ??= { ...replicas }
       next[batch.sessionId] = {
         ...replica,
@@ -758,6 +762,7 @@ function flush(mode: ThreadFlushMode = 'all'): void {
   }
 
   if (next) useThreadsStore.setState({ replicas: next })
+  for (const [sessionId, thought] of finished) translateFinishedThought(sessionId, thought)
   scheduleWritingStallCheck(now)
   for (const sessionId of resynced) {
     const gen = replicaGens.get(sessionId)

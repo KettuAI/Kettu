@@ -3690,13 +3690,15 @@ export interface HostContract {
   'sessions.outlineTitles': { params: { sessionId: string }; result: { titles: OutlineTitle[] } }
   // Translates a displayed thinking summary into `language` (a BCP 47 tag) using the configured
   // thinking translation model (or falling back to the lightweight task model) without mutating
-  // the stored thread entry.
+  // the stored thread entry. `auto` marks one nobody asked for, which runs once for every window:
+  // asked again, it answers with the first outcome, and with `unavailable` without a usable agent.
   'sessions.translateThought': {
     params: {
       sessionId: string
       entryId: string
       text: string
       language: string
+      auto?: boolean
     }
     result: {
       translation: string
