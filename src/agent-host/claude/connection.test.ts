@@ -5318,6 +5318,19 @@ describe('sessions', () => {
     expect(error).toMatchObject({ kind: 'agent_error', code: -32002 })
   })
 
+  it('says so at a first message too when the project got another folder', async () => {
+    const s = await setup()
+    await s.connection.resumeSession('gone', '/repo', { folderMoved: true })
+    s.sdk.queries.at(-1)!.close()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    s.sdk.initError = () => new Error('No conversation found with session ID: gone')
+    const queries = s.sdk.queries.length
+    await expect(s.connection.prompt('gone', [{ type: 'text', text: 'Hi' }])).rejects.toMatchObject(
+      { code: -32002 },
+    )
+    expect(s.sdk.queries).toHaveLength(queries + 1)
+  })
+
   it('detects missing-session stderr when initialization fails with a generic exit error', async () => {
     const s = await setup()
     s.sdk.initError = (query) => {

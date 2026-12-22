@@ -87,13 +87,29 @@ it('waits, moves everything and goes on with the session in the new folder', asy
 })
 
 it('starts a new agent session where the agent has no history at the new folder', async () => {
-  const { window, host, id, to } = await moveWithSession({ FAKE_AGENT_RESUME_UNKNOWN: 'refuse' })
+  const { window, host, id, to } = await moveWithSession({ FAKE_AGENT_RESUME_UNKNOWN: 'fail' })
   await window.open(id)
   await window.request('sessions.prompt', { sessionId: id, content: text('again') })
   await window.until(() => window.summary(id)?.status === 'ready')
   expect(window.summary(id)).toMatchObject({ projectPath: to, status: 'ready' })
   const log = (await host.host.collectDiagnostics()).log.map((entry) => entry.message)
   expect(log.some((line) => line.includes('renewed with carried context'))).toBe(true)
+})
+
+it('keeps the agent session after an unclear refusal until the user goes on without it', async () => {
+  const { window, id } = await moveWithSession({ FAKE_AGENT_RESUME_UNKNOWN: 'refuse' })
+  const { session } = await window.open(id)
+  await window.request('sessions.prompt', { sessionId: id, content: text('again') })
+  await window.until(() => window.summary(id)?.status === 'failed')
+  const failed = (await window.open(id)).session
+  expect(failed.error).toMatchObject({ canStartOver: true })
+  expect(failed.acpSessionId).toBe(session.acpSessionId)
+
+  await window.request('sessions.retry', { sessionId: id, startOver: true })
+  await window.until(() => window.summary(id)?.status === 'ready')
+  const renewed = (await window.open(id)).session
+  expect(renewed.error).toBeNull()
+  expect(renewed.acpSessionId).not.toBe(session.acpSessionId)
 })
 
 it('lets work start again once the change is cancelled', async () => {

@@ -2,6 +2,7 @@ import { AlertCircleIcon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import type { MissingProgram } from '@renderer/features/agents/harness-problem'
 import {
   fixAction,
@@ -27,6 +28,7 @@ export function FailedRow({
   detail,
   error,
   onRetry,
+  onStartOver,
   missingCopy,
   harness,
   report,
@@ -36,6 +38,8 @@ export function FailedRow({
   detail?: string
   error: string | null
   onRetry?: () => void
+  /** Goes on in a new conversation, where the agent may no longer have this one. */
+  onStartOver?: () => void
   missingCopy: MissingCopy | null
   /** The agent's status when the failure came from its harness, whose page fixes it. */
   harness: { status: AgentStatus; hostId: string | null } | null
@@ -78,6 +82,14 @@ export function FailedRow({
             <TrayButton variant={fix ? 'quiet' : 'ink'} onClick={onRetry}>
               {t('common:actions.retry')}
             </TrayButton>
+          )}
+          {onStartOver && (
+            <Tooltip>
+              <TooltipTrigger render={<TrayButton variant="quiet" onClick={onStartOver} />}>
+                {t('failed.startOver')}
+              </TooltipTrigger>
+              <TooltipContent>{t('failed.startOverHint')}</TooltipContent>
+            </Tooltip>
           )}
           <TrayButton
             variant="ghost"

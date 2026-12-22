@@ -1791,6 +1791,8 @@ describe('createValidators', () => {
   it('checks sessions.retry with and without optional switchAgent', () => {
     const retry = posix['sessions.retry']
     expect(retry({ sessionId: 's', extra: 1 })).toEqual({ sessionId: 's' })
+    expect(retry({ sessionId: 's', startOver: true })).toEqual({ sessionId: 's', startOver: true })
+    expect(() => retry({ sessionId: 's', startOver: 'yes' })).toThrow()
     expect(
       retry({
         sessionId: 's',

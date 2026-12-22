@@ -755,7 +755,7 @@ export function createFakeAgent(options: FakeAgentOptions = {}): AgentApp {
         if (env.FAKE_AGENT_RESUME_UNKNOWN === 'fail') {
           throw RequestError.resourceNotFound(ctx.params.sessionId)
         }
-        // Like an agent that keeps its history by folder and fails in one it does not know.
+        // Like an agent that fails in a folder it does not know and does not say what it lacks.
         if (env.FAKE_AGENT_RESUME_UNKNOWN === 'refuse') {
           throw RequestError.internalError(undefined, 'No such project')
         }

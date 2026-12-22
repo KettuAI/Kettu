@@ -1745,6 +1745,7 @@
     "refused": "pi 拒绝了这个请求"
   },
   "cline": {
+    "historyUnread": "Cline 没有给出这个会话的历史记录",
     "mode": {
       "name": "模式",
       "plan": "计划",

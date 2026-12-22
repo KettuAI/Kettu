@@ -1253,6 +1253,8 @@
     "loading": "正在加载对话…"
   },
   "failed": {
+    "startOver": "用新对话继续",
+    "startOverHint": "智能体会开始新对话，并带上已保存的记录。建议先点“重试”，这样能保留智能体自己的上下文。",
     "reportProblem": "报告问题",
     "install": "安装…",
     "installing": "正在安装…",

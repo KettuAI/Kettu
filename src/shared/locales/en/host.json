@@ -1755,6 +1755,7 @@
     "refused": "pi refused it"
   },
   "cline": {
+    "historyUnread": "Cline did not give the history of this session",
     "mode": {
       "name": "Mode",
       "plan": "Plan",

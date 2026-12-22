@@ -37,7 +37,7 @@ import { usePane } from '@renderer/features/split/pane-context'
 import { StepSentBack } from '@renderer/features/tasks/step-crumb'
 import { ProjectConfigSkippedBanner } from './project-config-banner'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
-import { errorMessage, sessionHost } from '@renderer/lib/host'
+import { errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac, isWeb } from '@renderer/lib/platform'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
@@ -361,6 +361,10 @@ function SessionBody({
     setActionError(null)
     retrySession(sessionId).catch(fail)
   }
+  const startOver = () => {
+    setActionError(null)
+    host('sessions.retry', { sessionId, startOver: true }).catch(fail)
+  }
 
   const pane = usePane()
   const focused = embedded ? false : (pane?.focused ?? true)
@@ -460,6 +464,11 @@ function SessionBody({
         detail={session.error?.detail}
         error={actionError}
         onRetry={isSubagent || isBotWork || agentRemoved ? undefined : retry}
+        onStartOver={
+          session.error?.canStartOver && !isSubagent && !isBotWork && !agentRemoved
+            ? startOver
+            : undefined
+        }
         missingCopy={missingCopy}
         harness={harnessAtFault(agentStatus) ? { status: agentStatus, hostId } : null}
         report={{ hostId: otherHost?.id ?? null, sessionId, agentId: summary.agentId }}

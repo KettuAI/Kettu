@@ -11585,7 +11585,7 @@ export class AgentHost {
           ...(maxBytes !== undefined ? { maxBytes } : {}),
           ...(beforeOffset !== undefined ? { beforeOffset } : {}),
         }),
-      'sessions.retry': async ({ sessionId, switchAgent }, { portId }) => {
+      'sessions.retry': async ({ sessionId, switchAgent, startOver }, { portId }) => {
         if (sessions.isBotWork(sessionId)) {
           await sessions.assertUserRetryableBotWork(sessionId)
           const rearm = await this.bots.rearmForRework(null, sessionId)
@@ -11599,6 +11599,7 @@ export class AgentHost {
           return
         }
         sessions.assertUserWritable(sessionId)
+        if (startOver) return sessions.startOver(sessionId, portId)
         return sessions.retry(sessionId, portId, switchAgent)
       },
       'sessions.cancelContinue': ({ sessionId }) => sessions.cancelContinue(sessionId),

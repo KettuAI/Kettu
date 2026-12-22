@@ -3016,6 +3016,7 @@ export class ClaudeConnection implements AgentConnection {
       turn.reject(turn.error)
       return
     }
+    if (!turn.cancelled) session.options = { ...session.options, folderMoved: false }
     turn.resolve(this.turnResult(turn, turn.cancelled ? 'cancelled' : turn.stopReason))
     if (!turn.texts && !session.options.hidden) void this.title(session)
   }
@@ -3258,8 +3259,10 @@ export class ClaudeConnection implements AgentConnection {
     try {
       reopened = await this.open(sessionId, session.cwd, session.options, { resume: true })
     } catch (error) {
-      // Claude Code keeps no history for a session never prompted, so it starts again as new.
+      // Claude Code keeps no history for a session never prompted, so it starts again as new; one
+      // whose project got another folder has a history the host carries over.
       if (!(error instanceof AgentRequestError) || error.code !== RESOURCE_NOT_FOUND) throw error
+      if (session.options.folderMoved) throw error
       if (this.done) throw this.closedError()
       if (!isCurrent()) {
         throw new AgentRequestError(

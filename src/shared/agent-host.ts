@@ -3833,7 +3833,8 @@ export interface HostContract {
     result: TaskLogResult
   }
   'sessions.retry': {
-    params: { sessionId: string; switchAgent?: RetrySwitchAgentParams }
+    // `startOver` goes on in a new conversation of the agent, where the error offers it.
+    params: { sessionId: string; switchAgent?: RetrySwitchAgentParams; startOver?: boolean }
     result: void
   }
   // Drops the continuation Kettu planned after the plan window that stopped the last turn resets.
