@@ -64,19 +64,74 @@ function hasOpenCodeProviderCard(agent: Pick<AgentStatus, 'harnessId' | 'provide
   )
 }
 
+type AccountOwner = Pick<AgentStatus, 'harnessId' | 'account'>
+
+/** The key by the vendor's own id for the account; null when the agent's computer reports none. */
+function idKey(agent: AccountOwner): string | null {
+  const { harnessId, account } = agent
+  if (account?.kind !== 'account' || typeof account.id !== 'string' || !account.id) return null
+  return `${harnessId}\n#${account.id}`
+}
+
 /**
  * What tells one subscription account on any computer: the harness, lowercased email, trimmed
  * plan label and (except for Antigravity, where plan labels already distinguish subscriptions and
  * `tier` is optional multiplier metadata) trimmed tier. Null when the agent signs in some other
- * way or reports no email, so its account cannot be merged.
+ * way or reports no email.
  */
-export function planAccountKey(agent: Pick<AgentStatus, 'harnessId' | 'account'>): string | null {
+function emailKey(agent: AccountOwner): string | null {
   const account = agent.account
   if (account?.kind !== 'account') return null
   const email = account.email?.trim().toLowerCase()
   if (!email) return null
   const tier = agent.harnessId === 'antigravity' ? '' : (account.tier?.trim() ?? '')
   return [agent.harnessId, email, account.label.trim(), tier].join('\n')
+}
+
+/**
+ * An agent's account key on its own: by the vendor's id for the account when known, else by its
+ * email. Null when neither is, so its account cannot be merged. Agents of several computers are
+ * matched with `planAccountKeys`, since an older Kettu reports only the email.
+ */
+export function planAccountKey(agent: AccountOwner): string | null {
+  return idKey(agent) ?? emailKey(agent)
+}
+
+export interface PlanAccountKeys {
+  /** The agent's account key among the agents given; null when its account cannot be told. */
+  of(agent: AccountOwner): string | null
+  /** The email keys that stand for the same account as `key`. */
+  aliases(key: string): readonly string[]
+}
+
+/**
+ * The account keys of `agents`, where one known only by email goes with the one account id its
+ * email and plan are reported with. An email reported with several ids goes with none of them.
+ */
+export function planAccountKeys(agents: Iterable<AccountOwner>): PlanAccountKeys {
+  const idsByEmail = new Map<string, Set<string>>()
+  for (const agent of agents) {
+    const id = idKey(agent)
+    const email = id === null ? null : emailKey(agent)
+    if (id === null || email === null) continue
+    idsByEmail.set(email, (idsByEmail.get(email) ?? new Set()).add(id))
+  }
+  const idByEmail = new Map<string, string>()
+  const aliases = new Map<string, string[]>()
+  for (const [email, ids] of idsByEmail) {
+    if (ids.size !== 1) continue
+    for (const id of ids) {
+      idByEmail.set(email, id)
+      aliases.set(id, [...(aliases.get(id) ?? []), email])
+    }
+  }
+  return {
+    of: (agent) => {
+      const key = planAccountKey(agent)
+      return key === null ? null : (idByEmail.get(key) ?? key)
+    },
+    aliases: (key) => aliases.get(key) ?? [],
+  }
 }
 
 /**
@@ -89,11 +144,12 @@ export function collectAccountPlaces(
 ): Map<string, PlanAccountPlace[]> {
   const byKey = new Map<string, PlanAccountPlace[]>()
   const seen = new Map<string, Set<string>>()
+  const keys = planAccountKeys(hosts.flatMap(({ agents }) => agents))
   for (const { hostId, agents } of hosts) {
     for (const agent of agents) {
       if (agent.disabled || agent.registered === false || agent.officialDisabled === true) continue
       if (hasOpenCodeProviderCard(agent)) continue
-      const key = planAccountKey(agent)
+      const key = keys.of(agent)
       if (key === null) continue
       let list = byKey.get(key)
       let seenSet = seen.get(key)
@@ -243,6 +299,7 @@ export function selectPlanLimitReads(input: {
   if (input.away) return selected
 
   const targetKeys = new Set<string>()
+  const keys = planAccountKeys(input.shownHosts.flatMap(({ agents }) => agents))
   for (const { hostId, agents } of input.shownHosts) {
     const usedHere = input.used[hostId ?? ''] ?? []
     for (const agent of agents) {
@@ -264,7 +321,7 @@ export function selectPlanLimitReads(input: {
         }
         continue
       }
-      const account = planAccountKey(agent)
+      const account = keys.of(agent)
       const limits =
         (account === null ? undefined : input.readings.get(account)?.limits) ?? agent.limits
       const balances = agent.balances ?? []
