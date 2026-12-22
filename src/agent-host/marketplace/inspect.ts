@@ -33,10 +33,11 @@ import {
 } from '@shared/themes'
 import { WORKFLOW_FILE_BYTES } from '@shared/workflow'
 import { HostError } from '../errors'
+import { t } from '../i18n'
 import { MANIFEST_FILE, readPackage, safePackagePath, type PackageFile } from '../plugins/package'
 import { parseWorkflow, problemText } from '../workflow/format'
 import { frontmatter } from './frontmatter'
-import { SKILL_FILE, SKILL_MD_BYTES, skillFields } from './skill-catalog'
+import { SKILL_FILE, SKILL_MD_BYTES, importedSkillFields } from './skill-catalog'
 import { commitAt, filesAt, treeAt } from './github-tree'
 import { isIgnoredSkillEntry, skillDirs } from './skills'
 import {
@@ -458,12 +459,13 @@ function inspectSkillFiles(
   }
   const text = skillFile.data.subarray(0, SKILL_MD_BYTES).toString('utf8')
   try {
-    const fields = skillFields(text, fallbackName)
+    const fields = importedSkillFields(text, fallbackName)
     return {
       key: itemKey('skill', subpath),
       kind: 'skill',
-      name: fields.name,
-      slug: toHandle(fields.name),
+      name: fields.displayName ?? fields.declared,
+      slug: toHandle(fields.declared),
+      ...(fields.displayName === null ? {} : { installName: fields.name }),
       version: null,
       description: fields.description,
       subpath,
@@ -486,6 +488,12 @@ function inspectSkillFiles(
       problem: (error as Error).message,
     }
   }
+}
+
+/** A skill found on GitHub, refused without an identifier: its install has no step to type one. */
+function named(item: MarketInspectItem): MarketInspectItem {
+  if (!item.valid || item.installName !== null) return item
+  return { ...item, valid: false, problem: t('marketSkills.badName', { name: item.name }) }
 }
 
 function inspectServerFile(
@@ -730,7 +738,7 @@ export function discoverTarballItems(
     }
     if (byBase.has(SKILL_FILE)) {
       const files = filesUnderDir(tarball, dir)
-      const item = inspectSkillFiles(files, dir, fallbackName, linkFound)
+      const item = named(inspectSkillFiles(files, dir, fallbackName, linkFound))
       item.githubUrl = githubOriginUrl(source, dir)
       items.push(item)
       continue
@@ -886,7 +894,7 @@ async function treeSkillItems(
     const unsafe = tree.unsafe.find((file) => within(dir, file))
     const text = { path: SKILL_FILE, data: read.get(main(dir).sha)! }
     return {
-      ...inspectSkillFiles([text], dir, dir.split('/').pop() || source.repo, link),
+      ...named(inspectSkillFiles([text], dir, dir.split('/').pop() || source.repo, link)),
       summary: {
         fileCount: files.length,
         bytes: files.reduce((sum, file) => sum + file.size, 0),

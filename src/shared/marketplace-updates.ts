@@ -6,7 +6,7 @@
 import { listingIdOf, type CommunityStanding } from './market-community'
 import { compareVersions } from './market-publish'
 import {
-  displayTitle,
+  skillTitle,
   type MarketConnection,
   type MarketServer,
   type MarketSkill,
@@ -212,7 +212,7 @@ export function deriveMarketplaceUpdateSummary(
       : null
     if (hasSkillUpdate || communityVer) {
       skillsUpdates++
-      updateNames.push(displayTitle(skill.name))
+      updateNames.push(skillTitle(skill))
     }
   }
 

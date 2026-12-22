@@ -177,7 +177,7 @@ import {
 import { isValidMemoryBackendId, MEMORY_LAYERS, PLUGIN_MEMORY_LIMITS } from '@shared/plugin-memory'
 import {
   catalogSkillId,
-  SKILL_NAME,
+  skillNameProblem,
   skillRepositoryId,
   type ExternalSkillConflictStrategy,
   type SkillSource,
@@ -4048,7 +4048,7 @@ export function createValidators(platform: Platform): Validators {
         throw invalidParams('conflict must be check, replace or rename')
       }
       const newName = optionalString(o, 'newName', 64)
-      if (newName !== undefined && !SKILL_NAME.test(newName)) {
+      if (newName !== undefined && skillNameProblem(newName) !== null) {
         throw invalidParams('newName must be a valid skill name')
       }
       return {

@@ -2,7 +2,13 @@
 // tarball or file tree becomes its skills: each SKILL.md under the folders it lists, named by its frontmatter,
 // with its license and the tools it lets the agent use without asking.
 
-import { SKILL_NAME, type SkillCategory, type SkillTrust } from '@shared/marketplace'
+import {
+  SKILL_NAME,
+  resolveSkillName,
+  type ResolvedSkillName,
+  type SkillCategory,
+  type SkillTrust,
+} from '@shared/marketplace'
 import { frontmatter, frontmatterLists } from './frontmatter'
 import { LocalizedError, logText } from '../localized-error'
 import type { RepositoryTree, TreeFile } from './github-tree'
@@ -275,18 +281,41 @@ export function listedSkillDirs(
   return dirs.filter((dir, i) => !dirs.slice(0, i).some((outer) => dir.startsWith(`${outer}/`)))
 }
 
-/** A skill's name and description from its SKILL.md, or why it is not one Kettu keeps. */
+/**
+ * A skill's name and description from its SKILL.md, or why it is not one Kettu keeps. The name has
+ * to be valid as it stands, as in the catalog, a plugin and a listing; a skill the user adds goes
+ * through `importedSkillFields`.
+ */
 export function skillFields(text: string, fallback: string): { name: string; description: string } {
   const fields = frontmatter(text)
   const name = (fields.name ?? fallback).trim()
-  const description = (fields.description ?? '').replace(/\s+/g, ' ').trim()
   if (!SKILL_NAME.test(name)) {
     throw new LocalizedError({ key: 'marketSkills.badName', params: { name } })
   }
+  return { name, description: skillDescription(fields.description, name) }
+}
+
+function skillDescription(text: string | undefined, name: string): string {
+  const description = (text ?? '').replace(/\s+/g, ' ').trim()
   if (description === '') {
     throw new LocalizedError({ key: 'marketSkills.noDescription', params: { name } })
   }
-  return { name, description: description.slice(0, DESCRIPTION_CHARS) }
+  return description.slice(0, DESCRIPTION_CHARS)
+}
+
+export interface ImportedSkillFields extends ResolvedSkillName {
+  /** The name the SKILL.md gives, or the folder's without one. */
+  declared: string
+  description: string
+}
+
+/** A SKILL.md's fields for a skill the user adds, under a name made for it when its own is not valid. */
+export function importedSkillFields(text: string, folder: string): ImportedSkillFields {
+  const fields = frontmatter(text)
+  const declared = fields.name?.trim() || folder.trim()
+  const resolved = resolveSkillName(declared, folder)
+  const description = skillDescription(fields.description, resolved.displayName ?? declared)
+  return { ...resolved, declared, description }
 }
 
 /**

@@ -4,7 +4,7 @@
 import { useEffect, useMemo } from 'react'
 import { listingIdOf } from '@shared/market-community'
 import {
-  displayTitle,
+  skillTitle,
   type MarketServer,
   type MarketSkill,
   type SkillSource,
@@ -213,7 +213,7 @@ function readHost(
       thing: {
         key: thingKey('skills', skill.id),
         kind: 'skills',
-        name: displayTitle(skill.name),
+        name: skillTitle(skill),
         meta: skillMeta(skill),
         state: latest ? 'update' : skill.on ? 'ok' : 'off',
         version: skill.version,

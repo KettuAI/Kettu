@@ -18,8 +18,14 @@ import {
   collectLocalSkillFolders,
   previewLocalSkillBatch,
   runLocalSkillBatchInstall,
+  withGivenNames,
 } from '@shared/local-skill-batch'
-import { githubSkillUpdateUrl, type MarketSkill } from '@shared/marketplace'
+import {
+  githubSkillUpdateUrl,
+  resolveSkillName,
+  skillNameProblem,
+  type MarketSkill,
+} from '@shared/marketplace'
 import type { GuideFlags } from '../guide/guide'
 import { tarball } from '../testing/tarball'
 import { blobSha } from './github-tree'
@@ -1088,6 +1094,186 @@ describe('batch local skill discovery, preview, and install (#7434)', () => {
   })
 })
 
+describe('a SKILL.md whose name is not a valid skill name', () => {
+  const add = async (folder: string, name: string): Promise<string> =>
+    putFiles(path.join(root, 'src', folder), { 'SKILL.md': SKILL_MD(name) })
+  const storedMd = (service: MarketSkillsService, skill: MarketSkill) =>
+    readFile(path.join(service.managedSkillDir(skill), 'SKILL.md'), 'utf8')
+
+  it('takes the folder name, then the converted name, and never a path or a reserved name', () => {
+    const cases: [string | undefined, string, string | null, string | null][] = [
+      ['demo', 'Any Folder', 'demo', null],
+      ['demo--x', 'other', 'demo--x', null],
+      [undefined, 'demo', 'demo', null],
+      ['demo \u8bbe\u8ba1', 'mobile-design', 'mobile-design', 'demo \u8bbe\u8ba1'],
+      ['My Skill', 'My Folder', 'my-skill', 'My Skill'],
+      ['Caf\u00e9 \uff21\uff29', '\u6280\u80fd', 'cafe-ai', 'Caf\u00e9 \uff21\uff29'],
+      ['\u8bbe\u8ba1', '\u6280\u80fd', null, '\u8bbe\u8ba1'],
+      ['../../etc/passwd', '..', 'etc-passwd', '../../etc/passwd'],
+      ['..', '..', null, '..'],
+      ['a/b\\c', 'x/y', 'a-b-c', 'a/b\\c'],
+      ['CON', 'aux', null, 'CON'],
+      ['Con!', 'NUL', null, 'Con!'],
+      ['A\u202eB', '\u6280', 'a-b', 'AB'],
+    ]
+    for (const [declared, folder, name, displayName] of cases) {
+      expect(resolveSkillName(declared, folder), `${declared} in ${folder}`).toEqual({
+        name,
+        displayName,
+      })
+    }
+    const long = resolveSkillName(`${'Long '.repeat(40)}`, '\u6280')
+    expect(long.name).toMatch(/^[a-z-]{1,64}$/)
+    expect(long.name).not.toMatch(/-$/)
+    expect(long.displayName!.length).toBeLessThanOrEqual(120)
+    expect(
+      ['', 'a'.repeat(65), '../x', 'a/b', 'a b', '-a', 'com1', 'ok-1'].map(skillNameProblem),
+    ).toEqual([
+      'empty',
+      'length',
+      'characters',
+      'characters',
+      'characters',
+      'characters',
+      'reserved',
+      null,
+    ])
+  })
+
+  it('installs under the folder name, keeps the name to show and leaves the source alone', async () => {
+    const shown = 'mobile-design \u79fb\u52a8\u7aef\u8bbe\u8ba1'
+    const folder = await add('mobile-design', shown)
+    const kept: MarketSkill[] = []
+    const service = makeService(kept)
+
+    const [item] = (await inspectLocalPath(folder, '1.0.0')).items
+    expect(item).toMatchObject({ valid: true, name: shown, installName: 'mobile-design' })
+    expect(await service.previewLocalSkill(folder)).toMatchObject({
+      name: 'mobile-design',
+      displayName: shown,
+      conflict: null,
+    })
+    const skill = await service.add({ kind: 'local', path: folder })
+    kept.push(skill)
+    expect(skill).toMatchObject({ name: 'mobile-design', displayName: shown })
+    expect(await storedMd(service, skill)).toContain('name: mobile-design\n')
+    expect(await readFile(path.join(folder, 'SKILL.md'), 'utf8')).toBe(SKILL_MD(shown))
+
+    const reloaded = await service.reloadSkill(skill.id)
+    expect(reloaded).toEqual(skill)
+    expect(await storedMd(service, reloaded)).toContain('name: mobile-design\n')
+    // Kettu's own copy has only the name it was given, so the one to show stays.
+    await rm(folder, { recursive: true })
+    expect((await service.reloadSkill(skill.id)).displayName).toBe(shown)
+  })
+
+  it('replaces the whole of a folded name in the copy', async () => {
+    const folder = await putFiles(path.join(root, 'src', 'folded'), {
+      'SKILL.md': '---\nname: >\n  My\n  Skill\ndescription: Folded.\n---\nBody\n',
+    })
+    const service = makeService()
+    const skill = await service.add({ kind: 'local', path: folder })
+    expect(skill).toMatchObject({ name: 'folded', displayName: 'My Skill' })
+    expect(await storedMd(service, skill)).toBe(
+      '---\nname: folded\ndescription: Folded.\n---\nBody\n',
+    )
+  })
+
+  it('asks for a name when there is none to make, and refuses one that is no folder name', async () => {
+    const folder = await add('\u6280\u80fd', '\u8bbe\u8ba1')
+    const service = makeService()
+    expect(await service.previewLocalSkill(folder)).toMatchObject({ name: '', needsName: true })
+    await expect(service.add({ kind: 'local', path: folder })).rejects.toThrow(/type one/)
+    await expect(service.importExternalSkill({ path: folder })).rejects.toThrow(/type one/)
+    for (const newName of ['../x', 'a/b', 'con', 'Big', '']) {
+      await expect(service.importExternalSkill({ path: folder, newName })).rejects.toThrow(
+        /not a skill name/,
+      )
+    }
+    const res = await service.importExternalSkill({ path: folder, newName: 'design' })
+    if (res.status !== 'imported') throw new Error('Expected the import to succeed')
+    expect(res.skill).toMatchObject({ name: 'design', displayName: '\u8bbe\u8ba1' })
+    expect(await storedMd(service, res.skill)).toContain('name: design\n')
+  })
+
+  it('never replaces a kept skill with the same made-up name unasked', async () => {
+    const kept: MarketSkill[] = []
+    const service = makeService(kept)
+    kept.push(await service.add({ kind: 'local', path: await add('alpha', 'alpha') }))
+    const before = await storedMd(service, kept[0]!)
+    const folder = await add('other/alpha', 'Alpha Two')
+
+    await expect(service.add({ kind: 'local', path: folder })).rejects.toThrow()
+    expect((await service.previewLocalSkill(folder)).conflict?.id).toBe(kept[0]!.id)
+    const check = await service.importExternalSkill({ path: folder })
+    expect(check.status).toBe('conflict')
+    expect(await storedMd(service, kept[0]!)).toBe(before)
+
+    const both = await service.importExternalSkill({ path: folder, conflict: 'rename' })
+    if (both.status !== 'imported') throw new Error('Expected the rename to succeed')
+    expect(both.skill).toMatchObject({ name: 'alpha-2', displayName: 'Alpha Two' })
+    expect(await storedMd(service, both.skill)).toContain('name: alpha-2\n')
+
+    const replaced = await service.importExternalSkill({ path: folder, conflict: 'replace' })
+    if (replaced.status !== 'imported') throw new Error('Expected the replace to succeed')
+    expect(replaced).toMatchObject({
+      replacedId: kept[0]!.id,
+      skill: { name: 'alpha', displayName: 'Alpha Two' },
+    })
+    expect(await storedMd(service, replaced.skill)).toContain('name: alpha\n')
+  })
+
+  it('checks the names given in a batch against the kept skills and each other', async () => {
+    const kept: MarketSkill[] = []
+    const service = makeService(kept)
+    kept.push(await service.add({ kind: 'local', path: await add('alpha', 'alpha') }))
+    const one = await add('\u4e00', '\u4e00')
+    const two = await add('\u4e8c', '\u4e8c')
+    const read = await previewLocalSkillBatch([one, two], (folder) =>
+      service.previewLocalSkill(folder),
+    )
+    expect(read.hasAnyConflict).toBe(false)
+    const clash = withGivenNames(read, { [one]: 'alpha', [two]: 'alpha' }, kept)
+    expect(clash.items.map((item) => item.conflictKind)).toEqual(['existing', 'both'])
+    const named = withGivenNames(read, { [one]: 'first', [two]: 'Second' }, kept)
+    expect(named.items.map((item) => item.preview?.name)).toEqual(['first', ''])
+    const result = await runLocalSkillBatchInstall({
+      items: withGivenNames(read, { [one]: 'first', [two]: 'second' }, kept).readyItems,
+      agents: 'all',
+      importSkill: (request) => service.importExternalSkill(request),
+    })
+    expect(
+      result.outcomes.map((item) =>
+        item.status === 'installed' ? item.installedName : item.error,
+      ),
+    ).toEqual(['first', 'second'])
+  })
+
+  it('makes the name of a skill from GitHub the same way, and keeps the catalog strict', async () => {
+    const tar = gzTar(
+      [{ name: 'kit-main/skills/pdf/SKILL.md', data: SKILL_MD('PDF Tools') }],
+      COMMIT_A,
+    )
+    const service = makeService([], async () => new Response(tar), [
+      {
+        owner: 'example',
+        repo: 'kit',
+        branch: 'main',
+        publisher: 'Example',
+        trust: 'official',
+        category: 'development',
+        read: ['skills'],
+      },
+    ])
+    const skill = await service.add({
+      kind: 'github',
+      url: 'https://github.com/example/kit/tree/main/skills/pdf',
+    })
+    expect(skill).toMatchObject({ name: 'pdf', displayName: 'PDF Tools' })
+    expect((await service.skills()).catalog).toEqual([])
+  })
+})
+
 describe('the skill catalog', () => {
   const spec = (repo: string): SkillRepositorySpec => ({
     owner: 'example',
@@ -1316,6 +1502,24 @@ describe('the skill catalog', () => {
       }
       state.limited = true
       await expect(service.add({ kind: 'github', url: `${url}/beta` })).rejects.toThrow('limit')
+    })
+
+    it('names a skill from such a repository as from any other', async () => {
+      const { fetcher } = github({
+        [COMMIT_A]: {
+          'skills/mobile/SKILL.md': SKILL_MD('Mobile Design'),
+          'skills/\u8bbe\u8ba1/SKILL.md': SKILL_MD('\u8bbe\u8ba1'),
+        },
+      })
+      const service = makeService([], fetcher, [])
+      const found = await inspectGithubToAdd('example/kit', '1.0.0', fetcher)
+      expect(found.items.map((item) => [item.name, item.installName, item.valid])).toEqual([
+        ['Mobile Design', 'mobile', true],
+        ['\u8bbe\u8ba1', null, false],
+      ])
+      const url = 'https://github.com/example/kit/tree/main/skills'
+      const added = await service.add({ kind: 'github', url: `${url}/mobile` })
+      expect(added).toMatchObject({ name: 'mobile', displayName: 'Mobile Design' })
     })
   })
 

@@ -3,10 +3,12 @@
 // conflicts, and executes sequential installs with resilient partial-failure reporting.
 
 import type { MarketInspectItem } from './market-inspect'
-import type {
-  ExternalSkillConflictStrategy,
-  ExternalSkillImportResult,
-  LocalSkillPreview,
+import {
+  skillNameProblem,
+  type ExternalSkillConflictStrategy,
+  type ExternalSkillImportResult,
+  type LocalSkillPreview,
+  type MarketSkill,
 } from './marketplace'
 import type { AgentId } from './thread'
 
@@ -259,7 +261,8 @@ export function analyzeLocalSkillBatchPreview(
     const { preview } = entry
     const hasExisting = preview.conflict !== null
     const firstFolder = seenByName.get(preview.name) ?? null
-    if (firstFolder === null) {
+    // Skills still without a name are not duplicates of each other.
+    if (firstFolder === null && preview.name !== '') {
       seenByName.set(preview.name, entry.folder)
     }
 
@@ -307,6 +310,54 @@ export function analyzeLocalSkillBatchPreview(
     totalBytes,
     uniqueAllowedTools: [...toolSet],
   }
+}
+
+/**
+ * A preview under the name the user gave it, when it needs one: with the skill Kettu keeps under
+ * that name as its conflict, as the host finds it for a name of the skill's own. The name stays
+ * empty until it is one a skill can have.
+ */
+export function withGivenName(
+  preview: LocalSkillPreview,
+  given: string,
+  kept: readonly MarketSkill[],
+): LocalSkillPreview {
+  if (!preview.needsName) return preview
+  const name = skillNameProblem(given.trim()) === null ? given.trim() : ''
+  const taken = name === '' ? undefined : kept.find((skill) => skill.name === name)
+  return {
+    ...preview,
+    name,
+    conflict: taken
+      ? {
+          id: taken.id,
+          name: taken.name,
+          origin: taken.origin,
+          description: taken.description,
+          skillMd: '',
+        }
+      : null,
+  }
+}
+
+/** A batch's summary with the names the user gave, by folder. */
+export function withGivenNames(
+  summary: LocalSkillBatchPreviewSummary,
+  given: Readonly<Record<string, string>>,
+  kept: readonly MarketSkill[],
+): LocalSkillBatchPreviewSummary {
+  if (!summary.items.some((item) => item.preview?.needsName)) return summary
+  return analyzeLocalSkillBatchPreview(
+    summary.items.map((item) =>
+      item.preview
+        ? {
+            folder: item.folder,
+            status: 'ready',
+            preview: withGivenName(item.preview, given[item.folder] ?? '', kept),
+          }
+        : { folder: item.folder, status: 'error', error: item.error ?? '' },
+    ),
+  )
 }
 
 function defaultFormatError(error: unknown): string {
@@ -389,6 +440,7 @@ export async function runLocalSkillBatchInstall(params: {
     path: string
     agents: 'all' | AgentId[]
     conflict: ExternalSkillConflictStrategy
+    newName?: string
   }) => Promise<ExternalSkillImportResult>
   formatError?: (error: unknown) => string
   formatConflictError?: (name: string, origin: string) => string
@@ -429,6 +481,7 @@ export async function runLocalSkillBatchInstall(params: {
         path: preview.path,
         agents: params.agents,
         conflict,
+        ...(preview.needsName ? { newName: preview.name } : {}),
       })
       if (res.status === 'imported') {
         installedOriginalNames.add(preview.name)

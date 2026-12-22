@@ -3243,6 +3243,7 @@
     "undoLabel": "Undo the change to {{name}}"
   },
   "extensionChange": {
+    "installsAs": "Installs as",
     "title_install_plugin": "Install plugin",
     "title_install_skill": "Install skill",
     "title_install_theme": "Install theme",
