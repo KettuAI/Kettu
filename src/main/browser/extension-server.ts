@@ -2,7 +2,7 @@
 // Supports multi-profile connections, Unix Domain Socket (0600) on macOS/Linux, authenticated
 // loopback TCP on Windows (and tests), and 768 KiB chunked request/event multiplexing.
 
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { chmod, lstat, mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { createConnection, createServer, type Server, type Socket } from 'node:net'
 import { dirname } from 'node:path'
@@ -352,9 +352,13 @@ export interface ExtensionServerOptions {
   maxMissedHeartbeats?: number
   /** Threshold in ms above which a ping or heartbeat logs a slow-latency warning (default 1_000). */
   slowPingWarnMs?: number
+  /** How long the Kettu named by an existing TCP connect file has to prove itself (default 3_000). */
+  probeTimeoutMs?: number
 }
 
 const SOCKET_PROBE_TIMEOUT_MS = 500
+const TCP_PROBE_TIMEOUT_MS = 3_000
+const CONNECT_FILE_CLAIM_ATTEMPTS = 5
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000
 const DEFAULT_HEARTBEAT_TIMEOUT_MS = 5_000
 const DEFAULT_MAX_MISSED_HEARTBEATS = 2
@@ -477,35 +481,76 @@ function probeUnixSocket(
   })
 }
 
-function probeTcpPort(port: number, timeoutMs = SOCKET_PROBE_TIMEOUT_MS): Promise<boolean> {
+interface TcpEndpoint {
+  port: number
+  token: string
+}
+
+function probeProof(token: string, role: 'prober' | 'server', nonce: string): string {
+  return createHmac('sha256', token).update(`kettu-browser-probe:${role}:${nonce}`).digest('hex')
+}
+
+function sameSecret(expected: string, candidate: unknown): boolean {
+  if (typeof candidate !== 'string') return false
+  const a = Buffer.from(expected, 'utf8')
+  const b = Buffer.from(candidate, 'utf8')
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
+/**
+ * Whether the Kettu that wrote `endpoint` still listens there. Both sides prove they know the
+ * connect file's token without sending it, since any program may hold the port by now. A port that
+ * refuses, stays silent or answers anything else is not a running Kettu.
+ */
+function confirmTcpEndpoint(endpoint: TcpEndpoint, timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {
     let settled = false
-    const socket = createConnection({ host: '127.0.0.1', port })
-    const finish = (live: boolean) => {
+    const nonce = randomBytes(32).toString('hex')
+    const decoder = new NativeFrameDecoder()
+    const socket = createConnection({ host: '127.0.0.1', port: endpoint.port })
+    const finish = (confirmed: boolean) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
       socket.removeAllListeners()
       socket.on('error', () => {})
       socket.destroy()
-      resolve(live)
+      resolve(confirmed)
     }
-    const timer = setTimeout(() => finish(true), timeoutMs)
-    socket.once('connect', () => finish(true))
+    const timer = setTimeout(() => finish(false), timeoutMs)
+    socket.once('connect', () => {
+      const proof = probeProof(endpoint.token, 'prober', nonce)
+      socket.write(packNativeFrame({ type: 'probe', nonce, proof }))
+    })
     socket.once('error', () => finish(false))
+    socket.once('close', () => finish(false))
+    socket.on('data', (chunk: Buffer) => {
+      try {
+        const [reply] = decoder.push(chunk)
+        if (reply === undefined) return
+        const rec = reply as { type?: unknown; proof?: unknown } | null
+        finish(
+          rec?.type === 'probeReply' &&
+            sameSecret(probeProof(endpoint.token, 'server', nonce), rec.proof),
+        )
+      } catch {
+        finish(false)
+      }
+    })
   })
 }
 
-function parseConnectTcpPort(content: string): number | null {
+function parseConnectTcpEndpoint(content: string): TcpEndpoint | null {
   const lines = content.split(/\r?\n/)
   if (lines[0]?.trim() !== 'kettu-browser-host 1') return null
-  for (let i = 1; i < lines.length; i++) {
-    const line = lines[i]?.trim()
-    if (!line?.startsWith('port=')) continue
-    const port = Number(line.slice('port='.length).trim())
-    if (Number.isInteger(port) && port > 0 && port <= 65535) return port
+  let port = 0
+  let token = ''
+  for (const line of lines.slice(1)) {
+    if (line.startsWith('port=')) port = Number(line.slice('port='.length).trim())
+    else if (line.startsWith('token=')) token = line.slice('token='.length).trim()
   }
-  return null
+  if (!Number.isInteger(port) || port <= 0 || port > 65535 || !token) return null
+  return { port, token }
 }
 
 function busyEndpointError(endpoint: string, cause?: unknown): NodeJS.ErrnoException {
@@ -528,6 +573,7 @@ export class ExtensionServer {
   private readonly heartbeatTimeoutMs: number
   private readonly maxMissedHeartbeats: number
   private readonly slowPingWarnMs: number
+  private readonly probeTimeoutMs: number
 
   private server: Server | null = null
   private activeIpcPath: string | null = null
@@ -563,6 +609,7 @@ export class ExtensionServer {
       Math.floor(options.maxMissedHeartbeats ?? DEFAULT_MAX_MISSED_HEARTBEATS),
     )
     this.slowPingWarnMs = Math.max(50, options.slowPingWarnMs ?? DEFAULT_SLOW_PING_WARN_MS)
+    this.probeTimeoutMs = options.probeTimeoutMs ?? TCP_PROBE_TIMEOUT_MS
   }
 
   get ipcPath(): string | null {
@@ -717,14 +764,11 @@ export class ExtensionServer {
       this.ownedSocket = ownedSocket
       this.activeIpcPath = socketPath
     } else {
-      const connectPath = this.customConnectPath ?? connectDescriptorPath(this.env)
-      const existingConnect = await readFile(connectPath, 'utf8').catch(() => null)
-      if (existingConnect) {
-        const existingPort = parseConnectTcpPort(existingConnect)
-        if (existingPort !== null && (await probeTcpPort(existingPort))) {
-          throw busyEndpointError(`127.0.0.1:${existingPort}`)
-        }
-      }
+      const sockets = new Set<Socket>()
+      server.on('connection', (socket) => {
+        sockets.add(socket)
+        socket.once('close', () => sockets.delete(socket))
+      })
       const token = randomBytes(32).toString('hex')
       await new Promise<void>((resolve, reject) => {
         const onError = (err: Error) => {
@@ -741,14 +785,19 @@ export class ExtensionServer {
       })
       const addr = server.address()
       const port = typeof addr === 'object' && addr ? addr.port : 0
+      // Set before the file names this server, so another instance starting now can confirm it.
+      this.tcpToken = token
       try {
-        await this.writeConnectFile(`kettu-browser-host 1\nport=${port}\ntoken=${token}\n`)
+        await this.claimConnectFile({ port, token })
       } catch (err) {
+        this.tcpToken = null
+        this.activeConnectFile = null
+        this.writtenConnectContent = null
+        for (const socket of sockets) socket.destroy()
         await new Promise<void>((resolve) => server.close(() => resolve()))
         throw err
       }
       this.tcpPort = port
-      this.tcpToken = token
       this.activeIpcPath = `127.0.0.1:${port}`
     }
 
@@ -845,6 +894,27 @@ export class ExtensionServer {
     )
   }
 
+  /**
+   * Points the connect file at `own` unless a running Kettu holds it. The file is read again after
+   * each probe and write, so of two instances starting at once the one it does not name gives way.
+   */
+  private async claimConnectFile(own: TcpEndpoint): Promise<void> {
+    const filePath = this.customConnectPath ?? connectDescriptorPath(this.env)
+    const content = `kettu-browser-host 1\nport=${own.port}\ntoken=${own.token}\n`
+    const read = () => readFile(filePath, 'utf8').catch(() => null)
+    for (let attempt = 0; attempt < CONNECT_FILE_CLAIM_ATTEMPTS; attempt++) {
+      const existing = await read()
+      const holder = existing === null ? null : parseConnectTcpEndpoint(existing)
+      if (holder?.token === own.token && holder.port === own.port) return
+      if (holder && (await confirmTcpEndpoint(holder, this.probeTimeoutMs))) {
+        throw busyEndpointError(`127.0.0.1:${holder.port}`)
+      }
+      if ((await read()) !== existing) continue
+      await this.writeConnectFile(content)
+    }
+    await this.writeConnectFile(content)
+  }
+
   private async writeConnectFile(content: string): Promise<void> {
     const filePath = this.customConnectPath ?? connectDescriptorPath(this.env)
     await mkdir(dirname(filePath), { recursive: true, mode: 0o700 })
@@ -857,11 +927,24 @@ export class ExtensionServer {
   }
 
   private verifyTcpToken(candidate: string): boolean {
-    if (!this.tcpToken) return false
-    const expected = Buffer.from(this.tcpToken, 'utf8')
-    const actual = Buffer.from(candidate, 'utf8')
-    if (expected.length !== actual.length) return false
-    return timingSafeEqual(expected, actual)
+    return this.tcpToken !== null && sameSecret(this.tcpToken, candidate)
+  }
+
+  /** Answers another starting Kettu's probe, only once it has proved it knows the token. */
+  private answerProbe(socket: Socket, rec: Record<string, unknown>): void {
+    const { nonce, proof } = rec
+    if (
+      !this.tcpToken ||
+      typeof nonce !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(nonce) ||
+      !sameSecret(probeProof(this.tcpToken, 'prober', nonce), proof)
+    ) {
+      socket.destroy()
+      return
+    }
+    socket.end(
+      packNativeFrame({ type: 'probeReply', proof: probeProof(this.tcpToken, 'server', nonce) }),
+    )
   }
 
   private stopHeartbeat(conn: ExtensionConnection): void {
@@ -1062,6 +1145,10 @@ export class ExtensionServer {
           ) {
             authenticated = true
             continue
+          }
+          if (rec.type === 'probe') {
+            this.answerProbe(socket, rec)
+            return
           }
           socket.destroy()
           return
