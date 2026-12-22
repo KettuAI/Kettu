@@ -6499,7 +6499,7 @@
       "instructionsRequired": "请填写角色说明（系统提示词）。",
       "byteCount": "{{used}} / {{limit}} KiB",
       "tooLarge": "角色文件大小超过 32 KiB 上限。",
-      "previewTitle": "Markdown frontmatter 实时预览",
+      "previewTitle": "文件内容",
       "save": "保存角色",
       "saving": "保存中…",
       "delete": "删除角色"

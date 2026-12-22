@@ -6617,7 +6617,7 @@
       "instructionsRequired": "Enter role instructions.",
       "byteCount": "{{used}} / {{limit}} KiB",
       "tooLarge": "Role file exceeds the 32 KiB size limit.",
-      "previewTitle": "Markdown frontmatter preview",
+      "previewTitle": "File contents",
       "save": "Save role",
       "saving": "Saving…",
       "delete": "Delete role"
