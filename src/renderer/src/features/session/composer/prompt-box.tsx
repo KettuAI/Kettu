@@ -695,6 +695,7 @@ export const PromptBox = memo(function PromptBox({
     enabled: shown && !inBotChat && !fileBrowseMode,
     query: shown && !inBotChat && !fileBrowseMode ? mention!.query : null,
     excludeSessionId: box.sessionId,
+    hostId,
     projectPath: hasSessionProject ? projectPath : null,
     includeArchived: showArchivedSessions,
   })
@@ -1737,6 +1738,7 @@ export const PromptBox = memo(function PromptBox({
         data-prompt-draft={draft}
         data-prompt-session={box.sessionId ?? undefined}
         data-prompt-bot={activeBotId ?? undefined}
+        data-prompt-host={hostId ?? undefined}
       >
         <ResizeGrip editor={editor} />
         {top}

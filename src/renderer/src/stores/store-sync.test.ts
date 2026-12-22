@@ -16343,6 +16343,171 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ).toBe('> ORIGINAL PASSAGE')
     })
 
+    it('never takes an unknown granted host for this computer when a remote Bot references a local session', async () => {
+      const { onHost } = await import('@renderer/lib/host-paths')
+      const { useBotsStore } = await import('./bots')
+      const { useHostsStore } = await import('./hosts')
+      const { checkComposerSessionEligibility } =
+        await import('@renderer/features/session/composer/session-mentions')
+      const homeId = 'a'.repeat(32)
+      const goneId = 'b'.repeat(32)
+      const selfId = 'c'.repeat(32)
+      const summary = (projectPath: string) =>
+        ({
+          id: `sess-${projectPath}`,
+          projectPath,
+          title: 'Work',
+          origin: 'user',
+          parentId: null,
+          status: 'ready',
+          archivedAt: null,
+          scratch: false,
+          missing: false,
+          updatedAt: 1,
+        }) as unknown as SessionSummary
+      const setSelf = (hostId?: string) =>
+        useHostsStore.setState({
+          status: {
+            self: { name: 'Mac', platform: 'linux', version: '1', model: '', hostId },
+            hosts: [
+              { id: homeId, name: 'Home', platform: 'linux', connection: { state: 'online' } },
+            ],
+          } as never,
+        })
+      const setGrant = (hostId: string) =>
+        useBotsStore.setState({
+          byId: {
+            'bot-far': {
+              id: 'bot-far',
+              name: 'Far',
+              grants: [{ kind: 'computer', hostId, level: 'read' }],
+            } as never,
+          },
+          homes: { 'bot-far': homeId },
+        })
+      const check = (projectPath: string, botId: string | null) =>
+        checkComposerSessionEligibility(
+          summary(projectPath),
+          { botId, hostId: homeId, currentSessionId: null, draft: 'd' },
+          (key) => key,
+        )
+
+      setGrant(goneId)
+      for (const self of [undefined, selfId]) {
+        setSelf(self)
+        expect(check('/repo', 'bot-far')).toMatchObject({ ok: false, reason: 'ungranted' })
+      }
+      setGrant(selfId)
+      expect(check('/repo', 'bot-far')).toMatchObject({ ok: true, ref: { hostId: selfId } })
+
+      // A regular composer on that host names hosts the same way.
+      expect(check('/repo', null)).toMatchObject({
+        ok: true,
+        ref: { hostId: selfId, clientHostId: null },
+      })
+      expect(check(onHost(homeId, '/srv'), null)).toMatchObject({
+        ok: true,
+        ref: { hostId: null, clientHostId: homeId },
+      })
+      setSelf(undefined)
+      expect(check('/repo', null)).toMatchObject({ ok: false, reason: 'unsupported' })
+    })
+
+    it('keeps every session reference when queued messages return to the draft or a first turn is cancelled', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const sessionsMod = await import('@renderer/features/session/composer/session-mentions')
+      const cancelMod = await import('@renderer/features/session/composer/cancel-restore')
+      const threadsMod = await import('./threads')
+      const { referencedSessionMentions, serializeSessionMentionsPrompt } =
+        await import('@shared/bot-session-mentions')
+      const ref = (id: string, sessionId: string, title: string) => ({
+        kind: 'session' as const,
+        id,
+        sessionId,
+        hostId: null,
+        clientHostId: null,
+        projectPath: '/repo',
+        projectName: 'repo',
+        title,
+      })
+      const wire = (sessionId: string, title: string): UserContent[] => [
+        {
+          type: 'text',
+          text: serializeSessionMentionsPrompt('See [[session:s1]]', [ref('s1', sessionId, title)]),
+        },
+      ]
+      const referenced = (draft: string) =>
+        referencedSessionMentions(
+          draftsMod.readDraft(draft),
+          sessionsMod.draftSessionMentions(draft),
+        ).map((item) => item.sessionId)
+      hostMock.mockResolvedValue(undefined)
+      const { useSettingsStore } = await import('./settings')
+      useSettingsStore.setState((s) => ({
+        settings: {
+          ...s.settings,
+          thread: { ...s.settings.thread, restorePromptOnCancel: true },
+        },
+      }))
+
+      await actionsMod.editQueuedMessage('sess-refs', { id: 'q1', content: wire('one', 'One') })
+      await actionsMod.editQueuedMessage('sess-refs', { id: 'q2', content: wire('two', 'Two') })
+      expect(referenced('sess-refs')).toEqual(['one', 'two'])
+
+      const cancelFirstTurn = async (
+        id: string,
+        prompt: UserContent[],
+        held: Partial<Parameters<typeof cancelMod.trackNewSessionSend>[1]>,
+      ) => {
+        cancelMod.trackNewSessionSend(id, {
+          prompt,
+          hostId: null,
+          held: null,
+          heldText: '',
+          heldMentions: [],
+          heldQuotes: [],
+          heldArtifacts: [],
+          heldBrowserAnnotations: [],
+          ...held,
+        })
+        threadsMod.useThreadsStore.setState({
+          replicas: {
+            [id]: {
+              state: {
+                order: ['u1'],
+                byId: { u1: { id: 'u1', kind: 'user', content: prompt } },
+                session: { status: 'running', turnStartedAt: 1 },
+              },
+            },
+          } as never,
+        })
+        cancelMod.cancelTurnWithRestore({
+          sessionId: id,
+          hostId: null,
+          projectPath: '/repo',
+          sessionActive: true,
+          onError: (error) => {
+            throw error
+          },
+        })
+        await flushMicrotasks()
+        return referenced(id)
+      }
+      expect(
+        await cancelFirstTurn('sess-held', wire('one', 'One'), {
+          held: [],
+          heldText: 'See [[session:s1]]',
+          heldSessionMentions: [ref('s1', 'one', 'One')],
+        }),
+      ).toEqual(['one'])
+      // The body no longer quotes the title, so the reference has no place in it.
+      const unplaced = wire('two', 'Two').map((c) =>
+        c.type === 'text' ? { ...c, text: c.text.replace('See "Two"', 'See it') } : c,
+      )
+      expect(await cancelFirstTurn('sess-unplaced', unplaced, {})).toEqual(['two'])
+    })
+
     it('preserves full rich unsent draft (quotes, model/session/plugin mentions, artifacts, browser annotations, attachments, delegate target) and discards rewound-message items on Put back', async () => {
       const actionsMod = await import('@renderer/app/actions')
       const draftsMod = await import('@renderer/features/session/composer/drafts')

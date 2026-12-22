@@ -2,18 +2,21 @@ import { describe, expect, it } from 'vitest'
 import type { BotGrant } from './bots'
 import { resolveBotEmptyComposerTarget, resolvePromptBoxBotId } from './sidebar-drafts'
 import {
+  appendSessionMentionTokens,
   botGrantForSessionCandidate,
   filterGrantedBotSessions,
   filterMentionableSessions,
   findSessionMentionTokens,
   isMentionableRegularCandidate,
   isSessionMentionRef,
+  rebaseSessionMentions,
   referencedSessionMentions,
   restoreSessionMentionTokens,
   serializeSessionMentionsPrompt,
   sessionMentionToken,
   splitSessionMentionsPrompt,
-  toBotPerspectiveHostId,
+  toClientHostId,
+  toComposerHostId,
   type BotSessionMentionCandidate,
   type SessionMentionRef,
 } from './bot-session-mentions'
@@ -147,10 +150,14 @@ describe('filterGrantedBotSessions', () => {
       { kind: 'project', hostId: null, path: '/srv/bot-host-repo', level: 'full' },
       { kind: 'project', hostId: 'host_local_mac', path: '/Users/dev/kettu', level: 'read' },
     ]
-    expect(toBotPerspectiveHostId('host_b', 'host_b', 'host_local_mac')).toBeNull()
-    expect(toBotPerspectiveHostId(null, 'host_b', 'host_local_mac')).toBe('host_local_mac')
-    expect(toBotPerspectiveHostId(null, 'host_b', null)).toBeUndefined()
-    expect(toBotPerspectiveHostId('host_c', 'host_b', 'host_local_mac')).toBe('host_c')
+    const onHostB = { composerHostId: 'host_b', selfHostId: 'host_local_mac' }
+    expect(toComposerHostId('host_b', onHostB)).toBeNull()
+    expect(toComposerHostId(null, onHostB)).toBe('host_local_mac')
+    expect(toComposerHostId(null, { ...onHostB, selfHostId: null })).toBeUndefined()
+    expect(toComposerHostId('host_c', onHostB)).toBe('host_c')
+    for (const clientHostId of [null, 'host_b', 'host_c']) {
+      expect(toClientHostId(toComposerHostId(clientHostId, onHostB)!, onHostB)).toBe(clientHostId)
+    }
 
     const candidates: BotSessionMentionCandidate[] = [
       makeCandidate({
@@ -456,7 +463,12 @@ describe('session mention tokens, serialization, and parsing', () => {
       },
     ])
 
-    const restored = restoreSessionMentionTokens(parsed!.text, parsed!.sessions, 'r')
+    const restored = restoreSessionMentionTokens(
+      parsed!.text,
+      parsed!.sessions,
+      { composerHostId: null, selfHostId: null },
+      'r',
+    )
     expect(restored.text).toBe('Review [[session:r0]] and')
     expect(restored.unplaced).toEqual([])
     expect(restored.refs[0]).toMatchObject({
@@ -496,6 +508,105 @@ describe('session mention tokens, serialization, and parsing', () => {
     expect(splitSessionMentionsPrompt(legacyPlural)?.sessions.map((s) => s.sessionId)).toEqual([
       'sess_leg1',
       'sess_leg2',
+    ])
+  })
+})
+
+describe('session mentions across hosts and equal titles', () => {
+  const onHostA = { composerHostId: 'host_a', selfHostId: 'host_self' }
+  const candidates = [
+    makeCandidate({ sessionId: 'sess_local', clientHostId: null, updatedAt: 3 }),
+    makeCandidate({ sessionId: 'sess_a', clientHostId: 'host_a', updatedAt: 2 }),
+    makeCandidate({ sessionId: 'sess_c', clientHostId: 'host_c', updatedAt: 1 }),
+  ]
+  const asRef = (
+    id: string,
+    sessionId: string,
+    hostId: string | null,
+    clientHostId: string | null,
+    title = sessionId,
+  ): SessionMentionRef => ({
+    kind: 'session',
+    id,
+    sessionId,
+    hostId,
+    clientHostId,
+    projectPath: '/srv/app',
+    projectName: 'app',
+    title,
+  })
+
+  it('names hosts as the remote composer host does and restores them as this window does', () => {
+    const { all } = filterMentionableSessions(candidates, {
+      currentHostId: 'host_a',
+      selfHostId: 'host_self',
+    })
+    expect(all.map((row) => [row.sessionId, row.hostId, row.clientHostId])).toEqual([
+      ['sess_local', 'host_self', null],
+      ['sess_a', null, 'host_a'],
+      ['sess_c', 'host_c', 'host_c'],
+    ])
+
+    const refs = all.map((row, i) => asRef(`s${i}`, row.sessionId, row.hostId, row.clientHostId))
+    const sent = serializeSessionMentionsPrompt(
+      refs.map((ref) => sessionMentionToken(ref.id)).join(' '),
+      refs,
+    )
+    const parsed = splitSessionMentionsPrompt(sent)!
+    const restored = restoreSessionMentionTokens(parsed.text, parsed.sessions, onHostA)
+    expect(restored.refs.map((ref) => [ref.sessionId, ref.hostId, ref.clientHostId])).toEqual([
+      ['sess_local', 'host_self', null],
+      ['sess_a', null, 'host_a'],
+      ['sess_c', 'host_c', 'host_c'],
+    ])
+  })
+
+  it('leaves this computer out of a remote composer while its identity is unknown', () => {
+    const { all } = filterMentionableSessions(candidates, { currentHostId: 'host_a' })
+    expect(all.map((row) => row.sessionId)).toEqual(['sess_a', 'sess_c'])
+  })
+
+  it('rebases a draft moved to another host and turns unaddressable references into text', () => {
+    const local = { composerHostId: null, selfHostId: 'host_self' }
+    const refs = [asRef('s1', 'sess_local', null, null), asRef('s2', 'sess_a', 'host_a', 'host_a')]
+    const text = '[[session:s1]] and [[session:s2]]'
+    expect(rebaseSessionMentions(text, refs, local, onHostA)).toEqual({
+      text,
+      refs: [
+        { ...refs[0], hostId: 'host_self' },
+        { ...refs[1], hostId: null },
+      ],
+    })
+    expect(
+      rebaseSessionMentions(text, refs, local, { composerHostId: 'host_a', selfHostId: null }),
+    ).toEqual({
+      text: '"sess_local" and [[session:s2]]',
+      refs: [{ ...refs[1], hostId: null }],
+    })
+  })
+
+  it('gives each session of an equal title its own chip and keeps the ones without a place', () => {
+    const here = { composerHostId: null, selfHostId: null }
+    const refs = [
+      asRef('s1', 'sess_1', null, null, 'Fix build'),
+      asRef('s2', 'sess_2', null, null, 'Fix build'),
+    ]
+    const sent = serializeSessionMentionsPrompt(
+      '[[session:s1]] then [[session:s2]], not "Fix build"',
+      refs,
+    )
+    const parsed = splitSessionMentionsPrompt(sent)!
+    const restored = restoreSessionMentionTokens(parsed.text, parsed.sessions, here, 'r')
+    expect(restored.text).toBe('[[session:r0]] then [[session:r1]], not "Fix build"')
+    expect(restored.unplaced).toEqual([])
+    expect(serializeSessionMentionsPrompt(restored.text, restored.refs)).toBe(sent)
+
+    const edited = restoreSessionMentionTokens('see "Fix build"', parsed.sessions, here, 'r')
+    expect(edited.unplaced.map((ref) => ref.sessionId)).toEqual(['sess_2'])
+    const text = appendSessionMentionTokens(edited.text, edited.unplaced)
+    expect(referencedSessionMentions(text, edited.refs).map((ref) => ref.sessionId)).toEqual([
+      'sess_1',
+      'sess_2',
     ])
   })
 })
