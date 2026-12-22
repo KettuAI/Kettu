@@ -846,6 +846,7 @@ describe('Codebuddy Code stored sign-in usage reader (#7735)', () => {
       expect(call.headers.get('x-product')).toBe('SaaS')
     }
     expect(usage).toEqual({
+      accountId: expect.stringMatching(/^[0-9a-f]{64}$/),
       tier: 'Codebuddy Pro',
       limits: [
         {
@@ -902,6 +903,7 @@ describe('Codebuddy Code stored sign-in usage reader (#7735)', () => {
 
     const usage = await readCodebuddyUsage({ env: {}, home, platform, now: NOW, fetch })
     expect(usage).toEqual({
+      accountId: expect.stringMatching(/^[0-9a-f]{64}$/),
       tier: 'Codebuddy 体验版',
       limits: [
         {
@@ -952,6 +954,7 @@ describe('Codebuddy Code stored sign-in usage reader (#7735)', () => {
       fetch: finiteFetch,
     })
     expect(finiteUsage).toEqual({
+      accountId: expect.stringMatching(/^[0-9a-f]{64}$/),
       limits: [
         {
           window: 'monthly',
@@ -975,6 +978,7 @@ describe('Codebuddy Code stored sign-in usage reader (#7735)', () => {
       fetch: unlimitedFetch,
     })
     expect(unlimitedUsage).toEqual({
+      accountId: expect.stringMatching(/^[0-9a-f]{64}$/),
       limits: [
         {
           window: 'unlimited',
