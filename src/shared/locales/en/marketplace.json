@@ -5151,7 +5151,7 @@
         "mcp": "Outside tools your agents can call.",
         "skills": "Ways of working your agents read when they need them; you can give one to some agents only.",
         "workflows": "The flows you can pick when you start a request.",
-        "themes": "The colors, fonts and background of the whole app.",
+        "themes": "The colors, fonts, background and parts of the whole app.",
         "avatars": "Avatars for your Bots. You change a Bot's avatar in its settings; here you only install and uninstall.",
         "builtin": "What your agents can do with Kettu itself. It comes with the app and can't be uninstalled."
       },
