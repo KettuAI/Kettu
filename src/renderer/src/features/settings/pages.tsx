@@ -464,7 +464,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     const started = agents.rows.find((r) => r.id === 'started-working')?.group
     const agentListRows = agents.rows.filter((r) => r.group?.id === 'agents')
     const startedRows = agents.rows.filter((r) => r.id.startsWith('started-'))
-    const idleRows = agents.rows.filter((r) => r.group?.id === 'idle')
+    const idleRows = agents.rows.filter((r) => r.group?.id === 'idle-sessions')
     const userCommandsRows = agents.rows.filter((r) => r.id === 'user-commands')
     const agentsPage = joined(
       {

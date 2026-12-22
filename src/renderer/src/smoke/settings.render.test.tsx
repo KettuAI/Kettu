@@ -1,6 +1,13 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
-import { SETTINGS_SECTIONS } from '@shared/settings-catalog'
+import {
+  CATALOG,
+  presentRows,
+  SETTINGS_SECTIONS,
+  settingsPlace,
+  type CatalogContext,
+  type SettingId,
+} from '@shared/settings-catalog'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { SettingsContent } from '@renderer/features/settings/settings-page'
 import { useClientParts, useSettingsSections } from '@renderer/features/settings/pages'
@@ -168,3 +175,115 @@ describe.each(['en', 'zh-CN'] as const)(
     })
   },
 )
+
+/** Catalog rows the seeded computer does not list, since each waits for a state it is not in. */
+const CONDITIONAL_ROWS: ReadonlySet<SettingId> = new Set<SettingId>([
+  'general.auto-expand-depth',
+  'general.marketplace-catalog',
+  'conversation.restore-attachments-on-cancel',
+  'appearance.sidebar-remoteDesktop',
+  'account.plan',
+  'account.devices',
+  'account.storage',
+  'account.points',
+  'account.subscription',
+  'hosts.auto-update-ssh-daemons',
+  'hosts.relay-nodes',
+  'browser.external-connection',
+  'browser.isolate-tabs',
+  'browser.idle-detach',
+  'browser.remembered-sites',
+  'computer-use.allow-remote-agent-automation',
+  'computer-use.pause-on-use',
+  'computer-use.stop-shortcut',
+  'memory.entries',
+  'sharing.kettu-storage',
+  'sharing.cloudflare',
+  'advanced.scratch-session-subdirs',
+  // Name a whole list, whose rows are its items.
+  'agents.agents',
+  'harnesses.installed',
+  'providers.discovered',
+])
+
+/** Sync and remote access list most of their rows only once they are on. */
+const isConditional = (id: SettingId): boolean =>
+  CONDITIONAL_ROWS.has(id) || id.startsWith('sync.') || id.startsWith('remote.')
+
+/** Every row each section holds, those only search finds included. */
+function SectionRows({ onRows }: { onRows: (rows: Set<string>) => void }) {
+  const sections = useSettingsSections(useClientParts()).flat()
+  onRows(new Set(sections.flatMap((s) => s.rows.map((row) => `${s.id}/${row.id}`))))
+  return null
+}
+
+const SOURCES = import.meta.glob<string>('../{app,components,features,stores}/**/*.{ts,tsx}', {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+})
+const ROW_LINK =
+  /open(?:Host)?SettingsRow\(\s*(?:[\w.]+,\s*)?'([\w-]+)',\s*null,\s*'([\w-]+)',?\s*\)/g
+
+describe('Settings links', () => {
+  it('point the catalog and every fixed link at a row its section has', () => {
+    seedStores()
+    let rows = new Set<string>()
+    render(<SectionRows onRows={(found) => (rows = found)} />).unmount()
+
+    const at = (section: string, row: string) =>
+      `${settingsPlace(section as SettingsPart, null).section}/${row}`
+    const ctx: CatalogContext = {
+      platform: 'darwin',
+      desktop: true,
+      cloud: true,
+      agents: [],
+      harnesses: [],
+      modes: {},
+      plugins: [],
+    }
+    const lost = presentRows(ctx)
+      .filter(({ id }) => !isConditional(id))
+      .filter(({ id }) => !rows.has(at(CATALOG[id].section, CATALOG[id].row)))
+      .map(({ id }) => id)
+    expect(lost).toEqual([])
+
+    const known = new Set([
+      ...rows,
+      ...(Object.keys(CATALOG) as SettingId[])
+        .filter(isConditional)
+        .map((id) => at(CATALOG[id].section, CATALOG[id].row)),
+      // Drawn by the relay's card, once there are two relays to choose from.
+      'remote/webhook-relay',
+    ])
+    const links = Object.entries(SOURCES).flatMap(([file, source]) =>
+      [...source.matchAll(ROW_LINK)].map((match) => ({ file, target: at(match[1]!, match[2]!) })),
+    )
+    expect(links.length).toBeGreaterThan(10)
+    expect(links.filter(({ target }) => !known.has(target))).toEqual([])
+  })
+
+  it('takes former places of moved rows to where they are now', async () => {
+    seedStores()
+    openSettings('general')
+    const guard = mountGuard()
+    try {
+      render(<SettingsContent />, guard.rootOptions)
+      for (const [from, row, section, item, shown] of [
+        ['browser', 'proxy', 'advanced', null, 'browser-proxy'],
+        ['workflows', 'workflow-custom-models', 'agents', 'codex', 'workflow-custom-models'],
+        ['agents', 'workflow-custom-models', 'agents', 'codex', 'workflow-custom-models'],
+        ['computer-use', 'no-allowed-apps', 'permissions', null, 'always-allow-apps'],
+        ['permissions', 'page-permissions', 'permissions', null, 'always-allow-artifacts'],
+      ] as const) {
+        act(() => openSettingsRow(from, null, row))
+        await settle()
+        guard.expectNoCrash(`Settings link › ${from} › ${row}`)
+        expect(useViewStore.getState().settings).toMatchObject({ section, item })
+        expect(document.querySelector(`[data-setting-row="${shown}"]`), row).not.toBeNull()
+      }
+    } finally {
+      guard.restore()
+    }
+  })
+})

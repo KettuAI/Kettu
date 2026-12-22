@@ -247,7 +247,7 @@ export function EditProjectMcpSection({
 
   const openProjectConfigSettings = (): void => {
     onClose()
-    openHostSettingsItem(hostId, 'project-config', null)
+    openHostSettingsItem(hostId, 'permissions', 'always-allow-project-config')
   }
 
   const scopePillLabel = (kind: ProjectManagedMcpScope): string => {
