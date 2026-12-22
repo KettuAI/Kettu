@@ -953,6 +953,8 @@ export interface IpcInvokeContract {
   'browser:close': { args: [sessionId: string]; result: void }
   /** A blank tab, selected; null when the browser holds all the tabs it may. */
   'browser:new-tab': { args: [sessionId: string]; result: string | null }
+  /** A tab at the address, selected; null when the browser holds all the tabs it may. */
+  'browser:open-tab': { args: [sessionId: string, url: string]; result: string | null }
   'browser:restore-tab': { args: [sessionId: string, url: string]; result: string | null }
   'browser:select-tab': { args: [sessionId: string, tabId: string]; result: void }
   /** Closing the last tab closes the browser. */
@@ -2029,6 +2031,11 @@ export interface KettuApi {
     close(sessionId: string): Promise<void>
     /** Opens a blank tab and selects it; null when the browser holds all the tabs it may. */
     newTab(sessionId: string): Promise<string | null>
+    /**
+     * Opens the address in a new tab and selects it, in one step so that it never loads in another
+     * tab; null when the browser holds all the tabs it may.
+     */
+    openTab(sessionId: string, url: string): Promise<string | null>
     /**
      * Opens a page an earlier run left in a tab of its own, leaving the selected tab as it is; null
      * when the browser takes no tab now.

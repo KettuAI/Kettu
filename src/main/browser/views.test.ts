@@ -2256,4 +2256,39 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     ])
     expect(() => views.restoreTab(sessionId, 'file:///etc/hosts')).toThrow()
   })
+
+  it('opens an address in a new selected tab whatever the user selects meanwhile (#8895)', async () => {
+    const { views, states } = await setup(new FakeBrowserWindow())
+    const sessionId = 'sess-open-8895'
+    const other = views.newTab(sessionId)!
+    views.navigate(sessionId, 'https://user.example.com/')
+    const opened = views.newTab(sessionId, 'http://127.0.0.1:4000/index.html')!
+    expect(states.at(-1)!.selected).toBe(opened)
+
+    views.selectTab(sessionId, other)
+    const state = states.at(-1)!
+    expect(state.selected).toBe(other)
+    expect(state.tabs.map((tab) => [tab.id, tab.url])).toEqual([
+      [other, 'https://user.example.com/'],
+      [opened, 'http://127.0.0.1:4000/index.html'],
+    ])
+    expect(() => views.newTab(sessionId, 'file:///etc/hosts')).toThrow()
+    expect(states.at(-1)!.tabs).toHaveLength(2)
+  })
+
+  it('answers null at the tab limit and leaves every tab at its address (#8895)', async () => {
+    const { views, states } = await setup(new FakeBrowserWindow())
+    const sessionId = 'sess-open-limit-8895'
+    for (let i = 0; i < MAX_SESSION_TABS; i++) {
+      views.newTab(sessionId, `https://user.example.com/${i}`)
+    }
+    const before = states.at(-1)!
+
+    expect(views.newTab(sessionId, 'http://127.0.0.1:4000/index.html')).toBeNull()
+    const after = states.at(-1)!
+    expect(after.selected).toBe(before.selected)
+    expect(after.tabs.map((tab) => tab.url)).toEqual(
+      Array.from({ length: MAX_SESSION_TABS }, (_, i) => `https://user.example.com/${i}`),
+    )
+  })
 })
