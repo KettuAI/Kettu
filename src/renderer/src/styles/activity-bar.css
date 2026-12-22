@@ -469,6 +469,13 @@
   contain: layout paint style;
   isolation: isolate;
 }
+/* Both lists clip at their edges, so focus rings go inside, as app-shell.tsx has them in the
+   Classic sidebar's list. */
+.ui-as
+  :is(.kettu-ab-view__body, .kettu-ab-activity-wrap)
+  :is(button, [href], [tabindex]):focus-visible {
+  outline-offset: -2px;
+}
 .kettu-ab-view[data-scrolled] > .kettu-ab-view__head {
   box-shadow: 0 1px 0 var(--line);
 }
