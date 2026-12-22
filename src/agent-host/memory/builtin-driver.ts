@@ -32,6 +32,7 @@ import {
   isMemoryIndexFile,
   isValidBuiltinMemoryId,
   MEMORY_INDEX_FILE,
+  MEMORY_INDEX_NOTE,
   newId,
   oneLine,
   parseEntry,
@@ -252,7 +253,7 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
     const lines = [
       `# ${layer.heading}`,
       '',
-      'Kettu writes this list from the entry files beside it; change those, not this file.',
+      MEMORY_INDEX_NOTE,
       '',
       ...[...entries].sort(newestFirst).map((entry) => {
         const text = entry.description === '' ? entry.title : `${entry.title}: ${entry.description}`
