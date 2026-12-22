@@ -983,6 +983,13 @@ class KeyLock {
   }
 }
 
+/** A list with its digest, or only the digest when it is the one the caller already holds. */
+export function answerFileList(list: FileList, known: string | undefined): FileList {
+  const digest = createHash('sha256').update(JSON.stringify(list)).digest('hex').slice(0, 32)
+  if (known !== digest) return { ...list, digest }
+  return { paths: [], folders: [], truncated: list.truncated, digest, unchanged: true }
+}
+
 export class FilesService {
   private readonly limits: FilesLimits
   private readonly paths: path.PlatformPath

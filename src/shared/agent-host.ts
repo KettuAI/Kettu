@@ -4311,7 +4311,9 @@ export interface HostContract {
   'attachments.remove': { params: { id: string }; result: void }
   // The ids of these the host still holds, for the drafts that name them; each is kept from now.
   'attachments.held': { params: { ids: string[] }; result: string[] }
-  'files.list': { params: { projectPath: string }; result: FileList }
+  // `known` is the digest of the list the caller holds: while it is still right the answer says so
+  // and leaves the list out, which is megabytes in a large project.
+  'files.list': { params: { projectPath: string; known?: string }; result: FileList }
   // Keeps the connection told, with `files.changed`, when the project's folder changes on disk,
   // until `files.unwatch`.
   'files.watch': { params: { projectPath: string }; result: void }
