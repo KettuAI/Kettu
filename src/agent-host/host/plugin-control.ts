@@ -5,9 +5,11 @@ import type { AgentId } from '@shared/thread'
 import type { AgentManager } from '../agents'
 import type { PluginActivitySink } from '../plugin-runtime/activity'
 import type { PluginHooksDeps } from '../plugin-runtime/hooks'
+import { SessionStarts } from '../plugin-runtime/session-starts'
 import type { PluginSessionsDeps } from '../plugin-runtime/sessions-api'
 import type { PluginsService } from '../plugins/service'
 import type { Projects } from '../projects'
+import type { SessionDispatcher } from '../session-dispatcher'
 import type { SessionManager } from '../sessions'
 import type { PluginHostParts } from './plugin-domains'
 
@@ -16,6 +18,7 @@ export interface PluginControlSources {
   agents: AgentManager
   /** The agent new sessions start with; null when there is none. */
   defaultAgent: AgentId | null
+  dispatcher: SessionDispatcher
   /** An agent's options as they are known already. */
   optionsOf: PluginHostParts['agentOptions']['of']
   plugins: PluginsService
@@ -25,14 +28,23 @@ export interface PluginControlSources {
 
 export interface PluginControl {
   sessions: Omit<PluginSessionsDeps, 'list' | 'get' | 'turns' | 'infos' | 'refs' | 'projectFolders'>
+  /** One count for all the ways a plugin starts a session. */
+  starts: SessionStarts
   hooks: Pick<PluginHooksDeps, 'title' | 'controls' | 'inOrder' | 'record'>
   agentOptions: PluginHostParts['agentOptions']
 }
 
 export function createPluginControl(from: () => PluginControlSources): PluginControl {
+  const starts = new SessionStarts({
+    startedBy: (starter) => from().sessions.startedBy(starter),
+    elsewhere: (starter) => from().dispatcher.remoteStartedCandidates(starter),
+    limits: (pluginId) => from().plugins.choices.limits(pluginId),
+    now: () => Date.now(),
+  })
   return {
+    starts,
     sessions: {
-      startedBy: (starter) => from().sessions.startedBy(starter),
+      starts,
       agents: () => from().agents.statuses(),
       defaultAgent: () => from().defaultAgent,
       project: (path) => {
@@ -49,7 +61,6 @@ export function createPluginControl(from: () => PluginControlSources): PluginCon
         from().sessions.steering.fork(pluginId, sessionId, entryId),
       limits: (pluginId) => from().plugins.choices.limits(pluginId),
       widestMode: (pluginId) => from().plugins.choices.of(pluginId).widestMode,
-      now: () => Date.now(),
     },
     hooks: {
       title: (pluginId) => from().plugins.titleOf(pluginId),

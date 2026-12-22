@@ -97,6 +97,7 @@ import { useInstalledPlugins, usePluginPublisher } from './plugin-hooks'
 import { Line, PermissionLine, PluginUpdateDialog } from './plugin-install'
 import { takePluginLanding, usePluginLanding, type PluginLanding } from './plugin-landing'
 import {
+  addedRows,
   contentsRows,
   mergeTemplateRows,
   missingWords,
@@ -875,7 +876,8 @@ function PluginBody({
     allItemRows.filter((row) => row.kind !== 'command' && row.kind !== 'role'),
     liveTemplates,
   )
-  const manifestCmdRoleRows = allItemRows.filter(
+  const added = addedRows(plugin.added)
+  const manifestCmdRoleRows = [...allItemRows, ...added].filter(
     (row) => row.kind === 'command' || row.kind === 'role',
   )
   return (
@@ -911,6 +913,11 @@ function PluginBody({
         <WhereSection plugin={plugin} />
         <PluginCommandsAndRolesSection pluginId={plugin.id} fallbackRows={manifestCmdRoleRows} />
         <PluginItemsSection rows={nonCommandRoleRows} resolveOpen={resolveOpenItem} />
+        <PluginItemsSection
+          heading={t('plugin.item.added')}
+          rows={added.filter((row) => row.kind !== 'command')}
+          resolveOpen={resolveOpenItem}
+        />
         {contents.script && (
           <section className="k-plug-sec">
             <h3>

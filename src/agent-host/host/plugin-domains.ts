@@ -40,7 +40,9 @@ import type { PluginBadgeBoard } from '../plugin-runtime/badges'
 import type { PluginHostClient } from '../plugin-runtime/client'
 import type { PluginProjectRefs } from '../plugin-runtime/project-refs'
 import type { PluginSessionInfos } from '../plugin-runtime/session-info'
+import type { SessionStarts } from '../plugin-runtime/session-starts'
 import type { PluginItemBoard } from '../plugin-runtime/slot-items'
+import type { PluginTools } from '../plugin-runtime/tools'
 import type { UserActions } from '../plugin-runtime/user-actions'
 import type { PluginFrames } from '../plugin-runtime/frames'
 import type { PluginViews } from '../plugin-runtime/views'
@@ -82,6 +84,7 @@ export interface PluginHostParts {
   plugins: PluginsService
   pluginViews: PluginViews
   pluginFrames: PluginFrames
+  pluginTools: PluginTools
   projects: Projects
   /** The key and name a plugin gets for a folder in place of its path. */
   projectRefs: PluginProjectRefs
@@ -91,6 +94,8 @@ export interface PluginHostParts {
   sessions: SessionManager
   /** A session as a plugin with these permissions may see it. */
   sessionInfos: PluginSessionInfos
+  /** The sessions plugins started, against the limits the user set. */
+  sessionStarts: SessionStarts
   tasks: TaskEngine
   usage: UsageManager
   workflows: WorkflowLibrary

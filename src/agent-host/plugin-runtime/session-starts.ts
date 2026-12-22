@@ -3,7 +3,7 @@
 
 import { pluginStarter } from '@shared/plugins'
 import { startLimit } from '../session-tools/status'
-import type { ToolSession } from '../session-tools/types'
+import type { StartCandidate, ToolSession } from '../session-tools/types'
 
 /** The window the daily limit counts in. */
 export const PLUGIN_START_WINDOW_MS = 24 * 60 * 60_000
@@ -18,6 +18,8 @@ export interface PluginStartLimits {
 export interface SessionStartsDeps {
   /** The sessions started under `startedBy`. */
   startedBy(startedBy: string): ToolSession[]
+  /** The same on the user's other computers, as far as they are known here. */
+  elsewhere(startedBy: string): StartCandidate[]
   limits(pluginId: string): PluginStartLimits
   now(): number
 }
@@ -44,7 +46,7 @@ export class SessionStarts {
     const existing = this.deps.startedBy(starter)
     const recorded = this.fresh(pluginId)
     const starting = recorded.filter((entry) => entry.id === null).length
-    const working = existing.filter(
+    const working = [...existing, ...this.deps.elsewhere(starter)].filter(
       (session) => startLimit(starter, [session], { working: 1 }) !== null,
     ).length
     const cutoff = this.deps.now() - PLUGIN_START_WINDOW_MS

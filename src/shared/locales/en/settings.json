@@ -4956,6 +4956,8 @@
   },
   "memory": {
     "keywords": "memory remember forget notes facts preferences global project",
+    "forgotten_one": "{{plugin}} removed a memory",
+    "forgotten_other": "{{plugin}} removed {{count}} memories",
     "switch": {
       "name": "Use memory",
       "on": "Every agent is handed memory when its session starts and can add to it. In Kettu’s sessions, each harness’s own memory is turned off.",

@@ -6,7 +6,12 @@ import { historyPage, threadTurns, type RenderedTurn } from '../carried-context'
 import type { ToolSession } from '../session-tools/types'
 import type { PluginSessionFilter } from '../sessions/plugin-sessions'
 import { PluginSessionInfos } from './session-info'
-import { PLUGIN_START_WINDOW_MS, type PluginStartLimits } from './session-starts'
+import {
+  PLUGIN_START_WINDOW_MS,
+  SessionStarts,
+  type PluginStartLimits,
+  type SessionStartsDeps,
+} from './session-starts'
 import { sessionCalls, type PluginSessionsDeps } from './sessions-api'
 import { TOOLS_PAGE_CHARS } from './tool-text'
 
@@ -62,10 +67,12 @@ const AGENT = {
 function api({
   shown,
   permissions = [],
+  counted = {},
   ...overrides
 }: Partial<PluginSessionsDeps> & {
   shown?: Partial<SessionSummary>
   permissions?: string[]
+  counted?: Partial<SessionStartsDeps>
 } = {}) {
   const known = [
     summary('a'),
@@ -110,7 +117,6 @@ function api({
         limit,
       ),
     ),
-    startedBy: vi.fn((): ToolSession[] => []),
     agents: vi.fn(() => [AGENT]),
     defaultAgent: vi.fn((): AgentId | null => 'claude-code'),
     project: vi.fn((path: string) => {
@@ -122,10 +128,16 @@ function api({
     fork: vi.fn(async () => 'forked'),
     limits: vi.fn((): PluginStartLimits => NO_LIMIT),
     widestMode: vi.fn(() => 'default' as const),
-    now: () => Date.now(),
     ...overrides,
   }
-  const calls = sessionCalls(deps as unknown as PluginSessionsDeps)
+  const starts = new SessionStarts({
+    startedBy: vi.fn((): ToolSession[] => []),
+    elsewhere: () => [],
+    limits: deps.limits,
+    now: () => Date.now(),
+    ...counted,
+  })
+  const calls = sessionCalls({ starts, ...deps } as unknown as PluginSessionsDeps)
   const run = async (name: string, ...args: unknown[]) =>
     calls[name]!.run({ ...CONTEXT, permissions }, args)
   return { deps, list, calls, run }
@@ -459,7 +471,7 @@ describe('sessions.start', () => {
     )
 
   it('has no limit until the user sets one', async () => {
-    const { run, deps } = api({ now: () => NOW, startedBy: vi.fn(() => working(40)) })
+    const { run, deps } = api({ counted: { now: () => NOW, startedBy: () => working(40) } })
     for (let i = 0; i < 40; i++) await run('sessions.start', { prompt: 'x' })
     expect(deps.start).toHaveBeenCalledTimes(40)
     expect(await run('sessions.limits')).toMatchObject({
@@ -472,8 +484,7 @@ describe('sessions.start', () => {
 
   it('stops at the limits the user set, at once and in 24 hours', async () => {
     const atOnce = api({
-      now: () => NOW,
-      startedBy: vi.fn(() => working(2)),
+      counted: { now: () => NOW, startedBy: () => working(2) },
       limits: vi.fn(() => ({ atOnce: 2, perDay: null })),
     })
     await expect(atOnce.run('sessions.start', { prompt: 'x' })).rejects.toThrow('working at once')
@@ -481,12 +492,21 @@ describe('sessions.start', () => {
     expect(atOnce.deps.start).not.toHaveBeenCalled()
     expect(atOnce.deps.fork).not.toHaveBeenCalled()
 
+    // One on another computer of the user's works as well.
+    const elsewhere = api({
+      counted: { elsewhere: (startedBy) => [{ startedBy, status: 'running' }] },
+      limits: vi.fn(() => ({ atOnce: 1, perDay: null })),
+    })
+    await expect(elsewhere.run('sessions.start', { prompt: 'x' })).rejects.toThrow(
+      'working at once',
+    )
+
     // A session that is gone still counts for the day, a start that failed does not, and another
     // plugin has a day of its own.
     let clock = NOW
     let fails = true
     const { calls } = api({
-      now: () => clock,
+      counted: { now: () => clock },
       limits: vi.fn(() => ({ atOnce: null, perDay: 2 })),
       start: vi.fn(async () => {
         if (fails) throw new Error('agent offline')
@@ -508,7 +528,7 @@ describe('sessions.start', () => {
   it('holds calls made side by side to the limit together', async () => {
     const release: ((id: string) => void)[] = []
     const { run } = api({
-      now: () => NOW,
+      counted: { now: () => NOW },
       limits: vi.fn(() => ({ atOnce: 2, perDay: null })),
       start: vi.fn(() => new Promise<string>((resolve) => release.push(resolve))),
     })

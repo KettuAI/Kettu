@@ -9,7 +9,7 @@ import {
   type CustomProxyUrlIssue,
   type ProxySettings,
 } from '@shared/settings'
-import { redactProxyCredentials } from '@shared/settings-catalog'
+import { redactProxyCredentials } from '@shared/proxy-text'
 
 export interface BrowserProxyDraft {
   /** 输入框中的自定义代理 URL（保留最近一次输入，便于误切后切回无需重填）。 */

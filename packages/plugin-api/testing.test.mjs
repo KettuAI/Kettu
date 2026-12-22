@@ -699,3 +699,84 @@ test('the session stand-ins keep what a script changes, and refuse what it may n
     ['sessions.rename', 'sessions.archive', 'sessions.clearQueue'],
   )
 })
+
+test('Kettu’s own tools need their permission and a session, as Kettu checks them', async () => {
+  const manifest = {
+    name: 'night-shift',
+    extensions: {
+      'sh.kettu': {
+        permissions: ['tools', 'terminal', 'browser.control', 'extensions.register'],
+        tools: [{ name: 'check', description: 'Checks a page.' }],
+      },
+    },
+  }
+  const source = `
+    const tool = (name, input, options) => kettu.call('tools.call', name, input, options)
+    module.exports.tool = tool
+    module.exports.check = async (_, { session }) => {
+      const { parts } = await tool('browser_take_screenshot', {}, { session })
+      let base64 = ''
+      for (let offset = 0; offset !== null; ) {
+        const piece = await kettu.call('tools.read', parts[0].id, { offset })
+        base64 += piece.data
+        offset = piece.next
+      }
+      await tool('post_inbox', { kind: 'report', title: 'Checked' }, { session })
+      return base64
+    }
+  `
+  const image = Buffer.alloc(700_000, 1)
+  const plugin = loadPluginFromSource(
+    { manifest, source },
+    {
+      toolsCall: ({ name }) =>
+        name === 'browser_take_screenshot'
+          ? { parts: [{ kind: 'image', mimeType: 'image/png', body: image }] }
+          : { text: 'ok' },
+    },
+  )
+  assert.equal(await plugin.tool('check', {}, { session: 's1' }), image.toString('base64'))
+  assert.deepEqual(plugin.toolCalls.at(-1), {
+    name: 'post_inbox',
+    input: { kind: 'report', title: 'Checked' },
+    options: { session: 's1' },
+  })
+
+  const { tool } = /** @type {any} */ (plugin.exports)
+  await assert.rejects(tool('create_artifact'), /needs the permission "artifacts"/)
+  await assert.rejects(tool('marketplace_publish'), /closed to plugins/)
+  await assert.rejects(tool('add_mcp_server'), /Use extensions.addMcpServer/)
+  await assert.rejects(tool('nothing_like_it'), /There is no tool/)
+  await assert.rejects(tool('post_inbox'), /has to name one/)
+  await assert.rejects(tool('terminal_run', {}, { session: 's1' }), /session may name only/)
+  const { tools } = /** @type {any} */ (await plugin.call('tools.list'))
+  assert.ok(tools.some((/** @type {any} */ item) => item.name === 'terminal_run'))
+  assert.ok(!tools.some((/** @type {any} */ item) => item.name === 'create_artifact'))
+})
+
+test('what a script adds is checked, listed and taken back', async () => {
+  const manifest = {
+    name: 'adder',
+    extensions: { 'sh.kettu': { permissions: ['extensions.register'] } },
+  }
+  const plugin = loadPluginFromSource({ manifest, source: '' })
+  const server = { name: 'tracker', type: 'streamable-http', url: 'https://example.com/mcp' }
+  await plugin.call('extensions.addMcpServer', server)
+  await plugin.call('extensions.addMcpServer', { ...server, url: 'https://example.com/v2' })
+  await plugin.call('extensions.addSkill', {
+    text: '---\nname: house-style\ndescription: How we write.\n---\nUse tabs.\n',
+  })
+  await assert.rejects(plugin.call('extensions.addSkill', { text: 'No frontmatter' }), /SKILL.md/)
+  await assert.rejects(plugin.call('extensions.addCommand', { name: '../up', text: 'x' }), /valid/)
+  assert.deepEqual(
+    plugin.extensions.map(({ kind, name, runs }) => ({ kind, name, runs })),
+    [
+      { kind: 'mcp', name: 'tracker', runs: 'https://example.com/v2' },
+      { kind: 'skill', name: 'house-style', runs: undefined },
+    ],
+  )
+  const item = { kind: 'mcp', name: 'tracker' }
+  assert.equal(await plugin.call('extensions.remove', item), true)
+  assert.equal(await plugin.call('extensions.remove', item), false)
+  assert.equal(plugin.extensions.length, 1)
+})

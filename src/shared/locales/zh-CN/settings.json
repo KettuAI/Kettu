@@ -4870,6 +4870,7 @@
   },
   "memory": {
     "keywords": "记忆 记住 忘掉 笔记 偏好 全局 项目 memory remember forget notes global project",
+    "forgotten_other": "{{plugin}} 删除了 {{count}} 条记忆",
     "switch": {
       "name": "使用记忆",
       "on": "打开时，每个智能体开会话都会拿到记忆，也能往里记。在 Kettu 的会话里，Harness 自己的记忆会关掉。",

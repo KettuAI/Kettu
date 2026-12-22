@@ -117,6 +117,11 @@ function reportTarget(kind: PluginActivityKind, target: string): string | null {
     case 'session':
     case 'approval':
       return null
+    // A tool may be named with the title of what it was used on; only a site's host may leave.
+    case 'tool':
+      return /^(?:browser_navigate|device_open_url): /.test(target)
+        ? target
+        : target.split(':', 1)[0]!
     // A link it opened is named by its host; the rest are Kettu's own names.
     case 'system':
       return /^[a-z][a-z0-9+.-]*:/i.test(target) ? hostOf(target) : target

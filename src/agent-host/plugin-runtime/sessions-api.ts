@@ -6,7 +6,7 @@
 
 import type { AgentStatus, SessionSummary } from '@shared/agent-host'
 import { START_MODE_CHARS, harnessOf, isAgentId } from '@shared/agents'
-import type { PluginWidestMode } from '@shared/plugin-controls'
+import { WIDEST_MODE_PERMISSIONS, type PluginWidestMode } from '@shared/plugin-controls'
 import { FULL_ACCESS_RANK, normalizeModeAlias } from '@shared/permission-modes'
 import type { AgentId } from '@shared/thread'
 import type { HistoryPage } from '../carried-context'
@@ -18,14 +18,14 @@ import {
   TITLE_CHARS,
 } from '../session-tools/limits'
 import { toolAgentStatus } from '../session-tools/status'
-import type { ToolDelivery, ToolSession } from '../session-tools/types'
+import type { ToolDelivery } from '../session-tools/types'
 import { isRanked, startableModes } from '../started-mode'
 import type { PluginSessionFilter } from '../sessions/plugin-sessions'
 import { flag, optionalText, options, someOf, text, whole, type Args } from './args'
 import type { PluginApiCall } from './call'
 import type { PluginProjectRefs } from './project-refs'
 import type { PluginSessionInfos } from './session-info'
-import { SessionStarts, type PluginStartLimits } from './session-starts'
+import type { PluginStartLimits, SessionStarts } from './session-starts'
 import { pluginTurn, turnsWithTools } from './tool-text'
 
 const READ_DEFAULT = 5
@@ -60,8 +60,8 @@ export interface PluginSessionsDeps {
   refs: Pick<PluginProjectRefs, 'name'>
   /** The folders of the projects with this key. */
   projectFolders(projectKey: string): Promise<string[]>
-  /** The sessions started under `startedBy`, for the limits. */
-  startedBy(startedBy: string): ToolSession[]
+  /** The sessions plugins started, against the limits the user set. */
+  starts: Pick<SessionStarts, 'counts' | 'reserve'>
   agents(): AgentStatus[]
   /** The agent new sessions start with; null when there is none. */
   defaultAgent(): AgentId | null
@@ -89,7 +89,6 @@ export interface PluginSessionsDeps {
   /** What the user set on the plugin's page. */
   limits(pluginId: string): PluginStartLimits
   widestMode(pluginId: string): PluginWidestMode
-  now(): number
 }
 
 /** The agent to start with: the one named, else the user's default; it must be able to start. */
@@ -140,7 +139,6 @@ export function sessionTarget(
 }
 
 export function sessionCalls(deps: PluginSessionsDeps): Record<string, PluginApiCall> {
-  const starts = new SessionStarts(deps)
   const known = (id: string): SessionSummary => {
     const summary = deps.get(id)
     if (!summary) throw new Error(`No session ${id}`)
@@ -222,7 +220,7 @@ export function sessionCalls(deps: PluginSessionsDeps): Record<string, PluginApi
         if (o.project !== undefined && typeof o.project !== 'string') {
           throw new Error('project must be a folder path')
         }
-        const slot = starts.reserve(pluginId)
+        const slot = deps.starts.reserve(pluginId)
         try {
           const agentId = startAgent(o, deps)
           const mode = modeFor(o.mode, agentId)
@@ -246,10 +244,10 @@ export function sessionCalls(deps: PluginSessionsDeps): Record<string, PluginApi
       },
     },
     'sessions.limits': {
-      permission: ['sessions.start', 'sessions.control'],
+      permission: [...WIDEST_MODE_PERMISSIONS],
       run: ({ pluginId }) => {
         const { atOnce, perDay } = deps.limits(pluginId)
-        const { working, today } = starts.counts(pluginId)
+        const { working, today } = deps.starts.counts(pluginId)
         return {
           atOnce,
           perDay,
@@ -279,7 +277,7 @@ export function sessionCalls(deps: PluginSessionsDeps): Record<string, PluginApi
         const o = options(input, ['id', 'entry'])
         const id = text(o, 'id', ID_CHARS)
         const entry = optionalText(o, 'entry', ID_CHARS)
-        const slot = starts.reserve(pluginId)
+        const slot = deps.starts.reserve(pluginId)
         try {
           const made = await deps.fork(pluginId, id, entry)
           slot.commit(made)

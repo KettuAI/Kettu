@@ -49,13 +49,15 @@ export interface PluginSlotSource {
   offered: boolean
 }
 
-interface HostSurfaces {
+export interface HostSurfaces {
   /** The plugins of the host that show something outside their own page. */
   plugins: PluginSurface[]
   /** The plugins of the host that declare settings. */
   settings: PluginSettingsSurface[]
   /** Every plugin of the host by id, on or off. */
   installed: string[]
+  /** What every plugin of the host is called, by its id. */
+  names: Record<string, { title: string; titles: PluginTexts }>
   /** What the plugins put into each slot, in the order they were installed. */
   slots: Partial<Record<PluginSlotId, PluginSlotSource[]>>
   /** Whether the host has answered once; false for a host not read yet, or one that failed. */
@@ -71,6 +73,7 @@ const NOT_READ: HostSurfaces = {
   plugins: [],
   settings: [],
   installed: [],
+  names: {},
   slots: {},
   loaded: false,
 }
@@ -160,6 +163,9 @@ export function loadPluginSurfaces(hostId: string | null): Promise<void> {
               settings: settingsOf(plugins),
               installed: plugins.map((plugin) => plugin.id),
               slots,
+              names: Object.fromEntries(
+                plugins.map(({ id, contents: { title, titles } }) => [id, { title, titles }]),
+              ),
               loaded: true,
             },
           },

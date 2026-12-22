@@ -1,6 +1,8 @@
 // The plugin host: the process that runs plugins' scripts, each in an engine of its own, and the
 // one port the agent host reaches it through. Nothing else connects to it.
 
+import { pluginToolWaitMs } from './plugin-tools'
+
 /** How long one entry into a plugin's script may run: a call, an event, a timer or an answer. */
 export const PLUGIN_CALL_DEADLINE_MS = 2000
 /**
@@ -12,6 +14,10 @@ export const PLUGIN_BEFORE_SEND_DEADLINE_MS = 500
 export const PLUGIN_ANSWER_TIMEOUT_MS = 30_000
 /** How long interactive plugin view/Search actions may wait (e.g. while awaiting user confirmation). */
 export const PLUGIN_ACTION_TIMEOUT_MS = 115_000
+/** The host function that runs one of Kettu's own tools for a plugin. */
+export const PLUGIN_TOOL_CALL = 'tools.call'
+/** The most an answer may take in all when the script waits for Kettu's own tools meanwhile. */
+export const PLUGIN_TOOL_ANSWER_MAX_MS = 10 * 60_000
 /** How long `network.download` waits for the response when its `timeoutMs` is left out. */
 export const PLUGIN_DOWNLOAD_TIMEOUT_MS = 60_000
 /** The same for `network.upload`, which sends a file of up to 10 MB first. */
@@ -225,8 +231,8 @@ export type PluginHostToMain =
 
 /**
  * How long the hosts wait for a host function a plugin called: a network call that asks for a
- * longer timeout than the usual wait gets it, with a few seconds to spare, up to 65 s, and a
- * program as long as it may run.
+ * longer timeout than the usual wait gets it, with a few seconds to spare, up to 65 s, a program
+ * as long as it may run, and one of Kettu's own tools is waited for past its own longest wait.
  */
 export function pluginCallWaitMs(name: string, args: readonly unknown[]): number {
   if (name === 'remote.inbox.send') return PLUGIN_INBOX_SEND_WAIT_MS
@@ -237,6 +243,7 @@ export function pluginCallWaitMs(name: string, args: readonly unknown[]): number
     const timeout = typeof asked === 'number' && asked > 0 ? asked : PLUGIN_RUN_TIMEOUT_MS
     return Math.min(PLUGIN_RUN_TIMEOUT_MAX_MS, timeout) + PLUGIN_RUN_SPARE_MS
   }
+  if (name === PLUGIN_TOOL_CALL) return pluginToolWaitMs(args[0], args[1])
   const upload = name === 'network.upload'
   if (name !== 'network.fetch' && name !== 'network.download' && !upload) {
     return PLUGIN_ANSWER_TIMEOUT_MS

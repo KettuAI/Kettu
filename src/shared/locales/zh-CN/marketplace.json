@@ -638,7 +638,7 @@
       },
       "extensionsRegister": {
         "name": "添加扩展",
-        "description": "给你的智能体添加 MCP 服务器、技能和斜杠命令。卸载插件时一起移除。"
+        "description": "添加技能、斜杠命令和 MCP 服务器（可以运行程序），安装或开关其他扩展。它添加的随它一起移除。"
       },
       "pluginsCall": {
         "name": "调用其他插件",
@@ -662,15 +662,15 @@
       },
       "automation": {
         "name": "自动执行任务",
-        "description": "创建、修改和运行定时任务、Workflow 和任务。"
+        "description": "创建、修改和运行定时任务、工作流和任务，权限不会比你在插件主页允许的更宽。"
       },
       "botsManage": {
         "name": "管理 Bot",
-        "description": "创建、修改你的 Bot，给它们派活。"
+        "description": "创建、修改你的 Bot，给它们派活，读取它们的工作。权限不会比你在插件主页允许的更宽。"
       },
       "settingsWrite": {
         "name": "修改 Kettu 的设置",
-        "description": "读取和修改 Kettu 的设置、智能体和项目。"
+        "description": "读取和修改 Kettu 的设置，包括智能体。远程连接和安全相关的除外。"
       },
       "browserControl": {
         "name": "使用内置浏览器",
@@ -926,6 +926,7 @@
     },
     "item": {
       "heading": "这个插件里有",
+      "added": "脚本添加的",
       "skill": "技能",
       "server": "MCP 服务器",
       "command": "命令",
@@ -1022,7 +1023,7 @@
       },
       "widestMode": {
         "name": "最宽的权限模式",
-        "description": "它开的或改动的会话，权限都不会比这更宽。",
+        "description": "它开的或改动的会话、定时任务和 Bot，权限都不会比这更宽。",
         "default": "和我的新会话一样",
         "default-to-auto": "同我的新会话，最高自动"
       },

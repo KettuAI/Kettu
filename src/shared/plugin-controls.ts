@@ -88,6 +88,15 @@ export function widestModesOffered(set: PluginWidestMode): PluginWidestMode[] {
   return PLUGIN_WIDEST_MODES.filter((mode) => mode !== 'default-to-auto' || mode === set)
 }
 
+/** The permissions with which a plugin sets how freely something works, up to its widest mode. */
+export const WIDEST_MODE_PERMISSIONS = [
+  'sessions.start',
+  'sessions.control',
+  'automation',
+  'bots.manage',
+  'settings.write',
+] as const
+
 /** Which controls a plugin's page shows, from what the installed version may do. */
 export function controlsOffered(permissions: readonly string[]): {
   limits: boolean
@@ -96,7 +105,7 @@ export function controlsOffered(permissions: readonly string[]): {
 } {
   return {
     limits: permissions.includes('sessions.start'),
-    widestMode: permissions.includes('sessions.start') || permissions.includes('sessions.control'),
+    widestMode: WIDEST_MODE_PERMISSIONS.some((permission) => permissions.includes(permission)),
     approves: permissions.includes('requests.decide'),
   }
 }

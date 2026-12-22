@@ -11,6 +11,7 @@ import path from 'node:path'
 import vm from 'node:vm'
 import { testComputer } from './testing-computer.mjs'
 import { sessionStandIns } from './testing-sessions.mjs'
+import { toolCalls } from './testing-tools.mjs'
 
 const CRYPTO_MAX_BYTES = 1024 * 1024
 const MAX_BASE64_CHARS = Math.ceil(CRYPTO_MAX_BYTES / 3) * 4
@@ -735,9 +736,12 @@ export function loadPluginFromSource(input, options = {}) {
   const refreshes = []
   /** @type {{ message: any, view?: string, frame?: string }[]} */
   const posted = []
+  const tools = toolCalls(permissions, options)
+
   /** @type {Record<string, (...args: any[]) => any>} */
   const calls = {
     ...computer.calls,
+    ...tools.api,
     'api.version': () => 1,
     'app.locale': () => options.locale ?? 'en',
     'views.refresh': (/** @type {any} */ given = {}) => {
@@ -1447,11 +1451,20 @@ export function loadPluginFromSource(input, options = {}) {
       }
       return first
     },
-    /** Calls an exported tool declared in `extensions["sh.kettu"].tools`. */
-    async tool(/** @type {string} */ toolName, /** @type {any} */ args) {
+    toolCalls: tools.calls,
+    extensions: tools.added,
+    /** Calls an exported tool declared in `extensions["sh.kettu"].tools`, for a session or none. */
+    async tool(
+      /** @type {string} */ toolName,
+      /** @type {any} */ args,
+      /** @type {{ session?: string }} */ { session } = {},
+    ) {
       const declaredTool = entry.tools?.find((/** @type {any} */ t) => t.name === toolName)
       if (!declaredTool) throw new Error(`The manifest declares no tool "${toolName}"`)
-      return json(await module.exports[toolName](json(args)))
+      const context = { session: session ?? null }
+      return tools.during(context.session, async () =>
+        json(await module.exports[toolName](json(args), json(context))),
+      )
     },
     /** Advances the fake clock, running due timers and their micro/macrotasks in order. */
     async advance(/** @type {number} */ ms) {

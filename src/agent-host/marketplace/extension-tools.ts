@@ -27,6 +27,7 @@ import {
   type InstalledKettuPlugin,
   type PluginSource,
 } from '@shared/plugins'
+import { pluginOfCaller } from '@shared/plugin-caller'
 import type { ThemeMarketplaceInstallResult } from '@shared/themes'
 import type {
   ExtensionChangeEntry,
@@ -1722,6 +1723,13 @@ export class ExtensionTools {
       }
     }
 
+    if (alwaysAsk && pluginOfCaller(sessionId) !== null) {
+      discard?.()
+      throw new Refusal(
+        'Nothing was done: Kettu asks the user before it adds this skill, and a plugin has no ' +
+          'session to ask them in. Only they add it, in the Marketplace.',
+      )
+    }
     const canDirect = this.passes(sessionId) || (!alwaysAsk && this.deps.directAccess(sessionId))
     return {
       ask: { action: 'install', install: preview, items: [] },

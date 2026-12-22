@@ -202,6 +202,7 @@ import {
 import type { BackgroundWork, BusyCounts, BusySession } from '@shared/host-control'
 import { isPluginStarter, type PluginHookEvent } from '@shared/plugins'
 import { isExternalStarter } from '@shared/external-mcp'
+import { pluginOfCaller, pluginOfStarter } from '@shared/plugin-caller'
 import {
   BOT_MAX_AUTHORIZED_ROOTS,
   BOT_SPACE_ADD_MAX_BYTES,
@@ -2146,7 +2147,7 @@ export class SessionManager {
   title(sessionId: string): string | null | undefined {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
-    if (!record) return undefined
+    if (!record) return this.pluginName(sessionId) ?? undefined
     return (
       record.customTitle ??
       this.effectiveRecordTitle(record, live ? live.thread.session.title : record.title)
@@ -8630,7 +8631,13 @@ export class SessionManager {
   sessionTitle(sessionId: string): string | null {
     const record = this.records.get(sessionId)
     const title = record && this.effectiveRecordTitle(record)?.trim()
-    return title ? title : null
+    return title || this.pluginName(sessionId)
+  }
+
+  /** The title of the plugin that acts where a session usually does; null for anything else. */
+  private pluginName(id: string): string | null {
+    const pluginId = pluginOfCaller(id) ?? pluginOfStarter(id)
+    return pluginId === null ? null : (this.deps.plugins?.title(pluginId) ?? 'A plugin')
   }
 
   /** Counts local work sessions currently owned by the given Bot. */
@@ -8844,6 +8851,7 @@ export class SessionManager {
    * 允许本机窗口、已配对远程设备及跨会话/跨主机调度发起的回合，仅拦截无活跃回合或外部不可信渠道触发的隔离会话。
    */
   computerRefusal(sessionId: string): string | null {
+    if (pluginOfCaller(sessionId) !== null) return null
     const live = this.live.get(sessionId)
     if (!live?.turn) return 'Computer use works only during a turn the user sent.'
     if (this.isExternalBotSession(sessionId)) {
@@ -41181,9 +41189,11 @@ export class SessionManager {
    * Antigravity/Pi/omp/Grok auto) while Strict permissions is off and no channel or external Bot
    * work drives the turn; `ask` for everything else, unknown ids and plan mode included.
    * Unranked harnesses only tell Full access from the rest. In Full access a turn that someone
-   * else's text set off gets no more than `auto`, or `ask` with Strict permissions on.
+   * else's text set off gets no more than `auto`, or `ask` with Strict permissions on. A plugin's
+   * call is let through: the user agreed to the permission it needed when they installed the plugin.
    */
   accessTier(sessionId: string): AccessTier {
+    if (pluginOfCaller(sessionId) !== null) return 'full'
     if (!this.live.has(sessionId) && !this.records.has(sessionId)) return 'ask'
     const { rank, planning } = this.modeRankOf(sessionId)
     if (planning) return 'ask'
@@ -41218,12 +41228,13 @@ export class SessionManager {
   } {
     const record = this.records.get(sessionId) ?? this.live.get(sessionId)?.record
     if (!record) {
+      const plugin = pluginOfCaller(sessionId) !== null
       return {
-        mode: 'unknown',
-        tier: 'ask',
-        unattended: true,
+        mode: plugin ? 'full_access' : 'unknown',
+        tier: this.accessTier(sessionId),
+        unattended: !plugin,
         outside: false,
-        agentName: 'Agent',
+        agentName: this.agentName(sessionId) || 'Agent',
       }
     }
     const agentName = this.deps.agents.name(record.agentId)
@@ -41249,6 +41260,7 @@ export class SessionManager {
    * persisted task permission policy when no live ranked mode is active.
    */
   surfaceAccessOf(sessionId: string): { fullAccess: boolean; planning: boolean } {
+    if (pluginOfCaller(sessionId) !== null) return { fullAccess: true, planning: false }
     const { rank, planning } = this.modeRankOf(sessionId)
     if (planning) return { fullAccess: false, planning: true }
     return { fullAccess: rank === FULL_ACCESS_RANK, planning: false }
@@ -41391,7 +41403,7 @@ export class SessionManager {
   /** A session's agent's display name, for the notice an archive leaves. */
   agentName(sessionId: string): string {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
-    return record ? this.deps.agents.name(record.agentId) : ''
+    return record ? this.deps.agents.name(record.agentId) : (this.pluginName(sessionId) ?? '')
   }
 
   /** The session's agent now, null for a session Kettu does not hold. */
@@ -42012,7 +42024,7 @@ export class SessionManager {
       externalTitle?: string
     },
   ): Promise<string> {
-    if (isExternalStarter(callerId)) {
+    if (isExternalStarter(callerId) || isPluginStarter(callerId)) {
       if (params.detach === true) {
         throw invalidParams('detach: true is not allowed for external MCP callers')
       }
@@ -42032,13 +42044,21 @@ export class SessionManager {
         resolvedTarget = resolved.projectPath
         if (resolved.kind === 'existing_worktree') existingWorktree = resolved.worktree
       }
-      const from: FromSession = {
-        sessionId: callerId,
-        title: params.externalTitle ?? 'External MCP',
-        report: false,
-      }
+      const plugin = pluginOfStarter(callerId)
+      const starter: ReturnType<PluginSteering['started']> =
+        plugin !== null
+          ? this.steering.started(plugin, params.agentId, params.mode ?? null)
+          : {
+              startedBy: callerId,
+              startedMode: { starter: null, wanted: params.mode ?? null },
+              from: {
+                sessionId: callerId,
+                title: params.externalTitle ?? 'External MCP',
+                report: false,
+              },
+            }
       const options = {
-        ...this.startModeOf(params.agentId),
+        ...(plugin === null ? this.startModeOf(params.agentId) : {}),
         ...this.rememberedModelOptions(params.agentId),
         ...params.options,
       }
@@ -42048,11 +42068,9 @@ export class SessionManager {
         ...(existingWorktree ? { existingWorktree } : {}),
         options,
         prompt: [{ type: 'text', text: params.prompt }],
-        startedBy: callerId,
-        startedMode: { starter: null, wanted: params.mode ?? null },
+        ...starter,
         parentHostId: this.hostId,
         targetHostId,
-        from,
         ...(params.worktree && !existingWorktree
           ? {
               worktree: {
