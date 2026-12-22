@@ -6438,3 +6438,60 @@ describe('saved multi-host workspaces (#5003)', () => {
     expect(zhSettingsLocale.hosts.workspaces.group).toBe('工作区')
   })
 })
+
+describe('where direct connections listen, on load', () => {
+  const picked = [{ interface: 'tailscale0' }]
+  const listenOf = async (): Promise<unknown> =>
+    (await SettingsStore.load(dir)).get().remote.direct.listen
+
+  /** Picks where to listen and saves it, as the owner does. */
+  const pick = async (): Promise<void> => {
+    await save({ version: 1, remote: { direct: { enabled: true, port: 4567 } } })
+    const store = await SettingsStore.load(dir)
+    store.update({ remote: { direct: { listen: picked } } })
+    await store.flush()
+  }
+
+  it('listens on every address for a file from before the pick', async () => {
+    await save({ version: 1, remote: { direct: { enabled: true, port: 4567 } } })
+    expect(await listenOf()).toBeNull()
+  })
+
+  it('keeps the pick when settings.json is damaged or gone', async () => {
+    await pick()
+    expect(await listenOf()).toEqual(picked)
+    for (const damaged of ['{ not json', '[]', { version: 1, remote: 'x' }]) {
+      await save(damaged)
+      const store = await SettingsStore.load(dir)
+      expect(store.get().remote.direct.listen).toEqual(picked)
+      await store.flush()
+    }
+    await rm(join(dir, 'settings.json'))
+    expect(await listenOf()).toEqual(picked)
+  })
+
+  it('listens nowhere when the pick or its copy is damaged too', async () => {
+    await pick()
+    await save({ version: 1, remote: { direct: { listen: 'all' } } })
+    await writeFile(join(dir, 'direct-listen.json'), '{ not json')
+    expect(await listenOf()).toEqual([])
+  })
+
+  it('goes back to every address once the owner says so, for the copy too', async () => {
+    await pick()
+    const store = await SettingsStore.load(dir)
+    store.update({ remote: { direct: { listen: null } } })
+    await store.flush()
+    await save('{ not json')
+    expect(await listenOf()).toBeNull()
+  })
+
+  it('takes no wildcard from a patch', () => {
+    const patch = (listen: unknown) => () =>
+      validateSettingsPatch({ remote: { direct: { listen } } })
+    expect(patch(picked)).not.toThrow()
+    expect(patch(null)).not.toThrow()
+    expect(patch([{ address: '0.0.0.0' }])).toThrow()
+    expect(patch('all')).toThrow()
+  })
+})
