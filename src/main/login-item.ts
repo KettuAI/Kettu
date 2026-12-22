@@ -15,16 +15,16 @@ export const OPENED_AT_LOGIN_FLAG = '--opened-at-login'
 export type StartMode = 'window' | 'minimized' | 'hidden'
 
 /**
- * macOS opens without a window, and so does every platform while Kettu runs in the background;
- * otherwise Windows and Linux start with the window minimized.
+ * macOS opens without a window, and so do Windows and Linux when closing the window hides it;
+ * otherwise they start with the window minimized.
  */
 export function startMode(
   platform: NodeJS.Platform,
   openedAtLogin: boolean,
-  background: boolean,
+  hides: boolean,
 ): StartMode {
   if (!openedAtLogin) return 'window'
-  return platform === 'darwin' || background ? 'hidden' : 'minimized'
+  return platform === 'darwin' || hides ? 'hidden' : 'minimized'
 }
 
 /** macOS reports a login start itself; the other platforms pass the flag in the login item. */

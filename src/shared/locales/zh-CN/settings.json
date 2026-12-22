@@ -174,11 +174,21 @@
     },
     "background": {
       "name": "在后台运行",
-      "descriptionMac": "关闭窗口后，会话和定时任务在菜单栏中继续运行。",
-      "descriptionWindows": "关闭窗口后，会话和定时任务在通知区域中继续运行。",
-      "descriptionLinux": "关闭窗口后，会话和定时任务在系统托盘中继续运行。",
-      "keywords": "后台 托盘 菜单栏 通知区域 关闭 窗口 继续运行 background tray menu bar close window",
+      "description": "关闭窗口后，会话和定时任务在菜单栏中继续运行。",
+      "keywords": "后台 托盘 菜单栏 关闭 窗口 继续运行 background tray menu bar close window",
       "lockedByRemote": "远程访问开启时保持开启。"
+    },
+    "closeWindow": {
+      "name": "关闭窗口时",
+      "description": "只要不退出 Kettu，会话和定时任务就会继续运行。",
+      "quit": "退出 Kettu",
+      "hide": "隐藏到通知区域",
+      "hideLinux": "隐藏到系统托盘",
+      "minimize": "最小化到任务栏",
+      "remoteNote": "远程访问开启时，关闭窗口不能退出 Kettu，因为只有 Kettu 运行时，你的设备才能连接这台电脑。",
+      "trayNote": "在“外观”中打开通知区域图标后，才能隐藏到通知区域。",
+      "trayNoteLinux": "在“外观”中打开系统托盘图标后，才能隐藏到系统托盘。",
+      "keywords": "关闭 窗口 退出 隐藏 最小化 任务栏 托盘 通知区域 后台 继续运行 close window quit minimize taskbar tray background"
     },
     "openAtLogin": {
       "name": "开机自启动",
@@ -192,8 +202,8 @@
       "nameWindows": "显示通知区域图标",
       "nameLinux": "显示系统托盘图标",
       "descriptionMac": "在系统菜单栏中显示 Kettu 图标和快捷面板。关闭后会移除图标，仍可从程序坞打开 Kettu。",
-      "descriptionWindows": "在通知区域中显示 Kettu 图标。关闭后会移除图标；在后台运行时，再次打开 Kettu 即可恢复窗口。",
-      "descriptionLinux": "在系统托盘中显示 Kettu 图标。关闭后会移除图标；在后台运行时，再次打开 Kettu 即可恢复窗口。",
+      "descriptionWindows": "在通知区域中显示 Kettu 图标。关闭后会移除图标；关闭窗口时原本会隐藏到这里的，改为最小化到任务栏。",
+      "descriptionLinux": "在系统托盘中显示 Kettu 图标。关闭后会移除图标；关闭窗口时原本会隐藏到这里的，改为最小化到任务栏。",
       "keywords": "菜单栏 托盘 系统托盘 通知区域 状态栏 图标 隐藏 移除 显示 menu bar tray icon"
     },
     "outlineSummaries": {

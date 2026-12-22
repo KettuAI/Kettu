@@ -65,6 +65,7 @@ import type {
 import { parsePluginSyncBackendId } from '@shared/plugin-sync'
 import { PortRequestError } from '@shared/port-rpc'
 import { protocolBridgeFile } from '@shared/protocol-bridge'
+import { closeBehavior } from '@shared/close-behavior'
 import type { ComputerHold } from '@shared/computer-use'
 import type { SettingFacts } from '@shared/host-control'
 import {
@@ -339,6 +340,7 @@ import {
   reloadMainWindow,
   setBeforeShowWindow,
   setWindowHistoryHandler,
+  showHiddenInTaskbar,
   showMainWindow,
   watchTheme,
   watchWindowVisibility,
@@ -497,7 +499,7 @@ async function start(): Promise<void> {
   const start = startMode(
     process.platform,
     isOpenedAtLogin(process.platform, process.argv, wasOpenedAtLogin),
-    settings.get().general.background,
+    closeBehavior(settings.get()) === 'hide',
   )
 
   // The system's languages are read once; macOS and Windows ask for a restart to change them.
@@ -794,7 +796,7 @@ async function start(): Promise<void> {
     },
   })
   setBadgeEnabled(settings.get().notifications.badge)
-  // Shown while general.trayIcon is on, whatever Run in the background says. The updater is made later.
+  // Shown while general.trayIcon is on, whatever closing the window does. The updater is made later.
   let checkForUpdates = (): void => {}
   // Bound to hide covering BrowserViews once BrowserViews is created below.
   let reloadAppWindow = (target: BrowserWindow | null): boolean => reloadMainWindow(target)
@@ -3459,7 +3461,9 @@ async function start(): Promise<void> {
     }
     if (changed.has('notifications')) setBadgeEnabled(next.notifications.badge)
     if (changed.has('general')) {
+      const hadTray = tray.visible
       tray.setVisible(next.general.trayIcon)
+      if (hadTray && !next.general.trayIcon && !quitFlow.quitting) showHiddenInTaskbar()
     }
     if (changed.has('proxy')) {
       terminalHost.pushProxy(next.proxy)

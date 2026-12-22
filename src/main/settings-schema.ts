@@ -871,6 +871,7 @@ const SECTION_FIELDS = {
     confirmQuitWhileRunning: isBoolean,
     openAtLogin: isBoolean,
     background: isBoolean,
+    minimizeOnClose: isBoolean,
     trayIcon: isBoolean,
     sessionTitles: isBoolean,
     promptSuggestions: isBoolean,
@@ -2661,7 +2662,8 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
 }
 
 /**
- * Devices reach the computer only while Kettu runs, so remote access keeps it in the background.
+ * Devices reach the computer only while Kettu runs, so remote access keeps it in the background:
+ * here on macOS, and in `closeBehavior` elsewhere, which leaves the user's own choice saved.
  * Without the relay they reach it only directly, so direct connections stay on then; with it they
  * keep the owner's choice, and the hosts hold them on while this computer is not signed in.
  */
@@ -2670,7 +2672,7 @@ function holdForRemote(
   edit?: <K extends keyof SettingsFile>(section: K) => SettingsFile[K],
 ): void {
   if (!settings.remote.enabled) return
-  if (!settings.general.background) {
+  if (process.platform === 'darwin' && !settings.general.background) {
     ;(edit ? edit('general') : settings.general).background = true
   }
   const hasCloud =

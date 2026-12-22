@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { app, BrowserWindow, dialog, type WebContents } from 'electron'
+import { closeBehavior } from '@shared/close-behavior'
 import type { BusySession, BusyTerminal } from '@shared/host-control'
 import type { QuitRequest, RunningWork, UnsavedFile } from '@shared/ipc'
 import type { SettingsFile } from '@shared/settings'
@@ -159,7 +160,7 @@ export class QuitFlow {
 
   /** Whether the app stays without windows, as the setting or the user's answer to a quit says. */
   get staysInBackground(): boolean {
-    return this.background || this.deps.settings().general.background
+    return closeBehavior(this.deps.settings(), this.background) !== 'quit'
   }
 
   /** What a restart would stop now, which the update dialog shows before it asks. */
@@ -325,9 +326,9 @@ export class QuitFlow {
   }
 
   /**
-   * On Windows and Linux, closing the last window quits, so it goes through the flow first, unless
-   * Kettu runs in the background. Where the app stays, the page's unsaved edits would go, so that
-   * asks first. On macOS the last window hides instead, unless it has unsaved edits.
+   * On Windows and Linux, closing the last window quits, hides or minimizes, as the setting says.
+   * Quitting goes through the flow first. Hiding closes the page, so its unsaved edits ask first;
+   * minimizing keeps it. On macOS the last window hides instead, unless it has unsaved edits.
    */
   watchWindow(window: BrowserWindow): void {
     // Coming back to a window ends a choice to keep running: closing it goes as the setting says.
@@ -366,11 +367,18 @@ export class QuitFlow {
         confirmUnsaved(event)
         return
       }
-      if (this.staysInBackground) {
+      const behavior = closeBehavior(this.deps.settings(), this.background)
+      if (behavior === 'hide') {
         confirmUnsaved(event)
         return
       }
       event.preventDefault()
+      // A window that stays would hold up the system's shutdown.
+      if (behavior === 'minimize' && !this.systemShuttingDown) {
+        // While a question is open or the app is quitting, the window stays as it is.
+        if (this.phase === 'idle') window.minimize()
+        return
+      }
       this.request('quit')
     })
   }
@@ -746,8 +754,15 @@ export class QuitFlow {
     }
   }
 
-  /** Closes every app window and leaves the hosts running, with the tray icon to come back from. */
+  /**
+   * Closes every app window and leaves the hosts running, with the tray icon to come back from.
+   * Without the icon the windows go to the taskbar, and closing one again asks again.
+   */
   private keepRunning(): void {
+    if (process.platform !== 'darwin' && closeBehavior(this.deps.settings(), true) === 'minimize') {
+      for (const window of appWindows()) window.minimize()
+      return
+    }
     this.background = true
     for (const window of appWindows()) {
       window.close()
