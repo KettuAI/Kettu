@@ -3,8 +3,12 @@
 
 /* -- Shell frame & layout in Activity bar mode -- */
 /* The head is the title row's part over the panel; the bar, its rule and the panel start under it. */
+:root {
+  --ab-pad: 8px;
+  --ab-bar: 36px;
+}
 .kettu-frame.ui-as-app[data-sidebar-style='activity'] > .ui-as-side {
-  padding: 0 8px;
+  padding: 0 var(--ab-pad);
 }
 .kettu-frame.ui-as-app[data-sidebar-style='activity']
   > .ui-as-side
@@ -36,10 +40,10 @@
 /* -- Activity bar column (36 px, 8 px padding on each side = 52 px total) -- */
 .kettu-ab-bar {
   display: flex;
-  flex: 0 0 36px;
+  flex: 0 0 var(--ab-bar);
   flex-direction: column;
   align-items: center;
-  width: 36px;
+  width: var(--ab-bar);
   min-height: 0;
   padding: 4px 0 8px;
 }
@@ -565,11 +569,11 @@
   --side-col: calc(52px * var(--ui-scale));
   --corner-inset: max(
     0px,
-    calc(20px + var(--traffic-lights) + var(--corner-gap) - 52px * var(--ui-scale))
+    calc(var(--corner-start) + var(--traffic-lights) + var(--corner-gap) - 52px * var(--ui-scale))
   );
   --corner-overlap: max(
     0px,
-    calc(52px * var(--ui-scale) - 20px - var(--traffic-lights) - var(--corner-gap))
+    calc(52px * var(--ui-scale) - var(--corner-start) - var(--traffic-lights) - var(--corner-gap))
   );
 }
 
@@ -665,6 +669,38 @@
   }
 }
 
+/* The web client has no traffic lights over the bar, so with the panel hidden the sidebar toggle
+   centers on the bar's icons, as the first of them. It moves by translate: the corner keeps its
+   measured width and Back and Forward stay. A phone has no bar. */
+:root[data-client='web'] .kettu-frame.ui-as-app[data-sidebar-style='activity'] {
+  --ab-toggle-shift: calc(var(--ab-pad) + var(--ab-bar) / 2 - var(--corner-start) - 50%);
+}
+:root[data-client='web']
+  .kettu-frame.ui-as-app[data-sidebar-style='activity']
+  > .ui-as-corner
+  [data-sidebar-toggle] {
+  transition:
+    background-color var(--duration-sm) ease,
+    color var(--duration-sm) ease,
+    translate var(--duration-lg) var(--ease);
+}
+@container ui-as (min-width: 760px) {
+  :root[data-client='web']
+    .kettu-frame.ui-as-app[data-sidebar-style='activity']:is([data-collapsed], [data-peek])
+    > .ui-as-corner
+    [data-sidebar-toggle] {
+    translate: var(--ab-toggle-shift);
+  }
+}
+@container ui-as (min-width: 720px) and (max-width: 759px) {
+  :root[data-client='web']
+    .kettu-frame.ui-as-app[data-sidebar-style='activity']:not([data-drawer])
+    > .ui-as-corner
+    [data-sidebar-toggle] {
+    translate: var(--ab-toggle-shift);
+  }
+}
+
 @media (prefers-reduced-transparency: reduce) {
   .kettu-frame.ui-as-app[data-sidebar-style='activity'][data-peek] > .ui-as-side {
     background-color: transparent !important;
@@ -686,11 +722,11 @@
   .kettu-frame.ui-as-app[data-sidebar-style='activity'] > .ui-as-main {
     --corner-inset: max(
       0px,
-      calc(20px + var(--traffic-lights) + var(--corner-gap) - 52px * var(--ui-scale))
+      calc(var(--corner-start) + var(--traffic-lights) + var(--corner-gap) - 52px * var(--ui-scale))
     );
     --corner-overlap: max(
       0px,
-      calc(52px * var(--ui-scale) - 20px - var(--traffic-lights) - var(--corner-gap))
+      calc(52px * var(--ui-scale) - var(--corner-start) - var(--traffic-lights) - var(--corner-gap))
     );
     padding-left: calc(52px * var(--ui-scale));
     margin-left: 0;
@@ -701,7 +737,7 @@
     inset-block: 0;
     left: 0;
     width: calc(52px * var(--ui-scale));
-    padding: 0 8px 0 8px;
+    padding: 0 var(--ab-pad);
     translate: 0 0;
     opacity: 1;
     visibility: visible;
@@ -725,7 +761,7 @@
   }
   .kettu-frame.ui-as-app[data-sidebar-style='activity'][data-drawer] > .ui-as-side {
     width: min(324px * var(--ui-scale), calc(100% - 48px));
-    padding: 0 8px 0 8px;
+    padding: 0 var(--ab-pad);
   }
 }
 
