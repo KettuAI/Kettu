@@ -30,6 +30,14 @@ export interface ImportProjectGroup {
   /** True when the folder exists on disk. */
   exists: boolean
   sessions: DiscoveredImportSession[]
+  /** The same sessions, one row per conversation. */
+  rows: ImportSessionRow[]
+}
+
+/** One conversation: its newest session, with the earlier versions folded under it. */
+export interface ImportSessionRow {
+  session: DiscoveredImportSession
+  earlier: DiscoveredImportSession[]
 }
 
 /** One text-only Agent filter chip in Row 2 of the toolbar. */
@@ -222,6 +230,33 @@ export function filterDiscoveredSessions(
 }
 
 /**
+ * Folds the versions of one conversation in a folder into one row, in the order of `sessions`,
+ * newest first. A row leads with the newest version given, which may itself be an earlier one.
+ */
+export function foldEarlierVersions(
+  sessions: readonly DiscoveredImportSession[],
+): ImportSessionRow[] {
+  const rows: ImportSessionRow[] = []
+  const byConversation = new Map<string, ImportSessionRow>()
+  for (const session of sessions) {
+    if (session.versionGroup === undefined) {
+      rows.push({ session, earlier: [] })
+      continue
+    }
+    const key = `${folderKey(attributedPathOf(session) ?? '')}\0${session.versionGroup}`
+    const row = byConversation.get(key)
+    if (row) {
+      row.earlier.push(session)
+      continue
+    }
+    const added: ImportSessionRow = { session, earlier: [] }
+    byConversation.set(key, added)
+    rows.push(added)
+  }
+  return rows
+}
+
+/**
  * Computes text-only Agent filter chips (`All N`, `Claude Code 12`, `Codex 5`, ...) sorted by
  * session count descending and then catalog order.
  */
@@ -291,11 +326,13 @@ export function groupDiscoveredByProject(
         registered: Boolean(reg) || Boolean(disc?.registered),
         exists: disc ? disc.exists : session.cwdExists,
         sessions: [],
+        rows: [],
       }
       groups.set(key, group)
     }
     group.sessions.push(session)
   }
+  for (const group of groups.values()) group.rows = foldEarlierVersions(group.sessions)
   return [...groups.values()]
 }
 

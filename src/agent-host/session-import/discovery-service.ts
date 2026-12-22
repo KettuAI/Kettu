@@ -115,6 +115,8 @@ export interface DiscoveryServiceDeps {
 export interface CachedDiscoveryEntry {
   session: DiscoveredImportSession
   sourceFile?: string
+  /** Key of the conversation the session is a version of. */
+  versionGroup?: string
 }
 
 function chooseTier(
@@ -186,6 +188,24 @@ function sortSessionsNewestFirst(a: DiscoveredImportSession, b: DiscoveredImport
   const tb = b.updatedAt ? Date.parse(b.updatedAt) : 0
   if (tb !== ta) return tb - ta
   return a.acpSessionId.localeCompare(b.acpSessionId)
+}
+
+/** Marks the versions of each conversation, before any filter can leave out the newest one. */
+function markVersions(entries: Iterable<CachedDiscoveryEntry>): void {
+  const groups = new Map<string, DiscoveredImportSession[]>()
+  for (const { session, versionGroup } of entries) {
+    if (versionGroup === undefined) continue
+    const group = groups.get(versionGroup)
+    if (group) group.push(session)
+    else groups.set(versionGroup, [session])
+  }
+  for (const [versionGroup, sessions] of groups) {
+    if (sessions.length < 2) continue
+    sessions.sort(sortSessionsNewestFirst).forEach((session, index) => {
+      session.versionGroup = versionGroup
+      if (index > 0) session.earlierVersion = true
+    })
+  }
 }
 
 export class SessionImportDiscoveryService {
@@ -520,6 +540,8 @@ export class SessionImportDiscoveryService {
         }
       })
     }
+
+    markVersions(byKey.values())
 
     // Cache every discovered item for O(1) preview & batch import without re-paginating.
     for (const entry of byKey.values()) this.rememberEntry(entry)
@@ -1031,7 +1053,20 @@ export class SessionImportDiscoveryService {
         : {}),
     }
 
-    return { session, ...(raw.sourceFile ? { sourceFile: raw.sourceFile } : {}) }
+    return {
+      session,
+      ...(raw.sourceFile ? { sourceFile: raw.sourceFile } : {}),
+      ...(raw.versionGroup
+        ? {
+            versionGroup: sessionImportDedupeKey(
+              target.harnessId,
+              target.canonicalConfigDir,
+              raw.versionGroup,
+              this.deps.platform,
+            ),
+          }
+        : {}),
+    }
   }
 
   private async buildFromProtocolSession(
@@ -1144,6 +1179,7 @@ export class SessionImportDiscoveryService {
     map.set(key, {
       session: merged,
       sourceFile: existing.sourceFile ?? incoming.sourceFile,
+      versionGroup: existing.versionGroup ?? incoming.versionGroup,
     })
   }
 

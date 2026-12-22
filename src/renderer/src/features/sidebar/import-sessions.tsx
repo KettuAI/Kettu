@@ -1,4 +1,4 @@
-import { useEffect, useRef, type KeyboardEvent, type MouseEvent } from 'react'
+import { Fragment, useEffect, useRef, type KeyboardEvent, type MouseEvent } from 'react'
 import {
   Alert02Icon,
   ArrowRight01Icon,
@@ -135,6 +135,9 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
     } else if (event.key === 'ArrowUp') {
       event.preventDefault()
       state.moveFocusBy(-1)
+    } else if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+      event.preventDefault()
+      state.expandFocused(event.key === 'ArrowRight')
     } else if (event.key === ' ') {
       event.preventDefault()
       state.toggleFocusedSelection()
@@ -425,34 +428,57 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
                       )}
                     </div>
                     <span className="kettu-imp__group-count">
-                      {t('import.groupCount', { count: group.sessions.length })}
+                      {t('import.groupCount', { count: group.rows.length })}
                     </span>
                   </div>
                   <div className="kettu-imp__group-rows">
-                    {group.sessions.map((session) => {
-                      const focused = session.dedupeKey === state.effectiveFocusedKey
-                      const picked = state.selectedKeys.has(session.dedupeKey)
+                    {group.rows.map((row) => {
+                      const expanded =
+                        row.session.versionGroup !== undefined &&
+                        state.expandedVersions.has(row.session.versionGroup)
+                      const candidate = (session: DiscoveredImportSession, nested: boolean) => {
+                        const focused = session.dedupeKey === state.effectiveFocusedKey
+                        return (
+                          <SessionCandidateRow
+                            key={session.dedupeKey}
+                            session={session}
+                            nested={nested}
+                            versions={
+                              !nested && row.earlier.length > 0
+                                ? {
+                                    count: row.earlier.length,
+                                    expanded,
+                                    picked: row.earlier.some((s) =>
+                                      state.selectedKeys.has(s.dedupeKey),
+                                    ),
+                                    onToggle: () => state.toggleVersions(row),
+                                  }
+                                : null
+                            }
+                            tier={state.importTier(session)}
+                            focused={focused}
+                            picked={state.selectedKeys.has(session.dedupeKey)}
+                            busy={state.busyRowKey === session.dedupeKey}
+                            locked={state.busyRowKey !== null}
+                            inlinePreviewText={
+                              focused
+                                ? (state.preview?.firstPrompt ?? session.firstPrompt ?? null)
+                                : null
+                            }
+                            onSelectRow={(event) =>
+                              state.handleRowClick(session, { shiftKey: event.shiftKey })
+                            }
+                            onImportAndOpen={() => void state.importAndOpen(session)}
+                            onFork={() => void state.forkSession(session)}
+                            onOpenImported={() => state.openImportedSession(session)}
+                          />
+                        )
+                      }
                       return (
-                        <SessionCandidateRow
-                          key={session.dedupeKey}
-                          session={session}
-                          tier={state.importTier(session)}
-                          focused={focused}
-                          picked={picked}
-                          busy={state.busyRowKey === session.dedupeKey}
-                          locked={state.busyRowKey !== null}
-                          inlinePreviewText={
-                            focused
-                              ? (state.preview?.firstPrompt ?? session.firstPrompt ?? null)
-                              : null
-                          }
-                          onSelectRow={(event) =>
-                            state.handleRowClick(session, { shiftKey: event.shiftKey })
-                          }
-                          onImportAndOpen={() => void state.importAndOpen(session)}
-                          onFork={() => void state.forkSession(session)}
-                          onOpenImported={() => state.openImportedSession(session)}
-                        />
+                        <Fragment key={row.session.dedupeKey}>
+                          {candidate(row.session, false)}
+                          {expanded && row.earlier.map((session) => candidate(session, true))}
+                        </Fragment>
                       )
                     })}
                   </div>
@@ -583,6 +609,8 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
 
 function SessionCandidateRow({
   session,
+  nested,
+  versions,
   tier,
   focused,
   picked,
@@ -595,6 +623,10 @@ function SessionCandidateRow({
   onOpenImported,
 }: {
   session: DiscoveredImportSession
+  /** Shown under the newer version it was folded into. */
+  nested: boolean
+  /** The earlier versions folded under this row, if any. */
+  versions: { count: number; expanded: boolean; picked: boolean; onToggle: () => void } | null
   tier: DiscoveredImportSession['tier']
   focused: boolean
   picked: boolean
@@ -623,6 +655,7 @@ function SessionCandidateRow({
       data-pickable={pickable ? 'true' : undefined}
       data-busy={busy ? 'true' : undefined}
       data-imported={session.imported ? 'true' : undefined}
+      data-nested={nested ? 'true' : undefined}
       className="kettu-imp__row"
       onClick={onSelectRow}
     >
@@ -702,6 +735,35 @@ function SessionCandidateRow({
       </div>
 
       <div className="kettu-imp__row-meta">
+        {versions && (
+          <button
+            type="button"
+            className="kettu-imp__versions"
+            aria-expanded={versions.expanded}
+            // Focus would keep the row's quick action showing after the pointer leaves.
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={(event) => {
+              event.stopPropagation()
+              versions.onToggle()
+            }}
+          >
+            <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={1.9} aria-hidden />
+            {t('import.earlierVersions', { count: versions.count })}
+            {versions.picked && !versions.expanded && (
+              <HugeiconsIcon
+                icon={Tick02Icon}
+                strokeWidth={1.9}
+                aria-hidden
+                className="kettu-imp__row-tick"
+              />
+            )}
+          </button>
+        )}
+        {(nested || session.earlierVersion) && (
+          <span className="kettu-imp__pill kettu-imp__pill--muted">
+            {t('import.earlierVersion')}
+          </span>
+        )}
         {held ? (
           <>
             <span className="kettu-imp__pill kettu-imp__pill--held">
