@@ -46,6 +46,8 @@ RUN ln -s /opt/kettu/bin/kettu /usr/local/bin/kettu \
 
 # Fixed so the container can publish it; the daemon picks a random one otherwise.
 ENV KETTU_DIRECT_PORT=4567
+# Tells the daemon it runs from this image, so apps offer the newer image instead of a self-update.
+ENV KETTU_DOCKER_IMAGE=1
 USER node
 WORKDIR /workspace
 # The host's identity, settings, sessions and the agents' sign-ins; losing it unpairs every device.
