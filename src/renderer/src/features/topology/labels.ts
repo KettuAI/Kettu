@@ -81,6 +81,20 @@ export function directionText(t: T, topology: Topology, link: TopoLink): string 
   return t(direction.kind === 'both' ? 'remote.topology.tip.both' : 'remote.topology.tip.in')
 }
 
+/** The name of the computer at the center when that is another one than this. */
+export function otherCenter(topology: Topology): string | null {
+  const center = topology.ends.find((end) => end.id === topology.center)
+  return center && !center.self ? center.name : null
+}
+
+/** What the left column says while the computer at the center has remote access off. */
+export function remoteOffText(t: T, topology: Topology): string {
+  const name = otherCenter(topology)
+  return name === null
+    ? t('remote.topology.remoteOff')
+    : t('remote.topology.remoteOffOther', { name })
+}
+
 /** A link's path in a line: "Premium pool · Hangzhou 3 · 18 ms". */
 export function linkLine(t: T, topology: Topology, link: TopoLink, language: string): string {
   const relay = link.relay ? topology.relays.find((r) => r.id === link.relay) : undefined

@@ -40,10 +40,20 @@ import {
 import { relayBand, relayChipPool, type RelayChip } from '@shared/remote/topology-relays'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
 import { useGlideRows } from '@renderer/components/glide-rows'
+import { Trans } from '@renderer/components/trans'
 import { isWindowBlurred, subscribeWindowBlurred } from '@renderer/lib/page-visibility'
 import { DeviceIcon, HostIcon } from '../settings/remote-parts'
 import { kindLabel } from '../settings/remote-text'
-import { directionText, pathColor, relayName, rttText, viaName, viaShort, type T } from './labels'
+import {
+  directionText,
+  otherCenter,
+  pathColor,
+  relayName,
+  rttText,
+  viaName,
+  viaShort,
+  type T,
+} from './labels'
 import './topology.css'
 
 export type Focus = { node: string } | { edge: string } | null
@@ -103,7 +113,7 @@ interface GraphProps {
   onChips?: (chips: RelayChip[]) => void
 }
 
-/** The topology as a node-flow graph: relays above, devices left, this computer, computers right. */
+/** The topology as a node-flow graph: relays above, devices left, the center, computers right. */
 export function TopologyGraph({
   topology,
   layout,
@@ -294,6 +304,7 @@ export function TopologyGraph({
     '--topo-least': `${placement.height}px`,
     '--topo-band-extra': `${band.height - metrics.row.y - metrics.row.h - metrics.row.bottom}px`,
   } as CSSProperties
+  const centerName = otherCenter(topology)
   const nothingLeft = columns.left.length === 0 && columns.tiles.length === 0
   const emptyLeft = compact ? 14 : 34
   const centerBox = columns.center ? boxes.get(columns.center) : undefined
@@ -339,9 +350,25 @@ export function TopologyGraph({
         {placement.zones.left && !nothingLeft && (
           <span
             className="topo-zone"
-            style={{ left: placement.zones.left.x, top: placement.zones.left.y }}
+            style={{
+              left: placement.zones.left.x,
+              top: placement.zones.left.y,
+              // A long name stays in its half, clear of the right column's heading.
+              maxWidth: width / 2 - placement.zones.left.x,
+            }}
           >
-            {layout === 'fleet' ? t('remote.topology.zoneDevices') : t('remote.topology.zoneIn')}
+            {layout === 'fleet' ? (
+              t('remote.topology.zoneDevices')
+            ) : centerName === null ? (
+              t('remote.topology.zoneIn')
+            ) : (
+              <Trans
+                t={t}
+                i18nKey="remote.topology.zoneInOther"
+                values={{ name: centerName }}
+                components={{ name: <span className="topo-zone__name" title={centerName} /> }}
+              />
+            )}
           </span>
         )}
         {placement.zones.right && columns.right.length > 0 && (
@@ -350,7 +377,8 @@ export function TopologyGraph({
             data-right=""
             style={{ right: width - placement.zones.right.x, top: placement.zones.right.y }}
           >
-            {t('remote.topology.zoneOut')}
+            {/* Around another computer, the only one drawn beside it is this one. */}
+            {t(centerName === null ? 'remote.topology.zoneOut' : 'remote.topology.thisComputer')}
           </span>
         )}
         <svg className="topo-svg" width={width} height={height} aria-hidden>
