@@ -991,6 +991,7 @@ const SECTION_FIELDS = {
     outOfView: oneOf(...OUT_OF_VIEW_MINUTES),
     inView: oneOf(...IN_VIEW_MINUTES),
     limit: oneOf(...IDLE_LIMITS),
+    compact: isBoolean,
   },
   workflow: {
     enabled: isBoolean,

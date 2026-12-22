@@ -2272,6 +2272,12 @@
       },
       "cacheNote": "两个时长都不超过会话的 prompt cache 过期：过期后下一轮本来就要重新写入缓存。",
       "never": "空闲的会话一直留着智能体，只在归档、删除、换智能体和退出时结束。",
+      "compact": {
+        "name": "会话空闲时压缩上下文",
+        "description": "会话空闲、prompt cache 快要过期，而且上下文已用掉一半以上时，自动压缩一次。压缩会用掉一些额度，早期细节会变成摘要；完整记录仍然可以查看。",
+        "support": "支持 Claude Code。其他智能体不提供缓存时长，暂不支持。Google Antigravity 在上下文快满时有自己的自动压缩，不受这个开关影响。",
+        "keywords": "空闲 压缩 上下文 摘要 额度 缓存 prompt cache Claude Code"
+      },
       "minutes_other": "{{count}} 分钟",
       "hours_other": "{{count}} 小时",
       "fallback": {
@@ -5088,7 +5094,8 @@
       "agentProxy": "这个智能体的网络请求会按此代理策略路由。",
       "browserProxy": "Kettu 内置浏览器的网络请求会按此代理策略路由。",
       "source": "会改变 Kettu 下载更新的来源。",
-      "startedLimits": "智能体将能开更多会话，也会多用你的套餐。"
+      "startedLimits": "智能体将能开更多会话，也会多用你的套餐。",
+      "idleCompact": "Kettu 会自动压缩空闲的会话，会用掉一些额度，早期细节会变成摘要。"
     }
   },
   "fonts": {

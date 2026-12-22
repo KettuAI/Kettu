@@ -131,6 +131,9 @@ export function missedCache({ before, read }: ResumeRead): boolean {
   return read < before * MISS_SHARE
 }
 
+const readKey = (agentId: AgentId, providerId: string | null, version: string): string =>
+  `${agentId}\0${providerId ?? ''}\0${version}`
+
 /**
  * Counts each Claude Code version's misses in a row; a hit sets them back. A version in fallback
  * stays there while an agent still runs it, so an update of Claude Code ends it.
@@ -139,6 +142,8 @@ export class CacheGuard {
   private misses = new Map<string, number>()
   private held = new Set<string>()
   private running = new Map<AgentId, string>()
+  /** By agent, provider and version, whether the latest resume read the cache. */
+  private read = new Map<string, boolean>()
 
   /** An agent's session attached on this version; true when that ended a fallback. */
   seen(agentId: AgentId, version: string): boolean {
@@ -166,6 +171,21 @@ export class CacheGuard {
     if (misses < MISSES_FOR_FALLBACK || this.held.has(version)) return false
     this.held.add(version)
     return true
+  }
+
+  /** What a resume's first request did, by where the session's requests go. */
+  noteRead(agentId: AgentId, providerId: string | null, version: string, missed: boolean): void {
+    this.read.set(readKey(agentId, providerId, version), !missed)
+  }
+
+  /**
+   * Whether a session of the agent is known to read its cache when it resumes: the latest one to
+   * resume on the version that runs did. Unknown counts as no.
+   */
+  confirmed(agentId: AgentId, providerId: string | null): boolean {
+    const version = this.running.get(agentId)
+    if (version === undefined || this.held.has(version)) return false
+    return this.read.get(readKey(agentId, providerId, version)) === true
   }
 
   holds(version: string | null): boolean {

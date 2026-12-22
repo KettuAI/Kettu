@@ -560,11 +560,18 @@ const COMPACTION_KEY = {
   cancelled: 'cancelled',
 } as const
 
-const COMPACTED_BY_KEY = { idle: 'completedIdle', user: 'completedByUser' } as const
+/** One nobody asked for says so however it goes. */
+const IDLE_COMPACTION_KEY = {
+  in_progress: 'inProgressIdle',
+  completed: 'completedIdle',
+  failed: 'failedIdle',
+  cancelled: 'cancelledIdle',
+} as const
 
 /** A host newer than this client may name a trigger it does not know, which reads as none. */
-function compactedKey(trigger: string | undefined) {
-  return trigger === 'idle' || trigger === 'user' ? COMPACTED_BY_KEY[trigger] : 'completed'
+function compactionKey(status: keyof typeof COMPACTION_KEY, trigger: string | undefined) {
+  if (trigger === 'idle') return IDLE_COMPACTION_KEY[status]
+  return trigger === 'user' && status === 'completed' ? 'completedByUser' : COMPACTION_KEY[status]
 }
 
 /**
@@ -590,16 +597,10 @@ export const CompactionEntry = memo(function CompactionEntry({ sessionId, entryI
       </MarkerIcon>
       <MarkerContent className="ks-compaction-words">
         <span aria-hidden={!running} className={cn(running && 'shimmer')}>
-          {t('compaction.inProgress')}
+          {t(`compaction.${compactionKey('in_progress', entry.trigger)}`)}
         </span>
         <span aria-hidden={running}>
-          {t(
-            `compaction.${
-              running || entry.status === 'completed'
-                ? compactedKey(entry.trigger)
-                : COMPACTION_KEY[entry.status]
-            }`,
-          )}
+          {t(`compaction.${compactionKey(running ? 'completed' : entry.status, entry.trigger)}`)}
         </span>
       </MarkerContent>
     </>
