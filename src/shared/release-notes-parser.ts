@@ -11,7 +11,30 @@ export type ReleaseChangeCategory = 'added' | 'improved' | 'fixed'
 export type ReleaseNotesFilter = 'all' | ReleaseChangeCategory
 
 export type ReleaseAreaId =
-  'model-api' | 'agents' | 'settings' | 'remote' | 'updates' | 'harness' | 'appearance'
+  | 'model-api'
+  | 'agents'
+  | 'settings'
+  | 'remote'
+  | 'updates'
+  | 'harness'
+  | 'appearance'
+  | 'sessions'
+  | 'composer'
+  | 'sidebar'
+  | 'overview'
+  | 'bots'
+  | 'routines'
+  | 'workflows'
+  | 'marketplace'
+  | 'artifacts'
+  | 'files'
+  | 'browser'
+  | 'terminal'
+  | 'git'
+  | 'import'
+  | 'sync'
+  | 'usage'
+  | 'web-client'
 
 export interface ReleaseHighlight {
   title: string
@@ -211,6 +234,48 @@ const AREA_ALIASES: Readonly<Record<string, ReleaseAreaId>> = {
   harnesses: 'harness',
   appearance: 'appearance',
   外观: 'appearance',
+  sessions: 'sessions',
+  session: 'sessions',
+  会话: 'sessions',
+  composer: 'composer',
+  输入框: 'composer',
+  输入栏: 'composer',
+  sidebar: 'sidebar',
+  侧栏: 'sidebar',
+  侧边栏: 'sidebar',
+  overview: 'overview',
+  总览: 'overview',
+  bots: 'bots',
+  bot: 'bots',
+  routines: 'routines',
+  routine: 'routines',
+  定时任务: 'routines',
+  workflows: 'workflows',
+  workflow: 'workflows',
+  工作流: 'workflows',
+  marketplace: 'marketplace',
+  市场: 'marketplace',
+  artifacts: 'artifacts',
+  artifact: 'artifacts',
+  产物: 'artifacts',
+  files: 'files',
+  file: 'files',
+  文件: 'files',
+  browser: 'browser',
+  浏览器: 'browser',
+  terminal: 'terminal',
+  终端: 'terminal',
+  git: 'git',
+  import: 'import',
+  导入: 'import',
+  sync: 'sync',
+  同步: 'sync',
+  云同步: 'sync',
+  usage: 'usage',
+  用量: 'usage',
+  'web client': 'web-client',
+  网页版: 'web-client',
+  网页端: 'web-client',
 }
 
 const FENCE_LINE = /^\s*(`{3,}|~{3,})/
@@ -260,7 +325,7 @@ const META_PAREN_CHUNK =
   /(?:^|[\s,，、;；]+)(?:(?:closes?|fixes?|part\s+of|via|in|by|关闭|部分回应)\s+)?(?:\[#\d+\]\([^)]+\)|#\d+)(?=$|[\s,，、;；])|(?:^|[\s,，、;；]+)(?:thanks|thank\s+you|感谢)\s+@[A-Za-z0-9_-]+(?:(?:\s*[,，、&]\s*|\s+(?:and|和)\s+)@[A-Za-z0-9_-]+)*/gi
 const CJK_BOUNDARY = /[\s\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/
 
-/** Maps a release area display name (EN or ZH) to its canonical Settings icon id, or null if unknown. */
+/** Maps a release area display name (EN or ZH) to its canonical icon id, or null if unknown. */
 export function resolveReleaseAreaId(raw: string): ReleaseAreaId | null {
   const key = raw.trim().replace(/\s+/g, ' ').toLowerCase()
   return AREA_ALIASES[key] ?? null

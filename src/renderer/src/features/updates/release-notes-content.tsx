@@ -1,12 +1,29 @@
 import { useCallback, useMemo, useState, type ComponentProps } from 'react'
 import {
-  AiBrain01Icon,
-  InformationCircleIcon,
-  Key01Icon,
+  BrowserIcon,
+  BubbleChatIcon,
+  CloudUploadIcon,
+  ComputerPhoneSyncIcon,
+  ComputerTerminal01Icon,
+  Folder01Icon,
+  GitBranchIcon,
+  Globe02Icon,
+  InboxDownloadIcon,
+  KanbanIcon,
+  LayoutLeftIcon,
+  MessageMultiple01Icon,
   PackageIcon,
   PaintBoardIcon,
+  PieChartIcon,
+  PlugSocketIcon,
+  RefreshIcon,
+  RoboticIcon,
   Settings02Icon,
-  Wifi01Icon,
+  SparklesIcon,
+  StackStarIcon,
+  Store01Icon,
+  TimeScheduleIcon,
+  WorkflowSquare03Icon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -23,14 +40,32 @@ import { cn } from '@renderer/lib/utils'
 import { isWebUrl, type ReleaseNotesView } from './release-notes-view'
 import './release-notes.css'
 
+/** Each area's icon, the one its page, pane or Settings section uses. */
 const AREA_ICONS: Readonly<Record<ReleaseAreaId, IconSvgElement>> = {
-  'model-api': Key01Icon,
-  agents: AiBrain01Icon,
+  'model-api': PlugSocketIcon,
+  agents: SparklesIcon,
   settings: Settings02Icon,
-  remote: Wifi01Icon,
-  updates: InformationCircleIcon,
+  remote: ComputerPhoneSyncIcon,
+  updates: RefreshIcon,
   harness: PackageIcon,
   appearance: PaintBoardIcon,
+  sessions: MessageMultiple01Icon,
+  composer: BubbleChatIcon,
+  sidebar: LayoutLeftIcon,
+  overview: KanbanIcon,
+  bots: RoboticIcon,
+  routines: TimeScheduleIcon,
+  workflows: WorkflowSquare03Icon,
+  marketplace: Store01Icon,
+  artifacts: StackStarIcon,
+  files: Folder01Icon,
+  browser: Globe02Icon,
+  terminal: ComputerTerminal01Icon,
+  git: GitBranchIcon,
+  import: InboxDownloadIcon,
+  sync: CloudUploadIcon,
+  usage: PieChartIcon,
+  'web-client': BrowserIcon,
 }
 
 const SECTION_ORDER: readonly ReleaseChangeCategory[] = ['added', 'improved', 'fixed']
