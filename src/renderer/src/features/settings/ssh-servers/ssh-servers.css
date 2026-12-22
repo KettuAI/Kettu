@@ -883,7 +883,8 @@
 }
 
 .ss-paste-list li[data-status='missing_address'] .ss-paste-list__state,
-.ss-paste-list li[data-status='invalid'] .ss-paste-list__state {
+.ss-paste-list li[data-status='invalid'] .ss-paste-list__state,
+.ss-paste-list li[data-status='name_taken'] .ss-paste-list__state {
   color: var(--danger);
 }
 

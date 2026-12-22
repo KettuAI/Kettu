@@ -80,6 +80,7 @@ import {
 import { routineBelongsToBot } from '@shared/routine-bot'
 import {
   BOT_SETTINGS_PAGE_GROUPS,
+  botGrantAskPage,
   resolveBotSettingsPage,
   type BotSettingsPageId,
 } from '@shared/bot-settings-sections'
@@ -347,7 +348,6 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
     )
   }
 
-  const pendingGrantCount = bot.grantAsks?.length ?? 0
   const name = bot.name
   const pageBody: Record<BotSettingsPageId, () => ReactNode> = {
     role: () => <RoleSection bot={bot} homeName={homeName} homePlatform={homePlatform} />,
@@ -420,7 +420,9 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
                   <div key={i} className="kettu-settings__group">
                     {group.map((id) => {
                       const count = counts[id] ?? 0
-                      const waiting = id === 'projects' && pendingGrantCount > 0
+                      const waiting = (bot.grantAsks ?? []).filter(
+                        (ask) => botGrantAskPage(ask) === id,
+                      ).length
                       return (
                         <button
                           key={id}
@@ -432,13 +434,11 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
                         >
                           <Icon icon={PAGE_ICON[id]} size={15} />
                           <span className="ui-as-side__text">{t(`manage.pages.${id}`)}</span>
-                          {waiting && (
+                          {waiting > 0 && (
                             <span
                               role="img"
-                              aria-label={t('manage.pendingGrantsMark', {
-                                count: pendingGrantCount,
-                              })}
-                              title={t('manage.pendingGrantsMark', { count: pendingGrantCount })}
+                              aria-label={t('manage.pendingGrantsMark', { count: waiting })}
+                              title={t('manage.pendingGrantsMark', { count: waiting })}
                               className="kettu-settings__dot"
                             />
                           )}
@@ -1255,6 +1255,20 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
   )
 }
 
+/** The access requests waiting on one page, or nothing. */
+function PendingGrantAsks({ bot, page }: { bot: BotView; page: 'projects' | 'ssh' }) {
+  const { t } = useTranslation('bots')
+  const asks = (bot.grantAsks ?? []).filter((ask) => botGrantAskPage(ask) === page)
+  if (asks.length === 0) return null
+  return (
+    <Section label={t('manage.pendingGrants')} count={asks.length}>
+      {asks.map((ask) => (
+        <PendingGrantAskRow key={ask.entryId} bot={bot} ask={ask} />
+      ))}
+    </Section>
+  )
+}
+
 /** Projects & computers: what waits for you first, then each place granted Read or Write. */
 function ProjectsPage({
   bot,
@@ -1269,20 +1283,13 @@ function ProjectsPage({
   const save = useSave(bot.id)
   const servers = useSshServers(home)
   const grants = Array.isArray(bot.grants) ? bot.grants : []
-  const grantAsks = bot.grantAsks ?? []
   const setGrants = (nextGrants: BotGrant[]) => void save({ grants: nextGrants })
   const places = grants
     .map((grant, index) => ({ grant, index }))
     .filter(({ grant }) => isBotPlaceGrant(grant))
   return (
     <>
-      {grantAsks.length > 0 && (
-        <Section label={t('manage.pendingGrants')} count={grantAsks.length}>
-          {grantAsks.map((ask) => (
-            <PendingGrantAskRow key={ask.entryId} bot={bot} ask={ask} />
-          ))}
-        </Section>
-      )}
+      <PendingGrantAsks bot={bot} page="projects" />
       <Section
         label={t('manage.granted')}
         count={places.length || undefined}
@@ -1322,7 +1329,10 @@ function ProjectsPage({
   )
 }
 
-/** SSH servers: each one granted is full access, drawn as Settings › SSH servers draws it. */
+/**
+ * SSH servers: what waits for you first, then each one granted, which is full access, drawn as
+ * Settings › SSH servers draws it.
+ */
 function SshPage({
   bot,
   home,
@@ -1344,6 +1354,7 @@ function SshPage({
     )
   return (
     <>
+      <PendingGrantAsks bot={bot} page="ssh" />
       <Section
         label={t('manage.sshGranted', { name: bot.name })}
         count={ssh.length || undefined}
