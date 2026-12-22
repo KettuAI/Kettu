@@ -5,6 +5,7 @@ import { CLAUDE_CODE, claudeReleaseUrl, claudeUpdateChannel } from './agents/cla
 import { CODEX, parseCodexReleaseVersion } from './agents/codex'
 import { GEMINI } from './agents/gemini'
 import { GROK } from './agents/grok'
+import { KILO } from './agents/kilo'
 import { OPENCODE } from './agents/opencode'
 import { PI } from './agents/pi'
 import {
@@ -16,6 +17,7 @@ import {
   isAppManagedBinaryPath,
   packageGlobalInstallOf,
   pnpmNativeShimSidecars,
+  printedFailure,
   routeFolder,
   selfUpdatePlan,
   shellShimTarget,
@@ -459,6 +461,49 @@ describe('CODEX and PI native selfUpdate & managed install detection (#5191)', (
       command: 'pi update --self',
       run: { program: '/Users/alice/.local/bin/pi', args: ['update', '--self'] },
     })
+  })
+})
+
+describe('KILO updates by install route (#9272)', () => {
+  const installs = KILO.installs!
+  const mac = { platform: 'darwin', home: '/Users/alice' } as const
+  const windows = { platform: 'win32', home: 'C:\\Users\\alice' } as const
+
+  it('tells its install routes apart, and guesses none for another folder', () => {
+    const npmFile = 'node_modules/@kilocode/cli/bin/kilo'
+    const methodOf = (file: string) => installMethodOf(installs, file, mac)
+    expect(methodOf('/Users/alice/.kilo/bin/kilo')).toBe('script')
+    expect(methodOf('/opt/homebrew/Cellar/kilo/7.10.0/bin/kilo')).toBe('brew')
+    expect(methodOf(`/opt/homebrew/lib/${npmFile}`)).toBe('npm')
+    expect(methodOf(`/Users/alice/Library/pnpm/global/5/${npmFile}`)).toBe('pnpm')
+    expect(methodOf(`/Users/alice/.bun/install/global/${npmFile}`)).toBe('bun')
+    expect(methodOf('/Users/alice/.local/bin/kilo')).toBeNull()
+    expect(installMethodOf(installs, 'C:\\Users\\alice\\.kilo\\bin\\kilo.exe', windows)).toBe(
+      'script',
+    )
+    expect(selfUpdatePlan(installs, '/Users/alice/.local/bin/kilo', 'darwin', true)).toBeNull()
+  })
+
+  it('upgrades a script install to the version found and a formula through brew', async () => {
+    const program = '/Users/alice/.kilo/bin/kilo'
+    const ctx = planContext({ platform: 'darwin', executables: ['/opt/homebrew/bin/brew'] })
+    const script = await updatePlan(installs, 'script', { ...ctx, program, version: '7.10.1' })
+    expect(script).toMatchObject({
+      command: 'kilo upgrade 7.10.1 --method curl',
+      run: { program, args: ['upgrade', '7.10.1', '--method', 'curl'] },
+    })
+    const brew = await updatePlan(installs, 'brew', { ...ctx, program })
+    expect(brew?.run).toEqual({
+      program: '/opt/homebrew/bin/brew',
+      args: ['upgrade', 'Kilo-Org/tap/kilo'],
+    })
+  })
+
+  it('reads a failure from the output, since kilo upgrade exits with 0', () => {
+    const plan = selfUpdatePlan(installs, 'kilo', 'linux')!
+    const failed = 'Upgrading...\nUpgrade failed\nUpgrade failed for curl (exit code 1).\nDone\n'
+    expect(printedFailure(plan, failed)).toBe('Upgrade failed for curl (exit code 1)')
+    expect(printedFailure(plan, 'Upgrading...\nUpgrade complete\nDone\n')).toBeNull()
   })
 })
 
