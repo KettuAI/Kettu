@@ -21,7 +21,7 @@ import type {
   TerminalParams,
   TerminalResult,
 } from '@shared/terminal-host'
-import { hostDownReason, qualifyFolderChange } from './host-folder-change'
+import { hostDownReason, qualifyFolder, qualifyFolderChange } from './host-folder-change'
 import { hostOfPath, hostPath, onHost } from './host-paths'
 import { i18n } from './i18n'
 import { readJson, writeJson } from './storage'
@@ -741,12 +741,7 @@ export function fromHost(
       added.repositoryPath = onHost(hostId, added.repositoryPath)
     }
   }
-  if (method === 'projects.checkFolder' && result && typeof result === 'object') {
-    const check = result as { to?: unknown }
-    if (typeof check.to === 'string' && hostOfPath(check.to) === null) {
-      check.to = onHost(hostId, check.to)
-    }
-  }
+  if (method === 'projects.checkFolder') qualifyFolder(hostId, result)
   if (method === 'projects.changeFolder' || method === 'projects.folderChange') {
     qualifyFolderChange(hostId, result)
   }

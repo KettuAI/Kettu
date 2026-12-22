@@ -2,19 +2,21 @@
 
 import { hostOfPath, onHost } from './host-paths'
 
-/** Names both folders of a change the way the window names those of that host. */
+/** Names the folders of a check or a change the way the window names those of that host. */
+export function qualifyFolder(hostId: string, value: unknown): void {
+  const record = value as { path?: unknown; to?: unknown } | null | undefined
+  if (!record) return
+  if (typeof record.path === 'string' && hostOfPath(record.path) === null) {
+    record.path = onHost(hostId, record.path)
+  }
+  if (typeof record.to === 'string' && hostOfPath(record.to) === null) {
+    record.to = onHost(hostId, record.to)
+  }
+}
+
 export function qualifyFolderChange(hostId: string, value: unknown): void {
   const { current, last } = (value ?? {}) as { current?: unknown; last?: unknown }
-  for (const change of [current, last]) {
-    const record = change as { path?: unknown; to?: unknown } | null | undefined
-    if (!record) continue
-    if (typeof record.path === 'string' && hostOfPath(record.path) === null) {
-      record.path = onHost(hostId, record.path)
-    }
-    if (typeof record.to === 'string' && hostOfPath(record.to) === null) {
-      record.to = onHost(hostId, record.to)
-    }
-  }
+  for (const change of [current, last]) qualifyFolder(hostId, change)
 }
 
 /** What this computer's host said on why it stays down; null when it could not say. */
