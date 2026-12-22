@@ -747,16 +747,53 @@
       "push_one": "Push {{count}} commit",
       "push_other": "Push {{count}} commits",
       "publishBranch": "Publish branch",
-      "mergeOnGitHub": "Merge on GitHub",
-      "mergeOnGitLab": "Open on GitLab",
-      "openPr": "Open pull request",
-      "openMr": "Open merge request",
       "viewPr": "View pull request",
       "viewMr": "View merge request",
       "switchTo": "Switch to {{base}}"
     },
     "reason": {
       "pushFirst": "Push the branch first"
+    }
+  },
+  "merge": {
+    "action": "Merge",
+    "way": "Merge method: {{method}}",
+    "choose": "Merge method",
+    "method": {
+      "squash": "Squash and merge",
+      "merge": "Create a merge commit",
+      "rebase": "Rebase and merge",
+      "fastForward": "Fast-forward merge"
+    },
+    "methodNote": {
+      "squash": "All commits become one",
+      "merge": "Keeps every commit",
+      "rebase": "Adds each commit on top",
+      "fastForward": "Moves the branch forward"
+    },
+    "confirm": {
+      "title": "Merge {{number}} into {{base}}?",
+      "description": "{{method}}, with the changes up to commit {{oid}}."
+    },
+    "done": "Merged {{number}} into {{base}}",
+    "failed": "Couldn't merge {{number}}: {{reason}}",
+    "blocker": {
+      "notOpen": "It is no longer open.",
+      "draft": "It is still a draft.",
+      "conflicts": "It has conflicts to resolve first.",
+      "checksFailed": "A check failed.",
+      "checksPending": "Checks are still running.",
+      "checksUnknown": "The state of its checks isn't known.",
+      "changesRequested": "A reviewer asked for changes.",
+      "reviewRequired": "It still needs an approval.",
+      "discussions": "Some discussions are not resolved.",
+      "behind": "The branch is behind its target branch and needs updating.",
+      "permission": "Your account isn't allowed to merge in this repository.",
+      "queued": "It is already in the merge queue.",
+      "queue": "This repository merges through a queue. Add it to the queue on the web page.",
+      "methods": "The repository's rules leave no way to merge it here.",
+      "blocked": "A protection rule of the repository isn't met yet.",
+      "unknown": "The platform is still checking whether it can merge."
     }
   },
   "tree": {

@@ -49,6 +49,9 @@ import {
   optionalTagNames,
   refName,
   objectId,
+  fullObjectId,
+  mergeMethod,
+  mergeUrl,
   gitPaths,
   gitPath,
   gitChangeEntries,
@@ -516,6 +519,20 @@ export function projectsValidators(
         body,
         base,
         draft: o.draft,
+      }
+    },
+    'git.mergeOptions': (params) => {
+      const o = fields(params)
+      return { projectPath: absolutePath(o, 'projectPath', platform), url: mergeUrl(o, 'url') }
+    },
+    'git.mergePullRequest': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        url: mergeUrl(o, 'url'),
+        headOid: fullObjectId(o, 'headOid'),
+        base: refName(o, 'base'),
+        method: mergeMethod(o, 'method'),
       }
     },
     'git.commit': (params) => {

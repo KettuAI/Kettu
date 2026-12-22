@@ -12305,6 +12305,14 @@ export class AgentHost {
         this.gitProjectCall(projectPath, (g, p) =>
           g.createPullRequest(p, { title, body, base, draft }),
         ),
+      'git.mergeOptions': ({ projectPath, url }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.mergeOptions(p, url)),
+      'git.mergePullRequest': ({ projectPath, ...request }, { portId }) => {
+        if (!this.hub.isUserPort(portId)) {
+          throw new HostError('forbidden', t('git.merge.notUser'))
+        }
+        return this.gitProjectCall(projectPath, (g, p) => g.mergePullRequest(p, request))
+      },
       'git.commit': ({ projectPath, oid }) =>
         this.gitProjectCall(projectPath, (g, p) => g.commit(p, oid)),
       'git.changes': ({ projectPath }) => this.gitProjectCall(projectPath, (g, p) => g.changes(p)),

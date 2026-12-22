@@ -263,6 +263,47 @@ export function isPullRequestReadyToMerge(
   )
 }
 
+export const MERGE_METHODS = ['squash', 'merge', 'rebase'] as const
+/** How a pull request is merged; `rebase` is a fast-forward merge on GitLab. */
+export type MergeMethod = (typeof MERGE_METHODS)[number]
+
+/** What keeps a pull request from being merged from Kettu. */
+export type MergeBlocker =
+  | 'notOpen'
+  | 'draft'
+  | 'conflicts'
+  | 'checksFailed'
+  | 'checksPending'
+  | 'checksUnknown'
+  | 'changesRequested'
+  | 'reviewRequired'
+  | 'discussions'
+  | 'behind'
+  | 'permission'
+  | 'queued' // already in the merge queue
+  | 'queue' // the repository merges through a queue
+  | 'methods' // no method is allowed
+  | 'blocked' // another rule of the repository
+  | 'unknown' // the platform has not worked it out yet
+
+/** How a pull request can be merged now, or what is missing. */
+export interface MergeOptions {
+  url: string
+  headOid: string | null
+  base: string
+  /** The methods the repository allows for this pull request. */
+  methods: MergeMethod[]
+  defaultMethod: MergeMethod | null
+  blocker: MergeBlocker | null
+}
+
+/** `data` of the error a refused or failed merge answers with. */
+export interface MergeFailure {
+  /** `stale`: it changed since the user saw it. `unconfirmed`: no answer says whether it merged. */
+  reason: 'stale' | 'blocked' | 'method' | 'permission' | 'rejected' | 'unconfirmed'
+  blocker?: MergeBlocker
+}
+
 export interface PullRequestAuthor {
   login: string // a bot's as `<slug>[bot]`, its user name on GitHub
   name: string | null

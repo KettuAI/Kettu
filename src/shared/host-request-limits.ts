@@ -498,6 +498,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'git.pushTags': AGENT_MS,
   'git.publish': NONE,
   'git.createPullRequest': NONE,
+  'git.mergeOptions': AGENT_MS,
+  'git.mergePullRequest': NONE,
   'git.commit': NONE,
   'git.changes': AGENT_MS,
   'git.commitMessage': AGENT_MS,

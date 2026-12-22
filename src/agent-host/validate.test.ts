@@ -3228,6 +3228,37 @@ describe('computer use requests', () => {
     rejects(() => posix['git.graph']({ projectPath: '/p', skip: '0' }))
   })
 
+  it('takes a merge only with the full commit, target branch and method the user saw', () => {
+    const github = 'https://github.com/me/app/pull/39'
+    const gitlab = 'https://gitlab.acme.test:8443/acme/sub/app/-/merge_requests/5'
+    const merge = {
+      projectPath: '/p',
+      url: github,
+      headOid: 'a'.repeat(40),
+      base: 'main',
+      method: 'squash',
+    }
+    expect(posix['git.mergePullRequest']({ ...merge, admin: true })).toEqual(merge)
+    expect(posix['git.mergePullRequest']({ ...merge, url: gitlab })).toMatchObject({ url: gitlab })
+    expect(posix['git.mergeOptions']({ projectPath: '/p', url: gitlab, extra: 1 })).toEqual({
+      projectPath: '/p',
+      url: gitlab,
+    })
+    for (const change of [
+      { headOid: undefined },
+      { headOid: 'abcdef1' },
+      { base: '-main' },
+      { method: 'admin' },
+      { method: undefined },
+      { url: 'https://github.com/me/app/issues/39' },
+      { url: 'https://github.com/me/app/pull/39/merge?admin=1' },
+      { url: 'file:///acme/app/-/merge_requests/5' },
+      { projectPath: 'relative' },
+    ]) {
+      rejects(() => posix['git.mergePullRequest']({ ...merge, ...change }))
+    }
+  })
+
   it('validates git.pushTags and optional tag names on git.push / git.publishBranch', () => {
     expect(posix['git.pushTags']({ projectPath: '/p', remote: 'origin' })).toEqual({
       projectPath: '/p',
