@@ -42,6 +42,7 @@ import { useLiveHighlight } from "@renderer/lib/use-live-highlight";
 import { useProtectedContainer } from "@renderer/components/ui/protected-surface-context";
 import { useHostModalLayerId } from "@renderer/components/ui/top-layer-context";
 import { activateTopLayer, deactivateTopLayer, nextTopLayerId } from "@renderer/lib/top-layer";
+import { listedInMore, RowFix } from "./model-picker-more";
 import { activeElementInRoot, eventOriginTarget, eventTargetsContainer } from "../../lib/affect-popover";
 import { isRated, StrengthBars, StrengthColumns, strengthsText, useFlyWidths } from "./model-picker-strengths";
 
@@ -93,6 +94,12 @@ export type PickerModel = {
   tag?: string;
   /** Kettu: render a hairline separator above this row */
   separated?: boolean;
+  /** Kettu: a small accented word after the name, such as "New" */
+  mark?: string;
+  /** Kettu: why the model cannot be used, or not for long; the description says it in color */
+  tone?: "bad" | "gone";
+  /** Kettu: what to do about it, in place of the strengths; `pick` chooses another row's model */
+  action?: { label: string; pick?: string; onSelect?: () => void };
 };
 
 // Kettu: an agent's own levels, such as max, so any id
@@ -243,6 +250,12 @@ export type ModelPickerProps = {
   moreFilter?: (model: PickerModel, query: string) => boolean;
   /** Kettu: a quiet line at the foot of the More models card, such as where the list comes from */
   moreNote?: ReactNode;
+  /** Kettu: the ids of More models in the order its card lists them */
+  moreOrder?: readonly string[];
+  /** Kettu: models More models lists for a search only, after the ones that are in the menu */
+  searchMore?: PickerModel[];
+  /** Kettu: what More models says when a search finds nothing, in place of `labels.noMatch` */
+  moreEmpty?: (query: string) => ReactNode;
   /** Kettu: something before the glyph on the trigger, such as a warning dot */
   triggerLead?: ReactNode;
   /** Kettu: 触发器上覆盖已选模型图标的自定义图标（如多厂商 Agent 固定展示自身标志），下拉列表仍保留各模型图标 */
@@ -624,11 +637,13 @@ type OptionProps = {
   labels: PickerLabels;
   onPoint: (index: number) => void;
   onPick: (index: number) => void;
+  /** Kettu: chooses a model by its id, for a row that offers another one */
+  onPickId: (id: string) => void;
   onDoublePick?: (index: number) => void;
 };
 
 /** One model row – memoized, so pointing at a row in a long list stays quick */
-const Option = memo(function Option({ model: m, index: i, optionId, selected, active, lit, labels, onPoint, onPick, onDoublePick }: OptionProps) {
+const Option = memo(function Option({ model: m, index: i, optionId, selected, active, lit, labels, onPoint, onPick, onPickId, onDoublePick }: OptionProps) {
   const rated = isRated(m);
   return (
     <div
@@ -640,6 +655,8 @@ const Option = memo(function Option({ model: m, index: i, optionId, selected, ac
       className="ui-mdpc__option"
       data-opt-index={i}
       data-disabled={m.disabled ? "true" : undefined}
+      data-fixable={m.disabled && m.action ? "" : undefined}
+      data-tone={m.tone}
       data-active={active ? "" : undefined}
       data-lit={lit ? "" : undefined}
       onPointerEnter={(e) => {
@@ -647,7 +664,7 @@ const Option = memo(function Option({ model: m, index: i, optionId, selected, ac
         onPoint(i);
       }}
       onClick={() => {
-        if (!m.disabled) onPick(i);
+        if (!m.disabled || m.action) onPick(i);
       }}
       onDoubleClick={() => {
         if (!m.disabled) onDoublePick?.(i);
@@ -659,6 +676,7 @@ const Option = memo(function Option({ model: m, index: i, optionId, selected, ac
           <span className="ui-mdpc__title-name" dir="auto" title={m.name}>
             {m.short ?? m.name}
           </span>
+          {m.mark && <span className="kmp-new">{m.mark}</span>}
           {m.tag && <span className="ui-mdpc__tag">{m.tag}</span>}
           {selected && <CheckIcon />}
         </span>
@@ -669,7 +687,7 @@ const Option = memo(function Option({ model: m, index: i, optionId, selected, ac
         )}
         {m.note && <span className="kmp-optnote">{m.note}</span>}
       </span>
-      {rated ? (
+      {m.action ? <RowFix action={m.action} onPick={onPickId} /> : rated ? (
         <StrengthBars model={m} />
       ) : m.hideUnratedLabel ? null : (
         <span className="ui-mdpc__varies" aria-hidden="true">
@@ -892,6 +910,9 @@ export function ModelPicker({
   more = [],
   moreFilter,
   moreNote,
+  moreOrder,
+  searchMore = [],
+  moreEmpty,
 }: ModelPickerProps) {
   const labels = { ...defaultLabels, ...ownLabels };
   // Kettu: More models open in a second card beside the menu, with a search field
@@ -956,15 +977,21 @@ export function ModelPicker({
     order,
     fillOnly,
   });
-  const shownMore = remainingMore.filter((m) =>
-    moreFilter
-      ? moreFilter(m, q)
-      : !q || `${m.name} ${m.flyDetail ?? ""} ${m.group ?? ""}`.toLowerCase().includes(q),
-  );
+  const shownMore = listedInMore({
+    // Kettu: a search looks through the whole menu, not only what the card leaves out
+    models: q ? [...visibleModels, ...remainingMore] : remainingMore,
+    order: moreOrder,
+    // Kettu: with nothing left out, the card opens on what could be added
+    searchMore: q || remainingMore.length === 0 ? searchMore : [],
+    query: q,
+    filter: moreFilter,
+  });
+  const hasMore = remainingMore.length > 0 || searchMore.length > 0;
   const anyRated = visibleModels.some(isRated);
 
   // Kettu: the chosen model may be one of More models; then no row of the list is checked
-  const chosen = models.concat(more).find((m) => m.id === chosenId) ?? models[0];
+  const chosenFrom = models.concat(more, searchMore);
+  const chosen = chosenFrom.find((m) => m.id === chosenId) ?? models[0];
   // Kettu: a value no row holds, such as another agent's model, checks no row
   const chosenIndex = visibleModels.findIndex((m) => m.id === chosenId);
   const startIndex = Math.max(0, chosenIndex);
@@ -998,7 +1025,7 @@ export function ModelPicker({
       setQuery("");
     }
   }
-  if (flyOpen && remainingMore.length === 0) {
+  if (flyOpen && !hasMore) {
     setFlyOpen(false);
     setFlyPointing(false);
     setQuery("");
@@ -1495,7 +1522,11 @@ export function ModelPicker({
   /* ---------- Changing things ---------- */
 
   const pickModel = (m: PickerModel | undefined, commit = false) => {
-    if (!m || m.disabled) return;
+    if (!m) return;
+    if (m.disabled) {
+      m.action?.onSelect?.();
+      return;
+    }
     setInnerValue(m.id);
     if (allowReselect || m.id !== chosenId) onChange?.(m.id);
     if (commit) {
@@ -1701,16 +1732,18 @@ export function ModelPicker({
   };
 
   // The rows get stable handlers, so pointing at one row re-renders only the rows that change
-  const latest = useRef({ point: (_i: number) => {}, pick: (_i: number) => {}, doublePick: (_i: number) => {} });
+  const latest = useRef({ point: (_i: number) => {}, pick: (_i: number) => {}, doublePick: (_i: number) => {}, pickId: (_id: string) => {} });
   latest.current.point = (i: number) => {
     live.highlight(i);
     setPointing(true);
   };
   latest.current.pick = (i: number) => pick(i);
   latest.current.doublePick = (i: number) => doublePick(i);
+  latest.current.pickId = (id: string) => pickModel(chosenFrom.find((m) => m.id === id));
   const onPoint = useCallback((i: number) => latest.current.point(i), []);
   const onPick = useCallback((i: number) => latest.current.pick(i), []);
   const onOptionDoublePick = useCallback((i: number) => latest.current.doublePick(i), []);
+  const onPickId = useCallback((id: string) => latest.current.pickId(id), []);
 
   // A long list scrolls – the row the arrows are on stays in view
   useEffect(() => {
@@ -2153,13 +2186,14 @@ export function ModelPicker({
                       labels={labels}
                       onPoint={onPoint}
                       onPick={onPick}
+                      onPickId={onPickId}
                       onDoublePick={onDoublePick ? onOptionDoublePick : undefined}
                     />
                   </Fragment>
                 ))}
               </div>
               {!busy && listFooter}
-              {remainingMore.length > 0 && (
+              {hasMore && (
                 <div ref={moreRef} className="ui-mdpc__more">
                   <button
                     ref={moreBtnRef}
@@ -2180,7 +2214,9 @@ export function ModelPicker({
                     }}
                   >
                     <span>{labels.moreModels}</span>
-                    <span className="ui-mdpc__more-count">{remainingMore.length}</span>
+                    {remainingMore.length > 0 && (
+                      <span className="ui-mdpc__more-count">{remainingMore.length}</span>
+                    )}
                     <ChevronIcon />
                   </button>
                 </div>
@@ -2457,7 +2493,8 @@ export function ModelPicker({
               onPointerLeave={() => setFlyPointing(false)}
             >
               <span ref={flyFillRef} className="ui-mdpc__fill" aria-hidden="true" />
-              {shownMore.length === 0 && <div className="ui-mdpc__empty">{labels.noMatch}</div>}
+              {shownMore.length === 0 &&
+                (q && moreEmpty ? moreEmpty(query.trim()) : <div className="ui-mdpc__empty">{labels.noMatch}</div>)}
               {shownMore.map((m, i) => {
                 const rowDetail = m.flyCaption ?? m.caption ?? m.description;
                 const rowInfo = rowDetail && rowDetail !== m.name ? rowDetail : m.flyDetail;
@@ -2484,6 +2521,7 @@ export function ModelPicker({
                       className="ui-mdpc__fly-row kmp-fly-row"
                       data-fly-index={i}
                       data-disabled={m.disabled ? "true" : undefined}
+                      data-fixable={m.disabled && m.action ? "" : undefined}
                       data-active={flyPointing && i === safeFlyActive ? "" : undefined}
                       onPointerEnter={() => {
                         flyLive.highlight(i);
@@ -2497,8 +2535,9 @@ export function ModelPicker({
                         <span className="ui-mdpc__title-name" dir="auto">
                           {m.name}
                         </span>
+                        {m.mark && <span className="kmp-new">{m.mark}</span>}
                         {m.flyDetail && (
-                          <span className="ui-mdpc__fly-detail" dir="auto">
+                          <span className="ui-mdpc__fly-detail" data-tone={m.tone} dir="auto">
                             {m.flyDetail}
                           </span>
                         )}

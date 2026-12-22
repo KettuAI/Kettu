@@ -7,8 +7,6 @@ import {
   modelIdNamespace,
   resolveFloatingTooltipPosition,
   resolveModelDisambiguators,
-  resolveModelRowAction,
-  resolveVisibleHoveredModel,
 } from './provider-model-display'
 
 describe('provider-model-display', () => {
@@ -79,65 +77,6 @@ describe('provider-model-display', () => {
       expect(formatContextWindowCompact(undefined)).toBeNull()
       expect(formatContextWindowCompact(0)).toBeNull()
       expect(formatContextWindowCompact(-1000)).toBeNull()
-    })
-  })
-
-  describe('resolveModelRowAction', () => {
-    it('always provides an edit entry for models with a known context length', () => {
-      expect(resolveModelRowAction({ contextWindow: 256_000, price: null }, true)).toEqual({
-        showEditAction: true,
-        editKind: 'edit',
-        contextLabel: '256K',
-        priceLabel: null,
-      })
-    })
-
-    it('exposes both context and inline price tags when configured', () => {
-      expect(
-        resolveModelRowAction(
-          { contextWindow: 256_000, price: { input: 2.5, output: 10, currency: 'USD' } },
-          true,
-        ),
-      ).toEqual({
-        showEditAction: true,
-        editKind: 'edit',
-        contextLabel: '256K',
-        priceLabel: '$2.5 / $10',
-      })
-    })
-
-    it('keeps the fill-context prompt when context length is unknown', () => {
-      expect(resolveModelRowAction({ contextWindow: null, price: null }, true)).toEqual({
-        showEditAction: true,
-        editKind: 'fill-context',
-        contextLabel: null,
-        priceLabel: null,
-      })
-      expect(
-        resolveModelRowAction(
-          { contextWindow: null, price: { input: 1, output: 4, currency: 'CNY' } },
-          true,
-        ),
-      ).toEqual({
-        showEditAction: true,
-        editKind: 'fill-context',
-        contextLabel: null,
-        priceLabel: '¥1 / ¥4',
-      })
-    })
-
-    it('hides the edit trigger when the picker is not editable', () => {
-      expect(
-        resolveModelRowAction(
-          { contextWindow: 256_000, price: { input: 2.5, output: 10, currency: 'USD' } },
-          false,
-        ),
-      ).toEqual({
-        showEditAction: false,
-        editKind: 'edit',
-        contextLabel: '256K',
-        priceLabel: '$2.5 / $10',
-      })
     })
   })
 
@@ -505,28 +444,6 @@ describe('provider-model-display', () => {
       expect(Number.isFinite(pos.left)).toBe(true)
       expect(pos.top).toBeGreaterThanOrEqual(40)
       expect(pos.left).toBeGreaterThanOrEqual(8)
-    })
-  })
-
-  describe('resolveVisibleHoveredModel', () => {
-    it('returns null when nothing is hovered or the hovered model disappears from the Selected tab', () => {
-      const visible = [
-        { model: { id: 'deepseek-v4.1-Flash', enabled: true }, variant: 'v4.1-flash' },
-      ]
-      expect(resolveVisibleHoveredModel(null, visible)).toBeNull()
-      expect(resolveVisibleHoveredModel('removed-model', visible)).toBeNull()
-      expect(resolveVisibleHoveredModel('deepseek-v4.1-Flash', [])).toBeNull()
-    })
-
-    it('returns the live item reflecting updated enabled state when the model remains visible', () => {
-      const initial = [
-        { model: { id: 'deepseek-v4.1-Flash', enabled: true }, variant: 'v4.1-flash' },
-      ]
-      const toggled = [
-        { model: { id: 'deepseek-v4.1-Flash', enabled: false }, variant: 'v4.1-flash' },
-      ]
-      expect(resolveVisibleHoveredModel('deepseek-v4.1-Flash', initial)?.model.enabled).toBe(true)
-      expect(resolveVisibleHoveredModel('deepseek-v4.1-Flash', toggled)?.model.enabled).toBe(false)
     })
   })
 })

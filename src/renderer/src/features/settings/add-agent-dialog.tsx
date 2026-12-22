@@ -54,7 +54,8 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { ensureProtocolBridge } from '@renderer/stores/protocol-bridge'
 import { openAgentSettings, openHarnessSettings } from '@renderer/stores/view'
 import { enabledModelsCount } from './providers/helpers'
-import { ProviderStatusDot } from './providers/providers-rows'
+import { ProviderProblemLabel } from './providers/provider-problem'
+import { providerProblemOf } from './providers/provider-problem-kind'
 import { harnessVersion } from './agent-helpers'
 import {
   LoadingDots,
@@ -146,7 +147,8 @@ export function AddAgentDialog({
   const [folderProbe, setFolderProbe] = useState<AgyFolderProbe | null>(null)
   const [probingFolder, setProbingFolder] = useState(false)
   const [officialEnabled, setOfficialEnabled] = useState(true)
-  const [selectedProviderIds, setSelectedProviderIds] = useState<string[]>([])
+  // On unless switched off here, as for every agent.
+  const [offProviderIds, setOffProviderIds] = useState<readonly string[]>([])
   const [flowState, setFlowState] = useState<AddAgentFlowState>(INITIAL_ADD_AGENT_FLOW_STATE)
   const [busy, setBusy] = useState(false)
   const [rollingBack, setRollingBack] = useState(false)
@@ -157,7 +159,7 @@ export function AddAgentDialog({
   const busyRef = useRef(false)
   const rollingBackRef = useRef(false)
   const hostSources = useHostModelProviders(hostId)
-  const { providers: hostProviders } = hostSources
+  const hostProviders = hostSources.providers.filter((provider) => !provider.disabled)
   const globalProxy = useSettingsStore((s) => s.settings.proxy ?? DEFAULT_SETTINGS.proxy)
   const checkpoint = flowState.checkpoint
   const hasPartialFailure = checkpoint !== null && flowState.lastErrorPhase !== null
@@ -205,13 +207,13 @@ export function AddAgentDialog({
   const tooLong = [...trimmed].length > AGENT_NAME_CHARS
   const supportsProviders = !!chosen && supportsModelProviders(chosen.harnessId)
   const usableSelectedProviderIds = supportsProviders
-    ? selectedProviderIds.filter((providerId) => {
-        const provider = hostProviders.find((p) => p.id === providerId)
-        return (
-          provider !== undefined &&
-          resolveProviderRoute(chosen.harnessId, provider, null).kind !== 'unavailable'
+    ? hostProviders
+        .filter(
+          (provider) =>
+            !offProviderIds.includes(provider.id) &&
+            resolveProviderRoute(chosen.harnessId, provider, null).kind !== 'unavailable',
         )
-      })
+        .map((provider) => provider.id)
     : []
   const deepseekSkipApiKey =
     chosen?.harnessId === 'deepseek' && (!officialEnabled || usableSelectedProviderIds.length > 0)
@@ -261,7 +263,7 @@ export function AddAgentDialog({
     setFolderProbe(null)
     setProbingFolder(false)
     setOfficialEnabled(true)
-    setSelectedProviderIds([])
+    setOffProviderIds([])
     setFlowState(INITIAL_ADD_AGENT_FLOW_STATE)
     setRollingBack(false)
     setError(null)
@@ -334,9 +336,9 @@ export function AddAgentDialog({
   }
 
   const toggleProviderSelection = (providerId: string, nextOn: boolean): void => {
-    setSelectedProviderIds((prev) => {
-      if (nextOn) return prev.includes(providerId) ? prev : [...prev, providerId]
-      return prev.filter((id) => id !== providerId)
+    setOffProviderIds((prev) => {
+      const others = prev.filter((id) => id !== providerId)
+      return nextOn ? others : [...others, providerId]
     })
   }
 
@@ -386,6 +388,7 @@ export function AddAgentDialog({
           color: !identity.useDefault && colorTouched ? pickedColor : null,
           supportsProviders,
           selectedProviderIds: usableSelectedProviderIds,
+          providersDecided: offProviderIds.length > 0,
           officialEnabled,
           codebuddySite: keyOnly ? site : null,
           apiKey:
@@ -608,20 +611,8 @@ export function AddAgentDialog({
                   setFolder('default')
                   setAgyConfigMode('isolated')
                   setFolderProbe(null)
-                  if (!supportsModelProviders(next)) {
-                    setOfficialEnabled(true)
-                    setSelectedProviderIds([])
-                  } else {
-                    setSelectedProviderIds((prev) =>
-                      prev.filter((providerId) => {
-                        const provider = hostProviders.find((p) => p.id === providerId)
-                        return (
-                          provider !== undefined &&
-                          resolveProviderRoute(next, provider, null).kind !== 'unavailable'
-                        )
-                      }),
-                    )
-                  }
+                  setOffProviderIds([])
+                  if (!supportsModelProviders(next)) setOfficialEnabled(true)
                   setError(null)
                 }}
               />
@@ -1000,8 +991,7 @@ export function AddAgentDialog({
                           const route = resolveProviderRoute(chosen.harnessId, provider, null)
                           const needsConvert = route.kind === 'convert'
                           const isUnavailable = route.kind === 'unavailable'
-                          const checked =
-                            !isUnavailable && selectedProviderIds.includes(provider.id)
+                          const checked = usableSelectedProviderIds.includes(provider.id)
                           const enabledCount =
                             enabledModelsCount(provider.models) || provider.models.length
                           const modelsSummary =
@@ -1010,10 +1000,7 @@ export function AddAgentDialog({
                               : providerModelsCleared(provider)
                                 ? t('agents.modelProviders.noneTicked')
                                 : t('agents.modelProviders.modelCount', { count: enabledCount })
-                          const hasIssue =
-                            provider.status.state === 'auth_error' ||
-                            provider.status.state === 'unreachable' ||
-                            provider.status.state === 'error'
+                          const problem = providerProblemOf(provider)
                           return (
                             <div
                               key={provider.id}
@@ -1039,8 +1026,8 @@ export function AddAgentDialog({
                                   {modelsSummary}
                                 </span>
                                 <span className="kmp-arow__end">
-                                  {hasIssue ? (
-                                    <ProviderStatusDot provider={provider} />
+                                  {problem ? (
+                                    <ProviderProblemLabel problem={problem} />
                                   ) : hasBalanceFigure(provider) ? (
                                     <BalanceFigure provider={provider} muted />
                                   ) : null}
