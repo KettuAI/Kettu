@@ -80,6 +80,8 @@
     "importedResumableDescription": "更早的对话正文保存在 {{agent}} 内部。发送下一条消息即可原地续接该会话。",
     "importedReplicaTitle": "已导入 {{agent}} 历史对话副本",
     "importedReplicaDescription": "历史对话已导入为只读副本。发送消息即可由所选智能体携带上下文继续对话。",
+    "importedOlderOmittedTitle": "未导入更早的消息",
+    "importedOlderOmittedDescription": "仅导入了最近 {{count}} 条消息，完整对话仍保存在 {{agent}} 中。",
     "untitled": "未命名会话",
     "title": {
       "noContent": "这个会话还没有可用来生成标题的对话内容",
