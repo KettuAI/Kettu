@@ -31,6 +31,7 @@ import {
   SettingsDialogFooter,
   SettingsDialogHeader,
 } from './settings-dialog'
+import { attachRelayNodesGlide } from './settings-glide'
 
 /**
  * Per-computer outgoing relay overrides summary row inside Settings › Remote access › Relay.
@@ -184,6 +185,7 @@ function HostRelayPreferenceBlock({ host }: { host: HostStatus }) {
       </BlockLine>
       {ui.mode === 'prefer' && chain.length > 0 && (
         <ul
+          ref={attachRelayNodesGlide}
           className="k-inset k-list k-relay-nodes"
           role="radiogroup"
           aria-label={t('hosts.page.relayPreference.preferList')}

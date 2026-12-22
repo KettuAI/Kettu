@@ -364,10 +364,11 @@ export function MemoryPerLayerProvidersRow({
     <div className="k-mem-disclosure">
       <button
         type="button"
-        className="ui-sg-row k-mem-disclosure__trigger"
+        className="ui-sg-row k-item k-mem-disclosure__trigger"
         aria-expanded={expanded}
         onClick={onToggle}
       >
+        <span className="k-hit" aria-hidden />
         <span className="ui-sg-label">
           <b className="k-mem-disclosure__title">
             <span>{t('memory.providers.perLayer.label')}</span>
@@ -780,7 +781,8 @@ export function MemorySearch({
 export function ShowMoreRow({ count, onClick }: { count: number; onClick: () => void }) {
   const { t } = useTranslation('settings')
   return (
-    <button type="button" onClick={onClick} className="ui-sg-row k-add-row k-mem-more">
+    <button type="button" onClick={onClick} className="ui-sg-row k-item k-add-row k-mem-more">
+      <span className="k-hit" aria-hidden />
       {t('memory.showMore', { count })}
     </button>
   )
@@ -794,8 +796,9 @@ export function LoadMoreRow({ loading, onClick }: { loading: boolean; onClick: (
       type="button"
       disabled={loading}
       onClick={onClick}
-      className="ui-sg-row k-add-row k-mem-more"
+      className="ui-sg-row k-item k-add-row k-mem-more"
     >
+      <span className="k-hit" aria-hidden />
       {loading ? <LoadingDots decorative className="size-3" /> : t('memory.loadMore')}
     </button>
   )

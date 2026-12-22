@@ -112,6 +112,7 @@ import {
   SettingsDialogHeader,
   SettingsField,
 } from './settings-dialog'
+import { attachAgentProvidersGlide } from './settings-glide'
 
 const FOLLOW_SESSION = '__follow_session__'
 const CONTEXT_AUTO = '__context_auto__'
@@ -564,7 +565,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
         )}
 
         {providers.length === 0 ? (
-          <div className="kmp-card">
+          <div ref={attachAgentProvidersGlide} className="kmp-card kmp-glide">
             {officialRow}
             <div className="kmp-agent-empty kmp-agent-empty--under">
               <p>{t('agents.modelProviders.emptyCatalogLead')}</p>
@@ -609,7 +610,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
           </div>
         ) : (
           <>
-            <div className="kmp-card">
+            <div ref={attachAgentProvidersGlide} className="kmp-card kmp-glide">
               {officialRow}
               {providers.map((provider) => {
                 const binding = bindingById.get(provider.id) ?? null

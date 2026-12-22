@@ -135,7 +135,7 @@
 .kmp-arow {
   position: relative;
 }
-.kmp-arow + .kmp-arow::before {
+.kmp-arow ~ .kmp-arow::before {
   content: '';
   position: absolute;
   top: 0;
@@ -166,15 +166,9 @@
   height: 24px !important;
   color: var(--shell-muted);
 }
-.kmp-arow__main:hover {
-  background: var(--bg-hover);
-}
 .kmp-arow__main--compact {
   padding: 0 12px;
   cursor: default;
-}
-.kmp-arow__main--compact:hover {
-  background: none;
 }
 .kmp-add-sources-empty {
   margin: 0 !important;
@@ -183,9 +177,6 @@
   font-size: var(--text-small);
   line-height: 17px;
   color: var(--shell-muted);
-}
-.kmp-arow[data-open] .kmp-arow__main {
-  background: none;
 }
 .kmp-arow__mark {
   display: inline-flex;
