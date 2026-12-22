@@ -3,7 +3,7 @@
 <!-- Written from src/shared/theme-components by reference.test.ts. After changing a component, run
      `pnpm vitest run src/shared/theme-components/reference.test.ts -u`. -->
 
-A format 2 theme can draw parts of the interface itself. For each part it holds `components/<part>.html`, a template, and `components/<part>.css`, its style. Kettu fills the template with the part's data, keeps the style to that part, and still does everything a press does. A part a theme leaves out is drawn by Kettu, and so is one whose template has a mistake; Kettu names the file and the line.
+A format 2 theme can draw parts of the interface itself. For each part it holds `components/<part>.html`, a template, and `components/<part>.css`, its style. Kettu fills the template with the part's data, keeps the style to that part, and still does everything a press does. A template to start from stands with each part below, with its style next to it in Kettu's source under `src/shared/theme-components/kettu/`. A part a theme leaves out is drawn by Kettu, and so is one whose template has a mistake; Kettu names the file and the line.
 
 ```html
 <div class="deck">
@@ -22,7 +22,7 @@ A format 2 theme can draw parts of the interface itself. For each part it holds 
 - **`{…}`** in text and attributes shows a value. Paths (`cache.left`, `limits[0].used`), numbers, `'text'`, `+ - * / %`, `== != < > <= >=`, `&& || !`, `a ? b : c`, and formats after `|`. A missing value shows nothing.
 - **`k-if="…"`** on any element shows it only while the expression holds.
 - **`k-each of="…" as="…"`** repeats what is in it.
-- **`k-action="…"`** makes an element do what the part offers under that name. On anything but a `<button>` Kettu adds the role and the keys.
+- **`k-action="…"`** makes an element do what the part offers under that name. On anything but a `<button>` Kettu adds the role and the keys. A menu's own element also has `data-popup-open` while it is open.
 - **`k-fold="1"`** hides an element while there is no room for all of it, `1` first.
 - **Elements** are the usual ones of text and layout, `button`, `img` with a `src` in the package's `assets/`, and SVG shapes. There is no script, no link, no form field and no address outside the package. `style` takes no `url()`.
 - **Styles** match only inside the part, and `:scope` is the element around it, which has `data-mode="light"` or `"dark"`. Animations keep to the part too. Use Kettu's tokens, such as `var(--ink)`, so one template suits light and dark, and `var(--ui-scale)` to follow the user's interface size.
@@ -69,7 +69,7 @@ A format 2 theme can draw parts of the interface itself. For each part it holds 
 
 `level` is `ok`, `mid`, `high` or `full`. Colors are `--k-ok`, `--k-mid`, `--k-high`, `--k-full` and `--k-track`, which a theme sets on any element around them.
 
-## Parts
+## Composer
 
 ### `composer.foot`
 
@@ -147,3 +147,36 @@ The row under the composer: place, branch, speed, cache, limits and context.
 | --- | --- |
 | `at` | `composer`, `window.bottom` |
 | `show` | `false` leaves it out |
+
+To start from:
+
+```html
+<div class="row">
+  <k-part name="place" />
+  <k-part name="branch" />
+  <span class="error" k-if="error" role="alert" title="{error}">{error}</span>
+  <k-space />
+  <button class="link" k-if="speed" k-action="speed" k-fold="2">
+    <k-icon name="DashboardSpeed02" size="13" />
+    <span>{speed.rate | round}<small> tok/s</small></span>
+  </button>
+  <button class="link" k-if="cache" k-action="cache" data-state="{cache.state}">
+    <k-icon name="Timer02" size="13" />
+    <span k-if="cache.state != 'expired'">{cache.left | clock}</span>
+  </button>
+  <button class="link" k-if="context || tightest" k-action="usage">
+    <span class="hit" k-if="hit" k-fold="1"
+      ><k-icon name="Database01" size="12" />{hit | percent}</span
+    >
+    <span class="limit" k-if="tightest" data-level="{tightest.level}" k-fold="3">
+      {tightest.label}
+      <k-bar value="{tightest.used / 100}" width="28" level="{tightest.level}" />
+      {tightest.used | percent}
+    </span>
+    <span class="context" k-if="context" data-level="{context.level}">
+      <k-ring value="{context.percent / 100}" size="14" level="{context.level}" />
+      {context.percent | percent}
+    </span>
+  </button>
+</div>
+```
