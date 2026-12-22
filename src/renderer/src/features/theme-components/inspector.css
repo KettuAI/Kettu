@@ -1,0 +1,120 @@
+/* Looking over the parts of the interface: frames on the page, and what is said of the one picked. */
+
+.kc-inspect {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483000;
+  pointer-events: none;
+  color: var(--text-primary);
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
+}
+.kc-inspect code {
+  font-family: var(--font-mono);
+  font-size: calc(11px * var(--ui-scale));
+}
+.kc-inspect__frame {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: 4px;
+  outline: 1.5px solid var(--control-on);
+  background: color-mix(in srgb, var(--control-on) 10%, transparent);
+}
+.kc-inspect__frame[data-picked] {
+  outline-width: 2px;
+  background: none;
+}
+.kc-inspect__name {
+  position: absolute;
+  bottom: calc(100% + 3px);
+  left: -1px;
+  display: flex;
+  gap: 6px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--popover);
+  box-shadow: var(--shadow-menu);
+  white-space: nowrap;
+}
+.kc-inspect__frame[data-below] .kc-inspect__name {
+  top: calc(100% + 3px);
+  bottom: auto;
+}
+.kc-inspect__name code,
+.kc-inspect i {
+  color: var(--text-tertiary);
+  font-style: normal;
+}
+.kc-inspect__panel {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: calc(360px * var(--ui-scale));
+  max-width: calc(100vw - 32px);
+  max-height: min(70vh, calc(560px * var(--ui-scale)));
+  padding: 14px;
+  border-radius: var(--radius-card);
+  background: var(--popover);
+  box-shadow: var(--shadow-menu);
+  pointer-events: auto;
+}
+.kc-inspect__panel[data-left] {
+  right: auto;
+  left: 16px;
+}
+.kc-inspect__panel header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.kc-inspect__panel h3 {
+  font-size: calc(14px * var(--ui-scale));
+  font-weight: 600;
+}
+.kc-inspect__panel h4 {
+  margin: 12px 0 4px;
+  color: var(--text-tertiary);
+  font-weight: 500;
+}
+.kc-inspect__by {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  color: var(--text-secondary);
+}
+.kc-inspect__around {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  color: var(--text-tertiary);
+}
+.kc-inspect__around button {
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.kc-inspect__acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.kc-inspect__scroll {
+  min-height: 0;
+  overflow-y: auto;
+}
+.kc-inspect__panel dl > div {
+  padding: 5px 0;
+  border-top: 0.5px solid var(--border-subtle);
+}
+.kc-inspect__panel dd {
+  color: var(--text-secondary);
+}
+.kc-inspect__hint {
+  color: var(--text-tertiary);
+}

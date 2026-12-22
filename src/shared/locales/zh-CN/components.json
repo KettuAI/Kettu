@@ -67,5 +67,23 @@
       "css": "样式无法识别"
     },
     "count_other": "{{count}} 个组件"
+  },
+  "inspect": {
+    "start": "检查组件",
+    "about": "看看每一块叫什么，主题能怎么画它。",
+    "title": "检查组件",
+    "hint": "点一下某一块查看它。按住 {{key}} 可以照常操作应用，按 Esc 退出。",
+    "leave": "退出检查",
+    "drawnBy": "由 {{name}} 绘制",
+    "inside": "位于",
+    "fields": "数据字段",
+    "actions": "动作",
+    "parts": "由 Kettu 绘制的部分",
+    "copyTemplate": "复制模板",
+    "copyStyle": "复制样式",
+    "copyAll": "复制给智能体",
+    "copyName": "复制",
+    "copied": "已复制",
+    "onlyStyle": "这一块还没有单独的组件，主题的 theme.css 可以这样选中它："
   }
 }

@@ -14,7 +14,7 @@ import { PartBoundary } from '@renderer/components/part-boundary'
 import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
 import { SettingSelect } from '@renderer/features/settings/controls'
-import { componentSources } from '@renderer/features/theme-components/sync'
+import { componentSources, setInspecting } from '@renderer/features/theme-components/sync'
 import { errorMessage } from '@renderer/lib/host'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThemesStore } from '@renderer/stores/themes'
@@ -195,22 +195,26 @@ export function ThemeComponentsMix({ installed }: { installed: readonly Installe
   const state = useThemesStore((s) => s.state)
   const shownId = useThemesStore((s) => s.shownId)
   const drawn = [...new Set(installed.flatMap(workingComponents))]
-  if (drawn.length === 0) return null
   const sources = componentSources(state, shownId, picks)
   return (
     <section className="mx-group mx-mix">
       <div className="mx-mix__head kc-choose__head">
         <div>
           <h3>{t('choose.mixTitle')}</h3>
-          <p>{t('choose.mixDescription')}</p>
+          <p>{drawn.length > 0 ? t('choose.mixDescription') : t('inspect.about')}</p>
         </div>
-        {Object.keys(picks).length > 0 && (
-          <Button size="sm" variant="ghost" onClick={() => setPicks({})}>
-            {t('choose.followAll')}
+        <div className="kc-choose__acts">
+          {Object.keys(picks).length > 0 && (
+            <Button size="sm" variant="ghost" onClick={() => setPicks({})}>
+              {t('choose.followAll')}
+            </Button>
+          )}
+          <Button size="sm" variant="secondary" onClick={() => setInspecting(true)}>
+            {t('inspect.start')}
           </Button>
-        )}
+        </div>
       </div>
-      <div ref={glideListRows} className="mx-list">
+      <div ref={glideListRows} className="mx-list" hidden={drawn.length === 0}>
         {drawn.map((id) => (
           <Row
             key={id}

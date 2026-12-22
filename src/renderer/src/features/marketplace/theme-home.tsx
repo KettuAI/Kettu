@@ -8,6 +8,7 @@ import {
   ArrowReloadHorizontalIcon,
   ArrowRight01Icon,
   Copy01Icon,
+  CursorCircleSelection01Icon,
   Delete02Icon,
   FileExportIcon,
   FolderOpenIcon,
@@ -120,6 +121,7 @@ import { openPluginPage } from './plugin-landing'
 import { openPublishSource, type PublishSource } from './publish-flow'
 import { askAgent } from './published-model'
 import { SaveThemeDialog } from './save-theme-dialog'
+import { setInspecting } from '@renderer/features/theme-components/sync'
 import { ThemeComponentsSection } from './theme-components'
 import { uninstallMarketplaceTheme } from './theme-hooks'
 import { ThemeTweakPreview } from './theme-tweak-preview'
@@ -247,7 +249,7 @@ function ThemeHomeInner({
   appDark: boolean
   back: () => void
 }) {
-  const { t, i18n } = useTranslation(['marketplace', 'settings', 'common', 'files'])
+  const { t, i18n } = useTranslation(['marketplace', 'settings', 'common', 'files', 'components'])
   const locale = i18n.language
   const scope = useHostScope()
   const cloudOff = useCloudOffHere()
@@ -969,6 +971,11 @@ function ThemeHomeInner({
       onSelect: openPlugin,
     })
   }
+  overflowItems.push({
+    label: t('components:inspect.start'),
+    icon: CursorCircleSelection01Icon,
+    onSelect: () => setInspecting(true),
+  })
   overflowItems.push({
     label: t('marketplace:themes.home.export.savePackage'),
     icon: FileExportIcon,

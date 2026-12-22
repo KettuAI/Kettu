@@ -4,6 +4,7 @@ import type { ComponentId } from '@shared/theme-components/catalog'
 import { BUILTIN_THEME_ID, type ThemesState } from '@shared/themes'
 import { applyComponentStyle } from '@renderer/lib/theme-style'
 import { useThemeComponentsStore } from './active'
+import { useInspectingStore } from './inspecting'
 
 /** The theme each part comes from: the user's pick, then the chosen theme, then Kettu. */
 export function componentSources(
@@ -24,13 +25,27 @@ export function componentSources(
   return sources
 }
 
+let latest: Parameters<typeof syncThemeComponents> | null = null
+
+/**
+ * Starts or stops looking over the parts. Meanwhile Kettu's own are drawn from their templates to
+ * start from, so each one can be told apart and looks as it would in a theme.
+ */
+export function setInspecting(on: boolean): void {
+  if (useInspectingStore.getState().on === on) return
+  useInspectingStore.setState({ on })
+  if (latest) void syncThemeComponents(...latest)
+}
+
 /** Reads and compiles what the theme draws itself; `current` says whether it is still wanted. */
 export async function syncThemeComponents(
   sources: ReadonlyMap<ComponentId, string>,
   revision: number,
   current: () => boolean,
 ): Promise<void> {
-  if (sources.size === 0) {
+  latest = [sources, revision, current]
+  const { on: inspecting } = useInspectingStore.getState()
+  if (sources.size === 0 && !inspecting) {
     if (Object.keys(useThemeComponentsStore.getState().active).length === 0) return
     useThemeComponentsStore.setState({ active: {} })
     applyComponentStyle('')
@@ -38,8 +53,8 @@ export async function syncThemeComponents(
   }
   try {
     const { compileComponents } = await import('./runtime')
-    const { active, css } = await compileComponents(sources, revision)
-    if (!current()) return
+    const { active, css } = await compileComponents(sources, revision, inspecting)
+    if (!current() || useInspectingStore.getState().on !== inspecting) return
     // The style first, so no part shows without it.
     applyComponentStyle(css)
     useThemeComponentsStore.setState({ active })
