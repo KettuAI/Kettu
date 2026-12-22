@@ -387,6 +387,56 @@ describe('settingsForReport', () => {
     expect(shown).toContain('/usr/local/bin/claude')
   })
 
+  it('leaves out the address, name, id and pin of every own relay', async () => {
+    const pin = 'q83vEjRWeJCrze8SNFZ4kKvN7xI0VniQq83vEjRWeJA'
+    const remote = {
+      ownRelays: [
+        {
+          id: 'relay-ann-lee-dev',
+          name: 'Ann home relay',
+          url: 'https://relay.ann-lee.dev',
+          pin,
+          enabled: true,
+        },
+        { id: 'default', name: null, url: 'https://203.0.113.7:7443', pin: null, enabled: false },
+      ],
+      ownRelay: { url: 'https://relay.ann-lee.dev', pin },
+      relayOrder: ['official', 'own:relay-ann-lee-dev', 'own:default', 'community'],
+      webhookRelayId: 'relay-ann-lee-dev',
+      relayPreference: 'own:https://relay.ann-lee.dev',
+    }
+    const base = await parts([])
+    base.settings = { ...settings, remote: { ...settings.remote, ...remote } }
+    const time = new Date(NOW - 60_000).toISOString()
+    const record = {
+      time,
+      source: 'action',
+      message: 'settings.update',
+      data: { patch: { remote } },
+    }
+    const log = path.join(base.logDir!, 'main.log')
+    await writeFile(log, JSON.stringify(record))
+    await utimes(log, new Date(NOW), new Date(NOW))
+
+    const files = await buildReportFiles(base)
+    const all = text(files)
+    for (const leaked of ['ann-lee', 'Ann home relay', '203.0.113.7', pin]) {
+      expect(all).not.toContain(leaked)
+    }
+    const shown = {
+      ownRelays: { count: 2 },
+      ownRelay: { url: '<set>', pin: '<set>' },
+      relayOrder: ['official', 'own:<set>', 'own:<set>', 'community'],
+      webhookRelayId: '<set>',
+      relayPreference: 'own:<set>',
+    }
+    expect(JSON.parse(files.get('settings.json') as string).remote).toMatchObject(shown)
+    expect(JSON.parse(files.get('logs/main.log') as string).data.patch.remote).toEqual(shown)
+    expect(settingsForReport({ remote: { relayPreference: 'official:hk-1' } })).toEqual({
+      remote: { relayPreference: 'official:hk-1' },
+    })
+  })
+
   it('redacts renamed default agent names in agentForReport while keeping unchanged harness names', () => {
     const baseAgent = host.agents[0]!
     const renamed = agentForReport({
