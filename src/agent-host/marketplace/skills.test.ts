@@ -22,7 +22,8 @@ import {
 import { githubSkillUpdateUrl, type MarketSkill } from '@shared/marketplace'
 import type { GuideFlags } from '../guide/guide'
 import { tarball } from '../testing/tarball'
-import { inspectLocalPath } from './inspect'
+import { blobSha } from './github-tree'
+import { inspectGithubToAdd, inspectLocalPath } from './inspect'
 import {
   SKILL_REPOSITORIES,
   licenseOfText,
@@ -59,6 +60,7 @@ function makeService(
   kept: MarketSkill[] = [],
   fetcher?: typeof fetch,
   repositories?: readonly SkillRepositorySpec[],
+  now?: () => number,
 ): MarketSkillsService {
   const log = () => {}
   return new MarketSkillsService({
@@ -74,6 +76,7 @@ function makeService(
     kettu: () => Promise.reject(new Error('not used')),
     ...(fetcher ? { fetch: fetcher } : {}),
     ...(repositories ? { repositories } : {}),
+    ...(now ? { now } : {}),
   })
 }
 
@@ -1148,6 +1151,172 @@ describe('the skill catalog', () => {
     expect(read.repositories?.filter((r) => r.error !== null).map((r) => r.id)).toEqual([
       'example/kit-3',
     ])
+  })
+
+  describe('read by folder', () => {
+    type Files = Record<string, string>
+    const LINK = 'link:'
+
+    /** GitHub with one repository, example/kit: its files at each commit, and the branch's commit. */
+    function github(commits: Record<string, Files>) {
+      const state = {
+        head: Object.keys(commits)[0]!,
+        limited: false,
+        /** What was asked for since it was last emptied. */
+        asked: [] as string[],
+        onFile: () => {},
+      }
+      const limit = () =>
+        new Response('', {
+          status: 403,
+          headers: {
+            'x-ratelimit-remaining': '0',
+            'x-ratelimit-reset': String(Math.ceil(Date.now() / 1000) + 1800),
+          },
+        })
+      const fetcher: typeof fetch = async (input) => {
+        const url = new URL(String(input))
+        state.asked.push(`${url.host}${url.pathname}`)
+        if (url.host === 'codeload.github.com') {
+          // One more than 64 MB, in pieces that share their memory.
+          const piece = new Uint8Array(1024 * 1024)
+          let left = 65
+          return new Response(
+            new ReadableStream({
+              pull: (out) => (left-- > 0 ? out.enqueue(piece) : out.close()),
+            }),
+          )
+        }
+        if (url.host === 'api.github.com') {
+          if (state.limited) return limit()
+          if (url.pathname.includes('/commits/')) return new Response(state.head)
+          const tree = Object.entries(commits[url.pathname.split('/').at(-1)!]!).map(
+            ([name, text]) => ({
+              path: name,
+              type: 'blob',
+              mode: text === LINK ? '120000' : name.endsWith('.sh') ? '100755' : '100644',
+              sha: blobSha(Buffer.from(text)),
+              size: Buffer.byteLength(text),
+            }),
+          )
+          return Response.json({ tree, truncated: false })
+        }
+        const [, , , commit, ...rest] = url.pathname.split('/')
+        const name = rest.map(decodeURIComponent).join('/')
+        state.onFile()
+        const text = commits[commit!]?.[name]
+        return text === undefined ? new Response('', { status: 404 }) : new Response(text)
+      }
+      return { state, fetcher }
+    }
+
+    const kitFiles = (version: string): Files => ({
+      LICENSE: 'MIT License',
+      'src/big.ts': 'the project',
+      'skills/alpha/SKILL.md': SKILL_MD('alpha', `Alpha ${version}.`),
+      'skills/alpha/scripts/run it.sh': `echo ${version}`,
+      'skills/alpha/notes.md': `notes ${version}`,
+      'skills/beta/SKILL.md': SKILL_MD('beta', `Beta ${version}.`),
+      'skills/linked/SKILL.md': SKILL_MD('linked'),
+      'skills/linked/secrets': LINK,
+      'skills/unsafe/SKILL.md': SKILL_MD('unsafe'),
+      'skills/unsafe/a\\..\\b': 'out',
+    })
+    const byFolder: SkillRepositorySpec = { ...spec('kit'), byFolder: true }
+    const raw = (commit: string, file: string) =>
+      `raw.githubusercontent.com/example/kit/${commit}/${file}`
+
+    it('lists from each SKILL.md, and reads the other files at the same commit once opened', async () => {
+      const { state, fetcher } = github({
+        [COMMIT_A]: kitFiles('one'),
+        [COMMIT_B]: kitFiles('two'),
+      })
+      // The branch moves while the first files are on their way.
+      state.onFile = () => (state.head = COMMIT_B)
+      const service = makeService([], fetcher, [byFolder])
+      const read = await service.skills()
+      expect(read.error).toBeNull()
+      expect(read.catalog.map((s) => [s.name, s.description, s.license, s.version])).toEqual([
+        ['alpha', 'Alpha one.', 'MIT', COMMIT_A],
+        ['beta', 'Beta one.', 'MIT', COMMIT_A],
+      ])
+      expect(state.asked.sort()).toEqual([
+        'api.github.com/repos/example/kit/commits/main',
+        `api.github.com/repos/example/kit/git/trees/${COMMIT_A}`,
+        raw(COMMIT_A, 'LICENSE'),
+        raw(COMMIT_A, 'skills/alpha/SKILL.md'),
+        raw(COMMIT_A, 'skills/beta/SKILL.md'),
+      ])
+
+      state.asked = []
+      const opened = await service.skillFiles({ id: 'example/kit:alpha' })
+      expect(opened.files.map((file) => file.path)).toEqual([
+        'notes.md',
+        'scripts/run it.sh',
+        'SKILL.md',
+      ])
+      expect(state.asked.sort()).toEqual([
+        raw(COMMIT_A, 'skills/alpha/notes.md'),
+        raw(COMMIT_A, 'skills/alpha/scripts/run%20it.sh'),
+      ])
+
+      state.asked = []
+      const added = await service.add({ kind: 'catalog', id: 'example/kit:alpha' })
+      expect(added.version).toBe(COMMIT_A)
+      expect(state.asked).toEqual([])
+      const kept = path.join(userDataPath, 'marketplace', 'skills')
+      const files = await readdir(kept, { recursive: true })
+      const script = files.find((file) => file.endsWith('run it.sh'))!
+      expect(await readFile(path.join(kept, script), 'utf8')).toBe('echo one')
+    })
+
+    it('keeps the last copy over the limit, never takes the archive, and reads again after it', async () => {
+      const { state, fetcher } = github({
+        [COMMIT_A]: kitFiles('one'),
+        [COMMIT_B]: kitFiles('two'),
+      })
+      let now = Date.now()
+      const service = makeService([], fetcher, [byFolder], () => now)
+      await service.skills()
+      state.head = COMMIT_B
+      state.limited = true
+      const refused = await service.skills(true)
+      expect(refused.catalog.map((skill) => skill.description)).toEqual(['Alpha one.', 'Beta one.'])
+      const [repository] = refused.repositories!
+      expect(repository).toMatchObject({ read: true, error: expect.stringContaining('limit') })
+      expect(repository!.retryAt).toBeGreaterThan(now)
+
+      state.asked = []
+      await service.skills()
+      expect(state.asked).toEqual([])
+      state.limited = false
+      now = repository!.retryAt!
+      const again = await service.skills()
+      expect(again.error).toBeNull()
+      expect(again.catalog.map((skill) => skill.description)).toEqual(['Alpha two.', 'Beta two.'])
+      expect(state.asked.some((url) => url.startsWith('codeload'))).toBe(false)
+    })
+
+    it('adds from a repository whose archive is over 64 MB', async () => {
+      const { state, fetcher } = github({ [COMMIT_A]: kitFiles('one') })
+      const service = makeService([], fetcher, [])
+      const found = await inspectGithubToAdd('example/kit', '1.0.0', fetcher)
+      expect(found.commit).toBe(COMMIT_A)
+      expect(found.items.map((item) => [item.name, item.valid, item.summary?.fileCount])).toEqual([
+        ['alpha', true, 3],
+        ['beta', true, 1],
+        ['linked', false, 1],
+        ['unsafe', false, 1],
+      ])
+      const url = 'https://github.com/example/kit/tree/main/skills'
+      const added = await service.add({ kind: 'github', url: `${url}/alpha` })
+      expect(added).toMatchObject({ name: 'alpha', version: COMMIT_A, source: 'github' })
+      for (const name of ['linked', 'unsafe']) {
+        await expect(service.add({ kind: 'github', url: `${url}/${name}` })).rejects.toThrow()
+      }
+      state.limited = true
+      await expect(service.add({ kind: 'github', url: `${url}/beta` })).rejects.toThrow('limit')
+    })
   })
 
   it('lists each repository once, with folders inside it', () => {

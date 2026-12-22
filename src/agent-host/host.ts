@@ -354,7 +354,12 @@ import { PluginThemeIndex } from './plugins/theme-index'
 import { pluginsFile as kettuPluginsFile } from './plugins/store'
 import { PublishDrafts } from './marketplace/publish-drafts'
 import { PluginConverter } from './marketplace/plugin-conversions'
-import { extractGithubThemeFiles, inspectGithubRepo, inspectLocalPath } from './marketplace/inspect'
+import {
+  extractGithubThemeFiles,
+  inspectGithubRepo,
+  inspectGithubToAdd,
+  inspectLocalPath,
+} from './marketplace/inspect'
 import { PublishStaging } from './marketplace/publish-staging'
 import { MarketCallError, MarketTools } from './marketplace/publish-tools'
 import { ROUTINE_WAIT_MS, RoutineTools } from './routines/tools'
@@ -10994,10 +10999,7 @@ export class AgentHost {
         }
         return this.marketTools.checkFolder(folder, draftId ?? null)
       },
-      'market.inspectGithub': async ({ url }) => {
-        const { result } = await inspectGithubRepo(url, this.options.appVersion)
-        return result
-      },
+      'market.inspectGithub': ({ url }) => inspectGithubToAdd(url, this.options.appVersion),
       'market.inspectLocal': ({ path: targetPath }) =>
         inspectLocalPath(targetPath, this.options.appVersion),
       'market.installGithubTheme': async ({ url, use }) => {

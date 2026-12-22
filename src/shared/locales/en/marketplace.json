@@ -461,6 +461,8 @@
     "communityMore": "Couldn’t read more of the Kettu Marketplace: {{error}}",
     "skillRepository": "Couldn’t read {{repository}}: {{error}}",
     "skillRepositoryStale": "Couldn’t read {{repository}} again, so these may be out of date: {{error}}",
+    "skillRepositories_one": "Couldn’t read {{count}} skill repository, so some skills may be missing or out of date: {{error}}",
+    "skillRepositories_other": "Couldn’t read {{count}} skill repositories, so some skills may be missing or out of date: {{error}}",
     "harnessPlugins": "Claude Code and Codex plugins are now managed by Claude Code and Codex. The ones you installed keep working there. Kettu plugins work on every agent.",
     "harnessPluginsDismiss": "Got it",
     "plugins": "Couldn’t read the plugins: {{error}}"
