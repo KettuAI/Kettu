@@ -24,6 +24,7 @@ import {
   type SyncStorageBackend,
 } from '@shared/config-sync'
 import type {
+  HostSyncDeletedMemory,
   HostSyncMemoryEntry,
   HostSyncProjectMetaItem,
   SyncUnavailableScope,
