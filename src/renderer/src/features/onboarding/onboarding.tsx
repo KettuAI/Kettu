@@ -46,7 +46,7 @@ import { useGuideStatuses } from '@renderer/features/session/new-session/guide-s
 import { agentLine } from '@renderer/features/session/new-session/picker'
 import { agentNeed } from '@renderer/features/session/new-session/start-options'
 import { SelfHostedMark } from '@renderer/features/settings/cloud-section'
-import { Language } from '@renderer/features/settings/sections'
+import { Language } from '@renderer/features/settings/general-controls'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import { errorMessage } from '@renderer/lib/host'
 import { hasCaptionButtons } from '@renderer/lib/platform'
