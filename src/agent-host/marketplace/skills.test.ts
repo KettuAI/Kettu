@@ -22,10 +22,24 @@ import { githubSkillUpdateUrl, type MarketSkill } from '@shared/marketplace'
 import type { GuideFlags } from '../guide/guide'
 import { tarball } from '../testing/tarball'
 import { inspectLocalPath } from './inspect'
+import {
+  SKILL_REPOSITORIES,
+  licenseOfText,
+  repositoryId,
+  type SkillRepositorySpec,
+} from './skill-catalog'
 import { MarketSkillsService, isIgnoredSkillEntry, skillsCatalogFile } from './skills'
 
 const SKILL_MD = (name = 'demo-skill', description = 'Demo skill for local import tests.') =>
   `---\nname: ${name}\ndescription: ${description}\n---\n\n# ${name}\n`
+
+const COMMIT_A = 'a'.repeat(40)
+const COMMIT_B = 'b'.repeat(40)
+const COMMIT_HEAD = 'c'.repeat(40)
+
+function gzTar(entries: { name: string; data: string }[], commit: string): Uint8Array {
+  return gzipSync(tarball(entries, commit))
+}
 
 let root: string
 let userDataPath: string
@@ -40,7 +54,11 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true })
 })
 
-function makeService(kept: MarketSkill[] = [], fetcher?: typeof fetch): MarketSkillsService {
+function makeService(
+  kept: MarketSkill[] = [],
+  fetcher?: typeof fetch,
+  repositories?: readonly SkillRepositorySpec[],
+): MarketSkillsService {
   const log = () => {}
   return new MarketSkillsService({
     userDataPath,
@@ -54,6 +72,7 @@ function makeService(kept: MarketSkill[] = [], fetcher?: typeof fetch): MarketSk
     codexSkills: () => Promise.resolve(null),
     kettu: () => Promise.reject(new Error('not used')),
     ...(fetcher ? { fetch: fetcher } : {}),
+    ...(repositories ? { repositories } : {}),
   })
 }
 
@@ -441,14 +460,6 @@ describe('MarketSkillsService renamed local skill reload (#6001)', () => {
 })
 
 describe('MarketSkillsService GitHub ref, subfolder, and HEAD updates (#6000, #6004)', () => {
-  const COMMIT_A = 'a'.repeat(40)
-  const COMMIT_B = 'b'.repeat(40)
-  const COMMIT_HEAD = 'c'.repeat(40)
-
-  function gzTar(entries: { name: string; data: string }[], commit: string): Uint8Array {
-    return gzipSync(tarball(entries, commit))
-  }
-
   it('persists ref and subfolder on GitHub installs so multi-skill and non-default branch updates stay pinned', async () => {
     const fetches: string[] = []
     let releaseCommit = COMMIT_A
@@ -950,5 +961,92 @@ describe('batch local skill discovery, preview, and install (#7434)', () => {
     expect(alphaReplacedMd).toContain('Alpha from group 1.')
     expect(alphaRenamedMd).toContain('name: alpha-2')
     expect(alphaRenamedMd).toContain('Alpha from group 2.')
+  })
+})
+
+describe('the skill catalog', () => {
+  const spec = (repo: string): SkillRepositorySpec => ({
+    owner: 'example',
+    repo,
+    branch: 'main',
+    publisher: 'Example',
+    trust: 'official',
+    category: 'development',
+    read: ['skills'],
+  })
+  const kit = (name: string, commit: string) =>
+    gzTar([{ name: `kit-main/skills/${name}/SKILL.md`, data: SKILL_MD(name) }], commit)
+
+  it('sends the ETag of the copy it has, and keeps both when a read fails', async () => {
+    const sent: (string | null)[] = []
+    const answers = [
+      () => new Response(kit('alpha', COMMIT_A), { headers: { etag: '"a"' } }),
+      () => new Response(null, { status: 304 }),
+      // A new ETag whose content cannot be read must not stand for the copy before.
+      () => new Response(Buffer.from('not a tarball'), { headers: { etag: '"b"' } }),
+      () => new Response('', { status: 500 }),
+      () => new Response(kit('beta', COMMIT_B), { headers: { etag: '"c"' } }),
+      () => new Response(null, { status: 304 }),
+    ]
+    const fetcher: typeof fetch = async (input, init) => {
+      expect(String(input)).toBe('https://codeload.github.com/example/kit/tar.gz/main')
+      sent.push(new Headers(init?.headers).get('if-none-match'))
+      return answers.shift()!()
+    }
+    const service = makeService([], fetcher, [spec('kit')])
+    const names = async (refresh: boolean) => {
+      const read = await service.skills(refresh)
+      return { names: read.catalog.map((skill) => skill.name), failed: read.error !== null }
+    }
+    expect(await names(false)).toEqual({ names: ['alpha'], failed: false })
+    expect(await names(true)).toEqual({ names: ['alpha'], failed: false })
+    expect(await names(true)).toEqual({ names: ['alpha'], failed: true })
+    expect(await names(true)).toEqual({ names: ['alpha'], failed: true })
+    expect(await names(true)).toEqual({ names: ['beta'], failed: false })
+    expect(await names(true)).toEqual({ names: ['beta'], failed: false })
+    expect(sent).toEqual([null, '"a"', '"a"', '"a"', '"a"', '"c"'])
+  })
+
+  it('reads at most four repositories at once, and one that fails stops no other', async () => {
+    let running = 0
+    let most = 0
+    const specs = Array.from({ length: 10 }, (_, i) => spec(`kit-${i}`))
+    const fetcher: typeof fetch = async (input) => {
+      most = Math.max(most, ++running)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      running--
+      const repo = String(input).split('/')[4]!
+      if (repo === 'kit-3') throw new Error('offline')
+      return new Response(kit(repo, COMMIT_A))
+    }
+    const read = await makeService([], fetcher, specs).skills()
+    expect(most).toBe(4)
+    expect(read.catalog.map((skill) => skill.name)).toEqual(
+      specs.map((item) => item.repo).filter((repo) => repo !== 'kit-3'),
+    )
+    expect(read.repositories?.filter((r) => r.error !== null).map((r) => r.id)).toEqual([
+      'example/kit-3',
+    ])
+  })
+
+  it('lists each repository once, with folders inside it', () => {
+    const ids = SKILL_REPOSITORIES.map((item) => repositoryId(item).toLowerCase())
+    expect(new Set(ids).size).toBe(ids.length)
+    for (const item of SKILL_REPOSITORIES) {
+      expect(repositoryId(item)).toMatch(/^[\w.-]+\/[\w.-]+$/)
+      expect(item.read.length).toBeGreaterThan(0)
+      for (const folder of item.read) expect(folder).not.toMatch(/^\/|\/$|\.\.|\\/)
+    }
+  })
+
+  it('tells a GPL grant to later versions from the bare license', () => {
+    expect(
+      licenseOfText(
+        'This program is free software; you can redistribute it and/or modify it under the terms ' +
+          'of the GNU General Public License as published by the Free Software Foundation; either ' +
+          'version 2 of the License, or (at your option) any later version.',
+      ),
+    ).toBe('GPL-2.0-or-later')
+    expect(licenseOfText('GNU GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007')).toBe('GPL-3.0')
   })
 })

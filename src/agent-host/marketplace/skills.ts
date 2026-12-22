@@ -65,6 +65,7 @@ import {
 } from '../guide/guide'
 import { kettuSkillDirs, kettuSkillRoot, writeKettuSkills } from '../guide/skill-files'
 import { t } from '../i18n'
+import { limiter } from '../map-limit'
 import { JsonFile, type LogFn } from '../storage'
 import { kettuId, listingIdOf } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
@@ -90,6 +91,7 @@ import {
   DEFAULT_GITHUB_REF,
   branchHead,
   downloadTarball,
+  fetchTarball,
   folderFiles,
   githubOriginUrl,
   githubSource,
@@ -110,6 +112,8 @@ const TAR_LIMITS: TarLimits = {
   unpackedBytes: 256 * 1024 * 1024,
   timeoutMs: 120_000,
 }
+/** Repositories of the catalog read at once; the others wait their turn. */
+const READS_AT_ONCE = 4
 const SKILL_LIMITS: FolderLimits = { files: 1_000, bytes: 50 * 1024 * 1024 }
 /** Reinstallable dependency, VCS, and cache directories skipped when scanning or copying skills. */
 export const SKILL_IGNORED_DIRS: ReadonlySet<string> = new Set([
@@ -201,7 +205,11 @@ export interface RepositoryCopy {
   /** When the copy was last known to be its branch's: read, or the branch found where it was. */
   fetchedAt: number | null
   commit: string | null
-  /** GitHub's ETag for the branch's commit, sent back with the next check. */
+  /**
+   * The ETag the copy's tarball came with, sent back with the next check. What a version of Kettu
+   * before kept here is the API's for the commit: it matches no tarball, so the first check reads
+   * the repository once more, over the copy that stays listed meanwhile.
+   */
   etag: string | null
   /** The folder under the repository's catalog folder that holds the copy. */
   dir: string | null
@@ -534,6 +542,7 @@ export class MarketSkillsService {
   private loading: Promise<SkillsCatalogFile> | null = null
   /** The reads under way, by repository. */
   private readonly reading = new Map<string, Promise<void>>()
+  private readonly turn = limiter(READS_AT_ONCE)
   /** Why each repository's last read failed, until one succeeds. */
   private readonly failures = new Map<string, string>()
   /** The kept skills' folders on disk, by folder name. */
@@ -810,8 +819,8 @@ export class MarketSkillsService {
   }
 
   /**
-   * The catalog and the agents' own skills; every repository is read at once, each again a day on
-   * or on `refresh`. `cached` reads none and takes the copies there are, however old, saying
+   * The catalog and the agents' own skills; the repositories are read a few at a time, each again a
+   * day on or on `refresh`. `cached` reads none and takes the copies there are, however old, saying
    * which are, and which repositories have none yet.
    */
   async skills(refresh = false, cached = false): Promise<MarketSkills> {
@@ -1128,14 +1137,30 @@ export class MarketSkillsService {
       const key = `${owner}/${repo}@${branch}`
       let task = repoHeads.get(key)
       if (!task) {
-        task = branchHead({ owner, repo, branch }, null, this.deps.fetch)
+        task = branchHead({ owner, repo, branch }, this.deps.fetch)
           .then((answer) =>
             answer.kind === 'commit'
               ? { commit: answer.commit }
-              : { commit: null, error: answer.kind === 'unknown' ? answer.reason : undefined },
+              : { commit: null, error: answer.reason },
           )
           .catch((error: unknown) => ({ commit: null, error: (error as Error).message }))
         repoHeads.set(key, task)
+      }
+      return task
+    }
+
+    // A repository of the catalog is checked by its tarball's ETag, which costs no API request.
+    const catalogHeads = new Map<string, Promise<{ commit: string | null; error?: string }>>()
+    const catalogHeadFor = (spec: SkillRepositorySpec) => {
+      const id = repositoryId(spec)
+      let task = catalogHeads.get(id)
+      if (!task) {
+        task = this.readRepository(spec, true, false).then(async () => {
+          const error = this.failures.get(id)
+          if (error !== undefined) return { commit: null, error }
+          return { commit: (await this.load()).repositories[id]?.commit ?? null }
+        })
+        catalogHeads.set(id, task)
       }
       return task
     }
@@ -1156,7 +1181,7 @@ export class MarketSkillsService {
             }
             return
           }
-          const head = await headFor(spec.owner, spec.repo, spec.branch)
+          const head = await catalogHeadFor(spec)
           updates[skill.id] = {
             id: skill.id,
             current: skill.version,
@@ -1928,7 +1953,7 @@ export class MarketSkillsService {
     if (cached || (there && !refresh && !old)) return { read: there, stale: there && old }
     let reading = this.reading.get(id)
     if (!reading) {
-      reading = this.readRepositoryNow(spec).finally(() => this.reading.delete(id))
+      reading = this.turn(() => this.readRepositoryNow(spec)).finally(() => this.reading.delete(id))
       this.reading.set(id, reading)
     }
     await reading
@@ -1941,57 +1966,53 @@ export class MarketSkillsService {
   }
 
   /**
-   * Checks the branch's commit and downloads the tarball only when it moved, or when GitHub would
-   * not say; the skills are unpacked beside the copy before, which goes once they are in place.
+   * Downloads the repository's tarball unless it is still the one the copy came from; the skills
+   * are unpacked beside the copy before, which goes once they are in place and listed. The new
+   * ETag is kept with them alone: a read that fails on the way leaves the copy and its ETag.
    */
   private async readRepositoryNow(spec: SkillRepositorySpec): Promise<void> {
     const id = repositoryId(spec)
     const copy = (await this.load()).repositories[id]
-    let head: { commit: string; etag: string | null } | null = null
     const partial = this.catalogDir(spec, `${PARTIAL.slice(1)}${randomUUID()}`)
     try {
-      if (copy?.commit && (await this.hasCopy(spec, copy))) {
-        const answer = await branchHead(spec, copy.etag, this.deps.fetch)
-        if (
-          answer.kind === 'unchanged' ||
-          (answer.kind === 'commit' && answer.commit === copy.commit)
-        ) {
-          const etag = answer.kind === 'commit' ? answer.etag : copy.etag
-          this.saveCopy(id, { ...copy, fetchedAt: this.now(), etag })
-          this.failures.delete(id)
-          return
-        }
-        if (answer.kind === 'commit') head = answer
-        else
-          this.deps.log(
-            'info',
-            `Downloading ${id}, since GitHub did not say its commit: ${answer.reason}`,
-          )
+      const url = tarballUrl({ owner: spec.owner, repo: spec.repo, ref: spec.branch, path: '' })
+      const etag = copy && (await this.hasCopy(spec, copy)) ? copy.etag : null
+      const answer = await this.within(async () => {
+        const fetched = await fetchTarball(url, TAR_LIMITS, etag, this.deps.fetch)
+        return fetched && { etag: fetched.etag, tarball: await readTarball(fetched.gz, TAR_LIMITS) }
+      })
+      if (!answer) {
+        this.saveCopy(id, { ...copy!, fetchedAt: this.now() })
+        this.failures.delete(id)
+        return
       }
-      const tarball = await this.download(
-        tarballUrl({ owner: spec.owner, repo: spec.repo, ref: spec.branch, path: '' }),
-      )
-      const dir = tarball.commit ?? `at-${this.now()}`
+      const { tarball } = answer
       const { skills, left } = repositorySkills(tarball, spec, SKILL_LIMITS)
       for (const skill of left) {
         this.deps.log('warn', `The skills catalog left out ${id}/${skill.path}: ${skill.reason}`)
       }
       for (const skill of skills)
         await writeFiles(path.join(partial, skill.entry.name), skill.files)
-      await rm(this.catalogDir(spec, dir), { recursive: true, force: true })
       await mkdir(partial, { recursive: true })
+      const name = tarball.commit ?? `at-${this.now()}`
+      // The same commit read again goes beside the copy too, which is there until it is replaced.
+      const dir = copy?.dir === name ? `${name}-${this.now()}` : name
+      await rm(this.catalogDir(spec, dir), { recursive: true, force: true })
       await rename(partial, this.catalogDir(spec, dir))
       this.saveCopy(id, {
         fetchedAt: this.now(),
         commit: tarball.commit,
-        etag: head && head.commit === tarball.commit ? head.etag : null,
+        etag: answer.etag,
         dir,
         skills: skills.map((skill) => skill.entry),
       })
-      if (copy?.dir && copy.dir !== dir) {
-        await rm(this.catalogDir(spec, copy.dir), { recursive: true, force: true })
-      }
       this.failures.delete(id)
+      if (copy?.dir) {
+        await rm(this.catalogDir(spec, copy.dir), { recursive: true, force: true }).catch(
+          (error: unknown) =>
+            this.deps.log('warn', `Could not remove the copy before of ${id}: ${logText(error)}`),
+        )
+      }
     } catch (error) {
       await rm(partial, { recursive: true, force: true })
       this.failures.set(id, (error as Error).message)

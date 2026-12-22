@@ -15,6 +15,7 @@ import {
   ArrowRight01Icon,
   InformationCircleIcon,
   LaptopIcon,
+  Search01Icon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -81,6 +82,7 @@ import { getVerb } from '@shared/marketplace-get'
 import { useBusy, useConnectFlow, useInstalling, useKeptSkill, useMatchedServer } from './hooks'
 import { McpInstallDialog } from './install-dialogs'
 import { MarketPageHead } from './market-rail'
+import { useMarketRailContext } from './market-rail-context'
 import { SearchInstalledSection } from './search-installed'
 import type { InstalledSearchMatches } from './search-installed-hooks'
 import { PublisherField } from './market-card'
@@ -1661,6 +1663,77 @@ export function SortDropdown({
   )
 }
 
+const NO_COMMUNITY = {}
+
+/** Entries that are all here already, a page at a time: a list may hold several hundred. */
+export function PagedRows({
+  entries,
+  scopeKey,
+  tab,
+  presenceCounts,
+  query,
+}: {
+  entries: readonly DiscoverEntry[]
+  scopeKey: string
+  tab: MarketplaceTab
+  presenceCounts?: ReadonlyMap<string, { total: number; otherCount: number }>
+  query?: string
+}) {
+  const sectionRef = useRef<HTMLDivElement | null>(null)
+  const pager = useMarketPagination({
+    scopeKey,
+    entries,
+    totalCount: entries.length,
+    totalIsOpen: false,
+    hasMorePages: false,
+    loadingMore: false,
+    moreError: null,
+    pageSize: KIND_PAGE_SIZE,
+    localCount: entries.length,
+    loadedCommunityCount: 0,
+    communityScope: NO_COMMUNITY,
+    sectionRef,
+  })
+  return (
+    <div ref={sectionRef}>
+      <DiscoverRowColumns
+        entries={pager.shown}
+        tab={tab}
+        presenceCounts={presenceCounts}
+        query={query}
+      />
+      <MarketPagination
+        page={pager.page}
+        totalPages={pager.totalPages}
+        totalCount={pager.totalCount}
+        totalIsOpen={false}
+        hasMorePages={false}
+        rangeStart={pager.rangeStart}
+        rangeEnd={pager.rangeEnd}
+        loading={false}
+        error={null}
+        onPageChange={pager.goToPage}
+        onRetry={pager.retryLoad}
+      />
+    </div>
+  )
+}
+
+/** Ends the MCP servers page: the Registry has far more, reached by searching. */
+function RegistrySearchRow() {
+  const { t } = useTranslation('marketplace')
+  const { focusSearch } = useMarketRailContext()
+  return (
+    <div className="mx-tailnote">
+      <Icon icon={Search01Icon} size={16} />
+      <span className="mx-tailnote__text">{t('mcpPage.searchRegistry')}</span>
+      <Button size="sm" variant="secondary" onClick={focusSearch}>
+        {t('mcpPage.searchRegistryAction')}
+      </Button>
+    </div>
+  )
+}
+
 /** MCP servers kind page: Sort menu, use filter chips with counts, one 2-col list, pagination. */
 export function McpKindPage({ src }: { src: DiscoverSources }) {
   const { t, i18n } = useTranslation('marketplace')
@@ -1668,7 +1741,10 @@ export function McpKindPage({ src }: { src: DiscoverSources }) {
   const [category, setCategory] = useState<McpCategory | 'all'>('all')
   const [sort, setSort] = useState<CatalogSort>('popular')
 
-  const model = buildMcpPageModel(src, { category, sort }, i18n.language)
+  const model = useMemo(
+    () => buildMcpPageModel(src, { category, sort }, i18n.language),
+    [src, category, sort, i18n.language],
+  )
   const pager = useMarketPagination({
     scopeKey: `${category}|${sort}`,
     entries: model.entries,
@@ -1762,6 +1838,8 @@ export function McpKindPage({ src }: { src: DiscoverSources }) {
           )}
         </section>
       )}
+
+      {!model.pending && <RegistrySearchRow />}
     </>
   )
 }
@@ -1930,7 +2008,10 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
   const [sort, setSort] = useState<CatalogSort>('popular')
   const [pubOpen, setPubOpen] = useState(false)
 
-  const model = buildSkillsPageModel(src, { scenario, publisher, sort }, i18n.language)
+  const model = useMemo(
+    () => buildSkillsPageModel(src, { scenario, publisher, sort }, i18n.language),
+    [src, scenario, publisher, sort, i18n.language],
+  )
   const pager = useMarketPagination({
     scopeKey: `${scenario}|${publisher}|${sort}`,
     entries: model.entries,
@@ -2185,6 +2266,16 @@ export function DiscoverSearchView({
     return buckets.pending ? undefined : t('search.noneTitle')
   })()
 
+  // Says where it looked too, since the Registry takes no short query and may not answer.
+  const noneText = (() => {
+    if (effectiveKind === 'all' || effectiveKind === 'mcp') {
+      if (buckets.registry === 'searched') return t('search.searchedRegistry', { query })
+      if (buckets.registry === 'short') return t('search.searchedShort', { query })
+      if (buckets.registry === 'failed') return t('search.searchedFailed', { query })
+    }
+    return t('search.none', { query })
+  })()
+
   const hasAnyMatches =
     buckets.counts.all > 0 ||
     installedMatches.total > 0 ||
@@ -2235,7 +2326,7 @@ export function DiscoverSearchView({
                 ? effectiveKind === 'all'
                   ? t('search.noneLoadedYetAll', { query })
                   : t('search.noneLoadedYet', { kind: kindTitle(effectiveKind), query })
-                : t('search.none', { query })
+                : noneText
             }
           />
         </div>
@@ -2306,8 +2397,9 @@ export function DiscoverSearchView({
               {formatCount(activeEntries.length, buckets.hasMorePages && activeEntries.length > 0)}
             </span>
           </div>
-          <DiscoverRowColumns
+          <PagedRows
             entries={activeEntries}
+            scopeKey={`${effectiveKind}|${query}`}
             tab={effectiveKind}
             presenceCounts={presenceCounts}
             query={query}

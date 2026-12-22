@@ -44,7 +44,11 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import type { McpSpec, PluginHarness } from '@shared/marketplace'
-import { inferSkillScenario, type SkillScenario } from '@shared/marketplace-discover'
+import {
+  formatCatalogPublisher,
+  inferSkillScenario,
+  type SkillScenario,
+} from '@shared/marketplace-discover'
 import type { WireWorkflowEntry } from '@shared/workflow'
 import { kettuId, type CommunityItem } from '@shared/market-community'
 import klingUrl from '@lobehub/icons-static-svg/icons/kling-color.svg'
@@ -108,7 +112,7 @@ export const serverSubject = (server: {
   site: server.spec?.type === 'http' ? server.spec.url : null,
   ...(server.official !== undefined ? { official: server.official } : {}),
   ...(server.official !== false && server.publisher
-    ? { author: organizationAuthor(server.publisher) }
+    ? { author: organizationAuthor(formatCatalogPublisher(server.publisher)) }
     : {}),
 })
 

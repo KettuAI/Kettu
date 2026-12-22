@@ -90,6 +90,14 @@ describe('Marketplace curated catalog', () => {
     expect(design?.ids).toContain(KLING_CN_ID)
   })
 
+  it('lists each server once under the use it has, with only servers it knows', () => {
+    const uses = SECTIONS.filter((section) => section.id !== 'featured').flatMap((s) => s.ids)
+    expect(new Set(uses).size).toBe(uses.length)
+    expect([...uses].sort()).toEqual(Object.keys(LISTINGS).sort())
+    const featured = SECTIONS.find((section) => section.id === 'featured')!.ids
+    expect(featured.filter((id) => !uses.includes(id))).toEqual([])
+  })
+
   it('parses Kling AI Global and China registry entries as browser OAuth Streamable HTTP servers', () => {
     const sections = catalogSections({
       [KLING_GLOBAL_ID]: registryEntry(
