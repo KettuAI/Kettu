@@ -355,6 +355,10 @@
   padding: 5px;
   border-radius: calc(var(--radius) * 11 / 6);
 }
+.ui-as-anchor.k-select-anchor--full > [data-kc] .k-anchored {
+  width: var(--as-popover-anchor-w, auto);
+  padding: 5px;
+}
 .ui-as-anchor.k-select-anchor--full .ui-as-menu__item {
   padding: 7px 9px;
   border-radius: calc(var(--radius) * 7 / 6);

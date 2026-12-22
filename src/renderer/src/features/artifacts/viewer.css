@@ -597,7 +597,7 @@
 .k-share {
   flex: none;
 }
-.ui-as-popover.k-share__pop {
+.k-share__pop:is(.ui-as-popover, .k-anchored) {
   z-index: var(--layer-menu);
   display: grid;
   gap: calc(10px * var(--spacing-scale));
