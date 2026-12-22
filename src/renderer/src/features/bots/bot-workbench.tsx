@@ -134,6 +134,7 @@ import { useSessionFamily } from '@renderer/features/session/session-header-hook
 import { SessionView } from '@renderer/features/session/session-view'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
+import { RowEndContext } from '@renderer/features/shell/corner'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { isPhoneWindow } from '@renderer/features/shell/narrow'
 import { OverlayBoundaryContext } from '@renderer/features/shell/overlay-boundary'
@@ -373,7 +374,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     return () => observer.disconnect()
   }, [botId, hasBot, preferredWidth])
 
-  const { floating, dockedWidth, floatWidth } = sheetLayout
+  const { floating, drawerFloating, dockedWidth, floatWidth } = sheetLayout
   const columnOpen = floating ? overlayOpen : dockedOpen
   const showColumnArea = settingsPage === null && memoryDoc === null && !recordShown
   const browserOpen = useViewStore(
@@ -385,6 +386,10 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   )
   const rightDrawerOpen = browserOpen || swarmOpen
   const showProfileArea = showColumnArea && !rightDrawerOpen
+  // A docked column has the title row's right end; a floating one lies below the row.
+  const columnDocked = rightDrawerOpen
+    ? !drawerFloating
+    : showProfileArea && !floating && dockedOpen
   useToastArea(
     'content',
     chatColRef,
@@ -842,21 +847,23 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       <div ref={oneRef} className={cn('kbp-one', floating && 'kbp-one--float')}>
         <div ref={setChatColNode} className="kbp-chat">
           <OverlayBoundaryContext value={rightDrawerOpen ? chatColEl : null}>
-            <div className="kbp-chat__body">
-              <ErrorBoundary
-                label="bot-workbench"
-                resetKey={bodyResetKey}
-                fallback={({ error, reset }) => (
-                  <div className="ks-session relative flex h-full min-h-0 flex-col">
-                    {topBar}
-                    {banner}
-                    <ErrorBoundaryFallback error={error} onRetry={reset} />
-                  </div>
-                )}
-              >
-                {content}
-              </ErrorBoundary>
-            </div>
+            <RowEndContext value={!columnDocked}>
+              <div className="kbp-chat__body">
+                <ErrorBoundary
+                  label="bot-workbench"
+                  resetKey={bodyResetKey}
+                  fallback={({ error, reset }) => (
+                    <div className="ks-session relative flex h-full min-h-0 flex-col">
+                      {topBar}
+                      {banner}
+                      <ErrorBoundaryFallback error={error} onRetry={reset} />
+                    </div>
+                  )}
+                >
+                  {content}
+                </ErrorBoundary>
+              </div>
+            </RowEndContext>
           </OverlayBoundaryContext>
           {showBottomTerminal && projectPath && (
             <Suspense fallback={null}>
