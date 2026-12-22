@@ -26,7 +26,7 @@ function onlyTool(deliver: (map: (step: (ctx: MapperContext) => MappedOutput) =>
   let thread: ThreadState = threadFromSnapshot({
     session: {
       id: 's',
-      agentId: 'agent',
+      agentId: 'claude-code',
       projectPath: '/repo',
       acpSessionId: 'agent-1',
       status: 'running',
