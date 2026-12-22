@@ -378,6 +378,8 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
   let started: AgentHost | null = null
   const pluginSecrets: Record<string, Record<string, string>> = {}
   const initialSettings: HostSettings = options.settings ?? {
+    // A test that runs the clock ahead would come to a timed check, which asks the real registry.
+    checkAgentUpdates: false,
     locale: 'en',
     agents: Object.fromEntries(
       [

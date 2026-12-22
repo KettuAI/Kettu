@@ -1,6 +1,7 @@
 // Consolidated plugin sessions, templates, mentions, and network proxy integration tests.
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import dns from 'node:dns'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { pluginStarter } from '@shared/plugins'
 import { startTestHost, type TestHost, type TestPort } from '../../testing/harness'
 import { mkdir, realpath, writeFile } from 'node:fs/promises'
@@ -615,6 +616,18 @@ describe('plugin-network-proxy', () => {
     const servers: Server[] = []
     const sockets = new Set<Duplex>()
 
+    // A request that passes the proxies by looks the host up itself, and finds nothing.
+    beforeEach(() => {
+      const lookup = dns.lookup as (...args: unknown[]) => void
+      const missing = (hostname: string, ...rest: unknown[]): void => {
+        if (hostname !== TARGET_HOST) return lookup(hostname, ...rest)
+        const callback = rest.at(-1) as (error: Error) => void
+        const error = new Error(`getaddrinfo ENOTFOUND ${hostname}`)
+        process.nextTick(callback, Object.assign(error, { code: 'ENOTFOUND' }))
+      }
+      vi.spyOn(dns, 'lookup').mockImplementation(missing as unknown as typeof dns.lookup)
+    })
+
     afterEach(async () => {
       for (const socket of sockets) socket.destroy()
       sockets.clear()
@@ -624,6 +637,7 @@ describe('plugin-network-proxy', () => {
           .map((server) => new Promise<void>((resolve) => server.close(() => resolve()))),
       )
       for (const host of hosts.splice(0)) await host.stop()
+      vi.restoreAllMocks()
     })
 
     async function startRefusingProxy(): Promise<{ url: string; tunnels: string[] }> {

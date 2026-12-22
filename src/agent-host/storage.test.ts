@@ -3140,6 +3140,21 @@ describe('the host files', () => {
       const legacyLoaded = await agentProvidersFile(dir, log).load()
       expect(legacyLoaded.agents.gemini).toEqual({ bindings: [{ providerId: 'my-gemini' }] })
       expect(legacyLoaded.agents.gemini?.officialDisabled).toBeUndefined()
+      // Its absence tells an update that nothing was given to the agents by default yet.
+      expect(legacyLoaded.decided).toBeUndefined()
+
+      const given = agentProvidersFile(dir, log)
+      given.save({
+        ...legacyLoaded,
+        agents: { gemini: { bindings: [{ providerId: 'my-gemini', auto: true }] } },
+        decided: { gemini: ['my-gemini', 'glm'] },
+      })
+      await given.flush()
+      const reloadedGiven = await agentProvidersFile(dir, log).load()
+      expect(reloadedGiven.agents.gemini?.bindings).toEqual([
+        { providerId: 'my-gemini', auto: true },
+      ])
+      expect(reloadedGiven.decided).toEqual({ gemini: ['my-gemini', 'glm'] })
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

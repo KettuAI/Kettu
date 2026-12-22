@@ -544,8 +544,10 @@ import {
   type ProtocolBridgeAnswer,
 } from './bridge'
 import type { SessionProviderLaunchSpec } from './providers/adapters'
+import { ProviderAutoBind } from './providers/auto-bind'
 import { AgentProviderManager } from './providers/manager'
 import { migrateLegacyAgentApiKeys, type LegacyApiKeyAgent } from './providers/migration'
+import { ProviderModelWatch } from './providers/model-watch'
 import { createHostProviderLibraryPort } from './providers/port'
 import { stopLeftoverGateways } from './providers/hermes-gateway'
 import { privateRunsFolder, sweepPrivateRuns } from './providers/private-run'
@@ -1017,6 +1019,8 @@ export class AgentHost {
   private agentProvidersData: AgentProvidersFile = { version: 1, legacyMigrated: false, agents: {} }
   /** 协调智能体服务商绑定、加密终端直写、只读发现与 OpenCode 进程级配置注入。 */
   readonly agentProviders: AgentProviderManager
+  private readonly providerAutoBind: ProviderAutoBind
+  private readonly providerModelWatch: ProviderModelWatch
   readonly protocolBridge: ProtocolBridgeSupervisor
   private sshVault: SshVaultSnapshot = {
     enabled: false,
@@ -2024,7 +2028,10 @@ export class AgentHost {
       this.agents?.refreshProviderStates()
       this.externalQuotas?.reconcileSources()
       this.hub.broadcast({ type: 'providers.changed' })
+      void this.providerAutoBind?.reconcile()
     })
+    this.providerLibrary.onModelsChecked(() => this.hub.broadcast({ type: 'providers.changed' }))
+    this.providerModelWatch = new ProviderModelWatch(this.providerLibrary)
     this.star = new GitHubStar({
       file: gitHubStarFile(options.userDataPath, log),
       git: () => this.git,
@@ -3236,6 +3243,22 @@ export class AgentHost {
       onOpenCodeEnvChanged: (agentId) => this.agents.agentEnvChanged(agentId).catch(() => {}),
       onTerminalConfigChanged: (agentId, cleared) =>
         this.agents.terminalConfigChanged(agentId, cleared).catch(() => {}),
+    })
+    this.providerAutoBind = new ProviderAutoBind({
+      agentIds: () => this.agents.ids(),
+      harnessOf: (agentId) => (this.agents.has(agentId) ? harnessOf(agentId) : null),
+      keysLoaded: () => this.providerLibrary.keysLoaded,
+      providers: () => this.providerLibrary.list(),
+      boundTo: (agentId) =>
+        this.agentProviders.getConfig(agentId).bindings.map((binding) => binding.providerId),
+      bind: (agentId, providerIds) => this.agentProviders.bindByDefault(agentId, providerIds),
+      decided: () => this.agentProvidersData.decided ?? null,
+      saveDecided: (decided) => {
+        this.agentProvidersData = { ...this.agentProvidersData, decided }
+        this.agentProvidersStore.save(this.agentProvidersData)
+      },
+      turnedOn: (providerIds) => this.providerLibrary.markTurnedOn(providerIds),
+      log: (message) => this.diagnostics.log('warn', message),
     })
     const claudeTranscriptCache = createClaudeTranscriptPathCache()
     this.importDiscovery = new SessionImportDiscoveryService({
@@ -4972,6 +4995,7 @@ export class AgentHost {
         await this.providerLibrary.move(fromId, toId)
         // The provider and its key are safe now; a reference that fails is logged, not undone.
         const steps: Array<() => Promise<void> | void> = [
+          () => this.providerAutoBind.moved(fromId, toId),
           () => this.agentProviders.handleProviderMoved(fromId, toId),
           () => this.sessions.moveProvider(fromId, toId),
           () => this.agentOptions.moveProvider(fromId, toId),
@@ -4992,7 +5016,7 @@ export class AgentHost {
           }
         }
       },
-      onProviderRemoved: (providerId) => this.agentProviders.handleProviderRemoved(providerId),
+      onProviderRemoved: (providerId) => this.providerRemoved(providerId),
       onCustomSkillsChanged: async () => {
         await this.skillTerminal.sync()
         this.hub.broadcast({ type: 'market.skillTerminalChanged' })
@@ -5147,6 +5171,7 @@ export class AgentHost {
     await host.migrateLegacyApiKeys(remembered).catch((error: unknown) => {
       writeLog('warn', 'providers', `旧版 API Key 迁移失败: ${(error as Error).message}`)
     })
+    await host.providerAutoBind.start()
     host.agents.refreshProviderStates()
     await host.agentProviders.refreshOpenCodeCache(false).catch((error: unknown) => {
       writeLog(
@@ -5227,6 +5252,7 @@ export class AgentHost {
       host.agents.scheduleUpdateChecks()
       host.agents.scheduleRegistryReads()
       host.providerLibrary.scheduleManifestRefresh()
+      host.providerModelWatch.start()
       host.agents.startOpenCodeConfigWatch()
       host.firstStart()
     })
@@ -5235,6 +5261,11 @@ export class AgentHost {
     }
     void worktreesChecked.catch(() => {}).then(() => host.idleArchiver.start())
     return host
+  }
+
+  private async providerRemoved(providerId: string): Promise<void> {
+    this.providerAutoBind.removed(providerId)
+    await this.agentProviders.handleProviderRemoved(providerId)
   }
 
   /** 将曾使用旧版 API Key 表单的 Claude Code / Codex 平滑迁移至统一静态模型服务商库。 */
@@ -5920,6 +5951,7 @@ export class AgentHost {
       })
     }
     const removed = await this.agents.settingsChanged(previous, next)
+    void this.providerAutoBind.reconcile()
     if (addedChanged || foldersChanged) {
       void this.agentProviders.refreshAddedCodexConfigs().catch(() => {})
     }
@@ -7520,6 +7552,7 @@ export class AgentHost {
     } else {
       this.providerLibrary.setSecretKeys({}, false)
     }
+    void this.providerAutoBind.reconcile()
     void this.agentProviders.refreshOpenCodeCache(true).catch(() => {})
     void this.agentProviders.refreshAddedCodexConfigs().catch(() => {})
     // Left out when there are none.
@@ -10371,6 +10404,7 @@ export class AgentHost {
       this.sshTools.disconnectAll()
       this.externalQuotas.dispose()
       this.providerLibrary.stop()
+      this.providerModelWatch.stop()
       this.agentProviders.dispose()
       this.idleRelease.stop()
       this.plugins.stop()
@@ -13302,7 +13336,12 @@ export class AgentHost {
       'providers.list': () => this.providers.list(),
       'providers.get': ({ providerId }) => this.providers.get(providerId),
       'providers.presets': (params) => this.providers.presets(params ?? undefined),
-      'providers.create': (input) => this.providers.create(input),
+      'providers.create': async (input) => {
+        const provider = await this.providers.create(input)
+        // The agents have it by the time the client says it was added.
+        await this.providerAutoBind.reconcile()
+        return provider
+      },
       'providers.update': ({ providerId, patch }) => this.providers.update(providerId, patch),
       'providers.setKey': ({ providerId, apiKey }) => this.providers.setKey(providerId, apiKey),
       'providers.confirmKey': ({ providerId, endpoints }) =>
@@ -13310,7 +13349,7 @@ export class AgentHost {
       'providers.clearKey': ({ providerId }) => this.providers.clearKey(providerId),
       'providers.remove': async ({ providerId }) => {
         await this.providers.remove(providerId)
-        await this.agentProviders.handleProviderRemoved(providerId)
+        await this.providerRemoved(providerId)
       },
       'providers.test': (input) => this.providers.test(input),
       'providers.refreshBalance': ({ providerId }) => this.providers.refreshBalance(providerId),
@@ -13332,8 +13371,10 @@ export class AgentHost {
       },
       'agentProviders.listAll': () => ({ ...this.agentProvidersData.agents }),
       'agentProviders.get': ({ agentId }) => this.agentProviders.getConfig(agentId),
-      'agentProviders.setSelected': ({ agentId, selections }) =>
-        this.agentProviders.setSelectedProviders(agentId, selections),
+      'agentProviders.setSelected': async ({ agentId, selections }) => {
+        await this.providerAutoBind.decide(agentId)
+        return this.agentProviders.setSelectedProviders(agentId, selections)
+      },
       'agentProviders.updateBinding': ({ agentId, binding }) =>
         this.agentProviders.updateBinding(agentId, binding),
       'protocolBridge.ensure': () =>
@@ -13341,8 +13382,10 @@ export class AgentHost {
           () => this.protocolBridgeStatus,
           () => this.protocolBridgeStatus,
         ),
-      'agentProviders.disconnect': ({ agentId, providerId }) =>
-        this.agentProviders.disconnectProvider(agentId, providerId),
+      'agentProviders.disconnect': async ({ agentId, providerId }) => {
+        await this.providerAutoBind.decide(agentId)
+        return this.agentProviders.disconnectProvider(agentId, providerId)
+      },
       'agentProviders.setDefault': ({ agentId, choice }) =>
         this.agentProviders.setDefaultSelection(agentId, choice),
       'agentProviders.setOfficialDisabled': ({ agentId, disabled }) =>
