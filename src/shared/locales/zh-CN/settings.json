@@ -6486,12 +6486,18 @@
       "new": "新建角色",
       "edit": "编辑",
       "copyAsCustom": "复制为自定义",
-      "deleteAria": "删除角色 {{title}}"
+      "duplicate": "复制",
+      "delete": "删除",
+      "moreAria": "{{title}} 的更多操作"
     },
     "editor": {
       "newTitle": "新建角色",
       "editTitle": "编辑角色",
       "copyTitle": "复制为自定义角色",
+      "duplicateTitle": "复制角色",
+      "duplicateSubtitle": "已从「{{title}}」预填内容，保存后才会创建，原角色保持不变。",
+      "copyName": "{{name}}（副本）",
+      "copyNameNumbered": "{{name}}（副本 {{n}}）",
       "subtitle": "将以带 YAML frontmatter 的 Markdown 文件保存至 marketplace/roles/。",
       "copySubtitle": "已从插件「{{plugin}}」预填内容，保存后将创建独立的自定义角色。",
       "titleLabel": "角色名称",

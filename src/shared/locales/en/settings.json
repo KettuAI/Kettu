@@ -6607,12 +6607,18 @@
       "new": "New role",
       "edit": "Edit",
       "copyAsCustom": "Copy as custom",
-      "deleteAria": "Delete role {{title}}"
+      "duplicate": "Duplicate",
+      "delete": "Delete",
+      "moreAria": "More actions for {{title}}"
     },
     "editor": {
       "newTitle": "New role",
       "editTitle": "Edit role",
       "copyTitle": "Copy role as custom",
+      "duplicateTitle": "Duplicate role",
+      "duplicateSubtitle": "Prefilled from “{{title}}”. Nothing is created until you save, and the original stays as it is.",
+      "copyName": "{{name}} (Copy)",
+      "copyNameNumbered": "{{name}} (Copy {{n}})",
       "subtitle": "Saved as a Markdown file with YAML frontmatter in marketplace/roles/.",
       "copySubtitle": "Prefilled from plugin “{{plugin}}”. Saving creates an editable custom copy.",
       "titleLabel": "Name",
