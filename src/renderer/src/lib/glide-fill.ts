@@ -41,11 +41,11 @@ export function supportsFineHover(): boolean {
 
 /**
  * One fill behind the rows of `container` that glides to the row under the pointer, as the model
- * picker's does, and follows it while the container scrolls. The container must hold absolutely
- * positioned children and be a stacking context, so the fill sits under the rows; it is marked
- * `data-glide-fill`, and `data-pointing` while something is pointed at. The element the fill is on
- * is marked `data-glide-active`, and `data-glide-covered` while the fill shows there, so its own
- * hover fill can give way. Returns the cleanup.
+ * picker's does, and follows it while the container or the page around it scrolls. The container
+ * must hold absolutely positioned children and be a stacking context, so the fill sits under the
+ * rows; it is marked `data-glide-fill`, and `data-pointing` while something is pointed at. The
+ * element the fill is on is marked `data-glide-active`, and `data-glide-covered` while the fill
+ * shows there, so its own hover fill can give way. Returns the cleanup.
  */
 export function attachGlideFill(container: HTMLElement, options: GlideFillOptions): () => void {
   const fill = document.createElement('span')
@@ -211,6 +211,12 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     dirty = true
     if (pointer) resync()
   }
+  // A list with no scroller of its own, such as a table on a page, moves with what is around it.
+  const root = container.getRootNode()
+  const onOuterScroll = (event: Event) => {
+    const { target } = event
+    if (target !== container && target instanceof Node && target.contains(container)) onScroll()
+  }
   const onFocus = (event: FocusEvent) => {
     if (!(event.target instanceof Element) || !event.target.matches(':focus-visible')) return
     const row = options.resolve(event.target)
@@ -232,6 +238,7 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
   container.addEventListener('pointermove', onMove, { passive: true })
   container.addEventListener('pointerleave', onLeave)
   container.addEventListener('scroll', onScroll, { passive: true, capture: true })
+  root.addEventListener('scroll', onOuterScroll, { passive: true, capture: true })
   // A row's menu opening on a click gives it its own fill.
   container.addEventListener('click', resync)
   container.addEventListener('contextmenu', resync)
@@ -252,6 +259,7 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     container.removeEventListener('pointermove', onMove)
     container.removeEventListener('pointerleave', onLeave)
     container.removeEventListener('scroll', onScroll, { capture: true })
+    root.removeEventListener('scroll', onOuterScroll, { capture: true })
     container.removeEventListener('focusin', onFocus)
     container.removeEventListener('focusout', onBlur)
     container.removeEventListener('click', resync)
