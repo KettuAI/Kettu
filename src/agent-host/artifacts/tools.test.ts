@@ -7,7 +7,7 @@ import { CANVAS_FILE, CANVAS_LIMITS, parseCanvasDoc, type CanvasDoc } from '@sha
 import { isPending } from '@shared/artifact-comments'
 import { startThreadService } from '../threads/service'
 import { ThreadStoreError, type ThreadStore } from '../threads/store'
-import type { ArtifactSession, ArtifactWritingPlace } from '@shared/artifacts'
+import { versionInHand, type ArtifactSession, type ArtifactWritingPlace } from '@shared/artifacts'
 import { ArtifactStore } from './store'
 import { ArtifactWriters } from './writers'
 import type { PluginTemplate } from './plugin-templates'
@@ -1038,6 +1038,57 @@ describe('where an agent is writing, as the viewers see it', () => {
     writers.called('s1', 'update_artifact', input)(true)
     await settled()
     expect(latest()).toBeUndefined()
+  })
+
+  it('names the next version only while a write is going on', async () => {
+    const id = await create({ html: '<p>v1</p>' })
+    await store.watch(id, 'port')
+    const named = (head: number, sessionId = 's1') => {
+      const session = seen.at(-1)?.find((s) => s.sessionId === sessionId)
+      expect(session?.editing).toBe(true)
+      return versionInHand(head, session?.writing)
+    }
+    let calls = 0
+    const edit = (version: number, sessionId = 's1') => {
+      const input = {
+        id,
+        base_version: version,
+        edits: [{ old_text: `v${version}`, new_text: `v${version + 1}` }],
+      }
+      const call = `tu${++calls}`
+      writers.streamed(sessionId, call, 'update_artifact', JSON.stringify(input), 'done')
+      return () => tools.call({ ...caller, sessionId }, 'update_artifact', input)
+    }
+
+    // The turn that made it still runs.
+    expect(named(1)).toBe(1)
+
+    for (const head of [1, 2]) {
+      const land = edit(head)
+      await settled()
+      expect(named(head)).toBe(head + 1)
+      expect((await land()).isError).toBeFalsy()
+      await settled()
+      expect(named(head + 1)).toBe(head + 1)
+    }
+
+    // One that fails, here on an old base, leaves the latest.
+    const stale = edit(1)
+    await settled()
+    expect(named(3)).toBe(4)
+    expect((await stale()).isError).toBe(true)
+    await settled()
+    expect(named(3)).toBe(3)
+
+    // Another session's write is its own: the first one stays on the latest.
+    const other = edit(3, 's2')
+    await settled()
+    expect(named(3)).toBe(3)
+    expect(named(3, 's2')).toBe(4)
+    expect((await other()).isError).toBeFalsy()
+    await settled()
+    expect(named(4)).toBe(4)
+    expect(named(4, 's2')).toBe(4)
   })
 })
 
