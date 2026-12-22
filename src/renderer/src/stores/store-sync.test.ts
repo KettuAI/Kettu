@@ -31270,6 +31270,30 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(useTasksStore.getState().summaries).toEqual({})
     })
 
+    it.each([
+      ['this computer', null],
+      ['another host', 'host-a'],
+    ])('drops a task %s no longer lists and its late answer (#9110)', async (_name, hostId) => {
+      const { useTasksStore } = await import('./tasks')
+      useTasksStore.getState().receive(taskView('t1', 'before', 100), hostId)
+      useTasksStore.getState().receive(taskView('t2', 'kept', 100), hostId)
+      useTasksStore.getState().receive(taskView('t3', 'elsewhere', 100), 'host-b')
+      let answerAction!: (view: TaskView) => void
+      const sent = new Promise<TaskView>((resolve) => (answerAction = resolve))
+      const action = useTasksStore.getState().request(hostId, () => sent)
+      const { load, answer } = await pendingList(hostId)
+      answer([taskView('t2', 'kept', 100)])
+      await load
+      expect(Object.keys(useTasksStore.getState().views)).toEqual(['t2', 't3'])
+
+      answerAction(taskView('t1', 'stale', 400))
+      await action
+      const { summaries, views, hosts } = useTasksStore.getState()
+      expect(Object.keys(summaries)).toEqual(['t2', 't3'])
+      expect(Object.keys(views)).toEqual(['t2', 't3'])
+      expect(hosts).toEqual({ t2: hostId, t3: 'host-b' })
+    })
+
     it('does not bring back a task whose host disconnected while the action ran', async () => {
       const { tasksHostClosed, useTasksStore } = await import('./tasks')
       useTasksStore.getState().receive(taskView('t1', 'before', 100), 'host-a')
