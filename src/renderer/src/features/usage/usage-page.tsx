@@ -105,6 +105,7 @@ import { Bars } from './bars'
 import { BreakdownCard } from './breakdown'
 import type { UsageExportFormat } from './export'
 import { FigureCards, type HourTotals } from './figures'
+import { pageOfPlaces } from './merge'
 import {
   addDays,
   clocksChange,
@@ -135,6 +136,7 @@ import { QuotaSummaryTile, QuotaToolbar, QuotaView } from './plan-limits'
 import {
   quotaPool,
   quotaRangeName,
+  useFollowAccountPlaces,
   useFollowQuotaWindow,
   useQuotaAccount,
   type QuotaAccount,
@@ -265,6 +267,13 @@ function Page() {
   const quota = usePlanQuota(page?.used ?? NO_USED, view)
   const account = useQuotaAccount(quota, page?.used ?? NO_USED)
   useFollowQuotaWindow(account)
+  useFollowAccountPlaces(account)
+  const places = useUsageStore((s) => s.accountChip?.places)
+  // The account's own figures; what the filters offer still comes from the whole page.
+  const shownPage = useMemo(
+    () => (page && places ? pageOfPlaces(page, places) : page),
+    [page, places],
+  )
   const waiting = useWaiting(page) && !away
 
   const allDays = useMemo(
@@ -425,8 +434,13 @@ function Page() {
         {page && importing && <ImportProgress alone={false} />}
         {page && <ExternalLogsBanner />}
         <AwayContent away={away}>
-          {page ? (
-            <Body page={page} allDays={allDays} waiting={waiting} />
+          {shownPage ? (
+            <Body
+              page={shownPage}
+              allDays={allDays}
+              waiting={waiting}
+              account={places ? account : null}
+            />
           ) : (
             !error && <LoadingState />
           )}
@@ -521,7 +535,7 @@ function Page() {
                         {rangeText(page.range.from, page.range.to)}
                       </span>
                     )}
-                    <ExportMenu page={page} waiting={waiting} />
+                    <ExportMenu page={shownPage} waiting={waiting} />
                   </span>
                 </div>
                 {account && <WindowNote account={account} now={quota.now} />}
@@ -1365,6 +1379,7 @@ function ExportMenu({ page, waiting }: { page: PageData | null; waiting: boolean
   const filters = useUsageStore((s) => s.filters)
   const hosts = useOtherHosts()
   const hostFilter = useUsageStore((s) => s.hostFilter)
+  const places = useUsageStore((s) => s.accountChip?.places)
   const hostName = useHostName()
   const stale =
     !page ||
@@ -1380,9 +1395,12 @@ function ExportMenu({ page, waiting }: { page: PageData | null; waiting: boolean
       hostFilter,
       hosts.map((host) => host.id),
     )
-    if (chosen === null) return t('page.allHosts')
-    return hostName(chosen === THIS_COMPUTER ? null : chosen)
-  }, [hosts, hostFilter, hostName, t])
+    if (chosen !== null) return hostName(chosen === THIS_COMPUTER ? null : chosen)
+    // An account's figures come from its own computers alone.
+    const own = [...new Set(places?.map((place) => place.hostId))]
+    if (own.length === 0) return t('page.allHosts')
+    return new Intl.ListFormat(currentLocale(), { type: 'conjunction' }).format(own.map(hostName))
+  }, [hosts, hostFilter, places, hostName, t])
 
   const runExport = (format: UsageExportFormat) => {
     if (disabled || !page) return
@@ -1788,10 +1806,13 @@ function Body({
   page,
   allDays,
   waiting,
+  account,
 }: {
   page: PageData
   allDays: DayTotal[]
   waiting: boolean
+  /** The account the figures were opened for from its card. */
+  account: QuotaAccount | null
 }) {
   const agent = useUsageStore((s) => s.filters.agent)
   const metric = useUsageStore((s) => s.filters.metric)
@@ -1837,6 +1858,7 @@ function Body({
 
   return (
     <div className="k-u__body" aria-busy={waiting || undefined} data-busy={waiting || undefined}>
+      {account && account.sharedWith.length > 0 && <SharedNote account={account} />}
       <MemoFigureCards
         page={page}
         days={counted}
@@ -1890,6 +1912,20 @@ function Body({
       />
       <Footnote page={page} agent={agent} unpriced={facts.parts.unpricedTokens} />
     </div>
+  )
+}
+
+/** Over the figures of an account whose agent others use too, that they are for all of them. */
+function SharedNote({ account }: { account: QuotaAccount }) {
+  const { t, i18n } = useTranslation('usage')
+  const list = new Intl.ListFormat(i18n.language, { type: 'conjunction' })
+  return (
+    <p role="note" className="k-u-note k-u-span-12">
+      <Icon icon={InformationCircleIcon} size={13} />
+      <span>
+        {t('figures.shared', { accounts: list.format([account.card.name, ...account.sharedWith]) })}
+      </span>
+    </p>
   )
 }
 
