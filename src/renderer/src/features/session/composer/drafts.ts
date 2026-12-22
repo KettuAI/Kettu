@@ -40,6 +40,7 @@ import {
   NEW_SESSION_DRAFT_PREFIX,
 } from '@shared/sidebar-drafts'
 import { normalizeLineBreaks } from './editor-selection'
+import { noteDraftText } from './returned-text'
 
 // Unsent composer text, attachments, attached artifact references, browser element references,
 // passage comments, delegated agent recipient, and the items mentioned from plugins per session,
@@ -336,7 +337,9 @@ function write(sessionId: string, draft: Draft): void {
 }
 
 export function writeDraft(sessionId: string, text: string): void {
-  write(sessionId, { ...read(sessionId), text: normalizeLineBreaks(text) })
+  const next = normalizeLineBreaks(text)
+  noteDraftText(sessionId, next)
+  write(sessionId, { ...read(sessionId), text: next })
 }
 
 export function writeDraftAttachments(sessionId: string, attachments: SavedAttachment[]): void {
@@ -403,6 +406,7 @@ export function draftedSessions(): string[] {
 }
 
 export function clearDraft(sessionId: string): void {
+  noteDraftText(sessionId, '')
   store.clear(sessionId)
 }
 

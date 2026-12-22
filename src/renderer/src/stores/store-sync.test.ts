@@ -18739,6 +18739,350 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       await settlePendingRetry(() => !pendingMod.hasPendingSessions())
       expect(pendingMod.hasPendingSessions()).toBe(false)
     })
+
+    describe('first messages that failed to start leave the draft once sent (#9517)', () => {
+      const PROJECT = '/repo/failed-first'
+      const wide = { width: 1600, height: 900 }
+
+      const image = (id: string): Attachment => ({
+        id,
+        type: 'image',
+        name: `${id}.png`,
+        uri: null,
+        mimeType: 'image/png',
+        size: 256,
+        sent: null,
+        thumb: null,
+        blob: null,
+      })
+
+      /** Two New session panes of one project, and the creates the host was asked for, unanswered. */
+      const setup = async () => {
+        const actions = await import('@renderer/app/actions')
+        const pending = await import('./pending-sessions')
+        const view = await import('./view')
+        const layout = await import('@renderer/features/split/layout')
+        const drafts = await import('@renderer/features/session/composer/drafts')
+        const quotes = await import('@renderer/features/session/composer/draft-quotes')
+        const attachments = await import('./attachments')
+        const { NO_SURFACES } = await import('@renderer/features/session/composer/chips')
+        const { buildNewSessionFirstPrompt } =
+          await import('@renderer/features/session/new-session/first-prompt')
+
+        const creates: Array<{
+          params: HostParams<'sessions.create'>
+          answer: ReturnType<typeof deferred<SessionSummary>>
+        }> = []
+        hostMock.mockImplementation((method: string, params?: unknown) => {
+          if (method === 'sessions.create') {
+            const answer = deferred<SessionSummary>()
+            creates.push({ params: params as HostParams<'sessions.create'>, answer })
+            return answer.promise
+          }
+          if (method === 'sessions.snapshot') {
+            const { sessionId } = params as { sessionId: string }
+            return Promise.resolve(makeCreatedSnapshot(sessionId, PROJECT))
+          }
+          return Promise.resolve(undefined)
+        })
+
+        const pane = {
+          kind: 'new' as const,
+          projectPath: PROJECT,
+          agentId: 'claude-code' as AgentId,
+          parentId: null,
+          noProject: false,
+          hostId: null,
+        }
+        const split = layout.openBeside(layout.createLayout(pane), pane, 'right', wide)!
+        view.restoreLayout(split)
+        view.useViewStore.setState({ projectPath: PROJECT })
+        const panes = layout.allPanes(split).map((item) => item.id)
+        const draft = drafts.newSessionDraftId({ projectPath: PROJECT })
+
+        /** Sends what the composer of pane `at` holds, after `text` and `ids` are put in it. */
+        const send = (at: number, text: string, ids: readonly string[] = []) => {
+          drafts.writeDraft(draft, text)
+          attachments.setDraftAttachments(
+            draft,
+            ids.map((id) => ({
+              key: `tile-${id}`,
+              name: `${id}.png`,
+              kind: 'image' as const,
+              status: 'ready' as const,
+              attachment: image(id),
+              thumb: null,
+              size: 256,
+              pixels: null,
+              scaled: null,
+              error: null,
+            })),
+          )
+          const { baseText, content } = buildNewSessionFirstPrompt({
+            rawText: text,
+            quotes: quotes.draftQuotes(draft),
+            modelMentions: [],
+            browserAnnotations: [],
+            artifacts: [],
+            attachments: attachments.draftAttachments(draft),
+            surfaces: NO_SURFACES,
+            pluginMentions: [],
+          })
+          void actions.startNewSession(
+            'claude-code',
+            PROJECT,
+            content,
+            null,
+            null,
+            null,
+            null,
+            null,
+            panes[at],
+            { draft, text: baseText },
+          )
+          expect(drafts.readDraft(draft)).toBe('')
+        }
+        const shown = (at: number) =>
+          pending.pendingForPane(pending.usePendingSession.getState(), panes[at]!)
+        const fail = async (index: number, message = 'could not start') => {
+          creates[index]!.answer.reject(new Error(message))
+          await flushMicrotasks()
+        }
+        const start = async (index: number) => {
+          creates[index]!.answer.resolve(makeCreatedSummary(`sess-${index}`, PROJECT))
+          const before = Object.keys(pending.usePendingSession.getState().byId).length
+          await settlePendingRetry(
+            () => Object.keys(pending.usePendingSession.getState().byId).length < before,
+          )
+        }
+        const retry = (at: number) => actions.retryPendingSession(shown(at)!.id)
+        const text = () => drafts.readDraft(draft)
+        const files = () => attachments.draftAttachments(draft).map((item) => item.attachment?.id)
+        const type = (next: string) => drafts.writeDraft(draft, next)
+        return {
+          actions,
+          attachments,
+          creates,
+          draft,
+          drafts,
+          fail,
+          files,
+          panes,
+          quotes,
+          retry,
+          send,
+          shown,
+          start,
+          text,
+          type,
+        }
+      }
+
+      it.each(['desktop', 'web'] as const)(
+        'takes out each of two failed messages as its own retry goes (%s)',
+        async (client) => {
+          kettuClient = client
+          const s = await setup()
+          s.send(0, 'First')
+          s.send(1, 'Second')
+          await s.fail(0)
+          await s.fail(1)
+          expect(s.text()).toBe('Second\n\nFirst')
+
+          s.retry(0)
+          await s.start(2)
+          expect(s.creates[2]!.params.prompt).toEqual([{ type: 'text', text: 'First' }])
+          expect(s.text()).toBe('Second')
+
+          s.retry(1)
+          await s.start(3)
+          expect(s.text()).toBe('')
+          expect(localStorage.getItem(`draft:${s.draft}`)).toBeNull()
+        },
+      )
+
+      it('keeps the message that is not retried, and the model picked since', async () => {
+        const s = await setup()
+        const pending = await import('./pending-sessions')
+        const { pickOption, picksOf, useAgentOptionsStore } = await import('./agent-options')
+        s.send(0, 'First')
+        s.send(1, 'Second')
+        // The first goes on in the background, where its failure leaves nothing to press Retry on.
+        pending.detachPendingPane(s.panes[0])
+        await s.fail(0)
+        await s.fail(1)
+        expect(s.shown(0)).toBeNull()
+        pickOption(null, 'claude-code', 'model', 'opus')
+        s.retry(1)
+        await s.start(2)
+        expect(s.text()).toBe('First')
+        expect(picksOf(useAgentOptionsStore.getState(), null, 'claude-code')).toEqual({
+          model: 'opus',
+        })
+      })
+
+      it('takes a message out after its retries failed more than once', async () => {
+        const s = await setup()
+        s.send(0, 'First')
+        s.send(1, 'Second')
+        await s.fail(0)
+        await s.fail(1)
+        s.retry(0)
+        expect(s.text()).toBe('Second')
+        await s.fail(2)
+        expect(s.text()).toBe('First\n\nSecond')
+        s.retry(1)
+        await s.fail(3)
+        s.retry(0)
+        await s.fail(4)
+        expect(s.text()).toBe('First\n\nSecond')
+        s.retry(0)
+        await s.start(5)
+        expect(s.text()).toBe('Second')
+        s.retry(1)
+        await s.start(6)
+        expect(s.text()).toBe('')
+      })
+
+      it('tells two messages with the same text apart', async () => {
+        const s = await setup()
+        s.send(0, 'Same', ['one'])
+        s.send(1, 'Same', ['two'])
+        await s.fail(0)
+        await s.fail(1)
+        expect(s.text()).toBe('Same\n\nSame')
+        expect(s.files()).toEqual(['two', 'one'])
+
+        s.retry(0)
+        await s.start(2)
+        expect(s.text()).toBe('Same')
+        expect(s.files()).toEqual(['two'])
+
+        // The user writes the same words once more: those are not the message's.
+        s.type('Same\n\nSame')
+        s.retry(1)
+        await s.start(3)
+        expect(s.text()).toBe('Same')
+        expect(s.files()).toEqual([])
+      })
+
+      it('keeps what the user writes around and into the messages, before and during a retry', async () => {
+        const s = await setup()
+        s.send(0, 'First')
+        s.send(1, 'Fix it')
+        await s.fail(0)
+        await s.fail(1)
+        // Shares its first letter with the message under it, so where it went in is ambiguous.
+        s.type('For later\n\nFix it\n\nFirst')
+        s.type('For later\n\nFix it\n\nFirst\n\nAnd more')
+        s.retry(1)
+        expect(s.text()).toBe('For later\n\nFirst\n\nAnd more')
+        s.type('For later!\n\nFirst\n\nAnd more')
+        await s.start(2)
+        expect(s.text()).toBe('For later!\n\nFirst\n\nAnd more')
+        s.type('For later!\n\nFi(note)rst\n\nAnd more')
+        s.retry(0)
+        await s.start(3)
+        expect(s.text()).toBe('For later!\n\n(note)\n\nAnd more')
+      })
+
+      it('leaves a message the user rewrote, which is theirs now', async () => {
+        const s = await setup()
+        s.send(0, 'First')
+        s.send(1, 'Second')
+        await s.fail(0)
+        await s.fail(1)
+        s.type('Second\n\nFire them all')
+        s.retry(0)
+        await s.start(2)
+        expect(s.text()).toBe('Second\n\nFire them all')
+        s.retry(1)
+        await s.start(3)
+        expect(s.text()).toBe('Fire them all')
+      })
+
+      it('keeps the attachments and quotes of the other message', async () => {
+        const s = await setup()
+        s.send(0, 'First', ['one'])
+        const quote = s.quotes.addDraftQuote(s.draft, '', { text: 'Quoted' })!
+        const quoted = `See ${s.quotes.quoteToken(quote.id)}`
+        s.send(1, quoted, ['two'])
+        await s.fail(0)
+        await s.fail(1)
+        const added = { ...s.attachments.draftAttachments(s.draft)[0]!, key: 'tile-own' }
+        s.attachments.setDraftAttachments(s.draft, [
+          ...s.attachments.draftAttachments(s.draft),
+          { ...added, attachment: image('own') },
+        ])
+        s.retry(0)
+        await s.start(2)
+        expect(s.text()).toBe(quoted)
+        expect(s.files()).toEqual(['two', 'own'])
+        expect(s.quotes.draftQuotes(s.draft)).toEqual([quote])
+        s.retry(1)
+        await s.start(3)
+        expect(s.text()).toBe('')
+        expect(s.files()).toEqual(['own'])
+        expect(s.quotes.draftQuotes(s.draft)).toEqual([])
+      })
+
+      it('sends once for a second press, and names one request over every retry', async () => {
+        const s = await setup()
+        s.send(0, 'First')
+        s.send(1, 'First')
+        await s.fail(0)
+        await s.fail(1)
+        const failed = s.shown(0)!.id
+        s.actions.retryPendingSession(failed)
+        s.actions.retryPendingSession(failed)
+        s.actions.retryPendingSession(s.shown(0)!.id)
+        expect(s.creates).toHaveLength(3)
+        const ids = s.creates.map(({ params }) => params.requestId)
+        expect(ids[0]).toBeTruthy()
+        expect(ids[2]).toBe(ids[0])
+        expect(ids[1]).not.toBe(ids[0])
+      })
+
+      it('takes the message out of the project its draft was moved to', async () => {
+        const s = await setup()
+        const { transferNewSessionDraft } =
+          await import('@renderer/features/session/new-session/draft-transfer')
+        s.send(0, 'First')
+        s.send(1, 'Second')
+        await s.fail(0)
+        await s.fail(1)
+        const toDraftKey = s.drafts.newSessionDraftId({ projectPath: '/repo/other' })
+        transferNewSessionDraft({
+          fromDraftKey: s.draft,
+          fromHostId: null,
+          toDraftKey,
+          toHostId: null,
+        })
+        s.retry(0)
+        await s.start(2)
+        expect(s.drafts.readDraft(toDraftKey)).toBe('Second')
+        expect(s.text()).toBe('')
+      })
+
+      it('offers after a reload only what was not on its way', async () => {
+        const s = await setup()
+        const { restoreDraftAttachments } =
+          await import('@renderer/features/session/composer/attachments')
+        await restoreDraftAttachments()
+        s.send(0, 'First', ['one'])
+        s.send(1, 'Second', ['two'])
+        await s.fail(0)
+        await s.fail(1)
+        s.retry(0)
+
+        vi.resetModules()
+        const drafts = await import('@renderer/features/session/composer/drafts')
+        expect(drafts.readDraft(s.draft)).toBe('Second')
+        expect(drafts.readDraftAttachments(s.draft).map((item) => item.attachment.id)).toEqual([
+          'two',
+        ])
+      })
+    })
   })
 
   describe('Settings › Archived project-menu pre-filtering', () => {

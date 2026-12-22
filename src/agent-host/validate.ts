@@ -5164,6 +5164,10 @@ export function createValidators(platform: Platform): Validators {
           ...(refHostName !== undefined ? { hostName: refHostName } : {}),
         }
       }
+      const requestId = optionalString(o, 'requestId', ID_CHARS)
+      if (requestId !== undefined && !requestId.trim()) {
+        throw invalidParams('requestId must not be blank')
+      }
       const registerProject = optionalFlag(o, 'registerProject')
       let authorizedRoots: string[] | undefined
       if (o.authorizedRoots !== undefined) {
@@ -5227,6 +5231,7 @@ export function createValidators(platform: Platform): Validators {
         ...(from !== undefined ? { from } : {}),
         ...(remoteStartedBy !== undefined ? { remoteStartedBy } : {}),
         ...(o.worktree !== undefined ? { worktree: worktreeRequest(o.worktree, platform) } : {}),
+        ...(requestId !== undefined ? { requestId } : {}),
       }
     },
     'sessions.prepare': (params) => {
