@@ -5417,10 +5417,12 @@ export function createValidators(platform: Platform): Validators {
     'sessions.modelRequestRaw': (params) => {
       const o = fields(params)
       const raw = string(o, 'raw', RAW_HANDLE_CHARS)
+      // Antigravity's reader routes by this prefix, so it stays on the handle passed on.
+      const records = raw.replace(/^(?:tr|acp):/, '')
       if (
-        raw !== 'system' &&
-        !/^\d+-\d+(,\d+-\d+)*$/.test(raw) &&
-        !/^msg_[A-Za-z0-9_]+(,msg_[A-Za-z0-9_]+)*$/.test(raw)
+        records !== 'system' &&
+        !/^\d+-\d+(,\d+-\d+)*$/.test(records) &&
+        !/^msg_[A-Za-z0-9_]+(,msg_[A-Za-z0-9_]+)*$/.test(records)
       ) {
         throw invalidParams('raw must name records of a page')
       }

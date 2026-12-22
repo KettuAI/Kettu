@@ -325,9 +325,14 @@ describe('Google Antigravity refusing a session though agy holds a Google sign-i
 
   it('checks once for each agy process', async () => {
     const { agents, checks, signIn } = await manager(true)
+    const limits = vi.spyOn(agents, 'refreshLimits').mockResolvedValue()
     await agents.ensureReady('antigravity')
+    limits.mockClear()
     agents.authRequired('antigravity')
-    await vi.waitFor(async () => expect(await signIn()).toBe('signed-in'))
+    // The status shows before the check is over, and a refusal until then is ignored. Reading the
+    // limits is the last thing the check does.
+    await vi.waitFor(() => expect(limits).toHaveBeenCalledWith('antigravity', { force: true }))
+    expect(await signIn()).toBe('signed-in')
 
     agents.authRequired('antigravity')
 
