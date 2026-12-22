@@ -3646,6 +3646,13 @@ export function createValidators(platform: Platform): Validators {
     },
     'agents.logout': agent,
     'agents.clearCredentials': agent,
+    'agents.checkSharedAccount': (params) => {
+      const o = fields(params)
+      return {
+        agentId: agentId(o),
+        ...(o.accept !== undefined ? { accept: string(o, 'accept', 512) } : {}),
+      }
+    },
     'agents.providerAction': (params) => {
       const o = fields(params)
       const providerId = string(o, 'providerId', ID_CHARS)

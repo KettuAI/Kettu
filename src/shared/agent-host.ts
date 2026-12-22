@@ -2296,6 +2296,12 @@ export interface HostContract {
   'agents.logout': { params: { agentId: AgentId }; result: void }
   /** Removes expired local credentials for an agent that supports explicit recovery cleanup. */
   'agents.clearCredentials': { params: { agentId: AgentId }; result: void }
+  // The account a sign-in shared with the vendor's own apps was changed to outside Kettu, null when
+  // the user knows it. `accept` is the changed account the user chose to go on with.
+  'agents.checkSharedAccount': {
+    params: { agentId: AgentId; accept?: string }
+    result: { account: string | null }
+  }
   'agents.providerAction': { params: AgentProviderAction; result: void }
   'agents.retry': { params: { agentId: AgentId }; result: void }
   'agents.reinstall': { params: { agentId: AgentId }; result: void }
@@ -5055,6 +5061,7 @@ export const HOST_METHODS = [
   'agents.probeAgyFolder',
   'agents.logout',
   'agents.clearCredentials',
+  'agents.checkSharedAccount',
   'agents.providerAction',
   'agents.retry',
   'agents.reinstall',

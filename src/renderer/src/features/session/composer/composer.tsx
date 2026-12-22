@@ -189,6 +189,7 @@ import {
   CacheDropNotice,
   CacheNotice,
   GeminiFolderTrustNotice,
+  SharedAccountNotice,
   ProviderDownNotice,
   ProviderSwitchNotice,
 } from './cache-notice'
@@ -201,6 +202,7 @@ import { WorkflowEditStrip } from './workflow-edit-strip'
 import { SpeedButton } from './speed'
 import { CacheButton, ContextButton } from './usage'
 import { useOutOfCredit } from './use-out-of-credit'
+import { useSharedAccount } from './use-shared-account'
 import { pickScopeKey, type Select } from './use-pick'
 import { useBlockedEnter } from './use-blocked-enter'
 import { useSlashCommands } from './use-slash-commands'
@@ -536,6 +538,7 @@ const ComposerCacheRow = memo(function ComposerCacheRow({
 })
 
 const ComposerNotices = memo(function ComposerNotices({
+  sharedAccount,
   sessionId,
   agentId,
   folder,
@@ -555,6 +558,7 @@ const ComposerNotices = memo(function ComposerNotices({
   onUndoProviderSwitch,
   onDismissProviderSwitch,
 }: {
+  sharedAccount: ReturnType<typeof useSharedAccount>['notice']
   sessionId: string
   agentId: AgentId
   folder: string
@@ -576,7 +580,9 @@ const ComposerNotices = memo(function ComposerNotices({
 }) {
   return (
     <AnimatePresence initial={false}>
-      {geminiTrustPrompt && harnessOf(agentId) === 'gemini' ? (
+      {sharedAccount ? (
+        <SharedAccountNotice key="shared-account" {...sharedAccount} />
+      ) : geminiTrustPrompt && harnessOf(agentId) === 'gemini' ? (
         <GeminiFolderTrustNotice
           key={`gemini-trust:${sessionId}:${folder}`}
           folderName={folder.split(/[\\/]/).filter(Boolean).pop() ?? folder}
@@ -1933,12 +1939,21 @@ function ComposerInner({
   // session to another agent goes as that agent's first turn.
   const send = (now = { canDelegateSend, canSend, canQueue }) => {
     if (openSwarmBoardLocally()) return
+    if (!activeDelegate && (askBeside() || handoffToBot())) return
+    const sends = activeDelegate ? now.canDelegateSend : now.canSend || now.canQueue
+    if (!sends || !sharedAccount.applies()) {
+      sendToAgent(now)
+      return
+    }
+    void sharedAccount.ready().then((ready) => {
+      if (ready) sendHeld()
+    })
+  }
+  const sendToAgent = (now: { canDelegateSend: boolean; canSend: boolean; canQueue: boolean }) => {
     if (activeDelegate) {
       if (now.canDelegateSend) delegateNow()
       return
     }
-    if (askBeside()) return
-    if (handoffToBot()) return
     if (pending && now.canSend) handOver()
     else if (providerSwitch?.mode === 'handoff') {
       if (now.canSend) {
@@ -1957,6 +1972,17 @@ function ComposerInner({
       )
     }
   }
+  const sendHeld = useStableCallback(() => sendToAgent(live()))
+  const sharedAccount = useSharedAccount({
+    hostId,
+    scope: sessionId,
+    agentId: activeDelegate
+      ? activeDelegate.agentId
+      : activeEffortProvider
+        ? null
+        : (pending?.agentId ?? session.agentId),
+    onContinue: sendHeld,
+  })
   const blockedEnter = useBlockedEnter({
     reason: unsendable,
     waiting: unsendable !== null && unsendable === blocked?.message && blocked.adding,
@@ -3185,6 +3211,7 @@ function ComposerInner({
   const closeQueueFan = useCallback(() => closeQueueRef.current?.(), [])
   const closeTray = useCallback(() => closeTrayRef.current?.(), [])
   const otherNoticeShown =
+    sharedAccount.notice !== null ||
     (geminiTrustPrompt !== null && harnessOf(session.agentId) === 'gemini') ||
     activeProviderDown !== null ||
     shownProviderSwitch !== null
@@ -3350,6 +3377,7 @@ function ComposerInner({
     >
       <ThemeRegionBackground region="composer" />
       <ComposerNotices
+        sharedAccount={sharedAccount.notice}
         sessionId={sessionId}
         agentId={session.agentId}
         folder={folder}
