@@ -1,9 +1,14 @@
 import { act, cleanup, render, waitFor } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { Markdown } from '@renderer/features/session/markdown'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { mountGuard, seedStores, settle } from './fixtures'
+
+// happy-dom names no mode, and KaTeX draws nothing unless the page is in standards mode as it loads.
+vi.hoisted(() => {
+  Object.defineProperty(document, 'compatMode', { value: 'CSS1Compat', configurable: true })
+})
 
 let guard: ReturnType<typeof mountGuard>
 
@@ -73,6 +78,7 @@ function copy(range: Range) {
 describe('copying a reply with formulas', () => {
   it('writes every formula as its source in both flavors', async () => {
     const root = await reply('Given $Y_1$ and $a < b$ here.\n\n$$\nE = mc^2\n$$\n\nDone.', 3)
+    expect(root.querySelectorAll('[data-tex] .katex-mathml')).toHaveLength(3)
     const { handled, plain, rich } = copy(all(root))
     expect(handled).toBe(true)
     for (const text of [plain, rich.textContent]) {
