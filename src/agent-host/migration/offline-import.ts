@@ -5,7 +5,7 @@
 
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
-import JSZip from 'jszip'
+import type JSZip from 'jszip'
 import {
   normalizeBotAvatar,
   slugifyBotHandle,
@@ -26,24 +26,30 @@ import {
 import {
   isMigrationCredentialPath,
   sanitizeMigrationPlanSecrets,
-  scanMigrationTextForSecrets,
+  scanMigrationFileForSecrets,
 } from './secret-scan'
+import { BOT_ZIP_LIMITS, openZip, ZipLimitError } from './zip-reader'
 
 const MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 const MAX_BOT_FILE_BYTES = 512 * 1024
-const MAX_ZIP_FILE_BYTES = 32 * 1024 * 1024
-const MAX_ZIP_ENTRIES = 500
-const MAX_ZIP_UNCOMPRESSED_BYTES = 16 * 1024 * 1024
-const MAX_ZIP_ENTRY_BYTES = 2 * 1024 * 1024
+const MAX_SPACE_FILE_BYTES = BOT_ZIP_LIMITS.entryBytes
 const MAX_SPACE_FILES = 200
 const MAX_SPACE_TOTAL_BYTES = 8 * 1024 * 1024
-const TEXT_EXT_RE = /\.(?:md|markdown|txt|json|yaml|yml|toml|csv|tsv|ini|cfg|conf|xml|html|svg)$/i
+const SPACE_FULL_REASON = 'Workspace files past the 8 MB total limit were not imported'
 const UNIX_FILE_TYPE_MASK = 0o170000
 const UNIX_SYMLINK_MODE = 0o120000
+
+/** The folder or `.zip` a Bot was read from, which its `space/` files are restored from later. */
+export interface OfflineBotSource {
+  botId: string
+  path: string
+}
 
 export interface OfflineImportInspectResult {
   plan: MigrationPlanV1
   sourceLabel: string
+  /** Null for a manifest, whose Bots only claim where they came from. */
+  botSource: OfflineBotSource | null
 }
 
 async function isSafeContainedPath(rootDir: string, candidate: string): Promise<boolean> {
@@ -205,7 +211,7 @@ async function countFolderSpaceFiles(
       if (!info) continue
       if (info.isDirectory()) {
         await walk(full, rel)
-      } else if (info.isFile() && info.size <= MAX_ZIP_ENTRY_BYTES) {
+      } else if (info.isFile() && info.size <= MAX_SPACE_FILE_BYTES) {
         total += 1
         if (entry.name.toLowerCase().endsWith('.md')) markdown += 1
       }
@@ -239,7 +245,7 @@ async function inspectStandardMigrationManifest(
   }
   const sanitized = sanitizeMigrationPlanSecrets(validated.plan)
   const label = path.basename(rootDir) || 'Offline migration folder'
-  return { plan: sanitized, sourceLabel: label }
+  return { plan: sanitized, sourceLabel: label, botSource: null }
 }
 
 async function inspectBotFolder(folderPath: string): Promise<OfflineImportInspectResult> {
@@ -344,7 +350,7 @@ async function inspectBotFolder(folderPath: string): Promise<OfflineImportInspec
     warnings: [],
   })
 
-  return { plan, sourceLabel: name }
+  return { plan, sourceLabel: name, botSource: { botId: bot.id, path: folderPath } }
 }
 
 function isSafeZipEntryName(entryName: string): boolean {
@@ -356,18 +362,9 @@ function isSafeZipEntryName(entryName: string): boolean {
 }
 
 async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectResult> {
-  const fileStat = await stat(zipPath)
-  if (!fileStat.isFile() || fileStat.size > MAX_ZIP_FILE_BYTES) {
-    throw new Error('Archive exceeds maximum allowed size (32 MB)')
-  }
-  const bytes = await readFile(zipPath)
-  const zip = await JSZip.loadAsync(bytes)
-  const entries = Object.values(zip.files).filter((entry) => !entry.dir)
-  if (entries.length > MAX_ZIP_ENTRIES) {
-    throw new Error(`Archive contains more than ${MAX_ZIP_ENTRIES} entries`)
-  }
+  const { entries, read } = await openZip(zipPath)
+  const archiveSizeBytes = (await stat(zipPath)).size
 
-  let totalBytes = 0
   let rejected = 0
   let workspaceFileCount = 0
   let workspaceMarkdownCount = 0
@@ -438,15 +435,7 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
       ((lower.includes('memory/') || lower.startsWith('memory/')) && lower.endsWith('.md'))
     if (!interesting) continue
 
-    const buf = await entry.async('uint8array')
-    if (buf.byteLength > MAX_ZIP_ENTRY_BYTES) {
-      throw new Error(`Archive entry "${cleanName}" exceeds maximum size`)
-    }
-    totalBytes += buf.byteLength
-    if (totalBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
-      throw new Error('Archive uncompressed size exceeds maximum limit (16 MB)')
-    }
-    textEntries.set(cleanName, Buffer.from(buf).toString('utf8'))
+    textEntries.set(cleanName, (await read(entry)).toString('utf8'))
   }
 
   // Case 1: Archive contains a standard `kettu-migration.json` plan.
@@ -466,7 +455,7 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
         ...validated.plan,
         skipped: [...validated.plan.skipped, ...skipped],
       })
-      return { plan: merged, sourceLabel: path.basename(zipPath) }
+      return { plan: merged, sourceLabel: path.basename(zipPath), botSource: null }
     }
   }
 
@@ -528,7 +517,7 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
     sourcePath: zipPath,
     workspaceFileCount,
     workspaceMarkdownCount,
-    archiveSizeBytes: fileStat.size,
+    archiveSizeBytes,
     zipChecked: true,
     ...(rejected > 0 ? { zipTraversalRejectedCount: rejected } : {}),
   }
@@ -546,7 +535,11 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
     warnings: [],
   })
 
-  return { plan, sourceLabel: path.basename(zipPath) }
+  return {
+    plan,
+    sourceLabel: path.basename(zipPath),
+    botSource: { botId: bot.id, path: zipPath },
+  }
 }
 
 /**
@@ -558,18 +551,38 @@ export async function extractBotWorkspaceFilesFromTarget(
   botName: string,
 ): Promise<{ files: BotMoveFile[]; skipped: SkippedItem[] }> {
   const resolved = path.resolve(targetPath)
-  const info = await stat(resolved).catch(() => null)
-  if (!info) return { files: [], skipped: [] }
+  const info = await stat(resolved)
 
   const files: BotMoveFile[] = []
   const skipped: SkippedItem[] = []
+  // Counts every file read, those the secret scan drops included, so it bounds the scan as well.
   let totalBytes = 0
+  const skipOversized = (rel: string, reason: string): void => {
+    skipped.push({
+      source: 'orca',
+      category: 'unsupported',
+      label: `${botName}/space/${rel}`,
+      reason,
+      path: rel,
+    })
+  }
+  const add = (rel: string, data: Buffer): void => {
+    const secret = scanMigrationFileForSecrets(data)
+    if (secret) {
+      skipped.push({
+        source: 'orca',
+        category: 'secret-memory',
+        label: `${botName}/space/${rel}`,
+        reason: `Workspace file skipped because it contains suspected secret (${secret})`,
+        path: rel,
+      })
+      return
+    }
+    files.push({ path: rel, data: data.toString('base64') })
+  }
 
   if (info.isFile() && resolved.toLowerCase().endsWith('.zip')) {
-    if (info.size > MAX_ZIP_FILE_BYTES) return { files: [], skipped: [] }
-    const bytes = await readFile(resolved)
-    const zip = await JSZip.loadAsync(bytes)
-    const entries = Object.values(zip.files).filter((entry) => !entry.dir)
+    const { entries, read } = await openZip(resolved)
     for (const entry of entries) {
       if (files.length >= MAX_SPACE_FILES) break
       const rawOriginalName =
@@ -605,25 +618,21 @@ export async function extractBotWorkspaceFilesFromTarget(
         })
         continue
       }
-      const data = await entry.async('uint8array')
-      if (data.byteLength > MAX_ZIP_ENTRY_BYTES) continue
-      if (totalBytes + data.byteLength > MAX_SPACE_TOTAL_BYTES) break
-      if (TEXT_EXT_RE.test(rel)) {
-        const text = Buffer.from(data).toString('utf8')
-        const secret = scanMigrationTextForSecrets(text)
-        if (secret) {
-          skipped.push({
-            source: 'orca',
-            category: 'secret-memory',
-            label: `${botName}/space/${rel}`,
-            reason: `Workspace file skipped because it contains suspected secret (${secret})`,
-            path: rel,
-          })
-          continue
-        }
+      let data: Buffer
+      try {
+        data = await read(entry)
+      } catch (error) {
+        if (!(error instanceof ZipLimitError)) throw error
+        skipOversized(rel, error.message)
+        if (error.limit === 'entry') continue
+        break
+      }
+      if (totalBytes + data.byteLength > MAX_SPACE_TOTAL_BYTES) {
+        skipOversized(rel, SPACE_FULL_REASON)
+        break
       }
       totalBytes += data.byteLength
-      files.push({ path: rel, data: Buffer.from(data).toString('base64') })
+      add(rel, data)
     }
     return { files, skipped }
   }
@@ -631,11 +640,12 @@ export async function extractBotWorkspaceFilesFromTarget(
   if (info.isDirectory()) {
     const spaceDir = path.join(resolved, 'space')
     if (!(await isSafeContainedPath(resolved, spaceDir))) return { files: [], skipped: [] }
+    let spaceFull = false
     const walk = async (dir: string, prefix: string): Promise<void> => {
-      if (files.length >= MAX_SPACE_FILES) return
+      if (spaceFull || files.length >= MAX_SPACE_FILES) return
       const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
       for (const entry of entries) {
-        if (files.length >= MAX_SPACE_FILES) break
+        if (spaceFull || files.length >= MAX_SPACE_FILES) break
         const rel = prefix ? `${prefix}/${entry.name}` : entry.name
         const full = path.join(dir, entry.name)
         if (!isSafeZipEntryName(rel) || isMigrationCredentialPath(rel)) {
@@ -662,24 +672,19 @@ export async function extractBotWorkspaceFilesFromTarget(
         if (!entryStat) continue
         if (entryStat.isDirectory()) {
           await walk(full, rel)
-        } else if (entryStat.isFile() && entryStat.size <= MAX_ZIP_ENTRY_BYTES) {
-          if (totalBytes + entryStat.size > MAX_SPACE_TOTAL_BYTES) break
-          const data = await readFile(full)
-          if (TEXT_EXT_RE.test(rel)) {
-            const secret = scanMigrationTextForSecrets(data.toString('utf8'))
-            if (secret) {
-              skipped.push({
-                source: 'orca',
-                category: 'secret-memory',
-                label: `${botName}/space/${rel}`,
-                reason: `Workspace file skipped because it contains suspected secret (${secret})`,
-                path: rel,
-              })
-              continue
-            }
+        } else if (entryStat.isFile()) {
+          if (entryStat.size > MAX_SPACE_FILE_BYTES) {
+            skipOversized(rel, 'Workspace file exceeds the 2 MB size limit')
+            continue
           }
+          if (totalBytes + entryStat.size > MAX_SPACE_TOTAL_BYTES) {
+            skipOversized(rel, SPACE_FULL_REASON)
+            spaceFull = true
+            return
+          }
+          const data = await readFile(full)
           totalBytes += data.byteLength
-          files.push({ path: rel, data: data.toString('base64') })
+          add(rel, data)
         }
       }
     }

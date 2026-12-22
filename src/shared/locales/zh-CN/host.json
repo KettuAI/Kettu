@@ -2620,6 +2620,10 @@
     "copyEntry": "复制 {{entry}}：{{reason}}",
     "setupCommand": "初始化命令最多 {{max}} 个字符"
   },
+  "migration": {
+    "packageGone": "Kettu 已无法读取所选的包。请重新选择文件或文件夹，再导入。",
+    "isolatedHistoryMissing": "无法从 {{path}} 读取历史记录，Kettu 中没有智能体使用这个目录。请先把该目录添加为智能体，再重新迁移。"
+  },
   "bot": {
     "mainChat": "主对话",
     "export": {
