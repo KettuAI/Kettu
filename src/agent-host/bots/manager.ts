@@ -5528,6 +5528,7 @@ export class BotManager {
         : {}),
       report: false,
       event: { kind: 'work_stall', minutes: Math.max(1, Math.round(details.silentMs / 60_000)) },
+      ...this.outsideMark(request),
     }
 
     if (request.parentRequestId) {
@@ -7370,6 +7371,7 @@ export class BotManager {
         : {}),
       report: false,
       event: workAskEvent(snapshot),
+      ...this.outsideMark(this.requests.get(tracked.botRequestId)),
     }
     try {
       let delivered = true
@@ -12755,7 +12757,15 @@ export class BotManager {
         avatar: bot.avatar,
         level,
       },
+      ...this.outsideMark(request),
     }
+  }
+
+  /** Marks what is sent about work that someone else's text opened, on any computer. */
+  private outsideMark(...requests: (BotRequest | undefined)[]): { outside?: true } {
+    return requests.some((request) => request && this.isRequestFromOutside(request))
+      ? { outside: true }
+      : {}
   }
 
   /**
@@ -17366,7 +17376,7 @@ export class BotManager {
     }
     const open = key ? this.openWebhookWork(bot.id, hook.id, key) : undefined
     if (open) {
-      await this.joinWebhookWork(open, hook, call, key, redactSecret)
+      await this.joinWebhookWork(bot, open, hook, call, key, redactSecret)
       return { answer: { status: 'accepted' }, outcome: 'joined', requestId: open.id }
     }
     // Claim the singleflight slot synchronously before any async work (such as refreshRole)
@@ -17427,6 +17437,7 @@ export class BotManager {
 
   /** Hands a call with the same key to the open work as data, or adds it to work yet to start. */
   private async joinWebhookWork(
+    bot: Bot,
     request: BotRequest,
     hook: BotWebhook,
     call: WebhookCall,
@@ -17435,7 +17446,9 @@ export class BotManager {
   ): Promise<void> {
     const data = `Another call to this webhook entry arrived.\n\n${webhookData(call, key, { authHeader: hook.authHeader, redactSecret })}`
     if (request.sessionId) {
-      await this.sendToWorkSession(request.id, data)
+      await this.sendToWorkSession(request.id, data, {
+        from: this.buildWorkFrom(bot, request, effectiveBotRequestLevel(request)),
+      })
       return
     }
     request.prompt = `${request.prompt}\n\n${data}`
@@ -17771,6 +17784,7 @@ export class BotManager {
         const channel: FromChannel = {
           channelKey: message.channelKey,
           title: message.channelTitle,
+          ...(message.isDirect ? { direct: true as const } : {}),
           ...(chatTitle && !message.isDirect ? { chatTitle } : {}),
           ...(message.senderLabel ? { senderLabel: message.senderLabel } : {}),
           ...(message.messageId ? { messageId: message.messageId } : {}),
@@ -17841,7 +17855,9 @@ export class BotManager {
       await this.persistRequests()
       const followUp = `[Follow-up from ${message.channelTitle} · ${message.senderLabel}]\n${message.text}`
       try {
-        await this.sendToWorkSession(existing.id, followUp)
+        await this.sendToWorkSession(existing.id, followUp, {
+          from: this.buildWorkFrom(bot, existing, effectiveBotRequestLevel(existing)),
+        })
         return { accepted: true }
       } catch (error) {
         return {
@@ -22320,6 +22336,7 @@ export class BotManager {
           stopReason: stopReasonOf(item.status),
           completedAt: item.endedAt ?? this.now(),
         },
+        ...this.outsideMark(item),
       }
     }
 
@@ -22342,6 +22359,7 @@ export class BotManager {
         stopReason,
         completedAt,
       },
+      ...this.outsideMark(...items),
     }
   }
 
@@ -22966,6 +22984,7 @@ export class BotManager {
           stopReason: request.status === 'delivered' ? 'end_turn' : cancelled ? 'cancelled' : null,
           completedAt: this.now(),
         },
+        ...this.outsideMark(request),
       }
       try {
         delivered = (await deliver(parent.sessionId, text, from)) !== false
