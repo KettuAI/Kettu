@@ -15,12 +15,13 @@ import {
   type HostSyncApplyRequest,
   type HostSyncApplyResult,
   type HostSyncMemoryEntry,
-  type HostSyncOpenProject,
+  type HostSyncDeletedMemory,
   type HostSyncProjectMetaItem,
   type HostSyncSnapshot,
   type SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
-import type { MemoryLayer } from '@shared/memory'
+import type { MemoryLayer, MemoryScope } from '@shared/memory'
+import type { DeletedEntry } from './memory/builtin-driver'
 import type { ProjectIcon } from '@shared/project-icon'
 import type { ProjectScript } from '@shared/project-scripts'
 import type { BotManager } from './bots/manager'
@@ -50,7 +51,9 @@ export interface AgentHostSyncBridgeDeps {
   workflows?: Pick<WorkflowLibrary, 'pluginWorkflowIds' | 'syncRefresh'>
   /** Optional memory service: builtin layers sync under `memory`; routing config syncs under `settings`. */
   memory?: Pick<MemoryService, 'list' | 'syncUpsert' | 'syncDelete'> &
-    Partial<Pick<MemoryService, 'isBuiltinLayer' | 'providersConfig' | 'syncApplyProviders'>>
+    Partial<
+      Pick<MemoryService, 'isBuiltinLayer' | 'providersConfig' | 'syncApplyProviders' | 'deletions'>
+    >
   /** 返回当前本机已打开/登记的项目列表，用于 Routine、Memory 与项目元数据按项目名自动关联。 */
   listProjects: () => readonly Pick<
     Project,
@@ -162,6 +165,9 @@ export class AgentHostSyncBridge {
     // 6. Export builtin-routed memory layers only (Global / Project / Bot); mark externally routed layers
     // unavailable so switching backends never tombstones synced builtin memories on other devices.
     const memories: HostSyncMemoryEntry[] = []
+    const deletedMemories: HostSyncDeletedMemory[] = []
+    const deletedIn = async (scope: MemoryScope): Promise<DeletedEntry[]> =>
+      (await this.deps.memory?.deletions?.(scope)) ?? []
     const isBuiltinMemoryLayer = (layer: MemoryLayer): boolean =>
       this.deps.memory?.isBuiltinLayer ? this.deps.memory.isBuiltinLayer(layer) : true
     const memoryProviders = this.deps.memory?.providersConfig?.()
@@ -181,6 +187,9 @@ export class AgentHostSyncBridge {
               updatedAt: entry.updatedAt,
             })
           }
+          for (const entry of await deletedIn({ layer: 'global' })) {
+            deletedMemories.push({ layer: 'global', ...entry })
+          }
         } else {
           unavailableScopes.push('memory.global')
         }
@@ -189,10 +198,16 @@ export class AgentHostSyncBridge {
           for (const identity of identities) {
             const projectKey = identity.activeKey
             if (!projectKey) continue
-            const projEntries = await this.deps.memory.list({
-              layer: 'project',
-              project: identity.project.path,
-            })
+            const scope: MemoryScope = { layer: 'project', project: identity.project.path }
+            const projEntries = await this.deps.memory.list(scope)
+            for (const entry of await deletedIn(scope)) {
+              deletedMemories.push({
+                layer: 'project',
+                ...entry,
+                projectKey,
+                ...(identity.repoId ? { repoId: identity.repoId } : {}),
+              })
+            }
             for (const entry of projEntries) {
               memories.push({
                 kind: 'memory',
@@ -217,10 +232,11 @@ export class AgentHostSyncBridge {
           unavailableScopes.push('memory.bot')
         } else {
           for (const persona of botPersonas) {
-            const botEntries = await this.deps.memory.list({
-              layer: 'bot',
-              botId: persona.bot.id,
-            })
+            const scope: MemoryScope = { layer: 'bot', botId: persona.bot.id }
+            const botEntries = await this.deps.memory.list(scope)
+            for (const entry of await deletedIn(scope)) {
+              deletedMemories.push({ layer: 'bot', ...entry, botId: persona.bot.id })
+            }
             for (const entry of botEntries) {
               memories.push({
                 kind: 'memory',
@@ -246,7 +262,6 @@ export class AgentHostSyncBridge {
 
     // 7. 读取跨机可移植项目元数据（图标、脚本、置顶顺序、分组名称，不含本机绝对路径）
     const projectMetas: HostSyncProjectMetaItem[] = []
-    let openProjects: HostSyncOpenProject[] | undefined
     try {
       const seenKeys = new Set<string>()
       const groupNameById = new Map<string, string>()
@@ -254,9 +269,6 @@ export class AgentHostSyncBridge {
         groupNameById.set(group.id, group.name)
       }
       const identities = await getProjectIdentities()
-      openProjects = identities.flatMap(({ activeKey: key, project: { path } }) =>
-        key ? [{ key, path }] : [],
-      )
       for (const identity of identities) {
         const { project } = identity
         const key = identity.activeKey
@@ -306,9 +318,9 @@ export class AgentHostSyncBridge {
       routines,
       modelProviders,
       memories,
+      deletedMemories,
       ...(memoryProviders ? { memoryProviders } : {}),
       projectMetas,
-      ...(openProjects ? { openProjects } : {}),
       ...(pluginWorkflowIds && pluginWorkflowIds.length > 0 ? { pluginWorkflowIds } : {}),
       unavailableScopes,
       warnings,

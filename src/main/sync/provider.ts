@@ -17,7 +17,7 @@ import {
   normalizePortableRepoId,
   type HostSyncInstalledPlugin,
   type HostSyncMemoryEntry,
-  type HostSyncOpenProject,
+  type HostSyncDeletedMemory,
   type HostSyncProjectMetaItem,
   type SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
@@ -816,6 +816,8 @@ export interface LocalSyncInput {
   }
   /** 结构化全量记忆输入（Global / Project / Bot），导出至 `memory` 域。 */
   memories?: HostSyncMemoryEntry[]
+  /** The memories that are gone because they were deleted. */
+  deletedMemories?: HostSyncDeletedMemory[]
   /** Memory backend routing config (`defaultBackend` + `layerOverrides`), exported under `settings`. */
   memoryProviders?: MemoryProvidersConfig
   /** 结构化 E2EE 凭据库输入，仅导出至独立 HKDF 子密钥加密的 `secrets` 域。 */
@@ -824,8 +826,6 @@ export interface LocalSyncInput {
   hostsNetwork?: LocalHostsNetworkInput
   /** 结构化项目元数据与看板排序输入，导出至 `tasks-board` 域。 */
   tasksBoard?: HostSyncProjectMetaItem[]
-  /** The projects open here; absent when they could not be read. */
-  openProjects?: HostSyncOpenProject[]
   /** 当前轮次未能从 agent-host 或本地密钥库成功读取的子域列表（用于阻止误删云端对象）。 */
   unavailableScopes?: readonly SyncUnavailableScope[]
   /** 本地主题目录中存在文件但解析/读取失败的主题 ID 列表（阻止下次同步误推删除墓碑）。 */
@@ -855,6 +855,18 @@ export interface SkippedSensitiveSyncItem {
   itemId: string
 }
 
+export function memoryItemId({
+  layer,
+  id,
+  projectKey,
+  botId,
+}: Pick<HostSyncMemoryEntry, 'layer' | 'id' | 'projectKey' | 'botId'>): string {
+  if (layer === 'global') return `global:${id}`
+  return layer === 'project'
+    ? `project:${projectKey || 'default'}:${id}`
+    : `bot:${botId || 'default'}:${id}`
+}
+
 export interface ExportedSyncItems {
   settings: Record<string, unknown>
   themes: Record<string, PortableThemeItem>
@@ -876,8 +888,8 @@ export interface ExportedSyncItems {
   failedThemeIds?: string[]
   /** Items on disk that cannot be exported (secret-like content or size) so sync never tombstones remote copies. */
   skippedSensitiveItems?: SkippedSensitiveSyncItem[]
-  /** The projects open here; absent when they could not be read. */
-  openProjects?: HostSyncOpenProject[]
+  /** The memories that are gone because they were deleted. */
+  deletedMemories?: HostSyncDeletedMemory[]
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -2432,15 +2444,12 @@ export function exportPortableWorkspace(
         )
         const cloned = cloneJson(entry)
         if (resolvedKey !== rawKey) cloned.projectKey = resolvedKey
-        const itemId = `project:${resolvedKey}:${entry.id}`
+        const itemId = memoryItemId(cloned)
         const checked = acceptExportedItem('memory', itemId, cloned, 'memory item')
         if (checked) memory[itemId] = checked
         continue
       }
-      const itemId =
-        entry.layer === 'global'
-          ? `global:${entry.id}`
-          : `bot:${entry.botId || 'default'}:${entry.id}`
+      const itemId = memoryItemId(entry)
       const checked = acceptExportedItem('memory', itemId, cloneJson(entry), 'memory item')
       if (checked) memory[itemId] = checked
     }
@@ -2672,7 +2681,7 @@ export function exportPortableWorkspace(
     ...(unavailableScopes ? { unavailableScopes } : {}),
     ...(failedThemeIds && failedThemeIds.length > 0 ? { failedThemeIds } : {}),
     ...(skippedSensitiveItems.length > 0 ? { skippedSensitiveItems } : {}),
-    ...(input.openProjects ? { openProjects: input.openProjects } : {}),
+    ...(input.deletedMemories ? { deletedMemories: input.deletedMemories } : {}),
   }
 
   // Second line of defense: assert zero sensitive leaks only across enabled domains.

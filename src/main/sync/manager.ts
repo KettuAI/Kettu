@@ -59,7 +59,7 @@ import {
   withoutLaterFields,
   type CollectionItemRecord,
 } from './merge'
-import { mayBeAway, trackProjects, type ProjectTracking } from './open-projects'
+import { isProjectLeft, mayStillExist, projectsLeft } from './deletions'
 import {
   assertNoSensitiveLeak,
   assertSafeSecretsVaultItem,
@@ -555,7 +555,6 @@ interface PersistedSyncState {
   items: Record<string, PersistedItemState>
   conflicts: PersistedConflictCopy[]
   stagedExecutables: Record<string, StagedExecutableEntry>
-  projects?: ProjectTracking
 }
 
 export interface ConfigSyncManagerOptions {
@@ -2345,6 +2344,9 @@ export class ConfigSyncManager {
         }
       }
 
+      const left = projectsLeft(listRes.items, (meta) =>
+        wireToLogical.get(itemKey(meta.domain, meta.itemId)),
+      )
       for (const meta of listRes.items) {
         if (this.disposed) {
           this.runState = 'idle'
@@ -2511,6 +2513,25 @@ export class ConfigSyncManager {
               record: existingState?.record ?? remoteTomb,
             }
             dirtyItemKeys.delete(key)
+            pulledCount += 1
+            continue
+          }
+          if (
+            existingState &&
+            !existingState.record.deleted &&
+            isProjectLeft(meta.domain, logicalItemId, left)
+          ) {
+            // Another computer only lost sight of the project: send back what it took along.
+            draftState.lamport = remoteTomb.lamport + 1
+            draftState.items[key] = {
+              ...existingState,
+              etag: null,
+              revision: remoteDeleteRevision,
+              remoteItemId: meta.itemId,
+              pendingUpload: true,
+              record: { ...existingState.record, lamport: draftState.lamport, baseChecksum: null },
+            }
+            dirtyItemKeys.add(key)
             pulledCount += 1
             continue
           }
@@ -3616,7 +3637,6 @@ export class ConfigSyncManager {
     const skippedSensitiveKeys = new Set<string>(
       (exported.skippedSensitiveItems ?? []).map((entry) => itemKey(entry.domain, entry.itemId)),
     )
-    state.projects = trackProjects(state.items, state.projects, exported.openProjects)
 
     for (const domain of CONFIG_SYNC_COLLECTION_DOMAINS) {
       if (!this.enabledDomains.has(domain)) continue
@@ -3630,7 +3650,6 @@ export class ConfigSyncManager {
         seenItemIds.add(itemId)
         const key = itemKey(domain, itemId)
         const existing = state.items[key]
-        delete state.projects?.away[key]
         if (existing?.conflictHold || this.hasUnresolvedConflict(domain, itemId, state)) {
           continue
         }
@@ -3763,7 +3782,7 @@ export class ConfigSyncManager {
           continue
         }
         if (!entry.record.deleted) {
-          if (mayBeAway(key, entry.record, state.projects, exported.openProjects)) continue
+          if (mayStillExist(entry.record, exported, state.items)) continue
           state.lamport += 1
           entry.record = createTombstoneRecord({
             domain,
