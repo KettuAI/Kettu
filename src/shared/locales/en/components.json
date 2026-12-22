@@ -57,7 +57,10 @@
     "settings-item": "Settings list item",
     "settings-nav": "Settings sidebar",
     "settings-row": "Settings row",
-    "tooltip-frame": "Tooltip"
+    "tooltip-frame": "Tooltip",
+    "usage-limits": "Plan limits",
+    "usage-totals": "Usage figures",
+    "usage-chart": "Usage chart"
   },
   "choose": {
     "title": "Components",
