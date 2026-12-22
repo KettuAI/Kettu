@@ -636,6 +636,9 @@
 
 /* Grouped card rows (used in Installed, Your page, and item detail sections) */
 .mx-list {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
   border-radius: var(--radius-card);
   background: var(--card);
   box-shadow: var(--card-shadow);
@@ -644,12 +647,12 @@
   border-top-left-radius: inherit;
   border-top-right-radius: inherit;
 }
-.mx-list > :last-child {
+.mx-list > :nth-last-child(1 of :not(.kettu-glide-fill)) {
   border-bottom-left-radius: inherit;
   border-bottom-right-radius: inherit;
 }
 /* Lift a row or header with an open popover above sibling rows, later groups, and sticky bars */
-:is(.mx-row, .mx-theme-set-row, .mx-themes-head):has(.ui-as-popover) {
+:is(.mx-list, .mx-row, .mx-theme-set-row, .mx-themes-head):has(.ui-as-popover) {
   position: relative;
   z-index: 10;
 }
@@ -661,7 +664,7 @@
   min-height: 60px;
   padding: 10px 12px 10px 14px;
 }
-.mx-row + .mx-row::before {
+.mx-row ~ .mx-row::before {
   content: '';
   position: absolute;
   top: 0;
@@ -670,12 +673,9 @@
   height: 0.5px;
   background: var(--line);
 }
-.mx-row[data-plain] + .mx-row::before,
-.mx-row + .mx-row[data-plain]::before {
+.mx-row[data-plain] ~ .mx-row::before,
+.mx-row ~ .mx-row[data-plain]::before {
   left: 14px;
-}
-.mx-row:hover {
-  background: var(--bg-hover);
 }
 .mx-row__text {
   display: flex;
@@ -4217,6 +4217,9 @@
   text-decoration: underline;
 }
 .mx-inspect-list {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--chip);
   display: flex;
   flex-direction: column;
   border: 1px solid var(--hairline);
@@ -4237,11 +4240,8 @@
   cursor: pointer;
   color: var(--text);
 }
-.mx-inspect-row:last-child {
+.mx-inspect-row:nth-last-child(1 of .mx-inspect-row) {
   border-bottom: 0;
-}
-.mx-inspect-row:hover:not(:disabled):not(.mx-inspect-row--static) {
-  background: var(--chip);
 }
 .mx-inspect-row--static,
 .mx-inspect-row:disabled {

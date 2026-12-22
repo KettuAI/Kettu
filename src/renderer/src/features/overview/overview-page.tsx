@@ -90,6 +90,7 @@ import { eventOriginTarget } from '@renderer/lib/affect-popover'
 import { basename, longAgo, shortAgo } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
+import { pageGlide } from '@renderer/lib/page-glide'
 import { isMod, isWeb } from '@renderer/lib/platform'
 import {
   queryProtectedEntryControl,
@@ -144,6 +145,8 @@ import {
   type ReviewFilterKind,
 } from './use-overview'
 import './overview.css'
+
+const glideQueue = pageGlide('.k-ov-q-row', '[data-selected], [data-checked]')
 
 const ANSWERED_HOLD_MS = 1200
 const MESSAGE_SENT_MS = 1100
@@ -298,6 +301,15 @@ export default function OverviewPage() {
 
   const rootRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
+  // A ref rather than an effect: the list mounts only once the items load and the tab shows.
+  const attachList = useCallback((list: HTMLDivElement) => {
+    listRef.current = list
+    const detach = glideQueue(list)
+    return () => {
+      listRef.current = null
+      detach?.()
+    }
+  }, [])
   const detailRef = useRef<HTMLElement>(null)
   const replyRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null)
   const headRef = useRef<HTMLHeadingElement>(null)
@@ -2191,7 +2203,7 @@ export default function OverviewPage() {
                   </div>
                 ) : (
                   <div
-                    ref={listRef}
+                    ref={attachList}
                     className="k-ov-queue-scroll"
                     role="listbox"
                     aria-label={t('workbench.tabs.review')}

@@ -28,11 +28,14 @@ import {
   SettingsDialogHeader,
 } from '@renderer/features/settings/settings-dialog'
 import { errorMessage } from '@renderer/lib/host'
+import { pageGlide } from '@renderer/lib/page-glide'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { homeShort } from './model'
 import { kettuPluginSubject, skillSubject, themeSubject, workflowSubject } from './tile-art'
 import { ItemTile } from './tiles'
+
+const glideItems = pageGlide('.mx-inspect-row:not(:disabled)')
 
 export type SmartAddTab = 'github' | 'local' | 'mcp'
 
@@ -459,7 +462,7 @@ function SmartAddBody({
                   )}
                 </div>
 
-                <div className="mx-inspect-list">
+                <div ref={glideItems} className="mx-inspect-list">
                   {githubResult.items.map((item) => (
                     <InspectRow
                       key={item.key}
@@ -580,7 +583,7 @@ function SmartAddBody({
                     )}
                   </div>
                 )}
-                <div className="mx-inspect-list">
+                <div ref={glideItems} className="mx-inspect-list">
                   {localResult.items.map((item) => (
                     <InspectRow
                       key={item.key}

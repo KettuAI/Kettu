@@ -688,6 +688,13 @@
   color: var(--attention);
 }
 
+.mk4-card,
+.mk4-grp {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
+}
+
 .mk4-card {
   border-radius: 12px;
   background: var(--card);
@@ -704,10 +711,9 @@
   min-height: 58px;
   padding: 10px 12px 10px 14px;
   cursor: pointer;
-  transition: background-color var(--duration-xs) ease;
 }
 
-.mk4-r + .mk4-r::before {
+.mk4-r ~ .mk4-r::before {
   content: '';
   position: absolute;
   top: 0;
@@ -718,12 +724,9 @@
   transition: opacity var(--duration-xs) ease;
 }
 
-.mk4-r:hover {
-  background: var(--bg-hover);
-}
-
 .mk4-r:hover::before,
-.mk4-r:hover + .mk4-r::before {
+.mk4-r:hover + .mk4-r::before,
+.mk4-r:hover + .kettu-glide-fill + .mk4-r::before {
   opacity: 0;
 }
 
@@ -1448,11 +1451,6 @@
   font: inherit;
   color: var(--thread-muted);
   cursor: pointer;
-  transition: background-color var(--duration-xs) ease;
-}
-
-.mk4-grp__h:hover {
-  background: var(--bg-hover);
 }
 
 .mk4-grp__h:focus-visible {
@@ -2315,9 +2313,7 @@
   font-size: calc(12.5px * var(--type-scale-small));
   color: var(--text-secondary);
   cursor: pointer;
-  transition:
-    background-color var(--duration-xs) ease,
-    color var(--duration-xs) ease;
+  transition: color var(--duration-xs) ease;
 }
 
 .mk4-card-more::before {
@@ -2331,7 +2327,6 @@
 }
 
 .mk4-card-more:hover {
-  background: var(--bg-hover);
   color: var(--fill-ink);
 }
 

@@ -46,6 +46,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { ThemePreview } from '@renderer/features/settings/theme-preview'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
+import { pageGlide } from '@renderer/lib/page-glide'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
@@ -114,6 +115,9 @@ import {
 } from './workflow-model'
 import { WorkflowUpdateButton } from './workflows'
 import { catalogSkillGet, getSkill, listingSkillGet } from './skill-get'
+
+const glideRows = pageGlide('.mx-drow:not(.mx-drow--skeleton)')
+const glideMenu = pageGlide('.mx-mi', '[data-selected], :focus-visible')
 
 const COMMUNITY_KIND_KEY: Record<
   PublishKind,
@@ -1583,32 +1587,34 @@ export function DiscoverRowColumns({
   const extraSkeletons = Math.min(pending, 6)
 
   return (
-    <div className="mx-rows">
-      {entries.map((entry) => {
-        const pKey = presenceCounts ? presenceKeyOf(entry) : null
-        const presence = pKey ? presenceCounts?.get(pKey) : undefined
-        const alsoCount = presence && presence.otherCount > 0 ? presence.total : undefined
-        return (
-          <DiscoverEntryItem
-            key={entry.key}
-            entry={entry}
-            tab={tab}
-            variant="row"
-            hideKind={hideKind}
-            alsoCount={alsoCount}
-            query={query}
-          />
-        )
-      })}
-      {Array.from({ length: extraSkeletons }, (_, idx) => (
-        <div key={`skel-${idx}`} className="mx-drow mx-drow--skeleton" aria-hidden="true">
-          <Skeleton className="k-mkt-skeleton__tile" />
-          <div className="mx-drow__text">
-            <Skeleton className="k-mkt-skeleton__name" />
-            <Skeleton className="k-mkt-skeleton__line" style={{ marginTop: 6 }} />
+    <div ref={glideRows} className="mx-rows-glide">
+      <div className="mx-rows">
+        {entries.map((entry) => {
+          const pKey = presenceCounts ? presenceKeyOf(entry) : null
+          const presence = pKey ? presenceCounts?.get(pKey) : undefined
+          const alsoCount = presence && presence.otherCount > 0 ? presence.total : undefined
+          return (
+            <DiscoverEntryItem
+              key={entry.key}
+              entry={entry}
+              tab={tab}
+              variant="row"
+              hideKind={hideKind}
+              alsoCount={alsoCount}
+              query={query}
+            />
+          )
+        })}
+        {Array.from({ length: extraSkeletons }, (_, idx) => (
+          <div key={`skel-${idx}`} className="mx-drow mx-drow--skeleton" aria-hidden="true">
+            <Skeleton className="k-mkt-skeleton__tile" />
+            <div className="mx-drow__text">
+              <Skeleton className="k-mkt-skeleton__name" />
+              <Skeleton className="k-mkt-skeleton__line" style={{ marginTop: 6 }} />
+            </div>
           </div>
-        </div>
-      ))}
+        ))}
+      </div>
     </div>
   )
 }
@@ -1632,7 +1638,7 @@ export function SortDropdown({
         <Icon icon={ArrowDown01Icon} size={14} />
       </PopoverTrigger>
       <PopoverContent align="end" sideOffset={6} className="mx-menu">
-        <div role="menu" aria-label={t('skillsPage.sortLabel')}>
+        <div ref={glideMenu} role="menu" aria-label={t('skillsPage.sortLabel')}>
           {(['popular', 'az'] as const).map((option) => (
             <button
               key={option}
@@ -1971,7 +1977,7 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
                 <Icon icon={ArrowDown01Icon} size={14} />
               </PopoverTrigger>
               <PopoverContent align="end" sideOffset={6} className="mx-menu">
-                <div role="menu" aria-label={t('skillsPage.publisherLabel')}>
+                <div ref={glideMenu} role="menu" aria-label={t('skillsPage.publisherLabel')}>
                   <button
                     type="button"
                     role="menuitemradio"

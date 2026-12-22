@@ -60,6 +60,7 @@ import { formatPublisherLabel } from './discover-model'
 import { GetPill } from './discover-views'
 import { PublisherField } from './market-card'
 import { itemKey, matchesText, updateFor } from './model'
+import { glideListRows } from './list-glide'
 import { ThemeGalleryPreview } from './theme-gallery'
 import { useListingCover, useThemePreviewImages } from './theme-preview-image'
 
@@ -718,7 +719,7 @@ function ThemeMixSection({ installed }: { installed: InstalledTheme[] }) {
         <h3>{t('themes.mix.title')}</h3>
         <p>{t('themes.mix.description')}</p>
       </div>
-      <div className="mx-list">
+      <div ref={glideListRows} className="mx-list">
         {visibleParts.map(({ part, current, providers }) => {
           const options: { value: string; label: string }[] = [
             { value: 'theme', label: t('themes.mix.followTheme') },

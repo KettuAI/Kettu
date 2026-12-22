@@ -8,10 +8,13 @@ import type { AgentId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { currentLocale } from '@renderer/lib/i18n'
+import { pageGlide } from '@renderer/lib/page-glide'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useAgentName, useChoosableAgents } from './hooks'
 import { formatSourceList } from './import-model'
 import { cardKeyDown } from './installed-common'
+
+const glideRows = pageGlide('.mk5-row')
 
 /** A list tab of Installed: column titles, then one row per item. */
 export function InstalledTable({ middle, children }: { middle: string; children: ReactNode }) {
@@ -24,7 +27,9 @@ export function InstalledTable({ middle, children }: { middle: string; children:
         <span>{t('v5.installed.columns.status')}</span>
         <span />
       </div>
-      <div className="mk5-table__body">{children}</div>
+      <div ref={glideRows} className="mk5-table__body">
+        {children}
+      </div>
     </div>
   )
 }

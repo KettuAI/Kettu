@@ -32,8 +32,11 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { basename } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { pageGlide } from '@renderer/lib/page-glide'
 import { isWeb } from '@renderer/lib/platform'
 import { Row, Toggle } from './kit'
+
+const glideRoots = pageGlide('.k-roots__item:not([data-disabled])')
 
 const LEVELS: readonly PermissionScope['level'][] = ['read', 'edit', 'commands']
 
@@ -274,7 +277,11 @@ export function PermissionField({
               </form>
             )}
             {readRoots.length > 0 && (
-              <ul className="k-roots__list" aria-label={t('permission.readRoots.name')}>
+              <ul
+                ref={glideRoots}
+                className="k-roots__list"
+                aria-label={t('permission.readRoots.name')}
+              >
                 {readRoots.map((folder) => {
                   const label = basename(folder) || folder
                   return (
