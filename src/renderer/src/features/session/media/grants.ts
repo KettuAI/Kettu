@@ -67,6 +67,8 @@ interface GrantEntry {
   lastResult: MediaOpenResult | null
   /** Invalidation version at which the last settled result was fetched. */
   version: number
+  /** Version at which this file alone was last marked stale. */
+  staleAt: number
   /** Timestamp when the latest request settled, used to skip fresh entries on focus revalidation. */
   settledAt: number
   /** Monotonic sequence number of the latest outgoing request for this key. */
@@ -111,6 +113,9 @@ let versionCounter = 0
 let globalVersion = 0
 const projectVersions = new Map<string, number>()
 const sessionVersions = new Map<string, number>()
+/** Sessions and projects marked stale whose mounted previews wait for `recheckStaleMedia`. */
+const staleSessions = new Set<string>()
+const staleProjects = new Set<string>()
 let nextRequestId = 0
 
 const pendingRevalidateKeys = new Set<string>()
@@ -139,11 +144,12 @@ function grantKey(sessionId: string, projectPath: string, path: string): string 
   return `${sessionId}\0${projectPath}\0${sameFile(path, projectPath)}`
 }
 
-function effectiveVersion(sessionId: string, projectPath: string): number {
+function effectiveVersion(sessionId: string, projectPath: string, entry?: GrantEntry): number {
   return Math.max(
     globalVersion,
     projectVersions.get(projectPath) ?? 0,
     sessionVersions.get(sessionId) ?? 0,
+    entry?.staleAt ?? 0,
   )
 }
 
@@ -176,8 +182,8 @@ function drainRevalidationQueue(): void {
     revalidateQueue.delete(key)
     const target = subscribedTargets.get(key)
     if (!target) continue
-    const targetVersion = effectiveVersion(target.sessionId, target.projectPath)
     const entry = entries.get(key)
+    const targetVersion = effectiveVersion(target.sessionId, target.projectPath, entry)
     if (entry && entry.version >= targetVersion) continue
     if (entry?.inFlight && entry.inFlight.version >= targetVersion) continue
     activeRevalidations++
@@ -223,7 +229,7 @@ export function peekMedia(
   sessionId: string,
 ): MediaOpenResult | null {
   const entry = entries.get(grantKey(sessionId, projectPath, path))
-  if (!entry || entry.version < effectiveVersion(sessionId, projectPath)) return null
+  if (!entry || entry.version < effectiveVersion(sessionId, projectPath, entry)) return null
   if (entry.grant) return { kind: 'granted', grant: entry.grant }
   return entry.lastResult
 }
@@ -328,6 +334,108 @@ export function invalidateMediaForProject(projectPath: string): void {
   scheduleFlush()
 }
 
+/** Tells Files-pane previews of `projectPath` to read again, leaving the threads' media alone. */
+export function notifyProjectMediaListeners(projectPath: string): void {
+  if (!projectListeners.has(projectPath)) return
+  pendingProjectNotifications.add(projectPath)
+  scheduleFlush()
+}
+
+/**
+ * Marks a project's media stale after a change on disk that does not say which file, without
+ * asking the host yet: a preview that mounts asks again, and the mounted ones wait for
+ * `recheckStaleMedia`.
+ */
+export function markProjectMediaStale(projectPath: string): void {
+  projectVersions.set(projectPath, ++versionCounter)
+  staleProjects.add(projectPath)
+  notifyProjectMediaListeners(projectPath)
+}
+
+/**
+ * Marks media stale after a tool that may have written any file. As `markProjectMediaStale`, but
+ * the mounted files that `text`, what the tool ran and printed, names are checked right away.
+ */
+export function markSessionMediaStale(
+  sessionId: string,
+  projectPaths: readonly string[],
+  text = '',
+): void {
+  sessionVersions.set(sessionId, ++versionCounter)
+  staleSessions.add(sessionId)
+  for (const projectPath of projectPaths) {
+    projectVersions.set(projectPath, versionCounter)
+    staleProjects.add(projectPath)
+  }
+  if (text === '' || subscribedTargets.size === 0) return
+  const said = text.toLowerCase()
+  for (const [key, target] of subscribedTargets) {
+    if (target.sessionId !== sessionId && !projectPaths.includes(target.projectPath)) continue
+    if (said.includes(baseName(target))) pendingRevalidateKeys.add(key)
+  }
+  scheduleFlush()
+}
+
+/** Checks the mounted media marked stale since the last call once; does nothing when none was. */
+export function recheckStaleMedia(): void {
+  if (staleSessions.size === 0 && staleProjects.size === 0) return
+  for (const [key, target] of subscribedTargets) {
+    if (staleSessions.has(target.sessionId) || staleProjects.has(target.projectPath)) {
+      pendingRevalidateKeys.add(key)
+    }
+  }
+  const sessions = [...staleSessions]
+  const projects = [...staleProjects]
+  staleSessions.clear()
+  staleProjects.clear()
+  for (const sessionId of sessions) notifyInvalidation({ kind: 'session', sessionId })
+  for (const projectPath of projects) notifyInvalidation({ kind: 'project', projectPath })
+  scheduleFlush()
+}
+
+function baseName(target: { projectPath: string; path: string }): string {
+  const file = sameFile(target.path, target.projectPath)
+  return file.slice(file.lastIndexOf('/') + 1).toLowerCase()
+}
+
+/**
+ * Checks the media at or under `paths`, which a tool wrote, moved or deleted. Files of one name
+ * count as one, since `~` and links write the same file in several ways.
+ */
+export function invalidateMediaPaths(paths: readonly string[], projectPath: string): void {
+  if (paths.length === 0) return
+  const changed = paths.map((path) => ({
+    name: baseName({ path, projectPath }),
+    folder: `${sameFile(path, projectPath).toLowerCase()}/`,
+  }))
+  const affected = (target: { projectPath: string; path: string }): boolean => {
+    const name = baseName(target)
+    const file = sameFile(target.path, target.projectPath).toLowerCase()
+    return changed.some((each) => each.name === name || file.startsWith(each.folder))
+  }
+  const version = ++versionCounter
+  for (const entry of entries.values()) {
+    if (affected(entry)) entry.staleAt = version
+  }
+  for (const [key, target] of subscribedTargets) {
+    if (affected(target)) pendingRevalidateKeys.add(key)
+  }
+  notifyInvalidation({ kind: 'project', projectPath })
+  scheduleFlush()
+}
+
+/**
+ * Lets the files the host refused be asked for again, since a message that names one allows it.
+ * Asks for nothing itself: the block that names the file does.
+ */
+export function expireForbiddenMedia(sessionId: string): void {
+  for (const entry of entries.values()) {
+    if (entry.sessionId === sessionId && entry.lastResult?.kind === 'forbidden') {
+      entry.staleAt = ++versionCounter
+    }
+  }
+}
+
 /** Marks all cached media stale (for example on window focus or host reconnect). */
 export function invalidateAllMedia(options: InvalidateAllMediaOptions = {}): boolean {
   const minIntervalMs = options.minIntervalMs ?? 0
@@ -340,7 +448,7 @@ export function invalidateAllMedia(options: InvalidateAllMediaOptions = {}): boo
     const freshKeys = new Set<string>()
     let hasStaleEntry = false
     for (const [key, entry] of entries) {
-      const prevVersion = effectiveVersion(entry.sessionId, entry.projectPath)
+      const prevVersion = effectiveVersion(entry.sessionId, entry.projectPath, entry)
       const settledFresh = entry.version >= prevVersion && now - entry.settledAt < minIntervalMs
       const inFlightFresh =
         entry.inFlight !== null &&
@@ -391,6 +499,7 @@ export function invalidateAllMedia(options: InvalidateAllMediaOptions = {}): boo
 /** Drops cached media entries and invalidation tracking for a removed session. */
 export function forgetSessionMedia(sessionId: string): void {
   sessionVersions.delete(sessionId)
+  staleSessions.delete(sessionId)
   const prefix = `${sessionId}\0`
   for (const [key, entry] of entries) {
     if (entry.sessionId === sessionId) entries.delete(key)
@@ -428,8 +537,8 @@ export function openMedia(
   const priority: 'high' | 'normal' =
     typeof options === 'boolean' ? (fresh ? 'high' : 'normal') : (options.priority ?? 'normal')
   const key = grantKey(sessionId, projectPath, path)
-  const targetVersion = effectiveVersion(sessionId, projectPath)
   let entry = entries.get(key)
+  const targetVersion = effectiveVersion(sessionId, projectPath, entry)
 
   if (!fresh && !revalidate && entry) {
     if (entry.version >= targetVersion) {
@@ -461,6 +570,7 @@ export function openMedia(
       grant: null,
       lastResult: null,
       version: -1,
+      staleAt: 0,
       settledAt: -Infinity,
       latestRequestId: 0,
       inFlight: null,
@@ -621,6 +731,8 @@ export function clearMediaGrantCache(): void {
   projectListeners.clear()
   projectVersions.clear()
   sessionVersions.clear()
+  staleSessions.clear()
+  staleProjects.clear()
   pendingRevalidateKeys.clear()
   revalidateQueue.clear()
   pendingProjectNotifications.clear()

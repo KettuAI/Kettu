@@ -56,6 +56,8 @@ import {
   normalizeBotChannels,
   normalizeBotGrantHolds,
   settleBotGrantHolds,
+  holdRaisedLevel,
+  sameBotGrantRef,
   normalizeBotCollab,
   normalizeBotCreatedBy,
   normalizeBotLimits,
@@ -284,6 +286,8 @@ export interface BotStoredChannelReply {
 export interface BotTemporarySshGrant {
   serverId: string
   level: BotSshGrantLevel
+  /** Asked for in a turn that someone else's text set off; without it such turns cannot use it. */
+  outside?: true
 }
 
 /** Pre-seeded handoff brief carried into a sibling chat created with `open_bot_chat`. */
@@ -423,7 +427,11 @@ function parsePausedCall(raw: unknown): BotPausedCall | null {
 function parseTemporarySshGrant(raw: unknown): BotTemporarySshGrant | null {
   if (!isRecord(raw) || typeof raw.serverId !== 'string' || !raw.serverId) return null
   if (raw.level !== 'read' && raw.level !== 'exec') return null
-  return { serverId: raw.serverId, level: raw.level }
+  return {
+    serverId: raw.serverId,
+    level: raw.level,
+    ...(raw.outside === true ? { outside: true as const } : {}),
+  }
 }
 
 function parseTemporaryGrant(raw: unknown): BotTemporaryGrant | null {
@@ -1231,6 +1239,19 @@ function legacyGrants(o: Record<string, unknown>): BotGrant[] {
   return grantsFromAuthorizedHosts(hosts, grantLevelOfScope(scope.level))
 }
 
+/** Adds a hold for each webhook entry stored at a level that loading it raises. */
+function withRaisedWebhooks(holds: BotGrantHold[], o: Record<string, unknown>): BotGrantHold[] {
+  if (!Array.isArray(o.webhooks)) return holds
+  return (o.webhooks as unknown[]).reduce<BotGrantHold[]>((list, raw) => {
+    if (typeof raw !== 'object' || raw === null) return list
+    const { id, maxLevel } = raw as Record<string, unknown>
+    if (typeof id !== 'string' || !isBotGrantLevel(maxLevel)) return list
+    const ref = { kind: 'webhook' as const, webhookId: id }
+    if (list.some((hold) => sameBotGrantRef(hold, ref))) return list
+    return holdRaisedLevel(list, ref, maxLevel)
+  }, holds)
+}
+
 /**
  * What waits for the user in a stored Bot. Without the mark, every SSH grant and every entry above
  * read does: a level still as it was before is kept as `was`, while `exec` and `full` may be the
@@ -1240,7 +1261,7 @@ function grantHoldsOf(
   o: Record<string, unknown>,
   bot: { grants: BotGrant[]; channels: BotChannelsConfig; webhooks: BotWebhook[] },
 ): BotGrantHold[] {
-  if (hasGrantsVersion(o)) return normalizeBotGrantHolds(o.grantHolds)
+  if (hasGrantsVersion(o)) return withRaisedWebhooks(normalizeBotGrantHolds(o.grantHolds), o)
   const was = (level: unknown): { was?: BotGrantLevel } =>
     level === 'read' || level === 'write' || level === 'commands' ? { was: level } : {}
   const items = (value: unknown): Record<string, unknown>[] =>

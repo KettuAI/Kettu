@@ -4,7 +4,7 @@
 import { Key01Icon } from '@hugeicons/core-free-icons'
 import { useId, useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { displayTitle, specInputs, type MarketServer, type MarketSkill } from '@shared/marketplace'
+import { skillTitle, specInputs, type MarketServer, type MarketSkill } from '@shared/marketplace'
 import { groupMcpInputs } from '@shared/marketplace-item'
 import type { InstalledKettuPlugin } from '@shared/plugins'
 import { TextField } from '@renderer/components/affect/text-field'
@@ -208,7 +208,7 @@ export function SkillAgentsDialog({
   const scope = useHostScope()
   return (
     <ChooseAgentsDialog
-      name={displayTitle(skill.name)}
+      name={skillTitle(skill)}
       value={skill.agents}
       open={open}
       onOpenChange={onOpenChange}

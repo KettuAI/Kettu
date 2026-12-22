@@ -225,6 +225,7 @@ export type ActivitySessionSignalSummary = Pick<
   | 'status'
   | 'phase'
   | 'attention'
+  | 'manualUnread'
   | 'permissionCount'
   | 'directPermissionCount'
   | 'stillRunning'
@@ -250,7 +251,8 @@ export type ActivityBotSignalView = Pick<
 /**
  * Aggregates waiting, error, and unread signals across non-archived sessions and Bots
  * visible in the Activity bar explorer panel, excluding routine runs and avoiding double-counting
- * Bot waiting/unread state with `bot_main` or `bot_work` sessions.
+ * Bot waiting/unread state with `bot_main` or `bot_work` sessions. A Bot's own unread state does not
+ * know the user's mark on one of its sessions, so that one counts by itself.
  */
 export function aggregateActivitySessionsSignal<
   TSession extends ActivitySessionSignalSummary,
@@ -273,13 +275,18 @@ export function aggregateActivitySessionsSignal<
   for (const session of params.sessions) {
     if (session.archivedAt !== null) continue
     if (session.origin === 'routine' || session.origin === 'task') continue
-    if (session.origin === 'bot_work') continue
+    const marked = session.manualUnread === true && session.attention === 'unread'
+    if (session.origin === 'bot_work') {
+      if (marked && !params.isSessionExcluded?.(session)) hasUnread = true
+      continue
+    }
     if (session.origin === 'bot_main') {
       const botId = session.bot?.botId
       const bot = botId ? visibleBotsById.get(botId) : undefined
       if (!bot) continue
       if (botChatOfSession(bot, session.id)?.archived) continue
-      if (session.status === 'failed' || session.attention === 'error') hasError = true
+      if (showsFailure(session)) hasError = true
+      if (marked) hasUnread = true
       continue
     }
     if (params.isSessionExcluded?.(session)) continue

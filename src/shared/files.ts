@@ -28,6 +28,10 @@ export interface FileList {
   externalSymlinks?: string[]
   /** The project holds more files than FILE_LIST_LIMIT; the list stops there. */
   truncated: boolean
+  /** Names what the list holds, to ask with next time. Absent from a host without it. */
+  digest?: string
+  /** The list the caller asked with is still right, so it is left out and `paths` is empty. */
+  unchanged?: true
 }
 
 /** A folder's own files and folders, by their paths from the project's root. */

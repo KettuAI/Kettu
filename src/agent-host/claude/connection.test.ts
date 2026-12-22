@@ -2283,6 +2283,58 @@ describe('a turn', () => {
     ])
   })
 
+  it("counts the first turn after a resume in full when its log has the history's totals", async () => {
+    const config = await mkdtemp(path.join(os.tmpdir(), 'kettu-resume-'))
+    const usage = (input: number, output: number) => ({
+      inputTokens: input,
+      outputTokens: output,
+      cacheReadInputTokens: 0,
+      cacheCreationInputTokens: 0,
+    })
+    const old = '11111111-2222-4333-8444-555555555555'
+    const folder = path.join(config, 'projects', '-repo')
+    await mkdir(folder, { recursive: true })
+    const line = (id: string, input: number) =>
+      JSON.stringify({
+        type: 'cost-state',
+        sessionId: id,
+        modelUsage: { 'claude-opus-5': usage(input, 900) },
+      })
+    await writeFile(
+      path.join(folder, `${old}.jsonl`),
+      [line(old, 100), line(old, 9000), line('another-session', 1), ''].join('\n'),
+    )
+    const t = await setup({ CLAUDE_CONFIG_DIR: config })
+    try {
+      await t.connection.resumeSession(old, '/repo')
+      t.connection.register(old, new Target())
+      t.sdk.script = (query) => {
+        query.running()
+        query.emit(assistant(query, 'msg_9', [{ type: 'text', text: 'ok' }]))
+        query.finish({
+          usage: { input_tokens: 4, output_tokens: 2 },
+          // A permission check used 50 more beside the reply.
+          modelUsage: { 'claude-opus-5': usage(9054, 903) as never },
+        })
+      }
+      await vi.waitFor(async () => {
+        const session = (
+          t.connection as unknown as { sessions: Map<string, { inherited: unknown }> }
+        ).sessions.get(old)
+        expect(session?.inherited).not.toBeNull()
+      })
+      const result = await t.connection.prompt(old, [{ type: 'text', text: 'again' }])
+      expect(result.models).toEqual([
+        {
+          model: 'claude-opus-5',
+          tokens: { total: 57, input: 54, output: 3, thought: null, cacheRead: 0, cacheWrite: 0 },
+        },
+      ])
+    } finally {
+      await rm(config, { recursive: true, force: true })
+    }
+  })
+
   it('shows a tool call with its input, then its result', async () => {
     s.sdk.script = (query) => {
       query.running()

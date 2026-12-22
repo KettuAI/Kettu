@@ -18,6 +18,7 @@ import type { RelayPool, TopoEnd, TopoRelay, Topology } from '@shared/remote/top
 import {
   BAND,
   boxOf,
+  cardRoom,
   CHIP_H,
   columnsOf,
   edgePoint,
@@ -34,13 +35,15 @@ import {
   type GraphLayout,
   type Hop,
   type NodeBox,
+  type Unfolded,
 } from '@shared/remote/topology-layout'
 import { relayBand, relayChipPool, type RelayChip } from '@shared/remote/topology-relays'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
 import { useGlideRows } from '@renderer/components/glide-rows'
+import { isWindowBlurred, subscribeWindowBlurred } from '@renderer/lib/page-visibility'
 import { DeviceIcon, HostIcon } from '../settings/remote-parts'
 import { kindLabel } from '../settings/remote-text'
-import { pathColor, relayName, rttText, viaName, viaShort, type T } from './labels'
+import { directionText, pathColor, relayName, rttText, viaName, viaShort, type T } from './labels'
 import './topology.css'
 
 export type Focus = { node: string } | { edge: string } | null
@@ -81,6 +84,9 @@ function hotFor(focus: Focus, edges: EdgeGeom[], center: string | null): Hot | n
 
 const NO_EDGES: EdgeGeom[] = []
 
+/** After how many nodes the rest come in together, so that a long column is there at once. */
+const STAGGERED = 8
+
 interface GraphProps {
   topology: Topology
   layout: GraphLayout
@@ -119,7 +125,11 @@ export function TopologyGraph({
   const [keyed, setKeyed] = useState<string | null>(null)
   const reduce = useReducedMotionConfig() === true
   const compact = layout === 'compact'
-  const columns = useMemo(() => columnsOf(topology, layout), [topology, layout])
+  /** Kept here, so that a new reading of the connections folds nothing back. */
+  const [unfolded, setUnfolded] = useState<Unfolded>({ left: false, right: false })
+  const toggle = (side: keyof Unfolded): void =>
+    setUnfolded((before) => ({ ...before, [side]: !before[side] }))
+  const columns = useMemo(() => columnsOf(topology, layout, unfolded), [topology, layout, unfolded])
   const width = size.w || 720
   const metrics = BAND[compact ? 'compact' : 'full']
   const bandWidth = Math.max(0, width - 2 * (metrics.side + metrics.pad))
@@ -215,6 +225,21 @@ export function TopologyGraph({
     [layout, columns, band, sizes, width, stageHeight],
   )
   const height = Math.max(stageHeight, placement.height)
+  const room = layout === 'full' ? cardRoom(width) : null
+  const columnRoom = room === null ? undefined : `min(260px, ${room}px)`
+  const scrolls = !compact && (placement.height > stageHeight || zoom > 1)
+
+  // Zooming keeps what is in the middle of the stage there.
+  const zoomed = useRef(zoom)
+  useLayoutEffect(() => {
+    const element = stage.current
+    const by = zoom / zoomed.current
+    zoomed.current = zoom
+    if (!element || by === 1) return
+    const { scrollLeft, scrollTop, clientWidth, clientHeight } = element
+    element.scrollLeft = (scrollLeft + clientWidth / 2) * by - clientWidth / 2
+    element.scrollTop = (scrollTop + clientHeight / 2) * by - clientHeight / 2
+  }, [zoom])
   const boxes = useMemo(() => {
     const map = new Map<string, NodeBox>()
     for (const [id, anchor] of placement.anchors) {
@@ -286,7 +311,8 @@ export function TopologyGraph({
       className="topo-stage"
       data-layout={layout}
       data-focus={hot ? '' : undefined}
-      data-scroll={!compact && placement.height > stageHeight ? '' : undefined}
+      data-scroll={scrolls ? '' : undefined}
+      data-zoomed={scrolls && zoom > 1 ? '' : undefined}
       onClick={() => pick(null)}
       style={style}
     >
@@ -352,7 +378,7 @@ export function TopologyGraph({
           const place = {
             left: box?.x ?? 0,
             top: box?.y ?? 0,
-            maxWidth: slots.get(id)?.w,
+            maxWidth: slots.get(id)?.w ?? (id === columns.center ? undefined : columnRoom),
             visibility: measured ? undefined : ('hidden' as const),
           }
           const measure = (element: HTMLElement | null): void => {
@@ -453,7 +479,7 @@ export function TopologyGraph({
               data-pool={relay?.pool}
               style={{
                 ...place,
-                ['--d' as string]: `${80 + index * 45}ms`,
+                ['--d' as string]: `${80 + Math.min(index, STAGGERED) * 45}ms`,
                 ...(relay ? { ['--c' as string]: pathColor(relay.pool) } : {}),
               }}
               {...watch}
@@ -485,31 +511,21 @@ export function TopologyGraph({
             {empty ?? t('remote.topology.empty')}
           </p>
         )}
-        {placement.more && columns.more > 0 && (
-          <button
-            type="button"
-            className="topo-more"
+        {placement.more && (
+          <MoreChip
+            count={columns.more}
+            unfolded={compact ? undefined : unfolded.left}
             style={{ left: placement.more.x, top: placement.more.y }}
-            onClick={(event) => {
-              event.stopPropagation()
-              pick(null)
-            }}
-          >
-            {t('remote.topology.more', { count: columns.more })}
-          </button>
+            onClick={() => (compact ? pick(null) : toggle('left'))}
+          />
         )}
         {placement.moreRight && (
-          <button
-            type="button"
-            className="topo-more"
+          <MoreChip
+            count={columns.moreRight}
+            unfolded={unfolded.right}
             style={{ right: width - placement.moreRight.x, top: placement.moreRight.y }}
-            onClick={(event) => {
-              event.stopPropagation()
-              pick(null)
-            }}
-          >
-            {t('remote.topology.more', { count: columns.moreRight })}
-          </button>
+            onClick={() => toggle('right')}
+          />
         )}
         {!compact && measured && (
           <Pills edges={pilled} topology={topology} hot={hot} t={t} layout={layout} boxes={boxes} />
@@ -528,6 +544,44 @@ export function TopologyGraph({
         )}
       </div>
     </div>
+  )
+}
+
+/** The chip under a column that shows the ends it folds, and folds them again. */
+function MoreChip({
+  count,
+  unfolded,
+  style,
+  onClick,
+}: {
+  count: number
+  /** Absent for the card's, which opens the full view instead. */
+  unfolded?: boolean
+  style: CSSProperties
+  onClick: () => void
+}) {
+  const { t } = useTranslation('settings')
+  const chip = useRef<HTMLButtonElement>(null)
+  const was = useRef(unfolded)
+  // Folding a long column takes the chip far up, away from the part that was scrolled to.
+  useLayoutEffect(() => {
+    if (was.current && !unfolded) chip.current?.scrollIntoView({ block: 'nearest' })
+    was.current = unfolded
+  }, [unfolded])
+  return (
+    <button
+      ref={chip}
+      type="button"
+      className="topo-more"
+      aria-expanded={unfolded}
+      style={style}
+      onClick={(event) => {
+        event.stopPropagation()
+        onClick()
+      }}
+    >
+      {unfolded ? t('remote.topology.fold') : t('remote.topology.more', { count })}
+    </button>
   )
 }
 
@@ -649,9 +703,15 @@ function Particles({
     const root = group.current
     if (!root || particles.length === 0 || typeof requestAnimationFrame === 'undefined') return
     const dots = Array.from(root.querySelectorAll<SVGCircleElement>('circle'))
-    const start = performance.now()
+    let start = performance.now()
     let frame = 0
+    let restedAt: number | null = null
     const step = (now: number): void => {
+      frame = 0
+      if (restedAt !== null) {
+        start += now - restedAt
+        restedAt = null
+      }
       const seconds = (now - start) / 1000
       particles.forEach((particle, index) => {
         const dot = dots[index * 2 + 1]
@@ -682,10 +742,18 @@ function Particles({
         dot.style.opacity = String(a)
         halo.style.opacity = String(a * 0.16)
       })
-      frame = requestAnimationFrame(step)
+      // The dots rest with the window's other decorative motion and go on from where they stopped.
+      if (isWindowBlurred()) restedAt = now
+      else frame = requestAnimationFrame(step)
     }
     frame = requestAnimationFrame(step)
-    return () => cancelAnimationFrame(frame)
+    const unsubscribe = subscribeWindowBlurred(() => {
+      if (!isWindowBlurred() && frame === 0) frame = requestAnimationFrame(step)
+    })
+    return () => {
+      unsubscribe()
+      cancelAnimationFrame(frame)
+    }
   }, [particles])
   return (
     <g ref={group} className="topo-particles">
@@ -1107,7 +1175,6 @@ function Tip({
   } else {
     const link = links[0]
     if (link) {
-      const both = links.length > 1
       const relayNode = link.relay ? topology.relays.find((r) => r.id === link.relay) : undefined
       const rtt = rttText(t, link)
       rows = [
@@ -1118,13 +1185,7 @@ function Tip({
           {rtt && <em> · {rtt}</em>}
         </span>,
         <span key="dir">
-          {t(
-            both
-              ? 'remote.topology.tip.both'
-              : link.to === topology.center
-                ? 'remote.topology.tip.in'
-                : 'remote.topology.tip.out',
-          )}
+          {directionText(t, topology, link)}
           {' · '}
           {t('remote.topology.tip.e2e')}
         </span>,

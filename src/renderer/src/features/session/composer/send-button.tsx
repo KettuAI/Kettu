@@ -75,6 +75,47 @@ function ArrowUpGlyph() {
   )
 }
 
+/** Continue in Send's place, while the box is empty after a turn that stopped early. */
+export function ContinueButton({
+  busy,
+  label,
+  onClick,
+}: {
+  busy: boolean
+  label: string
+  onClick: () => void
+}) {
+  return (
+    <Tooltip>
+      {/* Keep a stable wrapper so hovering still opens the tooltip while the button is disabled. */}
+      <TooltipTrigger render={<span className="kettu-send-wrap" />}>
+        <button
+          type="button"
+          data-kettu-slot="composer-send"
+          data-continue=""
+          aria-label={label}
+          aria-busy={busy || undefined}
+          disabled={busy}
+          onClick={onClick}
+          className="ui-ccc__send kettu-send"
+        >
+          {busy ? (
+            <TurnDots phase="working" />
+          ) : (
+            <svg viewBox="0 0 16 16" aria-hidden>
+              <path
+                d="M5.5 4.2v7.6a.7.7 0 0 0 1.07.6l6-3.8a.7.7 0 0 0 0-1.2l-6-3.8a.7.7 0 0 0-1.07.6Z"
+                fill="currentColor"
+              />
+            </svg>
+          )}
+        </button>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  )
+}
+
 /** Stop while a turn runs and the box is empty, in ink; Esc does the same. */
 export function StopButton({
   onStop,

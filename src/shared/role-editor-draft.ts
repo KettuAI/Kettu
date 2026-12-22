@@ -1,12 +1,14 @@
 // Pure draft normalization, dirty detection, serialization, and validation for Settings > Roles.
 
 import { stringify } from 'yaml'
+import type { EditableKettuRole, RoleNeeds, RoleSuggests, SaveKettuRoleParams } from './agent-host'
 import { PLUGIN_ITEM_NAME } from './plugins'
 
 export const ROLE_FILE_BYTES = 32 * 1024
 export const ROLE_TITLE_CHARS = 100
 export const ROLE_DESCRIPTION_CHARS = 500
 export const ROLE_SUGGESTION_CHARS = 200
+export const ROLE_SLUG_CHARS = 64
 
 const UTF8_ENCODER = new TextEncoder()
 
@@ -32,6 +34,109 @@ export interface NormalizedRoleDraft {
   skills: readonly string[]
   mcp: readonly string[]
   instructions: string
+}
+
+/** What names a role and where it is kept; the rest of it is configuration that a copy takes along. */
+type RoleIdentity = 'ref' | 'slug' | 'origin' | 'file'
+
+/**
+ * A role as the editor's fields. The records are typed by the role's own keys, so a field added to
+ * a role does not compile until its draft, and with it every copy, carries it.
+ */
+export function roleDraftFields(role: EditableKettuRole): RoleDraftFields {
+  const own: Record<
+    Exclude<keyof EditableKettuRole, RoleIdentity | 'suggests' | 'needs'>,
+    string
+  > = {
+    title: role.title,
+    description: role.description,
+    body: role.body,
+  }
+  const suggests: Required<RoleSuggests> = {
+    agent: role.suggests.agent ?? '',
+    model: role.suggests.model ?? '',
+    effort: role.suggests.effort ?? '',
+  }
+  const needs: Record<keyof RoleNeeds, string> = {
+    skills: role.needs.skills.join(', '),
+    mcp: role.needs.mcp.join(', '),
+  }
+  return {
+    title: own.title,
+    slug: role.slug,
+    description: own.description,
+    ...suggests,
+    ...needs,
+    instructions: own.body,
+  }
+}
+
+/** The title of a copy of `title`, numbered when a role already has it and cut to fit the limit. */
+export function uniqueRoleCopyTitle(
+  title: string,
+  taken: Iterable<string>,
+  format: (title: string, n: number) => string,
+): string {
+  const used = new Set(Array.from(taken, (name) => normalizeRoleOneLine(name).toLowerCase()))
+  for (let n = 1; ; n += 1) {
+    const room = ROLE_TITLE_CHARS - countRoleChars(format('', n))
+    const name = format(sliceRoleChars(normalizeRoleOneLine(title), room).trimEnd(), n)
+    if (!used.has(name.toLowerCase())) return name
+  }
+}
+
+/** The slug of a copy of `slug`: `<slug>-copy`, numbered when it is taken. */
+export function uniqueRoleCopySlug(slug: string, taken: ReadonlySet<string>): string {
+  const base = slug.replace(/\.{2,}/g, '.')
+  for (let n = 1; ; n += 1) {
+    const suffix = n === 1 ? '-copy' : `-copy-${n}`
+    const candidate = `${base.slice(0, ROLE_SLUG_CHARS - suffix.length)}${suffix}`
+    if (!hasRoleSlugConflict(candidate, taken, null)) return candidate
+  }
+}
+
+/**
+ * An unsaved copy of a role, the user's own or a plugin's. Its slug avoids plugins' roles too: a
+ * user's role comes first under a shared name, so the copy would take over the original's.
+ */
+export function roleCopyDraft(
+  role: EditableKettuRole,
+  roles: readonly EditableKettuRole[],
+  occupiedSlugs: Iterable<string>,
+  formatTitle: (title: string, n: number) => string,
+): RoleDraftFields {
+  const taken = new Set([...roles.map((other) => other.slug), ...occupiedSlugs])
+  return {
+    ...roleDraftFields(role),
+    title: uniqueRoleCopyTitle(
+      role.title,
+      roles.map((other) => other.title),
+      formatTitle,
+    ),
+    slug: uniqueRoleCopySlug(role.slug, taken),
+  }
+}
+
+/** What saving a draft asks the host to write; without `previousSlug` it creates a new role. */
+export function roleSaveParams(
+  draft: RoleDraftFields,
+  previousSlug: string | null,
+): SaveKettuRoleParams {
+  const { title, description, agent, model, effort, skills, mcp, instructions } =
+    normalizeRoleDraft(draft)
+  const suggests: Required<RoleSuggests> = { agent, model, effort }
+  const needs: RoleNeeds = { skills: [...skills], mcp: [...mcp] }
+  const suggested = Object.entries(suggests).filter(([, value]) => value !== '')
+  return {
+    // Not the normalized slug: an existing file keeps the case its name has.
+    slug: draft.slug.trim(),
+    ...(previousSlug ? { previousSlug } : {}),
+    title,
+    ...(description ? { description } : {}),
+    ...(suggested.length > 0 ? { suggests: Object.fromEntries(suggested) } : {}),
+    ...(Object.values(needs).some((names) => names.length > 0) ? { needs } : {}),
+    body: instructions,
+  }
 }
 
 export type RoleDraftValidationError =

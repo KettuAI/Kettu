@@ -55,6 +55,11 @@ export interface MarketInspectItem {
   /** Verified YAML contents for local workflow files so the UI can hand off to `workflows.add`. */
   workflowText?: string
   summary?: MarketInspectSummary
+  /**
+   * Skill-only, when `name` is not a valid skill name: the name it installs under, or null when
+   * the user has to give one.
+   */
+  installName?: string | null
   /** Whether the manifest passed structural validation. */
   valid: boolean
   /** Concise error message if `valid` is false. */

@@ -44,7 +44,11 @@ import {
   type InstalledSkillUseGroup,
   type SkillGroupBy,
 } from './installed-skills-model'
-import { SkillConflictDialog, type SkillConflictState } from './local-skill-dialog'
+import {
+  LocalSkillPreviewDialog,
+  SkillConflictDialog,
+  type SkillConflictState,
+} from './local-skill-dialog'
 import { PublisherField } from './market-card'
 import { keptItemKey, matchesText } from './model'
 import { usePluginItemOff } from './plugin-hooks'
@@ -200,6 +204,7 @@ function FoundElsewhere({
   const [conflict, setConflict] = useState<SkillConflictState | null>(null)
   const [conflictFolder, setConflictFolder] = useState<string | null>(null)
   const [busyFolder, setBusyFolder] = useState<string | null>(null)
+  const [previewFolders, setPreviewFolders] = useState<readonly string[]>([])
 
   const found = useMemo(() => collectExternalSkills(skillsData?.own, kept), [skillsData, kept])
 
@@ -207,6 +212,11 @@ function FoundElsewhere({
 
   const importOne = async (item: ExternalSkillCandidate) => {
     if (busyFolder) return
+    if (item.installName !== item.name) {
+      // It goes in under another name than the one shown, which the preview says first.
+      setPreviewFolders([item.folder])
+      return
+    }
     setBusyFolder(item.folder)
     try {
       const res = await importExternalSkillAction(scope, { path: item.folder, conflict: 'check' })
@@ -270,6 +280,7 @@ function FoundElsewhere({
           )
         })}
       </InstalledTable>
+      <LocalSkillPreviewDialog folders={previewFolders} onClose={() => setPreviewFolders([])} />
       <SkillConflictDialog
         conflict={conflict}
         onClose={() => {

@@ -14,6 +14,7 @@ import {
 import {
   MCP_RUN_DEFAULTS,
   displayTitle,
+  skillTitle,
   githubSkillUpdateUrl,
   serverName,
   type CatalogServer,
@@ -311,7 +312,7 @@ export async function installSkill(
     if (!options?.silentToast) {
       agentItemReady(
         scope,
-        displayTitle(entry.name),
+        skillTitle(entry),
         agents,
         () => void removeSkill(scope, entry.id, { quiet: true }).catch(() => {}),
       )
@@ -343,7 +344,7 @@ async function changeSkill(
     await editSkills(scope, { put: [change(skill)] })
     return true
   } catch (e) {
-    warn(t('toast.changeFailed', { name: skill.name, error: errorMessage(e) }))
+    warn(t('toast.changeFailed', { name: skill.displayName ?? skill.name, error: errorMessage(e) }))
     return false
   }
 }
@@ -469,7 +470,7 @@ export async function removeSkill(
   await editSkills(scope, { remove: [id] })
   scope.useMarketplaceStore.getState().clearSkillUpdate(id)
   if (options?.quiet) return
-  const name = displayTitle(skill.name)
+  const name = skillTitle(skill)
   toast(
     t('get.uninstall.done', { name }),
     { label: t('get.ready.undo'), onClick: () => void restoreSkill(scope, skill) },
@@ -478,7 +479,7 @@ export async function removeSkill(
 }
 
 async function restoreSkill(scope: HostScope, skill: MarketSkill) {
-  const name = displayTitle(skill.name)
+  const name = skillTitle(skill)
   try {
     try {
       await scope.request('market.restoreSkill', { id: skill.id })
@@ -599,10 +600,12 @@ export async function reloadKeptSkill(scope: HostScope, skill: MarketSkill): Pro
   setBusy(market, busy, true)
   try {
     await scope.request('market.reloadSkill', { id: skill.id })
-    toast(t('skills.reloaded', { name: skill.name }), undefined, { tone: 'success' })
+    toast(t('skills.reloaded', { name: skill.displayName ?? skill.name }), undefined, {
+      tone: 'success',
+    })
     return true
   } catch (e) {
-    warn(t('toast.changeFailed', { name: skill.name, error: errorMessage(e) }))
+    warn(t('toast.changeFailed', { name: skill.displayName ?? skill.name, error: errorMessage(e) }))
     return false
   } finally {
     setBusy(market, busy, false)
@@ -632,7 +635,7 @@ export async function importExternalSkillAction(
   try {
     const res = await scope.request('market.importExternalSkill', params)
     if (res.status === 'imported' && !options?.silent) {
-      agentItemReady(scope, displayTitle(res.skill.name), res.skill.agents)
+      agentItemReady(scope, skillTitle(res.skill), res.skill.agents)
       void market.getState().loadSkills(false, true)
     }
     return res
@@ -686,7 +689,10 @@ export async function updateManagedSkill(
     void market.getState().loadSkillUsage()
     if (!options?.silentSuccess) {
       toast(
-        t('toast.updated', { name: fresh.name, version: fresh.version?.slice(0, 7) ?? '' }),
+        t('toast.updated', {
+          name: fresh.displayName ?? fresh.name,
+          version: fresh.version?.slice(0, 7) ?? '',
+        }),
         undefined,
         {
           tone: 'success',
@@ -696,7 +702,7 @@ export async function updateManagedSkill(
     return 'updated'
   } catch (e) {
     warnRetry(
-      t('toast.updateFailed', { name: kept.name, error: errorMessage(e) }),
+      t('toast.updateFailed', { name: kept.displayName ?? kept.name, error: errorMessage(e) }),
       () => void updateManagedSkill(scope, kept),
     )
     return 'failed'

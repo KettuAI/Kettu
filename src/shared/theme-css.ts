@@ -64,7 +64,8 @@ export interface ValidateThemeCssOptions {
 
 const HTML_BREAKOUT = /<\s*\/?\s*(?:style|script)\b/i
 const COUNTER_SEPARATOR = /^[.\-/: ]{0,2}$/
-const UTF8_ENCODER = new TextEncoder()
+// Marked pure, so that a page that never checks a theme's CSS leaves this module and css-tree out.
+const UTF8_ENCODER = /* @__PURE__ */ new TextEncoder()
 
 // At-rules a theme stylesheet may use; @import, @namespace, @charset, and @counter-style stay out.
 const ALLOWED_AT_RULES = new Set([

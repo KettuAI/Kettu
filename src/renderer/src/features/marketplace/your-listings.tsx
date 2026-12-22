@@ -30,7 +30,7 @@ import {
   type PublishKind,
   type ReadyMarketPublished,
 } from '@shared/market-publish'
-import { displayTitle } from '@shared/marketplace'
+import { skillTitle } from '@shared/marketplace'
 import { LEGACY_OFFICIAL } from '@shared/workflow'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -588,7 +588,7 @@ function useLocalPublishCandidates(): LocalPublishCandidate[] {
       items.push({
         key: `skill:${skill.id}`,
         tile: <ItemTile subject={skillSubject(skill.name)} />,
-        name: displayTitle(skill.name),
+        name: skillTitle(skill),
         subtitle: [t('yourListings.kindSkill'), t('yourListings.youMadeIt'), usedPart]
           .filter(Boolean)
           .join(' · '),

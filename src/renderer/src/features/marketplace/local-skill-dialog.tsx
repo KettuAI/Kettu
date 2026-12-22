@@ -1,7 +1,7 @@
 // Local folder skill pre-flight confirmation dialog (#4027, #7434) and external skill conflict
 // comparison dialog.
 
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useId, useMemo, useState, type FormEvent } from 'react'
 import { Alert02Icon, File01Icon, Shield01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
@@ -9,13 +9,21 @@ import {
   previewLocalSkillBatch,
   relativeSkillFolderLabel,
   runLocalSkillBatchInstall,
+  withGivenName,
+  withGivenNames,
   type LocalSkillBatchItemOutcome,
   type LocalSkillBatchPreviewSummary,
   type LocalSkillBatchStrategy,
 } from '@shared/local-skill-batch'
-import type { ExternalSkillConflictStrategy, LocalSkillPreview } from '@shared/marketplace'
+import {
+  skillNameProblem,
+  type ExternalSkillConflictStrategy,
+  type LocalSkillPreview,
+  type SkillNameProblem,
+} from '@shared/marketplace'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
+import { Input } from '@renderer/components/ui/input'
 import { toast } from '@renderer/components/ui/toast'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { SetButton } from '@renderer/features/settings/controls'
@@ -77,6 +85,57 @@ export function LocalSkillPreviewDialog({
   )
 }
 
+const NAME_NOTES = {
+  empty: 'nameEmpty',
+  length: 'nameLength',
+  characters: 'nameCharacters',
+  reserved: 'nameReserved',
+} as const satisfies Record<SkillNameProblem, string>
+
+/** Asks for the name of a skill none could be made for, and says at once what is wrong with it. */
+function SkillNameField({
+  value,
+  onChange,
+  disabled,
+  autoFocus,
+}: {
+  value: string
+  onChange: (value: string) => void
+  disabled?: boolean
+  autoFocus?: boolean
+}) {
+  const { t } = useTranslation('marketplace')
+  const id = useId()
+  const problem = skillNameProblem(value.trim())
+  const wrong = problem !== null && problem !== 'empty'
+  return (
+    <div className="kettu-sd__field">
+      <label className="k-mkt-values__label" htmlFor={id}>
+        {t('skills.localPreview.nameLabel')}
+      </label>
+      <Input
+        id={id}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        disabled={disabled}
+        autoFocus={autoFocus}
+        autoComplete="off"
+        autoCapitalize="off"
+        spellCheck={false}
+        className="font-mono"
+        placeholder="my-skill"
+        aria-invalid={wrong || undefined}
+        aria-describedby={`${id}-note`}
+      />
+      <p id={`${id}-note`} className={wrong ? 'kettu-sd__error' : 'kettu-sd__hint'} role="status">
+        {problem === null
+          ? t('skills.localPreview.installsAs', { name: value.trim() })
+          : t(`skills.localPreview.${NAME_NOTES[problem]}`)}
+      </p>
+    </div>
+  )
+}
+
 function LocalSkillPreviewBody({
   folder,
   onClose,
@@ -90,7 +149,14 @@ function LocalSkillPreviewBody({
 }) {
   const { t } = useTranslation(['marketplace', 'common'])
   const scope = useHostScope()
-  const [preview, setPreview] = useState<LocalSkillPreview | null>(null)
+  const [read, setRead] = useState<LocalSkillPreview | null>(null)
+  const [givenName, setGivenName] = useState('')
+  const kept = scope.useSettingsStore((s) => s.settings.marketplace.skills)
+  const preview = useMemo(
+    () => read && withGivenName(read, givenName, kept),
+    [read, givenName, kept],
+  )
+  const unnamed = preview !== null && preview.name === ''
   const [error, setError] = useState<string | null>(null)
   const [agents, setAgents] = useState<AgentChoice>('all')
   const [busy, setBusy] = useState(false)
@@ -101,7 +167,7 @@ function LocalSkillPreviewBody({
     let live = true
     scope
       .request('market.previewLocalSkill', { path: folder })
-      .then((res) => live && setPreview(res))
+      .then((res) => live && setRead(res))
       .catch((err: unknown) => live && setError(errorMessage(err)))
     return () => {
       live = false
@@ -110,15 +176,18 @@ function LocalSkillPreviewBody({
 
   const submit = async (event: FormEvent, strategy?: ExternalSkillConflictStrategy) => {
     event.preventDefault()
-    if (!preview || busy) return
+    if (!preview || unnamed || busy) return
     setBusy(true)
     onBusyChange(true)
     try {
-      if (preview.conflict && strategy) {
+      // Enter in the name field must not choose between the two for the user.
+      if (preview.conflict && !strategy) return
+      if (strategy || preview.needsName) {
         const res = await importExternalSkillAction(scope, {
           path: preview.path,
           agents,
-          conflict: strategy,
+          conflict: strategy ?? 'check',
+          ...(preview.needsName ? { newName: preview.name } : {}),
         })
         if (res?.status === 'imported') {
           onAdded?.()
@@ -162,7 +231,10 @@ function LocalSkillPreviewBody({
         {preview && (
           <>
             <div className="k-mkt-install">
-              <b>{preview.name}</b>
+              <b>{preview.displayName ?? preview.name}</b>
+              {preview.displayName && !preview.needsName && (
+                <small>{t('skills.localPreview.installsAs', { name: preview.name })}</small>
+              )}
               <span>{preview.description}</span>
               {preview.license && (
                 <small>
@@ -179,6 +251,9 @@ function LocalSkillPreviewBody({
                 </div>
               )}
             </div>
+            {preview.needsName && (
+              <SkillNameField value={givenName} onChange={setGivenName} disabled={busy} autoFocus />
+            )}
             <div>
               <span className="k-mkt-values__label">
                 {t('skills.localPreview.files', { count: preview.files.length })}
@@ -242,7 +317,13 @@ function LocalSkillPreviewBody({
             </SetButton>
           </>
         ) : (
-          <SetButton size="md" variant="primary" type="submit" loading={busy} disabled={!preview}>
+          <SetButton
+            size="md"
+            variant="primary"
+            type="submit"
+            loading={busy}
+            disabled={!preview || unnamed}
+          >
             {t('install.submit')}
           </SetButton>
         )}
@@ -264,7 +345,9 @@ function LocalSkillBatchPreviewBody({
 }) {
   const { t } = useTranslation(['marketplace', 'common'])
   const scope = useHostScope()
-  const [summary, setSummary] = useState<LocalSkillBatchPreviewSummary | null>(null)
+  const [read, setRead] = useState<LocalSkillBatchPreviewSummary | null>(null)
+  const [givenNames, setGivenNames] = useState<Record<string, string>>({})
+  const kept = scope.useSettingsStore((s) => s.settings.marketplace.skills)
   const [checkProgress, setCheckProgress] = useState({ done: 0, total: folders.length })
   const [agents, setAgents] = useState<AgentChoice>('all')
   const [busy, setBusy] = useState(false)
@@ -277,6 +360,12 @@ function LocalSkillBatchPreviewBody({
     Record<string, LocalSkillBatchItemOutcome>
   >({})
   const [hasRun, setHasRun] = useState(false)
+  // Once it has run, the skills this batch added are in the settings and would clash with it.
+  const [keptBefore] = useState(kept)
+  const summary = useMemo(
+    () => read && withGivenNames(read, givenNames, hasRun || busy ? keptBefore : kept),
+    [read, givenNames, hasRun, busy, keptBefore, kept],
+  )
 
   useEffect(() => () => onBusyChange(false), [onBusyChange])
 
@@ -292,7 +381,7 @@ function LocalSkillBatchPreviewBody({
         },
       },
     ).then((result) => {
-      if (live) setSummary(result)
+      if (live) setRead(result)
     })
     return () => {
       live = false
@@ -307,6 +396,9 @@ function LocalSkillBatchPreviewBody({
     () => readyItems.filter((item) => outcomesByFolder[item.folder]?.status !== 'installed'),
     [readyItems, outcomesByFolder],
   )
+
+  // Every skill has a name before any goes in, so none is left behind unnoticed.
+  const unnamed = pendingItems.some((item) => item.preview?.name === '')
 
   const installedCountTotal = useMemo(
     () => Object.values(outcomesByFolder).filter((item) => item.status === 'installed').length,
@@ -336,7 +428,9 @@ function LocalSkillBatchPreviewBody({
 
   const submit = async (event: FormEvent, chosenStrategy?: LocalSkillBatchStrategy) => {
     event.preventDefault()
-    if (!summary || busy || pendingItems.length === 0) return
+    if (!summary || busy || unnamed || pendingItems.length === 0) return
+    // Enter in a name field must not choose for the user how to settle a conflict.
+    if (showConflictChoices && !chosenStrategy) return
 
     setBusy(true)
     onBusyChange(true)
@@ -466,7 +560,7 @@ function LocalSkillBatchPreviewBody({
                 const outcome = outcomesByFolder[item.folder]
                 const isInstalling = installingFolder === item.folder
                 const label = relativeSkillFolderLabel(item.folder, parentDir)
-                const title = item.preview?.name ?? label
+                const title = item.preview ? (item.preview.displayName ?? item.preview.name) : label
                 return (
                   <div
                     key={item.folder}
@@ -540,6 +634,22 @@ function LocalSkillBatchPreviewBody({
                           </span>
                         )}
                       </div>
+                    )}
+                    {item.preview?.displayName && !item.preview.needsName && (
+                      <div className="k-v2-batch-skills__meta">
+                        <span>
+                          {t('skills.localPreview.installsAs', { name: item.preview.name })}
+                        </span>
+                      </div>
+                    )}
+                    {item.preview?.needsName && outcome?.status !== 'installed' && (
+                      <SkillNameField
+                        value={givenNames[item.folder] ?? ''}
+                        onChange={(value) =>
+                          setGivenNames((prev) => ({ ...prev, [item.folder]: value }))
+                        }
+                        disabled={busy}
+                      />
                     )}
                     {(item.error || outcome?.status === 'failed') && (
                       <p className="k-v2-batch-skills__error" role="alert" data-selectable="">
@@ -626,7 +736,10 @@ function LocalSkillBatchPreviewBody({
                   variant="secondary"
                   loading={busy && activeAction === 'rename'}
                   disabled={
-                    !summary || pendingItems.length === 0 || (busy && activeAction !== 'rename')
+                    !summary ||
+                    unnamed ||
+                    pendingItems.length === 0 ||
+                    (busy && activeAction !== 'rename')
                   }
                   onClick={(event) => void submit(event, 'rename')}
                 >
@@ -637,7 +750,10 @@ function LocalSkillBatchPreviewBody({
                   variant="primary"
                   loading={busy && activeAction === 'replace'}
                   disabled={
-                    !summary || pendingItems.length === 0 || (busy && activeAction !== 'replace')
+                    !summary ||
+                    unnamed ||
+                    pendingItems.length === 0 ||
+                    (busy && activeAction !== 'replace')
                   }
                   onClick={(event) => void submit(event, 'replace')}
                 >
@@ -650,7 +766,7 @@ function LocalSkillBatchPreviewBody({
                 variant="primary"
                 type="submit"
                 loading={busy}
-                disabled={!summary || pendingItems.length === 0}
+                disabled={!summary || unnamed || pendingItems.length === 0}
               >
                 {hasRun
                   ? t('skills.localPreview.retryFailed', { count: pendingItems.length })

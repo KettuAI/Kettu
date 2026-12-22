@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { EditorState, Text } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
+import { isActivelyRunning } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
 import { DRAFT_BROWSER_PREFIX } from '@shared/browser'
 import {
@@ -38,6 +39,10 @@ import {
   FOCUS_MEDIA_INVALIDATE_COOLDOWN_MS,
   invalidateAllMedia,
   invalidateMediaForProject,
+  markProjectMediaStale,
+  markSessionMediaStale,
+  notifyProjectMediaListeners,
+  recheckStaleMedia,
 } from '@renderer/features/session/media/grants'
 import {
   activeBotPageId,
@@ -390,6 +395,9 @@ const isTrackedRoot = (projectPath: string): boolean =>
 /** Projects whose working tree changed since their list was read, while nothing showed it. */
 const staleLists = new Set<string>()
 
+/** The host's digest of each list read from it, which goes with that very snapshot. */
+const listDigests = new WeakMap<ProjectFiles, string>()
+
 const samePaths = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((path, i) => path === b[i])
 
@@ -407,9 +415,13 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
     return running
   }
   staleLists.delete(projectPath)
-  const request = host('files.list', { projectPath })
+  const held = useFilesStore.getState().byProject[projectPath]
+  const known = held && listDigests.get(held)
+  const request = host('files.list', { projectPath, ...(known && { known }) })
     .then(
       ({
+        digest,
+        unchanged,
         paths,
         folders = [],
         ignored = [],
@@ -419,6 +431,7 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
         truncated,
       }): ProjectFiles => {
         // An unchanged list keeps its arrays, so nothing that indexes them works again.
+        if (unchanged && held) return held
         const before = useFilesStore.getState().byProject[projectPath]
         if (
           before &&
@@ -431,6 +444,7 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
           samePaths(before.partialFolders, partialFolders) &&
           samePaths(before.externalSymlinks, externalSymlinks)
         ) {
+          if (digest) listDigests.set(before, digest)
           return before
         }
         const knownFolders = collectKnownFolders(
@@ -444,7 +458,7 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
         const normalizedKnown = buildNfcPathMap(paths)
         const normalizedIgnored = buildNfcPathMap(ignored)
         const normalizedFolders = buildNfcPathMap(knownFolders)
-        return {
+        const files: ProjectFiles = {
           paths,
           folders,
           ignored,
@@ -459,6 +473,8 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
           truncated,
           error: null,
         }
+        if (digest) listDigests.set(files, digest)
+        return files
       },
     )
     .catch((error: unknown) => {
@@ -2825,9 +2841,43 @@ function refreshSoon(projectPath: string, delay: number): void {
   )
 }
 
+/**
+ * Something in the project changed on disk, but not which file. While a session works there its
+ * own tools say more, so the media they show waits for the end of the turn.
+ */
+function projectMediaChanged(projectPath: string): void {
+  const working = Object.values(useSessionsStore.getState().byId).some(
+    (summary) =>
+      isActivelyRunning(summary) &&
+      (summary.projectPath === projectPath || sessionFolder(summary) === projectPath),
+  )
+  if (working) markProjectMediaStale(projectPath)
+  else invalidateMediaForProject(projectPath)
+}
+
+/**
+ * A session's turn ended: its folders' lists are read again, and the media its tools may have
+ * changed is checked once. `followed` when its thread is loaded here, which has noted those tools;
+ * otherwise the turn may have written anything.
+ */
+export function sessionTurnEnded(
+  sessionId: string,
+  folders: Iterable<string>,
+  followed: boolean,
+): void {
+  const paths = [...folders]
+  if (!followed) markSessionMediaStale(sessionId, paths)
+  for (const projectPath of paths) {
+    notifyProjectMediaListeners(projectPath)
+    invalidateFilePreviewCache({ projectPath })
+    refreshSoon(projectPath, CHANGED_DELAY_MS)
+  }
+  recheckStaleMedia()
+}
+
 /** The host saw the project's folder change on disk, in a repository or not. */
 export function filesChanged(projectPath: string): void {
-  invalidateMediaForProject(projectPath)
+  projectMediaChanged(projectPath)
   invalidateFilePreviewCache({ projectPath })
   refreshSoon(projectPath, CHANGED_DELAY_MS)
 }
@@ -2848,7 +2898,7 @@ function notifyGitPathChanged(repoPath: string): void {
     if (isPathWithinRepo(repoPath, loading)) targets.add(loading)
   }
   for (const target of targets) {
-    invalidateMediaForProject(target)
+    projectMediaChanged(target)
     invalidateFilePreviewCache({ projectPath: target })
     refreshSoon(target, REFRESH_DELAY_MS)
   }

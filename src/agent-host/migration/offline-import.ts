@@ -25,8 +25,8 @@ import {
   type SkippedItem,
 } from '@shared/migration-contract'
 import { t } from '../i18n'
-import { isGeneratedMemoryIndex, isMemoryIndexFile } from '../memory/entry-file'
-import { readBotPackage } from './bot-package'
+import { isGeneratedMemoryIndex } from '../memory/entry-file'
+import { isMacosExtra, readBotPackage, type BotPackageSource } from './bot-package'
 import {
   isMigrationCredentialPath,
   sanitizeMigrationPlanSecrets,
@@ -139,20 +139,104 @@ function isZipSymlink(entry: JSZip.JSZipObject): boolean {
   return (perms & UNIX_FILE_TYPE_MASK) === UNIX_SYMLINK_MODE
 }
 
-function extractSpaceRelPath(entryName: string): string | null {
-  const normalized = entryName.replace(/\\/g, '/').replace(/^\.\//, '')
-  if (!isSafeZipEntryName(normalized)) return null
-  const lower = normalized.toLowerCase()
-  if (lower.startsWith('space/')) {
-    const rel = normalized.slice('space/'.length)
-    return rel && isSafeZipEntryName(rel) ? rel : null
+/** A file of an archive that passed the path checks. */
+interface ZipFile {
+  /** Its path in the archive with `/` between its parts, and those parts. */
+  name: string
+  parts: string[]
+  entry: JSZip.JSZipObject
+}
+
+/** Sorts out links, paths that leave the archive and what macOS added; every reader starts here. */
+function checkZipEntries(entries: JSZip.JSZipObject[]): {
+  files: ZipFile[]
+  rejected: SkippedItem[]
+} {
+  const files: ZipFile[] = []
+  const rejected: SkippedItem[] = []
+  for (const entry of entries) {
+    const originalName = (entry as { unsafeOriginalName?: string }).unsafeOriginalName ?? entry.name
+    const reject = (reason: string): void => {
+      rejected.push({ source: 'orca', category: 'symlink-escape', label: originalName, reason })
+    }
+    const cleanOriginal = originalName.replace(/\\/g, '/').replace(/^\.\//, '')
+    const name = entry.name.replace(/\\/g, '/').replace(/^\.\//, '')
+    if (isZipSymlink(entry)) {
+      reject('Archive entry is a symbolic link and was rejected')
+      continue
+    }
+    if (!isSafeZipEntryName(cleanOriginal) || !isSafeZipEntryName(name)) {
+      reject('Archive entry contains disallowed path traversal')
+      continue
+    }
+    const parts = zipPathParts(name)
+    if (parts.some((part, index) => isMacosExtra(part, index < parts.length - 1))) continue
+    files.push({ name, parts, entry })
   }
-  const idx = lower.indexOf('/space/')
-  if (idx >= 0) {
-    const rel = normalized.slice(idx + '/space/'.length)
-    return rel && isSafeZipEntryName(rel) ? rel : null
+  return { files, rejected }
+}
+
+function zipPackageSource(
+  files: ZipFile[],
+  folders: string[],
+  read: (entry: JSZip.JSZipObject) => Promise<Buffer>,
+): BotPackageSource {
+  const folderPaths = [
+    ...files.map((file) => file.parts.slice(0, -1)),
+    ...folders.map((name) => zipPathParts(name)),
+  ]
+  const named = new Map(
+    files
+      .filter((file) => !isMigrationCredentialPath(file.name))
+      .map((file) => [file.parts.join('/'), file]),
+  )
+  return {
+    foldersIn: async (folder) => [
+      ...new Set(folderPaths.flatMap((parts) => pathInside(parts, folder)?.slice(0, 1) ?? [])),
+    ],
+    filesIn: async (folder) =>
+      [...named.values()].flatMap((file) => {
+        const inside = pathInside(file.parts, folder)
+        return inside?.length === 1 ? inside : []
+      }),
+    read: async (folder, name) => {
+      const file = named.get(folder ? `${folder}/${name}` : name)
+      return file ? (await read(file.entry)).toString('utf8') : null
+    },
   }
-  return null
+}
+
+/** The parts of a path below `folder`, itself named with `/`, or null when it is not in there. */
+function pathInside(parts: string[], folder: string): string[] | null {
+  const outer = folder ? folder.split('/') : []
+  if (parts.length <= outer.length || outer.some((part, index) => part !== parts[index])) {
+    return null
+  }
+  return parts.slice(outer.length)
+}
+
+/** A workspace file's path in `space/`, or null for a file that is not in there. */
+function spacePath(file: ZipFile, spaceFolder: string | null): string | null {
+  const rel = spaceFolder === null ? null : pathInside(file.parts, spaceFolder)?.join('/')
+  return rel && isSafeZipEntryName(rel) ? rel : null
+}
+
+function folderPackageSource(targetFolder: string): BotPackageSource {
+  const list = (folder: string): Promise<Dirent[]> =>
+    readdir(path.join(targetFolder, folder), { withFileTypes: true }).catch(() => [])
+  return {
+    // A link to a folder is no folder here, as an archive's links are not followed either.
+    foldersIn: async (folder) =>
+      (await list(folder)).filter((entry) => entry.isDirectory()).map((entry) => entry.name),
+    filesIn: async (folder) =>
+      (await list(folder)).filter((entry) => !entry.isDirectory()).map((entry) => entry.name),
+    read: (folder, name) => readSafeTextFile(targetFolder, path.join(targetFolder, folder, name)),
+  }
+}
+
+/** Whether an entry found in a Bot's folder may be read: it is no link and lies in that folder. */
+async function isOwnEntry(folderPath: string, entry: Dirent, fullPath: string): Promise<boolean> {
+  return !entry.isSymbolicLink() && (await isSafeContainedPath(folderPath, fullPath))
 }
 
 async function listFolderSkillRefs(folderPath: string): Promise<string[]> {
@@ -172,10 +256,10 @@ async function listFolderSkillRefs(folderPath: string): Promise<string[]> {
 
 async function countFolderSpaceFiles(
   folderPath: string,
+  spaceDir: string,
   skipped: SkippedItem[],
   botName: string,
 ): Promise<{ total: number; markdown: number; rejected: number }> {
-  const spaceDir = path.join(folderPath, 'space')
   if (!(await isSafeContainedPath(folderPath, spaceDir))) {
     return { total: 0, markdown: 0, rejected: 0 }
   }
@@ -189,6 +273,7 @@ async function countFolderSpaceFiles(
       if (total >= MAX_SPACE_FILES) break
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name
       const full = path.join(dir, entry.name)
+      if (isMacosExtra(entry.name, entry.isDirectory())) continue
       if (isMigrationCredentialPath(rel)) {
         skipped.push({
           source: 'orca',
@@ -199,13 +284,13 @@ async function countFolderSpaceFiles(
         })
         continue
       }
-      if (!(await isSafeContainedPath(folderPath, full))) {
+      if (!(await isOwnEntry(folderPath, entry, full))) {
         rejected += 1
         skipped.push({
           source: 'orca',
           category: 'symlink-escape',
           label: `${botName}/space/${rel}`,
-          reason: 'Symlink escapes bot folder',
+          reason: 'Symlink in bot folder was not followed',
           path: full,
         })
         continue
@@ -254,15 +339,7 @@ async function inspectStandardMigrationManifest(
 async function inspectBotFolder(targetFolder: string): Promise<OfflineImportInspectResult> {
   const skipped: SkippedItem[] = []
   let rejected = 0
-  const listTarget = (folder: string): Promise<Dirent[]> =>
-    readdir(path.join(targetFolder, folder), { withFileTypes: true }).catch(() => [])
-  const files = await readBotPackage({
-    topFolders: async () =>
-      (await listTarget('')).filter((entry) => entry.isDirectory()).map((entry) => entry.name),
-    filesIn: async (folder) =>
-      (await listTarget(folder)).filter((entry) => !entry.isDirectory()).map((entry) => entry.name),
-    read: (folder, name) => readSafeTextFile(targetFolder, path.join(targetFolder, folder, name)),
-  })
+  const files = await readBotPackage(folderPackageSource(targetFolder))
   const folderPath = path.join(targetFolder, files.folder)
   const { role: roleFileText, soul: soulFileText, botJson: botJsonText } = files
   const roleText = roleFileText ?? soulFileText
@@ -286,10 +363,11 @@ async function inspectBotFolder(targetFolder: string): Promise<OfflineImportInsp
     })
   }
 
-  const memoryDir = path.join(folderPath, 'memory')
-  if (await isSafeContainedPath(folderPath, memoryDir)) {
+  const memoryDir = files.memoryFolder && path.join(targetFolder, files.memoryFolder)
+  if (memoryDir && (await isSafeContainedPath(folderPath, memoryDir))) {
     const entries = await readdir(memoryDir, { withFileTypes: true }).catch(() => [])
     for (const entry of entries) {
+      if (isMacosExtra(entry.name, entry.isDirectory())) continue
       const fullPath = path.join(memoryDir, entry.name)
       if (isMigrationCredentialPath(entry.name)) {
         skipped.push({
@@ -301,13 +379,13 @@ async function inspectBotFolder(targetFolder: string): Promise<OfflineImportInsp
         })
         continue
       }
-      if (!(await isSafeContainedPath(folderPath, fullPath))) {
+      if (!(await isOwnEntry(folderPath, entry, fullPath))) {
         rejected += 1
         skipped.push({
           source: 'orca',
           category: 'symlink-escape',
           label: `${name}/${entry.name}`,
-          reason: 'Symlink escapes bot folder',
+          reason: 'Symlink in bot folder was not followed',
           path: fullPath,
         })
         continue
@@ -326,7 +404,14 @@ async function inspectBotFolder(targetFolder: string): Promise<OfflineImportInsp
 
   const discoveredSkills = await listFolderSkillRefs(folderPath)
   const mergedSkills = Array.from(new Set([...meta.skillRefs, ...discoveredSkills]))
-  const spaceStats = await countFolderSpaceFiles(folderPath, skipped, name)
+  const spaceStats = files.spaceFolder
+    ? await countFolderSpaceFiles(
+        folderPath,
+        path.join(targetFolder, files.spaceFolder),
+        skipped,
+        name,
+      )
+    : { total: 0, markdown: 0, rejected: 0 }
   rejected += spaceStats.rejected
 
   const bot: MigratedBot = {
@@ -381,111 +466,48 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
   const { entries, folders, read } = await openZip(zipPath)
   const archiveSizeBytes = (await stat(zipPath)).size
 
-  let rejected = 0
-  let workspaceFileCount = 0
-  let workspaceMarkdownCount = 0
-  const textEntries = new Map<string, string>()
-  const topFolders = folders.flatMap((name) => zipPathParts(name).slice(0, 1))
-  /** The files at the archive's root and one folder down, by folder and then name. */
-  const packageFiles = new Map<string, Map<string, JSZip.JSZipObject>>()
-  const skipped: SkippedItem[] = []
+  const checked = checkZipEntries(entries)
+  const rejected = checked.rejected.length
+  const skipped: SkippedItem[] = [...checked.rejected]
+  const readable = checked.files.filter((file) => {
+    if (!isMigrationCredentialPath(file.name)) return true
+    skipped.push({
+      source: 'orca',
+      category: 'credential',
+      label: file.name,
+      reason: 'Credential file excluded from archive import',
+    })
+    return false
+  })
 
-  for (const entry of entries) {
-    const rawOriginalName =
-      (entry as { unsafeOriginalName?: string }).unsafeOriginalName ?? entry.name
-    const cleanOriginal = rawOriginalName.replace(/\\/g, '/').replace(/^\.\//, '')
-    const cleanName = entry.name.replace(/\\/g, '/').replace(/^\.\//, '')
-    if (isZipSymlink(entry)) {
-      rejected += 1
-      skipped.push({
-        source: 'orca',
-        category: 'symlink-escape',
-        label: rawOriginalName,
-        reason: 'Archive entry is a symbolic link and was rejected',
-      })
-      continue
+  // Case 1: Archive contains a standard `kettu-migration.json` plan. One in a workspace is a file
+  // like any other there.
+  const manifest = readable.find(
+    ({ parts }) =>
+      parts.at(-1) === 'kettu-migration.json' &&
+      !parts.slice(0, -1).some((part) => part.toLowerCase() === 'space'),
+  )
+  if (manifest) {
+    const text = (await read(manifest.entry)).toString('utf8')
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      throw new Error('Archive kettu-migration.json is not valid JSON')
     }
-    if (!isSafeZipEntryName(cleanOriginal) || !isSafeZipEntryName(cleanName)) {
-      rejected += 1
-      skipped.push({
-        source: 'orca',
-        category: 'symlink-escape',
-        label: rawOriginalName,
-        reason: 'Archive entry contains disallowed path traversal',
-      })
-      continue
+    const validated = validateMigrationPlanV1(parsed)
+    if (!validated.ok) {
+      throw new Error(`Invalid kettu-migration.json in archive: ${validated.error}`)
     }
-    const parts = zipPathParts(cleanName)
-    if (parts.length > 1) topFolders.push(parts[0]!)
-    if (isMigrationCredentialPath(cleanName)) {
-      skipped.push({
-        source: 'orca',
-        category: 'credential',
-        label: cleanName,
-        reason: 'Credential file excluded from archive import',
-      })
-      continue
-    }
-    const spaceRel = extractSpaceRelPath(cleanName)
-    if (spaceRel !== null) {
-      if (isMigrationCredentialPath(spaceRel)) {
-        skipped.push({
-          source: 'orca',
-          category: 'credential',
-          label: cleanName,
-          reason: 'Credential file excluded from workspace import',
-        })
-      } else if (workspaceFileCount < MAX_SPACE_FILES) {
-        workspaceFileCount += 1
-        if (spaceRel.toLowerCase().endsWith('.md')) workspaceMarkdownCount += 1
-      }
-      continue
-    }
-    if (parts.length === 1 || parts.length === 2) {
-      const folder = parts.length === 2 ? parts[0]! : ''
-      const inFolder = packageFiles.get(folder) ?? new Map<string, JSZip.JSZipObject>()
-      packageFiles.set(folder, inFolder.set(parts.at(-1)!, entry))
-    }
-    const lower = cleanName.toLowerCase()
-    const interesting =
-      lower === 'kettu-migration.json' ||
-      lower.endsWith('/kettu-migration.json') ||
-      (lower.includes('memory/') && lower.endsWith('.md'))
-    if (!interesting) continue
-
-    textEntries.set(cleanName, (await read(entry)).toString('utf8'))
-  }
-
-  // Case 1: Archive contains a standard `kettu-migration.json` plan.
-  for (const [name, content] of textEntries) {
-    if (name === 'kettu-migration.json' || name.endsWith('/kettu-migration.json')) {
-      let parsed: unknown
-      try {
-        parsed = JSON.parse(content)
-      } catch {
-        throw new Error('Archive kettu-migration.json is not valid JSON')
-      }
-      const validated = validateMigrationPlanV1(parsed)
-      if (!validated.ok) {
-        throw new Error(`Invalid kettu-migration.json in archive: ${validated.error}`)
-      }
-      const merged = sanitizeMigrationPlanSecrets({
-        ...validated.plan,
-        skipped: [...validated.plan.skipped, ...skipped],
-      })
-      return { plan: merged, sourceLabel: path.basename(zipPath), botSource: null }
-    }
+    const merged = sanitizeMigrationPlanSecrets({
+      ...validated.plan,
+      skipped: [...validated.plan.skipped, ...skipped],
+    })
+    return { plan: merged, sourceLabel: path.basename(zipPath), botSource: null }
   }
 
   // Case 2: Kettu Bot export `.zip` (`bot.json`, `ROLE.md`/`SOUL.md`, `memory/*.md`, `space/*`).
-  const files = await readBotPackage({
-    topFolders: async () => topFolders,
-    filesIn: async (folder) => [...(packageFiles.get(folder)?.keys() ?? [])],
-    read: async (folder, name) => {
-      const entry = packageFiles.get(folder)?.get(name)
-      return entry ? (await read(entry)).toString('utf8') : null
-    },
-  })
+  const files = await readBotPackage(zipPackageSource(checked.files, folders, read))
   const { role: roleFileText, soul: soulFileText, botJson: botJsonText } = files
   const roleText = roleFileText ?? soulFileText
   const roleSource: MigrationBotRoleSource =
@@ -506,21 +528,19 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
       content: files.memory.slice(0, MIGRATION_MAX_TEXT_CHARS),
     })
   }
-  const memoryFolder = path.posix.join(files.folder, 'memory').toLowerCase()
-  for (const [entryName, content] of textEntries) {
-    const lower = entryName.toLowerCase()
-    const base = path.posix.basename(entryName)
-    if (!(lower.startsWith('memory/') || lower.includes('/memory/')) || !lower.endsWith('.md')) {
-      continue
+  let workspaceFileCount = 0
+  let workspaceMarkdownCount = 0
+  for (const file of readable) {
+    const spaceRel = spacePath(file, files.spaceFolder)
+    if (spaceRel !== null && workspaceFileCount < MAX_SPACE_FILES) {
+      workspaceFileCount += 1
+      if (spaceRel.toLowerCase().endsWith('.md')) workspaceMarkdownCount += 1
     }
+    const inMemory = files.memoryFolder ? pathInside(file.parts, files.memoryFolder) : null
+    const base = inMemory?.length === 1 ? inMemory[0]! : null
+    if (base === null || !base.toLowerCase().endsWith('.md')) continue
+    const content = (await read(file.entry)).toString('utf8')
     if (content.trim().length === 0 || isGeneratedMemoryIndex(base, content)) continue
-    // Another folder's MEMORY.md is not this Bot's.
-    if (
-      isMemoryIndexFile(base) &&
-      zipPathParts(entryName).slice(0, -1).join('/').toLowerCase() !== memoryFolder
-    ) {
-      continue
-    }
     memories.push({
       filename: `memory/${base}`,
       content: content.slice(0, MIGRATION_MAX_TEXT_CHARS),
@@ -610,33 +630,14 @@ export async function extractBotWorkspaceFilesFromTarget(
   }
 
   if (info.isFile() && resolved.toLowerCase().endsWith('.zip')) {
-    const { entries, read } = await openZip(resolved)
-    for (const entry of entries) {
+    const { entries, folders, read } = await openZip(resolved)
+    const checked = checkZipEntries(entries)
+    skipped.push(...checked.rejected)
+    const { spaceFolder } = await readBotPackage(zipPackageSource(checked.files, folders, read))
+    for (const file of checked.files) {
       if (files.length >= MAX_SPACE_FILES) break
-      const rawOriginalName =
-        (entry as { unsafeOriginalName?: string }).unsafeOriginalName ?? entry.name
-      if (isZipSymlink(entry)) {
-        skipped.push({
-          source: 'orca',
-          category: 'symlink-escape',
-          label: rawOriginalName,
-          reason: 'Symlink entry skipped while extracting workspace files',
-        })
-        continue
-      }
-      const cleanOriginal = rawOriginalName.replace(/\\/g, '/').replace(/^\.\//, '')
-      const cleanName = entry.name.replace(/\\/g, '/').replace(/^\.\//, '')
-      if (!isSafeZipEntryName(cleanOriginal) || !isSafeZipEntryName(cleanName)) {
-        skipped.push({
-          source: 'orca',
-          category: 'symlink-escape',
-          label: rawOriginalName,
-          reason: 'Traversal entry skipped while extracting workspace files',
-        })
-        continue
-      }
-      const rel = extractSpaceRelPath(cleanName)
-      if (!rel) continue
+      const rel = spacePath(file, spaceFolder)
+      if (rel === null) continue
       if (isMigrationCredentialPath(rel)) {
         skipped.push({
           source: 'orca',
@@ -648,7 +649,7 @@ export async function extractBotWorkspaceFilesFromTarget(
       }
       let data: Buffer
       try {
-        data = await read(entry)
+        data = await read(file.entry)
       } catch (error) {
         if (!(error instanceof ZipLimitError)) throw error
         if (error.limit === 'entry') {
@@ -669,7 +670,9 @@ export async function extractBotWorkspaceFilesFromTarget(
   }
 
   if (info.isDirectory()) {
-    const spaceDir = path.join(resolved, 'space')
+    const { spaceFolder } = await readBotPackage(folderPackageSource(resolved))
+    if (spaceFolder === null) return { files: [], skipped: [] }
+    const spaceDir = path.join(resolved, spaceFolder)
     if (!(await isSafeContainedPath(resolved, spaceDir))) return { files: [], skipped: [] }
     let spaceFull = false
     const walk = async (dir: string, prefix: string): Promise<void> => {
@@ -679,6 +682,7 @@ export async function extractBotWorkspaceFilesFromTarget(
         if (spaceFull || files.length >= MAX_SPACE_FILES) break
         const rel = prefix ? `${prefix}/${entry.name}` : entry.name
         const full = path.join(dir, entry.name)
+        if (isMacosExtra(entry.name, entry.isDirectory())) continue
         if (!isSafeZipEntryName(rel) || isMigrationCredentialPath(rel)) {
           skipped.push({
             source: 'orca',
@@ -689,12 +693,12 @@ export async function extractBotWorkspaceFilesFromTarget(
           })
           continue
         }
-        if (!(await isSafeContainedPath(resolved, full))) {
+        if (!(await isOwnEntry(resolved, entry, full))) {
           skipped.push({
             source: 'orca',
             category: 'symlink-escape',
             label: `${botName}/space/${rel}`,
-            reason: 'Symlink escapes bot folder',
+            reason: 'Symlink in bot folder was not followed',
             path: full,
           })
           continue

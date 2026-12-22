@@ -16,6 +16,7 @@ import {
 import DiffsWorker from '@pierre/diffs/worker/worker-portable.js?worker'
 import { THEME_MODES } from '@shared/themes'
 import { isWeb } from '@renderer/lib/platform'
+import { followCustomCodeThemes } from '@renderer/lib/theme-code-registry'
 import { useThemesStore } from '@renderer/stores/themes'
 import { KETTU_CODE_THEMES, kettuCodeTheme, type CodeThemes } from './code-themes'
 
@@ -519,14 +520,16 @@ export function createDiffsPoolController<TPool extends DiffsPoolLike>(
   }
 }
 
-let themesRegistered = false
+let unfollowThemes: (() => void) | null = null
 
 function registerThemesOnce(): void {
-  if (themesRegistered) return
-  themesRegistered = true
+  if (unfollowThemes) return
   for (const mode of THEME_MODES) {
     registerCustomTheme(KETTU_CODE_THEMES[mode], () => Promise.resolve(kettuCodeTheme(mode)))
   }
+  unfollowThemes = followCustomCodeThemes((id, registration) =>
+    registerCustomTheme(id, () => Promise.resolve(registration)),
+  )
 }
 
 function createSingletonPool(): WorkerPoolManager {
@@ -609,6 +612,7 @@ export const _diffsPoolForTests = {
   enforceBudget: () => defaultController.enforceBudget(),
   reset: () => {
     defaultController.reset()
-    themesRegistered = false
+    unfollowThemes?.()
+    unfollowThemes = null
   },
 }

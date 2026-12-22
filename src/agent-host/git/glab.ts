@@ -66,6 +66,7 @@ export async function viewCurrentMergeRequest(
   remote: GitLabRepository,
   branch: string,
   baseEnv?: NodeJS.ProcessEnv,
+  crossProject: boolean | null = null,
 ): Promise<GlabOutcome<PullRequest | null>> {
   let args: string[]
   try {
@@ -90,7 +91,10 @@ export async function viewCurrentMergeRequest(
   if (!json.ok) return json
   let picked: BranchMergeRequestEntry | null
   try {
-    picked = pickBranchMergeRequestEntry(json.value, branch, remote, { pipelineConfirmed: false })
+    picked = pickBranchMergeRequestEntry(json.value, branch, remote, {
+      pipelineConfirmed: false,
+      crossProject,
+    })
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     return { ok: false, reason: 'failed', message, log: logText(error) }

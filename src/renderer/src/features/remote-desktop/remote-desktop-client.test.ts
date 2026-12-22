@@ -7,6 +7,7 @@ import type {
   RemoteDesktopBinaryViewerHandle,
   RemoteDesktopEvent,
   RemoteDesktopHostStatus,
+  RemoteDesktopNoticeCode,
   RemoteDesktopViewerInbound,
   RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
@@ -1151,6 +1152,72 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     reconnectRemoteDesktopSession('host-a', 'Mac')
     expect(noticeCode()).toBeUndefined()
   })
+
+  it.each(['binary', 'rpc'] as const)(
+    'ends a restriction notice over the %s path and leaves other notices alone (#7827)',
+    async (path) => {
+      const fake = createFakeBinaryHandle()
+      let emitRpc: ((event: RemoteDesktopEvent) => void) | null = null
+      resetRemoteDesktopSessionsForTest({
+        openBinaryViewer: () => (path === 'binary' ? fake.handle : null),
+        request: vi.fn().mockResolvedValue({
+          viewerId: 'v-1',
+          mode: 'control',
+          displays: [],
+          activeDisplayIndex: 0,
+          codec: 'h264',
+          hardwareEncoder: true,
+          width: 1920,
+          height: 1080,
+          activeController: null,
+        }),
+        subscribe: (_hostId, listener) => {
+          emitRpc = listener
+          return () => {}
+        },
+        supportsWebCodecs: () => true,
+        now: () => fakeNow,
+        monotonicMs: () => fakeNow,
+      })
+      attachRemoteDesktopViewer('host-a', 'Studio PC', noopCanvasSink)
+      await flushMicrotasks()
+      if (path === 'binary') fake.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+
+      const session = () =>
+        useRemoteDesktopSessionsStore.getState().byKey[remoteDesktopSessionKey('host-a')]!
+      const after = (code: string, viewerId = 'v-1') => {
+        const notice = { code: code as RemoteDesktopNoticeCode, message: '' }
+        if (path === 'binary')
+          fake.emit({ type: 'control', message: { type: 'notice', ...notice } })
+        else emitRpc!({ type: 'remoteDesktop.notice', viewerId, ...notice })
+        return session().notice?.code
+      }
+
+      expect(after('uipi_blocked')).toBe('uipi_blocked')
+      if (path === 'rpc') expect(after('uipi_cleared', 'v-other')).toBe('uipi_blocked')
+      expect(after('uipi_cleared')).toBeUndefined()
+      expect(after('uipi_cleared')).toBeUndefined()
+      expect(after('uipi_blocked')).toBe('uipi_blocked')
+
+      expect(after('permission_lost')).toBe('permission_lost')
+      expect(after('uipi_cleared')).toBe('permission_lost')
+      expect(after('screen_saver_cleared')).toBe('permission_lost')
+      // A newer plugin or host can send a code this version does not know.
+      expect(after('something_new')).toBe('permission_lost')
+
+      for (const code of [
+        'screen_saver_view_only',
+        'screen_saver_protected',
+        'screen_saver_active',
+      ]) {
+        expect(after(code)).toBe(code)
+        expect(after('uipi_cleared')).toBe(code)
+        expect(after('screen_saver_cleared')).toBeUndefined()
+      }
+      expect(session().phase).toBe('live')
+      expect(fake.isClosed()).toBe(false)
+    },
+  )
 
   it('auto-disconnects a suspended session after the 5-minute idle timeout expires', () => {
     const fake = createFakeBinaryHandle()

@@ -63,6 +63,7 @@ import {
   type HostInfo,
 } from '@shared/remote/host-admin'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
+import { localDay } from '@shared/remote/relay-report'
 import {
   isPrereleaseVersion,
   type UpdateChannel,
@@ -86,7 +87,7 @@ import { i18n } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { clockTime, subscribeClock } from '@renderer/lib/use-now'
-import { checkHostAgentUpdates, usableAgents, useAgentsStore } from './agents'
+import { agentChecksOff, checkHostAgentUpdates, usableAgents, useAgentsStore } from './agents'
 import {
   checkBrowserExtensionUpdates,
   useBrowserExtensionUpdatesStore,
@@ -114,6 +115,7 @@ const RESTART_SESSIONS_KEY = 'fleetUpdates.restarts'
 const SSH_AUTO_ATTEMPTS_KEY = 'fleetUpdates.sshAutoAttempts'
 const DISMISSED_BANNER_KEY = 'fleetUpdates.dismissed'
 const DISMISSED_IDS_KEY = 'fleetUpdates.dismissedIds'
+const STABLE_CHECK_DAYS_KEY = 'fleetUpdates.stableCheckDays'
 const MAX_DISMISSED_IDS = 200
 const LEGACY_IDLE_POLL_MS = 3_000
 const LEGACY_IDLE_CONFIRM_STREAK = 2
@@ -242,6 +244,13 @@ function readDismissedTaskIds(): string[] {
 function persistDismissedTaskIds(ids: readonly string[]): void {
   if (isWeb) return
   writeJson(DISMISSED_IDS_KEY, ids.slice(-MAX_DISMISSED_IDS))
+}
+
+/** Today's hosts on Stable that were already checked by themselves; other days are dropped. */
+function stableHostsCheckedOn(day: string): string[] {
+  const raw = readJson<{ day?: unknown; hosts?: unknown } | null>(STABLE_CHECK_DAYS_KEY, null)
+  if (!raw || raw.day !== day || !Array.isArray(raw.hosts)) return []
+  return raw.hosts.filter((id): id is string => typeof id === 'string')
 }
 
 export const useFleetUpdatesStore = create<FleetUpdatesStore>()(() => ({
@@ -1095,9 +1104,38 @@ function recordCheckedIdleResult(hostId: string, status: UpdateStatus): void {
   }
 }
 
-function canAutoCheckRemoteHost(hostId: string, now: number): boolean {
+/** This computer's running version, and the channel that version belongs to. */
+function selfBuild(): { selfVersion: string | null; selfChannel: UpdateChannel } {
+  const localStatus = useUpdatesStore.getState().status
+  const selfVersion = localStatus?.current ?? useHostsStore.getState().status?.self.version ?? null
+  return {
+    selfVersion,
+    selfChannel: isLocalActiveBetaVersion(selfVersion) ? 'beta' : localUpdateChannel(localStatus),
+  }
+}
+
+/**
+ * Whether a host may be checked without being asked. A host on Stable gets this once a day, as
+ * this computer does, and again only when this computer already has a newer Stable version.
+ */
+function canAutoCheckRemoteHost(hostId: string, status: UpdateStatus, now: number): boolean {
   const last = autoCheckAttempts.get(hostId)
-  return last === undefined || now - last >= AUTO_CHECK_COOLDOWN_MS
+  if (last !== undefined && now - last < AUTO_CHECK_COOLDOWN_MS) return false
+  if (updateChannelOf(status) === 'beta') return true
+  if (!stableHostsCheckedOn(localDay(now)).includes(hostId)) return true
+  return canOfferSelfVersionToHost({
+    hostVersion: status.current,
+    remoteStatus: status,
+    ...selfBuild(),
+  })
+}
+
+function recordAutoCheck(hostId: string, status: UpdateStatus, now: number): void {
+  autoCheckAttempts.set(hostId, now)
+  if (updateChannelOf(status) === 'beta') return
+  const day = localDay(now)
+  const hosts = new Set(stableHostsCheckedOn(day)).add(hostId)
+  writeJson(STABLE_CHECK_DAYS_KEY, { day, hosts: [...hosts] })
 }
 
 function applyRemoteHostInfo(hostId: string, info: HostInfo): void {
@@ -1228,9 +1266,9 @@ export async function syncRemoteHostUpdates(
             fleetLatestByChannel: latestByChannel,
             confirmedIdleVersion: confirmedIdleVersionOf(hostId, status),
           }) &&
-          (options?.forceCheck || canAutoCheckRemoteHost(hostId, now))
+          (options?.forceCheck || canAutoCheckRemoteHost(hostId, status, now))
         ) {
-          autoCheckAttempts.set(hostId, now)
+          recordAutoCheck(hostId, status, now)
           try {
             const checked = await adminCall(hostId, 'updates.check')
             applyRemoteUpdateStatus(hostId, checked)
@@ -1397,13 +1435,12 @@ function wslTargetFromSelf(
   remoteStatus: UpdateStatus | null,
 ): string | null {
   if (!host?.wsl || !remoteStatus || !failedToReachReleases(remoteStatus)) return null
-  const localStatus = useUpdatesStore.getState().status
-  const selfVersion = localStatus?.current ?? useHostsStore.getState().status?.self.version ?? null
+  const { selfVersion, selfChannel } = selfBuild()
   const offered = canOfferSelfVersionToHost({
     hostVersion: remoteStatus.current || host.version,
     remoteStatus,
     selfVersion,
-    selfChannel: isLocalActiveBetaVersion(selfVersion) ? 'beta' : localUpdateChannel(localStatus),
+    selfChannel,
   })
   return offered ? selfVersion : null
 }
@@ -1735,7 +1772,7 @@ export function initFleetUpdates(): () => void {
             fleetLatestByChannel: latestByChannel,
             confirmedIdleVersion: confirmedIdleVersionOf(host.id, remoteStatus),
           }) &&
-            canAutoCheckRemoteHost(host.id, now)))
+            canAutoCheckRemoteHost(host.id, remoteStatus, now)))
       if (!info || versionChanged || needsCheck) {
         void syncRemoteHostUpdates(host.id, versionChanged ? { resyncIfInFlight: true } : undefined)
       }
@@ -1897,21 +1934,27 @@ export async function checkAllFleetUpdates(): Promise<void> {
       checkForUpdates().catch((error: unknown) => {
         setLocalError(SELF_KEY, errorMessage(error))
       }),
-      useAgentsStore
-        .getState()
-        .checkUpdates()
-        .catch(() => {}),
+      ...(agentChecksOff(useAgentsStore.getState().byId)
+        ? []
+        : [
+            useAgentsStore
+              .getState()
+              .checkUpdates()
+              .catch(() => {}),
+          ]),
       ...(useBrowserExtensionUpdatesStore.getState().status?.hasOfflineExtension
         ? [checkBrowserExtensionUpdates().catch(() => {})]
         : []),
       ...online.map(async (host) => {
-        const harnessCheck = checkHostAgentUpdates(host.id)
-          .then((statuses) => {
-            syncHostScopeAgents(host.id, statuses)
-          })
-          .catch(() => {
-            // Gracefully degrade when a host has no checkable harnesses, lacks npm, or disconnects.
-          })
+        const harnessCheck = agentChecksOff(useAgentsStore.getState().hosts[host.id]?.byId)
+          ? null
+          : checkHostAgentUpdates(host.id)
+              .then((statuses) => {
+                syncHostScopeAgents(host.id, statuses)
+              })
+              .catch(() => {
+                // Gracefully degrade when a host has no checkable harnesses, lacks npm, or disconnects.
+              })
         const clientCheck = (async () => {
           try {
             const info = await adminCall(host.id, 'host.info')

@@ -2976,6 +2976,57 @@ describe('the host files', () => {
     }
   })
 
+  it('changes only the worktree settings a client names, on top of the latest (#9377)', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-wt-changes-'))
+    const log = () => {}
+    const makeRegistry = () =>
+      new Projects({
+        file: projectsFile(dir, log),
+        platform: 'linux',
+        now: () => 10,
+        realpath: async (value) => value,
+        isDirectory: async () => true,
+      })
+
+    try {
+      const projects = makeRegistry()
+      await projects.load()
+      await projects.add('/work/app')
+      const saved = {
+        branchTemplate: 'kettu/{slug}',
+        copy: ['.env'],
+        setup: 'make',
+        waitForSetup: false,
+        repositories: ['/work/app/api'],
+        defaultWorkspace: 'worktree' as const,
+        botsOnCurrentBranch: true,
+      }
+      projects.setWorktreeSettings('/work/app', saved)
+
+      // Another client still shows the defaults when it changes only the prefix.
+      expect(
+        projects.updateWorktreeSettings('/work/app', { branchTemplate: 'alpha/{slug}' }),
+      ).toEqual({ ...saved, branchTemplate: 'alpha/{slug}' })
+      projects.updateWorktreeSettings('/work/app', { copy: [] })
+      projects.updateWorktreeSettings('/work/app', { defaultWorkspace: 'inherit' })
+      await projects.flush()
+
+      const reloaded = makeRegistry()
+      await reloaded.load()
+      expect(reloaded.worktreeSettings('/work/app')).toEqual({
+        branchTemplate: 'alpha/{slug}',
+        copy: [],
+        setup: 'make',
+        waitForSetup: false,
+        repositories: ['/work/app/api'],
+        botsOnCurrentBranch: true,
+      })
+      expect(() => reloaded.updateWorktreeSettings('/work/other', { copy: [] })).toThrow()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('exposes project worktree default repositories on Project as worktreeRepositories (#7726)', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'kettu-wt-repos-'))
     const log = () => {}

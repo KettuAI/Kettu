@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { listingIdOf, type CommunityItem } from '@shared/market-community'
 import {
   catalogSkillId,
-  displayTitle,
+  skillTitle,
   type CatalogSkill,
   type MarketSkill,
 } from '@shared/marketplace'
@@ -213,7 +213,7 @@ export function useEnrichedInstalledSkills(skills: readonly MarketSkill[]): {
 
       return {
         skill,
-        title: displayTitle(skill.name),
+        title: skillTitle(skill),
         summary: summarizeListDescription(skill.description) ?? '',
         publisherKey: publisherName.toLowerCase(),
         publisherName,

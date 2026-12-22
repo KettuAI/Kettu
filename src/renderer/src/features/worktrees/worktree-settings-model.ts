@@ -1,12 +1,8 @@
 import { create } from 'zustand'
 import type { ProjectWorktreeSettings } from '@shared/git'
-import { host } from '@renderer/lib/host'
 import { useProjectsStore } from '@renderer/stores/projects'
-import {
-  clearManualWhereForProject,
-  keepTemplate,
-  keepWorktreeSettings,
-} from '@renderer/stores/worktree-choice'
+import { clearManualWhereForProject } from '@renderer/stores/worktree-choice'
+import { changeWorktreeSettings } from '@renderer/stores/worktree-settings'
 
 export interface ShownWorktreeSettings {
   id: number
@@ -43,23 +39,31 @@ export function closeWorktreeSettings(expectedId?: number): boolean {
 }
 
 /**
- * Persists a project's worktree settings, refreshes client caches for that project, and closes
- * the dialog only when the same opening (`dialogId`) is still active.
+ * Saves the worktree settings the user changed, refreshes client caches for that project, and
+ * closes the dialog only when the same opening (`dialogId`) is still active.
  */
 export async function saveWorktreeSettings(
   dialogId: number,
   projectPath: string,
-  settings: ProjectWorktreeSettings,
+  changes: Partial<ProjectWorktreeSettings>,
 ): Promise<{ closed: boolean }> {
-  await host('projects.setWorktreeSettings', { path: projectPath, settings })
-  keepWorktreeSettings(projectPath, settings)
-  keepTemplate(projectPath, settings.branchTemplate)
+  if (Object.keys(changes).length > 0) await changeWorktreeSettings(projectPath, changes)
   const projectFolders = useProjectsStore
     .getState()
     .projects.find((item) => item.path === projectPath)?.folders
-  for (const folder of projectFolders ?? []) {
-    keepTemplate(folder, settings.branchTemplate)
-  }
   clearManualWhereForProject(projectPath, projectFolders)
   return { closed: closeWorktreeSettings(dialogId) }
+}
+
+/** The settings of the dialog's form that differ from those it was opened with. */
+export function changedWorktreeSettings(
+  opened: ProjectWorktreeSettings,
+  form: Partial<ProjectWorktreeSettings>,
+): Partial<ProjectWorktreeSettings> {
+  return Object.fromEntries(
+    Object.entries(form).filter(
+      ([key, value]) =>
+        JSON.stringify(value) !== JSON.stringify(opened[key as keyof ProjectWorktreeSettings]),
+    ),
+  )
 }

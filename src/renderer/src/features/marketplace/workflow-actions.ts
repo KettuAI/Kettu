@@ -4,7 +4,7 @@
 import { communityName } from '@shared/market-community'
 import type { MarketLocaleText } from '@shared/market-publish'
 import { compareVersions } from '@shared/market-publish'
-import type { BatchUpdateOutcome } from '@shared/marketplace-updates'
+import { settledVersion, type BatchUpdateOutcome } from '@shared/marketplace-updates'
 import { WORKFLOW_FILE_BYTES, type WireWorkflowEntry } from '@shared/workflow'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
@@ -15,7 +15,12 @@ import { busyKey, setBusy } from '@renderer/stores/marketplace'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { itemKey, updateFor } from './model'
-import { communityWorkflowName, listingOrigin, WORKFLOW_FILE_KB } from './workflow-model'
+import {
+  choosesVersion,
+  communityWorkflowName,
+  listingOrigin,
+  WORKFLOW_FILE_KB,
+} from './workflow-model'
 import { workflowReady } from './ready'
 
 // Bound to the namespace only: each call reads the language shown at the time.
@@ -48,7 +53,7 @@ export function useWorkflowStanding(entry: WireWorkflowEntry): {
     origin ? s.communityInstalled?.standings[origin.listingId] : undefined,
   )
   return {
-    update: origin ? updateFor(standing, origin.version) : null,
+    update: origin ? updateFor(standing, settledVersion(entry)) : null,
     takenDown: standing?.state === 'taken-down',
   }
 }
@@ -85,7 +90,7 @@ export async function reviewWorkflowVersion(
   const standing = origin
     ? scope.useMarketplaceStore.getState().communityInstalled?.standings[origin.listingId]
     : undefined
-  const listed = origin ? updateFor(standing, origin.version) : null
+  const listed = origin ? updateFor(standing, settledVersion(entry)) : null
   const waiting = entry.pending?.version ?? null
   if (origin && listed && (!waiting || compareVersions(listed, waiting) > 0)) {
     const outcome = await addCommunityWorkflow(
@@ -131,6 +136,21 @@ export async function approveWorkflowVersion(
       ...(replacedCopy !== undefined && { description: tm('workflow.version.copyKept') }),
     },
   )
+}
+
+/** Keeps the user's own file over the waiting version they compared it with. */
+export async function keepMyWorkflow(
+  scope: HostScope,
+  entry: WireWorkflowEntry,
+  hash: string,
+  name: string,
+): Promise<void> {
+  await scope.request('workflows.keepMine', { workflowId: entry.id, hash })
+  await retryWorkflows(scope)
+  toast(tm('workflow.version.keptToast', { name }), undefined, {
+    tone: 'success',
+    description: tm('workflow.version.keptNote'),
+  })
 }
 
 async function undoWorkflowVersion(
@@ -183,7 +203,14 @@ export async function addCommunityWorkflow(
       ...(approve ? { approve: true } : {}),
     })
     // An older host may not approve on install: approve the first install it wrote, as shown.
-    if (approve && entry.approval === 'pending' && entry.problems.length === 0 && entry.hash) {
+    if (
+      approve &&
+      entry.approval === 'pending' &&
+      entry.edited !== true &&
+      !entry.pending &&
+      entry.problems.length === 0 &&
+      entry.hash
+    ) {
       try {
         entry = await scope.request('workflows.approve', {
           workflowId: entry.id,
@@ -228,7 +255,9 @@ export async function addCommunityWorkflow(
       } else {
         toast(
           how.update
-            ? tm('workflow.version.waitingToast', { name: displayName, version })
+            ? choosesVersion(entry)
+              ? tm('workflow.update.edited', { name: displayName })
+              : tm('workflow.version.waitingToast', { name: displayName, version })
             : how.approve && entry.approval === 'approved'
               ? targetHost
                 ? tm('multiHost.toast.workflowInstalledOn', { name: displayName, host: targetHost })

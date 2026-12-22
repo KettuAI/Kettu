@@ -2054,7 +2054,7 @@ describe('pushed branch without upstream tracking (#7707)', () => {
         (args) =>
           args[0] === 'pr' &&
           args[1] === 'create' &&
-          args.includes('--repo=octo/repo') &&
+          args.includes('--repo=github.com/octo/repo') &&
           args.includes('--head=feat/gh-no-u'),
       ),
     ).toBe(true)

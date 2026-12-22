@@ -86,6 +86,7 @@ import { useLinkOpener } from '../composer/link-opener'
 import { projectOf } from '../composer/prompt-chips'
 import { ArtifactLink } from '../markdown/artifact-link'
 import { CarriedImage } from '../media/carried-image'
+import { MessagePicture } from '../media/message-picture'
 import { CarriedMedia } from '../media/carried-media'
 import { SessionIdContext } from '../media/grants'
 import { attachmentKey } from '../media/viewer-items'
@@ -1047,20 +1048,37 @@ export function SentAttachments({
       role="list"
       className="ks-user__attachments flex max-w-[85%] flex-wrap justify-end gap-1.5"
     >
-      {shown.map((attachment) => (
-        <div
-          key={attachment.id}
-          role="listitem"
-          className={ATTACHMENT_IMAGE_TILE_LAYOUT.large.wrapperClass}
-        >
+      {shown.map((attachment) => {
+        const tile = (
           <SentAttachment
             sessionId={sessionId}
             attachment={attachment}
             viewerKey={attachment.type === 'image' ? viewerKey(attachment) : undefined}
             onOpen={open}
           />
-        </div>
-      ))}
+        )
+        const wrapper = ATTACHMENT_IMAGE_TILE_LAYOUT.large.wrapperClass
+        return attachment.type === 'image' && sessionId ? (
+          <MessagePicture
+            key={attachment.id}
+            role="listitem"
+            picture={{
+              source: { kind: 'attachment', attachment },
+              sessionId,
+              projectPath,
+              name: attachment.name,
+              thumb: attachment.thumb,
+            }}
+            className={wrapper}
+          >
+            {tile}
+          </MessagePicture>
+        ) : (
+          <div key={attachment.id} role="listitem" className={wrapper}>
+            {tile}
+          </div>
+        )
+      })}
       <TextDialog target={viewing} onClose={() => setViewing(null)} />
     </div>
   )

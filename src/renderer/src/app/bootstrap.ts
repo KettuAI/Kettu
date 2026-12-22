@@ -16,7 +16,7 @@ import {
   takeReturnedMessages,
 } from '@renderer/app/actions'
 import { hasPendingSessions } from '@renderer/stores/pending-sessions'
-import { onAppEvent } from '@renderer/app/events'
+import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { launchTarget } from '@renderer/app/restore'
 import { restoreDraftAttachments } from '@renderer/features/session/composer/attachments'
 import { allPanes, focusedPane, readLayout } from '@renderer/features/split/layout'
@@ -41,15 +41,16 @@ import { isHosted, isWeb, platform } from '@renderer/lib/platform'
 import {
   followPageVisibility,
   followWindowFocus,
-  isWindowBlurred,
+  isWindowUnfocused,
   subscribeWindowBlurred,
 } from '@renderer/lib/page-visibility'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { receiveMigrationProgress } from '@renderer/stores/migration'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
+import { loadBrandAssets } from '@renderer/components/providers/brand-icons'
 import { toast } from '@renderer/components/ui/toast'
 import { identityOf } from '@renderer/features/account/model'
-import { i18n } from '@renderer/lib/i18n'
+import { i18n, loadEnglishWhenIdle } from '@renderer/lib/i18n'
 import { initConfigSync } from '@renderer/stores/config-sync'
 import { loadAgentOptions, receiveAgentOptions } from '@renderer/stores/agent-options'
 import { initDevices } from '@renderer/stores/devices'
@@ -63,10 +64,7 @@ import {
   clearArtifactVersionReadsCache,
 } from '@renderer/features/session/entries/artifact-changes'
 import { invalidateFilePreviewCache } from '@renderer/features/files/file-hover-cache'
-import {
-  forgetSessionMedia,
-  invalidateMediaForSession,
-} from '@renderer/features/session/media/grants'
+import { forgetSessionMedia } from '@renderer/features/session/media/grants'
 import {
   botPreparedHostRestarted,
   botPreparedRemoved,
@@ -97,7 +95,12 @@ import {
   refreshLocalArtifacts,
 } from '@renderer/stores/artifacts'
 import { useConnectionStore } from '@renderer/stores/connection'
-import { filesChanged, refreshWatchedFiles, rewatchFiles } from '@renderer/stores/files'
+import {
+  filesChanged,
+  refreshWatchedFiles,
+  rewatchFiles,
+  sessionTurnEnded,
+} from '@renderer/stores/files'
 import {
   gitHostClosed,
   loadGitTools,
@@ -139,6 +142,8 @@ import { loadPluginRefs } from '@renderer/stores/plugin-refs'
 import { memoryChanged } from '@renderer/stores/memory'
 import { findProjectForSession, projectFolders, useProjectsStore } from '@renderer/stores/projects'
 import { sessionFolder } from '@renderer/lib/session-folder'
+import { loadSiteDomains } from '@renderer/lib/site-domain'
+import { whenIdle } from '@renderer/lib/when-idle'
 import {
   botsHostClosed,
   botsHostOpened,
@@ -213,7 +218,7 @@ import {
   initThemes,
   leaveUninstalledPluginTheme,
 } from '@renderer/stores/themes'
-import { keepWatched, receiveBatch, rewatchAll } from '@renderer/stores/threads'
+import { keepWatched, receiveBatch, rewatchAll, useThreadsStore } from '@renderer/stores/threads'
 import {
   clearHostSessionBrowserTabs,
   forgetSessionBrowserTabs,
@@ -312,10 +317,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
           if (owner) {
             for (const folder of projectFolders(owner)) roots.add(folder)
           }
-          for (const folder of roots) {
-            if (folder) filesChanged(folder)
-          }
-          invalidateMediaForSession(summary.id)
+          roots.delete('')
+          const followed = Boolean(useThreadsStore.getState().replicas[summary.id]?.state)
+          sessionTurnEnded(summary.id, roots, followed)
         },
         (summary) => useSessionsStore.getState().upsert(summary),
         (id) => useSessionsStore.getState().byId[id],
@@ -609,6 +613,16 @@ function scheduleMarketplaceWarmup(): void {
   }
 }
 
+/** Reads what launch leaves out for being large, so that its first use seldom waits for it. */
+function loadRestWhenIdle(): void {
+  loadEnglishWhenIdle()
+  for (const load of [loadSiteDomains, loadBrandAssets]) {
+    whenIdle(() => {
+      load().catch((error: unknown) => console.warn('Could not read ahead', error))
+    })
+  }
+}
+
 /** Loads everything the shell shows; also runs after the agent host comes back. */
 export async function loadHostState(): Promise<void> {
   useIdleReleaseStore.getState().reload(null)
@@ -830,7 +844,7 @@ function showFront(again = false): void {
       ? [...layoutIds, botMainSessionId]
       : layoutIds,
   )
-  const focused = !windowHidden && !isWindowBlurred()
+  const focused = !windowHidden && !isWindowUnfocused()
   const key =
     sessionIds.length === 0
       ? ''
@@ -1149,9 +1163,17 @@ export function bootstrap(): Promise<unknown> {
       agentId: event.agentId as AgentId,
       force: true,
       afterSignIn: true,
-    }).catch((error: unknown) =>
-      console.warn(`Could not read the account after sign-in: ${errorMessage(error)}`),
-    )
+    })
+      .catch((error: unknown) =>
+        console.warn(`Could not read the account after sign-in: ${errorMessage(error)}`),
+      )
+      .finally(() =>
+        emitAppEvent({
+          kind: 'sign-in-checked',
+          agentId: event.agentId,
+          hostId: event.hostId,
+        }),
+      )
   })
   // Before any composer shows, so each finds its draft's attachments.
   void restoreDraftAttachments()
@@ -1171,6 +1193,7 @@ export function bootstrap(): Promise<unknown> {
     hydrateSavedLaunchSessions().finally(() => {
       finishLaunch()
       scheduleMarketplaceWarmup()
+      loadRestWhenIdle()
     }),
   )
 

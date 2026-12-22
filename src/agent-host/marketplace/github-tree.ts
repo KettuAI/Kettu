@@ -1,0 +1,225 @@
+// Files of a GitHub repository without its archive: the commit a ref is at, the file tree at that
+// commit, and single files of it. Every read names the commit, so what is put together from several
+// files is never of two versions. The commit and the tree each take one request of GitHub's API,
+// which allows 60 an hour for an address without a sign-in; a file takes none.
+
+import { createHash } from 'node:crypto'
+import { LocalizedError } from '../localized-error'
+import { mapLimit } from '../map-limit'
+import { entryPath } from './tarball'
+
+export interface GithubRepository {
+  owner: string
+  repo: string
+}
+
+/** A file of a repository's tree, by its path in the repository. */
+export interface TreeFile {
+  path: string
+  /** The id git gives the content, which a download is checked against. */
+  sha: string
+  size: number
+  mode: number
+}
+
+export interface RepositoryTree {
+  commit: string
+  files: TreeFile[]
+  /** The paths of links and submodules, which are never followed. */
+  links: string[]
+  /** Paths that leave their folder or that a file system Kettu runs on refuses. */
+  unsafe: string[]
+}
+
+const HOUR_MS = 60 * 60_000
+const TIMEOUT_MS = 30_000
+/** GitHub cuts a tree at 7 MB; its answer is that and little more. */
+const TREE_BYTES = 32 * 1024 * 1024
+const FILES_AT_ONCE = 10
+const SHA = /^[0-9a-f]{40}$/
+
+/** GitHub refused a request because too many came from this address. */
+export class GithubLimitError extends LocalizedError {
+  /** When GitHub answers again. */
+  readonly until: number
+
+  constructor(until: number) {
+    super({ key: 'marketSkills.github.limited' })
+    this.name = 'GithubLimitError'
+    this.until = until
+  }
+}
+
+/** When a refusal for too many requests ends; null for any other answer. */
+function limitedUntil(response: Response): number | null {
+  const after = Number(response.headers.get('retry-after') ?? NaN)
+  const spent = response.headers.get('x-ratelimit-remaining') === '0'
+  if (response.status !== 429 && !(response.status === 403 && (spent || after > 0))) return null
+  const now = Date.now()
+  const reset = Number(response.headers.get('x-ratelimit-reset') ?? NaN) * 1000
+  const until = after > 0 ? now + after * 1000 : spent && reset > 0 ? reset : now + HOUR_MS
+  return Math.min(Math.max(until, now + 1000), now + HOUR_MS)
+}
+
+/** The body of a GET, at most `max` bytes of it; anything but a success throws. */
+async function get(
+  url: string,
+  max: number,
+  headers: Record<string, string>,
+  fetcher: typeof fetch,
+): Promise<Buffer> {
+  const signal = AbortSignal.timeout(TIMEOUT_MS)
+  try {
+    const response = await fetcher(url, { signal, headers: { 'user-agent': 'Kettu', ...headers } })
+    if (!response.ok) {
+      void response.body?.cancel()
+      const until = limitedUntil(response)
+      if (until !== null) throw new GithubLimitError(until)
+      // The API answers 422 for a ref that names no commit.
+      if (response.status === 404 || response.status === 422) {
+        throw new LocalizedError({ key: 'marketSkills.github.notFound' })
+      }
+      throw new LocalizedError({
+        key: 'marketSkills.github.status',
+        params: { status: response.status },
+      })
+    }
+    const chunks: Uint8Array[] = []
+    let size = 0
+    const reader = response.body?.getReader()
+    while (reader) {
+      const { done, value } = await reader.read()
+      if (done) break
+      size += value.byteLength
+      if (size > max) {
+        void reader.cancel()
+        throw new LocalizedError({ key: 'marketSkills.github.unexpected', params: { url } })
+      }
+      chunks.push(value)
+    }
+    return Buffer.concat(chunks)
+  } catch (error) {
+    if (error instanceof LocalizedError) throw error
+    throw new LocalizedError(
+      signal.aborted
+        ? { key: 'marketSkills.github.timeout', params: { seconds: TIMEOUT_MS / 1000 } }
+        : {
+            key: 'marketSkills.github.unreachable',
+            params: { reason: (error as Error).message },
+          },
+      { cause: error },
+    )
+  }
+}
+
+const api = (
+  { owner, repo }: GithubRepository,
+  path: string,
+  accept: string,
+  max: number,
+  fetcher: typeof fetch,
+): Promise<Buffer> =>
+  get(
+    `https://api.github.com/repos/${owner}/${repo}/${path}`,
+    max,
+    { accept, 'x-github-api-version': '2022-11-28' },
+    fetcher,
+  )
+
+/** The commit a branch, a tag, a commit or `HEAD` is at. */
+export async function commitAt(
+  repository: GithubRepository,
+  ref: string,
+  fetcher: typeof fetch = fetch,
+): Promise<string> {
+  const path = `commits/${encodeURIComponent(ref)}`
+  const body = await api(repository, path, 'application/vnd.github.sha', 1024, fetcher)
+  const commit = body.toString('utf8').trim()
+  if (!SHA.test(commit)) {
+    throw new LocalizedError({ key: 'marketSkills.github.unexpected', params: { url: path } })
+  }
+  return commit
+}
+
+function parsed(body: Buffer): { tree?: unknown; truncated?: unknown } | null {
+  try {
+    return JSON.parse(body.toString('utf8')) as { tree?: unknown; truncated?: unknown } | null
+  } catch {
+    return null
+  }
+}
+
+/** Every file of the repository at a commit; throws when GitHub lists only some of them. */
+export async function treeAt(
+  repository: GithubRepository,
+  commit: string,
+  fetcher: typeof fetch = fetch,
+): Promise<RepositoryTree> {
+  const path = `git/trees/${commit}?recursive=1`
+  const body = await api(repository, path, 'application/vnd.github+json', TREE_BYTES, fetcher)
+  const answer = parsed(body)
+  if (!Array.isArray(answer?.tree)) {
+    throw new LocalizedError({ key: 'marketSkills.github.unexpected', params: { url: path } })
+  }
+  if (answer.truncated === true) {
+    throw new LocalizedError({ key: 'marketSkills.github.treeTooLarge' })
+  }
+  const tree: RepositoryTree = { commit, files: [], links: [], unsafe: [] }
+  for (const entry of answer.tree as Record<string, unknown>[]) {
+    const { path: name, mode, type, sha, size } = entry
+    if (type === 'tree' || typeof name !== 'string') continue
+    // Checked as the archive's entries are, which have the archive's top folder before them.
+    if (entryPath(`${repository.repo}/${name}`) === null) tree.unsafe.push(name)
+    else if (type !== 'blob' || mode === '120000') tree.links.push(name)
+    else if (typeof sha === 'string' && SHA.test(sha) && typeof size === 'number') {
+      tree.files.push({ path: name, sha, size, mode: mode === '100755' ? 0o755 : 0o644 })
+    }
+  }
+  return tree
+}
+
+/** The id git gives a file with this content. */
+export function blobSha(data: Uint8Array): string {
+  return createHash('sha1').update(`blob ${data.byteLength}\0`).update(data).digest('hex')
+}
+
+/** One file of the repository at a commit; throws when it is not the content the tree names. */
+export async function fileAt(
+  { owner, repo }: GithubRepository,
+  commit: string,
+  file: Pick<TreeFile, 'path' | 'sha' | 'size'>,
+  fetcher: typeof fetch = fetch,
+): Promise<Buffer> {
+  const name = file.path.split('/').map(encodeURIComponent).join('/')
+  const url = `https://raw.githubusercontent.com/${owner}/${repo}/${commit}/${name}`
+  const data = await get(url, file.size, {}, fetcher)
+  if (blobSha(data) !== file.sha) {
+    throw new LocalizedError({ key: 'marketSkills.github.unexpected', params: { url: file.path } })
+  }
+  return data
+}
+
+/**
+ * The content of several files at a commit, by the id git gives it: a few are read at once, and
+ * those with the same content once. The first that fails stops the rest.
+ */
+export async function filesAt(
+  repository: GithubRepository,
+  commit: string,
+  files: readonly Pick<TreeFile, 'path' | 'sha' | 'size'>[],
+  fetcher: typeof fetch = fetch,
+): Promise<Map<string, Buffer>> {
+  const wanted = [...new Map(files.map((file) => [file.sha, file])).values()]
+  const read = new Map<string, Buffer>()
+  let stopped = false
+  await mapLimit(wanted, FILES_AT_ONCE, async (file) => {
+    if (stopped) return
+    try {
+      read.set(file.sha, await fileAt(repository, commit, file, fetcher))
+    } catch (error) {
+      stopped = true
+      throw error
+    }
+  })
+  return read
+}

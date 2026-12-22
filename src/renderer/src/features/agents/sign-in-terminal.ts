@@ -4,10 +4,10 @@ import { toast } from '@renderer/components/ui/toast'
 import { signInFolder } from '@renderer/features/settings/agent-helpers'
 import { focusedPane } from '@renderer/features/split/layout'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { i18n } from '@renderer/lib/i18n'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { createTerminal } from '@renderer/stores/terminals'
+import { copySignInCommand, signInAtHome } from '@renderer/stores/sign-in-terminal'
+import { createTerminal, useTerminalsStore } from '@renderer/stores/terminals'
 import {
   closeSettings,
   newSessionPanel,
@@ -20,9 +20,14 @@ import {
 
 /**
  * Runs the agent's terminal sign-in in the built-in terminal of the side panel in view, when it
- * works in a folder of this computer, else of New session in one; copies the command without one.
+ * works in a folder of this computer, else of New session in one. Without such a folder, and for an
+ * agent on another computer, it runs in the sign-in dialog, in that computer's home folder.
  */
-export function signInTerminal(status: AgentStatus, command: string): void {
+export function signInTerminal(status: AgentStatus, command: string, hostId: string | null): void {
+  if (hostId !== null) {
+    void signInAtHome(hostId, status.id, command)
+    return
+  }
   const view = useViewStore.getState()
   const projects = useProjectsStore.getState().projects
   const focused = focusedPane(view.layout).view
@@ -39,10 +44,7 @@ export function signInTerminal(status: AgentStatus, command: string): void {
       sessions: useSessionsStore.getState().byId,
     })
   if (!projectPath) {
-    void navigator.clipboard.writeText(command).then(
-      () => toast(i18n.t('settings:agents.signInCopied')),
-      () => toast(i18n.t('settings:agents.signInCopyFailed'), undefined, { tone: 'warning' }),
-    )
+    void signInAtHome(null, status.id, command)
     return
   }
   closeSettings()
@@ -53,5 +55,9 @@ export function signInTerminal(status: AgentStatus, command: string): void {
     text: command,
     run: true,
     signInAgent: status.id,
+  }).then(async (info) => {
+    if (info) return
+    const reason = useTerminalsStore.getState().errors[panel] ?? ''
+    toast(await copySignInCommand(command, reason), undefined, { tone: 'warning' })
   })
 }
