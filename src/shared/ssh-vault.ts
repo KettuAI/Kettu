@@ -1140,7 +1140,10 @@ export function findSshServerBySelector(
   const byAlias = active.find((s) => s.alias.toLowerCase() === lower)
   if (byAlias) return byAlias
   const named = normalizeSshServerName(sel).toLowerCase()
-  const byName = active.find((s) => (s.name ?? '').trim().toLowerCase() === named)
+  // Control characters alone clean to nothing, which must not match a server without a name.
+  const byName = named
+    ? active.find((s) => (s.name ?? '').trim().toLowerCase() === named)
+    : undefined
   if (byName) return byName
   const byId = active.find((s) => s.id === sel)
   if (byId) return byId

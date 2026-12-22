@@ -30,7 +30,6 @@ import {
 } from '@shared/plugins'
 import type { ThemeMarketplaceInstallResult } from '@shared/themes'
 import type {
-  ApprovedWorkflowNotice,
   ExtensionChangeEntry,
   ExtensionChangeOutcome,
   ExtensionInstallPreview,
@@ -42,7 +41,7 @@ import type {
 } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
 import type { GateAction, GateDecision } from '../permission-gates'
-import type { AgentCall } from '../workflow/agent-approval'
+import type { AgentApproval, AgentCall } from '../workflow/agent-approval'
 import { githubSource } from './tarball'
 
 export const SEARCH_MARKETPLACE = 'search_marketplace'
@@ -346,7 +345,7 @@ export interface ExtensionToolsDeps {
     call: AgentCall,
     workflowIds: readonly string[],
     version: string | null,
-  ): Promise<ApprovedWorkflowNotice[]>
+  ): Promise<AgentApproval>
   /** Records a directly applied extension change in the thread with Undo snapshot. */
   recorded(
     sessionId: string,
@@ -1454,18 +1453,22 @@ export class ExtensionTools {
         consumed = true
         const installed = await this.deps.installPlugin(plan.token)
         const workflowIds = installed.kept.workflows
-        const approvedWorkflows =
+        const { approved: approvedWorkflows, held } =
           workflowIds.length > 0
             ? ((await this.deps.approvePluginWorkflows?.(
                 { sessionId, direct: approvesWorkflows },
                 workflowIds,
                 installed.contents.version,
-              )) ?? [])
-            : []
+              )) ?? { approved: [], held: [] })
+            : { approved: [], held: [] }
+        const heldNote =
+          held.length > 0
+            ? ` Workflows with problems were not approved, and any version approved before stays in use: ${held.join('; ')}.`
+            : ''
         const workflowNote =
           approvedWorkflows.length > 0
             ? ` Approved its workflows, as this session's mode lets it: ${approvedWorkflows.map((w) => `"${w.name}"`).join(', ')}.`
-            : workflowIds.length > 0
+            : workflowIds.length > 0 && held.length === 0
               ? ' Its workflows wait for the user to approve them in Marketplace before they can run.'
               : ''
         const needsSetup = missingSettings(installed).map((s) => s.key)
@@ -1482,6 +1485,7 @@ export class ExtensionTools {
             ? `Installed plugin "${installed.contents.title}" (id ${installed.id}).`
             : `Installed plugin "${installed.contents.title}" (id ${installed.id}); the user can undo this from the thread.`) +
           workflowNote +
+          heldNote +
           setupNote
         return {
           text,
