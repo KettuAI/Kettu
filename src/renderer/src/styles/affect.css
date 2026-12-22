@@ -2564,7 +2564,7 @@ li[data-row-exit='dust'] > * {
 }
 /* A short window scrolls the card instead of letting the popover flip below the window: it stays
    between the corner controls (61 px from the top) and its row (54 px from the bottom, gap
-   included). Help's card sits beside it, outside the scrolling card. */
+   included). */
 .kettu-account .ui-pmc__card {
   max-height: calc(100dvh - 115px);
   overflow-y: auto;
@@ -2586,56 +2586,91 @@ li[data-row-exit='dust'] > * {
 .kettu-account .ui-pmc__icon svg * {
   vector-effect: none;
 }
-.kettu-account .ui-pmc__control {
-  padding: 0 8px;
-}
-/* Wide enough for the version line on one line. */
-.kettu-account .ui-pmc__side {
-  width: 284px;
-}
-.kettu-account .ui-pmc__side .ui-pmc__heading {
-  padding: 6px 8px 4px;
-}
 /* Tighter than Profile Menu's own: 30 px rows, rounder corners, lighter shortcuts and dividers. */
-.kettu-account .ui-pmc__card,
-.kettu-account .ui-pmc__side {
+.kettu-account .ui-pmc__card {
   border-radius: var(--radius-card);
 }
 .kettu-account .ui-pmc__item {
   height: var(--sidebar-row-height);
   border-radius: var(--sidebar-item-radius);
 }
-.kettu-account .ui-pmc__check {
-  width: 14px;
-  height: 14px;
-}
-.kettu-account .ui-pmc__kbd {
+.kettu-account :is(.ui-pmc__kbd, .ui-pmc__note) {
   color: var(--text-disabled);
+  font-variant-numeric: tabular-nums;
 }
 .kettu-account .ui-pmc__divider {
   background: var(--border-default);
 }
-.kettu-account .ui-pmc__heading {
-  font-size: calc(11.5px * var(--type-scale-caption));
-  font-weight: var(--weight-medium);
-}
-/* Theme: one row like the others, its icon segments at the end. */
-.kettu-theme-row {
-  display: flex;
-  align-items: center;
-  gap: calc(10px * var(--spacing-scale));
-  height: 30px;
-  color: var(--ui-pmc-ink);
-}
-.kettu-theme-row__label {
-  flex: 1;
-  min-width: 0;
+/* The plan, right after the account's name. */
+.kettu-account__plan {
+  flex: none;
+  max-width: 50%;
   overflow: hidden;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: var(--bg-selected);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  line-height: 17px;
+  color: var(--text-secondary);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.kettu-account .ui-pmc__control:has(.kettu-theme-row) {
-  padding: 0 4px 0 8px;
+.kettu-account__plan[data-paid] {
+  background: var(--shell-accent-soft);
+  color: var(--control-on);
+}
+/* What the account uses: quieter than the labels, darker than the shortcuts. */
+.kettu-account__value {
+  flex: none;
+  font-size: var(--ui-size);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.kettu-account__value[data-level='warn'] {
+  color: var(--warning);
+}
+.kettu-account__value[data-level='bad'] {
+  color: var(--danger);
+}
+.kettu-account__value > span,
+.kettu-account__value[data-unread] {
+  color: var(--text-disabled);
+}
+/* Signed out or signing in, the header, the line and the button are one group. */
+.kettu-account[data-prompt] .ui-pmc__user {
+  margin-bottom: 0;
+  border-bottom: 0;
+}
+.kettu-account .ui-pmc__heading {
+  padding: 0 8px 10px;
+  line-height: 17px;
+  color: var(--text-secondary);
+  white-space: normal;
+}
+.kettu-account .ui-pmc__item[data-button] {
+  justify-content: center;
+  gap: 6px;
+  background: var(--bg-selected);
+}
+.kettu-account .ui-pmc__item[data-button='primary'] {
+  background: var(--shell-accent-soft);
+  font-weight: var(--weight-medium);
+  color: var(--control-on);
+}
+.kettu-account .ui-pmc__item[data-button] :is(.ui-pmc__label, .ui-pmc__icon) {
+  flex: none;
+}
+.kettu-account .ui-pmc__item[data-button] .ui-pmc__icon:empty {
+  display: none;
+}
+.kettu-account .ui-pmc__item[data-button]:is(:hover, :active) {
+  background-image: linear-gradient(var(--bg-hover), var(--bg-hover));
+}
+.kettu-account .ui-pmc__item[data-button]:focus-visible {
+  outline: 2px solid var(--ui-pmc-focus);
+  outline-offset: -2px;
 }
 /* A host's state as a dot on its icon's corner, cut out of what it sits on. */
 .kettu-host-mark {
