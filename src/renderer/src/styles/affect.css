@@ -17014,6 +17014,43 @@ body[data-sidebar-sorting]
   min-width: 0;
   max-width: 100%;
 }
+/* A badge wider than the name column ends in an ellipsis rather than run into the row's end. */
+:is(.kettu-settings, .kettu-sd) .k-host-title__tail:not(:has(> .ui-ss-badge ~ .ui-ss-badge)) {
+  flex-wrap: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-host-title__tail > .ui-ss-badge {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+:is(.kettu-settings, .kettu-sd) .k-host-title__tail > .ui-ss-badge > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The end of a computer's row takes a line of its own once the name would keep too little room.
+   Narrower containers stack every row already. */
+@container ui-as-main (width > 600px) {
+  :is(.kettu-settings, .kettu-sd) .k-host-row {
+    flex-wrap: wrap;
+    row-gap: var(--space-2);
+  }
+  :is(.kettu-settings, .kettu-sd) .k-host-row > .k-thing {
+    flex: 1 1 180px;
+  }
+  :is(.kettu-settings, .kettu-sd) .k-host-row > :is(.k-end, .k-host-end) {
+    margin-left: auto;
+  }
+}
+:is(.kettu-settings, .kettu-sd) .k-host-end {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-host-end > .k-load-cols {
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
+}
 :is(.kettu-settings, .kettu-sd) .k-host-title__tail:empty {
   display: none;
 }

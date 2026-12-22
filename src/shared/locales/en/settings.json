@@ -3556,6 +3556,8 @@
       "discoveredViaOwn": "Discovered via {{relay}}",
       "computer": {
         "added": "Added",
+        "addedOtherAccount": "Added, signed in to another account",
+        "addedOtherAccountHint": "It is signed in to another Kettu account now, so it is not in the list above. Sign in to this account on it to bring it back.",
         "remoteOff": "Remote access off",
         "remoteOffHint": "Remote access is off on it, it is hidden from this account’s devices, or it uses only a self-hosted relay. Check its Settings › Remote control.",
         "lastSeen": "Last seen {{ago}}"

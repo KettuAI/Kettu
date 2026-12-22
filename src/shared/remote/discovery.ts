@@ -119,6 +119,11 @@ export interface AccountComputer {
   state: 'added' | 'remote_off' | 'offline'
   /** `offline`: when the account service last saw it, in Unix milliseconds. */
   lastSeenAt?: number
+  /**
+   * `added`: signed in to another account now, so it is folded out of the known hosts. A flag of
+   * its own, so a reader that does not know it still takes the computer as added.
+   */
+  otherAccount?: true
 }
 
 /**
@@ -457,6 +462,7 @@ export function accountComputers(input: {
     name: string
     platform: Platform
     account?: string | null
+    otherAccount?: string
     clientId?: string
     aliases?: readonly string[]
   }[]
@@ -593,7 +599,13 @@ export function accountComputers(input: {
     const key = computerNameKey(host.name)
     if (named.has(key)) continue
     named.add(key)
-    computers.push({ name: host.name, platform: host.platform, state: 'added' })
+    computers.push({
+      name: host.name,
+      platform: host.platform,
+      state: 'added',
+      // It turned this account away since its last welcome, which `foldedHost` folds it for.
+      ...(host.otherAccount === input.account ? { otherAccount: true } : {}),
+    })
   }
 
   for (const client of clients) {
@@ -615,7 +627,7 @@ const COMPUTER_STATES: readonly string[] = ['added', 'remote_off', 'offline']
 
 function parseComputer(value: unknown): AccountComputer | null {
   if (typeof value !== 'object' || value === null) return null
-  const { name, platform, state, lastSeenAt } = value as Record<string, unknown>
+  const { name, platform, state, lastSeenAt, otherAccount } = value as Record<string, unknown>
   if (!isText(name, 100) || !COMPUTER_STATES.includes(state as string)) return null
   if (platform !== '' && !isText(platform, 32)) return null
   if (lastSeenAt !== undefined && !Number.isSafeInteger(lastSeenAt)) return null
@@ -624,6 +636,7 @@ function parseComputer(value: unknown): AccountComputer | null {
     platform: platform as Platform | '',
     state: state as AccountComputer['state'],
     ...(typeof lastSeenAt === 'number' ? { lastSeenAt } : {}),
+    ...(state === 'added' && otherAccount === true ? { otherAccount } : {}),
   }
 }
 
