@@ -1844,11 +1844,12 @@ li[data-row-exit='dust'] > * {
   background: transparent;
   color: var(--faint);
 }
-/* Subtle compositor-only highlight pulse when revealing or locating a session row. */
-.ui-as-chat-row__link[data-reveal-pulse] {
+/* Subtle compositor-only highlight pulse when revealing or locating a session row, or opening a
+   Bot task from a reference to it. */
+:is(.ui-as-chat-row__link, .kbp-td__title)[data-reveal-pulse] {
   position: relative;
 }
-.ui-as-chat-row__link[data-reveal-pulse]::after {
+:is(.ui-as-chat-row__link, .kbp-td__title)[data-reveal-pulse]::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -1878,10 +1879,16 @@ li[data-row-exit='dust'] > * {
     animation: none;
     opacity: 0.85;
   }
+  .kbp-td__title[data-reveal-pulse]::after {
+    animation: none;
+  }
 }
 :root[data-reduce-motion='always'] .ui-as-chat-row__link[data-reveal-pulse]::after {
   animation: none;
   opacity: 0.85;
+}
+:root[data-reduce-motion='always'] .kbp-td__title[data-reveal-pulse]::after {
+  animation: none;
 }
 .kettu-host-head > .kettu-add-project {
   margin-right: 4px;

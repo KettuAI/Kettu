@@ -29,11 +29,13 @@ import {
   type Components,
   type ExtraProps,
 } from 'streamdown'
+import { useTranslation } from 'react-i18next'
 import { githubIssueUrl } from '@shared/git'
 import { parseInlineCodeWebUrl } from '@shared/inline-code-url'
 import { resolveMarkdownContainCutoff, syncMarkdownChunkAttributes } from '@shared/markdown-chunks'
 import type { IconGapProps } from '@shared/markdown-icon-link-gap'
 import { shouldPreserveFileLinkLabel } from '@shared/reply-file-link'
+import { isBareThreadRefLabel, parseInlineThreadRef, parseThreadRefLink } from '@shared/thread-refs'
 import {
   INITIAL_PROGRESSIVE_MARKDOWN_CHUNKS,
   nextProgressiveChunkCount,
@@ -82,6 +84,7 @@ import { rehypePlugins } from './rehype'
 import { cjkPlugin, remarkDocumentPlugins, remarkPlugins } from './remark'
 import { BlockCode } from './code-frame'
 import { MarkdownTable } from './markdown-table'
+import { SessionRef } from './session-ref'
 import { InsideLink, LiveContext } from './live'
 import type { MarkdownProps } from './index'
 
@@ -165,6 +168,16 @@ function BareReference({
   )
 }
 
+/** A link to a session or request this window does not list: its words, and why it opens nothing. */
+function UnlistedRef({ children }: { children: ReactNode }) {
+  const { t } = useTranslation('session')
+  return (
+    <span title={t('threadRef.gone')} className="text-secondary">
+      <InsideLink value>{children}</InsideLink>
+    </span>
+  )
+}
+
 /** A link: a project file, or a web link with its site's icon. */
 export function Link(props: ComponentProps<'a'> & ExtraProps & IconGapProps) {
   const raw = typeof props.href === 'string' ? props.href : ''
@@ -207,6 +220,18 @@ export function Link(props: ComponentProps<'a'> & ExtraProps & IconGapProps) {
       <ArtifactLink location={artifact} {...gap}>
         {props.children}
       </ArtifactLink>
+    )
+  }
+  const threadRef = unopened !== null ? parseThreadRefLink(unopened) : null
+  if (threadRef) {
+    const bare = isBareThreadRefLabel(labelText, threadRef)
+    return (
+      <SessionRef
+        target={threadRef}
+        label={bare ? undefined : props.children}
+        fallback={<UnlistedRef>{labelText.trim() ? props.children : threadRef.id}</UnlistedRef>}
+        {...gap}
+      />
     )
   }
   if (unopened !== null) {
@@ -315,14 +340,19 @@ function InlineCodeRef({ raw, className }: { raw: string; className?: string }) 
       </ConfirmedLink>
     )
   }
-  return (
+  const code = (
     <code className={className} data-streamdown="inline-code">
       {raw}
     </code>
   )
+  const threadRef = parseInlineThreadRef(raw)
+  return threadRef ? <SessionRef target={threadRef} fallback={code} /> : code
 }
 
-/** Inline code: a formula, a project file chip, a full-span web URL, or plain code (plain inside links). */
+/**
+ * Inline code: a formula, a project file chip, a full-span web URL, the id of a session or request
+ * this window lists, or plain code (plain inside links).
+ */
 function InlineCode({ className, children }: ComponentProps<'code'> & ExtraProps) {
   const insideLink = useContext(InsideLink)
   const math = !!className?.includes('language-math')

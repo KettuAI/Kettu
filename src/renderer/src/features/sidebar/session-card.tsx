@@ -21,7 +21,6 @@ import { countdown, duration, longAgo } from '@renderer/lib/format'
 import { hostPlatform, isWeb, platform as clientPlatform } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
-import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useOtherHost } from '@renderer/stores/hosts'
 import { isProjectRepository } from '@renderer/stores/project-repos'
@@ -32,6 +31,7 @@ import { CardOutputs } from './card-outputs'
 import { resolveSessionCardAttribution } from './host-pill-model'
 import { backgroundText, hasNamedBackground, type RowStatus } from './row-status'
 import type { SessionCache } from './session-cache'
+import { useModelName } from './use-model-name'
 import { useOutputs } from './use-outputs'
 
 const MINUTE = 60_000
@@ -288,15 +288,4 @@ function CacheLeft({ cache, ending }: { cache: KnownExpiry; ending: boolean }) {
       {text}
     </span>
   )
-}
-
-/** The session's model by the name its agent gives it, or as the agent names it when not known. */
-function useModelName(summary: SessionSummary): string | null {
-  return useAgentOptionsStore((s) => {
-    if (!summary.model) return null
-    const options = optionsOn(s, hostOfSession(summary))[summary.agentId]
-    const option = options?.config.find((o) => o.category === 'model')
-    const choice = option?.choices?.find((c) => c.value === summary.model)
-    return choice?.name ?? summary.model
-  })
 }
