@@ -166,6 +166,21 @@ describe('theme CSS security validator', () => {
     })
   })
 
+  it.each([
+    ['regular declaration', '.a { width: attr(data-w px); }'],
+    ['custom property', '.a { --x: attr(data-secret); }'],
+    ['nested in calc()', '.a { width: calc(attr(data-w px) + 1px); }'],
+    ['nested in a var() fallback', '.a { color: var(--x, attr(data-c)); }'],
+    ['nested in a custom property', '.a { --x: calc(1px * attr(data-n)); }'],
+    ['mixed case', '.a { width: AtTr(data-w px); }'],
+    ['escaped name', '.a { --x: \\61 ttr(data-secret); }'],
+  ])('rejects attr() in any value: %s', (_, css) => {
+    expect(validateThemeCss(`\n${css}`, ASSETS)).toEqual({
+      ok: false,
+      error: { code: 'css-syntax', file: 'theme.css', line: 2 },
+    })
+  })
+
   it('rejects external URLs inside content url() and image-set()', () => {
     expect(
       validateThemeCss('.a::before { content: url("https://evil.test/x.png"); }', ASSETS),

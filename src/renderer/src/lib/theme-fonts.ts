@@ -151,7 +151,8 @@ function buildFontStyleCss(
   applyRole('heading', fonts.heading)
 
   if (lines.length === 0) return ''
-  return `html:root[data-installed-theme] {\n${lines.join('\n')}\n}\n`
+  // The doubled :root outranks the built-in faces; the built-in theme's own tweaks may set fonts too.
+  return `html:root:root {\n${lines.join('\n')}\n}\n`
 }
 
 // Loads only the bundled faces referenced by the active theme's font roles and applies scoped CSS.

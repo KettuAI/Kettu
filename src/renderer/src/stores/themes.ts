@@ -165,7 +165,7 @@ export function receiveThemes(
       ? previous.revision
       : previous.revision + 1
   if (!sameTheme || safeChanged) {
-    applyThemeStyle(next)
+    applyThemeStyle(nextId, next)
   }
   useThemesStore.setState({
     state: sameState ? previous.state : state,

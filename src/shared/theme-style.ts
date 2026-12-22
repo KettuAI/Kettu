@@ -1,6 +1,7 @@
 // Pure theme stylesheet generation shared between renderer and core tests.
 
 import {
+  BUILTIN_THEME_ID,
   compositeColor,
   contrastRatio,
   gradientFallbackColor,
@@ -27,6 +28,7 @@ import {
   type ThemeValueTokens,
 } from './themes'
 import { THEME_VALUE_TOKENS } from './theme-tokens'
+import { INLINE_CODE_COLOR_TOKENS } from './theme-tweaks'
 
 function formatValueToken(token: string, raw: number | string): string | null {
   const spec = THEME_VALUE_TOKENS[token]
@@ -238,6 +240,22 @@ export function themeCss(theme: Theme | null): string {
     blocks.push(...gradientRules)
     return blocks
   }).join('\n')
+}
+
+/**
+ * Whether the areas the built-in theme draws in values of its own must follow the theme's tokens.
+ * The built-in theme with only CSS, fonts, backgrounds or inline code colors on top has no palette
+ * to follow, so those areas keep their values.
+ */
+export function themeReplacesPalette(themeId: string | null, theme: Theme | null): boolean {
+  if (!theme) return false
+  if (themeId !== BUILTIN_THEME_ID) return true
+  const inlineCode: readonly string[] = INLINE_CODE_COLOR_TOKENS
+  return THEME_MODES.some((mode) =>
+    Object.keys(themeVariant(theme, mode)?.colors ?? {}).some(
+      (token) => !inlineCode.includes(token),
+    ),
+  )
 }
 
 /**

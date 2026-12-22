@@ -75,6 +75,11 @@ export function applyCodeSize(root: HTMLElement, size: CodeSize): void {
   root.style.setProperty('--code-line-height-offset', `${lineHeightOffset}px`)
 }
 
+/** Applies the code font's ligatures onto `:root`; the terminal keeps its own off. */
+export function applyCodeLigatures(root: HTMLElement, on: boolean): void {
+  root.style.setProperty('--code-ligatures', on ? 'normal' : 'none')
+}
+
 /** Applies the selected conversation width preset onto `:root`. */
 export function applyConversationWidth(root: HTMLElement, width: ConversationWidth): void {
   root.dataset.conversationWidth = width
@@ -82,12 +87,13 @@ export function applyConversationWidth(root: HTMLElement, width: ConversationWid
 
 export function applyAppearance(settings: SettingsFile, fade = false): void {
   const root = document.documentElement
-  const { theme, textSize, codeSize, conversationWidth, reduceMotion, zoom, fonts } =
+  const { theme, textSize, codeSize, codeLigatures, conversationWidth, reduceMotion, zoom, fonts } =
     settings.appearance
   const dark = theme === 'dark' || (theme === 'system' && (darkQuery?.matches ?? false))
   showColorMode(dark ? 'dark' : 'light', fade)
   applyTextSize(root, textSize)
   applyCodeSize(root, codeSize)
+  applyCodeLigatures(root, codeLigatures)
   applyConversationWidth(root, conversationWidth)
   root.dataset.reduceMotion = reduceMotion
   syncReduceMotionStyles(reduceMotion)
@@ -105,6 +111,7 @@ function sameAppliedAppearance(
     a.theme === b.theme &&
     a.textSize === b.textSize &&
     a.codeSize === b.codeSize &&
+    a.codeLigatures === b.codeLigatures &&
     a.conversationWidth === b.conversationWidth &&
     a.reduceMotion === b.reduceMotion &&
     a.zoom === b.zoom &&

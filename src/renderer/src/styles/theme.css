@@ -676,6 +676,7 @@
   --thread-prose-size: calc(var(--prose-size) - 1px);
   /* Code size adjustment: 0 px at default so existing textSize presets keep their exact rendering. */
   --code-size-offset: 0px;
+  --code-ligatures: none;
   --code-line-height-offset: 0px;
   /* Code editor, diffs and tool code blocks: 12 px / 20 px at default, stepped by Code size. */
   --code-size: calc(var(--text-code) + var(--code-size-offset));

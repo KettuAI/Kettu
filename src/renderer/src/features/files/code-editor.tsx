@@ -113,7 +113,7 @@ const chrome = EditorView.theme({
   '&.cm-focused': { outline: 'none' },
   '.cm-scroller': {
     fontFamily: 'var(--font-mono)',
-    fontVariantLigatures: 'none',
+    fontVariantLigatures: 'var(--code-ligatures)',
     lineHeight: 'var(--code-line-height)',
     overscrollBehavior: 'contain',
   },
