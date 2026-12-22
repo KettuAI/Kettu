@@ -896,6 +896,19 @@ export interface AgentCli {
   // A newer version found by the last check, even when Kettu cannot run an update command for how
   // the program was installed; null when current or unchecked, absent on older hosts.
   newerVersion?: string | null
+  // Why no command updates it, beside `newerVersion`; absent on older hosts.
+  manual?: AgentCliManual
+}
+
+/**
+ * Why Kettu runs no update for the user's own program: a manager it has no command for installed
+ * it (`manager` names it), npm or pnpm installed it outside a global folder, as into a project, a
+ * desktop app brings it, a launcher of the user's starts it, its route has no update command, or
+ * how it was installed cannot be told.
+ */
+export interface AgentCliManual {
+  reason: 'manager' | 'not-global' | 'app' | 'launcher' | 'unsupported' | 'unknown'
+  manager?: string
 }
 
 export interface InstalledCli {
@@ -1193,6 +1206,9 @@ export interface AgentStatus {
   // its place; null when none did, and absent on older hosts.
   failedVersion?: { version: string; reason: string; runs: string | null } | null
   updateSkipped: boolean // the user dismissed this update in the sidebar's notice
+  // The host does not look for newer versions by itself: only the agent's own page shows an update,
+  // one the user checked for by hand. Absent while it does, and on older hosts.
+  updateChecksOff?: true
   task: AgentTask | null
   installMethods: AgentInstallMethod[] // a binary agent's ways to install; empty for the others
   cli: AgentCli | null // the user's own program a harness runs; null for the others

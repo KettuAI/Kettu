@@ -466,6 +466,8 @@ export interface SettingsFile {
     channel: UpdateChannel
     /** Automatically update low-risk Marketplace extensions (content plugins, unchanged-permission sandbox plugins, skills, themes) with rollback preserved. */
     autoUpdateSafeExtensions: boolean
+    /** Look for the agents' newer versions and offer them; off leaves only a check by hand. */
+    checkAgents: boolean
   }
   privacy: { hideAccount: boolean } // kept so older files still parse; loading turns it off
   // Detailed records are on until this time (ms since the epoch); null when off.
@@ -1355,6 +1357,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     source: 'auto',
     channel: 'stable',
     autoUpdateSafeExtensions: true,
+    checkAgents: true,
   },
   privacy: { hideAccount: false },
   diagnostics: { verboseUntil: null },
@@ -1627,6 +1630,8 @@ export interface HostSettings {
   marketplaceCatalog?: boolean
   /** Automatically apply low-risk Marketplace extension updates; defaults to true when omitted. */
   autoUpdateSafeExtensions?: boolean
+  /** Look for the agents' newer versions by itself; defaults to true when omitted. */
+  checkAgentUpdates?: boolean
 }
 
 /**

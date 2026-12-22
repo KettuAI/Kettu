@@ -2904,6 +2904,17 @@ const ENTRIES = {
     part: 'host',
     kind: 'list',
   },
+  'harnesses.check-updates': {
+    section: 'harnesses',
+    row: 'check-updates',
+    group: 'harnesses.checkUpdates.group',
+    name: 'harnesses.checkUpdates.name',
+    description: 'harnesses.checkUpdates.description',
+    keywords: 'harnesses.checkUpdates.keywords',
+    part: 'host',
+    access: 'change',
+    ...flag('updates', 'checkAgents', (file) => file.updates.checkAgents !== false),
+  },
   'harnesses.environment': {
     section: 'harnesses',
     row: 'environment',

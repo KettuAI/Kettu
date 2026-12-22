@@ -4858,7 +4858,13 @@
       "keepsAll": "Your own program, sign-ins, and config folders"
     },
     "updateAvailable": "Update available {{version}}",
-    "updateAvailableGeneric": "Update available"
+    "updateAvailableGeneric": "Update available",
+    "checkUpdates": {
+      "group": "Updates",
+      "name": "Check for agent updates",
+      "description": "Kettu looks for new versions of your agents once a day and tells you when there is one. Turned off, it does not check, notify you or show badges, and the copies it installed stay on their version. You can still check here yourself.",
+      "keywords": "update version check notify badge reminder harness agent"
+    }
   },
   "memory": {
     "keywords": "memory remember forget notes facts preferences global project",

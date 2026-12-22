@@ -92,6 +92,7 @@ import {
   skipFleetHarnessUpdates,
   stopFleetHarnessUpdate,
 } from './harness-updates'
+import { manualUpdateText } from './manual-update'
 import { UpdateMark, UpdateNowDialog } from './update-parts'
 
 const MINUTE = 60_000
@@ -224,7 +225,7 @@ function harnessSubtext(item: FleetHarnessItem, t: TFunction<'updates'>): string
     case 'failed':
       return `${host} · ${item.failure?.error || t('fleet.failedCauseGeneric')}`
     case 'manual':
-      return `${host} · ${t('fleet.harnessManual')}`
+      return `${host} · ${manualUpdateText(t, item.name, item.manual)}`
     case 'updated':
       return `${host} · ${t('review.updatedNote')}`
     default:
