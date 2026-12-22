@@ -49,8 +49,8 @@ const SETTLE_MS = 400
  */
 const READY_WAIT_MS = 5_000
 const READY_POLL_MS = 100
-/** Enough for a card two across on a 2x display. */
-const OUTPUT_WIDTH = 720
+/** Enough for a page's card at the thread's width on a 2x display. */
+const OUTPUT_WIDTH = 1280
 const JPEG_QUALITY = 82
 /** 离屏窗口通过 CDP 异步缩放编码 JPEG 缩略图的最长等待时间（毫秒），超时后回退原生截屏。 */
 const CDP_JPEG_TIMEOUT_MS = 5_000
@@ -544,7 +544,7 @@ export class Thumbnails {
   }
 
   /**
-   * 采集不透明缩略图并编码为 JPEG（质量 82、最大宽 720）：
+   * 采集不透明缩略图并编码为 JPEG（质量 82、最大宽 1280）：
    * 优先经由 CDP `Page.captureScreenshot` 在 Chromium 合成线程异步缩放编码，失败时在同一离屏窗安全回退原生路径。
    */
   private captureJpeg(

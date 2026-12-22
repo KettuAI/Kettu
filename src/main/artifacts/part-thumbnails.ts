@@ -32,10 +32,10 @@ export interface ViewerPart {
 }
 
 /**
- * Raised when captures change how they draw, such as with scrollbars hidden, so images kept on disk
- * under a content's hash alone are drawn again.
+ * Raised when captures change how they draw, such as with scrollbars hidden or at another width, so
+ * images kept on disk under a content's hash alone are drawn again.
  */
-export const CAPTURE_LOOK = 2
+export const CAPTURE_LOOK = 3
 
 /** How a content file of this computer is named: its hash. */
 const CONTENT_FILE = /^([0-9a-f]{64})\.html$/
