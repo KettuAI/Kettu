@@ -17,7 +17,8 @@ function skippableOn(hostId: string | null): string | null {
   )
 }
 
-function failed(error: unknown): void {
+/** Says that a skip, of Kettu's version or an agent's, could not be changed. */
+export function skipFailed(error: unknown): void {
   toast(i18n.t('updates:version.skipFailed'), undefined, {
     description: errorMessage(error),
     tone: 'warning',
@@ -35,7 +36,7 @@ export async function skipVersionOn(hostIds: readonly (string | null)[]): Promis
   )
   const done = targets.filter((_, index) => results[index]!.status === 'fulfilled')
   const failure = results.find((result) => result.status === 'rejected')
-  if (failure) failed(failure.reason)
+  if (failure) skipFailed(failure.reason)
   if (done.length === 0) return
   const versions = [...new Set(done.map(({ version }) => version))]
   const installs = results.some(
@@ -59,5 +60,5 @@ export async function skipVersionOn(hostIds: readonly (string | null)[]): Promis
 }
 
 export async function stopSkippingOn(hostId: string | null): Promise<void> {
-  await skipKettuVersion(hostId, null).catch(failed)
+  await skipKettuVersion(hostId, null).catch(skipFailed)
 }

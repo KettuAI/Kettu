@@ -13,6 +13,15 @@ import { OPENCODE } from './agents/opencode'
 import { PI } from './agents/pi'
 import { ZCODE } from './agents/zcode'
 import { detectAgent, type DetectContext } from './catalog'
+import {
+  commandOf,
+  locateChosen,
+  packagedPaths,
+  packagedProgram,
+  parseInstalledPackages,
+  type FileState,
+  type InstalledPackage,
+} from './chosen-program'
 import { HostedRun } from './hosted-run'
 import { BUNDLED, acceptsVersion } from './harness-versions'
 import { ZCodeConnection } from './zcode/connection'
@@ -1745,4 +1754,139 @@ describe('Windows pnpm 12 .cmd shim target extraction (#7053)', () => {
     ].join('\r\n')
     expect(shimTarget(customEnvWrapper, opencodeCmd)).toBeNull()
   })
+})
+
+describe('a picked program that is no longer where it was (#9421)', () => {
+  const APPS = 'C:\\Program Files\\WindowsApps'
+  const FAMILY = 'Example.Codex_2p2nqsd0c76g0'
+  const folder = (version: string, publisher = '2p2nqsd0c76g0', architecture = 'x64') =>
+    `${APPS}\\Example.Codex_${version}_${architecture}__${publisher}`
+  const inside = 'app\\resources\\codex.exe'
+  const OLD = `${folder('26.1215.5372.0')}\\${inside}`
+  const NEW = `${folder('26.1215.9514.0')}\\${inside}`
+  const pkg = (version: string, over: Partial<InstalledPackage> = {}): InstalledPackage => ({
+    family: FAMILY,
+    version,
+    architecture: 'X64',
+    folder: folder(version),
+    ...over,
+  })
+  const locate = (
+    chosen: string,
+    states: Record<string, FileState>,
+    packages: () => Promise<InstalledPackage[]>,
+    platform: 'win32' | 'darwin' = 'win32',
+  ) =>
+    locateChosen(chosen, {
+      platform,
+      fileState: async (file) => states[file] ?? 'gone',
+      packages,
+    })
+
+  it('reads the package and the place inside it from a stored path', () => {
+    const program = { name: 'Example.Codex', architecture: 'x64', family: FAMILY, file: inside }
+    expect(packagedProgram(OLD)).toEqual(program)
+    expect(packagedProgram(`\\\\?\\${OLD}`)).toEqual(program)
+    expect(packagedProgram(OLD.replaceAll('\\', '/'))).toEqual(program)
+    expect(packagedProgram(OLD.replace('C:\\Program Files', 'D:'))).toEqual(program)
+    for (const other of [
+      'C:\\Users\\alice\\AppData\\Local\\Microsoft\\WindowsApps\\codex.exe',
+      `C:\\Users\\alice\\AppData\\Local\\Microsoft\\WindowsApps\\${FAMILY}\\codex.exe`,
+      'C:\\tools\\codex.exe',
+      folder('26.1215.5372.0'),
+      `${APPS}\\Example'; calc_1.0.0.0_x64__2p2nqsd0c76g0\\codex.exe`,
+    ]) {
+      expect(packagedProgram(other)).toBeNull()
+    }
+  })
+
+  it('takes the newest installed version of the same publisher only', () => {
+    const program = packagedProgram(OLD)!
+    const foreign = pkg('99.0.0.0', {
+      family: 'Example.Codex_aaaaaaaaaaaaa',
+      folder: folder('99.0.0.0', 'aaaaaaaaaaaaa'),
+    })
+    const arm = pkg('26.1215.9514.0', {
+      architecture: 'Arm64',
+      folder: folder('26.1215.9514.0', '2p2nqsd0c76g0', 'arm64'),
+    })
+    expect(
+      packagedPaths(program, [foreign, pkg('26.1215.980.0'), arm, pkg('26.1215.9514.0')]),
+    ).toEqual([NEW, `${arm.folder}\\${inside}`, `${folder('26.1215.980.0')}\\${inside}`])
+    expect(packagedPaths(program, [foreign, pkg('1.0.0.0', { folder: '' })])).toEqual([])
+  })
+
+  it('reads what Windows prints for none, one and several packages', () => {
+    const one = pkg('1.2.3.4')
+    expect(parseInstalledPackages('\r\n')).toEqual([])
+    expect(parseInstalledPackages(`\uFEFF${JSON.stringify(one)}\r\n`)).toEqual([one])
+    expect(parseInstalledPackages(JSON.stringify([one, { family: null }, one]))).toEqual([one, one])
+    expect(() => parseInstalledPackages('Get-AppxPackage : failed')).toThrow()
+  })
+
+  it('follows an updated package, and does not when it is uninstalled or cannot be asked', async () => {
+    const asked = async () => [pkg('26.1215.9514.0')]
+    const none = async () => []
+    const refused = async () => Promise.reject(new Error('access denied'))
+    expect(await locate(OLD, { [NEW]: 'there' }, asked)).toBe(NEW)
+    // The folder may not be looked into, but Windows names the version installed now.
+    expect(await locate(OLD, { [OLD]: 'unknown', [NEW]: 'unknown' }, asked)).toBe(NEW)
+    expect(await locate(OLD, { [OLD]: 'there' }, refused)).toBe(OLD)
+    expect(await locate(OLD, {}, asked)).toBeNull()
+    expect(await locate(OLD, { [OLD]: 'unknown' }, none)).toBeNull()
+    expect(await locate(OLD, {}, refused)).toBeNull()
+    expect(await locate(OLD, { [OLD]: 'unknown' }, refused)).toBe(OLD)
+  })
+
+  it('asks Windows only about an app package, and only on Windows', async () => {
+    const never = async () => Promise.reject(new Error('must not be asked'))
+    let asked = 0
+    const count = async () => {
+      asked++
+      return []
+    }
+    expect(await locate('C:\\tools\\codex.exe', {}, count)).toBeNull()
+    expect(await locate(OLD, {}, count, 'darwin')).toBeNull()
+    expect(asked).toBe(0)
+    expect(await locate('/opt/codex', { '/opt/codex': 'unknown' }, never, 'darwin')).toBe(
+      '/opt/codex',
+    )
+    expect(commandOf('C:\\tools\\Codex.EXE', 'win32')).toBe('Codex')
+    expect(commandOf('/opt/codex-1.2', 'darwin')).toBe('codex-1.2')
+  })
+
+  it.each([CODEX, CLAUDE_CODE, PI])('runs $id from the updated package', async (def) => {
+    const detection = await detectAgent(
+      def,
+      winDetectContext(
+        { [NEW]: '' },
+        { binaryOverride: OLD, packages: async () => [pkg('26.1215.9514.0')] },
+      ),
+    )
+    expect(detection).toMatchObject({
+      state: 'available',
+      cli: { path: NEW },
+      movedBinary: { from: OLD, to: NEW },
+    })
+  })
+
+  it.each([CODEX, CLAUDE_CODE, PI])(
+    'says that the file picked for $id is gone and only offers the one on PATH',
+    async (def) => {
+      const chosen = 'C:\\tools\\agent.exe'
+      const onPath = 'C:\\Users\\alice\\AppData\\Roaming\\npm\\agent.exe'
+      const run = (entries: Record<string, string>) =>
+        detectAgent(def, winDetectContext(entries, { binaryOverride: chosen }))
+      const offered = await run({ [onPath]: '' })
+      expect(offered).toMatchObject({
+        state: 'not-installed',
+        reason: { kind: 'cannot-run', missing: { path: chosen, found: onPath } },
+      })
+      expect('detail' in offered && offered.detail).toContain(onPath)
+      expect(await run({})).toMatchObject({
+        state: 'not-installed',
+        reason: { kind: 'cannot-run', missing: { path: chosen, found: null } },
+      })
+    },
+  )
 })

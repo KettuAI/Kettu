@@ -264,6 +264,7 @@ import {
   fingerprintClaudeUserConfig,
   type ClaudeConfigSnapshot,
 } from './claude/config-fingerprint'
+import { fileState } from './chosen-program'
 import { claudeAuthMethods } from './claude/connection'
 import { allowsBypassPermissions } from './claude/config'
 import { claudeUpdateChannel, type ClaudeUpdateChannel } from './agents/claude-code'
@@ -2566,7 +2567,7 @@ export class AgentManager {
         { agentId, state: 'failed' },
       )
     }
-    if (h.detection?.state !== 'available') await this.detect(h)
+    if (h.detection?.state !== 'available' || (await this.chosenLeft(h))) await this.detect(h)
     const detection = h.detection
     if (detection?.state !== 'available') {
       throw new HostError(
@@ -2588,6 +2589,13 @@ export class AgentManager {
       })
     }
     return this.start(slot, detection.spec)
+  }
+
+  /** Whether the program picked in Settings has gone since it was detected, as after an update. */
+  private async chosenLeft(h: Harness): Promise<boolean> {
+    const chosen = this.deps.settings().agents[h.def.id]?.binaryPath
+    if (!chosen || h.detection?.state !== 'available') return false
+    return (await fileState(h.detection.movedBinary?.to ?? chosen)) === 'gone'
   }
 
   /**
@@ -3386,9 +3394,12 @@ export class AgentManager {
       return previous
     }
     const stillThere = await isExecutableFile(previous, this.deps.platform)
+    const reason = h.detection?.state === 'available' ? null : h.detection?.reason
+    // The picked program's own words already say that it is gone.
+    const saysGone = reason?.kind === 'cannot-run' && !!reason.missing
     throw new AgentRequestError(
       'agent_error',
-      stillThere
+      stillThere || saysGone
         ? resolved.reason
         : t('agent.cliGone', { agent: h.def.name, path: previous, reason: resolved.reason }),
     )
@@ -14510,6 +14521,7 @@ export class AgentManager {
       launchCommand: formatCommand(display, platform),
       protocol: reportedProtocol,
       binaryOverride: harnessSettings?.binaryPath ?? null,
+      ...(detection?.movedBinary ? { movedBinary: detection.movedBinary } : {}),
       binaryCommand: launch.kind === 'binary' ? launch.command : null,
       program,
       unusedProgram:

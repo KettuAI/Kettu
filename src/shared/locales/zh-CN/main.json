@@ -53,6 +53,7 @@
     "openProject": "打开项目",
     "chooseRepository": "选择仓库目录",
     "chooseAgentProgram": "选择智能体程序",
+    "foundProgramChanged": "在 PATH 中找到的已经不是这个程序了。请重新检查，或自己选择程序。",
     "chooseShell": "选择 Shell",
     "saveReport": "保存问题报告",
     "saveReportWarning": "报告请自己留着：贴进公开的 GitHub issue 的文件谁都能下载。",

@@ -10,6 +10,7 @@ import { MAX_MESSAGE } from '@shared/remote/channel'
 import {
   HostAdmin,
   PRINT_PDF_MAX_BYTES,
+  foundProgram,
   runnableProgram,
   type AdminRemote,
   type AdminStorage,
@@ -2007,6 +2008,20 @@ describe('host-admin-remote', () => {
       })
       expect(rejected).toMatchObject({ error: { code: 'invalid_params' } })
       expect(settings.get().agents.harn).toBeUndefined()
+    })
+
+    it('names only the program the agent host found for a picked one that is gone (#9421)', () => {
+      const path = '/opt/old/codex'
+      const gone = (found: string | null) => [
+        {
+          harnessId: 'codex' as const,
+          reason: { kind: 'cannot-run' as const, why: '', missing: { path, found } },
+        },
+      ]
+      expect(foundProgram(gone('/usr/local/bin/codex'), 'codex')).toBe('/usr/local/bin/codex')
+      expect(foundProgram(gone('/usr/local/bin/codex'), 'pi')).toBeNull()
+      expect(foundProgram(gone(null), 'codex')).toBeNull()
+      expect(foundProgram([{ harnessId: 'codex', reason: null }], 'codex')).toBeNull()
     })
 
     it('accepts .cjs/.js/.mjs agent scripts (including 0644 on POSIX and win32) while keeping shell selection strict (#7495)', async () => {

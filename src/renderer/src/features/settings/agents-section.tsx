@@ -153,6 +153,7 @@ import {
   Fact,
   ListMeter,
   MovedAccountsNotice,
+  FoundProgram,
   ProblemFixButton,
   SignInNotice,
   UsageGroup,
@@ -2226,6 +2227,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
             )}
           </p>
         )}
+        {r.kind === 'missing' && <FoundProgram status={status} />}
         {(!officialDisabled || accountExpanded) && status.movedAccounts?.refused && (
           <MovedAccountsNotice status={status} />
         )}

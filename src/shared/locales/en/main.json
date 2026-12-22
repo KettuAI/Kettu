@@ -53,6 +53,7 @@
     "openProject": "Open Project",
     "chooseRepository": "Choose Repository Folder",
     "chooseAgentProgram": "Choose Agent Program",
+    "foundProgramChanged": "That program is no longer the one found on PATH. Check again, or choose the program.",
     "chooseShell": "Choose Shell",
     "saveReport": "Save Problem Report",
     "saveReportWarning": "Keep the report to yourself: anyone can download a file attached to a public GitHub issue.",

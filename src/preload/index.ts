@@ -597,6 +597,7 @@ const api: KettuApi = {
     chooseScratchRoot: (defaultPath = null) => invoke('dialog:choose-scratch-root', defaultPath),
     chooseRepository: (defaultPath = null) => invoke('dialog:choose-repository', defaultPath),
     chooseAgentBinary: (harnessId) => invoke('dialog:choose-agent-binary', harnessId),
+    useFoundBinary: (harnessId, path) => invoke('agents:use-found-binary', harnessId, path),
     chooseAgentFolder: () => invoke('dialog:choose-agent-folder'),
     chooseMcpbFile: () => invoke('dialog:choose-mcpb-file'),
     chooseExtensionFile: () => invoke('dialog:choose-extension-file'),

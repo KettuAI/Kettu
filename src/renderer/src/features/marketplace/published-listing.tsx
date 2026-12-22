@@ -519,6 +519,16 @@ function ListingVersionRow({
   } else if (!isCurrent && live && replacedBy) {
     detailParts.push(t('redesign.listing.replacedBy', { version: replacedBy }))
   }
+  if (version.source) {
+    // A private repository's name stays off the page, which can be on a shared screen.
+    const { repository, folder, tag, commit } = version.source
+    const named = listing.source?.private ? undefined : repository
+    detailParts.push(
+      [named && folder ? `${named}/${folder}` : named, tag, commit.slice(0, 7)]
+        .filter(Boolean)
+        .join(' · '),
+    )
+  }
 
   const showPrivateFindings =
     live && listing.visibility === 'private' && (version.findings?.length ?? 0) > 0
