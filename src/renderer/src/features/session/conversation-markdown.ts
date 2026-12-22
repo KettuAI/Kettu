@@ -3,6 +3,7 @@
 // and Kettu's own records stay out.
 
 import {
+  kettuEventFrom,
   sessionReportFrom,
   type ContentRef,
   type SessionView,
@@ -142,7 +143,7 @@ export function exportItems(entries: readonly ThreadEntry[], context: ExportCont
     switch (entry.kind) {
       case 'user': {
         // Card answers, Kettu event notices/dividers, and session reports are thread records.
-        if (entry.approval || entry.from?.event || sessionReportFrom(entry)) break
+        if (entry.approval || kettuEventFrom(entry) || sessionReportFrom(entry)) break
         const heading = entry.kettu
           ? words.kettu
           : entry.from

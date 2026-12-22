@@ -22,6 +22,7 @@ import { parseReplyRunNotice } from '@shared/terminal-agent'
 import {
   entryTextLineage,
   isKettuDividerEvent,
+  kettuEventFrom,
   parseAgyInlineWarning,
   sessionReportFrom,
   turnFailedNoticeState,
@@ -148,13 +149,14 @@ export const UserEntry = memo(function UserEntry({
     return <ReportLine from={report} ended={report.ended} end={end} className={animation} />
   }
   // Kettu's own nudge to the agent, such as a work session's request, resume, or retry, is an event.
-  if (entry.from?.event) {
+  const event = kettuEventFrom(entry)
+  if (entry.from && event) {
     return (
       <div className={cn('flex flex-col', animation)}>
-        {isKettuDividerEvent(entry.from.event) ? (
-          <KettuResumeDivider event={entry.from.event} content={entry.content} />
+        {isKettuDividerEvent(event) ? (
+          <KettuResumeDivider event={event} content={entry.content} />
         ) : (
-          <KettuEventLine from={entry.from} event={entry.from.event} />
+          <KettuEventLine from={entry.from} event={event} />
         )}
         {end && <TurnEndTag stopReason={end.stopReason} durationMs={end.durationMs} />}
       </div>
