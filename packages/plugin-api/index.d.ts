@@ -778,8 +778,8 @@ export interface KettuCalls {
   'status.set': { args: [text: string | null]; result: null }
   /**
    * The plugin's own storage, kept on the host and removed with the plugin: a value is any JSON,
-   * null for a key not set. All of it holds at most 256 KB of JSON and 1,000 keys of at most 128
-   * characters, past which `storage.set` fails.
+   * null for a key not set. A key has at most 128 characters, and one value is at most the 1 MB of
+   * JSON a call carries.
    */
   'storage.get': { args: [key: string]; result: unknown }
   'storage.set': { args: [key: string, value: unknown]; result: null }

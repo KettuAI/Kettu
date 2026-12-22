@@ -50,8 +50,6 @@ export interface PortHubDeps {
   validators: Validators
   /** A port closed: its watches and retains go with it. */
   closed(portId: string): void
-  /** Sees every event broadcast, whether or not a port is open. */
-  broadcasted?(event: HostEvent): void
   log(level: 'info' | 'warn' | 'error', message: string): void
 }
 
@@ -133,6 +131,8 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'ssh.revokeLease',
   'ssh.stopForward',
   'ssh.cancelDraftProbe',
+  'ssh.claimSignIn',
+  'ssh.answerSignIn',
 ])
 
 /** Reads that tell the host something of the port, which each request must reach. */
@@ -425,7 +425,6 @@ export class PortHub {
   }
 
   broadcast(event: HostEvent): void {
-    this.deps.broadcasted?.(event)
     const cache: OutboundEventCache = {}
     for (const [portId, channel] of this.ports) {
       if (!this.takesEvent(portId, event)) continue

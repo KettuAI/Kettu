@@ -161,6 +161,7 @@ import type {
   SshRevokeLeaseParams,
   SshTestResult,
 } from './ssh-vault'
+import type { SshSignInAsk, SshSignInEnd } from './ssh-sign-in'
 import type {
   AgentDefaultProviderChoice,
   AgentProviderBindingUpdateInput,
@@ -5165,8 +5166,9 @@ export interface HostContract {
     params: { id?: string; sessionId?: string; all?: boolean }
     result: { stopped: number }
   }
+  /** With `signIn`, the window that asks shows what the server asks only the user, like a code. */
   'ssh.probeServers': {
-    params: { serverIds: string[] }
+    params: { serverIds: string[]; signIn?: boolean }
     result: SshTestResult[]
   }
   /** Checks a server that is not saved yet; sends no secret before its host key is trusted. */
@@ -5177,6 +5179,19 @@ export interface HostContract {
   'ssh.cancelDraftProbe': {
     params: { requestId: string }
     result: void
+  }
+  /**
+   * This window has the user at it and takes the sign-in `ssh.signInOffer` told of; `taken` is
+   * false when another window did, or it is over.
+   */
+  'ssh.claimSignIn': {
+    params: { askId: string }
+    result: { taken: boolean }
+  }
+  /** The user's own answers to one round of a server's questions, or null when they cancelled. */
+  'ssh.answerSignIn': {
+    params: { askId: string; round: number; answers: string[] | null }
+    result: { accepted: boolean }
   }
   /** Private key files in this computer's `~/.ssh`, without their contents. */
   'ssh.listKeyFiles': {
@@ -5988,6 +6003,8 @@ export const HOST_METHODS = [
   'ssh.probeServers',
   'ssh.probeDraft',
   'ssh.cancelDraftProbe',
+  'ssh.claimSignIn',
+  'ssh.answerSignIn',
   'ssh.listKeyFiles',
   'ssh.listAgentKeys',
   'providers.list',
@@ -6061,6 +6078,11 @@ export type HostEvent =
   | { type: 'agent.options'; options: AgentOptions }
   | { type: 'ssh.leases'; leases: SshAccessLease[] }
   | { type: 'ssh.forwards'; forwards: SshPortForward[] }
+  /** A server asks for the user; a window with the user at it takes it by `ssh.claimSignIn`. */
+  | { type: 'ssh.signInOffer'; askId: string }
+  /** The questions, only to the window that took the sign-in. */
+  | { type: 'ssh.signInAsk'; ask: SshSignInAsk }
+  | { type: 'ssh.signInEnded'; askId: string; reason: SshSignInEnd }
   // To the port whose `agents.authenticate` runs: the agent's sign-in page, for its device to open.
   | { type: 'agents.signInLink'; agentId: AgentId; url: string }
   // `noProject` is absent from hosts that cannot pin No project; `projectGroups` is absent from

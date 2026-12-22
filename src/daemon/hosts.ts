@@ -249,8 +249,6 @@ export interface HostsOptions {
   onSshAudit?(record: SshAuditRecord): void
   /** Persists Managed SSH probe results emitted by agent-host into ssh-servers.json. */
   onSshProbeResults?(results: SshTestResult[]): void
-  /** Something cloud sync covers may have changed in the agent host's stores. */
-  onSyncedDataChanged?(): void
   /** The agent host asks to keep or clear a server's OAuth sign-in, checked against the settings. */
   marketOAuth?(serverId: unknown, state: unknown): void
   /** 可选：宿主外部浏览器打开回调；无头 daemon 默认不提供并返回 false。 */
@@ -2669,9 +2667,6 @@ export class Hosts {
               : [],
           )
         }
-        break
-      case 'host:sync-local-changed':
-        this.options.onSyncedDataChanged?.()
         break
       case 'host:projects':
         if (isStringList(message.paths)) {

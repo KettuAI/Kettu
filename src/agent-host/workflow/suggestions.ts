@@ -102,6 +102,8 @@ export interface SuggestionRecord {
    * keeps whoever answers the card; absent before 0.1.97.
    */
   outside?: boolean
+  /** Whether its session had come through a channel then, which the task's steps keep. */
+  channel?: true
 }
 
 export interface SuggestionsFile {
@@ -304,6 +306,7 @@ function suggestionOf(raw: unknown): SuggestionRecord | null {
     ...device,
     createdAt: raw.createdAt,
     ...(typeof raw.outside === 'boolean' ? { outside: raw.outside } : {}),
+    ...(raw.channel === true ? { channel: true as const } : {}),
   }
 }
 
@@ -387,7 +390,7 @@ export interface SuggestionsDeps {
   tasks: {
     start(
       params: TaskStart,
-      from: { sessionId: string; outside: boolean },
+      from: { sessionId: string; outside: boolean; channel: boolean },
       given?: ResolvedWorkflow,
     ): Promise<TaskView>
     pastRuns(workflowId: string): { runs: number; medianMs: number | null }
@@ -399,6 +402,8 @@ export interface SuggestionsDeps {
     projectOf(sessionId: string): string | null
     /** Whether someone else's text set off the session's turn. */
     fromOutside?(sessionId: string): boolean
+    /** Whether the session came through a channel, itself or through those that started it. */
+    cameThroughChannel?(sessionId: string): boolean
     /**
      * The model and reasoning-effort options inherited from `sessionId` for `agentId`, checked
      * for compatibility with `agentId`.
@@ -567,6 +572,7 @@ export class WorkflowSuggestions {
     const agentId = this.deps.sessions.agentOf(sessionId)
     if (!agentId) throw notFound(t('workflow.cardNotFound'))
     const outside = this.deps.sessions.fromOutside?.(sessionId) === true
+    const channel = this.deps.sessions.cameThroughChannel?.(sessionId) === true
     const { source, text, name, libraryId } = await this.sourceFor(sessionId, input.workflowId)
     const key = sourceKey(source)
     const declined = Object.values(this.data.suggestions).some(
@@ -619,6 +625,7 @@ export class WorkflowSuggestions {
       added: null,
       createdAt: now,
       outside: outside || (source.kind === 'draft' && this.draftFromOutside(source.draftId)),
+      ...(channel ? { channel: true as const } : {}),
     }
     this.trim()
     this.persist()
@@ -1236,6 +1243,9 @@ export class WorkflowSuggestions {
     const from = {
       sessionId: record.sessionId,
       outside: record.outside ?? this.deps.sessions.fromOutside?.(record.sessionId) === true,
+      channel:
+        record.channel === true ||
+        this.deps.sessions.cameThroughChannel?.(record.sessionId) === true,
     }
     const source = record.source
     let view: TaskView

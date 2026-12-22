@@ -1985,7 +1985,11 @@ function PlanLimits({
           <span className="whitespace-nowrap">{t('usage.limits.title')}</span>
           <PlanViewToggle />
         </span>
-        {plan && <span className="kettu-ctx__tier">{plan}</span>}
+        {plan && (
+          <span className="kettu-ctx__tier" title={plan}>
+            {plan}
+          </span>
+        )}
       </div>
       <PlanLimitGroups limits={limits} holding={holding} />
     </div>
@@ -2213,7 +2217,11 @@ export function PlanPart({
           <span>{t('usage.limits.title')}</span>
           <PlanViewToggle />
         </span>
-        {plan && <span className="kettu-ctx__tier">{plan}</span>}
+        {plan && (
+          <span className="kettu-ctx__tier" title={plan}>
+            {plan}
+          </span>
+        )}
       </div>
       <PlanLimitGroups limits={limits} holding={holding} />
     </div>

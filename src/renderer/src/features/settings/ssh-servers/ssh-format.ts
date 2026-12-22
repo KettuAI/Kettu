@@ -315,6 +315,10 @@ export function formatProbeErrorSummary(
       return tSsh('probeError.detail.sshConfigMissing', { alias })
     case 'ssh_client_missing':
       return tSsh('probeError.detail.sshClientMissing')
+    case 'sign_in_needed':
+      return tSsh('probeError.detail.signInNeeded', { alias })
+    case 'sign_in_rejected':
+      return tSsh('probeError.detail.signInRejected', { alias })
     case 'unknown':
       return tSsh('probeError.detail.unknown', { alias })
   }

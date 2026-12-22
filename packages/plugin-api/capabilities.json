@@ -1,0 +1,323 @@
+{
+  "apiVersion": 1,
+  "permissions": [
+    {
+      "permission": "sessions.summary",
+      "risk": "normal",
+      "title": {
+        "en": "See sessions",
+        "zh-CN": "查看会话"
+      },
+      "description": {
+        "en": "See each session’s title, project, agent, state and what it is doing, but not what was said in it.",
+        "zh-CN": "查看每个会话的标题、项目、智能体、状态和正在做什么，不含对话内容。"
+      }
+    },
+    {
+      "permission": "sessions.content",
+      "risk": "high",
+      "title": {
+        "en": "Read conversations",
+        "zh-CN": "读取对话"
+      },
+      "description": {
+        "en": "Read everything said in your sessions.",
+        "zh-CN": "读取你的会话里说过的所有内容。"
+      }
+    },
+    {
+      "permission": "sessions.start",
+      "risk": "high",
+      "title": {
+        "en": "Start sessions and send messages",
+        "zh-CN": "开会话、发消息"
+      },
+      "description": {
+        "en": "Start sessions and send messages to them, with agents that work in Auto mode at most.",
+        "zh-CN": "开会话并给它们发消息，智能体最多在 Auto 模式下工作。"
+      }
+    },
+    {
+      "permission": "prompt.attach",
+      "risk": "caution",
+      "title": {
+        "en": "Attach to messages",
+        "zh-CN": "给消息附内容"
+      },
+      "description": {
+        "en": "Add text to a message before it is sent. What it adds shows on the message.",
+        "zh-CN": "在消息发出前附上文字，附了什么在消息上看得到。"
+      }
+    },
+    {
+      "permission": "requests.check",
+      "risk": "caution",
+      "title": {
+        "en": "Check permission requests",
+        "zh-CN": "预检授权请求"
+      },
+      "description": {
+        "en": "Look at an agent’s permission request first and deny it or leave it to you. It can never allow one.",
+        "zh-CN": "先看一遍智能体的授权请求，可以拒绝或交给你，不能批准。"
+      }
+    },
+    {
+      "permission": "requests.answer",
+      "risk": "high",
+      "title": {
+        "en": "Relay answers",
+        "zh-CN": "转达回答"
+      },
+      "description": {
+        "en": "Receive the commands an agent asks to run, and pass on your answer to them from somewhere else, such as a chat app. It can allow once or deny, never always allow.",
+        "zh-CN": "收到智能体要运行的命令，并转达你在别处（比如聊天应用里）对它们的回答，只能允许一次或拒绝，不能总是允许。"
+      }
+    },
+    {
+      "permission": "network.custom",
+      "risk": "high",
+      "title": {
+        "en": "Connect to custom or private URLs",
+        "zh-CN": "访问自定义或内网地址"
+      },
+      "description": {
+        "en": "Connect only to the custom or internal server origins you explicitly enter in this plugin's URL settings.",
+        "zh-CN": "仅允许连接到你在该插件 URL 设置中亲手填写的服务地址（含自定义端口或内网服务）。"
+      }
+    },
+    {
+      "permission": "providers.read",
+      "risk": "normal",
+      "title": {
+        "en": "See configured Model APIs",
+        "zh-CN": "查看已配置的模型服务商"
+      },
+      "description": {
+        "en": "Read sanitized summaries of your Model Providers (name, endpoints and enabled models), never API keys or custom headers.",
+        "zh-CN": "仅读取模型服务商的脱敏摘要（名称、端点地址与模型列表），绝不包含 API key 或自定义请求头。"
+      }
+    },
+    {
+      "permission": "tools",
+      "risk": "normal",
+      "title": {
+        "en": "Give agents tools",
+        "zh-CN": "给智能体工具"
+      },
+      "description": {
+        "en": "Add tools to Kettu’s tool service. An agent asks you before it calls one, as it does for any tool.",
+        "zh-CN": "往 Kettu 的工具服务里加工具。智能体调用前会像用其他工具一样先问你。"
+      }
+    },
+    {
+      "permission": "projects.add",
+      "risk": "caution",
+      "title": {
+        "en": "Ask to add projects",
+        "zh-CN": "请求添加项目"
+      },
+      "description": {
+        "en": "Ask you in a confirmation card to add a local folder as a Kettu project. Nothing is added without your confirmation.",
+        "zh-CN": "通过确认卡片请求将本地文件夹添加为 Kettu 项目；未经你确认不会添加任何文件夹。"
+      }
+    },
+    {
+      "permission": "bots.bridge",
+      "risk": "high",
+      "title": {
+        "en": "Bridge external Bot channels",
+        "zh-CN": "桥接 Bot 外部渠道"
+      },
+      "description": {
+        "en": "Route external messages to your Bots and send Bot replies back to the originating platform. Permission approvals stay inside Kettu.",
+        "zh-CN": "把外部消息路由给你的 Bot 并将 Bot 的回复发回对应平台；权限审批仍在 Kettu 客户端内完成。"
+      }
+    },
+    {
+      "permission": "usage.read",
+      "risk": "normal",
+      "title": {
+        "en": "Read subscription usage limits",
+        "zh-CN": "读取订阅额度快照"
+      },
+      "description": {
+        "en": "Read cached subscription quota snapshots (account keys, plan labels, usage percentages and reset times), without email addresses, credentials or extra provider requests.",
+        "zh-CN": "只读访问已缓存的订阅额度快照（脱敏账号标识、套餐名称、已用/剩余比例与重置时间），不包含邮箱、凭证，也不会额外请求服务商。"
+      }
+    },
+    {
+      "permission": "remote.hosts",
+      "risk": "normal",
+      "title": {
+        "en": "See paired hosts",
+        "zh-CN": "查看已配对主机"
+      },
+      "description": {
+        "en": "Read paired host summaries (id, name, platform and online status), never their addresses, keys or account tokens.",
+        "zh-CN": "读取已配对主机的摘要信息（ID、名称、平台和在线状态），不包含网络地址、密钥或账号令牌。"
+      }
+    },
+    {
+      "permission": "remote.stream",
+      "risk": "high",
+      "title": {
+        "en": "Open encrypted streams to paired hosts",
+        "zh-CN": "向已配对主机建立加密数据流"
+      },
+      "description": {
+        "en": "Open namespace-isolated encrypted streams to paired hosts over the Data Lane, and deliver plugin-owned downloaded files to their inbox.",
+        "zh-CN": "通过独立数据面与已配对主机建立按插件命名空间隔离的加密字节流，并向其收件箱投递插件自有已下载文件。"
+      }
+    },
+    {
+      "permission": "remote.forward",
+      "risk": "high",
+      "title": {
+        "en": "Request loopback port forwards",
+        "zh-CN": "请求回环端口转发"
+      },
+      "description": {
+        "en": "Request controlled loopback port forwards to paired hosts that explicitly opted in.",
+        "zh-CN": "向已显式允许的已配对主机请求受控的本机回环端口转发。"
+      }
+    },
+    {
+      "permission": "kettu.connector",
+      "risk": "high",
+      "title": {
+        "en": "Use Kettu Cloud Connector",
+        "zh-CN": "接入 Kettu Cloud Connector"
+      },
+      "description": {
+        "en": "Connect to Kettu Cloud Connectors (connectors.kettu.sh) using your signed-in Kettu account to receive and reply to webhook mentions.",
+        "zh-CN": "使用当前 Kettu 账号连接官方云中继（connectors.kettu.sh），接收并回复外部 Webhook 提及。"
+      }
+    },
+    {
+      "permission": "desktop.control",
+      "risk": "high",
+      "title": {
+        "en": "View screen and control mouse & keyboard",
+        "zh-CN": "查看屏幕并控制键鼠"
+      },
+      "description": {
+        "en": "Capture displays and inject mouse, scroll, and keyboard input on this computer when remote desktop is explicitly enabled.",
+        "zh-CN": "在明确开启远程桌面后，采集此电脑屏幕画面并注入鼠标、滚轮与键盘输入。"
+      }
+    },
+    {
+      "permission": "network:<domain>",
+      "risk": "normal",
+      "title": {
+        "en": "Network",
+        "zh-CN": "网络"
+      },
+      "description": {
+        "en": "Connect to {{domain}} over https.",
+        "zh-CN": "通过 https 连接 {{domain}}。"
+      }
+    },
+    {
+      "permission": "network:*.<domain>",
+      "risk": "normal",
+      "title": {
+        "en": "Network",
+        "zh-CN": "网络"
+      },
+      "description": {
+        "en": "Connect to any host matching {{domain}} over https.",
+        "zh-CN": "通过 https 连接任何匹配 {{domain}} 的域名。"
+      }
+    }
+  ],
+  "calls": {
+    "api.version": null,
+    "app.colorMode": null,
+    "app.locale": null,
+    "bots.channelStatus": "bots.bridge",
+    "bots.credentials": "bots.bridge",
+    "bots.inbound": "bots.bridge",
+    "bots.list": "bots.bridge",
+    "connector.session": "kettu.connector",
+    "crypto.hmacSha256": null,
+    "crypto.sha256": null,
+    "encoding.base64Decode": null,
+    "encoding.base64Encode": null,
+    "network.download": "network",
+    "network.fetch": "network",
+    "network.ws.close": "network",
+    "network.ws.open": "network",
+    "network.ws.send": "network",
+    "projects.add": "projects.add",
+    "providers.list": "providers.read",
+    "quota.invalidate": null,
+    "random.bytes": null,
+    "remote.forward.close": "remote.forward",
+    "remote.forward.list": "remote.forward",
+    "remote.forward.listPorts": "remote.forward",
+    "remote.forward.open": "remote.forward",
+    "remote.hosts.list": "remote.hosts",
+    "remote.inbox.send": "remote.stream",
+    "remote.inbox.status": "remote.stream",
+    "remote.stream.send": "remote.stream",
+    "requests.answer": "requests.answer",
+    "sessions.list": "sessions.summary",
+    "sessions.read": "sessions.content",
+    "sessions.send": "sessions.start",
+    "sessions.start": "sessions.start",
+    "settings.get": null,
+    "settings.secret": null,
+    "status.set": null,
+    "storage.delete": null,
+    "storage.get": null,
+    "storage.keys": null,
+    "storage.set": null,
+    "usage.limits.list": "usage.read"
+  },
+  "events": {
+    "app.locale": null,
+    "app.colorMode": null,
+    "settings.changed": null,
+    "view.data": null,
+    "view.action": null,
+    "action.run": null,
+    "mention.search": "prompt.attach",
+    "mention.content": "prompt.attach",
+    "link.card": null,
+    "channel.notice": null,
+    "botChannel.start": "bots.bridge",
+    "botChannel.stop": "bots.bridge",
+    "botChannel.reply": "bots.bridge",
+    "botChannel.send": "bots.bridge",
+    "botChannel.test": "bots.bridge",
+    "network.ws.open": "network",
+    "network.ws.message": "network",
+    "network.ws.close": "network",
+    "network.ws.error": "network",
+    "remote.message": "remote.stream",
+    "sync.getStatus": null,
+    "sync.listItems": null,
+    "sync.getItem": null,
+    "sync.putItem": null,
+    "sync.deleteItem": null,
+    "sync.resetVault": null,
+    "memory.getStatus": null,
+    "memory.getSessionContext": null,
+    "memory.list": null,
+    "memory.get": null,
+    "memory.create": null,
+    "memory.update": null,
+    "memory.delete": null,
+    "quota.read": null,
+    "session.started": "sessions.summary",
+    "session.beforeSend": "prompt.attach",
+    "session.permissionRequested": "requests.check",
+    "session.toolFinished": "sessions.summary",
+    "session.turnEnded": "sessions.summary",
+    "session.needsUser": "sessions.summary",
+    "session.pullRequestChanged": "sessions.summary",
+    "task.stepStarted": "sessions.summary",
+    "task.stepEnded": "sessions.summary",
+    "autofix.changed": "sessions.summary"
+  }
+}

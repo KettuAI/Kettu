@@ -35,7 +35,6 @@ import {
 import { MAX_SESSION_TITLE_CONSTRAINTS_CHARS } from '@shared/settings'
 import { readJsonFile, writeFileAtomic } from '../json-file'
 import { SyncBackendError } from './cloud-backend'
-import { buildConflictBothCopy } from './conflict-copy'
 import {
   decodeKeyHandoff,
   decodeRecoveryCode,
@@ -108,6 +107,8 @@ import { splitRecords, splitSetting } from './split-settings'
 const STATE_FILE_VERSION = 1
 const STATE_FILE_MODE = 0o600
 const DEFAULT_MAX_CONFLICT_RETRIES = 3
+const SAFE_CONFLICT_STEM_RE = /^[a-zA-Z0-9._-]+$/
+const MAX_CONFLICT_STEM_LEN = 120
 const MODEL_PROVIDER_PREFIX = 'model-provider:'
 const PROVIDER_KEY_PREFIX = 'provider-key:'
 /** Preferences every device has from the start, which a first sync takes from the cloud. */
@@ -595,8 +596,6 @@ export interface SyncRunResult {
   pendingApprovals: PendingExecutableApproval[]
   backupCreated: SyncBackupSnapshot | null
   error?: string
-  /** Trying again cannot help: the sign-in was refused or the key is not the cloud's. */
-  needsUser?: true
 }
 
 function itemKey(domain: ConfigSyncDomain, itemId: string): string {
@@ -637,6 +636,72 @@ function formatQuotaExceededError(
       ? `: ${putRes.message.trim()}`
       : ''
   return `Sync storage quota exceeded while uploading "${target}"${detailSuffix}${customMessage}`
+}
+
+function sanitizeConflictStem(value: string): string {
+  const cleaned = value
+    .replace(/[^a-zA-Z0-9._-]/g, '-')
+    .replace(/\.{2,}/g, '-')
+    .replace(/^\.+/, '')
+  return cleaned.length > 0 && SAFE_CONFLICT_STEM_RE.test(cleaned)
+    ? cleaned.slice(0, MAX_CONFLICT_STEM_LEN)
+    : 'item'
+}
+
+function makeDistinctConflictStem(base: string, suffix: string, logicalStem: string): string {
+  const maxBaseLen = Math.max(1, MAX_CONFLICT_STEM_LEN - suffix.length - 1)
+  let candidate = `${base.slice(0, maxBaseLen)}-${suffix}`
+  let attempt = 2
+  while (candidate.toLowerCase() === logicalStem.toLowerCase()) {
+    const tag = `-${attempt}-${suffix}`
+    candidate = `${base.slice(0, Math.max(1, MAX_CONFLICT_STEM_LEN - tag.length))}${tag}`
+    attempt += 1
+  }
+  return candidate
+}
+
+function buildConflictBothCopy(
+  domain: 'commands-roles' | 'workflows',
+  itemId: string,
+  remoteValue: unknown,
+  remoteDeviceLabel: string,
+): { itemId: string; value: PortableCommandRoleItem | PortableWorkflowItem } | null {
+  const logicalItemId = decodeSyncItemId(itemId) ?? itemId
+  const suffix = sanitizeConflictStem(`conflict-${remoteDeviceLabel || 'remote'}`).slice(0, 32)
+  if (domain === 'commands-roles') {
+    const item = remoteValue as Partial<PortableCommandRoleItem> | null
+    if (!item || typeof item.content !== 'string') return null
+    const kind: 'command' | 'role' =
+      item.kind === 'role' || (!item.kind && logicalItemId.startsWith('role:')) ? 'role' : 'command'
+    const logicalStem = logicalItemId.replace(/^(?:command|role):/, '')
+    const base = sanitizeConflictStem(item.name || logicalStem)
+    const copyStem = makeDistinctConflictStem(base, suffix, logicalStem)
+    return {
+      itemId: `${kind}:${copyStem}`,
+      value: {
+        id: copyStem,
+        kind,
+        name: copyStem,
+        content: item.content,
+      },
+    }
+  }
+  const wf = remoteValue as Partial<PortableWorkflowItem> | null
+  if (!wf || typeof wf.content !== 'string') return null
+  const base = sanitizeConflictStem(wf.id || wf.name || logicalItemId)
+  const copyStem = makeDistinctConflictStem(base, suffix, logicalItemId)
+  return {
+    itemId: copyStem,
+    value: {
+      id: copyStem,
+      name: copyStem,
+      description: typeof wf.description === 'string' ? wf.description : '',
+      format: typeof wf.format === 'number' && Number.isFinite(wf.format) ? wf.format : 1,
+      content: wf.content,
+      ...(wf.source ? { source: structuredClone(wf.source) } : {}),
+      ...(wf.defaultStepAgent ? { defaultStepAgent: structuredClone(wf.defaultStepAgent) } : {}),
+    },
+  }
 }
 
 interface LocalBotOwnerScope {
@@ -3371,52 +3436,8 @@ export class ConfigSyncManager {
         pendingApprovals: this.gate.listPending(),
         backupCreated: null,
         error: this.lastError,
-        ...(this.lastErrorCode === 'key_mismatch' ||
-        (error instanceof SyncBackendError && error.status === 401)
-          ? { needsUser: true as const }
-          : {}),
       }
     }
-  }
-
-  /**
-   * Names what a sync would upload from here, without asking the cloud: null when nothing would,
-   * and the same name for the same changes. What a sync wrote itself matches its records, and
-   * what waits for the user to settle a conflict is not uploaded, so neither counts.
-   */
-  async pendingLocalChanges(): Promise<string | null> {
-    return this.runSerialized(async () => {
-      if (this.disposed) return null
-      await this.ensureLoaded()
-      if (this.state.lastSyncAt === null || this.pendingCursorReset) return 'everything'
-      const raw = await this.options.adapter.readLocalInput()
-      const exported = exportPortableWorkspace(raw, this.providerOptions)
-      const state = structuredClone(this.state)
-      const owner = this.localBotOwner(raw.optional?.botOwner?.hostId)
-      const now = this.now()
-      const changes = [
-        ...[...this.reconcileLocalSettings(exported.settings, now, state)].flatMap((group) =>
-          Object.entries(state.settingsGroups[group]!.fields).map(([key, { value }]) => [
-            key,
-            computeSyncChecksum(value),
-          ]),
-        ),
-        ...[...this.reconcileLocalCollections(exported, now, state, owner)].map((key) => [
-          key,
-          state.items[key]!.record.checksum,
-        ]),
-        // An edit of something that still waits to be applied, which a sync turns into a conflict.
-        ...state.conflicts
-          .slice(this.state.conflicts.length)
-          .map(({ itemId, localValue }) => [itemId, computeSyncChecksum(localValue)]),
-        ...Object.values(state.settingsGroups).flatMap(({ fields, pendingApplyFields }) =>
-          Object.keys(pendingApplyFields ?? {})
-            .filter((key) => !sameValue(fields[key]?.value, exported.settings[key]))
-            .map((key) => [key, computeSyncChecksum(exported.settings[key])]),
-        ),
-      ]
-      return changes.length > 0 ? computeSyncChecksum(changes) : null
-    })
   }
 
   private reconcileLocalSettings(
