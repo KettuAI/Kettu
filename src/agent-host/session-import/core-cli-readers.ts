@@ -16,6 +16,7 @@ import { findHolder, readLastRequest } from '../outside-sessions'
 import { normalizeLocalPath } from '../paths'
 import { piSessionsDir } from '../pi/session-files'
 import { parsePiSessionHeader, piModelName, sessionIdFromPiFile } from '../pi/usage'
+import { readWorkspaceMap } from '../usage/readers/antigravity'
 import { ompSessionsFolder, opensWithOmpTitleSlot } from '../usage/readers/omp'
 import {
   DEFAULT_HEAD_BYTES,
@@ -1073,6 +1074,13 @@ function agyGeminiDir(configDir: string, platform: Platform): string {
   return p.basename(resolved) === '.gemini' ? resolved : p.join(resolved, '.gemini')
 }
 
+/** The project folders Antigravity's own session index names, by session id in lower case. */
+function agyIndexedFolders(ctx: DiskReaderContext): Promise<Map<string, string>> {
+  const geminiDir = agyGeminiDir(ctx.configDir, ctx.platform)
+  const roots = AGY_APP_DATA_DIRS.map((dir) => pathApi(ctx.platform).join(geminiDir, dir))
+  return readWorkspaceMap(roots, ctx.platform, () => {})
+}
+
 async function listAgyTranscripts(
   configDir: string,
   platform: Platform,
@@ -1150,6 +1158,7 @@ export const antigravityDiskReader: DiskSessionReader = {
 
   async list(ctx: DiskReaderContext): Promise<DiskListResult> {
     const items = await listAgyTranscripts(ctx.configDir, ctx.platform)
+    const indexed = await agyIndexedFolders(ctx)
     const records = await mapLimit(
       items,
       FILE_CONCURRENCY,
@@ -1192,7 +1201,7 @@ export const antigravityDiskReader: DiskSessionReader = {
           updatedAtMs: updatedAtMs ?? slice.mtimeMs,
           model,
           messageCount: msgs > 0 ? msgs : null,
-          cwd: normalizeCwd(cwd, ctx.platform),
+          cwd: normalizeCwd(cwd, ctx.platform) ?? indexed.get(sessionId.toLowerCase()) ?? null,
           preferredTier: 'native',
           sourceFile: file,
         }
@@ -1238,6 +1247,7 @@ export const antigravityDiskReader: DiskSessionReader = {
     }
     ingest(headLines(slice))
     if (!slice.whole) ingest(tailLines(slice))
+    cwd ??= (await agyIndexedFolders(ctx)).get(nativeSessionId.toLowerCase()) ?? null
     return buildPreviewFromTurns(turns, {
       title,
       model,

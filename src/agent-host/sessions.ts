@@ -53,6 +53,7 @@ import {
   DEFAULT_IMPORT_BATCH_CONCURRENCY,
   MAX_IMPORT_BATCH_CONCURRENCY,
   canonicalConfigDirKey,
+  noProjectImportTier,
   sessionImportDedupeKey,
   type DiscoverImportableParams,
   type DiscoverImportableResult,
@@ -53837,9 +53838,44 @@ export class SessionManager {
     }
   }
 
+  /** Imports into the asked project, or into No project when none is named or known. */
   private async importResolved(
     params: SessionImportParams,
     resolved: ResolvedImport,
+  ): Promise<SessionSummary> {
+    const session = resolved.candidate?.session
+    const noProject =
+      params.projectPath === null || !(params.overrideCwd ?? session?.cwd ?? params.projectPath)
+    if (!noProject) return this.importInto(params, resolved, false)
+    const { scratch } = this.deps
+    const folder = await scratch.create()
+    const copied =
+      session && !session.unregisteredConfigDir && noProjectImportTier(session) === 'replica'
+    let used = false
+    try {
+      const summary = await this.importInto(
+        {
+          ...params,
+          projectPath: folder,
+          overrideCwd: folder,
+          externalWorktree: false,
+          autoAddProject: false,
+          ...(copied ? { tier: 'replica' as const } : {}),
+        },
+        resolved,
+        true,
+      )
+      used = samePath(summary.projectPath, folder, this.deps.platform)
+      return summary
+    } finally {
+      if (!used) await scratch.removeIfEmpty(folder)
+    }
+  }
+
+  private async importInto(
+    params: SessionImportParams,
+    resolved: ResolvedImport,
+    noProject: boolean,
   ): Promise<SessionSummary> {
     const { targetAgentId, sourceHarnessId, source, switchingAgent, candidate, remoteResumeId } =
       resolved
@@ -53935,7 +53971,7 @@ export class SessionManager {
       }
     } else {
       execCwd = await this.deps.projects.resolveDirectory(rawExecCwd)
-      if (execAttr.externalWorktree && execAttr.worktreePath) {
+      if (execAttr.externalWorktree && execAttr.worktreePath && !noProject) {
         const worktreeRoot = await this.deps.projects.resolveDirectory(execAttr.worktreePath)
         const mainRoot = await this.deps.projects
           .resolveDirectory(execAttr.attributedProjectPath)
@@ -53991,7 +54027,8 @@ export class SessionManager {
     if (existing && !params.fork) {
       let changed = false
       const live = this.live.get(existing.id)
-      const targetChanged = !samePath(existing.projectPath, projectPath, this.deps.platform)
+      const targetChanged =
+        !noProject && !samePath(existing.projectPath, projectPath, this.deps.platform)
       if (targetChanged) {
         if (existing.origin === 'user' && existing.parentId === null && !existing.worktree) {
           const status = live?.thread.session.status
@@ -54007,6 +54044,7 @@ export class SessionManager {
             await this.releasing.get(existing.id)
           }
           existing.projectPath = projectPath
+          delete existing.scratch
           const stillLive = this.live.get(existing.id)
           if (stillLive) {
             stillLive.record.projectPath = projectPath
@@ -54097,6 +54135,7 @@ export class SessionManager {
         tier: 'replica',
         sourceHarness: sourceHarnessId,
         sourceSessionId: params.acpSessionId,
+        ...(params.fork ? { forked: true as const } : {}),
         ...(sourceConfigDir ? { sourceConfigDir } : {}),
         ...(externalWorktreeRecord ? { externalWorktree: true as const } : {}),
       }
@@ -54125,7 +54164,7 @@ export class SessionManager {
         imported: true,
         importInfo,
       }
-      return this.addImported(record, autoAddProject, () =>
+      return this.addImported(record, autoAddProject, noProject, () =>
         this.seedImportedThread(record, turns, {
           tier: 'replica',
           sourceLabel,
@@ -54186,7 +54225,7 @@ export class SessionManager {
         imported: true,
         importInfo,
       }
-      return this.addImported(record, autoAddProject, () =>
+      return this.addImported(record, autoAddProject, noProject, () =>
         this.seedImportedThread(record, localTurns, { tier: 'resumable', sourceLabel }),
       )
     }
@@ -54270,7 +54309,7 @@ export class SessionManager {
       imported: true,
       importInfo,
     }
-    return this.addImported(record, autoAddProject)
+    return this.addImported(record, autoAddProject, noProject)
   }
 
   /**
@@ -54280,8 +54319,10 @@ export class SessionManager {
   private async addImported(
     record: SessionRecord,
     autoAddProject: boolean,
+    noProject: boolean,
     seed?: () => Promise<void>,
   ): Promise<SessionSummary> {
+    if (noProject) record.scratch = true
     this.stampConfig(record)
     try {
       await seed?.()
@@ -54358,7 +54399,7 @@ export class SessionManager {
             ...(item.replica !== undefined ? { replica: item.replica } : {}),
             autoAddProject,
           })
-          if (autoAddProject) {
+          if (autoAddProject && !summary.scratch) {
             const pKey = pathKey(summary.projectPath, this.deps.platform)
             if (!registeredBefore.has(pKey) && !addedProjects.has(pKey)) {
               addedProjects.set(pKey, summary.projectPath)

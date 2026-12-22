@@ -378,7 +378,7 @@ const defaultLogRowKey = (normCid: string, stepIndex: number): string =>
 const MAX_WORKSPACE_INHERIT_DEPTH = 16
 
 /** 扫描各产品目录的 `conversation_summaries.db`，建立会话 ID 到工作区目录的索引（按文件+WAL 签名缓存，子代理缺省工作区沿父链继承）。 */
-async function readWorkspaceMap(
+export async function readWorkspaceMap(
   roots: readonly string[],
   platform: Platform,
   log: ScanContext['log'],

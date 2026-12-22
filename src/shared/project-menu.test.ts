@@ -56,11 +56,14 @@ describe('project menu layout (#8628)', () => {
 
   it('leaves sorting out of the No project menu', () => {
     expect(
-      noProjectMenuGroups({ local: true, canPin: true, finishedCount: 3, away: false }),
-    ).toEqual([
-      ['newSession', 'pin'],
-      ['archiveFinished', 'showArchived'],
-    ])
+      noProjectMenuGroups({
+        local: true,
+        canPin: true,
+        canImport: true,
+        finishedCount: 3,
+        away: false,
+      }),
+    ).toEqual([['newSession', 'pin'], ['importSessions'], ['archiveFinished', 'showArchived']])
   })
 })
 

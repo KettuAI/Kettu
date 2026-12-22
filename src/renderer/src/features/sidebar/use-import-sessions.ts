@@ -5,6 +5,7 @@ import type { HarnessId } from '@shared/agents'
 import {
   DEFAULT_IMPORT_BATCH_CONCURRENCY,
   MAX_DISCOVER_LIMIT,
+  noProjectImportTier,
   sessionImportDedupeKey,
   type DiscoveredImportProject,
   type DiscoveredImportSession,
@@ -25,7 +26,7 @@ import { isWeb } from '@renderer/lib/platform'
 import { agentsOn, menuAgents, usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { activeProjects, useProjectsStore } from '@renderer/stores/projects'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { noProjectGroup, useSessionsStore } from '@renderer/stores/sessions'
 import { closeSettings, openSession, openSettings, useViewStore } from '@renderer/stores/view'
 import { homeStart } from '@renderer/web/host-path'
 import { askHostPath } from '@renderer/web/host-path-request'
@@ -90,12 +91,17 @@ function isCwdMissingError(error: unknown): { missingCwd?: string } | null {
   return null
 }
 
-/** Expands a newly imported project in the sidebar so the imported session is immediately visible. */
-function expandSidebarProject(qualifiedProjectPath: string): void {
+/** Expands an imported session's group in the sidebar so the session is immediately visible. */
+function expandSidebarGroup(summary: SessionSummary, hostId: string | null): void {
+  const group = summary.scratch
+    ? noProjectGroup(hostId)
+    : hostId !== null && hostOfPath(summary.projectPath) === null
+      ? onHost(hostId, summary.projectPath)
+      : summary.projectPath
   useViewStore.setState((s) => {
-    if (!s.collapsedProjects[qualifiedProjectPath]) return s
+    if (!s.collapsedProjects[group]) return s
     const collapsedProjects = { ...s.collapsedProjects }
-    delete collapsedProjects[qualifiedProjectPath]
+    delete collapsedProjects[group]
     return { collapsedProjects }
   })
 }
@@ -121,6 +127,7 @@ export function useImportSessions({
   requestId = 0,
   initialScope = 'all',
   initialProjectPath = null,
+  noProject = false,
   hostId = null,
   onOpenChange,
 }: {
@@ -128,6 +135,8 @@ export function useImportSessions({
   requestId?: number
   initialScope?: ImportScope
   initialProjectPath?: string | null
+  /** Imports everything into No project instead of each session's own. */
+  noProject?: boolean
   hostId?: string | null
   onOpenChange: (open: boolean) => void
 }) {
@@ -243,6 +252,22 @@ export function useImportSessions({
     setBatchRunning(false)
     setBatchItems([])
   }, [])
+
+  /** The project to import into: null is No project, where the host puts one without a folder too. */
+  const importTarget = useCallback(
+    (session: DiscoveredImportSession, overrideCwd?: string): { projectPath?: string | null } => {
+      if (noProject) return { projectPath: null }
+      const projectPath =
+        overrideCwd ??
+        (scope === 'project' && scopedProjectPath ? scopedProjectPath : attributedPathOf(session))
+      return projectPath ? { projectPath } : {}
+    },
+    [noProject, scope, scopedProjectPath],
+  )
+  const importTier = useCallback(
+    (session: DiscoveredImportSession) => (noProject ? noProjectImportTier(session) : session.tier),
+    [noProject],
+  )
 
   // Sync reset when opening a new dialog request.
   const openToken = open
@@ -550,7 +575,7 @@ export function useImportSessions({
     [scopedSessions, query, selectedHarnesses],
   )
 
-  const fallbackGroupName = t('import.otherFolders')
+  const fallbackGroupName = t('project.noProject')
   const projectGroups = useMemo(
     () =>
       groupDiscoveredByProject(
@@ -824,7 +849,7 @@ export function useImportSessions({
         hostId !== null && hostOfPath(summary.projectPath) === null
           ? onHost(hostId, summary.projectPath)
           : summary.projectPath
-      expandSidebarProject(qualifiedPath)
+      expandSidebarGroup(summary, hostId)
       if (run.current !== token) return
       if (shouldOpen) {
         closeSettings()
@@ -837,25 +862,20 @@ export function useImportSessions({
 
   const buildBatchItem = useCallback(
     (session: DiscoveredImportSession, overrideCwd?: string): SessionImportBatchItem => {
-      const targetProject =
-        overrideCwd ??
-        (scope === 'project' && scopedProjectPath
-          ? scopedProjectPath
-          : (attributedPathOf(session) ?? undefined))
       return {
         clientKey: session.dedupeKey,
         harnessId: session.harnessId,
         ...(session.agentId ? { agentId: session.agentId } : {}),
         acpSessionId: session.acpSessionId,
-        ...(targetProject ? { projectPath: targetProject } : {}),
+        ...importTarget(session, overrideCwd),
         ...(overrideCwd ? { overrideCwd } : {}),
         ...(session.configDir ? { configDir: session.configDir } : {}),
-        tier: session.tier,
+        tier: importTier(session),
         ...(session.remoteSessionId ? { remoteSessionId: session.remoteSessionId } : {}),
         autoAddProject: true,
       }
     },
-    [scope, scopedProjectPath],
+    [importTarget, importTier],
   )
 
   /** Hover one-click `Import & open` for a single pickable session. */
@@ -867,7 +887,7 @@ export function useImportSessions({
       setBusyRowKey(key)
       try {
         let overrideCwd: string | undefined
-        if (!session.cwdExists && session.cwd) {
+        if (!session.cwdExists && session.cwd && !noProject) {
           const picked = await pickFolderForHost()
           if (run.current !== token) return
           if (!picked) {
@@ -876,20 +896,15 @@ export function useImportSessions({
           }
           overrideCwd = picked
         }
-        const projectTarget =
-          overrideCwd ??
-          (scope === 'project' && scopedProjectPath
-            ? scopedProjectPath
-            : (attributedPathOf(session) ?? undefined))
         const params = {
           agentId: (session.agentId ?? session.harnessId) as AgentId,
           acpSessionId: session.acpSessionId,
           sourceHarnessId: session.harnessId,
-          ...(projectTarget ? { projectPath: projectTarget } : {}),
+          ...importTarget(session, overrideCwd),
           ...(overrideCwd ? { overrideCwd } : {}),
           ...(session.configDir ? { configDir: session.configDir } : {}),
           ...(session.remoteSessionId ? { remoteSessionId: session.remoteSessionId } : {}),
-          tier: session.tier,
+          tier: importTier(session),
           autoAddProject: true,
         }
         let summary: SessionSummary
@@ -929,10 +944,11 @@ export function useImportSessions({
       batchRunning,
       busyRowKey,
       hostId,
+      importTarget,
+      importTier,
       markSessionImportedLocally,
+      noProject,
       pickFolderForHost,
-      scope,
-      scopedProjectPath,
       syncAfterImport,
       t,
     ],
@@ -946,15 +962,11 @@ export function useImportSessions({
       const key = session.dedupeKey
       setBusyRowKey(key)
       try {
-        const projectTarget =
-          scope === 'project' && scopedProjectPath
-            ? scopedProjectPath
-            : (attributedPathOf(session) ?? undefined)
         const summary = await hostAt(hostId, 'sessions.import', {
           agentId: (session.agentId ?? session.harnessId) as AgentId,
           acpSessionId: session.acpSessionId,
           sourceHarnessId: session.harnessId,
-          ...(projectTarget ? { projectPath: projectTarget } : {}),
+          ...importTarget(session),
           ...(session.configDir ? { configDir: session.configDir } : {}),
           fork: true,
           autoAddProject: true,
@@ -970,7 +982,7 @@ export function useImportSessions({
         })
       }
     },
-    [batchRunning, busyRowKey, hostId, scope, scopedProjectPath, syncAfterImport, t],
+    [batchRunning, busyRowKey, hostId, importTarget, syncAfterImport, t],
   )
 
   /** Tier C seed-replica handoff (`Continue with another Agent…`) from the preview pane. */
@@ -981,7 +993,7 @@ export function useImportSessions({
       setContinuingAgent(true)
       try {
         let overrideCwd: string | undefined
-        if (!session.cwdExists && session.cwd && !scopedProjectPath) {
+        if (!session.cwdExists && session.cwd && !scopedProjectPath && !noProject) {
           const picked = await pickFolderForHost()
           if (run.current !== token) return
           if (!picked) {
@@ -990,18 +1002,13 @@ export function useImportSessions({
           }
           overrideCwd = picked
         }
-        const projectTarget =
-          overrideCwd ??
-          (scope === 'project' && scopedProjectPath
-            ? scopedProjectPath
-            : (attributedPathOf(session) ?? registeredProjects[0]?.path ?? undefined))
         const summary = await hostAt(hostId, 'sessions.import', {
           agentId: (session.agentId ?? targetAgentId) as AgentId,
           continueWithAgentId: targetAgentId,
           sourceHarnessId: session.harnessId,
           acpSessionId: session.acpSessionId,
           tier: 'replica',
-          ...(projectTarget ? { projectPath: projectTarget } : {}),
+          ...importTarget(session, overrideCwd),
           ...(overrideCwd ? { overrideCwd } : {}),
           ...(session.configDir ? { configDir: session.configDir } : {}),
           autoAddProject: true,
@@ -1021,9 +1028,9 @@ export function useImportSessions({
       batchRunning,
       continuingAgent,
       hostId,
+      importTarget,
+      noProject,
       pickFolderForHost,
-      registeredProjects,
-      scope,
       scopedProjectPath,
       syncAfterImport,
       t,
@@ -1101,14 +1108,16 @@ export function useImportSessions({
 
   const unaddedSelectedProjectCount = useMemo(
     () =>
-      countUnaddedSelectedProjects(
-        selectedKeys,
-        selectedPickableSessions,
-        rawProjects,
-        registeredProjects,
-        hostId,
-      ),
-    [selectedKeys, selectedPickableSessions, rawProjects, registeredProjects, hostId],
+      noProject
+        ? 0
+        : countUnaddedSelectedProjects(
+            selectedKeys,
+            selectedPickableSessions,
+            rawProjects,
+            registeredProjects,
+            hostId,
+          ),
+    [noProject, selectedKeys, selectedPickableSessions, rawProjects, registeredProjects, hostId],
   )
 
   /** Bounded-concurrency batch import (`concurrency = 4`) via `sessions.importBatch`. */
@@ -1156,11 +1165,7 @@ export function useImportSessions({
         for (const r of result.results) {
           if (r.ok && r.session) {
             useSessionsStore.getState().upsert(r.session)
-            const qPath =
-              hostId !== null && hostOfPath(r.session.projectPath) === null
-                ? onHost(hostId, r.session.projectPath)
-                : r.session.projectPath
-            expandSidebarProject(qPath)
+            expandSidebarGroup(r.session, hostId)
           }
         }
         if (run.current !== token) return
@@ -1246,11 +1251,7 @@ export function useImportSessions({
         const first = result.results[0]
         if (first?.ok && first.session) {
           useSessionsStore.getState().upsert(first.session)
-          const qPath =
-            hostId !== null && hostOfPath(first.session.projectPath) === null
-              ? onHost(hostId, first.session.projectPath)
-              : first.session.projectPath
-          expandSidebarProject(qPath)
+          expandSidebarGroup(first.session, hostId)
           if (result.addedProjects.length > 0) {
             void refreshHostProjects(hostId).catch(() => undefined)
           }
@@ -1324,7 +1325,7 @@ export function useImportSessions({
 
   const projectDisplayName = useCallback(
     (rawPath: string | null): string => {
-      if (!rawPath) return t('import.otherFolders')
+      if (!rawPath) return t('project.noProject')
       const matched = registeredProjects.find((p) => sameHostFolder(p.path, rawPath))
       return matched?.name ?? basename(hostPath(rawPath))
     },
@@ -1377,6 +1378,7 @@ export function useImportSessions({
     showMore,
     discoveryError: activeScopeData.error,
     refreshPhase: refreshControl.phase,
+    importTier,
     handleOpenChange,
     changeScope,
     toggleHarness,
