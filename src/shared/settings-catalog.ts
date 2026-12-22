@@ -6,6 +6,7 @@ import { defaultAgentChoice, defaultAgentPatch } from './agent-availability'
 import { isFullAccessMode, isUnrestrictedSandboxMode, takesOptionalPermissionModes } from './agents'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
 import { takesAutoCompact } from './auto-compact'
+import { IDLE_ARCHIVE_DAYS } from './idle-archive'
 import { IDLE_RELEASE_MODES } from './idle-release'
 import { LOCALE_NAMES, LOCALES } from './locale'
 import type { MemoryLayer } from './memory'
@@ -1087,6 +1088,26 @@ const ENTRIES = {
       'autoArchiveFinishedSessions',
       (file) => file.general.autoArchiveFinishedSessions,
     ),
+  },
+  'conversation.archive-inactive': {
+    section: 'conversation',
+    row: 'archive-inactive',
+    group: 'conversation.groups.archive',
+    name: 'conversation.archiveInactive.name',
+    description: 'conversation.archiveInactive.description',
+    keywords: 'conversation.archiveInactive.keywords',
+    part: 'host',
+    kind: 'choice',
+    // Only the user turns it on, once the page told them how many sessions go.
+    access: 'read',
+    options: [
+      { value: null, label: { key: 'conversation.archiveInactive.off' } },
+      ...IDLE_ARCHIVE_DAYS.map((days) => ({
+        value: days,
+        label: { key: 'conversation.archiveInactive.days', params: { days: String(days) } },
+      })),
+    ],
+    get: (file) => file.general.archiveInactiveDays,
   },
 
   // ---- Appearance

@@ -123,6 +123,9 @@ export const PORTABLE_SETTINGS_KEYS = [
   'general.autoSwitchAccountOnLimit',
   'general.autoArchiveFinishedSessions',
   'general.autoArchiveFinishedBotWork',
+  // Note: general.archiveInactiveConfirmedDays stays local-only, so a computer that gets this choice
+  // from another archives nothing until its own user saw how many sessions would go.
+  'general.archiveInactiveDays',
   'general.documentProjectFiles',
   'general.lightModel',
   'general.localizeUpstreamTitles',
