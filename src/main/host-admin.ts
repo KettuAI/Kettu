@@ -93,7 +93,7 @@ import {
   type ThemeMarketplaceInstallResult,
 } from '@shared/themes'
 import { isRetiredHarness } from '@shared/agents'
-import { isHarnessId } from '@shared/thread'
+import { isHarnessId, type HarnessId } from '@shared/thread'
 import type {
   SshAuditQuery,
   SshBatchImportOptions,
