@@ -19,6 +19,7 @@ import {
   Tick02Icon,
   Timer02Icon,
   ViewIcon,
+  WorkflowSquare01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@renderer/components/ui/button'
@@ -74,6 +75,7 @@ function runIcon(run: SessionCommandRun) {
   if (run.kind === 'timer') return Timer02Icon
   if (run.kind === 'cron') return Clock01Icon
   if (run.status === 'running') {
+    if (run.kind === 'workflow') return WorkflowSquare01Icon
     return run.kind === 'monitor' ? ViewIcon : ComputerTerminal01Icon
   }
   if (run.status === 'failed') return Cancel01Icon

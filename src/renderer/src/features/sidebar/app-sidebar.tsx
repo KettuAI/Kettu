@@ -1639,6 +1639,7 @@ type FoldedHostStatusTuple = readonly [
   bgCommands: number,
   bgSubagents: number,
   bgMonitors: number,
+  bgWorkflows: number,
   bgScheduled: number,
   bgUnnamed: boolean,
 ]
@@ -1658,6 +1659,7 @@ const EMPTY_FOLDED_HOST_TUPLE: FoldedHostStatusTuple = [
   false,
   false,
   -1,
+  0,
   0,
   0,
   0,
@@ -1715,6 +1717,7 @@ export const FoldedHostStatus = memo(function FoldedHostStatus({
     bgCommands,
     bgSubagents,
     bgMonitors,
+    bgWorkflows,
     bgScheduled,
     bgUnnamed,
   ] = useSessionsStore(
@@ -1748,6 +1751,7 @@ export const FoldedHostStatus = memo(function FoldedHostStatus({
         bg ? bg.commands : -1,
         bg ? bg.subagents : 0,
         bg?.monitors ?? 0,
+        bg?.workflows ?? 0,
         bg?.scheduled ?? 0,
         Boolean(bg?.unnamed),
       ]
@@ -1761,6 +1765,7 @@ export const FoldedHostStatus = memo(function FoldedHostStatus({
             commands: bgCommands,
             subagents: bgSubagents,
             ...(bgMonitors > 0 ? { monitors: bgMonitors } : {}),
+            ...(bgWorkflows > 0 ? { workflows: bgWorkflows } : {}),
             ...(bgScheduled > 0 ? { scheduled: bgScheduled } : {}),
             ...(bgUnnamed ? { unnamed: true } : {}),
           }
@@ -1798,6 +1803,7 @@ export const FoldedHostStatus = memo(function FoldedHostStatus({
     bgCommands,
     bgSubagents,
     bgMonitors,
+    bgWorkflows,
     bgScheduled,
     bgUnnamed,
   ])

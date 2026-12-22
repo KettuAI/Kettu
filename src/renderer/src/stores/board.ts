@@ -20,6 +20,8 @@ export interface BoardFocusRequest {
   sessionId: string
   section: BoardSectionId
   expandDrawer?: boolean
+  /** A running task or sub-agent of that section to bring into view, a task with its details. */
+  itemId?: string
   seq: number
 }
 
@@ -170,16 +172,26 @@ export function openBoardSection(
   if (isBotMain || !hasSessionSidePanel(sessionId)) return
   openSession(sessionId, projectPath)
   toggleBoard(sessionId, true)
-  setBoardSectionOpen(section, true)
   if (options?.expandDrawer) {
     setBoardHistoryOpen(sessionId, section, true)
   }
+  focusBoardSection(sessionId, section, options)
+}
+
+/** Expands `section` and has the session's open board bring it, or one item of it, into view. */
+export function focusBoardSection(
+  sessionId: string,
+  section: BoardSectionId,
+  options?: { expandDrawer?: boolean; itemId?: string },
+): void {
+  setBoardSectionOpen(section, true)
   focusSeq += 1
   useBoardStore.setState({
     focusRequest: {
       sessionId,
       section,
       expandDrawer: options?.expandDrawer,
+      itemId: options?.itemId,
       seq: focusSeq,
     },
   })

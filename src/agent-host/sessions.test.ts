@@ -42146,6 +42146,73 @@ describe('waitingBackground completion notification and unread state (#5478)', (
     expect(afterEnd.entries.filter((entry) => entry.kind === 'turn_end')).toHaveLength(1)
   })
 
+  it('counts running workflows apart from commands and reports work left in the turn-ended attention (#6732)', async () => {
+    const repo = path.join(dir, 'repo-workflow-count')
+    await mkdir(repo, { recursive: true })
+
+    const attentions: Array<{ kind: string; backgroundTasks: number | undefined }> = []
+    const hold = makeHoldAgent()
+    const clock = 1_764_400_300_000
+    const { sessions } = manager(
+      {},
+      {
+        agents: hold.agents,
+        now: () => clock,
+        events: {
+          attention: (_sessionId, kind, _title, _body, _request, _facts, meta) => {
+            attentions.push({ kind, backgroundTasks: meta?.backgroundTasks })
+          },
+        },
+      },
+    )
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Research in the background' }],
+    })
+    await vi.waitFor(() => expect(hold.prompts).toHaveLength(1))
+    const target = hold.targets.get(hold.prompts[0]!.acpSessionId)!
+    const task = { status: 'running', startedAt: clock, endedAt: null, summary: null } as const
+    target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            background: [
+              { ...task, id: 'w-1', kind: 'workflow', title: 'Research A' },
+              { ...task, id: 'w-2', kind: 'workflow', title: 'Research B' },
+              { ...task, id: 'c-1', kind: 'shell', title: 'pnpm build' },
+              { ...task, id: 'd-1', kind: 'shell', title: 'pnpm dev', daemon: true },
+            ],
+          },
+        },
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'agent',
+            id: 'a-research',
+            markdown: 'Two workflows are on it.',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+      effects: [],
+    })
+    expect(sessions.summary(created.id).stillRunning).toMatchObject({
+      commands: 1,
+      subagents: 0,
+      workflows: 2,
+    })
+
+    hold.prompts[0]!.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    expect(attentions).toEqual([{ kind: 'turn-ended', backgroundTasks: 3 }])
+    await sessions.flush()
+  })
+
   it('notifies unread and suppresses background-dots stillRunning for ordinary sessions running only a passive daemon preview server (#5796)', async () => {
     const repo = path.join(dir, 'repo-daemon-preview')
     await mkdir(repo, { recursive: true })
