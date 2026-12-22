@@ -157,7 +157,7 @@ export function ItemFactsStrip({ facts }: { facts: FactItem[] }) {
 export function FactLink({ href, children }: { href: string; children: ReactNode }) {
   return (
     <a {...sessionLinkProps(href, null)} title={href}>
-      {children}
+      <span>{children}</span>
       <Icon icon={ArrowUpRight01Icon} size={11} />
     </a>
   )
