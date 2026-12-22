@@ -393,6 +393,35 @@ describe('pickSubrowColumns & computeWeightedTableLayout', () => {
     expect(pickSubrowColumns(spanned, 500).demotedIndices).toEqual([])
   })
 
+  it('reserves the drawn width of emoji stars without treating text symbols or digits as emoji', () => {
+    const note = '能读懂整个仓库并直接修改代码，复杂重构时建议先给出方案再动手。'.repeat(2)
+    const naturalPx = (value: string) =>
+      computeWeightedTableLayout(makeTable(['A', 'B', 'C'], [['x', value, note]]), 680, {
+        fontSizePx: 12.5,
+      }).cols[1]!.naturalPx
+    const stars = naturalPx('⭐'.repeat(5))
+
+    // Five stars draw 80px wide at 12.5px, next to an 18px column gap.
+    expect(stars).toBeGreaterThanOrEqual(80 + 18)
+
+    // An emoji counts once, however many code points spell it: VS16, skin tone, ZWJ, flag, keycap.
+    for (const emoji of [
+      '\u2b50\ufe0f',
+      '\u2764\ufe0f',
+      '\u{1f44d}\u{1f3fd}',
+      '\u{1f468}\u200d\u{1f469}\u200d\u{1f467}',
+      '\u{1f1e8}\u{1f1f3}',
+      '1\ufe0f\u20e3',
+    ]) {
+      expect(naturalPx(emoji.repeat(5)), emoji).toBe(stars)
+    }
+
+    // Text stars are as wide as a Han character; digits, # and * keep their Latin widths.
+    expect(naturalPx('★★★☆☆')).toBe(naturalPx('五个字的词'))
+    expect(naturalPx('v12345')).toBe(naturalPx('vAAAAA'))
+    expect(naturalPx('##**#')).toBe(naturalPx('eeeee'))
+  })
+
   it('skips data-subrow-detail rows when applying column marks', () => {
     const makeCell = (tagName: string) => {
       const attrs = new Map<string, string>()
