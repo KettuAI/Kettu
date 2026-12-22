@@ -116,7 +116,7 @@ import {
   useRoutinesStore,
 } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { closeBotManage, openSession } from '@renderer/stores/view'
+import { openSession } from '@renderer/stores/view'
 import { Fact, PlainRow, Section } from './channel-entries'
 
 const SCOPE_LEVELS: readonly PermissionScope['level'][] = ['read', 'edit', 'commands']
@@ -931,7 +931,6 @@ function BotRoutineBody({
     if (!activeRun?.sessionId || openingRun) return
     setNonDraftError(null)
     setOpeningRun(true)
-    closeBotManage()
     openActiveRun(routine)
       .catch((failure: unknown) => warn(failure))
       .finally(() => setOpeningRun(false))
@@ -1379,7 +1378,6 @@ function BotRoutineRunRow({
             useSessionsStore
               .getState()
               .upsert(projectPath === session.projectPath ? session : { ...session, projectPath })
-            closeBotManage()
             openSession(session.id, projectPath)
           }}
         >

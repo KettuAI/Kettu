@@ -1,4 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -530,5 +539,152 @@ describe('workflow file names for names without Latin letters (#8285)', () => {
     expect((await library.list()).map((entry) => entry.id).sort()).toEqual(
       ['workflow', added.entry.id].sort(),
     )
+  })
+})
+
+describe('concurrent changes of one library (#9328)', () => {
+  const FLOW = (prompt: string, name = 'Flow') =>
+    VALID_WORKFLOW(name).replace('Do the work.', prompt)
+  const URL = 'https://github.com/o/r/blob/main/flow.yaml'
+
+  async function open(upstream = { text: '' }) {
+    const root = tempDir()
+    const dir = path.join(root, 'workflows')
+    const library = new WorkflowLibrary({
+      dir,
+      file: workflowsFile(root, () => {}),
+      knownTools: () => ({ mcp: new Set(), skills: new Set() }),
+      log: () => {},
+      fetch: (() => Promise.resolve(new Response(upstream.text))) as typeof fetch,
+    })
+    await library.load()
+    const textOf = (id: string) => readFileSync(path.join(dir, `${id}.yaml`), 'utf8')
+    const files = () =>
+      readdirSync(dir)
+        .filter((name) => !name.startsWith('.'))
+        .sort()
+    return { dir, library, textOf, files }
+  }
+
+  it.each([2, 3])('gives each of %i same-name creates its own id and file', async (count) => {
+    const { library, textOf, files } = await open()
+    const texts = Array.from({ length: count }, (_, n) => FLOW(`Caller ${n}.`))
+    const saved = await Promise.all(
+      texts.map((text) => library.saveUserWorkflow({ text, approve: true })),
+    )
+
+    const ids = ['flow', 'flow-2', 'flow-3'].slice(0, count)
+    expect(saved.map((result) => result.entry.id)).toEqual(ids)
+    expect(saved.map((result) => textOf(result.entry.id))).toEqual(texts)
+    expect(files()).toEqual(ids.map((id) => `${id}.yaml`).sort())
+    for (const { entry } of saved) {
+      expect((await library.read(entry.id)).entry).toMatchObject({
+        source: 'user',
+        approval: 'approved',
+        hash: entry.hash,
+      })
+    }
+  })
+
+  it('numbers creates and imports of every kind past the ids in use', async () => {
+    const { dir, library, textOf } = await open({ text: FLOW('From GitHub.') })
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(path.join(dir, 'flow.yaml'), FLOW('First.'))
+    writeFileSync(path.join(dir, 'flow-2.yaml'), FLOW('Second.'))
+
+    const agent = { sessionId: 's1', agentId: 'codex' } as const
+    const plugin = { kind: 'plugin', pluginId: 'p0123456789ab', name: 'flow', plugin: 'P' } as const
+    const added = await Promise.all([
+      library
+        .saveUserWorkflow({ text: FLOW('Editor.'), approve: false })
+        .then(({ entry }) => ({ id: entry.id, source: 'user', prompt: 'Editor.' })),
+      library
+        .add({ kind: 'file', name: 'a.yaml', text: FLOW('File.') })
+        .then(({ id }) => ({ id, source: 'file', prompt: 'File.' })),
+      library
+        .add({ kind: 'url', url: URL })
+        .then(({ id }) => ({ id, source: 'github', prompt: 'From GitHub.' })),
+      library.create(FLOW('Agent.'), agent).then((entry) => {
+        if (!('id' in entry)) throw new Error('refused')
+        return { id: entry.id, source: 'agent', prompt: 'Agent.' }
+      }),
+      library
+        .installPlugin(FLOW('Plugin.'), plugin)
+        .then((id) => ({ id, source: 'plugin', prompt: 'Plugin.' })),
+    ])
+
+    expect(added.map(({ id }) => id).sort()).toEqual([
+      'flow-3',
+      'flow-4',
+      'flow-5',
+      'flow-6',
+      'flow-7',
+    ])
+    for (const { id, source, prompt } of added) {
+      expect(textOf(id)).toBe(FLOW(prompt))
+      expect((await library.read(id)).entry.source).toBe(source)
+    }
+    expect(textOf('flow')).toBe(FLOW('First.'))
+    expect(textOf('flow-2')).toBe(FLOW('Second.'))
+  })
+
+  it('goes on after a change that fails', async () => {
+    const { library, textOf } = await open()
+    const [failed, renamed, saved] = await Promise.allSettled([
+      library.saveUserWorkflow({ workflowId: 'missing', text: FLOW('Lost.'), approve: false }),
+      library.add({ kind: 'file', name: 'a.yaml', text: FLOW('Before.') }).then(({ id }) =>
+        library.saveUserWorkflow({
+          workflowId: id,
+          text: FLOW('Renamed.', 'Other'),
+          approve: false,
+        }),
+      ),
+      library.saveUserWorkflow({ text: FLOW('Kept.'), approve: false }),
+    ])
+    expect(failed.status).toBe('rejected')
+    expect(renamed).toMatchObject({ value: { entry: { id: 'flow', name: 'Other' } } })
+    expect(saved).toMatchObject({ value: { entry: { id: 'flow-2' } } })
+    expect(textOf('flow')).toBe(FLOW('Renamed.', 'Other'))
+    expect(textOf('flow-2')).toBe(FLOW('Kept.'))
+  })
+
+  it('runs an approval over an edit in turn with creates and updates', async () => {
+    const upstream = { text: FLOW('First.') }
+    const { library, textOf } = await open(upstream)
+    const { id, hash } = await library.add({ kind: 'url', url: URL })
+    await library.approve(id, hash)
+    upstream.text = FLOW('Second.')
+    const waiting = (await library.update(id)).entry.pending!
+
+    const [, approved, created] = await Promise.all([
+      library.saveUserWorkflow({ workflowId: id, text: FLOW('Mine.'), approve: true }),
+      library.approve(id, waiting.hash),
+      library.saveUserWorkflow({ text: FLOW('New.'), approve: false }),
+      library.update(id),
+    ])
+    expect(textOf(id)).toBe(FLOW('Second.'))
+    expect(textOf(created.entry.id)).toBe(FLOW('New.'))
+    await library.undoApprove(id, approved.replacedCopy!)
+    expect(textOf(id)).toBe(FLOW('Mine.'))
+  })
+
+  // The library lists only plain files, so a link stands for a file it does not know of.
+  it.skipIf(process.platform === 'win32')('never replaces a file it did not expect', async () => {
+    const { dir, library, textOf } = await open()
+    mkdirSync(dir, { recursive: true })
+    const other = path.join(tempDir(), 'other.yaml')
+    writeFileSync(other, 'not ours')
+    symlinkSync(other, path.join(dir, 'flow.yaml'))
+
+    const { entry } = await library.saveUserWorkflow({ text: FLOW('Mine.'), approve: false })
+    expect(entry.id).toBe('flow-2')
+    expect(textOf('flow')).toBe('not ours')
+
+    rmSync(path.join(dir, 'flow-2.yaml'))
+    symlinkSync(other, path.join(dir, 'flow-2.yaml'))
+    await expect(
+      library.saveUserWorkflow({ workflowId: 'flow-2', text: FLOW('Again.'), approve: false }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(textOf('flow-2')).toBe('not ours')
   })
 })

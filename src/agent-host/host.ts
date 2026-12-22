@@ -314,6 +314,7 @@ import { isDiskFullError } from './disk-full'
 import { HostError, invalidParams, notFound } from './errors'
 import { setLocale, t, tSettings, tSettingsEnglish } from './i18n'
 import { FilesService } from './files'
+import { statOutsidePath } from './outside-path'
 import { FilesWatches } from './files-watch'
 import { HostFsService } from './host-fs'
 import { HtmlPreviews } from './html-preview'
@@ -2596,6 +2597,7 @@ export class AgentHost {
     this.workflowLibrary = new WorkflowLibrary({
       dir: path.join(options.userDataPath, 'workflows'),
       approvedDir: path.join(options.userDataPath, 'workflow-approved'),
+      replacedDir: path.join(options.userDataPath, 'workflow-replaced'),
       file: workflowsFile(options.userDataPath, log),
       knownTools: () => ({
         mcp: new Set(this.settings.marketplace.mcp.flatMap((server) => [server.name, server.id])),
@@ -4266,6 +4268,7 @@ export class AgentHost {
         readLimits: (agentId) => this.agents.refreshLimits(agentId),
         name: (agentId) => this.agents.name(agentId),
         isOfficialDisabled: (agentId) => this.agentProviders?.isOfficialDisabled(agentId) ?? false,
+        added: () => this.settings.addedAgents,
       },
       bots: {
         resolveAgent: (botId, routine) => this.bots.resolveRoutineAgent(botId, routine),
@@ -6760,6 +6763,12 @@ export class AgentHost {
       return answer.result
     })
   }
+
+  private readonly saveSkill = (skill: MarketSkill): Promise<SettingsSnapshot> =>
+    this.settingsCall({
+      kind: 'change',
+      patch: { marketplace: { skillsEdit: { put: [skill] } } },
+    })
 
   /**
    * Registers an isolated CLI config directory on disk as an independent Kettu Agent without
@@ -10801,27 +10810,12 @@ export class AgentHost {
         this.marketSkills.skills(refresh === true, cached === true),
       'market.skillRepository': ({ id, refresh }) =>
         this.marketSkills.repository(id, refresh === true),
-      'market.addSkill': ({ source }) => this.marketSkills.add(source),
+      'market.addSkill': ({ source }) => this.marketSkills.add(source, this.saveSkill),
       'market.skillFiles': (params) => this.marketSkills.skillFiles(params),
-      'market.reloadSkill': async ({ id }) => {
-        const updated = await this.marketSkills.reloadSkill(id)
-        await this.settingsCall({
-          kind: 'change',
-          patch: { marketplace: { skillsEdit: { put: [updated] } } },
-        })
-        return updated
-      },
+      'market.reloadSkill': ({ id }) => this.marketSkills.reloadSkill(id, this.saveSkill),
       'market.previewLocalSkill': ({ path: folder }) => this.marketSkills.previewLocalSkill(folder),
-      'market.importExternalSkill': async (params) => {
-        const result = await this.marketSkills.importExternalSkill(params)
-        if (result.status === 'imported') {
-          await this.settingsCall({
-            kind: 'change',
-            patch: { marketplace: { skillsEdit: { put: [result.skill] } } },
-          })
-        }
-        return result
-      },
+      'market.importExternalSkill': (params) =>
+        this.marketSkills.importExternalSkill(params, this.saveSkill),
       'market.checkSkillUpdates': ({ ids }) => this.marketSkills.checkSkillUpdates(ids),
       'market.skillUsage': async () => {
         const [usage, recentUpdates] = await Promise.all([
@@ -10838,14 +10832,7 @@ export class AgentHost {
         })
         return restored
       },
-      'market.rollBackSkill': async ({ id }) => {
-        const restored = await this.marketSkills.rollBackSkill(id)
-        await this.settingsCall({
-          kind: 'change',
-          patch: { marketplace: { skillsEdit: { put: [restored] } } },
-        })
-        return restored
-      },
+      'market.rollBackSkill': ({ id }) => this.marketSkills.rollBackSkill(id, this.saveSkill),
       'market.builtinSkills': () => this.marketSkills.builtinSkills(),
       'market.skillTerminal': () => this.skillTerminal.rows(),
       'market.setSkillTerminal': async ({ agentId, on }) => {
@@ -12186,6 +12173,8 @@ export class AgentHost {
       'workflows.cancelPlan': ({ planId }) => this.cancelWorkflowPlan(planId),
       'workflows.update': ({ workflowId }) => this.workflowLibrary.update(workflowId),
       'workflows.approve': ({ workflowId, hash }) => this.workflowLibrary.approve(workflowId, hash),
+      'workflows.undoApprove': ({ workflowId, copyId }) =>
+        this.workflowLibrary.undoApprove(workflowId, copyId),
       'workflows.remove': ({ workflowId }) => this.workflowLibrary.remove(workflowId),
       'workflows.suggestions': ({ sessionId }) => this.workflowSuggestions.forSession(sessionId),
       'workflows.suggestionFile': async ({ id }) => ({
@@ -12562,6 +12551,8 @@ export class AgentHost {
         }),
       'files.stat': ({ projectPath, path, sessionId }) =>
         this.filesReadCall(projectPath, sessionId, (root) => this.files.stat(root, path)),
+      'files.statOutside': ({ projectPath, path }) =>
+        this.filesCall(projectPath, () => statOutsidePath(path, this.options.platform)),
       'files.linkTarget': ({ projectPath, path }) => this.linkTarget(projectPath, path),
       'files.read': ({ projectPath, path, asText, sessionId }, { device }) =>
         this.filesReadCall(projectPath, sessionId, async (root) => {

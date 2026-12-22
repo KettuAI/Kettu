@@ -187,7 +187,8 @@
     }
   },
   "link": {
-    "open": "打开 {{target}}"
+    "open": "打开 {{target}}",
+    "outside": "在项目之外"
   },
   "hoverPreview": {
     "openInFiles": "在文件面板打开",

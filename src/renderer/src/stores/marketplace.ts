@@ -12,6 +12,7 @@ import {
   type AgentOwnPlugins,
   type BuiltinSkillInfo,
   type CatalogServer,
+  type CatalogSkill,
   type CommandsAndRolesResult,
   type ConnectStart,
   type MarketCatalog,
@@ -90,6 +91,7 @@ export interface CommunityListingState {
 
 /** The registry's search shortest and longest query, as the host takes it. */
 export const SEARCH_MIN = 3
+const REPOSITORIES_AT_ONCE = 4
 export const SEARCH_MAX = 100
 
 /** Runtime filter value for Discover > Plugins. */
@@ -278,12 +280,20 @@ function withRepository(skills: MarketSkills, read: MarketSkillRepository): Mark
   const repositories = (skills.repositories ?? []).map((r) =>
     r.id === read.repository.id ? read.repository : r,
   )
-  const of = (id: string) => skills.catalog.filter((skill) => skill.id.startsWith(`${id}:`))
+  const byRepository = new Map<string, CatalogSkill[]>()
+  for (const skill of skills.catalog) {
+    const id = skill.id.slice(0, skill.id.indexOf(':'))
+    const listed = byRepository.get(id)
+    if (listed) listed.push(skill)
+    else byRepository.set(id, [skill])
+  }
   const failed = repositories.filter((r) => r.error !== null)
   return {
     ...skills,
     repositories,
-    catalog: repositories.flatMap((r) => (r.id === read.repository.id ? read.skills : of(r.id))),
+    catalog: repositories.flatMap((r) =>
+      r.id === read.repository.id ? read.skills : (byRepository.get(r.id) ?? []),
+    ),
     error: failed.length === 0 ? null : failed.map((r) => `${r.id}: ${r.error ?? ''}`).join('; '),
   }
 }
@@ -577,7 +587,7 @@ export function createMarketplaceStore(
       }
       if (!s.skillsLoading) {
         if (!s.skills) void s.loadSkills(false, true)
-        else if (s.skills.error || old('skills')) void s.loadSkills()
+        else if (s.skills.error || old('skills')) void s.loadSkills(false, true)
       }
       if (s.plugins === null) void s.loadPlugins()
       s.ensureCommunity({})
@@ -999,20 +1009,31 @@ export function createMarketplaceStore(
       const id = ++skillsRead
       set({ skillsLoading: true, skillsError: null })
       try {
-        const skills = await request('market.skills', params(refresh, cached))
+        let skills = await request('market.skills', params(false, cached || refresh))
+        // A host that reads no repository on its own reads them all again.
+        if (refresh && !skills.repositories)
+          skills = await request('market.skills', params(true, false))
         if (id !== skillsRead) return
-        set({ skills, skillsLoading: !!skills.stale })
-        if (!skills.stale) {
+        const again = refresh && !!skills.repositories
+        set({ skills, skillsLoading: again || !!skills.stale })
+        if (!again && !skills.stale) {
           readAt.skills = Date.now()
           return
         }
         // Each repository is listed as soon as it is read, instead of once the slowest is.
-        const behind = skills.repositories?.filter((r) => !r.read || r.stale)
+        const behind = skills.repositories?.filter((r) => again || !r.read || r.stale)
         if (!behind) {
           void get().loadSkills()
           return
         }
-        await Promise.all(behind.map((r) => get().loadSkillRepository(r.id)))
+        // As many at once as the host reads, so none waits for its turn past the request's time.
+        const queue = [...behind]
+        const next = async (): Promise<void> => {
+          for (let r = queue.shift(); r && id === skillsRead; r = queue.shift()) {
+            await get().loadSkillRepository(r.id, again)
+          }
+        }
+        await Promise.all(Array.from({ length: REPOSITORIES_AT_ONCE }, next))
         if (id !== skillsRead) return
         set({ skillsLoading: false })
         readAt.skills = Date.now()

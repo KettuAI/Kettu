@@ -298,9 +298,7 @@ export function sessionMenuGroups(
       running ? ['stop'] : recovery,
       [...(pinItems.length > 1 ? (['pinMenu'] as const) : pinItems), 'unread', 'rename'],
       [
-        ...(topLevel && summary.origin === 'user' && !current
-          ? (['referenceInConversation'] as const)
-          : []),
+        ...(summary.origin === 'user' && !current ? (['referenceInConversation'] as const) : []),
         ...(shown ? [] : (['openInSplit'] as const)),
         ...((summary.prs?.length ?? (summary.pr ? 1 : 0)) > 0 ? (['pullRequest'] as const) : []),
         'showInFolder',
@@ -349,7 +347,7 @@ export function sessionMenuGroups(
             ...(subagents ? (['subagents'] as const) : []),
           ],
           [
-            ...(topLevel && summary.origin === 'user' && !current
+            ...(summary.origin === 'user' && !current
               ? (['referenceInConversation'] as const)
               : []),
             ...(shown ? [] : (['openInSplit'] as const)),
@@ -524,7 +522,7 @@ export function multiSessionMenuGroups(
           : ['pin']
         : []
   const canReference = every(
-    (s) => s.parentId === null && (s.origin === 'user' || s.origin === 'bot_work'),
+    (s) => s.origin === 'user' || (s.origin === 'bot_work' && s.parentId === null),
   )
   const groups: MultiSessionMenuItem[][] = [
     canReference ? ['referenceInConversation'] : [],

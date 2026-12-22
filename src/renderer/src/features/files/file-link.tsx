@@ -21,7 +21,9 @@ import type { IconGapProps } from '@shared/markdown-icon-link-gap'
 import {
   ContextMenu,
   ContextMenuContent,
+  ContextMenuGroup,
   ContextMenuItem,
+  ContextMenuLabel,
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
@@ -49,11 +51,12 @@ import {
 import { FileHoverPreview } from './file-hover-preview'
 import { fileLinkActions, fileLinkClickTarget } from './file-link-actions'
 import { FileTypeIcon } from './file-type-icon'
-import type { AgentFileRef, FileRef } from './file-refs'
+import type { AgentFileRef, FileRef, OutsideFile } from './file-refs'
 import { isHtmlFile, openHtmlInBrowser, previewHtml, useHtmlPreview } from './html-preview'
 import {
   copyFilePathText,
   hostFilePath,
+  locateOutsideFile,
   openFileInDefaultApp,
   showFileInManager,
   type LocalFileAccessScope,
@@ -423,5 +426,73 @@ export function AgentFileLink({
       data-icon-gap-start={iconGapStart}
       data-icon-gap-end={iconGapEnd}
     />
+  )
+}
+
+/**
+ * A file or folder outside the session's folders. It has no preview and never opens: a click, with
+ * or without a modifier, selects it in the file manager, or copies its path when it is on another
+ * computer.
+ */
+export function OutsideFileLink({
+  file,
+  label,
+  'data-icon-gap-start': iconGapStart,
+  'data-icon-gap-end': iconGapEnd,
+}: { file: OutsideFile; label?: ReactNode } & IconGapProps) {
+  const { t } = useTranslation('files')
+  const { path, folder, remote } = file
+  const range = normalizeLineRange(file.line, file.endLine)
+  const lineLabel = formatLineRange(range)
+  const showIn = t('preview.showIn', { name: fileManagerName() })
+  const copy = () => copyFilePathText(path)
+  const locate = () => locateOutsideFile(path)
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger
+        className="select-auto"
+        render={
+          <button
+            type="button"
+            data-file-ref=""
+            data-folder-ref={folder ? '' : undefined}
+            data-icon-gap-start={iconGapStart}
+            data-icon-gap-end={iconGapEnd}
+            title={`${formatFileTarget(path, range)}\n${t('link.outside')}`}
+            aria-label={`${remote ? t('tree.copyPath') : showIn}: ${path} (${t('link.outside')})`}
+            onClick={remote ? copy : locate}
+          />
+        }
+      >
+        <span data-kettu-slot="link" className="thread-link">
+          <FileTypeIcon
+            path={path}
+            folder={folder}
+            className="relative -top-[1.5px] mr-1.5 inline-block size-4 align-middle"
+          />
+          {label ?? (
+            <>
+              {nameOf(path)}
+              {lineLabel && <span className="text-tertiary">:{lineLabel}</span>}
+            </>
+          )}
+        </span>
+      </ContextMenuTrigger>
+      <ContextMenuContent className="min-w-56">
+        <ContextMenuGroup>
+          <ContextMenuLabel>{t('link.outside')}</ContextMenuLabel>
+          {!remote && (
+            <ContextMenuItem onClick={locate}>
+              <HugeiconsIcon icon={FolderOpenIcon} strokeWidth={1.9} aria-hidden />
+              {showIn}
+            </ContextMenuItem>
+          )}
+          <ContextMenuItem onClick={copy}>
+            <HugeiconsIcon icon={Link01Icon} strokeWidth={1.9} aria-hidden />
+            {t('tree.copyPath')}
+          </ContextMenuItem>
+        </ContextMenuGroup>
+      </ContextMenuContent>
+    </ContextMenu>
   )
 }

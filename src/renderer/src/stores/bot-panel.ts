@@ -335,6 +335,15 @@ export function setBotPanelView(botId: string, view: BotPanelView): void {
   save()
 }
 
+// The memory document covers the Bot's settings, so it closes when Back, Forward or a link shows them.
+useViewStore.subscribe((state, previous) => {
+  const { botManage } = state
+  if (!botManage || botManage === previous.botManage) return
+  useBotPanelStore.setState((s) =>
+    s.memoryDoc?.botId === botManage.botId ? { memoryDoc: null } : s,
+  )
+})
+
 function guardDismissingMemoryDoc(botId: string | null | undefined, proceed: () => void): void {
   const current = useBotPanelStore.getState().memoryDoc
   const dismisses = current !== null && (!botId || current.botId === botId)

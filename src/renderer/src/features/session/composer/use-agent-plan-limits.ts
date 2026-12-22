@@ -8,8 +8,9 @@ import {
   type ComposerQuotaCandidate,
   type NativeDedupCardInput,
 } from '@shared/external-quotas'
+import { planAccountKeys } from '@shared/plan-accounts'
 import { harnessOf, type AgentId, type ConfigOption } from '@shared/thread'
-import { accountKey, readAtOf, type PlanReading } from '@renderer/lib/plan-readings'
+import { readAtOf, type PlanReading } from '@renderer/lib/plan-readings'
 import {
   isAgentOfficialDisabled,
   useAgentProvidersStore,
@@ -39,7 +40,14 @@ function selectAgentNewestLimits(
   if (!agentId) return undefined
   const target = agentsOn(state, hostId).byId[agentId]
   if (!target || isAgentOfficialDisabled(providersByHost, hostId, target)) return undefined
-  const key = accountKey(target)
+  const keys = planAccountKeys(
+    [state.byId, ...Object.values(state.hosts).map((host) => host.byId)].flatMap((byId) =>
+      Object.values(byId).filter(
+        (agent): agent is AgentStatus => agent?.harnessId === target.harnessId,
+      ),
+    ),
+  )
+  const key = keys.of(target)
   if (key === null) return target.limits
 
   let bestLimits: PlanLimit[] | undefined
@@ -54,7 +62,7 @@ function selectAgentNewestLimits(
       ) {
         continue
       }
-      if (accountKey(candidate) !== key) continue
+      if (keys.of(candidate) !== key) continue
       const readAt = readAtOf(candidate.limits)
       if (readAt === null) continue
       // Strictly greater keeps the exact first-seen tie-breaking order of newestReadings.

@@ -323,6 +323,11 @@ export interface SessionView {
 export interface TurnWaitState {
   /** Epoch ms of the last substantive turn activity (prompt dispatch, last chunk, or tool end). */
   since: number
+  /**
+   * The response under way already wrote a thought or reply before it went quiet, and `since` is
+   * its last text. Absent while nothing of the response has arrived, and during retries.
+   */
+  responded?: true
   /** 1-based retry attempt count when upstream retry/timeout events are known. */
   attempt?: number
   /** Upper bound on retries when reported by the upstream protocol. */
@@ -3238,6 +3243,8 @@ export interface SessionSnapshot {
   session: SessionView
   entries: ThreadEntry[]
   seq: number
+  /** A live session's host clock when it was taken, so a client can correct for its own. */
+  hostNow?: number
   /** The cursor for the page before `entries`, or null when they start the thread. */
   older: number | null
   /** The latest plan when it lies before `entries`, for the plan in the top bar. */

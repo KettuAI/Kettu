@@ -210,6 +210,60 @@ describe('resolveMentionMenuLayout', () => {
   })
 })
 
+describe('Reference artifacts in the @ menu', () => {
+  const layout = {
+    inBotChat: false,
+    fileBrowseMode: false,
+    botCount: 1,
+    agentCount: 0,
+    sessionCount: 2,
+    showEmptySessionsNote: false,
+    hasBrowseFilesEntry: false,
+    fileCount: 0,
+    browserTabCount: 0,
+    pluginVisible: false,
+  }
+
+  it('opens the resource zone for the entry or a match and stands alone while browsing', () => {
+    expect(resolveMentionMenuLayout(layout).showBottomZone).toBe(false)
+    for (const shown of [{ hasBrowseArtifactsEntry: true }, { artifactCount: 1 }]) {
+      expect(resolveMentionMenuLayout({ ...layout, ...shown })).toMatchObject({
+        showBottomZone: true,
+        showDivider: true,
+        showReferenceFilesHeading: false,
+      })
+    }
+    expect(resolveMentionMenuLayout({ ...layout, artifactBrowseMode: true })).toMatchObject({
+      showTopZone: false,
+      showDivider: false,
+      showSessionsGroup: false,
+    })
+  })
+
+  it('enters with ArrowRight and leaves with ArrowLeft once nothing is typed', () => {
+    const press = (key: string, query: string, browsing: boolean) =>
+      resolveMentionArrowNavigation({
+        key,
+        mentionOpen: true,
+        composing: false,
+        modified: false,
+        text: `@${query}`,
+        caret: query.length + 1,
+        query,
+        fileBrowseMode: false,
+        artifactBrowseMode: browsing,
+        hasBrowseFolder: false,
+        activeIsBrowseFiles: false,
+        activeIsBrowseArtifacts: !browsing,
+        activeIsFolder: false,
+      })
+    expect(press('ArrowRight', '', false)).toBe('enter_browse_artifacts')
+    expect(press('ArrowRight', '', true)).toBe('none')
+    expect(press('ArrowLeft', '', true)).toBe('navigate_up')
+    expect(press('ArrowLeft', 'plan', true)).toBe('none')
+  })
+})
+
 describe('removeMentionTrigger', () => {
   it('removes a leading @query cleanly without leaving a dangling space', () => {
     expect(removeMentionTrigger('@codex', { start: 0, query: 'codex' })).toEqual({

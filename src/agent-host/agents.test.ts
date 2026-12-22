@@ -58,6 +58,8 @@ import { Diagnostics } from './diagnostics'
 import { CliVersions, type CliVersion } from './installed-cli'
 import { EnvironmentService } from './shell-env'
 import type { AgentsFile, JsonFile } from './storage'
+import type { VendorUsage } from './vendor-usage/common'
+import { cursorTurnOutcome, parseCursorUsage } from './vendor-usage/cursor'
 import type { WindowsNvmProxyFs } from './windows-nvm-proxy'
 import { tempFolder } from './testing/temp'
 
@@ -6028,6 +6030,96 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     const recovered = agents.status('codex').limits.find((l) => l.window === 'seven_day')
     expect(recovered).toMatchObject({ usedPercent: 3, state: 'ok' })
     expect(recovered?.extraUsage).toBeUndefined()
+  })
+
+  it('covers used-up Cursor windows by on-demand spending until Cursor refuses a turn (#9071)', async () => {
+    const { agents } = await createManager({
+      catalog: [CURSOR],
+      settings: () => makeSettings(),
+      detect: async () => ({
+        state: 'not-installed',
+        detail: 'missing',
+        reason: { kind: 'not-installed' },
+      }),
+    })
+    const start = Date.now()
+    const inner = agents as unknown as {
+      slots: Map<string, unknown>
+      applyVendorUsage(slot: unknown, usage: VendorUsage, now: number): void
+    }
+    const read = (at: number, spendLimitUsage?: object, apiPercentUsed = 100) =>
+      inner.applyVendorUsage(
+        inner.slots.get('cursor'),
+        parseCursorUsage(
+          {
+            billingCycleEnd: String(start + 5 * 86_400_000),
+            planUsage: { autoPercentUsed: 100, apiPercentUsed, totalPercentUsed: 60 },
+            ...(spendLimitUsage ? { spendLimitUsage } : {}),
+            autoBucketModels: ['default', 'composer-2'],
+          },
+          { planInfo: { planName: 'Team' } },
+          at,
+        )!,
+        at,
+      )
+    const covered = () =>
+      agents
+        .status('cursor')
+        .limits.filter((limit) => limit.extraUsage)
+        .map((limit) => limit.window)
+    const turn = (value: string, turnStartedAt: number) =>
+      agents.noteCursorTurnSucceeded('cursor', {
+        model: { id: 'model', name: 'Model', category: 'model', type: 'select', value },
+        turnStartedAt,
+        now: turnStartedAt + 500,
+      })
+
+    // Zero and missing budgets say nothing, nor does a turn that began before the limit was hit.
+    read(start)
+    read(start + 1, { individualLimit: 0, pooledLimit: '0', pooledRemaining: '0' })
+    read(start + 2, { individualLimit: 5000, individualUsed: 5000 })
+    turn('gpt-5.4', start - 1000)
+    expect(covered()).toEqual([])
+
+    // An answered turn covers only the pool its model counts in.
+    turn('composer-2-fast', start + 1000)
+    expect(covered()).toEqual([])
+    turn('gpt-5.4', start + 1000)
+    expect(covered()).toEqual(['other_models'])
+    read(start + 2000)
+    expect(covered()).toEqual(['other_models'])
+
+    // Money left covers both; a spent team pool stops a member whose own limit is not reached.
+    agents.noteCursorLimitRejected('cursor', start + 3000)
+    expect(covered()).toEqual([])
+    read(start + 4000, {
+      individualLimit: 5000,
+      individualRemaining: 900,
+      pooledLimit: '9000',
+      pooledRemaining: '0',
+    })
+    expect(covered()).toEqual([])
+    turn('gpt-5.4', start + 5000)
+    read(start + 6000, { individualLimit: 5000, individualRemaining: 900 })
+    expect(covered()).toEqual(['auto', 'other_models'])
+
+    // After a refusal the same money left proves nothing; more of it does.
+    agents.noteCursorLimitRejected('cursor', start + 7000)
+    read(start + 8000, { individualLimit: 5000, individualRemaining: 900 })
+    expect(covered()).toEqual([])
+    read(start + 9000, { individualLimit: 9000, individualRemaining: 4900 })
+    expect(covered()).toEqual(['auto', 'other_models'])
+    read(start + 10_000, undefined, 3)
+    expect(covered()).toEqual(['auto'])
+
+    // Cursor ends a refused prompt normally, with the refusal as the end of the reply.
+    expect(cursorTurnOutcome('Done.')).toBe('answered')
+    expect(cursorTurnOutcome('Looking.\n\nUpgrade your plan to continue')).toBe('limited')
+    expect(cursorTurnOutcome('\n\nAdd a payment method to continue')).toBe('limited')
+    expect(cursorTurnOutcome("\n\nError: You've hit your usage limit")).toBe('limited')
+    expect(cursorTurnOutcome('\n\nError: read ECONNRESET')).toBe('unclear')
+    expect(cursorTurnOutcome('\n\nPlease sign in to continue')).toBe('unclear')
+    expect(cursorTurnOutcome(null)).toBe('unclear')
   })
 
   it('detects Homebrew claude-code@latest cask for version check, update, and uninstall (#6829)', async () => {

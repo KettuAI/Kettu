@@ -842,7 +842,9 @@ export function SidePanelArea({
         >
           {/* 右侧面板展开且主列可见时，向主列内的悬停预览提供边界约束，避免越过中缝覆盖浏览器原生视图。 */}
           <OverlayBoundaryContext value={held && !maximized && !folded ? mainCol : null}>
-            <RowEndContext value={!held}>
+            {/* A closing glide lays the content out at full width from its first frame, so it holds
+                the title row's end while the panel still slides away. */}
+            <RowEndContext value={!held || glide === 'close'}>
               <div className="kp-main-col__body">{children}</div>
             </RowEndContext>
           </OverlayBoundaryContext>

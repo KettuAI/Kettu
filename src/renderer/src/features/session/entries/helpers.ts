@@ -1,6 +1,6 @@
 import { ALREADY_ANSWERED } from '@shared/agent-host'
 import { singleLineCommandPreview } from '@shared/command-preview'
-import { parseHookFailureEntry } from '@shared/hook-failure'
+import { hookFailureSummary, parseHookFailureEntry } from '@shared/hook-failure'
 import { isMcpToolDisplay, mcpToolSummaryOf, parseJsonToolInput } from '@shared/mcp-call'
 import {
   entryMessageId,
@@ -102,9 +102,15 @@ export function toolLabel(
   if (mcp) return mcp
   const hookFailure = parseHookFailureEntry(entry)
   if (hookFailure) {
+    const { hookEvent: event, hookMatcher: matcher } = hookFailure
+    const name = !event
+      ? null
+      : matcher
+        ? i18n.t('session:tool.hookNameMatcher', { event, matcher })
+        : i18n.t('session:tool.hookName', { event })
     return {
       verb: i18n.t('session:tool.hookFailed'),
-      target: hookFailure.summary || null,
+      target: hookFailureSummary(hookFailure, name) || null,
       kind: 'tool',
     }
   }

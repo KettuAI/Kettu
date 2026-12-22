@@ -19,6 +19,7 @@ import {
   type NativeDedupCardInput,
 } from '@shared/external-quotas'
 import { limitsForModel, modelOptionForValue } from '@shared/plan-limits'
+import { planAccountKeys } from '@shared/plan-accounts'
 import type { ModelProvider } from '@shared/providers'
 import type { AgentId, ConfigOption, SessionProviderView } from '@shared/thread'
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
@@ -37,7 +38,6 @@ import { shownPercent } from '@renderer/lib/plan-limit'
 import {
   accountAgents,
   accountCardKey,
-  accountKey,
   focusUnidentifiedAccounts,
   ownKey,
   type AccountAgent,
@@ -258,6 +258,7 @@ function useShownPlanTarget(): ShownPlanTarget {
     ],
   )
 
+  const shownHosts = useShownHostAgents()
   const targetHostId = target.agent?.hostId ?? null
   const targetAgentId = target.agent?.agentId ?? null
   const hasTargetAgent = target.agent !== null
@@ -352,9 +353,10 @@ function useShownPlanTarget(): ShownPlanTarget {
     if (!targetStatus || isAgentOfficialDisabled(providersByHost, targetHostId, targetStatus)) {
       return null
     }
-    const account = accountKey(targetStatus)
+    const keys = planAccountKeys(shownHosts.flatMap(({ agents }) => agents))
+    const account = keys.of(targetStatus)
     return account === null ? ownKey(targetHostId, targetAgentId) : accountCardKey(account)
-  }, [targetAgentId, isCustomProvider, targetStatus, providersByHost, targetHostId])
+  }, [targetAgentId, isCustomProvider, targetStatus, providersByHost, targetHostId, shownHosts])
 
   const model = useMemo<ConfigOption | undefined>(() => {
     if (!targetAgentId) return undefined

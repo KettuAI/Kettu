@@ -1112,6 +1112,35 @@
   color: var(--thread-muted);
 }
 
+/* Values few people set, folded under those a server needs */
+.mx-moreopts__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--text-secondary);
+  font: 400 12.5px/18px var(--font);
+  cursor: pointer;
+}
+.mx-moreopts__toggle:hover {
+  color: var(--fill-ink);
+}
+.mx-moreopts__toggle svg {
+  transform: rotate(-90deg);
+  transition: transform var(--duration-xs) ease;
+}
+.mx-moreopts__toggle[data-panel-open] svg {
+  transform: none;
+}
+.mx-moreopts__body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-top: 14px;
+}
+
 /* Soft borderless list inside install sheets */
 .mx-sheet-list {
   border-radius: 12px;

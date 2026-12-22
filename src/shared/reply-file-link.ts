@@ -215,20 +215,19 @@ function resolveWithinRoot(rawPath: string): string | null {
   return resolved.length > 0 ? resolved.join('/') : null
 }
 
+interface ReplyTarget {
+  value: string
+  line: number | null
+  endLine: number | null
+}
+
 /**
- * Parses a reply file reference (`月报.xlsx`, `./月报.xlsx`, `src/x.ts:12`, `src/x.ts#L12-L20`,
- * an absolute path, a `file:` URI, or an in-project `~/` path) relative to `projectPath`.
- * Rejects URLs, NUL bytes, and any path outside or escaping `projectPath`.
+ * Decodes the path a reply wrote, plain or as a `file:` URI, and splits off its line suffix. Null
+ * for other URLs, `file:` URIs that name a host, and NUL bytes.
  */
-export function parseReplyFileRef(
-  text: string,
-  projectPath: string,
-  link = false,
-  platform?: Platform,
-): ParsedReplyFileRef | null {
+function readReplyTarget(text: string, link: boolean): ReplyTarget | null {
   let value = text.trim()
   if (!value || value.includes('\0') || value.startsWith('#') || value.startsWith('//')) return null
-  if (!link && /\s/.test(value)) return null
 
   let hash = ''
   if (FILE_URI.test(value)) {
@@ -289,6 +288,26 @@ export function parseReplyFileRef(
     }
   }
 
+  return { value, line, endLine }
+}
+
+/**
+ * Parses a reply file reference (`月报.xlsx`, `./月报.xlsx`, `src/x.ts:12`, `src/x.ts#L12-L20`,
+ * an absolute path, a `file:` URI, or an in-project `~/` path) relative to `projectPath`.
+ * Rejects URLs, NUL bytes, and any path outside or escaping `projectPath`.
+ */
+export function parseReplyFileRef(
+  text: string,
+  projectPath: string,
+  link = false,
+  platform?: Platform,
+): ParsedReplyFileRef | null {
+  if (!link && /\s/.test(text.trim())) return null
+  const target = readReplyTarget(text, link)
+  if (target === null) return null
+  const { line, endLine } = target
+  let value = target.value
+
   if (/^~[\\/]/.test(value)) {
     const root = stripHostPrefix(projectPath).replace(/\\/g, '/').replace(/\/+$/, '')
     const home = inferHomeFromRoot(root)
@@ -318,6 +337,113 @@ export function parseReplyFileRef(
     explicitRelative,
     trailingSlash,
   }
+}
+
+const MAX_LOCAL_PATH_CHARS = 4_096
+const WINDOWS_RESERVED_CHARS = /[<>:"|?*]/
+const WINDOWS_DEVICE_NAME =
+  /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[\d\u00b9\u00b2\u00b3]) *(?:\.|$)/i
+// Devices and kernel files, and the folders whose entries mount another computer when looked up.
+const POSIX_SPECIAL_ROOTS = new Set([
+  'dev',
+  'proc',
+  'sys',
+  'net',
+  'network',
+  'afs',
+  'cvmfs',
+  '.vol',
+  '.nofollow',
+  '.resolve',
+])
+const MAC_DATA_VOLUME = ['system', 'volumes', 'data']
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code < 0x20 || code === 0x7f) return true
+  }
+  return false
+}
+
+/**
+ * Whether `value` is an absolute path below a drive or `/` that is safe to look up on disk: never a
+ * UNC share, a `\\?\` or `\\.\` path, a device, or an automounted network folder, whose lookup
+ * alone could reach another computer. Paths with `..` are refused rather than resolved.
+ */
+export function isPlainLocalPath(value: string, platform: Platform): boolean {
+  if (!value || value.length > MAX_LOCAL_PATH_CHARS || hasControlChar(value)) return false
+  if (platform === 'win32') {
+    if (!DRIVE.test(value)) return false
+    const segments = value
+      .slice(3)
+      .split(/[\\/]+/)
+      .filter(Boolean)
+    return (
+      segments.length > 0 &&
+      segments.every(
+        (segment) =>
+          !/[. ]$/.test(segment) &&
+          !WINDOWS_RESERVED_CHARS.test(segment) &&
+          !WINDOWS_DEVICE_NAME.test(segment),
+      )
+    )
+  }
+  if (!value.startsWith('/') || value.startsWith('//') || value.includes('\\')) return false
+  const segments = value
+    .toLowerCase()
+    .split('/')
+    .filter((segment) => segment !== '' && segment !== '.')
+  if (segments.length === 0 || segments.includes('..')) return false
+  const mac = platform === 'darwin'
+  const onDataVolume = mac && MAC_DATA_VOLUME.every((name, i) => segments[i] === name)
+  const top = segments[onDataVolume ? MAC_DATA_VOLUME.length : 0]
+  // macOS automounts `/home` from the network's directory service.
+  return top === undefined || !(POSIX_SPECIAL_ROOTS.has(top) || (mac && top === 'home'))
+}
+
+/** Whether `absPath` is `root` itself or lies in it. */
+export function isPathInRoot(absPath: string, root: string, platform?: Platform): boolean {
+  return insideProjectRoot(`${absPath}/`, root, platform) !== null
+}
+
+/** A file or folder outside the session's folders, as a reply names it. */
+export interface OutsideFileRef {
+  /** Absolute, or `~/...` for the host to expand to its own user's home. */
+  path: string
+  line: number | null
+  endLine: number | null
+}
+
+/**
+ * Parses a reply reference to a path outside every one of `roots`: an absolute path, a `~/` path,
+ * or a `file:` URI without a host. It says nothing of whether the path exists, and refuses what
+ * must not even be looked up. Unlike a project file's, inline code may hold spaces.
+ */
+export function parseOutsideFileRef(
+  text: string,
+  roots: readonly string[],
+  link: boolean,
+  platform?: Platform,
+): OutsideFileRef | null {
+  const target = readReplyTarget(text, link)
+  if (target === null) return null
+  const { value, line, endLine } = target
+  const windowsRoot = roots.some((root) => DRIVE.test(stripHostPrefix(root)))
+  const rules = platform ?? (windowsRoot ? 'win32' : 'linux')
+  const tilde = /^~[\\/]/.test(value)
+  // The host expands `~`, so its path is checked here as if it began at a root.
+  const absolute = tilde ? `${rules === 'win32' ? 'C:' : '/~'}${value.slice(1)}` : value
+  if (!isPlainLocalPath(absolute, rules)) return null
+  // A lone `/name` or `~/`: more likely a slash command, and no file.
+  if (rules !== 'win32' && (!link || tilde) && !/^\/+[^/]+\/+[^/]/.test(absolute)) return null
+  // A session's own folder, or a path in it, is the project's to resolve or refuse.
+  for (const root of roots) {
+    const home = tilde ? inferHomeFromRoot(stripHostPrefix(root).replace(/\\/g, '/')) : null
+    const named = tilde ? home && `${home}/${value.slice(2)}` : value
+    if (named && isPathInRoot(named, root, platform)) return null
+  }
+  return { path: value, line, endLine }
 }
 
 /** Builds an NFC -> exact disk path lookup map only for entries whose disk form is non-NFC. */

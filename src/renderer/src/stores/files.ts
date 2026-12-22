@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { EditorState, Text } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
+import { isActivelyRunning } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
 import { DRAFT_BROWSER_PREFIX } from '@shared/browser'
 import {
@@ -38,6 +39,10 @@ import {
   FOCUS_MEDIA_INVALIDATE_COOLDOWN_MS,
   invalidateAllMedia,
   invalidateMediaForProject,
+  markProjectMediaStale,
+  markSessionMediaStale,
+  notifyProjectMediaListeners,
+  recheckStaleMedia,
 } from '@renderer/features/session/media/grants'
 import {
   activeBotPageId,
@@ -50,6 +55,7 @@ import { useGitStore } from './git'
 import { hostPlatformById, useHostPlatformsStore } from './host-platforms'
 import { explainFolderLink } from './folder-link'
 import { isPathWithinRepo, sameRepoPath } from './project-repos'
+import { forgetOutsideFiles } from './outside-files'
 import { useProjectsStore } from './projects'
 import { useSessionsStore } from './sessions'
 import { useWebHostStore } from './web-host'
@@ -1200,6 +1206,7 @@ export function watchFiles(projectPath: string): () => void {
  */
 export function rewatchFiles(hostId: string | null = null): void {
   unsupportedStatHosts.delete(hostId)
+  forgetOutsideFiles(hostId)
   invalidateAllMedia()
   invalidateFilePreviewCache()
   const refreshed = new Set<string>()
@@ -2823,9 +2830,43 @@ function refreshSoon(projectPath: string, delay: number): void {
   )
 }
 
+/**
+ * Something in the project changed on disk, but not which file. While a session works there its
+ * own tools say more, so the media they show waits for the end of the turn.
+ */
+function projectMediaChanged(projectPath: string): void {
+  const working = Object.values(useSessionsStore.getState().byId).some(
+    (summary) =>
+      isActivelyRunning(summary) &&
+      (summary.projectPath === projectPath || sessionFolder(summary) === projectPath),
+  )
+  if (working) markProjectMediaStale(projectPath)
+  else invalidateMediaForProject(projectPath)
+}
+
+/**
+ * A session's turn ended: its folders' lists are read again, and the media its tools may have
+ * changed is checked once. `followed` when its thread is loaded here, which has noted those tools;
+ * otherwise the turn may have written anything.
+ */
+export function sessionTurnEnded(
+  sessionId: string,
+  folders: Iterable<string>,
+  followed: boolean,
+): void {
+  const paths = [...folders]
+  if (!followed) markSessionMediaStale(sessionId, paths)
+  for (const projectPath of paths) {
+    notifyProjectMediaListeners(projectPath)
+    invalidateFilePreviewCache({ projectPath })
+    refreshSoon(projectPath, CHANGED_DELAY_MS)
+  }
+  recheckStaleMedia()
+}
+
 /** The host saw the project's folder change on disk, in a repository or not. */
 export function filesChanged(projectPath: string): void {
-  invalidateMediaForProject(projectPath)
+  projectMediaChanged(projectPath)
   invalidateFilePreviewCache({ projectPath })
   refreshSoon(projectPath, CHANGED_DELAY_MS)
 }
@@ -2846,7 +2887,7 @@ function notifyGitPathChanged(repoPath: string): void {
     if (isPathWithinRepo(repoPath, loading)) targets.add(loading)
   }
   for (const target of targets) {
-    invalidateMediaForProject(target)
+    projectMediaChanged(target)
     invalidateFilePreviewCache({ projectPath: target })
     refreshSoon(target, REFRESH_DELAY_MS)
   }

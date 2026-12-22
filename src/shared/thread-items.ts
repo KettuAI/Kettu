@@ -7,6 +7,8 @@
 // d dismissed notice (hidden),
 // e normal turn end, E abnormal turn end (cancelled, token limit, refusal),
 // m direct project/Bot memory write (folds as work),
+// k SSH command that succeeded (folds with the ones next to it), K SSH command that runs, failed or
+// was stopped (a row of its own, never folded),
 // i agent/extension info notice (folds alongside turn work, stays top-level when standalone),
 // o anything else (warnings, errors, Kettu notices, questions, cards -- never folded).
 
@@ -46,6 +48,9 @@ export function gapSplitIndex(
   return visibleBefore
 }
 
+/** An SSH command's call, which shows how the command went. */
+const isSshCommand = (char: string | undefined): boolean => char === 'k' || char === 'K'
+
 /** Work, as opposed to what an agent says: what a reply's answer comes after. */
 const isWork = (char: string | undefined): boolean =>
   char === 'h' ||
@@ -54,7 +59,8 @@ const isWork = (char: string | undefined): boolean =>
   char === 'w' ||
   char === 'r' ||
   char === 'p' ||
-  char === 'm'
+  char === 'm' ||
+  isSshCommand(char)
 
 /**
  * Tool calls, thoughts and direct project or Bot memory writes fold into a run. A request for
@@ -69,7 +75,23 @@ const joinsRun = (char: string | undefined): boolean => foldsIntoRun(char) || ch
 
 /** A tool call's character in the signature. */
 const isTool = (char: string | undefined): boolean =>
-  char === 'g' || char === 't' || char === 'w' || char === 'r'
+  char === 'g' || char === 't' || char === 'w' || char === 'r' || isSshCommand(char)
+
+/**
+ * The index a run of SSH commands starting at `start` ends at: the ones that succeeded one after
+ * another, with the thoughts between them. Any other work or words end it.
+ */
+function sshRunEnd(signature: string, start: number): number {
+  let end = start
+  if (signature[start] !== 'k') return end
+  for (let i = start + 1; signature[i] === 'k' || signature[i] === 'h'; i++) {
+    if (signature[i] === 'k') end = i
+  }
+  return end
+}
+
+/** Whether a run is of SSH commands, which its line counts by their servers. */
+export const isSshRun = (signature: string): boolean => isSshCommand(signature[0])
 
 /** A turn-end marker's character in the signature: normal (`e`) or abnormal (`E`). */
 const isTurnEnd = (char: string | undefined): boolean => char === 'e' || char === 'E'
@@ -207,7 +229,8 @@ function collapseCompletedTurns(
     for (const rangedItem of turnItems) {
       const { item, start } = rangedItem
       const collapsible =
-        item.type === 'run' ||
+        // An SSH command that did not succeed stays in sight.
+        (item.type === 'run' && item.signature !== 'K') ||
         (item.type === 'entry' &&
           (item.char === 'r' ||
             item.char === 'p' ||
@@ -287,6 +310,19 @@ function buildSegmentItems(
     const footer = replacing.get(i)
     if (footer) {
       push(footer, i, i + 1)
+      continue
+    }
+    if (isSshCommand(signature[i])) {
+      const end = sshRunEnd(signature, i)
+      const ids = order.slice(i, end + 1)
+      push(
+        { key: `run:${ids[0]}`, type: 'run', ids, signature: signature.slice(i, end + 1) },
+        i,
+        end + 1,
+      )
+      i = end
+      const closing = after.get(i)
+      if (closing) push(closing, i, i + 1)
       continue
     }
     if (joinsRun(signature[i])) {

@@ -1,6 +1,7 @@
 // @ts-check
 // Dialogs, menus, popovers and tooltips open in a portal outside the app shell, where the color
-// names .ui-as gives its own values (--ink, --line, --faint) do not exist. This follows the
+// names .ui-as gives its own values (--text, --chip, --faint) do not exist: only the ones
+// tokens.css gives every page, such as --ink and --line, do. This follows the
 // components drawn in each one and reports a style that uses such a name there without a fallback.
 // A dialog that carries .ui-as itself, as SettingsDialogContent does, has the names.
 import { existsSync, readFileSync } from 'node:fs'
@@ -26,18 +27,6 @@ const PORTALS = new Set([
   'SelectContent',
   'TooltipContent',
 ])
-/** Surfaces that still use such names, all in #9317. Take a line out with its fix; add none. */
-const KNOWN = new Set([
-  `${SOURCE}/features/artifacts/pages-card.tsx`,
-  `${SOURCE}/features/bots/grant-rows.tsx`,
-  `${SOURCE}/features/session/composer/usage.tsx`,
-  `${SOURCE}/features/settings/ssh-servers/ssh-add-dialog.tsx`,
-  `${SOURCE}/features/settings/ssh-servers/ssh-edit-dialog.tsx`,
-  `${SOURCE}/features/settings/ssh-servers/ssh-password-dialog.tsx`,
-  `${SOURCE}/features/updates/release-notes-dialog.tsx`,
-])
-/** Names with another meaning outside the shell: there --muted is a pale fill, not a text color. */
-const FILL_AS_TEXT_RE = /(?:^|[;\s])color:\s*var\(\s*(--muted)\s*\)/g
 const RULE_RE = /([^{};]+)\{([^{}]*)\}/g
 const CLASS_RE = /\.(-?[_a-zA-Z][\w-]*)/g
 const VAR_RE = /var\(\s*(--[\w-]+)\s*\)/g
@@ -228,7 +217,7 @@ export function checkPortals(root) {
   const problems = new Map()
 
   for (const path of paths.filter((file) => file.endsWith('.tsx'))) {
-    if (KNOWN.has(path) || path.startsWith(`${SOURCE}/components/ui/`)) continue
+    if (path.startsWith(`${SOURCE}/components/ui/`)) continue
     const { source } = reader.read(path)
     /** @param {ts.Node} node */
     const visit = (node) => {
@@ -243,23 +232,18 @@ export function checkPortals(root) {
           applied.flatMap(({ body }) => [...body.matchAll(DEFINITION_RE)].map((match) => match[1])),
         )
         for (const rule of applied) {
-          const uses = [
-            ...[...rule.body.matchAll(VAR_RE)].filter((match) => shellOnly.has(match[1])),
-            ...rule.body.matchAll(FILL_AS_TEXT_RE),
-          ]
-          for (const match of uses) {
+          for (const match of rule.body.matchAll(VAR_RE)) {
             const name = match[1]
-            if (own.has(name)) continue
+            if (!shellOnly.has(name) || own.has(name)) continue
             const offset = rule.bodyOffset + match.index + match[0].indexOf(name)
             const at = locate(texts.get(rule.path) ?? '', offset)
             const where = `${rule.path}:${at.line}:${at.column}`
             const line = locate(source.text, node.getStart()).line
             const key = `${where} ${path}`
             if (!problems.has(key)) {
-              const why = shellOnly.has(name) ? 'has no value' : 'is a fill, not a text color,'
               problems.set(
                 key,
-                `${where} var(${name}) ${why} outside .${SHELL}, where ${path}:${line} draws it`,
+                `${where} var(${name}) has no value outside .${SHELL}, where ${path}:${line} draws it`,
               )
             }
           }

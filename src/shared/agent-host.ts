@@ -269,6 +269,7 @@ import type {
   HostFsStatResult,
   ProjectFolderLink,
   ProjectLinkTarget,
+  OutsidePathStat,
   ProjectPathStat,
 } from './files'
 import type { ArtifactContentFile, BackgroundWork } from './host-control'
@@ -494,6 +495,7 @@ import type { TurnPhase } from './turn-phase'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from './turn-undo'
 import type {
   ApprovedWorkflow,
+  ApprovedWorkflowEntry,
   PendingWorkflowRead,
   SessionTaskRef,
   WorkflowAddSource,
@@ -568,6 +570,11 @@ export interface AgentAccount {
   email: string | null
   /** The subscription's multiple of the base plan, such as "5x" of Claude Max; absent when unknown. */
   tier?: string
+  /**
+   * An opaque hash of the vendor's own id for the account, the same on every computer, for an agent
+   * whose sign-in may name no email. Only for comparing accounts: never shown, logged or reported.
+   */
+  id?: string
 }
 
 export interface PlanLimit {
@@ -1666,6 +1673,12 @@ export const REMOVED_WHILE_STARTING = 'removed_while_starting'
  * the one that did, null for a host's window.
  */
 export const ALREADY_ANSWERED = 'already_answered'
+
+/**
+ * The `reason` in the `data` of the `not_found` a queued message's requests fail with when it was
+ * sent or taken out already; hosts before it answer with a bare `not_found`.
+ */
+export const NOT_QUEUED = 'not_queued'
 
 /** A message the host kept to give back, to a session's composer or New session's (null). */
 export interface ReturnedMessage {
@@ -3407,7 +3420,15 @@ export interface HostContract {
     result: { entry: WireWorkflowEntry; changed: boolean }
   }
   // Approves the file the user was shown; naming a waiting version's hash makes it the one used.
-  'workflows.approve': { params: { workflowId: string; hash: string }; result: WireWorkflowEntry }
+  'workflows.approve': {
+    params: { workflowId: string; hash: string }
+    result: ApprovedWorkflowEntry<WireWorkflowEntry>
+  }
+  // Puts back the user's file an approval replaced, its approval and the waiting version with it.
+  'workflows.undoApprove': {
+    params: { workflowId: string; copyId: string }
+    result: WireWorkflowEntry
+  }
   'workflows.remove': { params: { workflowId: string }; result: void }
   // Who does a step for every task of the workflow; null goes back to Auto.
   'workflows.pin': {
@@ -4305,6 +4326,12 @@ export interface HostContract {
   'files.stat': {
     params: { projectPath: string; path: string; sessionId?: string }
     result: ProjectPathStat | null
+  }
+  // Whether an absolute or `~/` path a reply names outside the project exists, and nothing else of it.
+  // Null too for network and device paths, which are never looked up.
+  'files.statOutside': {
+    params: { projectPath: string; path: string }
+    result: OutsidePathStat | null
   }
   // Where a link the user opened leads, when that is a folder outside the project.
   'files.linkTarget': {
@@ -5540,6 +5567,7 @@ export const HOST_METHODS = [
   'workflows.cancelPlan',
   'workflows.update',
   'workflows.approve',
+  'workflows.undoApprove',
   'workflows.remove',
   'workflows.pin',
   'workflows.setEnabled',
@@ -5625,6 +5653,7 @@ export const HOST_METHODS = [
   'files.unwatch',
   'files.listFolder',
   'files.stat',
+  'files.statOutside',
   'files.linkTarget',
   'files.read',
   'files.search',

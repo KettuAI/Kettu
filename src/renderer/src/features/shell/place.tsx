@@ -65,6 +65,7 @@ function PageIcon({ place }: { place: HistoryPlace }) {
     case 'routine':
       return <Glyph icon={TimeScheduleIcon} size={15} />
     case 'bot':
+    case 'bot-settings':
       return <BotMark botId={place.botId} />
     case 'bot-edit':
       return <BotMark botId={place.botId} />

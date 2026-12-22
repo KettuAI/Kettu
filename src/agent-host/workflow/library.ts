@@ -3,7 +3,8 @@
 // user approved, so an agent cannot write itself an unchecked flow. The user's pins and the workflow
 // switches in Settings live beside it in `state/workflows.json`, never in the workflow files.
 // A new version of an approved workflow, from its listing, plugin or GitHub file, waits beside it
-// until the user approves that version; until then tasks keep running the approved file.
+// until the user approves that version; until then tasks keep running the approved file. When the
+// user has edited the file, approving keeps a copy of theirs first, which Undo puts back.
 
 import { createHash } from 'node:crypto'
 import type { Stats } from 'node:fs'
@@ -21,6 +22,7 @@ import {
   usableWorkflow,
   type ApprovedWorkflow,
   type AutoModelCandidate,
+  type ApprovedWorkflowEntry,
   type PendingWorkflowRead,
   type PendingWorkflowVersion,
   type Workflow,
@@ -38,8 +40,15 @@ import {
 import type { AgentId } from '@shared/thread'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
-import { JsonFile, writeFileAtomic, type LogFn, type Migration } from '../storage'
+import {
+  JsonFile,
+  writeFileAtomic,
+  writeFileAtomicExclusive,
+  type LogFn,
+  type Migration,
+} from '../storage'
 import { fileProblem, parseWorkflow, problemText, workflowHash, toolProblems } from './format'
+import { ReplacedCopies } from './replaced'
 
 export const WORKFLOWS_VERSION = 2
 
@@ -119,6 +128,11 @@ export interface LibraryRecord {
    * folder, with the origin it came with, until the user approves its hash.
    */
   pending?: PendingRecord
+  /**
+   * The hash of the text its source last wrote as the file, so an edit is told from it even once
+   * the user approved the edit; absent on records saved before this was kept.
+   */
+  installed?: string
 }
 
 export interface PendingRecord {
@@ -250,6 +264,9 @@ export function parseWorkflowsFile(data: Record<string, unknown>): WorkflowsFile
       }
     }
     if (raw.disabled === true) record.disabled = true
+    if (typeof raw.installed === 'string' && HASH.test(raw.installed)) {
+      record.installed = raw.installed
+    }
     if (raw.approved !== null && isRecord(raw.pending)) {
       const pendingOrigin = originOf(raw.pending.origin)
       if (
@@ -338,6 +355,8 @@ export interface WorkflowLibraryDeps {
   approvedDir?: string
   /** Where a new version waits for approval, one file per workflow id. */
   pendingDir?: string
+  /** Where the user's edited files are kept when an approval replaces them. */
+  replacedDir?: string
   file: WorkflowsStore
   /** The Marketplace's MCP servers and Skills by the names agents know them by. */
   knownTools(): { mcp: ReadonlySet<string>; skills: ReadonlySet<string> }
@@ -425,6 +444,8 @@ export class WorkflowLibrary {
   private data: WorkflowsFile = emptyWorkflowsFile()
   private readonly approvedDir: string
   private readonly pendingDir: string
+  private readonly replaced: ReplacedCopies
+  private queue: Promise<unknown> = Promise.resolve()
   private readonly approvedSynced = new Map<string, string>()
   private readonly fetch: typeof fetch
   private readonly now: () => number
@@ -434,6 +455,21 @@ export class WorkflowLibrary {
     this.pendingDir = deps.pendingDir ?? path.join(deps.dir, '.pending')
     this.fetch = deps.fetch ?? fetch
     this.now = deps.now ?? Date.now
+    this.replaced = new ReplacedCopies(
+      deps.replacedDir ?? path.join(deps.dir, '.replaced'),
+      this.now,
+    )
+  }
+
+  /**
+   * Runs the changes that write or remove workflow files one at a time, so each sees the ids and
+   * records the one before it left. Never call it from inside a queued change, which would wait for
+   * itself, and download before it, so a slow server holds nothing up.
+   */
+  private queued<T>(run: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(run, run)
+    this.queue = next.catch(() => {})
+    return next
   }
 
   async load(): Promise<void> {
@@ -502,7 +538,7 @@ export class WorkflowLibrary {
       entry.approval === 'changed' && record?.approved
         ? await this.readApproved(workflowId, record, entry.changedAt)
         : null
-    const pending = record ? await this.readPending(workflowId, record) : null
+    const pending = record ? await this.readPending(workflowId, record, read) : null
     return { entry, text: read.text, approved, pending }
   }
 
@@ -529,11 +565,44 @@ export class WorkflowLibrary {
 
   // Changes.
 
-  async approve(workflowId: string, hash: string): Promise<WorkflowEntry> {
-    const waiting = this.data.entries[workflowId]
-    if (waiting?.pending && waiting.pending.hash === hash) {
-      await this.promotePending(workflowId, waiting)
-    }
+  /**
+   * Approves the file, or the waiting version, with the hash the user was shown. When that replaces
+   * a file the user may have edited, `replacedCopy` names the copy `undoApprove` puts back.
+   */
+  approve(workflowId: string, hash: string): Promise<ApprovedWorkflowEntry> {
+    return this.queued(async () => {
+      const waiting = this.data.entries[workflowId]
+      if (!waiting?.pending || waiting.pending.hash !== hash) {
+        return this.approveFile(workflowId, hash)
+      }
+      const replacedCopy = await this.promotePending(workflowId, waiting)
+      if (replacedCopy === null) return this.approveFile(workflowId, hash)
+      try {
+        return { ...(await this.approveFile(workflowId, hash)), replacedCopy }
+      } catch (error) {
+        await this.putBack(workflowId, replacedCopy).catch((failure: unknown) => {
+          this.deps.log(
+            'warn',
+            `Could not put back workflow ${workflowId}: ${(failure as Error).message}`,
+          )
+        })
+        throw error
+      }
+    })
+  }
+
+  /**
+   * Takes back an approval that replaced the user's file: the file, its approval and the waiting
+   * version are as they were before. Refused once the workflow changed again.
+   */
+  undoApprove(workflowId: string, copyId: string): Promise<WorkflowEntry> {
+    return this.queued(async () => {
+      await this.putBack(workflowId, copyId)
+      return (await this.read(workflowId)).entry
+    })
+  }
+
+  private async approveFile(workflowId: string, hash: string): Promise<WorkflowEntry> {
     const read = await this.readOne(workflowId)
     if (read.text === null) throw notFound(t('workflow.notFound'))
     // The user approves what they saw: a file changed since then must be looked at again.
@@ -560,7 +629,11 @@ export class WorkflowLibrary {
     return this.entryOf(read, record.source)
   }
 
-  async remove(workflowId: string): Promise<void> {
+  remove(workflowId: string): Promise<void> {
+    return this.queued(() => this.removeNow(workflowId))
+  }
+
+  private async removeNow(workflowId: string): Promise<void> {
     if (!ID.test(workflowId)) throw notFound(t('workflow.notFound'))
     const origin = this.data.entries[workflowId]?.origin
     if (origin?.kind === 'plugin') {
@@ -569,6 +642,7 @@ export class WorkflowLibrary {
     await this.removeWorkflowFiles(workflowId)
     await rm(this.approvedFileOf(workflowId), { force: true })
     await rm(this.pendingFileOf(workflowId), { force: true })
+    await this.replaced.dropAll(workflowId)
     this.approvedSynced.delete(workflowId)
     delete this.data.entries[workflowId]
     delete this.data.pins[workflowId]
@@ -618,16 +692,20 @@ export class WorkflowLibrary {
       const raw = githubRawUrl(source.url)
       if (raw === null) throw invalidParams(t('workflow.notGithub'))
       const text = await this.download(raw)
-      return this.write(text, 'github', { kind: 'github', url: source.url })
+      return this.queued(() => this.write(text, 'github', { kind: 'github', url: source.url }))
     }
-    return this.write(source.text, 'file', { kind: 'file', name: source.name })
+    return this.queued(() => this.write(source.text, 'file', { kind: 'file', name: source.name }))
   }
 
   /**
    * Creates or overwrites a user-authored workflow YAML from the editor and optionally approves
    * the saved revision when it parses cleanly. Plugin-owned workflows remain read-only.
    */
-  async saveUserWorkflow(params: WorkflowSaveParams): Promise<WorkflowSaveResult> {
+  saveUserWorkflow(params: WorkflowSaveParams): Promise<WorkflowSaveResult> {
+    return this.queued(() => this.saveUserFile(params))
+  }
+
+  private async saveUserFile(params: WorkflowSaveParams): Promise<WorkflowSaveResult> {
     const { text, approve } = params
     if (Buffer.byteLength(text, 'utf8') > WORKFLOW_FILE_BYTES) {
       throw invalidParams(t('workflow.tooLarge'))
@@ -643,7 +721,7 @@ export class WorkflowLibrary {
         throw new HostError('restricted', t('plugins.fromPlugin', { plugin: record.origin.plugin }))
       }
       await mkdir(this.deps.dir, { recursive: true })
-      await writeFileAtomic(existing.file, text)
+      await this.overwrite(existing, text)
       const nextRecord: LibraryRecord = record ?? {
         source: 'user',
         origin: null,
@@ -653,20 +731,7 @@ export class WorkflowLibrary {
       this.markReplaced(nextRecord, text)
       this.data.entries[id] = nextRecord
     } else {
-      const existing = await this.readLibrary()
-      if (existing.length >= MAX_LIBRARY) {
-        throw new HostError('restricted', t('workflow.libraryFull'))
-      }
-      const parsed = parseWorkflow(text)
-      const taken = new Set(existing.map((r) => r.id))
-      const base = workflowSlug(parsed.workflow?.name ?? 'workflow')
-      let nextId = base
-      for (let n = 2; taken.has(nextId); n++) {
-        nextId = `${base}-${n}`.slice(0, WORKFLOW_ID_CHARS)
-      }
-      id = nextId
-      await mkdir(this.deps.dir, { recursive: true })
-      await writeFileAtomic(this.fileOf(id), text)
+      id = await this.publishNew(parseWorkflow(text).workflow?.name ?? 'workflow', text)
       this.data.entries[id] = { source: 'user', origin: null, addedAt: now, approved: null }
     }
 
@@ -714,16 +779,18 @@ export class WorkflowLibrary {
         }),
       )
     }
-    const id = Object.entries(this.data.entries).find(
-      ([, record]) =>
-        record.origin?.kind === 'community' && record.origin.listingId === origin.listingId,
-    )?.[0]
-    if (id === undefined)
-      return { entry: await this.write(text, 'community', origin), updated: false }
-    await this.replaceOrStage(id, this.data.entries[id]!, text, { ...origin })
-    this.save()
-    this.deps.changed?.()
-    return { entry: (await this.read(id)).entry, updated: true }
+    return this.queued(async () => {
+      const id = Object.entries(this.data.entries).find(
+        ([, record]) =>
+          record.origin?.kind === 'community' && record.origin.listingId === origin.listingId,
+      )?.[0]
+      if (id === undefined)
+        return { entry: await this.write(text, 'community', origin), updated: false }
+      await this.replaceOrStage(id, this.data.entries[id]!, text, { ...origin })
+      this.save()
+      this.deps.changed?.()
+      return { entry: (await this.read(id)).entry, updated: true }
+    })
   }
 
   /**
@@ -733,21 +800,27 @@ export class WorkflowLibrary {
   async installPlugin(text: string, origin: PluginOrigin): Promise<string> {
     if (Buffer.byteLength(text, 'utf8') > WORKFLOW_FILE_BYTES)
       throw invalidParams(t('workflow.tooLarge'))
-    const id = Object.entries(this.data.entries).find(
-      ([, record]) =>
-        record.origin?.kind === 'plugin' &&
-        record.origin.pluginId === origin.pluginId &&
-        record.origin.name === origin.name,
-    )?.[0]
-    if (id === undefined) return (await this.write(text, 'plugin', origin)).id
-    await this.replaceOrStage(id, this.data.entries[id]!, text, { ...origin })
-    this.save()
-    this.deps.changed?.()
-    return id
+    return this.queued(async () => {
+      const id = Object.entries(this.data.entries).find(
+        ([, record]) =>
+          record.origin?.kind === 'plugin' &&
+          record.origin.pluginId === origin.pluginId &&
+          record.origin.name === origin.name,
+      )?.[0]
+      if (id === undefined) return (await this.write(text, 'plugin', origin)).id
+      await this.replaceOrStage(id, this.data.entries[id]!, text, { ...origin })
+      this.save()
+      this.deps.changed?.()
+      return id
+    })
   }
 
   /** Removes a plugin's workflows, but for those it names in `keep`. */
-  async removePlugin(pluginId: string, keep: readonly string[] = []): Promise<void> {
+  removePlugin(pluginId: string, keep: readonly string[] = []): Promise<void> {
+    return this.queued(() => this.removePluginNow(pluginId, keep))
+  }
+
+  private async removePluginNow(pluginId: string, keep: readonly string[]): Promise<void> {
     let removed = false
     for (const [id, record] of Object.entries(this.data.entries)) {
       const { origin } = record
@@ -756,6 +829,7 @@ export class WorkflowLibrary {
       await this.removeWorkflowFiles(id)
       await rm(this.approvedFileOf(id), { force: true })
       await rm(this.pendingFileOf(id), { force: true })
+      await this.replaced.dropAll(id)
       this.approvedSynced.delete(id)
       delete this.data.entries[id]
       delete this.data.pins[id]
@@ -791,6 +865,7 @@ export class WorkflowLibrary {
       if (record?.origin?.kind === 'plugin' || record?.source === 'plugin') continue
       await rm(this.approvedFileOf(id), { force: true }).catch(() => {})
       await rm(this.pendingFileOf(id), { force: true }).catch(() => {})
+      await this.replaced.dropAll(id).catch(() => {})
       this.approvedSynced.delete(id)
       if (id in this.data.entries) {
         delete this.data.entries[id]
@@ -810,15 +885,29 @@ export class WorkflowLibrary {
    * there is one. Resolves to whether it changed.
    */
   async update(workflowId: string): Promise<{ entry: WorkflowEntry; changed: boolean }> {
-    const record = this.data.entries[workflowId]
-    if (record?.origin?.kind !== 'github') throw invalidParams(t('workflow.notFromGithub'))
-    const raw = githubRawUrl(record.origin.url)
+    const origin = this.data.entries[workflowId]?.origin
+    if (origin?.kind !== 'github') throw invalidParams(t('workflow.notFromGithub'))
+    const raw = githubRawUrl(origin.url)
     if (raw === null) throw invalidParams(t('workflow.notGithub'))
     const text = await this.download(raw)
+    return this.queued(() => this.updateTo(workflowId, origin.url, text))
+  }
+
+  private async updateTo(
+    workflowId: string,
+    url: string,
+    text: string,
+  ): Promise<{ entry: WorkflowEntry; changed: boolean }> {
+    // The workflow may have been removed, or its id taken by another, during the download.
+    const record = this.data.entries[workflowId]
+    if (record?.origin?.kind !== 'github' || record.origin.url !== url) {
+      throw notFound(t('workflow.notFound'))
+    }
     const current = await this.readOne(workflowId)
     if (current.text === text) {
-      if (record.pending) {
+      if (record.pending || record.installed !== current.hash) {
         await this.dropPending(workflowId, record)
+        record.installed = current.hash
         this.save()
         this.deps.changed?.()
       }
@@ -846,9 +935,46 @@ export class WorkflowLibrary {
     if (!read.workflow) return { problems: read.problems }
     const tools = toolProblems(read.workflow, this.deps.knownTools())
     if (tools.length > 0) return { problems: tools }
-    return this.write(text, 'agent', { kind: 'agent', ...by })
+    return this.queued(() => this.write(text, 'agent', { kind: 'agent', ...by }))
   }
 
+  /**
+   * Writes a new workflow's file under the first free id for its name and resolves to the id. A
+   * file something else put there since the library was read is never replaced: the next id is tried.
+   */
+  private async publishNew(name: string, text: string): Promise<string> {
+    const existing = await this.readLibrary()
+    if (existing.length >= MAX_LIBRARY) throw new HostError('restricted', t('workflow.libraryFull'))
+    const taken = new Set(existing.map((r) => r.id))
+    const base = workflowSlug(name)
+    await mkdir(this.deps.dir, { recursive: true })
+    let id = base
+    for (let n = 2; ; n++) {
+      if (!taken.has(id)) {
+        try {
+          await writeFileAtomicExclusive(this.fileOf(id), text)
+          return id
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        }
+      }
+      id = `${base}-${n}`.slice(0, WORKFLOW_ID_CHARS)
+    }
+  }
+
+  /** Writes a workflow's file in place of what was read, refused when a file appeared since. */
+  private async overwrite(read: Read, text: string): Promise<void> {
+    const gone = read.text === null && read.problems.length === 0
+    if (!gone) return writeFileAtomic(read.file, text)
+    try {
+      await writeFileAtomicExclusive(read.file, text)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      throw new HostError('conflict', t('workflow.changedSinceShown'))
+    }
+  }
+
+  /** Adds a workflow; call it only inside the queue. */
   private async write(
     text: string,
     source: WorkflowSource,
@@ -857,17 +983,17 @@ export class WorkflowLibrary {
     if (Buffer.byteLength(text, 'utf8') > WORKFLOW_FILE_BYTES)
       throw invalidParams(t('workflow.tooLarge'))
     const read = parseWorkflow(text)
-    const existing = await this.readLibrary()
-    if (existing.length >= MAX_LIBRARY) throw new HostError('restricted', t('workflow.libraryFull'))
-    const taken = new Set(existing.map((r) => r.id))
-    const base = workflowSlug(
+    const id = await this.publishNew(
       read.workflow?.name ?? path.parse(origin.kind === 'file' ? origin.name : '').name,
+      text,
     )
-    let id = base
-    for (let n = 2; taken.has(id); n++) id = `${base}-${n}`.slice(0, WORKFLOW_ID_CHARS)
-    await mkdir(this.deps.dir, { recursive: true })
-    await writeFileAtomic(this.fileOf(id), text)
-    this.data.entries[id] = { source, origin, addedAt: this.now(), approved: null }
+    this.data.entries[id] = {
+      source,
+      origin,
+      addedAt: this.now(),
+      approved: null,
+      installed: workflowHash(text),
+    }
     this.save()
     this.deps.changed?.()
     return (await this.read(id)).entry
@@ -927,6 +1053,7 @@ export class WorkflowLibrary {
     if (live && nextHash === record.approved) {
       await this.dropPending(id, record)
       record.origin = origin
+      record.installed = nextHash
       return 'same'
     }
     if (live) {
@@ -938,8 +1065,9 @@ export class WorkflowLibrary {
     }
     await this.dropPending(id, record)
     await mkdir(this.deps.dir, { recursive: true })
-    await writeFileAtomic(current.text !== null ? current.file : await this.targetFileOf(id), text)
+    await this.overwrite(current, text)
     record.origin = origin
+    record.installed = nextHash
     this.markReplaced(record, text)
     return 'replaced'
   }
@@ -966,8 +1094,9 @@ export class WorkflowLibrary {
   private async readPending(
     id: string,
     record: LibraryRecord,
+    read: Read,
   ): Promise<PendingWorkflowRead | null> {
-    const pending = this.pendingOf(record)
+    const pending = this.pendingOf(record, read)
     if (!pending) return null
     const text = await this.readPendingText(id, pending.hash)
     if (text === null) return null
@@ -985,10 +1114,12 @@ export class WorkflowLibrary {
     }
   }
 
-  private pendingOf(record: LibraryRecord | undefined): PendingWorkflowVersion | null {
+  private pendingOf(record: LibraryRecord | undefined, read: Read): PendingWorkflowVersion | null {
     const pending = record?.pending
     if (!pending || record.approved === null) return null
+    const edited = this.editedOf(record, read)
     return {
+      ...(edited !== undefined ? { edited } : {}),
       hash: pending.hash,
       version: pending.origin?.kind === 'community' ? pending.origin.version : null,
       at: pending.at,
@@ -996,11 +1127,91 @@ export class WorkflowLibrary {
   }
 
   /**
+   * Whether the file holds changes of the user's that the waiting version would replace, by its
+   * content; undefined when an older record does not say what its source wrote.
+   */
+  private editedOf(record: LibraryRecord, read: Read): boolean | undefined {
+    const gone = read.text === null && read.problems.length === 0
+    if (gone || read.hash === record.pending?.hash) return false
+    if (record.installed !== undefined) return read.hash !== record.installed
+    if (read.hash !== record.approved) return true
+    // What was approved after the version arrived is not that version, so it is the user's edit.
+    if (record.pending && (record.approvedAt ?? 0) > record.pending.at) return true
+    return undefined
+  }
+
+  /**
+   * Keeps a copy of the file as it is now, when the user may have edited it; null when they did
+   * not. A copy that cannot be kept refuses the approval, so nothing is replaced.
+   */
+  private async keepEdited(id: string, record: LibraryRecord, by: string): Promise<string | null> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const read = await this.readOne(id)
+      if (this.editedOf(record, read) === false) return null
+      try {
+        const copyId = await this.replaced.keep(id, read.file, {
+          by,
+          record,
+          pins: this.data.pins[id] ?? {},
+          approvedText:
+            record.approved === null ? null : await this.readApprovedText(id, record.approved),
+        })
+        // A file saved again while it was copied is copied again.
+        if (await this.replaced.matches(id, copyId, read.file)) return copyId
+        await this.replaced.drop(id, copyId)
+      } catch (error) {
+        throw new HostError(
+          'unavailable',
+          t('workflow.copyFailed', { error: (error as Error).message }),
+        )
+      }
+    }
+    throw new HostError('conflict', t('workflow.changedSinceShown'))
+  }
+
+  /** Puts a kept copy back with the approval and the waiting version it was replaced under. */
+  private async putBack(id: string, copyId: string): Promise<void> {
+    const record = this.data.entries[id]
+    const state = record && ID.test(id) ? await this.replaced.state(id, copyId) : null
+    if (!record || !state) throw notFound(t('workflow.undoGone'))
+    const before = parseWorkflowsFile({
+      entries: { [id]: state.record },
+      pins: { [id]: state.pins },
+    })
+    const old = typeof before === 'string' ? undefined : before.entries[id]
+    if (typeof before === 'string' || !old) throw notFound(t('workflow.undoGone'))
+    const current = await this.readOne(id)
+    if (current.text === null || current.hash !== state.by) {
+      throw new HostError('conflict', t('workflow.undoChanged'))
+    }
+    // A still newer version that arrived since stays the one waiting.
+    const newer = record.pending
+    if (!newer && old.pending) {
+      await mkdir(this.pendingDir, { recursive: true })
+      await writeFileAtomic(this.pendingFileOf(id), current.text)
+    }
+    this.approvedSynced.delete(id)
+    if (state.approvedText !== null) await this.keepApproved(id, state.approvedText)
+    await this.replaced.putBack(id, copyId, current.file)
+    const restored: LibraryRecord = { ...old }
+    if (newer) restored.pending = newer
+    if (record.disabled) restored.disabled = true
+    else delete restored.disabled
+    this.data.entries[id] = restored
+    const pins = { ...before.pins[id], ...this.data.pins[id] }
+    if (Object.keys(pins).length > 0) this.data.pins[id] = pins
+    this.save()
+    await this.replaced.drop(id, copyId).catch(() => {})
+    this.deps.changed?.()
+  }
+
+  /**
    * Makes the waiting version the workflow's file, as the user approves its hash: refused when
    * the waiting file no longer has that hash, does not read or has problems, and nothing is
-   * changed, since it would replace a version that works with one no task can start with.
+   * changed, since it would replace a version that works with one no task can start with. Resolves
+   * to the copy kept of a file the user may have edited.
    */
-  private async promotePending(id: string, record: LibraryRecord): Promise<void> {
+  private async promotePending(id: string, record: LibraryRecord): Promise<string | null> {
     const pending = record.pending!
     const text = await this.readPendingText(id, pending.hash)
     if (text === null) throw new HostError('conflict', t('workflow.changedSinceShown'))
@@ -1009,10 +1220,20 @@ export class WorkflowLibrary {
       throw invalidParams(unusableText(workflow?.name ?? id, problems))
     }
     await mkdir(this.deps.dir, { recursive: true })
-    await writeFileAtomic(await this.targetFileOf(id), text)
+    const target = await this.targetFileOf(id)
+    const copyId = await this.keepEdited(id, record, pending.hash)
+    try {
+      await writeFileAtomic(target, text)
+    } catch (error) {
+      if (copyId !== null) await this.replaced.drop(id, copyId).catch(() => {})
+      throw error
+    }
     if (pending.origin) record.origin = pending.origin
+    record.installed = pending.hash
     await this.dropPending(id, record)
     this.save()
+    if (copyId !== null) await this.replaced.prune(id).catch(() => {})
+    return copyId
   }
 
   private async keepApproved(id: string, text: string): Promise<void> {
@@ -1268,7 +1489,7 @@ export class WorkflowLibrary {
       changedAt,
       pins: this.livePins(read.id, read.workflow, approval === 'approved'),
       enabled: record?.disabled !== true,
-      pending: this.pendingOf(record),
+      pending: this.pendingOf(record, read),
     }
   }
 

@@ -353,7 +353,12 @@ export function RoutineCard({
             <b>{who}</b>
             {where.map((part, i) =>
               part === null ? null : (
-                <span key={i} className="k-rk__where">
+                <span
+                  key={i}
+                  className="k-rk__where"
+                  data-host={i === 0 || undefined}
+                  title={i === 0 ? part : undefined}
+                >
                   <span aria-hidden className="k-rk__sep">
                     ·
                   </span>
