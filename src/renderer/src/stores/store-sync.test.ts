@@ -15272,6 +15272,123 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('queue stack scroll and error ownership (#8745, #8746)', () => {
+    it('pulls the scroll target back when the queue shrinks during an animation', async () => {
+      const { tightenQueueScroll } = await import('@renderer/features/session/queue-stack-state')
+
+      const moving = { target: 3, current: 1.4, raf: 7 }
+      expect(tightenQueueScroll(moving, 1)).toBe(false)
+      expect(moving).toEqual({ target: 1, current: 1.4, raf: 7 })
+
+      const resting = { target: 3, current: 3, raf: 0 }
+      expect(tightenQueueScroll(resting, 1)).toBe(true)
+      expect(resting).toEqual({ target: 1, current: 1, raf: 0 })
+
+      const inRange = { target: 1, current: 1, raf: 0 }
+      expect(tightenQueueScroll(inRange, 2)).toBe(false)
+      expect(inRange.target).toBe(1)
+    })
+
+    it('ignores a queue error that settles after another session is shown', async () => {
+      const { reportQueueError } = await import('@renderer/features/session/queue-stack-state')
+
+      const shown = { sessionId: 'b', message: 'error of b' }
+      expect(reportQueueError(shown, 'a', 'late error of a')).toBe(shown)
+      expect(reportQueueError(shown, 'a', null)).toBe(shown)
+      expect(reportQueueError(shown, 'b', null)).toEqual({ sessionId: 'b', message: null })
+    })
+  })
+
+  describe('side-chat queued images with a full draft (#8725)', () => {
+    const queuedWith = (count: number) => ({
+      id: 'q1',
+      question: 'queued question',
+      quote: null,
+      queuedAt: 1,
+      images: Array.from({ length: count }, (_, i) => ({
+        id: `img-${i}`,
+        blob: `blob-${i}`,
+        name: `queued-${i}.png`,
+        mimeType: 'image/png',
+        size: 10,
+        thumb: null,
+      })),
+    })
+    const draftImages = (count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        key: `d${i}`,
+        name: `draft-${i}.png`,
+        status: 'ready' as const,
+        mimeType: 'image/png',
+        size: 10,
+        thumb: null,
+        pixels: null,
+        scaled: null,
+        data: 'AA==',
+        blob: null,
+        error: null,
+      }))
+
+    it('keeps the question queued when its images do not fit the draft', async () => {
+      const { SIDE_IMAGE_LIMIT } = await import('@shared/attachments')
+      const side = await import('./side-chat')
+      side.setSideDraft('s1', { text: 'mine', images: draftImages(SIDE_IMAGE_LIMIT) })
+
+      await expect(side.editQueuedSide('s1', queuedWith(1))).resolves.toBe('full')
+      expect(hostMock).not.toHaveBeenCalled()
+      expect(side.sideDraft('s1').text).toBe('mine')
+    })
+
+    it('holds image slots while the question leaves the queue', async () => {
+      const { SIDE_IMAGE_LIMIT } = await import('@shared/attachments')
+      const side = await import('./side-chat')
+      side.setSideDraft('s1', { images: draftImages(SIDE_IMAGE_LIMIT - 1) })
+      let settle: (result: { removed: boolean }) => void = () => {}
+      hostMock.mockReturnValue(
+        new Promise<{ removed: boolean }>((resolve) => {
+          settle = resolve
+        }),
+      )
+
+      const edit = side.editQueuedSide('s1', queuedWith(1))
+      const pasted = new File(['x'], 'pasted.png', { type: 'image/png' })
+      expect(side.attachSideImages('s1', [pasted])).toMatchObject({ added: 0, overflow: 1 })
+      settle({ removed: true })
+
+      await expect(edit).resolves.toBe('restored')
+      expect(side.sideDraft('s1').images).toHaveLength(SIDE_IMAGE_LIMIT)
+      expect(side.sideDraft('s1').images.at(-1)?.blob).toBe('blob-0')
+      expect(side.sideDraft('s1').text).toBe('queued question')
+    })
+
+    it('releases the held slots when the question cannot leave the queue', async () => {
+      const { SIDE_IMAGE_LIMIT } = await import('@shared/attachments')
+      const side = await import('./side-chat')
+      hostMock.mockRejectedValueOnce(new Error('offline'))
+      await expect(side.editQueuedSide('s1', queuedWith(SIDE_IMAGE_LIMIT))).rejects.toThrow()
+
+      hostMock.mockResolvedValueOnce({ removed: true })
+      await expect(side.editQueuedSide('s1', queuedWith(SIDE_IMAGE_LIMIT))).resolves.toBe(
+        'restored',
+      )
+    })
+
+    it('restores a removed question whole or not at all, so undo can be retried', async () => {
+      const { SIDE_IMAGE_LIMIT } = await import('@shared/attachments')
+      const side = await import('./side-chat')
+      side.setSideDraft('s1', { text: 'mine', images: draftImages(SIDE_IMAGE_LIMIT - 1) })
+      const before = side.sideDraft('s1')
+
+      expect(side.restoreQueuedSide('s1', queuedWith(2))).toBe(false)
+      expect(side.sideDraft('s1')).toBe(before)
+
+      side.removeSideImage('s1', 'd0')
+      expect(side.restoreQueuedSide('s1', queuedWith(2))).toBe(true)
+      expect(side.sideDraft('s1').images).toHaveLength(SIDE_IMAGE_LIMIT)
+      expect(side.sideDraft('s1').text).toBe('queued question\nmine')
+    })
+  })
+
   describe('session delete, remove, and archive cache cleanup (#7720)', () => {
     function makeSession(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
       return {

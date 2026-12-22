@@ -40,6 +40,7 @@ import { prefersReducedMotion } from '@renderer/stores/settings'
 import { composerRunState } from './composer/composer-state'
 import { openSessionReport, sessionReportDisplay, useSender } from './entries/session-report'
 import { canSendQueuedPromptNow, firstSendableQueuedPrompt, runQueuedSendNow } from './queue-send'
+import { tightenQueueScroll } from './queue-stack-state'
 import { queuedAttachments, removeQueuedWithUndo } from './queue-undo'
 
 function promptText(item: QueuedPrompt): string {
@@ -284,10 +285,7 @@ export function QueueStack({
 
   // Clamp scrolled offset when items leave the queue.
   useEffect(() => {
-    const a = anim.current
-    if (a.raf || a.target <= max) return
-    a.target = a.current = max
-    setOffset(max)
+    if (tightenQueueScroll(anim.current, max)) setOffset(max)
   }, [max])
 
   if (n === 0) return null
