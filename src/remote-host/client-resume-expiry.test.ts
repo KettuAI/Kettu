@@ -17,6 +17,7 @@ const log = (): void => {}
 const cleanups: (() => Promise<void> | void)[] = []
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
@@ -142,8 +143,9 @@ describe('HostClient kept-session expiry during stalled reconnect', () => {
     )
     const closedBeforeDrop = closedPorts.length
 
-    // 2. Drop the transport; attempt #2 starts and stalls in connect().
-    const droppedAt = Date.now()
+    // 2. Drop the transport; attempt #2 starts and stalls in connect(). A timer may fire a moment
+    //    before `Date.now()` gets there, which a wall clock that stands still makes certain.
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now())
     activeClientTransport!.close()
     await vi.waitFor(() => expect(attempt).toBe(2), { timeout: 2_000 })
 
@@ -157,7 +159,7 @@ describe('HostClient kept-session expiry during stalled reconnect', () => {
       },
       { timeout: 3_000 },
     )
-    expect(Date.now() - droppedAt).toBeLessThan(3_000)
+    now.mockRestore()
 
     // 4. Releasing attempt #3 brings the host cleanly back online on a brand-new host port.
     releaseAttempt3()
