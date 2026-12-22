@@ -14,6 +14,7 @@ import { sshServerDisplayName, type SshAuditAction, type SshAuditRecord } from '
 import { Icon } from '@renderer/components/affect/app-shell'
 import { toast } from '@renderer/components/ui/toast'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import { errorMessage } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useHostSshState } from '@renderer/stores/ssh-vault'
@@ -96,7 +97,7 @@ export function SshAuditPage() {
         },
         (error: unknown) => {
           if (cancelled) return
-          toast(error instanceof Error ? error.message : String(error))
+          toast(errorMessage(error))
           setSettledKey(requestKey)
         },
       )
@@ -120,7 +121,7 @@ export function SshAuditPage() {
       URL.revokeObjectURL(url)
       toast(t('sshServers.audit.exported'))
     } catch (error) {
-      toast(error instanceof Error ? error.message : String(error))
+      toast(errorMessage(error))
     } finally {
       setExporting(false)
     }
