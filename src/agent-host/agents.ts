@@ -62,7 +62,12 @@ import { readQoderStatus } from './vendor-usage/qoder'
 import { codexFatalRuntimeStderr } from './codex/fatal-stderr'
 import { StdioRpcError } from './vendor-usage/stdio-rpc'
 import { storedSignInReader } from './vendor-usage/readers'
-import { readerOpen, UsageReadError, type StoredSignInReader } from './vendor-usage/stored-sign-in'
+import {
+  readerOpen,
+  SignInMissingError,
+  UsageReadError,
+  type StoredSignInReader,
+} from './vendor-usage/stored-sign-in'
 import {
   CODEX_RESETS_VERSION,
   readCodexResets,
@@ -1117,6 +1122,10 @@ class Slot {
   /** The process whose refused sign-in was checked against the Google sign-in agy holds. */
   signInChecked: AgentRun | null = null
   signInCheck: Promise<void> | null = null
+  /** The process signed in through Kettu or by its own account, which it may not have stored. */
+  authenticatedRun: AgentRun | null = null
+  /** The last read of the usage with the agent's stored sign-in found that there is none. */
+  storedSignInMissing = false
   /** The key of its `keySignIn` changed, so its next start signs in with it. */
   keySignInPending = false
   /** The method a `sharesSignIn` agent is signed in with, as it and its files show; null unknown. */
@@ -7966,6 +7975,7 @@ export class AgentManager {
    * version a start runs: the running one's, else the installed package's or program's.
    */
   private async readWithStoredSignIn(slot: Slot, reader: StoredSignInReader): Promise<void> {
+    slot.storedSignInMissing = false
     const detection = slot.h.detection
     const adapter = detection?.state === 'available' ? detection.adapter : null
     const version =
@@ -8000,9 +8010,27 @@ export class AgentManager {
       if (error instanceof KeychainRefused) {
         throw new HostError('agent_error', t('agent.keychainRefused', { agent: slot.name }))
       }
+      if (error instanceof SignInMissingError && this.needsStoredSignIn(slot)) {
+        if (this.isOfficialDisabled(slot.id)) return
+        slot.storedSignInMissing = true
+        this.signedOut(slot, { localOnly: true })
+        return
+      }
       throw this.limitsError(slot, error)
     }
     this.applyVendorUsage(slot, usage, now)
+  }
+
+  /**
+   * Whether the agent is signed out when it stores no sign-in: not with a key or a gateway, nor
+   * while the process known to be signed in still runs.
+   */
+  private needsStoredSignIn(slot: Slot): boolean {
+    const { account, authenticatedRun } = slot
+    if (slot.apiKey || (account && account.kind !== 'account' && account.kind !== 'none')) {
+      return false
+    }
+    return authenticatedRun === null || authenticatedRun !== slot.launched
   }
 
   /** Runs the user's Cursor CLI with `args` in place of `acp`, with the agent's environment. */
@@ -9289,6 +9317,7 @@ export class AgentManager {
       // `_codebuddy.ai/getUserInfo` reads cached local session metadata without validating the
       // cloud token; while 401 credential expiry is active, never flip back to `'signed-in'`.
       if (slot.credentialExpired) return
+      slot.authenticatedRun = slot.launched
       this.setAccount(slot, account)
       if (slot.signIn !== 'signed-in') this.signedIn(slot.id)
     } else if (!slot.apiKey && slot.account?.kind === 'account') {
@@ -11643,7 +11672,7 @@ export class AgentManager {
 
   /** 将无法直接探测的 required 状态在终端登录完成后温和复位为 unknown，避免永久卡在需登录横幅。 */
   private clearUnverifiableRequiredAfterSignIn(slot: Slot): void {
-    if (slot.signIn !== 'required') return
+    if (slot.signIn !== 'required' || slot.storedSignInMissing) return
     slot.signIn = 'unknown'
     slot.accountRefused = false
     if (slot.account?.kind === 'none') slot.account = null
@@ -11789,7 +11818,9 @@ export class AgentManager {
       if (force && wasRequired && slot.signIn === 'required') {
         if ((await this.checkSignIn(slot)) === 'verified') signInVerified = true
       }
-      if (this.hasLimits(agentId) && (afterSignIn || slot.signIn !== 'required')) {
+      // A stored sign-in that was missing may be there now, which only reading it again shows.
+      const readAgain = afterSignIn || (force && slot.storedSignInMissing)
+      if (this.hasLimits(agentId) && (readAgain || slot.signIn !== 'required')) {
         if (afterSignIn) slot.limitsReadAt = 0
         await this.refreshLimits(agentId, { force: force || afterSignIn }).catch(
           (error: unknown) => {
@@ -12627,6 +12658,7 @@ export class AgentManager {
       this.resetLimitsBackoff(slot)
     }
     if (slot.account?.kind === 'none') slot.account = null
+    slot.authenticatedRun = slot.launched
     slot.proxyAuthGuardSeq++
     slot.proxySuppressedAuth = false
     slot.signIn = 'signed-in'
@@ -12809,6 +12841,7 @@ export class AgentManager {
     }
     slot.proxyAuthGuardSeq++
     slot.proxySuppressedAuth = false
+    slot.authenticatedRun = null
     slot.signIn = 'required'
     slot.credentialExpired = false
     slot.account = null

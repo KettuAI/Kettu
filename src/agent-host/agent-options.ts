@@ -29,6 +29,7 @@ import {
   type SlashCommand,
 } from '@shared/thread'
 import { hasEmptyAgyModelTable, isSuspiciousAgyModelShrink } from './acp/agy-model'
+import { nameDevinModels } from './acp/devin-models'
 import { fallbackClaudeEffortOption, resolveClaudeModelChoiceValue } from './claude/config'
 import { peerSpeedOptionId, resolveCrossSpeedOption } from './codex/config'
 import { HostError, notFound } from './errors'
@@ -1388,7 +1389,15 @@ export class AgentOptionsStore {
     }
   }
 
-  private put(next: AgentOptions): void {
+  private put(entry: AgentOptions): void {
+    // The levels kept here also name the models a new session has not shown the effort of yet.
+    const next =
+      harnessOf(entry.agentId) === 'devin'
+        ? {
+            ...entry,
+            config: nameDevinModels(entry.config, new Map(Object.entries(entry.levels))),
+          }
+        : entry
     const before = this.byAgent.get(next.agentId)
     this.byAgent.set(next.agentId, next)
     if (before && contentOf(before) === contentOf(next)) {
