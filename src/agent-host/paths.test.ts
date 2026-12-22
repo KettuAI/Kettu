@@ -46,6 +46,13 @@ describe('canonicalizePath', () => {
         async () => '\\\\?\\UNC\\server\\share\\x',
       ),
     ).toBe('\\\\server\\share\\x')
+    expect(
+      await canonicalizePath(
+        '\\\\server\\share\\x',
+        'win32',
+        async () => '\\\\?\\unc\\server\\share\\x',
+      ),
+    ).toBe('\\\\server\\share\\x')
   })
 
   describe('on this machine', () => {
