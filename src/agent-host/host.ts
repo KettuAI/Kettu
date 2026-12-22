@@ -9779,8 +9779,9 @@ export class AgentHost {
   /**
    * The user's Run on a shell code block of a session's reply: a new terminal of the session's
    * agent runs it, the way the agent's own terminal tool does, and unless `notify` is false the
-   * session is told which, queued while a turn runs. A subagent's reply runs for the session it
-   * runs under, which has the terminals and takes prompts.
+   * session is told which, queued while a turn runs. An agent that cannot follow the terminal is
+   * never told, whatever the client asks. A subagent's reply runs for the session it runs under,
+   * which has the terminals and takes prompts.
    */
   private async runReplyCommand(
     params: { sessionId: string; command: string; notify: boolean },
@@ -9807,6 +9808,8 @@ export class AgentHost {
     const terminalId = answer.result.terminal.id
     if (!params.notify) return { terminalId, notified: false }
     try {
+      // Read now rather than before the run: the switches may have changed meanwhile.
+      if (!this.agents.status(agentId).followsTerminals) return { terminalId, notified: false }
       const text = replyRunNotice(terminalId, params.command)
       await this.sessions.queue(sessionId, [{ type: 'text', text }], portId, fromDevice(device))
       return { terminalId, notified: true }
