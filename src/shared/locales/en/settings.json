@@ -160,7 +160,8 @@
       "name": "Session title naming constraints (optional)",
       "description": "Leave empty to keep the default prompt. When set, appended to the lightweight model’s title prompt for new sessions, upstream title localization, and manual AI title regeneration.",
       "placeholder": "Always use English, max 6 words, keep technical terms",
-      "keywords": "title session naming prompt constraint style language format custom light model"
+      "dateHint": "Dates filled in when the title is generated: {{formats}}. Other placeholders stay as typed.",
+      "keywords": "title session naming prompt constraint style language format custom date placeholder light model"
     },
     "thinkingTranslationModel": {
       "name": "Thinking translation model",
