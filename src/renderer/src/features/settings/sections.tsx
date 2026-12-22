@@ -1274,6 +1274,23 @@ export function ReduceMotion() {
   )
 }
 
+export function BackgroundMotion({ label }: { label: string }) {
+  const { backgroundMotion, reduceMotion } = useSettings().appearance
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={backgroundMotion}
+        // Nothing moves then, in front or not.
+        disabled={reduceMotion === 'always'}
+        onChange={(v) => apply({ appearance: { backgroundMotion: v } })}
+      />
+    </>
+  )
+}
+
 export function AlwaysOnTop({ label }: { label: string }) {
   const checked = useSettings().appearance.alwaysOnTop
   const [apply, error] = useApply()

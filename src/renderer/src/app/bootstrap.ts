@@ -41,7 +41,7 @@ import { isHosted, isWeb, platform } from '@renderer/lib/platform'
 import {
   followPageVisibility,
   followWindowFocus,
-  isWindowBlurred,
+  isWindowUnfocused,
   subscribeWindowBlurred,
 } from '@renderer/lib/page-visibility'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
@@ -831,7 +831,7 @@ function showFront(again = false): void {
       ? [...layoutIds, botMainSessionId]
       : layoutIds,
   )
-  const focused = !windowHidden && !isWindowBlurred()
+  const focused = !windowHidden && !isWindowUnfocused()
   const key =
     sessionIds.length === 0
       ? ''

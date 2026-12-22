@@ -347,6 +347,7 @@ export interface SettingsFile {
     codeBlockWrap: boolean // wrap long lines in markdown code blocks by default
     codeBlockExpand: boolean // show long markdown code blocks expanded instead of auto-collapsing
     reduceMotion: ReduceMotion
+    backgroundMotion: boolean // keep animations playing in a visible window without the focus
     zoom: ZoomLevel // Chromium's page zoom of the whole window
     alwaysOnTop: boolean // 主窗口是否始终置顶于其他应用窗口之上
     sidebarStyle: SidebarStyle // classic list or Activity bar icon column + explorer panel
@@ -1291,6 +1292,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     codeBlockWrap: false,
     codeBlockExpand: false,
     reduceMotion: 'system',
+    backgroundMotion: false,
     // 默认 100% 原始缩放，重置（Cmd+0 / 设置页重置）也回到 100%；已保存的自定义缩放（含旧版 110%）保持不变。
     zoom: 1,
     alwaysOnTop: false,
