@@ -530,3 +530,32 @@ export function linksOf(topology: Topology, id: string): TopoLink[] {
       link.signal === id,
   )
 }
+
+/** What moved between two readings of a view: a relay that stopped answering, or a link's path. */
+export type PathChange =
+  | { kind: 'down'; relay: TopoRelay }
+  | { kind: 'moved'; link: TopoLink; from?: TopoRelay; to?: TopoRelay }
+
+/**
+ * The last path change from `previous` to `topology`, a link's before a relay's. Readings of
+ * different views, with another computer at the center or none, are not compared.
+ */
+export function pathChange(previous: Topology, topology: Topology): PathChange | null {
+  if (previous.center !== topology.center) return null
+  let change: PathChange | null = null
+  for (const relay of topology.relays) {
+    const was = previous.relays.find((r) => r.id === relay.id)
+    if (relay.state === 'down' && was && was.state !== 'down') change = { kind: 'down', relay }
+  }
+  for (const link of topology.links) {
+    const was = previous.links.find((l) => l.id === link.id)
+    if (!was || (was.via === link.via && was.relay === link.relay)) continue
+    const from = was.relay
+      ? (topology.relays.find((r) => r.id === was.relay) ??
+        previous.relays.find((r) => r.id === was.relay))
+      : undefined
+    const to = link.relay ? topology.relays.find((r) => r.id === link.relay) : undefined
+    change = { kind: 'moved', link, ...(from ? { from } : {}), ...(to ? { to } : {}) }
+  }
+  return change
+}
