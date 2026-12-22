@@ -2659,7 +2659,8 @@
       "name": "问题和建议",
       "description": "在 GitHub 上提 issue，用什么语言都可以。",
       "keywords": "反馈 联系 问题 建议 功能 feedback contact bug feature request issue",
-      "open": "新建 issue"
+      "reportBug": "报告问题",
+      "suggestFeature": "建议功能"
     },
     "email": {
       "name": "邮箱",

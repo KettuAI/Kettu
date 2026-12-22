@@ -1849,7 +1849,12 @@ export function useAboutSection(): SectionDef {
               },
             ] satisfies RowDef[])
           : []),
-        { id: 'issues', setting: 'about.issues', group: contact, render: () => <NewIssue /> },
+        {
+          id: 'issues',
+          setting: 'about.issues',
+          group: contact,
+          render: () => <NewIssue info={info} />,
+        },
         {
           id: 'email',
           setting: 'about.email',
