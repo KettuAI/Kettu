@@ -1,5 +1,10 @@
 import { useRef, useState, type DragEvent } from 'react'
 import { emitAppEvent } from '@renderer/app/events'
+import { addPictureTo, draggedPicture } from '../media/picture-source'
+
+/** Whether the pointer is over a composer: its box, or the cards and notices on top of it. */
+const overComposer = (event: DragEvent) =>
+  event.target instanceof Element && !!event.target.closest('.kettu-composer, .ui-ccc')
 
 /** Whether a drag carries files, so dragging text into the box works as before. */
 const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes('Files')
@@ -9,6 +14,9 @@ const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes('Fi
  * session's; null takes no drop. When `options.disabled` is true, file drops are refused without
  * showing the drop overlay (and default navigation on web is still prevented). Drag events fire on
  * each element the pointer crosses, so a count of entries tells when it has left.
+ *
+ * A picture dragged out of a message is taken over the composer only: it starts inside the column,
+ * where a drag let go too soon must do nothing.
  */
 export function useFileDrop(
   draft: string | null,
@@ -22,21 +30,45 @@ export function useFileDrop(
     setOver(false)
   }
   if (!draft) return { over: false, handlers: {} }
+  /** Handles the drag of a message's picture; false for any other drag. */
+  const movePicture = (event: DragEvent): boolean => {
+    if (!draggedPicture(event.dataTransfer)) return false
+    const taken = overComposer(event)
+    setOver(taken && !options?.disabled)
+    if (taken) {
+      event.preventDefault()
+      event.dataTransfer.dropEffect = starting ? 'none' : 'copy'
+    }
+    return true
+  }
+  const dropPicture = (event: DragEvent): boolean => {
+    const picture = draggedPicture(event.dataTransfer)
+    if (!picture) return false
+    leave()
+    if (!overComposer(event)) return true
+    event.preventDefault()
+    if (options?.disabled) options.onRejected?.()
+    else if (!starting) addPictureTo(draft, picture)
+    return true
+  }
   if (options?.disabled) {
     return {
       over: false,
       handlers: {
         onDragEnter: (event: DragEvent) => {
+          if (movePicture(event)) return
           if (!carriesFiles(event)) return
           event.preventDefault()
           event.dataTransfer.dropEffect = 'none'
         },
         onDragOver: (event: DragEvent) => {
+          if (movePicture(event)) return
           if (!carriesFiles(event)) return
           event.preventDefault()
           event.dataTransfer.dropEffect = 'none'
         },
         onDrop: (event: DragEvent) => {
+          if (dropPicture(event)) return
           if (!carriesFiles(event)) return
           event.preventDefault()
           leave()
@@ -49,22 +81,30 @@ export function useFileDrop(
     over,
     handlers: {
       onDragEnter: (event: DragEvent) => {
+        if (movePicture(event)) return
         if (!carriesFiles(event)) return
         event.preventDefault()
         depth.current += 1
         setOver(true)
       },
       onDragOver: (event: DragEvent) => {
+        if (movePicture(event)) return
         if (!carriesFiles(event)) return
         event.preventDefault()
         event.dataTransfer.dropEffect = starting ? 'none' : 'copy'
       },
       onDragLeave: (event: DragEvent) => {
+        if (draggedPicture(event.dataTransfer)) {
+          const to = event.relatedTarget
+          if (!(to instanceof Node && event.currentTarget.contains(to))) setOver(false)
+          return
+        }
         if (!carriesFiles(event)) return
         depth.current = Math.max(0, depth.current - 1)
         if (depth.current === 0) setOver(false)
       },
       onDrop: (event: DragEvent) => {
+        if (dropPicture(event)) return
         if (!carriesFiles(event)) return
         event.preventDefault()
         leave()
