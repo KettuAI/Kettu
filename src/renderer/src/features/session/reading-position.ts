@@ -53,8 +53,14 @@ export function leaveThread(sessionId: string, position: ReadingPosition | null)
   }
 }
 
+/** The key a session's side chat keeps its place under, beside its thread's own. */
+export function sideChatPlace(sessionId: string): string {
+  return `side-chat:${sessionId}`
+}
+
 export function forgetReadingPosition(sessionId: string): void {
   positions.delete(sessionId)
+  positions.delete(sideChatPlace(sessionId))
 }
 
 export function clearReadingPositions(): void {

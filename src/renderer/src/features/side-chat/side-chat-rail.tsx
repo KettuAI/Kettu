@@ -64,6 +64,13 @@ import { QueueButton, SendButton } from '@renderer/features/session/composer/sen
 import { useStableCallback } from '@renderer/features/session/composer/use-stable-callback'
 import { useStoredImage } from '@renderer/features/session/media/stored-image'
 import { isQueueSendNowShortcut } from '@renderer/features/session/queue-send'
+import {
+  attachReturnAnchor,
+  itemAtTop,
+  leaveThread,
+  readingPosition,
+  sideChatPlace,
+} from '@renderer/features/session/reading-position'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { PaneBody, PaneContext, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { bytes } from '@renderer/lib/format'
@@ -232,6 +239,7 @@ const SideChat = memo(function SideChat({
   const input = useRef<HTMLTextAreaElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
+  const list = useRef<HTMLDivElement>(null)
   const dragDepth = useRef(0)
   const [dragOver, setDragOver] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -359,14 +367,48 @@ const SideChat = memo(function SideChat({
   const last = entries[entries.length - 1]
   const lastLength = last?.answer.length ?? 0
   const lastSteers = last?.steers?.length ?? 0
-  // From 0, so the column opens at its newest answer.
+  // From 0, so the column opens at its newest answer unless it was left further up.
   const lastCount = useRef(0)
+  const stopReturn = useRef<(() => void) | null>(null)
+  const listed = count > 0 && !needsPick
+  useLayoutEffect(() => {
+    const box = scroller.current
+    const column = list.current
+    if (!listed || !box || !column) return
+    const key = sideChatPlace(sessionId)
+    const place = readingPosition(key)
+    const entryIds = [...column.children].map((child) => (child as HTMLElement).dataset.messageId)
+    if (place && entryIds.includes(place.item)) {
+      lastCount.current = entryIds.length
+      stopReturn.current = attachReturnAnchor({
+        viewport: box,
+        content: column,
+        itemKey: place.item,
+        offset: place.offset,
+        onPositioned: () => {},
+        onFallbackEnd: () => {},
+        onDone: () => {},
+      })
+    }
+    return () => {
+      stopReturn.current?.()
+      stopReturn.current = null
+      // A deleted session leaves the list before its pane closes, and keeps no place.
+      if (!useSessionsStore.getState().byId[sessionId]) return
+      const top = itemAtTop(box, column, { edgeThreshold: FOLLOW_PX, detached: true })
+      leaveThread(key, top && { ...top, entry: top.item, from: null, older: null })
+    }
+  }, [sessionId, listed])
   useLayoutEffect(() => {
     const box = scroller.current
     if (!box) return
     const added = count > lastCount.current
     lastCount.current = count
     const near = box.scrollHeight - box.scrollTop - box.clientHeight < FOLLOW_PX
+    if (added) {
+      stopReturn.current?.()
+      stopReturn.current = null
+    }
     if (added || near) box.scrollTop = box.scrollHeight
   }, [count, lastLength, last?.status, lastSteers])
 
@@ -709,7 +751,7 @@ const SideChat = memo(function SideChat({
         ) : entries.length === 0 ? (
           <EmptySide side={side} agentId={answerAgent ?? agentId} hostId={hostId} own={name} />
         ) : (
-          <div className="kc-list" aria-live="polite">
+          <div ref={list} className="kc-list" aria-live="polite">
             {entries.map((entry) => (
               <SideEntry
                 key={entry.id}
@@ -1125,7 +1167,7 @@ const SideEntry = memo(function SideEntry({
   }
 
   return (
-    <section className="kc-entry">
+    <section data-message-id={entry.id} className="kc-entry">
       <div className="kc-q" data-selectable="">
         {entry.quote && <blockquote className="kc-q__quote">{entry.quote}</blockquote>}
         {entry.images && entry.images.length > 0 && (

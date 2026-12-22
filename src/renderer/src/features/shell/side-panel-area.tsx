@@ -51,6 +51,7 @@ import { prefersReducedMotion } from '@renderer/stores/settings'
 import {
   botOfPanel,
   isNewSessionPanel,
+  keepSidePanelOpen,
   newSessionPanelHost,
   panelBrowserSession,
   panelSession,
@@ -323,6 +324,10 @@ export function SidePanelArea({
   )
   const renderPanel = heldPanel
   const renderProjectPath = heldProjectPath
+  // The user's use of the panel, its menus or its edge, which an agent's terminal then never closes.
+  const touched = () => {
+    if (renderPanel) keepSidePanelOpen(renderPanel)
+  }
   const doc = useViewStore((s) => shownDoc(s, renderPanel))
   const artifactId = doc?.kind === 'artifact' ? doc.id : undefined
   const artifactWidth = useArtifactsStore((s) => {
@@ -865,6 +870,8 @@ export function SidePanelArea({
             onMouseDown={(event) => {
               if (event.button === 0) event.preventDefault()
             }}
+            onPointerDownCapture={touched}
+            onKeyDownCapture={touched}
             onPointerDown={onResizerPointerDown}
             onDoubleClick={onResizerDoubleClick}
             onKeyDown={onResizerKeyDown}
@@ -896,6 +903,10 @@ export function SidePanelArea({
                     data-maximized={maximized || (glide === 'close' && wasMaximized) || undefined}
                     data-floating-chat={floatingChatActive ? floatingChatMode : undefined}
                     className={cn('kp-pane', SHEET)}
+                    onPointerDownCapture={touched}
+                    onKeyDownCapture={touched}
+                    onWheelCapture={touched}
+                    onDropCapture={touched}
                   >
                     <SurfaceTabs
                       panel={renderPanel}

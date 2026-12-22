@@ -31498,4 +31498,157 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(hostMock).not.toHaveBeenCalledWith('projects.add', expect.anything())
     })
   })
+
+  describe('side chat reading place (#8973)', () => {
+    const place = { item: 'e3', entry: 'e3', offset: -12, from: null, older: null }
+
+    it('keeps the place apart from the thread, drops it for a new question or a gone session', async () => {
+      const rp = await import('@renderer/features/session/reading-position')
+      const side = await import('./side-chat')
+      const threads = await import('./threads')
+      const key = rp.sideChatPlace('s1')
+      const thread = { ...place, item: 't1', entry: 't1' }
+
+      rp.leaveThread('s1', thread)
+      rp.leaveThread(key, place)
+      expect(rp.readingPosition(key)).toEqual(place)
+      expect(rp.readingPosition('s1')).toEqual(thread)
+
+      hostMock.mockResolvedValue({ outcome: 'asked' })
+      await side.askSide('s1', 'Why?', null)
+      expect(rp.readingPosition(key)).toBeNull()
+      expect(rp.readingPosition('s1')).toEqual(thread)
+
+      rp.leaveThread(key, place)
+      threads.forgetSession('s1')
+      expect(rp.readingPosition(key)).toBeNull()
+      expect(rp.readingPosition('s1')).toBeNull()
+    })
+  })
+
+  describe('side panel an agent terminal opened (#8935)', () => {
+    const S = 's-8935'
+
+    const setup = async (placement: 'side' | 'bottom' = 'side') => {
+      const view = await import('./view')
+      const terms = await import('./terminals')
+      const settings = await import('./settings')
+      settings.useSettingsStore.setState((s) => ({
+        settings: {
+          ...s.settings,
+          appearance: { ...s.settings.appearance, closeSidePanelWithLastTab: false },
+        },
+      }))
+      terms.useTerminalsStore.setState({ byId: {}, active: {}, order: {}, split: {} })
+      view.openSession(S, '/repo')
+      view.useViewStore.setState({
+        terminalPlacement: placement,
+        sidePane: {},
+        sideOrder: {},
+        sideTabs: {},
+        sideDocs: {},
+        bottomTerminalOpen: {},
+      })
+      const arrive = (id: string, by: 'agent' | 'user' | 'reply' = 'agent') =>
+        terms.takeTerminalEvent({
+          type: 'terminal.info',
+          info: {
+            id,
+            projectPath: '/repo',
+            sessionId: S,
+            shell: 'zsh',
+            title: 'zsh',
+            name: null,
+            namedBy: null,
+            createdAt: 1,
+            busy: false,
+            exitCode: null,
+            owner:
+              by === 'user'
+                ? null
+                : {
+                    agentId: 'claude-code',
+                    sessionId: S,
+                    ...(by === 'reply' ? { fromReply: true as const } : {}),
+                  },
+            agentAllowed: false,
+            control: { kind: 'idle' },
+            waiting: null,
+            waitingSource: null,
+            localUrl: null,
+          },
+        })
+      const remove = (id: string) => terms.takeTerminalEvent({ type: 'terminal.removed', id })
+      const shown = () => view.useViewStore.getState().sidePane[S]
+      return { view, terms, arrive, remove, shown }
+    }
+
+    it('closes with the last such terminal, also while another session shows', async () => {
+      const { view, arrive, remove, shown } = await setup()
+      arrive('a')
+      arrive('b')
+      remove('a')
+      expect(shown()).toBe('terminal')
+      remove('b')
+      expect(shown()).toBeUndefined()
+
+      arrive('c')
+      expect(shown()).toBe('terminal')
+      view.openSession('s-other', '/repo')
+      remove('c')
+      expect(shown()).toBeUndefined()
+    })
+
+    it('stays once the user used it, opened it, or ran a code block in it', async () => {
+      const { view, arrive, remove, shown } = await setup()
+      arrive('a')
+      view.keepSidePanelOpen(S)
+      remove('a')
+      expect(shown()).toBe('surfaces')
+
+      arrive('b')
+      remove('b')
+      expect(shown()).toBe('surfaces')
+
+      view.closeSidePanel(S)
+      arrive('c')
+      view.closeSidePanel(S)
+      view.toggleTerminal(S, true)
+      remove('c')
+      expect(shown()).toBe('surfaces')
+
+      view.closeSidePanel(S)
+      arrive('d', 'reply')
+      remove('d')
+      expect(shown()).toBe('surfaces')
+    })
+
+    it('goes back to closed with the tabs it had, and stays on one the user picked', async () => {
+      const { view, terms, arrive, remove, shown } = await setup()
+      view.toggleSidePane(S, 'git', true)
+      view.closeSidePanel(S)
+      arrive('own', 'user')
+      arrive('a')
+      remove('a')
+      expect(shown()).toBeUndefined()
+      expect(view.useViewStore.getState().sideTabs[S]).toEqual(['git'])
+      expect(view.useViewStore.getState().sideLast[S]).toBe('git')
+      expect(terms.useTerminalsStore.getState().byId['own']).toBeDefined()
+
+      arrive('b')
+      view.toggleSidePane(S, 'git', true)
+      remove('b')
+      expect(shown()).toBe('git')
+    })
+
+    it('folds the bottom dock and leaves the side panel alone', async () => {
+      const { view, arrive, remove, shown } = await setup('bottom')
+      view.toggleSidePane(S, 'git', true)
+      arrive('a')
+      expect(view.useViewStore.getState().bottomTerminalOpen[S]).toBe(true)
+      remove('a')
+      expect(view.useViewStore.getState().bottomTerminalOpen[S]).toBeUndefined()
+      expect(shown()).toBe('git')
+    })
+  })
 })
