@@ -364,6 +364,8 @@ export interface ShellEnvironment {
   durationMs: number
   // Kept as a message so Settings shows it in the language chosen later.
   warning: HostMessage | null
+  /** What the registry held, when this read it. */
+  registry?: RegistryEnvironment
 }
 
 export interface ResolveOptions {
@@ -373,9 +375,13 @@ export interface ResolveOptions {
   timeoutMs?: number
   /**
    * Read again, as on Reload environment or after an install: on Windows, the user's and the
-   * system's PATH are read from the registry, where an installer leaves its changes.
+   * system's variables are read from the registry, where they and an installer leave changes.
    */
   again?: boolean
+  /** The registry as last read, which applies while it is not read again or cannot be. */
+  registry?: RegistryEnvironment
+  /** The registry as it was when Kettu started; see `withRegistryVariables`. */
+  registryBaseline?: RegistryEnvironment
   /** Windows 首次全新安装启动时读取一次注册表 PATH，避免从旧进程安装器拉起时继承过时 PATH。 */
   readRegistryOnStart?: boolean
   /** The registry's environment values; read through PowerShell when not given. */
@@ -406,6 +412,9 @@ export interface RegistryEnvironment {
   system: RegistryValue[]
   user: RegistryValue[]
 }
+
+/** How long after the first read the registry is read for `registryBaseline`, clear of startup. */
+const BASELINE_DELAY_MS = 10_000
 
 const SYSTEM_KEY = 'SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment'
 
@@ -469,6 +478,8 @@ function collectRegistryVars(
     for (const expanding of [false, true]) {
       for (const { name, value, expand } of scope) {
         if (expand !== expanding) continue
+        // The system's own USERNAME is SYSTEM, which signing in replaces.
+        if (scope === registry.system && name.toUpperCase() === 'USERNAME') continue
         const resolved = expand ? expandWindows(value, vars) : value
         if (name.toUpperCase() === 'PATH') paths.push(resolved)
         else vars.set(name.toUpperCase(), resolved)
@@ -476,6 +487,54 @@ function collectRegistryVars(
     }
   }
   return { vars, paths }
+}
+
+/** The names a registry's variables have, by their upper case; PATH is merged on its own. */
+function registryNames(registry: RegistryEnvironment): Map<string, string> {
+  const names = new Map<string, string>()
+  for (const scope of [registry.system, registry.user]) {
+    for (const { name } of scope) {
+      const upper = name.toUpperCase()
+      if (upper === 'PATH' || name.includes('=')) continue
+      if (scope === registry.system && upper === 'USERNAME') continue
+      if (!names.has(upper)) names.set(upper, name)
+    }
+  }
+  return names
+}
+
+/**
+ * The environment with the variables the registry holds now: new ones are added, and those Kettu
+ * started with that came from the registry are changed or removed as they were there. A variable
+ * is known to come from it when its value is the one `baseline`, the registry at Kettu's start,
+ * gives it. Any other was set by Kettu or by the program that started it, and stays. PATH is
+ * `withRegistryPath`'s.
+ */
+export function withRegistryVariables(
+  env: Env,
+  registry: RegistryEnvironment,
+  baseline: RegistryEnvironment | null,
+): Env {
+  const out = { ...env }
+  const names = registryNames(registry)
+  const before = baseline ? collectRegistryVars(env, baseline).vars : new Map<string, string>()
+  const inherited = new Set<string>()
+  for (const upper of baseline ? registryNames(baseline).keys() : []) {
+    if (getEnv(env, upper, 'win32') !== before.get(upper)) continue
+    inherited.add(upper)
+    // Gone before the rest expands, so no `%NAME%` brings its value back.
+    if (!names.has(upper)) deleteEnv(out, upper, 'win32')
+  }
+  const { vars } = collectRegistryVars(out, registry)
+  for (const [upper, name] of names) {
+    if (getEnv(env, upper, 'win32') !== undefined && !inherited.has(upper)) continue
+    const key = Object.keys(out).find((candidate) => candidate.toUpperCase() === upper) ?? name
+    deleteEnv(out, upper, 'win32')
+    // Windows gives a process no variable for an empty value.
+    const value = vars.get(upper)
+    if (value) out[key] = value
+  }
+  return out
 }
 
 /**
@@ -587,25 +646,32 @@ export async function resolveShellEnvironment(options: ResolveOptions): Promise<
       if (resolution.warning) options.onGitBashWarning?.(resolution.warning)
       return result(withBash, warning)
     }
-    // Reuse inherited env on routine cold starts; refresh registry PATH on reload or fresh install.
+    const withRegistry = async (registry: RegistryEnvironment | undefined): Promise<Env> => {
+      if (!registry) return await withWindowsToolchainPaths(inherited, options.toolchainFs)
+      const variables = withoutElectronVars(
+        withRegistryVariables(inherited, registry, options.registryBaseline ?? null),
+        platform,
+      )
+      const { vars } = collectRegistryVars(variables, registry)
+      return await withWindowsToolchainPaths(
+        withRegistryPath(variables, registry),
+        options.toolchainFs,
+        Object.fromEntries(vars),
+      )
+    }
+    // Routine cold starts read no registry; a reload or a fresh install does.
     if (!options.again && !options.readRegistryOnStart) {
-      const env = await withWindowsToolchainPaths(inherited, options.toolchainFs)
+      const env = await withRegistry(options.registry)
       return await finishWindows(env, { key: 'environment.inherited' })
     }
     try {
       const read = options.readRegistry ?? readRegistryEnvironment
       const registry = await read(inherited, options.timeoutMs ?? SHELL_ENV_TIMEOUT_MS)
-      const { vars } = collectRegistryVars(inherited, registry)
-      const lookupEnv: Env = Object.fromEntries(vars)
-      const env = await withWindowsToolchainPaths(
-        withRegistryPath(inherited, registry),
-        options.toolchainFs,
-        lookupEnv,
-      )
-      return await finishWindows(env, { key: 'environment.inherited' })
+      const env = await withRegistry(registry)
+      return { ...(await finishWindows(env, { key: 'environment.inherited' })), registry }
     } catch (error) {
       const params = { error: (error as Error).message }
-      const env = await withWindowsToolchainPaths(inherited, options.toolchainFs)
+      const env = await withRegistry(options.registry)
       return await finishWindows(env, { key: 'environment.registryFailed', params })
     }
   }
@@ -701,6 +767,8 @@ export interface EnvironmentServiceDeps {
   readNpmGlobalPrefix?: NpmGlobalPrefixReader | null
   /** Called when a configured Windows Git Bash path is invalid or missing. */
   onGitBashWarning?: (warning: string) => void
+  /** The registry's environment values; read through PowerShell on Windows when not given. */
+  readRegistry?: ResolveOptions['readRegistry']
   resolve?: (options: ResolveOptions) => Promise<ShellEnvironment>
   probe?: (env: Env, platform: Platform) => Promise<NodeProbe>
 }
@@ -724,6 +792,10 @@ export class EnvironmentService {
   private recoveredListeners = new Set<() => void>()
   private retryTimer: ReturnType<typeof setTimeout> | null = null
   private retries = 0
+  private registry: RegistryEnvironment | null = null
+  private registryBaseline: RegistryEnvironment | null = null
+  private baselineTimer: ReturnType<typeof setTimeout> | null = null
+  private baselineRead: Promise<void> | null = null
 
   constructor(private readonly deps: EnvironmentServiceDeps) {
     this.terminalShellPath = deps.terminalShellPath ?? null
@@ -743,12 +815,16 @@ export class EnvironmentService {
 
   private async run(again = false): Promise<void> {
     const resolve = this.deps.resolve ?? resolveShellEnvironment
+    if (again) await this.readBaseline()
     this.resolved = await resolve({
       platform: this.deps.platform,
       nodeRuntime: this.deps.nodeRuntime,
       baseEnv: this.deps.baseEnv,
       ...(again ? { again } : {}),
       ...(!again && this.deps.readRegistryOnStart ? { readRegistryOnStart: true } : {}),
+      ...(this.deps.readRegistry ? { readRegistry: this.deps.readRegistry } : {}),
+      ...(this.registry ? { registry: this.registry } : {}),
+      ...(this.registryBaseline ? { registryBaseline: this.registryBaseline } : {}),
       ...(this.terminalShellPath !== null ? { terminalShellPath: this.terminalShellPath } : {}),
       ...(this.deps.gitBashFs ? { gitBashFs: this.deps.gitBashFs } : {}),
       ...(this.deps.posixToolchainFs ? { posixToolchainFs: this.deps.posixToolchainFs } : {}),
@@ -757,11 +833,44 @@ export class EnvironmentService {
         : {}),
       ...(this.deps.onGitBashWarning ? { onGitBashWarning: this.deps.onGitBashWarning } : {}),
     })
+    if (this.resolved.registry) {
+      this.registry = this.resolved.registry
+      this.registryBaseline ??= this.resolved.registry
+    }
+    this.scheduleBaseline()
     this.node = await (this.deps.probe ?? probeNode)(this.resolved.env, this.deps.platform)
     this.resolvedAt = Date.now()
     const info = this.info()
     for (const listener of this.listeners) listener(info)
     this.retryLater()
+  }
+
+  private scheduleBaseline(): void {
+    if (this.deps.platform !== 'win32' || this.registryBaseline) return
+    if (this.baselineTimer || this.baselineRead) return
+    this.baselineTimer = setTimeout(() => void this.readBaseline(), BASELINE_DELAY_MS)
+    this.baselineTimer.unref?.()
+  }
+
+  /**
+   * Reads the registry once, soon after the start, so a later reload can tell a variable removed
+   * from it from one set only for Kettu. When this fails, the first reload's read takes its place
+   * and removes nothing.
+   */
+  private readBaseline(): Promise<void> {
+    if (this.baselineTimer) clearTimeout(this.baselineTimer)
+    this.baselineTimer = null
+    const { platform, baseEnv } = this.deps
+    const read =
+      this.deps.readRegistry ?? (process.platform === 'win32' ? readRegistryEnvironment : null)
+    if (platform !== 'win32' || this.registryBaseline || !read) return Promise.resolve()
+    this.baselineRead ??= read(baseEnv, SHELL_ENV_TIMEOUT_MS).then(
+      (registry) => {
+        this.registryBaseline ??= registry
+      },
+      () => {},
+    )
+    return this.baselineRead
   }
 
   private retryLater(): void {

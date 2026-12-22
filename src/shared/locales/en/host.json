@@ -770,8 +770,8 @@
     }
   },
   "environment": {
-    "inherited": "Reload environment to pick up changes to PATH made after Kettu started.",
-    "registryFailed": "Could not read PATH from Windows ({{error}}). Agents use the environment Kettu started with.",
+    "inherited": "Reload environment to pick up changes to environment variables made after Kettu started.",
+    "registryFailed": "Could not read the environment variables from Windows ({{error}}). The environment stays as it was.",
     "fallback": "Could not read the environment of {{shell}} ({{error}}). Agents use the environment Kettu started with.",
     "shellTimeout": "the login shell did not answer within {{seconds}} s",
     "signal": "signal {{signal}}",

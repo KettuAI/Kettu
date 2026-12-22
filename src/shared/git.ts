@@ -502,6 +502,13 @@ export interface GlabHostAuthState {
   account: string | null
 }
 
+/**
+ * The variables gh takes a github.com token from, before any account it stores. Its
+ * `*_ENTERPRISE_TOKEN` ones only reach other hosts, which Kettu never asks gh about.
+ */
+export const GH_TOKEN_VARIABLES = ['GH_TOKEN', 'GITHUB_TOKEN'] as const
+export type GhTokenVariable = (typeof GH_TOKEN_VARIABLES)[number]
+
 /** Whether git and the GitHub/GitLab CLIs are usable, for Settings > Git and the popover. */
 export interface GitTools {
   git: { found: boolean; version: string | null }
@@ -509,6 +516,11 @@ export interface GitTools {
     state: 'not-installed' | 'signed-out' | 'ready'
     version: string | null
     account: string | null
+    /**
+     * With `signed-out`, the variable whose invalid token hides an account gh stores that works.
+     * Older hosts never send it.
+     */
+    invalidTokenVariable?: GhTokenVariable
   }
   glab?: {
     state: 'not-installed' | 'signed-out' | 'ready'

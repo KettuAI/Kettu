@@ -762,8 +762,8 @@
     }
   },
   "environment": {
-    "inherited": "Kettu 启动后对 PATH 的修改，点「重新加载环境」后生效。",
-    "registryFailed": "无法从 Windows 读取 PATH（{{error}}），智能体将使用 Kettu 启动时的环境。",
+    "inherited": "Kettu 启动后对环境变量的修改，点「重新加载环境」后生效。",
+    "registryFailed": "无法从 Windows 读取环境变量（{{error}}），沿用现有环境。",
     "fallback": "无法读取 {{shell}} 的环境（{{error}}），智能体将使用 Kettu 启动时的环境。",
     "shellTimeout": "登录 Shell 在 {{seconds}} 秒内没有响应",
     "signal": "信号 {{signal}}",
