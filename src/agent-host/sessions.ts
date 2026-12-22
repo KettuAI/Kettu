@@ -39827,7 +39827,11 @@ export class SessionManager {
       if (live.turn) return
     }
     try {
-      await this.sendFromKettu(sessionId, CONTINUE_PROMPT)
+      // Dropped when the user carried the session on meanwhile, so it does not go twice.
+      await this.sendFromKettu(sessionId, CONTINUE_PROMPT, () => {
+        const last = this.records.get(sessionId)?.lastTurn
+        return last?.reason === 'limit' && last.endedAt === current.endedAt
+      })
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',
