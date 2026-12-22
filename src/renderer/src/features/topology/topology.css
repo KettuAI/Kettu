@@ -20,6 +20,15 @@
   transition: transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
+/* A full view lower than its graph scrolls. */
+.topo-stage[data-scroll] {
+  overflow-y: auto;
+}
+
+.topo-stage[data-scroll] .topo-world {
+  min-height: var(--topo-least);
+}
+
 .topo-cloud {
   position: absolute;
   border-radius: 14px;
@@ -153,6 +162,7 @@
 
 /* Focus: what the hovered or selected node or link touches keeps its color, the rest dims. */
 .topo-stage[data-focus] .topo-node:not([data-hot]),
+.topo-stage[data-focus] .topo-more--relays:not([data-hot]),
 .topo-stage[data-focus] .topo-pill:not([data-hot]) {
   opacity: 0.3;
 }
@@ -171,7 +181,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  max-width: 260px;
+  max-width: min(260px, calc(50% - 46px));
   padding: 9px 12px 9px 10px;
   border-radius: 12px;
   background: var(--bg-surface);
@@ -318,6 +328,7 @@
 /* This computer, at the center: a slow radar ring while it listens. */
 .topo-node[data-kind='host'] {
   gap: 12px;
+  max-width: 260px;
   padding: 14px 16px 14px 14px;
   border-radius: 16px;
   box-shadow:
@@ -401,9 +412,22 @@
   background: var(--topo-fail);
 }
 
+/* The band shares out its width by these nodes, so their lines never wrap. */
+.topo-node[data-kind='relay'] .topo-node__name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topo-node[data-kind='relay'] .topo-node__sub {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
 /* The card's smaller nodes; a name that does not fit wraps, it is never cut. */
 .topo-stage[data-layout='compact'] .topo-node {
-  max-width: 168px;
+  max-width: min(168px, calc(50% - 22px));
   gap: 8px;
   padding: 6px 10px 6px 6px;
   border-radius: 10px;
@@ -445,7 +469,6 @@
 }
 
 .topo-stage[data-layout='compact'] .topo-node[data-kind='relay'] {
-  max-width: 150px;
   gap: 6px;
   padding: 4px 10px 4px 8px;
   border-radius: 99px;
@@ -508,6 +531,27 @@
 }
 
 .topo-more:hover {
+  color: var(--text-primary);
+}
+
+.topo-more:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus);
+}
+
+/* The relays that are no nodes, one chip for each pool in the band. */
+.topo-more--relays {
+  overflow: hidden;
+  height: 23px;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: opacity 0.25s ease;
+}
+
+.topo-more--relays[data-selected] {
+  background: color-mix(in srgb, var(--control-on) 8%, var(--bg-surface));
+  box-shadow: inset 0 0 0 1.5px var(--control-on);
   color: var(--text-primary);
 }
 
@@ -637,7 +681,8 @@
 }
 
 .topo-card .topo-stage {
-  height: var(--topo-card-height, 300px);
+  height: calc(var(--topo-card-height, 300px) + var(--topo-band-extra, 0px));
+  min-height: var(--topo-least, 0px);
 }
 
 .topo-card__foot {
@@ -923,6 +968,31 @@
   font-variant-numeric: tabular-nums;
 }
 
+.topo-row--pick {
+  width: calc(100% + 16px);
+  margin: -4px -8px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.topo-row--pick:hover {
+  background: var(--bg-hover);
+}
+
+.topo-row--pick:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus);
+}
+
+.topo-row--pick .topo-row__end {
+  flex: none;
+}
+
 .topo-toast {
   position: absolute;
   top: 146px;
@@ -968,6 +1038,50 @@
   to {
     opacity: 1;
     transform: translate(-50%, 0);
+  }
+}
+
+/* Too narrow for the inspector beside the graph: it goes below. */
+@media (width < 860px) {
+  .topo-sheet__grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 3fr) minmax(0, 2fr) auto;
+  }
+
+  .topo-head {
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    padding-block: 10px;
+  }
+
+  .topo-head__sub {
+    display: none;
+  }
+
+  /* The title and Close, then the controls on a line of their own. */
+  .topo-head__title,
+  .topo-head__spacer,
+  .topo-head .topo-iconbtn {
+    order: -1;
+  }
+
+  .topo-head__spacer {
+    flex-basis: calc(100% - 240px);
+  }
+
+  .topo-side {
+    grid-row: auto;
+    grid-column: 1;
+    border-top: 1px solid var(--border-subtle);
+    border-left: 0;
+  }
+
+  .topo-foot {
+    padding-block: 6px;
+  }
+
+  .topo-foot .topo-legend {
+    display: none;
   }
 }
 

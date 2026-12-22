@@ -11,11 +11,13 @@ import { useTranslation } from 'react-i18next'
 import {
   remoteDesktopAllowed,
   type PathKind,
+  type RelayPool,
   type TopoEnd,
   type TopoLink,
   type TopoRelay,
   type Topology,
 } from '@shared/remote/topology'
+import { byRoundTrip, relayChipPool, type RelayChip } from '@shared/remote/topology-relays'
 import { useNow } from '@renderer/lib/use-now'
 import { Pill, SetButton } from '../settings/controls'
 import { DeviceIcon, HostIcon } from '../settings/remote-parts'
@@ -33,6 +35,9 @@ import {
 interface InspectorProps {
   topology: Topology
   selected: string | null
+  /** The chips the graph sums relays up in. */
+  chips: RelayChip[]
+  onSelect: (id: string) => void
   fleet: boolean
   onTest: () => void
   onOpenEnd: (end: TopoEnd) => void
@@ -42,6 +47,7 @@ interface InspectorProps {
 /** The full view's right column: an overview, or the selected node's connections. */
 export function TopologyInspector(props: InspectorProps) {
   const { topology, selected } = props
+  const pool = selected ? relayChipPool(selected) : null
   const relay = selected ? topology.relays.find((r) => r.id === selected) : undefined
   const end =
     selected && selected !== topology.center
@@ -49,7 +55,9 @@ export function TopologyInspector(props: InspectorProps) {
       : undefined
   return (
     <div className="topo-insp" key={selected ?? 'overview'}>
-      {relay ? (
+      {pool ? (
+        <PoolInspector {...props} pool={pool} />
+      ) : relay ? (
         <RelayInspector {...props} relay={relay} />
       ) : end ? (
         <EndInspector {...props} end={end} />
@@ -469,6 +477,70 @@ function howKey(link: TopoLink): Exclude<PathKind, 'direct'> | 'lan' | 'vpn' {
   if (link.via === 'lan-direct') return 'lan'
   if (link.path === 'direct') return 'vpn'
   return link.path
+}
+
+/** The relays a chip stands for, or the pool's when the graph has room to draw them all. */
+function PoolInspector({
+  topology,
+  chips,
+  pool,
+  onTest,
+  onSelect,
+  onRelaySettings,
+}: InspectorProps & { pool: RelayPool }) {
+  const { t, i18n } = useTranslation('settings')
+  const relays =
+    chips.find((chip) => chip.pool === pool)?.relays ??
+    topology.relays.filter((relay) => relay.pool === pool).sort(byRoundTrip)
+  return (
+    <>
+      <div className="topo-insp__head">
+        <span className="topo-node__icon" data-relay="" style={tone(pool)} aria-hidden>
+          <HugeiconsIcon
+            icon={pool === 'own' ? ServerStack01Icon : CloudServerIcon}
+            size={19}
+            strokeWidth={1.9}
+          />
+        </span>
+        <div className="topo-insp__titles">
+          <div className="topo-insp__title">{t(`remote.topology.path.${pool}`)}</div>
+          <div className="topo-insp__sub">
+            {t('remote.topology.meta.relays', { count: relays.length })}
+          </div>
+        </div>
+      </div>
+      <Section title={t('remote.topology.inspector.fastestFirst')}>
+        {relays.map((relay) => (
+          <button
+            key={relay.id}
+            type="button"
+            className="topo-row topo-row--pick"
+            onClick={() => onSelect(relay.id)}
+          >
+            <Swatch kind={pool} />
+            {relayName(relay, i18n.language)}
+            <span className="topo-row__end" data-fail={relay.state === 'down' ? '' : undefined}>
+              {[
+                t(`remote.topology.relayState.${relay.state}`),
+                relay.rtt !== null ? t('remote.topology.ms', { ms: relay.rtt }) : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </span>
+          </button>
+        ))}
+      </Section>
+      <div className="topo-actions">
+        <SetButton
+          icon={<HugeiconsIcon icon={DashboardSpeed01Icon} size={14} strokeWidth={1.9} />}
+          onClick={onTest}
+        >
+          {t('remote.topology.inspector.test')}
+        </SetButton>
+        <SetButton onClick={onRelaySettings}>{t('remote.topology.inspector.openRelay')}</SetButton>
+      </div>
+    </>
+  )
 }
 
 function RelayInspector({

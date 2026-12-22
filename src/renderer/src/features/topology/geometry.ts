@@ -3,6 +3,7 @@
 // drawn once. Pure, so the card, the full view and the all-computers view lay out the same way.
 
 import type { PathKind, TopoLink, Topology } from '@shared/remote/topology'
+import type { RelayBand } from '@shared/remote/topology-relays'
 
 export type GraphLayout = 'compact' | 'full' | 'fleet'
 
@@ -57,21 +58,43 @@ export interface EdgeGeom extends EdgeSpec {
 
 const NORMAL: Record<Side, [number, number]> = { t: [0, -1], b: [0, 1], l: [-1, 0], r: [1, 0] }
 
-/** The links' edges as drawn: active and failed, the standby and signaling paths, the sign-ins. */
+/** The relays the shown standby paths use: every link's, or those of the selected end's links. */
+export function standbyRelays(
+  topology: Topology,
+  options: { showStandby: boolean; selected: string | null },
+): Set<string> {
+  const out = new Set<string>()
+  for (const link of topology.links) {
+    if (!options.showStandby && options.selected !== link.from && options.selected !== link.to) {
+      continue
+    }
+    if (link.standby?.relay) out.add(link.standby.relay)
+    if (link.signal) out.add(link.signal)
+  }
+  return out
+}
+
+/**
+ * The links' edges as drawn: active and failed, the standby and signaling paths, the sign-ins. A
+ * path through a relay a chip stands for runs through the chip.
+ */
 export function edgeSpecs(
   topology: Topology,
   shown: ReadonlySet<string>,
+  chips: RelayBand['chips'],
   options: { showStandby: boolean; selected: string | null; compact: boolean },
 ): EdgeSpec[] {
   const down = new Set(topology.relays.filter((r) => r.state === 'down').map((r) => r.id))
+  const chipOf = new Map(chips.flatMap((chip) => chip.relays.map((r) => [r.id, chip.id])))
+  const nodeOf = (relay: string): string => chipOf.get(relay) ?? relay
   const out: EdgeSpec[] = []
   for (const link of topology.links) {
     if (!shown.has(link.from) || !shown.has(link.to)) continue
-    if (link.relay && !shown.has(link.relay)) continue
-    const hops: [string, string][] = link.relay
+    const via = link.relay ? nodeOf(link.relay) : undefined
+    const hops: [string, string][] = via
       ? [
-          [link.from, link.relay],
-          [link.relay, link.to],
+          [link.from, via],
+          [via, link.to],
         ]
       : [[link.from, link.to]]
     const failed = link.relay !== undefined && down.has(link.relay)
@@ -79,26 +102,27 @@ export function edgeSpecs(
     if (options.compact) continue
     const standby = link.standby
     const mine = options.selected === link.from || options.selected === link.to
-    if (standby?.relay && shown.has(standby.relay) && (options.showStandby || mine)) {
+    const wanted = options.showStandby || mine
+    if (standby?.relay && wanted) {
       out.push({
         key: `${link.id}:standby`,
         link,
         hops: [
-          [link.from, standby.relay],
-          [standby.relay, link.to],
+          [link.from, nodeOf(standby.relay)],
+          [nodeOf(standby.relay), link.to],
         ],
         path: standby.path,
         state: 'standby',
       })
     }
-    if (link.signal && shown.has(link.signal)) {
+    if (link.signal && (wanted || shown.has(link.signal))) {
       const relay = topology.relays.find((r) => r.id === link.signal)
       out.push({
         key: `${link.id}:signal`,
         link,
         hops: [
-          [link.from, link.signal],
-          [link.signal, link.to],
+          [link.from, nodeOf(link.signal)],
+          [nodeOf(link.signal), link.to],
         ],
         path: relay?.pool ?? 'community',
         state: 'signal',
@@ -125,6 +149,22 @@ export function edgeSpecs(
         state: relay.state === 'down' ? 'failed' : 'login',
       })
     }
+  }
+  // A chip's sign-ins are one line, from this computer when it is signed in to any of its relays.
+  for (const chip of chips) {
+    const signedIn = new Set(chip.relays.flatMap((relay) => relay.signedIn))
+    const computers = topology.ends.filter((end) => signedIn.has(end.id) && shown.has(end.id))
+    const computer =
+      computers.find((end) => end.id === topology.center) ??
+      computers.find((end) => end.self) ??
+      computers[0]
+    if (!computer) continue
+    out.push({
+      key: `login:${chip.id}`,
+      hops: [[computer.id, chip.id]],
+      path: chip.pool,
+      state: 'login',
+    })
   }
   const order: Record<EdgeState, number> = { login: 0, signal: 1, standby: 2, failed: 3, active: 4 }
   return out.sort((a, b) => order[a.state] - order[b.state])
@@ -303,67 +343,133 @@ export interface Placement {
   more: Point | null
   /** Where each side's label goes. */
   zones: { left: Point | null; right: Point | null }
+  /** The least height that holds it all; a lower stage scrolls. */
+  height: number
 }
 
 export interface Columns {
   center: string | null
-  relays: string[]
   left: string[]
   right: string[]
   tiles: string[]
   more: number
 }
 
-/** Where each node goes in a stage `width` × `height`. */
+/** The relays' band: its box's top and sides, and where its nodes and chips sit in it. */
+export const BAND = {
+  compact: { top: 10, side: 10, pad: 10, gap: 10, row: { y: 14, h: 26, bottom: 14 }, chipY: 10 },
+  full: { top: 16, side: 20, pad: 14, gap: 12, row: { y: 50, h: 50, bottom: 18 }, chipY: 32 },
+}
+export const CHIP_H = 23
+
+/** The least the center's and the tiles' sides keep clear of the columns. */
+const CLEAR = 16
+const TILE = { w: 132, h: 112, gap: 14 }
+
+/**
+ * Where each node goes in a stage `width` × `height`, below the relays' `band`. A stage too narrow
+ * for the columns and what is between them puts the center below them, and the tiles in rows.
+ */
 export function place(
   layout: GraphLayout,
   columns: Columns,
+  relays: RelayBand,
+  sizes: Readonly<Record<string, { w: number; h: number }>>,
   width: number,
   height: number,
 ): Placement {
   const anchors: Placement['anchors'] = new Map()
   const compact = layout === 'compact'
   const pad = compact ? 14 : 34
-  const band = compact ? { top: 10, h: 54, row: 24 } : { top: 16, h: 118, row: 66 }
-  const cloud = { x: compact ? 10 : 20, y: band.top, w: width - (compact ? 20 : 40), h: band.h }
-  const n = columns.relays.length
-  columns.relays.forEach((id, i) => {
-    const x = cloud.x + ((i + 0.5) / Math.max(1, n)) * cloud.w
-    anchors.set(id, { x, y: band.row, ax: 0.5, ay: 0, slot: 'relay' })
-  })
+  const { top: bandTop, side, pad: bandPad, row } = BAND[compact ? 'compact' : 'full']
+  const cloud = { x: side, y: bandTop, w: width - side * 2, h: relays.height }
+  for (const slot of relays.slots) {
+    anchors.set(slot.id, {
+      x: cloud.x + bandPad + slot.x,
+      y: cloud.y + slot.y,
+      ax: 0.5,
+      ay: 0,
+      slot: 'relay',
+    })
+  }
+  /** What the chips' own rows add to the band, which moves the rest down. */
+  const extra = relays.height - (row.y + row.h + row.bottom)
+  const below = (share: number): number => extra + (height - extra) * share
+  const widest = (ids: string[]): number => Math.max(0, ...ids.map((id) => sizes[id]?.w ?? 0))
+  const tallest = (ids: string[]): number => Math.max(0, ...ids.map((id) => sizes[id]?.h ?? 0))
+  const leftEnd = columns.left.length > 0 ? pad + widest(columns.left) : 0
   if (layout === 'fleet') {
-    const top = band.top + band.h + 56
-    const step = Math.max(56, Math.min(86, (height - top - 40) / Math.max(1, columns.left.length)))
+    const top = cloud.y + cloud.h + 56
+    const least = Math.max(56, tallest(columns.left) + 6)
+    const step = Math.max(
+      least,
+      Math.min(86, (height - top - 40) / Math.max(1, columns.left.length)),
+    )
     columns.left.forEach((id, i) => {
       anchors.set(id, { x: pad, y: top + i * step, ax: 0, ay: 0, slot: 'left' })
     })
     const start = 0.35
     const end = 0.92
     const t = columns.tiles.length
-    columns.tiles.forEach((id, i) => {
-      const x = (start + (t === 1 ? (end - start) / 2 : ((end - start) * i) / (t - 1))) * width
-      anchors.set(id, { x, y: Math.max(top + 160, height * 0.55), ax: 0.5, ay: 0.5, slot: 'tile' })
-    })
+    const between = ((end - start) * width) / Math.max(1, t - 1)
+    const roomy =
+      (t < 2 || between >= TILE.w + TILE.gap) &&
+      start * width - TILE.w / 2 >= leftEnd + CLEAR / 2 &&
+      end * width + TILE.w / 2 <= width
+    const y = Math.max(top + 160, below(0.55))
+    let bottom = y + TILE.h / 2
+    if (roomy) {
+      columns.tiles.forEach((id, i) => {
+        const x = (start + (t === 1 ? (end - start) / 2 : ((end - start) * i) / (t - 1))) * width
+        anchors.set(id, { x, y, ax: 0.5, ay: 0.5, slot: 'tile' })
+      })
+    } else {
+      const from = Math.max(pad, leftEnd + CLEAR)
+      const room = width - pad - from
+      const across = Math.min(t, Math.max(1, Math.floor(room / (TILE.w + TILE.gap))))
+      const tall = Math.max(TILE.h, tallest(columns.tiles)) + TILE.gap
+      columns.tiles.forEach((id, i) => {
+        anchors.set(id, {
+          x: from + ((i % across) + 0.5) * (room / across),
+          y: top + (Math.floor(i / across) + 0.5) * tall,
+          ax: 0.5,
+          ay: 0.5,
+          slot: 'tile',
+        })
+      })
+      bottom = top + Math.ceil(t / across) * tall
+    }
     return {
       anchors,
       cloud,
       more: null,
       zones: { left: { x: pad, y: top - 26 }, right: null },
+      height: Math.max(top + columns.left.length * least, bottom) + 20,
     }
   }
-  const top = compact ? 102 : band.top + band.h + 120
+  const top = cloud.y + cloud.h + (compact ? 38 : 120)
   const rowStep = compact ? 48 : 90
-  const cy = compact ? Math.max(top + 30, height * 0.6) : Math.max(top + 80, height * 0.62)
+  const least = Math.max(compact ? 44 : 62, tallest([...columns.left, ...columns.right]) + 6)
+  const fit = (count: number): number =>
+    Math.max(least, Math.min(rowStep, (height - top - 30) / Math.max(1, count)))
+  const middle = columns.center ? (sizes[columns.center] ?? { w: 0, h: 0 }) : { w: 0, h: 0 }
+  const rightStart = columns.right.length > 0 ? width - pad - widest(columns.right) : width
+  const beside =
+    (width - middle.w) / 2 >= leftEnd + CLEAR && (width + middle.w) / 2 <= rightStart - CLEAR
+  const rows = Math.max(columns.left.length + (columns.more > 0 ? 1 : 0), columns.right.length)
+  const leftStep = beside ? fit(columns.left.length + (columns.more > 0 ? 1 : 0)) : least
+  const rightStep = beside ? fit(columns.right.length) : least
+  const cy = beside
+    ? compact
+      ? Math.max(top + 30, below(0.6))
+      : Math.max(top + 80, below(0.62))
+    : top + rows * least + CLEAR + middle.h / 2
   if (columns.center) {
     anchors.set(columns.center, { x: width / 2, y: cy, ax: 0.5, ay: 0.5, slot: 'center' })
   }
-  const fit = (count: number): number =>
-    Math.max(compact ? 44 : 62, Math.min(rowStep, (height - top - 30) / Math.max(1, count)))
-  const leftStep = fit(columns.left.length + (columns.more > 0 ? 1 : 0))
   columns.left.forEach((id, i) => {
     anchors.set(id, { x: pad, y: top + i * leftStep, ax: 0, ay: 0, slot: 'left' })
   })
-  const rightStep = fit(columns.right.length)
   columns.right.forEach((id, i) => {
     anchors.set(id, {
       x: width - pad,
@@ -381,6 +487,10 @@ export function place(
     zones: compact
       ? { left: null, right: null }
       : { left: { x: pad, y: top - 28 }, right: { x: width - pad, y: top - 28 } },
+    height: Math.max(
+      top + rows * least + 10,
+      (beside ? top + (compact ? 30 : 80) : cy) + middle.h / 2 + 16,
+    ),
   }
 }
 

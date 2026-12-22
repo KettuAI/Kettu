@@ -14,6 +14,7 @@ import {
   type TopoEnd,
   type Topology,
 } from '@shared/remote/topology'
+import type { RelayChip } from '@shared/remote/topology-relays'
 import { Dialog, DialogContent, DialogTitle } from '@renderer/components/ui/dialog'
 import { isWeb } from '@renderer/lib/platform'
 import { scopeOfHost } from '@renderer/stores/host-scope'
@@ -65,6 +66,7 @@ function Sheet() {
   const topology = fleet ? all : local
   const remoteOn = scopeOfHost(hostId).useRemoteStore((s) => s.status?.state === 'on')
   const [zoom, setZoom] = useState(1)
+  const [chips, setChips] = useState<RelayChip[]>([])
   const toast = usePathToasts(topology, t, i18n.language)
   const select = (id: string | null): void =>
     useTopologyStore.setState({ select: id && id !== topology.center ? id : null })
@@ -162,6 +164,7 @@ function Sheet() {
           showStandby={showStandby}
           zoom={zoom}
           onPick={select}
+          onChips={setChips}
           remoteOn={remoteOn}
           empty={remoteOn ? undefined : t('remote.topology.remoteOff')}
         />
@@ -184,6 +187,8 @@ function Sheet() {
         <TopologyInspector
           topology={topology}
           selected={selected}
+          chips={chips}
+          onSelect={select}
           fleet={fleet}
           onTest={test}
           onOpenEnd={openEnd}
