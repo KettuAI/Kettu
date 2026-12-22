@@ -35,6 +35,7 @@ import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import { HostError, invalidParams, notFound } from './errors'
 import { isAbsolutePath, pathKey } from './paths'
+import { decodeText, NO_CHOICE } from './text-encoding/decode'
 
 const LINK_RENAME_FALLBACK: ReadonlySet<string> = new Set([
   'EXDEV',
@@ -96,17 +97,6 @@ function isBinary(bytes: Uint8Array): boolean {
     if (bytes[i] === 0) return true
   }
   return false
-}
-
-const utf8Fatal = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
-const utf8Lossy = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true })
-
-function decodeUtf8(bytes: Uint8Array): { text: string; editable: boolean } {
-  try {
-    return { text: utf8Fatal.decode(bytes), editable: true }
-  } catch {
-    return { text: utf8Lossy.decode(bytes), editable: false }
-  }
 }
 
 function sha256Hex(bytes: Uint8Array): string {
@@ -415,14 +405,14 @@ export class HostFsService {
       return { kind: 'too-large', path: target, size: info.size, limit }
     }
     const bytes = await this.readBounded(target, info.size)
-    if (isBinary(bytes)) {
-      return { kind: 'binary', path: target, size: info.size }
-    }
+    const read = decodeText(bytes, NO_CHOICE)
+    if (!read) return { kind: 'binary', path: target, size: info.size }
     return {
       kind: 'text',
       path: target,
       size: bytes.length,
-      ...decodeUtf8(bytes),
+      text: read.text,
+      editable: read.encoding === 'utf-8' && read.exact,
       version: sha256Hex(bytes),
     }
   }

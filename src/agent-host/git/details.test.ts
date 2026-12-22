@@ -9,10 +9,18 @@ import {
   DIFF_PATCH_MAX_LINE_CHARS,
   DIFF_SIDE_LIMIT,
   readCommitDetails,
-  readFileDiff,
+  readFileDiff as readShownDiff,
 } from './details'
+import { encodeAs } from '../testing/encode'
 import { CommandError, createExec, type Exec } from './exec'
 import { createGitService } from './service'
+
+/** The diff without how it was decoded, which has tests of its own. */
+async function readFileDiff(...args: Parameters<typeof readShownDiff>) {
+  const { encoding, ...diff } = await readShownDiff(...args)
+  expect(encoding).toBeDefined()
+  return diff
+}
 
 const ENV = {
   ...process.env,
@@ -129,7 +137,9 @@ describe('readFileDiff non-blob object handling (#7532)', () => {
 
     const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
     cleanups.push(() => service.dispose())
-    expect(await service.fileDiff(fixture.repo, 'folder', null, commitOid)).toEqual(addedFileDiff)
+    expect(await service.fileDiff(fixture.repo, 'folder', null, commitOid)).toMatchObject(
+      addedFileDiff,
+    )
   })
 
   it('treats the new tree side as absent when a file is replaced by a same-name directory in a commit', async () => {
@@ -241,7 +251,7 @@ describe('readFileDiff non-blob object handling (#7532)', () => {
     gitSync(fixture.repo, 'add', '-A')
     const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
     cleanups.push(() => service.dispose())
-    expect(await service.fileDiff(fixture.repo, 'folder', null, null)).toEqual({
+    expect(await service.fileDiff(fixture.repo, 'folder', null, null)).toMatchObject({
       path: 'folder',
       oldText: null,
       newText: 'new file',
@@ -814,5 +824,97 @@ describe('readFileDiff bounded patch fallback for >1 MB files (#4067)', () => {
     expect(diff.patch).toBeDefined()
     expect(diff.patch).toContain('+added_1_')
     expect(parsePatchFiles(diff.patch!, { throwOnError: true })[0]?.files[0]?.hunks).toHaveLength(1)
+  })
+})
+
+describe('readFileDiff text encodings (#6679)', () => {
+  const fixtures: RepoFixture[] = []
+  afterEach(async () => {
+    await Promise.all(fixtures.splice(0).map((f) => f.cleanup()))
+  })
+  const repoWith = async (files: Record<string, string | Buffer>): Promise<RepoFixture> => {
+    const fixture = await createRepoFixture(files)
+    fixtures.push(fixture)
+    return fixture
+  }
+  const was = 'class A\r\n{\r\n  // 初始化数据库连接，失败时返回错误\r\n}\r\n'
+  const is = was.replace('失败时返回错误', '超时后重新连接')
+
+  it('shows a GB18030 change as text, in the working tree and at its commit', async () => {
+    const { exec, repo } = await repoWith({ 'A.cs': encodeAs(was, 'gb18030') })
+    await writeFile(path.join(repo, 'A.cs'), encodeAs(is, 'gb18030'))
+    const shown = {
+      oldText: was,
+      newText: is,
+      binary: false,
+      encoding: { before: 'gb18030', after: 'gb18030', chosen: null },
+    }
+    expect(await readShownDiff(exec, repo, 'A.cs', null, null, false)).toMatchObject(shown)
+    gitSync(repo, 'commit', '-qam', 'change')
+    const oid = gitSync(repo, 'rev-parse', 'HEAD')
+    expect(await readShownDiff(exec, repo, 'A.cs', null, oid, false)).toMatchObject(shown)
+  })
+
+  it('recognizes each side of a conversion to UTF-8 by itself', async () => {
+    const { exec, repo } = await repoWith({ 'A.cs': encodeAs(was, 'gb18030') })
+    await writeFile(path.join(repo, 'A.cs'), was)
+    expect(await readShownDiff(exec, repo, 'A.cs', null, null, false)).toMatchObject({
+      oldText: was,
+      newText: was,
+      encoding: { before: 'gb18030', after: 'utf-8' },
+    })
+  })
+
+  it('shows UTF-16 with its mark, and keeps binary files binary', async () => {
+    const { exec, repo } = await repoWith({
+      'a.txt': encodeAs('\ufeff一\n', 'utf-16le'),
+      'b.bin': Buffer.from([1, 0, 2, 0xd6, 0xd0]),
+    })
+    await writeFile(path.join(repo, 'a.txt'), encodeAs('\ufeff二\n', 'utf-16le'))
+    await writeFile(path.join(repo, 'b.bin'), Buffer.from([1, 0, 3, 0xd6, 0xd0]))
+    expect(await readShownDiff(exec, repo, 'a.txt', null, null, false)).toMatchObject({
+      oldText: '一\n',
+      newText: '二\n',
+      encoding: { before: 'utf-16le', after: 'utf-16le' },
+    })
+    expect(await readShownDiff(exec, repo, 'b.bin', null, null, false)).toMatchObject({
+      oldText: null,
+      newText: null,
+      binary: true,
+    })
+  })
+
+  it('decodes the patch of a file over the limit, whose line numbers stay the same', async () => {
+    const line = '// 保存用户设置\n'
+    const count = Math.ceil((DIFF_SIDE_LIMIT + 1024) / encodeAs(line, 'gb18030').length)
+    const lines = Array.from({ length: count }, () => line)
+    const { exec, repo } = await repoWith({ 'big.c': encodeAs(lines.join(''), 'gb18030') })
+    lines[count - 10] = '中\n'
+    await writeFile(path.join(repo, 'big.c'), encodeAs(lines.join(''), 'gb18030'))
+    const shown = await readShownDiff(exec, repo, 'big.c', null, null, false)
+    expect(shown.encoding).toEqual({ before: 'gb18030', after: 'gb18030', chosen: null })
+    expect(shown.patch).toContain(`\n-${line}+中\n`)
+    const file = parsePatchFiles(shown.patch!)[0]!.files[0]!
+    expect(file.hunks[0]!.additionStart).toBe(count - 12)
+  })
+
+  it('follows the choice made for the file, and reads again when it changes', async () => {
+    const { exec, repo } = await repoWith({ 'a.txt': 'a\n' })
+    await writeFile(path.join(repo, 'a.txt'), encodeAs('中\n', 'gb18030'))
+    gitSync(repo, 'commit', '-qam', 'change')
+    const oid = gitSync(repo, 'rev-parse', 'HEAD')
+    const service = createGitService({ env: ENV, log: () => {} }, { exec })
+    try {
+      expect((await service.fileDiff(repo, 'a.txt', null, oid)).newText).toBe('\ufffd\ufffd\n')
+      const asked: string[] = []
+      const chosen = await service.fileDiff(repo, 'a.txt', null, oid, async (file) => {
+        asked.push(file)
+        return { file: 'gb18030', project: null }
+      })
+      expect(chosen).toMatchObject({ newText: '中\n', encoding: { chosen: 'gb18030' } })
+      expect(asked).toEqual([path.join(repo, 'a.txt')])
+    } finally {
+      await service.dispose()
+    }
   })
 })

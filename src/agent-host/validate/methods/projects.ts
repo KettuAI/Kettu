@@ -56,6 +56,7 @@ import {
   stashRef,
   WATCHED_REFERENCES,
 } from '../git'
+import { isTextEncoding } from '@shared/text-encoding'
 import { isCompletablePath } from '../../path-completion'
 import {
   FOLDER_NAME_MAX_CHARS,
@@ -863,6 +864,21 @@ export function projectsValidators(
         projectPath: absolutePath(o, 'projectPath', platform),
         path: relativePath(o, 'path', platform),
         ...(asText === undefined ? {} : { asText }),
+        ...(sid === undefined ? {} : { sessionId: sid }),
+      }
+    },
+    'files.setEncoding': (params) => {
+      const o = fields(params)
+      const repository = optionalFlag(o, 'repository')
+      const sid = optionalString(o, 'sessionId', ID_CHARS)
+      if (o.encoding !== null && !isTextEncoding(o.encoding)) {
+        throw invalidParams('encoding must be a known text encoding or null')
+      }
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: gitPath(o, 'path'),
+        encoding: o.encoding,
+        ...(repository === undefined ? {} : { repository }),
         ...(sid === undefined ? {} : { sessionId: sid }),
       }
     },

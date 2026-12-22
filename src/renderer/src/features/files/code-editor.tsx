@@ -462,6 +462,7 @@ function createBuffer(
   const buffer: Buffer = {
     path,
     version: content.version,
+    encoding: content.encoding?.used,
     base: Text.empty,
     state: EditorState.create(),
     serialize: (state) => serializeEditorState(state),
@@ -512,6 +513,7 @@ function reload(view: EditorView, buffer: Buffer, content: TextContent): void {
     annotations: [fromDisk.of(true), Transaction.addToHistory.of(false)],
   })
   buffer.version = content.version
+  buffer.encoding = content.encoding?.used
   buffer.base = view.state.doc
   buffer.markSaved?.(view.state)
 }
@@ -729,7 +731,10 @@ export default function CodeEditor({
     const editor = view.current
     const buffer = getBuffer(projectPath, file.path)
     if (!editor || !buffer || file.dirty) return
-    if (content.version !== buffer.version) {
+    if (
+      content.version !== buffer.version ||
+      (content.encoding && content.encoding.used !== buffer.encoding)
+    ) {
       reload(editor, buffer, content)
     }
   }, [projectPath, file.path, file.dirty, content])

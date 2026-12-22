@@ -2041,6 +2041,20 @@ describe('createValidators', () => {
       path: 'C:\\a\\plan.md',
     })
 
+    const encoding = posix['files.setEncoding']
+    expect(
+      encoding({ projectPath: '/p', path: 'src/a.cs', encoding: 'gb18030', extra: 1 }),
+    ).toEqual({ projectPath: '/p', path: 'src/a.cs', encoding: 'gb18030' })
+    expect(
+      encoding({ projectPath: '/p', path: 'a', encoding: null, repository: true, sessionId: 's' }),
+    ).toEqual({ projectPath: '/p', path: 'a', encoding: null, repository: true, sessionId: 's' })
+    rejects(() => encoding({ projectPath: '/p', path: 'a' }))
+    rejects(() => encoding({ projectPath: '/p', path: 'a', encoding: 'utf-7' }))
+    rejects(() => encoding({ projectPath: 'p', path: 'a', encoding: null }))
+    rejects(() => encoding({ projectPath: '/p', path: '../a', encoding: null }))
+    rejects(() => encoding({ projectPath: '/p', path: '../a', encoding: null, repository: true }))
+    rejects(() => encoding({ projectPath: '/p', path: '/a', encoding: null, repository: true }))
+
     const search = posix['files.search']
     expect(search({ projectPath: '/p', query: 'needle', extra: 1 })).toEqual({
       projectPath: '/p',

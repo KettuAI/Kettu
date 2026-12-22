@@ -12,8 +12,10 @@ import {
   type LogCommit,
 } from '@shared/git'
 import type { Platform } from '@shared/platform'
+import type { ShownDiffEncoding } from '@shared/text-encoding'
 import { LocalizedError } from '../localized-error'
 import { pathKey } from '../paths'
+import { decodePatch, decodeSides, NO_CHOICE, type EncodingChoice } from '../text-encoding/decode'
 import { expectOk, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './exec'
 import {
   parseAuthoredLog,
@@ -33,6 +35,8 @@ export const DIFF_PATCH_MAX_BYTES = 256 * 1024
 export const DIFF_PATCH_MAX_LINE_CHARS = 4_000
 const DIFF_PATCH_MAX_BUFFER = DIFF_PATCH_MAX_BYTES + 4096
 const BINARY_SNIFF = 8 * 1024
+/** The start of a >1 MB file that is read when the lines of its patch do not tell its encoding. */
+const ENCODING_SAMPLE = 64 * 1024
 const CHANGES_LIMIT = GIT_CHANGES_LIMIT
 const LOG_LIMIT = 20
 const DIFF_HUNK_HEADER_RE = /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/m
@@ -129,15 +133,22 @@ export async function readIncoming(exec: Exec, cwd: string, ref: string): Promis
   }))
 }
 
-type Side = { present: boolean; text: string | null; binary: boolean; tooLarge: boolean }
-const MISSING: Side = { present: false, text: null, binary: false, tooLarge: false }
+/** A side as its bytes, null for one that is missing, or not read as it is binary or too large. */
+type Side = { present: boolean; bytes: Buffer | null; binary: boolean; tooLarge: boolean }
+const MISSING: Side = { present: false, bytes: null, binary: false, tooLarge: false }
+const TOO_LARGE: Side = { present: true, bytes: null, binary: false, tooLarge: true }
 
-function textSide(text: string, size: number): Side {
-  if (size > DIFF_SIDE_LIMIT) return { present: true, text: null, binary: false, tooLarge: true }
-  if (text.slice(0, BINARY_SNIFF).includes('\0'))
-    return { present: true, text: null, binary: true, tooLarge: false }
-  return { present: true, text, binary: false, tooLarge: false }
-}
+const NOTHING = Buffer.alloc(0)
+const UNREAD: ShownDiffEncoding = { before: null, after: null, chosen: null }
+
+const bytesSide = (bytes: Buffer): Side => ({
+  present: true,
+  bytes,
+  binary: false,
+  tooLarge: false,
+})
+
+const bytesOf = (result: ExecResult): Buffer => result.stdoutBytes ?? Buffer.from(result.stdout)
 
 // A blob that does not exist at `rev`, or a non-blob object such as a directory's `tree` or a
 // submodule's `commit` gitlink, is a missing side. `checkout` gives the blob as a checkout writes
@@ -160,18 +171,44 @@ async function blobSide(
   const rawSize = size.stdout.trim()
   const bytes = rawSize === '' ? Number.NaN : Number(rawSize)
   if (!Number.isFinite(bytes) || bytes < 0) return MISSING
-  if (bytes > DIFF_SIDE_LIMIT) return { present: true, text: null, binary: false, tooLarge: true }
+  if (bytes > DIFF_SIDE_LIMIT) return TOO_LARGE
   const blob = expectOk(
     'git cat-file',
     checkout
       ? await exec('git', ['cat-file', '--filters', spec], {
           cwd,
           timeoutMs: GIT_TIMEOUT_MS,
+          bytes: true,
           env: { GIT_LFS_SKIP_SMUDGE: '1' },
         })
-      : await git(exec, cwd, ['cat-file', 'blob', spec]),
+      : await exec('git', ['cat-file', 'blob', spec], {
+          cwd,
+          timeoutMs: GIT_TIMEOUT_MS,
+          bytes: true,
+        }),
   )
-  return textSide(blob.stdout, bytes)
+  return bytesSide(bytesOf(blob))
+}
+
+/** The start of the file at `rev`, or in the working tree when that is null. */
+async function startOf(
+  exec: Exec,
+  root: string,
+  rev: string | null,
+  path: string,
+): Promise<Buffer | null> {
+  if (rev === null) {
+    const side = await diskSide(root, path, ENCODING_SAMPLE).catch(() => MISSING)
+    return side.bytes
+  }
+  // Git is stopped once it has written this much, which leaves what it wrote.
+  const blob = await exec('git', ['cat-file', 'blob', `${rev}:${path}`], {
+    cwd: root,
+    timeoutMs: GIT_TIMEOUT_MS,
+    maxBuffer: ENCODING_SAMPLE,
+    bytes: true,
+  })
+  return blob.failure === 'max-buffer' || blob.code === 0 ? bytesOf(blob) : null
 }
 
 /** Resolves a repository-relative path inside `root`, or throws when it leaves it. */
@@ -195,7 +232,7 @@ function within(root: string, path: string): boolean {
 
 // The working tree's side as git sees it: a symbolic link is its target, never followed, and
 // the folders on the way must stay in the repository, as for project files.
-async function diskSide(root: string, path: string): Promise<Side> {
+async function diskSide(root: string, path: string, start?: number): Promise<Side> {
   const full = insideRoot(root, path)
   let folder: string
   try {
@@ -211,31 +248,34 @@ async function diskSide(root: string, path: string): Promise<Side> {
   } catch {
     return MISSING
   }
-  if (info.isSymbolicLink())
-    return { present: true, text: await readlink(file), binary: false, tooLarge: false }
+  if (info.isSymbolicLink()) return bytesSide(Buffer.from(await readlink(file)))
   if (!info.isFile()) return MISSING
   // Opened without following a link, in case one replaced the file since it was looked at.
   const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
   try {
+    if (start !== undefined) {
+      const { buffer, bytesRead } = await handle.read(Buffer.alloc(start), 0, start, 0)
+      return bytesSide(buffer.subarray(0, bytesRead))
+    }
     if (info.size > DIFF_SIDE_LIMIT) {
       // Sniff only the leading 8 KB so >1 MB working-tree binaries are still classified as binary.
       const probe = Buffer.alloc(BINARY_SNIFF)
       const { bytesRead } = await handle.read(probe, 0, BINARY_SNIFF, 0)
       if (probe.subarray(0, bytesRead).includes(0)) {
-        return { present: true, text: null, binary: true, tooLarge: false }
+        return { present: true, bytes: null, binary: true, tooLarge: false }
       }
-      return { present: true, text: null, binary: false, tooLarge: true }
+      return TOO_LARGE
     }
     const buffer = Buffer.alloc(info.size)
     const { bytesRead } = await handle.read(buffer, 0, info.size, 0)
-    return textSide(buffer.subarray(0, bytesRead).toString('utf8'), bytesRead)
+    return bytesSide(buffer.subarray(0, bytesRead))
   } finally {
     await handle.close()
   }
 }
 
 type BoundedPatchResult =
-  | { kind: 'patch'; patch: string }
+  | { kind: 'patch'; patch: string; encoding: ShownDiffEncoding }
   | { kind: 'binary' }
   | { kind: 'rejected'; reason: Exclude<FileDiffTooLargeReason, 'file-too-large'> }
   | { kind: 'unavailable' }
@@ -289,6 +329,7 @@ async function readBoundedPatch(
   path: string,
   oldPath: string | null,
   ref: string | null,
+  choice: EncodingChoice,
 ): Promise<BoundedPatchResult> {
   const renamed = oldPath !== null && oldPath !== path
   const args = [
@@ -311,6 +352,7 @@ async function readBoundedPatch(
     cwd: root,
     timeoutMs: GIT_TIMEOUT_MS,
     maxBuffer: DIFF_PATCH_MAX_BUFFER,
+    bytes: true,
     env: { GIT_LFS_SKIP_SMUDGE: '1' },
   })
   if (result.failure === 'max-buffer') {
@@ -320,10 +362,15 @@ async function readBoundedPatch(
   }
   if (result.failure !== null || result.code !== 0) return { kind: 'unavailable' }
 
-  const patch = result.stdout
-  if (patch === '') return { kind: 'unavailable' }
-  if (isBinaryGitDiff(patch)) return { kind: 'binary' }
-  if (Buffer.byteLength(patch, 'utf8') > DIFF_PATCH_MAX_BYTES) {
+  if (result.stdout === '') return { kind: 'unavailable' }
+  if (isBinaryGitDiff(result.stdout)) return { kind: 'binary' }
+  const bytes = bytesOf(result)
+  const { patch, ...encoding } = await decodePatch(bytes, choice, (side) =>
+    side === 'before'
+      ? startOf(exec, root, ref === null ? 'HEAD' : `${ref}^`, oldPath ?? path)
+      : startOf(exec, root, ref, path),
+  )
+  if (bytes.length > DIFF_PATCH_MAX_BYTES) {
     if (hasLongPatchLine(patch)) return { kind: 'rejected', reason: 'long-lines' }
     return { kind: 'rejected', reason: 'diff-too-large' }
   }
@@ -332,12 +379,13 @@ async function readBoundedPatch(
     return { kind: 'unavailable' }
   }
   if (hasLongPatchLine(patch)) return { kind: 'rejected', reason: 'long-lines' }
-  return { kind: 'patch', patch }
+  return { kind: 'patch', patch, encoding }
 }
 
 /**
  * The two sides of a file's change: `HEAD` against the working tree when `ref` is null, else
- * the commit against its first parent. `oldPath` names the file before a rename.
+ * the commit against its first parent. `oldPath` names the file before a rename. The text is only
+ * for showing: each side is decoded from its own encoding, or from the one of `choice`.
  */
 export async function readFileDiff(
   exec: Exec,
@@ -346,24 +394,34 @@ export async function readFileDiff(
   oldPath: string | null,
   ref: string | null,
   unborn: boolean,
+  choice: EncodingChoice = NO_CHOICE,
 ): Promise<FileDiff> {
   insideRoot(root, path)
   if (oldPath !== null) insideRoot(root, oldPath)
-  const before = oldPath ?? path
+  const oldName = oldPath ?? path
   const [oldSide, newSide] = await Promise.all([
     ref === null
       ? unborn
         ? MISSING
-        : blobSide(exec, root, 'HEAD', before, true)
-      : blobSide(exec, root, `${ref}^`, before),
+        : blobSide(exec, root, 'HEAD', oldName, true)
+      : blobSide(exec, root, `${ref}^`, oldName),
     ref === null ? diskSide(root, path) : blobSide(exec, root, ref, path),
   ])
-  const binary = oldSide.binary || newSide.binary
+  const decoded = decodeSides(oldSide.bytes ?? NOTHING, newSide.bytes ?? NOTHING, choice)
+  const binary =
+    oldSide.binary || newSide.binary || decoded.before === null || decoded.after === null
   const tooLarge = !binary && (oldSide.tooLarge || newSide.tooLarge)
   if (tooLarge && oldSide.present && newSide.present) {
-    const fallback = await readBoundedPatch(exec, root, path, oldPath, ref)
+    const fallback = await readBoundedPatch(exec, root, path, oldPath, ref, choice)
     if (fallback.kind === 'binary') {
-      return { path, oldText: null, newText: null, binary: true, tooLarge: false }
+      return {
+        path,
+        oldText: null,
+        newText: null,
+        binary: true,
+        tooLarge: false,
+        encoding: UNREAD,
+      }
     }
     if (fallback.kind === 'patch') {
       return {
@@ -373,6 +431,7 @@ export async function readFileDiff(
         binary: false,
         tooLarge: true,
         patch: fallback.patch,
+        encoding: fallback.encoding,
       }
     }
     if (fallback.kind === 'rejected') {
@@ -383,14 +442,23 @@ export async function readFileDiff(
         binary: false,
         tooLarge: true,
         tooLargeReason: fallback.reason,
+        encoding: UNREAD,
       }
     }
   }
+  const shown = !binary && !tooLarge
+  const before = shown && oldSide.bytes ? decoded.before : null
+  const after = shown && newSide.bytes ? decoded.after : null
   return {
     path,
-    oldText: tooLarge ? null : oldSide.text,
-    newText: tooLarge ? null : newSide.text,
+    oldText: before?.text ?? null,
+    newText: after?.text ?? null,
     binary,
     tooLarge,
+    encoding: {
+      before: before?.encoding ?? null,
+      after: after?.encoding ?? null,
+      chosen: before?.chosen ?? after?.chosen ?? (binary ? choice.file : null),
+    },
   }
 }
