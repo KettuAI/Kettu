@@ -18,8 +18,10 @@ import {
 } from '@shared/themes'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { ThemeVideo } from '@renderer/components/theme-video'
 import { themeColors } from '@renderer/features/settings/theme-colors'
 import { useThemeAssetUrl } from '@renderer/lib/theme-assets'
+import { usePrefersReducedMotion } from '@renderer/stores/settings'
 
 type PreviewScreen = 'session' | 'files' | 'settings'
 
@@ -34,6 +36,7 @@ function PreviewRegionLayer({
   spec: ThemeBackground | undefined
   revision: number
 }) {
+  const reducedMotion = usePrefersReducedMotion()
   const url = useThemeAssetUrl(spec ? themeId : null, spec?.src, revision)
   if (!spec || !url) return null
 
@@ -51,12 +54,10 @@ function PreviewRegionLayer({
   return (
     <span className="mx-tweak-bg" aria-hidden>
       {isVideo ? (
-        <video
-          src={url}
-          muted
-          loop
-          playsInline
-          autoPlay
+        <ThemeVideo
+          asset={`${themeId}:${spec.src}`}
+          url={url}
+          still={reducedMotion}
           className="mx-tweak-bg__media"
           style={{
             ...mediaStyle,

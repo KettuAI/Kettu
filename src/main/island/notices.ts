@@ -12,7 +12,7 @@ import {
   type AgentPlanLimitSummary,
   type LimitView,
 } from '@shared/plan-limits'
-import type { UpdateStatus } from '@shared/updates'
+import { isUpdateSilenced, type UpdateStatus } from '@shared/updates'
 import { islandT, locale } from '../i18n'
 import type { IslandMark, IslandNotice } from './protocol'
 import type { HostState } from './view'
@@ -29,14 +29,14 @@ export interface BuiltNotices {
 /** The marks a notice about agents leads with, as many as the island stacks. */
 const MAX_MARKS = 3
 
-/** The update Kettu offers now, unless its notice was dismissed: downloaded, or a step of the user's. */
+/** The update Kettu offers now, unless it was dismissed or skipped: downloaded, or a step of the user's. */
 export function appUpdate(status: UpdateStatus | null): { version: string; ready: boolean } | null {
   if (!status) return null
   const { state } = status
-  if (state.kind === 'ready' && status.dismissed !== state.version) {
+  if (state.kind === 'ready' && !isUpdateSilenced(status, state.version)) {
     return { version: state.version, ready: true }
   }
-  if (state.kind === 'available' && status.dismissed !== state.version) {
+  if (state.kind === 'available' && !isUpdateSilenced(status, state.version)) {
     return { version: state.version, ready: false }
   }
   return null

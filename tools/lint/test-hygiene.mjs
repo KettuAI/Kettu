@@ -38,6 +38,7 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/renderer/src/features/session/composer/image-work.test.ts',
   'src/renderer/src/features/session/composer/use-pick.test.ts',
   'src/renderer/src/features/session/composer/use-prompt-stash.test.ts',
+  'src/renderer/src/features/session/link-open.test.ts',
   'src/renderer/src/features/session/markdown/diff-pool.test.ts',
   'src/renderer/src/features/session/markdown/mermaid-render.test.ts',
   'src/renderer/src/features/settings/providers/providers-section.test.ts',

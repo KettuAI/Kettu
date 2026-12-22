@@ -31,6 +31,7 @@ import { hostDisplayName } from '@shared/remote/hosts'
 import { localizeUpstreamTitlesState } from '@shared/session-title-settings'
 import { DEFAULT_SETTINGS, USER_FONT_ROLES } from '@shared/settings'
 import type { AgentId, HarnessId } from '@shared/thread'
+import { skippedVersionOnOffer } from '@shared/updates'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { basename, mediumAgo } from '@renderer/lib/format'
@@ -108,6 +109,7 @@ import {
   NoAgents,
 } from './agents-section'
 import {
+  AgentUpdateChecks,
   HarnessesFooter,
   HarnessListItemById,
   HarnessMissingSearch,
@@ -172,6 +174,7 @@ import {
   AutoTranslateThoughts,
   AutoExpandDepthChoice,
   AutoExpandToolsChoice,
+  BackgroundMotion,
   AutoFixMaxFailures,
   AutoHideFloatingBoard,
   BackgroundFetch,
@@ -694,6 +697,7 @@ export function useAppearanceSection(): SectionDef {
   const zoomDescription = t('appearance.zoom.description', {
     zoomIn: zoomKeys[0],
     zoomOut: zoomKeys[1],
+    mod: formatShortcut('Mod'),
   })
   const alwaysOnTopShortcut = useFormattedShortcut('toggleAlwaysOnTop')
   const alwaysOnTopDescription = t('appearance.alwaysOnTop.description', {
@@ -723,6 +727,12 @@ export function useAppearanceSection(): SectionDef {
         setting: 'appearance.reduce-motion',
         group: themeGroup,
         render: () => <ReduceMotion />,
+      },
+      {
+        id: 'background-motion',
+        setting: 'appearance.background-motion',
+        group: themeGroup,
+        render: () => <BackgroundMotion label={t('appearance.backgroundMotion.name')} />,
       },
       {
         id: 'zoom',
@@ -1356,7 +1366,7 @@ export function useAgentsSection(): SectionDef {
 export function useHarnessesSection(): SectionDef {
   const { t, i18n } = useTranslation('settings')
   const locale = i18n.resolvedLanguage ?? i18n.language
-  const { hostId, useAgentsStore } = useHostScope()
+  const { hostId, useAgentsStore, useSettingsStore } = useHostScope()
   const onHarnessesSection = useViewStore(
     (s) => s.settings.open && s.settings.section === 'harnesses',
   )
@@ -1376,6 +1386,10 @@ export function useHarnessesSection(): SectionDef {
           }`,
       )
       .join('\n'),
+  )
+  // An older host does not know the switch, and refuses a change to it.
+  const hasCheckSwitch = useSettingsStore(
+    (s) => typeof s.settings.updates.checkAgents === 'boolean',
   )
   const environment = useAgentsStore((s) => s.environment)
 
@@ -1449,6 +1463,17 @@ export function useHarnessesSection(): SectionDef {
       description: t('pages.harnesses'),
       icon: PackageIcon,
       rows: [
+        ...(hasCheckSwitch
+          ? [
+              {
+                id: 'check-updates',
+                setting: 'harnesses.check-updates',
+                group: { id: 'updates', label: t('harnesses.checkUpdates.group') },
+                layout: 'block',
+                render: (text) => <AgentUpdateChecks text={text} />,
+              } satisfies RowDef,
+            ]
+          : []),
         ...installed.map((h) => row(h, groups.installed)),
         ...missingRows,
         {
@@ -1462,7 +1487,7 @@ export function useHarnessesSection(): SectionDef {
       footer: <HarnessesFooter />,
       itemPage: (harnessId) => <HarnessPage harnessId={harnessId as HarnessId} />,
     }
-  }, [harnessMetaKey, environment, locale, missingQuery, t])
+  }, [harnessMetaKey, environment, hasCheckSwitch, locale, missingQuery, t])
 }
 
 export function useTerminalSection(): SectionDef {
@@ -1746,6 +1771,7 @@ export function useBrowserSection(): SectionDef {
 export function useUpdatesSection(): SectionDef {
   const { t } = useTranslation(['settings', 'updates'])
   const statusKind = useUpdatesStore((s) => s.status?.state.kind ?? null)
+  const skipped = useUpdatesStore((s) => skippedVersionOnOffer(s.status) !== null)
   const fleet = useFleetCombinedView()
   const extUpdateStatus = useBrowserExtensionUpdatesStore((s) => s.status)
   const hasExtUpdate = !isWeb && deriveBrowserExtensionUpdateOffer(extUpdateStatus) !== null
@@ -1763,7 +1789,7 @@ export function useUpdatesSection(): SectionDef {
     : 0
   const availableCount = !isWeb
     ? fleet.combined.totalTriggerable + (hasExtUpdate ? 1 : 0)
-    : statusKind === 'available' || statusKind === 'ready'
+    : (statusKind === 'available' || statusKind === 'ready') && !skipped
       ? 1
       : 0
 

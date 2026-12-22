@@ -645,6 +645,8 @@ export interface SessionRecord {
   sessionAlwaysAllow?: true
   /** 标记用户在个人 Bot 对话中已自由选用原生权限模式，恢复会话时不再被旧作用域覆盖。 */
   botModeChosen?: true
+  /** A webhook's work session until the owner widens it: its later calls may go on in it. */
+  botOutsideOnly?: true
   /** The user's mode a Bot's turn lowered, put back once that turn ends. */
   botTurnRestore?: BotTurnRestore
   /**
@@ -660,6 +662,8 @@ export interface SessionRecord {
   stepPathBase?: PathBase[]
   /** Who set off the session's last turn, which the turns that carry it on keep. */
   turnOrigin?: TurnOrigin
+  /** Another session started it in an `outside` turn, which its later turns no longer tell. */
+  startedOutside?: true
   /** Whether a routine session is allowed to spawn sub-sessions via `start_session`. */
   routineAllowSubsessions?: boolean
   bot?: BotSessionRef // Owning Bot metadata for bot_main and bot_work sessions
@@ -669,6 +673,8 @@ export interface SessionRecord {
   botContext?: string
   /** That session's change as last reported, with the user's answers its home sent back. */
   botDelivery?: BotDelivery
+  /** When the user last sent that session on, which its home counts as the work starting again. */
+  botResumedAt?: number
   description: string | null
   branch: string | null
   queue?: QueuedPrompt[] // prompts that were waiting when it was saved
@@ -1587,6 +1593,7 @@ function taskRefOf(value: unknown): { task?: SessionTaskRef } {
       ? { generatedTitle: value.generatedTitle }
       : {}),
     ...(typeof value.titleLocked === 'boolean' ? { titleLocked: value.titleLocked } : {}),
+    ...(value.outside === true ? { outside: true as const } : {}),
   }
   return { task: ref }
 }
@@ -2099,6 +2106,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...taskField,
       ...(item.sessionAlwaysAllow === true ? { sessionAlwaysAllow: true as const } : {}),
       ...(item.botModeChosen === true ? { botModeChosen: true as const } : {}),
+      ...(item.botOutsideOnly === true ? { botOutsideOnly: true as const } : {}),
       ...botTurnRestoreOf(item.botTurnRestore),
       ...(isTaskPermissionPolicy(item.permissionPolicy)
         ? { permissionPolicy: item.permissionPolicy }
@@ -2109,6 +2117,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
         : {}),
       ...(isPathBases(item.stepPathBase) ? { stepPathBase: item.stepPathBase } : {}),
       ...(isTurnOrigin(item.turnOrigin) ? { turnOrigin: item.turnOrigin } : {}),
+      ...(item.startedOutside === true ? { startedOutside: true as const } : {}),
       ...(typeof item.routineAllowSubsessions === 'boolean'
         ? { routineAllowSubsessions: item.routineAllowSubsessions }
         : {}),
@@ -2118,6 +2127,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(parseBotDelivery(item.botDelivery)
         ? { botDelivery: parseBotDelivery(item.botDelivery)! }
         : {}),
+      ...(isTime(item.botResumedAt) ? { botResumedAt: item.botResumedAt } : {}),
       description: item.description,
       branch: item.branch,
       ...queueOf(item.queue),

@@ -41,6 +41,8 @@
     "zoomIn": "放大",
     "zoomOut": "缩小",
     "resetZoom": "实际大小",
+    "wheelZoom": "在对话上缩放",
+    "wheel": "滚轮",
     "showShortcuts": "本列表",
     "close": "关闭标签或离开会话",
     "quit": "退出 Kettu",

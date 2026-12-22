@@ -12,7 +12,12 @@ import { useTranslation } from 'react-i18next'
 import type { AppInfo } from '@shared/ipc'
 import { bugIssueUrl, FEATURE_ISSUE_URL } from '@shared/report'
 import type { SettingsFile } from '@shared/settings'
-import { isSameReleaseVersion, type UpdateStatus } from '@shared/updates'
+import {
+  isSameReleaseVersion,
+  shownSkippedVersion,
+  skippableVersion,
+  type UpdateStatus,
+} from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { BrandIcon } from '@renderer/components/brand'
 import { useRefresh } from '@renderer/components/refresh'
@@ -32,6 +37,7 @@ import {
 } from '@renderer/stores/updates'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { AboutStarButton } from '@renderer/features/github-star/star-prompts'
+import { skipVersionOn, stopSkippingOn } from '@renderer/features/updates/skip-version'
 import {
   BetaChannelPill,
   BetaVerificationWell,
@@ -146,7 +152,7 @@ export function UpdateRow({
   hideCheck?: boolean
   showBeta?: boolean
 }) {
-  const { t } = useTranslation('settings')
+  const { t } = useTranslation(['settings', 'updates'])
   const justChecked = useUpdatesStore((s) => s.justChecked)
   const isLocalBeta = useIsLocalBetaBuild()
   const now = useNow()
@@ -185,6 +191,14 @@ export function UpdateRow({
       {t('about.updates.whatsNew')}
     </SetButton>
   )
+  const skipped = shownSkippedVersion(status)
+  const skipping = skipped ? (
+    <SetButton onClick={() => void stopSkippingOn(null)}>
+      {t('about.updates.stopSkipping')}
+    </SetButton>
+  ) : skippableVersion(status) ? (
+    <SetButton onClick={() => void skipVersionOn([null])}>{t('about.updates.skip')}</SetButton>
+  ) : null
   // While a check runs the button stays, busy, so the row does not change shape. It stays beside
   // an update already found or downloaded too, since a newer release replaces it.
   const check = hideCheck ? null : (
@@ -219,8 +233,10 @@ export function UpdateRow({
           detail = t('about.updates.checkedAgo', { ago: mediumAgo(state.checkedAt, now) })
         }
       } else title = t('about.updates.notChecked')
+      if (skipped) detail = t('about.updates.skippedVersion', { version: skipped })
       action = (
         <>
+          {skipping}
           {whatsNew(status.current, 'about', null)}
           {check}
         </>
@@ -256,17 +272,21 @@ export function UpdateRow({
       const confirming = status.phase === 'awaiting_confirmation'
       const restarting = status.phase === 'restarting'
       title = t('about.updates.ready', { version: state.version })
-      detail = hostConfirming
-        ? t('about.updates.awaitingHostConfirmation')
-        : restarting
-          ? t('about.updates.restarting')
-          : confirming
-            ? t('about.updates.awaitingConfirmation')
-            : waiting === null
-              ? t('about.updates.readyDetail')
-              : waiting > 0
-                ? t('about.updates.readyWaiting', { count: waiting })
-                : t('about.updates.readyWaitingSoon')
+      detail = skipped
+        ? status.skippedInstallsOnQuit
+          ? t('about.updates.skippedInstalls')
+          : t('about.updates.skippedNote')
+        : hostConfirming
+          ? t('about.updates.awaitingHostConfirmation')
+          : restarting
+            ? t('about.updates.restarting')
+            : confirming
+              ? t('about.updates.awaitingConfirmation')
+              : waiting === null
+                ? t('about.updates.readyDetail')
+                : waiting > 0
+                  ? t('about.updates.readyWaiting', { count: waiting })
+                  : t('about.updates.readyWaitingSoon')
       action = (
         <>
           {check}
@@ -275,8 +295,9 @@ export function UpdateRow({
             isSameReleaseVersion(status.current, state.version) ? 'about' : 'pending',
             isSameReleaseVersion(status.current, state.version) ? null : status.current,
           )}
+          {skipping}
           <SetButton
-            variant="primary"
+            variant={skipped ? undefined : 'primary'}
             disabled={hostConfirming || restarting}
             onClick={restartToUpdate}
           >
@@ -293,6 +314,7 @@ export function UpdateRow({
           ? t('about.updates.movesFirstDisk')
           : t('about.updates.movesFirst')
       if (state.mode === 'link') detail = t('about.updates.downloadDetail')
+      if (skipped) detail = t('about.updates.skippedNote')
       action = (
         <>
           {check}
@@ -301,8 +323,16 @@ export function UpdateRow({
             isSameReleaseVersion(status.current, state.version) ? 'about' : 'available',
             isSameReleaseVersion(status.current, state.version) ? null : status.current,
           )}
-          <SetButton variant="primary" onClick={() => run(window.kettu.updates.download)}>
-            {state.mode === 'link' ? t('about.updates.download') : t('about.updates.update')}
+          {skipping}
+          <SetButton
+            variant={skipped ? undefined : 'primary'}
+            onClick={() => run(window.kettu.updates.download)}
+          >
+            {state.mode === 'link'
+              ? t('about.updates.download')
+              : skipped
+                ? t('updates:version.updateAnyway')
+                : t('about.updates.update')}
           </SetButton>
         </>
       )
@@ -377,9 +407,9 @@ export function NoUpdates() {
 type ChannelChoice = SettingsFile['updates']['channel']
 
 /**
- * Machine-local release channel switcher (`Stable` / `Beta`) at the top of Update preferences.
- * Includes a quiet deferred-settlement contribution callout outside Local mode, and a non-downgrade
- * note when returning from an active Beta build to Stable.
+ * Machine-local update mode (`Stable`, one check a day, or `Early access`, every version as it is
+ * out) at the top of Update preferences. Includes a quiet deferred-settlement contribution callout
+ * outside Local mode, and a non-downgrade note when returning from an active Beta build to Stable.
  */
 export function ReleaseChannelRow() {
   const { t } = useTranslation('settings')

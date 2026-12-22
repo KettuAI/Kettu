@@ -246,6 +246,15 @@ export function hasActiveModalTopLayer(excludeId?: string | null): boolean {
   return false
 }
 
+/** The tiers with an active entry. */
+export function activeTopLayerTiers(): Set<TopLayerTier> {
+  const tiers = new Set<TopLayerTier>()
+  for (const [id, entry] of registeredEntries) {
+    if (coordinator.isActive(id) && entry.element.isConnected) tiers.add(entry.tier)
+  }
+  return tiers
+}
+
 export function subscribeTopLayerChange(listener: () => void): () => void {
   const unsubCoordinator = coordinator.subscribe(listener)
   geometryListeners.add(listener)

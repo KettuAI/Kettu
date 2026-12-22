@@ -1,10 +1,12 @@
 import type { AgentStatus } from '@shared/agent-host'
+import { toast } from '@renderer/components/ui/toast'
 import { openInstall } from '@renderer/features/settings/harness-install'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { confirmCliUpdate } from '@renderer/features/updates/command-confirm-model'
 import { errorMessage } from '@renderer/lib/host'
+import { scopeOfHost } from '@renderer/stores/host-scope'
 import { i18n } from '@renderer/lib/i18n'
-import { FIX_URLS, harnessReason, type ProblemFix } from './harness-problem'
+import { FIX_URLS, foundBinary, harnessReason, type ProblemFix } from './harness-problem'
 import { readiness } from './readiness'
 
 /** A fix's button: a guide that opens in the browser, or what it runs here. */
@@ -26,6 +28,23 @@ export function harnessAtFault(status: AgentStatus | undefined): status is Agent
 /** Opens the harness's page in Settings of the host it is on. */
 export function openHarnessPage(status: AgentStatus, hostId: string | null): void {
   openHostSettingsItem(hostId, 'harnesses', status.harnessId)
+}
+
+/**
+ * Runs the program of the same name found on PATH in place of the picked one that is gone; null
+ * when none was found.
+ */
+export function foundBinaryAction(status: AgentStatus, hostId: string | null): FixAction | null {
+  const found = foundBinary(status)
+  if (!found) return null
+  return {
+    label: i18n.t('agents:problem.fix.useFound'),
+    href: null,
+    run: () =>
+      void scopeOfHost(hostId)
+        .api.dialogs.useFoundBinary(status.harnessId, found)
+        .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' })),
+  }
 }
 
 /**

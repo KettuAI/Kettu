@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -122,11 +122,12 @@ function host() {
   } satisfies SessionManagerDeps)
   managers.push(sessions)
 
-  /** Runs a turn to its end, or to its failure. */
-  async function turn(sessionId: string, error?: Error): Promise<void> {
+  /** Runs a turn to its end, or to its failure; `during` acts while it runs. */
+  async function turn(sessionId: string, error?: Error, during?: () => void): Promise<void> {
     settle = null
     await sessions.prompt(sessionId, [{ type: 'text', text: 'hello' }], WINDOW)
     await vi.waitFor(() => expect(settle).not.toBeNull())
+    during?.()
     if (error) settle!.reject(error)
     else settle!.resolve()
     await vi.waitFor(() => expect(sessions.summary(sessionId).status).not.toBe('running'))
@@ -240,5 +241,46 @@ describe("the user's own unread mark", () => {
     await sessions.load()
     sessions.show([first.id], WINDOW, true, [])
     expect(sessions.summary(first.id)).toMatchObject(UNREAD)
+  })
+
+  it('set while a turn runs is still there once it ends', async () => {
+    const { sessions, turn, id, look } = await shownSession()
+    await turn(id, undefined, () => {
+      expect(look().status).toBe('running')
+      sessions.markUnread(id, true, true)
+      expect(look()).toMatchObject(UNREAD)
+    })
+    expect(look()).toMatchObject(UNREAD)
+  })
+
+  it('holds for an imported session that never had a reply here, through a restart', async () => {
+    const first = host()
+    await first.sessions.load()
+    const { id } = await first.sessions.create(
+      { agentId: 'antigravity', projectPath: '/repo' },
+      WINDOW,
+    )
+    await first.file.flushWritten()
+    const index = path.join(dir, 'state', 'sessions.json')
+    const saved = JSON.parse(await readFile(index, 'utf8')) as SessionsFile
+    const record = saved.sessions.find((session) => session.id === id)!
+    record.imported = true
+    record.importInfo = { tier: 'native', sourceHarness: 'antigravity', sourceSessionId: 'old' }
+    record.lastViewedAt = null
+    await writeFile(index, JSON.stringify(saved))
+
+    const second = host()
+    await second.sessions.load()
+    expect(second.sessions.summary(id)).toMatchObject({ status: 'closed', attention: 'none' })
+    expect(second.sessions.summary(id).lastTurn).toBeNull()
+    second.sessions.markUnread(id, true, true)
+    expect(second.sessions.summary(id)).toMatchObject(UNREAD)
+    await second.file.flushWritten()
+
+    const third = host()
+    await third.sessions.load()
+    expect(third.sessions.summary(id)).toMatchObject(UNREAD)
+    third.sessions.show([id], WINDOW, true, [id])
+    expect(third.sessions.summary(id).attention).toBe('none')
   })
 })

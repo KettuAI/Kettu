@@ -121,6 +121,58 @@ export interface ListingSource {
   repository?: string
   folder?: string
   private?: true
+  /** What brings new versions, for a listing published through Kettu's GitHub App. */
+  follow?: SourceFollow
+  /** `revoked` once the App may no longer read the repository. */
+  authorization?: 'revoked'
+}
+
+/** Whether new versions come with the repository's releases, or from a branch when asked for. */
+export type SourceFollow = 'release' | 'branch'
+
+/** Whether a listing follows `folder` of the GitHub repository `repository`, an `owner/repo`. */
+export function isSourcedFrom(
+  { source }: Pick<MineListing, 'source'>,
+  repository: string,
+  folder: string,
+): boolean {
+  return (
+    source?.follow !== undefined &&
+    source.repository?.toLowerCase() === `https://github.com/${repository}`.toLowerCase() &&
+    (source.folder ?? '') === folder
+  )
+}
+
+/** A version waiting for its publisher: of a new release, or of a branch when they asked for it. */
+export interface SourceDraft {
+  id: string
+  reason: 'release' | 'request'
+  tag?: string
+  commit?: string
+  notes?: string
+  createdAt: string
+}
+
+/** What a version is published from, for the service to read by itself at the commit in `ref`. */
+export interface GithubSource {
+  /** `owner/repo`, or the address of the release whose version it is. */
+  repository: string
+  folder?: string
+  ref: string
+  follow?: SourceFollow
+  branch?: string
+}
+
+/** A listing's field that can follow its repository, such as `locales.zh-CN.description`. */
+export const PIN_PATH =
+  /^(?:name|description|readme|examples|category|tags|homepage|license|screenshots|locales\.[A-Za-z0-9-]{2,35}\.(?:name|description|examples|readme))$/
+
+/** What a version was read from on GitHub; a private repository's name only its publisher gets. */
+export interface VersionSource {
+  repository?: string
+  folder: string
+  tag?: string
+  commit: string
 }
 
 /** A listing's name and one line in one language, as the service takes them. */
@@ -196,7 +248,7 @@ export interface PublishManifest {
   tags?: string[]
   /** The language `name` and `description` are written in, a BCP 47 tag. */
   language?: string
-  locales?: Record<string, { name?: string; description?: string }>
+  locales?: Record<string, { name?: string; description?: string; readme?: string }>
   examples?: Record<string, string[]>
   homepage?: string
   license?: string
@@ -257,6 +309,8 @@ export interface MineVersion {
   findings?: VersionFinding[]
   /** Why a `refused` version was not approved, and when. */
   refusal?: { reason: string; at: string; field?: string }
+  /** The repository and commit it was published from, if any. */
+  source?: VersionSource
   publishedAt: string
 }
 
@@ -308,6 +362,12 @@ export interface MineListing {
   license?: string | null
   source?: ListingSource | null
   screenshots?: ListingScreenshot[]
+  /**
+   * Only for a listing published through Kettu's GitHub App: the fields (`PIN_PATH`) its publisher
+   * changed, which no longer follow the repository, and the versions waiting for them.
+   */
+  pins?: string[]
+  drafts?: SourceDraft[]
   /** Why the newest version was refused, and the block (a field path) it is about, if any. */
   refusal?: { version: string; reason: string; at: string; field?: string }
   visibility: ListingVisibility
@@ -330,7 +390,12 @@ export interface MineListing {
 }
 
 /** What a publish answers: the listing, and the version held for review when it is not listed yet. */
-export type PublishResult = MineListing & { held?: string; holdReason?: VersionHoldReason }
+export type PublishResult = MineListing & {
+  held?: string
+  holdReason?: VersionHoldReason
+  /** Why the text changed on the publish page is not on the listing, though the version is out. */
+  textError?: string
+}
 
 /**
  * The versions of a listing that wait for review or were not approved, which its publisher still
@@ -521,6 +586,23 @@ export interface MarketFailure {
   problems?: MarketProblem[]
   bytes?: number
   limit?: number
+  /** Where the publisher lets Kettu's GitHub App read the repository. */
+  installUrl?: string
+  /** What the publisher's GitHub account may do in the repository. */
+  role?: string
+  /** The publisher's own listing of the same repository folder. */
+  listing?: string
+  /** Someone else's listing of it, which who manages the repository can claim. */
+  claim?: { listing: string; handle: string; slug: string }
+}
+
+/**
+ * What stands between the account and publishing a repository through Kettu's GitHub App.
+ * `unsupported` is a service without the App, where a repository is published as any folder is.
+ */
+export interface GithubAccess {
+  state: 'ok' | 'install' | 'connect' | 'only-you' | 'unsupported' | 'unknown'
+  installUrl?: string
 }
 
 /** A file of a version to publish, base64 since a forked host's messages are JSON. */
@@ -535,6 +617,13 @@ export type MarketCall =
   | { kind: 'set-publisher'; handle: string }
   | { kind: 'mine' }
   | { kind: 'publish'; manifest: PublishManifest; files: PublishFileData[] }
+  | { kind: 'publish-github'; manifest: PublishManifest; source: GithubSource }
+  | { kind: 'github-access'; repository: string }
+  | { kind: 'claim'; id: string }
+  | { kind: 'create-draft'; id: string }
+  | { kind: 'publish-draft'; id: string; draft: string; manifest: PublishManifest }
+  | { kind: 'dismiss-draft'; id: string; draft: string }
+  | { kind: 'unpin'; id: string; path: string }
   | { kind: 'update'; id: string; change: ListingChange }
   | { kind: 'withdraw'; id: string; version: string }
   | { kind: 'delete'; id: string }
@@ -565,6 +654,13 @@ export interface MarketResults {
   'set-publisher': MarketPublisher
   mine: MarketMine
   publish: PublishResult
+  'publish-github': PublishResult
+  'github-access': GithubAccess
+  claim: MineListing
+  'create-draft': SourceDraft[]
+  'publish-draft': PublishResult
+  'dismiss-draft': SourceDraft[]
+  unpin: MineListing
   update: MineListing
   withdraw: MineListing
   delete: null

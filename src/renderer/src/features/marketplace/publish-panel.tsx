@@ -13,6 +13,9 @@ import { VisibilityCards, type VisibilityCard } from './publish-page'
 import { CheckIcon, FlowError } from './publish-parts'
 import type { CheckRow } from './publish-review-model'
 
+/** What went wrong stands below the checks, out of sight in a short window. */
+const reveal = (element: HTMLElement | null) => element?.scrollIntoView({ block: 'nearest' })
+
 export function PublishPanel({
   tile,
   name,
@@ -46,7 +49,7 @@ export function PublishPanel({
   /** The line on languages: which are the publisher's and which machine translations. */
   languages: { title: string; line: string } | null
   busy: boolean
-  failure: { message: string; problems: MarketProblem[] } | null
+  failure: { message: string; problems: MarketProblem[]; action?: ReactNode } | null
   submitLabel: string
   onCancel: () => void
   onSubmit: () => void
@@ -145,11 +148,14 @@ export function PublishPanel({
           </section>
 
           {failure && (
-            <FlowError
-              title={t('marketplace:publishFlow.review.publishFailed', { name })}
-              message={failure.message}
-              problems={failure.problems}
-            />
+            <div ref={reveal}>
+              <FlowError
+                title={t('marketplace:publishFlow.review.publishFailed', { name })}
+                message={failure.message}
+                problems={failure.problems}
+                action={failure.action}
+              />
+            </div>
           )}
         </div>
 

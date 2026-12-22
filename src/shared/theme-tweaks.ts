@@ -9,13 +9,7 @@ import {
   type ParseError,
 } from 'jsonc-parser'
 import { NOTIFICATION_SOUND_SCENARIOS, type NotificationSoundScenario } from './notification-sounds'
-import {
-  collectThemeCssAssetRefs,
-  lineAtOffset,
-  normalizePackageAssetPath,
-  validateThemeCss,
-  type ThemeAssetKind,
-} from './theme-css'
+import { collectThemeCssAssetRefs, validateThemeCss } from './theme-css'
 import {
   classifyThemeAsset,
   inspectSvgAsset,
@@ -23,6 +17,8 @@ import {
   type ThemePackageFile,
   type ThemePackageResult,
 } from './theme-package'
+// Not through theme-css.ts, whose CSS parser the window loads only for a theme with its own CSS.
+import { lineAtOffset, normalizePackageAssetPath, type ThemeAssetKind } from './theme-paths'
 import { isThemeTweakAssetPath, THEME_TWEAK_ASSET_PREFIX } from './theme-protocol'
 import { THEME_VALUE_TOKENS, type ThemeTokenSpec } from './theme-tokens'
 import {

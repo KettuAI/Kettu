@@ -1,5 +1,4 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { shouldUseInstantDisclosure } from '@shared/thought-disclosure'
 import { Button } from '@renderer/components/ui/button'
@@ -10,15 +9,12 @@ interface Measured {
   el: HTMLElement
   setHeight: (height: number) => void
   height: number
-  maxHeight: number
-  open: boolean
-  instant: boolean
 }
 
 const measuredBy = new Map<Element, Measured>()
 const lastBlockSizes = new WeakMap<Element, number>()
 let sharedObserver: ResizeObserver | null = null
-// Heights committed on the next frame (out-of-view clamps or changes that keep visible clamp state).
+// Heights committed on the next frame.
 const later = new Map<Measured, number>()
 let laterFrame = 0
 // Clamps resized while the shell is actively dragged are measured once when the drag finishes.
@@ -32,65 +28,29 @@ function commitLater(): void {
   for (const [m, height] of heights) m.setHeight(height)
 }
 
+/**
+ * Reads the changed Clamps in one pass and commits their heights on the next frame. A height set
+ * here would resize the thread around the Clamp, whose own observers have already been told its
+ * size in this frame, and the browser reports each such miss as a ResizeObserver loop error.
+ */
 function flushMeasured(changed: Iterable<Measured>): void {
-  const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 0
-  const samples: { m: Measured; nextHeight: number; inView: boolean }[] = []
-
-  // Phase 1: batch all layout reads across changed Clamp instances before any DOM/React write.
   for (const m of changed) {
     if (!m.el.isConnected) continue
     const box = m.el.getBoundingClientRect()
     // Ignore collapsed/hidden ancestors (e.g. `content-visibility: hidden`) so hiding a parent
     // disclosure never overwrites the remembered natural height with 0.
     if (box.width === 0 && box.height === 0) continue
-    const nextHeight = m.el.scrollHeight
-    if (nextHeight === m.height) continue
-    const inView = box.bottom > 0 && box.top < viewportHeight
-    samples.push({ m, nextHeight, inView })
+    const height = m.el.scrollHeight
+    if (height === m.height) continue
+    m.height = height
+    later.set(m, height)
   }
-  if (samples.length === 0) return
-
-  // Phase 2: apply writes. Only Clamps in view whose clamped/tall boundary flips need synchronous
-  // React commit so their first paint (or threshold crossing) matches in the same frame; expanded
-  // height updates sync inline maxHeight directly and defer React state to the next frame.
-  const syncNow: [Measured, number][] = []
-  for (const { m, nextHeight, inView } of samples) {
-    const prevHeight = m.height
-    m.height = nextHeight
-    if (!inView) {
-      later.set(m, nextHeight)
-      continue
-    }
-    const prevTall = prevHeight > m.maxHeight + 24
-    const nextTall = nextHeight > m.maxHeight + 24
-    if (prevTall !== nextTall) {
-      later.delete(m)
-      syncNow.push([m, nextHeight])
-      continue
-    }
-    if (nextTall && m.open) {
-      const nextInstant = shouldUseInstantDisclosure({
-        contentHeight: nextHeight,
-        viewportHeight: viewportHeight > 0 ? viewportHeight : undefined,
-        previouslyLarge: m.instant,
-      })
-      m.instant = nextInstant
-      m.el.style.maxHeight = nextInstant ? '' : `${nextHeight}px`
-    }
-    later.set(m, nextHeight)
-  }
-
   if (later.size > 0 && laterFrame === 0) laterFrame = requestAnimationFrame(commitLater)
-  if (syncNow.length === 0) return
-  flushSync(() => {
-    for (const [m, height] of syncNow) m.setHeight(height)
-  })
 }
 
 /**
- * One observer for every Clamp. Its callback runs after layout and before paint: it skips targets
- * whose block size did not change, batches reads before writes, and only runs `flushSync` when an
- * in-view Clamp crosses its clamped threshold so its first paint is already clamped.
+ * One observer for every Clamp. Its callback runs after layout and before paint, and skips targets
+ * whose block size did not change.
  */
 function observer(): ResizeObserver {
   sharedObserver ??= new ResizeObserver((entries) => {
@@ -189,17 +149,6 @@ export function Clamp({
     })
 
   const measuredRef = useRef<Measured | null>(null)
-  const latestPropsRef = useRef({ maxHeight, open, instant })
-
-  useLayoutEffect(() => {
-    latestPropsRef.current = { maxHeight, open, instant }
-    const measured = measuredRef.current
-    if (measured) {
-      measured.maxHeight = maxHeight
-      measured.open = open
-      measured.instant = instant
-    }
-  }, [maxHeight, open, instant])
 
   useLayoutEffect(() => {
     const el = ref.current
@@ -209,9 +158,6 @@ export function Clamp({
       el,
       setHeight,
       height: 0,
-      maxHeight: latestPropsRef.current.maxHeight,
-      open: latestPropsRef.current.open,
-      instant: latestPropsRef.current.instant,
     }
     measuredRef.current = measured
     // Observe only the stable inner wrapper so animating `max-height` on the outer box never
@@ -278,8 +224,9 @@ export function Clamp({
             ? maxHeight
             : !instant && tall
               ? height
-              : !open && height === 0
-                ? maxHeight + 24
+              : !open
+                ? // Content that grows past the limit is cut here until its height is committed.
+                  maxHeight + 24
                 : undefined,
         }}
       >

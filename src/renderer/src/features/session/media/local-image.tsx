@@ -5,6 +5,8 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { cn } from '@renderer/lib/utils'
 import type { ImageDimension } from '../markdown/local-images'
 import { FRAME, FrameCaption, FrameRing, MEDIA_MAX_WIDTH } from './frame'
+import { MessagePicture } from './message-picture'
+import { useFilePicture } from './use-file-picture'
 import { imageSurface } from './surface'
 
 /**
@@ -18,6 +20,7 @@ const MAX_HEIGHT = 400
  * name and pixel size under it.
  */
 export function LocalImage({
+  path,
   name,
   alt,
   grant,
@@ -27,6 +30,8 @@ export function LocalImage({
   onOpen,
   onFailed,
 }: {
+  /** The file as the reply names it. */
+  path: string
   name: string
   alt: string
   grant: MediaGrant
@@ -37,6 +42,7 @@ export function LocalImage({
   onFailed: () => void
 }) {
   const { t } = useTranslation('session')
+  const picture = useFilePicture(path, name)
   const [natural, setNatural] = useState<{ width: number; height: number } | null>(null)
   const loaded = natural !== null
   const surface = imageSurface({ path: name, mimeType: grant.mimeType })
@@ -61,43 +67,46 @@ export function LocalImage({
       style={widthLimits ? { width: `min(${widthLimits.join(', ')})` } : undefined}
       className="mr-1.5 inline-flex max-w-[min(100%,600px)] flex-col align-top"
     >
-      <button
-        type="button"
-        aria-label={t('media.openImage', { name: alt || name })}
-        data-viewer-key={viewerKey}
-        onClick={(event) => onOpen(event.currentTarget)}
-        style={known ? { aspectRatio: `${known.width} / ${known.height}` } : undefined}
-        className={cn(
-          FRAME,
-          'group/media block max-w-full cursor-zoom-in focus-ring',
-          known ? 'w-full' : !loaded && 'size-24',
-        )}
-      >
-        {!loaded && (
-          // Shown only when the picture takes a while, so a quick one never flashes.
-          <span className="absolute inset-0 animate-in fade-in fill-mode-both delay-200 duration-(--duration-fast)">
-            <Skeleton render={<span />} className="block size-full rounded-[inherit]" />
-          </span>
-        )}
-        <img
-          src={grant.url}
-          alt={alt}
-          decoding="async"
-          loading="lazy"
-          onLoad={(event) => {
-            const { naturalWidth: width, naturalHeight: height } = event.currentTarget
-            setNatural({ width, height })
-          }}
-          onError={onFailed}
-          style={known ? undefined : { maxHeight: boundedHeight }}
+      <MessagePicture picture={picture} className="max-w-full">
+        <button
+          type="button"
+          aria-label={t('media.openImage', { name: alt || name })}
+          data-viewer-key={viewerKey}
+          onClick={(event) => onOpen(event.currentTarget)}
+          style={known ? { aspectRatio: `${known.width} / ${known.height}` } : undefined}
           className={cn(
-            'block',
-            surface === 'canvas' ? 'bg-canvas' : 'bg-card checkerboard',
-            known ? 'size-full object-contain' : 'max-w-full',
+            FRAME,
+            'group/media block max-w-full cursor-zoom-in focus-ring',
+            known ? 'w-full' : !loaded && 'size-24',
           )}
-        />
-        <FrameRing />
-      </button>
+        >
+          {!loaded && (
+            // Shown only when the picture takes a while, so a quick one never flashes.
+            <span className="absolute inset-0 animate-in fade-in fill-mode-both delay-200 duration-(--duration-fast)">
+              <Skeleton render={<span />} className="block size-full rounded-[inherit]" />
+            </span>
+          )}
+          <img
+            src={grant.url}
+            alt={alt}
+            draggable={false}
+            decoding="async"
+            loading="lazy"
+            onLoad={(event) => {
+              const { naturalWidth: width, naturalHeight: height } = event.currentTarget
+              setNatural({ width, height })
+            }}
+            onError={onFailed}
+            style={known ? undefined : { maxHeight: boundedHeight }}
+            className={cn(
+              'block',
+              surface === 'canvas' ? 'bg-canvas' : 'bg-card checkerboard',
+              known ? 'size-full object-contain' : 'max-w-full',
+            )}
+          />
+          <FrameRing />
+        </button>
+      </MessagePicture>
       <FrameCaption title={alt && alt !== name ? `${alt} · ${name}` : name}>{caption}</FrameCaption>
     </span>
   )

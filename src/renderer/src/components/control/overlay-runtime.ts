@@ -49,6 +49,7 @@ type OverlayAppearance = Pick<
   | 'codeLigatures'
   | 'conversationWidth'
   | 'reduceMotion'
+  | 'backgroundMotion'
   | 'zoom'
   | 'fonts'
 >
@@ -67,6 +68,7 @@ const FALLBACK_APPEARANCE: OverlayAppearance = {
   codeLigatures: false,
   conversationWidth: 'standard',
   reduceMotion: 'system',
+  backgroundMotion: false,
   zoom: 1,
   fonts: {},
 }

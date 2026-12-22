@@ -27,6 +27,7 @@ import {
   toggleAllImportKeys,
   toggleImportKey,
 } from './import-model'
+import { LocalSkillPreviewDialog } from './local-skill-dialog'
 import { McpFileErrors, McpImportDialog } from './mcp-review'
 import { serverSubject, skillSubject } from './tile-art'
 import { ItemTile } from './tiles'
@@ -76,6 +77,8 @@ function ImportDialogInner({ onClose }: { onClose: () => void }) {
   const [selectionOverrides, setSelectionOverrides] = useState(createImportSelectionOverrides)
   const [busy, setBusy] = useState(false)
   const [advancedTarget, setAdvancedTarget] = useState<string | null>(null)
+  // Skills that need a name from the user, or whose made-up name is taken, asked about on their own.
+  const [askFolders, setAskFolders] = useState<readonly string[]>([])
 
   const selection = useMemo(
     () => resolveImportSelection(summary, selectionOverrides),
@@ -117,7 +120,12 @@ function ImportDialogInner({ onClose }: { onClose: () => void }) {
           toast(t('marketplace:mcp.importFailed'), undefined, { tone: 'warning' })
         }
       }
+      const ask: string[] = []
       for (const skill of selectedSkills) {
+        if (skill.installName === null) {
+          ask.push(skill.folder)
+          continue
+        }
         const res = await importExternalSkillAction(
           scope,
           { path: skill.path, agents: 'all' },
@@ -125,6 +133,7 @@ function ImportDialogInner({ onClose }: { onClose: () => void }) {
         )
         if (res === null) hasFailure = true
         else if (res.status === 'imported') importedCount++
+        else if (skill.installName !== skill.name) ask.push(skill.folder)
       }
       void scope.useMarketplaceStore.getState().loadDiscovery()
       void scope.useMarketplaceStore.getState().loadSkills(false, true)
@@ -133,7 +142,8 @@ function ImportDialogInner({ onClose }: { onClose: () => void }) {
           tone: 'success',
         })
       }
-      if (!hasFailure) onClose()
+      if (ask.length > 0) setAskFolders(ask)
+      else if (!hasFailure) onClose()
     } finally {
       setBusy(false)
     }
@@ -268,6 +278,11 @@ function ImportDialogInner({ onClose }: { onClose: () => void }) {
                         kind: t('marketplace:kind.skill'),
                         folder: skill.folderShort,
                       })}
+                      {skill.installName !== null &&
+                        skill.installName !== skill.name &&
+                        ` · ${t('marketplace:skills.localPreview.installsAs', {
+                          name: skill.installName,
+                        })}`}
                     </small>
                   </span>
                 </label>
@@ -310,6 +325,7 @@ function ImportDialogInner({ onClose }: { onClose: () => void }) {
           {t('marketplace:redesign.import.confirm', { count: selectedCount })}
         </SetButton>
       </SettingsDialogFooter>
+      <LocalSkillPreviewDialog folders={askFolders} onClose={() => setAskFolders([])} />
       {advancedTarget && discovery && (
         <McpImportDialog
           discovery={discovery}

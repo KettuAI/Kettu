@@ -85,7 +85,7 @@
 
 .ui-ts.ui-ts {
   font-family: inherit;
-  --ui-ts-width: 340px;
+  --ui-ts-width: 384px;
   --ui-ts-card: var(--toast);
   --ui-ts-line: color-mix(in srgb, var(--toast-foreground) 14%, transparent);
   --ui-ts-ink: var(--toast-foreground);
@@ -135,11 +135,11 @@
   border-radius: var(--radius-card);
 }
 .ui-ts .ui-ts__content {
-  padding: 12px 14px;
+  padding: 12px 9px 12px 14px;
 }
 .ui-ts .ui-ts__title {
   font-size: calc(12.5px * var(--type-scale-small));
-  font-weight: var(--weight-normal);
+  font-weight: var(--weight-medium);
   line-height: 18px;
 }
 .ui-ts .ui-ts__desc {
@@ -162,7 +162,7 @@
   border-radius: calc(var(--radius) * 4 / 3);
   box-shadow: inset 0 0 0 1px var(--ui-ts-line);
   font-size: var(--text-small);
-  font-weight: var(--weight-normal);
+  font-weight: var(--weight-medium);
 }
 @container not style(--blur-surface: 0px) {
   [data-kettu-slot='toast'] .ui-ts__card {
@@ -176,9 +176,6 @@
 .ui-ts.ui-ts:has([data-multi-action]) {
   --ui-ts-width: 560px;
   width: min(560px, calc(100% - 2 * var(--ui-ts-offset)));
-}
-.ui-ts .ui-ts__toast:has([data-multi-action]) .ui-ts__content {
-  align-items: center;
 }
 .ui-ts .ui-ts__toast:has([data-multi-action]) .ui-ts__title {
   display: block;
@@ -196,89 +193,20 @@
   align-items: center;
   color: var(--ui-ts-text);
 }
-/* Toast 关闭按钮移至右上角并在最前方卡片默认常驻轻显示，堆叠后方卡片继续隐藏 */
-.ui-ts .ui-ts__content[data-action] {
-  padding-right: 16px;
-}
 .ui-ts .ui-ts__close {
-  top: -7px;
-  right: -7px;
-  left: auto;
-  box-shadow:
-    0 0 0 1px var(--ui-ts-line),
-    var(--elevation-card);
+  border-radius: var(--radius);
   transition:
-    opacity var(--duration-md) ease,
-    transform var(--duration-frame-rise) var(--ui-ts-ease),
     color var(--duration-md) ease,
-    background-color var(--duration-md) ease,
-    box-shadow var(--duration-md) ease;
+    background-color var(--duration-md) ease;
 }
-/* 向右上方扩展点击热区，同时收敛左下方向，避免误拦截操作按钮右上角 */
-.ui-ts .ui-ts__close::before {
-  inset: -8px -8px -2px -2px;
+.ui-ts .ui-ts__close:hover,
+.ui-ts .ui-ts__close:focus-visible {
+  background: color-mix(in srgb, var(--toast-foreground) 8%, transparent);
 }
-.ui-ts .ui-ts__close .ui-ts__glyph {
-  opacity: 0.72;
-  transition: opacity var(--duration-md) ease;
-}
-.ui-ts .ui-ts__toast[data-behind] .ui-ts__close {
-  pointer-events: none;
-}
-.ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close {
-  opacity: 1;
-  transform: none;
-}
-.ui-ts .ui-ts__toast:not([data-behind]):hover .ui-ts__close .ui-ts__glyph,
-.ui-ts .ui-ts__toast:not([data-behind]):focus-within .ui-ts__close .ui-ts__glyph {
-  opacity: 0.92;
-}
-.ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close:hover,
-.ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close:focus-visible {
-  opacity: 1;
-  color: var(--ui-ts-ink);
-  background: color-mix(in srgb, var(--toast-foreground) 12%, var(--toast));
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--toast-foreground) 24%, transparent),
-    var(--elevation-card);
-}
-.ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close:hover .ui-ts__glyph,
-.ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close:focus-visible .ui-ts__glyph {
-  opacity: 1;
-}
-.ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close:active {
-  background: color-mix(in srgb, var(--toast-foreground) 18%, var(--toast));
-  transform: scale(0.94);
-}
-:root[data-reduce-motion='always'] .ui-ts .ui-ts__close,
-:root[data-reduce-motion='always'] .ui-ts .ui-ts__close .ui-ts__glyph {
+:root[data-reduce-motion='always'] .ui-ts .ui-ts__close {
   transition: none;
 }
-:root[data-reduce-motion='always'] .ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close:active {
-  transform: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close:active {
-    transform: none;
-  }
-}
 @media (hover: none) and (pointer: coarse) {
-  .ui-ts .ui-ts__close {
-    width: 24px;
-    height: 24px;
-    top: -8px;
-    right: -8px;
-    left: auto;
-  }
-  .ui-ts .ui-ts__close::before {
-    inset: -10px -8px -2px -2px;
-  }
-  .ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close .ui-ts__glyph {
-    opacity: 0.9;
-  }
-  .ui-ts .ui-ts__content[data-action] {
-    padding-right: 18px;
-  }
   .ui-ts .ui-ts__action {
     margin: -8px 0;
   }
@@ -4778,6 +4706,17 @@ li[data-row-exit='dust'] > * {
 }
 .kp-texit[data-failed] > span {
   color: var(--danger);
+}
+/* The sign-in dialog's terminal, which has no side panel around it. */
+.kp-tsign-in {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: min(360px, 50vh);
+  overflow: hidden;
+  border: var(--hairline) solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--terminal-background);
 }
 /* While its program waits for a password: float over the terminal foot so xterm never resizes. */
 .kp-tpassword {
@@ -11758,6 +11697,12 @@ li[data-row-exit='dust'] > * {
 :is(.kettu-settings, .kettu-sd) .k-host-update-link:hover {
   background: var(--accent-soft);
 }
+:is(.kettu-settings, .kettu-sd) .k-host-update-link[data-tone='quiet'] {
+  color: var(--text-tertiary);
+}
+:is(.kettu-settings, .kettu-sd) .k-host-update-link[data-tone='quiet']:hover {
+  background: var(--bg-hover);
+}
 :is(.kettu-settings, .kettu-sd) .k-host-update-link[data-tone='attention'] {
   color: var(--attention);
 }
@@ -13086,9 +13031,9 @@ body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
 }
 
 /* The session's tray. The local host is its mark alone; a remote one is named. Short of room it
-   folds, least needed first: the speed's unit, the remote host's name, the branch's counts, the
-   speed, the project's name, the plan's bar, then the plan and the context unless they are tight.
-   Past that the project and the branch shrink. */
+   folds, least needed first: the cache hit, the speed's unit, the remote host's name, the branch's
+   counts, the speed, the project's name, the plan's bar, then the plan and the context unless they
+   are tight. Past that the project and the branch shrink. */
 .kettu-tray--fold > .kettu-tray__group:not(.kettu-tray__group--end) {
   overflow: clip;
   overflow-clip-margin: 4px;
@@ -13097,12 +13042,12 @@ body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
   flex-shrink: 0;
 }
 .kettu-tray--fold .kettu-tray-link--host:not([data-remote]),
-.kettu-tray--fold[data-fold-2] .kettu-tray-link--host {
+.kettu-tray--fold[data-fold-3] .kettu-tray-link--host {
   padding-inline: 6px;
 }
 .kettu-tray--fold .kettu-tray-link--host:not([data-remote]) > .kettu-tray-link__text,
-.kettu-tray--fold[data-fold-2] .kettu-tray-link--host > .kettu-tray-link__text,
-.kettu-tray--fold[data-fold-5] .kettu-tray-link--project > .kettu-tray-link__text {
+.kettu-tray--fold[data-fold-3] .kettu-tray-link--host > .kettu-tray-link__text,
+.kettu-tray--fold[data-fold-6] .kettu-tray-link--project > .kettu-tray-link__text {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -13110,20 +13055,22 @@ body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
   clip-path: inset(50%);
   white-space: nowrap;
 }
-.kettu-tray--fold[data-fold-1] .kettu-tray-speed__unit,
-.kettu-tray--fold[data-fold-3] .kettu-branch__dim,
-.kettu-tray--fold[data-fold-4] .kettu-tray-link--speed,
-.kettu-tray--fold[data-fold-6] .kettu-tray-quota__bar,
-.kettu-tray--fold[data-fold-7] .kettu-tray-quota:not([data-alert]),
-.kettu-tray--fold[data-fold-7]
+.kettu-tray--fold[data-fold-1] .kettu-tray-hit,
+.kettu-tray--fold[data-fold-1] .kettu-tray-link--meter:has(> .kettu-tray-hit:only-child),
+.kettu-tray--fold[data-fold-2] .kettu-tray-speed__unit,
+.kettu-tray--fold[data-fold-4] .kettu-branch__dim,
+.kettu-tray--fold[data-fold-5] .kettu-tray-link--speed,
+.kettu-tray--fold[data-fold-7] .kettu-tray-quota__bar,
+.kettu-tray--fold[data-fold-8] .kettu-tray-quota:not([data-alert]),
+.kettu-tray--fold[data-fold-8]
   .kettu-tray-context:not([data-level='high'], [data-level='full'])
   > .kettu-tray-meter__percent {
   display: none;
 }
-.kettu-tray--fold[data-fold-7] .kettu-tray-quota:not([data-alert]) + .kettu-tray-context {
+.kettu-tray--fold[data-fold-8] .kettu-tray-quota:not([data-alert]) + .kettu-tray-context {
   margin-left: 0;
 }
-.kettu-tray--fold[data-fold-5] .kettu-tray-link--project {
+.kettu-tray--fold[data-fold-6] .kettu-tray-link--project {
   padding-inline: 5px;
 }
 .kettu-tray--fold[data-squeeze] :is(.kettu-tray-link--project, .kettu-branch) {
@@ -13320,13 +13267,21 @@ body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
   color: var(--faint);
   font-weight: var(--weight-medium);
 }
-:is(.kettu-tray-quota__percent, .kettu-tray-meter__percent) {
+:is(.kettu-tray-hit__percent, .kettu-tray-quota__percent, .kettu-tray-meter__percent) {
   color: var(--text-secondary);
 }
 :is(.kettu-tray-quota[data-alert], .kettu-tray-context:is([data-level='high'], [data-level='full']))
   > :is(.kettu-tray-quota__percent, .kettu-tray-quota__reset, .kettu-tray-meter__percent) {
   color: var(--meter);
   font-weight: var(--weight-medium);
+}
+.kettu-tray-hit {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.kettu-tray-hit:not(:last-child) {
+  margin-right: calc(6px * var(--spacing-scale));
 }
 .kettu-tray-quota__reset {
   color: var(--text-tertiary);
@@ -13340,7 +13295,7 @@ body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
   gap: var(--space-1);
 }
 .ui-as-tray-link.kettu-tray-link--meter:is(:hover, [data-popup-open], [aria-expanded='true'])
-  :is(.kettu-tray-quota__percent, .kettu-tray-meter__percent) {
+  :is(.kettu-tray-hit__percent, .kettu-tray-quota__percent, .kettu-tray-meter__percent) {
   color: var(--ink);
 }
 .ui-as-tray-link.kettu-tray-link--meter:is(:hover, [data-popup-open], [aria-expanded='true'])
@@ -15647,6 +15602,11 @@ button.kettu-ctx__part-row:focus-visible {
 .ui-atrc.ui-atrc,
 .ui-crsc.ui-crsc {
   font-family: var(--font-sans);
+}
+/* The second line of an item that is off says why: it wraps in full, and the row grows with it. */
+.ui-as .ui-as-menu__item:disabled .ui-as-menu__label small {
+  overflow: visible;
+  white-space: normal;
 }
 .ui-as.ui-as,
 .ui-as.ui-as .ui-as-side__item,

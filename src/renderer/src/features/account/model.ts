@@ -3,7 +3,7 @@ import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-hos
 import type { ExternalQuotaCardRoute, ReconciledExternalCard } from '@shared/external-quotas'
 import { resolveChosenHostFilter, type HostWorkspace } from '@shared/host-workspaces'
 import type { AgentId, ConfigOption, HarnessId } from '@shared/thread'
-import type { UpdateStatus } from '@shared/updates'
+import { isUpdateSkipped, type UpdateStatus } from '@shared/updates'
 import { platformName } from '@shared/platform'
 import {
   formatPlanPoolTitle,
@@ -591,12 +591,12 @@ export function settingsAttention({
   if (!dot) return false
   const state = status?.state
   const appDismissed =
-    (state?.kind === 'ready' || state?.kind === 'available') && status?.dismissed === state.version
+    (state?.kind === 'ready' || state?.kind === 'available') &&
+    status?.dismissed === state.version &&
+    !isUpdateSkipped(status, state.version)
   return (
     appDismissed ||
     fleetPending ||
-    items.some(
-      (item) => (item.kind === 'harness' || item.kind === 'browser-extension') && item.skipped,
-    )
+    items.some((item) => item.kind === 'browser-extension' && item.skipped)
   )
 }

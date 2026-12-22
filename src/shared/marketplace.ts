@@ -249,7 +249,10 @@ export interface MarketSkill {
   // <owner>/<repo>:<name> from the catalog, github:<owner>/<repo>/<path>, local:<uuid>,
   // kettu:<listing>, or plugin:<plugin>:<name> for a plugin's, removed with it
   id: string
-  name: string // the skill's own name, from its SKILL.md
+  // What its folder and the agents call it: its SKILL.md's name when that is a valid one
+  name: string
+  // The name its SKILL.md gives when that could not be `name` itself, shown in its place
+  displayName?: string
   description: string
   source: 'catalog' | 'github' | 'local' | 'kettu' | 'plugin'
   // The repository URL, the folder it was copied from, @<publisher>/<slug>, or the plugin's name
@@ -342,6 +345,7 @@ export interface SkillRepository {
   read: boolean // whether the host has a copy; a `cached` answer reads none it lacks
   error: string | null // why the last read failed; the skills then come from the copy before
   stale?: boolean // as MarketCatalog's, for this repository's copy
+  retryAt?: number // when GitHub's limit, which refused the last read, resets
 }
 
 /** One repository of the catalog, read on its own. */
@@ -355,6 +359,55 @@ const GITHUB_OWNER = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/
 const GITHUB_REPO = /^[A-Za-z0-9._-]{1,100}$/
 // A skill's name as the Agent Skills specification has it.
 export const SKILL_NAME = /^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$/
+const SKILL_NAME_CHARS = 64
+// Windows keeps these names for devices, so no folder can have one there.
+const DEVICE_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/
+
+/** The longest name from a SKILL.md that is kept to show. */
+export const MAX_SKILL_DISPLAY_NAME = 120
+
+export type SkillNameProblem = 'empty' | 'length' | 'characters' | 'reserved'
+
+/** Why a text cannot be the name Kettu gives a skill, which names its folder too; null when it can. */
+export function skillNameProblem(text: string): SkillNameProblem | null {
+  if (text === '') return 'empty'
+  if (text.length > SKILL_NAME_CHARS) return 'length'
+  if (!SKILL_NAME.test(text)) return 'characters'
+  return DEVICE_NAME.test(text) ? 'reserved' : null
+}
+
+export interface ResolvedSkillName {
+  /** The name to install the skill under; null when the user has to give one. */
+  name: string | null
+  /** The SKILL.md's own name when it is not a valid one, else null. */
+  displayName: string | null
+}
+
+/**
+ * The name a skill installs under. A valid name in its SKILL.md stays; for any other its folder's
+ * name is taken, or else what the name holds of lowercase letters, digits and hyphens.
+ */
+export function resolveSkillName(declared: string | undefined, folder: string): ResolvedSkillName {
+  const own = declared?.trim() || folder.trim()
+  if (SKILL_NAME.test(own)) return { name: own, displayName: null }
+  const converted = own
+    .normalize('NFKD')
+    .replace(/\p{M}+/gu, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+/, '')
+    .slice(0, SKILL_NAME_CHARS)
+    .replace(/-+$/, '')
+  // Without line breaks, and without the marks that reorder the text shown around them.
+  const shown = own
+    .replace(/[\p{Cc}\s]+/gu, ' ')
+    .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+    .trim()
+  return {
+    name: [folder, converted].find((name) => skillNameProblem(name) === null) ?? null,
+    displayName: [...shown].slice(0, MAX_SKILL_DISPLAY_NAME).join('').trim() || null,
+  }
+}
 
 /** A repository's `<owner>/<repo>`, or null when it could not name one on GitHub. */
 export function skillRepositoryId(text: string): { owner: string; repo: string } | null {
@@ -456,7 +509,14 @@ export interface SkillFilesResult {
 /** 本地目录添加技能前的预检结果，绝不提前落盘。 */
 export interface LocalSkillPreview {
   path: string
+  /** For a skill in a `.zip`: where it is in the archive, `path` being its unpacked copy. */
+  unpackedFrom?: string
+  /** The name it installs under; empty with `needsName`. */
   name: string
+  /** The name its SKILL.md gives when that cannot be `name`. */
+  displayName?: string
+  /** No name could be made for it, so the import has to bring one as `newName`. */
+  needsName?: boolean
   description: string
   license: string | null
   allowedTools: string[]
@@ -664,4 +724,9 @@ export function displayTitle(name: string): string {
   return words
     .map((word, i) => CASED[word] ?? (i === 0 ? word[0].toUpperCase() + word.slice(1) : word))
     .join(' ')
+}
+
+/** What to call a skill in the interface: the name its author gave it, or a title for its slug. */
+export function skillTitle(skill: { name: string; displayName?: string }): string {
+  return skill.displayName ?? displayTitle(skill.name)
 }

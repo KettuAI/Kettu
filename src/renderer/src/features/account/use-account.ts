@@ -4,15 +4,14 @@ import { needsAgentSignInPrompt } from '@shared/agent-availability'
 import { isAgentAffectedByProxyOutage } from '@shared/proxy-health'
 import { deriveBrowserExtensionUpdateOffer } from '@shared/browser-extension-updates'
 import { deriveFleetCombinedView } from '@shared/fleet-harness-updates'
-import { isBetaVotingOpen } from '@shared/updates'
-import { harnessUpdates } from '@renderer/features/updates/agent-updates'
+import { isBetaVotingOpen, isUpdateSkipped } from '@shared/updates'
 import { clockTime, subscribeClock } from '@renderer/lib/use-now'
 import {
   getHostProviderState,
   hostProviderStateOf,
   useAgentProvidersStore,
 } from '@renderer/stores/agent-providers'
-import { usableAgents, useAgentsStore } from '@renderer/stores/agents'
+import { useAgentsStore } from '@renderer/stores/agents'
 import { useBrowserExtensionUpdatesStore } from '@renderer/stores/browser-extension-updates'
 import {
   computeFleetHarnessSummary,
@@ -66,7 +65,8 @@ function readSettingsAttention(): boolean {
   const state = status?.state
   if (
     (state?.kind === 'ready' || state?.kind === 'available') &&
-    status?.dismissed === state.version
+    status?.dismissed === state.version &&
+    !isUpdateSkipped(status, state.version)
   ) {
     return true
   }
@@ -79,14 +79,6 @@ function readSettingsAttention(): boolean {
     isBetaVotingOpen(beta.status) &&
     beta.status?.myVote === null &&
     beta.activeMinutes >= beta.status.minActiveMinutes
-  ) {
-    return true
-  }
-  const agents = useAgentsStore.getState()
-  if (
-    harnessUpdates(usableAgents(agents.order, agents.byId), agents.taskErrors).offers.some(
-      (entry) => entry.skipped,
-    )
   ) {
     return true
   }
@@ -107,12 +99,7 @@ function readSettingsAttention(): boolean {
     pendingConfirmKeys: Object.keys(fleet.pendingConfirmHarnesses),
     browserExtension: extOffer ? { version: extOffer.version, dismissed: extOffer.skipped } : null,
   })
-  return (
-    combined.totalAttention > 0 ||
-    combined.totalTriggerable > 0 ||
-    harnesses.counts.manual > 0 ||
-    harnesses.counts.skipped > 0
-  )
+  return combined.totalAttention > 0 || combined.totalTriggerable > 0 || harnesses.counts.manual > 0
 }
 
 function subscribeSettingsAttention(onStoreChange: () => void): () => void {

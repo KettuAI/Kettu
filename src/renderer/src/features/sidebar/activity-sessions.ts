@@ -335,7 +335,7 @@ function isUnreadCompletedSummary(
 ): boolean {
   // bot_work and subagent rows never emit independent unread completed items.
   if (summary.origin === 'bot_work' || summary.origin === 'subagent') return false
-  if (summary.origin === 'bot_main' && summary.empty === true) return false
+  if (summary.origin === 'bot_main' && summary.empty === true && !summary.manualUnread) return false
   return (
     summary.archivedAt == null &&
     summary.attention === 'unread' &&

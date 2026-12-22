@@ -20,7 +20,7 @@ import {
   deriveFleetPopoverSections,
   shouldMountFleetSidebarSurface,
 } from '@shared/fleet-harness-updates'
-import { resolveFleetTargetReleaseNotesTarget } from '@shared/updates'
+import { resolveFleetTargetReleaseNotesTarget, skippableVersion } from '@shared/updates'
 import { BrandIcon } from '@renderer/components/brand'
 import { CommandLine } from '@renderer/components/command-line'
 import { Button } from '@renderer/components/ui/button'
@@ -74,6 +74,7 @@ import {
   skipFailedFleetHarness,
   skipFleetHarnessUpdates,
 } from './harness-updates'
+import { skipVersionOn } from './skip-version'
 import { CARD_BUTTON } from './update-actions'
 import { BetaMiniPill } from './beta-verification-well'
 import { BrowserExtensionMark, UpdateMark } from './update-parts'
@@ -460,6 +461,12 @@ function FleetReviewPopover({
   const [expandedCommands, setExpandedCommands] = useState<Record<string, boolean>>({})
   const kettuProgram = view.programs.find((p) => p.id === 'kettu') ?? null
   const highestTargetVersion = kettuProgram?.version ?? fleet.summary.highestTargetVersion
+  // A computer whose Kettu is too old to skip is left as it is.
+  const skippable = fleet.summary.primaryNodes.filter(
+    (node) =>
+      (node.phase === 'available' || node.phase === 'ready') &&
+      skippableVersion(node.status) !== null,
+  )
   const sections = deriveFleetPopoverSections({
     viewState: view.state,
     tasks: view.tasks,
@@ -698,9 +705,29 @@ function FleetReviewPopover({
                   </Button>
                 </div>
               ) : (
-                <span className="max-w-36 shrink-0 truncate text-small text-tertiary">
-                  {program.hosts.join(t('fleet.hostSeparator'))}
-                </span>
+                <>
+                  <span className="max-w-36 shrink-0 truncate text-small text-tertiary">
+                    {program.hosts.join(t('fleet.hostSeparator'))}
+                  </span>
+                  {program.id === 'kettu' && skippable.length > 0 && (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      title={t('version.skipOn', {
+                        hosts: skippable
+                          .map((node) => (node.isSelf ? t('fleet.thisComputer') : node.name))
+                          .join(t('fleet.hostSeparator')),
+                      })}
+                      onClick={() => {
+                        onClose()
+                        void skipVersionOn(skippable.map((node) => node.id))
+                      }}
+                      className={CARD_BUTTON}
+                    >
+                      {t('review.skip')}
+                    </Button>
+                  )}
+                </>
               )}
             </li>
           ))}

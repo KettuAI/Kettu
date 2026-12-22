@@ -125,6 +125,11 @@ export interface ModelRequestsPage {
   turns: RequestTurn[]
   /** Reads the turns before these; null at the start of the session. */
   before: string | null
+  /**
+   * Set by a source whose every answer is all it holds, so it replaces what was read before.
+   * Without it, as from an older host, a page is one part and is merged into the others.
+   */
+  whole?: true
 }
 
 /** What the whole session file holds beyond its pages. */
@@ -201,7 +206,9 @@ export interface LastRequest {
 }
 
 /** The share of all input that was read from the cache. */
-export function cacheHitShare(tokens: RequestTokens): number | null {
+export function cacheHitShare(
+  tokens: Pick<RequestTokens, 'input' | 'cacheRead' | 'cacheWrite'>,
+): number | null {
   if (tokens.cacheRead === null) return null
   const all = (tokens.input ?? 0) + tokens.cacheRead + (tokens.cacheWrite ?? 0)
   return all > 0 ? tokens.cacheRead / all : null

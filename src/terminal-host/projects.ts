@@ -1,4 +1,5 @@
 import { realpath } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { posix, win32 } from 'node:path'
 import type { Platform } from '@shared/platform'
 
@@ -26,7 +27,18 @@ export class ProjectRegistry {
   constructor(
     private readonly platform: Platform,
     private readonly canonicalize: Canonicalize = nativeRealpath,
+    private readonly homeFolder: () => string = homedir,
   ) {}
+
+  /** The user's home folder, where a sign-in runs without a project; null when it is missing. */
+  async home(): Promise<ProjectMatch | null> {
+    try {
+      const cwd = await this.canonicalize(this.homeFolder())
+      return { projectPath: cwd, cwd }
+    } catch {
+      return null
+    }
+  }
 
   set(paths: string[]): void {
     const resolve = this.platform === 'win32' ? win32.resolve : posix.resolve

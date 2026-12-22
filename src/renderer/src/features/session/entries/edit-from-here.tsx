@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { canEditAt, lastSwitchAt, turnsFrom, usedAtEnd } from '@shared/rewind'
+import { canEditAt, lastSwitchAt, steeredTurnStart, turnsFrom, usedAtEnd } from '@shared/rewind'
 import { diffPathOf, toolContentItems, type ThreadState, type ToolEntry } from '@shared/thread'
 import { editFromMessage } from '@renderer/app/actions'
 import { toast } from '@renderer/components/ui/toast'
@@ -63,6 +63,24 @@ export function useEditable(sessionId: string, entryId: string): boolean {
     return canEditAt(state, at, place.switchAt, hasOlderBefore)
   })
   return !!view?.ok && capable && !archived && editable
+}
+
+/**
+ * Whether a message is the user's own, steered into a turn whose first message can be edited from.
+ */
+export function useSteeredEditable(sessionId: string, entryId: string): boolean {
+  const startId = useThreadsStore((s) => {
+    const replica = s.replicas[sessionId]
+    const state = replica?.state
+    if (!state) return null
+    const { at: places } = placeOf(state)
+    const at = places.get(entryId)
+    if (at === undefined) return null
+    const gapAt = replica.gap ? (places.get(replica.gap.beforeEntryId) ?? -1) : -1
+    return state.order[steeredTurnStart(state, at, gapAt)] ?? null
+  })
+  const editable = useEditable(sessionId, startId ?? '')
+  return startId !== null && editable
 }
 
 const FILE_KINDS = new Set<ToolEntry['toolKind']>(['edit', 'delete', 'move'])

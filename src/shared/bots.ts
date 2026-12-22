@@ -501,6 +501,19 @@ export function botWebhookCeiling(
   return botGrantHold(bot, { kind: 'webhook', webhookId: hook.id }) ? 'read' : hook.maxLevel
 }
 
+/**
+ * The holds once an entry is saved at `level`: one that storing it raises to full waits for the
+ * user like the levels an update raised, since they never chose full access for it.
+ */
+export function holdRaisedLevel(
+  holds: readonly BotGrantHold[] | undefined,
+  ref: BotGrantRef,
+  level: BotGrantLevel,
+): BotGrantHold[] {
+  if (upgradeBotGrantLevel(level) === level) return [...(holds ?? [])]
+  return [...(holds ?? []).filter((hold) => !sameBotGrantRef(hold, ref)), { ...ref, was: level }]
+}
+
 /** The Bot without holds on what was removed or lowered to read, so adding it again starts anew. */
 export function settleBotGrantHolds(bot: Bot): Bot {
   if (!bot.grantHolds) return bot
@@ -596,6 +609,8 @@ export interface BotWebhook {
   authHeader?: string
   /** The granted project a call's work runs in; absent: the Bot's own folder. */
   project?: BotChannelProject
+  /** Minutes a `sessionKey`'s session may be idle before its next call opens a new one; absent: never. */
+  sessionIdleMinutes?: number
   createdAt: number
   /** When the secret was last made, at creation or a rotation. */
   secretAt: number
@@ -613,6 +628,19 @@ export interface BotWebhookInput {
   authHeader?: string | null
   /** null clears it, so calls work in the Bot's own folder. */
   project?: BotChannelProject | null
+  /** One of `BOT_WEBHOOK_IDLE_MINUTES`; null keeps a key's session however long it is idle. */
+  sessionIdleMinutes?: number | null
+}
+
+/** The longest `sessionKey` a webhook call may carry. */
+export const BOT_WEBHOOK_SESSION_KEY_CHARS = 128
+/** How many keys each webhook keeps a session for; the one unused the longest goes first. */
+export const BOT_WEBHOOK_SESSIONS_MAX = 50
+/** The idle times after which a key may get a new session, in minutes. */
+export const BOT_WEBHOOK_IDLE_MINUTES: readonly number[] = [30, 60, 240, 1_440, 10_080]
+
+export function isBotWebhookIdleMinutes(value: unknown): value is number {
+  return typeof value === 'number' && BOT_WEBHOOK_IDLE_MINUTES.includes(value)
 }
 
 /** How the home computer answered a webhook call. */
@@ -635,6 +663,7 @@ export const BOT_WEBHOOK_CAUSES = [
   'grant_gone',
   'start_failed',
   'queue_full',
+  'bad_key',
 ] as const
 export type BotWebhookCause = (typeof BOT_WEBHOOK_CAUSES)[number]
 
@@ -770,6 +799,9 @@ export function normalizeBotWebhooks(raw: unknown): BotWebhook[] {
       authMode: isBotWebhookAuthMode(o.authMode) ? o.authMode : 'signature',
       ...(authHeader ? { authHeader } : {}),
       ...(project ? { project } : {}),
+      ...(isBotWebhookIdleMinutes(o.sessionIdleMinutes)
+        ? { sessionIdleMinutes: o.sessionIdleMinutes }
+        : {}),
       createdAt,
       secretAt:
         typeof o.secretAt === 'number' && Number.isFinite(o.secretAt) ? o.secretAt : createdAt,
@@ -2157,6 +2189,8 @@ export interface BotRequest {
   repositories?: string[]
   /** Optional explicit base branch/ref requested via `start_session(baseBranch: ...)`. */
   baseBranch?: string
+  /** The last time the user sent the session on over there, by that computer's clock, seen here. */
+  remoteResumedAt?: number
   /** Source base branch the created worktree was actually cut from (e.g. `dev`), persisted for delivery. */
   worktreeBase?: string | null
   branch: string | null
@@ -2792,7 +2826,14 @@ export type BotRemoteCall =
 export type BotWorkDeliveryOp =
   | { op: 'read' }
   | { op: 'sync'; delivery: BotDelivery }
-  | { op: 'clean'; why: 'merged' | 'discarded' }
+  | {
+      op: 'clean'
+      why: 'merged' | 'discarded'
+      /** When the turn to clean up after ended, by the other computer's clock; older hosts ignore it. */
+      turnEndedAt?: number
+      /** Says in the session why the worktree stays. */
+      explain?: true
+    }
 
 /** What a work session on another computer answers about its delivery. */
 export type BotWorkDeliveryAnswer =
@@ -2911,6 +2952,8 @@ export type BotRemoteEvent =
       interrupted?: SessionInterrupted | null
       /** When the work session last reported its change ready to deliver. */
       deliveryAt?: number | null
+      /** When the user last sent the work session on, by the remote host's clock. */
+      resumedAt?: number
       /** Owning Bot id when this summary belongs to a Bot work session. */
       botId?: string
       /** Owning Bot request id when this summary belongs to a Bot work session. */
@@ -2935,6 +2978,10 @@ export interface BotWorkSessionState {
   archivedAt?: number | null
   pinnedAt?: number | null
   interrupted?: SessionInterrupted | null
+  /** The agent the session runs on now; absent from an older Kettu. */
+  agentId?: AgentId
+  /** A webhook's session whose permissions the owner never changed; absent otherwise. */
+  outsideOnly?: true
 }
 
 /** Remote Bot work session matched by `(botId, requestId)` during dispatch reconciliation. */

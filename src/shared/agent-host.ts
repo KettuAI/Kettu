@@ -333,6 +333,7 @@ import type {
   SkillUpdatesResult,
 } from './marketplace'
 import type {
+  ListingOrigins,
   LocalThemePublishCandidate,
   MarketInspectGithubResult,
   MarketInspectItem,
@@ -353,6 +354,7 @@ export type {
 import type { ThemeInstallResult } from './themes'
 import type { PublishListingFacts } from './listing-manifest'
 import type {
+  GithubAccess,
   ListingChange,
   ListingTextWrite,
   MarketAccount,
@@ -372,6 +374,8 @@ import type {
   PublishResult,
   PublishVisibility,
   PublishableKind,
+  SourceDraft,
+  SourceFollow,
 } from './market-publish'
 import type { PluginNoticeKind } from './plugin-channels'
 import type { ConvertFrom, PluginConverted } from './plugin-convert'
@@ -497,6 +501,7 @@ import type {
   ApprovedWorkflow,
   ApprovedWorkflowEntry,
   PendingWorkflowRead,
+  RoleCheck,
   SessionTaskRef,
   WorkflowAddSource,
   WorkflowPlanParams,
@@ -896,6 +901,19 @@ export interface AgentCli {
   // A newer version found by the last check, even when Kettu cannot run an update command for how
   // the program was installed; null when current or unchecked, absent on older hosts.
   newerVersion?: string | null
+  // Why no command updates it, beside `newerVersion`; absent on older hosts.
+  manual?: AgentCliManual
+}
+
+/**
+ * Why Kettu runs no update for the user's own program: a manager it has no command for installed
+ * it (`manager` names it), npm or pnpm installed it outside a global folder, as into a project, a
+ * desktop app brings it, a launcher of the user's starts it, its route has no update command, or
+ * how it was installed cannot be told.
+ */
+export interface AgentCliManual {
+  reason: 'manager' | 'not-global' | 'app' | 'launcher' | 'unsupported' | 'unknown'
+  manager?: string
 }
 
 export interface InstalledCli {
@@ -914,7 +932,9 @@ export type InstalledCliProblem =
  * Why detection found that a harness cannot run. `needs-node` carries the harness's own minimum
  * (null when it names none) and the version found (null when none was, or `unreadable` when
  * `node --version` did not answer); `needs-uv` the same for uv; `too-old` the user's program's;
- * `cannot-run` says why in the user's terms; `no-version` is no version for this computer.
+ * `cannot-run` says why in the user's terms, with `missing` when the program picked in Settings is
+ * no longer at `path`, and the one of its name `found` on PATH, if any; `no-version` is no version
+ * for this computer.
  */
 export type HarnessReason =
   | { kind: 'not-installed' }
@@ -922,7 +942,7 @@ export type HarnessReason =
   | { kind: 'needs-npm' }
   | { kind: 'needs-uv'; minimum: string | null; installed: string | null }
   | { kind: 'too-old'; minimum: string; installed: string | null }
-  | { kind: 'cannot-run'; why: string }
+  | { kind: 'cannot-run'; why: string; missing?: { path: string; found: string | null } }
   | { kind: 'no-version' }
 
 /**
@@ -1140,6 +1160,8 @@ export interface AgentStatus {
   // older hosts.
   protocol?: AgentProtocol | null
   binaryOverride: string | null // the program picked in Settings, if any
+  // Where that program is now, when it is in a Windows app package that an update moved.
+  movedBinary?: { from: string; to: string }
   binaryCommand: string | null // the command a binary agent's launch runs; null for the others
   // The harness's program as its page names it, which one picked in Settings replaces; `onPath`
   // when Kettu looks for the user's own on PATH first. Null for a harness that runs none of its
@@ -1193,6 +1215,9 @@ export interface AgentStatus {
   // its place; null when none did, and absent on older hosts.
   failedVersion?: { version: string; reason: string; runs: string | null } | null
   updateSkipped: boolean // the user dismissed this update in the sidebar's notice
+  // The host does not look for newer versions by itself: only the agent's own page shows an update,
+  // one the user checked for by hand. Absent while it does, and on older hosts.
+  updateChecksOff?: true
   task: AgentTask | null
   installMethods: AgentInstallMethod[] // a binary agent's ways to install; empty for the others
   cli: AgentCli | null // the user's own program a harness runs; null for the others
@@ -1451,7 +1476,20 @@ export interface PublishPlan {
     commit: string | null
     canonicalUrl: string
     subpath: string
+    /** The release's tag, when the address was one's page or the listing follows releases. */
+    tag?: string
+    /** What stands between the account and publishing the repository, when the service can say. */
+    access?: GithubAccess
+    /** What new versions will follow, when the service can bring them. */
+    follow?: SourceFollow
   }
+  /** Where the repository gave each field. */
+  origins?: ListingOrigins
+  /**
+   * The repository's READMEs the page shows but does not edit, by language: those in other
+   * languages, and under '' the original when it is longer than `about` may be.
+   */
+  readmes?: Record<string, string>
 }
 
 /** For Marketplace › Installed: Kettu's own server, and where each agent keeps its own servers. */
@@ -1728,6 +1766,8 @@ export interface SessionSummary {
   routine: RoutineRef | null // a routine's run, listed under its routine rather than its project
   task?: SessionTaskRef | null // a workflow step's session, listed under its task; absent from older hosts
   bot?: BotSessionRef | null // Owning Bot metadata for bot_main and bot_work sessions
+  /** A webhook's work session whose permissions the owner never changed, so its calls may go on in it. */
+  botOutsideOnly?: true
   description: string | null // a subagent's purpose, as its parent described it
   missing: boolean // a subagent the parent's replay did not mention
   branch: string | null // the branch checked out when its last turn ended
@@ -1776,6 +1816,9 @@ export interface SessionSummary {
   // When a Bot's work session for another computer last reported its change ready to deliver,
   // which that computer then reads; absent otherwise and from older hosts
   botDeliveryAt?: number
+  // When the user last sent a Bot's work session for another computer on, by that computer's clock,
+  // so the Bot counts its work as running again; absent otherwise and from older hosts
+  botResumedAt?: number
   // Set when an actively running turn was interrupted by a restart, update, or crash; absent when
   // cleared or on older hosts
   interrupted?: SessionInterrupted | null
@@ -2691,6 +2734,8 @@ export interface HostContract {
   'market.inspectGithub': { params: { url: string }; result: MarketInspectGithubResult }
   // Inspects a local folder or file (.zip/.json/.yaml/.mcpb) to identify its asset kind(s).
   'market.inspectLocal': { params: { path: string }; result: MarketInspectLocalResult }
+  // Removes the unpacked copy of a .zip whose skill, at `path`, is not being installed after all.
+  'market.releaseLocal': { params: { path: string }; result: void }
   // Installs a validated theme package or single JSON theme directly from a GitHub URL.
   'market.installGithubTheme': {
     params: { url: string; use?: boolean }
@@ -2704,10 +2749,22 @@ export interface HostContract {
   // Lists local user-installed themes on this host with their publishable paths.
   'market.localThemes': { params: void; result: { themes: LocalThemePublishCandidate[] } }
   // Downloads a public GitHub repo/ref/subpath snapshot into managed temp staging and checks it for publish.
+  // `commit`, from the answer that listed several items, has the picked one read from the same commit.
   'market.checkGithubPublish': {
-    params: { url: string; subpath?: string }
+    params: { url: string; subpath?: string; commit?: string; follow?: SourceFollow }
     result: PublishPlan
   }
+  // What stands between the account and a repository, `owner/repo`, asked of the service again.
+  'market.githubAccess': { params: { repository: string }; result: GithubAccess }
+  // Takes over another publisher's listing of a repository the account manages.
+  'market.claimListing': { params: { id: string }; result: MineListing }
+  // A listing that follows a repository: a draft of its branch as it is now, or null when the
+  // current version is of that commit; a waiting draft staged and checked for the publish page;
+  // one put away; and a changed field set back to follow the repository.
+  'market.createSourceDraft': { params: { id: string }; result: SourceDraft | null }
+  'market.checkSourceDraft': { params: { id: string; draft: string }; result: PublishPlan }
+  'market.dismissSourceDraft': { params: { id: string; draft: string }; result: void }
+  'market.unpinField': { params: { id: string; path: string }; result: MineListing }
   // Safely unpacks an uploaded .zip archive into managed temp staging and checks it for publish.
   'market.checkZipPublish': {
     params: { fileName: string; dataBase64: string }
@@ -2815,6 +2872,12 @@ export interface HostContract {
   'projects.setWorktreeSettings': {
     params: { path: string; settings: ProjectWorktreeSettings }
     result: void
+  }
+  // Changes only the settings `changes` names, on top of what the host has now, and answers them
+  // all. A host from before it takes only the whole of them, through `projects.setWorktreeSettings`.
+  'projects.updateWorktreeSettings': {
+    params: { path: string; changes: Partial<ProjectWorktreeSettings> }
+    result: ProjectWorktreeSettings
   }
   // Read-only overview of project-declared MCP servers (`.mcp.json`, etc.) and folder consent status.
   'projects.mcp': { params: { path: string }; result: ProjectMcpOverview }
@@ -3424,6 +3487,12 @@ export interface HostContract {
     params: { workflowId: string; hash: string }
     result: ApprovedWorkflowEntry<WireWorkflowEntry>
   }
+  // Keeps the user's own file over the waiting version of that hash, which is not offered again. An
+  // older host has no such method and leaves `keepable` off its waiting versions.
+  'workflows.keepMine': {
+    params: { workflowId: string; hash: string }
+    result: WireWorkflowEntry
+  }
   // Puts back the user's file an approval replaced, its approval and the waiting version with it.
   'workflows.undoApprove': {
     params: { workflowId: string; copyId: string }
@@ -3477,6 +3546,13 @@ export interface HostContract {
   'tasks.get': { params: { taskId: string }; result: TaskView }
   // The summaries of its steps' sessions still there, which the session list leaves out.
   'tasks.sessions': { params: { taskId: string }; result: SessionSummary[] }
+  // Which roles its steps name are missing on the computers they run on, for a library workflow
+  // or the text of one not saved yet, with the choices the start would be given.
+  'tasks.checkRoles': {
+    params: Pick<TaskStart, 'pins' | 'stepOverrides' | 'stepRoles'> &
+      ({ workflowId: string } | { text: string })
+    result: RoleCheck
+  }
   // `from` is the session whose agent suggested it.
   'tasks.start': { params: TaskStart & { from?: { sessionId: string } }; result: TaskView }
   // Approves what a step handed in, or sends it back to the same step with a note.
@@ -3925,7 +4001,7 @@ export interface HostContract {
   }
   // 统一跨机调度 RPC：返回本机可用 Agent、选项缓存与角色列表。
   'sessions.toolCatalog': {
-    params: { agentId?: AgentId }
+    params: { agentId?: AgentId; limits?: true }
     result: RemoteAgentCatalog
   }
   // 统一跨机调度 RPC：返回单会话摘要、最新完整回复、权限模式与模型选项。
@@ -4177,7 +4253,8 @@ export interface HostContract {
   }
   'git.createPullRequest': {
     params: { projectPath: string; title: string; body: string; base: string; draft: boolean }
-    result: PullRequest
+    /** `existing` when the branch already had this one open, so none was created. */
+    result: PullRequest & { existing?: boolean }
   }
   'git.commit': { params: { projectPath: string; oid: string }; result: CommitDetails }
   'git.changes': { params: { projectPath: string }; result: ChangedFile[] }
@@ -4311,7 +4388,9 @@ export interface HostContract {
   'attachments.remove': { params: { id: string }; result: void }
   // The ids of these the host still holds, for the drafts that name them; each is kept from now.
   'attachments.held': { params: { ids: string[] }; result: string[] }
-  'files.list': { params: { projectPath: string }; result: FileList }
+  // `known` is the digest of the list the caller holds: while it is still right the answer says so
+  // and leaves the list out, which is megabytes in a large project.
+  'files.list': { params: { projectPath: string; known?: string }; result: FileList }
   // Keeps the connection told, with `files.changed`, when the project's folder changes on disk,
   // until `files.unwatch`.
   'files.watch': { params: { projectPath: string }; result: void }
@@ -5286,10 +5365,17 @@ export const HOST_METHODS = [
   'market.checkFolder',
   'market.inspectGithub',
   'market.inspectLocal',
+  'market.releaseLocal',
   'market.installGithubTheme',
   'market.installLocalTheme',
   'market.localThemes',
   'market.checkGithubPublish',
+  'market.githubAccess',
+  'market.claimListing',
+  'market.createSourceDraft',
+  'market.checkSourceDraft',
+  'market.dismissSourceDraft',
+  'market.unpinField',
   'market.checkZipPublish',
   'market.discardPublishStaging',
   'market.convertFolder',
@@ -5319,6 +5405,7 @@ export const HOST_METHODS = [
   'projects.noProject',
   'projects.worktreeSettings',
   'projects.setWorktreeSettings',
+  'projects.updateWorktreeSettings',
   'projects.mcp',
   'paths.complete',
   'paths.drives',
@@ -5567,6 +5654,7 @@ export const HOST_METHODS = [
   'workflows.cancelPlan',
   'workflows.update',
   'workflows.approve',
+  'workflows.keepMine',
   'workflows.undoApprove',
   'workflows.remove',
   'workflows.pin',
@@ -5579,6 +5667,7 @@ export const HOST_METHODS = [
   'tasks.list',
   'tasks.get',
   'tasks.sessions',
+  'tasks.checkRoles',
   'tasks.start',
   'tasks.review',
   'tasks.answer',

@@ -149,6 +149,11 @@ export class Indexer {
     this.deferred.clear()
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
+    try {
+      this.index.foldWalToClose()
+    } catch {
+      // The index is derived, and SQLite reads what stays in the WAL the next time it opens.
+    }
     this.index.close()
   }
 

@@ -73,7 +73,6 @@
     "none": "无用量",
     "tokens": "Token",
     "cache": "来自缓存",
-    "mix": "Token 构成",
     "since": "自 {{date}} 起",
     "noneYesterday": "昨天这个时候还没有用量",
     "noneBefore_other": "之前 {{count}} 天没有用量",
@@ -100,14 +99,17 @@
     },
     "unpricedShort": "{{tokens}} 没有价格",
     "noPrice": "用到的模型都没有价格",
-    "saved": "按 API 价格<ok>节省 {{cost}}</ok>",
+    "saved": "节省 {{cost}}",
     "savedNone": "按 API 价格没有节省",
     "cacheNone": "没有从缓存读取",
     "cacheParts": "读取 <b>{{read}}</b> · 写入 <b>{{written}}</b>",
-    "bars": {
-      "day_other": "{{count}} 天",
-      "week_other": "{{count}} 周",
-      "month_other": "{{count}} 个月"
+    "savedAt": "按 API 价格计算",
+    "parts": {
+      "cacheRead": "读取",
+      "cacheWrite": "写入",
+      "input": "输入",
+      "output": "输出",
+      "reasoning": "推理"
     }
   },
   "cache": {
@@ -232,7 +234,9 @@
     "todayTokens": "今天的 token",
     "last30": "近 30 天 <b>{{tokens}}</b>",
     "last30Cost": "近 30 天 <b>{{tokens}}</b> · 约 <b>{{cost}}</b>",
-    "noRecentUsage": "近 30 天没有用量"
+    "noRecentUsage": "近 30 天没有用量",
+    "day_other": "<b>{{requests}}</b> 次请求",
+    "dayCost_other": "<b>{{requests}}</b> 次请求 · 约 <b>{{cost}}</b>"
   },
   "quota": {
     "title": "套餐额度",
@@ -261,7 +265,10 @@
       "outShort_other": "<b>{{count}}</b> 个会提前用完",
       "nextReset": "<b>{{time}}</b>后有重置",
       "ok": "都够用",
-      "tightest": "最紧的窗口 <b>{{percent}}%</b>"
+      "tightest": "最紧的窗口 <b>{{percent}}%</b>",
+      "outIn": "{{time}}后用完",
+      "more": "更多",
+      "moreWindows_other": "还有 {{count}} 个窗口"
     },
     "sort": {
       "label": "排序",
@@ -518,10 +525,11 @@
     "indicators": {
       "name": "底栏用量指示器",
       "description": "选择会话底栏常驻显示的实时用量指示项。",
-      "keywords": "用量 指示器 底栏 状态栏 上下文 窗口 模型 配额 剩余 重置 时间 usage indicators context quota reset",
+      "keywords": "用量 指示器 底栏 状态栏 上下文 窗口 模型 配额 剩余 重置 时间 缓存 命中率 usage indicators context quota reset cache hit",
       "context": "上下文用量",
       "quota": "模型配额",
-      "reset": "重置时间"
+      "reset": "重置时间",
+      "cacheHit": "缓存命中率"
     },
     "tokenUnit": {
       "name": "Token 计量单位",

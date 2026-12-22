@@ -3,13 +3,13 @@
 
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser'
 import { isReadmeFile, LISTING_FILE, LISTING_FILE_BYTES } from './listing-manifest'
+import { validateThemeCss } from './theme-css'
 import {
   lineAtOffset,
   safeThemePackagePath,
   SVG_FILTER_FRAGMENT_ID,
-  validateThemeCss,
   type ThemeAssetKind,
-} from './theme-css'
+} from './theme-paths'
 import { THEME_VALUE_TOKENS, type ThemeTokenSpec } from './theme-tokens'
 import {
   parseColor,
@@ -59,7 +59,7 @@ export interface ValidateSvgAssetOptions {
   availableAssets?: ReadonlyMap<string, ThemeAssetKind>
 }
 
-const UTF8 = new TextDecoder('utf-8', { fatal: true })
+const UTF8 = /* @__PURE__ */ new TextDecoder('utf-8', { fatal: true })
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif'])
 const VIDEO_EXTENSIONS = new Set(['.mp4', '.webm'])
 const FONT_EXTENSIONS = new Set(['.woff2', '.ttf', '.otf'])

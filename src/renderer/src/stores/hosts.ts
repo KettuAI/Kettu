@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from 'react'
 import { create } from 'zustand'
+import { useShallow } from 'zustand/react/shallow'
 import {
   findHostWorkspace,
   resolveShownHostIds,
@@ -591,23 +592,45 @@ export function useHostSupportsExistingWorktree(hostId: string | null): boolean 
   return remoteSupports
 }
 
-/** Whether `hostId` keeps the unread mark of a session in view; this computer's always does. */
-export function hostKeepsUnreadMarks(hostId: string | null): boolean {
-  if (hostId === null && !isWeb) return true
-  const connection =
-    hostId === null
-      ? useWebHostStore.getState().host?.connection
-      : useHostsStore.getState().status?.hosts?.find((host) => host.id === hostId)?.connection
-  return (
-    connection?.state === 'online' && connection.features?.includes(MANUAL_UNREAD_FEATURE) === true
-  )
+/** A session or task whose unread mark is to change. */
+export interface UnreadMarkTarget {
+  hostId: string | null
+  /** It is in view, where a host from before `MANUAL_UNREAD_FEATURE` drops the mark at once. */
+  shown: boolean
 }
 
-/** Reactive `hostKeepsUnreadMarks`. */
-export function useHostKeepsUnreadMarks(hostId: string | null): boolean {
-  const web = useWebHostStore(() => hostKeepsUnreadMarks(hostId))
-  const paired = useHostsStore(() => hostKeepsUnreadMarks(hostId))
-  return hostId === null ? web : paired
+/** Why a host cannot change an unread mark now: it is not connected, or its Kettu is too old. */
+export interface UnreadMarkBlock {
+  hostId: string | null
+  reason: 'offline' | 'outdated'
+}
+
+function unreadMarkBlock(
+  targets: readonly UnreadMarkTarget[],
+  unread: boolean,
+): UnreadMarkBlock | null {
+  for (const { hostId, shown } of targets) {
+    if (hostId === null && !isWeb) continue
+    const connection =
+      hostId === null
+        ? useWebHostStore.getState().host?.connection
+        : useHostsStore.getState().status?.hosts?.find((host) => host.id === hostId)?.connection
+    if (connection?.state !== 'online') return { hostId, reason: 'offline' }
+    if (unread && shown && !connection.features?.includes(MANUAL_UNREAD_FEATURE)) {
+      return { hostId, reason: 'outdated' }
+    }
+  }
+  return null
+}
+
+/** The first thing that keeps `targets` from being marked `unread`, or read; null when all can. */
+export function useUnreadMarkBlock(
+  targets: readonly UnreadMarkTarget[],
+  unread: boolean,
+): UnreadMarkBlock | null {
+  const find = () => unreadMarkBlock(targets, unread)
+  useWebHostStore(useShallow(find))
+  return useHostsStore(useShallow(find))
 }
 
 function mergeHostsStatus(prev: HostsStatus | null, incoming: HostsStatus): HostsStatus {

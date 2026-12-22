@@ -1,6 +1,7 @@
 // Lazy-loaded dialogs behind the Marketplace's + (the Add dialog) and the agent import flow.
 
-import { lazy, Suspense, type ReactNode } from 'react'
+import { lazy, Suspense, useMemo, type ReactNode } from 'react'
+import { collectLocalSkillFolders } from '@shared/local-skill-batch'
 import type { BundlePlan } from '@shared/market-community'
 import type { MarketInspectItem } from '@shared/market-inspect'
 import type { ThemeInstallResult } from '@shared/themes'
@@ -34,8 +35,8 @@ export interface MarketAddDialogsProps {
   onImportHostIdChange: (next: string | null | undefined) => void
   mcpDialog: { open: boolean; initialText: string }
   onMcpDialogChange: (next: { open: boolean; initialText: string }) => void
-  localSkillFolders: readonly string[]
-  onLocalSkillFoldersChange: (next: string[]) => void
+  localSkills: readonly MarketInspectItem[]
+  onLocalSkillsClose: () => void
   localBundlePlan: BundlePlan | null
   onLocalBundlePlanChange: (next: BundlePlan | null) => void
   themeConflict: Conflict | null
@@ -53,8 +54,8 @@ export function MarketAddDialogs({
   onImportHostIdChange,
   mcpDialog,
   onMcpDialogChange,
-  localSkillFolders,
-  onLocalSkillFoldersChange,
+  localSkills,
+  onLocalSkillsClose,
   localBundlePlan,
   onLocalBundlePlanChange,
   themeConflict,
@@ -65,6 +66,11 @@ export function MarketAddDialogs({
   pluginDialogs,
 }: MarketAddDialogsProps) {
   const scope = useHostScope()
+  const localSkillFolders = useMemo(() => collectLocalSkillFolders(localSkills), [localSkills])
+  const localSkillSources = useMemo(
+    () => new Map(localSkills.map((item) => [item.localPath ?? '', item.unpackedFrom])),
+    [localSkills],
+  )
 
   return (
     <>
@@ -118,7 +124,8 @@ export function MarketAddDialogs({
         <Suspense fallback={null}>
           <LocalSkillPreviewDialog
             folders={localSkillFolders}
-            onClose={() => onLocalSkillFoldersChange([])}
+            sources={localSkillSources}
+            onClose={onLocalSkillsClose}
             onAdded={() => setMarketplaceTab('installed', 'skills')}
           />
         </Suspense>

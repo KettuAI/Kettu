@@ -4,7 +4,7 @@
 import { useEffect, useMemo } from 'react'
 import { listingIdOf } from '@shared/market-community'
 import {
-  displayTitle,
+  skillTitle,
   type MarketServer,
   type MarketSkill,
   type SkillSource,
@@ -18,7 +18,7 @@ import {
   type ThingState,
 } from '@shared/marketplace-computers'
 import type { MarketplaceTargetHost } from '@shared/marketplace-multi-host'
-import { communityUpdateVersion } from '@shared/marketplace-updates'
+import { communityUpdateVersion, settledVersion } from '@shared/marketplace-updates'
 import { nativePluginLocaleText, type NativePluginId } from '@shared/native-plugins'
 import {
   missingSettings,
@@ -213,7 +213,7 @@ function readHost(
       thing: {
         key: thingKey('skills', skill.id),
         kind: 'skills',
-        name: displayTitle(skill.name),
+        name: skillTitle(skill),
         meta: skillMeta(skill),
         state: latest ? 'update' : skill.on ? 'ok' : 'off',
         version: skill.version,
@@ -271,7 +271,7 @@ function readHost(
     const origin = listingOrigin(entry)
     const wfState = workflowState(entry)
     const latest = origin
-      ? communityUpdateVersion(standings?.[origin.listingId], origin.version)
+      ? communityUpdateVersion(standings?.[origin.listingId], settledVersion(entry))
       : null
     let state: ThingState = entry.enabled === false ? 'off' : 'ok'
     // Every new workflow version waits for the user's approval.

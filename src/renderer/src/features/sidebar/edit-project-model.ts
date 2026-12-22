@@ -180,25 +180,28 @@ export function removeSecondaryFolder(
   return folders.filter((folder) => folder !== target)
 }
 
-/** Builds the `projects.update` patch from the Edit project dialog draft state. */
-export function buildProjectUpdatePatch(input: {
-  name: string
-  folders: readonly string[]
-  icon: Project['icon'] | null
-  ignoreRepositories: readonly string[]
-  initialIgnored: readonly string[]
-}): ProjectUpdatePatch {
-  const trimmedName = input.name.trim()
-  const changedIgnored =
-    input.ignoreRepositories.length !== input.initialIgnored.length ||
-    input.ignoreRepositories.some((entry, index) => entry !== input.initialIgnored[index])
+/**
+ * Builds the `projects.update` patch from the Edit project dialog draft state: only what differs
+ * from the project it was opened with, so what another window saved meanwhile stays.
+ */
+export function buildProjectUpdatePatch(
+  opened: Project,
+  draft: {
+    name: string
+    folders: readonly string[]
+    icon: Project['icon'] | null
+    ignoreRepositories: readonly string[]
+  },
+): ProjectUpdatePatch {
+  const name = draft.name.trim()
+  const icon = draft.icon ?? null
+  const differs = (now: unknown, before: unknown) => JSON.stringify(now) !== JSON.stringify(before)
   return {
-    name: trimmedName === '' ? null : trimmedName,
-    folders: [...input.folders],
-    icon: input.icon ?? null,
-    // Omit ignoreRepositories when unchanged and empty so older hosts stay compatible.
-    ...(changedIgnored || input.ignoreRepositories.length > 0
-      ? { ignoreRepositories: [...input.ignoreRepositories] }
+    ...(name !== opened.name ? { name: name === '' ? null : name } : {}),
+    ...(differs(draft.folders, projectFolders(opened)) ? { folders: [...draft.folders] } : {}),
+    ...(differs(icon, opened.icon ?? null) ? { icon } : {}),
+    ...(differs(draft.ignoreRepositories, opened.ignoreRepositories ?? [])
+      ? { ignoreRepositories: [...draft.ignoreRepositories] }
       : {}),
   }
 }

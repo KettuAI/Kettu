@@ -7,6 +7,7 @@ import {
   type ThreadEntry,
   type ThreadState,
 } from '@shared/thread'
+import { fenceBareJson } from '@shared/markdown-bare-json'
 import { linkSshExecs, NO_SSH_LINKS, sshExecChar, type SshExecLinks } from '@shared/ssh-exec-link'
 import type { Item } from '@shared/thread-items'
 import { isArtifactWrite } from './entries/artifact-writes'
@@ -363,7 +364,10 @@ export function estimateOf(item: Item, byId: Record<string, ThreadEntry> | undef
       const entry = byId?.[item.id]
       if (entry?.kind !== 'agent') return 20
       let height = agentHeights.get(entry)
-      if (height === undefined) agentHeights.set(entry, (height = markdownHeight(entry.markdown)))
+      if (height === undefined) {
+        const shown = (!entry.streaming && fenceBareJson(entry.markdown)) || entry.markdown
+        agentHeights.set(entry, (height = markdownHeight(shown)))
+      }
       return height
     }
     case 'g':

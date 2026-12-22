@@ -15191,7 +15191,8 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     expect(recordedRows).toHaveLength(1)
     expect(recordedRows[0]).toMatchObject({
       agentId: 'pi',
-      sessionId: 'pi-obs-main',
+      // The session that used it, so its own log is not counted beside this row.
+      sessionId: 'pi-obs-fork',
       input: 200,
       output: 24,
       cacheRead: 3600,
@@ -20413,6 +20414,56 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       report: false,
     })
     await vi.waitFor(async () => expect((await sessions.toolMode(scopedChild))?.id).toBe('default'))
+
+    await sessions.flush()
+    await optionsStore.flush()
+    db.close()
+  })
+
+  it('keeps a webhook session for later calls until the owner widens it (#8004)', async () => {
+    const repo = path.join(dir, 'repo-webhook-session')
+    await mkdir(repo, { recursive: true })
+    const { sessions, optionsStore, db } = await createMultiHarnessFixture()
+    const open = async (sourceKind: 'webhook' | 'channel') => {
+      const { sessionId } = await sessions.createBotWorkSession({
+        projectPath: repo,
+        agentId: 'claude-code',
+        model: null,
+        prompt: 'A call came in',
+        title: 'Webhook work',
+        level: 'commands',
+        worktree: false,
+        bot: { botId: 'bot-1', role: 'work', requestId: 'req-1', homeHostId: null, sourceKind },
+      })
+      await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
+      return sessionId
+    }
+    const kept = (id: string) => sessions.summary(id).botOutsideOnly === true
+
+    expect(kept(await open('channel'))).toBe(false)
+
+    const spokenTo = await open('webhook')
+    expect(kept(spokenTo)).toBe(true)
+    await sessions.prompt(spokenTo, [{ type: 'text', text: 'Thanks, looks good' }])
+    await vi.waitFor(() => expect(sessions.summary(spokenTo).status).toBe('ready'))
+    expect(kept(spokenTo)).toBe(true)
+    // What comes from outside after the owner spoke still counts as outside.
+    const from = {
+      sessionId: '',
+      title: 'Ops',
+      report: false as const,
+      outside: true as const,
+      bot: { id: 'bot-1', name: 'Ops', level: 'commands' as const },
+    }
+    await sessions.sendFromTool(spokenTo, 'Next call', from, false)
+    expect(sessions.turnOrigin(spokenTo)).toBe('outside')
+    await vi.waitFor(() => expect(sessions.summary(spokenTo).status).toBe('ready'))
+    await sessions.prompt(spokenTo, [{ type: 'text', text: '/permissions' }])
+    expect(kept(spokenTo)).toBe(false)
+
+    const widened = await open('webhook')
+    await sessions.setConfigOption(widened, 'mode', 'bypassPermissions')
+    expect(kept(widened)).toBe(false)
 
     await sessions.flush()
     await optionsStore.flush()
@@ -32709,6 +32760,71 @@ describe('limit cancelContinue and byAgent wakeup (#4766)', () => {
       expect(sessions.summary(sid).lastTurn?.reason).toBe('limit')
       expect(sessions.summary(sid).lastTurn?.continuesAt).toBe(resetsAt5h)
     })
+  })
+
+  it('sends once when the user continues before the planned continuation, or just as it goes (#9357)', async () => {
+    const repo = path.join(dir, 'repo-limit-continue-now')
+    await mkdir(repo, { recursive: true })
+    const baseNow = 1_800_000_000_000
+    const resetsAt5h = baseNow + 2 * 3_600_000
+    const harness = createLimitHarness(baseNow)
+    const reached: PlanLimit = {
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 100,
+      resetsAt: resetsAt5h,
+      state: 'reached',
+      observedAt: baseNow,
+    }
+    const limited = async () => {
+      throw new AgentRequestError('agent_error', LIMIT_ERR_5H)
+    }
+    const { sessions } = harness.makeManager(true)
+    await sessions.load()
+    const internals = sessions as unknown as {
+      continues: Map<string, unknown>
+      continueSession: (sessionId: string) => Promise<void>
+    }
+    const stopAtLimit = async (): Promise<string> => {
+      harness.setClock(baseNow)
+      harness.setLimits([reached])
+      harness.setPromptHandler(limited)
+      const { id } = await sessions.create({
+        agentId: 'claude-code',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Long running job' }],
+      })
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.continuesAt).toBe(resetsAt5h))
+      expect(internals.continues.has(id)).toBe(true)
+      return id
+    }
+    const prompt = vi.fn(async () => ({ stopReason: 'end_turn' as const, tokens: null }))
+    const carryOn = (id: string) => sessions.queue(id, [{ type: 'text', text: 'Continue' }])
+
+    // Before the reset: the turn it starts takes the plan with it.
+    const early = await stopAtLimit()
+    harness.setPromptHandler(prompt)
+    await carryOn(early)
+    expect(internals.continues.has(early)).toBe(false)
+    await vi.waitFor(() => expect(sessions.summary(early).lastTurn?.reason).toBe('end_turn'))
+    await internals.continueSession(early)
+    expect(prompt).toHaveBeenCalledTimes(1)
+
+    // Just as the planned one goes out: it is dropped, neither sent nor left in the queue.
+    prompt.mockClear()
+    const late = await stopAtLimit()
+    harness.setPromptHandler(prompt)
+    harness.setClock(resetsAt5h + 60_000)
+    harness.setLimits([])
+    const send = sessions.sendFromKettu.bind(sessions)
+    vi.spyOn(sessions, 'sendFromKettu').mockImplementationOnce(async (...args) => {
+      await carryOn(late)
+      return send(...args)
+    })
+    await internals.continueSession(late)
+    await vi.waitFor(() => expect(sessions.summary(late).lastTurn?.reason).toBe('end_turn'))
+    expect(prompt).toHaveBeenCalledTimes(1)
+    expect((await sessions.open(late)).session.queue).toEqual([])
   })
 
   it('进入新限额窗口或切换不同限额窗口后清除旧取消态，恢复正常自动继续排期', async () => {

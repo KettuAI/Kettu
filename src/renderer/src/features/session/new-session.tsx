@@ -170,6 +170,7 @@ import {
   useWorktreeChoice,
   worktreeRequest,
 } from '@renderer/stores/worktree-choice'
+import { readWorktreeSettings, worktreeSettingsSettled } from '@renderer/stores/worktree-settings'
 import {
   applyDefaultPaneAgent,
   chooseNewSessionBot,
@@ -295,6 +296,7 @@ import {
   useWorkflowChoice,
   workflowDraftScopeKey,
 } from './new-session/workflow-choice'
+import { rolesReady } from './new-session/workflow-role-check'
 import { WorkflowComposerCap } from './new-session/workflow-composer-cap'
 import { ModeSwitch } from './new-session/mode-switch'
 import { runsSteps, workflowName } from './new-session/workflow-picks'
@@ -1017,7 +1019,7 @@ function DraftComposer({
       return
     }
     let live = true
-    host('projects.worktreeSettings', { path: ownerProjectPath })
+    readWorktreeSettings(ownerProjectPath)
       .then((settings) => {
         if (!live) return
         keepWorktreeSettings(ownerProjectPath, settings)
@@ -1319,6 +1321,7 @@ function DraftComposer({
       draftScopeKey,
     )
     const pins = filterStepPinsForWorkflow(scopedOverrides.stepPins, entry.workflow)
+    const stepRoles = filterStepPinsForWorkflow(scopedOverrides.stepRoles, entry.workflow)
     const { maxRounds, maxDurationMinutes, stepModelMode, autoPoolOverride } = scopedOverrides
     const currentDefaultStepAgent = useSettingsStore.getState().settings.workflow.defaultStepAgent
     const usesAutoMode =
@@ -1346,6 +1349,8 @@ function DraftComposer({
           options,
           ...(parent ? { from: { sessionId: parent.id } } : {}),
           ...(pins ? { stepOverrides: pins } : {}),
+          ...(stepRoles ? { stepRoles } : {}),
+          rolesChecked: true,
           stepModel,
           ...(permissionMode ? { permissionMode } : {}),
           ...(maxRounds !== undefined ? { maxRounds } : {}),
@@ -1425,6 +1430,8 @@ function DraftComposer({
     box.setError(null)
     try {
       if (!accountChecked && !(await sharedAccount.ready())) return
+      // A branch prefix still being saved names the branch only once the host has confirmed it.
+      if (workingPath) await worktreeSettingsSettled(ownerProjectPath)
       const providerEffortId = providerArg ? providerEffortOptionId(harnessOf(activeAgentId)) : null
       try {
         await settleOptions(
@@ -1499,6 +1506,17 @@ function DraftComposer({
         )
         if (resolvedPermission === undefined && rawMode && !(rawMode.id in kept)) {
           kept[rawMode.id] = rawMode.value
+        }
+        const planned = aiDraftReady ? aiDraft : null
+        const steps = planned?.workflow ?? workflow?.workflow
+        if (steps && draftScopeKey) {
+          const ready = await rolesReady({
+            hostId,
+            scopeKey: draftScopeKey,
+            workflow: steps,
+            source: planned ? { text: planned.yaml } : { workflowId: workflow!.id },
+          })
+          if (!ready) return
         }
         let targetEntry: WireWorkflowEntry | undefined = workflow
         if (aiDraftReady && aiDraft) {

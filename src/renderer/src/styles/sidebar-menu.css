@@ -33,6 +33,12 @@
   border-radius: 8px;
   white-space: nowrap;
 }
+/* An item that says why it is disabled, on lines of its own under the name. */
+[data-menu-look='kettu'] [data-slot$='menu-item'][data-reason] {
+  height: auto;
+  padding-block: 6px;
+  white-space: normal;
+}
 [data-menu-look='kettu']
   :is([data-slot$='menu-item'], [data-slot$='checkbox-item'], [data-slot$='radio-item'])
   > svg:first-child,

@@ -9,12 +9,18 @@ import {
   Folder01Icon,
   InformationCircleIcon,
   Message01Icon,
+  Tick02Icon,
   Upload01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PublishPlan } from '@shared/agent-host'
 import type { PublishCandidate } from '@shared/market-inspect'
-import type { MarketProblem, MineListing } from '@shared/market-publish'
+import {
+  isSourcedFrom,
+  type MarketProblem,
+  type MineListing,
+  type SourceFollow,
+} from '@shared/market-publish'
 import { classifySheetPlan, startReviewFailureMessage } from '@shared/market-publish-flow'
 import { THEME_PACKAGE_MAX_BYTES } from '@shared/themes'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -25,8 +31,10 @@ import { SettingsDialogContent } from '@renderer/features/settings/settings-dial
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { GithubNeedAction } from './github-need'
+import { githubNeedOfAccess } from './github-need-model'
 import { homeShort } from './model'
-import { openPublishReview, problemsOf } from './publish-flow'
+import { openPublishReview, problemsOf, type PublishFlowInit } from './publish-flow'
 import {
   bytesToBase64,
   pickWebZipFile,
@@ -48,11 +56,23 @@ type Tab = 'here' | 'github'
 type GithubState =
   | { kind: 'idle' }
   | { kind: 'working' }
-  | { kind: 'found'; source: string; items: PublishCandidate[] }
+  | {
+      kind: 'found'
+      source: string
+      url: string
+      github: NonNullable<PublishPlan['github']> | null
+      items: PublishCandidate[]
+    }
   | { kind: 'failed'; title: string; message: string; problems: MarketProblem[] }
 
 /** The listing of the account that a package of a repo would give a new version, if any. */
-function listedAs(mine: MineListing[], item: PublishCandidate): MineListing | null {
+function listedAs(
+  mine: MineListing[],
+  item: PublishCandidate,
+  repository: string,
+): MineListing | null {
+  const sourced = mine.find((listing) => isSourcedFrom(listing, repository, item.subpath))
+  if (sourced) return sourced
   const slug = item.slug
   if (!slug) return null
   return mine.find((listing) => listing.slug === slug && listing.kind === item.kind) ?? null
@@ -71,7 +91,11 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
   const [source, setSource] = useState<Source | null>(github !== null ? 'github' : null)
   const [url, setUrl] = useState(github ?? '')
   const [repo, setRepo] = useState<GithubState>({ kind: 'idle' })
-  const [checking, setChecking] = useState<string | null>(null)
+  // The items to publish, each on a page of its own, in the order they are listed.
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
+  const [staging, setStaging] = useState(false)
+  // The latest release, once read, stays to go back to while the branch is picked.
+  const [release, setRelease] = useState<string | null>(null)
   const [zipBusy, setZipBusy] = useState(false)
   const [zipError, setZipError] = useState<string | null>(null)
   const open = useRef(true)
@@ -85,15 +109,15 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
     }
   }, [store])
 
+  const discardFolder = (path: string) =>
+    void scope.request('market.discardPublishStaging', { path }).catch(() => {})
   /** A staged copy that arrives after the sheet closed is of no use to anyone. */
   const discard = (plan: PublishPlan) => {
-    if (plan.stagedPath) {
-      void scope.request('market.discardPublishStaging', { path: plan.stagedPath }).catch(() => {})
-    }
+    if (plan.stagedPath) discardFolder(plan.stagedPath)
   }
 
   /** Goes on to the review page with a staged copy, or says what was found. */
-  const adopt = (plan: PublishPlan): GithubState | null => {
+  const adopt = (plan: PublishPlan, address = ''): GithubState | null => {
     if (!open.current) {
       discard(plan)
       return null
@@ -105,13 +129,17 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
       return null
     }
     if (action.kind === 'github-candidates') {
-      return { kind: 'found', source: action.source, items: action.items }
+      const [only, ...more] = action.items
+      if (only && more.length === 0) setPicked(new Set([only.subpath]))
+      return {
+        kind: 'found',
+        source: action.source,
+        url: address,
+        github: plan.github ?? null,
+        items: action.items,
+      }
     }
-    if (action.discardFolder) {
-      void scope
-        .request('market.discardPublishStaging', { path: action.discardFolder })
-        .catch(() => {})
-    }
+    if (action.discardFolder) discardFolder(action.discardFolder)
     return {
       kind: 'failed',
       title: t('marketplace:publishFlow.sheet.error.nothing'),
@@ -120,32 +148,90 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
     }
   }
 
-  const fetchRepo = async (subpath?: string) => {
-    const address = url.trim()
+  const failed = (error: unknown): GithubState => ({
+    kind: 'failed',
+    title: t('marketplace:publishFlow.sheet.error.fetch'),
+    message: errorMessage(error),
+    problems: problemsOf(error),
+  })
+
+  const fetchRepo = async (address = url.trim(), follow?: SourceFollow) => {
     if (!address) return
-    if (subpath === undefined) setRepo({ kind: 'working' })
-    else setChecking(subpath)
+    setRepo({ kind: 'working' })
+    setPicked(new Set())
+    if (!follow) setRelease(null)
     try {
       const plan = await scope.request('market.checkGithubPublish', {
         url: address,
-        ...(subpath !== undefined ? { subpath } : {}),
+        ...(follow ? { follow } : {}),
       })
-      const next = adopt(plan)
-      if (next && open.current) setRepo(next)
-      else if (open.current && subpath === undefined && next === null) setRepo({ kind: 'idle' })
-    } catch (error) {
-      if (open.current) {
-        setRepo({
-          kind: 'failed',
-          title: t('marketplace:publishFlow.sheet.error.fetch'),
-          message: errorMessage(error),
-          problems: problemsOf(error),
-        })
+      // An address that names a ref already says what to publish.
+      const chosen = /\/(?:tree|blob|releases)\//.test(address)
+      if (open.current && !follow && plan.github?.follow === 'release' && !chosen) {
+        setRelease(plan.github.tag ?? null)
       }
-    } finally {
-      if (open.current) setChecking(null)
+      const next = adopt(plan, address)
+      if (open.current) setRepo(next ?? { kind: 'idle' })
+    } catch (error) {
+      if (open.current) setRepo(failed(error))
     }
   }
+
+  /** Stages every picked item from the download they were listed from, then opens the first. */
+  const reviewPicked = async () => {
+    // A pick is of the repository that was listed, whatever the field says by now.
+    if (repo.kind !== 'found' || staging) return
+    const items = repo.items.filter((item) => picked.has(item.subpath))
+    const inits: PublishFlowInit[] = []
+    const { github } = repo
+    const releaseUrl =
+      github?.follow === 'release' && github.tag
+        ? `https://github.com/${github.owner}/${github.repo}/releases/tag/${encodeURIComponent(github.tag)}`
+        : null
+    setStaging(true)
+    try {
+      for (const item of items) {
+        const plan = await scope.request('market.checkGithubPublish', {
+          url: releaseUrl ?? repo.url,
+          subpath: item.subpath,
+          ...(github?.commit ? { commit: github.commit } : {}),
+          ...(github?.follow ? { follow: github.follow } : {}),
+        })
+        const action = classifySheetPlan(plan)
+        if (action.kind === 'review') inits.push(action.init)
+        else discard(plan)
+        if (!open.current) break
+        if (action.kind !== 'review') {
+          for (const init of inits) discardFolder(init.folder)
+          setRepo({
+            kind: 'failed',
+            title: t('marketplace:publishFlow.sheet.error.item', { name: item.name }),
+            message: t('marketplace:publishFlow.sheet.error.nothingText'),
+            problems: plan.problems,
+          })
+          return
+        }
+      }
+      const [first, ...next] = inits
+      if (!open.current) for (const init of inits) discardFolder(init.folder)
+      else if (first) {
+        openPublishReview({ ...first, next })
+        onClose()
+      }
+    } catch (error) {
+      for (const init of inits) discardFolder(init.folder)
+      if (open.current) setRepo(failed(error))
+    } finally {
+      if (open.current) setStaging(false)
+    }
+  }
+
+  const togglePick = (subpath: string) =>
+    setPicked((now) => {
+      const next = new Set(now)
+      if (!next.delete(subpath)) next.add(subpath)
+      return next
+    })
 
   const submitRepo = (event: FormEvent) => {
     event.preventDefault()
@@ -215,6 +301,8 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
           .join(' · ')
       : `${kindName(item.kind)} · ${homeShort(item.path)}`
 
+  const access = repo.kind === 'found' ? repo.github?.access : undefined
+  const need = access ? githubNeedOfAccess(access) : null
   const showLocal = source !== 'folder' && local.length > 0
   const folderCardText = localDesktop
     ? t('marketplace:publishFlow.sheet.source.folderOrZip')
@@ -353,7 +441,7 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
                   variant="primary"
                   type="submit"
                   loading={repo.kind === 'working'}
-                  disabled={!url.trim() || checking !== null}
+                  disabled={!url.trim() || staging}
                 >
                   {t('marketplace:publishFlow.sheet.fetch')}
                 </Button>
@@ -379,11 +467,11 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
                         source: repo.source,
                       })}
                     </span>
-                    <small>{t('marketplace:publishFlow.sheet.pickOne')}</small>
+                    <small>{t('marketplace:publishFlow.sheet.pickSome')}</small>
                   </div>
-                  <div className="pf-cards" data-cols="3">
+                  <div className="pf-cards" data-cols="2">
                     {repo.items.map((item) => {
-                      const listed = listedAs(mine, item)
+                      const listed = listedAs(mine, item, repo.source)
                       return (
                         <PickCard
                           key={`${item.kind}:${item.subpath}`}
@@ -397,15 +485,52 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
                             />
                           }
                           name={item.name}
-                          line={[kindName(item.kind), item.version].filter(Boolean).join(' · ')}
+                          line={`${kindName(item.kind)} · ${item.subpath || repo.source}`}
                           pill={listed ? t('marketplace:publishFlow.sheet.newVersion') : null}
-                          busy={checking === item.subpath}
-                          disabled={checking !== null}
-                          onClick={() => void fetchRepo(item.subpath)}
+                          on={picked.has(item.subpath)}
+                          disabled={staging}
+                          onClick={() => togglePick(item.subpath)}
                         />
                       )
                     })}
                   </div>
+                  {repo.github?.follow && (
+                    <div className="pf-follow">
+                      <div className="pf-lbl">
+                        <span>{t('marketplace:githubSource.follow.label')}</span>
+                      </div>
+                      {release && (
+                        <SegmentedControl
+                          aria-label={t('marketplace:githubSource.follow.label')}
+                          variant="tray"
+                          size="sm"
+                          value={repo.github.follow}
+                          onChange={(next) => void fetchRepo(repo.url, next)}
+                          options={[
+                            {
+                              value: 'release',
+                              label: t('marketplace:githubSource.follow.release'),
+                            },
+                            { value: 'branch', label: t('marketplace:githubSource.follow.branch') },
+                          ]}
+                        />
+                      )}
+                      <p>
+                        {repo.github.follow === 'release'
+                          ? t('marketplace:githubSource.follow.releaseLine', {
+                              tag: repo.github.tag,
+                            })
+                          : t('marketplace:githubSource.follow.branchLine')}
+                      </p>
+                    </div>
+                  )}
+                  {access && access.state !== 'unknown' && access.state !== 'unsupported' && (
+                    <div className="pf-access" data-tone={need ? 'warn' : undefined} role="status">
+                      <Icon icon={need ? InformationCircleIcon : Tick02Icon} size={15} />
+                      <span>{t(`marketplace:githubSource.access.${access.state}`)}</span>
+                      {need && <GithubNeedAction need={need} onLeave={onClose} />}
+                    </div>
+                  )}
                 </>
               )}
             </section>
@@ -433,12 +558,27 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
         <div className="mx-sheet-foot">
           <span className="mx-sheet-foot__note">
             <Icon icon={InformationCircleIcon} size={14} />
-            {t('marketplace:publishFlow.sheet.noUpload')}
+            {tab === 'github' && repo.kind === 'found' && repo.github?.commit
+              ? t('marketplace:publishFlow.sheet.pinned', {
+                  commit: repo.github.commit.slice(0, 7),
+                })
+              : t('marketplace:publishFlow.sheet.noUpload')}
           </span>
           <div className="mx-sheet-foot__acts">
             <Button size="md" variant="secondary" onClick={onClose}>
               {t('common:actions.cancel')}
             </Button>
+            {tab === 'github' && repo.kind === 'found' && (
+              <Button
+                size="md"
+                variant="primary"
+                loading={staging}
+                disabled={picked.size === 0}
+                onClick={() => void reviewPicked()}
+              >
+                {t('marketplace:publishFlow.sheet.review', { count: picked.size })}
+              </Button>
+            )}
           </div>
         </div>
       </SettingsDialogContent>

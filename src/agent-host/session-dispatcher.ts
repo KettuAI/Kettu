@@ -23,6 +23,7 @@ import {
   type HostBridgeCall,
   type HostBridgeCreateSessionParams,
   type HostBridgeEvent,
+  type HostBridgeRef,
   type HostBridgeTarget,
   type HostTargetAgent,
   type RemoteAgentCatalog,
@@ -86,6 +87,8 @@ export interface PersistedRemoteDispatch {
   settledAt?: number
   status: SessionStatus
   round: number
+  /** Whether someone else's text set off the turn that sent it; absent before 0.1.97. */
+  outside?: boolean
 }
 
 interface PersistedLedgerFile {
@@ -127,6 +130,8 @@ export interface SessionDispatcherDeps {
     failureReason?: SessionFailureReason
     retryAt?: number
     pendingWork?: ReportPendingWork | null
+    /** The report counts as someone else's text, as the turn it reports on did. */
+    outside?: boolean
   }): Promise<void>
   /** Creates a local session, for a manual delegation to another local project. */
   createLocalSession(params: {
@@ -213,6 +218,7 @@ export class SessionDispatcher {
   private readonly stoppingRemote = new Map<string, number>()
   /** Last known paired remote hosts, preserved as offline on bridge discovery timeouts. */
   private remoteTargetsCache: HostBridgeTarget[] = []
+  private remoteTargetsInFlight: Promise<HostBridgeTarget[]> | null = null
   private loaded = false
   private eventsNeeded = false
   private readonly sessionEventListeners = new Set<(event: CliSessionEvent) => void>()
@@ -438,8 +444,8 @@ export class SessionDispatcher {
     return degraded
   }
 
-  /** The local host and every paired host; pairing grants access, so nothing is hidden. */
-  async listTargets(): Promise<HostBridgeTarget[]> {
+  /** The local host as a target, with its projects and agents. */
+  async localTarget(): Promise<HostBridgeTarget> {
     const rawLocalProjects = this.deps.projectsScanned
       ? await this.deps.projectsScanned()
       : this.deps.projects()
@@ -461,7 +467,7 @@ export class SessionDispatcher {
         },
       ]
     })
-    const localTarget: HostBridgeTarget = {
+    return {
       hostId: null,
       name: this.deps.hostName(),
       platform: this.deps.platform,
@@ -475,33 +481,85 @@ export class SessionDispatcher {
         workingSessions: this.deps.localWorkingSessions(),
       },
     }
-    if (!this.deps.bridge) return [localTarget]
-    let answer: HostBridgeAnswer
-    try {
-      answer = await this.deps.bridge({ kind: 'list_targets' })
-    } catch {
-      return [localTarget, ...this.degradeCachedRemoteTargets()]
-    }
-    if (!answer.ok || !Array.isArray(answer.data)) {
-      return [localTarget, ...this.degradeCachedRemoteTargets()]
-    }
-    const remotes = this.applyRemoteTargets(answer.data as HostBridgeTarget[])
-    return [localTarget, ...remotes]
   }
 
-  /** Resolves a host reference (id, display name, `local` or null) to a target. */
-  async resolveHost(hostRef: string | null | undefined): Promise<HostBridgeTarget> {
-    const targets = await this.listTargets()
-    const local = targets[0]!
+  private localRef(): HostBridgeRef {
+    return {
+      hostId: null,
+      name: this.deps.hostName(),
+      platform: this.deps.platform,
+      online: true,
+      self: true,
+    }
+  }
+
+  /**
+   * The local host and every paired host; pairing grants access, so nothing is hidden. It asks each
+   * computer for its projects, agents and sessions, so a call that only has to reach one uses
+   * `resolveHost`. Calls made at once share one round.
+   */
+  async listTargets(): Promise<HostBridgeTarget[]> {
+    this.remoteTargetsInFlight ??= this.fetchRemoteTargets().finally(() => {
+      this.remoteTargetsInFlight = null
+    })
+    const [local, remotes] = await Promise.all([this.localTarget(), this.remoteTargetsInFlight])
+    return [local, ...remotes]
+  }
+
+  private async fetchRemoteTargets(): Promise<HostBridgeTarget[]> {
+    const listed = await this.askTargets({ kind: 'list_targets' })
+    return listed ? this.applyRemoteTargets(listed) : this.degradeCachedRemoteTargets()
+  }
+
+  /** The paired hosts by name, without asking any of them; what was last seen on each is kept. */
+  private async remoteHosts(): Promise<HostBridgeRef[]> {
+    const listed = await this.askTargets({ kind: 'list_targets', hostsOnly: true })
+    if (!listed) return this.degradeCachedRemoteTargets()
+    const known = new Map(this.remoteTargetsCache.map((target) => [target.hostId, target]))
+    this.remoteTargetsCache = listed.map((host) => {
+      const { projects, agents } = known.get(host.hostId) ?? host
+      return { ...host, projects, agents }
+    })
+    return this.remoteTargetsCache
+  }
+
+  /** The bridge's targets: none without a bridge, null when it failed to answer. */
+  private async askTargets(
+    call: Extract<HostBridgeCall, { kind: 'list_targets' }>,
+  ): Promise<HostBridgeTarget[] | null> {
+    if (!this.deps.bridge) return []
+    try {
+      const answer = await this.deps.bridge(call)
+      return answer.ok && Array.isArray(answer.data) ? (answer.data as HostBridgeTarget[]) : null
+    } catch {
+      return null
+    }
+  }
+
+  /** Resolves a host reference (id, display name, `local` or null) to the computer it names. */
+  async resolveHost(hostRef: string | null | undefined): Promise<HostBridgeRef> {
+    const local = this.localRef()
     if (hostRef === undefined || hostRef === null) return local
+    return this.pickHost(hostRef, [local, ...(await this.remoteHosts())])
+  }
+
+  /** `resolveHost` with the computer's projects and agents, which it is asked for. */
+  async resolveTarget(hostRef: string | null | undefined): Promise<HostBridgeTarget> {
+    if (hostRef === undefined || hostRef === null) return this.localTarget()
+    return this.pickHost(hostRef, await this.listTargets())
+  }
+
+  /** Finds a reference among the hosts, whose first is the local one. */
+  private pickHost<T extends HostBridgeRef>(hostRef: string, hosts: readonly T[]): T {
+    const local = hosts[0]!
     const clean = hostRef.trim()
-    const exactId = clean !== '' ? targets.find((item) => item.hostId === clean) : undefined
+    const exactId = clean !== '' ? hosts.find((item) => item.hostId === clean) : undefined
     if (exactId) return exactId
     if (isLocalHostRef(clean, local.name)) return local
     const lower = clean.toLowerCase()
-    const byName = targets.find((item) => item.name.trim().toLowerCase() === lower)
+    const byName = hosts.find((item) => item.name.trim().toLowerCase() === lower)
     if (byName) return byName
-    const available = targets
+    const available = hosts
       .map(
         (item) => `${item.name} (${item.hostId ?? 'local'}, ${item.online ? 'online' : 'offline'})`,
       )
@@ -560,6 +618,20 @@ export class SessionDispatcher {
     )
   }
 
+  /**
+   * An agent's name on a paired host, as last listed there; before any listing it is the name its
+   * harness has here.
+   */
+  private remoteAgentName(hostId: string | null, agentId: AgentId | undefined): string | undefined {
+    if (!agentId) return undefined
+    const listed = this.remoteTargetsCache
+      .find((target) => target.hostId === hostId)
+      ?.agents.find((agent) => agent.id === agentId)
+    if (listed) return listed.name
+    const harness = harnessOf(agentId)
+    return this.deps.agents().find((agent) => agent.harnessId === harness)?.harnessName ?? agentId
+  }
+
   private remoteHostContext(hostId: string): { hostId: string; hostName?: string } {
     const cached = this.remoteTargetsCache.find((target) => target.hostId === hostId)
     return cached?.name ? { hostId, hostName: cached.name } : { hostId }
@@ -616,11 +688,16 @@ export class SessionDispatcher {
     return answer.data as T
   }
 
-  async listRemoteAgents(hostId: string, agentId?: AgentId): Promise<RemoteAgentCatalog> {
+  async listRemoteAgents(
+    hostId: string,
+    agentId?: AgentId,
+    limits = false,
+  ): Promise<RemoteAgentCatalog> {
     return this.callBridge<RemoteAgentCatalog>({
       kind: 'list_agents',
       hostId,
       ...(agentId ? { agentId } : {}),
+      ...(limits ? { limits: true as const } : {}),
     })
   }
 
@@ -823,6 +900,7 @@ export class SessionDispatcher {
         settled: false,
         status: created.status,
         round: 1,
+        outside: from.outside === true,
       }
       this.dispatches.set(entry.id, entry)
       this.pruneAndPersist()
@@ -893,7 +971,7 @@ export class SessionDispatcher {
   /** Sends to a session on a paired host, now or queued; tracks its next turn for a report. */
   async sendRemoteFromTool(params: {
     originSessionId: string
-    targetHost: HostBridgeTarget
+    targetHost: HostBridgeRef
     targetSessionId: string
     text: string
     now: boolean
@@ -1093,8 +1171,7 @@ export class SessionDispatcher {
             targetSummary?.agentId ?? latest?.targetAgentId ?? ('claude-code' as AgentId),
           targetAgentName:
             latest?.targetAgentName ??
-            params.targetHost.agents.find((a) => a.id === targetSummary?.agentId)?.name ??
-            targetSummary?.agentId ??
+            this.remoteAgentName(params.targetHost.hostId, targetSummary?.agentId) ??
             'Agent',
           targetTitle: targetSummary?.title ?? latest?.targetTitle ?? 'Untitled session',
           report: true,
@@ -1108,6 +1185,7 @@ export class SessionDispatcher {
           settled: false,
           status: 'running',
           round: nextRound,
+          outside: from?.outside === true,
         }
         this.dispatches.set(record.id, record)
         this.pruneAndPersist()
@@ -1259,7 +1337,7 @@ export class SessionDispatcher {
    */
   async switchRemoteSessionAgentFromTool(params: {
     originSessionId: string
-    targetHost: HostBridgeTarget
+    targetHost: HostBridgeRef
     targetSessionId: string
     agentId: AgentId
     agentName: string
@@ -1378,7 +1456,7 @@ export class SessionDispatcher {
           targetAgentId: outcome.summary.agentId,
           targetAgentName:
             params.agentName ||
-            params.targetHost.agents.find((a) => a.id === outcome.summary.agentId)?.name ||
+            this.remoteAgentName(params.targetHost.hostId, outcome.summary.agentId) ||
             outcome.summary.agentId,
           targetTitle: outcome.summary.title ?? latest?.targetTitle ?? 'Untitled session',
           report: true,
@@ -1389,6 +1467,7 @@ export class SessionDispatcher {
           settled: false,
           status: outcome.summary.status,
           round: nextRound,
+          outside: from?.outside === true,
         }
         this.dispatches.set(record.id, record)
         this.pruneAndPersist()
@@ -1505,7 +1584,7 @@ export class SessionDispatcher {
         (params.targetProjectPath ? basenameOf(params.targetProjectPath) : null)
       targetAgentName =
         params.targetAgentName ??
-        host.agents.find((a) => a.id === params.targetAgentId)?.name ??
+        this.remoteAgentName(host.hostId, params.targetAgentId) ??
         params.targetAgentId
       targetTitle = created.title ?? clampLine(taskText || promptText, 80)
       const cachedAfter = this.recentSummaries.get(this.summaryCacheKey(host.hostId, created.id))
@@ -1533,6 +1612,7 @@ export class SessionDispatcher {
         settled: false,
         status: created.status,
         round: 1,
+        outside: from.outside === true,
       }
       this.dispatches.set(record.id, record)
       this.pruneAndPersist()
@@ -1909,6 +1989,7 @@ export class SessionDispatcher {
     // 2. Wake the originating agent session with a structured report unless suppressed by stop_session.
     if (options?.deliverReport !== false && item.kind === 'agent' && item.report) {
       const failure = stopReason === null ? (options?.failure ?? null) : null
+      const outside = await this.reportsOutside(item, inspected)
       await this.deps
         .deliverRemoteReport({
           originSessionId: item.originSessionId,
@@ -1926,6 +2007,7 @@ export class SessionDispatcher {
               }
             : {}),
           ...(pendingWork ? { pendingWork } : {}),
+          ...(outside ? { outside: true } : {}),
         })
         .catch((error: unknown) => {
           this.deps.log(
@@ -1934,6 +2016,21 @@ export class SessionDispatcher {
           )
         })
     }
+  }
+
+  /**
+   * Whether a report counts as someone else's text: the turn that sent the work did, or the target
+   * says its own turn does. What an earlier version on either side leaves out counts as if it did.
+   */
+  private async reportsOutside(
+    item: PersistedRemoteDispatch,
+    inspected: RemoteSessionInspect | null,
+  ): Promise<boolean> {
+    if (item.outside !== false) return true
+    const target =
+      inspected ??
+      (await this.inspectRemoteSession(item.targetHostId, item.targetSessionId).catch(() => null))
+    return target?.outside !== false
   }
 
   private syncEventsNeeded(): void {

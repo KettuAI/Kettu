@@ -731,6 +731,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         return failed
       },
       removeDevice: (id) => admin('remote.removeDevice', { id }),
+      disconnectDevice: (id) => admin('remote.disconnectDevice', { id }),
       activity: (id) => admin('remote.activity', { id }),
       reset: () => done(admin('remote.reset')),
       retryDirect: () => done(admin('remote.retryDirect')),
@@ -840,6 +841,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       setAddresses: () => unsupported('connect to other hosts'),
       setRelayRoute: () => unsupported('connect to other hosts'),
       remove: () => unsupported('connect to other hosts'),
+      disconnect: () => unsupported('connect to other hosts'),
       retry: () => unsupported('connect to other hosts'),
       measureRelays: () => unsupported('connect to other hosts'),
       updateSsh: () => unsupported('connect to other hosts'),
@@ -921,6 +923,9 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
           async (path) =>
             settings.takeHost(await admin('settings.setAgentBinary', { harnessId, path })),
         ),
+      useFoundBinary: async (harnessId, path) => {
+        settings.takeHost(await admin('settings.setAgentBinary', { harnessId, path }))
+      },
       chooseShell: () =>
         askPath('shell', settings.current().terminal.shellPath ?? null, async (path) =>
           settings.takeHost(await admin('settings.setShellPath', { path })),
@@ -1094,6 +1099,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       restartWhenIdle: () => webUpdates.restartWhenIdle(),
       cancelRestartWhenIdle: () => webUpdates.cancelRestartWhenIdle(),
       dismiss: () => done(admin('updates.dismiss')),
+      skip: (version) => admin('updates.skip', { version }),
       releaseNotes: (version, options) =>
         admin(
           'updates.releaseNotes',

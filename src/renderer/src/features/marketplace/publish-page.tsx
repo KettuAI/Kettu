@@ -10,6 +10,7 @@ import {
   ArrowDown01Icon,
   CheckmarkCircle02Icon,
   File01Icon,
+  GithubIcon,
   Globe02Icon,
   InformationCircleIcon,
   LanguageSkillIcon,
@@ -30,6 +31,7 @@ import {
   type LeftItem,
   type ListingText,
 } from '@shared/market-listing-text'
+import type { ListingOrigin } from '@shared/market-inspect'
 import { lineLength, type PublishVisibility } from '@shared/market-publish'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -44,9 +46,10 @@ const glideOptions = pageGlide('.pp-pop__r:not(:disabled)', '[data-on], :focus-v
 export type PublishMode = 'edit' | 'preview'
 
 /** Where a block's text came from, as its tag says. */
-export type SourceKind = 'file' | 'machine' | 'agent' | 'confirmed' | 'computed'
+export type SourceKind = 'repository' | 'file' | 'machine' | 'agent' | 'confirmed' | 'computed'
 
 const SOURCE_ICON: Record<SourceKind, IconSvgElement> = {
+  repository: GithubIcon,
   file: File01Icon,
   machine: TranslateIcon,
   agent: AiMagicIcon,
@@ -61,6 +64,33 @@ export function SourceTag({ kind, children }: { kind: SourceKind; children: Reac
       <Icon icon={SOURCE_ICON[kind]} size={12} />
       {children}
     </span>
+  )
+}
+
+/** Which file of a repository, or what GitHub says of it, a block came from. */
+export function OriginTag({ origin }: { origin: ListingOrigin }) {
+  const { t } = useTranslation('marketplace')
+  return (
+    <SourceTag kind="repository">
+      {'file' in origin
+        ? t('publishPage.tag.repositoryFile', { file: origin.file })
+        : 'release' in origin
+          ? t('publishPage.tag.release', { tag: origin.release })
+          : t('publishPage.tag.repositoryInfo')}
+    </SourceTag>
+  )
+}
+
+/** A block changed in Kettu, which the repository no longer sets, with the way back to it. */
+export function PinnedTag({ busy, onUnpin }: { busy: boolean; onUnpin: () => void }) {
+  const { t } = useTranslation('marketplace')
+  return (
+    <SourceTag kind="confirmed">
+      {t('publishPage.tag.pinned')}
+      <button type="button" className="pf-link" disabled={busy} onClick={onUnpin}>
+        {t('publishPage.tag.unpin')}
+      </button>
+    </SourceTag>
   )
 }
 

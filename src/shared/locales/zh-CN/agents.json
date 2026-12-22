@@ -20,6 +20,10 @@
     "tooOldAt": "版本太旧（需要 {{version}} 或更高版本）",
     "cannotRun": "无法运行",
     "cannotRunWhy": "无法运行：{{why}}",
+    "fileGone": "文件已不在",
+    "fileGoneTitle": "之前选的文件已经不在",
+    "fileGoneAt": "之前选的文件已经不在：{{path}}",
+    "foundOnPath": "在 PATH 中找到：{{path}}",
     "noVersion": "没有适合这台电脑的版本",
     "fix": {
       "install": "安装…",
@@ -27,7 +31,8 @@
       "npm": "如何安装 npm",
       "uv": "如何安装 uv",
       "update": "更新…",
-      "choose": "选择可执行文件…"
+      "choose": "选择可执行文件…",
+      "useFound": "改用 PATH 中的"
     }
   },
   "copy": {
