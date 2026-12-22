@@ -100,6 +100,7 @@ import type {
   ReportPrepareResult,
   UnsavedFile,
 } from '@shared/ipc'
+import { settingsPatchForLog } from '@shared/log/report-bundle'
 import { THEME_ID, type ThemesState } from '@shared/themes'
 import {
   isReleaseHighlightLang,
@@ -1087,7 +1088,7 @@ export function registerIpcHandlers({
       await applyLoginItemChange(validated.general.openAtLogin, settings)
     }
     const next = settings.update(patch)
-    actionLog.info('settings.update', { patch })
+    actionLog.info('settings.update', { patch: settingsPatchForLog(patch) })
     return next
   })
   handle('settings:add-agent', 4, (_, harness, name, folder, options) =>
