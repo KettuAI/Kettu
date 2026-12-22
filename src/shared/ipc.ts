@@ -441,6 +441,8 @@ export type AppIconBundleStatus =
 /** Request/response contract of every `ipcRenderer.invoke` channel, keyed by channel name. */
 export interface IpcInvokeContract {
   'app:get-info': { args: []; result: AppInfo }
+  /** Whether the user is at the computer and the calling window is the one they look at. */
+  'app:user-at-window': { args: []; result: boolean }
   'app:default-browser': { args: []; result: DefaultBrowser }
   'app:dock-icon-status': { args: []; result: AppIconDockStatus }
   'app:bundle-icon-status': { args: []; result: AppIconBundleStatus }
@@ -1413,6 +1415,8 @@ export interface KettuApi {
   systemLocale: Locale
   app: {
     getInfo(): Promise<AppInfo>
+    /** Whether the user is at the computer and this window is the one they look at. */
+    userAtWindow(): Promise<boolean>
     /** The browser links open in outside Kettu, read once per run. */
     defaultBrowser(): Promise<DefaultBrowser>
     /** Read-only check of whether Kettu's macOS Dock pin has `dock-extra` enabled. */

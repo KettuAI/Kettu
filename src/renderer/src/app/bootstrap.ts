@@ -137,6 +137,12 @@ import {
   receiveSshLeases,
   receiveSshVault,
 } from '@renderer/stores/ssh-vault'
+import {
+  receiveSshSignInAsk,
+  receiveSshSignInEnded,
+  receiveSshSignInOffer,
+  sshSignInHostClosed,
+} from '@renderer/stores/ssh-sign-in'
 import { loadKettuRoles } from '@renderer/stores/kettu-roles'
 import { loadPluginRefs } from '@renderer/stores/plugin-refs'
 import { memoryChanged } from '@renderer/stores/memory'
@@ -482,6 +488,15 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'ssh.forwards':
       receiveSshForwards(hostId, event.forwards)
+      return
+    case 'ssh.signInOffer':
+      void receiveSshSignInOffer(hostId, event.askId)
+      return
+    case 'ssh.signInAsk':
+      receiveSshSignInAsk(hostId, event.ask)
+      return
+    case 'ssh.signInEnded':
+      receiveSshSignInEnded(hostId, event.askId, event.reason)
       return
   }
   receiveArtifactEvent(event, hostId)
@@ -1122,6 +1137,7 @@ export function bootstrap(): Promise<unknown> {
         fleetHostClosed(hostId)
         gitHostClosed(hostId)
         receiveSshForwards(hostId, [])
+        sshSignInHostClosed(hostId)
         autoFixHostClosed(hostId)
       },
       resync: (hostId) => {

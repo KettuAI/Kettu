@@ -244,6 +244,7 @@ import { probeFullDiskAccess } from './file-access/probe'
 import { consumeFileAccessReopen, saveFileAccessReopen } from './file-access/reopen'
 import { FileAccessTools } from './file-access/service'
 import { SshTools } from './ssh/tools'
+import { SshSignIns } from './ssh/sign-in'
 import { probeSshDraft } from './ssh/draft-probe'
 import { listLocalSshKeyFiles, listSshAgentKeys } from './ssh/local-keys'
 import type { SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
@@ -1003,6 +1004,7 @@ export class AgentHost {
   private readonly fileAccessTools: FileAccessTools
   /** Managed SSH Servers tool group, pool, and lease manager. */
   private readonly sshTools: SshTools
+  private readonly sshSignIns: SshSignIns
   /** 本机静态模型服务商库（不含自建运行时网关）。 */
   readonly providers: ProviderLibraryService
   private readonly providerLibrary: ProviderLibrary
@@ -1661,7 +1663,24 @@ export class AgentHost {
           log('warn', `Could not tell a session about its SSH card: ${(error as Error).message}`)
         }),
       outcomeSettled: (sessionId) => this.sessions.sshOutcomeSettled(sessionId),
+      signIn: (sessionId) => this.sshSignIns.forSession(sessionId),
       systemTransport: { dataPath: options.userDataPath },
+    })
+    this.sshSignIns = new SshSignIns({
+      send: (portIds, event) => this.hub.send(portIds, event),
+      attended: (sessionId) => this.sessions.turnOrigin(sessionId) === 'owner',
+      ports: (sessionId) => {
+        // Windows of this computer, and the desktop app of paired ones; a phone shows no dialog.
+        const able = this.hub.interactivePorts().filter((id) => {
+          const device = this.hub.deviceOf(id)
+          return this.hub.isUserPort(id) && (device === null || device.browser === true)
+        })
+        const showing = new Set(this.sessions.showing(sessionId))
+        return {
+          first: able.filter((id) => showing.has(id)),
+          others: able.filter((id) => !showing.has(id)),
+        }
+      },
     })
     this.routineTools = new RoutineTools({
       list: () => this.routines.list(),
@@ -3793,6 +3812,7 @@ export class AgentHost {
       botMentionTargets: (sessionId, handles) =>
         this.bots?.mentionTargetsForSession(sessionId, handles) ?? Promise.resolve([]),
       sshOutcomeOwed: (sessionId) => this.sshTools.owesOutcome(sessionId),
+      turnStopped: (sessionId) => this.sshTools.turnStopped(sessionId),
       botMainHasActiveWork: (sessionId) =>
         this.bots?.hasActiveWorkForMainSession(sessionId) ?? false,
       botMainServingHandoff: (sessionId) => this.bots?.isMainServingHandoff(sessionId) ?? false,
@@ -5660,6 +5680,7 @@ export class AgentHost {
     this.consents.portClosed(portId)
     this.pluginProjectAdds.portClosed()
     this.deviceBrowser.portClosed(portId)
+    this.sshSignIns.portClosed(portId)
     this.browserTurns.portClosed(portId)
     for (const { sessionId, tabs } of this.browserTabs.clearSource(portId, (id) =>
       this.browserTabSource(id),
@@ -12946,7 +12967,7 @@ export class AgentHost {
       'ssh.stopForward': ({ id, sessionId, all }) => ({
         stopped: this.sshTools.stopForwardsFromUi({ id, sessionId, all }),
       }),
-      'ssh.probeServers': async ({ serverIds }) => {
+      'ssh.probeServers': async ({ serverIds, signIn }, ctx) => {
         const snap = this.sshVault
         const targets = serverIds
           .map((id) => snap.servers.find((s) => s.id === id))
@@ -12956,13 +12977,14 @@ export class AgentHost {
           snap.servers,
           snap.credentials,
           this.sshSecrets,
+          signIn ? this.sshSignIns.forPort(ctx.portId) : undefined,
         )
         if (results.length > 0) {
           this.options.send({ type: 'host:ssh-probe-results', results })
         }
         return results
       },
-      'ssh.probeDraft': async (params) => {
+      'ssh.probeDraft': async (params, ctx) => {
         this.sshDraftProbes.get(params.requestId)?.abort()
         const controller = new AbortController()
         this.sshDraftProbes.set(params.requestId, controller)
@@ -12973,6 +12995,7 @@ export class AgentHost {
             credentials: snap.credentials,
             secrets: this.sshSecrets,
             signal: controller.signal,
+            signIn: params.signIn ? this.sshSignIns.forPort(ctx.portId) : undefined,
             dataPath: this.options.userDataPath,
           })
         } finally {
@@ -12985,6 +13008,12 @@ export class AgentHost {
         this.sshDraftProbes.get(requestId)?.abort()
         this.sshDraftProbes.delete(requestId)
       },
+      'ssh.claimSignIn': ({ askId }, { portId }) => ({
+        taken: this.hub.isUserPort(portId) && this.sshSignIns.claim(portId, askId),
+      }),
+      'ssh.answerSignIn': ({ askId, round, answers }, { portId }) => ({
+        accepted: this.sshSignIns.answer(portId, askId, round, answers),
+      }),
       'ssh.listKeyFiles': () => listLocalSshKeyFiles(),
       'ssh.listAgentKeys': (params) => listSshAgentKeys(params),
       'memory.overview': () => memoryCall(() => memory.overview()),

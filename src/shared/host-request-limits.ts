@@ -12,6 +12,8 @@ const HOST_MS = 30_000
 const AGENT_MS = 120_000
 /** Long operations, which run as long as they take: installs, sign-ins, git's network work. */
 const NONE = null
+/** A check that may wait for the user to answer an SSH server, for at most three minutes. */
+const SIGN_IN_MS = 6 * 60_000
 
 export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = {
   'agents.list': HOST_MS,
@@ -699,8 +701,10 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'ssh.listForwards': HOST_MS,
   'ssh.stopForward': HOST_MS,
   'ssh.probeServers': null,
-  'ssh.probeDraft': AGENT_MS,
+  'ssh.probeDraft': SIGN_IN_MS,
   'ssh.cancelDraftProbe': HOST_MS,
+  'ssh.claimSignIn': HOST_MS,
+  'ssh.answerSignIn': HOST_MS,
   'ssh.listKeyFiles': HOST_MS,
   'ssh.listAgentKeys': HOST_MS,
   'providers.list': HOST_MS,
