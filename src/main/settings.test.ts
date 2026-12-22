@@ -38,7 +38,7 @@ import enHostsLocale from '@shared/locales/en/hosts.json'
 import zhHostsLocale from '@shared/locales/zh-CN/hosts.json'
 import enSettingsLocale from '@shared/locales/en/settings.json'
 import zhSettingsLocale from '@shared/locales/zh-CN/settings.json'
-import { extractPortableSettings } from './sync/provider'
+import { extractPortableSettings, PORTABLE_SETTINGS_KEYS } from './sync/provider'
 import { setLocale } from './i18n'
 import { SettingsStore } from './settings'
 import {
@@ -5943,6 +5943,34 @@ describe('notifications.botWork setting (#5503)', () => {
     expect(fromOlder.general.autoArchiveFinishedBotWork).toBe(
       DEFAULT_SETTINGS.general.autoArchiveFinishedBotWork,
     )
+  })
+
+  it('takes only the offered days to archive inactive sessions, and keeps the answer here', () => {
+    const patch = {
+      general: { archiveInactiveDays: 30, archiveInactiveConfirmedDays: 30 },
+    } as const
+    expect(validateSettingsPatch(patch)).toEqual(patch)
+    for (const days of [0, 8, '7', true]) {
+      expect(() => validateSettingsPatch({ general: { archiveInactiveDays: days } })).toThrow()
+      expect(() =>
+        validateSettingsPatch({ general: { archiveInactiveConfirmedDays: days } }),
+      ).toThrow()
+    }
+    expect(DEFAULT_SETTINGS.general.archiveInactiveDays).toBeNull()
+    expect(DEFAULT_SETTINGS.general.archiveInactiveConfirmedDays).toBeNull()
+
+    const remote = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(withHostSettings(DEFAULT_SETTINGS, hostSettingsPart(remote)).general).toMatchObject(
+      patch.general,
+    )
+    const older = hostSettingsPart(DEFAULT_SETTINGS)
+    delete older.general.archiveInactiveDays
+    delete older.general.archiveInactiveConfirmedDays
+    expect(withHostSettings(remote, older).general.archiveInactiveDays).toBeNull()
+
+    // The choice syncs; that its user saw what goes does not.
+    expect(PORTABLE_SETTINGS_KEYS).toContain('general.archiveInactiveDays')
+    expect(PORTABLE_SETTINGS_KEYS).not.toContain('general.archiveInactiveConfirmedDays')
   })
 
   it('validates and forwards optional bots search exclusion and archived work retention settings', () => {

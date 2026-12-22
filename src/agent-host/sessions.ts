@@ -922,6 +922,12 @@ import {
   RETENTION_DAY_MS,
 } from './sessions/bot-work-retention'
 import { isUncontinuedOneOff, isWrittenMessage } from './sessions/one-off'
+import {
+  idleArchiveHold,
+  INACTIVE_CHECKS,
+  LOCAL_DRAFTS,
+  type IdleArchiveHold,
+} from './sessions/idle-archive'
 import { originOf, originText, restoredOrigins, type StoredOrigin } from './threads/origins'
 import { markPageDigested } from './threads/digest'
 import { ThreadStoreError, type ThreadStore } from './threads/store'
@@ -10319,6 +10325,8 @@ export class SessionManager {
       'pinnedAt',
       'pinScope',
       'archivedAt',
+      'unarchivedAt',
+      'draftedOn',
       'leftSubSessions',
       'routine',
       'task',
@@ -10443,6 +10451,8 @@ export class SessionManager {
       'pinnedAt',
       'pinScope',
       'archivedAt',
+      'unarchivedAt',
+      'draftedOn',
       'leftSubSessions',
       'routine',
       'task',
@@ -34407,6 +34417,8 @@ export class SessionManager {
       'pinnedAt',
       'pinScope',
       'archivedAt',
+      'unarchivedAt',
+      'draftedOn',
       'leftSubSessions',
       'routine',
       'task',
@@ -34540,6 +34552,8 @@ export class SessionManager {
         'pinnedAt',
         'pinScope',
         'archivedAt',
+        'unarchivedAt',
+        'draftedOn',
         'leftSubSessions',
         'routine',
         'task',
@@ -45895,6 +45909,126 @@ export class SessionManager {
     }
   }
 
+  /** Keeps which sessions a client holds an unsent draft for, whatever it said before. */
+  noteDrafts(sessionIds: readonly string[], deviceId: string | null): void {
+    const drafted = new Set(sessionIds)
+    const by = deviceId ?? LOCAL_DRAFTS
+    const changed: string[] = []
+    for (const [id, record] of this.records) {
+      const before = record.draftedOn ?? []
+      if (before.includes(by) === drafted.has(id)) continue
+      const next = drafted.has(id) ? [...before, by] : before.filter((item) => item !== by)
+      for (const item of new Set([record, this.live.get(id)?.record ?? record])) {
+        if (next.length > 0) item.draftedOn = next
+        else delete item.draftedOn
+      }
+      changed.push(id)
+    }
+    if (changed.length > 0) this.saveIndex(changed)
+  }
+
+  /** Top-level sessions without activity for `idleMs` that nothing known right now holds back. */
+  inactiveSessions(idleMs: number): string[] {
+    return [...this.records.keys()].filter((id) => this.inactiveHold(id, idleMs) === null)
+  }
+
+  /** How many top-level sessions archiving after `idleMs` would take now. */
+  async countInactive(idleMs: number): Promise<number> {
+    const waiting = this.inactiveSessions(idleMs)
+    let count = 0
+    const next = async (): Promise<void> => {
+      for (let id = waiting.pop(); id !== undefined; id = waiting.pop()) {
+        if ((await this.inactiveWorkHold(id)) === null) count++
+      }
+    }
+    await Promise.all(Array.from({ length: INACTIVE_CHECKS }, next))
+    return count
+  }
+
+  /**
+   * Archives a session without activity for `idleMs`, with its sub-sessions, unless something came
+   * up since it was found; resolves to what holds it, null once archived. Its worktree stays.
+   */
+  async archiveInactive(
+    sessionId: string,
+    idleMs: number,
+    wanted: () => boolean = () => true,
+  ): Promise<IdleArchiveHold | null> {
+    const held =
+      this.inactiveHold(sessionId, idleMs) ??
+      (await this.inactiveWorkHold(sessionId)) ??
+      // The look at its terminals and worktree took a while; nothing is awaited from here on.
+      this.inactiveHold(sessionId, idleMs)
+    if (held !== null) return held
+    if (this.stopped || !wanted()) return 'gone'
+    await this.archive(sessionId)
+    return null
+  }
+
+  /** The sub-sessions and subagents that would go with a session, not those archived already. */
+  private inactiveFamily(sessionId: string): SessionRecord[] {
+    return this.descendants(sessionId).filter((item) => !this.isArchived(item))
+  }
+
+  private inactiveHold(sessionId: string, idleMs: number): IdleArchiveHold | null {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (!record || !this.records.has(sessionId) || this.isProjectArchived(record)) return 'gone'
+    const now = this.now()
+    // Most sessions are too recent, so their families are not looked up.
+    if (now - record.updatedAt < idleMs) return 'active'
+    return idleArchiveHold(record, this.inactiveFamily(sessionId), {
+      now,
+      idleMs,
+      inUse: (item) => this.heldInUse(item),
+      needsAttention: (item) => {
+        const { attention, permissionCount } = this.summary(item.id)
+        return attention !== 'none' || permissionCount > 0
+      },
+    })
+  }
+
+  private heldInUse(record: SessionRecord): boolean {
+    const { id } = record
+    if (this.inFront(id) || (this.watchers.get(id)?.size ?? 0) > 0) return true
+    if (this.reviving.has(id) || this.releasing.has(id) || this.isTeardownPending(id)) return true
+    if (this.familyBusy(id, true) || this.returned.some((item) => item.sessionId === id)) {
+      return true
+    }
+    if (this.deps.sessionInUse?.(id) === true) return true
+    const live = this.live.get(id)
+    if (!live) return false
+    const { queue } = live.thread.session
+    return (
+      live.prepared !== null ||
+      queue.length > 0 ||
+      live.pendingInterSession.length > 0 ||
+      this.activeSessionHoldReason(live) !== null
+    )
+  }
+
+  /** What only asking elsewhere tells: open terminals, which archiving ends, and unmerged work. */
+  private async inactiveWorkHold(sessionId: string): Promise<IdleArchiveHold | null> {
+    const root = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (!root) return 'gone'
+    const seen = new Set<string>()
+    const family = [root, ...this.inactiveFamily(sessionId)]
+    for (const { id, worktree, agentWorktree } of family) {
+      if (agentWorktree && (await isFolder(agentWorktree.path))) return 'worktree'
+      // One whose record could not be read says nothing of what is on disk.
+      if (worktree?.path === '') return 'worktree'
+      if (!worktree || worktree.removed !== undefined || seen.has(worktree.path)) continue
+      seen.add(worktree.path)
+      const state = await this.inspectWorktree(id).catch(() => null)
+      if (!state || worktreeUnsettled(state) !== null) return 'worktree'
+    }
+    for (const { id, origin } of family) {
+      if (origin === 'subagent') continue
+      const open = await this.deps.terminalsOpen?.(id).catch(() => true)
+      if (open) return 'terminal'
+    }
+    return null
+  }
+
   /**
    * The sub-sessions right under a session that the list shows, reached through its subagents,
    * which belong to it: not one archived on its own, nor one a window prepared and never sent.
@@ -51054,6 +51188,7 @@ export class SessionManager {
       }
     }
     delete record.archivedAt
+    record.unarchivedAt = this.now()
     this.syncRecordWaitingDecision(record)
     this.syncSessionBusy(record.id)
     this.takeBackSubSessions(record)
@@ -53208,6 +53343,8 @@ export class SessionManager {
     seed?: () => Promise<void>,
   ): Promise<SessionSummary> {
     if (noProject) record.scratch = true
+    // It keeps the times of its source, and one just imported is no session left without activity.
+    record.unarchivedAt = this.now()
     this.stampConfig(record)
     try {
       await seed?.()

@@ -67,6 +67,7 @@ import {
   type ProblemReportOutcome,
 } from '@shared/thread'
 import type { RemoteStarterRef } from '@shared/host-dispatch'
+import { IDLE_ARCHIVE_DAYS, isIdleArchiveDays } from '@shared/idle-archive'
 import { worktreeRequest } from '../git'
 import {
   isSessionImportTier,
@@ -1370,6 +1371,20 @@ export function sessionsValidators(
       const o = fields(params)
       if (o.sessionId === undefined) return {}
       return { sessionId: o.sessionId === null ? null : sessionId(o) }
+    },
+    'sessions.reportDrafts': (params) => {
+      const o = fields(params)
+      if (!Array.isArray(o.sessionIds) || o.sessionIds.length > KEPT_SESSIONS) {
+        throw invalidParams(`sessionIds must be an array of at most ${KEPT_SESSIONS} session ids`)
+      }
+      return { sessionIds: o.sessionIds.map((value) => sessionId({ sessionId: value })) }
+    },
+    'sessions.countInactive': (params) => {
+      const { days } = fields(params)
+      if (!isIdleArchiveDays(days)) {
+        throw invalidParams(`days must be one of ${IDLE_ARCHIVE_DAYS.join(', ')}`)
+      }
+      return { days }
     },
     'sessions.removeEmpty': (params) => {
       const keep = fields(params).keep
