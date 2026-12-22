@@ -36,6 +36,7 @@ import type { HostWorkspace } from './host-workspaces'
 
 export { MAX_ENABLED_OWN_RELAYS, MAX_SAVED_OWN_RELAYS, type RelayRoutingMode }
 export type { HostWorkspace }
+import { SIDEBAR_PAGES, type SidebarPage } from './sidebar-pages'
 import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from './started-sessions'
 import { BUILTIN_THEME_ID, THEME_MIX_PARTS, type ThemeMix, type ThemeMixPart } from './themes'
 import {
@@ -384,7 +385,8 @@ export interface SettingsFile {
     sidebarArrangement: SidebarArrangement // how the sidebar lays out several computers: by computer or flat
     projectSort: ProjectSortMode // how each host orders its non-pinned projects in the sidebar
     thisComputerName: ThisComputerName // this computer's label without a custom name: "This computer" or its system name
-    sidebarOrder: SidebarPage[] // every page once, as the sidebar lists them; replaced whole
+    // Every page of Kettu's once and any of plugins', as the sidebar lists them; replaced whole.
+    sidebarOrder: SidebarPage[]
     sidebarHidden: SidebarPage[] // pages the sidebar leaves out; replaced whole
     toolbarLeft: ToolbarItem[] // optional title bar buttons in the left group, in order; replaced whole
     toolbarRight: ToolbarItem[] // optional title bar buttons in the right group, in order; replaced whole
@@ -772,36 +774,15 @@ export interface DirectSettings {
 export type LinkDestination = 'browser' | 'session'
 export type OpenLinksIn = LinkDestination | 'ask'
 
-/** The pages under New session in the sidebar, in their default order. */
-export const SIDEBAR_PAGES = [
-  'overview',
-  'artifacts',
-  'routines',
-  'marketplace',
-  'usage',
-  'remoteDesktop',
-] as const
-export type SidebarPage = (typeof SIDEBAR_PAGES)[number]
-
-export function isSidebarPage(value: unknown): value is SidebarPage {
-  return (SIDEBAR_PAGES as readonly unknown[]).includes(value)
-}
-
-/** The known pages of a stored list, each once; anything else, such as a later version's, dropped. */
-export function readSidebarPages(value: unknown): SidebarPage[] {
-  return Array.isArray(value) ? [...new Set<unknown>(value)].filter(isSidebarPage) : []
-}
-
-/** A stored order, with each page it lacks put back after the page it follows by default. */
-export function readSidebarOrder(value: unknown): SidebarPage[] {
-  const order = readSidebarPages(value)
-  SIDEBAR_PAGES.forEach((page, i) => {
-    if (order.includes(page)) return
-    const before = i === 0 ? -1 : order.indexOf(SIDEBAR_PAGES[i - 1]!)
-    order.splice(before + 1, 0, page)
-  })
-  return order
-}
+export {
+  isOwnSidebarPage,
+  isSidebarPage,
+  readSidebarOrder,
+  readSidebarPages,
+  SIDEBAR_PAGES,
+  type OwnSidebarPage,
+  type SidebarPage,
+} from './sidebar-pages'
 
 /** The most sites the "Always open" choice remembers. */
 export const MAX_LINK_SITES = 500

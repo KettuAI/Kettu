@@ -20,11 +20,13 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { harnessOf, isAgentId } from '@shared/agents'
 import {
+  BOARD_SECTION_IDS,
   BOARD_STATUS_DEFAULT_LIMIT,
   STATUS_PRIORITY_TIER,
   type BoardSectionId,
 } from '@shared/board'
 import { changedFileCount } from '@shared/git'
+import { arrange } from '@shared/theme-components/layout'
 import type { BackgroundTaskView, ThreadEntry, ToolEntry } from '@shared/thread'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { toast } from '@renderer/components/ui/toast'
@@ -33,6 +35,7 @@ import { PaneBody, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-bu
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { SortableList } from '@renderer/features/sidebar/sortable-list'
 import { useOutputs } from '@renderer/features/sidebar/use-outputs'
+import { useThemeComponent, useThemeLayout } from '@renderer/features/theme-components/hooks'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { artifactListShown, artifactStanding, useArtifactsStore } from '@renderer/stores/artifacts'
@@ -99,6 +102,7 @@ import { computeOverlaySectionMaxHeights } from './floating-board-glide'
 import { BoardGitAllCleanRow, BoardGitMultiRepoList, BoardGitSectionContent } from './git-section'
 import { AgentLive, TaskLive } from './live-rows'
 import { ProjectCard } from './project-card'
+import { drawnCardHeights } from './drawn-card'
 import { BoardSection } from './section-shell'
 import { collectBoardStatus } from './status-model'
 import { BoardStatusRow } from './status-section'
@@ -270,7 +274,14 @@ export function BoardContent({
   )
   const outputs = useOutputs(summary)
 
-  const sectionOrder = useBoardStore((s) => s.sectionOrder)
+  const ownOrder = useBoardStore((s) => s.sectionOrder)
+  const cardLayout = useThemeLayout('board.card')
+  // The theme's order holds until the user moves a section.
+  const untouched = ownOrder.every((id, index) => id === BOARD_SECTION_IDS[index])
+  const sectionOrder = untouched
+    ? arrange(ownOrder, (id) => id, { order: cardLayout?.order })
+    : ownOrder
+  const hiddenSections = untouched ? cardLayout?.hide : undefined
   const sectionOpen = useBoardStore((s) => s.sectionOpen)
   const historyMap = useBoardStore((s) => s.historyOpen[sessionId])
   const focusRequest = useBoardStore((s) => s.focusRequest)
@@ -545,9 +556,12 @@ export function BoardContent({
     artifacts: artifacts.length > 0,
   }
 
-  const visibleSections = sectionOrder.filter((id) => hasSectionContent[id])
+  const visibleSections = sectionOrder.filter(
+    (id) => hasSectionContent[id] && !hiddenSections?.includes(id),
+  )
   const empty = visibleSections.length === 0
 
+  const place = layout === 'side' ? 'panel' : overlay ? 'over' : 'thread'
   const renderSection = (id: BoardSectionId, index: number): ReactNode => {
     const open = sectionOpen[id]
     const setSectionRef = (el: HTMLElement | null) => {
@@ -639,6 +653,7 @@ export function BoardContent({
           overlayMaxHeight={overlayMaxHeight}
           bodyContentRef={setBodyContentRef}
           sortableDisabled={visibleSections.length <= 1}
+          place={place}
         >
           <BoardGitSectionContent
             sessionId={sessionId}
@@ -780,6 +795,7 @@ export function BoardContent({
           overlayMaxHeight={overlayMaxHeight}
           bodyContentRef={setBodyContentRef}
           sortableDisabled={visibleSections.length <= 1}
+          place={place}
         >
           {boardGit.changedRepos.length > 0 ? (
             <BoardGitMultiRepoList
@@ -856,6 +872,7 @@ export function BoardContent({
           overlayMaxHeight={overlayMaxHeight}
           bodyContentRef={setBodyContentRef}
           sortableDisabled={visibleSections.length <= 1}
+          place={place}
           drawerContent={singleLayer ? undefined : endedList}
         >
           {singleLayer
@@ -936,6 +953,7 @@ export function BoardContent({
           overlayMaxHeight={overlayMaxHeight}
           bodyContentRef={setBodyContentRef}
           sortableDisabled={visibleSections.length <= 1}
+          place={place}
           drawerContent={singleLayer ? undefined : endedList}
         >
           {singleLayer
@@ -1006,6 +1024,7 @@ export function BoardContent({
           overlayMaxHeight={overlayMaxHeight}
           bodyContentRef={setBodyContentRef}
           sortableDisabled={visibleSections.length <= 1}
+          place={place}
           drawerContent={singleLayer ? undefined : foldedList}
         >
           {singleLayer
@@ -1056,6 +1075,7 @@ export function BoardContent({
         overlayMaxHeight={overlayMaxHeight}
         bodyContentRef={setBodyContentRef}
         sortableDisabled={visibleSections.length <= 1}
+        place={place}
         drawerContent={singleArtifacts ? undefined : foldedArtifactList}
       >
         {singleArtifacts
@@ -1078,7 +1098,7 @@ export function BoardContent({
     if (!movedId || !targetId) return
     const fullFrom = sectionOrder.indexOf(movedId)
     const fullTo = sectionOrder.indexOf(targetId)
-    if (fullFrom >= 0 && fullTo >= 0) moveBoardSection(fullFrom, fullTo)
+    if (fullFrom >= 0 && fullTo >= 0) moveBoardSection(fullFrom, fullTo, sectionOrder)
   }
 
   const railRef = useRef<HTMLElement>(null)
@@ -1099,6 +1119,7 @@ export function BoardContent({
   }, [])
 
   const visibleSectionsKey = visibleSections.join(',')
+  const cardsDrawn = useThemeComponent('board.card') !== null
   const overlayLayoutSig = visibleSections
     .map(
       (id) =>
@@ -1106,6 +1127,7 @@ export function BoardContent({
           id !== 'git' && peekOpen[id] === true ? 1 : 0
         }`,
     )
+    .concat(cardsDrawn ? 'drawn' : 'own')
     .join('|')
 
   const syncOverlaySectionHeights = useCallback(() => {
@@ -1151,6 +1173,7 @@ export function BoardContent({
     const naturalHeights = visibleSections.map((id) => {
       const sec = sectionRefs.current[id]
       if (!sec) return 0
+      if (sec.dataset.kc) return drawnCardHeights(sec, bodyContentRefs.current[id]).natural
       if (sec.dataset.open === 'false') return Math.ceil(sec.offsetHeight)
       const secStyle = getComputedStyle(sec)
       const secPadY =
@@ -1172,7 +1195,12 @@ export function BoardContent({
     const next: Partial<Record<BoardSectionId, number>> = {}
     visibleSections.forEach((id, idx) => {
       const cap = caps[idx]
-      if (cap != null) next[id] = cap
+      if (cap == null) return
+      const sec = sectionRefs.current[id]
+      // A card a theme draws scrolls in its body, whatever is around it.
+      next[id] = sec?.dataset.kc
+        ? Math.max(0, cap - drawnCardHeights(sec, bodyContentRefs.current[id]).around)
+        : cap
     })
 
     setOverlayMaxHeights((prev) => {

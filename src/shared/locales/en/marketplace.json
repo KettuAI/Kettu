@@ -750,6 +750,38 @@
       "actions_one": "{{count}} Search action",
       "actions_other": "{{count}} Search actions",
       "actionsNote": "Listed in Search",
+      "slot": {
+        "sidebar": {
+          "page_one": "{{count}} page in the sidebar",
+          "page_other": "{{count}} pages in the sidebar"
+        },
+        "message": {
+          "action_one": "{{count}} action on messages",
+          "action_other": "{{count}} actions on messages"
+        },
+        "artifact": {
+          "action_one": "{{count}} action on artifacts",
+          "action_other": "{{count}} actions on artifacts"
+        },
+        "browser": {
+          "action_one": "{{count}} action in the browser",
+          "action_other": "{{count}} actions in the browser"
+        }
+      },
+      "slotNote": {
+        "sidebar": {
+          "page": "Drawn by Kettu; the plugin only gives the data"
+        },
+        "message": {
+          "action": "Gets the text only when you click it"
+        },
+        "artifact": {
+          "action": "Gets the title and type only when you click it"
+        },
+        "browser": {
+          "action": "Gets the page’s address and title only when you click it"
+        }
+      },
       "syncBackend": "Cloud sync backend: {{title}}",
       "syncBackendNote": "Choose it as your encrypted storage backend in Settings › Cloud sync",
       "quotaSource": "External quota source: {{title}}",
@@ -930,6 +962,21 @@
     },
     "where": {
       "sidePanel": "Side panel",
+      "slot": {
+        "sidebar": {
+          "page": "Sidebar"
+        },
+        "message": {
+          "action": "Messages"
+        },
+        "artifact": {
+          "action": "Artifact viewer"
+        },
+        "browser": {
+          "action": "Browser"
+        }
+      },
+      "openPage": "Open",
       "mentions": "@ menu",
       "mentionNote": "Mention one, and what it gives goes with your message",
       "replies": "Replies",

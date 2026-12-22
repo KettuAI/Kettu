@@ -1,6 +1,7 @@
 .card {
   margin: 14px 0 6px;
   padding: 8px;
+  container-type: inline-size;
   border-radius: var(--radius-code);
   background: var(--bg-code-block);
   box-shadow: var(--code-block-ring);
@@ -64,4 +65,20 @@ b {
 .button[data-main='true'] {
   background: var(--primary-from);
   color: var(--primary-foreground);
+}
+.button .k-icon {
+  display: none;
+}
+@container (inline-size < 480px) {
+  .button {
+    justify-content: center;
+    width: 26px;
+    padding: 0;
+  }
+  .button .k-icon {
+    display: block;
+  }
+  .button span {
+    display: none;
+  }
 }

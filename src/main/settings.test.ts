@@ -1831,6 +1831,18 @@ describe('the pages the sidebar lists', () => {
     expect(appearance.sidebarHidden).toEqual(['usage'])
   })
 
+  it('keeps the pages plugins add where the user put them, on load and in a change', async () => {
+    const page = 'p0123456789ab/board'
+    const order = ['usage', page, 'marketplace', 'overview', 'routines', 'artifacts']
+    await save({ version: 1, appearance: { sidebarOrder: order, sidebarHidden: [page] } })
+    const { appearance } = (await SettingsStore.load(dir)).get()
+    const all = ['usage', 'remoteDesktop', ...order.slice(1)]
+    expect(appearance.sidebarOrder).toEqual(all)
+    expect(appearance.sidebarHidden).toEqual([page])
+    const change = { appearance: { sidebarOrder: all, sidebarHidden: [page] } }
+    expect(validateSettingsPatch(change)).toEqual(change)
+  })
+
   it('drops unknown and repeated pages and puts a missing one at its default place', async () => {
     await save({
       version: 1,

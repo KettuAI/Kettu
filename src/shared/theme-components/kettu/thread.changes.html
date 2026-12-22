@@ -8,9 +8,22 @@
       <span class="removed" k-if="removed != null">−{removed}</span>
     </button>
     <k-space />
-    <button class="button" k-if="undo" k-action="undo">{undo}</button>
-    <button class="button" k-if="review" k-action="review">{review}</button>
-    <button class="button" k-if="commit" k-action="commit" data-main="true">{commit}</button>
+    <button class="button" k-if="undo" k-action="undo" aria-label="{undo}" title="{undo}">
+      <k-icon name="Undo02" size="14" /><span>{undo}</span>
+    </button>
+    <button class="button" k-if="review" k-action="review" aria-label="{review}" title="{review}">
+      <k-icon name="View" size="14" /><span>{review}</span>
+    </button>
+    <button
+      class="button"
+      k-if="commit"
+      k-action="commit"
+      data-main="true"
+      aria-label="{commit}"
+      title="{commit}"
+    >
+      <k-icon name="GitPullRequest" size="14" /><span>{commit}</span>
+    </button>
   </div>
   <k-part name="list" />
 </div>

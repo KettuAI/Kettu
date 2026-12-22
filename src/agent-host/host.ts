@@ -423,6 +423,7 @@ import type { PLUGIN_EVENTS } from '@shared/plugin-events'
 import { PluginActivityStore } from './plugin-runtime/activity'
 import { createPluginData } from './host/plugin-data'
 import { createPluginDomains, type PluginHostParts } from './host/plugin-domains'
+import { PluginInterface } from './host/plugin-interface'
 import {
   createBinaryHttpsTransport,
   createCustomBinaryTransport,
@@ -1295,6 +1296,8 @@ export class AgentHost {
     locale: () => this.settings.locale,
     log: (level, message) => writeLog(level, 'plugins', message),
   })
+  /** What plugins put into the interface, and the clicks they answer. */
+  private readonly pluginInterface = new PluginInterface(() => this.pluginParts(), this.pluginViews)
   /** 第三方插件提供的可插拔 E2EE 云同步存储后端调度器。 */
   private readonly pluginSyncBackends = new PluginSyncBackendDispatcher({
     client: this.readyPluginHost,
@@ -8242,6 +8245,8 @@ export class AgentHost {
       usage: this.usage,
       workflows: this.workflowLibrary,
       activity: this.pluginActivity,
+      userActions: this.pluginInterface.userActions,
+      badges: this.pluginInterface.badges,
       trash: (paths) => this.trash(paths),
       tell: (pluginId, event, payload) => this.tellPlugin(pluginId, event, payload),
       send: (message) => this.options.send(message),
@@ -12305,11 +12310,7 @@ export class AgentHost {
         await this.pluginScripts.whenReady()
         return plugin
       },
-      'plugins.viewData': ({ pluginId, viewId, params }) =>
-        this.pluginViews.data(pluginId, viewId, params ?? {}),
-      'plugins.viewAction': ({ pluginId, viewId, params, ...input }) =>
-        this.pluginViews.act(pluginId, viewId, params ?? {}, input),
-      'plugins.actionRun': ({ pluginId, actionId }) => this.pluginViews.run(pluginId, actionId),
+      ...this.pluginInterface.handlers,
       'plugins.refs': () => ({ plugins: this.plugins.refSources() }),
       'plugins.mentionSearch': ({ pluginId, source, query }) =>
         this.pluginRefs.search(pluginId, source, query),

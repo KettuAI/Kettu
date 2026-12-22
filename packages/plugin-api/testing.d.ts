@@ -19,6 +19,7 @@ import type {
   SessionsListOptions,
   SessionsReadOptions,
   SessionTurn,
+  UiTone,
   UsageBucket,
   UsageLimitsListOptions,
   UsageLimitsListResult,
@@ -232,6 +233,19 @@ export interface PluginTestHarness {
   logs: Array<{ level: string; text: string }>
   statuses: Array<string | null>
   quotaInvalidations: number[]
+  /** Every notice `ui.toast` showed, in order. */
+  toasts: Array<{ text: string; tone: UiTone }>
+  /** The badge on each `sidebar.page` entry, by its id. */
+  badges: Map<string, number | true>
+  /**
+   * What the script opened. Emit `slot.run`, `view.action` or `action.run` to give it a click: a
+   * session or an artifact opens only then, and a view opened without one is only offered.
+   */
+  opened: Array<
+    | { kind: 'view'; view: string; params: Record<string, string>; clicked: boolean }
+    | { kind: 'session'; id: string }
+    | { kind: 'artifact'; id: string }
+  >
   storage: Map<string, unknown>
   clock: PluginHarnessClock
   setSetting: (key: string, value: string | boolean) => void

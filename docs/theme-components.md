@@ -157,7 +157,7 @@ To start from:
   <k-part name="branch" />
   <span class="error" k-if="error" role="alert" title="{error}">{error}</span>
   <k-space />
-  <k-part name="mode" />
+  <k-part class="mode" name="mode" />
   <button class="link" k-if="speed" k-action="speed" k-fold="2">
     <k-icon name="DashboardSpeed02" size="13" />
     <span>{speed.rate | round}<small> tok/s</small></span>
@@ -170,9 +170,9 @@ To start from:
     <span class="hit" k-if="hit" k-fold="1"
       ><k-icon name="Database01" size="12" />{hit | percent}</span
     >
-    <span class="limit" k-if="tightest" data-level="{tightest.level}" k-fold="3">
+    <span class="limit" k-if="tightest" data-level="{tightest.level}" k-fold="4">
       {tightest.label}
-      <k-bar value="{tightest.used / 100}" width="28" level="{tightest.level}" />
+      <k-bar value="{tightest.used / 100}" width="28" level="{tightest.level}" k-fold="3" />
       {tightest.used | percent}
     </span>
     <span class="context" k-if="context" data-level="{context.level}">
@@ -547,6 +547,10 @@ The row under a reply: when it came, how long it took, what it cost, Copy and Fo
 | `fork` | Forks the session from here |
 | `cost` | Opens the tokens and the cost by model |
 
+| Part | What Kettu draws |
+| --- | --- |
+| `plugins` | The buttons plugins add to a reply; left out, they do not show |
+
 To start from:
 
 ```html
@@ -554,6 +558,7 @@ To start from:
 <div class="row" data-shown="{shown}">
   <button k-action="copy"><k-icon name="{copied ? 'Tick02' : 'Copy01'}" size="15" /></button>
   <button k-if="canFork" k-action="fork"><k-icon name="GitFork" size="15" /></button>
+  <k-part name="plugins" />
   <span class="meta">
     <span class="at" k-if="at">{at | ago}</span>
     <span k-if="took">· {took}</span>
@@ -801,9 +806,22 @@ To start from:
       <span class="removed" k-if="removed != null">−{removed}</span>
     </button>
     <k-space />
-    <button class="button" k-if="undo" k-action="undo">{undo}</button>
-    <button class="button" k-if="review" k-action="review">{review}</button>
-    <button class="button" k-if="commit" k-action="commit" data-main="true">{commit}</button>
+    <button class="button" k-if="undo" k-action="undo" aria-label="{undo}" title="{undo}">
+      <k-icon name="Undo02" size="14" /><span>{undo}</span>
+    </button>
+    <button class="button" k-if="review" k-action="review" aria-label="{review}" title="{review}">
+      <k-icon name="View" size="14" /><span>{review}</span>
+    </button>
+    <button
+      class="button"
+      k-if="commit"
+      k-action="commit"
+      data-main="true"
+      aria-label="{commit}"
+      title="{commit}"
+    >
+      <k-icon name="GitPullRequest" size="14" /><span>{commit}</span>
+    </button>
   </div>
   <k-part name="list" />
 </div>
@@ -1433,6 +1451,52 @@ To start from:
 <span class="count" data-id="{id}" k-if="count && (id != 'plan' || room != 'xs')" aria-hidden="true"
   >{count}</span
 >
+```
+
+### `board.card`
+
+One card of a session's board: Git, its agents, its commands, its status or its artifacts. The rows in it are Kettu's and come as `body`, which folds and scrolls by itself; without `body` the card shows none. The card with the project above them stays Kettu's. The order in `layout` holds until the user moves a card.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `id` | text | `git`, `agents`, `terminals`, `status` or `artifacts` |
+| `title` | text | Its name |
+| `open` | flag | Whether its rows show |
+| `first` | flag | Whether it is the first one |
+| `place` | text | `thread` beside the thread, `over` when the window is so narrow that it lies over the thread, or `panel` for the side panel, where Kettu draws no cards but sections with a line between them |
+| `tone` | text | What a folded card points at: `live`, `green` or `danger`; `summary` says it in words (may be missing) |
+
+| Action | What a press does |
+| --- | --- |
+| `toggle` | Folds or unfolds it |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `body` | Its rows |
+| `summary` | What is in it, in a few words, for while it is folded |
+| `grip` | The handle to move it by; none when it is the only one |
+| `buttons` | Its own buttons, such as Fetch for Git |
+
+| Layout | Values |
+| --- | --- |
+| `order`, `hide`, `hover` | `git`, `agents`, `terminals`, `status`, `artifacts` |
+
+To start from:
+
+```html
+<div class="top" data-place="{place}">
+  <k-part name="grip" class="grip" />
+  <button class="head" k-action="toggle">
+    <span class="title">{title}</span>
+    <k-icon name="ArrowRight01" size="12" class="caret" />
+    <span class="summary" aria-hidden="{open}">
+      <i class="dot" k-if="tone" data-tone="{tone}"></i>
+      <k-part name="summary" class="words" />
+    </span>
+  </button>
+  <k-part name="buttons" />
+</div>
+<k-part name="body" class="body" />
 ```
 
 ### `panel.launcher`

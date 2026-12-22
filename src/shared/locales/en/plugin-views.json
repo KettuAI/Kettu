@@ -27,7 +27,6 @@
     "invalid": "The plugin sent something Kettu can’t show",
     "request_failed": "Couldn’t load this view"
   },
-  "actionNoPanel": "“{{label}}” has a pane to show, but no session on the same computer is open. Open one and run it again.",
   "actionError": {
     "not_found": "{{label}} isn’t available anymore",
     "disabled": "{{label}} didn’t run: the plugin was turned off after it crashed too often",
@@ -37,6 +36,20 @@
     "failed": "{{label}} didn’t work",
     "invalid": "{{label}} got an answer Kettu can’t use",
     "request_failed": "{{label}} didn’t run"
+  },
+  "slots": {
+    "home": "Manage {{plugin}}",
+    "openPlugin": "Open plugin",
+    "broken": "{{plugin}} couldn’t show this. Open its page",
+    "more": "More from plugins",
+    "show": "Show",
+    "wantsView": "{{plugin}} has something to show",
+    "page": {
+      "title": "Plugin page",
+      "computer": "Computer",
+      "gone": "This page isn’t available",
+      "goneText": "Its plugin was turned off or removed, or no longer has this page."
+    }
   },
   "projectAdd": {
     "confirm": "Add as project",

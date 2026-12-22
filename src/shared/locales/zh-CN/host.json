@@ -2107,6 +2107,9 @@
     "viewKind": "它的视图 {{id}} 是 {{kind}}，这个 Kettu 画不了。它能画：{{kinds}}。",
     "viewsNeedScript": "它的视图 {{view}} 没有脚本给它数据，包里需要一个脚本。",
     "actionsNeedScript": "它的操作 {{action}} 没有脚本来执行，包里需要一个脚本。",
+    "slotsNeedScript": "它的入口 {{entry}} 没有脚本来响应，包里需要一个脚本。",
+    "slotView": "它放在 {{slot}} 的入口 {{entry}} 需要写明用插件的哪个视图。",
+    "slotPageView": "它的入口 {{entry}} 用的视图 {{view}} 只在插件自己的页上显示。",
     "linkHost": "它的链接格式 {{pattern}} 在 {{host}} 上，而插件没有这个域名的联网权限。",
     "channelsNeedScript": "它的渠道 {{channel}} 没有脚本来接收通知，包里需要一个脚本。",
     "syncBackendNeedsScript": "它的云同步存储后端 {{id}} 没有脚本来读写加密数据，包里需要一个脚本。",
@@ -2155,6 +2158,11 @@
       "toolsPermission": "没有带上工具：它们需要权限 tools，而插件没有申请。",
       "actionField": "操作 {{action}} 有一个这个 Kettu 不认识的字段：{{field}}。已忽略。",
       "actionIcon": "操作 {{action}} 用了一个这个 Kettu 没有的图标。已略去。",
+      "slot": "没有带上 {{entry}}：这个 Kettu 没有叫 {{slot}} 的位置。",
+      "slotField": "{{entry}} 有一个在它的位置上没有作用的字段：{{field}}。已忽略。",
+      "slotWhen": "{{entry}} 有一个这个 Kettu 不认识的条件：{{name}}。已忽略。",
+      "slotIcon": "{{entry}} 用了一个这个 Kettu 没有的图标。已略去。",
+      "slotIconFile": "没有带上图标 {{path}}：{{reason}}",
       "mentionsPermission": "没有带上 @ 引用来源：它们需要权限 prompt.attach，而插件没有申请。",
       "refField": "{{id}} 有一个这个 Kettu 不认识的字段 {{field}}。已忽略。",
       "refIcon": "{{id}} 用了一个这个 Kettu 没有的图标。已略去。",
@@ -2177,7 +2185,16 @@
       "tooLarge": "它太大了",
       "command": "它的命令只能是一个程序的名字，或包里以 ./ 开头的路径",
       "url": "它的网址只能是 https 地址，或这台电脑上的 http 地址",
-      "unknownFolder": "Kettu 不认识这个文件夹"
+      "unknownFolder": "Kettu 不认识这个文件夹",
+      "icon": {
+        "missing": "包里没有这个文件",
+        "tooLarge": "它超过 {{kb}} KB",
+        "notSvg": "它不是 Kettu 能读的 SVG 文件",
+        "notShapes": "它里面有 {{what}}，图标只能用基本图形",
+        "noSize": "它没有写明宽高的 viewBox",
+        "colours": "它用了不止一种颜色",
+        "empty": "它什么都没画"
+      }
     },
     "convert": {
       "refused": "这个插件转换不了：{{reason}}",

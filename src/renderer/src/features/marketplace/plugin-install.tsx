@@ -38,9 +38,11 @@ import {
   type PluginPlan,
   type PluginSource,
 } from '@shared/plugins'
+import { PLUGIN_SLOT_IDS } from '@shared/plugin-slots'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
+import { pluginIcon } from '@renderer/features/slots/plugin-icon'
 import { MEMORY_GLYPH } from '@renderer/features/session/entries/tool-call-model'
 import { SetButton } from '@renderer/features/settings/controls'
 import { formatMemoryLayerNames } from '@renderer/features/settings/memory-providers'
@@ -335,6 +337,19 @@ function AddsLines({ contents }: { contents: PluginContents }) {
         icon={Search01Icon}
         title={t('plugin.holds.actions', { count: actions.length })}
         note={`${names(actions.map((action) => ({ name: languageText(action.title, locale) })))} · ${t('plugin.holds.actionsNote')}`}
+      />,
+    )
+  }
+  for (const slot of PLUGIN_SLOT_IDS) {
+    const entries = (contents.slots ?? []).filter((entry) => entry.slot === slot)
+    if (entries.length === 0) continue
+    const locale = currentLocale()
+    lines.push(
+      <Line
+        key={`slot:${slot}`}
+        icon={pluginIcon(entries[0]!.icon)}
+        title={t(`plugin.holds.slot.${slot}`, { count: entries.length })}
+        note={`${names(entries.map((entry) => ({ name: languageText(entry.title, locale) })))} · ${t(`plugin.holds.slotNote.${slot}`)}`}
       />,
     )
   }

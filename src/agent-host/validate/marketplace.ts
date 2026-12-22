@@ -45,6 +45,11 @@ import {
 } from '@shared/plugin-views'
 import { PLUGIN_REF_ID } from '@shared/plugin-refs'
 import {
+  PLUGIN_SLOT_ENTRY_ID,
+  PLUGIN_SLOT_LIMITS,
+  type PluginSlotSubject,
+} from '@shared/plugin-slots'
+import {
   parseFormValues,
   parseParams as parseViewParams,
   ViewDataError,
@@ -251,6 +256,51 @@ export function pluginActionRun(params: unknown): HostParams<'plugins.actionRun'
   const actionId = string(o, 'actionId', 64)
   if (!PLUGIN_ACTION_ID.test(actionId)) throw invalidParams('actionId is not an id')
   return { pluginId, actionId }
+}
+
+/** What a click on a slot's action was on: a text, an artifact's id, or a web page's address. */
+function slotSubject(value: unknown): PluginSlotSubject {
+  const o = fields(value)
+  switch (o.kind) {
+    case 'text': {
+      const text = string(o, 'text', PLUGIN_SLOT_LIMITS.text)
+      return { kind: 'text', text, ...(o.cut === true ? { cut: true } : {}) }
+    }
+    case 'artifact':
+      return { kind: 'artifact', id: string(o, 'id', 200) }
+    case 'page': {
+      const address = string(o, 'url', PLUGIN_SLOT_LIMITS.url)
+      const url = URL.canParse(address) ? new URL(address) : null
+      if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) {
+        throw invalidParams('url is not the address of a web page')
+      }
+      // A name and password in the address are the user's own.
+      url.username = ''
+      url.password = ''
+      const title = typeof o.title === 'string' ? o.title : ''
+      return {
+        kind: 'page',
+        url: url.href,
+        title: title.slice(0, PLUGIN_SLOT_LIMITS.subjectTitle),
+      }
+    }
+    default:
+      throw invalidParams('subject is not a text, an artifact or a page')
+  }
+}
+
+export function pluginSlotRun(params: unknown): HostParams<'plugins.slotRun'> {
+  const o = fields(params)
+  const { pluginId } = installedPlugin(params)
+  const entryId = string(o, 'entryId', 64)
+  if (!PLUGIN_SLOT_ENTRY_ID.test(entryId)) throw invalidParams('entryId is not an id')
+  const sessionId = optionalString(o, 'sessionId', 200)
+  return {
+    pluginId,
+    entryId,
+    subject: slotSubject(o.subject),
+    ...(sessionId === undefined ? {} : { sessionId }),
+  }
 }
 
 export function viewParams(params: unknown): PluginViewParams {

@@ -18,6 +18,7 @@ const MAIN_KINDS = [
   'workflow-editor',
   'remote-desktop-hub',
   'remote-desktop',
+  'plugin-page',
   'settings',
 ] as const
 

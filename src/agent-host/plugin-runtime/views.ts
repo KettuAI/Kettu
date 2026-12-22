@@ -47,7 +47,8 @@ const NO_VIEW = 'No listener of view.data gave a view'
 const NO_ACTION = 'No listener of view.action answered'
 const NO_RUN = 'No listener of action.run answered'
 
-type Asked = { ok: true; reply: PluginHookReply } | { ok: false; error: PluginViewError }
+/** What a script answered, or why it did not. */
+export type Asked = { ok: true; reply: PluginHookReply } | { ok: false; error: PluginViewError }
 
 export function cut(text: string): string {
   return text.slice(0, PLUGIN_VIEW_LIMITS.error)
@@ -184,10 +185,11 @@ export class PluginViews {
     }
   }
 
-  private async ask(
+  /** Wakes the plugin with `trigger` and asks its listeners of `event`. */
+  async ask(
     pluginId: string,
     trigger: string,
-    event: 'view.data' | 'view.action' | 'action.run',
+    event: string,
     payload: unknown,
     deadline: PluginDeadline = 'call',
   ): Promise<Asked> {

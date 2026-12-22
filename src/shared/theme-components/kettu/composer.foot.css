@@ -7,6 +7,9 @@
   font-size: var(--text-small);
   white-space: nowrap;
 }
+.mode {
+  flex: none;
+}
 .link,
 .hit,
 .limit,

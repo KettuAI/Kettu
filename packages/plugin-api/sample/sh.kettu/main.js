@@ -10,9 +10,12 @@ exports.digest = async () => {
   return byState
 }
 
-/** Posts the digest to a webhook on the one domain the manifest names. */
-exports.post = async () => {
-  const body = JSON.stringify(await exports.digest())
+/**
+ * Posts the digest, or something else, to a webhook on the one domain the manifest names.
+ * @param {unknown} [what]
+ */
+exports.post = async (what) => {
+  const body = JSON.stringify(what ?? (await exports.digest()))
   const { status } = await kettu.call('network.fetch', 'https://hooks.example.com/digest', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -80,6 +83,26 @@ kettu.on('action.run', async ({ action }) => {
   if (action === 'post-now')
     return { notice: `Posted, the webhook answered ${await exports.post()}` }
   return { error: `No action ${action}` }
+})
+
+// Slots: `slot.run` tells which entry was clicked and only what it was clicked on. The answer is one
+// of an action of a view: a notice, an error, or a view to open.
+kettu.on('slot.run', async ({ id, text, artifact, page }) => {
+  if (id === 'count-words') {
+    const words = (text ?? '').split(/\s+/).filter(Boolean).length
+    return { notice: words === 1 ? '1 word' : `${words} words` }
+  }
+  if (artifact || page) {
+    return { notice: `Posted, the webhook answered ${await exports.post(artifact ?? page)}` }
+  }
+  return { error: `No action ${id}` }
+})
+
+// The badge of the sidebar's page: the sessions that wait for the user. It is gone when the script
+// stops, so the script sets it whenever it counts.
+kettu.on('session.needsUser', async () => {
+  const byState = await exports.digest()
+  await kettu.call('ui.setBadge', 'digest', byState.awaiting_permission ?? 0)
 })
 
 // Mentions: `mention.search` lists what an `@` offers, and `mention.content` gives what the item

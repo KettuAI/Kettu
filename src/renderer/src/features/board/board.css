@@ -559,7 +559,7 @@
     visibility 0s linear 0s;
 }
 
-.kb-sec[data-open='false'] .kb-sec-fold {
+:is(.kb-sec, .kb-drawn-body)[data-open='false'] .kb-sec-fold {
   grid-template-rows: 0fr;
   visibility: hidden;
   pointer-events: none;
@@ -595,12 +595,46 @@
   min-width: 0;
 }
 
-.kb-sec[data-open='false'] .kb-sec-body {
+:is(.kb-sec, .kb-drawn-body)[data-open='false'] .kb-sec-body {
   opacity: 0;
   transform: translateY(-5px);
   transition:
     opacity var(--duration-xs) ease-out 0ms,
     transform var(--duration-fast) ease-out 0ms;
+}
+
+/* A card a theme draws: its rows fold and scroll in here, whatever is around them. */
+.kb-drawn-body[data-body-scroll='true'] .kb-sec-body {
+  max-height: var(--kb-sec-max-h);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: var(--scrollbar-width);
+}
+
+/* The theme's own surface is under the rows, so they fade out instead of into Kettu's. */
+.kb-drawn-body .kb-sec-inner-fade {
+  display: none;
+}
+
+.kb-drawn-body[data-body-has-more='true'] .kb-sec-body {
+  mask-image: linear-gradient(to bottom, black calc(100% - 22px * var(--ui-scale)), transparent);
+}
+
+.kb-drawn-grip {
+  display: inline-flex;
+  cursor: grab;
+}
+
+.kb-drawn-grip:active {
+  cursor: grabbing;
+}
+
+.kb-floating-rail .kb-drawn {
+  pointer-events: auto;
+}
+
+.ks-session-stage[data-board-glide-dir='close'] .kb-drawn {
+  pointer-events: none;
 }
 
 /* ============================================================================

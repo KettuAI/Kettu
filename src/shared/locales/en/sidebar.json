@@ -40,6 +40,7 @@
     "hiddenMeta": "Hidden",
     "marketplaceAttention_one": "1 Marketplace item needs review",
     "marketplaceAttention_other": "{{count}} Marketplace items need review",
+    "pluginNew": "Something new",
     "marketplaceUpdates_one": "1 extension update available",
     "marketplaceUpdates_other": "{{count}} extension updates available"
   },
@@ -195,6 +196,7 @@
     "announce_one": "{{count}} conversation found",
     "announce_other": "{{count}} conversations found",
     "pluginAction": "Action",
+    "pluginPage": "Page",
     "pluginSetting": "{{plugin}} · Marketplace"
   },
   "project": {

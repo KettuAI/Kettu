@@ -79,7 +79,6 @@ import {
   isFontFamilyName,
   isLinkSite,
   isSessionTitleConstraints,
-  isSidebarPage,
   isToolbarHiddenList,
   isToolbarItemList,
   isToolbarPartition,
@@ -137,6 +136,7 @@ import {
   ZOOM_PERCENT_MIN,
   DEFAULT_AGENT_UNSET,
 } from '@shared/settings'
+import { isSidebarOrder, isSidebarPageList } from '@shared/sidebar-pages'
 import { isComputerApp, isStopShortcut } from '@shared/computer-use'
 import { REMOTE_DESKTOP_QUALITIES } from '@shared/remote-desktop'
 import { sanitizeHostWorkspaces, validateHostWorkspaces } from '@shared/host-workspaces'
@@ -596,15 +596,13 @@ const PAGES_LIST = SIDEBAR_PAGES.map((page) => JSON.stringify(page)).join(', ')
 
 /** Pages of the sidebar, each at most once. */
 const isSidebarPages: Check = (value, path) =>
-  Array.isArray(value) && value.every(isSidebarPage) && new Set(value).size === value.length
+  isSidebarPageList(value)
     ? null
-    : `"${path}" must list pages of ${PAGES_LIST}, each at most once`
+    : `"${path}" must list pages of ${PAGES_LIST} or of plugins, each at most once`
 
-/** The sidebar's order: every page once. */
-const isSidebarOrder: Check = (value, path) =>
-  isSidebarPages(value, path) === null && (value as unknown[]).length === SIDEBAR_PAGES.length
-    ? null
-    : `"${path}" must list each of ${PAGES_LIST} once`
+/** The sidebar's order: every page of Kettu's once, and plugins' anywhere between them. */
+const isOrder: Check = (value, path) =>
+  isSidebarOrder(value) ? null : `"${path}" must list each of ${PAGES_LIST} once`
 
 /** Menu bar panel widgets: valid { kind, size } items, each kind at most once. */
 const isTrayWidgets: Check = (value, path) =>
@@ -959,7 +957,7 @@ const SECTION_FIELDS = {
     sidebarArrangement: oneOf(...SIDEBAR_ARRANGEMENTS),
     projectSort: oneOf(...PROJECT_SORT_MODES),
     thisComputerName: oneOf(...THIS_COMPUTER_NAMES),
-    sidebarOrder: isSidebarOrder,
+    sidebarOrder: isOrder,
     sidebarHidden: isSidebarPages,
     toolbarLeft: isToolbarItems,
     toolbarRight: isToolbarItems,

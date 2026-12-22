@@ -729,6 +729,34 @@
       "linksNote": "在回复里画成引用",
       "actions_other": "{{count}} 个搜索操作",
       "actionsNote": "列在搜索里",
+      "slot": {
+        "sidebar": {
+          "page_other": "{{count}} 个侧边栏页面"
+        },
+        "message": {
+          "action_other": "{{count}} 个消息操作"
+        },
+        "artifact": {
+          "action_other": "{{count}} 个产物操作"
+        },
+        "browser": {
+          "action_other": "{{count}} 个浏览器操作"
+        }
+      },
+      "slotNote": {
+        "sidebar": {
+          "page": "由 Kettu 绘制，插件只提供数据"
+        },
+        "message": {
+          "action": "点按时才拿到这段文字"
+        },
+        "artifact": {
+          "action": "点按时才拿到标题和类型"
+        },
+        "browser": {
+          "action": "点按时才拿到网页的地址和标题"
+        }
+      },
       "syncBackend": "云同步存储后端：{{title}}",
       "syncBackendNote": "可在「设置 › 云同步」中选择作为端到端加密存储后端",
       "quotaSource": "外部额度数据源：{{title}}",
@@ -898,6 +926,21 @@
     },
     "where": {
       "sidePanel": "侧边面板",
+      "slot": {
+        "sidebar": {
+          "page": "侧边栏"
+        },
+        "message": {
+          "action": "消息"
+        },
+        "artifact": {
+          "action": "产物查看器"
+        },
+        "browser": {
+          "action": "浏览器"
+        }
+      },
+      "openPage": "打开",
       "mentions": "@ 菜单",
       "mentionNote": "提到一项，它给的内容随消息一起发出",
       "replies": "回复",

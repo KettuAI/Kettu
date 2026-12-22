@@ -2,6 +2,7 @@ import { showsFailure, type SessionSummary } from './agent-host'
 import { botChatOfSession, type BotView } from './bots'
 import type { SidebarMarketplaceSignal } from './marketplace-updates'
 import { userWaitingCount } from './session-groups'
+import type { PluginBadge } from './plugin-slots'
 import type { SidebarPage } from './settings'
 
 /**
@@ -10,7 +11,7 @@ import type { SidebarPage } from './settings'
  * only running shows no badge; the button's tooltip says so.
  */
 export type ActivityBarBadge =
-  | { kind: 'count'; count: number; label: string }
+  | { kind: 'count'; count: number; label: string; tone?: 'blue' }
   | { kind: 'dot'; tone: 'blue' | 'fox' | 'green' | 'danger' | 'quiet' | 'ring' }
 
 /** Numeric priority rank (higher wins): waiting > error > update > passive. */
@@ -51,6 +52,8 @@ export interface ActivityPageSignalsInput {
     pausedCount: number
     agentCount: number
   }
+  /** The badges plugins set on their pages. */
+  plugins?: Readonly<Partial<Record<SidebarPage, PluginBadge | null>>>
 }
 
 /** Resolves the strongest single ranked signal for one Activity bar page button. */
@@ -145,6 +148,25 @@ export function resolveActivityPageSignal(
     case 'usage':
       // Usage never renders a corner badge; its figure is shown in the hover tooltip instead.
       return null
+
+    // A plugin's page. Its number is not one of what waits for the user, so it is never counted
+    // with those of the hidden pages, and has the colour of news rather than of a call.
+    default: {
+      const badge = input.plugins?.[page] ?? null
+      if (badge === null) return null
+      return {
+        priority: SIGNAL_PRIORITY.quiet,
+        badge:
+          badge === true
+            ? { kind: 'dot', tone: 'blue' }
+            : {
+                kind: 'count',
+                count: badge,
+                label: formatActivityBadgeCount(badge),
+                tone: 'blue',
+              },
+      }
+    }
   }
 }
 

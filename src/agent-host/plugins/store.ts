@@ -44,6 +44,7 @@ import {
   parseTags,
   parseViews,
 } from './manifest'
+import { parseSlots } from './slots'
 import { safePackagePath } from './package'
 import { acceptedRecallsOf, heldRecallOf, type HeldRecall } from './recall-match'
 
@@ -242,6 +243,18 @@ function actionsOf(value: unknown): NonNullable<PluginContents['actions']> {
   }
 }
 
+/** The slot entries a stored package declares; none when they no longer read. */
+function slotsOf(
+  value: unknown,
+  views: PluginContents['views'],
+): NonNullable<PluginContents['slots']> {
+  try {
+    return parseSlots(value ?? undefined, 'slots', views, [], true)
+  } catch {
+    return []
+  }
+}
+
 /** The mention sources and link kinds a stored package declares; ones that no longer read are left out. */
 function refsOf(
   value: Record<string, unknown>,
@@ -412,6 +425,7 @@ function contentsOf(value: unknown): PluginContents | null {
       : [],
     views: viewsOf(value.views),
     actions: actionsOf(value.actions),
+    slots: slotsOf(value.slots, viewsOf(value.views)),
     ...refsOf(value, permissions),
     channels: channelsOf(value.channels),
     botChannels: botChannelsOf(value.botChannels, permissions),

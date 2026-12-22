@@ -10,7 +10,9 @@ export const KIT_CSS = `
   --k-full: var(--danger);
   --k-track: color-mix(in srgb, var(--ink) 15%, transparent);
 }
+:where([data-kc='ui.segmented']) { grid-template-columns: none; }
 :where([data-kc] [data-kc-folded]) { display: none !important; }
+:where([data-kc-measuring] .k-part) { flex-shrink: 0 !important; }
 :where([data-kc] [data-kc-action]) { cursor: default; user-select: none; }
 :where([data-kc] [data-kc-action]):focus-visible {
   outline: var(--border-width-focus) solid var(--ring);

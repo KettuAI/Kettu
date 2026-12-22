@@ -611,6 +611,8 @@ export const HOST_METHODS_CLOSED = {
     'plugins.viewData',
     'plugins.viewAction',
     'plugins.actionRun',
+    'plugins.slotRun',
+    'plugins.badges',
     'plugins.refs',
     'plugins.mentionSearch',
     'plugins.linkCard',

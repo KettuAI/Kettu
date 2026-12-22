@@ -72,6 +72,32 @@ export const WINDOW_COMPONENTS = {
       icon: 'Its icon, with the dot of what sub-agents do; the ring of its steps for `plan`; none for `more`',
     },
   },
+  'board.card': {
+    about:
+      "One card of a session's board: Git, its agents, its commands, its status or its artifacts. The rows in it are Kettu's and come as `body`, which folds and scrolls by itself; without `body` the card shows none. The card with the project above them stays Kettu's. The order in `layout` holds until the user moves a card.",
+    fields: {
+      id: text('`git`, `agents`, `terminals`, `status` or `artifacts`'),
+      title: text('Its name'),
+      open: flag('Whether its rows show'),
+      first: flag('Whether it is the first one'),
+      place: text(
+        '`thread` beside the thread, `over` when the window is so narrow that it lies over the thread, or `panel` for the side panel, where Kettu draws no cards but sections with a line between them',
+      ),
+      tone: optional(
+        text(
+          'What a folded card points at: `live`, `green` or `danger`; `summary` says it in words',
+        ),
+      ),
+    },
+    actions: { toggle: 'Folds or unfolds it' },
+    parts: {
+      body: 'Its rows',
+      summary: 'What is in it, in a few words, for while it is folded',
+      grip: 'The handle to move it by; none when it is the only one',
+      buttons: 'Its own buttons, such as Fetch for Git',
+    },
+    layout: { items: ['git', 'agents', 'terminals', 'status', 'artifacts'] },
+  },
   'panel.launcher': {
     about:
       "One row of the side panel's list of what it can show: the kinds of tab, the session's artifacts and the panes of plugins. The keys that pick a row stay as they are.",

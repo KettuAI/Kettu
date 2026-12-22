@@ -93,7 +93,7 @@ import {
   queryProtectedOverlayLayers,
 } from '@renderer/lib/protected-surface'
 import { useNow } from '@renderer/lib/use-now'
-import { PAGE_ICON } from '@renderer/features/sidebar/sidebar-pages'
+import { pageIcon } from '@renderer/features/sidebar/sidebar-pages'
 import { cn } from '@renderer/lib/utils'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { agentName } from '@renderer/stores/agents'
@@ -2075,7 +2075,7 @@ export default function OverviewPage() {
         <div className="k-ov-topbar__left">
           {cornered && <CornerControlsSpace />}
           <span className="k-ov-topbar__icon">
-            <Icon icon={PAGE_ICON.overview} size={16} />
+            <Icon icon={pageIcon('overview')} size={16} />
           </span>
           <h1 className="k-ov-topbar__title">{t('title')}</h1>
           {namesHosts && !isWeb && hostMenuItems.length > 0 && (

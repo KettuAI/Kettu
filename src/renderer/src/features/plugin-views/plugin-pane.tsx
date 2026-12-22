@@ -62,7 +62,13 @@ export default function PluginPane({
   if (surface && surface.missing.length > 0) {
     return (
       <PaneBody>
-        <SetUp surface={surface} viewId={tab.viewId} hostId={hostId} from={from} tools={settings} />
+        <PluginSetUp
+          surface={surface}
+          viewId={tab.viewId}
+          hostId={hostId}
+          from={from}
+          tools={settings}
+        />
       </PaneBody>
     )
   }
@@ -106,8 +112,11 @@ function PluginSettingsButton({
   )
 }
 
-/** The pane while a required setting is empty: what it would show, and the way to set it up. */
-function SetUp({
+/**
+ * A view while a required setting is empty: what it would show, and the way to set it up. With
+ * `tools`, under a pane's bar.
+ */
+export function PluginSetUp({
   surface,
   viewId,
   hostId,
@@ -118,21 +127,23 @@ function SetUp({
   viewId: string
   hostId: string | null
   from?: SessionView
-  tools: ReactNode
+  tools?: ReactNode
 }) {
   const { t, i18n } = useTranslation('plugin-views')
   const plugin = surfaceTitle(surface, i18n.language)
-  const pane = surface.panes.find((view) => view.id === viewId)
-  const view = (pane && languageText(pane.title, i18n.language)) || viewId
+  const shown = surface.views.find((item) => item.id === viewId)
+  const view = (shown && languageText(shown.title, i18n.language)) || viewId
   return (
     <div className="kpv">
-      <div className="kpv-bar">
-        <PluginTile name={surface.name} icon={surface.icon} size={14} />
-        <div className="kpv-scope">
-          <span>{plugin}</span>
+      {tools && (
+        <div className="kpv-bar">
+          <PluginTile name={surface.name} icon={surface.icon} size={14} />
+          <div className="kpv-scope">
+            <span>{plugin}</span>
+          </div>
+          {tools}
         </div>
-        {tools}
-      </div>
+      )}
       <div className="kpv-scroll">
         <Empty className="kpv-state">
           <EmptyHeader>

@@ -365,8 +365,8 @@ function useDocItems(panel: string, hostId: string | null): SurfaceItem[] {
       if (tab.kind === 'plugin') {
         // A plugin that is gone has no name to give, so the tab goes by its view's id.
         const surface = surfaces.plugins.find((plugin) => plugin.pluginId === tab.pluginId)
-        const pane = surface?.panes.find((view) => view.id === tab.viewId)
-        const name = (pane && languageText(pane.title, i18n.language)) || tab.viewId
+        const view = surface?.views.find((item) => item.id === tab.viewId)
+        const name = (view && languageText(view.title, i18n.language)) || tab.viewId
         return {
           ...item,
           name,
