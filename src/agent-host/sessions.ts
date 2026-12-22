@@ -778,6 +778,13 @@ import {
   type StartedScope,
 } from './started-mode'
 import { gateFor, type AccessTier, type GateAction, type GateDecision } from './permission-gates'
+import {
+  joinedOrigin,
+  originOfPrompt,
+  turnOriginOf,
+  type TurnOrigin,
+  type TurnPrompt,
+} from './turn-origin'
 import type { RoutineSessionHooksRef, RoutineSessionStart } from './routines/hooks'
 import type {
   PendingSessionRequest,
@@ -12546,6 +12553,7 @@ export class SessionManager {
       'botDelivery',
       'startedBy',
       'remoteStartedBy',
+      'turnOrigin',
       'queue',
       'rewound',
       'noRewind',
@@ -12666,6 +12674,7 @@ export class SessionManager {
       'botDelivery',
       'startedBy',
       'remoteStartedBy',
+      'turnOrigin',
       'queue',
       'rewound',
       'noRewind',
@@ -12925,6 +12934,43 @@ export class SessionManager {
     return true
   }
 
+  /**
+   * Keeps who set off the session's turn; `joins` when the prompts reach a turn already running,
+   * which then never counts as more trusted than it was.
+   */
+  private noteTurnOrigin(
+    live: Live,
+    prompts: readonly TurnPrompt[],
+    options?: { joins?: boolean },
+  ): void {
+    const { record } = live
+    const added = prompts
+      .map((prompt) => originOfPrompt(record, prompt, (from) => this.isFromOutside(from)))
+      .reduce(joinedOrigin)
+    record.turnOrigin = options?.joins ? joinedOrigin(turnOriginOf(record), added) : added
+  }
+
+  /** Who set off the session's last turn; a subagent's work belongs to its session's turn. */
+  turnOrigin(sessionId: string): TurnOrigin {
+    let record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    while (record?.origin === 'subagent' && record.parentId) {
+      const parent = this.live.get(record.parentId)?.record ?? this.records.get(record.parentId)
+      if (!parent) break
+      record = parent
+    }
+    return record ? turnOriginOf(record) : 'unattended'
+  }
+
+  /** Whether a message's sender was itself acting on someone else's text. */
+  private isFromOutside(from: FromSession): boolean {
+    return from.outside === true || this.turnOrigin(from.sessionId) === 'outside'
+  }
+
+  /** `from` with that mark kept, since the sender may be in another turn when it is delivered. */
+  private withOrigin(from: FromSession): FromSession {
+    return from.outside !== true && this.isFromOutside(from) ? { ...from, outside: true } : from
+  }
+
   /** Whether a session originated from an external/unattended Bot trigger (requires memory confirmation). */
   isExternalBotSession(sessionId: string): boolean {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
@@ -12988,10 +13034,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
     if (!record || record.origin !== 'bot_main') return false
-    if (record.bot?.sourceKind === 'channel' || isExternalBotSource(record.bot?.sourceKind)) {
-      return false
-    }
-    if (live?.channelTurn) return false
+    if (isExternalBotSource(record.bot?.sourceKind) || this.isChannelTurn(sessionId)) return false
     if (live?.turn && !live.userTurn) return false
     return true
   }
@@ -20592,8 +20635,9 @@ export class SessionManager {
     // The message shows at once and goes out as the session's first turn, so it never enters the
     // index without it.
     if (prompt) {
-      const from =
+      const sender =
         params.from ?? (params.bot ? this.botWorkFromSession(params.bot, botLevel) : undefined)
+      const from = sender && this.withOrigin(sender)
       live.first = {
         content: prompt,
         entryId: this.addPrompt(
@@ -22862,7 +22906,7 @@ export class SessionManager {
           held: true,
         })
         if (!notice) {
-          this.markFirstTurn(live, params.user)
+          this.markFirstTurn(live, { user: params.user })
           this.startTurn(live, prompt, now, entryId, portId)
         } else {
           this.emit(live, [
@@ -22891,7 +22935,7 @@ export class SessionManager {
           this.persist(live)
         }
       } else {
-        this.markFirstTurn(live, params.user)
+        this.markFirstTurn(live, { user: params.user })
         this.startTurn(live, prompt, now, entryId, portId)
       }
     }
@@ -31049,15 +31093,20 @@ export class SessionManager {
   }
 
   /** A new session's first turn is a user turn when it is the user's own message, as a send is. */
-  private markFirstTurn(live: Live, user: boolean): void {
+  private markFirstTurn(
+    live: Live,
+    first: { user: boolean; from?: FromSession; kettu?: true },
+  ): void {
+    const { user, from, kettu } = first
     live.userTurn = user
     live.channelTurn = false
+    this.noteTurnOrigin(live, [{ from, kettu, own: user }])
     if (user) this.deps.onUserPrompt?.(live.id)
   }
 
   private startFirst(live: Live, first: NonNullable<Live['first']>): void {
     if (live.startSignal?.aborted) return
-    this.markFirstTurn(live, first.user === true)
+    this.markFirstTurn(live, { ...first, user: first.user === true })
     this.startTurn(live, first.content, this.now(), first.entryId, first.portId)
   }
 
@@ -31088,6 +31137,7 @@ export class SessionManager {
     live.userTurn =
       kettu !== true && from === undefined && approval !== true && interSession === undefined
     live.channelTurn = channel !== undefined
+    this.noteTurnOrigin(live, [{ from, channel, approval, kettu, own: live.userTurn }])
     if (live.userTurn && live.record.origin === 'routine' && live.routineTurnEnded) {
       live.routineUserTakenOver = true
     }
@@ -33351,7 +33401,7 @@ export class SessionManager {
         id: randomUUID(),
         content,
         at: this.now(),
-        ...(from ? { from } : {}),
+        ...(from ? { from: this.withOrigin(from) } : {}),
         ...(device ? { device } : {}),
         ...(comments ? { comments } : {}),
         ...(kettu ? { kettu } : {}),
@@ -33552,6 +33602,7 @@ export class SessionManager {
       }
       live.userTurn = !item.approval && !item.kettu && !item.from
       live.channelTurn = item.channel !== undefined
+      this.noteTurnOrigin(live, [{ ...item, own: live.userTurn }])
       if (live.userTurn) {
         if (live.record.origin === 'routine' && live.routineTurnEnded) {
           live.routineUserTakenOver = true
@@ -34092,6 +34143,7 @@ export class SessionManager {
           live.turn.hadOutput = false
           live.userTurn = !item.approval && !item.kettu && !item.from
           live.channelTurn = item.channel !== undefined
+          this.noteTurnOrigin(live, [{ ...item, own: live.userTurn }])
           if (live.userTurn) {
             if (live.record.origin === 'routine' && live.routineTurnEnded) {
               live.routineUserTakenOver = true
@@ -34105,7 +34157,9 @@ export class SessionManager {
           }
         } else if (live.turn && !live.turn.ended) {
           this.recordTurnReportEntry(live, live.turn, steered.id)
-          if (!item.approval && !item.kettu && !item.from) {
+          const own = !item.approval && !item.kettu && !item.from
+          this.noteTurnOrigin(live, [{ ...item, own }], { joins: true })
+          if (own) {
             if (item.channel !== undefined) live.channelTurn = true
             // Disarm silent-stall detection when a user steers into an active turn.
             this.disarmSilentStall(live.turn)
@@ -35611,6 +35665,7 @@ export class SessionManager {
         delete record.botDelivery
         delete record.startedBy
         delete record.remoteStartedBy
+        delete record.turnOrigin
         delete record.queue
         delete record.rewound
         delete record.noForkRewind
@@ -35764,6 +35819,7 @@ export class SessionManager {
     delete forkRecord.botDelivery
     delete forkRecord.startedBy
     delete forkRecord.remoteStartedBy
+    delete forkRecord.turnOrigin
     delete forkRecord.routine
     delete forkRecord.task
     delete forkRecord.stepAllowedPaths
@@ -35923,6 +35979,7 @@ export class SessionManager {
       'botDelivery',
       'startedBy',
       'remoteStartedBy',
+      'turnOrigin',
       'queue',
       'rewound',
       'noRewind',
@@ -36051,6 +36108,7 @@ export class SessionManager {
         'botDelivery',
         'startedBy',
         'remoteStartedBy',
+        'turnOrigin',
         'queue',
         'rewound',
         'noRewind',
@@ -47815,8 +47873,7 @@ export class SessionManager {
    */
   directConfigAccess(sessionId: string): boolean {
     if (this.deps.settings().strictPermissions === true) return false
-    const live = this.live.get(sessionId)
-    const record = live?.record ?? this.records.get(sessionId)
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     if (!record) return false
     const allowed =
       (record.origin === 'user' &&
@@ -47825,7 +47882,7 @@ export class SessionManager {
         !record.remoteStartedBy) ||
       this.isOwnerDirectBotMain(sessionId)
     if (!allowed) return false
-    if (live?.channelTurn || live?.turn?.interSession) return false
+    if (this.turnOrigin(sessionId) !== 'owner') return false
     return !this.isReadOnlyOrPlanMode(sessionId)
   }
 
@@ -47837,17 +47894,9 @@ export class SessionManager {
    */
   relaxedSurfaceAccess(sessionId: string): boolean {
     if (this.deps.settings().strictPermissions === true) return false
-    const live = this.live.get(sessionId)
-    const record = live?.record ?? this.records.get(sessionId)
-    if (!record) return false
-    if (record.origin === 'routine') return false
-    if (
-      record.bot &&
-      (record.bot.sourceKind === 'channel' || isExternalBotSource(record.bot.sourceKind))
-    ) {
-      return false
-    }
-    if (live?.channelTurn) return false
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (!record || record.origin === 'routine') return false
+    if (this.requiresStrictBrowserOrigins(sessionId)) return false
     return !this.isReadOnlyOrPlanMode(sessionId)
   }
 
@@ -47856,17 +47905,15 @@ export class SessionManager {
    * for `sessionId` even when Strict permissions is off (external-channel / webhook Bot sessions).
    */
   requiresStrictBrowserOrigins(sessionId: string): boolean {
-    const live = this.live.get(sessionId)
-    const record = live?.record ?? this.records.get(sessionId)
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     if (!record) return true
-    if (live?.channelTurn) return true
-    if (
-      record.bot &&
-      (record.bot.sourceKind === 'channel' || isExternalBotSource(record.bot.sourceKind))
-    ) {
-      return true
-    }
-    return false
+    return isExternalBotSource(record.bot?.sourceKind) || this.isChannelTurn(sessionId)
+  }
+
+  /** Whether the session's turn came through a channel, a webhook or work either handed on. */
+  private isChannelTurn(sessionId: string): boolean {
+    const origin = this.turnOrigin(sessionId)
+    return origin === 'owner_channel' || origin === 'outside'
   }
 
   /**
@@ -47955,33 +48002,29 @@ export class SessionManager {
   /**
    * The tier Kettu's own confirmation cards follow for `sessionId` (see `gateFor`): `full` for
    * Full access; `auto` for a ranked harness's rank 3 mode (Claude Code auto, Codex agent,
-   * Antigravity/Pi/omp/Grok auto) while Strict permissions is off and no external channel or
-   * webhook drives the session; `ask` for everything else, unknown ids and plan mode included.
-   * Unranked harnesses only tell Full access from the rest.
+   * Antigravity/Pi/omp/Grok auto) while Strict permissions is off and no channel or external Bot
+   * work drives the turn; `ask` for everything else, unknown ids and plan mode included.
+   * Unranked harnesses only tell Full access from the rest. In Full access a turn that someone
+   * else's text set off gets no more than `auto`, or `ask` with Strict permissions on.
    */
   accessTier(sessionId: string): AccessTier {
     if (!this.live.has(sessionId) && !this.records.has(sessionId)) return 'ask'
     const { rank, planning } = this.modeRankOf(sessionId)
     if (planning) return 'ask'
-    if (rank === FULL_ACCESS_RANK) return 'full'
-    if (rank !== 3) return 'ask'
-    const live = this.live.get(sessionId)
-    const record = live?.record ?? this.records.get(sessionId)
-    if (!record || !isRanked(harnessOf(record.agentId))) return 'ask'
+    const origin = this.turnOrigin(sessionId)
+    if (rank === FULL_ACCESS_RANK && origin !== 'outside') return 'full'
     if (this.deps.settings().strictPermissions === true) return 'ask'
-    if (live?.channelTurn) return 'ask'
-    if (
-      record.bot &&
-      (record.bot.sourceKind === 'channel' || isExternalBotSource(record.bot.sourceKind))
-    ) {
-      return 'ask'
-    }
-    return 'auto'
+    if (rank === FULL_ACCESS_RANK) return 'auto'
+    const record = this.recordOf(sessionId)
+    if (rank !== 3 || !isRanked(harnessOf(record.agentId))) return 'ask'
+    if (origin === 'owner') return 'auto'
+    return origin === 'unattended' && !isExternalBotSource(record.bot?.sourceKind) ? 'auto' : 'ask'
   }
 
   /** What Kettu's gate for `action` does in `sessionId`: the one shared rule, `gateFor`. */
   gate(sessionId: string, action: GateAction): GateDecision {
-    return gateFor(this.accessTier(sessionId), action)
+    const attended = this.turnOrigin(sessionId) === 'owner'
+    return gateFor(this.accessTier(sessionId), action, attended)
   }
 
   /** Whether Kettu's gate for `action` lets `sessionId` through without a card. */
@@ -47994,15 +48037,25 @@ export class SessionManager {
     mode: SshSessionMode
     tier: AccessTier
     unattended: boolean
+    outside: boolean
     agentName: string
   } {
     const record = this.records.get(sessionId) ?? this.live.get(sessionId)?.record
-    if (!record) return { mode: 'unknown', tier: 'ask', unattended: true, agentName: 'Agent' }
+    if (!record) {
+      return {
+        mode: 'unknown',
+        tier: 'ask',
+        unattended: true,
+        outside: false,
+        agentName: 'Agent',
+      }
+    }
     const agentName = this.deps.agents.name(record.agentId)
     const unattended = record.origin === 'routine'
+    const outside = this.turnOrigin(sessionId) === 'outside'
     const tier = this.accessTier(sessionId)
     const { rank, planning } = this.modeRankOf(sessionId)
-    if (planning) return { mode: 'plan', tier, unattended, agentName }
+    if (planning) return { mode: 'plan', tier, unattended, outside, agentName }
     const mode: SshSessionMode =
       rank === 4
         ? 'full_access'
@@ -48011,7 +48064,7 @@ export class SessionManager {
           : rank === 1
             ? 'ask'
             : 'unknown'
-    return { mode, tier, unattended, agentName }
+    return { mode, tier, unattended, outside, agentName }
   }
 
   /**
@@ -48025,7 +48078,7 @@ export class SessionManager {
     return { fullAccess: rank === FULL_ACCESS_RANK, planning: false }
   }
 
-  /** Whether `sessionId` is currently running in Full access mode (never throws for unknown ids). */
+  /** Whether Full access answers Kettu's gates for the turn (never throws for unknown ids). */
   isSessionFullAccess(sessionId: string): boolean {
     return this.accessTier(sessionId) === 'full'
   }
@@ -49380,7 +49433,8 @@ export class SessionManager {
   }
 
   /** Appends (or prepends) an item to the independent inter-session channel and persists it. */
-  private enqueueInterSession(live: Live, item: QueuedPrompt, front = false): void {
+  private enqueueInterSession(live: Live, queued: QueuedPrompt, front = false): void {
+    const item = queued.from ? { ...queued, from: this.withOrigin(queued.from) } : queued
     live.pendingInterSession = front
       ? [item, ...live.pendingInterSession]
       : [...live.pendingInterSession, item]
@@ -49480,6 +49534,10 @@ export class SessionManager {
     live.used = true
     live.userTurn = false
     live.channelTurn = false
+    this.noteTurnOrigin(
+      live,
+      batch.map((item) => ({ ...item, own: false })),
+    )
     const now = this.now()
     let lastEntryId: string | null = null
     for (const item of batch) {
@@ -49596,6 +49654,11 @@ export class SessionManager {
     live.interruptibleWaits.clear()
     // 人工或排队消息插话进当前轮次时，取消本轮结束保持已读的预约。
     if (live.turn && !live.turn.ended) live.turn.markReadOnEnd = false
+    this.noteTurnOrigin(
+      live,
+      batch.map((item) => ({ ...item, own: false })),
+      { joins: !fromWaiting },
+    )
     if (fromWaiting && live.turn && !live.turn.ended) {
       live.turn.entryId = lastEntryId
       live.turn.content = wireContent
@@ -50097,6 +50160,7 @@ export class SessionManager {
     live.used = true
     live.userTurn = false
     live.channelTurn = false
+    this.noteTurnOrigin(live, [{ ...item, own: false }])
     const now = this.now()
     const entryId = this.addPrompt(
       live,

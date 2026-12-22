@@ -94,6 +94,7 @@ import {
 } from '@shared/routines'
 import type { AgentInit, ForkPoint, RewindPoint } from './connection'
 import type { StorageWriteOutcome } from './disk-full'
+import { isTurnOrigin, type TurnOrigin } from './turn-origin'
 import { isVersion } from './versions'
 import { isPathBases, type PathBase } from './workflow/model'
 
@@ -653,6 +654,8 @@ export interface SessionRecord {
   stepAllowedPaths?: string[]
   /** The files before a paired computer's step began here, which its changes are found against. */
   stepPathBase?: PathBase[]
+  /** Who set off the session's last turn, which the turns that carry it on keep. */
+  turnOrigin?: TurnOrigin
   /** Whether a routine session is allowed to spawn sub-sessions via `start_session`. */
   routineAllowSubsessions?: boolean
   bot?: BotSessionRef // Owning Bot metadata for bot_main and bot_work sessions
@@ -2096,6 +2099,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
         ? { stepAllowedPaths: parseStepAllowedPaths(item.stepAllowedPaths)! }
         : {}),
       ...(isPathBases(item.stepPathBase) ? { stepPathBase: item.stepPathBase } : {}),
+      ...(isTurnOrigin(item.turnOrigin) ? { turnOrigin: item.turnOrigin } : {}),
       ...(typeof item.routineAllowSubsessions === 'boolean'
         ? { routineAllowSubsessions: item.routineAllowSubsessions }
         : {}),

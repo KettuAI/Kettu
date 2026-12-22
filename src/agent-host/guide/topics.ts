@@ -1109,8 +1109,8 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       '## Workflow\n' +
       '1. Call `ssh_list_servers` first to discover server aliases, groups (`group:<name>`), ' +
       'environment tiers (`standard` vs `production`), and whether host fingerprints are verified.\n' +
-      '2. In Full access and Auto, `ssh_request_access` grants at once (production included). ' +
-      'In other modes, ' +
+      '2. In Full access, and in Auto for servers that are not production, `ssh_request_access` ' +
+      'grants at once. Otherwise ' +
       'every new session starts with zero SSH access: call `ssh_request_access` with the exact ' +
       'target aliases or `group:<name>`, level (`read` or `exec`), and a concise reason. If it ' +
       'returns `status: "pending"`, call it again with the exact same arguments to continue ' +

@@ -123,6 +123,8 @@ export function evaluateSshExecPolicy(options: {
 export class SshLeaseManager {
   private readonly leases = new Map<string, SshAccessLease>()
   private readonly timers = new Map<string, NodeJS.Timeout>()
+  /** Leases granted without a card. */
+  private readonly unconfirmed = new Set<string>()
 
   constructor(
     private readonly onRevoked: (
@@ -140,6 +142,7 @@ export class SshLeaseManager {
     level: SshAccessLevel
     durationMinutes: SshLeaseDurationMinutes
     approvedByDevice: string
+    unconfirmed?: boolean
   }): SshAccessLease {
     const now = Date.now()
     const expiresAt = options.durationMinutes > 0 ? now + options.durationMinutes * 60_000 : null
@@ -162,6 +165,7 @@ export class SshLeaseManager {
     }
 
     this.leases.set(lease.id, lease)
+    if (options.unconfirmed) this.unconfirmed.add(lease.id)
     if (expiresAt !== null) {
       const timer = setTimeout(
         () => {
@@ -175,16 +179,21 @@ export class SshLeaseManager {
     return { ...lease, serverIds: [...lease.serverIds], serverAliases: [...lease.serverAliases] }
   }
 
-  /** Finds active leases covering every requested server id at or above `requiredLevel`. */
+  /**
+   * Finds active leases covering every requested server id at or above `requiredLevel`; only those
+   * the user confirmed with `confirmed`.
+   */
   hasAccess(
     sessionId: string,
     serverIds: readonly string[],
     requiredLevel: SshAccessLevel,
+    options?: { confirmed?: boolean },
   ): boolean {
     const now = Date.now()
     const covered = new Set<string>()
     for (const lease of this.leases.values()) {
       if (lease.sessionId !== sessionId) continue
+      if (options?.confirmed && this.unconfirmed.has(lease.id)) continue
       if (lease.expiresAt !== null && lease.expiresAt <= now) continue
       if (requiredLevel === 'exec' && lease.level !== 'exec') continue
       for (const id of lease.serverIds) covered.add(id)
@@ -265,6 +274,7 @@ export class SshLeaseManager {
 
   private remove(leaseId: string): void {
     this.leases.delete(leaseId)
+    this.unconfirmed.delete(leaseId)
     const timer = this.timers.get(leaseId)
     if (timer) {
       clearTimeout(timer)

@@ -702,6 +702,8 @@ export interface FromSession {
    * these fields, never as the text the agent got.
    */
   event?: FromKettuEvent
+  /** The sender's turn was set off by someone else's text, so the receiver's is too. */
+  outside?: true
 }
 
 /** What a Bot's work session waits on when Kettu wakes the Bot's chat to decide it. */
@@ -1068,6 +1070,7 @@ export function parseFromSession(value: unknown): FromSession | undefined {
     ...(bot ? { bot } : {}),
     ...(handoff ? { handoff } : {}),
     ...(event ? { event } : {}),
+    ...(raw.outside === true ? { outside: true as const } : {}),
   }
 }
 
@@ -1077,6 +1080,8 @@ export interface FromChannel {
   channelKey: string
   /** The platform's name as its plugin titles it, such as "Telegram". */
   title: string
+  /** The owner's own private chat, paired with the Bot; never set for a group. */
+  direct?: true
   /** The group's name; absent for a private chat. */
   chatTitle?: string
   /** Who wrote it, as the platform shows them. */
@@ -1121,6 +1126,7 @@ export function parseFromChannel(value: unknown): FromChannel | undefined {
   return {
     channelKey,
     title,
+    ...(raw.direct === true ? { direct: true as const } : {}),
     ...(chatTitle ? { chatTitle } : {}),
     ...(senderLabel ? { senderLabel } : {}),
     ...(messageId ? { messageId } : {}),

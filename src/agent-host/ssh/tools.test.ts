@@ -971,6 +971,130 @@ describe('SshTools exec leases in Auto', () => {
   })
 })
 
+describe('SshTools production servers below Full access (#8807)', () => {
+  const caller = { sessionId: 's-prod' } as never
+  type Info = ReturnType<SshToolsDeps['sessionMode']>
+  const AUTO: Info = { mode: 'auto', tier: 'auto', unattended: false, agentName: 'agy' }
+  const FULL: Info = { mode: 'full_access', tier: 'full', unattended: false, agentName: 'agy' }
+  const READS = [
+    [SSH_READ_FILE, { path: '/var/log/syslog' }],
+    [SSH_LIST_PORTS, {}],
+    [SSH_FORWARD_PORT, { remotePort: 3000 }],
+  ] as const
+
+  function start(info: Info, deps: Partial<SshToolsDeps> = {}) {
+    const state = { info }
+    const h = createHarness({ waitMs: 5_000, deps: { sessionMode: () => state.info, ...deps } })
+    vi.spyOn(h.tools.pool, 'isServerHostTrusted').mockResolvedValue(true)
+    const reached = vi.fn()
+    const reach = () => {
+      reached()
+      return Promise.reject(new Error('reached'))
+    }
+    vi.spyOn(h.tools.pool, 'readFile').mockImplementation(reach)
+    vi.spyOn(h.tools.portForwards, 'start').mockImplementation(reach)
+    h.execSpy.mockImplementation(reach)
+    const ask = (alias: string) =>
+      h.tools.call(
+        SSH_REQUEST_ACCESS,
+        { servers: [alias], level: 'read', reason: 'Look at the logs' },
+        caller,
+      )
+    return { ...h, state, reached, ask }
+  }
+
+  it.each(READS)(
+    'opens no production server with %s before the user confirms',
+    async (tool, args) => {
+      const h = start(AUTO)
+      const result = await h.tools.call(tool, { server: 'prod-web-01', ...args }, caller)
+      expect((result.content[0] as { text: string }).text).toContain('ssh_request_access')
+      expect(h.reached).not.toHaveBeenCalled()
+      expect(h.tools.leases.listActive()).toEqual([])
+
+      await h.tools.call(tool, { server: 'stage-web-01', ...args }, caller)
+      expect(h.reached).toHaveBeenCalledTimes(1)
+      h.tools.disconnectAll()
+    },
+  )
+
+  it('asks for access once and then reads within the lease', async () => {
+    const h = start(AUTO)
+    const asked = h.ask('prod-web-01')
+    await vi.waitFor(() => expect(h.accessAsks).toHaveLength(1))
+    h.answerAccess({ decision: 'allow', durationMinutes: 30 })
+    await asked
+    for (const [tool, args] of READS) {
+      await h.tools.call(tool, { server: 'prod-web-01', ...args }, caller)
+    }
+    expect(h.reached).toHaveBeenCalledTimes(READS.length)
+    expect(h.accessAsks).toHaveLength(1)
+    await h.ask('stage-web-01')
+    expect(h.accessAsks).toHaveLength(1)
+    h.tools.disconnectAll()
+  })
+
+  it('does not take access Full access gave itself for an answer of the user', async () => {
+    const h = start(FULL)
+    const read = () =>
+      h.tools.call(SSH_READ_FILE, { server: 'prod-web-01', path: '/etc/hosts' }, caller)
+    await read()
+    expect(h.reached).toHaveBeenCalledTimes(1)
+    expect(h.accessAsks).toEqual([])
+    h.state.info = { ...FULL, tier: 'auto', outside: true }
+    await read()
+    expect(h.reached).toHaveBeenCalledTimes(1)
+    h.state.info = FULL
+    await read()
+    expect(h.reached).toHaveBeenCalledTimes(2)
+    h.tools.disconnectAll()
+  })
+
+  it('asks for a Bot without a grant, except in Full access or for other servers', async () => {
+    const grantBotAccess = vi.fn(() => Promise.resolve())
+    const askBotAccess = vi.fn(() => ({
+      entryId: 'bot-ask',
+      answer: Promise.resolve({ decision: 'deny' } as const),
+    }))
+    const h = start(AUTO, {
+      botGrants: () => ({ botName: 'Ops', canExec: true, servers: [] }),
+      grantBotAccess,
+      askBotAccess: askBotAccess as never,
+    })
+    await h.ask('prod-web-01')
+    expect(askBotAccess).toHaveBeenCalledTimes(1)
+    expect(grantBotAccess).not.toHaveBeenCalled()
+    await h.ask('stage-web-01')
+    h.state.info = FULL
+    await h.ask('prod-web-01')
+    expect(askBotAccess).toHaveBeenCalledTimes(1)
+    expect(grantBotAccess).toHaveBeenCalledTimes(2)
+    h.tools.disconnectAll()
+  })
+
+  it("shows a card for a Bot's risky commands only when someone else set off the turn", async () => {
+    const h = start(FULL, {
+      botGrants: () => ({
+        botName: 'Ops',
+        canExec: true,
+        servers: [{ serverId: PROD_SERVER.id, level: 'exec' }],
+      }),
+    })
+    const run = () =>
+      h.tools.call(SSH_EXEC, { servers: ['prod-web-01'], command: 'uptime' }, caller)
+    await run()
+    expect(h.execAsks).toEqual([])
+    expect(h.reached).toHaveBeenCalledTimes(1)
+    h.state.info = { ...FULL, tier: 'auto', outside: true }
+    const waiting = run()
+    await vi.waitFor(() => expect(h.execAsks).toHaveLength(1))
+    h.answerExec({ decision: 'deny' })
+    await waiting
+    expect(h.reached).toHaveBeenCalledTimes(1)
+    h.tools.disconnectAll()
+  })
+})
+
 describe('SshTools content text output for content-only MCP clients (#6543)', () => {
   afterEach(() => {
     vi.useRealTimers()
