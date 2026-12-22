@@ -21,6 +21,7 @@ import {
   inspectClaudeNativeEndpoint,
   mergeOpenCodeConfigContent,
   PI_PROVIDERS_ENV,
+  readPiUserCompat,
   scanDiscoveredProvidersWithSecrets,
   terminalConfigPath,
   writeTerminalProviderConfig,
@@ -2272,5 +2273,174 @@ describe('buildSessionProviderLaunch on Antigravity (#8546)', () => {
     )
     expect(spec.env.AGY_LLM_GATEWAY_TIER_PRO).toBe('gemini-4-neon-medium')
     expect(spec.acpModel).toBe('gemini-4-neon')
+  })
+})
+
+describe('Claude models on the Anthropic protocol of Pi', () => {
+  const claudeProvider = (ids: readonly string[]) =>
+    makeProvider({
+      id: 'relay',
+      name: 'Relay',
+      endpoints: { anthropic: 'https://relay.example.com' },
+      models: ids.map((id) => ({
+        id,
+        contextWindow: 200_000,
+        price: null,
+        enabled: true,
+        source: 'custom' as const,
+      })),
+    })
+  const launch = (
+    harnessId: HarnessId,
+    ids: readonly string[],
+    protocol: 'anthropic' | 'chat' = 'anthropic',
+    extra: Partial<Parameters<typeof buildSessionProviderLaunch>[0]> = {},
+  ) =>
+    buildSessionProviderLaunch({
+      harnessId,
+      provider: claudeProvider(ids),
+      binding: { providerId: 'relay' },
+      protocol,
+      model: ids[0]!,
+      baseUrl: 'https://relay.example.com',
+      apiKey: 'sk-relay',
+      ...extra,
+    })
+  const fieldsOf = (id: string) => {
+    const entry = launch('pi', [id]).piProvider!.models[0]!
+    return { compat: entry.compat, map: entry.thinkingLevelMap }
+  }
+
+  const adaptive = { forceAdaptiveThinking: true }
+  const noTemperature = { ...adaptive, supportsTemperature: false }
+
+  it.each([
+    ['claude-opus-4-6', adaptive, { max: 'max' }],
+    ['anthropic/claude-sonnet-4.6', adaptive, { max: 'max' }],
+    ['us.anthropic.claude-opus-4-6-v1', adaptive, { max: 'max' }],
+    ['claude-4.6-opus', adaptive, { max: 'max' }],
+    ['claude-opus-4-7', noTemperature, { xhigh: 'xhigh', max: 'max' }],
+    ['claude-opus-4-8-20260401', noTemperature, { xhigh: 'xhigh', max: 'max' }],
+    ['claude-opus-5', noTemperature, { xhigh: 'xhigh', max: 'max' }],
+    ['claude-sonnet-5-20260601', noTemperature, { xhigh: 'xhigh', max: 'max' }],
+    ['claude-haiku-5-5', noTemperature, { xhigh: 'xhigh', max: 'max' }],
+    ['claude-opus-5-6', noTemperature, { off: null, xhigh: 'xhigh', max: 'max' }],
+    ['aws-claude-sonnet-5-5[1m]', noTemperature, { off: null, xhigh: 'xhigh', max: 'max' }],
+    ['Anthropic/Claude-Fable-5.2-fast', noTemperature, { off: null, xhigh: 'xhigh', max: 'max' }],
+    ['~anthropic/claude-opus-latest', noTemperature, { off: null, xhigh: 'xhigh', max: 'max' }],
+    ['claude-sonnet-6', noTemperature, { off: null, xhigh: 'xhigh', max: 'max' }],
+    ['claude-newfamily-7-1', noTemperature, { off: null, xhigh: 'xhigh', max: 'max' }],
+  ])('marks %s as an adaptive thinking model', (id, compat, map) => {
+    expect(fieldsOf(id)).toEqual({ compat, map })
+  })
+
+  it.each([
+    'claude-haiku-4-5-20251001',
+    'claude-opus-4-5',
+    'claude-opus-4-1-20250805',
+    'claude-sonnet-4-20250514',
+    'anthropic.claude-opus-4-20250514-v1:0',
+    'claude-3-7-sonnet-20250219',
+    'anthropic/claude-3.5-sonnet',
+    'claude-3-opus-latest',
+    'claude-2.1',
+    'claude-instant-1.2',
+    'deepseek-v4.1',
+    'gpt-6',
+    'qwen3.5-27b-claude-4.6-opus',
+    'gemma-claude-opus-4.6-distilled',
+    'notclaude-opus-5',
+  ])('adds nothing to %s', (id) => {
+    expect(fieldsOf(id)).toEqual({ compat: undefined, map: undefined })
+  })
+
+  it('offers the levels of the entry, and keeps those the user listed', () => {
+    expect(launch('pi', ['claude-opus-5-6']).effortLevels).toEqual([
+      'minimal',
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ])
+    const provider = claudeProvider(['claude-opus-5-6'])
+    provider.models[0]!.reasoningLevels = ['low', 'high']
+    const listed = launch('pi', ['claude-opus-5-6'], 'anthropic', { provider })
+    expect(listed.effortLevels).toEqual(['low', 'high'])
+    expect(listed.piProvider?.models[0]).toMatchObject({
+      compat: noTemperature,
+      thinkingLevelMap: { off: null, minimal: null, medium: null },
+    })
+  })
+
+  it('adds nothing on another protocol, and the same fields to the provider extension', () => {
+    expect(launch('pi', ['claude-opus-5-6'], 'chat').piProvider?.models[0]).not.toHaveProperty(
+      'compat',
+    )
+    const [extension] = JSON.parse(
+      launch('omp', ['claude-opus-5-6']).env.KETTU_MODEL_PROVIDERS!,
+    ) as { models: unknown[] }[]
+    expect(extension!.models).toEqual(launch('pi', ['claude-opus-5-6']).piProvider!.models)
+  })
+
+  it("keeps the user's own compat field by field in models.json and in sessions", async () => {
+    const root = await makeTempDir()
+    const ids = ['claude-opus-5-6', 'claude-sonnet-5-6', 'house-model']
+    const ctx = { agentId: 'pi', harnessId: 'pi', env: {}, platform: 'linux', home: root } as const
+    const file = terminalConfigPath(ctx)!
+    const write = (protocol: 'anthropic' | 'chat' = 'anthropic') =>
+      writeTerminalProviderConfig({
+        ...ctx,
+        provider: claudeProvider(ids),
+        binding: { providerId: 'relay', mainModel: ids[0]! },
+        protocol,
+        baseUrl: 'https://relay.example.com',
+        token: 'sk-relay',
+        backups: makeBackups(root),
+      })
+    const read = async () =>
+      JSON.parse(await readFile(file, 'utf8')).providers.kettu_relay as {
+        compat?: unknown
+        modelOverrides?: unknown
+        models: { id: string; compat?: Record<string, unknown> }[]
+      }
+
+    await write()
+    const first = await read()
+    expect(first.models.map((m) => m.compat)).toEqual([noTemperature, noTemperature, undefined])
+
+    first.compat = { supportsTemperature: true }
+    first.modelOverrides = { 'house-model': { compat: { allowEmptySignature: true } } }
+    first.models[0]!.compat = { ...noTemperature, forceAdaptiveThinking: false }
+    first.models[2]!.compat = { forceAdaptiveThinking: true }
+    await writeFile(file, JSON.stringify({ providers: { kettu_relay: first } }))
+
+    await write()
+    const second = await read()
+    expect(second.compat).toEqual({ supportsTemperature: true })
+    expect(second.modelOverrides).toEqual(first.modelOverrides)
+    expect(second.models.map((m) => m.compat)).toEqual([
+      { forceAdaptiveThinking: false },
+      { forceAdaptiveThinking: true },
+      { forceAdaptiveThinking: true },
+    ])
+
+    const piUserCompat = await readPiUserCompat(ctx, 'relay')
+    const session = launch('pi', ids, 'anthropic', { piUserCompat })
+    expect(session.piProvider?.models.map((m) => m.compat)).toEqual([
+      { forceAdaptiveThinking: false, supportsTemperature: true },
+      { forceAdaptiveThinking: true, supportsTemperature: true },
+      { forceAdaptiveThinking: true, supportsTemperature: true },
+    ])
+
+    // Kettu's own fields leave with the protocol that needed them; the user's stay.
+    await write('chat')
+    expect((await read()).models.map((m) => m.compat)).toEqual([
+      { forceAdaptiveThinking: false },
+      undefined,
+      { forceAdaptiveThinking: true },
+    ])
+    await writeFile(file, '{ broken')
+    expect(await readPiUserCompat(ctx, 'relay')).toBeUndefined()
   })
 })

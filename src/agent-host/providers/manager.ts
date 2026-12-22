@@ -42,6 +42,7 @@ import {
   inspectClaudeNativeEndpoint,
   inspectCodexManagedProvider,
   mergeOpenCodeConfigContent,
+  readPiUserCompat,
   resolveBindingContextWindow,
   resolveRequiredProviderRoute,
   scanDiscoveredProvidersWithSecrets,
@@ -1617,6 +1618,14 @@ export class AgentProviderManager {
     const modelMeta = routeModelOf(provider, resolvedModel)
     const route = resolveRequiredProviderRoute(harnessId, provider, binding, modelMeta)
 
+    const piUserCompat =
+      harnessId === 'pi'
+        ? await readPiUserCompat(
+            { agentId: params.agentId, harnessId, ...this.userContext(params.agentId) },
+            provider.id,
+          )
+        : undefined
+
     if (route.kind === 'direct') {
       const protocol = route.protocol
       const endpoint = provider.endpoints[protocol]
@@ -1640,6 +1649,7 @@ export class AgentProviderManager {
           baseUrl: endpoint,
           apiKey,
           user: this.userContext(params.agentId),
+          piUserCompat,
         }),
         params.projectTrusted,
       )
@@ -1712,6 +1722,7 @@ export class AgentProviderManager {
           baseUrl: bridgeBaseUrl,
           apiKey: lease.token,
           user: this.userContext(params.agentId),
+          piUserCompat,
         }),
         params.projectTrusted,
       )
