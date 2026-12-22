@@ -10,7 +10,7 @@ import {
   type BotRemoteCall,
 } from '@shared/bots'
 import { PortRequestError } from '@shared/port-rpc'
-import type { HostStatus } from '@shared/remote/hosts'
+import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import {
   ARCHIVED_SESSIONS_LAZY_FEATURE,
   LOAD_FEATURE,
@@ -1418,17 +1418,13 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     expect(rpcCalls.find((c) => c.method === 'bots.moveIn')?.payload).toEqual(sampleMoveBundle)
   })
 
-  it('在旧版远端主机缺失新 RPC 时，send_session / archive_session / respond_permission 自动回退兼容方法', async () => {
+  it('在旧版远端主机缺失新 RPC 时，archive_session / respond_permission 自动回退兼容方法', async () => {
     const unknown = (method: string) =>
       new PortRequestError({ code: 'unknown_method', message: `Unknown method ${method}` })
     const methods: string[] = []
     const callHost = vi.fn(async (_hostId: string, method: string) => {
       methods.push(method)
-      if (
-        method === 'sessions.toolSend' ||
-        method === 'sessions.toolArchive' ||
-        method === 'sessions.toolRespondPermission'
-      ) {
+      if (method === 'sessions.toolArchive' || method === 'sessions.toolRespondPermission') {
         throw unknown(method)
       }
       return null
@@ -1440,19 +1436,6 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
       callHost,
     }
-
-    expect(
-      await handleBotRemoteCall({
-        ...base,
-        call: {
-          kind: 'send_session',
-          hostId: HOST_ID,
-          sessionId: 's1',
-          text: 'hi',
-          from: { sessionId: 'main-1', title: 'Bot' },
-        },
-      }),
-    ).toEqual({ ok: true, data: null })
 
     expect(
       await handleBotRemoteCall({
@@ -1475,13 +1458,35 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     ).toEqual({ ok: true, data: null })
 
     expect(methods).toEqual([
-      'sessions.toolSend',
-      'sessions.queue',
       'sessions.toolArchive',
       'sessions.archive',
       'sessions.toolRespondPermission',
       'permissions.respond',
     ])
+  })
+
+  it.each([
+    ['from a Bot', { from: { sessionId: 'main-1', title: 'Bot' } }],
+    ['from the owner', {}],
+  ])('sends nothing %s to a computer without the method, and names it', async (_who, from) => {
+    const host = makeHost([SESSION_SCOPE_FEATURE])
+    const callHost = vi.fn(async (_hostId: string, method: string) => {
+      if (method !== 'sessions.toolSend') return null
+      throw new PortRequestError({ code: 'unknown_method', message: `Unknown method ${method}` })
+    })
+    const answer = await handleBotRemoteCall({
+      hosts: [host],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+      callHost,
+      call: { kind: 'send_session', hostId: HOST_ID, sessionId: 's1', text: 'hi', ...from },
+    })
+    expect(answer).toEqual({
+      ok: false,
+      code: 'outdated',
+      message: expect.stringContaining(`Update Kettu on ${hostDisplayName(host)} to 0.1.43`),
+    })
+    expect(callHost.mock.calls.map(([, method]) => method)).toEqual(['sessions.toolSend'])
   })
 
   it('目标主机离线时返回 offline，并准确映射纯对象 PortError 避免出现 [object Object] 或误报离线', async () => {
@@ -1625,6 +1630,18 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     expect(legacyPayloads).toHaveLength(2)
     expect(legacyPayloads[0]?.from).toEqual(from)
     expect(legacyPayloads[1]?.from).toBeUndefined()
+
+    // What someone else's text opened is never started as if it were the owner's.
+    const outside = await dispatchRemoteBotSession({
+      call: makeCall({ from: { ...from, outside: true } }),
+      host: makeHost([SESSION_SCOPE_FEATURE]),
+      callHost: legacyCallHost,
+    })
+    expect(outside).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('from must be a valid session origin'),
+    })
+    expect(legacyPayloads).toHaveLength(3)
   })
 
   it('reports real worktree status from remote SessionSummary for non-Git and Git projects (#6622)', async () => {
