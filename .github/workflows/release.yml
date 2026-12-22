@@ -156,6 +156,9 @@ jobs:
       # A release prices with its day's list; a failed fetch keeps the committed snapshot and warns.
       - name: Update the price snapshot
         run: node tools/usage/update-prices.mjs --if-changed
+      # The context length of models whose provider does not say it; same rule on a failed fetch.
+      - name: Update the model data
+        run: node tools/usage/update-model-facts.mjs --if-changed
       # New installs start on the versions the ACP Registry lists that day; a failed read keeps
       # the committed ones and warns.
       - name: Update the harness versions

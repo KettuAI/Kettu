@@ -7,11 +7,12 @@ import path from 'node:path'
 import { addLogSecret, removeLogSecret } from '@shared/log/process-log'
 import { uniqueAtomicTempPath } from '../settings-file'
 import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
+import { providerNewModels } from '@shared/provider-new-models'
 import {
   PROVIDER_ID_RE,
   PROVIDER_MAX_BALANCE_SCALE,
   PROVIDER_MAX_COUNT,
-  PROVIDER_MAX_MODELS,
+  PROVIDER_NEW_MODELS,
   PROVIDER_PROTOCOLS,
   isLocalEndpoints,
   isLoopbackUrl,
@@ -31,11 +32,11 @@ import {
   type ProviderBalanceSpec,
   type ProviderBudget,
   type ProviderCreateInput,
-  type ProviderDiscoveredModel,
   type ProviderEndpoints,
   type ProviderErrorKind,
   type ProviderKind,
   type ProviderModel,
+  type ProviderNewModels,
   type ProviderPreset,
   type ProviderPresetManifest,
   type ProviderPresetsState,
@@ -72,7 +73,9 @@ import {
   verifyProviderManifest,
   type SignedProviderManifest,
 } from './manifest'
+import { agentModelsOf, knownModels, withPublicContext } from './model-facts'
 import { fetchProviderModels, testProviderConnection } from './probe'
+import { mergeUpstreamModels, type MergeUpstreamOptions } from './upstream-models'
 
 const STORE_VERSION = 1
 /** How long a balance is not asked for again unless the user asks. */
@@ -82,10 +85,10 @@ const MANIFEST_INITIAL_DELAY_MS = 60_000
 const MANIFEST_REFRESH_INTERVAL_MS = 60 * 60_000
 /** Minimum interval between automatic `/v1/models` checks for loopback local proxies. */
 export const LOCAL_MODELS_FRESH_MS = 5_000
+/** How often clients hear that a provider's models were checked and are the same. */
+const CHECK_TOLD_EVERY_MS = 60_000
 /** Minimum interval between automatic `/v1/models` checks for remote providers. */
 export const REMOTE_MODELS_FRESH_MS = 60_000
-const AUTO_ENABLE_MAX_ADDED = 20
-const AUTO_ENABLE_CURATED_MAX_UPSTREAM = 30
 /** 敏感请求头名识别正则（与主进程 provider.ts 保持一致，避免同步覆盖本机敏感头或写入远端凭据）。 */
 const SENSITIVE_HEADER_NAME_RE =
   /(?:^|[_-])(?:api[_-]?key|apikey|token|secret|password|passwd|passphrase|credential|private[_-]?key|auth|authorization|bearer|cookie|session[_-]?key|gateway[_-]?key|access[_-]?key|client[_-]?secret|pat|jwt)(?:$|[_-])/i
@@ -148,9 +151,20 @@ interface StoredProvider {
   status: ProviderStatus
   models: ProviderModel[]
   modelsPicked?: boolean
+  disabled?: boolean
+  newModels?: ProviderNewModels
+  turnedOn?: boolean
   createdAt: number
   updatedAt: number
 }
+
+/** How asking a provider for its models went. */
+interface ModelsRefreshOutcome {
+  changed: boolean
+  failed?: boolean
+}
+
+const UNCHANGED: ModelsRefreshOutcome = { changed: false }
 
 interface StoredProvidersFile {
   version: typeof STORE_VERSION
@@ -377,121 +391,6 @@ function cloneProvider(provider: StoredProvider): StoredProvider {
   return structuredClone(provider)
 }
 
-/**
- * Reconciles a provider's cached models against a fresh upstream `/v1/models` listing:
- * - When `complete` is true (default), removes `synced` models that disappeared upstream and flags
- *   `preset`/`custom` models as `missingUpstream` (clearing the flag if they reappear).
- * - When `complete` is false (partial discovery across multi-endpoint providers), preserves absent
- *   models and their flags/enabled state while still refreshing matched models and adding new ones.
- * - Refreshes metadata on unchanged models unless the user edited them (`userModified`).
- * - Appends newly discovered models, auto-enabling them for local/curated catalogs while
- *   keeping explicit user toggles untouched.
- */
-export function mergeUpstreamModels(
-  currentModels: readonly ProviderModel[],
-  upstream: readonly ProviderDiscoveredModel[],
-  options: {
-    isLocal: boolean
-    isLocalPreset?: boolean
-    presetId: string | null
-    complete?: boolean
-    /** The user unticked every model, so new ones arrive unticked too. */
-    cleared?: boolean
-  },
-): { changed: boolean; models: ProviderModel[] } {
-  const complete = options.complete !== false
-  if (upstream.length === 0) {
-    if (!complete || !options.isLocal || currentModels.length === 0) {
-      return { changed: false, models: [...currentModels] }
-    }
-    let changed = false
-    const nextModels = currentModels.map((model) => {
-      if (model.missingUpstream) return model
-      changed = true
-      return { ...model, missingUpstream: true }
-    })
-    return { changed, models: nextModels }
-  }
-
-  const upstreamById = new Map<string, ProviderDiscoveredModel>()
-  for (const item of upstream) {
-    if (!upstreamById.has(item.id)) upstreamById.set(item.id, item)
-  }
-
-  const existingIds = new Set(currentModels.map((m) => m.id))
-  let addedCount = 0
-  for (const id of upstreamById.keys()) {
-    if (!existingIds.has(id)) addedCount++
-  }
-
-  const existingEnabled = currentModels.filter((m) => m.enabled).length
-  const allExistingEnabled = currentModels.length === 0 || existingEnabled === currentModels.length
-  const isLocalLike = options.isLocal || options.isLocalPreset === true
-  const catalogSize = complete
-    ? upstreamById.size
-    : Math.max(upstreamById.size, currentModels.length)
-  const isSmallCuratedCatalog =
-    addedCount <= AUTO_ENABLE_MAX_ADDED &&
-    (allExistingEnabled || catalogSize <= AUTO_ENABLE_CURATED_MAX_UPSTREAM)
-  const shouldAutoEnableNew =
-    options.cleared !== true &&
-    (isLocalLike ||
-      (options.presetId === null && isSmallCuratedCatalog) ||
-      (allExistingEnabled && addedCount <= AUTO_ENABLE_MAX_ADDED))
-
-  const nextModels: ProviderModel[] = []
-  for (const model of currentModels) {
-    const match = upstreamById.get(model.id)
-    if (!match) {
-      if (!complete) {
-        nextModels.push(model)
-        continue
-      }
-      if (model.source === 'synced') {
-        continue
-      }
-      nextModels.push(model.missingUpstream ? model : { ...model, missingUpstream: true })
-      continue
-    }
-    const base: ProviderModel = { ...model }
-    if (base.missingUpstream !== undefined) delete base.missingUpstream
-    if (!model.userModified) {
-      if (match.name !== undefined) base.name = match.name
-      if (match.contextWindow !== null) base.contextWindow = match.contextWindow
-      if (match.maxOutputTokens !== undefined) base.maxOutputTokens = match.maxOutputTokens
-      if (match.reasoning !== undefined) base.reasoning = match.reasoning
-      if (match.reasoningLevels !== undefined) base.reasoningLevels = [...match.reasoningLevels]
-      if (match.protocols !== undefined) base.protocols = [...match.protocols]
-    }
-    nextModels.push(base)
-  }
-
-  for (const discovered of upstreamById.values()) {
-    if (existingIds.has(discovered.id)) continue
-    if (nextModels.length >= PROVIDER_MAX_MODELS) break
-    nextModels.push({
-      id: discovered.id,
-      ...(discovered.name !== undefined ? { name: discovered.name } : {}),
-      contextWindow: discovered.contextWindow,
-      ...(discovered.maxOutputTokens !== undefined
-        ? { maxOutputTokens: discovered.maxOutputTokens }
-        : {}),
-      ...(discovered.reasoning !== undefined ? { reasoning: discovered.reasoning } : {}),
-      ...(discovered.reasoningLevels !== undefined
-        ? { reasoningLevels: [...discovered.reasoningLevels] }
-        : {}),
-      ...(discovered.protocols !== undefined ? { protocols: [...discovered.protocols] } : {}),
-      price: null,
-      enabled: shouldAutoEnableNew,
-      isNew: true,
-      source: 'synced',
-    })
-  }
-
-  const changed = JSON.stringify(nextModels) !== JSON.stringify(currentModels)
-  return { changed, models: changed ? nextModels : [...currentModels] }
-}
-
 export class ProviderLibrary implements ProviderLibraryService {
   private readonly providersFile: string
   private readonly manifestCacheFile: string
@@ -515,10 +414,17 @@ export class ProviderLibrary implements ProviderLibraryService {
   private readonly loadedAddresses = new Map<string, readonly string[]>()
   private nextConfigGeneration = 0
   private readonly configGeneration = new Map<string, number>()
+  /** When each provider last answered with its models. */
   private readonly modelsCheckedAt = new Map<string, number>()
+  /** Providers whose key or address changed since they last answered. */
+  private readonly reconnected = new Set<string>()
+  /** When each was last asked for them, whether or not that worked. */
+  private readonly modelsAskedAt = new Map<string, number>()
+  /** The last of those times the clients were told, so that asking often does not tell often. */
+  private readonly modelsCheckTold = new Map<string, number>()
   private readonly inFlightModelRefresh = new Map<
     string,
-    { generation: number; promise: Promise<boolean> }
+    { generation: number; promise: Promise<ModelsRefreshOutcome> }
   >()
   /** When each balance was last asked for, whether or not that worked. */
   private readonly balanceAskedAt = new Map<string, number>()
@@ -530,6 +436,7 @@ export class ProviderLibrary implements ProviderLibraryService {
   private secretKeysHydrated = false
   private keysPlainText = false
   private readonly listeners = new Set<() => void>()
+  private readonly checkedListeners = new Set<() => void>()
   private writeQueue: Promise<void> = Promise.resolve()
 
   private getConfigGeneration(providerId: string): number {
@@ -544,9 +451,20 @@ export class ProviderLibrary implements ProviderLibraryService {
 
   private invalidateConnectionCache(providerId: string): void {
     this.bumpConfigGeneration(providerId)
-    this.modelsCheckedAt.delete(providerId)
-    this.inFlightModelRefresh.delete(providerId)
+    this.forgetModelChecks(providerId)
     this.forgetBalanceReads(providerId)
+  }
+
+  private forgetModelChecks(providerId: string): void {
+    this.modelsCheckedAt.delete(providerId)
+    this.modelsAskedAt.delete(providerId)
+    this.modelsCheckTold.delete(providerId)
+    this.inFlightModelRefresh.delete(providerId)
+  }
+
+  private noteModelsAnswer(providerId: string, at: number): void {
+    this.modelsCheckedAt.set(providerId, at)
+    this.modelsAskedAt.set(providerId, at)
   }
 
   constructor(private readonly deps: ProviderLibraryDeps) {
@@ -637,6 +555,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       this.entries.clear()
       this.configGeneration.clear()
       this.modelsCheckedAt.clear()
+      this.modelsAskedAt.clear()
       this.inFlightModelRefresh.clear()
       this.balanceAskedAt.clear()
       this.inFlightBalances.clear()
@@ -743,6 +662,11 @@ export class ProviderLibrary implements ProviderLibraryService {
       status,
       models: Array.isArray(raw.models) ? (raw.models as ProviderModel[]) : [],
       ...(raw.modelsPicked === true ? { modelsPicked: true } : {}),
+      ...(raw.disabled === true ? { disabled: true } : {}),
+      ...(PROVIDER_NEW_MODELS.includes(raw.newModels as ProviderNewModels)
+        ? { newModels: raw.newModels as ProviderNewModels }
+        : {}),
+      ...(raw.turnedOn === true ? { turnedOn: true } : {}),
       createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : this.now(),
       updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : this.now(),
     }
@@ -919,9 +843,28 @@ export class ProviderLibrary implements ProviderLibraryService {
       status: structuredClone(stored.status),
       models: structuredClone(stored.models),
       ...(stored.modelsPicked ? { modelsPicked: true } : {}),
+      ...(stored.disabled ? { disabled: true } : {}),
+      ...(stored.newModels ? { newModels: stored.newModels } : {}),
+      modelsCheckedAt: this.modelsCheckedAt.get(stored.id) ?? null,
+      ...(stored.turnedOn ? { turnedOn: true } : {}),
       createdAt: stored.createdAt,
       updatedAt: stored.updatedAt,
     }
+  }
+
+  /** Whether the saved keys have arrived, so that a provider without one really has none. */
+  get keysLoaded(): boolean {
+    return this.secretKeysHydrated
+  }
+
+  /** Notes that an update turned the providers on for the agents, until the user has read so. */
+  async markTurnedOn(providerIds: readonly string[]): Promise<void> {
+    for (const id of providerIds) {
+      const entry = this.entries.get(id)
+      if (entry) entry.turnedOn = true
+    }
+    await this.persist()
+    this.notify()
   }
 
   list(): ModelProvider[] {
@@ -1050,9 +993,40 @@ export class ProviderLibrary implements ProviderLibraryService {
         healed = true
       }
     }
+    for (const stored of this.entries.values()) {
+      const models = this.catchUpModels(stored)
+      if (JSON.stringify(models) === JSON.stringify(stored.models)) continue
+      stored.models = models
+      healed = true
+    }
     const updatedFromManifest = await this.applyPresetUpdates(manifest, { notify: false })
     if (healed && !updatedFromManifest) {
       await this.persist()
+    }
+  }
+
+  /** The models an earlier version saved, as this one would have saved them. */
+  private catchUpModels(stored: StoredProvider): ProviderModel[] {
+    const models = knownModels(stored.models)
+    // Models that came later were left out of the menu, which only the user's own ticks explain.
+    if (stored.modelsPicked || providerNewModels({ ...stored, models }) !== 'all') return models
+    if (!models.some((model) => model.enabled)) return models
+    return models.map((model) =>
+      model.isNew && model.newSince === undefined && !model.enabled
+        ? { ...model, enabled: true, newSince: this.now() }
+        : model,
+    )
+  }
+
+  private mergeOptions(entry: StoredProvider, now: number): MergeUpstreamOptions {
+    return {
+      isLocal: isLocalEndpoints(entry.endpoints),
+      // Being switched off says nothing about the models wanted once it is on again.
+      cleared: providerModelsCleared({ models: entry.models, modelsPicked: entry.modelsPicked }),
+      picked: entry.modelsPicked === true,
+      newModels: entry.newModels,
+      reconnected: this.reconnected.has(entry.id),
+      now,
     }
   }
 
@@ -1069,6 +1043,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       const view = this.toPublicView(stored)
       const merged = mergePresetIntoProvider(view, preset, {
         endpointsModified: stored.endpointsModified === true,
+        now: this.now(),
       })
       const adoptBalance =
         stored.balanceSpec === null &&
@@ -1189,8 +1164,9 @@ export class ProviderLibrary implements ProviderLibraryService {
       quotaSpec: input.quotaSpec !== undefined ? cloneQuotaSpec(input.quotaSpec) : null,
       budget: input.budget ?? null,
       status: defaultStatus(),
-      models,
+      models: models.map((model) => withPublicContext(model)),
       ...(input.modelsPicked === true ? { modelsPicked: true } : {}),
+      ...(input.newModels ? { newModels: input.newModels } : {}),
       createdAt: now,
       updatedAt: now,
     }
@@ -1307,11 +1283,18 @@ export class ProviderLibrary implements ProviderLibraryService {
             : cloneQuotaSpec(current.quotaSpec),
         updatedAt: this.now(),
       }
+      if (patch.models !== undefined) {
+        nextEntry.models = nextEntry.models.map((model) => withPublicContext(model))
+      }
+      if (patch.disabled !== undefined) nextEntry.disabled = patch.disabled
+      if (patch.newModels !== undefined) nextEntry.newModels = patch.newModels ?? undefined
+      if (patch.turnedOn === false) delete nextEntry.turnedOn
 
       await this.writeEntriesSnapshot(this.withEntry(providerId, nextEntry))
       this.entries.set(providerId, nextEntry)
       if (connectionConfigChanged) {
         this.invalidateConnectionCache(providerId)
+        this.reconnected.add(providerId)
       } else if (balanceSpecChanged) {
         this.forgetBalanceReads(providerId)
       }
@@ -1359,6 +1342,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         }
         this.entries.set(providerId, nextEntry)
         this.invalidateConnectionCache(providerId)
+        this.reconnected.add(providerId)
         return nextEntry
       })
     } catch (error) {
@@ -1509,8 +1493,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         }
         throw error
       }
-      this.modelsCheckedAt.delete(providerId)
-      this.inFlightModelRefresh.delete(providerId)
+      this.forgetModelChecks(providerId)
       this.forgetBalanceReads(providerId)
       this.configGeneration.delete(providerId)
       this.pendingRemovalNotify.add(providerId)
@@ -1774,8 +1757,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         this.secretKeys.set(toId, secret)
         this.keyAddresses.set(toId, addresses)
       }
-      this.modelsCheckedAt.delete(fromId)
-      this.inFlightModelRefresh.delete(fromId)
+      this.forgetModelChecks(fromId)
       this.configGeneration.delete(fromId)
       this.bumpConfigGeneration(toId)
     })
@@ -1856,6 +1838,8 @@ export class ProviderLibrary implements ProviderLibraryService {
       probeMode: input.probeMode,
       fetch: this.fetchFn,
     })
+    const listed = result.models
+    result.models = agentModelsOf(listed).map((model) => withPublicContext(model))
 
     // Optionally read balance on a passing non-local connection test so Add dialog / Detail view show it immediately.
     const preset = input.presetId
@@ -2023,14 +2007,12 @@ export class ProviderLibrary implements ProviderLibraryService {
           input.endpoints === undefined &&
           input.baseUrl === undefined
         ) {
-          this.modelsCheckedAt.set(current.id, checkedAt)
-          const merged = mergeUpstreamModels(current.models, result.models, {
-            isLocal: isLocalEndpoints(current.endpoints),
-            isLocalPreset: preset?.category === 'local',
-            presetId: current.presetId,
+          this.noteModelsAnswer(current.id, checkedAt)
+          const merged = mergeUpstreamModels(current.models, listed, {
+            ...this.mergeOptions(current, checkedAt),
             complete: result.modelsComplete !== false,
-            cleared: providerModelsCleared(current),
           })
+          if (result.modelsComplete !== false) this.reconnected.delete(current.id)
           if (merged.changed) {
             current.models = merged.models
             current.updatedAt = checkedAt
@@ -2073,6 +2055,7 @@ export class ProviderLibrary implements ProviderLibraryService {
   }
 
   private balanceDue(entry: StoredProvider): boolean {
+    if (entry.disabled) return false
     if (isLocalEndpoints(entry.endpoints) || !hasBalanceReader(entry.balanceSpec)) return false
     if (entry.authKind !== 'none' && !this.secretKeys.has(entry.id)) return false
     if (this.isHeld(entry)) return false
@@ -2179,13 +2162,14 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
 
     const checkedAt = this.now()
-    this.modelsCheckedAt.set(providerId, checkedAt)
+    this.noteModelsAnswer(providerId, checkedAt)
 
     const catalogComplete = probe.modelsComplete !== false
-    const upstreamIds = new Set(probe.models.map((model) => model.id))
+    const listed = agentModelsOf(probe.models).map((model) => withPublicContext(model))
+    const upstreamIds = new Set(listed.map((model) => model.id))
     const currentIds = new Set(latest.models.map((model) => model.id))
 
-    const added = probe.models.filter((model) => !currentIds.has(model.id))
+    const added = listed.filter((model) => !currentIds.has(model.id))
     const missing: string[] = []
     const unchanged: string[] = []
     for (const model of latest.models) {
@@ -2202,10 +2186,12 @@ export class ProviderLibrary implements ProviderLibraryService {
       if (upstreamIds.has(model.id)) {
         if (model.missingUpstream) {
           delete model.missingUpstream
+          delete model.missingSince
           flaggedChanged = true
         }
       } else if (catalogComplete && !model.missingUpstream) {
         model.missingUpstream = true
+        model.missingSince = checkedAt
         flaggedChanged = true
       }
     }
@@ -2228,7 +2214,7 @@ export class ProviderLibrary implements ProviderLibraryService {
 
     return {
       providerId,
-      upstreamCount: probe.models.length,
+      upstreamCount: listed.length,
       added,
       missing,
       unchanged,
@@ -2280,28 +2266,29 @@ export class ProviderLibrary implements ProviderLibraryService {
     const force = input?.force === true
     const targetIds = input?.providerIds
       ? [...new Set(input.providerIds)].filter((id) => this.entries.has(id))
-      : [...this.entries.keys()]
+      : [...this.entries.values()].filter((entry) => !entry.disabled).map((entry) => entry.id)
     if (targetIds.length === 0) return { updatedIds: [] }
 
     const results = await Promise.allSettled(
-      targetIds.map(async (providerId) => {
-        const updated = await this.refreshSingleProviderModels(providerId, force)
-        return updated ? providerId : null
-      }),
+      targetIds.map((providerId) => this.refreshSingleProviderModels(providerId, force)),
     )
 
     const updatedIds: string[] = []
-    for (const res of results) {
-      if (res.status === 'fulfilled' && res.value !== null) {
-        updatedIds.push(res.value)
-      }
-    }
-    return { updatedIds }
+    const failedIds: string[] = []
+    results.forEach((result, index) => {
+      const id = targetIds[index]!
+      if (result.status === 'rejected' || result.value.failed) failedIds.push(id)
+      if (result.status === 'fulfilled' && result.value.changed) updatedIds.push(id)
+    })
+    return { updatedIds, failedIds }
   }
 
-  private refreshSingleProviderModels(providerId: string, force: boolean): Promise<boolean> {
+  private refreshSingleProviderModels(
+    providerId: string,
+    force: boolean,
+  ): Promise<ModelsRefreshOutcome> {
     const entry = this.entries.get(providerId)
-    if (!entry) return Promise.resolve(false)
+    if (!entry) return Promise.resolve(UNCHANGED)
     const generation = this.getConfigGeneration(providerId)
     const existingTask = this.inFlightModelRefresh.get(providerId)
     if (existingTask && existingTask.generation === generation) {
@@ -2310,9 +2297,9 @@ export class ProviderLibrary implements ProviderLibraryService {
 
     const isLocal = isLocalEndpoints(entry.endpoints)
     const freshMs = isLocal ? LOCAL_MODELS_FRESH_MS : REMOTE_MODELS_FRESH_MS
-    const lastChecked = this.modelsCheckedAt.get(providerId) ?? 0
-    if (!force && lastChecked > 0 && this.now() - lastChecked < freshMs) {
-      return Promise.resolve(false)
+    const lastAsked = this.modelsAskedAt.get(providerId) ?? 0
+    if (!force && lastAsked > 0 && this.now() - lastAsked < freshMs) {
+      return Promise.resolve(UNCHANGED)
     }
 
     const promise = this.runSingleProviderModelsRefresh(providerId, generation)
@@ -2328,10 +2315,10 @@ export class ProviderLibrary implements ProviderLibraryService {
   private async runSingleProviderModelsRefresh(
     providerId: string,
     generation: number,
-  ): Promise<boolean> {
+  ): Promise<ModelsRefreshOutcome> {
     const snapshot = this.entries.get(providerId)
-    if (!snapshot || this.getConfigGeneration(providerId) !== generation) return false
-    if (this.isHeld(snapshot)) return false
+    if (!snapshot || this.getConfigGeneration(providerId) !== generation) return UNCHANGED
+    if (this.isHeld(snapshot)) return { changed: false, failed: true }
     const endpointsSnapshot = { ...snapshot.endpoints }
     const isLocal = isLocalEndpoints(endpointsSnapshot)
     const apiKey = this.secretKeys.get(providerId) ?? null
@@ -2350,25 +2337,29 @@ export class ProviderLibrary implements ProviderLibraryService {
     // Skip applying stale probe results (and avoid stamping freshness) if the provider's
     // endpoints, auth configuration, or API key changed while the request was in flight.
     if (!current || this.stopped || this.getConfigGeneration(providerId) !== generation) {
-      return false
+      return UNCHANGED
     }
 
     const checkedAt = this.now()
-    this.modelsCheckedAt.set(providerId, checkedAt)
+    this.modelsAskedAt.set(providerId, checkedAt)
 
     if (probe.outcome === 'ok') {
-      const preset = current.presetId ? this.findPreset(current.presetId) : null
+      this.modelsCheckedAt.set(providerId, checkedAt)
       const merged = mergeUpstreamModels(current.models, probe.models, {
-        isLocal: isLocalEndpoints(current.endpoints),
-        isLocalPreset: preset?.category === 'local',
-        presetId: current.presetId,
+        ...this.mergeOptions(current, checkedAt),
         complete: probe.modelsComplete !== false,
-        cleared: providerModelsCleared(current),
       })
+      if (probe.modelsComplete !== false) this.reconnected.delete(providerId)
       const statusChanged = current.status.state !== 'connected'
       if (!merged.changed && !statusChanged) {
-        return false
+        const told = this.modelsCheckTold.get(providerId)
+        if (told === undefined || checkedAt - told >= CHECK_TOLD_EVERY_MS) {
+          this.modelsCheckTold.set(providerId, checkedAt)
+          for (const listener of this.checkedListeners) listener()
+        }
+        return UNCHANGED
       }
+      this.modelsCheckTold.set(providerId, checkedAt)
       if (merged.changed) {
         current.models = merged.models
         current.updatedAt = checkedAt
@@ -2386,31 +2377,61 @@ export class ProviderLibrary implements ProviderLibraryService {
       }
       await this.persist()
       this.notify()
-      return true
+      return { changed: true }
     }
 
-    if (probe.outcome === 'unreachable' && isLocal && current.status.state !== 'unreachable') {
+    // A remote address that does not answer may be this computer's connection. A refused key counts
+    // only where the models were listed before, since some providers refuse everyone there.
+    const state =
+      probe.outcome === 'unreachable' && isLocal
+        ? 'unreachable'
+        : probe.outcome === 'auth_error' &&
+            this.secretKeysHydrated &&
+            current.models.some((m) => m.source === 'synced')
+          ? 'auth_error'
+          : null
+    if (state !== null && current.status.state !== state) {
       current.status = {
-        state: 'unreachable',
+        state,
         checkedAt,
         latencyMs: probe.latencyMs,
         error: probe.message,
-        errorKind: probe.errorKind ?? 'not_running',
-        httpStatus: null,
+        errorKind: probe.errorKind ?? (state === 'unreachable' ? 'not_running' : null),
+        httpStatus: state === 'unreachable' ? null : (probe.httpStatus ?? null),
         ...(current.status.protocols ? { protocols: current.status.protocols } : {}),
       }
       await this.persist()
       this.notify()
-      return true
+      return { changed: true, failed: true }
     }
+    return { changed: false, failed: true }
+  }
 
-    return false
+  /** Asks the providers that were last asked a while ago, whoever has the app open. */
+  async refreshDueModels(localMs: number, remoteMs: number): Promise<void> {
+    if (!this.secretKeysHydrated) return
+    const due = [...this.entries.values()].filter((entry) => {
+      if (entry.disabled || this.isHeld(entry)) return false
+      if (entry.authKind !== 'none' && !this.secretKeys.has(entry.id)) return false
+      const asked = this.modelsAskedAt.get(entry.id)
+      const since = asked === undefined ? Infinity : this.now() - asked
+      return since < 0 || since >= (isLocalEndpoints(entry.endpoints) ? localMs : remoteMs)
+    })
+    if (due.length > 0) await this.refreshModels({ providerIds: due.map((entry) => entry.id) })
   }
 
   onChange(listener: () => void): () => void {
     this.listeners.add(listener)
     return () => {
       this.listeners.delete(listener)
+    }
+  }
+
+  /** Hears when providers answered with the models they had, which changes only the time shown. */
+  onModelsChecked(listener: () => void): () => void {
+    this.checkedListeners.add(listener)
+    return () => {
+      this.checkedListeners.delete(listener)
     }
   }
 
