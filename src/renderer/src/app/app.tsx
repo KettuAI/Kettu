@@ -102,6 +102,7 @@ import { useKeyboardShortcuts } from './shortcuts'
 import { useAttentionNotices } from './attention-notices'
 import { useActionLog, useAppCommands } from './commands'
 import { QuitHint } from './quit-hint'
+import { ZoomHint } from './zoom-hint'
 
 let settingsPageModule: Promise<typeof import('@renderer/features/settings/settings-page')> | null =
   null
@@ -570,6 +571,7 @@ export function App() {
         )}
         <Toaster />
         <QuitHint />
+        <ZoomHint />
         {/* Mounted after Workbench and LaunchCover so Electron's document-order drag regions
             (TopBar, LaunchCover) never override the banner's no-drag hit area. */}
         <HostBanner />
