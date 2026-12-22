@@ -38,6 +38,11 @@ export default defineConfig({
   ],
   resolve: {
     alias: [
+      // Tests read strings and switch the language without waiting for a chunk.
+      {
+        find: '@renderer/lib/locale-catalogs',
+        replacement: resolve('src/renderer/src/smoke/locale-catalogs.ts'),
+      },
       { find: '@shared', replacement: resolve('src/shared') },
       { find: '@renderer', replacement: resolve('src/renderer/src') },
     ],

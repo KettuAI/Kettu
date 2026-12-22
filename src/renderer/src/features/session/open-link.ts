@@ -9,6 +9,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { isMod, isWeb } from '@renderer/lib/platform'
+import { withSiteDomains } from '@renderer/lib/site-domain'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { openBotBrowser } from '@renderer/stores/bot-panel'
 import { allPanes } from '@renderer/features/split/layout'
@@ -197,7 +198,15 @@ export function openSessionLink(
   options: OpenSessionLinkOptions = {},
 ): boolean {
   if (!isHttpUrl(url)) return false
-  const resolved = sessionId ?? null
+  withSiteDomains(() => openPlannedLink(url, sessionId ?? null, options))
+  return true
+}
+
+function openPlannedLink(
+  url: string,
+  resolved: string | null,
+  options: OpenSessionLinkOptions,
+): void {
   const canUseSession = hasSessionTarget(resolved)
   const context: LinkContext = { session: canUseSession }
   const prefs = useSettingsStore.getState().settings.thread
@@ -211,7 +220,6 @@ export function openSessionLink(
   } else {
     openLinkIn(url, plan.destination, targetSession)
   }
-  return true
 }
 
 export interface SessionLinkOptions {

@@ -25,7 +25,7 @@ import { projectNameHints } from '@renderer/features/session/project-names'
 import { shortcutList, type ShortcutAction } from '@renderer/features/shell/shortcuts'
 import { basename, dirname, shortAgo } from '@renderer/lib/format'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
-import { i18n } from '@renderer/lib/i18n'
+import { i18n, useHasEnglish } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useWindowArtifacts } from '@renderer/features/artifacts/window-artifacts'
 import { useShownRoutines } from '@renderer/features/routines/window-routines'
@@ -866,8 +866,9 @@ function useActionEntries(): SearchEntry[] {
   const overrides = useSettingsStore((s) => s.settings.shortcuts?.overrides)
   const sidebarHidden = useSettingsStore((s) => s.settings.appearance.sidebarHidden)
   const remoteDesktopAvailable = useRemoteDesktopAvailability().available
+  const hasEnglish = useHasEnglish()
   return useMemo(() => {
-    const english = i18n.getFixedT('en', 'sidebar')
+    const english = hasEnglish ? i18n.getFixedT('en', 'sidebar') : () => null
     const keys = new Map(
       shortcutList('enter', 'queue', !isWeb, overrides).map((shortcut) => [
         shortcut.action,
@@ -901,7 +902,7 @@ function useActionEntries(): SearchEntry[] {
         shortcut: (shortcut && keys.get(shortcut)) || null,
       }
     })
-  }, [overrides, sidebarHidden, t, starred, remoteDesktopAvailable])
+  }, [overrides, sidebarHidden, t, starred, remoteDesktopAvailable, hasEnglish])
 }
 
 /** The hosts Search reads plugins from: the narrowed host, or every reachable shown host. */
@@ -1039,8 +1040,9 @@ function usePluginSettingEntries(): SearchEntry[] {
 
 function useSectionEntries(): SearchEntry[] {
   const { t } = useTranslation(['settings', 'usage'])
+  const hasEnglish = useHasEnglish()
   return useMemo(() => {
-    const english = i18n.getFixedT('en', ['settings', 'usage'])
+    const english = hasEnglish ? i18n.getFixedT('en', ['settings', 'usage']) : () => null
     return SETTINGS_SECTIONS.filter((id) => !(isWeb && id === 'account')).map((id): SearchEntry => {
       const title = t(`settings:sections.${id}`)
       const inEnglish = english(`settings:sections.${id}`)
@@ -1059,5 +1061,5 @@ function useSectionEntries(): SearchEntry[] {
         section: id,
       }
     })
-  }, [t])
+  }, [t, hasEnglish])
 }
