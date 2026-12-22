@@ -1009,7 +1009,7 @@ function Facts({
           <Glyph icon={SlidersHorizontalIcon} size={11} className="shrink-0" />
           <span>{t('newSession.workflow.executionSettings')}</span>
           {customCount > 0 && (
-            <span className="inline-flex size-3.75 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--control-on)_18%,transparent)] text-[10px] tabular-nums">
+            <span className="inline-flex size-3.75 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--control-on)_18%,transparent)] text-[calc(10px*var(--ui-scale))] tabular-nums">
               {customCount}
             </span>
           )}

@@ -113,11 +113,11 @@
   align-items: center;
   gap: calc(5px * var(--spacing-scale));
   min-width: 0;
-  max-width: min(280px, 100%);
-  height: 24px;
+  max-width: min(280px * var(--ui-scale), 100%);
+  height: calc(24px * var(--ui-scale));
   padding: 0 5px 0 7px;
   border-radius: var(--radius);
-  font: 500 12.5px/1 var(--font-sans);
+  font: 500 calc(12.5px * var(--ui-scale))/1 var(--font-sans);
   color: var(--text-primary);
   white-space: nowrap;
   transition:
@@ -140,7 +140,7 @@
   text-overflow: ellipsis;
 }
 .avs-ctx__chip--mono .avs-ctx__chip-name {
-  font: 500 12px/1 var(--font-mono);
+  font: 500 calc(12px * var(--ui-scale))/1 var(--font-mono);
 }
 .avs-ctx__chip small {
   flex: none;
@@ -180,7 +180,7 @@
 }
 .avs-ctx__ver {
   flex: none;
-  height: 24px;
+  height: calc(24px * var(--ui-scale));
   padding: 0 6px;
   border-radius: var(--radius);
   font-size: var(--text-small);
@@ -213,7 +213,7 @@
 .avs-ctx__rule {
   flex: none;
   width: 0.5px;
-  height: 14px;
+  height: calc(14px * var(--ui-scale));
   margin: 0 4px;
   background: var(--line-strong);
 }
@@ -226,10 +226,10 @@
   flex: none;
   align-items: center;
   gap: calc(5px * var(--spacing-scale));
-  height: 24px;
+  height: calc(24px * var(--ui-scale));
   padding: 0 7px;
   border-radius: var(--radius);
-  font: 500 12px/1 var(--font-sans);
+  font: 500 calc(12px * var(--ui-scale))/1 var(--font-sans);
   color: var(--text-secondary);
   white-space: nowrap;
   transition:
@@ -263,11 +263,11 @@
   font-variant-numeric: tabular-nums;
 }
 .avs-ctx .avs-bar__share .k-share > .ui-buttonc {
-  height: 24px;
+  height: calc(24px * var(--ui-scale));
   padding: 0 7px;
   gap: calc(5px * var(--spacing-scale));
   border-radius: var(--radius);
-  font: 500 12px/1 var(--font-sans);
+  font: 500 calc(12px * var(--ui-scale))/1 var(--font-sans);
 }
 .avs-ctx .avs-bar__share .k-share > .ui-buttonc[data-compact] {
   width: 24px;
@@ -277,10 +277,10 @@
   margin: 0 4px 0 2px;
 }
 .avs-ctx .k-av-faces .ui-agc__face {
-  width: 20px;
-  height: 20px;
+  width: calc(20px * var(--ui-scale));
+  height: calc(20px * var(--ui-scale));
   margin-left: -4px;
-  font-size: calc(10px * var(--type-scale-caption));
+  font-size: calc(10px * var(--type-scale-caption) * var(--ui-scale));
   box-shadow:
     0 0 0 1.5px var(--bg-app),
     inset 0 0 0 0.5px var(--border-default);
@@ -290,13 +290,13 @@
 }
 .avs-ctx .k-av-faces .ui-agc__face.k-av-faces__you {
   box-shadow: 0 0 0 1.5px var(--bg-app);
-  font-size: calc(10px * var(--type-scale-caption));
+  font-size: calc(10px * var(--type-scale-caption) * var(--ui-scale));
 }
 .avs-ctx .k-av-faces .ui-agc__face-more {
   width: auto;
   min-width: 20px;
   padding: 0 5px;
-  font-size: calc(10px * var(--type-scale-caption));
+  font-size: calc(10px * var(--type-scale-caption) * var(--ui-scale));
 }
 .avs-ctx .k-av-faces .ui-agc__face-mark,
 .avs-ctx .k-av-faces .ui-agc__face-mark svg {
@@ -304,7 +304,7 @@
   height: 12px;
 }
 .avs-ctx .k-av-faces .ui-agc__face-initial {
-  font-size: calc(10px * var(--type-scale-caption));
+  font-size: calc(10px * var(--type-scale-caption) * var(--ui-scale));
 }
 .avs-ctx__chip:focus-visible,
 .avs-ctx__ver:focus-visible,
@@ -340,7 +340,7 @@
   align-items: center;
   gap: var(--space-1);
   /* Room for the start of the title, which gives way last; no clipping, for the menus. */
-  min-width: 64px;
+  min-width: calc(64px * var(--ui-scale));
 }
 .avs-bar__tools {
   display: flex;
@@ -435,7 +435,7 @@ button.avs-bar__switch:hover,
   min-width: 32px;
   margin: 0;
   overflow: hidden;
-  font: 600 14px/1.2 var(--font-sans);
+  font: 600 calc(14px * var(--ui-scale))/1.2 var(--font-sans);
   letter-spacing: -0.005em;
   color: var(--text-primary);
   white-space: nowrap;
@@ -443,7 +443,7 @@ button.avs-bar__switch:hover,
 }
 .avs-bar__ver {
   flex: none;
-  height: 26px;
+  height: calc(26px * var(--ui-scale));
   padding: 0 8px;
   border-radius: var(--radius-lg);
   font-size: var(--ui-size);
@@ -462,7 +462,7 @@ button.avs-bar__switch:hover,
 .avs-bar__rule {
   flex: none;
   width: 1px;
-  height: 18px;
+  height: calc(18px * var(--ui-scale));
   margin: 0 6px;
   background: var(--border-default);
 }
@@ -471,10 +471,10 @@ button.avs-bar__switch:hover,
 .avs-bar__pages {
   display: flex;
   flex: 0 4 auto;
-  min-width: 56px;
+  min-width: calc(56px * var(--ui-scale));
 }
 .avs-files .ui-as-menu {
-  width: 300px;
+  width: calc(300px * var(--ui-scale));
 }
 .avs-files__count {
   position: absolute;
@@ -490,8 +490,8 @@ button.avs-bar__switch:hover,
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
   min-width: 0;
-  max-width: min(220px, 100%);
-  height: 28px;
+  max-width: min(220px * var(--ui-scale), 100%);
+  height: calc(28px * var(--ui-scale));
   padding: 0 9px;
   border: var(--border-width) solid var(--border-default);
   border-radius: 999px;
@@ -531,10 +531,10 @@ button.avs-bar__switch:hover,
   justify-content: center;
   gap: calc(6px * var(--spacing-scale));
   min-width: 30px;
-  height: 30px;
+  height: calc(30px * var(--ui-scale));
   padding: 0 7px;
   border-radius: var(--radius-lg);
-  font: 500 13px/1 var(--font-sans);
+  font: 500 calc(13px * var(--ui-scale))/1 var(--font-sans);
   color: var(--text-secondary);
   white-space: nowrap;
   transition:
@@ -558,7 +558,7 @@ button.avs-bar__switch:hover,
   outline-offset: 1px;
 }
 .avs-bar__export {
-  height: 30px;
+  height: calc(30px * var(--ui-scale));
 }
 .avs-bar__export[aria-label] {
   width: 30px;
@@ -570,12 +570,12 @@ button.avs-bar__switch:hover,
 }
 /* Share reads as the bar's other quiet tools. */
 .avs-bar__share .k-share > .ui-buttonc {
-  height: 30px;
+  height: calc(30px * var(--ui-scale));
   padding: 0 11px;
   border-radius: var(--radius-lg);
   background: transparent;
   box-shadow: none;
-  font: 500 13px/1 var(--font-sans);
+  font: 500 calc(13px * var(--ui-scale))/1 var(--font-sans);
   color: var(--text-secondary);
 }
 .avs-bar__share .k-share > .ui-buttonc[data-compact] {
@@ -602,12 +602,12 @@ button.avs-bar__switch:hover,
   flex: none;
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
-  height: 28px;
+  height: calc(28px * var(--ui-scale));
   padding: 0 9px;
   border: var(--border-width) solid var(--border-default);
   border-radius: 999px;
   background: var(--bg-raised);
-  font: 500 13px/1 var(--font-sans);
+  font: 500 calc(13px * var(--ui-scale))/1 var(--font-sans);
   white-space: nowrap;
   color: var(--text-secondary);
   transition: box-shadow var(--duration-fast) ease;
@@ -626,7 +626,7 @@ button.avs-bar__switch:hover,
 }
 .avs-mode[data-size='sm'] {
   gap: calc(5px * var(--spacing-scale));
-  height: 24px;
+  height: calc(24px * var(--ui-scale));
   padding: 0 7px 0 8px;
   border: 0;
   box-shadow:
@@ -649,13 +649,13 @@ button.avs-bar__switch:hover,
 }
 .avs-mode__n {
   min-width: 15px;
-  height: 15px;
+  height: calc(15px * var(--ui-scale));
   padding: 0 4px;
   border-radius: calc(var(--radius) * 4 / 3);
   background: var(--control-on);
-  font-size: calc(10.5px * var(--type-scale-caption));
+  font-size: calc(10.5px * var(--type-scale-caption) * var(--ui-scale));
   font-variant-numeric: tabular-nums;
-  line-height: 15px;
+  line-height: calc(15px * var(--ui-scale));
   text-align: center;
   color: var(--on-fill);
 }
@@ -670,7 +670,7 @@ button.avs-bar__switch:hover,
   flex: none;
 }
 .avs-modes .ui-as-menu {
-  width: 300px;
+  width: calc(300px * var(--ui-scale));
 }
 /* Each mode's line says what a click does there, so it wraps rather than cuts. */
 .avs-modes .ui-as-menu__label small {
@@ -825,9 +825,9 @@ button.avs-bar__switch:hover,
 }
 .avs-pill__in {
   gap: calc(6px * var(--spacing-scale));
-  height: 36px;
+  height: calc(36px * var(--ui-scale));
   padding-left: 12px;
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   color: var(--muted);
   white-space: nowrap;
 }
@@ -855,7 +855,7 @@ button.avs-bar__switch:hover,
   justify-content: center;
   gap: calc(6px * var(--spacing-scale));
   min-width: 32px;
-  height: 32px;
+  height: calc(32px * var(--ui-scale));
   border-radius: 999px;
   color: var(--text-secondary);
   transition:
@@ -870,7 +870,7 @@ button.avs-bar__switch:hover,
 }
 .avs[data-where='panel'] .avs-dock__btn {
   min-width: 30px;
-  height: 30px;
+  height: calc(30px * var(--ui-scale));
 }
 .avs-dock__btn:hover:not(:disabled) {
   background: var(--hover);
@@ -885,19 +885,19 @@ button.avs-bar__switch:hover,
 }
 .avs-dock__pct,
 .avs-dock__count {
-  min-width: 40px;
+  min-width: calc(40px * var(--ui-scale));
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
 .avs-dock__count {
   padding: 0 4px;
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   color: var(--text);
 }
 .avs-dock__rule {
   flex: none;
   width: 0.5px;
-  height: 16px;
+  height: calc(16px * var(--ui-scale));
   margin: 0 4px;
   background: var(--line-strong);
 }
@@ -967,7 +967,7 @@ button.avs-bar__switch:hover,
   top: 50px;
   bottom: auto;
   left: 12px;
-  height: min(520px, calc(100% - 112px));
+  height: min(520px * var(--ui-scale), calc(100% - 112px));
 }
 /* In the side panel the popped navigator opens directly under the context bar's place chip. */
 .avs[data-where='panel'] .avs-card[data-side='left'][data-pop] {
@@ -975,11 +975,11 @@ button.avs-bar__switch:hover,
   bottom: auto;
   left: 6px;
   height: auto;
-  max-height: min(520px, calc(100% - 76px));
+  max-height: min(520px * var(--ui-scale), calc(100% - 76px));
 }
 .avs-card[data-side='right'] {
   right: 12px;
-  width: 320px;
+  width: calc(320px * var(--ui-scale));
 }
 /* Narrow, the right card docks along the bottom at up to half the height. */
 .avs-card[data-side='bottom'] {
@@ -995,7 +995,7 @@ button.avs-bar__switch:hover,
   flex: none;
   align-items: center;
   gap: var(--space-2);
-  height: 40px;
+  height: calc(40px * var(--ui-scale));
   padding: 0 6px 0 14px;
 }
 .avs-card__title {
@@ -1019,8 +1019,8 @@ button.avs-bar__switch:hover,
   display: grid;
   flex: none;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: calc(26px * var(--ui-scale));
+  height: calc(26px * var(--ui-scale));
   border-radius: var(--radius);
   color: var(--muted);
   transition:

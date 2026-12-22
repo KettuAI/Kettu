@@ -106,8 +106,8 @@ export function HostBanner() {
             className={cn(
               'app-region-no-drag pointer-events-auto flex items-center bg-popover text-xs text-secondary shadow-menu',
               revoked
-                ? 'min-h-[26px] max-w-full flex-wrap justify-center gap-x-1.5 gap-y-1 rounded-2xl border border-border-default py-1 pr-1.5 pl-3'
-                : 'min-h-[26px] gap-1.5 rounded-2xl pr-1 pl-3 phone:flex-wrap phone:justify-center phone:py-1',
+                ? 'min-h-[calc(26px*var(--ui-scale))] max-w-full flex-wrap justify-center gap-x-1.5 gap-y-1 rounded-2xl border border-border-default py-1 pr-1.5 pl-3'
+                : 'min-h-[calc(26px*var(--ui-scale))] gap-1.5 rounded-2xl pr-1 pl-3 phone:flex-wrap phone:justify-center phone:py-1',
             )}
           >
             {waiting ? (

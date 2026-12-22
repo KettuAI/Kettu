@@ -495,8 +495,8 @@ const SPOT_READ_MS = 100
 
 /** What scales a thread: the page's zoom, by whichever way it is set, and the sizes of its text. */
 function scaleNow(): string {
-  const { textSize, codeSize } = document.documentElement.dataset
-  return `${window.devicePixelRatio}|${textSize ?? ''}|${codeSize ?? ''}`
+  const { uiSize, textSize, codeSize } = document.documentElement.dataset
+  return `${window.devicePixelRatio}|${uiSize ?? ''}|${textSize ?? ''}|${codeSize ?? ''}`
 }
 
 /**

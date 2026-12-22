@@ -330,7 +330,7 @@ function Select({
 
 const css = /* css */ `
 /* Settings / Profile – rows in cards, the label on the left and its control on the right */
-.ui-sp { max-width: 760px; margin: 0 auto; }
+.ui-sp { max-width: calc(760px * var(--ui-scale)); margin: 0 auto; }
 
 /* A quiet note on the faint frame */
 .ui-sp-note {
@@ -342,56 +342,56 @@ const css = /* css */ `
   border-radius: 10px;
   background: var(--frame);
   box-shadow: inset 0 0 0 0.5px var(--line);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
   color: var(--text);
 }
 .ui-sp-note svg { flex: none; color: var(--muted); }
 
 .ui-sp-head { margin-top: 36px; }
-.ui-sp-head h2 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--strong); }
-.ui-sp-head p { margin: 2px 0 0; font-size: 13px; line-height: 20px; color: var(--muted); }
+.ui-sp-head h2 { margin: 0; font-size: calc(14px * var(--ui-scale)); line-height: calc(20px * var(--ui-scale)); font-weight: 500; color: var(--strong); }
+.ui-sp-head p { margin: 2px 0 0; font-size: calc(13px * var(--ui-scale)); line-height: calc(20px * var(--ui-scale)); color: var(--muted); }
 
 .ui-sp-card { position: relative; margin-top: 12px; border-radius: 12px; background: var(--card); box-shadow: var(--card-shadow); }
 .ui-sp-note + .ui-sp-card { margin-top: 16px; }
 .ui-sp-card--alone { margin-top: 24px; }
 .ui-sp-card--pad { padding: 4px; }
 
-.ui-sp-row { display: flex; align-items: center; justify-content: space-between; gap: 24px; min-height: 60px; padding: 10px 12px 10px 16px; }
+.ui-sp-row { display: flex; align-items: center; justify-content: space-between; gap: 24px; min-height: calc(60px * var(--ui-scale)); padding: 10px 12px 10px 16px; }
 .ui-sp-row + .ui-sp-row { box-shadow: inset 0 0.5px 0 var(--line); }
 .ui-sp-label { display: grid; min-width: 0; }
-.ui-sp-label b { font-size: 13px; line-height: 20px; font-weight: 500; color: var(--strong); }
+.ui-sp-label b { font-size: calc(13px * var(--ui-scale)); line-height: calc(20px * var(--ui-scale)); font-weight: 500; color: var(--strong); }
 .ui-sp-label b, .ui-sp-label small { overflow-wrap: anywhere; }
-.ui-sp-label small { overflow: hidden; font-size: 12px; line-height: 16px; color: var(--muted); text-overflow: ellipsis; }
+.ui-sp-label small { overflow: hidden; font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--muted); text-overflow: ellipsis; }
 .ui-sp-control { display: flex; flex: none; align-items: center; gap: 8px; min-width: 0; }
 .ui-sp-row > :is(.ui-buttonc, .ui-as-anchor), .ui-sp-control > .ui-buttonc { flex: none; }
 
 /* Fields: white, a hairline, 32px – the focus ring in the accent's tint */
 .ui-sp-input, .ui-sp-select {
   box-sizing: border-box;
-  width: 240px;
-  height: 32px;
+  width: calc(240px * var(--ui-scale));
+  height: calc(32px * var(--ui-scale));
   padding: 0 10px;
   border: 0;
   border-radius: 8px;
   background: var(--card);
   box-shadow: inset 0 0 0 0.5px var(--line-strong), 0 1px 1px rgba(0, 0, 0, 0.03);
   font: inherit;
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-scale));
   color: var(--ink);
   outline: none;
   transition: box-shadow 140ms ease;
 }
 .ui-sp-input:focus, .ui-sp-select:focus-visible, .ui-sp-select[aria-expanded="true"] { outline: none; box-shadow: inset 0 0 0 0.5px var(--line-strong), 0 0 0 3px var(--accent-soft); }
-.ui-sp-input--quiet { width: 200px; background: var(--frame); color: var(--text); text-overflow: ellipsis; }
+.ui-sp-input--quiet { width: calc(200px * var(--ui-scale)); background: var(--frame); color: var(--text); text-overflow: ellipsis; }
 .ui-sp-select { display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; cursor: pointer; }
 .ui-sp-select span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .ui-sp-select[data-empty] span { color: var(--placeholder); }
 .ui-sp-select svg { flex: none; color: var(--faint); }
-.ui-sp-row .ui-as-menu { min-width: 240px; }
+.ui-sp-row .ui-as-menu { min-width: calc(240px * var(--ui-scale)); }
 
 /* The picture: initials until there is one; a small × to remove it */
-.ui-sp-avatar { position: relative; display: grid; flex: none; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: var(--accent-soft); font-size: 13px; font-weight: 500; color: var(--accent); }
+.ui-sp-avatar { position: relative; display: grid; flex: none; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: var(--accent-soft); font-size: calc(13px * var(--ui-scale)); font-weight: 500; color: var(--accent); }
 .ui-sp-avatar img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
 .ui-sp-avatar__remove { position: absolute; top: -3px; right: -3px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--card); box-shadow: var(--card-shadow); color: var(--muted); }
 .ui-sp-avatar__remove:hover { color: var(--ink); }
@@ -399,10 +399,10 @@ const css = /* css */ `
 .ui-sp-avatar__remove::before { content: ""; position: absolute; inset: -7px; }
 .ui-sp-avatar__remove:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; box-shadow: var(--card-shadow); color: var(--ink); }
 
-.ui-sp-textarea { display: block; box-sizing: border-box; width: 100%; min-height: 96px; padding: 10px 12px 22px; border: 0; border-radius: 9px; background: none; font: inherit; font-size: 13px; line-height: 20px; color: var(--ink); resize: vertical; outline: none; }
+.ui-sp-textarea { display: block; box-sizing: border-box; width: 100%; min-height: calc(96px * var(--ui-scale)); padding: 10px 12px 22px; border: 0; border-radius: 9px; background: none; font: inherit; font-size: calc(13px * var(--ui-scale)); line-height: calc(20px * var(--ui-scale)); color: var(--ink); resize: vertical; outline: none; }
 .ui-sp-textarea::placeholder { color: var(--placeholder); }
 .ui-sp-card--pad:focus-within { box-shadow: var(--card-shadow), 0 0 0 3px var(--accent-soft); }
-.ui-sp-count { position: absolute; right: 14px; bottom: 10px; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--faint); pointer-events: none; }
+.ui-sp-count { position: absolute; right: 14px; bottom: 10px; font-size: calc(11px * var(--ui-scale)); font-variant-numeric: tabular-nums; color: var(--faint); pointer-events: none; }
 
 /* Narrow: each control goes under its label, full width */
 @container ui-as-main (max-width: 600px) {

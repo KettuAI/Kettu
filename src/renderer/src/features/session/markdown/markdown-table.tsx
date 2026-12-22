@@ -79,6 +79,7 @@ function tableEnvSignature(): string {
   if (typeof document === 'undefined') return ''
   const root = document.documentElement
   return [
+    root.dataset.uiSize ?? '',
     root.dataset.textSize ?? '',
     root.dataset.codeSize ?? '',
     root.style.getPropertyValue('--zoom'),

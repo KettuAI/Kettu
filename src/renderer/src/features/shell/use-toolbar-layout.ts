@@ -53,7 +53,9 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
   const peek = useViewStore((s) => s.sidebarPeek !== null)
   const narrow = useNarrowWindow()
   const phone = usePhoneWindow()
-  const zoom = useSettingsStore((s) => s.settings.appearance.zoom)
+  const sizeKey = useSettingsStore(
+    ({ settings: { appearance } }) => `${appearance.zoom}|${appearance.uiSize}`,
+  )
   const sidebarStyle = useSettingsStore((s) => s.settings.appearance.sidebarStyle)
   const toolbarLeft = useSettingsStore((s) => s.settings.appearance.toolbarLeft)
   const toolbarRight = useSettingsStore((s) => s.settings.appearance.toolbarRight)
@@ -73,13 +75,13 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
   // Fold only while the sidebar head is shown beside the left group; the activity bar's panel
   // floats without one.
   const active = narrow ? drawer : !collapsed || (peek && sidebarStyle !== 'activity')
-  const chromeConfigKey = `${zoom}|${sidebarStyle}|${debug ? 1 : 0}|${fullScreen ? 1 : 0}|${narrow ? 1 : 0}|${phone ? 1 : 0}|${leftKey}|${rightKey}|${showHistory ? 1 : 0}`
+  const chromeConfigKey = `${sizeKey}|${sidebarStyle}|${debug ? 1 : 0}|${fullScreen ? 1 : 0}|${narrow ? 1 : 0}|${phone ? 1 : 0}|${leftKey}|${rightKey}|${showHistory ? 1 : 0}`
 
   const widthCacheRef = useRef(new Map<string, number>())
   const chromeRef = useRef<ToolbarChromeMetrics | null>(null)
   const moreWidthRef = useRef<number>(0)
   const previousFoldedRef = useRef<number | null>(null)
-  const lastZoomRef = useRef(zoom)
+  const lastSizeKeyRef = useRef(sizeKey)
   const lastNarrowRef = useRef(narrow)
   const lastConfigKeyRef = useRef(`${leftKey}|${rightKey}|${showHistory ? 1 : 0}`)
   const lastChromeConfigKeyRef = useRef(chromeConfigKey)
@@ -91,8 +93,8 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
   const deferredFoldFrameRef = useRef(0)
 
   useLayoutEffect(() => {
-    if (lastZoomRef.current !== zoom) {
-      lastZoomRef.current = zoom
+    if (lastSizeKeyRef.current !== sizeKey) {
+      lastSizeKeyRef.current = sizeKey
       widthCacheRef.current.clear()
       chromeRef.current = null
       moreWidthRef.current = 0
@@ -119,7 +121,7 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
       lastSideInlineSizeRef.current = 0
       unfoldedToolsWidthRef.current = 0
     }
-  }, [zoom, narrow, leftKey, rightKey, showHistory, chromeConfigKey])
+  }, [sizeKey, narrow, leftKey, rightKey, showHistory, chromeConfigKey])
 
   useLayoutEffect(() => {
     const root = frame.current
@@ -272,7 +274,7 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
 
         // If a newly enabled or moved button has never been measured on its current side, briefly
         // unfold once for this configuration so this layout pass reads its true width before paint.
-        const configKey = `${leftKey}|${rightKey}|${showHistory ? 1 : 0}|${zoom}`
+        const configKey = `${leftKey}|${rightKey}|${showHistory ? 1 : 0}|${sizeKey}`
         const stillMissing =
           leftIds.some((id) => !cache.has(`left:${id}`)) ||
           rightIds.some((id) => !cache.has(`right:${id}`))
@@ -368,7 +370,7 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
 
     measureRef.current = measure
     measure('layout')
-  }, [frame, active, chromeConfigKey, zoom, leftKey, rightKey, showHistory, hasFolded])
+  }, [frame, active, chromeConfigKey, sizeKey, leftKey, rightKey, showHistory, hasFolded])
 
   // Keep observers alive across fold and config updates: re-observing .ui-as-side during its own
   // ResizeObserver callback queues an initial notification at the same depth, tripping a loop error.

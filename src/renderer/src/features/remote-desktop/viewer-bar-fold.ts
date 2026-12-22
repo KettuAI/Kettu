@@ -52,6 +52,7 @@ export function useViewerBarFold(content: string): {
   const countRef = useRef(0)
   const [count, setCount] = useState(0)
   const { i18n } = useTranslation()
+  const uiSize = useSettingsStore((s) => s.settings.appearance.uiSize)
   const textSize = useSettingsStore((s) => s.settings.appearance.textSize)
   const uiFont = useSettingsStore((s) => s.settings.appearance.fonts.ui)
   const uiCjkFont = useSettingsStore((s) => s.settings.appearance.fonts.uiCjk)
@@ -89,7 +90,7 @@ export function useViewerBarFold(content: string): {
       cancelled = true
       observer.disconnect()
     }
-  }, [content, i18n.language, textSize, uiFont, uiCjkFont, zoom])
+  }, [content, i18n.language, uiSize, textSize, uiFont, uiCjkFont, zoom])
 
   return { barRef, folded: FOLD_STEPS.slice(0, count) }
 }

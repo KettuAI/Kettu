@@ -345,10 +345,10 @@ export function PermissionField({
                       className="flex items-center justify-between gap-3 py-1.5"
                     >
                       <span className="min-w-0">
-                        <span className="block text-[12.5px] font-medium text-primary">
+                        <span className="block text-[calc(12.5px*var(--ui-scale))] font-medium text-primary">
                           {t('permission.mode.followScope')}
                         </span>
-                        <span className="block text-[11px] text-tertiary">
+                        <span className="block text-[calc(11px*var(--ui-scale))] text-tertiary">
                           {t('permission.mode.followScopeDesc')}
                         </span>
                       </span>
@@ -375,13 +375,13 @@ export function PermissionField({
                             <span
                               className={
                                 opt.danger && !optionDisabled
-                                  ? 'block text-[12.5px] font-medium text-(--danger)'
-                                  : 'block text-[12.5px] font-medium text-primary'
+                                  ? 'block text-[calc(12.5px*var(--ui-scale))] font-medium text-(--danger)'
+                                  : 'block text-[calc(12.5px*var(--ui-scale))] font-medium text-primary'
                               }
                             >
                               {opt.label}
                             </span>
-                            <span className="block text-[11px] text-tertiary">
+                            <span className="block text-[calc(11px*var(--ui-scale))] text-tertiary">
                               {optionDisabled
                                 ? t('permission.mode.botOptionExceedsGrant')
                                 : opt.desc}

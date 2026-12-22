@@ -293,7 +293,7 @@ export function BoardGitSectionContent({
             sideOffset={10}
             onKeyDown={(event) => popoverKeys(event, currentBranch)}
             onPointerMove={followPointer}
-            className="kettu-pop kettu-branch-pop flex max-h-[min(47rem,var(--available-height))] w-99 flex-col overflow-hidden"
+            className="kettu-pop kettu-branch-pop flex max-h-[min(47rem*var(--ui-scale),var(--available-height))] w-99 flex-col overflow-hidden"
           >
             <LinkSessionContext value={sessionId}>
               <BranchPopover

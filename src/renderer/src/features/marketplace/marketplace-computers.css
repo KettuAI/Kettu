@@ -12,19 +12,19 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 24px;
+  height: calc(24px * var(--ui-scale));
   margin-left: 12px;
   padding: 0 9px 0 8px;
   border-radius: 7px;
   background: var(--segment-track);
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-scale));
   font-weight: 500;
   white-space: nowrap;
 }
 
 .mx-where small {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   font-weight: 400;
   color: var(--thread-muted);
 }
@@ -40,8 +40,8 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: 34px;
-  height: 34px;
+  width: calc(34px * var(--ui-scale));
+  height: calc(34px * var(--ui-scale));
   border-radius: 9px;
   background: var(--card);
   color: var(--fill-ink);
@@ -61,8 +61,8 @@
 }
 
 .mx-htile[data-size='sm'] {
-  width: 28px;
-  height: 28px;
+  width: calc(28px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
   border-radius: 8px;
 }
 
@@ -72,8 +72,8 @@
 }
 
 .mx-htile[data-size='xs'] {
-  width: 22px;
-  height: 22px;
+  width: calc(22px * var(--ui-scale));
+  height: calc(22px * var(--ui-scale));
   border-radius: 6px;
 }
 
@@ -125,10 +125,10 @@
 .mx-pcard {
   position: relative;
   display: grid;
-  grid-template-columns: 34px minmax(0, 1fr);
+  grid-template-columns: calc(34px * var(--ui-scale)) minmax(0, 1fr);
   gap: 11px;
   align-items: center;
-  min-height: 58px;
+  min-height: calc(58px * var(--ui-scale));
   padding: 10px 12px;
   border: 0;
   border-radius: 12px;
@@ -181,7 +181,7 @@
 }
 
 .mx-pcard[data-step] {
-  min-height: 54px;
+  min-height: calc(54px * var(--ui-scale));
   cursor: default;
 }
 
@@ -214,7 +214,7 @@
 }
 
 .mx-pcard[data-menu] {
-  grid-template-columns: 34px minmax(0, 1fr) 16px;
+  grid-template-columns: calc(34px * var(--ui-scale)) minmax(0, 1fr) 16px;
 }
 
 .mx-pcard[data-menu] > .mx-pcard__chev {
@@ -224,14 +224,14 @@
 }
 
 .mx-pcards[data-cols='3'] .mx-pcard {
-  grid-template-columns: 28px minmax(0, 1fr);
+  grid-template-columns: calc(28px * var(--ui-scale)) minmax(0, 1fr);
   gap: 9px;
   padding: 9px 10px;
 }
 
 .mx-pcards[data-cols='3'] .mx-htile {
-  width: 28px;
-  height: 28px;
+  width: calc(28px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
   border-radius: 8px;
 }
 
@@ -246,8 +246,8 @@
 
 .mx-pcard__n {
   display: block;
-  font-size: 13px;
-  line-height: 18px;
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
   font-weight: 500;
   color: var(--fill-ink);
   overflow-wrap: anywhere;
@@ -255,8 +255,8 @@
 
 .mx-pcard__s {
   display: block;
-  font-size: 11.5px;
-  line-height: 15px;
+  font-size: calc(11.5px * var(--ui-scale));
+  line-height: calc(15px * var(--ui-scale));
   color: var(--thread-muted);
   overflow-wrap: anywhere;
 }
@@ -269,15 +269,15 @@
 
 /* Cards of things (Set up like): the tile is the thing's own */
 .mx-icard {
-  grid-template-columns: 30px minmax(0, 1fr);
-  min-height: 54px;
+  grid-template-columns: calc(30px * var(--ui-scale)) minmax(0, 1fr);
+  min-height: calc(54px * var(--ui-scale));
 }
 
 .mx-icard .k-mkt-tile,
 .mx-icard .k-native-tile,
 .mx-icard .k-mkt-kettu-tile {
-  width: 30px !important;
-  height: 30px !important;
+  width: calc(30px * var(--ui-scale)) !important;
+  height: calc(30px * var(--ui-scale)) !important;
   border-radius: 8px !important;
 }
 
@@ -318,7 +318,7 @@
 
 /* The install picker under the Install button */
 .mx-pick {
-  width: 404px;
+  width: calc(404px * var(--ui-scale));
   max-width: calc(100vw - 24px);
   padding: 6px;
   gap: 0;
@@ -328,7 +328,7 @@
     0 0 0 0.5px var(--border-default),
     var(--elevation-popover);
   color: var(--text-primary);
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-scale));
 }
 
 .mx-pick__h {
@@ -336,7 +336,7 @@
   align-items: baseline;
   gap: 8px;
   padding: 8px 10px 8px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   font-weight: 500;
   color: var(--thread-muted);
 }
@@ -373,7 +373,7 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--thread-muted);
 }
 
@@ -446,7 +446,7 @@
 
 .mx-onrow {
   display: grid;
-  grid-template-columns: 28px minmax(0, 1fr) auto;
+  grid-template-columns: calc(28px * var(--ui-scale)) minmax(0, 1fr) auto;
   gap: 10px;
   align-items: center;
   padding: 10px 12px;
@@ -522,12 +522,12 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  height: 32px;
+  height: calc(32px * var(--ui-scale));
   padding: 0 12px;
   border-radius: 8px;
   background: var(--segment-track);
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-scale));
   font-weight: 500;
   white-space: nowrap;
 }
@@ -548,12 +548,12 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 18px;
+  height: calc(18px * var(--ui-scale));
   padding: 0 6px;
   border-radius: 5px;
   background: var(--segment-track);
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   font-weight: 500;
   white-space: nowrap;
 }
@@ -577,9 +577,9 @@
 
 .mx-mx__row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) repeat(var(--mx-cols, 4), 124px);
+  grid-template-columns: minmax(0, 1fr) repeat(var(--mx-cols, 4), calc(124px * var(--ui-scale)));
   align-items: center;
-  min-height: 50px;
+  min-height: calc(50px * var(--ui-scale));
   padding: 0 6px 0 14px;
   border-top: 1px solid var(--border-subtle);
 }
@@ -589,11 +589,11 @@
 }
 
 .mx-mx__head {
-  min-height: 62px;
+  min-height: calc(62px * var(--ui-scale));
 }
 
 .mx-mx__head .mx-mx__lbl {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--thread-muted);
 }
 
@@ -612,13 +612,13 @@
   align-items: center;
   justify-content: center;
   gap: 3px 7px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-scale));
   font-weight: 500;
   color: var(--fill-ink);
 }
 
 .mx-mx__col small {
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   color: var(--thread-muted);
 }
 
@@ -632,7 +632,7 @@
   gap: 6px;
   padding: 14px 14px 6px;
   border-top: 1px solid var(--border-subtle);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   font-weight: 500;
   color: var(--thread-muted);
 }
@@ -645,7 +645,7 @@
 
 .mx-mx__item {
   display: grid;
-  grid-template-columns: 28px minmax(0, 1fr);
+  grid-template-columns: calc(28px * var(--ui-scale)) minmax(0, 1fr);
   gap: 10px;
   align-items: center;
   min-width: 0;
@@ -667,8 +667,8 @@
 .mx-mx__item .k-mkt-tile,
 .mx-mx__item .k-native-tile,
 .mx-mx__item .k-mkt-kettu-tile {
-  width: 28px !important;
-  height: 28px !important;
+  width: calc(28px * var(--ui-scale)) !important;
+  height: calc(28px * var(--ui-scale)) !important;
   border-radius: 8px !important;
 }
 
@@ -684,14 +684,14 @@
 }
 
 .mx-mx__name {
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-scale));
   font-weight: 500;
   color: var(--fill-ink);
   overflow-wrap: anywhere;
 }
 
 .mx-mx__kind {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-scale));
   color: var(--thread-muted);
   overflow-wrap: anywhere;
 }
@@ -719,8 +719,8 @@
 .mx-cell .mx-cell__add {
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: calc(26px * var(--ui-scale));
+  height: calc(26px * var(--ui-scale));
   padding: 0;
   border: 0;
   border-radius: 13px;
@@ -747,7 +747,7 @@
 
 .mx-cell .mx-cell__na {
   color: var(--thread-faint);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
 }
 
 .mx-cell .mx-cell__warn {
@@ -759,7 +759,7 @@
   background: none;
   color: var(--attention);
   font: inherit;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-scale));
   font-weight: 500;
   cursor: pointer;
 }
@@ -770,9 +770,9 @@
 
 .mx-cell .mx-get {
   min-width: 0;
-  height: 22px;
+  height: calc(22px * var(--ui-scale));
   padding: 0 9px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-scale));
 }
 
 .mx-mx__foot {
@@ -781,7 +781,7 @@
   gap: 8px;
   padding: 12px 14px;
   border-top: 1px solid var(--border-subtle);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--thread-muted);
 }
 
@@ -803,7 +803,7 @@
   border-radius: 12px;
   background: var(--bg-subtle);
   color: var(--text-primary);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-scale));
 }
 
 .mx-setup > svg {
@@ -845,7 +845,7 @@
 
 .mx-pick[data-menu] {
   width: var(--anchor-width, 280px);
-  min-width: 220px;
+  min-width: calc(220px * var(--ui-scale));
 }
 
 /* A sheet's explanation of what happens, on a soft panel so only the cards carry borders */
@@ -853,8 +853,8 @@
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  font-size: 12px;
-  line-height: 17px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
   color: var(--thread-muted);
 }
 

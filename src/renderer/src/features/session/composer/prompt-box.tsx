@@ -2092,9 +2092,9 @@ export const PromptBox = memo(function PromptBox({
                     ? 'w-[min(var(--anchor-width),540px)]'
                     : hashListing
                       ? (hashListing.repos?.length ?? 0) > 1
-                        ? 'w-[440px] max-w-(--available-width)'
+                        ? 'w-[calc(440px*var(--ui-scale))] max-w-(--available-width)'
                         : 'w-96 max-w-(--available-width)'
-                      : 'w-max min-w-[280px] max-w-[min(540px,var(--available-width))]',
+                      : 'w-max min-w-[calc(280px*var(--ui-scale))] max-w-[min(540px*var(--ui-scale),var(--available-width))]',
                 )}
               >
                 {hashListing ? (

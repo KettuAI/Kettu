@@ -2233,7 +2233,9 @@ const ProjectGroup = memo(function ProjectGroup({
         )}
       </span>
       {project?.missing && (
-        <span className="shrink-0 text-[12px] text-(--faint)">{t('project.missing')}</span>
+        <span className="shrink-0 text-[calc(12px*var(--ui-scale))] text-(--faint)">
+          {t('project.missing')}
+        </span>
       )}
       {/* On hover a small arrow after the name: right when closed, down when open. */}
       <span className="ui-as-chat-folder__arrow" aria-hidden>

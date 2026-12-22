@@ -14,6 +14,7 @@ import {
 import { emitAppEvent } from '@renderer/app/events'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useClock } from '@renderer/lib/use-now'
+import { useUiScale } from '@renderer/lib/ui-scale'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { reportTime, useSender } from './entries/session-report'
@@ -25,7 +26,7 @@ const glideTasks = rowGlide('.ks-isq__item')
 /** Up to this many waiting tasks, each row wraps to two lines; past it, one line each. */
 const ROOMY_MAX = 5
 /** Height of a compact one-line row in pixels. */
-const COMPACT_ROW = 32
+const BASE_COMPACT_ROW = 32
 /** Maximum compact rows visible at once before scrolling. */
 const COMPACT_SHOWN = 8
 
@@ -217,20 +218,22 @@ function InterSessionTaskList({
   const scroller = useRef<HTMLDivElement>(null)
   const [active, setActive] = useState(0)
   const [hidden, setHidden] = useState({ above: 0, below: 0 })
+  const scale = useUiScale()
+  const compactRow = BASE_COMPACT_ROW * scale
   const n = tasks.length
   const compact = n > ROOMY_MAX
   const limit = compact
-    ? Math.max(2, Math.min(COMPACT_SHOWN, Math.floor((maxHeight ?? Infinity) / COMPACT_ROW))) *
-      COMPACT_ROW
+    ? Math.max(2, Math.min(COMPACT_SHOWN, Math.floor((maxHeight ?? Infinity) / compactRow))) *
+      compactRow
     : maxHeight === null
       ? undefined
-      : Math.max(3 * COMPACT_ROW, maxHeight)
+      : Math.max(3 * compactRow, maxHeight)
   const focused = Math.min(active, n - 1)
 
   const measure = () => {
     const el = scroller.current
     if (!el) return
-    const row = compact ? COMPACT_ROW : 48
+    const row = compact ? compactRow : 48 * scale
     const above = Math.max(0, Math.round(el.scrollTop / row) || 0)
     const below = Math.max(
       0,
@@ -250,7 +253,7 @@ function InterSessionTaskList({
     el?.focus({ preventScroll: true })
     el?.scrollIntoView({ block: 'nearest' })
   }
-  const page = Math.max(1, Math.floor((limit ?? n * COMPACT_ROW) / COMPACT_ROW) - 1)
+  const page = Math.max(1, Math.floor((limit ?? n * compactRow) / compactRow) - 1)
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const row = (event.target as HTMLElement).closest<HTMLElement>('.ks-isq__item')
     if (!row || row !== event.target) return

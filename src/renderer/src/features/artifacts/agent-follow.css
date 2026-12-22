@@ -16,18 +16,18 @@
   white-space: nowrap;
 }
 .k-agf-chip {
-  height: 32px;
+  height: calc(32px * var(--ui-scale));
   padding: 0 4px 0 11px;
   border: var(--border-width) solid var(--border-subtle);
   background: var(--bg-raised);
-  font: 400 13px/1 var(--font-sans);
+  font: 400 calc(13px * var(--ui-scale))/1 var(--font-sans);
   color: var(--text-secondary);
 }
 .k-agf-bar {
   height: 30px;
   padding: 0 4px 0 10px;
   background: var(--artifact-writing);
-  font: 400 12.5px/1 var(--font-sans);
+  font: 400 calc(12.5px * var(--ui-scale))/1 var(--font-sans);
   color: var(--on-fill);
 }
 [data-tier='narrow'] .k-agf-chip,
@@ -60,7 +60,7 @@
 .k-agf-sep {
   flex: none;
   width: 1px;
-  height: 16px;
+  height: calc(16px * var(--ui-scale));
   margin: 0 2px;
   background: var(--border-subtle);
 }
@@ -74,12 +74,12 @@
   align-items: center;
   border: 0;
   border-radius: 999px;
-  font: 600 12.5px/1 var(--font-sans);
+  font: 600 calc(12.5px * var(--ui-scale))/1 var(--font-sans);
   cursor: pointer;
   transition: background-color var(--duration-fast) ease;
 }
 .k-agf-go {
-  height: 24px;
+  height: calc(24px * var(--ui-scale));
   padding: 0 10px;
   background: var(--artifact-writing-tint);
   color: var(--artifact-writing-ink);
@@ -88,7 +88,7 @@
   background: color-mix(in srgb, var(--artifact-writing) 20%, transparent);
 }
 .k-agf-stop {
-  height: 22px;
+  height: calc(22px * var(--ui-scale));
   padding: 0 9px;
   background: color-mix(in srgb, var(--on-fill) 22%, transparent);
   color: var(--on-fill);
@@ -117,12 +117,12 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  height: 19px;
+  height: calc(19px * var(--ui-scale));
   padding: 0 7px 0 5px;
   border-radius: var(--radius) var(--radius) var(--radius) calc(var(--radius) / 6);
   background: var(--artifact-writing);
   box-shadow: var(--elevation-float);
-  font: 600 11.5px/1 var(--font-sans);
+  font: 600 calc(11.5px * var(--ui-scale))/1 var(--font-sans);
   color: var(--on-fill);
   white-space: nowrap;
   pointer-events: none;

@@ -10,6 +10,7 @@ import {
   CODE_SIZE_NUMBER_FIELD,
   TERMINAL_SIZE_NUMBER_FIELD,
   TEXT_SIZE_NUMBER_FIELD,
+  UI_SIZE_NUMBER_FIELD,
   ZOOM_NUMBER_FIELD,
 } from '@shared/number-field'
 import {
@@ -30,6 +31,7 @@ import {
 } from '@renderer/components/ui/combobox'
 import { terminalFontStack } from '@renderer/features/terminal/font-stack'
 import { listInstalledFonts, type FontList } from '@renderer/features/terminal/local-fonts'
+import { formatShortcut } from '@renderer/lib/platform'
 import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -89,6 +91,7 @@ export function TextCard() {
   const { useSettingsStore } = useHostScope()
   const fonts = useSettingsStore((s) => s.settings.appearance.fonts)
   const zoom = useSettingsStore((s) => s.settings.appearance.zoom)
+  const uiSize = useSettingsStore((s) => s.settings.appearance.uiSize)
   const textSize = useSettingsStore((s) => s.settings.appearance.textSize)
   const codeSize = useSettingsStore((s) => s.settings.appearance.codeSize)
   const codeLigatures = useSettingsStore((s) => s.settings.appearance.codeLigatures)
@@ -165,30 +168,24 @@ export function TextCard() {
               <span
                 role="cell"
                 data-setting-row={
-                  role === 'ui' ? 'zoom' : role === 'prose' ? 'text-size' : 'code-size'
+                  role === 'ui' ? 'ui-size' : role === 'prose' ? 'text-size' : 'code-size'
                 }
                 className="k-row k-text-table__cell"
               >
                 <FlashMark
-                  id={role === 'ui' ? 'zoom' : role === 'prose' ? 'text-size' : 'code-size'}
+                  id={role === 'ui' ? 'ui-size' : role === 'prose' ? 'text-size' : 'code-size'}
                 />
                 {role === 'ui' ? (
-                  isWeb ? (
-                    <span className="k-text-table__muted" aria-hidden>
-                      —
-                    </span>
-                  ) : (
-                    <NumberField
-                      label={t('appearance.zoom.name')}
-                      value={Math.round(zoom * 100)}
-                      spec={ZOOM_NUMBER_FIELD}
-                      fullWidth
-                      data-number-field="zoom"
-                      onChange={(percent) => {
-                        if (percent !== null) apply({ appearance: { zoom: percent / 100 } })
-                      }}
-                    />
-                  )
+                  <NumberField
+                    label={t('appearance.uiSize.name')}
+                    value={uiSize}
+                    spec={UI_SIZE_NUMBER_FIELD}
+                    fullWidth
+                    data-number-field="ui-size"
+                    onChange={(next) => {
+                      if (next !== null) apply({ appearance: { uiSize: next } })
+                    }}
+                  />
                 ) : role === 'prose' ? (
                   <NumberField
                     label={t('appearance.textSize.name')}
@@ -252,6 +249,32 @@ export function TextCard() {
           </span>
         </div>
       </div>
+
+      {!isWeb && (
+        <RowFrame
+          id="zoom"
+          text={
+            <RowText
+              name={t('appearance.zoom.name')}
+              description={t('appearance.zoom.description', {
+                zoomIn: formatShortcut('Mod+='),
+                zoomOut: formatShortcut('Mod+-'),
+                mod: formatShortcut('Mod'),
+              })}
+            />
+          }
+        >
+          <NumberField
+            label={t('appearance.zoom.name')}
+            value={Math.round(zoom * 100)}
+            spec={ZOOM_NUMBER_FIELD}
+            data-number-field="zoom"
+            onChange={(percent) => {
+              if (percent !== null) apply({ appearance: { zoom: percent / 100 } })
+            }}
+          />
+        </RowFrame>
+      )}
 
       <RowFrame
         id="code-ligatures"

@@ -6,7 +6,7 @@
   border-radius: var(--radius-sm);
   background: var(--info-tint);
   color: var(--text-secondary);
-  font-size: 0.75rem;
+  font-size: calc(0.75rem * var(--ui-scale));
 }
 
 .k-mcp-tag[data-tag='changes'] {
@@ -38,7 +38,7 @@
   background: var(--tone-amber-fill);
   box-shadow: inset 0 0 0 0.5px var(--tone-amber-edge);
   color: var(--tone-amber);
-  font-size: 0.75rem;
+  font-size: calc(0.75rem * var(--ui-scale));
   font-weight: var(--weight-medium);
   white-space: nowrap;
 }
@@ -158,7 +158,7 @@
 
 .k-mcp-change h3 {
   margin-block-end: 0.25rem;
-  font-size: 0.75rem;
+  font-size: calc(0.75rem * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--text-secondary);
 }
@@ -173,7 +173,7 @@
 /* The few shared marketplace classes the window uses, so it reads the same where it opens alone. */
 .k-mcp-changes .k-mkt-mono {
   font-family: var(--code-face);
-  font-size: calc(11.5px * var(--type-scale-caption));
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
 }
 .k-mcp-changes-dialog .k-mcp-warning,
 .k-mcp-changes .k-mcp-warning {

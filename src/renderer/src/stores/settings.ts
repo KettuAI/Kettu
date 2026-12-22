@@ -3,12 +3,15 @@ import {
   DEFAULT_CODE_SIZE,
   DEFAULT_SETTINGS,
   DEFAULT_TEXT_SIZE,
+  DEFAULT_UI_SIZE,
   migrateCodeSize,
   normalizeTextSize,
+  normalizeUiSize,
   type CodeSize,
   type ConversationWidth,
   type SettingsFile,
   type TextSize,
+  type UiSize,
 } from '@shared/settings'
 import { syncReduceMotionStyles } from '@renderer/lib/conditional-styles'
 import { showColorMode } from '@renderer/lib/color-mode'
@@ -59,6 +62,13 @@ function getOsReducedMotion(): boolean {
   return reducedMotionQuery?.matches ?? false
 }
 
+/** Applies the interface text size onto `:root`, which every interface step and row derives from. */
+export function applyUiSize(root: HTMLElement, size: UiSize): void {
+  const px = normalizeUiSize(size) ?? DEFAULT_UI_SIZE
+  root.dataset.uiSize = String(px)
+  root.style.setProperty('--ui-px', String(px))
+}
+
 /** Applies the selected text size in px onto `:root` (composer size; thread prose is 1 px less). */
 export function applyTextSize(root: HTMLElement, size: TextSize): void {
   const px = normalizeTextSize(size) ?? DEFAULT_TEXT_SIZE
@@ -90,6 +100,7 @@ export function applyAppearance(settings: SettingsFile, fade = false): void {
   const root = document.documentElement
   const {
     theme,
+    uiSize,
     textSize,
     codeSize,
     codeLigatures,
@@ -101,6 +112,7 @@ export function applyAppearance(settings: SettingsFile, fade = false): void {
   } = settings.appearance
   const dark = theme === 'dark' || (theme === 'system' && (darkQuery?.matches ?? false))
   showColorMode(dark ? 'dark' : 'light', fade)
+  applyUiSize(root, uiSize)
   applyTextSize(root, textSize)
   applyCodeSize(root, codeSize)
   applyCodeLigatures(root, codeLigatures)
@@ -120,6 +132,7 @@ function sameAppliedAppearance(
   if (a === b) return true
   return (
     a.theme === b.theme &&
+    a.uiSize === b.uiSize &&
     a.textSize === b.textSize &&
     a.codeSize === b.codeSize &&
     a.codeLigatures === b.codeLigatures &&

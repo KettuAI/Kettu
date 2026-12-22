@@ -119,7 +119,7 @@ export function RoutineSignalMark({
         )}
         <span
           aria-hidden
-          className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-attention px-1 text-[11px] leading-none font-semibold text-attention-foreground tabular"
+          className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-attention px-1 text-[calc(11px*var(--ui-scale))] leading-none font-semibold text-attention-foreground tabular"
         >
           {formatBadgeCount(signal.count)}
         </span>
@@ -193,7 +193,8 @@ export function RemoteDesktopSignalMark({
   return null
 }
 
-const ROW_END = 'ml-auto shrink-0 text-[12px] font-normal text-(--faint) tabular-nums'
+const ROW_END =
+  'ml-auto shrink-0 text-[calc(12px*var(--ui-scale))] font-normal text-(--faint) tabular-nums'
 
 /** A row's shortcut, a hint for the eye; the shortcut sheet lists it for everyone. */
 export function NavShortcut({ keys }: { keys: string }) {
@@ -273,7 +274,7 @@ export function TightestLimit() {
   return (
     <span
       className={cn(
-        'ml-auto flex min-w-0 shrink-0 items-center gap-1 text-[12px] font-normal tabular-nums [--agent-dot-ring:var(--bg-sidebar)]',
+        'ml-auto flex min-w-0 shrink-0 items-center gap-1 text-[calc(12px*var(--ui-scale))] font-normal tabular-nums [--agent-dot-ring:var(--bg-sidebar)]',
         level === 'ok' ? 'text-(--faint)' : LIMIT_TEXT[level],
       )}
     >

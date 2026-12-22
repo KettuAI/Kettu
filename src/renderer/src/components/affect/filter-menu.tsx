@@ -374,15 +374,15 @@ const css = /* css */ `
   --ui-fmc-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
   box-sizing: border-box;
   width: 100%;
-  max-width: 400px;
+  max-width: calc(400px * var(--ui-scale));
   container-type: inline-size;
   overflow: hidden;
   border-radius: 10px;
   background: var(--ui-fmc-card);
   box-shadow: var(--ui-fmc-shadow);
-  font-family: "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  font-size: 13px;
-  line-height: 20px;
+  font-family: var(--aui-font, "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
   font-weight: 400;
   color: var(--ui-fmc-ink);
   -webkit-font-smoothing: antialiased;
@@ -395,14 +395,14 @@ const css = /* css */ `
 /* ---------- Header ---------- */
 
 .ui-fmc__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 10px 8px 16px; }
-.ui-fmc__title { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: start; font-size: 15px; line-height: 24px; font-weight: 500; color: var(--ui-fmc-strong); }
+.ui-fmc__title { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: start; font-size: calc(15px * var(--ui-scale)); line-height: calc(24px * var(--ui-scale)); font-weight: 500; color: var(--ui-fmc-strong); }
 /* Clear all: a quiet ghost button */
 .ui-fmc__clear {
   flex: none;
-  height: 28px;
+  height: calc(28px * var(--ui-scale));
   padding: 0 8px !important;
   border-radius: 6px;
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-scale));
   font-weight: 500;
   color: var(--ui-fmc-text);
   transition: color 160ms ease, background-color 160ms ease;
@@ -422,18 +422,18 @@ const css = /* css */ `
   flex: none;
   align-items: center;
   gap: 2px;
-  height: 24px;
+  height: calc(24px * var(--ui-scale));
   padding: 0 3px 0 8px;
   border-radius: 6px;
   background: var(--ui-fmc-fill);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   font-weight: 500;
   color: var(--ui-fmc-ink);
   white-space: nowrap;
   animation: ui-fmc-chip-in 260ms var(--ui-fmc-ease) both;
 }
-.ui-fmc__chip-label { min-width: 0; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+.ui-fmc__chip-label { min-width: 0; max-width: calc(180px * var(--ui-scale)); overflow: hidden; text-overflow: ellipsis; }
 .ui-fmc__chip-x {
   display: grid;
   place-items: center;
@@ -457,7 +457,7 @@ const css = /* css */ `
   align-items: center;
   gap: 8px;
   width: 100%;
-  height: 32px;
+  height: calc(32px * var(--ui-scale));
   padding: 0 8px !important;
   border-radius: 6px;
   /* Hover comes in crisp and fades out when the pointer moves on */
@@ -478,8 +478,8 @@ const css = /* css */ `
 }
 .ui-fmc__group[data-open] .ui-fmc__chevron { transform: none; }
 .ui-fmc__group-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: start; font-weight: 500; color: var(--ui-fmc-ink); white-space: nowrap; }
-.ui-fmc__group-count { flex: none; font-size: 12px; line-height: 16px; color: var(--ui-fmc-faint); font-variant-numeric: tabular-nums; }
-.ui-fmc__group-picked { display: inline-flex; flex: none; margin-left: auto; overflow: hidden; font-size: 12px; line-height: 16px; color: var(--ui-fmc-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ui-fmc__group-count { flex: none; font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-fmc-faint); font-variant-numeric: tabular-nums; }
+.ui-fmc__group-picked { display: inline-flex; flex: none; margin-left: auto; overflow: hidden; font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-fmc-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .ui-fmc__panel {
   display: grid;
@@ -506,7 +506,7 @@ const css = /* css */ `
   align-items: center;
   gap: 8px;
   width: 100%;
-  height: 32px;
+  height: calc(32px * var(--ui-scale));
   padding: 0 8px 0 32px !important;
   border-radius: 6px;
   color: var(--ui-fmc-ink);
@@ -548,11 +548,11 @@ const css = /* css */ `
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  height: 32px;
+  height: calc(32px * var(--ui-scale));
   padding: 0 12px;
   border-top: 0.5px solid var(--ui-fmc-line);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   color: var(--ui-fmc-muted);
 }
 .ui-fmc__hint { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
@@ -561,14 +561,14 @@ const css = /* css */ `
   display: inline-grid;
   place-items: center;
   min-width: 16px;
-  height: 16px;
+  height: calc(16px * var(--ui-scale));
   padding: 0 4px;
   border-radius: 4px;
   background: var(--ui-fmc-card);
   box-shadow: var(--ui-fmc-shadow);
   font-family: inherit;
-  font-size: 10px;
-  line-height: 16px;
+  font-size: calc(10px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   font-weight: 500;
   color: var(--ui-fmc-text);
 }
@@ -580,15 +580,15 @@ const css = /* css */ `
 @container (max-width: 320px) {
   .ui-fmc__head { padding-left: 14px; }
   .ui-fmc__chips { padding-left: 14px; padding-right: 14px; }
-  .ui-fmc__chip-label { max-width: 132px; }
+  .ui-fmc__chip-label { max-width: calc(132px * var(--ui-scale)); }
 }
 /* Touch screens: taller rows and buttons */
 @media (hover: none) and (pointer: coarse) {
-  .ui-fmc__clear { height: 36px; }
-  .ui-fmc__chip { height: 32px; }
-  .ui-fmc__chip-x { width: 26px; height: 26px; }
-  .ui-fmc__group-head { height: 44px; }
-  .ui-fmc__option { height: 44px; }
+  .ui-fmc__clear { height: calc(36px * var(--ui-scale)); }
+  .ui-fmc__chip { height: calc(32px * var(--ui-scale)); }
+  .ui-fmc__chip-x { width: calc(26px * var(--ui-scale)); height: calc(26px * var(--ui-scale)); }
+  .ui-fmc__group-head { height: calc(44px * var(--ui-scale)); }
+  .ui-fmc__option { height: calc(44px * var(--ui-scale)); }
   .ui-fmc__box { width: 18px; height: 18px; border-radius: 5px; }
   .ui-fmc__box svg { width: 14px; height: 14px; }
   .ui-fmc__hints { display: none; }

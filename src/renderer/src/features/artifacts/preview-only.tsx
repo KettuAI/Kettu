@@ -28,7 +28,7 @@ export function PreviewOnly({
   return (
     <div className="flex h-full flex-col items-center justify-center gap-4 overflow-auto p-6 text-center">
       {summary && <Preview summary={summary} />}
-      <div className="flex max-w-sm flex-col items-center gap-1">
+      <div className="flex max-w-[calc(24rem*var(--ui-scale))] flex-col items-center gap-1">
         {shares ? (
           <ArtifactHostScope id={id}>
             <Where id={id} title={title} latest={summary?.version ?? null} />

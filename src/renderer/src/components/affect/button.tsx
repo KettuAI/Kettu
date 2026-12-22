@@ -233,12 +233,12 @@ export const css = /* css */ `
   --ui-btnc-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --ui-btnc-load: 650ms;
 
-  --h: 28px;
+  --h: calc(28px * var(--ui-scale));
   --px: 10px;
   --gap: 6px;
-  --fs: 13px;
-  --lh: 20px;
-  --icon: 16px;
+  --fs: calc(13px * var(--ui-scale));
+  --lh: calc(20px * var(--ui-scale));
+  --icon: calc(16px * var(--ui-scale));
   --radius: 6px;
 
   position: relative;
@@ -252,7 +252,7 @@ export const css = /* css */ `
   margin: 0;
   border: 0;
   border-radius: var(--radius);
-  font-family: "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--aui-font, "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
   font-size: var(--fs);
   font-weight: 500;
   line-height: var(--lh);
@@ -275,27 +275,27 @@ export const css = /* css */ `
 
 /* Sizes: 24 · 28 · 32 high (taller on touch screens, see below) */
 .ui-buttonc[data-size="sm"] {
-  --h: 24px;
+  --h: calc(24px * var(--ui-scale));
   --px: 8px;
   --gap: 4px;
-  --fs: 12px;
-  --lh: 16px;
-  --icon: 14px;
+  --fs: calc(12px * var(--ui-scale));
+  --lh: calc(16px * var(--ui-scale));
+  --icon: calc(14px * var(--ui-scale));
   --radius: 6px;
 }
 .ui-buttonc[data-size="lg"] {
-  --h: 32px;
+  --h: calc(32px * var(--ui-scale));
   --px: 12px;
   --gap: 6px;
-  --fs: 13px;
-  --icon: 16px;
+  --fs: calc(13px * var(--ui-scale));
+  --icon: calc(16px * var(--ui-scale));
   --radius: 6px;
 }
 /* Touch screens: every size grows to a comfortable tap height – 32 · 34 · 36 – the look stays the same */
 @media (pointer: coarse) {
-  .ui-buttonc[data-size="sm"] { --h: 32px; }
-  .ui-buttonc[data-size="md"] { --h: 34px; }
-  .ui-buttonc[data-size="lg"] { --h: 36px; }
+  .ui-buttonc[data-size="sm"] { --h: calc(32px * var(--ui-scale)); }
+  .ui-buttonc[data-size="md"] { --h: calc(34px * var(--ui-scale)); }
+  .ui-buttonc[data-size="lg"] { --h: calc(36px * var(--ui-scale)); }
 }
 /* An icon sits closer to the edge than the text, so both look evenly spaced */
 .ui-buttonc[data-icon-left] {

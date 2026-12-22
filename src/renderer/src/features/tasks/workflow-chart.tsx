@@ -215,7 +215,7 @@ export const WorkflowChart = memo(function WorkflowChart({
                 <span
                   key={`lbl:${edge.id}`}
                   className={cn(
-                    'pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded bg-(--bg-code-block) px-1 py-0.5 text-[10px] leading-none whitespace-nowrap',
+                    'pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded bg-(--bg-code-block) px-1 py-0.5 text-[calc(10px*var(--ui-scale))] leading-none whitespace-nowrap',
                     edge.back ? 'text-warning' : 'text-(--thread-muted)',
                   )}
                   style={{ left: lx, top: ly }}
@@ -270,7 +270,7 @@ export const WorkflowChart = memo(function WorkflowChart({
                     <span className="size-1.5 rounded-[2px] bg-current" />
                   )}
                   {end.end === 'done' && (
-                    <span className="absolute top-[calc(100%+3px)] text-[10px] whitespace-nowrap text-(--thread-muted)">
+                    <span className="absolute top-[calc(100%+3px)] text-[calc(10px*var(--ui-scale))] whitespace-nowrap text-(--thread-muted)">
                       {t('tasks:flow.end.done')}
                     </span>
                   )}
@@ -370,7 +370,7 @@ function StepTile({
         <WhoMark step={step} mode={mode} index={index} agentId={agentId} hostId={hostId} />
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="flex min-w-0 items-center gap-1.5">
-            <span className="shrink-0 font-mono text-[10.5px] font-medium text-tertiary tabular-nums">
+            <span className="shrink-0 font-mono text-[calc(10.5px*var(--ui-scale))] font-medium text-tertiary tabular-nums">
               {stepNum}
             </span>
             <span className="truncate text-small leading-4 font-medium text-(--thread-ink)">
@@ -378,14 +378,14 @@ function StepTile({
             </span>
           </span>
           {line && (
-            <span className="truncate text-[11px] leading-3.5 text-(--thread-muted)">
+            <span className="truncate text-[calc(11px*var(--ui-scale))] leading-3.5 text-(--thread-muted)">
               <Phrase text={line} />
             </span>
           )}
         </span>
         <span
           className={cn(
-            'shrink-0 rounded-full px-1.5 py-0.5 text-[10px] leading-none font-medium',
+            'shrink-0 rounded-full px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] leading-none font-medium',
             modeBadgeTone(mode),
           )}
         >
@@ -400,7 +400,7 @@ function StepTile({
             </span>
             <span
               className={cn(
-                'shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium',
+                'shrink-0 rounded-full px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium',
                 modeBadgeTone(mode),
               )}
             >

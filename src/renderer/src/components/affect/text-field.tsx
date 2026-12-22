@@ -339,9 +339,9 @@ const css = /* css */ `
   --ui-tfc-focus: var(--aui-focus, rgba(0, 96, 226, 0.7));
   --ui-tfc-ease: cubic-bezier(0.22, 1, 0.36, 1);
 
-  --h: 32px;
+  --h: calc(32px * var(--ui-scale));
   --px: 10px;
-  --fs: 13px;
+  --fs: calc(13px * var(--ui-scale));
   --radius: var(--aui-radius, 7px);
 
   display: flex;
@@ -349,24 +349,24 @@ const css = /* css */ `
   gap: 6px;
   min-width: 0;
   font-family: var(--aui-font, "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
   color: var(--ui-tfc-ink);
   -webkit-font-smoothing: antialiased;
 }
-.ui-tfc[data-size="sm"] { --h: 28px; --px: 8px; --fs: 13px; --radius: calc(var(--aui-radius, 7px) - 1px); }
-.ui-tfc[data-size="lg"] { --h: 36px; --px: 12px; --fs: 14px; --radius: calc(var(--aui-radius, 7px) + 1px); }
+.ui-tfc[data-size="sm"] { --h: calc(28px * var(--ui-scale)); --px: 8px; --fs: calc(13px * var(--ui-scale)); --radius: calc(var(--aui-radius, 7px) - 1px); }
+.ui-tfc[data-size="lg"] { --h: calc(36px * var(--ui-scale)); --px: 12px; --fs: calc(14px * var(--ui-scale)); --radius: calc(var(--aui-radius, 7px) + 1px); }
 /* Touch screens: a comfortable tap height, and 16px text so iOS doesn't zoom in on focus */
 @media (pointer: coarse) {
-  .ui-tfc { --fs: 16px; }
-  .ui-tfc[data-size="sm"] { --h: 34px; }
-  .ui-tfc[data-size="md"] { --h: 38px; }
-  .ui-tfc[data-size="lg"] { --h: 40px; }
+  .ui-tfc { --fs: calc(16px * max(1, var(--ui-scale))); }
+  .ui-tfc[data-size="sm"] { --h: calc(34px * var(--ui-scale)); }
+  .ui-tfc[data-size="md"] { --h: calc(38px * var(--ui-scale)); }
+  .ui-tfc[data-size="lg"] { --h: calc(40px * var(--ui-scale)); }
 }
 
 .ui-tfc__head { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
 .ui-tfc__label { min-width: 0; font-weight: 500; color: var(--ui-tfc-title); overflow-wrap: anywhere; cursor: default; }
-.ui-tfc__optional { flex: none; font-size: 12px; line-height: 16px; color: var(--ui-tfc-subtle); }
+.ui-tfc__optional { flex: none; font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-tfc-subtle); }
 
 /* The box: white, a hairline shadow as its edge; hover and focus only make that edge firmer */
 .ui-tfc__box {
@@ -456,8 +456,8 @@ const css = /* css */ `
   width: calc(var(--h) - 8px);
   height: calc(var(--h) - 8px);
   position: relative;
-  max-width: 26px;
-  max-height: 26px;
+  max-width: calc(26px * var(--ui-scale));
+  max-height: calc(26px * var(--ui-scale));
   margin: 0;
   padding: 0;
   border: 0;
@@ -471,7 +471,7 @@ const css = /* css */ `
 .ui-tfc__action + .ui-tfc__action { margin-left: -4px; }
 /* Touch screens: bigger buttons and a hit area that reaches past them */
 @media (pointer: coarse) {
-  .ui-tfc__action { width: 32px; height: 32px; max-width: none; max-height: none; }
+  .ui-tfc__action { width: calc(32px * var(--ui-scale)); height: calc(32px * var(--ui-scale)); max-width: none; max-height: none; }
   .ui-tfc__action::before { content: ""; position: absolute; inset: -4px; }
 }
 .ui-tfc__action:hover:not(:disabled) { background: var(--ui-tfc-wash); color: var(--ui-tfc-ink); }
@@ -488,14 +488,14 @@ const css = /* css */ `
   flex: 1;
   min-width: 0;
   margin: 0;
-  font-size: 12px;
-  line-height: 16px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   color: var(--ui-tfc-subtle);
   overflow-wrap: anywhere;
   animation: ui-tfc-message 260ms var(--ui-tfc-ease);
 }
 .ui-tfc[data-invalid] .ui-tfc__message { color: var(--ui-tfc-danger); }
-.ui-tfc__count { flex: none; margin-left: auto; font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; color: var(--ui-tfc-faint); transition: color 140ms ease; }
+.ui-tfc__count { flex: none; margin-left: auto; font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); font-variant-numeric: tabular-nums; color: var(--ui-tfc-faint); transition: color 140ms ease; }
 .ui-tfc__count[data-over] { color: var(--ui-tfc-danger); }
 .ui-tfc__sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .ui-tfc__count[data-full] { color: var(--ui-tfc-muted); }

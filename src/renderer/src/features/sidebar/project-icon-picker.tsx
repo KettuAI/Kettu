@@ -465,7 +465,10 @@ export function ProjectIconPicker({
                   </Button>
                 </div>
                 {emojiError && (
-                  <p role="alert" className="mt-1.5 text-[11.5px] leading-snug text-danger">
+                  <p
+                    role="alert"
+                    className="mt-1.5 text-[calc(11.5px*var(--ui-scale))] leading-snug text-danger"
+                  >
                     {emojiError}
                   </p>
                 )}
@@ -488,7 +491,7 @@ export function ProjectIconPicker({
                         aria-label={emoji}
                         onClick={() => pickEmoji(emoji)}
                         className={cn(
-                          'flex size-8 items-center justify-center rounded-md text-[17px] leading-none transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/40',
+                          'flex size-8 items-center justify-center rounded-md text-[calc(17px*var(--ui-scale))] leading-none transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/40',
                           selected && 'bg-control-on-tint ring-1 ring-control-on/40',
                         )}
                       >
@@ -515,7 +518,7 @@ export function ProjectIconPicker({
                     <p className="truncate text-small font-medium text-primary">
                       {t('project.edit.iconImageTitle')}
                     </p>
-                    <p className="truncate text-[11px] leading-snug text-tertiary">
+                    <p className="truncate text-[calc(11px*var(--ui-scale))] leading-snug text-tertiary">
                       {t('project.edit.iconImageHint')}
                     </p>
                   </div>
@@ -534,7 +537,10 @@ export function ProjectIconPicker({
                   </Button>
                 </div>
                 {imageError && (
-                  <p role="alert" className="mt-1.5 text-[11.5px] leading-snug text-danger">
+                  <p
+                    role="alert"
+                    className="mt-1.5 text-[calc(11.5px*var(--ui-scale))] leading-snug text-danger"
+                  >
                     {imageError}
                   </p>
                 )}
@@ -542,7 +548,7 @@ export function ProjectIconPicker({
 
               {projectPath && (
                 <div className="border-t border-border/70 px-2.5 pt-2 pb-2.5">
-                  <p className="mb-1.5 text-[11px] font-medium text-tertiary">
+                  <p className="mb-1.5 text-[calc(11px*var(--ui-scale))] font-medium text-tertiary">
                     {detecting
                       ? t('project.edit.iconImageDetecting')
                       : t('project.edit.iconImageDetected')}
@@ -595,10 +601,10 @@ export function ProjectIconPicker({
                               />
                             </span>
                             <span className="min-w-0 flex-1">
-                              <span className="block truncate font-mono text-[11px] leading-tight text-primary">
+                              <span className="block truncate font-mono text-[calc(11px*var(--ui-scale))] leading-tight text-primary">
                                 {candidate.relativePath}
                               </span>
-                              <span className="block text-[10px] leading-tight text-tertiary">
+                              <span className="block text-[calc(10px*var(--ui-scale))] leading-tight text-tertiary">
                                 {candidateFormatLabel(candidate)}
                               </span>
                             </span>

@@ -4,8 +4,8 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: calc(30px * var(--ui-scale));
+  height: calc(30px * var(--ui-scale));
   border-radius: calc(var(--radius) * 1.5);
   background: var(--bg-raised);
   box-shadow:
@@ -30,8 +30,8 @@
   align-items: center;
   gap: calc(7px * var(--spacing-scale));
   min-width: 0;
-  max-width: min(360px, 60vw);
-  height: 30px;
+  max-width: min(360px * var(--ui-scale), 60vw);
+  height: calc(30px * var(--ui-scale));
   margin-left: -2px;
   padding: 0 9px 0 11px;
   border: var(--border-width) solid var(--border-subtle);
@@ -115,7 +115,7 @@
   align-items: center;
   gap: var(--space-2);
   max-width: calc(100% - var(--avs-chrome-l, 0px) - var(--avs-chrome-r, 0px) - 24px);
-  height: 36px;
+  height: calc(36px * var(--ui-scale));
   padding: 0 4px 0 12px;
   border: var(--border-width) solid var(--border-subtle);
   border-radius: 999px;
@@ -142,13 +142,13 @@
 .k-cv-note__rule {
   flex: none;
   width: 1px;
-  height: 16px;
+  height: calc(16px * var(--ui-scale));
   margin: 0 2px;
   background: var(--border-subtle);
 }
 .k-cv-note__undo {
   flex: none;
-  height: 28px;
+  height: calc(28px * var(--ui-scale));
   padding: 0 10px;
   border-radius: 999px;
   background: var(--bg-hover);
@@ -163,8 +163,8 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: calc(28px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
   border-radius: 999px;
   color: var(--text-tertiary);
 }

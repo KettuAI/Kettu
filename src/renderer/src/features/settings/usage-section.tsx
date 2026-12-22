@@ -237,7 +237,7 @@ export function LogRow({ agentId }: { agentId: AgentId }) {
               {customPaths.map((customPath) => (
                 <span
                   key={customPath}
-                  className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[11px] font-mono text-muted-foreground"
+                  className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-mono text-muted-foreground"
                   title={customPath}
                 >
                   <span className="max-w-64 truncate">{customPath}</span>
