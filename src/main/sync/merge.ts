@@ -441,7 +441,7 @@ function parseOptionalDomains(value: unknown): SyncOptionalDomains | null {
 
 function parseBackupSnapshot(value: unknown): SyncBackupSnapshot | null {
   if (!isRecord(value)) return null
-  const { id, createdAt, reason, domains, optionalDomains, itemCount, sizeBytes } = value
+  const { id, createdAt, reason, domains, optionalDomains, itemCount, sizeBytes, automatic } = value
   if (typeof id !== 'string' || !isValidSnapshotId(id)) return null
   if (typeof createdAt !== 'number' || !Number.isFinite(createdAt)) return null
   if (typeof reason !== 'string') return null
@@ -464,6 +464,7 @@ function parseBackupSnapshot(value: unknown): SyncBackupSnapshot | null {
     ...(parsedOptional ? { optionalDomains: parsedOptional } : {}),
     itemCount,
     sizeBytes,
+    ...(automatic === true ? { automatic } : {}),
   }
 }
 
@@ -513,7 +514,8 @@ function parseIndexFile(value: unknown): ParsedIndexResult {
 
 /**
  * 本地落盘前增量快照与一键回滚存储：
- * 每次把远端同步变更写入本机前先原子保存一份快照，按时间保留最近 `maxBackups` 份（默认 10 份）。
+ * 每次把远端同步变更写入本机前先原子保存一份快照，按时间保留最近 `maxBackups` 份（默认 10 份）；
+ * 自动同步产生的快照单独计数，不会顶掉手动同步前的快照。
  */
 export class SyncBackupStore<TState = Record<string, unknown>> {
   private readonly indexPath: string
@@ -650,6 +652,7 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
     optionalDomains?: SyncOptionalDomains
     itemCount: number
     state: TState
+    automatic?: boolean
     now?: number
   }): Promise<SyncBackupSnapshot> {
     return this.enqueueWrite(async () => {
@@ -669,6 +672,7 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
           ...(params.optionalDomains ? { optionalDomains: { ...params.optionalDomains } } : {}),
           itemCount: params.itemCount,
           sizeBytes: 0,
+          ...(params.automatic ? { automatic: true as const } : {}),
         },
         state: structuredClone(params.state),
       }
@@ -690,8 +694,9 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
         : this.maxBackups === Infinity
           ? updated.length
           : SYNC_MAX_BACKUPS
-      const kept = updated.slice(0, limit)
-      const evicted = updated.slice(kept.length)
+      const ofKind = updated.filter((item) => item.automatic === snapshot.automatic)
+      const evicted = new Set(ofKind.slice(limit))
+      const kept = updated.filter((item) => !evicted.has(item))
 
       try {
         await this.writeIndex(kept)
