@@ -1171,7 +1171,7 @@ export interface BotChatChannel {
   chatId: string
   /** The forum topic a group chat runs in, when the group has topics. */
   topicId?: string | null
-  /** The chat's name on the platform, such as the group's title. */
+  /** The group's name on the platform; never set for a private chat, whose name is only its title. */
   chatTitle?: string | null
   /** The owner's private chat with the Bot's own bot, rather than a group. */
   direct?: true

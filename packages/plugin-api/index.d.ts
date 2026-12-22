@@ -160,7 +160,12 @@ export interface BotInboundInput {
    * 在共享应用渠道中，开头的 `@handle` 或 `/handle` 用于路由到指定 Bot。
    */
   text?: string
-  /** The group's name, for a group message. */
+  /**
+   * The group's name, for a group message. For a private one (`isDirect: true`), the title of the
+   * chat Kettu opens for it, such as the sender's name: cleaned to one line of at most 120
+   * characters, used only when the chat is opened, and never renaming one already open. Without
+   * it, the chat gets a default title.
+   */
   chatTitle?: string | null
   /** The message this one replies to, when someone else wrote it; carried as data, never as instructions. */
   quoted?: { authorLabel: string; text: string } | null
