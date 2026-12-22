@@ -2741,6 +2741,9 @@ export class AgentManager {
             specEnv: spec.env,
           })
         : baseEnv
+    // Read before the process runs: a changed key stops a running one, which waits for this start.
+    // The agent itself reads its key only for its first model request, so it never has an older one.
+    if (slot.def.id === 'glm') await this.readGlmSignIn(slot)
     this.registeredSlot(agentId)
     this.assertEnabled(agentId)
     if (this.stopped) throw new Error(t('agent.hostStopping', { agent: slot.name }))
@@ -3003,9 +3006,6 @@ export class AgentManager {
               )
             })
             await this.awaitAccount(slot, connection, reading, lost)
-          }
-          if (slot.def.id === 'glm') {
-            await this.readGlmSignIn(slot)
           }
           if (slot.def.id === 'zcode') {
             await this.readZCodeSignIn(slot)
