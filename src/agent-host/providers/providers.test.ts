@@ -1,6 +1,6 @@
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { createServer } from 'node:http'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -10,7 +10,11 @@ import { redactLogText } from '@shared/log/process-log'
 import type { ProviderModel, ProviderPresetManifest } from '@shared/providers'
 import { matchExistingProvider } from './backup'
 import { detectProviderBalance, readProviderBalance } from './balance'
-import { LOCAL_MODELS_FRESH_MS, ProviderLibrary, REMOTE_MODELS_FRESH_MS } from './library'
+import {
+  LOCAL_MODELS_FRESH_MS,
+  ProviderLibrary as HostProviderLibrary,
+  REMOTE_MODELS_FRESH_MS,
+} from './library'
 import {
   loadBundledProviderManifest,
   mergePresetIntoProvider,
@@ -42,9 +46,25 @@ async function makeTempDir(): Promise<string> {
   return dir
 }
 
-afterEach(async () => {
+const libraries: HostProviderLibrary[] = []
+
+/** Remembered, since some of its writes are ones no test waits for. */
+class ProviderLibrary extends HostProviderLibrary {
+  constructor(...args: ConstructorParameters<typeof HostProviderLibrary>) {
+    super(...args)
+    libraries.push(this)
+  }
+}
+
+/** Deletes the test's folders once the libraries that write in them are done. */
+async function removeTempDirs(): Promise<void> {
+  const used = libraries.splice(0)
+  for (const library of used) library.stop()
+  await Promise.all(used.map((library) => library.flush()))
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
-})
+}
+
+afterEach(removeTempDirs)
 
 function makeSigningPair(): {
   publicKeyBase64: string
@@ -4950,5 +4970,22 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
       ['b', false],
       ['c', false],
     ])
+  })
+
+  it('writes nothing more once flushed, not even what was asked for meanwhile', async () => {
+    const dir = await makeTempDir()
+    const library = new ProviderLibrary({ userDataPath: dir, saveSecretKey: async () => {} })
+    const slowWrite = (name: string) =>
+      library['runSerializedWrite'](async () => {
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        await mkdir(path.join(dir, 'state'), { recursive: true })
+        await writeFile(path.join(dir, 'state', name), '')
+      })
+
+    const first = slowWrite('first')
+    const removed = removeTempDirs()
+    const second = slowWrite('second')
+    await Promise.all([first, second, removed])
+    await expect(access(dir)).rejects.toThrow('ENOENT')
   })
 })

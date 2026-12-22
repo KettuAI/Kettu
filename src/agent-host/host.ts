@@ -10899,8 +10899,10 @@ export class AgentHost {
       },
       'agents.pinModel': ({ agentId, model, pinned }) =>
         this.agentOptions.pin(agentId, model, pinned),
-      'agents.setPinnedModels': ({ agentId, models }) =>
-        this.agentOptions.setPinned(agentId, models),
+      'agents.setPinnedModels': ({ agentId, models, reorder }) =>
+        reorder
+          ? this.agentOptions.reorderPinned(agentId, models)
+          : this.agentOptions.setPinned(agentId, models),
       'agents.lightAgents': () => ({ agents: this.sessions.lightAgents() }),
       'agents.draftReport': (params) => this.draftReport(params),
       'mcp.status': () => this.mcpStatus(),

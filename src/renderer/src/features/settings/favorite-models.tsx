@@ -10,7 +10,12 @@ import {
 } from 'react'
 import { Add01Icon, Delete02Icon, DragDropVerticalIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { MAX_PINNED_MODELS, type AgentStatus, type AutoCompactRow } from '@shared/agent-host'
+import {
+  MAX_PINNED_MODELS,
+  reorderPinnedModels,
+  type AgentStatus,
+  type AutoCompactRow,
+} from '@shared/agent-host'
 import {
   encodeProviderModelChoice,
   formatContextTokens,
@@ -289,44 +294,51 @@ export const FavoriteModelsGroup = memo(
       }
     }, [allItems, pinned])
 
-    const storedRef = useRef(stored)
-    const valuesRef = useRef(values)
+    // The host was read and keeps nothing for the agent yet, so it has no favorite to lose.
+    const unkept = loaded && !entry && !optionsUnread
+    const latest = useRef({ stored, pinned, values, unkept })
     useLayoutEffect(() => {
-      storedRef.current = stored
-      valuesRef.current = values
-    }, [stored, values])
+      latest.current = { stored, pinned, values, unkept }
+    }, [stored, pinned, values, unkept])
 
-    const save = useCallback(
-      (next: string[]) => {
-        setError(null)
-        setSent({ over: storedRef.current, next })
-        request('agents.setPinnedModels', { agentId: status.id, models: next }).catch(
-          (e: unknown) => {
-            setSent(null)
-            setError(errorMessage(e))
-          },
-        )
-      },
-      [request, status.id],
-    )
+    const save = useCallback((next: string[], send: () => Promise<void>) => {
+      setError(null)
+      setSent({ over: latest.current.stored, next })
+      send().catch((e: unknown) => {
+        setSent(null)
+        setError(errorMessage(e))
+      })
+    }, [])
+
+    const reset = () =>
+      save([], () => request('agents.setPinnedModels', { agentId: status.id, models: [] }))
 
     const handleToggle = useCallback(
       (value: string, add: boolean) => {
-        const current = valuesRef.current
-        save(add ? [...current, value] : current.filter((v) => v !== value))
+        const current = (latest.current.pinned ?? []).filter((v) => v !== value)
+        const next = add ? [...current, value] : current
+        // Only the one model is sent, so favorites this list does not show or know of stay.
+        save(next, () =>
+          latest.current.unkept
+            ? request('agents.setPinnedModels', { agentId: status.id, models: next })
+            : request('agents.pinModel', { agentId: status.id, model: value, pinned: add }),
+        )
       },
-      [save],
+      [request, save, status.id],
     )
 
     const move = useCallback(
-      (from: number, to: number) => {
-        const next = [...valuesRef.current]
-        const [value] = next.splice(from, 1)
-        if (value === undefined) return
-        next.splice(to, 0, value)
-        save(next)
+      (_from: number, to: number, value: string) => {
+        const { pinned: all = [], values: shown } = latest.current
+        if (!shown.includes(value)) return
+        const order = shown.filter((v) => v !== value)
+        order.splice(to, 0, value)
+        const next = reorderPinnedModels(all, order)
+        save(next, () =>
+          request('agents.setPinnedModels', { agentId: status.id, models: next, reorder: true }),
+        )
       },
-      [save],
+      [request, save, status.id],
     )
 
     const customValidation = validateCustomModelInput(customDraft, savedCustomIds)
@@ -369,7 +381,8 @@ export const FavoriteModelsGroup = memo(
     const showCustomIds = status.id !== 'fake-agent'
     if (!showPinColumn && !hasCompact && !showCustomIds) return null
 
-    const full = favorites.length >= MAX_PINNED_MODELS
+    const pinnedCount = pinned?.length ?? 0
+    const full = pinnedCount >= MAX_PINNED_MODELS
     const showCompactCol = hasCompact
     const perModelCompact =
       hasCompact && compact.perModel && compact.settings !== null && compact.spec !== null
@@ -427,11 +440,7 @@ export const FavoriteModelsGroup = memo(
               description: groupDesc,
               ...(favorites.length > 0 && { count: favorites.length }),
               actions: showPinColumn ? (
-                <SetButton
-                  variant="ghost"
-                  disabled={favorites.length === 0}
-                  onClick={() => save([])}
-                >
+                <SetButton variant="ghost" disabled={pinnedCount === 0} onClick={reset}>
                   {t('agents.favorites.reset')}
                 </SetButton>
               ) : undefined,

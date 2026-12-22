@@ -1304,6 +1304,17 @@ export interface AgentOptions {
 
 /** How many models an agent's model menu may have pinned, all of them in its main list. */
 export const MAX_PINNED_MODELS = 4
+/**
+ * `pinned` with the models `order` names in that order, in the places they held between them. A pin
+ * `order` leaves out keeps its place, and a model that is no pin is not added.
+ */
+export function reorderPinnedModels(pinned: readonly string[], order: readonly string[]): string[] {
+  const moved = [...new Set(order)].filter((model) => pinned.includes(model))
+  const moving = new Set(moved)
+  let next = 0
+  return pinned.map((model) => (moving.has(model) ? moved[next++]! : model))
+}
+
 /** How many of an agent's recently used models the host keeps. */
 export const MAX_RECENT_MODELS = 8
 
@@ -2472,8 +2483,13 @@ export interface HostContract {
   // Pins a model to the top of the agent's model menu, or unpins it; a fifth pin is refused.
   'agents.pinModel': { params: { agentId: AgentId; model: string; pinned: boolean }; result: void }
   // Sets the agent's pins in the order given, at most four, or clears them with none; older hosts
-  // lack it, as their info's `pinnedModels` says.
-  'agents.setPinnedModels': { params: { agentId: AgentId; models: string[] }; result: void }
+  // lack it, as their info's `pinnedModels` says. With `reorder` it only orders the pins the host
+  // has, never adding or dropping one; hosts before it take `models` as the whole list, so it
+  // names every pin the client knows of.
+  'agents.setPinnedModels': {
+    params: { agentId: AgentId; models: string[]; reorder?: boolean }
+    result: void
+  }
   // The agents the lightweight tasks' model may be pinned to; older hosts lack it.
   'agents.lightAgents': { params: void; result: { agents: LightAgent[] } }
   // A draft of a problem report's description, written by the agent the report is about, else the

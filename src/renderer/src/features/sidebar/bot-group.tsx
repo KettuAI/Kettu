@@ -146,11 +146,13 @@ const BOT_ROW_AVATAR_SIZE = 38
 
 /** 调整单主机内 Bot 的拖拽顺序并持久化到本设备。 */
 function moveBot(hostId: string | null, bots: readonly BotView[], from: number, to: number): void {
-  const order = bots.map((bot) => bot.id)
-  const [moved] = order.splice(from, 1)
-  order.splice(to, 0, moved!)
+  const key = hostId ?? THIS_COMPUTER
+  const shown = bots.map((bot) => bot.id)
   useViewStore.setState((s) => ({
-    botOrder: { ...s.botOrder, [hostId ?? THIS_COMPUTER]: order },
+    botOrder: {
+      ...s.botOrder,
+      [key]: reorderGlobalBotOrder(s.botOrder[key] ?? [], shown, from, to),
+    },
   }))
 }
 
