@@ -152,7 +152,7 @@ export function UpdateRow({
   hideCheck?: boolean
   showBeta?: boolean
 }) {
-  const { t } = useTranslation('settings')
+  const { t } = useTranslation(['settings', 'updates'])
   const justChecked = useUpdatesStore((s) => s.justChecked)
   const isLocalBeta = useIsLocalBetaBuild()
   const now = useNow()
@@ -328,7 +328,11 @@ export function UpdateRow({
             variant={skipped ? undefined : 'primary'}
             onClick={() => run(window.kettu.updates.download)}
           >
-            {state.mode === 'link' ? t('about.updates.download') : t('about.updates.update')}
+            {state.mode === 'link'
+              ? t('about.updates.download')
+              : skipped
+                ? t('updates:version.updateAnyway')
+                : t('about.updates.update')}
           </SetButton>
         </>
       )

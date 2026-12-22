@@ -48,6 +48,7 @@ import {
   skipFailedFleetHarness,
   skipFleetHarnessUpdates,
   stopFleetHarnessUpdate,
+  unskipFleetHarnessUpdate,
 } from '@renderer/features/updates/harness-updates'
 import {
   BetaChannelPill,
@@ -238,6 +239,8 @@ function harnessSubtext(item: FleetHarnessItem, t: TFunction<'updates'>): string
       return `${host} · ${manualUpdateText(t, item.name, item.manual)}`
     case 'updated':
       return `${host} · ${t('review.updatedNote')}`
+    case 'skipped':
+      return `${host} · ${t('version.skippedNote')}`
     default:
       return host
   }
@@ -670,6 +673,14 @@ export function UpdatesOverview() {
   }
 
   const checksOff = useAgentsStore((s) => agentChecksOff(s.byId))
+  const harnessRows = [...groups.harnessItems, ...groups.skippedHarnessItems]
+  const skippedCount = groups.skippedHarnessItems.length
+  // A jump to a harness that is no longer listed lands on the card.
+  const harnessCardFlash =
+    flash?.startsWith('fleet-harness:') &&
+    !harnessRows.some((item) => fleetHarnessRowId(item.hostId, item.agentId) === flash)
+      ? flash
+      : undefined
   const harnessGroupSection = !isWeb ? (
     <section className="k-group" aria-label={t('updates:fleet.harnessGroupTitle')}>
       <GroupLabel
@@ -690,31 +701,27 @@ export function UpdatesOverview() {
         }}
       />
       <div
-        data-setting-row={
-          groups.harnessItems.length === 0 && flash?.startsWith('fleet-harness:')
-            ? flash
-            : undefined
-        }
-        data-pulse-focus={
-          (groups.harnessItems.length === 0 && flash?.startsWith('fleet-harness:')) || undefined
-        }
+        data-setting-row={harnessCardFlash}
+        data-pulse-focus={harnessCardFlash !== undefined || undefined}
         className="ui-sg-card k-fleet-card"
       >
-        {groups.harnessItems.length === 0 ? (
+        {groups.harnessItems.length === 0 && (
           <div className="k-row">
             <div className="ui-sg-row">
               <div className="ui-sg-label">
                 <b className="k-row-title">
-                  {!checksOff && (
+                  {!checksOff && skippedCount === 0 && (
                     <span className="k-ok">
                       <Icon icon={Tick02Icon} size={14} />
                     </span>
                   )}
-                  {t(
-                    checksOff
-                      ? 'updates:fleet.harnessChecksOff'
-                      : 'updates:fleet.allHarnessesUpToDate',
-                  )}
+                  {skippedCount > 0
+                    ? t('updates:fleet.harnessesSkipped', { count: skippedCount })
+                    : t(
+                        checksOff
+                          ? 'updates:fleet.harnessChecksOff'
+                          : 'updates:fleet.allHarnessesUpToDate',
+                      )}
                 </b>
               </div>
               <div className="ui-sg-control">
@@ -724,123 +731,144 @@ export function UpdatesOverview() {
               </div>
             </div>
           </div>
-        ) : (
-          groups.harnessItems.map((item) => {
-            const harnessRowId = fleetHarnessRowId(item.hostId, item.agentId)
-            return (
-              <div
-                className="k-row"
-                key={`harness:${item.key}`}
-                data-setting-row={harnessRowId}
-                data-pulse-focus={flash === harnessRowId || undefined}
-              >
-                <div className="k-fleet-item">
-                  <UpdateMark agentId={item.agentId} size={18} />
-                  <div className="ui-sg-label k-fleet-node-label">
-                    <b className="k-fleet-node-title">
-                      {item.phase === 'failed' && (
-                        <span className="k-dot" data-tone="bad" aria-hidden="true" />
-                      )}
-                      {item.phase === 'manual' && (
-                        <span className="k-dot" data-tone="warn" aria-hidden="true" />
-                      )}
-                      <span className="truncate">{item.name}</span>
-                      {item.versions && <span className="k-fleet-ver">{item.versions}</span>}
-                    </b>
-                    <small>{harnessSubtext(item, tUpdates)}</small>
-                  </div>
-                  <div className="ui-sg-control k-fleet-actions">
-                    {item.phase === 'available' && (
+        )}
+        {harnessRows.map((item) => {
+          const harnessRowId = fleetHarnessRowId(item.hostId, item.agentId)
+          return (
+            <div
+              className="k-row"
+              key={`harness:${item.key}`}
+              data-setting-row={harnessRowId}
+              data-pulse-focus={flash === harnessRowId || undefined}
+            >
+              <div className="k-fleet-item">
+                <UpdateMark agentId={item.agentId} size={18} />
+                <div className="ui-sg-label k-fleet-node-label">
+                  <b className="k-fleet-node-title">
+                    {item.phase === 'failed' && (
+                      <span className="k-dot" data-tone="bad" aria-hidden="true" />
+                    )}
+                    {item.phase === 'manual' && (
+                      <span className="k-dot" data-tone="warn" aria-hidden="true" />
+                    )}
+                    <span className="truncate">{item.name}</span>
+                    {item.versions && <span className="k-fleet-ver">{item.versions}</span>}
+                  </b>
+                  <small>{harnessSubtext(item, tUpdates)}</small>
+                </div>
+                <div className="ui-sg-control k-fleet-actions">
+                  {(item.phase === 'available' || item.phase === 'manual') && (
+                    <SetButton
+                      variant="ghost"
+                      size="sm"
+                      onClick={() =>
+                        skipFleetHarnessUpdates([{ hostId: item.hostId, agentId: item.agentId }])
+                      }
+                    >
+                      {t('updates:version.skip')}
+                    </SetButton>
+                  )}
+                  {item.phase === 'skipped' && (
+                    <SetButton
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => unskipFleetHarnessUpdate(item.hostId, item.agentId)}
+                    >
+                      {t('updates:version.stopSkipping')}
+                    </SetButton>
+                  )}
+                  {(item.phase === 'available' || (item.phase === 'skipped' && item.offer)) && (
+                    <SetButton
+                      variant="secondary"
+                      size="sm"
+                      onClick={() =>
+                        void requestFleetHarnessUpdates([
+                          { hostId: item.hostId, agentId: item.agentId },
+                        ])
+                      }
+                    >
+                      {item.phase === 'skipped'
+                        ? t('updates:version.updateAnyway')
+                        : t('updates:harness.update')}
+                    </SetButton>
+                  )}
+                  {item.phase === 'failed' && (
+                    <>
+                      <SetButton
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => skipFailedFleetHarness(item.hostId, item.agentId)}
+                      >
+                        {t('updates:review.skip')}
+                      </SetButton>
                       <SetButton
                         variant="secondary"
                         size="sm"
                         onClick={() =>
-                          void requestFleetHarnessUpdates([
-                            { hostId: item.hostId, agentId: item.agentId },
-                          ])
+                          retryFleetHarnessUpdate(
+                            item.hostId,
+                            item.agentId,
+                            item.failure?.retry ?? 'package',
+                          )
                         }
                       >
-                        {t('updates:harness.update')}
+                        {t('updates:harness.retry')}
                       </SetButton>
-                    )}
-                    {item.phase === 'failed' && (
-                      <>
-                        <SetButton
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => skipFailedFleetHarness(item.hostId, item.agentId)}
-                        >
-                          {t('updates:review.skip')}
-                        </SetButton>
-                        <SetButton
-                          variant="secondary"
-                          size="sm"
-                          onClick={() =>
-                            retryFleetHarnessUpdate(
-                              item.hostId,
-                              item.agentId,
-                              item.failure?.retry ?? 'package',
-                            )
-                          }
-                        >
-                          {t('updates:harness.retry')}
-                        </SetButton>
-                      </>
-                    )}
-                    {item.phase === 'installing' && (
-                      <>
-                        <TurnDots phase="working" className="size-3" />
-                        <SetButton
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => stopFleetHarnessUpdate(item.hostId, item.agentId)}
-                        >
-                          {t('updates:fleet.stop')}
-                        </SetButton>
-                      </>
-                    )}
-                    {item.phase === 'waiting' && (
-                      <>
-                        <SetButton
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => forgetFleetHarnessUpdate(item.hostId, item.agentId)}
-                        >
-                          {t('updates:harness.dontWait')}
-                        </SetButton>
-                        <SetButton
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => setConfirmNow(fleetHarnessNowTargetOf(item))}
-                        >
-                          {t('updates:harness.now')}
-                        </SetButton>
-                      </>
-                    )}
-                    {item.phase === 'queued' && (
-                      <span className="k-fleet-hosts">{t('updates:review.queued')}</span>
-                    )}
-                    {item.phase === 'manual' && (
+                    </>
+                  )}
+                  {item.phase === 'installing' && (
+                    <>
+                      <TurnDots phase="working" className="size-3" />
+                      <SetButton
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => stopFleetHarnessUpdate(item.hostId, item.agentId)}
+                      >
+                        {t('updates:fleet.stop')}
+                      </SetButton>
+                    </>
+                  )}
+                  {item.phase === 'waiting' && (
+                    <>
+                      <SetButton
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => forgetFleetHarnessUpdate(item.hostId, item.agentId)}
+                      >
+                        {t('updates:harness.dontWait')}
+                      </SetButton>
                       <SetButton
                         variant="secondary"
                         size="sm"
-                        onClick={() => openHostSettingsItem(item.hostId, 'harnesses', item.agentId)}
+                        onClick={() => setConfirmNow(fleetHarnessNowTargetOf(item))}
                       >
-                        {t('updates:fleet.openSettings')}
+                        {t('updates:harness.now')}
                       </SetButton>
-                    )}
-                    {item.phase === 'updated' && (
-                      <span className="k-fleet-done-tag">
-                        <Icon icon={Tick02Icon} size={13} />
-                        {t('updates:review.updated')}
-                      </span>
-                    )}
-                  </div>
+                    </>
+                  )}
+                  {item.phase === 'queued' && (
+                    <span className="k-fleet-hosts">{t('updates:review.queued')}</span>
+                  )}
+                  {(item.phase === 'manual' || (item.phase === 'skipped' && !item.offer)) && (
+                    <SetButton
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => openHostSettingsItem(item.hostId, 'harnesses', item.agentId)}
+                    >
+                      {t('updates:fleet.openSettings')}
+                    </SetButton>
+                  )}
+                  {item.phase === 'updated' && (
+                    <span className="k-fleet-done-tag">
+                      <Icon icon={Tick02Icon} size={13} />
+                      {t('updates:review.updated')}
+                    </span>
+                  )}
                 </div>
               </div>
-            )
-          })
-        )}
+            </div>
+          )
+        })}
       </div>
     </section>
   ) : null
@@ -1204,7 +1232,7 @@ export function UpdatesOverview() {
                             ? t('updates:app.restart')
                             : node.channel === 'manual-link'
                               ? t('updates:app.download')
-                              : t('updates:app.update')}
+                              : t('updates:version.updateAnyway')}
                         </SetButton>
                       )}
                       {node.phase === 'available' && (

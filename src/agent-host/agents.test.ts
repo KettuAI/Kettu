@@ -8,6 +8,7 @@ import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentAccount, AgentStatus, PlanLimit, ProviderBalance } from '@shared/agent-host'
+import { skippedAgentVersion } from '@shared/agent-update-offer'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { AgentOptionsStore, hasModelOption, type AgentOptionsFile } from './agent-options'
@@ -8365,7 +8366,7 @@ describe('agent update checks and the copy an update changes (#6633)', () => {
     })
     const requests: string[] = []
     const ran: { program: string; args: string[]; bunInstall: string | undefined }[] = []
-    const state = { version: '2.5.1', settings: makeSettings() }
+    const state = { version: '2.5.1', latest: '2.6.3', settings: makeSettings() }
     const agents = new AgentManager({
       catalog: [OPENCODE],
       platform: 'linux',
@@ -8388,11 +8389,11 @@ describe('agent update checks and the copy an update changes (#6633)', () => {
       }),
       fetchLatest: async ({ package: name }) => {
         requests.push(name)
-        return { adapterVersion: '2.6.3', cliVersion: null }
+        return { adapterVersion: state.latest, cliVersion: null }
       },
       fetchProgramLatest: async ({ name }) => {
         requests.push(name)
-        return '2.6.3'
+        return state.latest
       },
       fetchRegistry: async () => {
         requests.push('registry')
@@ -8419,7 +8420,10 @@ describe('agent update checks and the copy an update changes (#6633)', () => {
       state.settings = { ...previous, ...overrides }
       await agents.settingsChanged(previous, state.settings)
     }
-    return { agents, requests, ran, tools, change }
+    const release = (version: string): void => {
+      state.latest = version
+    }
+    return { agents, requests, ran, tools, change, release }
   }
 
   it('updates the copy in use with the package manager that installed it', async () => {
@@ -8530,6 +8534,41 @@ describe('agent update checks and the copy an update changes (#6633)', () => {
       } finally {
         await agents.stopAll()
       }
+    }
+  })
+
+  it('keeps a version skipped until a newer one is out or the skip is stopped', async () => {
+    const root = await realpath(await tempFolder('kettu-update-skip-'))
+    const program = await executable(path.join(root, 'prefix/lib', PACKAGE))
+    const { agents, ran, change, release } = await fixture(root, program)
+    const skipped = () => skippedAgentVersion(agents.status('opencode'))
+    try {
+      await agents.checkUpdates()
+      expect(skipped()).toBeNull()
+      await agents.skipUpdate('opencode')
+      expect(skipped()).toBe('2.6.3')
+      await agents.checkUpdates()
+      expect(skipped()).toBe('2.6.3')
+
+      await agents.unskipUpdate('opencode')
+      expect(agents.status('opencode').updateSkipped).toBe(false)
+      expect(skipped()).toBeNull()
+
+      await agents.skipUpdate('opencode')
+      release('2.6.4')
+      await agents.checkUpdates()
+      expect(agents.status('opencode').cli?.update?.version).toBe('2.6.4')
+      expect(agents.status('opencode').updateSkipped).toBe(false)
+      expect(skipped()).toBeNull()
+
+      // With the checks off nothing reminds of it, but that is not the user's skip.
+      await change({ checkAgentUpdates: false })
+      await agents.checkUpdates()
+      expect(agents.status('opencode').updateSkipped).toBe(true)
+      expect(skipped()).toBeNull()
+      expect(ran).toEqual([])
+    } finally {
+      await agents.stopAll()
     }
   })
 

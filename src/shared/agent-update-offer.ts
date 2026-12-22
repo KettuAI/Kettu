@@ -33,6 +33,16 @@ export function listsUpdate(status: AgentStatus, requested: boolean): boolean {
   return !status.updateChecksOff || update === 'failed'
 }
 
+/**
+ * The version on offer that the user skipped on that computer, or null. Its host clears
+ * `updateSkipped` once a newer one is out. With the checks off the host sets it for every update,
+ * skipped or not, so what a check by hand found then counts as no skip.
+ */
+export function skippedAgentVersion(status: AgentStatus): string | null {
+  if (!status.updateSkipped || status.updateChecksOff) return null
+  return updateOffer(status)?.to ?? status.cli?.newerVersion ?? null
+}
+
 /** The update a harness offers through this agent, or null when it is up to date. */
 export function updateOffer(status: AgentStatus): AgentUpdateOffer | null {
   const base = { agentId: status.id, name: status.harnessName }
