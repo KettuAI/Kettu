@@ -96,6 +96,20 @@ describe('AppStateStore local rollout and beta fields', () => {
     await store3.flush()
   })
 
+  it('remembers that the window local storage moved, and that an older file never did', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-app-state-moved-'))
+    tempDirs.push(dir)
+
+    const store1 = await AppStateStore.load(dir)
+    expect(store1.get().localStateMoved).toBe(false)
+    store1.update({ localStateMoved: true })
+    await store1.flush()
+
+    const store2 = await AppStateStore.load(dir)
+    expect(store2.get().localStateMoved).toBe(true)
+    await store2.flush()
+  })
+
   it('persists and reloads lastSignedOut and drops malformed values safely', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kettu-app-state-signout-'))
     tempDirs.push(dir)

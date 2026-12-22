@@ -89,6 +89,7 @@ function makeHarness(options?: {
     dismissedBetaPromptVersion: null,
     betaPromptSnooze: null,
     lastSignedOut: null,
+    localStateMoved: false,
   }
   const emitted: BrowserExtensionUpdateStatus[] = []
   const revealed: string[] = []

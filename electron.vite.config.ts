@@ -142,7 +142,7 @@ export default defineConfig({
         },
       },
       rolldownOptions: {
-        input: PAGES,
+        input: { ...PAGES, storage: resolve('src/renderer/storage.html') },
         output: {
           codeSplitting: {
             groups: [
