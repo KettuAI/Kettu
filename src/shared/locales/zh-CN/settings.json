@@ -6076,7 +6076,7 @@
       "executableGateDesc": "默认关闭（自有配对设备高信任）。开启后，来自其他设备的本地 stdio MCP、插件脚本与 Workflow 需逐项确认后激活。",
       "snapshotsName": "同步前本地快照",
       "snapshotsCatalogDesc": "每次应用远端变更前自动保留本地回滚备份。",
-      "snapshotsDesc": "每次应用远端变更前自动保留最近 {{max}} 份本地备份，误改可一键回滚。",
+      "snapshotsDesc": "同步要覆盖或删除本机内容前先留一份本地备份：手动同步和自动同步各保留最近 {{max}} 份。",
       "manageSnapshots": "管理快照与回滚"
     },
     "backend": {
@@ -6216,7 +6216,7 @@
       },
       "conflict": {
         "title": "冲突处理与本地快照回滚",
-        "description": "并发修改同一文本条目时自动保留两份副本，绝不静默覆盖；每次同步落盘前自动创建本地回滚快照。",
+        "description": "并发修改同一文本条目时自动保留两份副本，绝不静默覆盖；同步要覆盖或删除本机内容前先建本地快照。",
         "noConflicts": "当前没有未处理的文本并发冲突。",
         "badgeCommand": "斜杠命令并发修改",
         "badgeSetting": "设置并发修改",
@@ -6227,14 +6227,26 @@
         "keepLocal": "保留本机",
         "useRemote": "采用远端",
         "keepBoth": "两份都保留",
-        "snapshotsTitle": "同步前本地自动快照（保留最近 {{max}} 份）",
+        "snapshotsTitle": "本地快照（每种保留最近 {{max}} 份）",
         "noSnapshots": "尚未生成本地同步前快照。",
         "snapshotMeta": "涉及：{{domains}} · {{size}}",
         "restoreSnapshot": "还原到此快照",
-        "snapshotCount": "已保留 {{count}} / {{max}} 份本地快照",
+        "snapshotCount": "手动 {{manual}} / {{max}} 份 · 自动 {{automatic}} / {{max}} 份",
+        "entryTitle": "{{setting}}：{{entry}}",
+        "settings": {
+          "modelTiers": "自定义模型档位",
+          "linkSites": "网站链接的打开位置",
+          "trayWidgets": "菜单栏面板小组件",
+          "startModes": "启动模式"
+        },
+        "kind": {
+          "automatic": "自动同步前",
+          "manual": "手动同步前",
+          "approval": "安装已批准的内容前"
+        },
         "close": "关闭",
         "confirmRestoreTitle": "还原这个本地快照？",
-        "confirmRestoreDesc": "本机配置会回到「{{reason}}」前的状态，现在的本地改动会被覆盖。",
+        "confirmRestoreDesc": "本机配置会回到「{{kind}}」快照里的状态，现在的本地改动会被覆盖。",
         "confirmRestoreAction": "还原"
       }
     }

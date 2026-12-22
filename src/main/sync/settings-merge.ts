@@ -38,6 +38,18 @@ const MERGED_SETTINGS: ReadonlySet<string> = new Set<PortableSettingKey>([
   'memory.providers',
 ])
 
+/**
+ * The merged settings that are lists the user fills in: an entry both sides changed is for the user
+ * to settle. In the others every entry is a single choice, where the later change wins.
+ */
+const LIST_SETTINGS: ReadonlySet<string> = new Set<PortableSettingKey>([
+  'appearance.trayWidgets',
+  'thread.alwaysOpenIn',
+  'workflow.customModels',
+  'workflow.customModelTiers',
+  'startModes',
+])
+
 /** Free text, which only the user can merge. */
 const TEXT_SETTINGS: ReadonlySet<string> = new Set<PortableSettingKey>([
   'general.sessionTitleConstraints',
@@ -120,14 +132,45 @@ function entriesOf(value: unknown): Map<string, unknown> {
   return new Map(Object.entries((value ?? {}) as Record<string, unknown>))
 }
 
+/** The names that lead to an entry inside a setting; empty for the setting as a whole. */
+export type EntryPath = readonly string[]
+
+/** The value at `path`, undefined where there is none. */
+export function entryAt(value: unknown, path: EntryPath): unknown {
+  return path.reduce<unknown>((at, name) => {
+    return containerOf(at) === null ? undefined : entriesOf(at).get(name)
+  }, value)
+}
+
+/** The value with another entry at `path`, or without it when `entry` is undefined. */
+export function withEntry(value: unknown, path: EntryPath, entry: unknown): unknown {
+  const [name, ...rest] = path
+  if (name === undefined) return entry
+  const container = containerOf(value)
+  if (container === null && entry === undefined) return value
+  const entries = container === null ? new Map<string, unknown>() : entriesOf(value)
+  const next = withEntry(entries.get(name), rest, entry)
+  if (next === undefined) entries.delete(name)
+  else entries.set(name, next)
+  return container === 'list' ? [...entries.values()] : Object.fromEntries(entries)
+}
+
+interface MergeRules {
+  localLater: boolean
+  limits: { record?: number; list?: number }
+  /** Collects the entries both sides changed, which then keep the local value. */
+  conflicts: EntryPath[] | null
+}
+
 /** Merges two values changed since `base`, which is undefined where an entry did not exist. */
 function mergeValues(
   base: unknown,
   local: unknown,
   remote: unknown,
-  localLater: boolean,
-  limits: { record?: number; list?: number },
+  rules: MergeRules,
+  path: EntryPath = [],
 ): unknown {
+  const { localLater, limits, conflicts } = rules
   if (sameValue(local, remote) || sameValue(local, base)) return remote
   if (sameValue(remote, base)) return local
   const container = containerOf(local ?? remote)
@@ -136,6 +179,10 @@ function mergeValues(
     (local !== undefined && containerOf(local) !== container) ||
     (remote !== undefined && containerOf(remote) !== container)
   ) {
+    if (conflicts && local !== undefined && remote !== undefined) {
+      conflicts.push(path)
+      return local
+    }
     // An entry deleted on one side and changed on the other stays.
     return (localLater ? (local ?? remote) : (remote ?? local)) as unknown
   }
@@ -150,7 +197,7 @@ function mergeValues(
       (name) =>
         [
           name,
-          mergeValues(before.get(name), mine.get(name), theirs.get(name), localLater, limits),
+          mergeValues(before.get(name), mine.get(name), theirs.get(name), rules, [...path, name]),
         ] as const,
     )
     .filter(([, value]) => value !== undefined)
@@ -159,22 +206,33 @@ function mergeValues(
   return container === 'list' ? merged.map(([, value]) => value) : Object.fromEntries(merged)
 }
 
-/** Merges the entries of a setting two sides changed since `base`. */
+/**
+ * Merges the entries of a setting two sides changed since `base`. Entries of a list that both
+ * changed keep the local value and are returned, as are those in `held` while the sides differ.
+ */
 export function mergeSettingValue(
   key: string,
   base: unknown,
   local: unknown,
   remote: unknown,
   localLater: boolean,
-): unknown {
-  const merged = mergeValues(base, local, remote, localLater, MAX_ENTRIES.get(key) ?? {})
-  if (key !== 'usage.indicators' || !Array.isArray(merged)) return merged
+  held: readonly EntryPath[] = [],
+): { value: unknown; conflicts: EntryPath[] } {
+  const conflicts: EntryPath[] = []
+  // Without a value both started from, neither side of a held entry counts as unchanged.
+  const start = held.reduce((value, path) => withEntry(value, path, undefined), base)
+  const merged = mergeValues(start, local, remote, {
+    localLater,
+    limits: MAX_ENTRIES.get(key) ?? {},
+    conflicts: LIST_SETTINGS.has(key) ? conflicts : null,
+  })
+  if (key !== 'usage.indicators' || !Array.isArray(merged)) return { value: merged, conflicts }
   // The settings store keeps these in one order, and another order would count as a change.
   const rank = (item: unknown) => {
     const index = (USAGE_INDICATORS as readonly unknown[]).indexOf(item)
     return index < 0 ? USAGE_INDICATORS.length : index
   }
-  return merged.toSorted((a, b) => rank(a) - rank(b))
+  return { value: merged.toSorted((a, b) => rank(a) - rank(b)), conflicts }
 }
 
 /** The entries of a value at every level, to count or compare. */
@@ -237,6 +295,35 @@ function ancestorOf(
   return valueOf(best)
 }
 
+/** A setting, or one entry of it, that both sides changed in a way only the user can settle. */
+export interface SettingConflict {
+  key: string
+  entry: EntryPath
+}
+
+/** What waits for the user to choose a side, by setting. */
+export type HeldEntries = ReadonlyMap<string, readonly EntryPath[]>
+
+/**
+ * The record to send to the cloud: what waits for the user keeps the cloud's value there. Returns
+ * the cloud's own record when nothing else differs, so that it is not written again.
+ */
+export function recordToUpload(
+  record: SettingRecord,
+  held: readonly EntryPath[] | undefined,
+  inCloud: SettingRecord | undefined,
+): SettingRecord | undefined {
+  if (!held) return record
+  const theirs = valueOf(inCloud)
+  const value = held.reduce(
+    (shared, path) => withEntry(shared, path, entryAt(theirs, path)),
+    record.value,
+  )
+  return value === undefined || (inCloud && sameValue(value, theirs))
+    ? inCloud
+    : { ...record, value }
+}
+
 export interface MergeSettingsInput {
   local: SettingFields
   remote: SettingFields
@@ -244,20 +331,19 @@ export interface MergeSettingsInput {
   base: SettingFields | undefined
   /** Earlier values of merged settings in the cloud, newest first. */
   history?: Record<string, SettingRecord[]>
-  /** Settings that already wait for the user to choose a side. */
-  held?: ReadonlySet<string>
+  /** What already waits for the user to choose a side. */
+  held?: HeldEntries
   lamport: number
   now: number
   deviceId: string
 }
 
 export interface MergeSettingsResult {
-  /** What this device should hold. A setting in conflict keeps the local value. */
+  /** What this device should hold. What is in conflict keeps the local value. */
   merged: SettingFields
   /** Settings whose merged value differs from the local one. */
   changedKeys: string[]
-  /** Settings both sides changed in a way only the user can settle. */
-  conflicts: string[]
+  conflicts: SettingConflict[]
   lamport: number
 }
 
@@ -270,7 +356,7 @@ export function mergeSettings(input: MergeSettingsInput): MergeSettingsResult {
   const { local, remote, base, now, deviceId } = input
   const merged: SettingFields = {}
   const changedKeys: string[] = []
-  const conflicts: string[] = []
+  const conflicts: SettingConflict[] = []
   let lamport = input.lamport
   for (const record of [...Object.values(local), ...Object.values(remote)]) {
     lamport = Math.max(lamport, record.lamport)
@@ -302,10 +388,13 @@ export function mergeSettings(input: MergeSettingsInput): MergeSettingsResult {
       // A text cleared on one side and changed on the other stays.
       if (mine.value === '') return theirs
       if (theirs.value === '') return outranking(mine, theirs)
-      conflicts.push(key)
+      conflicts.push({ key, entry: [] })
       return mine
     }
-    const value = mergeSettingValue(key, ancestor, mine.value, theirs.value, localLater)
+    const held = input.held?.get(key)
+    const result = mergeSettingValue(key, ancestor, mine.value, theirs.value, localLater, held)
+    const { value } = result
+    conflicts.push(...result.conflicts.map((entry) => ({ key, entry })))
     if (sameValue(value, theirs.value)) return theirs
     if (sameValue(value, mine.value)) {
       const { deviceId: from } = mine

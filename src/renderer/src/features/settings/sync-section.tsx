@@ -44,6 +44,7 @@ import {
   SettingSelect,
   SettingSwitch,
 } from './controls'
+import { syncConflictTitle } from './sync-labels'
 
 function openSyncPluginsInMarketplace(): void {
   closeSettings()
@@ -247,7 +248,7 @@ export function SyncPendingConflictsRow() {
         </b>
         <small>
           {t('sync.pending.conflictSummary', {
-            title: first.title,
+            title: syncConflictTitle(t, first),
             remote: first.remoteDeviceName,
           })}
         </small>

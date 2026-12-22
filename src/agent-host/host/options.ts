@@ -130,10 +130,6 @@ export interface HostOptions {
   isDesktopApp?: boolean
   /** Whether a consumer reads `host:live-activity` snapshots; defaults to true when omitted. */
   liveActivityEnabled?: boolean
-  /** Startup delay (ms) before the first archived bot_work retention maintenance pass. */
-  botWorkRetentionStartupDelayMs?: number
-  /** Interval (ms) between periodic archived bot_work retention maintenance passes. */
-  botWorkRetentionIntervalMs?: number
   /** Invoked as soon as the host instance is constructed, so IPC replies never deadlock startup. */
   onCreated?: (host: AgentHost) => void
 }

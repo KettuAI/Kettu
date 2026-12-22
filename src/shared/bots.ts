@@ -665,9 +665,16 @@ export const BOT_WEBHOOK_CAUSES = [
   'queue_full',
   'bad_key',
   'host_offline',
+  'host_outdated',
   'no_mode',
 ] as const
 export type BotWebhookCause = (typeof BOT_WEBHOOK_CAUSES)[number]
+
+/** The causes of failed work whose text names a computer. */
+export type BotRequestCause = Extract<
+  BotWebhookCause,
+  'host_outdated' | 'host_offline' | 'grant_gone'
+>
 
 function isWebhookCause(value: unknown): value is BotWebhookCause {
   return typeof value === 'string' && (BOT_WEBHOOK_CAUSES as readonly string[]).includes(value)
@@ -682,7 +689,10 @@ export interface BotWebhookDelivery {
   status: BotWebhookAnswerStatus
   /** Why it was turned down, or never run although it was accepted. */
   cause?: BotWebhookCause
-  /** The caller's text of why it was turned down, kept only by calls logged before `cause`. */
+  /**
+   * Which computer to update and to what, with the cause `host_outdated`; otherwise the caller's
+   * text of why it was turned down, kept only by calls logged before `cause`.
+   */
   reason?: string
   /** What an accepted call did: started work, joined open work, or repeated one already taken. */
   outcome?: 'opened' | 'joined' | 'repeat'
@@ -694,7 +704,7 @@ export interface BotWebhookDelivery {
 
 /** How many calls each entry keeps in its list, the newest first. */
 export const BOT_WEBHOOK_DELIVERIES_KEPT = 20
-const BOT_WEBHOOK_REASON_CHARS = 200
+const BOT_WEBHOOK_REASON_CHARS = 500
 
 function isWebhookAnswerStatus(value: unknown): value is BotWebhookAnswerStatus {
   return typeof value === 'string' && Object.hasOwn(BOT_WEBHOOK_HTTP_STATUS, value)
@@ -845,11 +855,6 @@ export interface BotGlobalSettings {
    * Omitted defaults to true.
    */
   excludeArchivedWorkFromSearch?: boolean
-  /**
-   * Retention window in days before archived `bot_work` history becomes eligible for cleanup
-   * (1-365). Omitted uses `DEFAULT_BOT_ARCHIVED_WORK_RETENTION_DAYS` (14); null disables cleanup.
-   */
-  archivedWorkRetentionDays?: number | null
 }
 
 export const DEFAULT_BOT_LIMITS: Readonly<BotLimits> = {
@@ -1112,36 +1117,6 @@ export const BOT_INACTIVITY_LIMIT_MIN = 1
 export const BOT_INACTIVITY_LIMIT_MAX = 240
 export const BOT_GLOBAL_CONCURRENT_MIN = 1
 export const BOT_GLOBAL_CONCURRENT_MAX = 50
-/** Default retention window (days) before archived `bot_work` history may be pruned. */
-export const DEFAULT_BOT_ARCHIVED_WORK_RETENTION_DAYS = 14
-export const BOT_ARCHIVED_WORK_RETENTION_MIN_DAYS = 1
-export const BOT_ARCHIVED_WORK_RETENTION_MAX_DAYS = 365
-
-/** Whether `value` is a valid archived `bot_work` retention setting (null or 1-365 days). */
-export function isArchivedBotWorkRetentionDays(value: unknown): value is number | null {
-  return (
-    value === null ||
-    (typeof value === 'number' &&
-      Number.isInteger(value) &&
-      value >= BOT_ARCHIVED_WORK_RETENTION_MIN_DAYS &&
-      value <= BOT_ARCHIVED_WORK_RETENTION_MAX_DAYS)
-  )
-}
-
-/** Resolves the effective retention window in days (null disables retention pruning). */
-export function resolveArchivedBotWorkRetentionDays(
-  bots?: Pick<BotGlobalSettings, 'archivedWorkRetentionDays'> | null,
-): number | null {
-  if (bots?.archivedWorkRetentionDays === null) return null
-  if (
-    typeof bots?.archivedWorkRetentionDays === 'number' &&
-    isArchivedBotWorkRetentionDays(bots.archivedWorkRetentionDays)
-  ) {
-    return bots.archivedWorkRetentionDays
-  }
-  return DEFAULT_BOT_ARCHIVED_WORK_RETENTION_DAYS
-}
-
 /** Whether archived `bot_work` sessions are excluded from full-text search indexing (default true). */
 export function shouldExcludeArchivedBotWorkFromSearch(
   bots?: Pick<BotGlobalSettings, 'excludeArchivedWorkFromSearch'> | null,
@@ -2009,9 +1984,6 @@ export const BOT_QUEUE_MAX = 20
 /** How long a request waits in line before it expires without its turn. */
 export const BOT_QUEUE_EXPIRE_MS = 24 * 60 * 60_000
 
-/** How many sessions of triggered work each Bot keeps; older ones are removed, their rows kept. */
-export const BOT_KEPT_TRIGGERED_SESSIONS = 100
-
 export const BOT_WORKING_STATUSES: ReadonlySet<BotRequestStatus> = new Set([
   'received',
   'queued',
@@ -2163,6 +2135,8 @@ export interface BotRequest {
   parentRequestId?: string
   /** True when this work was dispatched to fulfill a handoff. */
   handedOff?: true
+  /** The session that asked for it came through a channel then, which nothing may tell later. */
+  fromChannel?: true
   /** The hand-off's chain when this work serves one: Bots already on it cannot be handed it. */
   handoffChain?: string[]
   /** Set when the handed work began with the user's own Routine rather than in person. */
@@ -2207,6 +2181,8 @@ export interface BotRequest {
   /** Latest outcome summary or completion snippet. */
   summary: string | null
   error: string | null
+  /** Why `error`, which names a computer, came about: those outside are told only this. */
+  errorCause?: { cause: BotRequestCause; error: string }
   /** Idempotency deduplication key (e.g. external channel delivery or issue key). */
   dedupKey: string | null
   createdAt: number
@@ -2867,7 +2843,11 @@ export interface BotAccountContextData {
 /** Result returned by the main/remote-host bridge. */
 export type BotRemoteAnswer =
   | { ok: true; data: unknown }
-  | { ok: false; code: 'offline' | 'timeout' | 'not_found' | 'failed'; message: string }
+  | {
+      ok: false
+      code: 'offline' | 'timeout' | 'not_found' | 'outdated' | 'failed'
+      message: string
+    }
 
 /**
  * 从 `account_context` 桥接结果中提取主机标识、访问令牌与可选的 Webhook 路由目标。
@@ -4815,9 +4795,7 @@ export function isBotGlobalSettings(value: unknown): value is BotGlobalSettings 
         o.maxConcurrent <= BOT_GLOBAL_CONCURRENT_MAX)) &&
     typeof o.allowAgentHandoff === 'boolean' &&
     (o.excludeArchivedWorkFromSearch === undefined ||
-      typeof o.excludeArchivedWorkFromSearch === 'boolean') &&
-    (o.archivedWorkRetentionDays === undefined ||
-      isArchivedBotWorkRetentionDays(o.archivedWorkRetentionDays))
+      typeof o.excludeArchivedWorkFromSearch === 'boolean')
   )
 }
 

@@ -2,6 +2,7 @@ import { ComputerPhoneSyncIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { barTipOffset } from '@renderer/lib/ui-scale'
 import { useRemoteStore } from '@renderer/stores/remote'
 import { openSettings } from '@renderer/stores/view'
 
@@ -36,7 +37,7 @@ export function RemoteButton({
           <Icon icon={ComputerPhoneSyncIcon} size={20} stroke={1.65} />
           {online && <span aria-hidden className="kettu-ab-dot" data-tone="green" />}
         </TooltipTrigger>
-        <TooltipContent side="right" sideOffset={8}>
+        <TooltipContent side="right" sideOffset={barTipOffset}>
           {label}
         </TooltipContent>
       </Tooltip>

@@ -665,7 +665,10 @@ export interface SessionRecord {
   stepPathBase?: PathBase[]
   /** Who set off the session's last turn, which the turns that carry it on keep. */
   turnOrigin?: TurnOrigin
-  /** Another session started it in an `outside` turn, which its later turns no longer tell. */
+  /**
+   * It began in an `outside` turn or came through a channel, kept once nothing else tells: its later
+   * turns do not, and neither do links to its starter that are dropped or were never kept.
+   */
   startedOutside?: true
   /** The user or another session wrote in a one-off session again after the message it began with. */
   continued?: true
@@ -1109,6 +1112,7 @@ function routineOf(value: unknown): Routine | null {
     timeLimitMinutes: value.timeLimitMinutes,
     keptRunSessions,
     enabled: value.enabled,
+    ...(value.startedOutside === true ? { startedOutside: true as const } : {}),
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
     checkedThrough: value.checkedThrough,

@@ -1,4 +1,16 @@
 {
+  "signIn": {
+    "title": "{{server}} asks you to sign in",
+    "jumpHost": "It is the jump host on the way to {{target}}.",
+    "forSession": "A command in “{{title}}” needs this connection.",
+    "fromServer": "From the server, not from Kettu",
+    "answer": "Answer",
+    "once": "Your answer goes to this server once. Kettu does not save it or show it to an agent.",
+    "submit": "Sign in",
+    "waiting": "Waiting for the server",
+    "rejected": "{{server}} did not accept the sign-in",
+    "timedOut": "The sign-in to {{server}} timed out"
+  },
   "probeError": {
     "rawToggle": "Raw error",
     "copyRawError": "Copy raw error",
@@ -38,7 +50,9 @@
       "connectionClosed": "{{alias}} closed the connection during SSH handshake. Check server access rules or SSH logs.",
       "sshConfigMissing": "Could not resolve {{alias}} from ~/.ssh/config. Check that this Host entry still exists.",
       "sshClientMissing": "OpenSSH client (ssh) is not installed on this host.",
-      "unknown": "Could not connect to {{alias}}. Expand the raw error below for troubleshooting details."
+      "unknown": "Could not connect to {{alias}}. Expand the raw error below for troubleshooting details.",
+      "signInNeeded": "{{alias}} asks you for something only you can fill in, such as a one-time code, and the sign-in was not completed. Check again to sign in.",
+      "signInRejected": "{{alias}} did not accept what you filled in. Check again to sign in with a new code."
     }
   },
   "keyFile": {

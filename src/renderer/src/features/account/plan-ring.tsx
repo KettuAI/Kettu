@@ -48,6 +48,7 @@ import {
   resolveShownSessionId,
   type ShownAgentTarget,
 } from '@renderer/lib/plan-ring-agent'
+import { uiScale } from '@renderer/lib/ui-scale'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { isSelect } from '@renderer/features/session/composer/options'
@@ -760,7 +761,7 @@ export function PlanRing({
           side={inBar ? 'right' : 'top'}
           align={inBar ? 'end' : 'center'}
           alignOffset={0}
-          sideOffset={inBar ? 10 : 8}
+          sideOffset={inBar ? 10 * uiScale() : 8}
           collisionPadding={8}
           className="w-77 max-w-[calc(100vw-16px)] p-3"
         >

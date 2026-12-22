@@ -234,6 +234,7 @@ import {
   reloadMainWindow,
   syncWindowColorMode,
 } from './window'
+import { userAtWindow } from './presence'
 
 const log = createLogger('ipc')
 const actionLog = createLogger('action')
@@ -1056,6 +1057,7 @@ export function registerIpcHandlers({
   onRetryRelay,
 }: IpcDeps): void {
   handle('app:get-info', 0, () => appInfo())
+  handle('app:user-at-window', 0, ({ window }) => window !== null && userAtWindow(window))
   handle('app:default-browser', 0, () => defaultBrowser(app))
   handle('app:dock-icon-status', 0, () => readMacDockIconStatus())
   handle('app:bundle-icon-status', 0, async () => {
