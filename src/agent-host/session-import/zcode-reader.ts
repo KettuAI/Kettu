@@ -553,6 +553,18 @@ function mergeZCodeEntries(
   }))
 }
 
+/** Every local and remote ID the entries map to `sessionId`; messages may be stored under either. */
+function matchingSessionIds(sessionId: string, entries: readonly ParsedZCodeEntry[]): Set<string> {
+  const ids = new Set<string>([sessionId])
+  for (const entry of entries) {
+    if (entry.localId === sessionId || entry.remoteSessionId === sessionId) {
+      ids.add(entry.localId)
+      ids.add(entry.remoteSessionId)
+    }
+  }
+  return ids
+}
+
 async function readZCodeLocalTurns(
   dbFile: string,
   sessionIds: readonly string[],
@@ -620,13 +632,10 @@ export const zcodeDiskReader: DiskSessionReader = {
       readZCodeSqlite(dbFile, ctx.platform),
       readLazySessionsJson(lazyFile, ctx.platform),
     ])
-    const matchingIds = new Set<string>([nativeSessionId])
-    for (const entry of [...sqliteResult.entries, ...lazyEntries]) {
-      if (entry.localId === nativeSessionId || entry.remoteSessionId === nativeSessionId) {
-        matchingIds.add(entry.localId)
-        matchingIds.add(entry.remoteSessionId)
-      }
-    }
+    const matchingIds = matchingSessionIds(nativeSessionId, [
+      ...sqliteResult.entries,
+      ...lazyEntries,
+    ])
     const merged = mergeZCodeEntries(sqliteResult.entries, lazyEntries)
     const matched = merged.find(
       (item) =>
@@ -663,14 +672,11 @@ export const zcodeDiskReader: DiskSessionReader = {
   async extractTurns(ctx: DiskReaderContext, nativeSessionId: string): Promise<DiskReplicaTurn[]> {
     const dbFile = zcodeDbFile(ctx.configDir, ctx.platform)
     const lazyFile = zcodeLazySessionsFile(ctx.configDir, ctx.platform)
-    const lazyEntries = await readLazySessionsJson(lazyFile, ctx.platform)
-    const ids = new Set<string>([nativeSessionId])
-    for (const entry of lazyEntries) {
-      if (entry.localId === nativeSessionId || entry.remoteSessionId === nativeSessionId) {
-        ids.add(entry.localId)
-        ids.add(entry.remoteSessionId)
-      }
-    }
+    const [sqliteResult, lazyEntries] = await Promise.all([
+      readZCodeSqlite(dbFile, ctx.platform),
+      readLazySessionsJson(lazyFile, ctx.platform),
+    ])
+    const ids = matchingSessionIds(nativeSessionId, [...sqliteResult.entries, ...lazyEntries])
     return readZCodeLocalTurns(dbFile, [...ids], ctx.platform, 500)
   },
 }
