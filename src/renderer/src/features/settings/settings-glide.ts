@@ -1,7 +1,8 @@
 import { useEffect, type RefObject } from 'react'
 import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
 
-const SETTINGS_NAV_GLIDE: GlideFillOptions = {
+/** The rows of a Settings section list, which Bot settings' page list shares. */
+export const SETTINGS_NAV_GLIDE: GlideFillOptions = {
   resolve: (target) => {
     // Fade the fill out over the host scope heading, picker trigger, and open dropdown menu.
     if (target.closest('.kettu-settings__scope')) return null
