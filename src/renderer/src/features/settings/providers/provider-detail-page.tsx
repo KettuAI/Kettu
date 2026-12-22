@@ -77,6 +77,7 @@ import {
   shortEndpointUrl,
   type ModelPickerFilterTab,
 } from './helpers'
+import { useBalanceAge } from './balance-age'
 import { ModelFamilyPicker } from './model-family-picker'
 import {
   ConvertedProtocolStatus,
@@ -368,6 +369,7 @@ function ProviderDetailBody({
   })()
 
   const balance = provider.balance
+  const balanceAge = useBalanceAge(balance)
   const hasBalanceApi = !provider.isLocal && provider.balanceSpec !== null
   const dashboardUrl = preset?.dashboardUrl || preset?.keyUrl || null
   const isTesting = testRefresh.phase === 'turning'
@@ -797,9 +799,7 @@ function ProviderDetailBody({
                   <span className="kmp-row__r">
                     {hasBalanceApi ? (
                       <>
-                        {balance?.error ? (
-                          <span className="kmp-meta kmp-warn">{balance.error}</span>
-                        ) : balance?.unlimited ? (
+                        {balance?.unlimited ? (
                           <>
                             <span className="kmp-num">
                               {t('providers.detail.balance.keyUnlimitedShort')}
@@ -822,8 +822,19 @@ function ProviderDetailBody({
                           <span className="kmp-num">
                             {formatCurrencyAmount(balance.total, balance.currency)}
                           </span>
+                        ) : balance?.error ? (
+                          <span className="kmp-meta kmp-warn">{balance.error}</span>
                         ) : (
                           <span className="kmp-faint">—</span>
+                        )}
+                        {balance && (balance.unlimited || balance.total !== null) && (
+                          <span
+                            className="kmp-meta kmp-bal__age"
+                            data-stale={balance.error ? '' : undefined}
+                            title={balance.error ?? undefined}
+                          >
+                            {balanceAge}
+                          </span>
                         )}
                         <IconAction
                           label={t(

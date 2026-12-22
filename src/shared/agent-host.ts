@@ -179,6 +179,7 @@ import type {
   ProviderImportInput,
   ProviderImportResult,
   ProviderPresetsState,
+  ProviderRefreshBalancesInput,
   ProviderRefreshModelsInput,
   ProviderRefreshModelsResult,
   ProviderSyncApplyInput,
@@ -258,6 +259,7 @@ export type { SessionBrowserTab } from './browser'
 import type { ComputerAppDecision } from './computer-use'
 import type { ControlOutcome, SurfaceAccessDecision } from './control'
 import type { ContextBreakdown, ContextEstimates } from './context'
+import type { TextEncoding } from './text-encoding'
 import type {
   DeviceFileContent,
   FileContent,
@@ -450,6 +452,8 @@ import type {
   GitTools,
   IssueLookup,
   LogCommit,
+  MergeMethod,
+  MergeOptions,
   PullRequest,
   PullRequestStackLookup,
   PullRequestState,
@@ -465,7 +469,7 @@ import type {
   WorktreeInspection,
 } from './git'
 import type { PortConnectionState } from './port-rpc'
-import type { PathCompletion } from './remote/host-admin'
+import type { PathCompletion, PathPlaces } from './remote/host-admin'
 import type { ReportOrigin } from './report'
 import type {
   PermissionScope,
@@ -2917,6 +2921,9 @@ export interface HostContract {
   // A Windows host's drives that answer now, by their roots (`C:\`), to go up past a drive's root;
   // other systems list none. Older hosts lack it, as their info's `drives` says.
   'paths.drives': { params: void; result: string[] }
+  // The home folder and the mounted data disks, for a folder picker to start from. Older hosts
+  // lack it, as their info's `places` says.
+  'paths.places': { params: void; result: PathPlaces }
   // Creates a single new folder named `name` directly inside `parent` on the host. Older hosts
   // lack it, as their info's `mkdir` says.
   'paths.mkdir': { params: { parent: string; name: string }; result: { path: string } }
@@ -4304,6 +4311,14 @@ export interface HostContract {
     /** `existing` when the branch already had this one open, so none was created. */
     result: PullRequest & { existing?: boolean }
   }
+  // How the checked out branch's pull request at `url` can be merged, read from the platform now.
+  'git.mergeOptions': { params: { projectPath: string; url: string }; result: MergeOptions }
+  // Merges it as the user saw it: another head or base refuses with a `MergeFailure`. Only a window
+  // of the app or a paired device may ask.
+  'git.mergePullRequest': {
+    params: { projectPath: string; url: string; headOid: string; base: string; method: MergeMethod }
+    result: PullRequest
+  }
   'git.commit': { params: { projectPath: string; oid: string }; result: CommitDetails }
   'git.changes': { params: { projectPath: string }; result: ChangedFile[] }
   // A commit message for the files' working tree changes, paths as `git.commitChanges` takes them,
@@ -4477,6 +4492,19 @@ export interface HostContract {
   'files.agentFolder': { params: { sessionId: string }; result: string | null }
   // A file of that folder, by its absolute path; read-only and never media.
   'files.readAgentFile': { params: { sessionId: string; path: string }; result: FileContent }
+  // The encoding a file is shown in, kept with its project and tried first for the project's other
+  // files that are not UTF-8; null recognizes them again. The file itself never changes. With
+  // `repository`, `path` is relative to the repository's root, as in `git.fileDiff`.
+  'files.setEncoding': {
+    params: {
+      projectPath: string
+      path: string
+      encoding: TextEncoding | null
+      repository?: boolean
+      sessionId?: string
+    }
+    result: void
+  }
   // A null `version` overwrites whatever the file holds.
   'files.write': {
     params: { projectPath: string; path: string; text: string; version: string | null }
@@ -5182,6 +5210,11 @@ export interface HostContract {
     params: { providerId: string }
     result: ProviderBalanceReading | null
   }
+  /** Reads the balances that are due; the host limits how often, so clients ask on every opening. */
+  'providers.refreshBalances': {
+    params: ProviderRefreshBalancesInput | undefined
+    result: void
+  }
   'providers.syncModels': { params: { providerId: string }; result: ProviderSyncModelsResult }
   'providers.applyModelSync': { params: ProviderSyncApplyInput; result: ProviderEntry }
   'providers.refreshModels': {
@@ -5459,6 +5492,7 @@ export const HOST_METHODS = [
   'projects.mcp',
   'paths.complete',
   'paths.drives',
+  'paths.places',
   'paths.mkdir',
   'sessions.list',
   'sessions.listArchived',
@@ -5755,6 +5789,8 @@ export const HOST_METHODS = [
   'git.pushTags',
   'git.publish',
   'git.createPullRequest',
+  'git.mergeOptions',
+  'git.mergePullRequest',
   'git.commit',
   'git.changes',
   'git.commitMessage',
@@ -5803,6 +5839,7 @@ export const HOST_METHODS = [
   'files.search',
   'files.agentFolder',
   'files.readAgentFile',
+  'files.setEncoding',
   'files.write',
   'files.create',
   'files.rename',
@@ -5962,6 +5999,7 @@ export const HOST_METHODS = [
   'providers.remove',
   'providers.test',
   'providers.refreshBalance',
+  'providers.refreshBalances',
   'providers.syncModels',
   'providers.applyModelSync',
   'providers.refreshModels',

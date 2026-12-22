@@ -3197,6 +3197,7 @@ async function start(): Promise<void> {
         sessionImportV2: true,
         migration: true,
         drives: true,
+        places: true,
         mkdir: true,
         folderAttachments: true,
         fileAttachments: true,

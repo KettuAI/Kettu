@@ -19656,6 +19656,8 @@ body[data-sidebar-sorting]
   content: none;
 }
 .kettu-agent-picker__head-detail {
+  /* Takes the room the agent's and the provider's names leave, so it is cut before they are. */
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -19665,6 +19667,9 @@ body[data-sidebar-sorting]
 .kettu-agent-picker__head-detail::before {
   content: '·';
   margin-right: 6px;
+}
+.kettu-agent-picker__head-detail[data-stale] {
+  color: var(--tone-amber);
 }
 .kettu-agent-picker__head-detail[data-warn] {
   display: inline-flex;

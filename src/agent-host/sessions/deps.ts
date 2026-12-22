@@ -502,6 +502,8 @@ export interface SessionManagerDeps {
   events: SessionEvents
   /** Agent-scoped model provider manager (direct upstream or local protocol conversion). */
   agentProviders?: AgentProviderManager
+  /** A turn on this model provider ended. Must return at once. */
+  providerUsed?: (providerId: string) => void
   /** On-demand local protocol conversion sidecar supervisor. */
   protocolBridge?: ProtocolBridgeSupervisor
   /** Each agent's options for New session, kept from its new sessions and the user's choices. */

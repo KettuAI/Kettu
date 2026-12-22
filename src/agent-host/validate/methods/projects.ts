@@ -49,6 +49,9 @@ import {
   optionalTagNames,
   refName,
   objectId,
+  fullObjectId,
+  mergeMethod,
+  mergeUrl,
   gitPaths,
   gitPath,
   gitChangeEntries,
@@ -56,6 +59,7 @@ import {
   stashRef,
   WATCHED_REFERENCES,
 } from '../git'
+import { isTextEncoding } from '@shared/text-encoding'
 import { isCompletablePath } from '../../path-completion'
 import {
   FOLDER_NAME_MAX_CHARS,
@@ -419,6 +423,7 @@ export function projectsValidators(
       return { path: value }
     },
     'paths.drives': none,
+    'paths.places': none,
     'paths.mkdir': (params) => {
       const o = fields(params)
       const parent = string(o, 'parent', PATH_CHARS)
@@ -516,6 +521,20 @@ export function projectsValidators(
         body,
         base,
         draft: o.draft,
+      }
+    },
+    'git.mergeOptions': (params) => {
+      const o = fields(params)
+      return { projectPath: absolutePath(o, 'projectPath', platform), url: mergeUrl(o, 'url') }
+    },
+    'git.mergePullRequest': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        url: mergeUrl(o, 'url'),
+        headOid: fullObjectId(o, 'headOid'),
+        base: refName(o, 'base'),
+        method: mergeMethod(o, 'method'),
       }
     },
     'git.commit': (params) => {
@@ -863,6 +882,21 @@ export function projectsValidators(
         projectPath: absolutePath(o, 'projectPath', platform),
         path: relativePath(o, 'path', platform),
         ...(asText === undefined ? {} : { asText }),
+        ...(sid === undefined ? {} : { sessionId: sid }),
+      }
+    },
+    'files.setEncoding': (params) => {
+      const o = fields(params)
+      const repository = optionalFlag(o, 'repository')
+      const sid = optionalString(o, 'sessionId', ID_CHARS)
+      if (o.encoding !== null && !isTextEncoding(o.encoding)) {
+        throw invalidParams('encoding must be a known text encoding or null')
+      }
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: gitPath(o, 'path'),
+        encoding: o.encoding,
+        ...(repository === undefined ? {} : { repository }),
         ...(sid === undefined ? {} : { sessionId: sid }),
       }
     },

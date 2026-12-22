@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import { closeSync, openSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -196,6 +197,7 @@ describe('restarting into a new AppImage', () => {
       const main = spawn('sleep', ['1'], { stdio: 'ignore' })
       const helper = spawn('sleep', ['60'], { stdio: 'ignore' })
       const bystander = spawn('sleep', ['60'], { stdio: 'ignore' })
+      const helperExit = once(helper, 'exit')
       try {
         const identify = async (pid: number): Promise<string> =>
           `${pid}:${parseStartTime(await readFile(`/proc/${pid}/stat`, 'utf8'))}`
@@ -203,9 +205,19 @@ describe('restarting into a new AppImage', () => {
         const report = join(dir, 'report')
         await writeFile(
           target,
-          `#!/bin/sh\nls -l /proc/$$/fd > '${report}'\n` +
-            `kill -0 ${main.pid} 2>/dev/null && echo main-alive >> '${report}'\n` +
-            `kill -0 ${helper.pid} 2>/dev/null && echo helper-alive >> '${report}'\nexit 0\n`,
+          `#!/bin/sh
+ls -l /proc/$$/fd > '${report}'
+check() {
+  state=$(sed 's/.*) //; s/ .*//' "/proc/$2/stat" 2>/dev/null)
+  case $state in
+    '' | [ZX]) ;;
+    *) echo "$1-alive" >> '${report}' ;;
+  esac
+}
+check main ${main.pid}
+check helper ${helper.pid}
+check bystander ${bystander.pid}
+`,
         )
         await chmod(target, 0o755)
         const args = [
@@ -216,15 +228,19 @@ describe('restarting into a new AppImage', () => {
           // A PID that now belongs to another process.
           `${bystander.pid}:1`,
         ]
-        const script = spawn('bash', ['-c', RELAUNCH_SCRIPT, 'kettu-relaunch', ...args], {
+        // Blocks, so that Node.js cannot reap the ended processes before the new app looks: they
+        // always stay zombies, which have ended although `kill -0` still finds them.
+        const script = spawnSync('bash', ['-c', RELAUNCH_SCRIPT, 'kettu-relaunch', ...args], {
           stdio: ['ignore', 'ignore', 'ignore', held, held],
+          timeout: 15_000,
         })
-        const code = await new Promise((resolve) => script.on('exit', resolve))
-        expect(code).toBe(0)
+        expect(script.status).toBe(0)
+        expect(() => process.kill(helper.pid!, 0)).not.toThrow()
         const seen = await readFile(report, 'utf8')
         expect(seen).not.toContain(join(dir, 'held'))
-        expect(seen).not.toContain('alive')
-        expect(helper.signalCode).toBe('SIGTERM')
+        // The bystander shows that the new app does tell a process that still runs.
+        expect(seen.match(/\w+-alive/g)).toEqual(['bystander-alive'])
+        expect(await helperExit).toEqual([null, 'SIGTERM'])
         expect(bystander.exitCode ?? bystander.signalCode).toBeNull()
       } finally {
         closeSync(held)

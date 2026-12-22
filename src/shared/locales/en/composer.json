@@ -889,6 +889,8 @@
     "balanceShort": "Balance {{amount}}",
     "keyQuotaShort": "Key quota {{amount}}",
     "balanceUnlimited": "No key limit",
+    "balanceReadAt": "{{ago}}",
+    "balanceStale": "{{ago}}, refresh failed",
     "authErrorShort": "Invalid key",
     "authErrorCaption": "{{name}}’s API key was rejected. Update the key in Model providers.",
     "downCaptionLocal": "{{name}} is not running on {{host}}. Start it first, or pick another model.",

@@ -4021,7 +4021,9 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
 
       // Default visibility is bot_private: read-only to user & hidden from full-text search.
       const isSearchable = (id: string) =>
-        (sessions as unknown as { searchable(sessionId: string): boolean }).searchable(id)
+        (
+          sessions as unknown as { threadPages: { searchable(sessionId: string): boolean } }
+        ).threadPages.searchable(id)
       expect(sessions.botWorkVisibilityOf(sessions.summary(workId))).toBe('bot_private')
       expect(sessions.isBotWorkReadOnly(workId)).toBe(true)
       expect(() => sessions.assertUserWritable(workId)).toThrowError(HostError)

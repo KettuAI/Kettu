@@ -13,6 +13,7 @@ import type {
   GitTools,
   IssueLookup,
   LogCommit,
+  MergeOptions,
   PullRequest,
   PullRequestStackLookup,
   PullRequestState,
@@ -24,7 +25,9 @@ import type {
   StashEntry,
 } from '@shared/git'
 import type { GitEntry, ToolEntry, ToolKind } from '@shared/thread'
+import type { EncodingChoice } from '../text-encoding/decode'
 import type { CommitContext } from './commit-context'
+import type { MergeRequest } from './merge'
 import type { PullRequestContext, PullRequestContextOptions } from './pull-request-context'
 import type { RepositoryTarget } from './repositories'
 import type { StarCheck } from './star'
@@ -122,6 +125,13 @@ export interface GitServiceApi {
     projectPath: string,
     draft: { title: string; body: string; base: string; draft: boolean },
   ): Promise<PullRequest & { existing?: boolean }>
+  /** How the current branch's pull request at `url` can be merged now, or what is missing. */
+  mergeOptions(projectPath: string, url: string): Promise<MergeOptions>
+  /**
+   * Merges the current branch's pull request, only while its head and base are the ones given.
+   * Asked again while it runs, it answers with the same merge.
+   */
+  mergePullRequest(projectPath: string, request: MergeRequest): Promise<PullRequest>
   commit(projectPath: string, oid: string): Promise<CommitDetails>
   changes(projectPath: string): Promise<ChangedFile[]>
   /**
@@ -144,7 +154,11 @@ export interface GitServiceApi {
     path: string,
     oldPath: string | null,
     ref: string | null,
+    /** The encoding the user chose for a file, by its absolute path. */
+    choiceOf?: (file: string) => Promise<EncodingChoice>,
   ): Promise<FileDiff>
+  /** The root of the repository `projectPath` is in, or null outside one. */
+  repositoryRoot(projectPath: string): Promise<string | null>
   /** The local branches and the remotes; rejects outside a repository. */
   branches(projectPath: string): Promise<BranchList>
   /** Read-only paginated commit history graph across branches, tags, and HEAD. */

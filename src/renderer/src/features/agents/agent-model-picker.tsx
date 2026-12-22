@@ -66,6 +66,7 @@ import {
   offeredProviderModels,
   providerModelsCleared,
   type ModelProvider,
+  type ProviderBalance,
   type ProviderProtocol,
 } from '@shared/providers'
 import {
@@ -166,7 +167,8 @@ import {
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { formatShortcut, isWeb } from '@renderer/lib/platform'
-import { useClock } from '@renderer/lib/use-now'
+import { longAgo } from '@renderer/lib/format'
+import { useClock, useNow } from '@renderer/lib/use-now'
 import { usePlanReadingsWhen } from '@renderer/features/session/composer/use-agent-plan-limits'
 import { cn } from '@renderer/lib/utils'
 import {
@@ -179,6 +181,7 @@ import {
 import {
   clearedBoundProvidersFor,
   recordRecentMenuModel,
+  refreshHostProviderBalances,
   refreshHostProviderModels,
   rememberAgentModelSelection,
   usableBoundProvidersFor,
@@ -1100,7 +1103,9 @@ export const AgentModelPicker = memo(function AgentModelPicker({
 
   useEffect(() => {
     if (!isOpen || !refreshProviderIdsKey) return
-    void refreshHostProviderModels(hostId, refreshProviderIdsKey.split(','))
+    const providerIds = refreshProviderIdsKey.split(',')
+    void refreshHostProviderModels(hostId, providerIds)
+    refreshHostProviderBalances(hostId, providerIds)
   }, [isOpen, hostId, refreshProviderIdsKey])
   const shownBaseProvider: SessionProviderView | null = isBotMode
     ? shownActiveProvider
@@ -1372,6 +1377,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
                     amount: balance,
                   })
                 : null,
+        balance: !isDown && balance ? provider.balance : null,
         warn: isDown,
       }
       const candidateModels = offeredProviderModels(provider)
@@ -2629,6 +2635,8 @@ interface RowSource {
   key: string
   title: string
   detail: string | null
+  /** The balance `detail` tells, whose age the head shows. */
+  balance?: ProviderBalance | null
   /** The provider is not running or its key is rejected. */
   warn?: boolean
 }
@@ -2664,6 +2672,7 @@ function UnifiedHead({
 }) {
   const { t } = useTranslation('composer')
   const { t: tSession } = useTranslation('session')
+  const now = useNow()
 
   if (isRoles) {
     return (
@@ -2699,6 +2708,12 @@ function UnifiedHead({
     tag && !isSignedOut && !(hasProvider && need === 'sign-in') ? (tag.compact ?? tag.text) : null
 
   if (source && !isSignedOut) {
+    const age =
+      source.balance &&
+      t(source.balance.error ? 'providers.balanceStale' : 'providers.balanceReadAt', {
+        ago: longAgo(source.balance.fetchedAt, now),
+      })
+    const detail = [source.detail, age].filter(Boolean).join(' · ')
     return (
       <>
         <span className="kettu-agent-picker__head-id" data-source={aboutRow ? 'row' : 'chosen'}>
@@ -2717,13 +2732,14 @@ function UnifiedHead({
           <span className="kettu-agent-picker__head-sub" title={source.title}>
             {source.title}
           </span>
-          {source.detail && (
+          {detail && (
             <span
               className="kettu-agent-picker__head-detail"
               data-warn={source.warn ? '' : undefined}
-              title={source.detail}
+              data-stale={source.balance?.error ? '' : undefined}
+              title={detail}
             >
-              {source.detail}
+              {detail}
             </span>
           )}
           {!aboutRow && headTagText && tag && (

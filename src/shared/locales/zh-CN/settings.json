@@ -5664,6 +5664,7 @@
         "refresh": "重新读取余额",
         "refreshKeyQuota": "重新读取密钥限额",
         "readAt": "{{ago}}读取",
+        "stale": "{{ago}}读取，刷新失败",
         "justNow": "刚刚读取",
         "notRead": "尚未读取",
         "recharge": "充值余额",

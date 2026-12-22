@@ -1301,6 +1301,8 @@ describe('createValidators', () => {
     expect(windows['paths.drives']({})).toBeUndefined()
     rejects(() => windows['paths.drives']({ path: 'C:\\' }))
     rejects(() => windows['paths.drives']({ letters: ['C', 'D'] }))
+    expect(posix['paths.places'](undefined)).toBeUndefined()
+    rejects(() => posix['paths.places']({ path: '/mnt/data' }))
   })
 
   it('validates paths.mkdir parent path and single folder name on POSIX and Windows', () => {
@@ -2040,6 +2042,20 @@ describe('createValidators', () => {
       sessionId: 's',
       path: 'C:\\a\\plan.md',
     })
+
+    const encoding = posix['files.setEncoding']
+    expect(
+      encoding({ projectPath: '/p', path: 'src/a.cs', encoding: 'gb18030', extra: 1 }),
+    ).toEqual({ projectPath: '/p', path: 'src/a.cs', encoding: 'gb18030' })
+    expect(
+      encoding({ projectPath: '/p', path: 'a', encoding: null, repository: true, sessionId: 's' }),
+    ).toEqual({ projectPath: '/p', path: 'a', encoding: null, repository: true, sessionId: 's' })
+    rejects(() => encoding({ projectPath: '/p', path: 'a' }))
+    rejects(() => encoding({ projectPath: '/p', path: 'a', encoding: 'utf-7' }))
+    rejects(() => encoding({ projectPath: 'p', path: 'a', encoding: null }))
+    rejects(() => encoding({ projectPath: '/p', path: '../a', encoding: null }))
+    rejects(() => encoding({ projectPath: '/p', path: '../a', encoding: null, repository: true }))
+    rejects(() => encoding({ projectPath: '/p', path: '/a', encoding: null, repository: true }))
 
     const search = posix['files.search']
     expect(search({ projectPath: '/p', query: 'needle', extra: 1 })).toEqual({
@@ -3226,6 +3242,37 @@ describe('computer use requests', () => {
     rejects(() => posix['git.graph']({ projectPath: '/p', skip: 100_001 }))
     rejects(() => posix['git.graph']({ projectPath: '/p', skip: 1.5 }))
     rejects(() => posix['git.graph']({ projectPath: '/p', skip: '0' }))
+  })
+
+  it('takes a merge only with the full commit, target branch and method the user saw', () => {
+    const github = 'https://github.com/me/app/pull/39'
+    const gitlab = 'https://gitlab.acme.test:8443/acme/sub/app/-/merge_requests/5'
+    const merge = {
+      projectPath: '/p',
+      url: github,
+      headOid: 'a'.repeat(40),
+      base: 'main',
+      method: 'squash',
+    }
+    expect(posix['git.mergePullRequest']({ ...merge, admin: true })).toEqual(merge)
+    expect(posix['git.mergePullRequest']({ ...merge, url: gitlab })).toMatchObject({ url: gitlab })
+    expect(posix['git.mergeOptions']({ projectPath: '/p', url: gitlab, extra: 1 })).toEqual({
+      projectPath: '/p',
+      url: gitlab,
+    })
+    for (const change of [
+      { headOid: undefined },
+      { headOid: 'abcdef1' },
+      { base: '-main' },
+      { method: 'admin' },
+      { method: undefined },
+      { url: 'https://github.com/me/app/issues/39' },
+      { url: 'https://github.com/me/app/pull/39/merge?admin=1' },
+      { url: 'file:///acme/app/-/merge_requests/5' },
+      { projectPath: 'relative' },
+    ]) {
+      rejects(() => posix['git.mergePullRequest']({ ...merge, ...change }))
+    }
   })
 
   it('validates git.pushTags and optional tag names on git.push / git.publishBranch', () => {

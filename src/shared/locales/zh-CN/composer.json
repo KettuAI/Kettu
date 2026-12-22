@@ -839,6 +839,8 @@
     "balanceShort": "余额 {{amount}}",
     "keyQuotaShort": "密钥限额 {{amount}}",
     "balanceUnlimited": "密钥不限额",
+    "balanceReadAt": "{{ago}}读取",
+    "balanceStale": "{{ago}}读取，刷新失败",
     "authErrorShort": "key 异常",
     "authErrorCaption": "{{name}} 的 API key 未通过验证，请到「模型服务商」里更换 key。",
     "downCaptionLocal": "{{name}} 未在 {{host}} 运行。先启动它，或先选另一个模型。",
