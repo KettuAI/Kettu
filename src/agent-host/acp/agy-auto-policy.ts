@@ -27,7 +27,9 @@ import {
   isAgyMcpAlwaysAllowed,
   isAgyMcpAutoAllowed,
   isAgyOwnKettuTool,
+  namesKettuTool,
   type AgyAutoAllow,
+  type AgyMcpIdentity,
   type AgyMcpOrigin,
 } from './agy-tools'
 
@@ -71,6 +73,8 @@ export interface AgyEvalContext {
   readonly autoMode: boolean
   readonly allowed: AgyAutoAllow | undefined
   readonly sessionGrants?: AgySessionGrants
+  /** The MCP server the call belongs to, null when no single one; omitted when not resolved. */
+  readonly mcp?: AgyMcpIdentity | null
   /** agy 自身 settings.json 中用户显式配置的 permissions.ask 规则列表。 */
   readonly userAskRules?: readonly AgyAskRule[]
   /** 外部 MCP 工具注解查询表（键为 agy 工具名 `mcp_<server>_<tool>`）。 */
@@ -4829,7 +4833,10 @@ function evaluateExternalMcp(
   toolCall: acp.ToolCallUpdate,
   ctx: AgyEvalContext,
 ): AgyAutoDecision {
-  const { server, tool } = agyMcpOrigin(toolCall) ?? splitMcpName(agyName)
+  const unresolved = ctx.mcp === null
+  const { server, tool } = unresolved
+    ? { server: '', tool: agyName.slice('mcp_'.length) }
+    : (ctx.mcp ?? agyMcpOrigin(toolCall) ?? splitMcpName(agyName))
   const displayLabel = server ? `${server}/${tool}` : agyName
   const tokens = tokenizeToolName(tool)
   const hints = ctx.mcpHints?.get(agyName) ?? hintsFromToolCall(toolCall)
@@ -4841,6 +4848,15 @@ function evaluateExternalMcp(
       action: 'ask',
       risk: 'destructive',
       reason: t('antigravity.auto.reason.mcpDestructive', { tool: displayLabel }),
+      sessionGrant: null,
+    }
+  }
+
+  if (unresolved) {
+    return {
+      action: 'ask',
+      risk: 'risky',
+      reason: t('antigravity.auto.reason.mcpUnknown', { tool: displayLabel }),
       sessionGrant: null,
     }
   }
@@ -5018,10 +5034,34 @@ export function evaluateAgyPermission(
   toolCall: acp.ToolCallUpdate,
   ctx: AgyEvalContext,
 ): AgyAutoDecision {
+  const decision = decideAgyPermission(toolCall, ctx)
+  if (ctx.mcp === undefined || decision.action !== 'ask' || !decision.sessionGrant) return decision
+  if (isUngrantableMcp(toolCall, ctx)) return { ...decision, sessionGrant: null }
+  if (decision.sessionGrant.kind !== 'mcp_tool' || !ctx.mcp) return decision
+  return { ...decision, sessionGrant: { ...decision.sessionGrant, tool: mcpGrantKey(ctx.mcp) } }
+}
+
+/** Two servers' tools can share a flat name, so a grant is kept by server and tool. */
+function mcpGrantKey(mcp: AgyMcpIdentity): string {
+  return `${mcp.server}\0${mcp.tool}`
+}
+
+/** Whether the call runs an MCP tool without exactly one configured server to grant it on. */
+function isUngrantableMcp(toolCall: acp.ToolCallUpdate, ctx: AgyEvalContext): boolean {
+  if (ctx.mcp === undefined || ctx.mcp?.configured) return false
+  return toolName(toolCall)?.startsWith('mcp_') === true
+}
+
+function decideAgyPermission(toolCall: acp.ToolCallUpdate, ctx: AgyEvalContext): AgyAutoDecision {
   const name = toolName(toolCall)
   const platform = ctx.platform ?? (process.platform as Platform)
   const home = ctx.homeDir ?? os.homedir()
   const allowed = ctx.allowed
+
+  // A name both Kettu and another server may have is neither's to allow.
+  if (ctx.mcp === null && name !== null && namesKettuTool(name)) {
+    return { action: 'ask', risk: 'risky', sessionGrant: null }
+  }
 
   // 1. 全模式无条件放行（Kettu 预批准只读与内部管理工具、网关查询，严格按 server 隔离）。
   if (name !== null && allowed) {
@@ -5334,7 +5374,8 @@ function matchesSessionGrant(toolCall: acp.ToolCallUpdate, ctx: AgyEvalContext):
   const platform = ctx.platform ?? (process.platform as Platform)
   const home = ctx.homeDir ?? os.homedir()
 
-  if (name.startsWith('mcp_') && grants.allowsMcp(name)) {
+  if (isUngrantableMcp(toolCall, ctx)) return false
+  if (name.startsWith('mcp_') && grants.allowsMcp(ctx.mcp ? mcpGrantKey(ctx.mcp) : name)) {
     return true
   }
   if (WRITE_TOOLS.has(name)) {

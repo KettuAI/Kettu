@@ -60,7 +60,7 @@ export interface QuitDeps {
   /** Runs once shutdown is finished and quitting is irreversible, before handing off to quit/update. */
   onCleanExit?(): void
   installUpdate(): Promise<void>
-  /** Update on a read-only volume: moves the app to /Applications; false when it stays. */
+  /** Update where updates are not installed: moves the app to /Applications; false when it stays. */
   moveApp(): Promise<boolean>
   /** The user chose to restart to update once the working sessions or busy terminals finish. */
   restartWhenIdle(initiator?: UpdateInitiator, requestId?: string, busy?: UpdateBusySummary): void

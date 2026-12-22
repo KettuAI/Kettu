@@ -210,6 +210,9 @@
 }
 
 .kr-table-wrap {
+  --glide-fill-bg: var(--bg-hover);
+  position: relative;
+  isolation: isolate;
   --kr-table-min-width: 436px;
   width: 100%;
   min-width: 0;
@@ -246,9 +249,6 @@
   font-size: calc(12.5px * var(--type-scale-small));
   text-align: left;
   color: var(--text-secondary);
-}
-.kr-row:hover {
-  background: var(--bg-hover);
 }
 .kr-row[data-open] {
   background: var(--bg-selected);

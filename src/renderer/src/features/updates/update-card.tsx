@@ -488,7 +488,7 @@ function AppCard({
           text.title
         )
       }
-      note={text.note}
+      note={<span title={text.note}>{text.note}</span>}
       action={<AppAction notice={notice} />}
       below={updated > 0 && <UpdatedLine text={t('batch.updated', { count: updated })} />}
       hit={hitButton(text.actionLabel, hit)}

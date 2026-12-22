@@ -25,12 +25,14 @@ function glideRef(options: GlideFillOptions): (list: HTMLElement | null) => (() 
 /** Ref of a card of rows: the fill covers the rows that open something, over their `.k-hit`. */
 export const attachCardGlide = glideRef({
   resolve: (target) => {
+    const add = target.closest('.kbg-add__row')
+    if (add) return add.querySelector(':scope > .kbg-add__fill')
     const row = target.closest('.k-item')
     // The harnesses are a grid of cards, each with its own surface over the fill.
     if (!row || row.matches(':disabled') || row.closest("[data-section='harnesses']")) return null
     return row.querySelector(':scope > .k-hit')
   },
-  ownsFill: (hit) => hit.matches('.is-sel > *'),
+  ownsFill: (hit) => hit.matches(".is-sel > *, .kbg-add__row[aria-expanded='true'] > *"),
 })
 
 /** Ref of a list of relays to choose from. */

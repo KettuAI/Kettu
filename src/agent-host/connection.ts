@@ -56,9 +56,10 @@ export interface PermissionRequest {
   autoReview?: ToolAutoReview
   /**
    * Authoritative MCP origin when this permission request is for a concrete MCP tool call
-   * (used for Bot-level persistent MCP tool authorization across harnesses).
+   * (used for Bot-level persistent MCP tool authorization across harnesses). Null when the call
+   * has no single configured server: no lasting grant is offered or applied.
    */
-  mcpTool?: { server: string; tool: string; rawInput?: unknown }
+  mcpTool?: { server: string; tool: string; rawInput?: unknown } | null
   /**
    * The agent does not wait for the answer, so its turn goes on or ends and the card stays until
    * the user answers it or the session closes.

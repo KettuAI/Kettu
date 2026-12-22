@@ -1,6 +1,14 @@
-import type * as acp from '@agentclientprotocol/sdk/unstable'
+import {
+  agent as v2Agent,
+  methods as v2Methods,
+} from '@agentclientprotocol/sdk/experimental/v2/unstable'
+import * as acp from '@agentclientprotocol/sdk/unstable'
+import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
+import { applyPatches, threadFromSnapshot, type ThreadState } from '@shared/thread'
 import { describe, expect, it } from 'vitest'
+import type { McpServer, PermissionRequest, SessionTarget } from '../connection'
 import { newTurnScope } from '../session-updates'
+import { AgySessionGrants, evaluateAgyPermission } from './agy-auto-policy'
 import {
   agyMcpOrigin,
   formatAgyMcpTitle,
@@ -8,6 +16,8 @@ import {
   resolveAgyMcpIdentity,
   unwrapAgyMcpTool,
 } from './agy-tools'
+import { AcpConnection, inProcessTransport, type AcpHooks } from './connection'
+import { AcpV2Connection } from './v2/connection'
 
 type AgyUpdate = acp.ToolCallUpdate & { name?: string; args?: Record<string, unknown> }
 
@@ -24,7 +34,7 @@ describe('agy MCP tool normalization', () => {
       args: {},
     }
 
-    const shaped = fromAgy(unwrapAgyMcpTool(raw, scope))
+    const shaped = fromAgy(unwrapAgyMcpTool(raw, scope), ['playwright'])
     expect(shaped.title).toBe('mcp__playwright__browser_tabs')
     expect(shaped.kind).toBe('other')
     expect(shaped.rawInput).toEqual({})
@@ -76,7 +86,7 @@ describe('agy MCP tool normalization', () => {
       kind: 'other',
     })
 
-    // Longer known server starting with `kettu_` takes precedence over `kettu`.
+    // Kettu has no `docs_search`, so the name fits only the server starting with `kettu_`.
     const kettuDocs: AgyUpdate = {
       toolCallId: 'c5',
       name: 'mcp_kettu_docs_search',
@@ -150,7 +160,7 @@ describe('agy MCP tool normalization', () => {
       kind: 'execute',
       rawInput: {},
     }
-    expect(fromAgy(unwrapAgyMcpTool(doubleUnderscore, scope))).toMatchObject({
+    expect(fromAgy(unwrapAgyMcpTool(doubleUnderscore, scope), ['notion'])).toMatchObject({
       title: 'mcp__notion__search',
       kind: 'other',
     })
@@ -181,7 +191,7 @@ describe('agy MCP tool normalization', () => {
       rawInput: {},
       _meta: { antigravity: { toolName: 'mcp_github_get_me' } },
     }
-    expect(fromAgy(unwrapAgyMcpTool(metaFlat, scope))).toMatchObject({
+    expect(fromAgy(unwrapAgyMcpTool(metaFlat, scope), ['github'])).toMatchObject({
       title: 'mcp__github__get_me',
       kind: 'other',
     })
@@ -192,7 +202,7 @@ describe('agy MCP tool normalization', () => {
       kind: 'execute',
       rawInput: {},
     }
-    expect(fromAgy(unwrapAgyMcpTool(titleOnly, scope))).toMatchObject({
+    expect(fromAgy(unwrapAgyMcpTool(titleOnly, scope), ['chrome-devtools'])).toMatchObject({
       title: 'mcp__chrome-devtools__list_pages',
       kind: 'other',
     })
@@ -296,7 +306,7 @@ describe('agy MCP tool normalization', () => {
       kind: 'execute',
       rawInput: { CommandLine: 'build --release' },
     }
-    expect(fromAgy(mcpWithCommandLine)).toMatchObject({
+    expect(fromAgy(mcpWithCommandLine, ['ci'])).toMatchObject({
       title: 'mcp__ci__inspect_job',
       kind: 'other',
       rawInput: { CommandLine: 'build --release' },
@@ -344,5 +354,298 @@ describe('agy MCP tool normalization', () => {
     expect(fromAgy({ toolCallId: 'm5', title: 'Run tool', _meta }).title).toBe(
       'mcp__sentry__list_projects',
     )
+  })
+})
+
+const flat = (name: string): AgyUpdate => ({
+  toolCallId: 't1',
+  name,
+  title: `Run ${name}`,
+  kind: 'execute',
+  rawInput: {},
+})
+const lazy = (server: string, tool: string): AgyUpdate => ({
+  toolCallId: 't1',
+  name: 'call_mcp_tool',
+  title: 'Run call_mcp_tool',
+  kind: 'execute',
+  rawInput: { ServerName: server, ToolName: tool, Arguments: {} },
+})
+const gateway = (server: string, tool: string): AgyUpdate => ({
+  toolCallId: 't1',
+  name: 'mcp_kettu_call_kettu_tool',
+  title: 'Run mcp_kettu_call_kettu_tool',
+  kind: 'execute',
+  rawInput: { server, tool, arguments: {} },
+})
+
+/** Calls, the servers configured, and the one server and tool each resolves to, if any. */
+const RESOLUTIONS: [string, AgyUpdate, string[], { server: string; tool: string } | null][] = [
+  [
+    'a dotted server',
+    flat('mcp_acme_docs_delete_page'),
+    ['acme.docs'],
+    { server: 'acme.docs', tool: 'delete_page' },
+  ],
+  [
+    'a dashed server',
+    flat('mcp_brave_search_web_search'),
+    ['brave-search'],
+    { server: 'brave-search', tool: 'web_search' },
+  ],
+  [
+    'a dashed server in its own spelling',
+    flat('mcp_brave-search_web_search'),
+    ['brave-search', 'brave_search'],
+    { server: 'brave-search', tool: 'web_search' },
+  ],
+  [
+    'an underscored server',
+    flat('mcp_my_docs_list_pages'),
+    ['my_docs', 'github'],
+    { server: 'my_docs', tool: 'list_pages' },
+  ],
+  [
+    'a server whose name starts another',
+    flat('mcp_acme_docs_delete_page'),
+    ['acme', 'acme.docs'],
+    null,
+  ],
+  [
+    'a plain name that starts another',
+    flat('mcp_acme_docs_delete_page'),
+    ['acme', 'acme_docs'],
+    null,
+  ],
+  ['names agy writes alike', flat('mcp_acme_docs_delete_page'), ['acme.docs', 'acme-docs'], null],
+  [
+    'a name another is written as',
+    flat('mcp_acme_docs_delete_page'),
+    ['acme.docs', 'acme_docs'],
+    null,
+  ],
+  ['a server not configured', flat('mcp_acme_docs_delete_page'), ['github'], null],
+  ['a double underscore', flat('mcp__acme__docs__list'), ['acme', 'acme__docs'], null],
+  [
+    'a named server',
+    lazy('acme', 'docs_list'),
+    ['acme', 'acme_docs'],
+    { server: 'acme', tool: 'docs_list' },
+  ],
+  [
+    'a named server as agy writes it',
+    lazy('acme_docs', 'list'),
+    ['acme.docs'],
+    { server: 'acme.docs', tool: 'list' },
+  ],
+  [
+    'a named server two are written as',
+    lazy('acme_docs', 'list'),
+    ['acme.docs', 'acme_docs'],
+    null,
+  ],
+  ['a named server not configured', lazy('acme', 'list'), ['github'], null],
+  [
+    "a server behind Kettu's gateway",
+    gateway('acme.docs', 'list'),
+    ['github'],
+    { server: 'acme.docs', tool: 'list' },
+  ],
+  ['a gateway name another server shares', gateway('acme', 'list'), ['kettu_call'], null],
+]
+
+const servers = (names: string[]): McpServer[] =>
+  ['kettu', ...names].map((name) => ({
+    type: 'http',
+    name,
+    url: 'http://127.0.0.1:1/mcp',
+    headers: [],
+  }))
+
+const PERMISSION_OPTIONS = [
+  { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+  { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+]
+const INFO = { name: 'Antigravity ACP Server', version: '1.6.0' }
+
+function hooks(): AcpHooks {
+  return {
+    traffic: () => {},
+    account: () => {},
+    ignored: () => {},
+    log: () => {},
+    agentId: 'antigravity',
+    name: 'Google Antigravity',
+    home: '/nonexistent-kettu-home',
+    agyCleaner: async () => {},
+  } as AcpHooks
+}
+
+/** Asks for permission to run `call` over ACP v1 or v2, and gives the request the host gets. */
+async function askedOver(
+  version: 1 | 2,
+  call: AgyUpdate,
+  names: string[],
+): Promise<{ request: PermissionRequest; title: string }> {
+  let connection: AcpConnection | AcpV2Connection
+  if (version === 1) {
+    const app = acp
+      .agent({ name: 'agy' })
+      .onRequest(acp.methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: {},
+        agentInfo: INFO,
+      }))
+      .onRequest(acp.methods.agent.session.new, () => ({ sessionId: 's' }))
+      .onRequest(acp.methods.agent.session.prompt, async (ctx) => {
+        await ctx.client.request(acp.methods.client.session.requestPermission, {
+          sessionId: 's',
+          toolCall: call,
+          options: PERMISSION_OPTIONS,
+        } as never)
+        return { stopReason: 'end_turn' }
+      })
+    connection = AcpConnection.connect(inProcessTransport(app), hooks())
+  } else {
+    const app = v2Agent({ name: 'agy' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: INFO,
+        capabilities: { session: {}, mcp: { http: {} } },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 's' }))
+      .onRequest(v2Methods.agent.session.prompt, (ctx) => {
+        void (async () => {
+          await ctx.client.request(v2Methods.client.session.requestPermission, {
+            sessionId: 's',
+            title: call.title,
+            subject: { type: 'tool_call', toolCall: call },
+            options: PERMISSION_OPTIONS,
+          } as never)
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: 's',
+            update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+          })
+        })()
+        return { messageId: 'u1' }
+      })
+    connection = AcpV2Connection.connect(inProcessTransport(app), hooks())
+  }
+  let thread: ThreadState = threadFromSnapshot({
+    session: {
+      id: 'k',
+      agentId: 'antigravity',
+      projectPath: '/repo',
+      acpSessionId: 's',
+      status: 'ready',
+      title: null,
+      config: [],
+      commands: [],
+      usage: null,
+      error: null,
+      turnStartedAt: null,
+      turnStartUsed: null,
+      createdAt: 1,
+      updatedAt: 1,
+      parentId: null,
+      origin: 'user',
+      subagent: null,
+      routine: null,
+      queue: [],
+      queuePaused: false,
+    },
+    entries: [],
+    seq: 0,
+  })
+  const scope = newTurnScope()
+  let n = 0
+  const requests: PermissionRequest[] = []
+  const target: SessionTarget = {
+    context: () => ({
+      thread,
+      replaying: false,
+      cancelling: false,
+      scope,
+      now: 1000,
+      nextId: () => `e:${++n}`,
+      sessionIdFor: () => null,
+    }),
+    apply: (output) => {
+      thread = applyPatches(thread, output.patches)
+    },
+    requestPermission: async (request) => {
+      requests.push(request)
+      target.apply(request.output)
+      return { optionId: 'allow' }
+    },
+    send: () => {},
+    startMode: () => null,
+  }
+  try {
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo', { mcpServers: servers(names) })
+    connection.register(sessionId, target)
+    await connection.prompt(sessionId, [{ type: 'text', text: 'go' }])
+  } finally {
+    connection.close()
+  }
+  expect(requests).toHaveLength(1)
+  const entry = thread.byId[requests[0]!.toolEntryId]
+  return { request: requests[0]!, title: entry?.kind === 'tool' ? entry.title : '' }
+}
+
+describe('the MCP server an agy call belongs to', () => {
+  it.each(RESOLUTIONS)('resolves %s', (_name, call, names, expected) => {
+    const found = resolveAgyMcpIdentity(unwrapAgyMcpTool(call), names)
+    if (expected) expect(found).toMatchObject({ ...expected, configured: true })
+    else expect(found?.configured ?? false).toBe(false)
+  })
+
+  for (const version of [1, 2] as const) {
+    it.each(RESOLUTIONS)(
+      `gives a Bot grant over ACP v${version} only the resolved server: %s`,
+      async (_name, call, names, expected) => {
+        const { request, title } = await askedOver(version, call, names)
+        const candidate = { mcpTool: request.mcpTool, title, toolKind: 'other' as const }
+        expect(resolveBotMcpToolTarget(candidate)).toEqual(expected)
+        if (expected) {
+          expect(title).toBe(formatAgyMcpTitle(expected.server, expected.tool))
+        } else {
+          // An option that lasts needs one server to belong to.
+          expect(request.options.map((option) => option.kind)).not.toContain('allow_always')
+          if (call.name !== 'call_mcp_tool') expect(title).not.toMatch(/^mcp__acme(\.docs)?__/)
+        }
+      },
+    )
+  }
+
+  it('reads no Bot grant from a title once the connection found no single server', () => {
+    const title = 'mcp__acme__docs_delete_page'
+    expect(resolveBotMcpToolTarget({ mcpTool: null, title, toolKind: 'other' })).toBeNull()
+  })
+
+  it('keeps a session grant to its server, and applies none without a single server', () => {
+    const sessionGrants = new AgySessionGrants('darwin')
+    const evaluate = (call: AgyUpdate, names: string[]) => {
+      const asked = unwrapAgyMcpTool(call)
+      return evaluateAgyPermission(asked, {
+        cwd: '/repo',
+        autoMode: false,
+        allowed: undefined,
+        sessionGrants,
+        mcp: resolveAgyMcpIdentity(asked, names),
+        platform: 'darwin',
+      })
+    }
+    const both = ['acme', 'acme_docs']
+    const first = evaluate(lazy('acme', 'docs_update'), both)
+    expect(first).toMatchObject({ action: 'ask', sessionGrant: { kind: 'mcp_tool' } })
+    if (first.action === 'ask' && first.sessionGrant) sessionGrants.add(first.sessionGrant)
+    expect(evaluate(lazy('acme', 'docs_update'), both)).toMatchObject({ source: 'session_grant' })
+    expect(evaluate(lazy('acme_docs', 'update'), both)).toMatchObject({ action: 'ask' })
+    expect(evaluate(flat('mcp_acme_docs_update'), both)).toMatchObject({
+      action: 'ask',
+      sessionGrant: null,
+    })
   })
 })

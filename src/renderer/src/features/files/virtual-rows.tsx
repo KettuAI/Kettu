@@ -15,6 +15,7 @@ import {
   resolveVirtualRowHeight,
   shouldTriggerVirtualReveal,
 } from '@shared/virtual-rows'
+import { paneGlide, VIRTUAL_GAPS } from '@renderer/features/shell/pane-glide'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { cn } from '@renderer/lib/utils'
 
@@ -23,6 +24,12 @@ import { cn } from '@renderer/lib/utils'
  * alone. ArrowUp, ArrowDown, Home, End, PageUp and PageDown move without it.
  */
 export type RowKey = (index: number, event: KeyboardEvent) => number | null
+
+/** The hover fill the file rows of a list share. */
+const FILE_ROWS_GLIDE = paneGlide('.kp-node:not(.kp-node--edit)', {
+  own: '[aria-current], [data-chosen], [data-drop]',
+  gaps: VIRTUAL_GAPS,
+})
 
 /** Scrolls the list just enough to show the row. */
 function revealRow(el: HTMLElement, index: number, rowHeight: number, count: number): void {
@@ -58,6 +65,7 @@ export function VirtualRows({
   onRowKey,
   role,
   label,
+  glide = FILE_ROWS_GLIDE,
   children,
 }: {
   count: number
@@ -74,6 +82,8 @@ export function VirtualRows({
   onRowKey?: RowKey
   role?: 'tree'
   label?: string
+  /** Attaches the rows' hover fill, when they are not file rows; it must keep its identity. */
+  glide?: ReturnType<typeof paneGlide>
   children: (index: number, tabIndex: number | undefined) => ReactNode
 }) {
   const effectiveRowHeight = resolveVirtualRowHeight(rowHeight)
@@ -112,6 +122,8 @@ export function VirtualRows({
   useLayoutEffect(() => {
     if (box.current && startTop > 0) box.current.scrollTop = startTop
   }, [startTop])
+
+  useEffect(() => glide(box.current), [glide])
 
   useEffect(() => {
     const el = box.current
@@ -218,7 +230,7 @@ export function VirtualRows({
       // While its row is scrolled away, the list itself takes the Tab stop and hands it on.
       tabIndex={roving && !drawn && count > 0 ? 0 : undefined}
       className={cn(
-        'min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain [overflow-anchor:none]',
+        'relative isolate min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain [overflow-anchor:none]',
         className,
       )}
       onScroll={(event) => {

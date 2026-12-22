@@ -1191,6 +1191,9 @@ export interface AgentStatus {
   kettuServer: { runs: boolean; active: boolean | null }
   // Whether a session of the agent gets the skills turned on for it; absent on older hosts.
   skills?: boolean
+  // Whether the agent can follow a terminal the user runs a reply's block in: it gets Kettu's
+  // server with `terminal_wait` and `terminal_read` on. Absent on older hosts, which always tell it.
+  followsTerminals?: boolean
   capabilities: {
     loadSession: boolean
     listSessions: boolean
@@ -3955,7 +3958,8 @@ export interface HostContract {
   /**
    * Runs a shell code block of the session's agent's reply in a new terminal of the session, and
    * unless `notify` is false tells the agent which, queued while a turn runs. `notified` is false
-   * when that message could not go, while the terminal runs anyway.
+   * when that message could not go, or the agent cannot follow terminals (`followsTerminals`),
+   * while the terminal runs anyway.
    */
   'sessions.runCommand': {
     params: { sessionId: string; command: string; notify: boolean }

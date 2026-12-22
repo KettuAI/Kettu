@@ -7,6 +7,7 @@ import { mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:f
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { RemoteHostToMain } from '@shared/host-control'
 import { generateKeyPair } from '@shared/remote/noise'
 import { INBOX_META_SUFFIX, INBOX_PART_PREFIX, INBOX_PART_SUFFIX } from '@shared/remote/inbox'
 import { DEFAULT_INBOX_MIN_FREE_BYTES, type RemoteInboxSettings } from '@shared/settings'
@@ -24,6 +25,7 @@ import {
   type InboxReceivedEvent,
   type InboxSendProgress,
 } from './inbox'
+import { InboxAsks } from './inbox-asks'
 import { PairingCodes } from './pairing'
 import { RemoteServer } from './server'
 import { memoryPorts, memoryTransports } from './testing/memory'
@@ -530,6 +532,71 @@ describe('主机内置流式文件收件箱原语 (core:inbox)', () => {
       }),
     ).rejects.toMatchObject({ name: 'InboxTransferError', code: 'declined' })
     expect(await readdir(env.inboxDir)).toEqual([])
+  })
+
+  describe('asked through the desktop app', () => {
+    async function setupAsking(confirmTimeoutMs?: number) {
+      const sent: RemoteHostToMain[] = []
+      const asks = new InboxAsks((message) => sent.push(message))
+      const env = await setupInboxEnv({
+        inboxConfig: { requireConfirm: true },
+        serviceOptions: {
+          requestConfirmation: (offer, device, signal) => asks.confirm(offer, device, signal),
+          ...(confirmTimeoutMs !== undefined ? { confirmTimeoutMs } : {}),
+        },
+      })
+      const asked = () =>
+        sent.flatMap((message) => (message.type === 'remote-host:inbox-ask' ? [message.ask] : []))
+      const closed = () =>
+        sent.flatMap((message) =>
+          message.type === 'remote-host:inbox-ask-closed' ? [message.askId] : [],
+        )
+      const offer = (filename: string, signal?: AbortSignal) =>
+        sendBytesToInbox(env.openDataStream, env.knownHost.id, new Uint8Array(4), {
+          filename,
+          ...(signal ? { signal } : {}),
+        })
+      return { env, asks, asked, closed, offer }
+    }
+
+    it('receives or declines each of several offers as the user answers', async () => {
+      const { env, asks, asked, closed, offer } = await setupAsking()
+      const taken = offer('taken.txt')
+      await vi.waitFor(() => expect(asked()).toHaveLength(1))
+      const declined = offer('declined.txt')
+      await vi.waitFor(() => expect(asked()).toHaveLength(2))
+      const [first, second] = asked()
+      expect(first).toMatchObject({ filename: 'taken.txt', sizeBytes: 4, deviceName: 'Studio' })
+
+      const refusal = expect(declined).rejects.toMatchObject({ code: 'declined' })
+      asks.answer(second!.askId, false)
+      await refusal
+      asks.answer(first!.askId, true)
+      await expect(taken).resolves.toMatchObject({ savedName: 'taken.txt' })
+      expect(await readdir(env.inboxDir)).toEqual(['taken.txt'])
+      expect(closed()).toEqual([])
+    })
+
+    it('withdraws the question when the sender cancels, and ignores a late answer', async () => {
+      const { env, asks, asked, closed, offer } = await setupAsking()
+      const controller = new AbortController()
+      const cancelled = expect(offer('gone.txt', controller.signal)).rejects.toThrow()
+      await vi.waitFor(() => expect(asked()).toHaveLength(1))
+      controller.abort(new Error('cancelled'))
+      await cancelled
+      const { askId } = asked()[0]!
+      await vi.waitFor(() => expect(closed()).toEqual([askId]))
+      asks.answer(askId, true)
+      await vi.waitFor(() => expect(env.service.activeCount).toBe(0))
+      expect(await readdir(env.inboxDir)).toEqual([])
+    })
+
+    it('withdraws the question and declines when nobody answers in time', async () => {
+      const { env, asked, closed, offer } = await setupAsking(20)
+      await expect(offer('unanswered.txt')).rejects.toMatchObject({ code: 'declined' })
+      expect(closed()).toEqual([asked()[0]!.askId])
+      expect(await readdir(env.inboxDir)).toEqual([])
+    })
   })
 
   it('streams bounded in-memory bytes via sendBytesToInbox and honors abort cancellation', async () => {

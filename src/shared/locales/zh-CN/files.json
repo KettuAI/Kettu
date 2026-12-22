@@ -497,6 +497,13 @@
     "dismiss": "关闭",
     "reveal": "在文件夹中显示"
   },
+  "inboxAsk": {
+    "title": "<b>{{device}}</b> 想给你发送文件",
+    "file": "文件",
+    "waiting_other": "还有 {{count}} 个文件在等你回答。",
+    "receive": "接收",
+    "decline": "拒绝"
+  },
   "hostBrowser": {
     "title": "{{host}} 的文件",
     "roots": "常用位置",

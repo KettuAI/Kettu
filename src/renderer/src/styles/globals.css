@@ -1526,6 +1526,17 @@ span[data-slot='spinner'] {
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* A session's live title is cut to its column, which was measured from the id it stands for. */
+  & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell']) [data-live-title] {
+    > .thread-link {
+      display: block;
+      overflow-x: clip;
+      text-overflow: ellipsis;
+    }
+    & .session-ref-title {
+      display: inline;
+    }
+  }
   & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])[data-numeric] {
     padding-left: 16px;
     text-align: right;

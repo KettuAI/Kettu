@@ -28,6 +28,7 @@ import {
   deriveFleetSummary,
   evaluateRemoteUpdateResponse,
   evaluateRestartSession,
+  failedToReachReleases,
   FLEET_CHANNEL_MISMATCH_ERROR,
   FLEET_CONFIRM_NOT_APPLIED_ERROR,
   FLEET_CONFIRM_TIMEOUT_ERROR,
@@ -93,7 +94,13 @@ import {
   useBrowserExtensionUpdatesStore,
 } from './browser-extension-updates'
 import { syncHostScopeAgents } from './host-scope'
-import { dismissSshUpdate, updateSshHost, useHostsStore } from './hosts'
+import {
+  dismissSshUpdate,
+  dismissWslUpdate,
+  updateSshHost,
+  updateWslHost,
+  useHostsStore,
+} from './hosts'
 import {
   allHostHarnessCounts,
   harnessRunningByHostKey,
@@ -1108,6 +1115,10 @@ function applyRemoteHostInfo(hostId: string, info: HostInfo): void {
   ) {
     dismissSshUpdate(hostId)
   }
+  const wslUpdate = useHostsStore.getState().wslUpdates[hostId]
+  if (wslUpdate?.state === 'failed' && compareFleetVersions(info.version, wslUpdate.version) >= 0) {
+    dismissWslUpdate(hostId)
+  }
   const attempt = sshAutoAttempts[hostId]
   if (attempt && compareFleetVersions(info.version, attempt.targetVersion) >= 0) {
     clearSshAutoAttempt(hostId)
@@ -1397,6 +1408,68 @@ async function runSshHostUpdate(
   }
 }
 
+/** This computer's version when it may update a WSL host that cannot reach the releases itself. */
+function wslTargetFromSelf(
+  host: HostStatus | null,
+  remoteStatus: UpdateStatus | null,
+): string | null {
+  if (!host?.wsl || !remoteStatus || !failedToReachReleases(remoteStatus)) return null
+  const localStatus = useUpdatesStore.getState().status
+  const selfVersion = localStatus?.current ?? useHostsStore.getState().status?.self.version ?? null
+  const offered = canOfferSelfVersionToHost({
+    hostVersion: remoteStatus.current || host.version,
+    remoteStatus,
+    selfVersion,
+    selfChannel: isLocalActiveBetaVersion(selfVersion) ? 'beta' : localUpdateChannel(localStatus),
+  })
+  return offered ? selfVersion : null
+}
+
+/** Updates a local WSL host through this computer, once nothing runs on it. */
+async function startWslHostUpdate(host: HostStatus, targetVersion: string): Promise<void> {
+  const probe = await probeLegacySshBusyWork(host)
+  if (probe.ok && probe.sessions === 0 && probe.terminals === 0) {
+    await runWslHostUpdate(host.id, host.version, targetVersion)
+    return
+  }
+  startLegacySshIdleWatch(
+    host.id,
+    targetVersion,
+    probe.ok ? probe.sessions : 0,
+    probe.ok ? probe.terminals : 0,
+  )
+}
+
+async function runWslHostUpdate(
+  hostId: string,
+  fromVersion: string,
+  targetVersion: string,
+): Promise<void> {
+  clearLegacyIdleWatcher(hostId)
+  if (useHostsStore.getState().wslUpdates[hostId]?.state === 'updating') return
+  const key = hostKey(hostId)
+  setPending(key, 'updating')
+  setLocalError(key, null)
+  try {
+    await updateWslHost(hostId, targetVersion)
+    const after = useHostsStore.getState().wslUpdates[hostId]
+    if (after?.state === 'failed') {
+      if (after.result.reason !== 'busy') {
+        setLocalError(key, after.result.detail ?? after.result.reason)
+      }
+    } else {
+      recordCompleted(hostId, fromVersion, targetVersion)
+    }
+  } finally {
+    setPending(key, null)
+  }
+}
+
+/** Whether a host waiting for its work to finish still updates once it is idle. */
+const updatesWhenIdle = (host: HostStatus | null): boolean =>
+  Boolean(host?.wsl) ||
+  (Boolean(host?.ssh) && useSettingsStore.getState().settings.remote.autoUpdateSshDaemons)
+
 function startLegacySshIdleWatch(
   hostId: string,
   targetVersion: string,
@@ -1418,16 +1491,12 @@ function startLegacySshIdleWatch(
     if (legacyIdleWatchers.get(hostId) !== watcher || watcher.checking) return
     watcher.checking = true
     try {
-      if (!useSettingsStore.getState().settings.remote.autoUpdateSshDaemons) {
-        clearLegacyIdleWatcher(hostId)
-        return
-      }
       const host = useHostsStore.getState().status?.hosts?.find((h) => h.id === hostId) ?? null
       const fleet = useFleetUpdatesStore.getState()
       const sshState = useHostsStore.getState().sshUpdates[hostId]
       if (
         !host ||
-        !host.ssh ||
+        !updatesWhenIdle(host) ||
         host.connection.state !== 'online' ||
         sshState?.state === 'updating' ||
         Boolean(fleet.restartSessions[hostId])
@@ -1438,7 +1507,7 @@ function startLegacySshIdleWatch(
 
       const probe = await probeLegacySshBusyWork(host)
       if (legacyIdleWatchers.get(hostId) !== watcher) return
-      if (!useSettingsStore.getState().settings.remote.autoUpdateSshDaemons) {
+      if (!updatesWhenIdle(host)) {
         clearLegacyIdleWatcher(hostId)
         return
       }
@@ -1454,11 +1523,12 @@ function startLegacySshIdleWatch(
           const latestHost =
             useHostsStore.getState().status?.hosts?.find((h) => h.id === hostId) ?? null
           if (
-            latestHost?.ssh &&
-            latestHost.connection.state === 'online' &&
-            useSettingsStore.getState().settings.remote.autoUpdateSshDaemons
+            latestHost &&
+            updatesWhenIdle(latestHost) &&
+            latestHost.connection.state === 'online'
           ) {
-            await runSshHostUpdate(hostId, latestHost.version, targetVersion)
+            const run = latestHost.wsl ? runWslHostUpdate : runSshHostUpdate
+            await run(hostId, latestHost.version, targetVersion)
           }
         }
         return
@@ -1989,6 +2059,15 @@ export async function updateFleetNode(
 
   setPending(key, 'downloading')
   try {
+    // Its own download already failed, so checking again would only repeat that.
+    const wslRetryTarget =
+      remoteStatus?.outcome?.code === 'download_failed'
+        ? wslTargetFromSelf(host, remoteStatus)
+        : null
+    if (host && wslRetryTarget) {
+      await startWslHostUpdate(host, wslRetryTarget)
+      return
+    }
     // Refresh metadata before downloading when the remote host is unchecked, idle, or recovering
     // from a prior error so both desktop apps and daemons evaluate their own release channel.
     if (
@@ -2015,6 +2094,11 @@ export async function updateFleetNode(
         (checked.state.kind === 'available' && checked.state.mode === 'link')
       ) {
         if (!options.joinBatch) notifyRemoteUnavailable(hostId, 'manual_link')
+        return
+      }
+      const wslTarget = wslTargetFromSelf(host, checked)
+      if (host && wslTarget) {
+        await startWslHostUpdate(host, wslTarget)
         return
       }
       if (checked.state.kind !== 'available') {
@@ -2296,7 +2380,8 @@ export async function restartFleetNodeNow(hostId: string): Promise<void> {
     const host = useHostsStore.getState().status?.hosts?.find((h) => h.id === hostId) ?? null
     const info = store.hostInfos[hostId] ?? null
     const fromVersion = info?.version || host?.version || ''
-    await runSshHostUpdate(hostId, fromVersion, waiting.targetVersion)
+    const run = host?.wsl ? runWslHostUpdate : runSshHostUpdate
+    await run(hostId, fromVersion, waiting.targetVersion)
     return
   }
   const remoteStatus = store.remoteStatuses[hostId]
@@ -2568,7 +2653,7 @@ function remoteBlockingHarnessHostIds(
 /** Computes a complete fleet snapshot synchronously from current store states. */
 export function computeFleetSummary(now: number): FleetSummary {
   const hostsStatus = useHostsStore.getState().status
-  const sshUpdates = useHostsStore.getState().sshUpdates
+  const { sshUpdates, wslUpdates } = useHostsStore.getState()
   const localStatus = useUpdatesStore.getState().status
   const fleet = useFleetUpdatesStore.getState()
   const busyByHost = runningSessionsByHost(useSessionsStore.getState().byId)
@@ -2642,6 +2727,8 @@ export function computeFleetSummary(now: number): FleetSummary {
             ? { state: 'updating', version: ssh.version }
             : { state: 'failed', version: ssh.version, result: ssh.result }
           : null,
+        isLocalWsl: Boolean(host.wsl),
+        wslUpdating: wslUpdates[host.id]?.state === 'updating',
         legacySshWaiting: fleet.legacySshWaiting[host.id] ?? null,
         restartSession: fleet.restartSessions[host.id] ?? null,
         completedFromVersion: done?.fromVersion ?? null,
@@ -2690,6 +2777,7 @@ export function useFleetSummary(): FleetSummary {
       self: s.status?.self ?? null,
       hosts: s.status?.hosts ?? null,
       sshUpdates: s.sshUpdates,
+      wslUpdates: s.wslUpdates,
     })),
   )
   const localStatus = useUpdatesStore((s) => s.status)

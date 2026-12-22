@@ -65,6 +65,9 @@ import {
 } from './file-hover-model'
 import { FileTypeIcon } from './file-type-icon'
 import { folderOf, nameOf } from './paths'
+import { paneGlide } from '@renderer/features/shell/pane-glide'
+
+const ENTRIES_GLIDE = paneGlide('button')
 
 type HoverAnchor = ComponentProps<typeof HoverCardContent>['anchor']
 
@@ -648,7 +651,8 @@ function FolderPreview({
     <>
       <div
         data-preview-folder=""
-        className="min-h-0 flex-1 overflow-auto overscroll-contain py-1.5"
+        ref={ENTRIES_GLIDE}
+        className="relative isolate [--glide-fill-bg:var(--bg-hover)] min-h-0 flex-1 overflow-auto overscroll-contain py-1.5"
       >
         {visible.map((entry) => {
           const entryName = nameOf(entry.path)
@@ -659,7 +663,7 @@ function FolderPreview({
               key={`${entry.folder ? 'd' : 'f'}:${entry.path}`}
               type="button"
               onClick={() => onOpenEntry(entry.path, entry.folder)}
-              className={cn(rowClass, 'hover:bg-hover focus-visible:focus-ring')}
+              className={cn(rowClass, 'focus-visible:focus-ring')}
             >
               <FileTypeIcon path={entry.path} folder={entry.folder} className="size-4 shrink-0" />
               <span className="min-w-0 flex-1 truncate">{entryName}</span>

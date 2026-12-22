@@ -7244,13 +7244,7 @@ export class BotManager {
     // Check live Bot MCP tool grants for remote (or uncached) work sessions before waking or escalating.
     const mcpTarget =
       isPlainToolPermission && snapshot.permission.risk !== 'destructive'
-        ? (snapshot.mcpTool ??
-          snapshot.permission.mcpTool ??
-          resolveBotMcpToolTarget({
-            title: snapshot.toolTitle,
-            toolKind: snapshot.toolKind,
-            rawInput: snapshot.rawInput,
-          }))
+        ? (snapshot.mcpTool ?? snapshot.permission.mcpTool ?? titleMcpToolTarget(snapshot))
         : null
     if (mcpTarget && hasBotMcpToolGrant(bot.grants, mcpTarget.server, mcpTarget.tool)) {
       const allowOnce = snapshot.permission.options.find((o) => o.kind === 'allow_once')
@@ -8646,11 +8640,7 @@ export class BotManager {
     const target =
       tracked.snapshot.mcpTool ??
       tracked.snapshot.permission.mcpTool ??
-      resolveBotMcpToolTarget({
-        title: tracked.snapshot.toolTitle,
-        toolKind: tracked.snapshot.toolKind,
-        rawInput: tracked.snapshot.rawInput,
-      })
+      titleMcpToolTarget(tracked.snapshot)
     if (!target) {
       this.deps.log(
         'warn',
@@ -12044,6 +12034,7 @@ export class BotManager {
       'You own your work sessions; the user views them read-only and talks to you here. When a work session pauses on a question, plan review, or permission request beyond its grant, Kettu wakes you here: answer questions or plans yourself with answer_work_request when you know the answer, or write one brief sentence explaining why it needs the user and call escalate_work_request so the card appears in this chat (you cannot self-approve risky, outside-scope, above-grant, or elicitation requests).',
       "Each work session runs at the lower of its grant and who asked for the work; you may ask for less with start_session's mode. A project, folder or computer that is not granted does not exist for you: start_session to it, or request_bot_target_access, shows the user a card to grant it instead of failing.",
       'Work sessions do not inherit your ROLE.md orchestration instructions (worktree sessions only receive code-change delivery and check rules); include any task-specific executor constraints directly in start_session\'s prompt, and pass mode: "read-only" for read-only inspection tasks.',
+      'When you name work in a reply, link it as [title](kettu://request/<request id>) or [title](kettu://session/<session id>), with <host id>/ before the id for a session on another computer: Kettu shows its live status and opens it on a click.',
       'Extra folders listed under a computer are granted non-project directories (never added to the sidebar); pass their path to start_session.',
       'When a target computer is offline, start_session (with the project name or path) saves the work on this computer as waiting for it: it starts by itself once that computer is back, or expires if it is not back within 24 hours, and the user is notified once at each.',
       "To start work only once earlier work is done, such as a review of a change still being made, pass that work's request id as start_session's after: it waits in the queue without taking a slot, and fails if that work is not done.",
@@ -23822,6 +23813,21 @@ function formatWorkPermissionWakeup(tracked: TrackedWorkPermission): string {
     )
   }
   return lines.join('\n')
+}
+
+/**
+ * The MCP tool a snapshot without one names in its title. Antigravity's host resolves the server
+ * itself, so none there means no single server, which the title must not stand in for.
+ */
+function titleMcpToolTarget(
+  snapshot: BotWorkPermissionSnapshot,
+): { server: string; tool: string } | null {
+  if (harnessOf(snapshot.agentId) === 'antigravity') return null
+  return resolveBotMcpToolTarget({
+    title: snapshot.toolTitle,
+    toolKind: snapshot.toolKind,
+    rawInput: snapshot.rawInput,
+  })
 }
 
 function remoteToolEntryToSnapshot(

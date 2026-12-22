@@ -40,6 +40,22 @@ export function readOnlyVolume(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 'EROFS'
 }
 
+// macOS keeps /Applications and the home folders on the Data volume of the system's volume group.
+const SYSTEM_VOLUMES = ['/', '/System/Volumes/Data']
+
+/**
+ * Whether the app at `bundle` is on a volume other than the system's. ShipIt may be refused there
+ * after it has moved the old app away, which leaves none. `deviceOf` gives a path's device number.
+ */
+export async function offSystemVolume(
+  bundle: string,
+  deviceOf: (path: string) => Promise<number>,
+): Promise<boolean> {
+  const device = await deviceOf(bundle)
+  const system = await Promise.all(SYSTEM_VOLUMES.map((path) => deviceOf(path).catch(() => null)))
+  return !system.includes(device)
+}
+
 /** Electron 44 throws this when the user cancels the password prompt of a move to /Applications. */
 export function moveCancelled(error: unknown): boolean {
   return error instanceof Error && error.message === 'User rejected the authorization request'

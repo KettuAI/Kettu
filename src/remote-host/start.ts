@@ -214,7 +214,7 @@ export interface RemoteHostDeps {
   /** 可选覆盖：实时返回主机流式文件收件箱配置。 */
   inboxConfig?(): RemoteInboxSettings
   /** 可选钩子：当收件箱开启 `requireConfirm` 时请求本机主人显式确认。 */
-  confirmInboxOffer?(offer: InboxOffer, device: PairedDevice): Promise<boolean>
+  confirmInboxOffer?(offer: InboxOffer, device: PairedDevice, signal: AbortSignal): Promise<boolean>
   /** 可选钩子：在经 Noise 数据面交接同步主密钥前请求源主机主人显式确认。 */
   confirmSyncKeyHandoff?(request: SyncKeyHandoffConfirmRequest): Promise<boolean>
   /** 可选钩子：读取当前账号已初始化的同步主密钥（仅在主人显式确认后调用）。 */

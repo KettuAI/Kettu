@@ -326,6 +326,7 @@
     "nothingToDownload": "There is no update to download",
     "nothingReady": "No update is ready to install",
     "readOnlyVolume": "The app is in an Applications folder on a read-only volume",
+    "moveByHand": "Kettu is in an Applications folder on another disk. Quit it, move it in Finder to Applications on this Mac’s startup disk, then update.",
     "stalled": "The download made no progress for {{seconds}} s",
     "noDiskImage": "This update has no installer for this Mac",
     "diskImageMismatch": "The downloaded installer does not match the release’s checksum",

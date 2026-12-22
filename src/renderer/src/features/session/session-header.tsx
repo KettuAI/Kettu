@@ -1,12 +1,10 @@
 import { memo, useMemo, useRef, useState } from 'react'
-import { useShallow } from 'zustand/react/shallow'
 import { ArrowLeft01Icon, ArrowRight01Icon, BubbleChatIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import { countSwarmActivity } from '@shared/swarm'
 import type { SessionView } from '@shared/thread'
 import { useBotWorkReadOnly } from '@renderer/stores/bots'
-import { backTo } from '@renderer/app/history'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
 import { useGlideRows } from '@renderer/components/glide-rows'
@@ -27,13 +25,10 @@ import { useStepTitleParts } from '@renderer/features/tasks/use-step-title'
 import { BranchNavigator } from './branch-navigator'
 import { PlanChip } from './plan-chip'
 import { SessionFamilyMenu } from './session-family-menu'
-import {
-  buildSessionFamily,
-  selectSessionFamilyMembers,
-  summarizeFamilyTrigger,
-} from './session-family-model'
+import { summarizeFamilyTrigger } from './session-family-model'
 import {
   useBranchNavigatorState,
+  useSessionFamily,
   useSessionPlanState,
   useSessionWorkspaceModel,
 } from './session-header-hooks'
@@ -70,9 +65,10 @@ import {
   useSessionsStore,
 } from '@renderer/stores/sessions'
 import { useBotsStore } from '@renderer/stores/bots'
-import { openBot, openRoutine, openSession } from '@renderer/stores/view'
+import { openBot, openRoutine } from '@renderer/stores/view'
 import { useActiveHostWorkspace, useWindowHosts } from '@renderer/stores/window-host'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { backToSession } from '@renderer/features/bots/open-bot-chat'
 import { platform } from '@renderer/lib/platform'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { cn } from '@renderer/lib/utils'
@@ -98,11 +94,7 @@ export function ParentLink({ parent }: { parent: SessionSummary }) {
               size="compact"
               aria-label={label}
               className="ks-crumb h-6.5 min-w-16 shrink-1000 justify-start gap-1.5 pr-2 pl-1 font-normal"
-              onClick={() =>
-                backTo({ kind: 'session', sessionId: parent.id }, () =>
-                  openSession(parent.id, parent.projectPath),
-                )
-              }
+              onClick={() => backToSession(parent)}
             />
           }
         >
@@ -215,13 +207,7 @@ export const SessionHeader = memo(function SessionHeader({
   const titleDescription = [agentName(summary.agentId, sessionHostId), subagentModel]
     .filter(Boolean)
     .join(' · ')
-  const familyMembers = useSessionsStore(
-    useShallow((s) => selectSessionFamilyMembers(s.byId, summary.id)),
-  )
-  const family = useMemo(
-    () => buildSessionFamily(familyMembers, summary.id),
-    [familyMembers, summary.id],
-  )
+  const family = useSessionFamily(summary.id)
   const routine = useRoutinesStore((s) =>
     summary.routine ? s.byId[summary.routine.routineId] : undefined,
   )

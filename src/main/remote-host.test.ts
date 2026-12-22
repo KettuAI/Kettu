@@ -1100,3 +1100,40 @@ describe('RemoteHost change queue failure isolation (#6938)', () => {
     await host.stop()
   })
 })
+
+describe('RemoteHost inbox requests (#8976)', () => {
+  it('queues offers in order, answers each once and drops withdrawn ones', async () => {
+    const { host } = createRemoteHost()
+    const shown: string[][] = []
+    const deps = (host as unknown as { deps: { inboxAsksChanged?: unknown } }).deps
+    deps.inboxAsksChanged = (asks: { askId: string }[]) => shown.push(asks.map((ask) => ask.askId))
+    await host.setEnabled(true)
+    const child = fakeHosts.instances[0]!
+    const offer = (askId: string): void =>
+      child.emit({
+        type: 'remote-host:inbox-ask',
+        ask: { askId, filename: `${askId}.txt`, sizeBytes: 1, deviceName: 'Studio' },
+      })
+    const answers = () => child.posted.filter((m) => m.type === 'remote-host:inbox-answer')
+
+    offer('a')
+    offer('b')
+    offer('c')
+    expect(host.pendingInboxAsks().map((ask) => ask.askId)).toEqual(['a', 'b', 'c'])
+
+    // The sender of the second cancels while the first is on screen.
+    child.emit({ type: 'remote-host:inbox-ask-closed', askId: 'b' })
+    host.answerInboxAsk('b', true)
+    expect(answers()).toEqual([])
+
+    // Two windows answer the first: only the first answer counts.
+    host.answerInboxAsk('a', false)
+    host.answerInboxAsk('a', true)
+    expect(answers()).toEqual([{ type: 'remote-host:inbox-answer', askId: 'a', receive: false }])
+    expect(shown).toEqual([['a'], ['a', 'b'], ['a', 'b', 'c'], ['a', 'c'], ['c']])
+
+    await host.stop()
+    expect(host.pendingInboxAsks()).toEqual([])
+    expect(shown.at(-1)).toEqual([])
+  })
+})

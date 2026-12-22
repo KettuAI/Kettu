@@ -181,6 +181,7 @@ export function WebhookRows({
       {bot.webhookBaseUrl ? (
         <div className="k-row kbg-add">
           <button type="button" className="kbg-add__row" onClick={onNew}>
+            <span className="kbg-add__fill" aria-hidden />
             <Icon icon={Add01Icon} size={15} />
             <span>{t('manage.webhookAdd')}</span>
             {bot.webhookSource === 'own-relay' && (

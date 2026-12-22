@@ -19,6 +19,7 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { ArtifactConsentDialog } from '@renderer/features/artifacts/consent-dialog'
 import { useBoardStore } from '@renderer/stores/board'
 import { useFileDragStore } from '@renderer/features/files/file-drag'
+import { InboxAskPrompt } from '@renderer/features/files/inbox-ask'
 import { TransferTray } from '@renderer/features/files/transfer-tray'
 import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
 import { useViewerStore } from '@renderer/stores/viewer'
@@ -48,6 +49,7 @@ import { useInstallWindow } from '@renderer/features/settings/harness-install'
 import { useAccountShell } from '@renderer/features/account/account-row'
 import { HostFootBar } from '@renderer/features/account/host-foot-bar'
 import { HostSwitcher } from '@renderer/features/account/host-switcher'
+import { CompletedSelectionBar } from '@renderer/features/sidebar/completed-pick'
 import { ActivitySidebarBody } from '@renderer/features/sidebar/activity-sidebar'
 import { SidebarList, SidebarNotices } from '@renderer/features/sidebar/app-sidebar'
 import { SidebarHeadActions } from '@renderer/features/sidebar/sidebar-head-actions'
@@ -534,6 +536,15 @@ export function App() {
           </Suspense>
         )}
         <TransferTray />
+        {/* The web client asks nobody: offers are answered on the computer that receives them. */}
+        {!isWeb && (
+          <div
+            inert={shellInert}
+            data-protected-suppressed={shellProtectedSuppressed ? '' : undefined}
+          >
+            <InboxAskPrompt />
+          </div>
+        )}
         {themeFailureMounted && (
           <div
             inert={shellInert}
@@ -568,6 +579,7 @@ const SIDEBAR_LIST = (
 )
 const SIDEBAR_NOTICES = (
   <>
+    <CompletedSelectionBar />
     <SidebarNotices />
     <HostFootBar />
   </>

@@ -21,7 +21,7 @@ import type {
   RemoteSyncPeerNotificationWire,
   OwnRelayInit,
 } from '@shared/host-control'
-import type { InboxRecentItem } from '@shared/remote/inbox'
+import type { InboxAsk, InboxRecentItem } from '@shared/remote/inbox'
 import type { RemoteDesktopBinaryViewerOpenParams } from '@shared/remote-desktop'
 import type { PluginRemoteAnswer, PluginRemoteCall } from '@shared/plugin-remote'
 import type { ClientForwardTunnel, RemoteTransferItem } from '@shared/remote/transfers'
@@ -198,6 +198,8 @@ export interface RemoteHostDeps {
   fileTransferEvent?(item: RemoteTransferItem): void
   /** 主机收件箱成功接收并校验通过一个文件时的通知。 */
   inboxReceived?(item: InboxRecentItem): void
+  /** The inbox offers that wait for the user changed: all of them, the first to answer first. */
+  inboxAsksChanged?(asks: InboxAsk[]): void
   /** 收到同账号在线主机热推的配置同步通知。 */
   syncPeerNotified?(notification: RemoteSyncPeerNotificationWire): void
   /** 收到新设备发起的 Noise 密钥交接确认请求。 */
@@ -338,6 +340,8 @@ export class RemoteHost {
   private measuring = 0
   /** The discovery request the owner is asked about now. */
   private discoveryRequest: DiscoveryRequestEvent | null = null
+  /** The inbox offers that wait for the user, in the order they came. */
+  private inboxAsks: InboxAsk[] = []
   /** The account's access token, which the process signs in to the relay and other hosts with. */
   private token: string | null = null
   /** The relay token the relays get in its place, once the main relay takes them. */
@@ -432,6 +436,25 @@ export class RemoteHost {
   /** The discovery request the owner is asked about now, if any. */
   pendingDiscovery(): DiscoveryRequestEvent | null {
     return this.discoveryRequest
+  }
+
+  /** The inbox offers that wait for the user, the first to answer first. */
+  pendingInboxAsks(): InboxAsk[] {
+    return this.inboxAsks
+  }
+
+  /** Takes or declines an offer; nothing when it was answered already or withdrawn. */
+  answerInboxAsk(askId: string, receive: boolean): void {
+    if (!this.inboxAsks.some((ask) => ask.askId === askId)) return
+    this.host?.post({ type: 'remote-host:inbox-answer', askId, receive })
+    this.closeInboxAsk(askId)
+  }
+
+  private closeInboxAsk(askId: string): void {
+    const left = this.inboxAsks.filter((ask) => ask.askId !== askId)
+    if (left.length === this.inboxAsks.length) return
+    this.inboxAsks = left
+    this.deps.inboxAsksChanged?.(left)
   }
 
   /**
@@ -1881,6 +1904,10 @@ export class RemoteHost {
       const { requestId } = request
       this.deps.discoveryChanged?.({ requestId, request: { state: 'closed', reason: 'stopped' } })
     }
+    if (this.inboxAsks.length > 0) {
+      this.inboxAsks = []
+      this.deps.inboxAsksChanged?.([])
+    }
   }
 
   /** The process is gone: its codes, pairings, ports and unanswered requests with it. */
@@ -2222,6 +2249,15 @@ export class RemoteHost {
         if (this.host === host && message.item) {
           this.deps.inboxReceived?.(message.item)
         }
+        break
+      case 'remote-host:inbox-ask':
+        if (this.host === host && message.ask) {
+          this.inboxAsks = [...this.inboxAsks, message.ask]
+          this.deps.inboxAsksChanged?.(this.inboxAsks)
+        }
+        break
+      case 'remote-host:inbox-ask-closed':
+        if (this.host === host) this.closeInboxAsk(message.askId)
         break
       case 'remote-host:file-transfer-event':
         if (this.host === host && message.item) {

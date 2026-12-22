@@ -661,6 +661,19 @@ async function taskRequest(
   }
 }
 
+/**
+ * Whether the agent can follow a terminal, as its host says. An older host does not say and tells
+ * the agent of every run, so it counts as able.
+ */
+export function followsTerminals(
+  state: Pick<AgentsStore, 'byId' | 'order' | 'hosts'>,
+  agentId: AgentId | undefined,
+  hostId: string | null,
+): boolean {
+  if (agentId === undefined) return true
+  return agentsOn(state, hostId).byId[agentId]?.followsTerminals !== false
+}
+
 /** The agent's name on the host named; a removed agent's sessions name its harness. */
 export function agentName(agentId: AgentId, hostId: string | null = null): string {
   const byId = agentsOn(useAgentsStore.getState(), hostId).byId

@@ -63,6 +63,7 @@ import { botDraftSlashCommands } from '@shared/slash'
 import type { UserContent } from '@shared/thread'
 import { onAppEvent } from '@renderer/app/events'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
+import { GlideList } from '@renderer/components/glide-list'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -128,6 +129,8 @@ import {
   StartingComposer,
   ThreadSkeleton,
 } from '@renderer/features/session/session-states'
+import { SessionFamilyMenu } from '@renderer/features/session/session-family-menu'
+import { useSessionFamily } from '@renderer/features/session/session-header-hooks'
 import { SessionView } from '@renderer/features/session/session-view'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
@@ -1051,6 +1054,7 @@ export function BotTopBar({
                 onToggle={onToggleSwarm}
               />
             )}
+            {chatSessionId && <BotTopBarFamilyMenu sessionId={chatSessionId} />}
             {!isWeb && chatSessionId && onToggleBrowser && (
               <BotTopBarBrowserButton
                 sessionId={chatSessionId}
@@ -1118,6 +1122,22 @@ export function BotTopBar({
         )}
       </NoDrag>
     </TopBar>
+  )
+}
+
+/** The shown chat's sub-sessions, as the session header lists them; nothing while it has none. */
+function BotTopBarFamilyMenu({ sessionId }: { sessionId: string }) {
+  const family = useSessionFamily(sessionId)
+  if (!family || family.parent) return null
+  return (
+    <GlideList
+      rows=".ks-chip"
+      // A narrow bar keeps the icon and its dot, as its other buttons drop their labels.
+      className="ks-glide-zone ks-header-chips @max-[520px]/top-bar:[&_.ks-chip\\_\\_dim]:hidden @max-[520px]/top-bar:[&_.ks-chip\\_\\_text]:hidden"
+      glideClassName="rounded-[7px]"
+    >
+      <SessionFamilyMenu family={family} variant="chip" />
+    </GlideList>
   )
 }
 

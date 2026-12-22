@@ -26,7 +26,7 @@ import {
 import { clock, duration } from '@renderer/lib/format'
 import { errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { useSeconds } from '@renderer/lib/use-now'
-import { agentName } from '@renderer/stores/agents'
+import { agentName, followsTerminals, useAgentsStore } from '@renderer/stores/agents'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import {
   replyRunKey,
@@ -71,6 +71,7 @@ export function CommandBar({
   const agentId = useSessionsStore((s) => s.byId[sessionId]?.agentId)
   const hostId = sessionHost(sessionId)
   const allowed = useTerminalAllowed(projectPath ?? '')
+  const follows = useAgentsStore((s) => followsTerminals(s, agentId, hostId))
   const key = replyRunKey(sessionId, command)
   const run = useReplyRunsStore((s) => s.byKey[key] ?? null)
   const starting = useReplyRunsStore((s) => key in s.starting)
@@ -90,7 +91,14 @@ export function CommandBar({
       await loadTerminals(projectPath)
       const result = await host('sessions.runCommand', { sessionId, command, notify })
       replyRunStarted(key, result.terminalId, notify, platform !== 'win32')
-      if (notify && !result.notified) replyRunProblem(key, t('command.notNotified', { agent }))
+      // Turned off while the block started, following is what the host left out, not a failure.
+      if (
+        notify &&
+        !result.notified &&
+        followsTerminals(useAgentsStore.getState(), agentId, hostId)
+      ) {
+        replyRunProblem(key, t('command.notNotified', { agent }))
+      }
     } catch (error) {
       replyRunProblem(key, t('command.failed', { message: errorMessage(error) }))
     } finally {
@@ -121,6 +129,7 @@ export function CommandBar({
           {runnable && !run && (
             <RunButton
               agent={agent}
+              follows={follows}
               starting={starting}
               menuOpen={menuOpen}
               onMenuOpenChange={setMenuOpen}
@@ -134,7 +143,7 @@ export function CommandBar({
         <RunArea
           run={run}
           canRun={runnable && !starting}
-          onRunAgain={() => void start(run.notify)}
+          onRunAgain={() => void start(follows && run.notify)}
         />
       )}
       {problem && (
@@ -146,9 +155,13 @@ export function CommandBar({
   )
 }
 
-/** Run, with its options behind the chevron: Run only, and Put in terminal without Enter. */
+/**
+ * Run, with its options behind the chevron: Run only, and Put in terminal without Enter. For an
+ * agent that cannot follow terminals the button itself is Run only.
+ */
 function RunButton({
   agent,
+  follows,
   starting,
   menuOpen,
   onMenuOpenChange,
@@ -156,6 +169,7 @@ function RunButton({
   onPut,
 }: {
   agent: string
+  follows: boolean
   starting: boolean
   menuOpen: boolean
   onMenuOpenChange: (open: boolean) => void
@@ -169,10 +183,10 @@ function RunButton({
         type="button"
         className="command-run-button__go"
         disabled={starting}
-        onClick={() => onRun(true)}
+        onClick={() => onRun(follows)}
       >
         <HugeiconsIcon icon={PlayIcon} strokeWidth={1.9} aria-hidden />
-        {t('command.run')}
+        {follows ? t('command.run') : t('command.runOnly')}
       </button>
       <DropdownMenu open={menuOpen} onOpenChange={onMenuOpenChange}>
         <DropdownMenuTrigger
@@ -188,20 +202,24 @@ function RunButton({
           <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={1.9} aria-hidden />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-64">
-          <MenuEntry
-            icon={PlayIcon}
-            tone="run"
-            label={t('command.run')}
-            note={t('command.runNote', { agent })}
-            onClick={() => onRun(true)}
-          />
-          <MenuEntry
-            icon={ComputerTerminal01Icon}
-            label={t('command.runOnly')}
-            note={t('command.runOnlyNote', { agent })}
-            onClick={() => onRun(false)}
-          />
-          <DropdownMenuSeparator />
+          {follows && (
+            <>
+              <MenuEntry
+                icon={PlayIcon}
+                tone="run"
+                label={t('command.run')}
+                note={t('command.runNote', { agent })}
+                onClick={() => onRun(true)}
+              />
+              <MenuEntry
+                icon={ComputerTerminal01Icon}
+                label={t('command.runOnly')}
+                note={t('command.runOnlyNote', { agent })}
+                onClick={() => onRun(false)}
+              />
+              <DropdownMenuSeparator />
+            </>
+          )}
           <MenuEntry
             icon={KeyboardIcon}
             label={t('command.put')}

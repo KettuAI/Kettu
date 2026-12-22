@@ -950,6 +950,9 @@ function createScope(hostId: string): OtherScope {
       Promise.reject(new Error('Native folder picker is only available on the host itself')),
     openInboxDir: () =>
       Promise.reject(new Error('Opening file manager is only available on the host itself')),
+    // Only the windows of the receiving computer itself are asked.
+    pendingInboxAsks: () => Promise.resolve([]),
+    answerInboxAsk: () => Promise.reject(new Error('Answered on the host itself')),
     listHostPorts: () => admin('forwards.listPorts').catch(() => []),
     downloadFile: (input) => window.kettu.remote.downloadFile(input),
     downloadArchive: (input) => window.kettu.remote.downloadArchive(input),
@@ -963,6 +966,7 @@ function createScope(hostId: string): OtherScope {
     onUserForwardsChanged: (listener) =>
       listen('forwards.changed', (event) => listener(event.status)),
     onInboxChanged: (listener) => listen('inbox.changed', (event) => listener(event.status)),
+    onInboxAsks: () => () => {},
     onTransferEvent: (listener) => window.kettu.remote.onTransferEvent(listener),
     onPairing: (listener) => listen('remote.pairing', (event) => listener(event.event)),
   }

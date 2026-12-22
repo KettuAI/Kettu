@@ -392,6 +392,9 @@
 }
 
 .k-ext-list {
+  --glide-fill-bg: var(--bg-hover);
+  position: relative;
+  isolation: isolate;
   overflow: hidden;
   border-radius: var(--radius-card);
   background: var(--bg-surface);
@@ -405,11 +408,6 @@
   align-items: center;
   gap: calc(10px * var(--spacing-scale));
   padding: 9px 10px 9px 12px;
-  transition: background-color var(--duration-fast) var(--ease-standard);
-}
-
-.k-ext-tab:hover {
-  background: var(--bg-hover);
 }
 
 .k-ext-tab__icon {
