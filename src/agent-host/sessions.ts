@@ -655,6 +655,7 @@ import { HostError, invalidParams, isHostError, notFound } from './errors'
 import { listOf, t, type HostKey } from './i18n'
 import type { CommandNeeds } from './commands/format'
 import type { CommandExpansion } from './commands/service'
+import { guideBlock } from './guide/guide'
 import { roleBlock } from './roles/format'
 import type { FoundRole } from './roles/service'
 import { logText } from './localized-error'
@@ -1292,6 +1293,8 @@ export interface SessionMcp {
     record?: SessionRecord,
     sessionId?: string,
   ): string
+  /** Whether every built-in tool is off for the session, so nothing may point the agent to one. */
+  builtinsOff?(sessionId: string): boolean
   /** 判断内置 MCP 的 `memory` 能力组是否已整体禁用（禁用时同步跳过 `<kettu-memory>` 注入）。 */
   memoryDisabled?(): boolean
   /** 返回指定会话当前有效启用的记忆 MCP 工具集合；全部关闭时返回 null。 */
@@ -16343,7 +16346,10 @@ export class SessionManager {
       ...(this.wantsPromptSuggestions(record) ? { suggestions: true } : {}),
       ...(agySuggestRoute !== undefined ? { agySuggestRoute } : {}),
       ...(codexSuggestRoute !== undefined ? { codexSuggestRoute } : {}),
-      ...(harness === 'codex' && !reached && suggestMode === 'marker'
+      ...(harness === 'codex' &&
+      !reached &&
+      suggestMode === 'marker' &&
+      !this.deps.mcp?.builtinsOff?.(sessionId)
         ? { suggestMarkerPrompt: SUGGEST_MARKER_PROMPT }
         : {}),
       ...(record.customTitle !== undefined ||
@@ -32493,6 +32499,7 @@ export class SessionManager {
       agentName: (id) => this.deps.agents.name(id),
       fromTurn: carry.fromTurn,
       summarize: carry.summarize === true,
+      historyTool: !this.deps.mcp?.builtinsOff?.(live.id),
     })
   }
 
@@ -55935,13 +55942,9 @@ function kettuAhead(
   workspace: string | null = null,
   botContext: string | null = null,
 ): string | null {
-  const parts = [
-    guide ? `<kettu-guide>\n${guide}\n</kettu-guide>` : null,
-    memory,
-    role,
-    workspace,
-    botContext,
-  ].filter((part): part is string => part !== null)
+  const parts = [guide ? guideBlock(guide) : null, memory, role, workspace, botContext].filter(
+    (part): part is string => part !== null,
+  )
   return parts.length > 0 ? parts.join('\n\n') : null
 }
 
