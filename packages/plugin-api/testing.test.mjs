@@ -444,3 +444,45 @@ test('shows sessions, use and what Kettu holds only as the permissions allow', a
   const tasks = /** @type {any} */ (await plugin.call('workspace.tasks', { limit: 1 }))
   assert.deepEqual(tasks, { tasks: [{ id: 'a', archived: false }], nextCursor: 'a' })
 })
+
+test('slots run on a click, which alone lets the script take the user somewhere', async () => {
+  const plugin = loadPlugin(SAMPLE_DIR)
+  const counted = await plugin.hook('slot.run', {
+    slot: 'message.action',
+    id: 'count-words',
+    text: 'three plain words',
+  })
+  assert.deepEqual(counted, { notice: '3 words' })
+
+  const jumper = loadPluginFromSource({
+    manifest: {
+      name: 'jumper',
+      extensions: {
+        'sh.kettu': {
+          format: 1,
+          views: [{ id: 'board', kind: 'list', title: 'Board' }],
+          slots: [
+            { slot: 'sidebar.page', id: 'board', title: 'Board', view: 'board' },
+            { slot: 'message.action', id: 'go', title: 'Go' },
+          ],
+        },
+      },
+    },
+    source: `kettu.on('slot.run', async ({ id }) => {
+      await kettu.call('ui.focusSession', id)
+      await kettu.call('ui.toast', 'Went\\nthere', 'success')
+      await kettu.call('ui.setBadge', 'board', 2)
+    })`,
+  })
+  await assert.rejects(jumper.call('ui.focusSession', 's1'), /answer to a user's click/)
+  assert.deepEqual(await jumper.call('ui.openView', 'board'), { opened: false })
+  await jumper.emit('slot.run', { slot: 'message.action', id: 'go' })
+  await assert.rejects(jumper.call('ui.openArtifact', 'a1'), /answer to a user's click/)
+  assert.deepEqual(jumper.opened, [
+    { kind: 'view', view: 'board', params: {}, clicked: false },
+    { kind: 'session', id: 'go' },
+  ])
+  assert.deepEqual(jumper.toasts, [{ text: 'Went there', tone: 'success' }])
+  assert.deepEqual([...jumper.badges], [['board', 2]])
+  await assert.rejects(jumper.call('ui.setBadge', 'go', 1), /shows a badge/)
+})

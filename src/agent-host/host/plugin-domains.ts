@@ -32,9 +32,11 @@ import { sessionDataDomain } from '../plugin-runtime/domains/session-data'
 import { systemDomain } from '../plugin-runtime/domains/system'
 import { uiDomain } from '../plugin-runtime/domains/ui'
 import { workspaceDomain } from '../plugin-runtime/domains/workspace'
+import type { PluginBadgeBoard } from '../plugin-runtime/badges'
 import type { PluginHostClient } from '../plugin-runtime/client'
 import type { PluginProjectRefs } from '../plugin-runtime/project-refs'
 import type { PluginSessionInfos } from '../plugin-runtime/session-info'
+import type { UserActions } from '../plugin-runtime/user-actions'
 import type { PluginsService } from '../plugins/service'
 import type { PortHub } from '../rpc'
 import type { Projects } from '../projects'
@@ -76,6 +78,10 @@ export interface PluginHostParts {
   usage: UsageManager
   workflows: WorkflowLibrary
   activity: PluginActivitySink
+  /** The clicks plugins are answering right now, which let them take the user somewhere. */
+  userActions: UserActions
+  /** The badges on plugins' pages. */
+  badges: PluginBadgeBoard
   /** Moves paths to the system's trash. */
   trash(paths: string[]): Promise<void>
   /** Tells a plugin whose script is loaded of something; nothing for one that is not. */

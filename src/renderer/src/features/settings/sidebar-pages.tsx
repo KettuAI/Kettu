@@ -7,13 +7,16 @@ import {
   readSidebarArrangement,
   SIDEBAR_PAGES,
   SIDEBAR_STYLES,
+  isSidebarPage,
   type SidebarArrangement,
   type SidebarPage,
   type SidebarStyle,
 } from '@shared/settings'
+import { fullSidebarOrder, isDefaultSidebar } from '@shared/sidebar-pages'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { SortableGroup, SortableList } from '@renderer/features/sidebar/sortable-list'
-import { isDefaultPages, PAGE_ICON, pageRow } from '@renderer/features/sidebar/sidebar-pages'
+import { PluginHomeButton } from '@renderer/features/slots/slot-menu'
+import { useSidebarPages, type SidebarPageEntry } from '@renderer/features/slots/sidebar-slot'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useOtherHosts } from '@renderer/stores/hosts'
 import { ControlError, SetButton, SettingSwitch } from './controls'
@@ -24,7 +27,8 @@ import { useApply } from './use-apply'
 const useAppearance = () => useHostScope().useSettingsStore((s) => s.settings.appearance)
 
 function pageOf(row: RowDef): SidebarPage | undefined {
-  return SIDEBAR_PAGES.find((page) => pageRow(page) === row.id)
+  const page = row.id.startsWith('sidebar-') ? row.id.slice('sidebar-'.length) : null
+  return isSidebarPage(page) ? page : undefined
 }
 
 const CLASSIC_PREVIEW_TOP_WIDTHS = ['70%', '60%', '50%', '62%', '48%', '56%', '44%'] as const
@@ -397,7 +401,7 @@ export function SidebarCard({ rows }: { rows: RowDef[] }) {
   const {
     sidebarStyle: rawStyle,
     sidebarArrangement,
-    sidebarOrder: order,
+    sidebarOrder: stored,
     sidebarHidden: hidden,
   } = useAppearance()
   const sidebarStyle: SidebarStyle = rawStyle ?? DEFAULT_SIDEBAR_STYLE
@@ -407,9 +411,15 @@ export function SidebarCard({ rows }: { rows: RowDef[] }) {
   const toggles = rows.filter(
     (row) => row.id !== 'sidebar-style' && row.id !== 'sidebar-arrangement' && !pageOf(row),
   )
+  const there = useSidebarPages()
+  const order = fullSidebarOrder(
+    stored,
+    there.map(({ key }) => key),
+  )
   const pages = rows.flatMap((row) => {
     const page = pageOf(row)
-    return page ? [{ row, page }] : []
+    const entry = there.find(({ key }) => key === page)
+    return page && entry ? [{ row, page, entry }] : []
   })
   const move = (from: number, to: number) => {
     const moving = pages[from]?.page
@@ -467,7 +477,7 @@ export function SidebarCard({ rows }: { rows: RowDef[] }) {
             </div>
           </RowShell>
           <SortableList className="k-sort-rows" onMove={move}>
-            {pages.map(({ row, page }, index) => (
+            {pages.map(({ row, page, entry }, index) => (
               <SortableGroup
                 key={row.id}
                 id={page}
@@ -479,7 +489,7 @@ export function SidebarCard({ rows }: { rows: RowDef[] }) {
                   <RowShell id={row.id}>
                     <PageLine
                       name={rowText(row).name}
-                      page={page}
+                      entry={entry}
                       shown={!hidden.includes(page)}
                       handleRef={handleRef}
                       onShow={(shown) =>
@@ -500,7 +510,7 @@ export function SidebarCard({ rows }: { rows: RowDef[] }) {
           <RowShell>
             <div className="ui-sg-row k-sort-restore">
               <SetButton
-                disabled={isDefaultPages(order, hidden)}
+                disabled={isDefaultSidebar(stored, hidden)}
                 onClick={() =>
                   apply({ appearance: { sidebarOrder: [...SIDEBAR_PAGES], sidebarHidden: [] } })
                 }
@@ -518,13 +528,13 @@ export function SidebarCard({ rows }: { rows: RowDef[] }) {
 
 function PageLine({
   name,
-  page,
+  entry,
   shown,
   handleRef,
   onShow,
 }: {
   name: string
-  page: SidebarPage
+  entry: SidebarPageEntry
   shown: boolean
   handleRef: (element: Element | null) => void
   onShow: (shown: boolean) => void
@@ -543,12 +553,18 @@ function PageLine({
         <Icon icon={DragDropVerticalIcon} size={16} />
       </button>
       <span className="k-sort-icon" aria-hidden>
-        <Icon icon={PAGE_ICON[page]} size={16} />
+        <Icon icon={entry.icon} size={16} />
       </span>
       <span className="ui-sg-label">
-        <b>{name}</b>
+        <b>
+          {name}
+          {entry.plugin && entry.plugin.title !== name && (
+            <span className="k-sort-from">{entry.plugin.title}</span>
+          )}
+        </b>
       </span>
       <span className="ui-sg-control">
+        {entry.plugin && <PluginHomeButton plugin={entry.plugin} />}
         <SettingSwitch label={name} checked={shown} onChange={onShow} />
       </span>
     </div>

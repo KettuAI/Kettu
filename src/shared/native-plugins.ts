@@ -298,6 +298,11 @@ export function isNativePluginHeadless(
   return entry.headless === true
 }
 
+/** Whether a native plugin lets others see and control this computer's screen. */
+export function sharesScreen(plugin: { manifest: Pick<NativePluginManifestEntry, 'permissions'> }) {
+  return plugin.manifest.permissions?.includes('desktop.control') === true
+}
+
 /** Returns true when the entry declares stream bus or `remote.stream` permission. */
 export function nativePluginUsesStreamBus(
   entry: Pick<NativePluginManifestEntry, 'streamBus' | 'permissions'>,

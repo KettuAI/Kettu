@@ -26,6 +26,7 @@ export function ThemedReplyFooter({
   costOpen,
   onCostOpenChange,
   className,
+  plugins,
   fallback,
 }: {
   of: ActiveComponent<'thread.footer'>
@@ -44,6 +45,8 @@ export function ThemedReplyFooter({
   costOpen: boolean
   onCostOpenChange: (open: boolean) => void
   className: string | undefined
+  /** The buttons plugins add. */
+  plugins: ReactNode
   fallback: ReactNode
 }) {
   const { t } = useTranslation(['session', 'common'])
@@ -85,6 +88,7 @@ export function ThemedReplyFooter({
               ))
             : null,
       }}
+      parts={{ plugins }}
       root={{ className }}
       fallback={fallback}
     />

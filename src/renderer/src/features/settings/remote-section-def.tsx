@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
 import { isHosted, isMac, isWeb, isWindows } from '@renderer/lib/platform'
 import { shouldShowSyncRelayPushRow, useConfigSyncStore } from '@renderer/stores/config-sync'
+import { OwnRows } from '@renderer/features/slots/own-rows'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { loadHosts, useHostsStore } from '@renderer/stores/hosts'
 import {
@@ -15,7 +16,6 @@ import { openSettingsItem, useViewStore } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import type { GroupDef, RowDef, SectionDef } from './model'
 import { DevicePage } from './remote-device'
-import { RemoteDesktopManageRow } from './remote-desktop-row'
 import { DirectPortField, FoundAddresses, ListenPlaces, OwnAddresses } from './remote-direct'
 import {
   ActiveUserForwardsRow,
@@ -169,7 +169,7 @@ export function useRemoteSection(): SectionDef {
           setting: 'remote.remote-desktop',
           group: state,
           layout: 'custom',
-          render: () => <RemoteDesktopManageRow />,
+          render: () => <OwnRows section="remote" />,
         }
       : null
   const base = {

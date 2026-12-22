@@ -1,0 +1,52 @@
+/* Entries plugins add to the interface's slots, beside Kettu's own. */
+
+/* A pill of the bar over selected text, whose words a plugin chose. */
+.k-slot-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.k-slot-pill > span {
+  max-width: calc(150px * var(--ui-scale));
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* An open menu says what its button is for. */
+.ui-mac__item > .ui-mac__btn[aria-expanded='true'] ~ .ui-mac__tip {
+  opacity: 0;
+}
+
+/* The one menu of more actions than a bar holds: what each does, then whose it is. */
+.k-slot-menu {
+  max-width: min(calc(340px * var(--ui-scale)), 100vw - 24px);
+}
+.k-slot-menu__label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-slot-menu__from {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+  margin-left: 16px;
+  overflow: hidden;
+  font-size: var(--text-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-tertiary);
+}
+
+/* A plugin's page: its view in one column, as wide as Kettu's own pages. */
+.kpv-page {
+  flex: 1;
+  height: auto;
+}
+.kpv-page > .kpv-scroll > * {
+  width: 100%;
+  max-width: calc(880px * var(--ui-scale));
+  margin-inline: auto;
+}

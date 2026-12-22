@@ -436,6 +436,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'plugins.viewData': AGENT_MS,
   'plugins.viewAction': AGENT_MS,
   'plugins.actionRun': AGENT_MS,
+  'plugins.slotRun': AGENT_MS,
+  'plugins.badges': HOST_MS,
   'plugins.refs': HOST_MS,
   'plugins.mentionSearch': HOST_MS,
   'plugins.linkCard': HOST_MS,

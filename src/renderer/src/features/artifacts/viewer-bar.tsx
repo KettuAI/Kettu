@@ -21,6 +21,12 @@ import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-s
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { PaneContext } from '@renderer/features/shell/panel-button'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
+import {
+  useSlotActions,
+  type SlotAction,
+  type SlotPlace,
+} from '@renderer/features/slots/slot-actions'
+import { SlotButtons } from '@renderer/features/slots/slot-buttons'
 import { longAgo, shortAgo } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
 import { usePageWidth } from '@renderer/stores/artifact-page-width'
@@ -120,6 +126,22 @@ export interface BarProps {
   /** The Export button, in the main area's bar and in a maximized side panel. */
   exporting: ReactNode
   menu: { target: MenuTarget; options: MenuOptions } | null
+  /** What plugins' actions on it are given. */
+  slot: SlotPlace
+}
+
+type RowProps = BarProps & { actions: readonly SlotAction[] }
+
+/** Plugins' actions as items of More, where the bar has no room for them. */
+function slotItems(actions: readonly SlotAction[], divider: boolean): MenuItem[] {
+  return actions.map(({ label, icon, group, live, open }, i) => ({
+    label,
+    icon,
+    description: group,
+    disabled: live,
+    divider: divider && i === 0,
+    onSelect: open,
+  }))
 }
 
 /**
@@ -129,14 +151,15 @@ export interface BarProps {
  * with place and version on the left and kind tools, mode, actions and More on the right.
  */
 export function ViewerBar(props: BarProps) {
+  const actions = useSlotActions('artifact.action', props.slot)
   if (props.where === 'main') {
     return (
       <TopBar className="avs-top">
-        <MainRow {...props} />
+        <MainRow {...props} actions={actions} />
       </TopBar>
     )
   }
-  return <PanelBar {...props} />
+  return <PanelBar {...props} actions={actions} />
 }
 
 /**
@@ -172,7 +195,7 @@ function Pill({
   )
 }
 
-function MainRow(props: BarProps) {
+function MainRow(props: RowProps) {
   const {
     kind,
     title,
@@ -185,7 +208,7 @@ function MainRow(props: BarProps) {
     onVersion,
     presence,
   } = props
-  const { presenceItems, onChat, onPresent, share, exporting, menu } = props
+  const { presenceItems, onChat, onPresent, share, exporting, menu, actions } = props
   const { t } = useTranslation(['artifacts', 'common'])
   const { tier, tight } = useShell()
   const now = useNow()
@@ -201,12 +224,11 @@ function MainRow(props: BarProps) {
       : onBack
   // Narrow, who is here and Present go into More; under 480 px, Share too.
   const folded = tier === 'narrow' || tight
-  const extra: MenuItem[] = folded
-    ? [
-        ...(onPresent ? [{ label: t('viewer.present'), icon: PlayIcon, onSelect: onPresent }] : []),
-        ...presenceItems,
-      ]
-    : []
+  const shownItems: MenuItem[] = [
+    ...(onPresent ? [{ label: t('viewer.present'), icon: PlayIcon, onSelect: onPresent }] : []),
+    ...presenceItems,
+  ]
+  const extra = folded ? [...shownItems, ...slotItems(actions, shownItems.length > 0)] : []
 
   return (
     <div className="avs-bar">
@@ -281,6 +303,7 @@ function MainRow(props: BarProps) {
           </span>
         )}
         {exporting}
+        {!folded && <SlotButtons bar="viewer" actions={actions} />}
         {menu && (
           <MoreMenu
             target={menu.target}
@@ -302,7 +325,7 @@ function MainRow(props: BarProps) {
   )
 }
 
-function PanelBar(props: BarProps) {
+function PanelBar(props: RowProps) {
   const {
     panelPlace = null,
     version,
@@ -318,6 +341,7 @@ function PanelBar(props: BarProps) {
     exporting,
     web = null,
     menu,
+    actions,
   } = props
   const { t } = useTranslation(['artifacts', 'common'])
   const { tier, tight, leftCard } = useShell()
@@ -366,12 +390,13 @@ function PanelBar(props: BarProps) {
 
   const extra: MenuItem[] = [
     ...foldedItems,
+    ...(wide ? [] : slotItems(actions, foldedItems.length > 0)),
     ...(onOpenMain
       ? [
           {
             label: t('viewer.openInMain'),
             icon: SquareArrowExpand01Icon,
-            divider: foldedItems.length > 0,
+            divider: foldedItems.length > 0 || (!wide && actions.length > 0),
             onSelect: onOpenMain,
           },
         ]
@@ -536,6 +561,7 @@ function PanelBar(props: BarProps) {
       {wide && webAsk && webAsk.ask && (
         <CtxAskButton agent={webAsk} labelled onClick={webAsk.ask} />
       )}
+      {wide && <SlotButtons bar="viewer-panel" actions={actions} />}
       {menu && (
         <MoreMenu
           target={menu.target}

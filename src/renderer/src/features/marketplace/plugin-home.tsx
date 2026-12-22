@@ -48,6 +48,8 @@ import { toast } from '@renderer/components/ui/toast'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { PluginView } from '@renderer/features/plugin-views/plugin-view'
 import { runPluginAction } from '@renderer/features/plugin-views/run-action'
+import { pluginIcon } from '@renderer/features/slots/plugin-icon'
+import { openPluginMain } from '@renderer/stores/plugin-page'
 import { MEMORY_GLYPH } from '@renderer/features/session/entries/tool-call-model'
 import { DangerButton, Pill } from '@renderer/features/settings/controls'
 import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
@@ -204,6 +206,32 @@ function WhereSection({ plugin }: { plugin: InstalledKettuPlugin }) {
               }}
             >
               {t('plugin.where.openInSession')}
+            </button>
+          )
+        }
+      />,
+    )
+  }
+  for (const slot of contents.slots ?? []) {
+    const view = contents.views.find((item) => item.id === slot.view)
+    rows.push(
+      <WhereRow
+        key={`slot:${slot.id}`}
+        icon={pluginIcon(slot.icon ?? view?.icon)}
+        place={t(`plugin.where.slot.${slot.slot}`)}
+        title={languageText(slot.title, locale)}
+        note={slot.description ? languageText(slot.description, locale) : null}
+        end={
+          view &&
+          plugin.enabled && (
+            <button
+              type="button"
+              className="k-plug-go"
+              onClick={() =>
+                openPluginMain({ hostId: scope.hostId, pluginId: plugin.id, viewId: view.id })
+              }
+            >
+              {t('plugin.where.openPage')}
             </button>
           )
         }

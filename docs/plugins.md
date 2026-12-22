@@ -87,6 +87,7 @@ my-plugin/
 | `tools`         | Yes               | `tools`           | MCP tools exposed to agents as `<plugin>__<tool>`                                                                                       |
 | `views`         | Yes               | None              | Declarative UI views (`list`, `detail`, `form`, `actions`), optionally `pane: true` or `page: true`                                     |
 | `actions`       | Yes               | None              | Search / command palette actions (`action.run`)                                                                                         |
+| `slots`         | Yes               | None              | Pages in the sidebar and actions on messages, artifacts and web pages ([slots](plugin-api/slots.md), `slot.run`)                        |
 | `mentions`      | Yes               | `prompt.attach`   | Composer `@` mention sources (`mention.search`, `mention.content`)                                                                      |
 | `links`         | Yes               | `network:<host>`  | Hover link reference patterns (`link.card`) restricted to granted network hosts                                                         |
 | `channels`      | Yes               | None              | One-way notification channels (`channel.notice`)                                                                                        |
@@ -139,29 +140,29 @@ A plugin script may only invoke APIs covered by permissions declared in `extensi
 
 The same table, with every call and event and the texts the user sees, is in [`packages/plugin-api/capabilities.json`](../packages/plugin-api/capabilities.json).
 
-| Permission                          | Risk    | Grants                                                                                                                                                                                                             |
-| ----------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| _(none)_                            | —       | `api.version`, `app.locale`, `app.colorMode`, `settings.get`, `settings.secret`, `storage.*`, `status.set`, `random.bytes`, `crypto.sha256`, `crypto.hmacSha256`, `encoding.base64Encode`, `encoding.base64Decode` |
-| `network:<domain>`, `network:*.<d>` | normal  | `network.fetch`, `network.download`, `network.upload`, and `network.ws.*` to that domain or its subdomains (default-port HTTPS/WSS, public IPs only, no redirects)                                                 |
-| `network.custom`                    | high    | Extends `network.*` to origins explicitly saved by the user in `url` settings or Bot channel connection URL fields (may use `http://`, custom ports, or private/loopback addresses; still no redirects)            |
-| `sessions.summary`                  | normal  | [Sessions](./plugin-api/sessions.md): `sessions.list`, `sessions.get` and the session, workflow step and AutoFix events: state, progress, model, branch and pull requests, none of the conversation                |
-| `sessions.content`                  | high    | [Sessions](./plugin-api/sessions.md): `sessions.read` with tool calls, `sessions.search`, `session.output`, message text in `session.beforeSend`, tool titles and plan steps, and session text in channel notices  |
-| `sessions.start`                    | high    | `sessions.start` (capped at Auto mode, max 3 working at once, max 10 starts per rolling 24 hours) and `sessions.send` to plugin-started sessions                                                                   |
-| `tools`                             | normal  | Registers declared `tools` on Kettu's MCP service for agents to invoke                                                                                                                                             |
-| `prompt.attach`                     | caution | `session.beforeSend` hook (attach context; never mutates user prompt) and composer `@` `mentions`                                                                                                                  |
-| `requests.check`                    | caution | `session.permissionRequested` hook (may return `{ deny }`, never allow; skipped in Full access)                                                                                                                    |
-| `requests.answer`                   | high    | `requests.answer` (`allow_once` or `deny` only) and pending command/path details in `channel.notice`                                                                                                               |
-| `bots.bridge`                       | high    | `bots.list`, `bots.inbound`, `bots.channelStatus`, `bots.credentials`, and `botChannels` hooks                                                                                                                     |
-| `kettu.connector`                   | high    | `connector.session` (Kettu Cloud Connector endpoint, host ID, and account bearer token)                                                                                                                            |
-| `remote.hosts`                      | normal  | `remote.hosts.list` (sanitized paired host list; never exposes IPs, ports, keys, or tokens)                                                                                                                        |
-| `remote.stream`                     | high    | `remote.inbox.status`, `remote.inbox.send`, `remote.stream.send`, `remote.message` events, and Tier 3 local stream bus                                                                                             |
-| `remote.forward`                    | high    | `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list` (loopback-only tunnels)                                                                                           |
-| `desktop.control`                   | high    | Desktop input injection and control mode for native remote-desktop plugins (checked at runtime on the host)                                                                                                        |
-| `usage.read`                        | normal  | [Use and limits](./plugin-api/usage.md): `usage.buckets.list`, `usage.limits.list`, and a turn's numbers on `session.turnEnded` with `sessions.summary`; opaque keys, no provider requests                         |
-| `providers.read`                    | normal  | `providers.list` (sanitized summaries of the configured model providers; never API keys or custom headers)                                                                                                         |
-| `projects.paths`                    | caution | The folder of a project (`projectPath`) in what the session, task and `workspace.*` calls and events give; without it they name a project by `projectKey` and `projectName`                                        |
-| `workspace.read`                    | normal  | [What Kettu holds](./plugin-api/workspace.md): `workspace.*` lists of projects, tasks, workflows, Routines, artifacts, agents, MCP servers, commands, roles and Bots by name and state, and `workspace.changed`    |
-| `projects.add`                      | caution | `projects.add` (asks the user in a confirmation card to add a local folder as a Kettu sidebar project; blocks unsafe paths and never adds without explicit confirmation)                                           |
+| Permission                          | Risk    | Grants                                                                                                                                                                                                                     |
+| ----------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| _(none)_                            | —       | `api.version`, `app.locale`, `app.colorMode`, `settings.get`, `settings.secret`, `storage.*`, `status.set`, `random.bytes`, `crypto.sha256`, `crypto.hmacSha256`, `encoding.base64Encode`, `encoding.base64Decode`, `ui.*` |
+| `network:<domain>`, `network:*.<d>` | normal  | `network.fetch`, `network.download`, `network.upload`, and `network.ws.*` to that domain or its subdomains (default-port HTTPS/WSS, public IPs only, no redirects)                                                         |
+| `network.custom`                    | high    | Extends `network.*` to origins explicitly saved by the user in `url` settings or Bot channel connection URL fields (may use `http://`, custom ports, or private/loopback addresses; still no redirects)                    |
+| `sessions.summary`                  | normal  | [Sessions](./plugin-api/sessions.md): `sessions.list`, `sessions.get` and the session, workflow step and AutoFix events: state, progress, model, branch and pull requests, none of the conversation                        |
+| `sessions.content`                  | high    | [Sessions](./plugin-api/sessions.md): `sessions.read` with tool calls, `sessions.search`, `session.output`, message text in `session.beforeSend`, tool titles and plan steps, and session text in channel notices          |
+| `sessions.start`                    | high    | `sessions.start` (capped at Auto mode, max 3 working at once, max 10 starts per rolling 24 hours) and `sessions.send` to plugin-started sessions                                                                           |
+| `tools`                             | normal  | Registers declared `tools` on Kettu's MCP service for agents to invoke                                                                                                                                                     |
+| `prompt.attach`                     | caution | `session.beforeSend` hook (attach context; never mutates user prompt) and composer `@` `mentions`                                                                                                                          |
+| `requests.check`                    | caution | `session.permissionRequested` hook (may return `{ deny }`, never allow; skipped in Full access)                                                                                                                            |
+| `requests.answer`                   | high    | `requests.answer` (`allow_once` or `deny` only) and pending command/path details in `channel.notice`                                                                                                                       |
+| `bots.bridge`                       | high    | `bots.list`, `bots.inbound`, `bots.channelStatus`, `bots.credentials`, and `botChannels` hooks                                                                                                                             |
+| `kettu.connector`                   | high    | `connector.session` (Kettu Cloud Connector endpoint, host ID, and account bearer token)                                                                                                                                    |
+| `remote.hosts`                      | normal  | `remote.hosts.list` (sanitized paired host list; never exposes IPs, ports, keys, or tokens)                                                                                                                                |
+| `remote.stream`                     | high    | `remote.inbox.status`, `remote.inbox.send`, `remote.stream.send`, `remote.message` events, and Tier 3 local stream bus                                                                                                     |
+| `remote.forward`                    | high    | `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list` (loopback-only tunnels)                                                                                                   |
+| `desktop.control`                   | high    | Desktop input injection and control mode for native remote-desktop plugins (checked at runtime on the host)                                                                                                                |
+| `usage.read`                        | normal  | [Use and limits](./plugin-api/usage.md): `usage.buckets.list`, `usage.limits.list`, and a turn's numbers on `session.turnEnded` with `sessions.summary`; opaque keys, no provider requests                                 |
+| `providers.read`                    | normal  | `providers.list` (sanitized summaries of the configured model providers; never API keys or custom headers)                                                                                                                 |
+| `projects.paths`                    | caution | The folder of a project (`projectPath`) in what the session, task and `workspace.*` calls and events give; without it they name a project by `projectKey` and `projectName`                                                |
+| `workspace.read`                    | normal  | [What Kettu holds](./plugin-api/workspace.md): `workspace.*` lists of projects, tasks, workflows, Routines, artifacts, agents, MCP servers, commands, roles and Bots by name and state, and `workspace.changed`            |
+| `projects.add`                      | caution | `projects.add` (asks the user in a confirmation card to add a local folder as a Kettu sidebar project; blocks unsafe paths and never adds without explicit confirmation)                                                   |
 
 ### Update Approval Gate
 
@@ -188,31 +189,31 @@ Every Tier 2 script runs in an isolated QuickJS WebAssembly runtime inside the d
 
 ### Runtime Limits
 
-| Resource / Limit                      | Value                                                                                                                                                                                                                              |
-| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| QuickJS runtime memory                | 64 MiB per plugin                                                                                                                                                                                                                  |
-| QuickJS call stack                    | 256 KiB per plugin                                                                                                                                                                                                                 |
-| Script bundle size                    | 8 MiB                                                                                                                                                                                                                              |
-| Single sync turn / callback deadline  | 2,000 ms (`500 ms` for `session.beforeSend` & `session.permissionRequested`)                                                                                                                                                       |
-| Overall async call answer timeout     | 30,000 ms (`60,000 ms` default for `network.download` and `network.upload`, `100,000 ms` for `projects.add` with a 90 s user confirmation card, `115,000 ms` for `view.action`/`action.run`, `120,000 ms` for `remote.inbox.send`) |
-| JSON value crossing bridge            | 1 MiB (`3 MiB` for `sync.*` hooks and `syncBackend` plugins' `network.fetch` calls carrying 2 MiB ciphertext Base64)                                                                                                               |
-| Pending timers & in-flight host calls | 256 each per plugin                                                                                                                                                                                                                |
-| Console log line length               | 8 KiB (truncated)                                                                                                                                                                                                                  |
-| Crash circuit breaker                 | 3 deadline/memory crashes within 60 seconds disables the script; re-enabling (`plugins.setEnabled`) or reloading (`plugins.reload`) resets the breaker                                                                             |
-| Plugin storage (`storage.*`)          | No total limit; 1 MiB of JSON per value, 128 characters per key                                                                                                                                                                    |
-| Status line (`status.set`)            | 120 characters, single line                                                                                                                                                                                                        |
-| Random bytes (`random.bytes`)         | 1..256 bytes per call (returned as lowercase hex)                                                                                                                                                                                  |
-| Crypto & Base64 primitives            | 1 MiB raw byte ceiling per call                                                                                                                                                                                                    |
-| `network.fetch`                       | 256 KiB request body & 256 KiB UTF-8 response body (`2,560 KiB` for `syncBackend` plugins); 1 s..60 s timeout (default 20 s)                                                                                                       |
-| `network.download`                    | 10 MiB per file; max 10 files / 64 MiB held per plugin; 5 min TTL, single-use handle                                                                                                                                               |
-| `network.upload`                      | One file of up to 10 MiB that came with a `botChannel.*` event; up to 50 `fields` of 256 KiB in all; 1 s..60 s timeout                                                                                                             |
-| `network.ws.*`                        | Max 4 open WebSockets per plugin, plus one for each of its Bot channel connections that is running; the plugin's page says so while it is at the limit                                                                             |
-| `sessions.start`                      | Max 3 concurrently working sessions and max 10 starts per rolling 24 hours per plugin                                                                                                                                              |
-| `remote.stream.send`                  | 256 KiB JSON payload per message                                                                                                                                                                                                   |
+| Resource / Limit                      | Value                                                                                                                                                                                                                                         |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| QuickJS runtime memory                | 64 MiB per plugin                                                                                                                                                                                                                             |
+| QuickJS call stack                    | 256 KiB per plugin                                                                                                                                                                                                                            |
+| Script bundle size                    | 8 MiB                                                                                                                                                                                                                                         |
+| Single sync turn / callback deadline  | 2,000 ms (`500 ms` for `session.beforeSend` & `session.permissionRequested`)                                                                                                                                                                  |
+| Overall async call answer timeout     | 30,000 ms (`60,000 ms` default for `network.download` and `network.upload`, `100,000 ms` for `projects.add` with a 90 s user confirmation card, `115,000 ms` for `view.action`/`action.run`/`slot.run`, `120,000 ms` for `remote.inbox.send`) |
+| JSON value crossing bridge            | 1 MiB (`3 MiB` for `sync.*` hooks and `syncBackend` plugins' `network.fetch` calls carrying 2 MiB ciphertext Base64)                                                                                                                          |
+| Pending timers & in-flight host calls | 256 each per plugin                                                                                                                                                                                                                           |
+| Console log line length               | 8 KiB (truncated)                                                                                                                                                                                                                             |
+| Crash circuit breaker                 | 3 deadline/memory crashes within 60 seconds disables the script; re-enabling (`plugins.setEnabled`) or reloading (`plugins.reload`) resets the breaker                                                                                        |
+| Plugin storage (`storage.*`)          | No total limit; 1 MiB of JSON per value, 128 characters per key                                                                                                                                                                               |
+| Status line (`status.set`)            | 120 characters, single line                                                                                                                                                                                                                   |
+| Random bytes (`random.bytes`)         | 1..256 bytes per call (returned as lowercase hex)                                                                                                                                                                                             |
+| Crypto & Base64 primitives            | 1 MiB raw byte ceiling per call                                                                                                                                                                                                               |
+| `network.fetch`                       | 256 KiB request body & 256 KiB UTF-8 response body (`2,560 KiB` for `syncBackend` plugins); 1 s..60 s timeout (default 20 s)                                                                                                                  |
+| `network.download`                    | 10 MiB per file; max 10 files / 64 MiB held per plugin; 5 min TTL, single-use handle                                                                                                                                                          |
+| `network.upload`                      | One file of up to 10 MiB that came with a `botChannel.*` event; up to 50 `fields` of 256 KiB in all; 1 s..60 s timeout                                                                                                                        |
+| `network.ws.*`                        | Max 4 open WebSockets per plugin, plus one for each of its Bot channel connections that is running; the plugin's page says so while it is at the limit                                                                                        |
+| `sessions.start`                      | Max 3 concurrently working sessions and max 10 starts per rolling 24 hours per plugin                                                                                                                                                         |
+| `remote.stream.send`                  | 256 KiB JSON payload per message                                                                                                                                                                                                              |
 
 ### Lifecycle and Lazy Activation
 
-Scripts are **never** loaded at startup; they wake lazily when a declared trigger occurs (`events`, `views`, `actions`, `mentions`, `links`, `tools`, `channels`, `botChannels`, `syncBackend`, `memoryBackend`, or `remote.stream`). Once loaded, the sandbox stays alive until the plugin is disabled, recalled, removed, updated, rolled back, reloaded, tripped by the crash breaker, or the host restarts. Persist durable state in `storage.*` rather than relying on in-memory variables or timers across reloads.
+Scripts are **never** loaded at startup; they wake lazily when a declared trigger occurs (`events`, `views`, `actions`, `slots`, `mentions`, `links`, `tools`, `channels`, `botChannels`, `syncBackend`, `memoryBackend`, or `remote.stream`). Once loaded, the sandbox stays alive until the plugin is disabled, recalled, removed, updated, rolled back, reloaded, tripped by the crash breaker, or the host restarts. Persist durable state in `storage.*` rather than relying on in-memory variables or timers across reloads.
 
 ## 6. Host API (`kettu.call` and `kettu.on`)
 
@@ -221,6 +222,7 @@ Scripts interact with Kettu exclusively through `kettu.call(name, ...args)` and 
 ### Zero-Permission Primitives
 
 - **Metadata & Settings**: `api.version`, `app.locale`, `app.colorMode`, `settings.get(key)`, `settings.secret(key)`, `status.set(text | null)`
+- **Interface**: `ui.toast(text, tone?)`, `ui.setBadge(entry, value)`, `ui.openView(view, params?)`, and as the answer to a user's click `ui.focusSession(id)` and `ui.openArtifact(id)` ([the interface](plugin-api/interface.md))
 - **Storage**: `storage.get(key)`, `storage.set(key, value)`, `storage.delete(key)`, `storage.keys()`
 - **Cryptography & Encoding** (Node built-in `crypto` & `Buffer`, 1 MiB cap per call):
   - `kettu.call('random.bytes', length)` -> lowercase hex string (`1..256` bytes)
@@ -250,13 +252,13 @@ exports.lookup = async ({ query }) => {
 
 Kettu validates arguments against the declared schema, exposes the tool to agents as `<plugin>__<tool>`, and returns thrown errors or timeouts safely to the agent.
 
-## 7. Declarative Views, Search Actions, Mentions, and Link Cards
+## 7. Declarative Views, Slots, Search Actions, Mentions, and Link Cards
 
 Plugins never render arbitrary HTML or CSS in the Kettu shell. Instead, scripts return typed JSON payloads that Kettu renders natively across desktop and web using its own components and theme tokens.
 
 ### Declarative Views (`views`)
 
-Declare views with `id`, `kind`, localized `title`, optional `description`, `icon`, and either `pane: true` (session side panel tab) or `page: true` (inline section on the plugin's Marketplace page; mutually exclusive with `pane`):
+Declare views with `id`, `kind`, localized `title`, optional `description`, `icon`, and either `pane: true` (session side panel tab) or `page: true` (inline section on the plugin's Marketplace page; mutually exclusive with `pane`). A view with neither shows where an entry under `slots`, an action's `open` or `ui.openView` puts it:
 
 | Kind      | Data Shape                                                                                                    |
 | --------- | ------------------------------------------------------------------------------------------------------------- |
@@ -267,9 +269,13 @@ Declare views with `id`, `kind`, localized `title`, optional `description`, `ico
 
 Handle `view.data` (30 s deadline) to supply data and `view.action` to handle clicks, optionally returning `{ notice?, error?, open?: { view, params? } }`.
 
+### Slots (`slots`)
+
+Declare entries under `slots`, each naming its place: `sidebar.page` shows a view as a page of the sidebar; `message.action`, `artifact.action` and `browser.action` add a button whose click `slot.run` answers, like `view.action`. A script is told only what was clicked. See [slots](plugin-api/slots.md).
+
 ### Search Actions (`actions`)
 
-Declare entries under `actions` and handle `action.run`. Actions appear in Search under the plugin's group and as buttons on the plugin page. Returning `{ open: { view } }` opens a declared `pane` view in the active session.
+Declare entries under `actions` and handle `action.run`. Actions appear in Search under the plugin's group and as buttons on the plugin page. Returning `{ open: { view } }` opens a declared `pane` view beside the active session, or on a page of its own when no session on the same computer is in view.
 
 ### `@` Mentions (`mentions`, requires `prompt.attach`)
 

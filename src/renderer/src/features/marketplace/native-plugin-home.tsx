@@ -3,7 +3,7 @@
 // 提供完全独立的组件与 Hook，可直接挂载至 Marketplace 的 Installed › Plugins › This computer
 // 及 ListingPage，零侵入现有 Marketplace 页面文件。
 
-import { useEffect, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowReloadHorizontalIcon,
@@ -21,27 +21,19 @@ import { useTranslation } from 'react-i18next'
 import {
   DYNAMIC_ISLAND_PLUGIN_ID,
   PROTOCOL_BRIDGE_PLUGIN_ID,
-  REMOTE_DESKTOP_PLUGIN_ID,
   formatNativePluginBytes,
   nativePluginLocaleText,
+  sharesScreen,
   type NativePluginId,
   type NativePluginWhereDescriptor,
 } from '@shared/native-plugins'
-import { acceleratorKeys, defaultStopShortcut } from '@shared/computer-use'
 import { canRunOn } from '@shared/marketplace-computers'
 import { platformName } from '@shared/platform'
 import { describePermission } from '@shared/plugins'
-import type {
-  RemoteDesktopHostStatus,
-  RemoteDesktopPermissionKind,
-  RemoteDesktopQuality,
-} from '@shared/remote-desktop'
 import type { IslandStyle } from '@shared/settings'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
-import { Kbd, KbdGroup } from '@renderer/components/ui/kbd'
 import { toast } from '@renderer/components/ui/toast'
-import { isWeb, platform } from '@renderer/lib/platform'
 import {
   DangerButton,
   LoadingDots,
@@ -49,6 +41,7 @@ import {
   Segmented,
   SettingSwitch,
 } from '@renderer/features/settings/controls'
+import { OWN_SLOTS } from '@renderer/features/slots/own-slots'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -87,263 +80,6 @@ function localizedField(
   if (!map) return fallback
   const short = locale.split('-')[0] ?? locale
   return map[locale] ?? map[short] ?? map.en ?? fallback
-}
-
-/** Remote Desktop local host configuration card, macOS TCC 2-step guide, quality, shortcut, and auto-lock. */
-function RemoteDesktopSettingsCard({ installed }: { installed: boolean }) {
-  const { t } = useTranslation('marketplace')
-  const rd = useSettingsStore((s) => s.settings.remoteDesktop)
-  const stopShortcut = useSettingsStore((s) => s.settings.computerUse.stopShortcut)
-  const [saving, setSaving] = useState<string | null>(null)
-  const [requestingPerm, setRequestingPerm] = useState<RemoteDesktopPermissionKind | null>(null)
-  const [hostStatus, setHostStatus] = useState<RemoteDesktopHostStatus | null>(null)
-
-  const localOnlyLocked = isWeb
-  const isMac = platform === 'darwin' && !isWeb
-  const effectiveStatus = installed && !isWeb ? hostStatus : null
-  const permissions = effectiveStatus?.permissions ?? {
-    screenRecording: false,
-    accessibility: false,
-  }
-  const waitingPermissions =
-    installed && isMac && (!permissions.screenRecording || !permissions.accessibility)
-
-  // Initial status & permission probe, plus 1.5s polling while waiting for macOS TCC grants.
-  useEffect(() => {
-    if (!installed || isWeb) return
-    let cancelled = false
-    const probe = async (): Promise<void> => {
-      try {
-        const next = await window.kettu.remoteDesktop.request('remoteDesktop.probePermissions', {})
-        if (!cancelled) setHostStatus(next)
-      } catch {
-        try {
-          const fallback = await window.kettu.remoteDesktop.request('remoteDesktop.status', {})
-          if (!cancelled) setHostStatus(fallback)
-        } catch {
-          // Ignore transient startup failures while helper installs.
-        }
-      }
-    }
-    void probe()
-    const unsub = window.kettu.remoteDesktop.onEvent((event) => {
-      if (event.type === 'remoteDesktop.status' && !cancelled) {
-        setHostStatus(event.status)
-      }
-    })
-    return () => {
-      cancelled = true
-      unsub()
-    }
-  }, [installed])
-
-  useEffect(() => {
-    if (!waitingPermissions) return
-    let cancelled = false
-    const timer = setInterval(() => {
-      void window.kettu.remoteDesktop
-        .request('remoteDesktop.probePermissions', {})
-        .then((next) => {
-          if (!cancelled) setHostStatus(next)
-        })
-        .catch(() => {})
-    }, 1_500)
-    return () => {
-      cancelled = true
-      clearInterval(timer)
-    }
-  }, [waitingPermissions])
-
-  const patchRemoteDesktop = async (field: string, patch: Partial<typeof rd>): Promise<void> => {
-    setSaving(field)
-    try {
-      await window.kettu.settings.update({ remoteDesktop: patch })
-    } catch (err) {
-      toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
-        tone: 'warning',
-      })
-    } finally {
-      setSaving(null)
-    }
-  }
-
-  const openPermissionSettings = async (permission: RemoteDesktopPermissionKind): Promise<void> => {
-    setRequestingPerm(permission)
-    try {
-      const next = await window.kettu.remoteDesktop.request('remoteDesktop.requestPermission', {
-        permission,
-      })
-      setHostStatus(next)
-    } catch (err) {
-      toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
-        tone: 'warning',
-      })
-    } finally {
-      setRequestingPerm(null)
-    }
-  }
-
-  const shortcutKeys = acceleratorKeys(stopShortcut || defaultStopShortcut(platform), platform)
-
-  return (
-    <section className="k-plug-sec">
-      <h3>{t('nativePlugins.sections.settings')}</h3>
-      <div className="ui-sg-card">
-        <div className="k-native-row">
-          <div className="k-native-row__text">
-            <b>{t('nativePlugins.remoteDesktop.enableLabel')}</b>
-            <small>
-              {localOnlyLocked
-                ? t('nativePlugins.remoteDesktop.enableLocalOnly')
-                : t('nativePlugins.remoteDesktop.enableDesc')}
-            </small>
-          </div>
-          <span className="k-native-row__end">
-            <SettingSwitch
-              label={t('nativePlugins.remoteDesktop.enableLabel')}
-              checked={rd.enabled}
-              disabled={!installed || localOnlyLocked || saving === 'enabled'}
-              onChange={(next) => void patchRemoteDesktop('enabled', { enabled: next })}
-            />
-          </span>
-        </div>
-
-        <div className="k-native-row">
-          <div className="k-native-row__text">
-            <b>{t('nativePlugins.remoteDesktop.defaultQuality')}</b>
-            <small>{t('nativePlugins.remoteDesktop.defaultQualityDesc')}</small>
-          </div>
-          <span className="k-native-row__end">
-            <Segmented<RemoteDesktopQuality>
-              size="sm"
-              label={t('nativePlugins.remoteDesktop.defaultQuality')}
-              value={rd.defaultQuality}
-              disabled={!installed || saving === 'defaultQuality'}
-              options={[
-                { value: 'smooth', label: t('nativePlugins.remoteDesktop.qualityOptions.smooth') },
-                { value: 'auto', label: t('nativePlugins.remoteDesktop.qualityOptions.auto') },
-                { value: 'crisp', label: t('nativePlugins.remoteDesktop.qualityOptions.crisp') },
-                { value: 'native', label: t('nativePlugins.remoteDesktop.qualityOptions.native') },
-              ]}
-              onChange={(next) =>
-                void patchRemoteDesktop('defaultQuality', { defaultQuality: next })
-              }
-            />
-          </span>
-        </div>
-
-        <div className="k-native-row">
-          <div className="k-native-row__text">
-            <b>{t('nativePlugins.remoteDesktop.emergencyShortcut')}</b>
-            <small>{t('nativePlugins.remoteDesktop.emergencyShortcutDesc')}</small>
-          </div>
-          <span className="k-native-row__end">
-            <KbdGroup>
-              {shortcutKeys.map((key) => (
-                <Kbd key={key}>{key}</Kbd>
-              ))}
-            </KbdGroup>
-          </span>
-        </div>
-
-        <div className="k-native-row">
-          <div className="k-native-row__text">
-            <b>{t('nativePlugins.remoteDesktop.autoLock')}</b>
-            <small>{t('nativePlugins.remoteDesktop.autoLockDesc')}</small>
-          </div>
-          <span className="k-native-row__end">
-            <SettingSwitch
-              label={t('nativePlugins.remoteDesktop.autoLock')}
-              checked={rd.autoLockOnDisconnect}
-              disabled={!installed || saving === 'autoLockOnDisconnect'}
-              onChange={(next) =>
-                void patchRemoteDesktop('autoLockOnDisconnect', { autoLockOnDisconnect: next })
-              }
-            />
-          </span>
-        </div>
-
-        <div className="k-native-row">
-          <div className="k-native-row__text">
-            <b>{t('nativePlugins.remoteDesktop.smartModifiers')}</b>
-            <small>{t('nativePlugins.remoteDesktop.smartModifiersDesc')}</small>
-          </div>
-          <span className="k-native-row__end">
-            <SettingSwitch
-              label={t('nativePlugins.remoteDesktop.smartModifiers')}
-              checked={rd.smartModifierMap}
-              disabled={!installed || saving === 'smartModifierMap'}
-              onChange={(next) =>
-                void patchRemoteDesktop('smartModifierMap', { smartModifierMap: next })
-              }
-            />
-          </span>
-        </div>
-      </div>
-
-      {installed && isMac && (
-        <div className="ui-sg-card k-rd-tcc-card">
-          <div className="k-rd-tcc-head">
-            <b>{t('nativePlugins.remoteDesktop.permissionsCardTitle')}</b>
-            <small>{t('nativePlugins.remoteDesktop.permissionsCardDesc')}</small>
-          </div>
-
-          <div className="k-native-row">
-            <div className="k-native-row__text">
-              <b>{t('nativePlugins.remoteDesktop.stepScreenTitle')}</b>
-              <small>{t('nativePlugins.remoteDesktop.stepScreenDesc')}</small>
-            </div>
-            <span className="k-native-row__end">
-              {permissions.screenRecording ? (
-                <span className="k-native-badge" data-tone="success">
-                  {t('nativePlugins.remoteDesktop.permissionGranted')}
-                </span>
-              ) : (
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={requestingPerm === 'screenRecording'}
-                  onClick={() => void openPermissionSettings('screenRecording')}
-                >
-                  {t('nativePlugins.remoteDesktop.openSystemSettings')}
-                </Button>
-              )}
-            </span>
-          </div>
-
-          <div className="k-native-row">
-            <div className="k-native-row__text">
-              <b>{t('nativePlugins.remoteDesktop.stepAccessibilityTitle')}</b>
-              <small>{t('nativePlugins.remoteDesktop.stepAccessibilityDesc')}</small>
-            </div>
-            <span className="k-native-row__end">
-              {permissions.accessibility ? (
-                <span className="k-native-badge" data-tone="success">
-                  {t('nativePlugins.remoteDesktop.permissionGranted')}
-                </span>
-              ) : (
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={requestingPerm === 'accessibility'}
-                  onClick={() => void openPermissionSettings('accessibility')}
-                >
-                  {t('nativePlugins.remoteDesktop.openSystemSettings')}
-                </Button>
-              )}
-            </span>
-          </div>
-
-          {waitingPermissions && (
-            <div className="k-rd-tcc-poll" role="status" aria-live="polite">
-              <LoadingDots decorative className="size-3 text-(--accent)" />
-              <span>{t('nativePlugins.remoteDesktop.pollingHint')}</span>
-            </div>
-          )}
-        </div>
-      )}
-    </section>
-  )
 }
 
 /** 灵动岛专属配置卡片：与系统设置真实联动形态偏好、更新与额度提醒开关。 */
@@ -544,7 +280,8 @@ export function NativePluginHome({
   const title = texts.title
   const summary = texts.summary ?? texts.description
   const isIsland = plugin.id === DYNAMIC_ISLAND_PLUGIN_ID
-  const isRemoteDesktop = plugin.id === REMOTE_DESKTOP_PLUGIN_ID
+  const isScreen = sharesScreen(plugin)
+  const cards = OWN_SLOTS['plugin.page'].filter((card) => card.matches(plugin))
   // Started by the agent host when a session needs it, so it has nothing to switch or restart.
   const onDemand = plugin.id === PROTOCOL_BRIDGE_PLUGIN_ID
   const installed = chosen.thisComputer && installState === 'installed'
@@ -1070,7 +807,9 @@ export function NativePluginHome({
       <div className="k-mkt-body">
         <div className="k-mkt-body__main kettu-sd k-plug-home">
           {isIsland && <DynamicIslandSettingsCard installed={installed} />}
-          {isRemoteDesktop && <RemoteDesktopSettingsCard installed={installed} />}
+          {cards.map(({ key, Card }) => (
+            <Card key={key} installed={installed} />
+          ))}
 
           {plugin.where.length > 0 && (
             <section className="k-plug-sec">
@@ -1150,7 +889,7 @@ export function NativePluginHome({
               <span className="k-native-foot__hint">
                 {isIsland
                   ? t('nativePlugins.uninstallHint', { size: sizeLabel })
-                  : isRemoteDesktop
+                  : isScreen
                     ? t('nativePlugins.uninstallHintRemoteDesktop', { size: sizeLabel })
                     : t('nativePlugins.uninstallHintGeneric', { size: sizeLabel })}
               </span>
@@ -1169,18 +908,18 @@ export function NativePluginHome({
             open={confirmUninstall}
             onOpenChange={setConfirmUninstall}
             title={
-              isIsland || isRemoteDesktop
+              isIsland || isScreen
                 ? t('nativePlugins.remove.title', { name: title })
                 : t('nativePlugins.remove.titleSpaced', { name: title })
             }
             body={
               isIsland
                 ? t('nativePlugins.remove.bodyIsland', { size: sizeLabel })
-                : isRemoteDesktop
+                : isScreen
                   ? t('nativePlugins.remove.bodyRemoteDesktop', { size: sizeLabel })
                   : t('nativePlugins.remove.bodyGeneric', { name: title, size: sizeLabel })
             }
-            sub={isRemoteDesktop ? t('nativePlugins.remove.subRemoteDesktop') : undefined}
+            sub={isScreen ? t('nativePlugins.remove.subRemoteDesktop') : undefined}
             confirm={t('nativePlugins.remove.confirm')}
             action={handleUninstall}
           />

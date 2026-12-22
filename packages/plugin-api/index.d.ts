@@ -1182,6 +1182,44 @@ export interface KettuCalls {
   // Calls between plugins
 
   // The interface
+
+  /**
+   * Shows a short notice in Kettu's windows, under it the plugin's name. Needs no permission. `text`
+   * is plain text of 1 to 300 characters, its line breaks folded into spaces; `tone` is `neutral`
+   * when left out. While the script answers a click, only the window that was clicked in shows it. A
+   * plugin has one notice on screen: a new one takes the place of the one before, and of several
+   * within a second only the last is shown. What an action answers as `notice` is already shown and
+   * needs no toast.
+   */
+  'ui.toast': { args: [text: string, tone?: UiTone]; result: null }
+  /**
+   * Opens one of the plugin's own views: on its page when it is one of the sidebar's, else beside the
+   * session in view or on a page of its own. Needs no permission. `view` is any view the manifest
+   * declares except one marked `page`; `params` as an action's `open.params`. As the answer to a click
+   * (see `ui.focusSession`) it opens at once and answers `opened: true`. At any other time the user
+   * gets a notice with a button that shows the view, and it answers `opened: false`.
+   */
+  'ui.openView': {
+    args: [view: string, params?: Record<string, string>]
+    result: { opened: boolean }
+  }
+  /**
+   * Puts a badge on one of the plugin's `sidebar.page` entries, named by its `id`: a whole number of 1
+   * to 999,999, `true` for a dot without a number, or null or 0 to take it off. Needs no permission.
+   * It stays until the next call, or until the plugin stops, is turned off or updated: set it again
+   * when the script starts. Fails for an id that is not a `sidebar.page` entry.
+   */
+  'ui.setBadge': { args: [entry: string, value: number | true | null]; result: null }
+  /**
+   * Takes the user to a session. Needs no permission, and works only as the answer to a user's click:
+   * from a click on one of the plugin's entries, or on an action of its views or of Search, until 5
+   * seconds after the listener answered and never longer than 30 seconds after the click. One click
+   * allows one jump, of this call, `ui.openArtifact` or `ui.openView`. At any other time it fails, so
+   * a script never moves the user on its own. Fails for a session `sessions.get` does not know.
+   */
+  'ui.focusSession': { args: [sessionId: string]; result: null }
+  /** Opens an artifact, by the same rule as `ui.focusSession`. */
+  'ui.openArtifact': { args: [artifactId: string]; result: null }
 }
 
 export type NoticeKind = 'permission' | 'turnEnded' | 'error' | 'routines' | 'planLimits'
@@ -1844,6 +1882,15 @@ export interface KettuEvents {
   // Calls between plugins
 
   // The interface
+
+  /**
+   * A hook that needs no permission: the user clicked an action the manifest puts into a slot under
+   * `slots`. It is sent only on that click, with only what was clicked on. The first listener that
+   * returns decides what the window shows; one that returns nothing means it went well. Answered like
+   * `view.action`, within 115 seconds, and `open` may name any view the manifest does not mark
+   * `page`.
+   */
+  'slot.run': SlotRunRequest
 }
 
 export interface Attachment {
@@ -1863,6 +1910,7 @@ export interface KettuHookResults {
   'view.data': ViewData | void
   'view.action': ViewActionResult | void
   'action.run': ViewActionResult | void
+  'slot.run': ViewActionResult | void
   'mention.search': MentionSearchResult | void
   'mention.content': MentionContent | void
   'link.card': LinkCard | void
@@ -2142,6 +2190,8 @@ export interface KettuPluginExtension {
   views?: PluginManifestView[]
   /** 搜索/命令面板动作列表。 */
   actions?: PluginManifestAction[]
+  /** What the plugin puts into Kettu's interface, one list for every slot. */
+  slots?: PluginManifestSlot[]
   /** 输入框 `@` 引用来源（需 `prompt.attach` 权限）。 */
   mentions?: PluginManifestMention[]
   /** 回复内链识别与悬停卡片声明（域名需在 `network:` 权限内）。 */
@@ -2683,6 +2733,91 @@ export interface TurnUsageSummary {
 // Calls between plugins
 
 // The interface
+
+/** How a notice is drawn; `danger` and `warning` alike carry the warning mark. */
+export type UiTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger'
+
+/** The type of an artifact as an action is told it: `page` is any HTML page. */
+export type ArtifactKind = 'document' | 'slides' | 'sheet' | 'canvas' | 'page'
+
+/** The slots of Kettu's interface an entry may name. */
+export type SlotId = 'sidebar.page' | 'message.action' | 'artifact.action' | 'browser.action'
+
+interface PluginManifestSlotCommon {
+  /** Unique among all of the plugin's entries: a letter, then letters, digits and `-`, at most 40. */
+  id: string
+  /** At most 60 characters. */
+  title: PluginLocaleTexts
+  /** At most 200 characters. */
+  description?: PluginLocaleTexts
+  /**
+   * One of Kettu's icons by name, or the path of an SVG file in the package, such as
+   * `./sh.kettu/icon.svg`: plain shapes of one colour on a square, at most 32 KB.
+   */
+  icon?: ViewIcon | (string & {})
+}
+
+/** A page of the sidebar, whose view fills the main area. */
+export interface PluginManifestPageSlot extends PluginManifestSlotCommon {
+  slot: 'sidebar.page'
+  /** The view it shows, by its `id` under `views`; not one marked `page`. */
+  view: string
+}
+
+/** A button on every message and on the bar over text selected in a reply. */
+export interface PluginManifestMessageSlot extends PluginManifestSlotCommon {
+  slot: 'message.action'
+  when?: {
+    /** Whose message it is. */
+    from?: ('user' | 'agent')[]
+    /** The message's own toolbar, or the bar over selected text. */
+    on?: ('message' | 'selection')[]
+  }
+}
+
+/** A button in the artifact viewer. */
+export interface PluginManifestArtifactSlot extends PluginManifestSlotCommon {
+  slot: 'artifact.action'
+  when?: { types?: ArtifactKind[] }
+}
+
+/** A button in the bar of Kettu's browser, for web pages. */
+export interface PluginManifestBrowserSlot extends PluginManifestSlotCommon {
+  slot: 'browser.action'
+  /** Hosts such as `github.com`, or `*.example.com` for the hosts under one. */
+  when?: { hosts?: string[] }
+}
+
+/** An entry under `slots`. An entry whose slot this Kettu does not have is passed over. */
+export type PluginManifestSlot =
+  | PluginManifestPageSlot
+  | PluginManifestMessageSlot
+  | PluginManifestArtifactSlot
+  | PluginManifestBrowserSlot
+
+/** What `slot.run` is told: the entry, and only what the user clicked it on. */
+export interface SlotRunRequest {
+  slot: SlotId
+  /** The entry's `id` in the manifest. */
+  id: string
+  locale: PluginLocale
+  /**
+   * For `message.action`: the text that was selected, as it reads on screen, or the message's own
+   * text when the button of its toolbar was clicked, a reply's as Markdown. At most 150,000
+   * characters, then `cut` is true.
+   */
+  text?: string
+  cut?: boolean
+  /** For `artifact.action`. */
+  artifact?: { id: string; title: string; type: ArtifactKind }
+  /** For `browser.action`: always an http or https address, without a name or password in it. */
+  page?: { url: string; title: string }
+  /**
+   * The session it was clicked in, when it was in one, as `sessions.get` gives it; only with
+   * `sessions.summary`.
+   */
+  session?: SessionInfo
+}
 
 declare global {
   /** The plugin's own log; each line goes to Kettu's log under the plugin's name. */

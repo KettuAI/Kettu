@@ -547,6 +547,10 @@ The row under a reply: when it came, how long it took, what it cost, Copy and Fo
 | `fork` | Forks the session from here |
 | `cost` | Opens the tokens and the cost by model |
 
+| Part | What Kettu draws |
+| --- | --- |
+| `plugins` | The buttons plugins add to a reply; left out, they do not show |
+
 To start from:
 
 ```html
@@ -554,6 +558,7 @@ To start from:
 <div class="row" data-shown="{shown}">
   <button k-action="copy"><k-icon name="{copied ? 'Tick02' : 'Copy01'}" size="15" /></button>
   <button k-if="canFork" k-action="fork"><k-icon name="GitFork" size="15" /></button>
+  <k-part name="plugins" />
   <span class="meta">
     <span class="at" k-if="at">{at | ago}</span>
     <span k-if="took">· {took}</span>

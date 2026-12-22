@@ -51,10 +51,11 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { WORKFLOW_ICON } from '@renderer/features/session/new-session/workflow-picks'
-import { VIEW_ICONS } from '@renderer/features/plugin-views/icons'
 import { openPluginPage } from '@renderer/features/marketplace/plugin-landing'
 import { PluginTile } from '@renderer/features/plugin-views/plugin-tile'
 import { runPluginAction } from '@renderer/features/plugin-views/run-action'
+import { pluginIcon } from '@renderer/features/slots/plugin-icon'
+import { openPluginMain } from '@renderer/stores/plugin-page'
 import { Button } from '@renderer/components/ui/button'
 import { Dialog, DialogPortal } from '@renderer/components/ui/dialog'
 import { Skeleton } from '@renderer/components/ui/skeleton'
@@ -277,6 +278,10 @@ function openEntry(entry: SearchEntry): void {
       else runAction(entry.action)
       break
     case 'pluginAction':
+      if (entry.viewId !== undefined) {
+        openPluginMain({ hostId: entry.hostId, pluginId: entry.pluginId, viewId: entry.viewId })
+        break
+      }
       void runPluginAction({
         hostId: entry.hostId,
         pluginId: entry.pluginId,
@@ -867,7 +872,7 @@ function commandOf(entry: SearchEntry, disabled = false): Command {
     case 'pluginAction':
       return {
         ...base,
-        icon: <Icon icon={entry.icon ? VIEW_ICONS[entry.icon] : FlashIcon} size={16} />,
+        icon: <Icon icon={entry.icon ? pluginIcon(entry.icon) : FlashIcon} size={16} />,
       }
   }
 }

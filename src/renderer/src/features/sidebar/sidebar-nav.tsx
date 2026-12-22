@@ -9,7 +9,7 @@ import type { IconSvgElement } from '@hugeicons/react'
 import { MoreHorizontalIcon, PencilEdit02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import type { SidebarPage } from '@shared/settings'
+import { isOwnSidebarPage, type OwnSidebarPage, type SidebarPage } from '@shared/settings'
 import { deriveSidebarMarketplaceSignal } from '@shared/marketplace-updates'
 import { isHiddenSidebarPageActive, partitionSidebarPages } from '@shared/sidebar-nav-hidden'
 import { newSession, resolveCurrentNewSessionDraft } from '@renderer/app/actions'
@@ -24,6 +24,7 @@ import {
 } from '@renderer/features/routines/model'
 import { useShownRoutines } from '@renderer/features/routines/window-routines'
 import { useHasSessionDraft } from '@renderer/features/session/composer/drafts'
+import { useSidebarPages, type SidebarPageEntry } from '@renderer/features/slots/sidebar-slot'
 import { useThemeComponent, useThemeLayout } from '@renderer/features/theme-components/hooks'
 import { ThemedControl } from '@renderer/features/theme-components/themed-control'
 import { formatShortcut } from '@renderer/lib/platform'
@@ -37,6 +38,7 @@ import {
   NavDraftPill,
   NavShortcut,
   OverviewBadge,
+  PluginBadgeMark,
   RemoteDesktopSignalMark,
   RoutineSignalMark,
   TightestLimit,
@@ -44,15 +46,19 @@ import {
   TodayTokens,
 } from './nav-ends'
 import { HiddenPagesMenu, NavMenu } from './nav-menu'
-import { arrangePages, OPEN_PAGE, PAGE_ICON } from './sidebar-pages'
+import { arrangePages } from './sidebar-pages'
+
+/** What stands at the end of a page's row, and what it says in words. */
+type PageEnd = Pick<ShellNavItem, 'end' | 'ariaLabel'> & { detail?: string }
 
 export interface SidebarNavModel {
-  labels: Record<SidebarPage | 'newSession' | 'more', string>
+  labels: Record<'newSession' | 'more', string>
+  /** The stored order, with the pages it does not name yet at its end. */
   order: SidebarPage[]
   hidden: SidebarPage[]
-  visiblePages: SidebarPage[]
-  hiddenPages: SidebarPage[]
-  availablePages: SidebarPage[]
+  visiblePages: SidebarPageEntry[]
+  hiddenPages: SidebarPageEntry[]
+  availablePages: SidebarPageEntry[]
   active: SidebarPage | 'newSession' | null
   activeSidebarPage: SidebarPage | null
   moreActive: boolean
@@ -63,8 +69,7 @@ export interface SidebarNavModel {
   routines: { end: ReactNode; name: string | undefined }
   marketplaceSignal: ReturnType<typeof deriveSidebarMarketplaceSignal>
   remoteDesktop: ReturnType<typeof useRemoteDesktopAvailability>
-  openPage: (page: SidebarPage) => void
-  openMarketplaceSmart: () => void
+  openPage: (page: SidebarPageEntry) => void
 }
 
 /**
@@ -73,18 +78,8 @@ export interface SidebarNavModel {
  */
 export function useSidebarNavModel(): SidebarNavModel {
   const { t } = useTranslation('sidebar')
-  const { t: tu } = useTranslation('usage')
-  const { t: trd } = useTranslation('remoteDesktop')
-  const labels = {
-    newSession: t('nav.newSession'),
-    more: t('nav.more'),
-    overview: t('nav.overview'),
-    artifacts: t('nav.artifacts'),
-    routines: t('nav.routines'),
-    marketplace: t('nav.marketplace'),
-    usage: tu('nav.usage'),
-    remoteDesktop: trd('title'),
-  }
+  const labels = { newSession: t('nav.newSession'), more: t('nav.more') }
+  const pages = useSidebarPages()
   const routines = useRoutinesRow()
   const overviewBadge = useOverviewBadge()
   const remoteDesktop = useRemoteDesktopAvailability()
@@ -94,16 +89,8 @@ export function useSidebarNavModel(): SidebarNavModel {
   const focusedPending = usePendingSession((s) => Boolean(s.byPane[focusedPaneId]))
   const current = useViewStore((s) => {
     if (s.settings.open) return null
-    const main = s.main
-    if (main.kind === 'new') return 'newSession'
-    if (main.kind === 'overview') return 'overview'
-    if (main.kind === 'artifacts' || (main.kind === 'artifact' && main.back.kind === 'artifacts'))
-      return 'artifacts'
-    if (main.kind === 'routines' || main.kind === 'routine') return 'routines'
-    if (main.kind === 'marketplace') return 'marketplace'
-    if (main.kind === 'usage') return 'usage'
-    if (main.kind === 'remote-desktop-hub' || main.kind === 'remote-desktop') return 'remoteDesktop'
-    return null
+    if (s.main.kind === 'new') return 'newSession'
+    return pages.find((page) => page.shows(s.main))?.key ?? null
   })
   const openMarketplaceSmart = () => {
     if (current !== 'marketplace') {
@@ -112,14 +99,11 @@ export function useSidebarNavModel(): SidebarNavModel {
         return
       }
     }
-    OPEN_PAGE.marketplace()
+    openMarketplace()
   }
-  const openPage = (page: SidebarPage) => {
-    if (page === 'marketplace') {
-      openMarketplaceSmart()
-      return
-    }
-    OPEN_PAGE[page]()
+  const openPage = (page: SidebarPageEntry) => {
+    if (page.key === 'marketplace') openMarketplaceSmart()
+    else page.open()
   }
   const routineRun = useRoutineRunShown()
   // 当聚焦 pane 正展示「正在启动会话」视图时，取消「新建会话」的高亮，提示可随时点击再开新会话。
@@ -127,28 +111,24 @@ export function useSidebarNavModel(): SidebarNavModel {
   const active = resolvedCurrent ?? (routineRun ? 'routines' : null)
   const chosen = useSettingsStore(
     useShallow((s) => ({
-      order: s.settings.appearance.sidebarOrder,
+      stored: s.settings.appearance.sidebarOrder,
       hidden: s.settings.appearance.sidebarHidden,
     })),
   )
   const layout = useThemeLayout('sidebar.pages')
-  const { order, hidden } = useMemo(
-    () => arrangePages(chosen.order, chosen.hidden, layout),
-    [chosen, layout],
-  )
-  const unavailable: SidebarPage[] = remoteDesktop.available ? [] : ['remoteDesktop']
-  const { visible: visiblePages, hidden: hiddenPages } = partitionSidebarPages(
+  const byKey = new Map(pages.map((page) => [page.key, page]))
+  const { order, hidden } = arrangePages(chosen.stored, chosen.hidden, [...byKey.keys()], layout)
+  const entries = (keys: readonly SidebarPage[]) => keys.flatMap((key) => byKey.get(key) ?? [])
+  const split = partitionSidebarPages(
     order,
     hidden,
-    unavailable,
+    order.filter((key) => !byKey.has(key)),
   )
-  const availablePages = useMemo(
-    () => order.filter((page) => !unavailable.includes(page)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [order, remoteDesktop.available],
-  )
+  const visiblePages = entries(split.visible)
+  const hiddenPages = entries(split.hidden)
+  const availablePages = entries(order)
   const activeSidebarPage: SidebarPage | null = active && active !== 'newSession' ? active : null
-  const moreActive = isHiddenSidebarPageActive(activeSidebarPage, hiddenPages)
+  const moreActive = isHiddenSidebarPageActive(activeSidebarPage, split.hidden)
   const newSessionDraftKey = useCurrentNewSessionDraftKey()
   const hasNewSessionDraft = useHasSessionDraft(newSessionDraftKey)
 
@@ -170,7 +150,6 @@ export function useSidebarNavModel(): SidebarNavModel {
     marketplaceSignal,
     remoteDesktop,
     openPage,
-    openMarketplaceSmart,
   }
 }
 
@@ -186,7 +165,6 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
   const { t } = useTranslation('sidebar')
   const {
     labels,
-    order,
     visiblePages,
     hiddenPages,
     active,
@@ -198,7 +176,6 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
     marketplaceSignal,
     remoteDesktop,
     openPage,
-    openMarketplaceSmart,
   } = useSidebarNavModel()
   const usageEnd = useUsageEnd()
   const themed = useThemeComponent('sidebar.pages')
@@ -206,8 +183,11 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
   /** The row as the theme draws it, or App Shell's own. */
   const draw = (
     row: ReactElement,
-    id: SidebarPage | 'newSession' | 'more',
-    icon: IconSvgElement,
+    {
+      id,
+      label,
+      icon,
+    }: { id: SidebarPage | 'newSession' | 'more'; label: string; icon: IconSvgElement },
     end: ReactNode,
     detail?: string,
   ): ReactElement => {
@@ -222,7 +202,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
         control={row as RowButton}
         data={{
           id,
-          label: labels[id],
+          label,
           current: id === 'more' ? moreActive : active === id,
           detail,
           draft: id === 'newSession' && hasNewSessionDraft,
@@ -233,7 +213,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
       />
     )
   }
-  const ends: Record<SidebarPage, Pick<ShellNavItem, 'end' | 'ariaLabel'> & { detail?: string }> = {
+  const ends: Record<OwnSidebarPage, PageEnd> = {
     overview: {
       end: overviewWaiting > 0 ? <OverviewBadge waiting={overviewWaiting} /> : undefined,
       detail:
@@ -257,6 +237,10 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
       ),
     },
   }
+  const endOf = ({ key, badge }: SidebarPageEntry): PageEnd => {
+    if (isOwnSidebarPage(key)) return ends[key]
+    return badge === null ? {} : { end: <PluginBadgeMark badge={badge} /> }
+  }
   const newSessionTooltip = hasNewSessionDraft ? (
     <>
       <span>{t('row.draftTooltip')}</span>
@@ -269,11 +253,12 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
     <NavShortcut keys="Mod+N" />
   )
   const moreEnd =
-    hiddenPages.includes('marketplace') && marketplaceSignal ? (
+    hiddenPages.some((page) => page.key === 'marketplace') && marketplaceSignal ? (
       <MarketplaceSignalMark signal={marketplaceSignal} />
     ) : undefined
   const nav: ShellNavItem[] = [
     {
+      id: 'newSession',
       label: labels.newSession,
       icon: PencilEdit02Icon,
       end: newSessionEnd,
@@ -282,8 +267,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
         <NavMenu
           row={draw(
             row,
-            'newSession',
-            PencilEdit02Icon,
+            { id: 'newSession', label: labels.newSession, icon: PencilEdit02Icon },
             newSessionEnd,
             hasNewSessionDraft ? t('row.draftTooltip') : undefined,
           )}
@@ -291,21 +275,24 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
         />
       ),
     },
-    ...visiblePages.map((page) => ({
-      label: labels[page],
-      icon: PAGE_ICON[page],
-      end: ends[page].end,
-      ariaLabel: ends[page].ariaLabel,
-      wrap: (row: ReactElement) => (
-        <NavMenu
-          row={draw(row, page, PAGE_ICON[page], ends[page].end, ends[page].detail)}
-          page={page}
-        />
-      ),
-    })),
+    ...visiblePages.map((page) => {
+      const { key: id, label, icon } = page
+      const { end, ariaLabel, detail } = endOf(page)
+      return {
+        id,
+        label,
+        icon,
+        end,
+        ariaLabel,
+        wrap: (row: ReactElement) => (
+          <NavMenu row={draw(row, { id, label, icon }, end, detail)} page={page} />
+        ),
+      }
+    }),
     ...(hiddenPages.length > 0
       ? [
           {
+            id: 'more',
             label: labels.more,
             icon: MoreHorizontalIcon,
             ariaLabel: t('nav.moreAria'),
@@ -313,12 +300,15 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
             end: moreEnd,
             wrap: (row: ReactElement) => (
               <HiddenPagesMenu
-                row={draw(row, 'more', MoreHorizontalIcon, moreEnd)}
+                row={draw(
+                  row,
+                  { id: 'more', label: labels.more, icon: MoreHorizontalIcon },
+                  moreEnd,
+                )}
                 pages={hiddenPages}
-                labels={labels}
                 activePage={activeSidebarPage}
                 marketplaceSignal={marketplaceSignal}
-                onOpenMarketplace={openMarketplaceSmart}
+                onOpen={openPage}
               />
             ),
           },
@@ -327,12 +317,11 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
   ]
   return {
     nav,
-    active: moreActive ? labels.more : active ? labels[active] : undefined,
-    onNavigate: (label) => {
-      if (label === labels.newSession) return newSession()
-      const page = order.find((p) => labels[p] === label)
-      if (!page) return
-      openPage(page)
+    active: moreActive ? 'more' : (active ?? undefined),
+    onNavigate: (id) => {
+      if (id === 'newSession') return newSession()
+      const page = visiblePages.find(({ key }) => key === id)
+      if (page) openPage(page)
     },
   }
 }

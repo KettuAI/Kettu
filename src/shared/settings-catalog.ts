@@ -55,7 +55,7 @@ import {
   ZOOM_PERCENT_MAX,
   ZOOM_PERCENT_MIN,
   type AgentProxySettings,
-  type SidebarPage,
+  type OwnSidebarPage,
   type ToolbarHideableItem,
   type SettingsFile,
   type SettingsPatch,
@@ -422,7 +422,7 @@ function userCjkFont(role: UserFontRole): CatalogEntry {
 }
 
 /** Whether the sidebar lists a page; its place among the others is set in the list only. */
-function sidebarPage(page: SidebarPage): CatalogEntry {
+function sidebarPage(page: OwnSidebarPage): CatalogEntry {
   return {
     section: 'layout',
     row: `sidebar-${page}`,
@@ -1483,6 +1483,17 @@ const ENTRIES = {
   'appearance.sidebar-marketplace': sidebarPage('marketplace'),
   'appearance.sidebar-usage': sidebarPage('usage'),
   'appearance.sidebar-remoteDesktop': sidebarPage('remoteDesktop'),
+  // One row for each page a plugin adds, which its script names; only the user shows or hides one.
+  'appearance.sidebar-plugin-pages': {
+    section: 'layout',
+    row: 'sidebar-plugin-pages',
+    group: 'appearance.groups.sidebar',
+    name: 'appearance.sidebarPages.plugins',
+    description: 'appearance.sidebarPages.description',
+    keywords: 'appearance.sidebarPages.keywords',
+    part: 'desktop',
+    kind: 'list',
+  },
   'appearance.reduce-motion': {
     section: 'appearance',
     row: 'reduce-motion',

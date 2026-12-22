@@ -124,6 +124,7 @@
       "task": "Task",
       "marketplace": "Marketplace",
       "marketplaceItem": "Marketplace › {{item}}",
+      "pluginPage": "Plugin page",
       "settings": "Settings › {{section}}",
       "settingsItem": "Settings › {{section}} › {{item}}",
       "botSettings": "{{name}} › Settings › {{page}}"

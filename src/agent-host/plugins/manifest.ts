@@ -76,8 +76,20 @@ import {
   PLUGIN_SYNC_LIMITS,
   type PluginSyncBackendDecl,
 } from '@shared/plugin-sync'
-import { HostError } from '../errors'
 import { t } from '../i18n'
+import {
+  badField,
+  isRecord,
+  LANGUAGE,
+  MAX_TEXT,
+  packagePath,
+  refusal,
+  shortTexts,
+  texts,
+} from './manifest-fields'
+import { parseSlots, type ManifestSlot } from './slots'
+
+export { packagePath, refusal } from './manifest-fields'
 
 /** The format versions Kettu reads, by the `$schema` each manifest names. */
 const SCHEMAS: Readonly<Record<string, string>> = {
@@ -113,6 +125,7 @@ const KETTU_FIELDS = new Set([
   'tools',
   'views',
   'actions',
+  'slots',
   'script',
   'api',
   'permissions',
@@ -125,10 +138,8 @@ const KETTU_FIELDS = new Set([
   'memoryBackend',
   'quotaSource',
 ])
-const MAX_TEXT = 2_000
 const MAX_ABOUT = 4_000
 const MAX_LIST = 64
-const LANGUAGE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/
 // Reject control characters and bidi overrides that hide displayed text.
 const UNPRINTABLE_LINE = /[\p{Cc}\u202a-\u202e\u2066-\u2069]/u
 const UNPRINTABLE_TEXT = /(?![\t\n])[\p{Cc}\u202a-\u202e\u2066-\u2069]/u
@@ -190,6 +201,8 @@ export interface KettuEntry {
   tools: PluginTool[]
   views: PluginViewDecl[]
   actions: PluginActionDecl[]
+  /** What it puts into content slots; an icon of its own is still a path. */
+  slots: ManifestSlot[]
   /** The mention sources of the composer's `@` menu; left out unless the entry holds `prompt.attach`. */
   mentions: PluginMentionDecl[]
   /** The kinds of link in replies that the plugin draws as references. */
@@ -231,19 +244,6 @@ export interface PluginManifest {
   i18n: PluginLocales
   kettu: KettuEntry | null
   warnings: string[]
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-/** Why a package is not installed, as the request's error. */
-export function refusal(reason: string): HostError {
-  return new HostError('invalid_params', t('plugins.invalid', { reason }))
-}
-
-function badField(field: string): HostError {
-  return refusal(t('plugins.field', { field }))
 }
 
 function optionalText(o: Record<string, unknown>, key: string, where = key): string | null {
@@ -348,46 +348,6 @@ export function parseNative(value: unknown, where: string): PluginNativeDecl | n
   const keys = Object.keys(value)
   if (keys.length === 0 || keys.length > MAX_LIST) throw badField(where)
   return { ...value }
-}
-
-const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
-
-/**
- * A path a manifest names inside the package: `./` and parts with `/` between them, none of them
- * empty, `.` or `..`. Returns it without the `./`, or null when it could leave the package.
- */
-export function packagePath(value: unknown): string | null {
-  if (typeof value !== 'string' || !value.startsWith('./') || value.length > 512) return null
-  const inner = value.slice(2)
-  if (inner === '' || /[\\:*?"<>|]/.test(inner) || /\p{Cc}/u.test(inner)) return null
-  const parts = inner.split('/')
-  return parts.every(
-    (part) =>
-      part !== '' &&
-      part !== '.' &&
-      part !== '..' &&
-      !/[. ]$/.test(part) &&
-      !WINDOWS_RESERVED.test(part),
-  )
-    ? inner
-    : null
-}
-
-function texts(value: unknown, field: string): PluginTexts {
-  if (value === undefined) return {}
-  if (typeof value === 'string') {
-    if (value.length > MAX_TEXT) throw badField(field)
-    return { en: value }
-  }
-  if (!isRecord(value)) throw badField(field)
-  const out: PluginTexts = {}
-  for (const [language, text] of Object.entries(value)) {
-    if (!LANGUAGE.test(language) || typeof text !== 'string' || text.length > MAX_TEXT) {
-      throw badField(`${field}.${language}`)
-    }
-    out[language] = text
-  }
-  return out
 }
 
 /**
@@ -538,15 +498,6 @@ export function parseViews(value: unknown, where: string, warnings: string[]): P
     }
     return decl
   })
-}
-
-/** A text by language whose every language is within `max`. */
-function shortTexts(value: unknown, field: string, max: number): PluginTexts {
-  const out = texts(value, field)
-  for (const [language, text] of Object.entries(out)) {
-    if (text.length > max) throw badField(`${field}.${language}`)
-  }
-  return out
 }
 
 /**
@@ -1181,6 +1132,10 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
   }
   if (toolList.length > 0 && script === null) throw badField(`${where}.script`)
   const actions = parseActions(raw.actions, `${where}.actions`, warnings)
+  const slots = parseSlots(raw.slots, `${where}.slots`, views, warnings)
+  if (slots.length > 0 && script === null) {
+    throw refusal(t('plugins.slotsNeedScript', { entry: slots[0]!.id }))
+  }
   let mentionList = parseMentions(raw.mentions, `${where}.mentions`, warnings)
   if (mentionList.length > 0 && !permissions.includes('prompt.attach')) {
     warnings.push(t('plugins.warn.mentionsPermission'))
@@ -1231,6 +1186,7 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
     tools: toolList,
     views,
     actions,
+    slots,
     mentions: mentionList,
     links: linkList,
     script,
