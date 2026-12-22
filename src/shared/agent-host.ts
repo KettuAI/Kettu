@@ -1311,7 +1311,19 @@ export interface AgentOptions {
 }
 
 /** How many models an agent's model menu may have pinned, all of them in its main list. */
-export const MAX_PINNED_MODELS = 4
+export const MAX_PINNED_MODELS = 8
+/** The most a host takes that does not say how many, as `HostInfo.maxPinnedModels` does. */
+export const LEGACY_MAX_PINNED_MODELS = 4
+/**
+ * The pins to keep when a client sets `models` as the whole list. One that knows of only
+ * `LEGACY_MAX_PINNED_MODELS` shows no more than that and sends back just those, so the pins past
+ * them stay, after the ones it sent. An empty list clears them all.
+ */
+export function mergePinnedModels(pinned: readonly string[], models: readonly string[]): string[] {
+  const sent = new Set(models)
+  if (sent.size === 0 || sent.size > LEGACY_MAX_PINNED_MODELS) return [...sent]
+  return [...new Set([...sent, ...pinned.slice(LEGACY_MAX_PINNED_MODELS)])]
+}
 /**
  * `pinned` with the models `order` names in that order, in the places they held between them. A pin
  * `order` leaves out keeps its place, and a model that is no pin is not added.
@@ -2490,10 +2502,12 @@ export interface HostContract {
     result: { sessions: ImportableSession[]; nextCursor: string | null }
   }
   'agents.options': { params: void; result: AgentOptions[] }
-  // Pins a model to the top of the agent's model menu, or unpins it; a fifth pin is refused.
+  // Pins a model to the top of the agent's model menu, or unpins it; one more than the host's
+  // `maxPinnedModels` is refused.
   'agents.pinModel': { params: { agentId: AgentId; model: string; pinned: boolean }; result: void }
-  // Sets the agent's pins in the order given, at most four, or clears them with none; older hosts
-  // lack it, as their info's `pinnedModels` says. With `reorder` it only orders the pins the host
+  // Sets the agent's pins in the order given, at most the host's `maxPinnedModels`, or clears them
+  // with none; older hosts lack it, as their info's `pinnedModels` says. A list of up to four leaves
+  // the pins past the fourth, which older clients do not show: drop one with `agents.pinModel`. With `reorder` it only orders the pins the host
   // has, never adding or dropping one; hosts before it take `models` as the whole list, so it
   // names every pin the client knows of.
   'agents.setPinnedModels': {

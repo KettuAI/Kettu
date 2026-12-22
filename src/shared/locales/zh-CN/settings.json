@@ -1774,7 +1774,8 @@
       "description": "选中的模型按这个顺序排在模型菜单的首页，其余都在更多模型里。",
       "keywords": "常用模型 模型菜单 首页 更多模型 顺序 排序 置顶 自定义 自动",
       "reset": "恢复自动",
-      "full": "最多选 {{count}} 个常用模型。关掉一个才能再选。",
+      "full": "最多 {{count}} 个，先关掉一个再选。",
+      "fullOldHost": "最多 {{count}} 个，先关掉一个再选。这台电脑的 Kettu 版本较旧，更新后最多可选 {{max}} 个。",
       "move": "移动{{name}}"
     },
     "piPermissionModes": {

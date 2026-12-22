@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   MODEL_PICKER_MAX_PROMOTIONS,
   applyModelPickerFill,
+  recentFillIds,
   nextModelPickerFillState,
   resolveModelPickerFillList,
   shouldFillModelPickerList,
@@ -921,6 +922,33 @@ describe('applyModelPickerFill', () => {
       'gemini-carbon',
       'gemini-hydrogen',
       'gemini-pro-orchestrator-carbon',
+    ])
+  })
+
+  it('fills under favorites with recently used models only, in their order (#8687)', () => {
+    const more = [...moreModels, { id: 'off', disabled: true }]
+    const fillOnly = recentFillIds(
+      ['gemini-hydrogen', 'gemini-helium', 'off', 'gemini-hydrogen', 'claude-opus-5-5'],
+      more,
+    )
+    expect(fillOnly).toEqual(['gemini-hydrogen', 'claude-opus-5-5'])
+
+    const fill = (promotedCount: number) =>
+      applyModelPickerFill({ models: favorites, more, fillList: true, promotedCount, fillOnly })
+    expect(fill(1).candidates.map((m) => m.id)).toEqual(['claude-opus-5-5'])
+    const full = fill(9)
+    expect(full.promoted).toBe(2)
+    expect(full.candidates).toEqual([])
+    expect(full.visibleModels.map((m) => m.id)).toEqual([
+      ...favorites.map((m) => m.id),
+      'gemini-hydrogen',
+      'claude-opus-5-5',
+    ])
+    expect(full.remainingMore.map((m) => m.id)).toEqual([
+      'claude-sonnet-5-5',
+      'gemini-carbon',
+      'gemini-pro-orchestrator-carbon',
+      'off',
     ])
   })
 })

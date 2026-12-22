@@ -912,6 +912,8 @@ export interface HostInfo extends AppInfo {
    * before it.
    */
   pinnedModels?: boolean
+  /** The most models an agent may have pinned; hosts before it take four. */
+  maxPinnedModels?: number
   /**
    * Session Import 2.0 host engine (`sessions.discoverImportable`, `sessions.previewImportable`,
    * `sessions.importBatch`, `sessions.registerImportConfigDir`); absent from older hosts.

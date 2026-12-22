@@ -1728,7 +1728,7 @@ describe('createValidators', () => {
     rejects(() => pin({ agentId: 'unknown-agent', model: 'opus', pinned: false }))
   })
 
-  it('takes an agent’s pins only as a list of up to four model values, each once', () => {
+  it('takes an agent’s pins only as a list of up to eight model values, each once', () => {
     const set = posix['agents.setPinnedModels']
     expect(set({ agentId: 'opencode', models: ['deepseek/deepseek-v4-pro', 'opus'] })).toEqual({
       agentId: 'opencode',
@@ -1744,7 +1744,12 @@ describe('createValidators', () => {
       reorder: true,
     })
     rejects(() => set({ agentId: 'opencode', models: ['opus'], reorder: 'yes' }))
-    rejects(() => set({ agentId: 'opencode', models: ['a', 'b', 'c', 'd', 'e'] }))
+    const eight = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
+    expect(set({ agentId: 'opencode', models: eight })).toEqual({
+      agentId: 'opencode',
+      models: eight,
+    })
+    rejects(() => set({ agentId: 'opencode', models: [...eight, 'i'] }))
     rejects(() => set({ agentId: 'opencode', models: ['opus', 'opus'] }))
     rejects(() => set({ agentId: 'opencode', models: ['opus', ''] }))
     rejects(() => set({ agentId: 'opencode', models: ['x'.repeat(4097)] }))
