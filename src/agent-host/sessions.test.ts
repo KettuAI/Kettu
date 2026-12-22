@@ -37305,6 +37305,16 @@ describe('session.beforeSend slash command handling', () => {
       ),
     ).toBe(false)
 
+    // Commands that stack skip the hooks only while no task follows them.
+    const stacking = ['plan', 'grill-me'].map((name) => ({
+      name,
+      description: name,
+      stackable: true,
+    }))
+    const stacked = (text: string) => opensWithCommand([{ type: 'text', text }], stacking)
+    expect(stacked('/plan /grill-me ')).toBe(true)
+    expect(stacked('/plan /grill-me add a cache')).toBe(false)
+
     // Trailing whitespace-only text block does not turn a bare command into a task prompt.
     expect(
       opensWithCommand(

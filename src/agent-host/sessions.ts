@@ -210,7 +210,7 @@ import {
 } from '@shared/plan-limits'
 import { reachedLimit } from '@shared/session-groups'
 import { foldBulk, longEnough, queryWords } from '@shared/search-fold'
-import { findSkillTokens, mentionedSkills } from '@shared/slash'
+import { findSkillTokens, leadingCommands, mentionedSkills } from '@shared/slash'
 import { originLabel, type BrowserOriginAnswer, type BrowserOriginDecision } from '@shared/browser'
 import {
   MAX_OUTSIDE_LISTED,
@@ -363,6 +363,7 @@ import {
   harnessOf,
   hasTrailingRetryableNotice,
   isSkillCommand,
+  isStackableCommand,
   isValidEntryId,
   lastVisibleEntry,
   retryableTurn,
@@ -16488,6 +16489,7 @@ export class SessionManager {
             command.description !== current[index]!.description ||
             command.inputHint !== current[index]!.inputHint ||
             command.kind !== current[index]!.kind ||
+            command.stackable !== current[index]!.stackable ||
             command.source?.kind !== current[index]!.source?.kind,
         )
       ) {
@@ -56673,6 +56675,12 @@ export function opensWithCommand(
   const hasTrailingContent = wire
     .slice(1)
     .some((block) => block.type !== 'text' || block.text.trim().length > 0)
+  // Only commands stacked on each other carry no task, like one alone.
+  const stackable = commands.filter(isStackableCommand).map((command) => command.name)
+  const stacked = leadingCommands(trimmed, stackable, stackable)
+  if (stacked.length > 1) {
+    return !hasTrailingContent && trimmed.slice(stacked.at(-1)!.to).trim() === ''
+  }
   const restText = match[2]!.trim()
   if ((lower === 'plan' || lower === '\u8ba1\u5212') && !hasTrailingContent) {
     const restLower = restText.toLowerCase()

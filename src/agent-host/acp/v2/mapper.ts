@@ -65,7 +65,13 @@ import {
   type MapperOutput,
   type SubagentState,
 } from '../../session-updates'
-import { CARRIED_DATA_LIMIT, cachedInInput, isAcpCommandSkill, normalizeUsageCost } from '../mapper'
+import {
+  CARRIED_DATA_LIMIT,
+  cachedInInput,
+  isAcpCommandSkill,
+  markStackable,
+  normalizeUsageCost,
+} from '../mapper'
 import { parseAcpRetryUpdate } from '../agy-stream-retry'
 import type { V2TerminalTracker } from './terminals'
 
@@ -289,6 +295,8 @@ export interface V2MapOptions {
   sessionId?: string
   terminals?: V2TerminalTracker
   skills?: ReadonlySet<string>
+  /** The agent's commands that stack at the start of a message. */
+  stackable?: readonly string[]
   /** Message IDs submitted by this client in the live turn, whose echoed updates are skipped. */
   echoedUserMessages?: ReadonlySet<string>
 }
@@ -870,6 +878,7 @@ export function mapV2Config(
 export function mapV2Commands(
   commands: readonly acp.AvailableCommand[] | null | undefined,
   skills?: ReadonlySet<string>,
+  stackable?: readonly string[],
 ): SlashCommand[] {
   const listed = new Map<string, SlashCommand>()
   for (const command of commands ?? []) {
@@ -907,7 +916,7 @@ export function mapV2Commands(
       })
     }
   }
-  return [...listed.values()]
+  return markStackable([...listed.values()], stackable)
 }
 
 export function mapV2AuthMethod(method: acp.AuthMethod): AuthMethodInfo {
@@ -1196,7 +1205,9 @@ export function mapV2SessionUpdate(
   if (acp.SessionUpdate.isAvailableCommandsUpdate(update)) {
     out.patches.push({
       op: 'session.update',
-      changes: { commands: mapV2Commands(update.availableCommands, options?.skills) },
+      changes: {
+        commands: mapV2Commands(update.availableCommands, options?.skills, options?.stackable),
+      },
     })
     return out
   }

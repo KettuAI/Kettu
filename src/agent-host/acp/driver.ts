@@ -44,6 +44,7 @@ function connect(
     agentId: def.id,
     name: def.name,
     ...(def.movedAccounts ? { movedAccounts: def.movedAccounts } : {}),
+    ...(def.stackableCommands ? { stackableCommands: def.stackableCommands } : {}),
     ...(spec ? { spec } : {}),
     ...(env ? { env } : {}),
     ...(home ? { home } : {}),

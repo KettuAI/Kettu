@@ -3,6 +3,8 @@ import {
   insertSkill,
   keepsCompletedSlash,
   leadingCommand,
+  leadingCommands,
+  leadingNames,
   nextSlashPopoverState,
   placeCommand,
   slashAt,
@@ -14,7 +16,7 @@ import {
   type Slash,
   type SlashPopoverTrackerState,
 } from '@shared/slash'
-import { isSkillCommand, type SlashCommand } from '@shared/thread'
+import { isSkillCommand, isStackableCommand, type SlashCommand } from '@shared/thread'
 import { prioritizeSlashCommands } from '@renderer/features/swarm/swarm-model'
 
 export {
@@ -22,6 +24,8 @@ export {
   insertSkill,
   keepsCompletedSlash,
   leadingCommand,
+  leadingCommands,
+  leadingNames,
   nextSlashPopoverState,
   placeCommand,
   slashAt,
@@ -101,14 +105,15 @@ export function orderSlashMatches(
 }
 
 export interface ActiveSlashItems {
-  /** The leading exclusive command at position 0, if any. */
-  command: SlashCommand | null
+  /** The commands the message starts with, each once: one, or several that stack. */
+  commands: SlashCommand[]
   /** Distinct stackable skills referenced anywhere in the message, in order of first appearance. */
   skills: SlashCommand[]
 }
 
 interface SlashIndex {
   exclusiveNames: string[]
+  stackableNames: string[]
   exclusiveByName: Map<string, SlashCommand>
   skillByName: Map<string, SlashCommand>
   sortedSkills: string[]
@@ -120,6 +125,7 @@ function indexSlashCommands(commands: readonly SlashCommand[]): SlashIndex {
   const cached = slashIndexCache.get(commands)
   if (cached) return cached
   const exclusiveNames: string[] = []
+  const stackableNames: string[] = []
   const exclusiveByName = new Map<string, SlashCommand>()
   const skillByName = new Map<string, SlashCommand>()
   for (const command of commands) {
@@ -127,11 +133,13 @@ function indexSlashCommands(commands: readonly SlashCommand[]): SlashIndex {
       if (!skillByName.has(command.name)) skillByName.set(command.name, command)
     } else {
       exclusiveNames.push(command.name)
+      if (isStackableCommand(command)) stackableNames.push(command.name)
       if (!exclusiveByName.has(command.name)) exclusiveByName.set(command.name, command)
     }
   }
   const index: SlashIndex = {
     exclusiveNames,
+    stackableNames,
     exclusiveByName,
     skillByName,
     sortedSkills: sortSkillNames([...skillByName.keys()]),
@@ -140,15 +148,18 @@ function indexSlashCommands(commands: readonly SlashCommand[]): SlashIndex {
   return index
 }
 
-/** Resolves the leading exclusive command and all active skills currently present in `text`. */
+/** Resolves the leading commands and all active skills currently present in `text`. */
 export function activeSlashItems(
   text: string,
   commands: readonly SlashCommand[],
 ): ActiveSlashItems {
-  const { exclusiveNames, exclusiveByName, skillByName, sortedSkills } =
+  const { exclusiveNames, stackableNames, exclusiveByName, skillByName, sortedSkills } =
     indexSlashCommands(commands)
-  const led = leadingCommand(text, exclusiveNames)
-  const command = led ? (exclusiveByName.get(text.slice(1, led)) ?? null) : null
+  const leading = leadingCommands(text, exclusiveNames, stackableNames)
+  const led = leading.at(-1)?.to ?? 0
+  const active = [...new Set(leading.map((token) => token.name))].flatMap(
+    (name) => exclusiveByName.get(name) ?? [],
+  )
   const skills: SlashCommand[] = []
   if (sortedSkills.length > 0) {
     const seen = new Set<string>()
@@ -159,5 +170,5 @@ export function activeSlashItems(
       if (entry) skills.push(entry)
     }
   }
-  return { command, skills }
+  return { commands: active, skills }
 }
