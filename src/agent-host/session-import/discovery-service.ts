@@ -31,6 +31,7 @@ import type { AgentConnection, AgentInit, ListedSession } from '../connection'
 import type { Env } from '../find-command'
 import { mapLimit } from '../map-limit'
 import { claudeEntrypoint } from '../claude/entrypoint'
+import { HostError } from '../errors'
 import { findHolder, readLastRequest } from '../outside-sessions'
 import { normalizeLocalPath, pathKey, samePath } from '../paths'
 import { toIsoTimestamp } from './bounded-io'
@@ -568,6 +569,47 @@ export class SessionImportDiscoveryService {
   }
 
   /**
+   * The isolated directory discovery found at `configDir` that may become an agent of its own, or
+   * null. A directory the caller names is only compared with what discovery finds by itself.
+   */
+  async findRegistrable(
+    harnessId: HarnessId,
+    configDir: string,
+  ): Promise<DiscoveredConfigTarget | null> {
+    const { home, platform } = this.deps
+    const key = await canonicalizeConfigDir(configDir, home, platform)
+    const targets = await this.discoverTargets(harnessId)
+    return targets.find((t) => t.canonicalConfigDir === key && t.canRegister) ?? null
+  }
+
+  private async discoverTargets(harnessId: HarnessId): Promise<DiscoveredConfigTarget[]> {
+    return discoverConfigTargetsForHarness({
+      harnessId,
+      env: await this.deps.env(),
+      home: this.deps.home,
+      platform: this.deps.platform,
+      settings: this.deps.settings(),
+      includeUnregistered: true,
+    })
+  }
+
+  /**
+   * Whether the host already reads the directory of `source` for this harness: an agent's own,
+   * which may not exist yet, or one discovery finds. Anything else must not reach a disk reader.
+   */
+  private async isKnownSource(harnessId: HarnessId, source: ImportSource): Promise<boolean> {
+    if (source.agentId !== null) return true
+    const { home, platform } = this.deps
+    const key = source.canonicalConfigDir
+    for (const agent of this.deps.listAgents()) {
+      if (agent.harnessId !== harnessId || !agent.configDir) continue
+      if ((await canonicalizeConfigDir(agent.configDir, home, platform)) === key) return true
+    }
+    const targets = await this.discoverTargets(harnessId)
+    return targets.some((t) => t.canonicalConfigDir === key)
+  }
+
+  /**
    * Ephemeral on-demand preview for a single candidate session.
    * Strictly read-only: NEVER writes to SQLite/disk and NEVER logs preview text.
    */
@@ -579,7 +621,17 @@ export class SessionImportDiscoveryService {
       ? (allAgents.find((a) => a.id === params.agentId) ?? null)
       : null
 
-    let configDir = params.configDir?.trim() || agentInfo?.configDir || null
+    const named = params.configDir?.trim()
+      ? await this.resolveSource({ harnessId: params.harnessId, configDir: params.configDir })
+      : null
+    if (
+      named &&
+      supportsDiskDiscovery(params.harnessId) &&
+      !(await this.isKnownSource(params.harnessId, named))
+    ) {
+      return null
+    }
+    let configDir = named?.configDir || agentInfo?.configDir || null
     if (!configDir && supportsDiskDiscovery(params.harnessId)) {
       configDir = primaryConfigDirFor(
         params.harnessId,
@@ -805,7 +857,8 @@ export class SessionImportDiscoveryService {
     const env = await this.deps.env()
     const settings = this.deps.settings()
     const allAgents = this.deps.listAgents()
-    const { configDir, canonicalConfigDir } = await this.resolveSource(input)
+    const source = await this.resolveSource(input)
+    const { configDir, canonicalConfigDir } = source
 
     const cached = this.getCached({
       harnessId: input.harnessId,
@@ -816,6 +869,7 @@ export class SessionImportDiscoveryService {
 
     const reader = diskReaderFor(input.harnessId)
     if (!reader || !configDir) return null
+    if (!(await this.isKnownSource(input.harnessId, source))) return null
 
     const targets = await discoverConfigTargetsForHarness({
       harnessId: input.harnessId,
@@ -870,9 +924,15 @@ export class SessionImportDiscoveryService {
     const reader = diskReaderFor(input.harnessId)
     if (!reader?.extractTurns) return []
     const env = await this.deps.env()
-    const configDir =
-      input.configDir?.trim() ||
-      primaryConfigDirFor(input.harnessId, env, this.deps.home, this.deps.platform, null)
+    const source = await this.resolveSource(input)
+    if (!source.configDir) return []
+    if (!(await this.isKnownSource(input.harnessId, source))) {
+      throw new HostError(
+        'restricted',
+        `Not a configuration directory of ${input.harnessId} on this host: ${source.configDir}`,
+      )
+    }
+    const { configDir } = source
     return reader
       .extractTurns(
         {
