@@ -43,6 +43,7 @@ function ui() {
     },
     userActions: new UserActions(() => Date.now()),
     badges: new PluginBadgeBoard(badges),
+    pluginViews: { refreshes: { stopped: () => {}, dispose: () => {} } },
   } as unknown as PluginHostParts
   const domain = uiDomain(() => parts)
   const call = async (name: string, ...args: unknown[]) =>
