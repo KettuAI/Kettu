@@ -233,7 +233,7 @@ export interface TaskRecord {
   from: { sessionId: string } | null
   /**
    * Whether the turn that started it was set off by someone else's text, which every step keeps;
-   * absent from records stored before 0.1.96.
+   * absent from records stored before 0.1.97.
    */
   outside?: boolean
   pinnedAt: number | null

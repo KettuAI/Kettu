@@ -99,7 +99,7 @@ export interface SuggestionRecord {
   createdAt: number
   /**
    * Whether it, or its draft, was made in a turn that someone else's text set off, which its task
-   * keeps whoever answers the card; absent before 0.1.96.
+   * keeps whoever answers the card; absent before 0.1.97.
    */
   outside?: boolean
 }

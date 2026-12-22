@@ -1099,7 +1099,7 @@ export class TaskEngine implements TaskSessionHooks {
   }
 
   /**
-   * Marks a task stored before 0.1.96 from the session it started from, which tells as well as
+   * Marks a task stored before 0.1.97 from the session it started from, which tells as well as
    * anything still can; a task that ended may be opened again. True when the record is to be saved.
    */
   private settleOrigin(task: TaskRecord): boolean {

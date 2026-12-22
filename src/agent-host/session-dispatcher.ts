@@ -86,7 +86,7 @@ export interface PersistedRemoteDispatch {
   settledAt?: number
   status: SessionStatus
   round: number
-  /** Whether someone else's text set off the turn that sent it; absent before 0.1.96. */
+  /** Whether someone else's text set off the turn that sent it; absent before 0.1.97. */
   outside?: boolean
 }
 
