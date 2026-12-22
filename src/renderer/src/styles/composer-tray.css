@@ -13,6 +13,9 @@
   display: none;
 }
 .ks-tray__stack {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--ui-ccc-tray-hover);
   display: flex;
   flex-direction: column;
   gap: calc(2px * var(--spacing-scale));
@@ -70,10 +73,6 @@
 }
 button.ks-row {
   cursor: pointer;
-}
-button.ks-row:hover,
-.ks-row[data-item]:hover {
-  background: var(--ui-ccc-tray-hover);
 }
 button.ks-row:focus-visible {
   outline: var(--border-width-focus) solid var(--focus-ring-color);
@@ -148,17 +147,19 @@ button.ks-row:focus-visible {
   --ks-row-ink: var(--pane-you-ink);
 }
 .ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']) {
-  background: color-mix(in srgb, var(--ks-row-color) var(--pane-row-tint), var(--ui-ccc-tray));
+  position: relative;
+  isolation: isolate;
   box-shadow: inset 0 0 0 var(--hairline)
     color-mix(in srgb, var(--ks-row-color) var(--pane-row-edge), transparent);
 }
-button.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hover,
-.ks-row[data-item]:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hover {
-  background: color-mix(
-    in srgb,
-    var(--ks-row-color) var(--pane-row-tint-hover),
-    var(--ui-ccc-tray)
-  );
+/* The tint is a see-through layer of its own, so the gliding hover fill shows under it. */
+.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you'])::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--ks-row-color) var(--pane-row-tint), transparent);
 }
 .ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']) .ks-row__mark {
   color: var(--ks-row-color);
@@ -326,6 +327,9 @@ button.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hov
   background: var(--switch-on);
 }
 .ks-ssh-forwards-list {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--ui-ccc-tray-hover);
   display: flex;
   flex-direction: column;
   gap: calc(2px * var(--spacing-scale));
@@ -403,6 +407,9 @@ button.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hov
   transform: rotate(180deg);
 }
 .ks-sublist {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--ui-ccc-tray-hover);
   display: flex;
   flex-direction: column;
   max-height: 132px;
@@ -421,7 +428,6 @@ button.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hov
   color: var(--ui-ccc-text);
 }
 .ks-subitem:hover {
-  background: var(--ui-ccc-tray-hover);
   color: var(--ui-ccc-ink);
 }
 .ks-subitem__dot {
@@ -454,6 +460,9 @@ button.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hov
     var(--elevation-card);
 }
 .ks-qlist__in {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: var(--scrollbar-width);
@@ -641,14 +650,13 @@ button.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hov
   border-radius: calc(var(--radius) * 1.5);
   outline: none;
 }
-.ks-isq__item:hover,
 .ks-isq__item:focus-visible {
   background: var(--bg-hover);
 }
 .ks-isq__item:focus-visible {
   box-shadow: inset 0 0 0 1.5px var(--focus-ring-color);
 }
-.ks-isq__item:not(:last-child)::after {
+.ks-isq__item:not(:nth-last-child(1 of .ks-isq__item))::after {
   content: '';
   position: absolute;
   top: 30px;
@@ -697,7 +705,7 @@ button.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hov
 .ks-isq__list[data-compact] .ks-qi__text {
   -webkit-line-clamp: 1;
 }
-.ks-isq__list[data-compact] .ks-isq__item:not(:last-child)::after {
+.ks-isq__list[data-compact] .ks-isq__item:not(:nth-last-child(1 of .ks-isq__item))::after {
   top: 26px;
 }
 
@@ -814,9 +822,6 @@ button.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hov
 .ks-row--stash {
   cursor: pointer;
 }
-.ks-row--stash:hover {
-  background: var(--ui-ccc-tray-hover);
-}
 .ks-row--stash:focus-visible {
   outline: var(--border-width-focus) solid var(--focus-ring-color);
   outline-offset: -1.5px;
@@ -853,12 +858,10 @@ button.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hov
   outline: none;
   transition: background-color var(--duration-fast) var(--ease-standard);
 }
-.ks-stash-item + .ks-stash-item {
+.ks-stash-item ~ .ks-stash-item {
   margin-top: 1px;
 }
-.ks-stash-item:hover,
-.ks-stash-item:focus-within,
-.ks-stash-item:focus-visible {
+.ks-stash-item:is(:focus-visible, :has(:focus-visible)) {
   background: var(--bg-hover);
 }
 .ks-stash-item:focus-visible {

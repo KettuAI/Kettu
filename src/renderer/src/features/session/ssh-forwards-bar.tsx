@@ -25,6 +25,7 @@ import {
   formatForwardRemoteTarget,
   forwardsForSession,
 } from './ssh-forwards-model'
+import { glideTrayRows } from './tray-glide'
 
 export interface SshForwardsBarProps {
   sessionId: string
@@ -262,7 +263,7 @@ export const SshForwardsBar = memo(function SshForwardsBar({
         </div>
       </div>
 
-      <div className="ks-ssh-forwards-list" role="list">
+      <div ref={glideTrayRows} className="ks-ssh-forwards-list" role="list">
         {forwards.map((forward) => {
           const busy = stoppingIds.has(forward.id) || stoppingAll
           return (

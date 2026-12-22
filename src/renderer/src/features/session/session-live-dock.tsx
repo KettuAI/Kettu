@@ -76,7 +76,10 @@ import {
   type DockPopoverMode,
   type ScheduleHint,
 } from './live-dock-model'
+import { rowGlide } from './row-glide'
 import { TurnDots } from './turn-dots'
+
+const glideMembers = rowGlide('.ks-subitem')
 
 /** How far back from the thread's end a waiting computer app card is looked for. */
 const WAITING_LOOKBACK = 40
@@ -239,7 +242,7 @@ function GroupSubList({ entry, handlers }: { entry: DockGroupEntry; handlers: Do
   }
 
   return (
-    <div className="ks-sublist" data-group-list={entry.groupKind} role="list">
+    <div ref={glideMembers} className="ks-sublist" data-group-list={entry.groupKind} role="list">
       {entry.items.map((item) => (
         <div
           key={item.id}

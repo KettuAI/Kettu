@@ -17,7 +17,10 @@ import { useClock } from '@renderer/lib/use-now'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { reportTime, useSender } from './entries/session-report'
+import { rowGlide } from './row-glide'
 import { TurnDots } from './turn-dots'
+
+const glideTasks = rowGlide('.ks-isq__item')
 
 /** Up to this many waiting tasks, each row wraps to two lines; past it, one line each. */
 const ROOMY_MAX = 5
@@ -236,6 +239,7 @@ function InterSessionTaskList({
     setHidden((prev) => (prev.above === above && prev.below === below ? prev : { above, below }))
   }
   useLayoutEffect(measure)
+  useLayoutEffect(() => glideTasks(scroller.current), [])
 
   const rows = () =>
     Array.from(scroller.current?.querySelectorAll<HTMLElement>('.ks-isq__item') ?? [])
