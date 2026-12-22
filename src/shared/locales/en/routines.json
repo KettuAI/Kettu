@@ -308,6 +308,7 @@
     "deleteWithSessions_one": "The schedule and its {{count}} kept run session will be deleted.",
     "deleteWithSessions_other": "The schedule and its {{count}} kept run sessions will be deleted.",
     "deleteNoSessions": "The schedule will be deleted and won’t run again.",
+    "deleteSynced": "Routine sync is on, so it will be deleted from your other synced computers too.",
     "deleteConfirm": "Delete",
     "deleteFailed": "The routine could not be deleted: {{error}}",
     "keptConfirmTitle_one": "Remove {{count}} older run session?",

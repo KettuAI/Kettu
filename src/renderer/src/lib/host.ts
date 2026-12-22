@@ -85,12 +85,6 @@ function saveArtifactHosts(): void {
 /** The artifacts this computer keeps, which no other host may claim. */
 const ownArtifacts = new Set<string>()
 
-/** The other host a routine is kept on, learned from that host's lists and events. */
-const routineHosts = new Map<string, string>()
-
-/** The routines this computer keeps, which no other host may claim. */
-const ownRoutines = new Set<string>()
-
 /** The other host a task runs on, learned from that host's lists and events. */
 const taskHosts = new Map<string, string>()
 
@@ -245,7 +239,6 @@ export function forgetHostSessions(hostId: string): void {
   for (const [id, on] of artifactHosts) {
     if (on === hostId && artifactHosts.delete(id)) saveArtifactHosts()
   }
-  for (const [id, on] of routineHosts) if (on === hostId) routineHosts.delete(id)
   for (const [id, on] of taskHosts) if (on === hostId) taskHosts.delete(id)
   for (const [id, on] of agentInboxHosts) if (on === hostId) agentInboxHosts.delete(id)
   for (const [workspace, hosts] of botWorkspaces) {
@@ -297,24 +290,22 @@ export function hintArtifactHost(id: string, hostId: string | null): void {
   saveArtifactHosts()
 }
 
-/** The other host a routine is kept on, or null for this computer's and the unknown. */
-export function routineHost(id: string): string | null {
-  return routineHosts.get(id) ?? null
+/**
+ * The window's key for a routine on `hostId`: synced routines keep one id on every computer, so
+ * another host's carries its host as a Bot's does, and this computer's stays bare.
+ */
+export function routineKey(hostId: string | null, id: string): string {
+  return botKey(hostId, id)
 }
 
-/**
- * Remembers where a routine is kept: on this computer when `hostId` is null. False when another
- * host claims one of this computer's, whose claim is ignored so its requests stay here.
- */
-export function learnRoutineHost(id: string, hostId: string | null): boolean {
-  if (hostId === null) {
-    ownRoutines.add(id)
-    routineHosts.delete(id)
-    return true
-  }
-  if (ownRoutines.has(id)) return false
-  routineHosts.set(id, hostId)
-  return true
+/** The routine's id as its own host writes it. */
+export function rawRoutineId(id: string): string {
+  return rawBotId(id)
+}
+
+/** The other host a routine is kept on, or null for this computer's. */
+export function routineHost(id: string): string | null {
+  return hostOfBotKey(id)
 }
 
 /** The other host a task runs on, or null for this computer's and the unknown. */
@@ -657,6 +648,8 @@ export function toHost(method: string, params: unknown, depth: number): unknown 
         (key === 'defaultBotId' && method === 'bots.channelConfigure'))
     ) {
       copy[key] = rawBotId(value)
+    } else if (typeof value === 'string' && key === 'routineId' && method.startsWith('routines.')) {
+      copy[key] = rawRoutineId(value)
     } else if (
       ((key === 'botIds' && method === 'bots.dismissIdle') ||
         (key === 'exceptions' && method === 'bots.update')) &&
@@ -904,11 +897,12 @@ export function qualifyBotRecord(hostId: string | null, value: unknown): void {
   }
 }
 
-/** Qualifies a BotRequest's `botId` and `handoffChain` for `hostId` (in place, idempotent). */
+/** Qualifies a BotRequest's Bot, hand-over chain and source routine for `hostId` (in place). */
 export function qualifyBotRequestRecord(hostId: string | null, value: unknown): void {
-  const item = value as { botId?: unknown; handoffChain?: unknown } | null
+  const item = value as { botId?: unknown; handoffChain?: unknown; source?: unknown } | null
   if (typeof item?.botId !== 'string') return
   item.botId = botKey(hostId, item.botId)
+  qualifyRoutineId(hostId, item.source)
   if (Array.isArray(item.handoffChain)) {
     item.handoffChain = item.handoffChain.map((entry) =>
       typeof entry === 'string' ? botKey(hostId, entry) : entry,
@@ -936,6 +930,20 @@ export function qualifyBotChannelRecord(hostId: string | null, value: unknown): 
   }
 }
 
+/** Qualifies the `routineId` of a run, a run's session reference or a card, in place. */
+function qualifyRoutineId(hostId: string | null, value: unknown): void {
+  const record = value as { routineId?: unknown } | null | undefined
+  if (typeof record?.routineId === 'string' && record.routineId.length > 0) {
+    record.routineId = routineKey(hostId, record.routineId)
+  }
+}
+
+/** Qualifies the routine a session of another host is a run of, in place. */
+export function qualifySessionRoutine(hostId: string, value: unknown): void {
+  qualifyRoutineId(hostId, (value as { routine?: unknown } | null)?.routine)
+}
+
+/** Qualifies the ids and Bots of the routines a result or event holds; runs are left as they are. */
 function qualifyRoutines(hostId: string, value: unknown): void {
   if (typeof value !== 'object' || value === null) return
   const record = value as { routines?: unknown; routine?: unknown }
@@ -945,7 +953,10 @@ function qualifyRoutines(hostId: string, value: unknown): void {
       ? record.routines
       : [record.routine ?? value]
   for (const item of items) {
-    const routine = item as { botId?: unknown } | null
+    const routine = item as { id?: unknown; routineId?: unknown; botId?: unknown } | null
+    if (typeof routine?.id === 'string' && routine.routineId === undefined) {
+      routine.id = routineKey(hostId, routine.id)
+    }
     if (typeof routine?.botId === 'string' && routine.botId.length > 0) {
       routine.botId = botKey(hostId, routine.botId)
     }
@@ -1318,6 +1329,7 @@ function qualifySession(hostId: string, value: unknown): void {
   }
   sessionHosts.set(record.id, hostId)
   qualifySessionBot(hostId, record, rawProjectPath)
+  qualifySessionRoutine(hostId, record)
   if (record.worktree !== undefined) qualifyWorktree(hostId, record.worktree)
   if (record.agentWorktree !== undefined) qualifyWorktree(hostId, record.agentWorktree)
 }
@@ -1728,6 +1740,7 @@ function qualify(
     return
   }
   const record = value as Record<string, unknown>
+  qualifyRoutineId(hostId, record)
   if (record.kind === 'artifact' && typeof record.artifactId === 'string') {
     hintArtifactHost(record.artifactId, hostId)
   }

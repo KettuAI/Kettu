@@ -37,8 +37,6 @@ const toastMock = vi.fn()
 const attachmentHosts = new Map<string, string>()
 const terminalHosts = new Map<string, string>()
 const sessionHosts = new Map<string, string>()
-const routineHosts = new Map<string, string>()
-const ownRoutines = new Set<string>()
 const taskHosts = new Map<string, string>()
 const ownBots = new Set<string>()
 const remoteBotHosts = new Map<string, Set<string>>()
@@ -107,17 +105,7 @@ vi.mock('@renderer/lib/host', () => ({
   learnArtifactHost: () => {},
   sessionHost: (id: string) => sessionHosts.get(id) ?? null,
   learnSessionHosts: () => {},
-  routineHost: (id: string) => routineHosts.get(id) ?? null,
-  learnRoutineHost: (id: string, hostId: string | null) => {
-    if (hostId === null) {
-      ownRoutines.add(id)
-      routineHosts.delete(id)
-      return true
-    }
-    if (ownRoutines.has(id)) return false
-    routineHosts.set(id, hostId)
-    return true
-  },
+  routineHost: (id: string) => mockHostOfBotKey(id),
   learnAgentInboxHost: () => {},
   botHost: (id: string) => mockBotHost(id),
   botWorkspaceHost: () => null,
@@ -316,8 +304,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     attachmentHosts.clear()
     terminalHosts.clear()
     sessionHosts.clear()
-    routineHosts.clear()
-    ownRoutines.clear()
     taskHosts.clear()
     ownBots.clear()
     remoteBotHosts.clear()
@@ -24649,6 +24635,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const { PanoramaView } = await import('@renderer/features/overview/panorama-view')
 
       const remoteHostId = 'b'.repeat(32)
+      const remoteProjId = mockBotKey(remoteHostId, 'r-remote-proj')
+      const remoteScratchId = mockBotKey(remoteHostId, 'r-remote-scratch')
       hostsMod.useHostsStore.setState({
         status: {
           self: {
@@ -24687,14 +24675,14 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
 
       const remoteRoutine = makeRunningRoutine(
-        'r-remote-proj',
+        remoteProjId,
         'Remote Nightly Check',
         'run-remote-starting',
         onHost(remoteHostId, '/work/remote-repo'),
         'starting',
       )
       const remoteScratchRoutine = makeRunningRoutine(
-        'r-remote-scratch',
+        remoteScratchId,
         'Remote Scratch Job',
         'run-remote-scratch',
         null,
@@ -24715,16 +24703,16 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const jobsHook = mountComponent(() => usePanoramaLiveJobs(null))
       const liveJobs = jobsHook.current
       const jobByRoutine = new Map(liveJobs.map((j) => [j.targetId, j]))
-      expect(jobByRoutine.get('r-remote-proj')).toMatchObject({
+      expect(jobByRoutine.get(remoteProjId)).toMatchObject({
         kind: 'routine',
-        targetId: 'r-remote-proj',
+        targetId: remoteProjId,
         runId: 'run-remote-starting',
         hostId: remoteHostId,
         canStop: true,
       })
-      expect(jobByRoutine.get('r-remote-scratch')).toMatchObject({
+      expect(jobByRoutine.get(remoteScratchId)).toMatchObject({
         kind: 'routine',
-        targetId: 'r-remote-scratch',
+        targetId: remoteScratchId,
         runId: 'run-remote-scratch',
         hostId: remoteHostId,
         canStop: true,
@@ -24766,7 +24754,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         hostAtMock.mockClear()
 
         // 1. Stopping a remote project routine routes routines.cancelRun to remoteHostId.
-        const remoteStopBtn = findStopButtonFor(jobByRoutine.get('r-remote-proj')!.id)
+        const remoteStopBtn = findStopButtonFor(jobByRoutine.get(remoteProjId)!.id)
         ;(remoteStopBtn.props.onClick as () => void)()
         await flushMicrotasks()
 
@@ -24782,7 +24770,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
         // 2. Stopping a remote scratch routine (projectPath: null) also routes to remoteHostId.
         hostAtMock.mockClear()
-        const remoteScratchStopBtn = findStopButtonFor(jobByRoutine.get('r-remote-scratch')!.id)
+        const remoteScratchStopBtn = findStopButtonFor(jobByRoutine.get(remoteScratchId)!.id)
         ;(remoteScratchStopBtn.props.onClick as () => void)()
         await flushMicrotasks()
 
@@ -24816,7 +24804,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         })
         toastMock.mockClear()
         hostAtMock.mockClear()
-        ;(findStopButtonFor(jobByRoutine.get('r-remote-proj')!.id).props.onClick as () => void)()
+        ;(findStopButtonFor(jobByRoutine.get(remoteProjId)!.id).props.onClick as () => void)()
         await flushMicrotasks()
 
         expect(toastMock).toHaveBeenCalledWith('Remote host busy')
@@ -24825,7 +24813,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         ])
 
         hostAtMock.mockClear()
-        ;(findStopButtonFor(jobByRoutine.get('r-remote-proj')!.id).props.onClick as () => void)()
+        ;(findStopButtonFor(jobByRoutine.get(remoteProjId)!.id).props.onClick as () => void)()
         await flushMicrotasks()
 
         expect(hostAtMock.mock.calls.filter((call) => call[1] === 'routines.cancelRun')).toEqual([
