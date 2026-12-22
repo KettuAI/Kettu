@@ -215,8 +215,8 @@ async function readGithub(exec: Exec, cwd: string, target: MergeTarget): Promise
   const methods = githubMethods(repository, objectOf(pull.baseRef))
   const blocker =
     commonBlocker(pr) ??
-    (!GITHUB_WRITERS.has(text(repository.viewerPermission)) ? 'permission' : null) ??
     (pull.isInMergeQueue === true ? 'queued' : null) ??
+    (!GITHUB_WRITERS.has(text(repository.viewerPermission)) ? 'permission' : null) ??
     (pull.isMergeQueueEnabled === true ? 'queue' : null) ??
     (pull.mergeStateStatus === 'BEHIND' ? 'behind' : null) ??
     // Read apart, the two answers may stand on either side of a push.
@@ -264,6 +264,22 @@ async function readGitlabRequest(
   return { raw, pr: mapMergeRequest(raw, gitlab) }
 }
 
+const TRAIN_STATES = new Set(['idle', 'fresh', 'stale', 'merging'])
+
+/** Whether the merge request is on its project's merge train; GitLab answers 404 for one never on it. */
+async function isOnMergeTrain(
+  exec: Exec,
+  cwd: string,
+  target: MergeTarget,
+  gitlab: GitLabRepository,
+): Promise<boolean> {
+  const project = encodeURIComponent(gitlab.projectPath)
+  const path = `projects/${project}/merge_trains/merge_requests/${target.pr.number}`
+  const env = gitlabEnvForRemote(gitlab, target.env)
+  const result = await exec('glab', ['api', path], { cwd, timeoutMs: GH_TIMEOUT_MS, env })
+  return succeeded(result) && TRAIN_STATES.has(text(objectOf(jsonOf(result.stdout)).status))
+}
+
 async function readGitlab(
   exec: Exec,
   cwd: string,
@@ -282,11 +298,15 @@ async function readGitlab(
   const methods: MergeMethod[] =
     squash === 'never' ? [own] : squash === 'always' ? ['squash'] : ['squash', own]
   const squashes = (raw.squash_on_merge ?? raw.squash) === true
+  const trains = project.merge_trains_enabled === true
+  const common = commonBlocker(pr)
+  const queued = common === null && trains && (await isOnMergeTrain(exec, cwd, target, gitlab))
   const blocker =
-    commonBlocker(pr) ??
+    common ??
+    (queued ? 'queued' : null) ??
     GITLAB_BLOCKERS[text(raw.detailed_merge_status)] ??
     (objectOf(raw.user).can_merge === false ? 'permission' : null) ??
-    (project.merge_trains_enabled === true ? 'queue' : null) ??
+    (trains ? 'queue' : null) ??
     remainingBlocker(pr, methods)
   return { pr, options: optionsOf(pr, methods, squashes ? 'squash' : own, blocker) }
 }

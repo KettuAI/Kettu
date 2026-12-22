@@ -573,6 +573,8 @@
       "closed": "已关闭",
       "open": "已打开",
       "ready": "可以合并",
+      "queue": "走队列",
+      "queued": "排队中",
       "ago": "{{when}}"
     }
   },
@@ -655,6 +657,10 @@
       "conflicts": {
         "title": "和 {{base}} 有冲突",
         "note": "解决后才能合并。"
+      },
+      "failing": {
+        "title": "检查没有通过",
+        "note": "检查通过后就能合并。"
       },
       "checks": {
         "title": "等待检查",
@@ -739,6 +745,10 @@
     },
     "done": "已把 {{number}} 合并到 {{base}}",
     "failed": "没能合并 {{number}}：{{reason}}",
+    "queueTitle": {
+      "queue": "通过合并队列合并",
+      "queued": "正在排队合并"
+    },
     "blocker": {
       "notOpen": "它已经不是打开状态。",
       "draft": "它还是草稿。",

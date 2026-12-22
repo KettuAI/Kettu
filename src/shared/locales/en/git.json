@@ -602,6 +602,8 @@
       "closed": "Closed",
       "open": "Open",
       "ready": "Ready",
+      "queue": "By queue",
+      "queued": "Queued",
       "ago": "{{when}}"
     }
   },
@@ -692,6 +694,10 @@
         "title": "Conflicts with {{base}}",
         "note": "They need resolving before it can merge."
       },
+      "failing": {
+        "title": "Checks failed",
+        "note": "It can merge once they pass."
+      },
       "checks": {
         "title": "Waiting for checks",
         "note": "It can merge once they pass."
@@ -777,6 +783,10 @@
     },
     "done": "Merged {{number}} into {{base}}",
     "failed": "Couldn't merge {{number}}: {{reason}}",
+    "queueTitle": {
+      "queue": "Merges through a queue",
+      "queued": "Waiting its turn to merge"
+    },
     "blocker": {
       "notOpen": "It is no longer open.",
       "draft": "It is still a draft.",

@@ -16,7 +16,7 @@ export interface MergeState {
   problem: string | null
 }
 
-type Answer = { key: string; options: MergeOptions | null; unreadable: string | null }
+type Answer = { url: string; key: string; options: MergeOptions | null; unreadable: string | null }
 
 /** How `pr` can be merged, asked of the platform while `wanted` and again as the request changes. */
 export function useMergeState(
@@ -36,6 +36,8 @@ export function useMergeState(
         pr.mergeable,
         pr.review,
         pr.checks.state,
+        // Joining the merge queue changes nothing else here.
+        pr.updatedAt,
         mine?.problem ? mine.startedAt : '',
       ].join('\0')
     : ''
@@ -44,24 +46,26 @@ export function useMergeState(
     if (url === null) return
     let current = true
     host('git.mergeOptions', { projectPath, url }).then(
-      (options) => current && setAnswer({ key, options, unreadable: null }),
+      (options) => current && setAnswer({ url, key, options, unreadable: null }),
       (error: unknown) => {
         if (!current) return
         // A computer with an older Kettu cannot merge; its pull requests open on the web as before.
         const unreadable = errorCode(error) === 'unknown_method' ? null : errorMessage(error)
-        setAnswer({ key, options: null, unreadable })
+        setAnswer({ url, key, options: null, unreadable })
       },
     )
     return () => {
       current = false
     }
   }, [projectPath, url, key])
-  const known = url !== null && answer?.key === key ? answer : null
+  const last = url !== null && answer?.url === url ? answer : null
+  const known = last?.key === key ? last : null
   return {
     options: known?.options ?? null,
     loading: url !== null && known === null,
     unreadable: known?.unreadable ?? null,
-    blocker: known?.options?.blocker ?? null,
+    // Asked again, the last answer stands until the next: the request must not look ready meanwhile.
+    blocker: last?.options?.blocker ?? null,
     running: mine !== null && mine.problem === null,
     problem: mine && mine.headOid === (pr?.headOid ?? null) ? mine.problem : null,
   }
