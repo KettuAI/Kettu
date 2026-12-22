@@ -48,6 +48,12 @@ import {
 } from './shell'
 import { collectUnixBusyTerminals, type UnixProcess } from './unix-busy'
 import { hasRunningChildProcess, type WindowsProcess } from './windows-busy'
+import {
+  cursorLine,
+  hasNativeChildren,
+  MIN_CHECK_GAP_MS,
+  WindowsCommandWatch,
+} from './windows-command'
 
 /** The part of node-pty's `IPty` the manager uses, so tests can drive it with a fake. */
 export interface PtyProcess {
@@ -117,7 +123,7 @@ export interface TerminalManagerOptions {
   warn?: (message: string) => void
   log?: ShellLog
   /** Reads the Windows process table once per busy check, or null when it cannot be read. */
-  windowsProcesses?: () => Promise<readonly WindowsProcess[] | null>
+  windowsProcesses?: (timeoutMs?: number) => Promise<readonly WindowsProcess[] | null>
   /** 非 Windows 平台在忙碌检查时读取进程表，用于检出内置终端下的后台子进程；不可读时返回 null。 */
   unixProcesses?: () => Promise<readonly UnixProcess[] | null>
   /** Windows 登录终端追踪子进程结束的轮询间隔（毫秒），测试可覆写。 */
@@ -151,6 +157,8 @@ const READY_LIMIT_MS = 3000
 const WINDOWS_BUSY_INITIAL_DELAY_MS = 200
 const WINDOWS_BUSY_POLL_MS = 500
 const WINDOWS_BUSY_START_TIMEOUT_MS = 10_000
+// Reading the process table in the background may take longer than a quit can wait for it.
+const WINDOWS_COMMAND_LIST_TIMEOUT_MS = 10_000
 // Stay safely inside the 6000 ms host shutdown window (`stopMs` in UtilityHost / ForkedHost)
 // so a wedged `taskkill` cannot stall shutdown past the parent's force-kill deadline.
 export const WINDOWS_DISPOSE_TIMEOUT_MS = 4500
@@ -170,6 +178,9 @@ const TAIL_CHARS = 8192
 // Keys that submit or abort a password prompt (Enter, Ctrl+C, Ctrl+D).
 // eslint-disable-next-line no-control-regex
 const PASSWORD_END_INPUT = /[\r\n\x03\x04]/
+// A bracketed paste, whose line ends do not submit what is typed.
+// eslint-disable-next-line no-control-regex
+const PASTED = /\x1b\[200~[\s\S]*?\x1b\[201~/g
 // An agent's command and text are typed as they are; a control character could act as a key.
 // eslint-disable-next-line no-control-regex
 const AGENT_CONTROL = /[\x00-\x08\x0a-\x1f\x7f]/
@@ -220,6 +231,12 @@ interface Terminal {
   watchWindowsBusy: boolean
   /** 开始追踪 Windows 登录子进程的时间戳。 */
   windowsBusyStartedAt: number
+  /** Follows the command typed into a Windows shell until the shell is back at its prompt. */
+  windowsCommand: WindowsCommandWatch | null
+  /** The Windows shell's prompt as the first key of the next command found it. */
+  windowsPrompt: string | null
+  /** Processes earlier commands left running behind the Windows shell's prompt. */
+  windowsBackground: ReadonlySet<number>
   readyTimer: NodeJS.Timeout | null
   readyLimit: NodeJS.Timeout | null
   /** Resolves once the command is typed, false when it could not be. */
@@ -291,6 +308,9 @@ export class TerminalManager {
   private proxy: ProxySettings = { mode: 'environment' }
   private windowsBusyTimer: NodeJS.Timeout | null = null
   private windowsBusyInFlight = false
+  private windowsCommandTimer: NodeJS.Timeout | null = null
+  private windowsCommandInFlight = false
+  private windowsCommandCheckedAt = -Infinity
   private spawnPty: Promise<PtySpawn> | null = null
   private disposed = false
   private disposePromise: Promise<void> | null = null
@@ -470,6 +490,9 @@ export class TerminalManager {
         authCommand,
         watchWindowsBusy: false,
         windowsBusyStartedAt: 0,
+        windowsCommand: null,
+        windowsPrompt: null,
+        windowsBackground: new Set(),
         readyTimer: null,
         readyLimit: null,
         typed: null,
@@ -594,6 +617,7 @@ export class TerminalManager {
     if (PASSWORD_END_INPUT.test(data)) {
       this.clearPasswordWaiting(terminal, true)
     }
+    this.noteWindowsInput(terminal, data)
     terminal.pty?.write(data)
   }
 
@@ -676,6 +700,7 @@ export class TerminalManager {
             if (call.enter || PASSWORD_END_INPUT.test(data)) {
               this.clearPasswordWaiting(terminal, true)
             }
+            this.noteWindowsInput(terminal, data)
             terminal.pty.write(data)
             return { kind: 'terminal', terminal: agentView(terminal) }
           })
@@ -943,7 +968,10 @@ export class TerminalManager {
       }
     } else if (this.options.windowsProcesses) {
       const processes = await Promise.resolve(this.options.windowsProcesses()).catch(() => null)
-      if (processes && hasRunningChildProcess(target.pty.pid, processes)) {
+      if (
+        processes &&
+        hasRunningChildProcess(target.pty.pid, processes, target.windowsBackground)
+      ) {
         return failure(
           'failed',
           `Terminal ${terminalId} is still running "${target.info.title}". Stop it first, pass another terminalId, or omit terminalId to open a new terminal.`,
@@ -1009,6 +1037,7 @@ export class TerminalManager {
         terminal.info.namedBy = null
       }
     }
+    this.noteWindowsInput(terminal, `${command}\r`)
     terminal.pty!.write(`${command}\r`)
     this.options.sink.info(this.view(terminal))
     return { kind: 'terminal', terminal: agentView(terminal), reused: true }
@@ -1062,7 +1091,9 @@ export class TerminalManager {
       return terminal.commandCompleted || quietLongEnough
     }
     if (winProcesses) {
-      if (hasRunningChildProcess(terminal.pty.pid, winProcesses)) return false
+      // Closing the terminal ends what runs behind its prompt too, so only a reuse ignores that.
+      const background = options.forReuse ? terminal.windowsBackground : undefined
+      if (hasRunningChildProcess(terminal.pty.pid, winProcesses, background)) return false
       return (
         terminal.commandCompleted ||
         (terminal.commandTypedAt !== null && now - terminal.commandTypedAt >= IDLE_AFTER_MS)
@@ -1218,13 +1249,15 @@ export class TerminalManager {
           if (tracked) tracked.waiters = Math.max(0, tracked.waiters - 1)
           tracked = terminal
           tracked.waiters += 1
+          this.scheduleWindowsCommands()
         }
         const now = this.now()
         terminal.lastUsedAt = now
         const { info } = terminal
-        // Windows tells no foreground process, so there a command's end shows only as quiet.
-        const knowsBusy = this.options.platform !== 'win32'
-        sawBusy ||= info.busy
+        // Without Windows' process table, a command's end shows there only as quiet.
+        const knowsBusy = this.options.platform !== 'win32' || !!this.options.windowsProcesses
+        const busy = runsCommand(terminal)
+        sawBusy ||= busy
         if (this.controls.state(terminal.info.id).kind === 'you') {
           wasHeld = true
           if (now >= deadline) {
@@ -1244,7 +1277,7 @@ export class TerminalManager {
         }
         if (info.exitCode !== null) reason = 'exited'
         else if (info.waiting === 'password') reason = 'password'
-        else if (knowsBusy && sawBusy && !info.busy) reason = 'ended'
+        else if (knowsBusy && sawBusy && !busy) reason = 'ended'
         else if (
           knowsBusy &&
           !sawBusy &&
@@ -1554,6 +1587,8 @@ export class TerminalManager {
       clearTimeout(this.windowsBusyTimer)
       this.windowsBusyTimer = null
     }
+    if (this.windowsCommandTimer) clearTimeout(this.windowsCommandTimer)
+    this.windowsCommandTimer = null
     for (const entries of this.pendingCreates.values()) {
       for (const entry of entries) entry.detached = true
     }
@@ -1785,6 +1820,10 @@ export class TerminalManager {
       terminal.tail = (terminal.tail + data).slice(-TAIL_CHARS)
     }
     terminal.lastOutputAt = this.now()
+    if (terminal.windowsCommand) {
+      terminal.windowsCommand.output(data)
+      this.scheduleWindowsCommands()
+    }
     terminal.quietSeq++
     if (terminal.scanner.alternateScreen) {
       this.clearPasswordWaiting(terminal, true)
@@ -1955,7 +1994,9 @@ export class TerminalManager {
       const ok = terminal.scanner.bracketedPaste
       if (ok) {
         const text = command.text.replace(/\r?\n/g, '\r')
-        pty.write(`${BRACKETED_PASTE_START}${text}${BRACKETED_PASTE_END}\r`)
+        const typedText = `${BRACKETED_PASTE_START}${text}${BRACKETED_PASTE_END}\r`
+        this.noteWindowsInput(terminal, typedText)
+        pty.write(typedText)
       }
       typed?.(ok)
       return
@@ -1963,9 +2004,12 @@ export class TerminalManager {
     if (terminal.autoRun || isAuthRun) {
       terminal.commandTypedAt = this.now()
       terminal.commandCompleted = false
+      const followsLogin =
+        isAuthRun && this.options.platform === 'win32' && !!this.options.windowsProcesses
+      if (!followsLogin) this.noteWindowsInput(terminal, `${command.text}\r`)
       pty.write(`${command.text}\r`)
       typed?.(true)
-      if (isAuthRun && this.options.platform === 'win32' && this.options.windowsProcesses) {
+      if (followsLogin) {
         terminal.watchWindowsBusy = true
         terminal.windowsBusyStartedAt = this.now()
         this.scheduleWindowsBusyPoll(true)
@@ -1973,6 +2017,7 @@ export class TerminalManager {
       return
     }
     if (!command.text.includes('\n')) {
+      this.noteWindowsInput(terminal, command.text)
       pty.write(command.text)
       return
     }
@@ -1982,7 +2027,9 @@ export class TerminalManager {
       return
     }
     const text = command.text.replace(/\r?\n/g, '\r')
-    pty.write(`${BRACKETED_PASTE_START}${text}${BRACKETED_PASTE_END}`)
+    const pasted = `${BRACKETED_PASTE_START}${text}${BRACKETED_PASTE_END}`
+    this.noteWindowsInput(terminal, pasted)
+    pty.write(pasted)
   }
 
   private exited(terminal: Terminal, exitCode: number, signal: number | undefined): void {
@@ -2011,6 +2058,9 @@ export class TerminalManager {
   /** 停止追踪指定终端的 Windows 子进程状态，并在已无追踪目标时释放轮询定时器。 */
   private stopWindowsBusyWatch(terminal: Terminal): void {
     terminal.watchWindowsBusy = false
+    terminal.windowsCommand = null
+    terminal.windowsPrompt = null
+    terminal.windowsBackground = new Set()
     if (!this.windowsBusyTimer) return
     for (const candidate of this.terminals.values()) {
       if (candidate.watchWindowsBusy) return
@@ -2083,6 +2133,102 @@ export class TerminalManager {
       this.windowsBusyInFlight = false
       this.scheduleWindowsBusyPoll(false)
     }
+  }
+
+  /** Before `data` is typed: an Enter at the prompt of a Windows shell starts a command. */
+  private noteWindowsInput(terminal: Terminal, data: string): void {
+    if (this.options.platform !== 'win32' || !this.options.windowsProcesses) return
+    if (!terminal.pty || terminal.watchWindowsBusy || !hasUserKeystroke(data)) return
+    this.flush(terminal)
+    const { windowsCommand } = terminal
+    // Typed into the program that runs, not at the prompt.
+    if (windowsCommand && !windowsCommand.atPrompt(terminal.tail)) return
+    terminal.windowsPrompt ??= cursorLine(terminal.tail)
+    if (!data.replace(PASTED, '').includes('\r')) return
+    terminal.windowsCommand = new WindowsCommandWatch(
+      terminal.shell.name,
+      this.now(),
+      terminal.windowsPrompt,
+      terminal.windowsBackground,
+    )
+    terminal.windowsPrompt = null
+    this.scheduleWindowsCommands()
+  }
+
+  private windowsCommandDueAt(terminal: Terminal): number {
+    if (!terminal.windowsCommand || !terminal.pty) return Infinity
+    const { tail, lastOutputAt, waiters } = terminal
+    const due = terminal.windowsCommand.dueAt({ tail, lastOutputAt, waited: waiters > 0 })
+    return Math.max(due, this.windowsCommandCheckedAt + MIN_CHECK_GAP_MS)
+  }
+
+  /** Sets the one timer for the next check of the commands in Windows shells. */
+  private scheduleWindowsCommands(): void {
+    if (this.windowsCommandInFlight || this.disposed) return
+    if (this.windowsCommandTimer) clearTimeout(this.windowsCommandTimer)
+    this.windowsCommandTimer = null
+    let due = Infinity
+    for (const terminal of this.terminals.values()) {
+      due = Math.min(due, this.windowsCommandDueAt(terminal))
+    }
+    if (due === Infinity) return
+    this.windowsCommandTimer = setTimeout(
+      () => {
+        this.windowsCommandTimer = null
+        void this.checkWindowsCommands()
+      },
+      Math.max(0, due - this.now()),
+    )
+  }
+
+  /** Reads the process table once for every command that is due, and settles their state. */
+  private async checkWindowsCommands(): Promise<void> {
+    const at = this.now()
+    const due = [...this.terminals.values()]
+      .filter((terminal) => this.windowsCommandDueAt(terminal) <= at)
+      .map((terminal) => ({ terminal, command: terminal.windowsCommand! }))
+    if (due.length === 0) return this.scheduleWindowsCommands()
+    this.windowsCommandInFlight = true
+    this.windowsCommandCheckedAt = at
+    try {
+      const processes = due.some(({ terminal }) => hasNativeChildren(terminal.shell.name))
+        ? await Promise.resolve(
+            this.options.windowsProcesses?.(WINDOWS_COMMAND_LIST_TIMEOUT_MS) ?? null,
+          ).catch(() => null)
+        : null
+      for (const { terminal, command } of due) {
+        if (terminal.windowsCommand !== command || !terminal.pty) continue
+        this.flush(terminal)
+        const verdict = command.check(at, terminal.tail, terminal.pty.pid, processes)
+        if (verdict === 'idle') {
+          this.windowsCommandEnded(terminal, command)
+          continue
+        }
+        // Without a reading to go by, a command that has not come back to a prompt still runs; one
+        // reading without a process only waits for the next.
+        const runs =
+          verdict === 'running' ||
+          (!command.atPrompt(terminal.tail) &&
+            (!processes || !hasNativeChildren(terminal.shell.name)))
+        if (runs && !terminal.info.busy) {
+          terminal.info.busy = true
+          this.options.sink.info(this.view(terminal))
+        }
+      }
+    } finally {
+      this.windowsCommandInFlight = false
+      this.scheduleWindowsCommands()
+    }
+  }
+
+  private windowsCommandEnded(terminal: Terminal, command: WindowsCommandWatch): void {
+    const wasBusy = terminal.info.busy
+    terminal.windowsCommand = null
+    terminal.windowsBackground = command.background
+    terminal.info.busy = false
+    terminal.commandCompleted = true
+    if (this.releaseIdleAgentControl(terminal)) return
+    if (wasBusy) this.options.sink.info(this.view(terminal))
   }
 
   private clearTimers(terminal: Terminal): void {
@@ -2185,16 +2331,20 @@ export class TerminalManager {
   }
 }
 
+/** Whether a command runs in it, or may: one whose end is not confirmed counts as running. */
+function runsCommand(terminal: Terminal): boolean {
+  return terminal.info.busy || terminal.windowsCommand !== null || terminal.watchWindowsBusy
+}
+
 function agentView(terminal: Terminal): AgentTerminal {
-  const { id, shell, title, name, namedBy, busy, exitCode, waiting, owner, agentAllowed } =
-    terminal.info
+  const { id, shell, title, name, namedBy, exitCode, waiting, owner, agentAllowed } = terminal.info
   return {
     id,
     shell,
     title,
     name,
     namedBy,
-    busy,
+    busy: runsCommand(terminal),
     exitCode,
     password: waiting === 'password',
     opener: owner === null ? 'user' : owner.fromReply ? 'reply' : 'agent',

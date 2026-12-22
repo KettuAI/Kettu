@@ -147,11 +147,15 @@ export async function clearMigrationCache(hostId: string | null): Promise<boolea
   return result.cleared
 }
 
-/** Records a live `migration.progress` host event for the active wizard scan. */
+/**
+ * Records a live `migration.progress` host event for the active wizard scan. An `error` event names
+ * no step, so the last stage before it stays, and the wizard marks that step as failed.
+ */
 export function receiveMigrationProgress(
   hostId: string | null,
   progress: MigrationProgressEvent,
 ): void {
+  if (progress.stage === 'error') return
   const key = migrationProgressKey(hostId, progress.scanId)
   useMigrationStore.setState((s) => ({
     progressByKey: {

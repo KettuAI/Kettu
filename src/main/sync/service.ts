@@ -1698,6 +1698,9 @@ export class ConfigSyncService {
         summary?.error ??
         backupListError ??
         null,
+      ...(derivedStatus === 'error' && backendUnavailableError === null && summary?.errorCode
+        ? { errorCode: summary.errorCode }
+        : {}),
     }
   }
 

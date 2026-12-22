@@ -717,6 +717,8 @@ button.avs-bar__switch:hover,
   position: relative;
   flex: 1;
   min-height: 0;
+  /* The window's notice about the agent host shows here, under the bar. */
+  margin-top: var(--avs-notice, 0px);
   overflow: hidden;
 }
 /* In the main area its lower corners are the page sheet's, inside the sheet's 1 px border. */
@@ -739,6 +741,12 @@ button.avs-bar__switch:hover,
   position: relative;
   height: 100%;
   border-radius: inherit;
+}
+/* A canvas keeps its height under the window's notice, its foot cut off below, so it neither fits
+   again nor changes its zoom as the notice comes and goes. */
+.avs-stage > .k-ce,
+.avs-stage > [data-canvas-surface] {
+  bottom: calc(-1 * var(--avs-notice, 0px));
 }
 /* A web page lies on the ground as a sheet, clear of the dock under it. */
 .avs-paper {

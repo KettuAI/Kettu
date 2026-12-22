@@ -312,7 +312,7 @@ import {
 } from './app-log'
 import { attachWindowsSessionEndListeners, WindowsSessionEndWatcher } from './windows-session-end'
 import { addLogSecret, flushLogSync, redactLogText } from '@shared/log/process-log'
-import { writeReport } from '@shared/log/report-bundle'
+import { settingsPatchForLog, writeReport } from '@shared/log/report-bundle'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import {
   appFocused,
@@ -329,6 +329,8 @@ import {
   isAppHidden,
   isAuxiliaryWindow,
   isHiddenOnClose,
+  isOverlayWindow,
+  isPanelWindow,
   reloadMainWindow,
   setBeforeShowWindow,
   setWindowHistoryHandler,
@@ -337,6 +339,7 @@ import {
   watchWindowVisibility,
   WindowStateStore,
 } from './window'
+import { allowCallStacks, createWindowHangWatch, watchWindowHangs } from './window-hang'
 import { attachWindowShortcuts } from './window-shortcuts'
 
 // Outbound patch pace (ms) requested from remote hosts while all desktop windows are hidden/minimized.
@@ -447,6 +450,8 @@ async function start(): Promise<void> {
     (contents) => isRevoked(contents) || hasPendingFrame(contents),
     () => !!computerHold?.window,
   )
+  allowCallStacks(session.defaultSession, (url) => rendererPage(url) !== null)
+  const windowHangs = createWindowHangWatch(app.commandLine.hasSwitch('remote-debugging-port'))
   const [settings, windowState, appState, themeFolder, themeSources, pluginThemes] = await loading
   const themeTweaks = await readThemeTweaksFolder(
     themeTweaksDir,
@@ -1741,7 +1746,8 @@ async function start(): Promise<void> {
             await applyLoginItemChange(validated.general.openAtLogin, settings)
           }
         },
-        changed: (patch) => actionLog.info('settings.update', { patch, by: 'agent' }),
+        changed: (patch) =>
+          actionLog.info('settings.update', { patch: settingsPatchForLog(patch), by: 'agent' }),
         addAgent: async (harnessId, name, configDir) => {
           if (!agentFoldersRef) throw new Error('Agent registry is still starting.')
           agentFoldersRef.remember(configDir)
@@ -3510,6 +3516,7 @@ async function start(): Promise<void> {
       pageHiddenByWindow.set(windowId, hidden)
       syncAllWindowPaces()
     },
+    onWindowContent: (contents, content) => windowHangs.setContent(contents, content),
   })
   if (trayPanel && trayHostAgents) registerTrayIpc(trayPanel, trayHostAgents)
   ipcReady = true
@@ -3603,6 +3610,9 @@ async function start(): Promise<void> {
   })
 
   app.on('browser-window-created', (_, window) => {
+    if (isPanelWindow(window)) watchWindowHangs(windowHangs, window, 'panel')
+    else if (isOverlayWindow(window)) watchWindowHangs(windowHangs, window, 'floating')
+    else if (!isAuxiliaryWindow(window)) watchWindowHangs(windowHangs, window, 'main')
     // Skip offscreen windows, the menu bar tray panel, computer-use overlays, hidden browser hosts,
     // and detached DevTools windows.
     if (isAuxiliaryWindow(window)) {
@@ -3693,6 +3703,7 @@ async function start(): Promise<void> {
   })
   powerMonitor.on('shutdown', () => handleSystemShutdown())
   powerMonitor.on('suspend', () => {
+    windowHangs.setSuspended(true)
     betaVerification.pause()
     account.onSuspend()
     agentHost.power('suspend')
@@ -3729,6 +3740,7 @@ async function start(): Promise<void> {
     resumeConnections(jumpMs)
   })
   powerMonitor.on('resume', () => {
+    windowHangs.setSuspended(false)
     clockJump?.reset()
     resumeConnections()
   })

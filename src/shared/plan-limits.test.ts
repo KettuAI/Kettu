@@ -1322,6 +1322,12 @@ describe('formatPlanPoolTitle and groupPlanCardModelPools', () => {
       },
     )
     expect(
+      parseAntigravityQuotaError(
+        'Your usage limit has been reached. Contact your administrator to enable overages.',
+        NOW,
+      ),
+    ).toEqual({ resetsAt: null, windowKind: null })
+    expect(
       parseAntigravityQuotaError('HTTP 429: RESOURCE_EXHAUSTED. Resets in 1d 2h 30m.', NOW),
     ).toEqual({
       resetsAt: NOW + (24 * 3600 + 2 * 3600 + 30 * 60) * 1000,
@@ -1438,6 +1444,11 @@ describe('classifyTurnError (#7359)', () => {
     expect(
       classifyTurnError(
         'API Error: 403 https://gateway.example: {"error":{"code":"group_daily_quota_exceeded","type":"quota_exceeded"}} (HTTP 403)',
+      ),
+    ).toEqual({ kind: 'quota_exhausted', allowAccountSwitch: true })
+    expect(
+      classifyTurnError(
+        'Your usage limit has been reached. Contact your administrator to enable overages.',
       ),
     ).toEqual({ kind: 'quota_exhausted', allowAccountSwitch: true })
     expect(classifyTurnError("You've hit your 5-hour limit · resets 7pm (Asia/Shanghai)")).toEqual({

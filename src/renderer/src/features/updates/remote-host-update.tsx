@@ -22,7 +22,7 @@ import {
   useFleetSummary,
   useFleetUpdatesStore,
 } from '@renderer/stores/fleet-updates'
-import { fleetErrorCause } from './fleet-view-model'
+import { fleetErrorCause, fleetWaitingText } from './fleet-view-model'
 
 const MINUTE = 60_000
 
@@ -78,7 +78,7 @@ export function PairedHostKettuRow({ host }: { host: HostStatus }) {
       ? t('fleet.taskTimeoutSub', { host: hostName })
       : t('fleet.nodeRestarting')
   } else if (phase === 'waiting_idle') {
-    description = t('fleet.nodeWaitingIdle')
+    description = fleetWaitingText(node, tUpdates)
   } else if (phase === 'ready') {
     description = t('fleet.nodeReady', { version: targetVersion ?? '' })
   } else if (phase === 'awaiting_confirmation') {

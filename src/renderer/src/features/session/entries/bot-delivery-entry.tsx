@@ -26,6 +26,8 @@ import type { BotDelivery, BotDeliveryAction, BotDeliveryStep } from '@shared/bo
 import { botDeliveryMerged, botDeliveryStuck, botDeliveryWaits } from '@shared/bot-delivery'
 import type { BotDeliveryEntry as Delivery } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
+import { deliveryBaseName } from '@renderer/features/bots/bot-tasks'
+import { DeliveryMergeButton } from '@renderer/features/bots/delivery-merge-button'
 import { openGitPane } from '@renderer/features/git/pane/open-pane'
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -250,12 +252,18 @@ function DeliveryCard({ entry, className }: { entry: Delivery; className?: strin
               <Glyph icon={GitPullRequestIcon} size={14} />
               {t('delivery.pushPr')}
             </Button>
-            <Button size="dialog" disabled={busy} onClick={() => run('merge')}>
-              <Glyph icon={GitMergeIcon} size={14} />
-              {delivery.base
-                ? t('delivery.merge', { base: delivery.base })
-                : t('delivery.mergeAny')}
-            </Button>
+            <DeliveryMergeButton
+              size="dialog"
+              disabled={busy}
+              onClick={() => run('merge')}
+              base={delivery.base}
+              icon={<Glyph icon={GitMergeIcon} size={14} />}
+              label={
+                delivery.base
+                  ? t('delivery.merge', { base: deliveryBaseName(delivery.base) })
+                  : t('delivery.mergeAny')
+              }
+            />
           </>
         ) : passed ? (
           <>
@@ -327,7 +335,9 @@ function stepLabel(step: BotDeliveryStep, delivery: BotDelivery, t: TFunction<'b
         : t('delivery.steps.ci')
     case 'merge': {
       const into = step.into ?? delivery.base
-      return into ? t('delivery.steps.mergeInto', { base: into }) : t('delivery.steps.merge')
+      return into
+        ? t('delivery.steps.mergeInto', { base: deliveryBaseName(into) })
+        : t('delivery.steps.merge')
     }
     case 'cleanup':
       return t('delivery.steps.cleanup')
@@ -351,7 +361,12 @@ function Steps({ delivery }: { delivery: BotDelivery }) {
         ) : (
           <span className="ks-botdl__ring" />
         )}
-        {label(step)}
+        <span
+          className="min-w-0 truncate"
+          title={step.kind === 'merge' ? (step.into ?? delivery.base ?? undefined) : undefined}
+        >
+          {label(step)}
+        </span>
       </span>,
     )
   })

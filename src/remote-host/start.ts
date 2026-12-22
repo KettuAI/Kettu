@@ -764,6 +764,7 @@ export function startRemoteHost(
   })
   const fileTransfer = new HostFileTransferService({
     getInboxConfig: () => deps.inboxConfig?.() ?? inboxConfig,
+    ...(deps.confirmInboxOffer ? { requestConfirmation: deps.confirmInboxOffer } : {}),
     log,
   })
   const inbox = new HostInboxService({

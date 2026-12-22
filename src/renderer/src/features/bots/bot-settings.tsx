@@ -60,6 +60,7 @@ import {
   BOT_TERMINAL_STATUSES,
   DEFAULT_BOT_LIMITS,
   botChats,
+  botGrantHold,
   botShowsWorkInProjects,
   botSyncMode,
   isBotPlaceGrant,
@@ -81,6 +82,7 @@ import { routineBelongsToBot } from '@shared/routine-bot'
 import {
   BOT_SETTINGS_PAGE_GROUPS,
   botGrantAskPage,
+  botGrantHoldPage,
   resolveBotSettingsPage,
   type BotSettingsPageId,
 } from '@shared/bot-settings-sections'
@@ -152,6 +154,7 @@ import {
 import { formatBotCreator } from './bot-provenance'
 import { BotSettingsStyles } from './bot-settings-styles'
 import { ChannelEntryPage, ChannelEntryRows, Fact, PlainRow, Section } from './channel-entries'
+import { HeldGrants } from './held-grants'
 import { isPrivateEntry, usesChannel } from './channel-view'
 import { DeleteBotDialog } from './delete-bot-dialog'
 import { AddGrantRow, GrantRow } from './grant-rows'
@@ -425,9 +428,10 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
                   <div key={i} className="kettu-settings__group">
                     {group.map((id) => {
                       const count = counts[id] ?? 0
-                      const waiting = (bot.grantAsks ?? []).filter(
-                        (ask) => botGrantAskPage(ask) === id,
-                      ).length
+                      const waiting =
+                        (bot.grantAsks ?? []).filter((ask) => botGrantAskPage(ask) === id).length +
+                        (bot.grantHolds ?? []).filter((hold) => botGrantHoldPage(hold) === id)
+                          .length
                       return (
                         <button
                           key={id}
@@ -1360,6 +1364,7 @@ function SshPage({
   return (
     <>
       <PendingGrantAsks bot={bot} page="ssh" />
+      <HeldGrants bot={bot} page="ssh" />
       <Section
         label={t('manage.sshGranted', { name: bot.name })}
         count={ssh.length || undefined}
@@ -1376,6 +1381,7 @@ function SshPage({
             botName={bot.name}
             grant={grant}
             server={servers.find((s) => s.id === grant.serverId)}
+            held={Boolean(botGrantHold(bot, { kind: 'ssh', serverId: grant.serverId }))}
             onRemove={() => void save({ grants: grants.filter((_, j) => j !== index) })}
           />
         ))}
@@ -1509,6 +1515,7 @@ function ChannelsPage({
   return (
     <>
       <PrivateNotice bot={bot} />
+      <HeldGrants bot={bot} page="channels" />
       <Section label={t('manage.you')}>
         <PlainRow
           lead={<Icon icon={BubbleChatIcon} size={16} />}
@@ -1573,6 +1580,7 @@ function WebhooksPage({
   return (
     <>
       <PrivateNotice bot={bot} />
+      <HeldGrants bot={bot} page="webhooks" />
       <section className="k-group kbs-dimmable" data-dimmed={isPrivate ? '' : undefined}>
         <WebhookRows bot={bot} home={home} onOpen={onOpen} onNew={onNew} />
       </section>

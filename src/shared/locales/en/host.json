@@ -10,6 +10,7 @@
       "closed": "closed"
     },
     "busy": "The session is {{status}}",
+    "closing": "The session is being closed",
     "startedModeFailed": "{{agent}} would not take a mode within the permissions of the session that started it",
     "openFirst": "Open the session first",
     "removedWhileStarting": "The session was removed before it started",
@@ -591,6 +592,8 @@
     "antigravityMediaBudgetUpgrade": "This session's accumulated images or media attachments exceeded {{agent}}'s {{limit}} per-request inline media limit. In agy versions before {{minVersion}}, follow-up replies and /compact will keep failing on this session. Update agy to {{minVersion}} or newer in Settings › Harnesses (or run `agy update`), or start a new session.",
     "antigravityMediaBudgetExceeded": "The images or media attachments in this request exceeded {{agent}}'s {{limit}} per-request inline media limit. Reduce the number or size of media files in a single turn, or start a new session.",
     "initializeTimeout": "{{agent}} did not answer initialize within {{seconds}} s.",
+    "accountReadTimeout": "{{agent}} did not answer while its account was read, for {{seconds}} s, so it was stopped.",
+    "startUnresponsive": "{{agent}} stopped working while it started: {{reason}}",
     "initializeFailed": "{{agent}} failed to initialize: {{reason}}",
     "hostStopping": "{{agent}} was not started: the host is stopping.",
     "noNpm": "npm was not found on PATH.",
@@ -1087,6 +1090,11 @@
       "required": "DevEco Code has no model to run. Sign in with a HUAWEI ID, or add a provider to its settings."
     }
   },
+  "devin": {
+    "auth": {
+      "loginDescription": "Signs in to Devin on this computer"
+    }
+  },
   "trae": {
     "auth": {
       "personal": "Sign in with a TRAE account",
@@ -1123,6 +1131,20 @@
     "noTaskOutput": "This Claude Code cannot read task output",
     "stoppedEarly": "Claude Code stopped before the turn ended",
     "ultracodeUnknown": "Ultracode's inherited value is unknown, so it cannot be applied",
+    "refusal": {
+      "switched": "Claude switched from {{from}} to {{to}}",
+      "switchedOnce": "{{to}} answered this once instead of {{from}}",
+      "declined": "Claude's safeguards stopped this request",
+      "retrying": "Claude's safeguards stopped the reply above. Claude is trying once more.",
+      "reason": {
+        "cyber": "Reason: safeguards flagged it as cybersecurity work.",
+        "cryptanalysis": "Reason: safeguards flagged it as breaking cryptography.",
+        "bio": "Reason: safeguards flagged it as biology.",
+        "frontierLlm": "Reason: safeguards flagged it as large language model development.",
+        "reasoningExtraction": "Reason: safeguards flagged it as asking for Claude's internal reasoning.",
+        "other": "Reason: Claude's safeguards flagged it."
+      }
+    },
     "auth": {
       "login": "Log in with Claude",
       "loginDescription": "Run `claude` and then /login",

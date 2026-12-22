@@ -1558,6 +1558,9 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.k-workflow-side__file > button {
+  flex: none;
+}
 
 /* Narrower, the words for whoever picks go under the step, so who does it keeps its room. */
 @container ui-as-main (max-width: 1100px) {

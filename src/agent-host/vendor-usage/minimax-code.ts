@@ -17,6 +17,7 @@ import {
   askVendor,
   parseSignIn,
   readSignInFile,
+  SignInMissingError,
   UsageReadError,
   variable,
   type SignInPlace,
@@ -130,12 +131,16 @@ interface StoredConfig {
   apiRegion: MiniMaxRegion | null
   /** 来自顶层 `region` 或 `provider.minimax.options.baseURL` 的区域偏好。 */
   configRegion: MiniMaxRegion | null
+  /** Whether it holds a provider of the user's own, which runs without a MiniMax sign-in. */
+  ownProvider: boolean
 }
 
 /** 读取 `config.yaml` 中的 API key 以及明确标注的区域配置。 */
 async function storedConfig(dataDir: string): Promise<StoredConfig> {
   const text = await readSignInFile(path.join(dataDir, 'config.yaml'))
-  if (text === null) return { key: '', apiRegion: null, configRegion: null }
+  if (text === null) {
+    return { key: '', apiRegion: null, configRegion: null, ownProvider: false }
+  }
   let config: unknown
   try {
     config = parse(text)
@@ -150,7 +155,12 @@ async function storedConfig(dataDir: string): Promise<StoredConfig> {
   const configRegion =
     parseRegion(root?.region) ??
     regionOf(typeof providerBase === 'string' ? providerBase : undefined)
-  return { key, apiRegion, configRegion }
+  const ownProvider =
+    Object.keys(object(root?.custom_provider) ?? {}).length > 0 ||
+    Object.entries(object(root?.provider) ?? {}).some(
+      ([id, value]) => id !== 'minimax' || !!object(object(value)?.options)?.apiKey,
+    )
+  return { key, apiRegion, configRegion, ownProvider }
 }
 
 /** 读取 MiniMax Code 0.8.x 持久化的区域偏好文件 `preferences/mcode-region.json`。 */
@@ -246,7 +256,9 @@ async function readSharedOAuth(
     const text = await readSignInFile(file)
     if (text === null) return { kind: 'missing' }
     const root = object(parseSignIn(text))
-    if (root?.schemaVersion !== 1) return { kind: 'missing' }
+    if (root?.schemaVersion !== 1) {
+      return { kind: 'error', error: new UsageReadError(t('usageRead.storedUnreadable')) }
+    }
     const records = object(root.records)
     if (!records) return { kind: 'missing' }
 
@@ -324,7 +336,7 @@ async function resolveAccountCredential(
     const result = await readRegionAccount(dataDir, envRegion, now)
     if (result.kind === 'found') return result.credential
     if (result.kind === 'error') throw result.error
-    throw new UsageReadError(t('usageRead.notSignedIn', { vendor: VENDOR }))
+    throw new SignInMissingError(VENDOR)
   }
 
   const results = await Promise.all(
@@ -350,7 +362,7 @@ async function resolveAccountCredential(
     return isNewer(en, cn) ? en : cn
   }
   if (firstError) throw firstError
-  throw new UsageReadError(t('usageRead.notSignedIn', { vendor: VENDOR }))
+  throw new SignInMissingError(VENDOR)
 }
 
 /**
@@ -380,7 +392,21 @@ export async function readMiniMaxCodeUsage(place: SignInPlace): Promise<VendorUs
     )
   } else {
     const preferredRegion = stored.configRegion ?? stored.apiRegion ?? prefRegion
-    const account = await resolveAccountCredential(dataDir, envRegion, preferredRegion, place.now)
+    const account = await resolveAccountCredential(
+      dataDir,
+      envRegion,
+      preferredRegion,
+      place.now,
+    ).catch((error: unknown) => {
+      // A provider of the user's own, or a profile, whose folder is another, is no missing sign-in.
+      if (
+        error instanceof SignInMissingError &&
+        (stored.ownProvider || variable(place, 'MINIMAX_PROFILE'))
+      ) {
+        throw new UsageReadError(error.message)
+      }
+      throw error
+    })
     reply = await askVendor(
       {
         vendor: VENDOR,

@@ -1,4 +1,4 @@
-import type { ChildProcess } from 'node:child_process'
+import type { ChildProcess, SpawnOptions } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it } from 'vitest'
@@ -251,5 +251,74 @@ describe('spawnAgentWithRetry (#7028)', () => {
     midController.abort('cancelled')
     await expect(pending).rejects.toBeInstanceOf(SpawnRetryAbortedError)
     expect(midAttempts).toBe(1)
+  })
+})
+
+describe('Windows .cmd and .bat launches (#8676)', () => {
+  const SHIM = 'C:\\Users\\alice\\npm\\agent.cmd'
+
+  async function launched(command: string, args: string[], shell = true) {
+    const calls: Array<{ file: string; args: readonly string[]; options: SpawnOptions }> = []
+    await spawnAgentWithRetry(
+      { command, args, env: {}, shell, display: { command, args, env: {} } },
+      {
+        platform: 'win32',
+        env: { NAME: 'expanded' },
+        cwd: 'C:\\Temp',
+        onStderr: () => {},
+        spawnImpl: ((file: string, words: readonly string[], options: SpawnOptions) => {
+          calls.push({ file, args: words, options })
+          return makeFakeChild(4242) as unknown as ChildProcess
+        }) as unknown as SpawnImpl,
+        retryDelaysMs: [],
+      },
+    )
+    return calls[0]!
+  }
+
+  it.each([
+    ['literal-%NAME%-value', '"literal-%%cd:~,%NAME%%cd:~,%-value"'],
+    ['%%', '"%%cd:~,%%%cd:~,%"'],
+    ['C:\\50% off\\a.txt', '"C:\\50%%cd:~,% off\\a.txt"'],
+    ['!NAME!', '"!NAME!"'],
+    ['a^b&c|d<e>f(g)', '"a^b&c|d<e>f(g)"'],
+    ['say "hi" & exit', '"say ""hi"" & exit"'],
+    ['back\\"quote', '"back\\\\""quote"'],
+    ['C:\\dir\\', '"C:\\dir\\\\"'],
+    ['a b', '"a b"'],
+    ['', '""'],
+    ['*.ts', '"*.ts"'],
+    ['--port=5173', '"--port=5173"'],
+    ['C:\\plain\\path_1.txt', 'C:\\plain\\path_1.txt'],
+  ])('passes %j to the script as given', async (arg, encoded) => {
+    const call = await launched(SHIM, ['--flag', arg])
+    expect(call.file).toBe(process.env.comspec ?? 'cmd.exe')
+    expect(call.args).toEqual([
+      '/e:on',
+      '/v:off',
+      '/d',
+      '/s',
+      '/c',
+      `""${SHIM}" --flag ${encoded}"`,
+    ])
+    expect(call.options.windowsVerbatimArguments).toBe(true)
+    expect(call.options.shell).toBeUndefined()
+  })
+
+  it('keeps a percent sign in the path of the script', async () => {
+    const call = await launched('C:\\100% tools\\agent.bat', [])
+    expect(call.args.at(-1)).toBe('""C:\\100%%cd:~,% tools\\agent.bat""')
+  })
+
+  it.each(['a\nb', 'a\r\nb', 'a\0b'])('refuses %j, which cmd.exe cannot pass on', async (arg) => {
+    await expect(launched(SHIM, [arg])).rejects.toThrow(/line break/)
+  })
+
+  it('starts other programs directly with their arguments untouched', async () => {
+    const args = ['%NAME%', 'a "b"', '', 'a\nb']
+    const call = await launched('C:\\bin\\agent.exe', args, false)
+    expect(call.file).toBe('C:\\bin\\agent.exe')
+    expect(call.args).toEqual(args)
+    expect(call.options.windowsVerbatimArguments).toBe(false)
   })
 })

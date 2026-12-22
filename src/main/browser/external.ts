@@ -1633,7 +1633,10 @@ export class ExternalBrowserManager {
     return state
   }
 
-  /** Brings a browser tab to focus inside the desktop browser window. */
+  /**
+   * Activates a browser tab and raises its window. For what the user does only: the agent works in
+   * background tabs and must never take the foreground.
+   */
   async focusTab(targetId: string): Promise<void> {
     const extRef = parseExtensionTabId(targetId)
     if (extRef) {
@@ -1710,7 +1713,7 @@ export class ExternalBrowserManager {
           return false
         }
 
-        const tabId = await this.createExtensionTab(conn, url)
+        const tabId = await this.createExtensionTab(conn, url, { background: false })
         if (!session.ownedTabs.includes(tabId)) {
           session.ownedTabs.push(tabId)
         }
@@ -1770,7 +1773,7 @@ export class ExternalBrowserManager {
         return false
       }
 
-      const tabId = await client.createTarget(url)
+      const tabId = await client.createTarget(url, { background: false })
       const known = this.allKnownPageTargets.get(tabId)
       if (!known || !known.url || known.url === 'about:blank') {
         this.allKnownPageTargets.set(tabId, {
@@ -1906,7 +1909,7 @@ export class ExternalBrowserManager {
             `The browser holds at most ${MAX_SESSION_TABS} tabs. Close one first.`,
           )
         }
-        tabId = await this.createExtensionTab(conn, 'about:blank')
+        tabId = await this.createExtensionTab(conn, 'about:blank', { background: true })
         session.ownedTabs.push(tabId)
         this.setAgentTab(session, tabId)
         createdNewTab = true
@@ -1952,7 +1955,7 @@ export class ExternalBrowserManager {
           `The browser holds at most ${MAX_SESSION_TABS} tabs. Close one first.`,
         )
       }
-      tabId = await client.createTarget('about:blank')
+      tabId = await client.createTarget('about:blank', { background: true })
       session.ownedTabs.push(tabId)
       this.setAgentTab(session, tabId)
       createdNewTab = true
@@ -2137,8 +2140,8 @@ export class ExternalBrowserManager {
           )
         }
         const targetId = isExt
-          ? await this.createExtensionTab(extConn!, 'about:blank')
-          : await cdpClient!.createTarget('about:blank')
+          ? await this.createExtensionTab(extConn!, 'about:blank', { background: true })
+          : await cdpClient!.createTarget('about:blank', { background: true })
         session.ownedTabs.push(targetId)
         this.setAgentTab(session, targetId)
         const sessionGen = session.generation
@@ -2180,7 +2183,6 @@ export class ExternalBrowserManager {
           sessionGeneration: sessionGen,
           targetGeneration: this.targetGeneration(id),
         })
-        await this.focusTab(id).catch(() => {})
         done = `Switched to tab ${String(args.index)}, now your current tab.`
         break
       }
@@ -2722,10 +2724,14 @@ export class ExternalBrowserManager {
     return tabs
   }
 
-  private async createExtensionTab(conn: ExtensionConnection, url: string): Promise<string> {
+  private async createExtensionTab(
+    conn: ExtensionConnection,
+    url: string,
+    options: { background: boolean },
+  ): Promise<string> {
     const res = await conn.request<{ tab?: ExtensionTabRecord }>('tabs.create', {
       url,
-      active: true,
+      active: !options.background,
     })
     const tab = res?.tab
     if (!tab || typeof tab.tabId !== 'number') {
@@ -3723,6 +3729,16 @@ export class ExternalBrowserManager {
     return this.deps.discoverPort ? this.deps.discoverPort() : findActivePort(this.deps.env)
   }
 
+  /**
+   * Keeps a background tab drawing as if it were shown, without activating it. Otherwise Chrome
+   * answers a mouse move there only after 5 s and a wheel event never. Ends with the attachment.
+   */
+  private async emulateFocus(target: ExternalCdpTarget | ExtensionCdpTarget): Promise<void> {
+    await target
+      .sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
+      .catch(() => {})
+  }
+
   private async ensureAttached(
     sessionId: string,
     targetId: string,
@@ -3765,6 +3781,7 @@ export class ExternalBrowserManager {
         this.extTargets.set(targetId, target)
       }
       await target.ensureAttached()
+      await this.emulateFocus(target)
       const reportedCdpId = target.getCdpTargetId()
       if (reportedCdpId) {
         this.recordExtensionTargetMapping(targetId, reportedCdpId, { deferReconcile: true })
@@ -3848,6 +3865,7 @@ export class ExternalBrowserManager {
     }
     await target.sendCommand('Page.enable', {}).catch(() => {})
     await target.sendCommand('Runtime.enable', {}).catch(() => {})
+    await this.emulateFocus(target)
     await target
       .sendCommand('Runtime.addBinding', {
         name: EXTERNAL_CONTROL_BINDING,

@@ -747,6 +747,9 @@ function prepareAll(db: DatabaseSync) {
     deleteRowsLike: sql('DELETE FROM usage WHERE source = ? AND agent_id LIKE ?'),
     deleteBuckets: sql('DELETE FROM buckets WHERE source = ? AND agent_id = ?'),
     deleteBucketsLike: sql('DELETE FROM buckets WHERE source = ? AND agent_id LIKE ?'),
+    deleteRow: sql('DELETE FROM usage WHERE key = ?'),
+    deleteCursor: sql('DELETE FROM cursors WHERE id = ?'),
+    harnessCursors: sql('SELECT id, agent_id FROM cursors WHERE agent_id = ? OR agent_id LIKE ?'),
     deleteCursors: sql('DELETE FROM cursors WHERE agent_id = ?'),
     deleteCursorsLike: sql('DELETE FROM cursors WHERE agent_id LIKE ?'),
     deleteSourceRows: sql('DELETE FROM usage WHERE source = ?'),
@@ -1300,6 +1303,50 @@ export class UsageDb {
       })
       if (deleted > 0) this.reclaimDb(db)
     }, undefined)
+  }
+
+  /** The files a harness has read, its added instances' included. */
+  cursorsOf(harness: string): { id: string; agentId: AgentId }[] {
+    return this.guard(
+      (sql) =>
+        sql.harnessCursors
+          .all(harness, `${harness}~%`)
+          .map((row) => ({ id: String(row.id), agentId: String(row.agent_id) as AgentId })),
+      [],
+    )
+  }
+
+  /**
+   * Removes the rows an agent stored from `files`, which belong to another now, and returns how
+   * many. A row can stand for a request copied into a file the agent keeps, so all its files but
+   * the `unread` ones are read again, which restores such a row.
+   */
+  releaseLogs(
+    agentId: AgentId,
+    files: readonly string[],
+    keys: Iterable<string>,
+    unread: ReadonlySet<string>,
+  ): number {
+    return this.guard((sql, db) => {
+      let removed = 0
+      this.transaction(db, () => {
+        for (const key of keys) {
+          const stored = sql.row.get(key)
+          if (!stored) continue
+          const row = fromRow(stored)
+          if (row.source !== 'log' || row.agentId !== agentId) continue
+          sql.deleteRow.run(key)
+          this.bucket(sql, row, -1)
+          removed++
+        }
+        const again = removed > 0 ? this.cursorsOf(agentId) : []
+        for (const cursor of again) {
+          if (cursor.agentId === agentId && !unread.has(cursor.id)) sql.deleteCursor.run(cursor.id)
+        }
+        for (const file of files) sql.deleteCursor.run(file)
+      })
+      return removed
+    }, 0)
   }
 
   /** Deletes Kettu's own record; the imported logs stay. */

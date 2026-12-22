@@ -1,6 +1,7 @@
 // Shell quoting for commands shown to the user or typed into a terminal.
 
 import type { Platform } from '@shared/platform'
+import { literalPercents, quoteBatchArg } from './windows-batch'
 
 export type ShellKind = 'posix' | 'powershell' | 'cmd'
 
@@ -8,8 +9,6 @@ export type ShellKind = 'posix' | 'powershell' | 'cmd'
 const POSIX_SAFE = /^[A-Za-z0-9_\-+.,/:@%][A-Za-z0-9_\-+=.,/:@%]*$/
 // PowerShell treats spaces, `$`, `,`, `@`, `%`, `;`, quotes and punctuation specially.
 const PS_SAFE = /^[A-Za-z0-9_\-+.:/\\][A-Za-z0-9_\-+=.:/\\]*$/
-// cmd.exe treats these specially outside quotes; whitespace splits arguments.
-const CMD_UNSAFE = /[\s&|<>()^"%!,;=]/
 
 /** POSIX shells: single quotes, with embedded single quotes closed, escaped and reopened. */
 export function quotePosix(arg: string): string {
@@ -23,10 +22,9 @@ export function quotePowerShell(arg: string): string {
   return `'${arg.replace(/'/g, "''")}'`
 }
 
-/** cmd.exe: double quotes, with embedded double quotes doubled. Windows paths cannot hold `"`. */
-export function quoteCmd(arg: string): string {
-  if (arg !== '' && !CMD_UNSAFE.test(arg)) return arg
-  return `"${arg.replace(/"/g, '""')}"`
+/** cmd.exe's `set`, whose quotes go around the name and the value and are no part of them. */
+function setCmd(name: string, value: string): string {
+  return `set "${literalPercents(`${name}=${value}`.replace(/"/g, '""'))}"`
 }
 
 export interface CommandLine {
@@ -44,9 +42,9 @@ export function formatCommandForShell(line: CommandLine, shell: ShellKind): stri
     return `${env.map(([name, value]) => `${name}=${quotePosix(value)}`).join(' ')} ${words}`
   }
   if (shell === 'cmd') {
-    const words = [line.command, ...line.args].map(quoteCmd).join(' ')
+    const words = [line.command, ...line.args].map(quoteBatchArg).join(' ')
     if (env.length === 0) return words
-    return `${env.map(([name, value]) => `set ${quoteCmd(`${name}=${value}`)}`).join(' && ')} && ${words}`
+    return `${env.map(([name, value]) => setCmd(name, value)).join(' && ')} && ${words}`
   }
   // PowerShell: quoted executable paths require the call operator `&`.
   const quotedCmd = quotePowerShell(line.command)

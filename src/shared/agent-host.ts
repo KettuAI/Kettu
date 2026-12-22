@@ -145,6 +145,7 @@ import type {
   RemoteComputerControlAction,
   RemoteComputerHoldSnapshot,
 } from './computer-use'
+import type { CliAgentsCommand } from './cli-agents'
 import type { ExternalMcpStatus } from './external-mcp'
 import type { ExternalQuotaRefreshInput, ExternalQuotaSnapshot } from './external-quotas'
 import type {
@@ -224,6 +225,7 @@ import type {
   BotCheckFolderResult,
   BotDraft,
   BotGrantLevel,
+  BotGrantRef,
   BotHostProjectMode,
   BotHostTarget,
   BotList,
@@ -274,6 +276,7 @@ import type {
   RemoteDispatchResult,
   RemoteHistoryTurn,
   RemoteSessionInspect,
+  RemoteStepPaths,
   RemoteStarterRef,
   RemoteToolDelivery,
   RemoteToolMarkReadResult,
@@ -1192,8 +1195,9 @@ export interface AgentStatus {
   kettuServer: { runs: boolean; active: boolean | null }
   // Whether a session of the agent gets the skills turned on for it; absent on older hosts.
   skills?: boolean
-  // Whether the agent can follow a terminal the user runs a reply's block in: it gets Kettu's
-  // server with `terminal_wait` and `terminal_read` on. Absent on older hosts, which always tell it.
+  // Whether the agent can follow a terminal the user runs a reply's block in: it has Kettu's
+  // server (the running process, or a start while none runs) with `terminal_wait` and
+  // `terminal_read` on. Absent on older hosts, which always tell it.
   followsTerminals?: boolean
   capabilities: {
     loadSession: boolean
@@ -1462,6 +1466,8 @@ export interface McpStatus {
   }[]
   /** 对外开放给本机其他 Agent 的 Kettu 内置 MCP 实时状态与连接信息。 */
   external?: ExternalMcpStatus
+  /** What runs `kettu agents` here; null when this build has no command line, absent from older hosts. */
+  cli?: CliAgentsCommand | null
 }
 
 /** Where the agent environment came from, for Settings › Agents. */
@@ -1569,6 +1575,8 @@ export interface Project {
   worktreeDefault?: 'local' | 'worktree'
   /** Project-level default repositories for multi-repo worktrees; omitted when using the default <= 8 rule. */
   worktreeRepositories?: 'all' | string[]
+  /** Bots may work on the current branch here when they ask to; absent when off and on older hosts. */
+  botsOnCurrentBranch?: true
 }
 
 /** One external folder suggested by a `.code-workspace` file in the project folder. */
@@ -1687,6 +1695,9 @@ export interface SessionSummary {
   /** 会话当前或最近一次失败的具体错误信息（仅存在错误时提供，旧版本宿主可能省略）。 */
   error?: string | null
   attention: SessionAttention
+  // The user marked it unread, which lasts until they open it again. `attention` still names a wait
+  // or a failure first; absent otherwise and from older hosts
+  manualUnread?: true
   // What waits for the user in this session alone: its requests, and on newer hosts its workflow
   // suggestions that wait for an answer, until answered or the session's next turn starts
   permissionCount: number
@@ -1755,6 +1766,20 @@ export interface SessionSummary {
   interrupted?: SessionInterrupted | null
   /** 活跃或历史 Swarm 协同的轻量徽标摘要；非 Swarm 会话缺省或为 null。 */
   swarm?: SwarmBadgeSummary | null
+}
+
+/**
+ * Whether a session shows as failed. One that could not start stays failed until it is retried,
+ * but once the failure was seen the user's own unread mark shows instead.
+ */
+export function showsFailure(
+  summary: Pick<SessionSummary, 'status' | 'attention' | 'manualUnread'>,
+): boolean {
+  if (summary.attention === 'error') return true
+  return (
+    summary.status === 'failed' &&
+    !(summary.manualUnread === true && summary.attention === 'unread')
+  )
 }
 
 /**
@@ -2848,6 +2873,9 @@ export interface HostContract {
       bot?: BotSessionRef
       // What a remote Bot work session is told about delivering its change, as its home would.
       botContext?: string
+      // A Bot asks to work on the project's current branch instead of in a worktree. The host
+      // follows it only where the project's own setting allows it.
+      currentBranch?: boolean
       // Set false to skip adding the folder to the main sidebar project list (used by Bot extra folders).
       registerProject?: boolean
       // Optional authorized grant roots that must contain the resolved `projectPath` via realpath
@@ -2886,9 +2914,13 @@ export interface HostContract {
   'bots.get': { params: { botId: string }; result: BotView }
   /**
    * Reports which Bot workbench this port currently shows (null when viewing another page), and
-   * which of its chats by session ID (the main chat when absent).
+   * which of its chats by session ID (the main chat when absent). `opened` says whether the user
+   * just opened that chat, as for `sessions.show`; without it, a chat that comes into view was.
    */
-  'bots.show': { params: { botId: string | null; chatSessionId?: string | null }; result: void }
+  'bots.show': {
+    params: { botId: string | null; chatSessionId?: string | null; opened?: boolean }
+    result: void
+  }
   'bots.create': { params: BotDraft; result: BotView }
   'bots.update': { params: { botId: string; changes: BotChanges }; result: BotView }
   /**
@@ -3114,6 +3146,11 @@ export interface HostContract {
    */
   'bots.channelBind': {
     params: { botId: string; channelKey: string; binding: BotChannelBindingPatch }
+    result: BotView
+  }
+  /** The user confirms an authorization an update raised, which then takes effect as it is. */
+  'bots.grantConfirm': {
+    params: { botId: string; grant: BotGrantRef }
     result: BotView
   }
   /** Joins, or declines, a group the Bot's own bot was mentioned in; joining takes that mention. */
@@ -3653,13 +3690,15 @@ export interface HostContract {
   'sessions.outlineTitles': { params: { sessionId: string }; result: { titles: OutlineTitle[] } }
   // Translates a displayed thinking summary into `language` (a BCP 47 tag) using the configured
   // thinking translation model (or falling back to the lightweight task model) without mutating
-  // the stored thread entry.
+  // the stored thread entry. `auto` marks one nobody asked for, which runs once for every window:
+  // asked again, it answers with the first outcome, and with `unavailable` without a usable agent.
   'sessions.translateThought': {
     params: {
       sessionId: string
       entryId: string
       text: string
       language: string
+      auto?: boolean
     }
     result: {
       translation: string
@@ -3671,8 +3710,13 @@ export interface HostContract {
   'sessions.watch': { params: { sessionId: string }; result: void }
   'sessions.unwatch': { params: { sessionId: string }; result: void }
   // The sessions a port shows in front, none for a page; a turn that ends out of view is unread.
-  // `focused` reports whether that window has OS focus (defaults to true when omitted).
-  'sessions.show': { params: { sessionIds: string[]; focused?: boolean }; result: void }
+  // `focused` reports whether that window has OS focus (defaults to true when omitted). `opened`
+  // names those the user just opened, which ends their manual unread mark; without it, as from an
+  // older client, each one that comes into view counts as opened.
+  'sessions.show': {
+    params: { sessionIds: string[]; focused?: boolean; opened?: string[] }
+    result: void
+  }
   'sessions.prompt': {
     params: { sessionId: string; content: UserContent[]; language?: string }
     result: void
@@ -3862,6 +3906,16 @@ export interface HostContract {
   'sessions.toolInspect': {
     params: { sessionId: string }
     result: RemoteSessionInspect
+  }
+  // Records the files again before a paired computer's step sends its next round to the session.
+  'sessions.recordStepPaths': {
+    params: { sessionId: string }
+    result: { recorded: boolean }
+  }
+  // The files changed since then that `allowedPaths` does not cover.
+  'sessions.checkStepPaths': {
+    params: { sessionId: string; allowedPaths: string[] }
+    result: RemoteStepPaths
   }
   // 统一跨机调度 RPC：返回单会话的全部格式化轮次历史，用于远端分页读取。
   'sessions.toolHistory': {
@@ -5303,6 +5357,8 @@ export const HOST_METHODS = [
   'sessions.recordRemoteDelegation',
   'sessions.toolCatalog',
   'sessions.toolInspect',
+  'sessions.recordStepPaths',
+  'sessions.checkStepPaths',
   'sessions.toolHistory',
   'sessions.toolSend',
   'sessions.botSend',
@@ -5410,6 +5466,7 @@ export const HOST_METHODS = [
   'bots.channelsList',
   'bots.channelConfigure',
   'bots.channelBind',
+  'bots.grantConfirm',
   'bots.channelTest',
   'bots.channelPairStart',
   'bots.channelConnect',

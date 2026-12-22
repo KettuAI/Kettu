@@ -465,8 +465,13 @@
   mix-blend-mode: var(--control-light-blend);
 }
 /* 窗口失焦时保持静态边缘光晕，暂停大尺寸锥形渐变持续旋转以降低后台 GPU 消耗。 */
-.ctl-light[data-paused] .ctl-light__spin {
+.ctl-light:is([data-paused], [data-resizing]) .ctl-light__spin {
   animation-play-state: paused;
+}
+/* Every frame of a resize would draw the soft layers again, so only the thin rim stays. Hidden, not
+   removed: the turn goes on from where it stood and a past flare does not play again. */
+.ctl-light[data-resizing] :is(.ctl-light__glow, .ctl-light__core, .ctl-light__flare) {
+  visibility: hidden;
 }
 .ctl-light__rim {
   opacity: 0.55;

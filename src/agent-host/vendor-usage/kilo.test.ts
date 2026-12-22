@@ -316,7 +316,7 @@ describe('readKiloProfile', () => {
   })
 
   it.each(['C:\\Users\\Alice Smith\\AppData\\Roaming\\npm\\kilo.cmd', 'C:\\Tools\\KILO.BAT'])(
-    'spawns Windows shim %s through a quoted cmd shell and stops it afterwards',
+    'spawns Windows shim %s through cmd.exe and stops it afterwards',
     async (shim) => {
       const calls: Array<{ command: string; args: readonly string[]; options: SpawnOptions }> = []
       let killed = false
@@ -360,21 +360,22 @@ describe('readKiloProfile', () => {
       expect(killed).toBe(true)
       expect(calls).toHaveLength(1)
       const [call] = calls
-      expect(call?.args).toEqual([])
-      expect(call?.options.shell).toBe(true)
+      expect(call?.command).toBe(process.env.comspec ?? 'cmd.exe')
+      expect(call?.args).toEqual([
+        '/e:on',
+        '/v:off',
+        '/d',
+        '/s',
+        '/c',
+        `""${shim}" serve --hostname 127.0.0.1 --port ${port}"`,
+      ])
+      expect(call?.options.windowsVerbatimArguments).toBe(true)
       expect(call?.options.windowsHide).toBe(true)
       expect(call?.options.stdio).toBe('ignore')
-      const expectedPrefix = shim.includes(' ') ? `"${shim}"` : shim
-      expect(call?.command).toMatch(
-        new RegExp(
-          `^${expectedPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} serve --hostname 127\\.0\\.0\\.1 --port ${port}$`,
-        ),
-      )
-      expect(call?.command).not.toContain(' acp ')
     },
   )
 
-  it('does not enable shell for native Windows .exe binaries or .cmd paths on POSIX', async () => {
+  it('does not use cmd.exe for native Windows .exe binaries or .cmd paths on POSIX', async () => {
     const cases: Array<{ platform: 'win32' | 'darwin'; command: string }> = [
       { platform: 'win32', command: 'C:\\Users\\alice\\bin\\kilo.exe' },
       { platform: 'darwin', command: '/usr/local/bin/kilo.cmd' },
@@ -404,7 +405,7 @@ describe('readKiloProfile', () => {
       expect(calls).toHaveLength(1)
       expect(calls[0]?.command).toBe(testCase.command)
       expect(calls[0]?.args.slice(0, 4)).toEqual(['serve', '--hostname', '127.0.0.1', '--port'])
-      expect(calls[0]?.options.shell).toBeUndefined()
+      expect(calls[0]?.options.windowsVerbatimArguments).toBe(false)
     }
   })
 

@@ -97,7 +97,7 @@ import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
 import { copyWithToast } from '@renderer/lib/clipboard'
 import { basename, tokens } from '@renderer/lib/format'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { fileManagerName, formatShortcut, isMac, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -110,10 +110,16 @@ import {
 } from '@renderer/stores/agents'
 import { useBotsStore, useBotWorkVisibility } from '@renderer/stores/bots'
 import { pullRequestOf, useGitStore } from '@renderer/stores/git'
-import { useHostSupportsExistingWorktree, useTerminalAllowed } from '@renderer/stores/hosts'
+import {
+  hostKeepsUnreadMarks,
+  useHostKeepsUnreadMarks,
+  useHostSupportsExistingWorktree,
+  useTerminalAllowed,
+} from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { clearSelection } from '@renderer/stores/session-selection'
 import {
+  isMarkedUnread,
   hostOfSession,
   listedSubSessions,
   sessionTitle,
@@ -193,7 +199,7 @@ function shortcutLabel(shortcut: string): string {
   return formatShortcut(shortcut)
 }
 
-/** Whether a session in a pane in view shows the given session, which keeps it read. */
+/** Whether a session in a pane in view shows the given session. */
 function useInFront(sessionId: string): boolean {
   return useViewStore(
     (s) =>
@@ -284,7 +290,9 @@ export function SessionMenuItems({
   const inSplit = useViewStore((s) => !!paneWithSession(s.layout, summary.id))
   const terminal = useTerminalAllowed(summary.projectPath)
   const hostSupportsExistingWorktree = useHostSupportsExistingWorktree(hostId)
-  const unread = summary.attention === 'unread'
+  const unread = isMarkedUnread(summary)
+  // An older host drops the mark of a session in view at once.
+  const canMarkShown = useHostKeepsUnreadMarks(hostId)
   const running = isRunning(summary)
   const botWorkActive = useBotsStore((s) =>
     summary.origin === 'bot_work'
@@ -436,7 +444,7 @@ export function SessionMenuItems({
           <DropdownMenuItem
             key={name}
             {...props}
-            disabled={inFront}
+            disabled={inFront && !canMarkShown}
             onClick={() => void markSessionUnread(id, !unread)}
           >
             <MenuGlyph icon={ViewIcon} />
@@ -1099,7 +1107,7 @@ export function MultiSessionMenuItems({
   const archivePending = useAnyArchivePending(listed)
   const groups = multiSessionMenuGroups(
     summaries,
-    (index) => front[index] ?? false,
+    (index) => (front[index] ?? false) && !hostKeepsUnreadMarks(sessionHost(listed[index]!)),
     (index) => activeBotWork[index] ?? false,
   )
   const shortcut = (accelerator: string | undefined) =>

@@ -30,6 +30,7 @@ import {
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { McpToolGroup, McpToolSummary } from '@shared/agent-host'
+import type { CliAgentsCommand } from '@shared/cli-agents'
 import { resolveExternalMcpSettings, type ExternalMcpStatus } from '@shared/external-mcp'
 import {
   BUILTIN_GROUP_SKILL,
@@ -59,6 +60,7 @@ import { SettingSwitch } from '@renderer/features/settings/controls'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { tokens } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { isWeb } from '@renderer/lib/platform'
 import { pageGlide } from '@renderer/lib/row-glide'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace } from '@renderer/stores/view'
@@ -68,6 +70,7 @@ import {
   setBuiltinMcpToolOn,
   useBuiltinFocus,
 } from './actions'
+import { CommandLineAccess } from './command-line'
 import { ExternalMcpSection } from './external-mcp'
 import { useKettuSwitches } from './hooks'
 import { builtinSkillItemKey } from './model'
@@ -332,6 +335,7 @@ export function BuiltinToolsTab() {
           <ContextRail summary={contextSummary} />
           <OtherAppsRail
             status={status?.external}
+            cli={status?.cli}
             dialogOpen={extDialogOpen}
             onDialogOpenChange={setExtDialogOpen}
           />
@@ -594,15 +598,17 @@ function ContextRail({ summary }: { summary: ReturnType<typeof summarizeBuiltinC
 
 function OtherAppsRail({
   status,
+  cli,
   dialogOpen,
   onDialogOpenChange,
 }: {
   status?: ExternalMcpStatus
+  cli: CliAgentsCommand | null | undefined
   dialogOpen: boolean
   onDialogOpenChange: (open: boolean) => void
 }) {
   const { t } = useTranslation(['marketplace', 'common'])
-  const { useSettingsStore, useMcpStore } = useHostScope()
+  const { hostId, useSettingsStore, useMcpStore } = useHostScope()
   const externalSetting = useSettingsStore((s) => s.settings.mcp.kettu.external)
   const config = resolveExternalMcpSettings(externalSetting)
   const load = useMcpStore((s) => s.load)
@@ -672,6 +678,8 @@ function OtherAppsRail({
             </Button>
           </div>
         )}
+        {/* Only the computer itself may turn its command line on, never a paired device. */}
+        {hostId === null && !isWeb && <CommandLineAccess cli={cli} />}
       </div>
       {error && (
         <p role="alert" className="k-mkt-error">

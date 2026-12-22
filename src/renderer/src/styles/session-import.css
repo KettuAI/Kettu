@@ -469,6 +469,44 @@
   color: var(--text-tertiary);
 }
 
+.kettu-imp__row[data-nested='true'] {
+  margin-left: 22px;
+}
+
+.kettu-imp__versions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 6px 0 4px;
+  border-radius: 5px;
+  font-size: 11px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.kettu-imp__versions:hover {
+  color: var(--text-primary);
+}
+
+.kettu-imp__versions > svg {
+  width: 12px;
+  height: 12px;
+}
+
+.kettu-imp__versions > svg:first-child {
+  transition: transform var(--duration-fast) ease;
+}
+
+.kettu-imp__versions[aria-expanded='true'] > svg:first-child {
+  transform: rotate(90deg);
+}
+
 .kettu-imp__pill {
   display: inline-flex;
   align-items: center;
@@ -1028,11 +1066,16 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .kettu-imp__versions > svg:first-child {
+    transition: none;
+  }
+
   .kettu-imp__progress-fill {
     transition: none;
   }
 }
 
+:root[data-reduce-motion='always'] .kettu-imp__versions > svg:first-child,
 :root[data-reduce-motion='always'] .kettu-imp__progress-fill {
   transition: none;
 }

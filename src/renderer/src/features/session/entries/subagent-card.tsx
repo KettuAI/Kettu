@@ -177,7 +177,7 @@ function SubagentBlock({
               className="size-3.5 text-(--subagent-failed)"
             />
           ) : running ? (
-            <RingSpinner aria-label={t('status.running')} className="size-3" />
+            <RingSpinner data-running-mark aria-label={t('status.running')} className="size-3" />
           ) : child && !cancelled ? (
             <HugeiconsIcon
               icon={Tick02Icon}

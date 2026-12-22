@@ -358,6 +358,7 @@ button.ks-botrow:focus-visible {
   display: flex;
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
+  overflow-wrap: anywhere;
   font-size: var(--text-small);
   color: var(--text-tertiary);
 }
@@ -382,10 +383,12 @@ button.ks-botrow:focus-visible {
 }
 .ks-botdl__step {
   display: inline-flex;
+  max-width: 100%;
   align-items: center;
   gap: calc(5px * var(--spacing-scale));
 }
 .ks-botdl__step svg {
+  flex: none;
   color: var(--success);
 }
 .ks-botdl__step[data-s='running'] {

@@ -100,11 +100,7 @@ export interface HostInboxServiceOptions {
    * 当 `config.requireConfirm === true` 时触发的本机显式确认钩子；未注入时默认拒绝。
    * `signal` aborts once the answer no longer matters: the sender cancelled, or time ran out.
    */
-  requestConfirmation?: (
-    offer: InboxOffer,
-    device: PairedDevice,
-    signal: AbortSignal,
-  ) => Promise<boolean>
+  requestConfirmation?: RequestInboxConfirmation
   /** 等待人工确认的超时时间（毫秒），默认与发送端时限一致；超时视为拒绝。 */
   confirmTimeoutMs?: number
   /** 单台配对设备允许的并发收件箱传输数上限，默认 8。 */
@@ -310,6 +306,45 @@ async function waitWithTimeout<T>(promise: Promise<T>, timeoutMs: number, fallba
   } finally {
     if (timer) clearTimeout(timer)
   }
+}
+
+export type RequestInboxConfirmation = (
+  offer: InboxOffer,
+  device: PairedDevice,
+  signal: AbortSignal,
+) => Promise<boolean>
+
+/**
+ * Asks the user of this computer about `offer`. No answer in time or a failed question declines it,
+ * and a sender that cancels withdraws the question.
+ */
+export async function askToReceive(
+  requestConfirmation: RequestInboxConfirmation,
+  offer: InboxOffer,
+  device: PairedDevice,
+  stream: MuxStream,
+  timeoutMs: number,
+): Promise<'accepted' | 'declined' | 'cancelled'> {
+  // The sender may already have cancelled: do not ask about it.
+  if (stream.closed) return 'cancelled'
+  const asking = new AbortController()
+  let confirmed: boolean
+  try {
+    confirmed = await waitWithTimeout(
+      Promise.race([
+        requestConfirmation(offer, device, asking.signal),
+        stream.done.then(() => false),
+      ]),
+      timeoutMs,
+      false,
+    )
+  } catch {
+    confirmed = false
+  } finally {
+    asking.abort()
+  }
+  if (stream.closed) return 'cancelled'
+  return confirmed ? 'accepted' : 'declined'
 }
 
 /**
@@ -545,27 +580,16 @@ export class HostInboxService {
           })
           return
         }
-        // The sender may have cancelled during the checks above: do not ask about it.
-        if (stream.closed) return
-        const asking = new AbortController()
-        let confirmed: boolean
-        try {
-          confirmed = await waitWithTimeout(
-            Promise.race([
-              this.options.requestConfirmation(offer, request.device, asking.signal),
-              stream.done.then(() => false),
-            ]),
-            this.confirmTimeoutMs,
-            false,
-          )
-        } catch {
-          confirmed = false
-        } finally {
-          asking.abort()
-        }
+        const answer = await askToReceive(
+          this.options.requestConfirmation,
+          offer,
+          request.device,
+          stream,
+          this.confirmTimeoutMs,
+        )
         // A cancelled transfer frees its lock and slot now, even if the approval came with it.
-        if (stream.closed) return
-        if (!confirmed) {
+        if (answer === 'cancelled') return
+        if (answer === 'declined') {
           await this.replyAndEnd(stream, {
             ok: false,
             error: 'declined',

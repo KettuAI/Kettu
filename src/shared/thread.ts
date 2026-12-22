@@ -346,6 +346,8 @@ export interface SessionInterrupted {
   waitingForUser?: boolean
   /** True when the session was waiting on background tasks, timers, or subagents when interrupted. */
   waitingBackground?: boolean
+  /** True when a loop, cron job or timer was set to wake the session again when interrupted. */
+  scheduled?: boolean
   /** Previous app version when interrupted by an update restart. */
   fromVersion?: string
 }
@@ -702,6 +704,8 @@ export interface FromSession {
    * these fields, never as the text the agent got.
    */
   event?: FromKettuEvent
+  /** The sender's turn was set off by someone else's text, so the receiver's is too. */
+  outside?: true
 }
 
 /** What a Bot's work session waits on when Kettu wakes the Bot's chat to decide it. */
@@ -1068,6 +1072,7 @@ export function parseFromSession(value: unknown): FromSession | undefined {
     ...(bot ? { bot } : {}),
     ...(handoff ? { handoff } : {}),
     ...(event ? { event } : {}),
+    ...(raw.outside === true ? { outside: true as const } : {}),
   }
 }
 
@@ -1077,6 +1082,8 @@ export interface FromChannel {
   channelKey: string
   /** The platform's name as its plugin titles it, such as "Telegram". */
   title: string
+  /** The owner's own private chat, paired with the Bot; never set for a group. */
+  direct?: true
   /** The group's name; absent for a private chat. */
   chatTitle?: string
   /** Who wrote it, as the platform shows them. */
@@ -1121,6 +1128,7 @@ export function parseFromChannel(value: unknown): FromChannel | undefined {
   return {
     channelKey,
     title,
+    ...(raw.direct === true ? { direct: true as const } : {}),
     ...(chatTitle ? { chatTitle } : {}),
     ...(senderLabel ? { senderLabel } : {}),
     ...(messageId ? { messageId } : {}),
@@ -1901,6 +1909,8 @@ export interface ProjectMcpEntry {
   files?: string[]
   /** The servers the session's harness runs itself once allowed, which Kettu does not run. */
   selfRun?: string[]
+  /** The card asks only whether the folder's instruction files, such as `AGENTS.md`, may load. */
+  instructions?: boolean
   /** Only names what the harness runs anyway, with nothing to answer. */
   notice?: true
   decision: ProjectMcpAnswer | null
@@ -4912,6 +4922,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
           isListOf(value.files, (item): item is string => typeof item === 'string')) &&
         (value.selfRun === undefined ||
           isListOf(value.selfRun, (item): item is string => typeof item === 'string')) &&
+        (value.instructions === undefined || typeof value.instructions === 'boolean') &&
         (value.notice === undefined || value.notice === true) &&
         (value.decision === null || isProjectAnswer(value.decision)) &&
         (value.after === null || typeof value.after === 'string')

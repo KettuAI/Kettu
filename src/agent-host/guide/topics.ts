@@ -391,7 +391,7 @@ When the user asks for a workflow to keep, write it with \`create_workflow\` and
 - Optional \`options\` groups engineering settings (not allowed on \`mode: input\`): \`review_of\` (steps it reviews whose agent+model it should not share), \`tools\` (\`mcp\` and \`skills\` installed or Marketplace refs), \`host\` and \`project\` (remote execution), \`role\`, \`model_hint\` (hint for Auto model selection), \`permission\` (\`read-only\`, \`ask\`, \`accept-edits\`, or \`auto\`; narrows only, never widens to \`full-access\`), and \`allowed_paths\` (relative file/folder allowlist constraining edits in that step).
 - \`allowed_paths\` entries are relative to the project folder. \`docs\` or \`docs/guide.md\` covers that folder or file; in a pattern \`*\` and \`?\` match within one name and \`**\` any number of folders, as in \`src/**\` or \`src/**/*.test.ts\`. A leading \`!\` and \`{a,b}\` lists are refused. How it is enforced:
   - An edit made with a file tool outside the list is not approved automatically. A shell command is checked afterwards, not prevented: when the step reports, Kettu compares the files changed since it started with the list, and stops the workflow for the user, naming the files, when any lies outside.
-  - The comparison needs a project in Git and a step on this computer; it does not run for a step on another \`host\`. It does not cover files outside the project folder or files Git ignores.
+  - The comparison needs a project in Git, and for a step on another \`host\` a Kettu there that is new enough to report the files; without either the step goes on unchecked. It does not cover files outside the project folder or files Git ignores.
   - Without a worktree, every change in the project folder during the step counts, also the user's own and those of a parallel step without \`allowed_paths\`. Run the task in a worktree to keep them apart.
 - Inspect workflow definitions and task state read-only with \`get_workflow\` (step roles, permission caps/pins, \`allowed_paths\`, routing), \`list_tasks\` (running, queued, completed, dropped, and cancelled tasks plus duplicate active/queued task counts), and \`get_task\` (full task permission policy, per-step role/effective permission, queued/waiting rounds, and related active tasks).
 - Every step must be reachable from the first, and every path must be able to reach \`done\` or \`dropped\`. Never name an agent, harness or model. (\`format: 1\` files remain 100% supported for backward compatibility.)
@@ -921,9 +921,13 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'and Auto and otherwise waits for an interactive confirmation card ' +
       'where the user can check or uncheck individual projects.\n' +
       '- A Bot work session with write access in a registered project automatically isolates in a ' +
-      'git worktree (overriding `worktree: false` with a note in the `start_session` result; to ' +
-      'run directly in place without a worktree, use a read-only grant, an authorized extra ' +
-      'folder, or a regular user session). In multi-repo projects with more than 8 repositories, ' +
+      'git worktree. Only where the user turned on "Let Bots work on the current branch" (Project ' +
+      'settings > Worktree settings, off by default, kept on the computer the project is on; ' +
+      '`list_targets` marks such projects) does `worktree: false` run it on the current branch: it ' +
+      'then changes the user’s own checkout, waits for other Bot work doing the same there, and has ' +
+      'no `report_delivery`. Pass it only when the user asked for that. Elsewhere `worktree: false` ' +
+      'is overridden with a note in the `start_session` result; a read-only grant, an authorized ' +
+      'extra folder, or a regular user session runs in place. In multi-repo projects with more than 8 repositories, ' +
       'pass `repositories` (relative or full paths) to `start_session` to pick which ' +
       'sub-repositories to include.\n' +
       '- A Bot work session that changed code in its own worktree runs the checks ROLE.md names ' +
@@ -1109,8 +1113,8 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       '## Workflow\n' +
       '1. Call `ssh_list_servers` first to discover server aliases, groups (`group:<name>`), ' +
       'environment tiers (`standard` vs `production`), and whether host fingerprints are verified.\n' +
-      '2. In Full access and Auto, `ssh_request_access` grants at once (production included). ' +
-      'In other modes, ' +
+      '2. In Full access, and in Auto for servers that are not production, `ssh_request_access` ' +
+      'grants at once. Otherwise ' +
       'every new session starts with zero SSH access: call `ssh_request_access` with the exact ' +
       'target aliases or `group:<name>`, level (`read` or `exec`), and a concise reason. If it ' +
       'returns `status: "pending"`, call it again with the exact same arguments to continue ' +

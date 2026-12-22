@@ -18,13 +18,12 @@ import {
 } from '@shared/remote/pairing'
 import type { ControlClient } from './control'
 import { terminalQr } from './qr'
+import { canConfirm, type ConfirmTerminal } from './questions'
 
 export { terminalQr }
 
-export interface PairTerminal {
+export interface PairTerminal extends ConfirmTerminal {
   write(text: string): void
-  /** Output is a terminal, where the time left counts down in place. */
-  live: boolean
   /** Asks a question with `initial` already typed, for the owner to edit; null once input ends. */
   ask(question: string, initial?: string): Promise<string | null>
 }
@@ -184,7 +183,8 @@ function revokeWithCap(
 
 /**
  * Opens a code on `client` and talks the owner through it. Resolves with the exit code: 0 once a
- * device is added, 1 when the code ends without one, 130 when `signal` aborts.
+ * device is added, 1 when the code ends without one or no person is there to confirm it, 130 when
+ * `signal` aborts.
  */
 export function pairDevice(
   client: ControlClient,
@@ -204,6 +204,15 @@ export function pairDevice(
     revokeShortCode,
   }: PairOptions = {},
 ): Promise<number> {
+  // Checked before the code opens, so no pairing is left waiting for an answer.
+  if (!yes && !canConfirm(terminal)) {
+    client.close()
+    terminal.error(
+      'Adding a device needs a person to confirm it. Run `kettu pair` yourself in a terminal on this computer, ' +
+        'or add the device from the Kettu app in Settings > Remote control > Add device.',
+    )
+    return Promise.resolve(1)
+  }
   return new Promise((resolve, reject) => {
     let codeId: number | null = null
     let ticker: ReturnType<typeof setInterval> | null = null
@@ -229,7 +238,8 @@ export function pairDevice(
       stopCounting()
       const line = (): string =>
         `Waiting for a device… the code expires in ${timeLeft(expiresAt - now())}.`
-      if (!terminal.live) {
+      // Only a terminal counts the time left down in place.
+      if (!terminal.stdoutIsTTY) {
         terminal.write(`${line()}\n`)
         return
       }
@@ -360,10 +370,7 @@ export function pairDevice(
       const add = await terminal.ask('Add this device? [y/N] ')
       if (settled) return
       if (add === null) {
-        return finish(
-          1,
-          '\nNo answer; the code is void. Run kettu pair --yes when there is no interactive terminal.',
-        )
+        return finish(1, '\nNo answer; the code is void.')
       }
       if (!/^y(es)?$/i.test(add.trim())) {
         await client.call('pair.answer', { codeId: codeId!, add: false, name: '' })
@@ -372,10 +379,7 @@ export function pairDevice(
       const typed = await terminal.ask('Name: ', device.name)
       if (settled) return
       if (typed === null) {
-        return finish(
-          1,
-          '\nNo answer; the code is void. Run kettu pair --yes when there is no interactive terminal.',
-        )
+        return finish(1, '\nNo answer; the code is void.')
       }
       const name = normalizeDeviceName(typed) ?? device.name
       await client.call('pair.answer', { codeId: codeId!, add: true, name })
@@ -415,10 +419,7 @@ export function pairDevice(
           const add = await terminal.ask('Add this device? [y/N] ')
           if (settled) return
           if (add === null) {
-            return finish(
-              1,
-              '\nNo answer; stopped. Run kettu pair --yes when there is no interactive terminal.',
-            )
+            return finish(1, '\nNo answer; stopped.')
           }
           if (closedDiscovery.has(requestId)) {
             terminal.write('That request ended before it was answered.\n')
@@ -440,10 +441,7 @@ export function pairDevice(
           const typed = await terminal.ask('Name: ', device.name)
           if (settled) return
           if (typed === null) {
-            return finish(
-              1,
-              '\nNo answer; stopped. Run kettu pair --yes when there is no interactive terminal.',
-            )
+            return finish(1, '\nNo answer; stopped.')
           }
           if (closedDiscovery.has(requestId)) {
             terminal.write('That request ended before it was answered.\n')

@@ -75,6 +75,21 @@ function relaySlot(value: unknown): unknown {
   return typeof value === 'string' && value.startsWith('own:') ? `own:${SET}` : value
 }
 
+/** The `remote` settings without what refers to an own relay, whose id is made from its host. */
+function withoutRelayRefs(remote: Record<string, unknown>): Record<string, unknown> {
+  const next = { ...remote }
+  if (Array.isArray(next['relayOrder'])) next['relayOrder'] = next['relayOrder'].map(relaySlot)
+  if (typeof next['webhookRelayId'] === 'string') next['webhookRelayId'] = SET
+  if ('relayPreference' in next) next['relayPreference'] = relaySlot(next['relayPreference'])
+  return next
+}
+
+/** A settings change as the log holds it: without the own relays it refers to. */
+export function settingsPatchForLog(patch: unknown): unknown {
+  if (!isObject(patch) || !isObject(patch['remote'])) return patch
+  return { ...patch, remote: withoutRelayRefs(patch['remote']) }
+}
+
 /**
  * Settings without what says who the user is or what they visit: the sites links open in, this
  * computer's name and own addresses, the own relays, the agents' given names and a proxy's
@@ -114,7 +129,7 @@ export function settingsForReport(settings: SettingsFile | Record<string, unknow
     copy['agentProxies'] = nextAgentProxies
   }
   if (isObject(remote)) {
-    const next = { ...remote }
+    const next = withoutRelayRefs(remote)
     if (typeof next['name'] === 'string') next['name'] = SET
     if (isObject(next['direct']) && 'addresses' in next['direct']) {
       next['direct'] = { ...next['direct'], addresses: count(next['direct']['addresses']) }
@@ -126,10 +141,6 @@ export function settingsForReport(settings: SettingsFile | Record<string, unknow
       if (typeof ownRelay['pin'] === 'string') ownRelay['pin'] = SET
       next['ownRelay'] = ownRelay
     }
-    // An own relay's id is made from its host name, so what refers to one by id is left out too.
-    if (Array.isArray(next['relayOrder'])) next['relayOrder'] = next['relayOrder'].map(relaySlot)
-    if (typeof next['webhookRelayId'] === 'string') next['webhookRelayId'] = SET
-    if ('relayPreference' in next) next['relayPreference'] = relaySlot(next['relayPreference'])
     copy['remote'] = next
   }
   return copy
@@ -188,6 +199,89 @@ function valueMasker(values: string[], mark: string): (text: string) => string {
     'gi',
   )
   return (text) => text.replace(pattern, mark)
+}
+
+/** What stands for an own relay's address, name, id or pin in the log. */
+const RELAY_MARK = '<relay>'
+/** The id Kettu gives the first own relay, which says nothing about it. */
+const DEFAULT_RELAY_ID = 'default'
+/** The fields of a log record Kettu writes itself, which a relay's name must not change. */
+const RECORD_FIELDS = new Set(['time', 'at', 'level', 'process', 'source'])
+
+/** Every form in which the configured own relays may appear in the log. */
+function ownRelayValues(settings: SettingsFile | null): string[] {
+  if (!settings) return []
+  const { ownRelays, ownRelay } = settings.remote
+  const values = new Set<string>()
+  const add = (value: string | null | undefined): void => {
+    if (value?.trim()) values.add(value.trim())
+  }
+  for (const relay of ownRelay ? [...ownRelays, ownRelay] : ownRelays) {
+    add(relay.url)
+    add(relay.pin)
+    const url = URL.parse(relay.url)
+    add(url?.host)
+    add(url?.hostname)
+    // Connection errors write an IPv6 address without its brackets.
+    add(url?.hostname.replace(/^\[|\]$/g, ''))
+  }
+  for (const { id, name } of ownRelays) {
+    if (id !== DEFAULT_RELAY_ID) add(id)
+    add(name)
+    // As it stands in JSON that is logged as text.
+    if (name) add(JSON.stringify(name).slice(1, -1))
+  }
+  return [...values]
+}
+
+interface RelayMasker {
+  text(value: string): string
+  /** Every string in `value` masked, its keys too. */
+  deep(value: unknown): unknown
+  /** A log entry with all but the fields Kettu writes itself masked. */
+  entry(value: Record<string, unknown>): Record<string, unknown>
+  /** A line of a log file, which stays a record when it is one. */
+  line(value: string): string
+}
+
+/** Masks the own relays in log text; null when there are none. */
+function relayMasker(settings: SettingsFile | null): RelayMasker | null {
+  const values = ownRelayValues(settings).sort((a, b) => b.length - a.length)
+  if (values.length === 0) return null
+  // A name or host can be an ordinary word, so only a whole one counts.
+  const pattern = new RegExp(
+    values
+      .map((value) => {
+        const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        const before = /^[A-Za-z0-9]/.test(value) ? '(?<![A-Za-z0-9])' : ''
+        const after = /[A-Za-z0-9]$/.test(value) ? '(?![A-Za-z0-9])' : ''
+        return `${before}${escaped}${after}`
+      })
+      .join('|'),
+    'gi',
+  )
+  const text = (value: string): string => value.replace(pattern, RELAY_MARK)
+  const deep = (value: unknown): unknown => {
+    if (typeof value === 'string') return text(value)
+    if (Array.isArray(value)) return value.map(deep)
+    if (!isObject(value)) return value
+    return Object.fromEntries(Object.entries(value).map(([key, held]) => [text(key), deep(held)]))
+  }
+  const entry = (value: Record<string, unknown>): Record<string, unknown> =>
+    Object.fromEntries(
+      Object.entries(value).map(([key, held]) => [key, RECORD_FIELDS.has(key) ? held : deep(held)]),
+    )
+  const line = (value: string): string => {
+    if (value.search(pattern) === -1) return value
+    if (!RECORD_TIME.test(value)) return text(value)
+    try {
+      const record: unknown = JSON.parse(value)
+      return isObject(record) ? JSON.stringify(entry(record)) : text(value)
+    } catch {
+      return text(value)
+    }
+  }
+  return { text, deep, entry, line }
 }
 
 /** A log record as the bundle holds it: a settings change's personal values left out. */
@@ -297,6 +391,7 @@ export async function buildReportFiles(parts: ReportParts): Promise<Map<string, 
   const { from, to } = rangeBounds(request.range, parts.now)
   const files = new Map<string, ReportContent>()
   const emails = valueMasker(accountEmails(host), EMAIL_MARK)
+  const relays = relayMasker(parts.settings)
   const text = (name: string, value: string): void => void files.set(name, redact(emails(value)))
 
   text(
@@ -323,7 +418,11 @@ export async function buildReportFiles(parts: ReportParts): Promise<Map<string, 
   if (parts.settings) text('settings.json', json(settingsForReport(parts.settings)))
   if (host) {
     text('agents.json', json(host.agents.map(agentForReport)))
-    text('host-log.json', json(host.log.filter((entry) => entry.at >= from && entry.at <= to)))
+    const hostLog = host.log.filter((entry) => entry.at >= from && entry.at <= to)
+    text(
+      'host-log.json',
+      json(relays ? hostLog.map((entry) => relays.entry({ ...entry })) : hostLog),
+    )
     text(
       'sessions.json',
       json(host.sessions.map((session) => sessionForReport(session, extras.has('titles')))),
@@ -331,14 +430,15 @@ export async function buildReportFiles(parts: ReportParts): Promise<Map<string, 
     for (const log of host.mcpLogs ?? []) {
       if (log.text === '') continue
       const name = `${log.server}-${log.instance}`.replace(/[^A-Za-z0-9._~-]+/g, '_')
-      text(`mcp/${name}.log`, log.text)
+      text(`mcp/${name}.log`, relays ? relays.text(log.text) : log.text)
     }
     if (extras.has('messages')) {
       for (const agent of host.agents) {
         if (agent.traffic.length === 0 && agent.stderr === '') continue
+        const messages = { traffic: agent.traffic, stderr: agent.stderr }
         text(
           `messages/${agent.status.id.replace(/[^A-Za-z0-9._~-]+/g, '_')}.json`,
-          json({ traffic: agent.traffic, stderr: agent.stderr }),
+          json(relays ? relays.deep(messages) : messages),
         )
       }
     }
@@ -347,7 +447,9 @@ export async function buildReportFiles(parts: ReportParts): Promise<Map<string, 
     for (const [name, group] of await logFiles(parts.logDir)) {
       const verbose = name.startsWith(VERBOSE_PREFIX)
       if (verbose && !extras.has('verbose')) continue
-      const lines = (await recordsInRange(group, from, to)).map(recordForReport)
+      const lines = (await recordsInRange(group, from, to))
+        .map(recordForReport)
+        .map((line) => relays?.line(line) ?? line)
       if (lines.length > 0) text(`logs/${name}.log`, `${lines.join('\n')}\n`)
     }
   }

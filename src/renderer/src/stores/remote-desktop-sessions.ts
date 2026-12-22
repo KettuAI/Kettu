@@ -747,6 +747,16 @@ function teardownTransport(entry: ManagedSession, notifyRemoteClose: boolean): v
   }
 }
 
+/** Drops the no-display notice once the host has a display again. */
+function noticeAfterDisplays(
+  entry: ManagedSession,
+  displayCount: number,
+): Partial<Pick<ManagedSession['snapshot'], 'notice'>> {
+  return displayCount > 0 && entry.snapshot.notice?.code === 'no_active_display'
+    ? { notice: null }
+    : {}
+}
+
 function startConnection(
   entry: ManagedSession,
   options?: {
@@ -848,6 +858,7 @@ function startConnection(
           commitSnapshot(entry, {
             displays: event.displays,
             activeDisplayIndex: event.activeDisplayIndex,
+            ...noticeAfterDisplays(entry, event.displays.length),
           })
           break
         case 'remoteDesktop.modeChanged':
@@ -969,6 +980,7 @@ function startConnection(
         commitSnapshot(entry, {
           displays: msg.displays,
           activeDisplayIndex: msg.activeDisplayIndex,
+          ...noticeAfterDisplays(entry, msg.displays.length),
         })
         break
       case 'cursor.state': {

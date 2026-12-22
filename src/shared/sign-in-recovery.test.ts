@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentAuthMethod } from './agent-host'
-import { resolveSignInRecovery } from './sign-in-recovery'
+import { orderSignInMethods, resolveSignInRecovery } from './sign-in-recovery'
 
 const CODEBUDDY_METHODS: AgentAuthMethod[] = [
   { id: 'iOA', name: 'Login with iOA', type: 'agent' },
@@ -125,5 +125,43 @@ describe('resolveSignInRecovery', () => {
         canRunTerminal: false,
       }).postClearAction,
     ).toEqual({ kind: 'choose' })
+  })
+})
+
+describe('orderSignInMethods', () => {
+  const CODEX: AgentAuthMethod[] = [
+    { id: 'chat-gpt', name: 'ChatGPT', type: 'terminal', command: 'codex login' },
+    {
+      id: 'chat-gpt-device-code',
+      name: 'ChatGPT (device code)',
+      type: 'terminal',
+      command: 'codex login --device-auth',
+    },
+    { id: 'api-key', name: 'API key', type: 'terminal', command: 'codex login --with-api-key' },
+  ]
+  const ids = (methods: readonly AgentAuthMethod[]) => methods.map((method) => method.id)
+
+  it('offers the device code first for an agent on another computer', () => {
+    expect(ids(orderSignInMethods(CODEX, { remote: true, wsl: false }))).toEqual([
+      'chat-gpt-device-code',
+      'chat-gpt',
+      'api-key',
+    ])
+    const grok: AgentAuthMethod[] = [
+      { id: 'grok.com', name: 'Grok', type: 'agent' },
+      { id: 'grok-device-login', name: 'Device code', type: 'terminal', command: 'grok login' },
+    ]
+    expect(ids(orderSignInMethods(grok, { remote: true, wsl: false }))).toEqual([
+      'grok-device-login',
+      'grok.com',
+    ])
+  })
+
+  it('keeps the order for a local agent, one in local WSL and one with no device code', () => {
+    expect(orderSignInMethods(CODEX, { remote: false, wsl: false })).toBe(CODEX)
+    expect(orderSignInMethods(CODEX, { remote: true, wsl: true })).toBe(CODEX)
+    expect(orderSignInMethods(CODEBUDDY_METHODS, { remote: true, wsl: false })).toBe(
+      CODEBUDDY_METHODS,
+    )
   })
 })

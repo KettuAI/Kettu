@@ -88,6 +88,7 @@ import {
   RESUME_VERSION,
   SESSION_AUTHORIZED_ROOT_FEATURE,
   SESSION_EXISTING_WORKTREE_FEATURE,
+  MANUAL_UNREAD_FEATURE,
   SESSION_LIST_DELTA_FEATURE,
   SESSION_SCOPE_FEATURE,
   STANDBY_FEATURE,
@@ -1595,6 +1596,9 @@ class DeviceSession {
   private shownBot: { botId: string; chatSessionId?: string | null } | null = null
   /** Whether a non-null `bots.show` selection is currently active on the agent host port. */
   private hostShownBot = false
+  /** Sessions the device opened while in the background, which the agent host has not heard of. */
+  private openedAway: string[] = []
+  private openedBotAway = false
   private paceMs = 0
   /** Whether the last welcome named the regions, and whether the device reads them. */
   private regionsOffered = false
@@ -2123,6 +2127,7 @@ class DeviceSession {
         SESSION_SCOPE_FEATURE,
         SESSION_AUTHORIZED_ROOT_FEATURE,
         SESSION_EXISTING_WORKTREE_FEATURE,
+        MANUAL_UNREAD_FEATURE,
         RESPONSE_STREAM_FEATURE,
         DATA_LANE_FEATURE,
         FILE_TRANSFER_FEATURE,
@@ -2430,11 +2435,15 @@ class DeviceSession {
         void this.ask('sessions.show', {
           sessionIds: [...this.shown],
           ...(this.shownFocused !== undefined ? { focused: this.shownFocused } : {}),
+          // Back in the foreground is no opening, but what it asked for while away is one.
+          opened: this.openedAway,
         }).catch(() => {})
+        this.openedAway = []
       }
       if (!this.hostShownBot && this.shownBot !== null) {
         this.hostShownBot = true
-        void this.ask('bots.show', this.shownBot).catch(() => {})
+        void this.ask('bots.show', { ...this.shownBot, opened: this.openedBotAway }).catch(() => {})
+        this.openedBotAway = false
       }
       return
     }
@@ -2458,6 +2467,13 @@ class DeviceSession {
       const list = Array.isArray(ids)
         ? [...new Set(ids.filter((value): value is string => typeof value === 'string'))]
         : []
+      const told = (params as { opened?: unknown } | null)?.opened
+      const opened = Array.isArray(told)
+        ? list.filter((id) => told.includes(id))
+        : list.filter((id) => !this.shown.has(id))
+      this.openedAway = this.foreground
+        ? []
+        : list.filter((id) => opened.includes(id) || this.openedAway.includes(id))
       // The agent host refuses a list that is not one, and the device then shows nothing.
       this.shown = new Set(list)
       this.shownFocused = typeof focused === 'boolean' ? focused : undefined
@@ -2479,8 +2495,17 @@ class DeviceSession {
           : botParams?.chatSessionId === null
             ? null
             : undefined
+      const before = this.shownBot
       this.shownBot =
         botId !== null ? { botId, ...(chatSessionId !== undefined ? { chatSessionId } : {}) } : null
+      const told = (params as { opened?: unknown } | null)?.opened
+      const same =
+        before?.botId === this.shownBot?.botId &&
+        before?.chatSessionId === this.shownBot?.chatSessionId
+      this.openedBotAway =
+        !this.foreground &&
+        this.shownBot !== null &&
+        ((typeof told === 'boolean' ? told : !same) || (same && this.openedBotAway))
       if (!this.foreground) {
         this.hostShownBot = false
         if (this.shownBot !== null) outgoing = { ...request, params: { botId: null } }

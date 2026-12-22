@@ -369,22 +369,32 @@ async function readTailText(file: string, size: number): Promise<string> {
   }
 }
 
+function usageHome(env: Env, platform: Platform): string | null {
+  return getEnv(env, platform === 'win32' ? 'USERPROFILE' : 'HOME', platform) ?? null
+}
+
+function agyCliLogDir(home: string, platform: Platform): string {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  return p.join(home, '.gemini', 'antigravity-cli', 'log')
+}
+
+async function agyCliLogNames(home: string | null, platform: Platform): Promise<string[]> {
+  if (!home) return []
+  const entries = await readdir(agyCliLogDir(home, platform)).catch((): string[] => [])
+  return entries.filter((name) => name.startsWith('cli-') && name.endsWith('.log'))
+}
+
 async function readRecentAgyCliLogs(
   home: string | null,
   platform: Platform,
   sinceMs: number,
+  ignored?: ReadonlySet<string>,
 ): Promise<string[]> {
   if (!home) return []
   const p = platform === 'win32' ? path.win32 : path.posix
-  const logDir = p.join(home, '.gemini', 'antigravity-cli', 'log')
-  let entries: string[]
-  try {
-    entries = await readdir(logDir)
-  } catch {
-    return []
-  }
-  const candidates = entries
-    .filter((name) => name.startsWith('cli-') && name.endsWith('.log'))
+  const logDir = agyCliLogDir(home, platform)
+  const candidates = (await agyCliLogNames(home, platform))
+    .filter((name) => !ignored?.has(name))
     .sort((a, b) => b.localeCompare(a))
     .slice(0, 3)
   const tails: string[] = []
@@ -416,13 +426,17 @@ async function recentAgyCliLogTransientError(
   return null
 }
 
-/** agy may only log "Account ineligible" and exit, leaving nothing useful in its output. */
+/**
+ * agy may only log "Account ineligible" and exit, leaving nothing useful in its output. Accounts
+ * can share the log folder, so the logs from before this check (`priorLogs`) say nothing about it.
+ */
 async function recentAgyCliLogRegionRefusal(
   home: string | null,
   platform: Platform,
   sinceMs: number,
+  priorLogs: ReadonlySet<string>,
 ): Promise<boolean> {
-  return (await readRecentAgyCliLogs(home, platform, sinceMs)).some(isAgyRegionRefusal)
+  return (await readRecentAgyCliLogs(home, platform, sinceMs, priorLogs)).some(isAgyRegionRefusal)
 }
 
 function regionError(name: string): AntigravityRegionError {
@@ -496,11 +510,11 @@ async function runUsageInvocation(
   invocationArgs: readonly string[],
   allowSubcommandFallback: boolean,
   timeoutMs: number,
+  priorLogs: ReadonlySet<string>,
 ): Promise<UsageAttempt> {
   if (deps.signal?.aborted) throw abortErrorFromSignal(deps.signal)
   const startedAt = Date.now()
-  const effectiveHome =
-    getEnv(env, deps.platform === 'win32' ? 'USERPROFILE' : 'HOME', deps.platform) ?? null
+  const effectiveHome = usageHome(env, deps.platform)
   const abort = new AbortController()
   const onExternalAbort = (): void => {
     abort.abort(deps.signal?.reason)
@@ -558,7 +572,7 @@ async function runUsageInvocation(
     )
   }
   if (signIn || SIGN_IN_PROMPT.test(outputText)) {
-    if (await recentAgyCliLogRegionRefusal(effectiveHome, deps.platform, startedAt)) {
+    if (await recentAgyCliLogRegionRefusal(effectiveHome, deps.platform, startedAt, priorLogs)) {
       throw regionError(deps.name)
     }
     const logTransient = await recentAgyCliLogTransientError(
@@ -601,7 +615,7 @@ async function runUsageInvocation(
     }
     if (
       !isAgyAccountVerificationError(outputText) &&
-      (await recentAgyCliLogRegionRefusal(effectiveHome, deps.platform, startedAt))
+      (await recentAgyCliLogRegionRefusal(effectiveHome, deps.platform, startedAt, priorLogs))
     ) {
       throw regionError(deps.name)
     }
@@ -817,6 +831,7 @@ export async function readAntigravityUsage(
   const attemptMs = (): number => Math.max(1, Math.min(deps.timeoutMs, Math.ceil(remainingMs())))
 
   return withIsolatedProbeHome(deps, baseEnv, async (env) => {
+    const priorLogs = new Set(await agyCliLogNames(usageHome(env, deps.platform), deps.platform))
     let preferSubcommand = shouldPreferUsageSubcommand(deps.version)
     for (let attempt = 0; ; attempt++) {
       if (deps.signal?.aborted) throw abortErrorFromSignal(deps.signal)
@@ -830,6 +845,7 @@ export async function readAntigravityUsage(
             USAGE_SUBCOMMAND_ARGS,
             true,
             attemptMs(),
+            priorLogs,
           )
           if (first.ok) {
             replyResult = first
@@ -842,6 +858,7 @@ export async function readAntigravityUsage(
               PRINT_USAGE_ARGS,
               false,
               attemptMs(),
+              priorLogs,
             )
             if (!fallback.ok) {
               throw new Error(t('agent.antigravity.noJson', { command: 'usage', code: 'null' }))
@@ -856,6 +873,7 @@ export async function readAntigravityUsage(
             PRINT_USAGE_ARGS,
             false,
             attemptMs(),
+            priorLogs,
           )
           if (!fallback.ok) {
             throw new Error(t('agent.antigravity.noJson', { command: 'usage', code: 'null' }))
@@ -890,7 +908,9 @@ export async function readAntigravityUsage(
               action,
             )
           }
-          if (await recentAgyCliLogRegionRefusal(effectiveHome, deps.platform, startedAt)) {
+          if (
+            await recentAgyCliLogRegionRefusal(effectiveHome, deps.platform, startedAt, priorLogs)
+          ) {
             throw regionError(deps.name)
           }
           if (isAgyExplicitAuthRejection(failed)) {
@@ -918,7 +938,12 @@ export async function readAntigravityUsage(
           !usage?.limits.length &&
           !usage?.balances.length &&
           (isAgyRegionRefusal(outputText) ||
-            (await recentAgyCliLogRegionRefusal(effectiveHome, deps.platform, startedAt)))
+            (await recentAgyCliLogRegionRefusal(
+              effectiveHome,
+              deps.platform,
+              startedAt,
+              priorLogs,
+            )))
         ) {
           throw regionError(deps.name)
         }

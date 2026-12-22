@@ -1765,7 +1765,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         return
       }
       const result = await useOwn({ url: parsed.url, key: parsed.key, pin: parsed.pin })
-      if (result.ok) log.info(`Using the relay at ${parsed.url}`)
+      if (result.ok) log.info(`Using the relay in ${RELAY_LINK_ENV}`)
       else log.error(`The relay in ${RELAY_LINK_ENV} did not pass its check: ${result.problem}`)
     }
 
@@ -1774,7 +1774,9 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         .split(/[\r\n,]+/)
         .map((item) => item.trim())
         .filter((item) => item.length > 0)
-      for (const item of items) {
+      // The log names a relay by its place in the variable, since its address is the owner's own.
+      for (const [index, item] of items.entries()) {
+        const which = `relay ${index + 1} in ${RELAY_LINKS_ENV}`
         const parsed = parseRelayLink(item)
         if (!parsed?.key) {
           log.error(`${RELAY_LINKS_ENV} contains an invalid relay link (missing key or URL)`)
@@ -1796,17 +1798,13 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
             pin: parsed.pin,
             enabled: true,
           })
-          if (updated.ok) log.info(`Updated relay at ${parsed.url}`)
-          else
-            log.error(
-              `The relay ${parsed.url} in ${RELAY_LINKS_ENV} failed check: ${updated.problem}`,
-            )
+          if (updated.ok) log.info(`Updated ${which}`)
+          else log.error(`The ${which} failed its check: ${updated.problem}`)
           continue
         }
         const added = await addOwn({ url: parsed.url, key: parsed.key, pin: parsed.pin })
-        if (added.ok) log.info(`Added relay at ${parsed.url}`)
-        else
-          log.error(`The relay ${parsed.url} in ${RELAY_LINKS_ENV} failed check: ${added.problem}`)
+        if (added.ok) log.info(`Added ${which}`)
+        else log.error(`The ${which} failed its check: ${added.problem}`)
       }
     }
     log.info(

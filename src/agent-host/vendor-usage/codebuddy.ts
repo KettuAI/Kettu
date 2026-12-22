@@ -14,6 +14,7 @@ import {
   askVendor,
   parseSignIn,
   readSignInFile,
+  SignInMissingError,
   UsageReadError,
   variable,
   type SignInPlace,
@@ -519,12 +520,12 @@ export async function readCodebuddyUsage(place: SignInPlace): Promise<VendorUsag
   const authFile = codebuddyCredentialFile(place.env, place.home, place.platform)
   const markerFile = codebuddyLogoutMarkerFile(authFile)
   if (await logoutMarkerExists(markerFile)) {
-    throw new UsageReadError(t('usageRead.notSignedIn', { vendor: VENDOR }))
+    throw new SignInMissingError(VENDOR)
   }
 
   const rawText = await readSignInFile(authFile)
   if (rawText === null) {
-    throw new UsageReadError(t('usageRead.notSignedIn', { vendor: VENDOR }))
+    throw new SignInMissingError(VENDOR)
   }
 
   const parsedCreds = parseCodebuddyCredentials(parseSignIn(rawText))

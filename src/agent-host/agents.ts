@@ -62,7 +62,12 @@ import { readQoderStatus } from './vendor-usage/qoder'
 import { codexFatalRuntimeStderr } from './codex/fatal-stderr'
 import { StdioRpcError } from './vendor-usage/stdio-rpc'
 import { storedSignInReader } from './vendor-usage/readers'
-import { readerOpen, UsageReadError, type StoredSignInReader } from './vendor-usage/stored-sign-in'
+import {
+  readerOpen,
+  SignInMissingError,
+  UsageReadError,
+  type StoredSignInReader,
+} from './vendor-usage/stored-sign-in'
 import {
   CODEX_RESETS_VERSION,
   readCodexResets,
@@ -522,6 +527,11 @@ export function processLauncher(
 export interface AgentTimings {
   idleMs: number
   initializeMs: number
+  /**
+   * How long one read of the account during a start may go unanswered before the agent is checked:
+   * one that no longer answers is ended, one that does starts without its account.
+   */
+  accountReadMs: number
   /** How long an adapter install may take, download included. */
   installMs: number
   failureWindowMs: number
@@ -563,6 +573,8 @@ export interface AgentTimings {
 export const AGENT_TIMINGS: AgentTimings = {
   idleMs: 5 * 60_000,
   initializeMs: 30_000,
+  // A silent agent gets as long as it does for `initialize`, which it has just answered.
+  accountReadMs: 30_000,
   installMs: 15 * 60_000,
   failureWindowMs: 5 * 60_000,
   maxFailures: 5,
@@ -1095,6 +1107,10 @@ class Slot {
   terminatingLaunched: AgentRun | null = null
   /** Diagnostic reason attached to the next unexpected exit triggered by unresponsive recovery. */
   unresponsiveReason: string | null = null
+  /** Fails the start in progress, which then ends its process; null outside a start. */
+  failStart: ((reason: string) => void) | null = null
+  /** How many messages the agent's processes have sent. */
+  heard = 0
   /** Single-flight liveness probe currently running for this slot's active process. */
   livenessCheck: Promise<boolean> | null = null
   /** Snapshot of the last unexpected agent exit, cleared on the next launch. */
@@ -1106,6 +1122,10 @@ class Slot {
   /** The process whose refused sign-in was checked against the Google sign-in agy holds. */
   signInChecked: AgentRun | null = null
   signInCheck: Promise<void> | null = null
+  /** The process signed in through Kettu or by its own account, which it may not have stored. */
+  authenticatedRun: AgentRun | null = null
+  /** The last read of the usage with the agent's stored sign-in found that there is none. */
+  storedSignInMissing = false
   /** The key of its `keySignIn` changed, so its next start signs in with it. */
   keySignInPending = false
   /** The method a `sharesSignIn` agent is signed in with, as it and its files show; null unknown. */
@@ -2730,6 +2750,9 @@ export class AgentManager {
             specEnv: spec.env,
           })
         : baseEnv
+    // Read before the process runs: a changed key stops a running one, which waits for this start.
+    // The agent itself reads its key only for its first model request, so it never has an older one.
+    if (slot.def.id === 'glm') await this.readGlmSignIn(slot)
     this.registeredSlot(agentId)
     this.assertEnabled(agentId)
     if (this.stopped) throw new Error(t('agent.hostStopping', { agent: slot.name }))
@@ -2868,6 +2891,12 @@ export class AgentManager {
 
         const abort = new AbortController()
         let timer: ReturnType<typeof setTimeout> | null = null
+        let started: AgentRuntime | null = null
+        const lost = new Promise<never>((_, reject) => {
+          slot.failStart = (reason) =>
+            reject(new Error(t('agent.startUnresponsive', { agent: slot.name, reason })))
+        })
+        lost.catch(() => {})
         try {
           const failExited = (info: ExitInfo): never => {
             const tail = slot.progress.lastLines(3).join(' ')
@@ -2900,6 +2929,7 @@ export class AgentManager {
                   }, timeoutMs)
                 }),
                 exitedPromise.then(failExited),
+                lost,
               ])
           if (slot.launchAbort === launchAbort) slot.launchAbort = null
           this.registeredSlot(agentId)
@@ -2923,6 +2953,7 @@ export class AgentManager {
             init,
             kettu: this.kettuOn(agentId),
           }
+          started = runtime
           slot.init = init
           // The state file keeps booleans; how an agent titles its sessions comes with `initialize`.
           const remembered: Partial<AgentInit['capabilities']> = { ...init.capabilities }
@@ -2957,38 +2988,43 @@ export class AgentManager {
           slot.state = 'ready'
           slot.detail = null
           if (init.capabilities.authStatus && connection.readAuthStatus) {
-            try {
-              await connection.readAuthStatus()
-            } catch (error) {
+            const reading = connection.readAuthStatus().catch((error: unknown) => {
               diagnostics.log(
                 'warn',
                 `${slot.name}: auth/status failed: ${(error as Error).message}`,
               )
-            }
+            })
+            await this.awaitAccount(slot, connection, reading, lost)
           }
           if (slot.def.id === 'grok') {
-            await this.readGrokSignIn(slot, connection, init, false).catch((error: unknown) => {
-              diagnostics.log(
-                'warn',
-                `${slot.name}: its sign-in read failed: ${(error as Error).message}`,
-              )
-            })
+            const reading = this.readGrokSignIn(slot, connection, init, false).catch(
+              (error: unknown) => {
+                diagnostics.log(
+                  'warn',
+                  `${slot.name}: its sign-in read failed: ${(error as Error).message}`,
+                )
+              },
+            )
+            await this.awaitAccount(slot, connection, reading, lost)
           }
           if (slot.def.id === 'codebuddy' && !signsInWithKeyOnly(agentId)) {
-            await this.readCodebuddySignIn(slot, connection).catch((error: unknown) => {
+            const reading = this.readCodebuddySignIn(slot, connection).catch((error: unknown) => {
               diagnostics.log(
                 'warn',
                 `${slot.name}: its user info read failed: ${(error as Error).message}`,
               )
             })
-          }
-          if (slot.def.id === 'glm') {
-            await this.readGlmSignIn(slot)
+            await this.awaitAccount(slot, connection, reading, lost)
           }
           if (slot.def.id === 'zcode') {
             await this.readZCodeSignIn(slot)
           }
-          await this.signInWithKey(slot, connection, init, env)
+          await Promise.race([lost, this.signInWithKey(slot, connection, init, env)])
+          // A read only logs that the agent went away under it.
+          if (launched.hasExited) await exitedPromise.then(failExited)
+          if (connection.isClosed) {
+            throw new AgentRequestError('closed', 'The agent connection closed')
+          }
           void this.readSignInMethod(slot)
           diagnostics.event(agentId, 'ready', init.version ?? undefined)
           this.emit(slot)
@@ -3004,6 +3040,16 @@ export class AgentManager {
           if (!launched.hasExited) this.letGo(slot, launched, info)
           if (slot.launched === launched) slot.launched = null
           const exit = exitedInfo ?? info
+          if (started) {
+            if (slot.runtime === started) slot.runtime = null
+            this.clearOpenCodeRuntimeState(slot)
+            this.clearCodexRuntimeState(slot)
+            this.clearClaudeRuntimeState(slot)
+            // `ensureReady` hands the runtime out while the account is read, so sessions may hold it.
+            if (!this.stopped && this.hooks.liveSessions(agentId) > 0) {
+              this.hooks.agentExited(agentId, { ...exit, error: (error as Error).message })
+            }
+          }
           const busyCode =
             transientSpawnBusyCode(error) ??
             transientSpawnBusyFailureCode(exit.errorCode, exit.error)
@@ -3055,12 +3101,53 @@ export class AgentManager {
             : error
         } finally {
           slot.onStartAuthPrompt = null
+          slot.failStart = null
           if (timer) clearTimeout(timer)
         }
       }
     } finally {
       if (slot.launchAbort === launchAbort) slot.launchAbort = null
     }
+  }
+
+  /**
+   * Waits during a start for `reading`, a read of the account that never rejects. Rejects when the
+   * agent no longer answers; one that still does, only slowly, starts without its account, which
+   * the read applies once it is answered.
+   */
+  private async awaitAccount(
+    slot: Slot,
+    connection: AgentConnection,
+    reading: Promise<unknown>,
+    lost: Promise<never>,
+  ): Promise<void> {
+    const ms = this.timings.accountReadMs
+    // Without a probe, only a whole wait with no message at all shows that the agent is gone, so
+    // one that sent something in the first wait gets a second.
+    for (let wait = 0; wait < 2; wait++) {
+      const { heard } = slot
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const answered = await Promise.race([
+        lost,
+        reading.then(() => true),
+        new Promise<false>((resolve) => {
+          timer = setTimeout(() => resolve(false), ms)
+        }),
+      ]).finally(() => clearTimeout(timer))
+      if (answered) return
+      const probe = connection.probeLiveness?.().catch(() => true)
+      const alive = probe ? await Promise.race([lost, probe]) : slot.heard !== heard
+      if (!alive) {
+        throw new Error(
+          t('agent.accountReadTimeout', { agent: slot.name, seconds: String(ms / 1000) }),
+        )
+      }
+      if (probe) break
+    }
+    this.deps.diagnostics.log(
+      'warn',
+      `${slot.name}: its account read is slow; starting without waiting for it`,
+    )
   }
 
   restoreConfig(
@@ -6030,22 +6117,28 @@ export class AgentManager {
   /**
    * Force-terminates a wedged or runtime-panicked agent process immediately without waiting for
    * active sessions to go idle. Closes the connection first to unblock pending RPCs and leaves
-   * `intentionalStop` false so `onExit`/`letGo` notifies sessions via `agentExited`.
+   * `intentionalStop` false so `onExit`/`letGo` notifies sessions via `agentExited`. During a start
+   * it fails that start, which ends the process itself. Null when nothing was done.
    */
-  private async terminateUnresponsive(
+  private terminateUnresponsive(
     slot: Slot,
     launched: AgentRun,
     reason: string,
-  ): Promise<void> {
+  ): Promise<void> | null {
     if (
       this.stopped ||
       slot.intentionalStop ||
-      slot.starting ||
       slot.stopping ||
       slot.launched !== launched ||
       slot.terminatingLaunched === launched
     ) {
-      return
+      return null
+    }
+    if (slot.starting) {
+      if (!slot.failStart) return null
+      this.deps.diagnostics.event(slot.id, 'unhealthy start', reason)
+      slot.failStart(reason)
+      return Promise.resolve()
     }
     slot.terminatingLaunched = launched
     slot.unresponsiveReason = reason
@@ -6071,12 +6164,10 @@ export class AgentManager {
       })
     slot.stopping = stopRun
     connection?.close()
-    try {
-      await stopRun
-    } finally {
+    return stopRun.finally(() => {
       if (slot.stopping === stopRun) slot.stopping = null
       if (slot.terminatingLaunched === launched) slot.terminatingLaunched = null
-    }
+    })
   }
 
   async stop(agentId: AgentId): Promise<void> {
@@ -6273,6 +6364,7 @@ export class AgentManager {
     const acp = protocol === 'acp' || protocol === 'acp-folders' || protocol === 'acp-providers'
     return {
       traffic: (direction, message) => {
+        if (direction === 'in' && slot.runGeneration === generation) slot.heard++
         diagnostics.traffic(agentId, direction, message)
         if (acp) acpMessages?.add(agentId, direction, message)
         for (const run of this.processesOf(slot)) {
@@ -6369,10 +6461,10 @@ export class AgentManager {
       },
       ignored: (sessionId, what) => diagnostics.ignored(agentId, sessionId, what),
       unresponsive: (reason) => {
-        if (slot.runGeneration !== generation || this.stopped || slot.intentionalStop) return
+        if (slot.runGeneration !== generation || this.stopped || slot.intentionalStop) return false
         const launched = slot.launched
-        if (!launched || !slot.runtime) return
-        void this.terminateUnresponsive(slot, launched, reason)
+        if (!launched || !slot.runtime) return false
+        return this.terminateUnresponsive(slot, launched, reason) !== null
       },
       log: (level, message, data) => diagnostics.log(level, `${slot.name}: ${message}`, data),
       accountRefused: () => {
@@ -7883,6 +7975,7 @@ export class AgentManager {
    * version a start runs: the running one's, else the installed package's or program's.
    */
   private async readWithStoredSignIn(slot: Slot, reader: StoredSignInReader): Promise<void> {
+    slot.storedSignInMissing = false
     const detection = slot.h.detection
     const adapter = detection?.state === 'available' ? detection.adapter : null
     const version =
@@ -7917,9 +8010,27 @@ export class AgentManager {
       if (error instanceof KeychainRefused) {
         throw new HostError('agent_error', t('agent.keychainRefused', { agent: slot.name }))
       }
+      if (error instanceof SignInMissingError && this.needsStoredSignIn(slot)) {
+        if (this.isOfficialDisabled(slot.id)) return
+        slot.storedSignInMissing = true
+        this.signedOut(slot, { localOnly: true })
+        return
+      }
       throw this.limitsError(slot, error)
     }
     this.applyVendorUsage(slot, usage, now)
+  }
+
+  /**
+   * Whether the agent is signed out when it stores no sign-in: not with a key or a gateway, nor
+   * while the process known to be signed in still runs.
+   */
+  private needsStoredSignIn(slot: Slot): boolean {
+    const { account, authenticatedRun } = slot
+    if (slot.apiKey || (account && account.kind !== 'account' && account.kind !== 'none')) {
+      return false
+    }
+    return authenticatedRun === null || authenticatedRun !== slot.launched
   }
 
   /** Runs the user's Cursor CLI with `args` in place of `acp`, with the agent's environment. */
@@ -9206,6 +9317,7 @@ export class AgentManager {
       // `_codebuddy.ai/getUserInfo` reads cached local session metadata without validating the
       // cloud token; while 401 credential expiry is active, never flip back to `'signed-in'`.
       if (slot.credentialExpired) return
+      slot.authenticatedRun = slot.launched
       this.setAccount(slot, account)
       if (slot.signIn !== 'signed-in') this.signedIn(slot.id)
     } else if (!slot.apiKey && slot.account?.kind === 'account') {
@@ -11560,7 +11672,7 @@ export class AgentManager {
 
   /** 将无法直接探测的 required 状态在终端登录完成后温和复位为 unknown，避免永久卡在需登录横幅。 */
   private clearUnverifiableRequiredAfterSignIn(slot: Slot): void {
-    if (slot.signIn !== 'required') return
+    if (slot.signIn !== 'required' || slot.storedSignInMissing) return
     slot.signIn = 'unknown'
     slot.accountRefused = false
     if (slot.account?.kind === 'none') slot.account = null
@@ -11706,7 +11818,9 @@ export class AgentManager {
       if (force && wasRequired && slot.signIn === 'required') {
         if ((await this.checkSignIn(slot)) === 'verified') signInVerified = true
       }
-      if (this.hasLimits(agentId) && (afterSignIn || slot.signIn !== 'required')) {
+      // A stored sign-in that was missing may be there now, which only reading it again shows.
+      const readAgain = afterSignIn || (force && slot.storedSignInMissing)
+      if (this.hasLimits(agentId) && (readAgain || slot.signIn !== 'required')) {
         if (afterSignIn) slot.limitsReadAt = 0
         await this.refreshLimits(agentId, { force: force || afterSignIn }).catch(
           (error: unknown) => {
@@ -12544,6 +12658,7 @@ export class AgentManager {
       this.resetLimitsBackoff(slot)
     }
     if (slot.account?.kind === 'none') slot.account = null
+    slot.authenticatedRun = slot.launched
     slot.proxyAuthGuardSeq++
     slot.proxySuppressedAuth = false
     slot.signIn = 'signed-in'
@@ -12726,6 +12841,7 @@ export class AgentManager {
     }
     slot.proxyAuthGuardSeq++
     slot.proxySuppressedAuth = false
+    slot.authenticatedRun = null
     slot.signIn = 'required'
     slot.credentialExpired = false
     slot.account = null
@@ -14228,8 +14344,9 @@ export class AgentManager {
         active: this.running(slot) ? (slot.runtime?.kettu ?? null) : null,
       },
       skills: takesSkills(slot.id, this.kettuOn(slot.id)),
+      // A running process keeps the server it started with; the setting is for the next start.
       followsTerminals:
-        this.kettuOn(slot.id) &&
+        ((this.running(slot) ? slot.runtime?.kettu : null) ?? this.kettuOn(slot.id)) &&
         mcpHttp !== false &&
         offersTerminalFollow(this.deps.settings().mcp.kettu),
       capabilities: {
@@ -14451,8 +14568,7 @@ export class AgentManager {
       (generation === undefined || slot.runGeneration === generation) &&
       protocolFor(slot.def, this.deps, slot.protocol) === 'codex-app-server' &&
       slot.launched &&
-      slot.runtime &&
-      !slot.starting &&
+      (slot.runtime || slot.failStart) &&
       !this.stopped &&
       !slot.intentionalStop
     ) {

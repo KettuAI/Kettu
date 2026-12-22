@@ -271,6 +271,7 @@ function OverlayPage() {
             at={act.at}
             radius={state.radius > 0 ? `0 0 ${state.radius}px ${state.radius}px` : 0}
             paused={!hostFocused}
+            resizing={state.resizing}
           />
         )}
       </AnimatePresence>

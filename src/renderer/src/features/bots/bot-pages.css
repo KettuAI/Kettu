@@ -3531,8 +3531,7 @@ button.kbs-crumb:hover {
   background: var(--border-default);
 }
 .kbp-side--float::before,
-.kbp-browser--overlay::before,
-.kbp-browser--maximized::before {
+.kbp-browser--overlay::before {
   display: none;
 }
 .kbp-float-backdrop {
@@ -3863,6 +3862,7 @@ button.kbs-crumb:hover {
   white-space: nowrap;
 }
 .kbp-it__d {
+  overflow-wrap: anywhere;
   font-size: var(--ui-size);
   line-height: 19px;
   color: var(--text-secondary);
@@ -4560,7 +4560,14 @@ button.kbs-crumb:hover {
   z-index: 22;
   width: 100%;
   padding-left: 0;
-  background: linear-gradient(var(--bg-app), var(--bg-app)) no-repeat 0 var(--sheet-body);
+}
+/* It covers the card's inside, with the card's rounded top, instead of drawing the divider. */
+.kbp-browser--maximized::before {
+  z-index: -1;
+  right: 0;
+  width: auto;
+  border-radius: var(--sheet-inside-radius) var(--sheet-inside-radius) 0 0;
+  background: var(--bg-app);
 }
 .kbp-browser--maximized::after {
   content: '';

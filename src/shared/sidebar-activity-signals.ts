@@ -1,4 +1,9 @@
-import { hasActiveBackgroundWork, isActivelyRunning, type SessionSummary } from './agent-host'
+import {
+  hasActiveBackgroundWork,
+  isActivelyRunning,
+  showsFailure,
+  type SessionSummary,
+} from './agent-host'
 import { botChatOfSession, type BotView } from './bots'
 import type { SidebarMarketplaceSignal } from './marketplace-updates'
 import { userWaitingCount } from './session-groups'
@@ -310,7 +315,7 @@ export function aggregateActivitySessionsSignal<
     } else if (session.attention === 'permission' || session.status === 'awaiting_permission') {
       waitingCount += 1
     }
-    if (session.status === 'failed' || session.attention === 'error') {
+    if (showsFailure(session)) {
       hasError = true
     }
     if (

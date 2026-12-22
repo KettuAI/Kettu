@@ -10,6 +10,16 @@
   flex-wrap: wrap;
 }
 
+/* A status text of several lines stays beside its dot, which lines up with the first one. */
+.ks-meta-line--status {
+  align-items: flex-start;
+  flex-wrap: nowrap;
+}
+
+.ks-meta-line--status > .ks-dot {
+  margin-top: calc((1lh - var(--status-dot-size) - 1px) / 2);
+}
+
 .ks-dot {
   display: inline-block;
   width: calc(var(--status-dot-size) + 1px);

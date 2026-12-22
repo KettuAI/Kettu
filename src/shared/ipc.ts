@@ -165,6 +165,7 @@ import type {
   TrayTarget,
   TrayWidgetItem,
 } from './tray'
+import type { WindowMainKind, WindowSideKind } from './window-content'
 import type {
   BetaVerificationSnapshot,
   BetaVoteRequest,
@@ -953,6 +954,8 @@ export interface IpcInvokeContract {
   'browser:close': { args: [sessionId: string]; result: void }
   /** A blank tab, selected; null when the browser holds all the tabs it may. */
   'browser:new-tab': { args: [sessionId: string]; result: string | null }
+  /** A tab at the address, selected; null when the browser holds all the tabs it may. */
+  'browser:open-tab': { args: [sessionId: string, url: string]; result: string | null }
   'browser:restore-tab': { args: [sessionId: string, url: string]; result: string | null }
   'browser:select-tab': { args: [sessionId: string, tabId: string]; result: void }
   /** Closing the last tab closes the browser. */
@@ -960,6 +963,8 @@ export interface IpcInvokeContract {
   // Takes back the session's agent the use of a tab the user opened, from the tab's menu.
   'browser:revoke-tab': { args: [sessionId: string, tabId: string]; result: void }
   'browser:bounds': { args: [sessionId: string, bounds: BrowserBounds | null]; result: void }
+  // Whether a divider that moves or resizes the page is dragged.
+  'browser:resizing': { args: [resizing: boolean]; result: void }
   // A URL the renderer normalised; only http(s) ever reaches the page.
   'browser:navigate': { args: [sessionId: string, url: string]; result: void }
   // Opens a session link: activates a matching tab without reloading, else opens a tab.
@@ -1298,6 +1303,8 @@ export interface IpcSendContract {
   'app:page-visibility': [hidden: boolean]
   /** Windows 渲染端在主题翻转帧上报生效明暗模式，用于将 titleBarOverlay 符号色与页面过渡对齐。 */
   'window:color-mode': [mode: 'light' | 'dark']
+  /** What the page shows, by kind only, for the log to name when it stops responding. */
+  'window:content': [main: WindowMainKind, side: WindowSideKind | null]
   /** Closes the sender's window, as the menu's Close Window does. */
   'app:close-window': []
   /** Reloads the sender's own main window, allowed even while subframe revocation refuses normal IPC. */
@@ -1395,6 +1402,8 @@ export interface KettuApi {
     setPageVisibility?(hidden: boolean): void
     /** 渲染端在主题翻转帧通知主进程对齐原生窗口主题色（仅 Windows 桌面端生效）。 */
     syncColorMode?(mode: 'light' | 'dark'): void
+    /** Tells main what the page shows, by kind only. */
+    reportContent?(main: WindowMainKind, side: WindowSideKind | null): void
     closeWindow(): void
     /** Reloads the current app window without restarting background hosts. */
     reloadWindow(): void
@@ -2030,6 +2039,11 @@ export interface KettuApi {
     /** Opens a blank tab and selects it; null when the browser holds all the tabs it may. */
     newTab(sessionId: string): Promise<string | null>
     /**
+     * Opens the address in a new tab and selects it, in one step so that it never loads in another
+     * tab; null when the browser holds all the tabs it may.
+     */
+    openTab(sessionId: string, url: string): Promise<string | null>
+    /**
      * Opens a page an earlier run left in a tab of its own, leaving the selected tab as it is; null
      * when the browser takes no tab now.
      */
@@ -2041,6 +2055,8 @@ export interface KettuApi {
     revokeTab(sessionId: string, tabId: string): Promise<void>
     /** Where the pane's page sits, in device-independent pixels; null while it is not shown. */
     setBounds(sessionId: string, bounds: BrowserBounds | null): Promise<void>
+    /** Whether a divider that moves or resizes the page is dragged, which simplifies its light. */
+    setResizing(resizing: boolean): Promise<void>
     navigate(sessionId: string, url: string): Promise<void>
     /** Opens a link in the session's active browser (built-in or connected external), falling back to the system browser when external is offline. */
     openLink(sessionId: string, url: string): Promise<BrowserOpenLinkResult>

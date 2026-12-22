@@ -70,6 +70,16 @@ export interface PathBase {
   tree: string
 }
 
+export function isPathBases(value: unknown): value is PathBase[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (base) =>
+        isRecord(base) && isString(base.cwd) && isString(base.prefix) && isString(base.tree),
+    )
+  )
+}
+
 /** A pick held for a step that has not started: made by an agent ahead of it. */
 export interface HeldPick {
   by: StepPick
@@ -114,6 +124,8 @@ export interface RoundRecord {
   merge: { lanes: string[]; conflicts: string[]; error: string | null } | null
   /** What the files it changed are found against; only on a step with `allowed_paths`, in Git. */
   pathBase?: PathBase[]
+  /** The paired computer recorded the files again for this round, which reuses its session. */
+  pathsRecorded?: boolean
   /** It was reminded once to report or pick after a turn ended without it. */
   reminded: boolean
   /** A turn started in its session since it began or was reminded. */
@@ -222,6 +234,8 @@ export interface TaskRecord {
   pinnedAt: number | null
   archivedAt: number | null
   unread: boolean
+  /** The user marked it unread, which only opening it, or writing in it, takes back. */
+  manualUnread?: true
   createdAt: number
   updatedAt: number
   endedAt: number | null
@@ -430,12 +444,8 @@ function isRound(value: unknown): value is RoundRecord {
         isStringList(merge.lanes) &&
         isStringList(merge.conflicts) &&
         isNullableString(merge.error))) &&
-    (value.pathBase === undefined ||
-      (Array.isArray(value.pathBase) &&
-        value.pathBase.every(
-          (base) =>
-            isRecord(base) && isString(base.cwd) && isString(base.prefix) && isString(base.tree),
-        ))) &&
+    (value.pathBase === undefined || isPathBases(value.pathBase)) &&
+    (value.pathsRecorded === undefined || typeof value.pathsRecorded === 'boolean') &&
     typeof value.reminded === 'boolean' &&
     typeof value.turned === 'boolean' &&
     (picks === null ||
@@ -603,6 +613,7 @@ export function taskRecordOf(value: unknown): TaskRecord | null {
     isNullableTime(value.pinnedAt) &&
     isNullableTime(value.archivedAt) &&
     typeof value.unread === 'boolean' &&
+    (value.manualUnread === undefined || value.manualUnread === true) &&
     isTime(value.createdAt) &&
     isTime(value.updatedAt) &&
     isNullableTime(value.endedAt)

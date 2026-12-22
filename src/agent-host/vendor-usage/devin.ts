@@ -12,6 +12,7 @@ import { balance, number, object, percentLimit, time, type VendorUsage } from '.
 import {
   askVendor,
   readSignInFile,
+  SignInMissingError,
   UsageReadError,
   variable,
   type SignInPlace,
@@ -87,7 +88,13 @@ export async function readDevinUsage(place: SignInPlace): Promise<VendorUsage> {
   const text = await readSignInFile(credentialsFile(place))
   const credentials = text === null ? {} : readCredentialLines(text)
   const key = credentials.windsurf_api_key?.trim()
-  if (!key) throw new UsageReadError(t('usageRead.notSignedIn', { vendor: VENDOR }))
+  if (!key) {
+    // `devin acp` also runs with a key of its environment, which needs no stored sign-in.
+    if (variable(place, 'WINDSURF_API_KEY')) {
+      throw new UsageReadError(t('usageRead.noApiKeyUsage', { vendor: VENDOR }))
+    }
+    throw new SignInMissingError(VENDOR)
+  }
   const server = (
     variable(place, 'WINDSURF_API_SERVER_URL') ??
     credentials.api_server_url ??

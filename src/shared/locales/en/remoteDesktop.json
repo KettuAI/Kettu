@@ -90,6 +90,10 @@
     "uipiBanner": "An elevated administrator window is in focus on Windows; remote mouse and keyboard input is temporarily blocked by Windows UIPI.",
     "jpegFallbackBanner": "Plain HTTP context detected: WebCodecs hardware decoding is unavailable, so streaming automatically fell back to JPEG frames.",
     "permissionLostBanner": "Screen Recording or Accessibility permission was revoked on the host computer.",
+    "noActiveDisplay": {
+      "title": "No active display",
+      "summary": "The host computer has no active display to show. Connect a display to it, and the picture appears here by itself."
+    },
     "closed": {
       "host_disconnected": "The remote desktop session was disconnected from the host computer.",
       "kicked_by_owner": "Disconnected by the computer owner.",

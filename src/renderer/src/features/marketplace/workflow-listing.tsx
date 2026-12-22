@@ -1020,13 +1020,12 @@ function Problems({
     const found = step && workflow?.steps[Number(step[1])]
     return found ? `${at} · ${stepName(workflow!, found.id, i18n.language)}` : at
   }
+  const title = workflow
+    ? t('workflow.problems.title', { count: problems.length })
+    : t('workflow.problems.unreadable')
   return (
-    <div className="k-workflow-problems" role="group" aria-label={t('workflow.problems.title')}>
-      <b>
-        {workflow
-          ? t('workflow.problems.title', { count: problems.length })
-          : t('workflow.problems.unreadable')}
-      </b>
+    <div className="k-workflow-problems" role="group" aria-label={title}>
+      <b>{title}</b>
       <ul>
         {problems.map((problem, i) => (
           <li key={i}>

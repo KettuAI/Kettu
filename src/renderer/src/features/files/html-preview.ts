@@ -89,11 +89,10 @@ export async function previewHtml(sessionId: string, path: string): Promise<void
       revealSurface(sessionId, 'page', open.id)
       return
     }
-    if (!(await window.kettu.browser.newTab(sessionId))) {
+    if (!(await window.kettu.browser.openTab(sessionId, url))) {
       toast(i18n.t('files:htmlPreview.tooManyTabs'))
       return
     }
-    await window.kettu.browser.navigate(sessionId, url)
     if (!hasSessionSidePanel(sessionId)) openBotBrowser(sessionId)
     else toggleSidePane(sessionId, 'browser', true)
   } catch (error) {

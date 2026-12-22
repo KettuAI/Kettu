@@ -54,6 +54,8 @@ import {
   migrateLegacyBotTargetMode,
   normalizeAuthorizedHosts,
   normalizeBotChannels,
+  normalizeBotGrantHolds,
+  settleBotGrantHolds,
   normalizeBotCollab,
   normalizeBotCreatedBy,
   normalizeBotLimits,
@@ -74,7 +76,10 @@ import {
   type BotAuthorizedHost,
   type BotAvatarMimeType,
   type BotGrant,
+  type BotChannelsConfig,
+  type BotGrantHold,
   type BotGrantLevel,
+  type BotWebhook,
   type BotHandoffView,
   type BotMemoryProposal,
   type BotMoveFile,
@@ -128,6 +133,18 @@ const MIME_BY_EXT: Record<string, BotAvatarMimeType | 'image/svg+xml' | 'applica
 
 /** Bot limits schema 版本：v2 起四项防跑飞限额默认全为 null（无限制），按需开启。 */
 const BOT_LIMITS_VERSION = 2
+
+/**
+ * Marks a bot.json whose SSH, channel and webhook levels are known to be the user's own. One
+ * without it may hold levels an update raised, so they wait for the user; an earlier version that
+ * saves the file drops the mark together with the holds, and they are asked about again.
+ */
+const BOT_GRANTS_VERSION = 1
+
+function hasGrantsVersion(raw: unknown): boolean {
+  const version = (raw as { grantsVersion?: unknown }).grantsVersion
+  return typeof version === 'number' && version >= BOT_GRANTS_VERSION
+}
 
 /** 计算 ROLE.md 文本的 SHA-256 十六进制摘要，用于精确识别外部编辑与写前冲突。 */
 export function hashRoleMarkdown(text: string): string {
@@ -185,6 +202,8 @@ export interface StoredBot {
   legacyTopics?: true
   /** 旧版强制设限时期写入的 bot.json，加载后需迁移为默认无限制并回写标记。 */
   legacyLimits?: true
+  /** Saved before levels were marked as confirmed: written back with what waits for the user. */
+  legacyGrants?: true
 }
 
 /** Settled outcome of a nested child hand-off, kept until its parent finishes. */
@@ -1207,6 +1226,45 @@ function legacyGrants(o: Record<string, unknown>): BotGrant[] {
   return grantsFromAuthorizedHosts(hosts, grantLevelOfScope(scope.level))
 }
 
+/**
+ * What waits for the user in a stored Bot. Without the mark, every SSH grant and every entry above
+ * read does: a level still as it was before is kept as `was`, while `exec` and `full` may be the
+ * user's own or raised, which the file does not tell.
+ */
+function grantHoldsOf(
+  o: Record<string, unknown>,
+  bot: { grants: BotGrant[]; channels: BotChannelsConfig; webhooks: BotWebhook[] },
+): BotGrantHold[] {
+  if (hasGrantsVersion(o)) return normalizeBotGrantHolds(o.grantHolds)
+  const was = (level: unknown): { was?: BotGrantLevel } =>
+    level === 'read' || level === 'write' || level === 'commands' ? { was: level } : {}
+  const items = (value: unknown): Record<string, unknown>[] =>
+    Array.isArray(value)
+      ? value.filter((item) => typeof item === 'object' && item !== null && !Array.isArray(item))
+      : []
+  const text = (value: unknown) => (typeof value === 'string' ? value.trim() : null)
+  const storedChannels = (o.channels ?? {}) as Record<string, { maxLevel?: unknown }>
+  return [
+    ...bot.grants.flatMap((grant): BotGrantHold[] => {
+      if (grant.kind !== 'ssh') return []
+      const stored = items(o.grants).findLast(
+        (item) => item.kind === 'ssh' && text(item.serverId) === grant.serverId,
+      )
+      return [{ kind: 'ssh', serverId: grant.serverId, ...was(stored?.level) }]
+    }),
+    ...Object.entries(bot.channels).flatMap(([channelKey, binding]): BotGrantHold[] =>
+      (binding.maxLevel ?? 'read') === 'read'
+        ? []
+        : [{ kind: 'channel', channelKey, ...was(storedChannels[channelKey]?.maxLevel) }],
+    ),
+    ...bot.webhooks.flatMap((hook): BotGrantHold[] => {
+      if (hook.maxLevel === 'read') return []
+      const stored = items(o.webhooks).find((item) => item.id === hook.id)
+      return [{ kind: 'webhook', webhookId: hook.id, ...was(stored?.maxLevel) }]
+    }),
+  ]
+}
+
 function parseBotJson(raw: unknown): Bot | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
   const o = raw as Record<string, unknown>
@@ -1244,6 +1302,7 @@ function parseBotJson(raw: unknown): Bot | null {
       : normalizeBotLimits(DEFAULT_BOT_LIMITS)
   const channels = normalizeBotChannels(o.channels)
   const webhooks = normalizeBotWebhooks(o.webhooks)
+  const grantHolds = grantHoldsOf(o, { grants, channels, webhooks })
   const createdAt =
     typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : 0
   const updatedAt =
@@ -1264,7 +1323,7 @@ function parseBotJson(raw: unknown): Bot | null {
     typeof o.defaultChatId === 'string' && o.defaultChatId.length > 0 ? o.defaultChatId : undefined
   const chats = normalizeBotChats(o.chats, { mainSessionId, defaultChatId, createdAt })
   const resolvedDefault = botDefaultChat({ chats, mainSessionId, defaultChatId, createdAt })
-  return {
+  return settleBotGrantHolds({
     id: o.id,
     name: o.name,
     handle: o.handle,
@@ -1274,6 +1333,7 @@ function parseBotJson(raw: unknown): Bot | null {
     model: typeof o.model === 'string' && o.model.length > 0 ? o.model : null,
     effort: typeof o.effort === 'string' && o.effort.length > 0 ? o.effort : null,
     grants,
+    ...(grantHolds.length > 0 ? { grantHolds } : {}),
     limits,
     ...(Object.keys(channels).length > 0 ? { channels } : {}),
     ...(webhooks.length > 0 ? { webhooks } : {}),
@@ -1299,7 +1359,7 @@ function parseBotJson(raw: unknown): Bot | null {
     ...(idleDismissedAt !== undefined ? { idleDismissedAt } : {}),
     createdAt,
     updatedAt,
-  }
+  })
 }
 
 const LEGACY_BOT_KEYS = [
@@ -1313,9 +1373,10 @@ const LEGACY_BOT_KEYS = [
 ] as const
 
 /** A Bot as written to bot.json, without the fields grants replaced, its main chat in step. */
-function storedBot(bot: Bot): Bot & { limitsVersion: number } {
-  const copy = { ...bot, limitsVersion: BOT_LIMITS_VERSION } as Bot & {
+function storedBot(bot: Bot): Bot & { limitsVersion: number; grantsVersion: number } {
+  const copy = movedBot(bot) as Bot & {
     limitsVersion: number
+    grantsVersion: number
   } & Partial<Record<(typeof LEGACY_BOT_KEYS)[number], unknown>>
   for (const key of LEGACY_BOT_KEYS) delete copy[key]
   const chats = botChats(bot)
@@ -1459,8 +1520,14 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(isTime(o.queuedSince) ? { queuedSince: o.queuedSince } : {}),
     ...(typeof o.queueAt === 'number' && Number.isFinite(o.queueAt) ? { queueAt: o.queueAt } : {}),
     ...(o.inPlace === true ? { inPlace: true as const } : {}),
+    ...(o.currentBranch === true ? { currentBranch: true as const } : {}),
     ...(delivery ? { delivery } : {}),
   }
+}
+
+/** A Bot as it goes to another computer, marked so that its limits and only its real holds stay. */
+export function movedBot(bot: Bot): Bot & { limitsVersion: number; grantsVersion: number } {
+  return { ...bot, limitsVersion: BOT_LIMITS_VERSION, grantsVersion: BOT_GRANTS_VERSION }
 }
 
 /** A stored Bot definition read from untrusted input, or null when it is not one. */
@@ -2358,6 +2425,7 @@ export class BotStorage {
           ...((raw as { limitsVersion?: unknown }).limitsVersion === BOT_LIMITS_VERSION
             ? {}
             : { legacyLimits: true as const }),
+          ...(hasGrantsVersion(raw) ? {} : { legacyGrants: true as const }),
         })
       } catch (error) {
         this.log('warn', `Could not read bot ${entry}: ${(error as Error).message}`)

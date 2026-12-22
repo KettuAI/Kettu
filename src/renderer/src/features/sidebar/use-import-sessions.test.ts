@@ -337,6 +337,7 @@ import {
 } from '@renderer/stores/session-import'
 import {
   computeHarnessChips,
+  foldEarlierVersions,
   countUnaddedSelectedProjects,
   filterDiscoveredSessions,
   groupDiscoveredByProject,
@@ -1130,6 +1131,180 @@ describe('useImportSessions 2.0 controller (#8560)', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('folds earlier versions across pages, search and import (#8983)', async () => {
+    const page = (
+      sessions: DiscoveredImportSession[],
+      nextCursor: string | null,
+    ): DiscoverImportableResult => ({
+      sessions,
+      projects: [],
+      unregisteredConfigDirs: [],
+      warnings: [],
+      total: sessions.length,
+      nextCursor,
+    })
+    const version = (id: string, day: number, extra: Partial<DiscoveredImportSession> = {}) =>
+      makeDiscovered(id, {
+        versionGroup: 'conversation',
+        updatedAt: `2026-11-0${day}T00:00:00.000Z`,
+        ...extra,
+      })
+    const newest = version('newest', 9)
+    const middle = version('middle', 8, { earlierVersion: true })
+    const single = makeDiscovered('single', { updatedAt: '2026-11-07T00:00:00.000Z' })
+    const oldest = version('oldest', 2, { earlierVersion: true, title: 'Real branch' })
+    hostAtMock.mockImplementation(
+      (_hostId: unknown, method: string, params: Record<string, unknown>) => {
+        if (method === 'sessions.previewImportable') return Promise.resolve(makePreview(newest))
+        if (method !== 'sessions.discoverImportable') throw new Error(`Unexpected RPC ${method}`)
+        if (params.query) return Promise.resolve(page([oldest], null))
+        if (params.cursor === '3') return Promise.resolve(page([oldest], null))
+        return Promise.resolve(page([newest, middle, single], '3'))
+      },
+    )
+
+    vi.useFakeTimers()
+    try {
+      const hook = mountHook(() =>
+        useImportSessions({ open: true, requestId: 1, onOpenChange: vi.fn() }),
+      )
+      const shown = () => hook.current.orderedVisibleSessions.map((s) => s.acpSessionId)
+      const row = () => hook.current.projectGroups[0]!.rows[0]!
+      await flushMicrotasks()
+      expect(shown()).toEqual(['newest', 'single'])
+      hook.current.showMore()
+      await flushMicrotasks()
+      expect(shown()).toEqual(['newest', 'single'])
+      expect(row().earlier.map((s) => s.acpSessionId)).toEqual(['middle', 'oldest'])
+      expect(hook.current.harnessSummary.total).toBe(2)
+
+      // A range picks only what is on screen.
+      hook.current.handleRowClick(newest)
+      hook.current.handleRowClick(single, { shiftKey: true })
+      expect([...hook.current.selectedKeys]).toEqual([newest.dedupeKey, single.dedupeKey])
+
+      hook.current.toggleVersions(row())
+      expect(shown()).toEqual(['newest', 'middle', 'oldest', 'single'])
+      hook.current.handleRowClick(oldest)
+      hook.current.toggleVersions(row())
+      expect(shown()).toEqual(['newest', 'single'])
+      expect(hook.current.effectiveFocusedKey).toBe(newest.dedupeKey)
+      expect(hook.current.selectedCount).toBe(3)
+
+      // A search that only an earlier version matches shows that version itself.
+      hook.current.setQuery('branch')
+      await vi.advanceTimersByTimeAsync(200)
+      expect(shown()).toEqual(['oldest'])
+      hook.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+
+    // An imported newest version leaves the others; a host that does not tell folds nothing.
+    const fold = (sessions: DiscoveredImportSession[]) =>
+      foldEarlierVersions(sessions).map((r) => [r.session.acpSessionId, r.earlier.length])
+    expect(fold([middle, single, oldest])).toEqual([
+      ['middle', 1],
+      ['single', 0],
+    ])
+    expect(fold([makeDiscovered('a'), makeDiscovered('b')])).toEqual([
+      ['a', 0],
+      ['b', 0],
+    ])
+  })
+
+  it('keeps loading and the selection of each scope apart (#9145)', async () => {
+    const page = (
+      sessions: DiscoveredImportSession[],
+      nextCursor: string | null,
+    ): DiscoverImportableResult => ({
+      sessions,
+      projects: [],
+      unregisteredConfigDirs: [],
+      warnings: [],
+      total: sessions.length,
+      nextCursor,
+    })
+    const mine = makeDiscovered('mine')
+    const other = makeDiscovered('other', {
+      cwd: '/projects/other',
+      attributedProjectPath: '/projects/other',
+    })
+    const older = makeDiscovered('older', { updatedAt: '2026-11-01T00:00:00.000Z' })
+    const firstProject = deferred<DiscoverImportableResult>()
+    const allMore = [
+      deferred<DiscoverImportableResult>(),
+      deferred<DiscoverImportableResult>(),
+    ] as const
+    let moreAsked = 0
+    let projectAsked = 0
+    hostAtMock.mockImplementation(
+      (_hostId: unknown, method: string, params: Record<string, unknown>) => {
+        if (method === 'sessions.previewImportable') return Promise.resolve(makePreview(mine))
+        if (method !== 'sessions.discoverImportable') throw new Error(`Unexpected RPC ${method}`)
+        if (params.projectPath) {
+          projectAsked += 1
+          return projectAsked === 1 ? firstProject.promise : Promise.resolve(page([mine], '1'))
+        }
+        if (params.cursor) return allMore[moreAsked++]!.promise
+        return Promise.resolve(page([other], '1'))
+      },
+    )
+
+    const hook = mountHook(() =>
+      useImportSessions({
+        open: true,
+        requestId: 1,
+        initialScope: 'project',
+        initialProjectPath: projectKettu.path,
+        onOpenChange: vi.fn(),
+      }),
+    )
+    const shown = () => hook.current.orderedVisibleSessions.map((s) => s.acpSessionId)
+    await flushMicrotasks()
+    expect(hook.current.viewState).toBe('loading')
+
+    // The project's first load goes on in the background and is not asked for twice.
+    hook.current.changeScope('all')
+    await flushMicrotasks()
+    expect(hook.current.viewState).toBe('ready')
+    hook.current.handleRowClick(other)
+    firstProject.resolve(page([mine], '1'))
+    await flushMicrotasks()
+    expect([...hook.current.selectedKeys]).toEqual([other.dedupeKey])
+    hook.current.handleRowClick(other)
+
+    hook.current.showMore()
+    expect(hook.current.loadingMore).toBe(true)
+    hook.current.changeScope('project')
+    await flushMicrotasks()
+    expect(projectAsked).toBe(1)
+    expect(shown()).toEqual(['mine'])
+    expect(hook.current.loadingMore).toBe(false)
+    hook.current.handleRowClick(mine)
+
+    allMore[0].resolve(page([older], '2'))
+    await flushMicrotasks()
+    expect([...hook.current.selectedKeys]).toEqual([mine.dedupeKey])
+    hook.current.changeScope('all')
+    await flushMicrotasks()
+    expect(shown()).toEqual(['other', 'older'])
+    expect(hook.current.loadingMore).toBe(false)
+
+    // A rescan drops the other scope's running page, which belongs to the list it replaces.
+    hook.current.showMore()
+    hook.current.changeScope('project')
+    hook.current.rescan()
+    allMore[1].resolve(page([makeDiscovered('late')], null))
+    await flushMicrotasks()
+    hook.current.changeScope('all')
+    await flushMicrotasks()
+    expect(shown()).toEqual(['other'])
+    expect(hook.current.loadingMore).toBe(false)
+
+    hook.unmount()
   })
 
   it('re-reads the remote host projects after batch import and retry add one (#8740)', async () => {

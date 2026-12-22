@@ -257,6 +257,7 @@ function makeFakeWindow(options?: { fullScreen?: boolean; id?: number }) {
 
 interface HarnessOptions {
   platform?: 'darwin' | 'win32' | 'linux'
+  checkBundleWritable?: () => Promise<void>
   sessions?: BusySession[]
   terminals?: BusyTerminal[]
   devices?: { id: string; name: string }[]
@@ -322,6 +323,7 @@ function createHarness(options: HarnessOptions = {}) {
     appState: makeAppState(),
     settings: () => settings,
     platform: options.platform ?? 'darwin',
+    ...(options.checkBundleWritable ? { checkBundleWritable: options.checkBundleWritable } : {}),
     requestRestart: (confirmed, resumeAfterUpdate = true, reqOptions) =>
       refs.quit!.request('update', confirmed, resumeAfterUpdate, reqOptions),
     clearUpdateResume,
@@ -853,6 +855,41 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('offers only now and cancel when the app has to move, also after a refresh', async () => {
+    const h = createHarness({
+      sessions: [BUSY_SESSION],
+      checkBundleWritable: async () => {
+        throw Object.assign(new Error('read-only file system'), { code: 'EROFS' })
+      },
+    })
+    await vi.waitFor(() => expect(h.updater.getStatus().readOnly).toBe(true))
+    await h.updater.check()
+    mockState.autoUpdater!.emit('update-available', { version: '0.1.29', files: [] })
+
+    await h.admin.answer(DEVICE_A, 'updates.download', undefined)
+    await vi.waitFor(() => expect(h.updater.getStatus().phase).toBe('awaiting_confirmation'))
+    const { requestId, choices } = h.updater.getStatus().confirmation!
+    expect(choices).toEqual(['now', 'cancel'])
+
+    h.setBusyTerminals([BUSY_TERMINAL])
+    await h.updater.refreshConfirmation()
+    expect(h.updater.getStatus().confirmation).toMatchObject({
+      requestId,
+      busy: { sessions: 1, terminals: 1 },
+      choices: ['now', 'cancel'],
+    })
+    for (const { confirmation } of h.updateEvents()) {
+      expect(confirmation?.choices ?? []).not.toContain('whenIdle')
+    }
+
+    const cancelled = await h.admin.answer(DEVICE_A, 'updates.confirm', {
+      requestId,
+      action: 'cancel',
+    })
+    expect('result' in cancelled).toBe(true)
+    expect(h.updater.getStatus().phase).toBe('cancelled')
   })
 
   it('rejects whenIdle when unsaved desktop files exist and only exposes now/cancel choices', async () => {

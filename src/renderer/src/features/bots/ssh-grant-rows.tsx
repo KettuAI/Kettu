@@ -8,7 +8,7 @@ import type { BotGrant } from '@shared/bots'
 import type { ManagedSshServer } from '@shared/ssh-vault'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { SystemLogo } from '@renderer/components/system-logo'
-import { IconAction } from '@renderer/features/settings/controls'
+import { IconAction, Pill } from '@renderer/features/settings/controls'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { ItemLine, ItemRow } from '@renderer/features/settings/rows'
 import { openSshAuditFor } from '@renderer/features/settings/ssh-servers/ssh-audit-query'
@@ -28,11 +28,14 @@ export function SshGrantRow({
   botName,
   grant,
   server,
+  held,
   onRemove,
 }: {
   botName: string
   grant: Extract<BotGrant, { kind: 'ssh' }>
   server: ManagedSshServer | undefined
+  /** Waits for the user to confirm it, so the Bot cannot use it yet. */
+  held: boolean
   onRemove: () => void
 }) {
   const { t } = useTranslation('bots')
@@ -70,6 +73,7 @@ export function SshGrantRow({
           </span>
         </span>
         <span className="k-end">
+          {held && <Pill tone="warning">{t('held.short')}</Pill>}
           {server && (
             <StatusMark
               server={server}

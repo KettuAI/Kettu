@@ -183,7 +183,7 @@ export function WorkflowStepInspector({
           <div className="truncate text-meta font-semibold text-primary">
             {t('newSession.workflow.inspectorStepTitle', {
               index: stepIndex + 1,
-              step: stepTitle,
+              title: stepTitle,
             })}
           </div>
           {step.reviewOf.length > 0 && (

@@ -362,8 +362,12 @@ export class ExternalCdpClient {
     return this.targets.get(targetId) ?? null
   }
 
-  async createTarget(url = 'about:blank'): Promise<string> {
-    const { targetId } = await this.send<{ targetId: string }>('Target.createTarget', { url })
+  /** Without `background`, Chrome shows the new tab and raises its window. */
+  async createTarget(url: string, options: { background: boolean }): Promise<string> {
+    const { targetId } = await this.send<{ targetId: string }>('Target.createTarget', {
+      url,
+      background: options.background,
+    })
     return targetId
   }
 

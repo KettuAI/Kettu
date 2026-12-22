@@ -565,7 +565,7 @@ export const CompactionEntry = memo(function CompactionEntry({ sessionId, entryI
     <>
       <MarkerIcon className="grid size-3.5 place-items-center">
         {running ? (
-          <Spinner className="size-3.5 text-info" />
+          <Spinner data-running-mark className="size-3.5 text-info" />
         ) : (
           <HugeiconsIcon icon={Layers01Icon} strokeWidth={1.9} aria-hidden className="size-3.5" />
         )}

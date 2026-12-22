@@ -110,6 +110,8 @@ export interface SessionDispatcherDeps {
   /** Tells main whether remote host and session events must keep being forwarded here. */
   onEventsNeeded?(needed: boolean): void
   sessionTitle(sessionId: string): string
+  /** Whether someone else's text set off the session's turn, which what it sends keeps. */
+  turnFromOutside?(sessionId: string): boolean
   /** Records a dispatch's started or report card in the local origin session. */
   recordDelegation(params: RemoteDelegationRecordParams): Promise<{ entryId: string }>
   /** Delivers a remote completion or failure report to the local origin session, waking it. */
@@ -234,6 +236,11 @@ export class SessionDispatcher {
         // Isolate subscriber failures from dispatcher state updates.
       }
     }
+  }
+
+  /** Marks what a session sends to another computer when someone else's text set off its turn. */
+  private outsideMark(sessionId: string): { outside?: true } {
+    return this.deps.turnFromOutside?.(sessionId) ? { outside: true } : {}
   }
 
   private summaryCacheKey(hostId: string, sessionId: string): string {
@@ -704,6 +711,7 @@ export class SessionDispatcher {
     const from: FromSession = {
       sessionId: params.originSessionId,
       title: originTitle,
+      ...this.outsideMark(params.originSessionId),
       hostId: localHostId,
       ...(localHostName ? { hostName: localHostName } : {}),
       ...(report ? {} : { report: false }),
@@ -908,6 +916,7 @@ export class SessionDispatcher {
     const from: FromSession = {
       sessionId: params.originSessionId,
       title: originTitle,
+      ...this.outsideMark(params.originSessionId),
       hostId: localHostId,
       hostName: localHostName,
       ...(params.report ? {} : { report: false }),
@@ -1280,6 +1289,7 @@ export class SessionDispatcher {
         ? {
             sessionId: params.originSessionId,
             title: originTitle,
+            ...this.outsideMark(params.originSessionId),
             hostId: localHostId,
             hostName: localHostName,
             ...(trackReport ? {} : { report: false }),
@@ -1411,6 +1421,7 @@ export class SessionDispatcher {
     const from: FromSession = {
       sessionId: params.originSessionId,
       title: originTitle,
+      ...this.outsideMark(params.originSessionId),
       hostId: localHostId,
       hostName: localHostName,
     }

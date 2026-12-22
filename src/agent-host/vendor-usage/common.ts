@@ -2,7 +2,7 @@ import type { ChildProcess, SpawnOptions } from 'node:child_process'
 import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { needsShell } from '../find-command'
-import { quoteCmd } from '../quote'
+import { spawnWords, type SpawnWords } from '../windows-batch'
 
 export type VendorSpawnFn = (
   command: string,
@@ -10,30 +10,13 @@ export type VendorSpawnFn = (
   options: SpawnOptions,
 ) => ChildProcess
 
-export interface VendorSpawnSpec {
-  file: string
-  args: string[]
-  shell: boolean
-}
-
-/**
- * Resolves spawn arguments for vendor CLI shims. Node.js refuses to spawn `.cmd` and `.bat`
- * wrappers without a shell on Windows (CVE-2024-27980), so they run through cmd.exe as one
- * quoted line without DEP0190 warnings or broken paths containing spaces.
- */
+/** Resolves spawn arguments for vendor CLIs, running `.cmd` and `.bat` shims through cmd.exe. */
 export function vendorSpawnSpec(
   command: string,
   args: readonly string[],
   platform: Platform = process.platform as Platform,
-): VendorSpawnSpec {
-  if (!needsShell(command, platform)) {
-    return { file: command, args: [...args], shell: false }
-  }
-  return {
-    file: [command, ...args].map(quoteCmd).join(' '),
-    args: [],
-    shell: true,
-  }
+): SpawnWords {
+  return spawnWords(command, args, needsShell(command, platform))
 }
 
 export interface VendorUsage {

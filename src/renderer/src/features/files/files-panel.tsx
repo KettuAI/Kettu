@@ -451,17 +451,19 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
             tab={activeTab}
           />
         ) : (
-          <PaneEmpty
-            icon={<PaneIcon icon={Folder01Icon} size={20} />}
-            title={t('workspace.emptyTitle')}
-            text={t('workspace.emptyDescription', { shortcut: formatShortcut('Mod+P') })}
-          >
-            {!railOpen && (
-              <button type="button" className="kp-btn mt-2" onClick={toggleRail}>
-                {t('rail.show')}
-              </button>
-            )}
-          </PaneEmpty>
+          <div className="kp-files-ws__empty" data-drawer={(!wide && drawerOpen) || undefined}>
+            <PaneEmpty
+              icon={<PaneIcon icon={Folder01Icon} size={20} />}
+              title={t('workspace.emptyTitle')}
+              text={t('workspace.emptyDescription', { shortcut: formatShortcut('Mod+P') })}
+            >
+              {!railOpen && (
+                <button type="button" className="kp-btn mt-2" onClick={toggleRail}>
+                  {t('rail.show')}
+                </button>
+              )}
+            </PaneEmpty>
+          </div>
         )}
       </div>
       <FileReviewDock panel={panel} projectPath={projectPath} />

@@ -87,6 +87,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       clineHostPath: message.clineHostPath,
       mcpBridgePath: message.mcpBridgePath ?? null,
       mcpCommandPath: message.mcpCommandPath ?? null,
+      appImagePath: message.appImagePath ?? null,
       settings: message.settings,
       baseEnv: process.env,
       // A development run keeps its installs apart from the installed app's.

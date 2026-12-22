@@ -35,7 +35,7 @@
   },
   "controls": {
     "model": "模型",
-    "modelTriggerTitle": "{{model}} · 推理强度 {{effort}}",
+    "modelTriggerTitle": "{{model}} · 思考强度 {{effort}}",
     "modelOutOfCredit": "模型，余额不足",
     "options": "选项",
     "changesBetweenTurns": "仅在两轮对话之间可更改",
@@ -47,6 +47,16 @@
     "searchModels": "搜索模型",
     "cyclesModes": "切换模式",
     "effort": "思考强度",
+    "effortLevels": {
+      "off": "关",
+      "minimal": "最低",
+      "low": "低",
+      "medium": "中",
+      "high": "高",
+      "xhigh": "极高",
+      "max": "最高"
+    },
+    "fastMode": "快速模式",
     "followsAgent": "跟随 {{agent}}",
     "followsAgentOn": "跟随 {{agent}} · 开",
     "followsAgentOff": "跟随 {{agent}} · 关",

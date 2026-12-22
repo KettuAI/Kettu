@@ -80,7 +80,11 @@ const SwarmSidebarMemberRow = memo(function SwarmSidebarMemberRow({
                   className="ksw-srow__needs"
                 />
               ) : member.working ? (
-                <RingSpinner aria-label={t('indicator.running')} className="ksw-srow__spin" />
+                <RingSpinner
+                  data-running-mark
+                  aria-label={t('indicator.running')}
+                  className="ksw-srow__spin"
+                />
               ) : null}
             </span>
           </span>

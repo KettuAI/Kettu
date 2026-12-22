@@ -1,4 +1,4 @@
-import type { ITheme, Terminal } from '@xterm/xterm'
+import type { ILinkHandler, ITheme, Terminal } from '@xterm/xterm'
 import type { FitAddon } from '@xterm/addon-fit'
 import { isSummaryBotWorkReadOnly } from '@renderer/stores/bots'
 import { isTerminalControlKey, matchesShortcutEvent, resolveShortcut } from '@shared/shortcuts'
@@ -231,13 +231,31 @@ export function openTerminalLink(
   event: Pick<MouseEvent, 'metaKey' | 'ctrlKey'>,
   uri: string,
 ): boolean {
-  if (!isMod(event) || !/^https?:\/\//i.test(uri)) return false
+  if (!isMod(event)) return false
+  return routeTerminalLink(terminalId, uri)
+}
+
+/**
+ * Opens the links a program marks itself (OSC 8), whose text may differ from their address: a
+ * plain click is enough, and "Open link?" always shows the address first. Without a handler,
+ * xterm.js opens an empty window before giving it the address, which main blocks.
+ */
+export function terminalLinkHandler(terminalId: string): ILinkHandler {
+  return {
+    activate: (event, uri) => {
+      if (event.button === 0) routeTerminalLink(terminalId, uri, true)
+    },
+  }
+}
+
+function routeTerminalLink(terminalId: string, uri: string, ask = false): boolean {
+  if (!/^https?:\/\//i.test(uri)) return false
   const terminal = useTerminalsStore.getState().byId[terminalId]
   const sessionId = terminal?.sessionId ?? terminal?.owner?.sessionId ?? null
   const readOnly = sessionId
     ? isSummaryBotWorkReadOnly(useSessionsStore.getState().byId[sessionId])
     : false
-  return openSessionLink(uri, readOnly ? null : sessionId, { other: readOnly })
+  return openSessionLink(uri, readOnly ? null : sessionId, { other: readOnly, ask })
 }
 
 export function getInstance(id: string): Promise<Instance> {
@@ -275,6 +293,7 @@ async function create(id: string, token: { current: Promise<Instance> | null }):
     macOptionIsMeta: false,
     theme: readTheme(),
     rightClickSelectsWord: false,
+    linkHandler: terminalLinkHandler(id),
   })
   // Register modern Unicode 15+ widths and grapheme joining for emoji, flags, and CJK.
   if (term.unicode) {

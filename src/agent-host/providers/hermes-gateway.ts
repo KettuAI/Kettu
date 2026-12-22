@@ -544,23 +544,20 @@ export function runGatewayStopCommand(
     const clean = Object.fromEntries(
       Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined),
     )
-    const shell = needsShell(command, platform)
-    const { file, args: spawnArgs } = spawnArguments({
-      command,
-      args: [...args],
-      env: {},
-      shell,
-      display: { command, args: [...args], env: {} },
-    })
     let child
     try {
+      const {
+        file,
+        args: spawnArgs,
+        windowsVerbatimArguments,
+      } = spawnArguments({ command, args: [...args], shell: needsShell(command, platform) })
       child = spawnProcess(file, spawnArgs, {
         env: clean,
         cwd,
         stdio: 'ignore',
         detached: platform !== 'win32',
         windowsHide: true,
-        shell,
+        windowsVerbatimArguments,
       })
     } catch {
       resolve()

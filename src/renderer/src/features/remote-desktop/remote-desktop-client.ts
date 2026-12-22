@@ -5,6 +5,9 @@
 //   `window.kettu.hosts.onSession`, decoding base64 frame payloads to `Uint8Array`.
 
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
+import { portErrorCode } from '@shared/port-rpc'
+import type { HostInfo } from '@shared/remote/host-admin'
+import type { HostConnection } from '@shared/remote/hosts'
 import {
   isRemoteDesktopLocalMethod,
   type RemoteDesktopBinaryViewerHandle,
@@ -100,12 +103,15 @@ const UNSUPPORTED_STATUS: RemoteDesktopHostStatus = {
 }
 
 const statusCache = new Map<string, RemoteDesktopHostStatus>()
+/** Hosts whose status could not be read and that have no earlier one to show. */
+const unknownStatuses = new Set<string>()
 const statusRevisions = new Map<string, number>()
-const inFlightStatus = new Map<string, Promise<RemoteDesktopHostStatus>>()
+const inFlightStatus = new Map<string, Promise<RemoteDesktopHostStatus | null>>()
 const statusListeners = new Map<string, Set<() => void>>()
 const allStatusListeners = new Set<() => void>()
 const liveSubscriptions = new Map<string, { count: number; unsub: () => void }>()
 let allStatusesSnapshot: Readonly<Record<string, RemoteDesktopHostStatus>> = {}
+let unknownStatusesSnapshot: ReadonlySet<string> = new Set()
 
 function statusCacheKey(hostId: string | null): string {
   return hostId ?? 'self'
@@ -115,6 +121,7 @@ function rebuildAllStatusesSnapshot(): void {
   const next: Record<string, RemoteDesktopHostStatus> = {}
   for (const [key, value] of statusCache) next[key] = value
   allStatusesSnapshot = next
+  unknownStatusesSnapshot = new Set(unknownStatuses)
 }
 
 function notifyAllStatusListeners(): void {
@@ -180,6 +187,7 @@ function isSameHostStatus(
 
 function writeStatusCache(key: string, next: RemoteDesktopHostStatus): void {
   bumpStatusRevision(key)
+  unknownStatuses.delete(key)
   if (isSameHostStatus(statusCache.get(key), next)) return
   statusCache.set(key, next)
   notifyStatusListeners(key)
@@ -227,10 +235,30 @@ function retainLiveStatusSubscription(hostId: string | null): () => void {
   }
 }
 
+/**
+ * Whether a failed `remoteDesktop.status` means the host has no Remote Desktop: it does not know
+ * the request, or it has no service for it and its own info says so, as a headless daemon's does.
+ * `unavailable` alone is also what a desktop host answers while its service restarts.
+ */
+async function hostLacksRemoteDesktop(hostId: string | null, error: unknown): Promise<boolean> {
+  const code = portErrorCode(error)
+  if (code === 'unknown_method') return true
+  if (code !== 'unavailable') return false
+  try {
+    const info: Partial<HostInfo> =
+      hostId === null
+        ? await window.kettu.app.getInfo()
+        : ((await window.kettu.hosts.request(hostId, 'host.info', undefined)) as HostInfo)
+    return info.remoteDesktop === false
+  } catch {
+    return false
+  }
+}
+
 function fetchRemoteDesktopHostStatus(
   hostId: string | null,
   force = false,
-): Promise<RemoteDesktopHostStatus> {
+): Promise<RemoteDesktopHostStatus | null> {
   const key = statusCacheKey(hostId)
   if (!force) {
     const existing = inFlightStatus.get(key)
@@ -244,11 +272,17 @@ function fetchRemoteDesktopHostStatus(
       }
       return statusCache.get(key) ?? next
     })
-    .catch(() => {
+    .catch(async (error: unknown) => {
+      const lacks = await hostLacksRemoteDesktop(hostId, error)
       if ((statusRevisions.get(key) ?? 0) === startRevision) {
-        writeStatusCache(key, UNSUPPORTED_STATUS)
+        if (lacks) {
+          writeStatusCache(key, UNSUPPORTED_STATUS)
+        } else if (!statusCache.has(key)) {
+          unknownStatuses.add(key)
+          notifyStatusListeners(key)
+        }
       }
-      return statusCache.get(key) ?? UNSUPPORTED_STATUS
+      return statusCache.get(key) ?? null
     })
     .finally(() => {
       if (inFlightStatus.get(key) === pending) {
@@ -256,6 +290,7 @@ function fetchRemoteDesktopHostStatus(
       }
     })
   inFlightStatus.set(key, pending)
+  if (unknownStatuses.delete(key)) notifyStatusListeners(key)
   return pending
 }
 
@@ -268,10 +303,13 @@ export function prefetchRemoteDesktopHostStatus(hostId: string | null): void {
   void fetchRemoteDesktopHostStatus(hostId)
 }
 
-/** Forces a fresh `remoteDesktop.status` fetch for `hostId` and updates the shared cache. */
+/**
+ * Forces a fresh `remoteDesktop.status` fetch for `hostId` and updates the shared cache. Resolves
+ * to the last known status when the request fails, or null when there is none.
+ */
 export function refreshRemoteDesktopHostStatus(
   hostId: string | null,
-): Promise<RemoteDesktopHostStatus> {
+): Promise<RemoteDesktopHostStatus | null> {
   return fetchRemoteDesktopHostStatus(hostId, true)
 }
 
@@ -280,17 +318,28 @@ export function retainRemoteDesktopStatusSubscription(hostId: string | null): ()
   return retainLiveStatusSubscription(hostId)
 }
 
+function subscribeAllStatuses(onStoreChange: () => void): () => void {
+  allStatusListeners.add(onStoreChange)
+  return () => {
+    allStatusListeners.delete(onStoreChange)
+  }
+}
+
+/** The hosts (`key = hostId ?? 'self'`) whose first status request failed, until one is tried again. */
+export function useUnknownRemoteDesktopHosts(): ReadonlySet<string> {
+  return useSyncExternalStore(
+    subscribeAllStatuses,
+    () => unknownStatusesSnapshot,
+    () => unknownStatusesSnapshot,
+  )
+}
+
 /** Subscribes to the snapshot of all cached per-host Remote Desktop statuses (`key = hostId ?? 'self'`). */
 export function useCachedRemoteDesktopStatuses(): Readonly<
   Record<string, RemoteDesktopHostStatus>
 > {
   return useSyncExternalStore(
-    (onStoreChange) => {
-      allStatusListeners.add(onStoreChange)
-      return () => {
-        allStatusListeners.delete(onStoreChange)
-      }
-    },
+    subscribeAllStatuses,
     () => allStatusesSnapshot,
     () => allStatusesSnapshot,
   )
@@ -304,6 +353,7 @@ export function clearRemoteDesktopHostStatusCache(hostId?: string | null): void 
   if (hostId === undefined) {
     for (const key of inFlightStatus.keys()) bumpStatusRevision(key)
     statusCache.clear()
+    unknownStatuses.clear()
     inFlightStatus.clear()
     notifyAllStatusListeners()
     for (const key of statusListeners.keys()) notifyStatusListeners(key)
@@ -312,8 +362,33 @@ export function clearRemoteDesktopHostStatusCache(hostId?: string | null): void 
   const key = statusCacheKey(hostId)
   bumpStatusRevision(key)
   inFlightStatus.delete(key)
-  if (statusCache.delete(key)) {
+  const hadStatus = statusCache.delete(key)
+  if (unknownStatuses.delete(key) || hadStatus) {
     notifyStatusListeners(key)
+  }
+}
+
+/** Whether a host is no longer this computer's to reach, rather than only offline for now. */
+function isLostHost(connection: HostConnection): boolean {
+  if (connection.state === 'stopped') return true
+  return (
+    connection.state === 'offline' &&
+    (connection.relay === 'wrong_account' || connection.relay === 'signed_out')
+  )
+}
+
+/** Drops what is kept of paired hosts that were removed or belong to another account now. */
+export function pruneRemoteDesktopHostStatuses(
+  hosts: readonly { id: string; connection: HostConnection }[],
+): void {
+  const kept = new Set(hosts.filter((h) => !isLostHost(h.connection)).map((h) => h.id))
+  const self = statusCacheKey(null)
+  for (const key of new Set([
+    ...statusCache.keys(),
+    ...unknownStatuses,
+    ...inFlightStatus.keys(),
+  ])) {
+    if (key !== self && !kept.has(key)) clearRemoteDesktopHostStatusCache(key)
   }
 }
 
@@ -321,7 +396,8 @@ export function clearRemoteDesktopHostStatusCache(hostId?: string | null): void 
  * Fetches and live-tracks `remoteDesktop.status` for a target host (`hostId === null` for the
  * web client's connected host or local desktop host; `hostId !== null` for a paired desktop host).
  * Reads synchronously from the per-host cache when `enabled` is true and refreshes in the
- * background so menus reopen without flashing back to a loading state.
+ * background so menus reopen without flashing back to a loading state. `unknown` is true when the
+ * request failed and no earlier status is known.
  */
 export function useRemoteDesktopHostStatus(
   hostId: string | null,
@@ -329,6 +405,7 @@ export function useRemoteDesktopHostStatus(
 ): {
   status: RemoteDesktopHostStatus | null
   loading: boolean
+  unknown: boolean
   refresh: () => void
 } {
   const key = statusCacheKey(hostId)
@@ -341,6 +418,8 @@ export function useRemoteDesktopHostStatus(
     [key, enabled],
   )
   const status = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  const getUnknown = useCallback(() => enabled && unknownStatuses.has(key), [key, enabled])
+  const unknown = useSyncExternalStore(subscribe, getUnknown, getUnknown)
 
   const refresh = useCallback(() => {
     if (!enabled) return
@@ -353,6 +432,6 @@ export function useRemoteDesktopHostStatus(
     return retainLiveStatusSubscription(hostId)
   }, [hostId, enabled])
 
-  const loading = enabled && status === null
-  return { status, loading, refresh }
+  const loading = enabled && status === null && !unknown
+  return { status, loading, unknown, refresh }
 }

@@ -11,6 +11,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
+import { spawnArguments } from './agent-process'
 import { AGY_FILE_TOKEN_ENV } from './antigravity-token'
 import { needsShell, type Env } from './find-command'
 import { withHome } from './shell-env'
@@ -208,10 +209,15 @@ export class AntigravityLoginManager {
       }
       let child: ChildProcess
       try {
-        child = spawnProcess(options.program, [...options.args], {
+        const { file, args, windowsVerbatimArguments } = spawnArguments({
+          command: options.program,
+          args: [...options.args],
+          shell: needsShell(options.program, options.platform),
+        })
+        child = spawnProcess(file, args, {
           cwd: os.tmpdir(),
           env: options.env as NodeJS.ProcessEnv,
-          shell: needsShell(options.program, options.platform),
+          windowsVerbatimArguments,
           stdio: ['pipe', 'pipe', 'pipe'],
           windowsHide: true,
         })

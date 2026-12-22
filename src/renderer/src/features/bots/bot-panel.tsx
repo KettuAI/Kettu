@@ -146,6 +146,7 @@ import { GroupRow, ReplyRow } from './channel-waits'
 import {
   approvalMinutesLeft,
   botDeliveryOutcome,
+  deliveryBaseName,
   botErrorOneLine,
   botLastLikeRun,
   botNotDoneBuckets,
@@ -164,6 +165,7 @@ import {
   type BotDeliveryOutcome,
 } from './bot-tasks'
 import { CopyWorkSessionDialog } from './copy-work-session-dialog'
+import { DeliveryMergeButton } from './delivery-merge-button'
 import { revealBotRequest } from './reveal-request'
 import { useBotMemoryAccess } from './use-bot-memory-access'
 import { useBotRequestSource } from './use-bot-request-source'
@@ -1796,14 +1798,14 @@ function TaskRow({
               (choosing ? (
                 <>
                   {request.delivery?.base && (
-                    <Button
+                    <DeliveryMergeButton
                       type="button"
                       size="xs"
                       disabled={busy}
                       onClick={() => actions.deliver(request, 'merge')}
-                    >
-                      {t('delivery.merge', { base: request.delivery.base })}
-                    </Button>
+                      base={request.delivery.base}
+                      label={t('delivery.merge', { base: deliveryBaseName(request.delivery.base) })}
+                    />
                   )}
                   <Button
                     type="button"
@@ -2265,7 +2267,7 @@ function deliverySteps(delivery: BotDelivery, project: string, t: T): TimelineSt
       : passed
         ? t('delivery.handledInChat')
         : delivery.choice === 'merge'
-          ? t('delivery.merge', { base: delivery.base ?? '' })
+          ? t('delivery.merge', { base: deliveryBaseName(delivery.base ?? '') })
           : delivery.choice === 'push_pr'
             ? t('delivery.pushPr')
             : delivery.rule !== null

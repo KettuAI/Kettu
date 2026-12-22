@@ -4,6 +4,7 @@
 
 import type { Platform } from '@shared/platform'
 import type { PathCompletion } from '@shared/remote/host-admin'
+import { stripOuterQuotes } from '@shared/windows-shell'
 
 /** A folder, as for a project or an agent's configuration, or a program the host can run. */
 export type HostPathKind = 'folder' | 'program'
@@ -31,6 +32,19 @@ export function isCompletable(typed: string, platform: Platform): boolean {
   if (typed.startsWith('~')) return true
   if (platform !== 'win32') return typed.startsWith('/')
   return /^[A-Za-z]:[\\/]/.test(typed) || typed.startsWith('\\\\')
+}
+
+/**
+ * The folder a typed or pasted text names on the host, without the spaces and quotes around it, or
+ * null when it is neither a full path of the host's system nor one from its home folder's `~`.
+ */
+export function typedFolder(text: string, platform: Platform): string | null {
+  const path = stripOuterQuotes(text)
+  const full =
+    platform === 'win32'
+      ? /^(?:~(?:[\\/]|$)|[A-Za-z]:(?:[\\/]|$)|[\\/]{2}[^\\/])/
+      : /^(?:~(?:\/|$)|\/)/
+  return full.test(path) ? path : null
 }
 
 /**

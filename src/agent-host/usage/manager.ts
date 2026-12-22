@@ -355,6 +355,14 @@ export class UsageManager {
       )
   }
 
+  /** The agents that read the same log format as these, whose files may change owner with them. */
+  private peersOf(agentIds: Iterable<AgentId>): AgentId[] {
+    const peers = new Set([...agentIds].map((id) => LOG_FORMAT_PEERS[harnessOf(id)]))
+    return this.activeReaders
+      .map((reader) => reader.agentId)
+      .filter((id) => peers.has(harnessOf(id)))
+  }
+
   private scheduleTurnSync(agentIds: readonly AgentId[]): void {
     if (!this.fromComputer || this.stopped || !this.deps.store) return
     let added = false
@@ -415,6 +423,7 @@ export class UsageManager {
     if (!disabledChanged && !customChanged) return
 
     const toScan = new Set<AgentId>()
+    const moved: AgentId[] = []
     const reenabled: AgentId[] = []
     for (const reader of this.activeReaders) {
       const id = reader.agentId
@@ -423,6 +432,7 @@ export class UsageManager {
       const pathsChanged =
         JSON.stringify(prevCustom[id] ?? []) !== JSON.stringify(nextCustom[id] ?? [])
       if (!isDisabled && (wasDisabled || pathsChanged)) toScan.add(id)
+      if (pathsChanged) moved.push(id)
       if (!isDisabled && wasDisabled) reenabled.push(id)
     }
 
@@ -441,6 +451,7 @@ export class UsageManager {
     for (const id of [...diff.changedLocations, ...diff.unshared]) {
       if (!nextDisabled.has(id)) toScan.add(id)
     }
+    for (const id of this.peersOf([...moved, ...diff.changedLocations])) toScan.add(id)
     this.publish()
     this.deps.changed()
     const scannable = [...toScan].filter(
@@ -591,7 +602,8 @@ export class UsageManager {
       this.deps.changed()
     }
     const toScan = new Set<AgentId>()
-    for (const id of [...added, ...refreshAgentIds, ...diff.changedLocations, ...diff.unshared]) {
+    const changed = [...added, ...refreshAgentIds, ...diff.changedLocations, ...diff.unshared]
+    for (const id of [...changed, ...this.peersOf([...changed, ...removed])]) {
       if (this.readerById.has(id) && !this.sharedWith.has(id) && !this.disabledLogAgents.has(id)) {
         toScan.add(id)
       }
@@ -609,7 +621,8 @@ export class UsageManager {
     this.publish()
     if (diff.sharedChanged) this.deps.changed()
     const scannable = new Set<AgentId>()
-    for (const id of [...targets, ...diff.changedLocations, ...diff.unshared]) {
+    const peers = this.peersOf(diff.changedLocations)
+    for (const id of [...targets, ...diff.changedLocations, ...diff.unshared, ...peers]) {
       if (this.readerById.has(id) && !this.sharedWith.has(id) && !this.disabledLogAgents.has(id)) {
         scannable.add(id)
       }
@@ -672,6 +685,7 @@ export class UsageManager {
           const peers = this.peerPathsFor(id)
           if (peers.length > 0) peerPaths[id] = peers
         }
+        const sharesFormat = scanned.some((id) => LOG_FORMAT_PEERS[harnessOf(id)])
         const ignoreCursors = scanned.filter((id) => this.pendingFullScan.has(id))
         const scanDedupeGen = this.dedupeGen
         const outcome = await store.scan({
@@ -680,6 +694,9 @@ export class UsageManager {
           extraPaths,
           ...(Object.keys(excludePaths).length > 0 ? { excludePaths } : {}),
           ...(Object.keys(peerPaths).length > 0 ? { peerPaths } : {}),
+          ...(sharesFormat
+            ? { peerFolders: { pi: this.peerPathsFor('omp'), omp: this.peerPathsFor('pi') } }
+            : {}),
           ...(ignoreCursors.length > 0 ? { ignoreCursors } : {}),
           home: this.deps.home,
           platform: this.deps.platform,

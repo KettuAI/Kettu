@@ -12,6 +12,7 @@ import { fadeExit } from '@renderer/lib/motion'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { type SelectOption } from './levels'
 import { modelLists, resolveProviderModelName, shownChoice, splitChoiceName } from './model-list'
+import { useOptionNames } from './option-names'
 import { isSelect } from './options'
 
 function shownOption(option: SelectOption | undefined): string | null {
@@ -84,13 +85,20 @@ export function SwitchStrip({
   onUndo?: () => void
 }) {
   const { t } = useTranslation('composer')
+  const names = useOptionNames()
   const agentChanged = pending.agentId !== currentAgentId
   const roleChanged = pending.role !== undefined
   const model = provider ? shownProviderModel(provider, providers, config) : shown(config, 'model')
-  const effort =
-    effortOption !== undefined
-      ? shownOption(effortOption ?? undefined)
-      : shown(config, 'thought_level')
+  const levelOption =
+    effortOption === undefined
+      ? config.find((o): o is SelectOption => o.category === 'thought_level' && isSelect(o))
+      : effortOption
+  const effort = levelOption
+    ? names.level({
+        value: levelOption.pending?.value ?? String(levelOption.value),
+        name: shownOption(levelOption) ?? '',
+      })
+    : null
   const mode = shown(config, 'mode')
   const settings = [model, effort, mode].filter(Boolean).join(' · ')
   const exitedRole = pending.prevRoleTitle ?? currentRoleTitle ?? ''

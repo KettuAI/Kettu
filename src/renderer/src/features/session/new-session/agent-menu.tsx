@@ -78,6 +78,7 @@ import {
   splitChoiceName,
 } from '@renderer/features/session/composer/model-list'
 import { ModelMark, ProviderModelMark } from '@renderer/features/session/composer/model-mark'
+import { useOptionNames } from '@renderer/features/session/composer/option-names'
 import { SwitchRows } from '@renderer/features/session/composer/switch-rows'
 import { harnessProblem } from '@renderer/features/agents/harness-problem'
 import { FixButton } from '@renderer/features/agents/fix-button'
@@ -1143,7 +1144,11 @@ function resolveButtonLabels({
   fallbackConfig: readonly ConfigOption[] | null | undefined
   values?: OptionValues
   providers: readonly ModelProvider[]
-}): { modelName: string | null; shownModelName: string | null; levelName: string | null } {
+}): {
+  modelName: string | null
+  shownModelName: string | null
+  level: { value: string; name: string } | null
+} {
   const activeConfig = config ?? fallbackConfig
   const model = activeConfig?.find((o) => o.category === 'model')
   const fallbackModel = fallbackConfig?.find((o) => o.category === 'model')
@@ -1178,16 +1183,19 @@ function resolveButtonLabels({
     shownModelName = resolvedChoice ? splitChoiceName(resolvedChoice)[1] : modelName
   }
 
-  let levelName = isSelect(effort) ? shownLevel(effort, String(effort.value)) : null
-  if (!levelName && agentId && rawModelVal && providerLabel) {
+  let level: { value: string; name: string } | null = isSelect(effort)
+    ? shownLevel(effort, String(effort.value))
+    : null
+  if (!level && agentId && rawModelVal && providerLabel) {
     const effortId = providerEffortOptionId(harnessOf(agentId))
     const rawEffort =
       effortId && typeof values?.[effortId] === 'string' ? (values[effortId] as string) : null
     if (rawEffort) {
-      levelName = resolveProviderChoiceEffortLabel(agentId, rawModelVal, rawEffort, providers)
+      const name = resolveProviderChoiceEffortLabel(agentId, rawModelVal, rawEffort, providers)
+      if (name) level = { value: rawEffort, name }
     }
   }
-  return { modelName, shownModelName, levelName }
+  return { modelName, shownModelName, level }
 }
 
 /** What the composer's button shows: the agent, the model it starts with and the level. */
@@ -1209,6 +1217,7 @@ function AgentButtonLabel({
   emptyLabel?: ReactNode
 }) {
   const { t } = useTranslation('session')
+  const names = useOptionNames()
   const start = useStartConfig(agentId, values, hostId)
   if (!agentId) {
     return (
@@ -1217,7 +1226,7 @@ function AgentButtonLabel({
       )
     )
   }
-  const { modelName, shownModelName, levelName } = resolveButtonLabels({
+  const { modelName, shownModelName, level } = resolveButtonLabels({
     agentId,
     config: resolvedConfig ?? liveConfig,
     fallbackConfig: liveConfig ?? start,
@@ -1236,7 +1245,7 @@ function AgentButtonLabel({
           {shownModelName}
         </span>
       )}
-      {levelName && <span className="shrink-0 text-secondary">{levelName}</span>}
+      {level && <span className="shrink-0 text-secondary">{names.level(level)}</span>}
     </>
   )
 }
@@ -1258,8 +1267,9 @@ function ModelButtonLabel({
   hostId: string | null
 }) {
   const { t } = useTranslation('session')
+  const names = useOptionNames()
   const start = useStartConfig(agentId, values, hostId)
-  const { modelName, shownModelName, levelName } = resolveButtonLabels({
+  const { modelName, shownModelName, level } = resolveButtonLabels({
     agentId,
     config: resolvedConfig ?? liveConfig,
     fallbackConfig: liveConfig ?? start,
@@ -1271,7 +1281,7 @@ function ModelButtonLabel({
       <span className="min-w-0 truncate text-secondary" title={modelName ?? undefined}>
         {shownModelName ?? t('newSession.modelMenu.model')}
       </span>
-      {levelName && <span className="shrink-0">{levelName}</span>}
+      {level && <span className="shrink-0">{names.level(level)}</span>}
     </>
   )
 }
@@ -1742,6 +1752,7 @@ function Pane({
 /** A model-config select (such as Codex Speed tiers) as a segmented row under the model list. */
 function PaneSelect({ option, onPick }: { option: SelectOption; onPick: (value: string) => void }) {
   const labelId = useId()
+  const names = useOptionNames()
   const value = String(option.value)
   const active = option.choices.find((c) => c.value === value)
   return (
@@ -1750,7 +1761,7 @@ function PaneSelect({ option, onPick }: { option: SelectOption; onPick: (value: 
         id={labelId}
         className="flex h-7 items-center px-2 text-xs font-medium text-muted-foreground"
       >
-        {option.name}
+        {names.option(option)}
       </div>
       <div className="px-2 pt-0.5 pb-1.5">
         <SegmentedControl
@@ -1773,23 +1784,22 @@ function PaneSelect({ option, onPick }: { option: SelectOption; onPick: (value: 
 
 /** The shown agent's effort as segments, as the composer's model menu has it. */
 function PaneEffort({ effort, onPick }: { effort: SelectOption; onPick: (value: string) => void }) {
-  const { t } = useTranslation('composer')
+  const names = useOptionNames()
   const labelId = useId()
   const { stops, shown } = dialStops(effort, String(effort.value))
-  const label = effort.name || t('controls.effort')
   return (
     <div>
       <div
         id={labelId}
         className="flex h-7 items-center px-2 text-xs font-medium text-muted-foreground"
       >
-        {label}
+        {names.effort}
       </div>
       <div className="px-2 pt-0.5 pb-1.5">
         <SegmentedControl
           aria-labelledby={labelId}
           value={shown ?? ''}
-          segments={stops.map((s) => ({ value: s.value, label: s.name }))}
+          segments={stops.map((s) => ({ value: s.value, label: names.level(s) }))}
           onChange={onPick}
           wrap
           className="w-full"

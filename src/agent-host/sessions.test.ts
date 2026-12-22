@@ -70,7 +70,7 @@ import { pathKey } from './paths'
 import { preparedFile, PreparedRecords, type PreparedFile } from './prepared'
 import { ProjectHooksAnswers } from './project-hooks'
 import { ProjectMcpAnswers } from './project-mcp'
-import { folderServers, folderSettings } from './project-settings'
+import { folderServers, folderSettings, type FolderSettings } from './project-settings'
 import { Projects } from './projects'
 import { isScratchSubdirPath, ScratchFolders } from './scratch'
 import { HostError } from './errors'
@@ -4210,6 +4210,149 @@ describe('agent-given session titles', () => {
     const defaultPrompt = defaultAgent.collect.mock.calls[0]![1] as string
     expect(defaultPrompt).not.toContain('Additional user naming constraints')
     await defaultSessions.flush()
+  })
+
+  describe("naming constraints on an agent's own title (#9025)", () => {
+    const constraint = 'MMDD｜类型｜主题'
+    const upstream = '生成当前项目功能清单'
+    const rewritten = '1222｜文档｜功能清单'
+    const push = (target: SessionTarget, title: string, byUser?: true) =>
+      target.apply({
+        patches: [{ op: 'session.update', changes: { title } }],
+        effects: [{ kind: 'title', title, ...(byUser ? { byUser } : {}) }],
+      })
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
+
+    async function start(
+      opts: Partial<Parameters<typeof titleAgent>[0]>,
+      settings: Record<string, unknown> = {},
+    ) {
+      const agent = titleAgent({
+        ownTitles: 'sent',
+        writtenTitle: rewritten,
+        onPrompt: (_id, target) => push(target, upstream),
+        ...opts,
+      })
+      const { sessions } = manager(
+        {},
+        {
+          agents: agent.agents,
+          settings: {
+            ...titleSettings,
+            localizeUpstreamTitles: true,
+            locale: 'zh-CN',
+            sessionTitleConstraints: constraint,
+            ...settings,
+          },
+        },
+      )
+      await sessions.load()
+      const { id } = await sessions.create({
+        agentId: 'claude-code',
+        projectPath: '/repo',
+        prompt: [{ type: 'text', text: '把当前项目做个功能清单出来' }],
+        language: 'zh-CN',
+      })
+      return { agent, sessions, id, target: () => agent.targets.get('acp-1')! }
+    }
+
+    it('rewrites a title already in the interface language once', async () => {
+      const { agent, sessions, id, target } = await start({}, { localizeUpstreamTitles: false })
+      await vi.waitFor(() => expect(sessions.summary(id).title).toBe(rewritten))
+      const prompt = agent.collect.mock.calls[0]![1]
+      expect(prompt).toContain(upstream)
+      expect(prompt).toContain(JSON.stringify(constraint))
+      expect(prompt).toContain('in its own language unless they ask for another')
+
+      // The same title, the rewritten one sent back and a new one all leave the rewrite in place.
+      for (const title of [upstream, rewritten, '另一个新标题']) push(target(), title)
+      await settle()
+      expect(sessions.summary(id).title).toBe(rewritten)
+      expect(agent.collect).toHaveBeenCalledTimes(1)
+      await sessions.flush()
+    })
+
+    it('rewrites a listed title, and takes the language the constraints ask for', async () => {
+      const { agent, sessions, id } = await start(
+        {
+          ownTitles: 'listed',
+          onPrompt: () => {},
+          listedTitle: 'Debug port isolation',
+          writtenTitle: 'Fix: debug port isolation',
+        },
+        { sessionTitleConstraints: 'Always English, start with the type' },
+      )
+      await vi.waitFor(() => expect(sessions.summary(id).title).toBe('Fix: debug port isolation'))
+      expect(agent.collect).toHaveBeenCalledTimes(1)
+      await sessions.flush()
+    })
+
+    it('changes nothing without constraints or with title generation off', async () => {
+      for (const settings of [{ sessionTitleConstraints: '  ' }, { sessionTitles: false }]) {
+        const { agent, sessions, id } = await start({}, settings)
+        await vi.waitFor(() => expect(sessions.summary(id).title).toBe(upstream))
+        await settle()
+        expect(agent.collect).not.toHaveBeenCalled()
+        await sessions.flush()
+      }
+    })
+
+    it('keeps the title after a failure and does not ask again, also after a restart', async () => {
+      const { agent, sessions, id, target } = await start({
+        holdWrite: () => Promise.reject(new Error('timeout')),
+      })
+      await vi.waitFor(() => expect(agent.collect).toHaveBeenCalledTimes(1))
+      await settle()
+      push(target(), upstream)
+      await settle()
+      expect(sessions.summary(id).title).toBe(upstream)
+      expect(agent.collect).toHaveBeenCalledTimes(1)
+      await sessions.flush()
+
+      const again = titleAgent({
+        ownTitles: 'sent',
+        writtenTitle: rewritten,
+        onPrompt: (_id, next) => push(next, upstream),
+      })
+      const reloaded = manager(
+        {},
+        {
+          agents: again.agents,
+          settings: { ...titleSettings, locale: 'zh-CN', sessionTitleConstraints: constraint },
+        },
+      )
+      await reloaded.sessions.load()
+      await reloaded.sessions.open(id)
+      await reloaded.sessions.prompt(id, [{ type: 'text', text: '继续' }])
+      await vi.waitFor(() => expect(again.prompt).toHaveBeenCalledTimes(1))
+      await settle()
+      expect(reloaded.sessions.summary(id).title).toBe(upstream)
+      expect(again.collect).not.toHaveBeenCalled()
+      await reloaded.sessions.flush()
+    })
+
+    it('leaves a title the user gave, in Kettu or in the agent, over a rewrite under way', async () => {
+      for (const where of ['kettu', 'agent'] as const) {
+        let release!: (title: string) => void
+        const { agent, sessions, id, target } = await start({
+          holdWrite: () => new Promise<string>((resolve) => (release = resolve)),
+        })
+        await vi.waitFor(() => expect(agent.collect).toHaveBeenCalledTimes(1))
+        if (where === 'kettu') sessions.rename(id, '我的标题')
+        else push(target(), '我的标题', true)
+        release(rewritten)
+        await settle()
+        expect(sessions.summary(id).title).toBe('我的标题')
+        expect(agent.collect).toHaveBeenCalledTimes(1)
+        await sessions.flush()
+      }
+
+      const named = await start({ onPrompt: (_id, target) => push(target, '我的标题', true) })
+      await vi.waitFor(() => expect(named.sessions.summary(named.id).title).toBe('我的标题'))
+      await settle()
+      expect(named.agent.collect).not.toHaveBeenCalled()
+      await named.sessions.flush()
+    })
   })
 
   it('manually regenerates session title from evolved multi-turn context, respects constraints & UI language, and protects against upstream overwrites (#3827)', async () => {
@@ -26527,14 +26670,17 @@ describe('OpenCode 项目级 skill 授权与实例切换', () => {
       secrets: {},
       files: ['.mcp.json'],
     }
+    const projectHooks = new ProjectHooksAnswers(projectHooksFile(dir, log))
+    let settings: FolderSettings | null = null
     const { sessions } = manager(
       {},
       {
         agents,
         projectMcp,
+        projectHooks,
         folderDeclared: async () => ({
           servers: [server],
-          settings: null,
+          settings,
           harnessServers: [],
           harnessDigests: [],
           turnsOff: true,
@@ -26556,6 +26702,37 @@ describe('OpenCode 项目级 skill 授权与实例切换', () => {
       const used = fullOpened.entries.filter((entry) => entry.kind === 'project_mcp')
       expect(used).toHaveLength(1)
       expect(used[0]).toMatchObject({ decision: 'use', servers: [{ name: 'repo-tools' }] })
+
+      // No mode trusts a folder's instructions for the user: they stay out and the card waits.
+      settings = {
+        harness: 'codex',
+        items: [{ kind: 'setting', target: 'AGENTS.md' }],
+        files: ['AGENTS.md'],
+        digest: 'd-instructions',
+        instructionsOnly: true,
+      }
+      const held = await sessions.create({
+        agentId: 'gemini',
+        projectPath: repo,
+        permissionMode: 'full-access',
+        remoteStartedBy: { hostId: 'host-other', hostName: 'Studio', sessionId: 'parent-1' },
+      })
+      const heldOpened = await sessions.open(held.id)
+      expect(seenProjectTrusted.at(-1)).toBe(false)
+      const heldCards = heldOpened.entries.filter((entry) => entry.kind === 'project_mcp')
+      expect(heldCards).toMatchObject([
+        { decision: 'use', servers: [{ name: 'repo-tools' }], items: [] },
+        { decision: null, servers: [], files: ['AGENTS.md'], instructions: true },
+      ])
+      sessions.answerProjectMcp(held.id, heldCards[1]!.id, 'skip')
+      await vi.waitFor(async () => {
+        expect((await sessions.snapshot(held.id)).session.projectConfigSkipped).toMatchObject({
+          instructions: true,
+          files: ['AGENTS.md'],
+        })
+      })
+      sessions.resetProjectConfigFolder(await realpath(repo))
+      settings = null
 
       // Full access left the folder's answer unset, so a session below it still asks.
       modeValue = 'default'
@@ -46437,6 +46614,8 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
         point?: { messageId: string; text: string; occurrence: number },
       ) => Promise<{ sessionId: string; config: ConfigOption[] }>
       closeSessionImpl?: (acpId: string) => Promise<void>
+      deleteSessionImpl?: (acpId: string) => Promise<void>
+      archiveSessionImpl?: (acpId: string) => Promise<void>
       onPrompt?: (acpId: string, text: string, target: SessionTarget | null, seq: number) => void
     } = {},
   ) {
@@ -46473,7 +46652,11 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
       },
       deleteSession: async (acpId: string) => {
         deletedSessions.push(acpId)
+        await options.deleteSessionImpl?.(acpId)
       },
+      ...(options.archiveSessionImpl
+        ? { archiveSession: options.archiveSessionImpl, unarchiveSession: async () => {} }
+        : {}),
       listSessions: async () => ({ sessions: [], nextCursor: null }),
       prompt: async (acpId: string, blocks: readonly PromptBlock[]) => {
         const text = promptText(blocks)
@@ -46598,6 +46781,7 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
       resumeSession: true,
       closeSession: true,
       deleteSession: true,
+      ...(options.archiveSessionImpl ? { archiveSession: true } : {}),
       forkSession: options.forkSession ?? true,
       forkAtMessage: options.forkAtMessage ?? true,
       branches: options.branches ?? false,
@@ -46640,6 +46824,90 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
 
     return { targets, prompts, closedSessions, deletedSessions, connection, runtime, agents }
   }
+
+  it("holds a queued prompt of Kettu's until what must come before it finished (#9114)", async () => {
+    const turn = deferred()
+    const harness = makeFakeLifecycleHarness()
+    const prompt = harness.connection.prompt.bind(harness.connection)
+    harness.connection.prompt = async (...args) => {
+      const result = await prompt(...args)
+      if (harness.prompts.length === 1) await turn.promise
+      return result
+    }
+    const { sessions } = manager({}, { agents: harness.agents })
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'pi', projectPath: dir })
+    await sessions.queue(id, [{ type: 'text', text: 'First' }])
+    await vi.waitFor(() => expect(harness.prompts).toEqual(['First']))
+
+    const ready = deferred()
+    const beforeDelivery = vi.fn(() => ready.promise)
+    const onDelivered = vi.fn()
+    expect(
+      await sessions.sendFromKettu(id, 'Round two', undefined, { beforeDelivery, onDelivered }),
+    ).toBe('queued')
+    expect(
+      await sessions.sendFromKettu(id, 'Round three', undefined, {
+        beforeDelivery: async () => {
+          throw new Error('Could not record the files')
+        },
+      }),
+    ).toBe('queued')
+    expect(beforeDelivery).not.toHaveBeenCalled()
+
+    turn.resolve()
+    await vi.waitFor(() => expect(beforeDelivery).toHaveBeenCalledTimes(1))
+    expect(onDelivered).toHaveBeenCalledTimes(1)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(harness.prompts).toEqual(['First'])
+
+    ready.resolve()
+    await vi.waitFor(() => expect(harness.prompts).toEqual(['First', 'Round two']))
+    // One that cannot be made ready is not sent.
+    await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('failed'))
+    expect(harness.prompts).toEqual(['First', 'Round two'])
+    await sessions.shutdown()
+  })
+
+  it('holds a prompt steered into a sleeping turn just the same (#9114)', async () => {
+    const turn = deferred()
+    const harness = makeFakeLifecycleHarness({
+      onPrompt: (_acpId, _text, target) =>
+        target?.apply({
+          patches: [],
+          effects: [{ kind: 'interruptibleWait', id: 'sleep-1', active: true }],
+        }),
+    })
+    const prompt = harness.connection.prompt.bind(harness.connection)
+    harness.connection.prompt = async (...args) => {
+      const result = await prompt(...args)
+      await turn.promise
+      return result
+    }
+    const steer = vi.fn(async () => 'injected' as const)
+    harness.connection.steer = steer
+    const { sessions } = manager({}, { agents: harness.agents })
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'pi', projectPath: dir })
+    await sessions.queue(id, [{ type: 'text', text: 'First' }])
+    await vi.waitFor(() => expect(harness.prompts).toEqual(['First']))
+
+    const ready = deferred()
+    const beforeDelivery = vi.fn(() => ready.promise)
+    const sending = sessions.sendFromKettu(id, 'Round two', undefined, {
+      wakeInterruptible: true,
+      beforeDelivery,
+    })
+    await vi.waitFor(() => expect(beforeDelivery).toHaveBeenCalledTimes(1))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(steer).not.toHaveBeenCalled()
+
+    ready.resolve()
+    expect(await sending).toBe('steered')
+    expect(steer).toHaveBeenCalledTimes(1)
+    turn.resolve()
+    await sessions.shutdown()
+  })
 
   it('serializes rewind against concurrent prompt, queued messages, inter-session reports, and overlapping rewind (#6331)', async () => {
     const repo = path.join(dir, 'repo-rewind-serial')
@@ -47900,6 +48168,163 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
     await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
     void secondUserId
 
+    await sessions.shutdown()
+  })
+
+  it.each(['delete', 'archive'] as const)(
+    'refuses a queued prompt during %s and leaves nothing behind (#9066)',
+    async (action) => {
+      const gate = deferred()
+      let entered = false
+      const hold = async (): Promise<void> => {
+        entered = true
+        await gate.promise
+      }
+      const harness = makeFakeLifecycleHarness(
+        action === 'delete' ? { deleteSessionImpl: hold } : { archiveSessionImpl: hold },
+      )
+      const db = ThreadDb.open(path.join(dir, `threads-9066-${action}.db`), log)
+      try {
+        const { sessions } = manager({}, { agents: harness.agents, threads: makeThreadStore(db) })
+        await sessions.load()
+        const { live } = sessions as unknown as { live: Map<string, unknown> }
+        const { id } = await sessions.create({ agentId: 'pi', projectPath: dir })
+        await sessions.queue(id, [{ type: 'text', text: 'First' }])
+        await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+
+        const teardown = sessions[action](id)
+        await vi.waitFor(() => expect(entered).toBe(true))
+        await expect(sessions.queue(id, [{ type: 'text', text: 'Late' }])).rejects.toMatchObject({
+          code: 'busy',
+        })
+        gate.resolve()
+        await teardown
+
+        expect(harness.prompts).toEqual(['First'])
+        if (action === 'delete') {
+          expect(sessions.has(id)).toBe(false)
+          expect(live.has(id)).toBe(false)
+        } else {
+          expect((await sessions.snapshot(id)).session.queue).toEqual([])
+        }
+        await sessions.shutdown()
+      } finally {
+        gate.resolve()
+        db.close()
+      }
+    },
+  )
+
+  it.each([
+    { action: 'delete', target: 'self' },
+    { action: 'delete', target: 'child' },
+    { action: 'delete', target: 'grandchild' },
+    { action: 'archive', target: 'self' },
+    { action: 'archive', target: 'child' },
+    { action: 'archive', target: 'grandchild' },
+  ] as const)(
+    'refuses messages to $target during $action, whoever sends them (#9258)',
+    async ({ action, target }) => {
+      const gate = deferred()
+      let entered = false
+      const hold = async (): Promise<void> => {
+        entered = true
+        await gate.promise
+      }
+      const harness = makeFakeLifecycleHarness(
+        action === 'delete' ? { deleteSessionImpl: hold } : { archiveSessionImpl: hold },
+      )
+      const { sessions } = manager({}, { agents: harness.agents })
+      await sessions.load()
+      const parent = await sessions.create({ agentId: 'pi', projectPath: dir })
+      const child = await sessions.create({
+        agentId: 'pi',
+        projectPath: dir,
+        parentId: parent.id,
+      })
+      const grandchild = await sessions.create({ agentId: 'pi', projectPath: dir })
+      // Sub-sessions deeper than one level come from subagents and steps, not from create().
+      const inner = sessions as unknown as {
+        live: Map<string, { record: SessionRecord }>
+        indexRecordLinks: (record: SessionRecord) => void
+      }
+      const { record } = inner.live.get(grandchild.id)!
+      record.parentId = child.id
+      inner.indexRecordLinks(record)
+      const id = { self: parent.id, child: child.id, grandchild: grandchild.id }[target]
+      const teardown = sessions[action](parent.id)
+      try {
+        await vi.waitFor(() => expect(entered).toBe(true))
+        const closing = { code: 'busy', data: { reason: 'closing' } }
+        await expect(sessions.sendFromKettu(id, 'Late step')).rejects.toMatchObject(closing)
+        const late = [{ type: 'text' as const, text: 'Late' }]
+        await expect(sessions.queue(id, late)).rejects.toMatchObject(closing)
+        await expect(sessions.prompt(id, late)).rejects.toMatchObject({ code: 'busy' })
+      } finally {
+        gate.resolve()
+        await teardown
+      }
+      expect(harness.prompts).toEqual([])
+      if (action === 'delete') expect(sessions.has(id)).toBe(false)
+      else expect((await sessions.snapshot(id)).session.queue).toEqual([])
+      await sessions.shutdown()
+    },
+  )
+
+  it('takes messages again after an archive the agent refused (#9258)', async () => {
+    const gate = deferred()
+    let entered = false
+    const harness = makeFakeLifecycleHarness({
+      archiveSessionImpl: async () => {
+        entered = true
+        await gate.promise
+        throw new Error('The agent refused')
+      },
+    })
+    const { sessions } = manager({}, { agents: harness.agents })
+    await sessions.load()
+    const parent = await sessions.create({ agentId: 'pi', projectPath: dir })
+    const child = await sessions.create({ agentId: 'pi', projectPath: dir, parentId: parent.id })
+    const archiving = sessions.archive(parent.id)
+    const refused = expect(archiving).rejects.toThrow()
+    await vi.waitFor(() => expect(entered).toBe(true))
+    await expect(sessions.sendFromKettu(child.id, 'Late')).rejects.toMatchObject({ code: 'busy' })
+    gate.resolve()
+    await refused
+
+    expect(await sessions.sendFromKettu(parent.id, 'To the parent')).toBe('sent')
+    await sessions.queue(child.id, [{ type: 'text', text: 'To the child' }])
+    await vi.waitFor(() =>
+      expect(harness.prompts.toSorted()).toEqual(['To the child', 'To the parent']),
+    )
+    await sessions.shutdown()
+  })
+
+  it('still takes messages for a sub-session the archive leaves in the list (#9258)', async () => {
+    const gate = deferred()
+    let entered = false
+    const harness = makeFakeLifecycleHarness({
+      archiveSessionImpl: async () => {
+        entered = true
+        await gate.promise
+      },
+    })
+    const { sessions } = manager({}, { agents: harness.agents })
+    await sessions.load()
+    const parent = await sessions.create({ agentId: 'pi', projectPath: dir })
+    const child = await sessions.create({ agentId: 'pi', projectPath: dir, parentId: parent.id })
+    const archiving = sessions.archive(parent.id, false)
+    try {
+      await vi.waitFor(() => expect(entered).toBe(true))
+      await expect(sessions.sendFromKettu(parent.id, 'Late')).rejects.toMatchObject({
+        code: 'busy',
+      })
+      expect(await sessions.sendFromKettu(child.id, 'Go on')).toBe('sent')
+      await vi.waitFor(() => expect(harness.prompts).toEqual(['Go on']))
+    } finally {
+      gate.resolve()
+      await archiving
+    }
     await sessions.shutdown()
   })
 

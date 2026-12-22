@@ -558,7 +558,9 @@ export const FavoriteModelsGroup = memo(
                     <span aria-hidden className="k-sort-gap" />
                     <span className="k-model-id-tag">ID</span>
                     <span className="ui-sg-label">
-                      <b className="k-mono">{modelId}</b>
+                      <b className="k-mono" title={modelId}>
+                        {modelId}
+                      </b>
                     </span>
                   </div>
                   <span className="k-models-row__pin">

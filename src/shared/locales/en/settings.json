@@ -343,6 +343,12 @@
       "description": "Picking a single choice advances to the next question, and multi-question cards open a final review before submitting.",
       "keywords": "question card ask single select auto advance next review summary"
     },
+    "autoTranslateThoughts": {
+      "name": "Translate thinking automatically",
+      "description": "Translates each thought once it is finished, when it is not in the app’s language. Every translation uses the thinking translation model’s tokens.",
+      "keywords": "thinking thought auto automatic translate translation reasoning summary language tokens usage credits",
+      "noAgent": "No agent can translate thinking"
+    },
     "restorePromptOnCancel": {
       "name": "Restore last prompt to composer after interrupting",
       "description": "Off by default. When you stop a running turn, puts the prompt you just sent back into the composer for quick editing without resending. If the composer already has a draft, keeps your draft and saves the interrupted prompt to Prompt Stash.",
@@ -575,13 +581,6 @@
       "previewModel": "Gemini 4 Neon",
       "previewModelDesc": "Flagship reasoning and code architecture",
       "previewEffortLabel": "Thinking Level",
-      "previewFastMode": "Fast mode",
-      "previewLevels": {
-        "low": "Low",
-        "medium": "Medium",
-        "high": "High",
-        "extra": "Extra"
-      },
       "options": {
         "morph": "Hover Capsule",
         "vernier": "Vernier Fader",
@@ -2680,7 +2679,8 @@
       "name": "Bugs and suggestions",
       "description": "Open an issue on GitHub, in any language.",
       "keywords": "feedback contact bug feature request suggestion issue",
-      "open": "New issue"
+      "reportBug": "Report a bug",
+      "suggestFeature": "Suggest a feature"
     },
     "email": {
       "name": "Email",
@@ -2727,7 +2727,7 @@
     "updates": "Manage Kettu and agent harness updates across this computer and paired computers, plus update preferences.",
     "updates_web": "View Kettu version and update status on {{host}}.",
     "about": "Kettu’s version, repository and how to reach us.",
-    "archived": "Off the sidebar but kept. Restore a project or session to put it back where it was.",
+    "archived": "Off the sidebar but kept. Restore a project, workflow or session to put it back where it was.",
     "artifacts": "Pages ask before they read project files or ask your agent. Pages that only keep their own data don’t ask.",
     "sharing": "Publish artifacts to links, on Kettu or through your own Cloudflare account; choose who can open a page on Kettu.",
     "remote": "Let phones and other computers reach this computer: devices, relays, direct connections, port tunnels and the file inbox.",
@@ -2843,8 +2843,9 @@
     "noMatchProjectAgent": "No archived sessions in {{project}} with {{agent}}.",
     "noMatchGeneric": "Try clearing or changing your filters.",
     "emptyTitle": "Nothing archived",
-    "emptyHint": "Archive a project or session from its menu in the sidebar.",
+    "emptyHint": "Archive a project, workflow or session from its menu in the sidebar.",
     "projectsHeading": "Archived projects",
+    "workflowsHeading": "Archived workflows",
     "sessionsHeading": "Archived sessions",
     "restoreProject": "Restore",
     "removeProject": "Remove project…",
@@ -3556,6 +3557,8 @@
       "discoveredViaOwn": "Discovered via {{relay}}",
       "computer": {
         "added": "Added",
+        "addedOtherAccount": "Added, signed in to another account",
+        "addedOtherAccountHint": "It is signed in to another Kettu account now, so it is not in the list above. Sign in to this account on it to bring it back.",
         "remoteOff": "Remote access off",
         "remoteOffHint": "Remote access is off on it, it is hidden from this account’s devices, or it uses only a self-hosted relay. Check its Settings › Remote control.",
         "lastSeen": "Last seen {{ago}}"
@@ -5953,6 +5956,8 @@
       "syncedWithRelay": "Synced · {{age}} · Live push over relay · Official cloud for offline",
       "syncedCloudOnly": "Synced · {{age}} · Synced via encrypted cloud vault",
       "error": "Sync failed: {{message}}",
+      "keyMismatch": "This computer’s sync key doesn’t match the data in the cloud. Replace it with the key of a computer that syncs normally.",
+      "replaceKey": "Replace key",
       "quotaName": "Encrypted vault storage",
       "quotaCatalogDesc": "Encrypted object count and zero-knowledge vault quota usage.",
       "quotaDesc": "{{objects}} encrypted objects ({{domains}} domains) · Zero-knowledge server, AES-256-GCM ciphertext only"
@@ -6204,6 +6209,7 @@
         "handoffToNewDesc": "Start “Transfer key from online computer” on the new device and a 6-digit security code will appear here for approval.",
         "handoffFromPeerTitle": "Request master key from an online paired computer",
         "handoffFromPeerDesc": "Choose an online paired computer that already has sync enabled to perform a one-time transfer over Noise.",
+        "receiveWarn": "The transferred key replaces this computer’s sync key. Data encrypted with the old key can then be read only with its recovery code. Local files will not be deleted.",
         "sasHintOutgoing": "Confirm that “{{device}}” shows this same 6-digit security code and approve:",
         "handoffDone": "Master key transfer completed and saved to your OS keychain.",
         "handoffFailed": "Key transfer did not complete. Retry or use your recovery code instead.",
@@ -6617,7 +6623,7 @@
       "instructionsRequired": "Enter role instructions.",
       "byteCount": "{{used}} / {{limit}} KiB",
       "tooLarge": "Role file exceeds the 32 KiB size limit.",
-      "previewTitle": "Markdown frontmatter preview",
+      "previewTitle": "File contents",
       "save": "Save role",
       "saving": "Saving…",
       "delete": "Delete role"

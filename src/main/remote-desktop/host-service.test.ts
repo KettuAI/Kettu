@@ -4,7 +4,7 @@ import { mkdtemp, rm, stat } from 'node:fs/promises'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ComputerHold } from '@shared/computer-use'
 import { REMOTE_DESKTOP_PLUGIN_ID, type NativePluginRunState } from '@shared/native-plugins'
 import {
@@ -3325,6 +3325,86 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
     expect(readyStatus.displays).toEqual(TEST_DISPLAYS)
 
     await service.dispose()
+  })
+
+  describe('Windows host without an active display (#7940)', () => {
+    async function openWindowsViewer(displays: RemoteDesktopDisplay[]) {
+      const bridge = new MockPluginBridge()
+      bridge.state = { ...bridge.state, displays: structuredClone(displays) }
+      const service = new RemoteDesktopHostService({
+        supported: true,
+        platform: 'win32',
+        getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+        getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+        bridge,
+      })
+      const port = createMemoryPortPair()
+      service.connectRemotePort(
+        { deviceId: 'dev-b', deviceName: 'Laptop', via: 'direct' },
+        port.host,
+      )
+      const opened = (await port.rpc('remoteDesktop.open', { mode: 'control' })) as {
+        viewerId: string
+      }
+      return {
+        service,
+        viewerId: opened.viewerId,
+        handle: bridge.viewerHandles.get(opened.viewerId)!,
+        setDisplays: (next: RemoteDesktopDisplay[]) => {
+          bridge.state = { ...bridge.state, displays: structuredClone(next) }
+          bridge.events.emit('state', structuredClone(bridge.state))
+        },
+        events: (type: RemoteDesktopEvent['type']) =>
+          port.clientEvents.filter((e) => e.type === type),
+      }
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers()
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('sends no_active_display once and reports the displays when one is back', async () => {
+      const h = await openWindowsViewer([])
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(h.events('remoteDesktop.notice')).toEqual([
+        expect.objectContaining({ viewerId: h.viewerId, code: 'no_active_display' }),
+      ])
+      expect(h.events('remoteDesktop.displays')).toEqual([])
+
+      h.setDisplays(TEST_DISPLAYS)
+      expect(h.events('remoteDesktop.displays')).toEqual([
+        expect.objectContaining({
+          viewerId: h.viewerId,
+          displays: TEST_DISPLAYS,
+          activeDisplayIndex: 0,
+        }),
+      ])
+
+      // Losing the display again mid-session notifies the viewer again.
+      h.handle.emitControl({ type: 'displays.changed', displays: [], activeDisplayIndex: 0 })
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(h.events('remoteDesktop.notice')).toHaveLength(2)
+      await h.service.dispose()
+    })
+
+    it('stays silent while displays exist but capture fails, and across a brief empty list', async () => {
+      const h = await openWindowsViewer(TEST_DISPLAYS)
+      // The lock screen or a permission prompt: no frames, but the displays are still listed.
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(h.events('remoteDesktop.notice')).toEqual([])
+
+      // A display mode switch empties the list for a single report.
+      h.setDisplays([])
+      await vi.advanceTimersByTimeAsync(3_000)
+      h.setDisplays(TEST_DISPLAYS)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(h.events('remoteDesktop.notice')).toEqual([])
+      await h.service.dispose()
+    })
   })
 
   it('reclassifies macOS plugin permission_lost notices to display_asleep or no_active_display when TCC permissions are intact and 0 displays are active', async () => {

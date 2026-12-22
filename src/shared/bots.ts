@@ -448,6 +448,99 @@ export type BotGrant =
   | { kind: 'ssh'; serverId: string; name?: string; level: BotSshGrantLevel }
   | { kind: 'mcp_tool'; server: string; tool: string; grantedAt?: number }
 
+/** One authorization an update raised: an SSH server, or how far a channel or webhook entry goes. */
+export type BotGrantRef =
+  | { kind: 'ssh'; serverId: string }
+  | { kind: 'channel'; channelKey: string }
+  | { kind: 'webhook'; webhookId: string }
+
+/**
+ * An authorization on hold until the user confirms its level once: the server is not used and the
+ * entry only reads. `was` is the level before the update, absent when the stored data no longer
+ * tells. Kept beside the grants, whose own shape earlier versions check strictly.
+ */
+export type BotGrantHold = BotGrantRef & { was?: BotGrantLevel }
+
+export function sameBotGrantRef(a: BotGrantRef, b: BotGrantRef): boolean {
+  if (a.kind === 'ssh') return b.kind === 'ssh' && a.serverId === b.serverId
+  if (a.kind === 'channel') return b.kind === 'channel' && a.channelKey === b.channelKey
+  return b.kind === 'webhook' && a.webhookId === b.webhookId
+}
+
+/** The hold on one of a Bot's authorizations, if it waits for the user. */
+export function botGrantHold(
+  bot: Pick<Bot, 'grantHolds'>,
+  ref: BotGrantRef,
+): BotGrantHold | undefined {
+  return bot.grantHolds?.find((hold) => sameBotGrantRef(hold, ref))
+}
+
+/** The Bot's grants in effect: without the SSH servers on hold. */
+export function activeBotGrants(bot: Pick<Bot, 'grants' | 'grantHolds'>): BotGrant[] {
+  if (!bot.grantHolds?.length) return bot.grants
+  return bot.grants.filter(
+    (grant) =>
+      grant.kind !== 'ssh' || !botGrantHold(bot, { kind: 'ssh', serverId: grant.serverId }),
+  )
+}
+
+/** The highest level a channel entry's outside work runs at; read while it is on hold. */
+export function botChannelCeiling(
+  bot: Pick<Bot, 'channels' | 'grantHolds'>,
+  channelKey: string,
+): BotGrantLevel {
+  if (botGrantHold(bot, { kind: 'channel', channelKey })) return 'read'
+  return bot.channels?.[channelKey]?.maxLevel ?? 'read'
+}
+
+/** The highest level a webhook entry's work runs at; read while it is on hold. */
+export function botWebhookCeiling(
+  bot: Pick<Bot, 'grantHolds'>,
+  hook: Pick<BotWebhook, 'id' | 'maxLevel'>,
+): BotGrantLevel {
+  return botGrantHold(bot, { kind: 'webhook', webhookId: hook.id }) ? 'read' : hook.maxLevel
+}
+
+/** The Bot without holds on what was removed or lowered to read, so adding it again starts anew. */
+export function settleBotGrantHolds(bot: Bot): Bot {
+  if (!bot.grantHolds) return bot
+  const holds = bot.grantHolds.filter((hold) => {
+    if (hold.kind === 'ssh') {
+      return bot.grants.some((grant) => grant.kind === 'ssh' && grant.serverId === hold.serverId)
+    }
+    const level =
+      hold.kind === 'channel'
+        ? bot.channels?.[hold.channelKey]?.maxLevel
+        : bot.webhooks?.find((hook) => hook.id === hold.webhookId)?.maxLevel
+    return level !== undefined && level !== 'read'
+  })
+  if (holds.length === bot.grantHolds.length) return bot
+  const next: Bot = { ...bot, grantHolds: holds }
+  if (holds.length === 0) delete next.grantHolds
+  return next
+}
+
+/** Holds read from untrusted input: malformed ones dropped, one per authorization. */
+export function normalizeBotGrantHolds(raw: unknown): BotGrantHold[] {
+  if (!Array.isArray(raw)) return []
+  const out: BotGrantHold[] = []
+  for (const item of raw) {
+    if (typeof item !== 'object' || item === null) continue
+    const o = item as Record<string, unknown>
+    let ref: BotGrantRef
+    if (o.kind === 'ssh' && typeof o.serverId === 'string') {
+      ref = { kind: 'ssh', serverId: o.serverId }
+    } else if (o.kind === 'channel' && typeof o.channelKey === 'string') {
+      ref = { kind: 'channel', channelKey: o.channelKey }
+    } else if (o.kind === 'webhook' && typeof o.webhookId === 'string') {
+      ref = { kind: 'webhook', webhookId: o.webhookId }
+    } else continue
+    if (out.some((hold) => sameBotGrantRef(hold, ref))) continue
+    out.push({ ...ref, ...(isBotGrantLevel(o.was) ? { was: o.was } : {}) })
+  }
+  return out
+}
+
 /** A Bot grant referencing a computer, registered project, or extra folder. */
 export type BotPlaceGrant = Extract<BotGrant, { kind: 'project' | 'folder' | 'computer' }>
 
@@ -1320,16 +1413,16 @@ const LEVEL_RANK: Record<BotGrantLevel, number> = { read: 0, write: 1, commands:
  * 返回某条 Bot 对话允许的最高权限级别：外部渠道对话按渠道入口设置的 `maxLevel`（缺省 read，可设为 full），其余对话为 full。
  */
 export function botChatCeiling(
-  bot: Pick<Bot, 'channels'>,
+  bot: Pick<Bot, 'channels' | 'grantHolds'>,
   chat: Pick<BotChat, 'kind' | 'channel'> | null | undefined,
 ): BotGrantLevel {
   if (!isBotOutsideChat(chat)) return 'full'
-  return bot.channels?.[chat!.channel!.channelKey]?.maxLevel ?? 'read'
+  return botChannelCeiling(bot, chat!.channel!.channelKey)
 }
 
 /** The level a chat runs at, never above its ceiling. */
 export function botChatLevel(
-  bot: Pick<Bot, 'chatLevel' | 'channels'>,
+  bot: Pick<Bot, 'chatLevel' | 'channels' | 'grantHolds'>,
   chat: Pick<BotChat, 'level' | 'kind' | 'channel'> | null | undefined,
 ): BotGrantLevel {
   const ceiling = botChatCeiling(bot, chat)
@@ -1628,6 +1721,8 @@ export interface Bot {
   effort: string | null
   /** What the Bot may touch: projects, folders, whole computers and SSH servers, each at a level. */
   grants: BotGrant[]
+  /** Authorizations an update raised, each waiting for the user to confirm it once. */
+  grantHolds?: BotGrantHold[]
   limits: BotLimits
   /** External channels attached to this Bot (Telegram, Feishu, GitHub). */
   channels?: BotChannelsConfig
@@ -2121,6 +2216,8 @@ export interface BotRequest {
   queueAt?: number
   /** Set when it changes files in its folder itself, without a worktree of its own. */
   inPlace?: true
+  /** Set when the Bot asked to work on a Git project's current branch and the project lets it. */
+  currentBranch?: true
   /** Concise label of the pending escalated request waiting on the user (for sidebar subtitle). */
   waitingTitle?: string | null
   /** Entry id of the escalated `bot_work_request` card, while waiting. */
@@ -2633,6 +2730,8 @@ export type BotRemoteCall =
       /** Optional explicit role reference requested by `start_session`. */
       role?: string | null
       worktree?: boolean
+      /** Asks the target to work on the project's current branch; its own setting decides. */
+      currentBranch?: true
       /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
       repositories?: string[]
       /** Optional explicit base branch/ref requested via `start_session(baseBranch: ...)`. */

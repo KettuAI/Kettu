@@ -1,4 +1,4 @@
-import { useCallback, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { DashboardSquare01Icon, Layers01Icon, UnfoldMoreIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { workspaceFilterOf } from '@shared/host-workspaces'
@@ -19,7 +19,7 @@ import { attachGlideFill, supportsFineHover } from '@renderer/lib/glide-fill'
 import { hostPlatform, isMod, isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { switchHost } from '@renderer/stores/host-switch'
-import { useHostsStore, useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
+import { shownHosts, useHostsStore, useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
 import {
@@ -37,8 +37,9 @@ function choose(choice: string | null, hosts: readonly OtherHost[]): void {
 
 /**
  * The computer bar at the foot of the sidebar, with several computers: which computers the list
- * shows, and a menu that opens upward to pick others. The same in both arrangements and both
- * sidebar styles; with one computer there is none.
+ * shows, and a menu that opens upward to pick others. While it shows only one, a button of its own
+ * goes back to all of them. The same in both arrangements and both sidebar styles; with one
+ * computer there is none.
  */
 export function HostFootBar() {
   const hosts = useOtherHosts()
@@ -53,6 +54,7 @@ function FootBar({ hosts }: { hosts: OtherHost[] }) {
   const selfName = useThisComputerName()
   const thisDevice = useThisDeviceText()
   const [open, setOpen] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
   const activity = useHostActivity()
 
   const state = resolveDesktopSwitcherState({
@@ -69,6 +71,8 @@ function FootBar({ hosts }: { hosts: OtherHost[] }) {
   const shownId = aggregate ? undefined : state.selectedRemote ? state.selectedRemote.id : null
   // While one computer is shown, another online one's waiting work still gets a dot on the arrows.
   const nudge = shownId !== undefined && waitingElsewhere(activity, hosts, shownId)
+
+  const onlyOne = shownHosts(hosts, filter, [], workspaces).length === 1
 
   const status = state.selectedWorkspace
     ? t('hostBar.count', { count: state.workspaceMemberNames.length })
@@ -99,12 +103,14 @@ function FootBar({ hosts }: { hosts: OtherHost[] }) {
         <PopoverTrigger
           render={
             <button
+              ref={trigger}
               type="button"
               className="kettu-host-bar"
               aria-haspopup="menu"
               aria-label={nudge ? `${label}${t('hostBar.nudge')}` : label}
               title={label}
               data-away={state.indicator.away || undefined}
+              data-only-one={onlyOne || undefined}
             />
           }
         >
@@ -117,9 +123,17 @@ function FootBar({ hosts }: { hosts: OtherHost[] }) {
           </span>
           <span className="kettu-host-bar__name">{state.name}</span>
           <span className="kettu-host-bar__state">
-            {status ??
-              (state.selectedRemote ? <HostStateText host={state.selectedRemote} /> : null)}
+            <span className="kettu-host-bar__route">
+              {status ??
+                (state.selectedRemote ? <HostStateText host={state.selectedRemote} /> : null)}
+            </span>
           </span>
+          {/* Holds the place of the button below, which cannot be inside this one. */}
+          {onlyOne && (
+            <span className="kettu-host-bar__all" aria-hidden>
+              {t('hostBar.showAll')}
+            </span>
+          )}
           <span className="kettu-host-bar__chev" aria-hidden>
             <Glyph icon={UnfoldMoreIcon} size={13} />
             {nudge && <i className="kettu-host-bar__nudge" />}
@@ -140,6 +154,19 @@ function FootBar({ hosts }: { hosts: OtherHost[] }) {
           />
         </PopoverContent>
       </Popover>
+      {onlyOne && (
+        <button
+          type="button"
+          className="kettu-host-bar__all"
+          onClick={() => {
+            // This button goes away with the filter, so the focus stays on the bar.
+            trigger.current?.focus()
+            choose(null, hosts)
+          }}
+        >
+          {t('hostBar.showAll')}
+        </button>
+      )}
     </div>
   )
 }

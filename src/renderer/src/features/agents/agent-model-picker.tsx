@@ -106,6 +106,7 @@ import {
   resolveProviderModelName,
 } from '@renderer/features/session/composer/model-list'
 import { ProviderModelMark } from '@renderer/features/session/composer/model-mark'
+import { useOptionNames } from '@renderer/features/session/composer/option-names'
 import { isSelect } from '@renderer/features/session/composer/options'
 import { pickerModels } from '@renderer/features/session/composer/picker-models'
 import { modelRating } from '@renderer/features/session/composer/model-ratings'
@@ -468,6 +469,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   const { t: tSession } = useTranslation('session')
   const { t: tAgents } = useTranslation('agents')
   const { t: tSettings } = useTranslation('settings')
+  const names = useOptionNames()
   const effortStyle = useSettingsStore((s) => s.settings.appearance.effortStyle)
   const effortGlow = useSettingsStore((s) => s.settings.appearance.effortGlow)
 
@@ -860,7 +862,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   const triggerEffortLabel = (() => {
     if (!triggerDial) return null
     const stop = triggerDial.stops.find((s) => s.value === triggerDial.shown)
-    return stop && !stop.isDefault ? stop.name : null
+    return stop && !stop.isDefault ? names.level(stop) : null
   })()
 
   const triggerFlags = useMemo(
@@ -871,11 +873,11 @@ export const AgentModelPicker = memo(function AgentModelPicker({
             .filter((o) => isFast(o))
             .map((o) => ({
               id: o.id,
-              label: o.name,
+              label: names.option(o),
               on: curSwitchPicks.valueOf(o),
               icon: <Glyph icon={FlashIcon} />,
             })),
-    [isBotMode, currentSwitchOpts, curSwitchPicks],
+    [isBotMode, currentSwitchOpts, curSwitchPicks, names],
   )
 
   const triggerBadges = useMemo(
@@ -1681,7 +1683,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     !isRolesView && !reading && shownDial
       ? shownDial.stops.map((s) => ({
           id: s.value,
-          label: s.name,
+          label: names.level(s),
           ...(s.isDefault ? { trigger: false as const } : {}),
         }))
       : []
@@ -1728,8 +1730,8 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         const disabled = viewingCurrent ? lockedNow(o, running) : false
         return {
           id: o.id,
-          label: o.name,
-          hint: o.description ?? o.name,
+          label: names.option(o),
+          hint: o.description ?? names.option(o),
           value,
           disabled,
           choices: o.choices.map((c, index) => {
@@ -1773,11 +1775,11 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         const disabled = viewingCurrent ? lockedNow(o, running) : false
         return {
           id: o.id,
-          label: o.name,
+          label: names.option(o),
           icon: (
             <Glyph icon={isFast(o) ? FlashIcon : ultra ? WorkflowSquare01Icon : Settings02Icon} />
           ),
-          hint: switchLine(o, viewingCurrent && running) ?? o.name,
+          hint: switchLine(o, viewingCurrent && running) ?? names.option(o),
           on,
           disabled,
           flag: isFast(o),
@@ -2527,11 +2529,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
           efforts={shownEfforts}
           effort={shownDial?.shown ?? ''}
           onEffortChange={handleEffortChange}
-          effortLabel={
-            shownPreviewProvider
-              ? t('controls.effort')
-              : shownEffortOpt?.name || t('controls.effort')
-          }
+          effortLabel={names.effort}
           effortHint={
             isBotMode ? undefined : t('controls.effortHint', { shortcut: formatShortcut('Alt+E') })
           }
@@ -2548,11 +2546,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
                 levels={shownEfforts}
                 value={shownDial?.shown ?? ''}
                 onChange={handleEffortChange}
-                label={
-                  shownPreviewProvider
-                    ? t('controls.effort')
-                    : shownEffortOpt?.name || t('controls.effort')
-                }
+                label={names.effort}
                 style={effortStyle}
                 unavailable={effortUnsupported ? t('controls.effortUnsupported') : undefined}
                 unavailableHint={

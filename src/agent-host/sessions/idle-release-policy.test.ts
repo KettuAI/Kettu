@@ -123,6 +123,7 @@ function buildManager(
   } as unknown as AgentManager
 
   const file = sessionsFile(tmpDir, () => {})
+  const diagnostics = new Diagnostics()
   const returned = returnedFile(tmpDir, () => {})
 
   const sessions = new SessionManager({
@@ -141,10 +142,14 @@ function buildManager(
     portOpen: () => true,
     threads: null,
     reportsDir: path.join(tmpDir, 'reports'),
-    diagnostics: new Diagnostics(),
+    diagnostics,
     git: () => null,
     events: new Proxy({} as SessionEvents, { get: () => () => {} }),
-    settings: () => ({ startModes: {} }) as never,
+    settings: () =>
+      ({
+        startModes: {},
+        startedSessions: { working: null, reports: null, unarchived: null },
+      }) as never,
     idleRelease,
     timings: {
       releaseHiddenMs: 60_000,
@@ -160,6 +165,7 @@ function buildManager(
   return {
     sessions,
     idleRelease,
+    diagnostics,
     cleanup: async () => {
       idleRelease.stop()
       sessions.shutdown()
@@ -550,5 +556,216 @@ describe('idleSessions.release policy across Pi and all harnesses (#7429)', () =
     settings = { release: 'never', outOfView: 30, inView: 60, limit: null }
     idleRelease.notify()
     expect(releaseAtOf(sessions, created.id, now).plan).toBeNull()
+  })
+})
+
+describe('reports to a session that idle release or a close reaches first (#9176)', () => {
+  let tmpDir: string
+  let repoDir: string
+  const cleanups: (() => Promise<void>)[] = []
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(tmpdir(), 'kettu-idle-report-'))
+    repoDir = path.join(tmpDir, 'repo')
+    await mkdir(repoDir, { recursive: true })
+  })
+
+  afterEach(async () => {
+    for (const fn of cleanups.splice(0)) await fn()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  interface SentPrompt {
+    sid: string
+    text: string
+    end: () => void
+  }
+
+  /** Idle Pi sessions whose turns end only when a test ends them, with no idle limit yet. */
+  async function setup() {
+    const settings: IdleSessionsSettings = {
+      release: 'custom',
+      outOfView: 5,
+      inView: 30,
+      limit: null,
+    }
+    const pi = makeFakeAgent('pi')
+    const prompts: SentPrompt[] = []
+    pi.runtime.connection.prompt = (
+      sid: string,
+      blocks: readonly { type: string; text?: string }[],
+    ) =>
+      new Promise((resolve) => {
+        prompts.push({
+          sid,
+          text: blocks.map((block) => block.text ?? '').join('\n'),
+          end: () => resolve({ stopReason: 'end_turn', tokens: null }),
+        })
+      })
+    const built = buildManager(tmpDir, repoDir, new Map<AgentId, HarnessState>([['pi', pi]]), {
+      idleSettings: () => settings,
+    })
+    cleanups.push(built.cleanup)
+    const { sessions, diagnostics } = built
+    await sessions.load()
+
+    const idle = async (text: string) => {
+      const { id } = await sessions.create({
+        agentId: 'pi',
+        projectPath: repoDir,
+        prompt: [{ type: 'text', text }],
+      })
+      await vi.waitFor(() => expect(prompts.some((prompt) => prompt.text === text)).toBe(true))
+      const prompt = prompts.find((item) => item.text === text)!
+      prompt.end()
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      return { id, sid: prompt.sid }
+    }
+    const caller = await idle('caller')
+    const logged = (text: string) =>
+      diagnostics.logEntries().filter((entry) => entry.message.includes(text))
+    const owed = () => (sessions as unknown as { reportsOwed: Map<string, number> }).reportsOwed
+    const askFor = async (worker: { id: string; sid: string }, text: string, report: boolean) => {
+      await sessions.sendFromTool(
+        worker.id,
+        text,
+        { sessionId: caller.id, title: 'Caller', ...(report ? {} : { report: false }) },
+        false,
+      )
+      await vi.waitFor(() => expect(prompts.some((item) => item.text.includes(text))).toBe(true))
+      return prompts.find((item) => item.text.includes(text))!
+    }
+    /** The reports the caller's thread holds, by the session each came from. */
+    const reports = async () =>
+      (await sessions.open(caller.id)).entries.flatMap((entry) =>
+        entry.kind === 'user' && entry.from?.ended ? [entry.from.sessionId] : [],
+      )
+    const toCaller = () => prompts.filter((item) => item.sid === caller.sid).slice(1)
+    return {
+      settings,
+      pi,
+      prompts,
+      sessions,
+      idle,
+      caller,
+      logged,
+      owed,
+      askFor,
+      reports,
+      toCaller,
+    }
+  }
+
+  const from = {
+    sessionId: 'elsewhere',
+    title: 'Worker',
+    ended: { agent: 'Pi', stopReason: 'end_turn' as const, completedAt: 1 },
+  }
+
+  function gate() {
+    let open!: () => void
+    const passed = new Promise<void>((resolve) => {
+      open = resolve
+    })
+    return { open, passed }
+  }
+
+  it('keeps the caller when the turn end that owes it a report also reaches the idle limit', async () => {
+    const { settings, pi, sessions, idle, caller, owed, askFor, reports, toCaller } = await setup()
+    const worker = await idle('worker')
+    const turn = await askFor(worker, 'do the work', true)
+
+    // The caller is the only idle session now; the worker's turn end makes it one too many.
+    settings.limit = 1
+    turn.end()
+    await vi.waitFor(() => expect(toCaller()).toHaveLength(1))
+    expect(pi.closedSessions).not.toContain(caller.sid)
+    expect(await reports()).toEqual([worker.id])
+    expect(owed().size).toBe(0)
+
+    // Nothing is owed any more, so the limit reaches the caller again.
+    toCaller()[0]!.end()
+    await vi.waitFor(() => expect(sessions.summary(caller.id).status).toBe('ready'))
+    const next = await askFor(worker, 'no report please', false)
+    next.end()
+    await vi.waitFor(() => expect(pi.closedSessions).toContain(caller.sid))
+  })
+
+  it('delivers the reports of several sessions that end together once each', async () => {
+    const { settings, pi, idle, caller, owed, askFor, reports, toCaller } = await setup()
+    const workers = [await idle('worker 1'), await idle('worker 2'), await idle('worker 3')]
+    const turns: SentPrompt[] = []
+    for (const [i, worker] of workers.entries()) turns.push(await askFor(worker, `job ${i}`, true))
+
+    settings.limit = 1
+    for (const turn of turns) turn.end()
+    await vi.waitFor(async () =>
+      expect((await reports()).sort()).toEqual(workers.map((worker) => worker.id).sort()),
+    )
+    expect(toCaller()).toHaveLength(1)
+    expect(pi.closedSessions).not.toContain(caller.sid)
+    expect(owed().size).toBe(0)
+  })
+
+  it('opens a closing session again after the close and delivers once', async () => {
+    const { pi, sessions, caller, owed, reports, toCaller } = await setup()
+    const closed = gate()
+    pi.runtime.connection.closeSession = async (sid: string) => {
+      pi.closedSessions.push(sid)
+      await closed.passed
+    }
+    const closing = sessions.close(caller.id)
+    await vi.waitFor(() => expect(pi.closedSessions).toEqual([caller.sid]))
+
+    const delivered = sessions.deliverBotReport(caller.id, 'It is done.', from)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(toCaller()).toHaveLength(0)
+
+    closed.open()
+    await closing
+    expect(await delivered).toBe(true)
+    await vi.waitFor(() => expect(toCaller()).toHaveLength(1))
+    expect(await reports()).toEqual(['elsewhere'])
+    expect(owed().size).toBe(0)
+  })
+
+  it.each(['archive', 'delete'] as const)(
+    'logs a report that meets an %s and does not bring the session back',
+    async (action) => {
+      const { pi, sessions, caller, logged, owed, toCaller } = await setup()
+      // The agent's own archive or delete runs once the session is closed, before it is marked so.
+      const upstream = gate()
+      const reached = vi.fn(() => upstream.passed)
+      Object.assign(pi.runtime.init.capabilities, { archiveSession: true, deleteSession: true })
+      pi.runtime.connection.archiveSession = reached
+      pi.runtime.connection.deleteSession = reached
+      const ending = sessions[action](caller.id)
+      await vi.waitFor(() => expect(reached).toHaveBeenCalled())
+
+      const delivered = sessions.deliverBotReport(caller.id, 'It is done.', from)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      upstream.open()
+      await ending
+      expect(await delivered).toBe(false)
+      expect(pi.runtime.connection.resumeSession).not.toHaveBeenCalled()
+      expect(toCaller()).toHaveLength(0)
+      expect(logged(`Dropped a report to session ${caller.id}`)).toHaveLength(1)
+      expect(owed().size).toBe(0)
+    },
+  )
+
+  it('keeps and logs a report to a session that does not open again', async () => {
+    const { pi, sessions, caller, logged, owed, toCaller } = await setup()
+    await sessions.close(caller.id)
+    pi.runtime.connection.resumeSession = async () => {
+      throw new Error('The agent is gone')
+    }
+
+    await sessions.deliverBotReport(caller.id, 'It is done.', from)
+    expect(sessions.summary(caller.id).status).toBe('failed')
+    expect(toCaller()).toHaveLength(0)
+    expect(sessions.pendingInterSessionOf(caller.id)).toHaveLength(1)
+    expect(logged(`A report to session ${caller.id} waits`)).toHaveLength(1)
+    expect(owed().size).toBe(0)
   })
 })

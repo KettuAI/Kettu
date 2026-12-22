@@ -423,6 +423,8 @@ function useLightModelAgents() {
     agents,
     hiddenAgents,
     hiddenAgentsList,
+    /** Read, and no agent can take Kettu's own requests. */
+    noneUsable: agentsState.status === 'loaded' && agentsState.list.length === 0,
     load,
   }
 }
@@ -767,6 +769,26 @@ export function ThinkingTranslationModelChoice({
           />
         </DropdownMenuContent>
       </DropdownMenu>
+    </>
+  )
+}
+
+export function AutoTranslateThoughts({ label }: { label: string }) {
+  const { t } = useTranslation('settings')
+  const checked =
+    useSettings().thread.autoTranslateThoughts ?? DEFAULT_SETTINGS.thread.autoTranslateThoughts
+  const { noneUsable } = useLightModelAgents()
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError
+        error={error ?? (noneUsable ? t('conversation.autoTranslateThoughts.noAgent') : null)}
+      />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ thread: { autoTranslateThoughts: v } })}
+      />
     </>
   )
 }

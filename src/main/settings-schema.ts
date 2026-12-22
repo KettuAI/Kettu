@@ -872,6 +872,7 @@ const SECTION_FIELDS = {
   },
   thread: {
     outlineSummaries: isBoolean,
+    autoTranslateThoughts: isBoolean,
     promptCacheExpiryNotice: isBoolean,
     promptCacheDropNotice: isBoolean,
     guidedQuestions: isBoolean,

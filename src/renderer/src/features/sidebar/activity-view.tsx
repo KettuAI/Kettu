@@ -281,7 +281,7 @@ export function ActivityView() {
     if (opened.unread) {
       void updateTask(opened.id, { unread: false }).catch(() => {})
     }
-    const stepSessionIds = collectUnreadSessionIds([item], activeIdsRef.current)
+    const stepSessionIds = collectUnreadSessionIds([item], activeIdsRef.current, true)
     if (stepSessionIds.length > 0) void markSessionsRead(stepSessionIds)
   }, [])
 

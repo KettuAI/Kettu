@@ -20,6 +20,7 @@ import {
   materializeStepAttachment,
   readMaterializedAttachmentText,
 } from '../attachments'
+import { HostError } from '../errors'
 import { createExec } from '../git/exec'
 import { agentInboxFile, AgentInboxStore } from '../inbox/store'
 import { createWorktreeGit } from '../worktrees/git'
@@ -995,6 +996,30 @@ describe('the task engine', () => {
     await h.settle()
     expect(h.sent).toHaveLength(picking)
     expect(round()).toMatchObject({ state: 'stuck', stuck: { reason: 'no_pick', detail: error } })
+  })
+
+  it('stops a step whose session is closing with that reason (#9258)', async () => {
+    let refusal = new HostError('busy', 'The session is starting', { status: 'starting' })
+    const h = await harness({
+      workflows: { parallel: PARALLEL },
+      send: async () => {
+        throw refusal
+      },
+    })
+    const task = await h.start('parallel')
+    const round = () => h.engine.get(task.id).rounds[0]!
+    // Busy for another reason, it goes on once that has passed.
+    await h.engine.note(task.id, 'A note')
+    await h.settle()
+    expect(round().state).toBe('working')
+
+    refusal = new HostError('busy', 'The session is being closed', { reason: 'closing' })
+    h.engine.turnEnded(h.sessionOf(task.id, 'split'), { byUser: false })
+    await h.settle()
+    expect(round()).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'start_failed', detail: 'The session is being closed' },
+    })
   })
 
   it('takes a whole structured report from a failed turn, and else waits with its error', async () => {

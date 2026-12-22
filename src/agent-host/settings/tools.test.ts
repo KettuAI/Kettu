@@ -9,6 +9,8 @@ import {
   SETTINGS_SECTIONS,
   settingsPlace,
 } from '@shared/settings-catalog'
+import type { SettingChangeItem } from '@shared/thread'
+import { mergeSettings } from '../../main/settings-schema'
 import zhSettings from '@shared/locales/zh-CN/settings.json'
 import {
   CHANGE_SETTINGS,
@@ -393,6 +395,78 @@ describe('24-entry Settings nav regrouping, aliases, and zh-CN Model providers r
     }
     walk(zhSettings, '')
     expect(visibleHits).toEqual([])
+  })
+})
+
+describe('SettingsTools changes to several rows of one list', () => {
+  const caller = { sessionId: 's1', agentId: 'codex' as const, project: '/project' }
+
+  function makeStoredTools(directAccess: boolean, appearance: Partial<SettingsFile['appearance']>) {
+    let file: SettingsFile = structuredClone(DEFAULT_SETTINGS)
+    file.appearance = { ...file.appearance, ...appearance }
+    const recorded: SettingChangeItem[] = []
+    const snapshot = (): SettingsSnapshot => ({ file, facts: {}, desktop: true })
+    const tools = new SettingsTools({
+      platform: 'darwin',
+      read: async () => snapshot(),
+      apply: async (patch) => {
+        file = mergeSettings(file, patch)
+        return snapshot()
+      },
+      setPluginSetting: async () => {},
+      local: async () => ({
+        agents: [
+          { id: 'codex', name: 'Codex', harnessId: 'codex' },
+          { id: 'pi', name: 'Pi', harnessId: 'pi' },
+        ],
+        harnesses: [],
+        modes: {},
+        plugins: [],
+        facts: {},
+      }),
+      directAccess: () => directAccess,
+      ask: (_sessionId, { items }) => {
+        recorded.push(...items)
+        return { entryId: 'ask-1', answer: Promise.resolve({ decision: 'change' }) }
+      },
+      recorded: (_sessionId, items) => {
+        recorded.push(...items)
+        return 'rec-1'
+      },
+      settle: () => {},
+      open: () => true,
+      words: (key) => key,
+      english: (key) => key,
+    })
+    return { tools, recorded, file: () => file }
+  }
+
+  it.each([true, false])('applies and undoes every row (direct access: %s)', async (direct) => {
+    const h = makeStoredTools(direct, {
+      sidebarHidden: ['usage'],
+      fonts: { ui: 'Georgia' },
+    })
+    const before = structuredClone(h.file())
+    const res = await h.tools.call(caller, CHANGE_SETTINGS, {
+      changes: [
+        { id: 'appearance.sidebar-overview', value: false },
+        { id: 'appearance.sidebar-artifacts', value: false },
+        { id: 'appearance.sidebar-usage', value: true },
+        { id: 'agents.enabled:codex', value: false },
+        { id: 'agents.enabled:pi', value: false },
+        { id: 'appearance.font-code', value: 'Menlo' },
+        { id: 'appearance.font-ui', value: '' },
+      ],
+    })
+    expect(res.isError, JSON.stringify(res.content)).not.toBe(true)
+    expect(h.file().appearance.sidebarHidden).toEqual(['overview', 'artifacts'])
+    expect(h.file().disabledAgents).toEqual(['codex', 'pi'])
+    expect(h.file().appearance.fonts).toEqual({ code: 'Menlo' })
+
+    await h.tools.undo(h.recorded)
+    expect(h.file().appearance.sidebarHidden).toEqual(before.appearance.sidebarHidden)
+    expect(h.file().disabledAgents).toEqual(before.disabledAgents)
+    expect(h.file().appearance.fonts).toEqual(before.appearance.fonts)
   })
 })
 

@@ -26,7 +26,6 @@ import {
   hostRelayRouteLabel,
   hostRouteBadge,
   hostRowLine,
-  hostVersionText,
   mainRelayOrigin,
   platformName,
   renameRemoteHost,
@@ -245,8 +244,16 @@ export function HostRoutePill({ host, showDual = true }: { host: HostStatus; sho
           </span>
         </Pill>
       )}
-      {chainCount === 2 && <Pill>{t('hosts.via.dualRelayBadge')}</Pill>}
-      {chainCount > 2 && <Pill>{t('hosts.via.multiRelayBadge', { count: chainCount })}</Pill>}
+      {chainCount === 2 && (
+        <Pill>
+          <span>{t('hosts.via.dualRelayBadge')}</span>
+        </Pill>
+      )}
+      {chainCount > 2 && (
+        <Pill>
+          <span>{t('hosts.via.multiRelayBadge', { count: chainCount })}</span>
+        </Pill>
+      )}
     </>
   )
 }
@@ -334,7 +341,7 @@ function HostEnd({ host }: { host: HostStatus }) {
   const live = useLiveLoad(host.id)
   const ver = host.version?.trim()
   return (
-    <span className="k-end">
+    <span className="k-end k-host-end">
       {online && live ? <LoadColumns load={live.load} /> : <HostState host={host} />}
       {ver && <span className="k-muted k-num text-small">{ver}</span>}
       <HostUpdateLink hostId={host.id} />
@@ -375,7 +382,7 @@ export function SelfRow({ self }: { self: HostsStatus['self'] }) {
     }
   }
   return (
-    <div className="ui-sg-row">
+    <div className="ui-sg-row k-host-row">
       <Thing
         mark={<DeviceTile icon={<HostIcon platform={self.platform} />} />}
         name={
@@ -391,17 +398,12 @@ export function SelfRow({ self }: { self: HostsStatus['self'] }) {
         }
       >
         <ItemLine>
-          {[
-            t('hosts.self.label'),
-            platformName(self.platform),
-            hostVersionText(t, self.version),
-            hostOriginalNameText(t, original),
-          ]
+          {[t('hosts.self.label'), platformName(self.platform), hostOriginalNameText(t, original)]
             .filter((part): part is string => !!part)
             .join(' \u00b7 ')}
         </ItemLine>
       </Thing>
-      <span className="ui-sg-control k-load-self">
+      <span className="ui-sg-control k-host-end k-load-self">
         {live && <LoadColumns load={live.load} />}
         {self.version?.trim() && (
           <span className="k-muted k-num text-small">{self.version.trim()}</span>
@@ -430,6 +432,7 @@ export function HostRow({ host }: { host: HostStatus }) {
   const saveHostName = (draft: string): Promise<string | null> => renameRemoteHost(t, host, draft)
   return (
     <ItemRow
+      className="k-host-row"
       item={host.id}
       label={displayName}
       onOpen={() => openSettingsItem('hosts', host.id)}

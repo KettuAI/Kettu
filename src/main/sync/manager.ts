@@ -19,6 +19,7 @@ import {
   type ConfigSyncDomain,
   type PendingExecutableApproval,
   type SyncBackupSnapshot,
+  type SyncErrorCode,
   type SyncConflictCopy,
   type SyncedRemoteBotBackup,
   type SyncOptionalDomains,
@@ -44,6 +45,7 @@ import {
   encryptSyncJson,
   generateMasterKey,
   masterKeyFingerprint,
+  SyncCryptoError,
   type SyncKeyStore,
 } from './crypto'
 import { ExecutableApprovalGate, inspectExecutableCandidate } from './gate'
@@ -65,6 +67,7 @@ import {
   assertSafeSecretsVaultItem,
   exportPortableWorkspace,
   extractPortableSettings,
+  isClearedSetting,
   prepareBotPersonaForApply,
   prepareRoutineForApply,
   sanitizeOwnRelay,
@@ -468,6 +471,11 @@ interface PersistedSettingsGroupState {
    * unapplied local values are never mistaken for fresh user edits.
    */
   pendingApplyFields?: ScalarFieldMap
+  /**
+   * Item ids of `ITEM_MERGED_SETTINGS` last known to be in the cloud. One that a newer value leaves
+   * out was cleared there, while one that is not listed was never synced and stays.
+   */
+  syncedItems?: Record<string, string[]>
   fields: ScalarFieldMap
 }
 
@@ -800,6 +808,35 @@ function isScopeUnavailable(
   return false
 }
 
+/** Settings applied item by item, where leaving an item out keeps it and only `null` removes it. */
+const ITEM_MERGED_SETTINGS: ReadonlySet<string> = new Set(['startModes'])
+
+function itemIdsOf(record: ScalarFieldRecord | undefined): string[] {
+  const value = record?.deleted ? null : record?.value
+  return typeof value === 'object' && value !== null ? Object.keys(value) : []
+}
+
+/** The ids of the items a group's fields hold, for `syncedItems`. */
+function settingItemIds(fields: ScalarFieldMap): Record<string, string[]> {
+  return Object.fromEntries(
+    Object.keys(fields)
+      .filter((key) => ITEM_MERGED_SETTINGS.has(key))
+      .map((key) => [key, itemIdsOf(fields[key])]),
+  )
+}
+
+/** A value as the local adapter takes it, with the synced items it no longer has set to `null`. */
+function settingToApply(
+  group: PersistedSettingsGroupState | undefined,
+  key: string,
+  value: unknown,
+): unknown {
+  const next: unknown = structuredClone(value)
+  if (!ITEM_MERGED_SETTINGS.has(key) || typeof next !== 'object' || next === null) return next
+  const cleared = (group?.syncedItems?.[key] ?? []).filter((id) => !Object.hasOwn(next, id))
+  return { ...next, ...Object.fromEntries(cleared.map((id) => [id, null])) }
+}
+
 /** 按功能顶级前缀把 settings 字段分组，减少跨功能区并发修改碰撞。 */
 function settingsGroupOf(fieldKey: string): string {
   const dot = fieldKey.indexOf('.')
@@ -894,6 +931,7 @@ export class ConfigSyncManager {
   private cursorResetVersion = 0
   private runState: SyncStateKind = 'idle'
   private lastError: string | null = null
+  private lastErrorCode: SyncErrorCode | null = null
   private keyInitialized = false
   private localHostId: string | null = null
   private peerUnsubscribe: (() => void) | null = null
@@ -1545,6 +1583,7 @@ export class ConfigSyncManager {
       enabledDomains: [...this.enabledDomains],
       optionalDomains: { ...this.optionalDomains },
       error: this.lastError ?? backupError,
+      ...(this.lastErrorCode ? { errorCode: this.lastErrorCode } : {}),
     }
   }
 
@@ -2007,6 +2046,7 @@ export class ConfigSyncManager {
       group.revision = 0
       group.remoteItemId = undefined
       delete group.pendingApplyFields
+      delete group.syncedItems
       if (Object.keys(group.fields).length > 0) group.pendingUpload = true
       else delete group.pendingUpload
     }
@@ -2065,6 +2105,7 @@ export class ConfigSyncManager {
     this.hydrateEncryptedSecretState(masterKey)
     this.runState = 'syncing'
     this.lastError = null
+    this.lastErrorCode = null
     let reachedPushPhase = false
 
     // Stage all pull/reconcile mutations on a draft snapshot until backup & local apply succeed so
@@ -2349,7 +2390,16 @@ export class ConfigSyncManager {
             revision: 0,
             fields: {},
           }
-          const mergeRes = mergeScalarFields(localGroup.fields, payload.fields, draftState.lamport)
+          const mergeRes = mergeScalarFields(
+            this.withUnsyncedSettingsKept(
+              localGroup,
+              localGroup.fields,
+              payload.fields,
+              draftState.lamport,
+            ),
+            payload.fields,
+            draftState.lamport,
+          )
           draftState.lamport = Math.max(draftState.lamport, mergeRes.nextLamport)
           const needsPush =
             computeSyncChecksum(mergeRes.merged) !== computeSyncChecksum(payload.fields)
@@ -2358,12 +2408,15 @@ export class ConfigSyncManager {
             revision: fetched.revision,
             remoteItemId: meta.itemId,
             ...(needsPush ? { pendingUpload: true } : {}),
+            syncedItems: settingItemIds(payload.fields),
             fields: mergeRes.merged,
           }
           for (const key of mergeRes.changedKeys) {
             const rec = mergeRes.merged[key]
-            if (rec && !rec.deleted) {
-              applyBatch.settings[key] = structuredClone(rec.value)
+            // A setting this device never synced keeps its value when the cloud's was cleared.
+            const unsyncedHere = !localGroup.fields[key] && isClearedSetting(key, rec?.value)
+            if (rec && !rec.deleted && !unsyncedHere) {
+              applyBatch.settings[key] = settingToApply(localGroup, key, rec.value)
             }
           }
           // 若本地仍有较新字段胜过远端，保留该组为脏以便推送
@@ -3324,6 +3377,9 @@ export class ConfigSyncManager {
       }
       this.runState = 'error'
       this.lastError = error instanceof Error ? error.message : String(error)
+      if (error instanceof SyncCryptoError && error.code === 'decrypt_failed') {
+        this.lastErrorCode = 'key_mismatch'
+      }
       return {
         status: 'error',
         vaultGeneration: this.state.vaultGeneration,
@@ -3359,10 +3415,16 @@ export class ConfigSyncManager {
         revision: 0,
         fields: {},
       }
+      // A state from before the ids were tracked: what is uploaded and unchanged is in the cloud.
+      if (!stateGroup.syncedItems && stateGroup.etag !== null && !stateGroup.pendingUpload) {
+        stateGroup.syncedItems = settingItemIds(stateGroup.fields)
+      }
       let changed = false
       for (const [fieldKey, val] of Object.entries(fields)) {
         if (stateGroup.pendingApplyFields?.[fieldKey]) continue
         const existing = stateGroup.fields[fieldKey]
+        // Never set as far as sync knows, so nothing was cleared.
+        if ((!existing || existing.deleted) && isClearedSetting(fieldKey, val)) continue
         const nextChecksum = computeSyncChecksum(val)
         const prevChecksum =
           existing && !existing.deleted ? computeSyncChecksum(existing.value) : null
@@ -3396,6 +3458,27 @@ export class ConfigSyncManager {
       }
     }
     return dirtyGroups
+  }
+
+  /**
+   * The local fields for a merge, in which a value of a group that never synced outranks the mark
+   * of a cleared setting: a deletion never takes along what the cloud did not have.
+   */
+  private withUnsyncedSettingsKept(
+    group: PersistedSettingsGroupState,
+    local: ScalarFieldMap,
+    remote: ScalarFieldMap,
+    lamport: number,
+  ): ScalarFieldMap {
+    if (group.etag !== null || group.revision > 0) return local
+    const kept: ScalarFieldMap = { ...local }
+    for (const [key, remoteRec] of Object.entries(remote)) {
+      const localRec = local[key]
+      if (!isClearedSetting(key, remoteRec.value)) continue
+      if (!localRec || localRec.deleted || isClearedSetting(key, localRec.value)) continue
+      kept[key] = { ...localRec, lamport: Math.max(lamport, remoteRec.lamport) + 1 }
+    }
+    return kept
   }
 
   private reconcileLocalCollections(
@@ -3917,12 +4000,16 @@ export class ConfigSyncManager {
           resolvedWithoutReplay.push({ groupId, fieldKey, record: pendingRec })
           continue
         }
-        const hasLocal = Object.hasOwn(exportedLocal.settings, fieldKey)
+        const appliedRec = group.fields[fieldKey]
+        // Never set here is no edit: only clearing a value that was applied is one.
+        const hasLocal =
+          Object.hasOwn(exportedLocal.settings, fieldKey) &&
+          (appliedRec !== undefined ||
+            !isClearedSetting(fieldKey, exportedLocal.settings[fieldKey]))
         const localChecksum = hasLocal
           ? computeSyncChecksum(exportedLocal.settings[fieldKey])
           : null
         const pendingChecksum = computeSyncChecksum(pendingRec.value)
-        const appliedRec = group.fields[fieldKey]
         const appliedChecksum =
           appliedRec && !appliedRec.deleted ? computeSyncChecksum(appliedRec.value) : null
 
@@ -3932,7 +4019,7 @@ export class ConfigSyncManager {
         } else if (localChecksum === appliedChecksum) {
           // Local adapter still holds the unedited applied baseline -> replay the remote winner
           // before reconciliation so it is never mistaken for a fresh local edit.
-          replaySettings[fieldKey] = structuredClone(pendingRec.value)
+          replaySettings[fieldKey] = settingToApply(group, fieldKey, pendingRec.value)
           replayTargets.push({ groupId, fieldKey, record: pendingRec })
         } else {
           // User genuinely edited the setting after the failed apply -> advance baseline and
@@ -3960,6 +4047,9 @@ export class ConfigSyncManager {
         const group = targetState.settingsGroups[item.groupId]
         if (!group) continue
         group.fields[item.fieldKey] = structuredClone(item.record)
+        if (ITEM_MERGED_SETTINGS.has(item.fieldKey)) {
+          group.syncedItems = { ...group.syncedItems, [item.fieldKey]: itemIdsOf(item.record) }
+        }
         targetState.lamport = Math.max(targetState.lamport, item.record.lamport)
         if (group.pendingApplyFields) {
           delete group.pendingApplyFields[item.fieldKey]
@@ -3995,7 +4085,7 @@ export class ConfigSyncManager {
     const settingsToApply: Record<string, unknown> = {}
     for (const [fieldKey, rec] of entries) {
       if (!rec.deleted) {
-        settingsToApply[fieldKey] = structuredClone(rec.value)
+        settingsToApply[fieldKey] = settingToApply(group, fieldKey, rec.value)
       }
     }
 
@@ -4010,6 +4100,7 @@ export class ConfigSyncManager {
     for (const [fieldKey, rec] of entries) {
       group.fields[fieldKey] = structuredClone(rec)
     }
+    group.syncedItems = settingItemIds(group.fields)
     delete group.pendingApplyFields
     await this.saveState(masterKey)
   }
@@ -4109,6 +4200,7 @@ export class ConfigSyncManager {
 
       if (putRes.ok) {
         const nextAppliedFields: ScalarFieldMap = structuredClone(group.fields)
+        const previousSyncedItems = group.syncedItems
         const pendingApplyFields: ScalarFieldMap = {}
         for (const [fieldKey, mergedRec] of Object.entries(workingGroup.fields)) {
           const appliedRec = group.fields[fieldKey]
@@ -4116,11 +4208,10 @@ export class ConfigSyncManager {
             nextAppliedFields[fieldKey] = structuredClone(mergedRec)
             continue
           }
-          const alreadyMatchesApplied = Boolean(
-            appliedRec &&
-            !appliedRec.deleted &&
-            computeSyncChecksum(appliedRec.value) === computeSyncChecksum(mergedRec.value),
-          )
+          const alreadyMatchesApplied = appliedRec
+            ? !appliedRec.deleted &&
+              computeSyncChecksum(appliedRec.value) === computeSyncChecksum(mergedRec.value)
+            : isClearedSetting(fieldKey, mergedRec.value)
           if (alreadyMatchesApplied) {
             nextAppliedFields[fieldKey] = structuredClone(mergedRec)
           } else {
@@ -4133,6 +4224,13 @@ export class ConfigSyncManager {
         group.revision = putRes.revision
         group.remoteItemId = wireGroupId
         delete group.pendingUpload
+        // One still to be applied keeps the ids from before, which tell what to clear then.
+        group.syncedItems = settingItemIds(nextAppliedFields)
+        for (const key of Object.keys(pendingApplyFields)) {
+          const before = previousSyncedItems?.[key]
+          if (before) group.syncedItems[key] = before
+          else delete group.syncedItems[key]
+        }
         group.fields = nextAppliedFields
         if (Object.keys(pendingApplyFields).length > 0) {
           group.pendingApplyFields = pendingApplyFields
@@ -4196,7 +4294,16 @@ export class ConfigSyncManager {
         ) {
           return { status: 'skipped' }
         }
-        const merged = mergeScalarFields(workingGroup.fields, remotePayload.fields, workingLamport)
+        const merged = mergeScalarFields(
+          this.withUnsyncedSettingsKept(
+            group,
+            workingGroup.fields,
+            remotePayload.fields,
+            workingLamport,
+          ),
+          remotePayload.fields,
+          workingLamport,
+        )
         workingLamport = Math.max(workingLamport, merged.nextLamport)
         workingGroup.fields = merged.merged
         workingGroup.etag = latest.etag
