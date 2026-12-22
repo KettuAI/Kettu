@@ -169,6 +169,30 @@ describe('Artifacts.printPdf (#8348)', () => {
     )
   })
 
+  it('checks the same lookup it prints, so a version that changes in between is not printed', async () => {
+    const indexFile = path.join(contentDir, 'index.html')
+    await writeFile(indexFile, '<h1>Page</h1>', 'utf8')
+    const page: ArtifactContentResult = {
+      kind: 'found',
+      version: 1,
+      title: 'Page',
+      key: 'a'.repeat(64),
+      strict: false,
+      type: null,
+      files: [{ path: 'index.html', file: indexFile, size: 13 }],
+    }
+    const escaped = { ...page, files: [{ path: 'index.html', file: outsideFile, size: 16 }] }
+    const content = vi.fn(async (): Promise<ArtifactContentResult> => escaped)
+    content.mockResolvedValueOnce(page)
+    const artifacts = await createArtifacts(content)
+
+    await artifacts.printPdf(ARTIFACT_ID, 1)
+    expect(content).toHaveBeenCalledTimes(1)
+
+    await expect(artifacts.printPdf(ARTIFACT_ID, 1)).rejects.toMatchObject({ code: 'not_found' })
+    expect(printViewerMock).toHaveBeenCalledTimes(1)
+  })
+
   it('prints typed PDF-supported artifacts (document, slides, sheet) in viewer mode', async () => {
     const contentFile = path.join(contentDir, 'typed-content')
     await writeFile(contentFile, '# Content', 'utf8')

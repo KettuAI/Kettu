@@ -244,6 +244,7 @@
     "noPreviews": "This host does not capture previews",
     "noRender": "This host does not render pages",
     "noPrint": "This host does not print",
+    "pdfTooLarge": "The PDF is too large to send to this device",
     "noReports": "This host makes no reports",
     "noSubmit": "This host submits no reports",
     "noReverseHost": "This computer could not keep the other one as a host",
@@ -279,7 +280,8 @@
     "hostExportFailed": "Export failed",
     "hostSentNoFiles": "The host sent no files",
     "printNotReady": "Printing is not ready",
-    "printClosed": "The print window closed"
+    "printClosed": "The print window closed",
+    "printTimedOut": "The page took too long to print"
   },
   "media": {
     "goneHere": "The file is no longer available here",
