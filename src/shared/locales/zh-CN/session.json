@@ -1815,7 +1815,7 @@
     },
     "modelWait": {
       "preparing": "正在准备下一步",
-      "silentFor": "已 <time/> 没有新输出",
+      "silentFor": "已 <time/>没有新输出",
       "retrying": "等待模型响应 · 第 {{attempt}} 次重试",
       "retryingOf": "等待模型响应 · 第 {{attempt}}/{{max}} 次重试",
       "waitedPrefix": "已等待 ",

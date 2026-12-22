@@ -32,7 +32,7 @@ import {
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openOverview } from '@renderer/stores/view'
-import { liveActivityOf, type OverviewBadgeCounts } from './inbox-model'
+import { liveActivityOf, modelWaitText, type OverviewBadgeCounts } from './inbox-model'
 import { overviewRows, type OverviewRow } from './model'
 
 export type ReviewFilterKind = 'all' | 'permission' | 'plan' | 'delivery' | 'failure'
@@ -269,7 +269,7 @@ export function usePanoramaLiveJobs(hostFilter: string | null): PanoramaLiveJob[
         hostId,
         title: req.title,
         stepBadge: bot?.name ?? t('workbench.panorama.live.kind.bot'),
-        shimmer: liveText || t('now.working'),
+        shimmer: modelWaitText(t, summary) ?? (liveText || t('now.working')),
         startedAt: req.startedAt ?? req.updatedAt,
         state: 'running',
         canStop: Boolean(req.sessionId),
@@ -372,7 +372,7 @@ export function usePanoramaLiveJobs(hostFilter: string | null): PanoramaLiveJob[
         stepBadge: isBotSession
           ? t('workbench.panorama.live.kind.bot')
           : t('workbench.panorama.live.kind.session'),
-        shimmer: liveText || item.step,
+        shimmer: modelWaitText(t, summary) ?? (liveText || item.step),
         startedAt: summary?.turnStartedAt ?? summary?.updatedAt ?? item.updatedAt,
         state: item.state === 'done' ? 'running' : item.state,
         canStop: item.canPause,

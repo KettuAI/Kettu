@@ -4,7 +4,6 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { SessionOutputs } from '@shared/agent-host'
 import { botChatOfSession, botSessionTitle } from '@shared/bots'
-import { modelWaitKind } from '@shared/turn-phase'
 import { toast } from '@renderer/components/ui/toast'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { openActiveRun } from '@renderer/features/routines/actions'
@@ -22,6 +21,7 @@ import { sessionTitle } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { openRoutine, openSession, openTask } from '@renderer/stores/view'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
+import { modelWaitText } from './inbox-model'
 import {
   formatOverviewSourceLabel,
   frontStep,
@@ -235,15 +235,7 @@ export function useRowFacts(row: OverviewRow): RowFacts {
         : row.state === 'stopped'
           ? t('now.failed')
           : row.state === 'running'
-            ? summary.phase === 'waiting_model'
-              ? summary.modelWait?.attempt !== undefined
-                ? t('now.retryingModel', { attempt: summary.modelWait.attempt })
-                : t(
-                    modelWaitKind(summary.modelWait) === 'preparing'
-                      ? 'now.preparingNext'
-                      : 'now.waitingModel',
-                  )
-              : (front?.name ?? t('now.working'))
+            ? (modelWaitText(t, summary) ?? front?.name ?? t('now.working'))
             : row.state === 'waiting'
               ? background && hasNamedBackground(background)
                 ? t('now.waiting', { work: backgroundText(ts, background) })
