@@ -109,6 +109,9 @@ export function sshDraftProbeParams(params: unknown): SshDraftProbeParams {
     }
     trustedKey = { algorithm, fingerprint }
   }
+  if (o.signIn !== undefined && typeof o.signIn !== 'boolean') {
+    throw invalidParams('signIn must be a boolean')
+  }
   return {
     requestId: string(o, 'requestId', SSH_REQUEST_ID_CHARS),
     host,
@@ -117,5 +120,6 @@ export function sshDraftProbeParams(params: unknown): SshDraftProbeParams {
     ...(jumpServerId === undefined ? {} : { jumpServerId }),
     login: sshDraftLogin(o.login),
     ...(trustedKey ? { trustedKey } : {}),
+    ...(o.signIn === undefined ? {} : { signIn: o.signIn }),
   }
 }

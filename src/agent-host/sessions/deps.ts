@@ -650,6 +650,8 @@ export interface SessionManagerDeps {
   terminalsOpen?(sessionId: string): Promise<boolean>
   /** Whether an SSH card of the session has an outcome that has not reached it yet. */
   sshOutcomeOwed?(sessionId: string): boolean
+  /** The user, or what acts for them, stopped the session's running turn. */
+  turnStopped?(sessionId: string): void
   /** 该本地会话是否正处于运行中的工作流步骤（阻止 idle in view 误释放引发失步）。 */
   workflowStepActive?(sessionId: string): boolean
   /** Resolves Bot `FromSession` metadata for attributing prompts inside its work sessions. */

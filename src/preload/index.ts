@@ -310,6 +310,7 @@ const api: KettuApi = {
   systemLocale: systemLocale(),
   app: {
     getInfo: () => invoke('app:get-info'),
+    userAtWindow: () => invoke('app:user-at-window'),
     defaultBrowser: () => invoke('app:default-browser'),
     dockIconStatus: () => invoke('app:dock-icon-status'),
     bundleIconStatus: () => invoke('app:bundle-icon-status'),

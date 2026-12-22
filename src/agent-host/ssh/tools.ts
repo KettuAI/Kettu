@@ -62,6 +62,7 @@ import {
   SshPortForwardManager,
   SshPortForwardPolicyError,
 } from './port-forward'
+import { SshSignInError, type SshSignIn } from './sign-in'
 import type { SystemSshTransportOptions } from './system-transport'
 
 export const SSH_LIST_SERVERS = 'ssh_list_servers'
@@ -417,6 +418,8 @@ export interface SshToolsDeps {
     draft: SshExecAskDraft,
   ): { entryId: string; answer: Promise<SshExecAnswer> } | null
   recordExecDirect(sessionId: string, draft: SshExecAskDraft): string | null
+  /** Lets the user answer a server that asks them while a command of the session connects. */
+  signIn?(sessionId: string): SshSignIn
   updateExec(
     sessionId: string,
     entryId: string,
@@ -833,6 +836,11 @@ export class SshTools {
       job.waiting = 0
       if (job.came !== null) this.tellJob(job)
     }
+  }
+
+  /** The user stopped the turn: unlike its end, that closes what they signed in to as well. */
+  turnStopped(sessionId: string): void {
+    this.pool.disconnectSession(sessionId, { keepHeld: true, closeSignedIn: true })
   }
 
   /** Called when a session stops permanently, archives, or is deleted. */
@@ -1460,6 +1468,7 @@ export class SshTools {
         remotePath,
         tailLines,
         maxBytes,
+        signIn: this.deps.signIn?.(caller.sessionId),
       })
 
       this.deps.audit({
@@ -2096,6 +2105,7 @@ export class SshTools {
         timeoutSec: options.timeoutSec,
         signal: options.signal,
         surviveTurnEnd: options.surviveTurnEnd,
+        signIn: this.deps.signIn?.(options.sessionId),
       })
       if (out.timedOut) {
         return {
@@ -2250,6 +2260,9 @@ export class SshTools {
         endpoint: formatEndpoint(error.server),
       })
       return failed(error.message, { status: 'unverified_host', server: error.server.alias })
+    }
+    if (error instanceof SshSignInError) {
+      return failed(error.message, { status: 'user_sign_in_needed', server: error.alias })
     }
     return failed(error instanceof Error ? error.message : String(error))
   }
@@ -2533,6 +2546,7 @@ export class SshTools {
         secrets: this.deps.secrets(),
         command: REMOTE_PORT_PROBE_COMMAND,
         timeoutSec: 15,
+        signIn: this.deps.signIn?.(caller.sessionId),
       })
       const parsed = parseRemoteListeningPortsOutput(res.stdout)
       if (parsed.unsupported) {
@@ -2684,6 +2698,7 @@ export class SshTools {
             allServers: snap.routes,
             credentials: snap.credentials,
             secrets: this.deps.secrets(),
+            signIn: this.deps.signIn?.(caller.sessionId),
           }),
       })
 

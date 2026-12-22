@@ -24,6 +24,7 @@ import {
   sshKnownHostsFile,
 } from '../../main/ssh-known-hosts'
 import { probeManagedSshServer } from './client-pool'
+import type { SshSignIn } from './sign-in'
 
 export interface SshDraftProbeOptions {
   servers: readonly ManagedSshServer[]
@@ -32,6 +33,7 @@ export interface SshDraftProbeOptions {
   secrets: SshSecretsPush
   signal?: AbortSignal
   timeoutMs?: number
+  signIn?: SshSignIn
   /** Kettu's data folder, whose `ssh-known-hosts` file is Kettu's own known_hosts. */
   dataPath?: string
   /** Overrides the known_hosts files read, for tests. */
@@ -175,7 +177,7 @@ export async function probeSshDraft(
       credentials,
       secrets,
       undefined,
-      { timeoutMs, signal },
+      { timeoutMs, signal, signIn: options.signIn },
     )
   const cancelled = (): SshDraftProbeResult => ({
     status: 'error',
