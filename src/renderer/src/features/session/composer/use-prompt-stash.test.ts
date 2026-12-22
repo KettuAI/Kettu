@@ -983,4 +983,51 @@ describe('prompt stash persistence safety and quota rollback (#7216)', () => {
     expect(finalDrafts.readDraftComments(sessionId)).toEqual([])
     expect(finalStash.stashedPromptsForScope(sessionId)[0]!.comments).toEqual([comment2])
   })
+
+  describe('two windows sharing one storage (#8727)', () => {
+    const input = (scopeKey: string, text: string) => ({
+      scopeKey,
+      text,
+      attachments: [],
+      mentions: [],
+      quotes: [],
+      artifacts: [],
+      browserAnnotations: [],
+    })
+    const openWindow = async () => {
+      vi.resetModules()
+      return import('@renderer/stores/prompt-stash')
+    }
+    const texts = (win: Awaited<ReturnType<typeof openWindow>>) =>
+      win.stashedPrompts().map((item) => item.text)
+
+    it('keeps both stashes, and removals, made before any storage event arrives', async () => {
+      const a = await openWindow()
+      const b = await openWindow()
+      const one = a.stashPrompt(input('one', 'one'), 1_000, { requirePersist: true })
+      const two = b.stashPrompt(input('two', 'two'), 2_000, { requirePersist: true })
+      expect([one.persisted, two.persisted]).toEqual([true, true])
+      expect(texts(await openWindow())).toEqual(['two', 'one'])
+
+      expect(a.removeStashedPrompt(one.entry!.id).persisted).toBe(true)
+      b.stashPrompt(input('two', 'three'), 3_000, { requirePersist: true })
+      expect(texts(await openWindow())).toEqual(['three', 'two'])
+    })
+
+    it("merges another window's stash with changes storage refused here", async () => {
+      const a = await openWindow()
+      const taken = a.stashPrompt(input('one', 'taken'), 1_000)
+      const b = await openWindow()
+      storage.failSet = true
+      storage.failRemove = true
+      expect(a.takeStashedPrompt(taken.entry!.id, 'one').persisted).toBe(false)
+      expect(a.stashPrompt(input('one', 'unsaved'), 2_000).persisted).toBe(false)
+      storage.failSet = false
+      storage.failRemove = false
+
+      b.stashPrompt(input('two', 'other'), 3_000, { requirePersist: true })
+      a.stashPrompt(input('one', 'last'), 4_000, { requirePersist: true })
+      expect(texts(await openWindow())).toEqual(['last', 'other', 'unsaved'])
+    })
+  })
 })
