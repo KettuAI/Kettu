@@ -127,6 +127,40 @@ async function syncFile(file: string): Promise<void> {
   }
 }
 
+interface Written {
+  /** The file it is made for, which an error names. */
+  of: string
+  file: string
+}
+
+/** As many as Node.js works on at once. */
+const SYNCS = 4
+
+/**
+ * Flushes what was written, all of it before the plan counts. Doing so once everything is written
+ * is many times faster than after each file, and the host is down meanwhile. Every flush has ended
+ * when it throws, so nothing is open that is removed next.
+ */
+async function syncAll(written: readonly Written[], options: JournalOptions): Promise<void> {
+  const rest = written.values()
+  let failed: { error: unknown } | null = null
+  const work = async (): Promise<void> => {
+    for (const { of, file } of rest) {
+      if (failed) return
+      try {
+        await onFile(of, async () => {
+          options.step?.(`flush ${path.basename(of)}`)
+          await syncFile(file)
+        })
+      } catch (error) {
+        failed ??= { error }
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: SYNCS }, work))
+  if (failed) throw (failed as { error: unknown }).error
+}
+
 /** Makes renames in `folder` last; Windows cannot flush a folder and needs none. */
 async function syncFolder(folder: string): Promise<void> {
   if (process.platform === 'win32') return
@@ -377,6 +411,7 @@ export async function runJournal(
     await mkdir(path.join(work, 'old'), { recursive: true })
     options.step?.('prepare intent')
     await writeWhole(at(work, 'intent'), plan)
+    const written: Written[] = []
     for (const [index, op] of ops.entries()) {
       const target = planned[index]!
       const name = path.basename(op.file)
@@ -386,18 +421,18 @@ export async function runJournal(
           const copy = path.join(work, target.backup!)
           await copyFile(op.file, copy, constants.COPYFILE_FICLONE)
           const { atime, mtime } = await stat(op.file)
-          await syncFile(copy)
           await utimes(copy, atime, mtime)
+          written.push({ of: op.file, file: copy })
         } else target.backup = null
         if (op.kind !== 'write') return
         await mkdir(path.dirname(op.file), { recursive: true })
         await removeStaged([target])
         options.step?.(`stage ${name}`)
         await op.stage(target.staged!)
-        options.step?.(`flush ${name}`)
-        await syncFile(target.staged!)
+        written.push({ of: op.file, file: target.staged! })
       })
     }
+    await syncAll(written, options)
     for (const folder of new Set(planned.map((op) => path.dirname(op.file)))) {
       if (await exists(folder)) await syncFolder(folder)
     }

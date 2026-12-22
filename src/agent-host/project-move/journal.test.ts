@@ -76,6 +76,20 @@ describe('runJournal', () => {
     expect(await snapshot()).toEqual(NEW)
   })
 
+  it('flushes every copy and every new file before the plan counts', async () => {
+    const steps = await stepsOf()
+    const flushed = steps.filter((name) => name.startsWith('flush ')).sort()
+    // Copies of the three files that were there, and the three new ones.
+    expect(flushed).toEqual(
+      ['one.json', 'one.json', 'two.json', 'two.json', 'gone.md', 'gone.md']
+        .map((name) => `flush ${name}`)
+        .sort(),
+    )
+    expect(steps.lastIndexOf('commit')).toBeGreaterThan(
+      steps.findLastIndex((name) => name.startsWith('flush ')),
+    )
+  })
+
   it('puts every byte back when any step fails', async () => {
     const old = await snapshot()
     const steps = await stepsOf()
