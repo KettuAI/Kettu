@@ -18,7 +18,7 @@ import {
   supportsModelProviders,
 } from '@shared/agent-providers'
 import type { Platform } from '@shared/platform'
-import type { ModelProvider, ProviderProtocol } from '@shared/providers'
+import { freeProviderName, type ModelProvider, type ProviderProtocol } from '@shared/providers'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { ProtocolConversionError, type ProtocolBridgeSupervisor } from '../bridge'
 import type { SealedConfigBackups, SealedConfigBackupSummary } from '../config-backup'
@@ -40,6 +40,7 @@ import {
   scanDiscoveredProvidersWithSecrets,
   writeTerminalProviderConfig,
   type ClaudeNativeEndpointInfo,
+  type DiscoverContext,
   type SessionBridgeLease,
   type SessionProviderLaunchSpec,
   type TerminalConfigContext,
@@ -1359,6 +1360,16 @@ export class AgentProviderManager {
     }
   }
 
+  /** What tells providers sharing an address apart when a configuration is matched to one. */
+  private discoverMatching(
+    agentId: AgentId,
+  ): Pick<DiscoverContext, 'readProviderKey' | 'boundProviderIds'> {
+    return {
+      readProviderKey: (providerId) => this.port.readProviderKey(providerId),
+      boundProviderIds: this.getConfig(agentId).bindings.map((b) => b.providerId),
+    }
+  }
+
   /** 列出从指定智能体配置文件中只读发现的第三方服务商或本机反代。 */
   async discoverForAgent(agentId: AgentId): Promise<DiscoveredConfigProvider[]> {
     const harnessId = this.deps.agents.harnessOf(agentId)
@@ -1371,12 +1382,13 @@ export class AgentProviderManager {
       ...this.terminalContext(agentId),
       presets,
       existingProviders,
+      ...this.discoverMatching(agentId),
     })
     const boundIds = new Set(this.getConfig(agentId).bindings.map((b) => b.providerId))
     return found.filter((item) => !item.matchedProviderId || !boundIds.has(item.matchedProviderId))
   }
 
-  /** 只读扫描所有支持模型服务商的智能体配置目录并按文件与地址去重。 */
+  /** 只读扫描所有支持模型服务商的智能体配置目录并按文件与条目去重。 */
   async discoverAll(): Promise<DiscoveredConfigProvider[]> {
     const [presets, existingProviders] = await Promise.all([
       this.port.listPresets().catch(() => []),
@@ -1392,10 +1404,11 @@ export class AgentProviderManager {
         ...this.terminalContext(agentId),
         presets,
         existingProviders,
+        ...this.discoverMatching(agentId),
       }).catch(() => [])
       for (const item of found) {
         if (item.matchedProviderId && boundIds.has(item.matchedProviderId)) continue
-        const dedupKey = `${item.sourceFile}\0${item.protocol}\0${item.baseUrl}`
+        const dedupKey = `${item.sourceFile}\0${item.id}`
         if (seen.has(dedupKey)) continue
         seen.add(dedupKey)
         results.push(item)
@@ -1434,6 +1447,7 @@ export class AgentProviderManager {
         ...ctx,
         presets,
         existingProviders,
+        ...this.discoverMatching(params.agentId),
       })
     ).find((entry) => entry.discovered.id === params.discoveredId)
     if (!found) {
@@ -1448,7 +1462,10 @@ export class AgentProviderManager {
       provider = existing
     } else {
       provider = await this.port.importProvider({
-        name: params.name.trim() || discovered.matchedPresetName || discovered.hostLabel,
+        name: freeProviderName(
+          params.name.trim() || discovered.matchedPresetName || discovered.hostLabel,
+          existingProviders,
+        ),
         ...(discovered.matchedPresetId ? { presetId: discovered.matchedPresetId } : {}),
         endpoints: { [discovered.protocol]: discovered.baseUrl },
         ...(key ? { key } : {}),

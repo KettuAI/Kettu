@@ -386,6 +386,46 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     expect(changeEvents).toBe(1)
   })
 
+  it('keeps providers of one preset apart: own ids, keys and log masks (#8988)', async () => {
+    const dir = await makeTempDir()
+    const persistedKeys = new Map<string, string>()
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async (id, key) => {
+        await Promise.resolve()
+        if (key) persistedKeys.set(id, key)
+        else persistedKeys.delete(id)
+      },
+    })
+    await library.load()
+    const shared = 'sk-shared-by-two-9f3e'
+    const own = 'sk-only-the-third-71bd'
+    const input = { presetId: 'openai', endpoints: { chat: 'https://api.openai.com/v1' } }
+    // Created at once, so the second picks its id while the first one's key is still being saved.
+    const added = await Promise.all([
+      library.create({ ...input, name: 'OpenAI', apiKey: shared }),
+      library.create({ ...input, name: 'OpenAI 2', apiKey: shared }),
+      library.create({ ...input, name: 'OpenAI 3', apiKey: own }),
+    ])
+    expect(added.map((provider) => provider.id)).toEqual(['openai', 'openai-2', 'openai-3'])
+    expect(library.list().map((provider) => provider.name)).toEqual([
+      'OpenAI',
+      'OpenAI 2',
+      'OpenAI 3',
+    ])
+
+    await library.remove('openai')
+    expect(library.getSecretKey('openai-2')).toBe(shared)
+    expect(persistedKeys.get('openai-2')).toBe(shared)
+    expect(redactLogText(`leak ${shared}`)).not.toContain(shared)
+
+    await library.setKey('openai-2', own)
+    expect(library.getSecretKey('openai-3')).toBe(own)
+    await library.clearKey('openai-3')
+    expect(library.getSecretKey('openai-2')).toBe(own)
+    expect(redactLogText(`leak ${own}`)).not.toContain(own)
+  })
+
   it('retains state on persist or secret-store failure in update(), setKey(), clearKey(), and syncUpsertStructure() (#7123)', async () => {
     const dir = await makeTempDir()
     const oldSecret = 'sk-provider-persist-old-7a1b'

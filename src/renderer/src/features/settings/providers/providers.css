@@ -110,6 +110,13 @@
   color: var(--shell-ink);
 }
 
+/* Holds the hover fill that glides between its rows or entries (providers-glide.ts). */
+.kmp-glide {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
+}
+
 /* Compact 4-column provider library table (no "Used in" column) */
 .kmp-table {
   overflow: hidden;
@@ -127,7 +134,8 @@
   padding: 0 10px 0 12px;
   font-size: var(--ui-size);
 }
-.kmp-tr + .kmp-tr::before {
+/* Not `+`: a row added later comes after the fill in the DOM. */
+.kmp-tr ~ .kmp-tr::before {
   content: '';
   position: absolute;
   top: 0;
@@ -135,9 +143,13 @@
   right: 0;
   height: 0.5px;
   background: var(--shell-line-soft);
+  /* Under the gliding fill, which is opaque here, so no line shows through it on the way. */
+  z-index: -2;
 }
-.kmp-tr:not(.kmp-th):hover {
-  background: var(--bg-hover);
+.kmp-table {
+  --glide-fill-bg: linear-gradient(var(--bg-hover), var(--bg-hover)) var(--shell-card);
+}
+.kmp-tr:not(.kmp-th) {
   cursor: pointer;
 }
 .kmp-th {
@@ -501,7 +513,7 @@
   white-space: nowrap;
 }
 
-.kmp-cat-grp + .kmp-cat-grp {
+.kmp-cat-grp ~ .kmp-cat-grp {
   margin-top: 8px;
 }
 .kmp-cat-grp h3 {
@@ -550,9 +562,6 @@
   text-align: left;
   cursor: pointer;
 }
-.kmp-cat-tile:hover {
-  background: var(--bg-hover);
-}
 .kmp-cat-tile__n {
   flex: 1;
   min-width: 0;
@@ -569,17 +578,19 @@
   color: var(--shell-faint);
   font-variant-numeric: tabular-nums;
 }
-.kmp-cat-tile[data-added] {
-  cursor: default;
+/* The entries reach half the gap to their neighbors, so the pointer is always on one of them. */
+.kmp-cat-tile,
+.kmp-cat-ad {
+  position: relative;
 }
-.kmp-cat-tile[data-added]:hover {
-  background: none;
+.kmp-cat-tile::after,
+.kmp-cat-ad::after {
+  content: '';
+  position: absolute;
+  inset: 0 calc(var(--space-1) / -2);
 }
-.kmp-cat-tile[data-added] .kmp-cat-tile__n {
-  color: var(--shell-muted);
-}
-.kmp-cat-tile__m--ok {
-  color: var(--success);
+.kmp-cat-ad::after {
+  inset-block: calc(var(--space-1) / -2);
 }
 
 /* Same columns as .kmp-cat-grid so partner cards line up with the common tiles below (up to 3x3). */
@@ -606,9 +617,6 @@
   background: none;
   text-align: left;
   cursor: pointer;
-}
-.kmp-cat-ad:hover {
-  background: var(--bg-hover);
 }
 .kmp-cat-ad__t {
   display: flex;
@@ -715,6 +723,9 @@
 .kmp-m5-hint {
   font-size: calc(11.5px * var(--type-scale-caption));
   color: var(--shell-faint);
+}
+.kmp-m5-hint--warn {
+  color: var(--warning);
 }
 .kmp-m5-label .kmp-m5-hint {
   margin-left: auto;

@@ -688,6 +688,60 @@ const PROTOCOL_ENDPOINT_SUFFIX_RE = /\/(?:messages|chat\/completions|responses|m
 const ANTHROPIC_V1_ENDPOINT_SUFFIX_RE = /\/v1\/(?:messages|chat\/completions|responses|models)$/i
 const GEMINI_MODEL_ACTION_SUFFIX_RE = /\/models\/[^/]+:(?:stream)?generatecontent$/i
 
+/** Normalizes an address for comparing its host and path with a provider's or a preset's. */
+function normalizeEndpointForMatch(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl.trim())
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    const path = parsed.pathname.replace(/\/+$/, '')
+    return `${parsed.protocol}//${parsed.host.toLowerCase()}${path.toLowerCase()}`
+  } catch {
+    return null
+  }
+}
+
+/** Whether `rawUrl` is any of the `endpoints`, with or without a trailing `/v1` or `/v1beta`. */
+export function matchesEndpointMap(rawUrl: string, endpoints: ProviderEndpoints): boolean {
+  const target = normalizeEndpointForMatch(rawUrl)
+  if (!target) return false
+  for (const candidate of [
+    endpoints.anthropic,
+    endpoints.chat,
+    endpoints.responses,
+    endpoints.gemini,
+  ]) {
+    if (!candidate) continue
+    const normalized = normalizeEndpointForMatch(candidate)
+    if (!normalized) continue
+    if (target === normalized) return true
+    if (target.replace(/\/v1(?:beta)?$/, '') === normalized.replace(/\/v1(?:beta)?$/, '')) {
+      return true
+    }
+  }
+  return false
+}
+
+/** Whether two provider names read the same in a list. */
+export function sameProviderName(a: string, b: string): boolean {
+  return a.trim().toLowerCase() === b.trim().toLowerCase()
+}
+
+/** `name`, or with the first free number after it ("Magpie 2") when a provider already has it. */
+export function freeProviderName(
+  name: string,
+  providers: readonly Pick<ModelProvider, 'name'>[],
+): string {
+  const base = name.trim()
+  const taken = (candidate: string) =>
+    providers.some((provider) => sameProviderName(provider.name, candidate))
+  if (!base || !taken(base)) return base
+  for (let i = 2; ; i++) {
+    const suffix = ` ${i}`
+    const candidate = `${base.slice(0, PROVIDER_MAX_NAME_CHARS - suffix.length)}${suffix}`
+    if (!taken(candidate)) return candidate
+  }
+}
+
 /**
  * Strips mistakenly pasted trailing API operation paths (such as `/messages`, `/chat/completions`,
  * `/responses`, `/models`, or Gemini `:generateContent`) from a per-protocol endpoint base URL
