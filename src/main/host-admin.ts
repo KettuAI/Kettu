@@ -124,6 +124,7 @@ import type { AgentFolders } from './agent-folders'
 import type { Avatars } from './avatars'
 import { isExecutableFile, type ExecutableFileOptions } from './executable'
 import { t } from './i18n'
+import type { AgentStatus } from '@shared/agent-host'
 import { createLogger } from './log'
 import { MarketKeysError } from './market-keys'
 import { SshSecretsError } from './ssh-secrets'
@@ -214,6 +215,15 @@ export async function runnableProgram(
     throw invalid(t('hostAdmin.desktopAppProgram', { path: file }))
   }
   return file
+}
+
+/** The program the agent host found on PATH for a harness whose picked one is gone, if any. */
+export function foundProgram(
+  statuses: readonly Pick<AgentStatus, 'harnessId' | 'reason'>[],
+  harnessId: HarnessId,
+): string | null {
+  const reason = statuses.find((status) => status.harnessId === harnessId)?.reason
+  return (reason?.kind === 'cannot-run' && reason.missing?.found) || null
 }
 
 /** An absolute path on the host as a device typed it, normalized. */

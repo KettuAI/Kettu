@@ -137,6 +137,7 @@ import { sendEvent } from './events'
 import {
   deviceIdArg,
   deviceName,
+  foundProgram,
   pairingCode,
   runnableProgram,
   type AdminStorage,
@@ -1238,6 +1239,14 @@ export function registerIpcHandlers({
     })
     if (path) settings.setAgentBinary(harness, path)
     return path
+  })
+
+  handle('agents:use-found-binary', 2, async (_context, id, path) => {
+    const harness = harnessId(id)
+    // The page names no program of its own: only the one the agent host found itself is taken.
+    const found = foundProgram(await agentHost.agentStatuses(), harness)
+    if (found === null || found !== path) throw new Error(t('dialogs.foundProgramChanged'))
+    settings.setAgentBinary(harness, await runnableProgram(found, process.platform as Platform))
   })
 
   handle('dialog:choose-agent-folder', 0, async ({ window }) => {

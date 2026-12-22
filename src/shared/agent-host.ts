@@ -927,7 +927,9 @@ export type InstalledCliProblem =
  * Why detection found that a harness cannot run. `needs-node` carries the harness's own minimum
  * (null when it names none) and the version found (null when none was, or `unreadable` when
  * `node --version` did not answer); `needs-uv` the same for uv; `too-old` the user's program's;
- * `cannot-run` says why in the user's terms; `no-version` is no version for this computer.
+ * `cannot-run` says why in the user's terms, with `missing` when the program picked in Settings is
+ * no longer at `path`, and the one of its name `found` on PATH, if any; `no-version` is no version
+ * for this computer.
  */
 export type HarnessReason =
   | { kind: 'not-installed' }
@@ -935,7 +937,7 @@ export type HarnessReason =
   | { kind: 'needs-npm' }
   | { kind: 'needs-uv'; minimum: string | null; installed: string | null }
   | { kind: 'too-old'; minimum: string; installed: string | null }
-  | { kind: 'cannot-run'; why: string }
+  | { kind: 'cannot-run'; why: string; missing?: { path: string; found: string | null } }
   | { kind: 'no-version' }
 
 /**
@@ -1153,6 +1155,8 @@ export interface AgentStatus {
   // older hosts.
   protocol?: AgentProtocol | null
   binaryOverride: string | null // the program picked in Settings, if any
+  // Where that program is now, when it is in a Windows app package that an update moved.
+  movedBinary?: { from: string; to: string }
   binaryCommand: string | null // the command a binary agent's launch runs; null for the others
   // The harness's program as its page names it, which one picked in Settings replaces; `onPath`
   // when Kettu looks for the user's own on PATH first. Null for a harness that runs none of its

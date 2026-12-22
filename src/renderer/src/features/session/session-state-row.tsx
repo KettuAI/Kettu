@@ -2,7 +2,7 @@ import { AlertCircleIcon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
-import { openHarnessPage } from '@renderer/features/agents/problem-fix'
+import { foundBinaryAction, openHarnessPage } from '@renderer/features/agents/problem-fix'
 import { openInstall, type MissingCopy } from '@renderer/features/settings/harness-install'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { openReport } from '@renderer/stores/report'
@@ -40,6 +40,7 @@ export function FailedRow({
   const whole = detail ? `${message}\n\n${detail}` : message
   const accessFix = useStartAccessFix(whole, report.hostId)
   const note = accessFix?.note ?? message
+  const useFound = harness && foundBinaryAction(harness.status, harness.hostId)
   const fix = accessFix ? (
     <TrayButton variant="ink" onClick={accessFix.run}>
       {accessFix.label}
@@ -53,9 +54,19 @@ export function FailedRow({
       {t(missingCopy.installing ? 'failed.installing' : 'failed.install')}
     </TrayButton>
   ) : harness ? (
-    <TrayButton variant="ink" onClick={() => openHarnessPage(harness.status, harness.hostId)}>
-      {t('settings:agents.openHarness', { harness: harness.status.harnessName })}
-    </TrayButton>
+    <>
+      {useFound && (
+        <TrayButton variant="ink" onClick={() => useFound.run?.()}>
+          {useFound.label}
+        </TrayButton>
+      )}
+      <TrayButton
+        variant={useFound ? 'quiet' : 'ink'}
+        onClick={() => openHarnessPage(harness.status, harness.hostId)}
+      >
+        {t('settings:agents.openHarness', { harness: harness.status.harnessName })}
+      </TrayButton>
+    </>
   ) : null
   return (
     <StateRow

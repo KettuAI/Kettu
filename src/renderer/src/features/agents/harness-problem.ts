@@ -47,7 +47,7 @@ export function reasonLabel(reason: HarnessReason): string {
         ? t('agents:problem.tooOldAt', { version: reason.minimum })
         : t('agents:problem.tooOld')
     case 'cannot-run':
-      return t('agents:problem.cannotRun')
+      return t(reason.missing ? 'agents:problem.fileGone' : 'agents:problem.cannotRun')
     case 'no-version':
       return t('agents:problem.noVersion')
   }
@@ -91,10 +91,20 @@ export function harnessProblem(status: AgentStatus): HarnessProblem | null {
   if (!reason) return null
   const label = reasonLabel(reason)
   const text =
-    reason.kind === 'cannot-run' && reason.why
-      ? i18n.t('agents:problem.cannotRunWhy', { why: reason.why })
-      : label
+    reason.kind !== 'cannot-run'
+      ? label
+      : reason.missing
+        ? i18n.t('agents:problem.fileGoneAt', { path: reason.missing.path })
+        : reason.why
+          ? i18n.t('agents:problem.cannotRunWhy', { why: reason.why })
+          : label
   return { reason, label, text, fix: fixOf(status, reason) }
+}
+
+/** The program on PATH that may run in place of the picked one that is gone, or null. */
+export function foundBinary(status: AgentStatus): string | null {
+  const reason = harnessReason(status)
+  return (reason?.kind === 'cannot-run' && reason.missing?.found) || null
 }
 
 /**

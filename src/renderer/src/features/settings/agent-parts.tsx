@@ -26,7 +26,7 @@ import { resolveSignInRecovery } from '@shared/sign-in-recovery'
 import type { HarnessId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
-import { FIX_URLS, type ProblemFix } from '@renderer/features/agents/harness-problem'
+import { FIX_URLS, foundBinary, type ProblemFix } from '@renderer/features/agents/harness-problem'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { codeSpans } from '@renderer/features/session/entries/helpers'
 import { planReset } from '@renderer/features/sidebar/plan-usage'
@@ -189,6 +189,33 @@ export function ProblemFixButton({
         </SetButton>
       )
   }
+}
+
+/**
+ * The program of the same name found on PATH for a picked one that is gone, and the button that
+ * runs it from now on. Nothing when none was found.
+ */
+export function FoundProgram({ status }: { status: AgentStatus }) {
+  const { api } = useHostScope()
+  const { t } = useTranslation('agents')
+  const [act, busy, error] = useAction()
+  const found = foundBinary(status)
+  if (!found) return null
+  return (
+    <span className="k-end k-wrap">
+      <span className="k-break" data-selectable="">
+        {t('problem.foundOnPath', { path: found })}
+      </span>
+      <SetButton
+        variant="primary"
+        loading={busy}
+        onClick={() => act(() => api.dialogs.useFoundBinary(status.harnessId, found))}
+      >
+        {t('problem.fix.useFound')}
+      </SetButton>
+      <ControlError error={error} />
+    </span>
+  )
 }
 
 /**

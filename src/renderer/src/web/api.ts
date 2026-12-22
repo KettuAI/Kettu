@@ -921,6 +921,9 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
           async (path) =>
             settings.takeHost(await admin('settings.setAgentBinary', { harnessId, path })),
         ),
+      useFoundBinary: async (harnessId, path) => {
+        settings.takeHost(await admin('settings.setAgentBinary', { harnessId, path }))
+      },
       chooseShell: () =>
         askPath('shell', settings.current().terminal.shellPath ?? null, async (path) =>
           settings.takeHost(await admin('settings.setShellPath', { path })),

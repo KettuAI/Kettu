@@ -20,6 +20,9 @@
     "tooOldAt": "Too old (needs {{version}} or later)",
     "cannotRun": "Can’t run",
     "cannotRunWhy": "Can’t run: {{why}}",
+    "fileGone": "Chosen file is gone",
+    "fileGoneAt": "The file chosen before is no longer there: {{path}}",
+    "foundOnPath": "Found on PATH: {{path}}",
     "noVersion": "No version for this computer",
     "fix": {
       "install": "Install…",
@@ -27,7 +30,8 @@
       "npm": "How to install npm",
       "uv": "How to install uv",
       "update": "Update…",
-      "choose": "Choose binary…"
+      "choose": "Choose binary…",
+      "useFound": "Use the one on PATH"
     }
   },
   "copy": {
