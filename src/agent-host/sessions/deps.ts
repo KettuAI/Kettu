@@ -56,6 +56,7 @@ import type { CommandExpansion } from '../commands/service'
 import type { FoundRole } from '../roles/service'
 import type { applyTurnUndo } from '../turn-undo'
 import type { GitServiceApi } from '../git/api'
+import type { SessionWatch } from '../plugin-runtime/session-watch'
 import type { ProjectHooksAnswers } from '../project-hooks'
 import type { ProjectMcpAnswers } from '../project-mcp'
 import type { FolderDeclared, FolderServer } from '../project-settings'
@@ -332,7 +333,13 @@ export interface SessionPlugins {
     session: SessionSummary,
     payload?: Record<string, unknown>,
     content?: Record<string, unknown>,
+    extra?: Readonly<Record<string, Record<string, unknown>>>,
   ): void
+  /** What is told as any session plugins may know of changes; absent where nothing listens. */
+  readonly watch?: Pick<
+    SessionWatch,
+    'wants' | 'wantsChanges' | 'created' | 'changed' | 'output' | 'removed'
+  >
   /** What plugins attach to a message about to be sent, within a deadline Kettu never exceeds. */
   attachments(session: SessionSummary, text: string): Promise<PluginAttachment[]>
   /** What the items the user mentioned add to the message, or why one could not be added. */

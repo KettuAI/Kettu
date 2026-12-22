@@ -1028,6 +1028,12 @@ import { SessionWorktrees } from './sessions/session-worktrees'
 import { RequestCards } from './sessions/request-cards'
 import { GenUiCards } from './sessions/genui-cards'
 import { ThreadPages } from './sessions/thread-pages'
+import {
+  addTurnTools,
+  notePeakContext,
+  PluginSessions,
+  turnUsageOf,
+} from './sessions/plugin-sessions'
 import { ArchivedList } from './sessions/archived-list'
 import { CommandLists } from './sessions/command-lists'
 
@@ -1438,6 +1444,8 @@ export class SessionManager {
   private readonly requestCards: RequestCards
   private readonly genUiCards: GenUiCards
   private readonly threadPages: ThreadPages
+  /** The sessions plugins may know of, and what they are told as those change. */
+  readonly pluginSessions: PluginSessions
   private readonly archivedList: ArchivedList
   private readonly commandLists: CommandLists
 
@@ -1619,6 +1627,16 @@ export class SessionManager {
       persist: (live) => this.persist(live),
       titleOf: (live) => this.titleOf(live),
       stopWaiting: (live) => this.stopWaiting(live),
+    })
+    this.pluginSessions = new PluginSessions({
+      deps: this.deps,
+      records: this.records,
+      live: this.live,
+      summary: (sessionId) => this.summary(sessionId),
+      isArchived: (record) => this.isArchived(record),
+      botWorkVisibilityOf: (record) => this.botWorkVisibilityOf(record),
+      find: (sessionId, query) => this.find(sessionId, query),
+      historyEntries: (sessionId) => this.historyEntries(sessionId),
     })
     this.threadPages = new ThreadPages({
       deps: this.deps,
@@ -3440,6 +3458,7 @@ export class SessionManager {
     if (!prev || !sameSummaryValue(prev, summary)) {
       if (live) this.flushPatches(live)
       this.lastSummaries.set(sessionId, snapshotSummaryForDiff(summary))
+      this.pluginSessions.changed(prev, summary)
       this.updateBusy(sessionId)
       if (live?.prepared) {
         this.deps.events.summary(summary, [live.prepared.portId])
@@ -3665,6 +3684,7 @@ export class SessionManager {
         if (nextReq === null || nextReq === undefined) {
           patch = { ...patch, changes: { ...patch.changes, turnCache: null } }
         } else {
+          if (live.turn) notePeakContext(live.turn, nextReq)
           const nextTurnCache = patchTurnCache(
             live.thread.session.turnCache,
             nextReq,
@@ -3831,6 +3851,7 @@ export class SessionManager {
         }
       }
     }
+    this.pluginSessions.patched(live, normalized)
     live.queue.push(normalized)
     return true
   }
@@ -12265,6 +12286,7 @@ export class SessionManager {
     this.persist(live)
     if (added) {
       this.writeIndexNow()
+      this.pluginSessions.added(live)
       this.tellPlugins(live, 'session.started')
     }
     this.syncRunningSnapshot()
@@ -12280,10 +12302,11 @@ export class SessionManager {
     event: PluginHookEvent,
     payload?: Record<string, unknown>,
     content?: Record<string, unknown>,
+    extra?: Readonly<Record<string, Record<string, unknown>>>,
   ): void {
     const plugins = this.deps.plugins
     if (!plugins?.wants(event) || live.replaying || live.record.origin !== 'user') return
-    plugins.emit(event, this.summary(live.id), payload, content)
+    plugins.emit(event, this.summary(live.id), payload, content, extra)
   }
 
   /** For a session new to the index, which a host that dies within the debounce would lose. */
@@ -26895,31 +26918,39 @@ export class SessionManager {
 
   /**
    * The session's turns as the history tool reads them, numbered over the whole thread;
-   * `forFile` writes them for an exported file.
+   * `forFile` writes them for an exported file, and `tools` adds each turn's tool calls.
    */
-  async historyTurns(sessionId: string, forFile = false): Promise<RenderedTurn[]> {
-    const turnsOf = (entries: readonly ThreadEntry[], record: SessionRecord): RenderedTurn[] =>
-      threadTurns(
-        entries,
-        this.firstAgentOf(record),
-        (id) => this.deps.agents.name(id),
-        undefined,
-        undefined,
-        forFile,
-      )
+  async historyTurns(sessionId: string, forFile = false, tools = false): Promise<RenderedTurn[]> {
+    const { record, entries } = await this.historyEntries(sessionId)
+    const turns = threadTurns(
+      entries,
+      this.firstAgentOf(record),
+      (id) => this.deps.agents.name(id),
+      undefined,
+      undefined,
+      forFile,
+    )
+    if (tools) addTurnTools(turns, entries)
+    return turns
+  }
+
+  /** Every entry of the session, read without reviving it where the thread store has them. */
+  private async historyEntries(
+    sessionId: string,
+  ): Promise<{ record: SessionRecord; entries: readonly ThreadEntry[] }> {
     if (!this.live.has(sessionId)) {
       const record = this.recordOf(sessionId)
       const entries = await this.storedHistory(record)
-      if (entries) return turnsOf(entries, record)
+      if (entries) return { record, entries }
     }
     const live = await this.revive(sessionId)
     if (this.leftOut(live) > 0) {
       await this.flushed(live)
       const entries = await this.storedHistory(live.record)
-      if (entries) return turnsOf(entries, live.record)
+      if (entries) return { record: live.record, entries }
       await this.ensureWhole(live)
     }
-    return turnsOf(threadEntries(live.thread), live.record)
+    return { record: live.record, entries: threadEntries(live.thread) }
   }
 
   /**
@@ -26930,14 +26961,15 @@ export class SessionManager {
     sessionId: string,
     before: number | undefined,
     limit: number,
+    tools = false,
   ): Promise<HistoryPage> {
     const live = this.live.get(sessionId)
     if (!live || this.leftOut(live) > 0) {
       if (live) await this.flushed(live)
-      const page = await this.storedHistoryPage(this.recordOf(sessionId), before, limit)
+      const page = await this.storedHistoryPage(this.recordOf(sessionId), before, limit, tools)
       if (page) return page
     }
-    const all = await this.historyTurns(sessionId)
+    const all = await this.historyTurns(sessionId, false, tools)
     return { turns: historyPage(all, before, limit), total: all.length }
   }
 
@@ -26946,6 +26978,7 @@ export class SessionManager {
     record: SessionRecord,
     before: number | undefined,
     limit: number,
+    tools: boolean,
   ): Promise<HistoryPage | null> {
     const store = this.deps.threads
     if (!store || !hasReadableStoredThread(record)) return null
@@ -26977,10 +27010,9 @@ export class SessionManager {
     const entries = (splitLinks(raw) ?? raw).map((entry) => settled(entry, now))
     const agentId = stored.agentId ?? this.firstAgentOf(record)
     const offset = stored.first - 1
-    const turns = threadTurns(entries, agentId, (id) => this.deps.agents.name(id)).map((turn) => ({
-      ...turn,
-      number: turn.number + offset,
-    }))
+    const turns = threadTurns(entries, agentId, (id) => this.deps.agents.name(id))
+    if (tools) addTurnTools(turns, entries)
+    for (const turn of turns) turn.number += offset
     return { turns, total: stored.total }
   }
 
@@ -32118,9 +32150,13 @@ export class SessionManager {
     // After the caller sets the session's status, which the plugins read with the summary.
     if (first && this.deps.plugins?.wants('session.turnEnded')) {
       const durationMs = Math.max(0, this.now() - turn.startedAt)
+      const spent = turnUsageOf(live, turn, usage, this.deps.agents)
       queueMicrotask(() => {
         // A turn that ended in an error has no stop reason.
-        this.tellPlugins(live, 'session.turnEnded', { outcome: stopReason ?? 'error', durationMs })
+        const payload = { outcome: stopReason ?? 'error', durationMs }
+        this.tellPlugins(live, 'session.turnEnded', payload, undefined, {
+          'usage.read': { usage: spent },
+        })
       })
     }
     for (const ended of turn.ends.splice(0)) ended()
@@ -40091,6 +40127,7 @@ export class SessionManager {
   rename(sessionId: string, title: string | null): void {
     const record = this.recordOf(sessionId)
     const hadCustomTitle = record.customTitle !== undefined
+    this.pluginSessions.keep(sessionId, this.lastSummaries.has(sessionId))
     const previousTaskTitle = record.origin === 'task' ? record.title : null
     this.titles.bumpTitleMutation(sessionId)
     const value = title?.trim().replace(/\s+/g, ' ') || null
@@ -40272,6 +40309,7 @@ export class SessionManager {
       else delete record.leftSubSessions
       delete record.pinnedAt
       delete record.pinScope
+      this.pluginSessions.keep(record.id, this.lastSummaries.has(record.id))
       record.archivedAt = this.now()
       this.syncRecordWaitingDecision(record)
       this.syncSessionBusy(record.id)
@@ -44921,6 +44959,7 @@ export class SessionManager {
         await this.deps.projects.add(projectPath)
       }
     }
+    this.pluginSessions.keep(record.id, this.lastSummaries.has(record.id))
     delete record.archivedAt
     record.unarchivedAt = this.now()
     this.syncRecordWaitingDecision(record)
@@ -45642,6 +45681,7 @@ export class SessionManager {
     this.serializedRecords.delete(sessionId)
     this.dirtySerializedIds.delete(sessionId)
     this.lastSummaries.delete(sessionId)
+    this.pluginSessions.removed(sessionId)
     this.missing.delete(sessionId)
     this.watchers.delete(sessionId)
     this.seqs.delete(sessionId)

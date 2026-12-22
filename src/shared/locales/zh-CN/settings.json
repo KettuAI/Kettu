@@ -4896,7 +4896,7 @@
       "supportsLayers": "支持 {{layers}}",
       "routedPartialToast": "{{name}} 仅支持{{layers}}，已自动设为按层覆盖；其余层继续使用 {{defaultName}}。",
       "syncBoundaryNote": "由 {{provider}} 托管。该记忆层不参与 Kettu 端到端加密云同步。",
-      "syncBoundaryShort": "由 {{provider}} 托管，不参与 Kettu 端到端加密云同步。",
+      "syncBoundaryShort": "{{provider}} 会收到这层记忆的全文；不参与 Kettu 端到端加密云同步。",
       "warning": "切换记忆后端会改变记忆数据的读写去向。",
       "states": {
         "needsSetup": "需要设置",
@@ -4913,7 +4913,8 @@
         "name": "默认记忆后端",
         "description": "未单独覆盖时各记忆层默认使用的存储后端。",
         "label": "默认提供方",
-        "hint": "未单独覆盖时，所有记忆层默认使用该提供方。"
+        "hint": "未单独覆盖时，所有记忆层默认使用该提供方。",
+        "receives": "{{name}} 会收到记忆的全文。"
       },
       "perLayer": {
         "label": "按层指定提供方",

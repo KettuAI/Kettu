@@ -70,15 +70,16 @@ else of Kettu is reachable. `index.d.ts` lists every call and event, and
 
 A manifest asks for permissions under `extensions["sh.kettu"].permissions`, and a script may use
 only the calls of the permissions the user agreed to for the installed version. A call without its
-permission fails with an error that names it.
+permission fails with an error that names it. [`docs/plugin-api/`](../../docs/plugin-api/README.md) has
+a page on each part, with examples.
 
 | Permission                          | Risk    | Calls / Capabilities                                                                                                                                                                                               |
 | ----------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | none                                |         | `api.version`, `app.locale`, `app.colorMode`, `settings.get`, `settings.secret`, `storage.*`, `random.bytes`, `crypto.sha256`, `crypto.hmacSha256`, `encoding.base64Encode`, `encoding.base64Decode`, `status.set` |
 | `network:<domain>`, `network:*.<d>` | normal  | `network.fetch`, `network.download`, `network.upload`, and `network.ws.*` for that host or its subdomains (default-port HTTPS/WSS only, no private networks)                                                       |
 | `network.custom`                    | high    | Allows `network.fetch`, `network.download`, `network.upload`, and `network.ws.*` to reach origins saved by the user in `url` settings or Bot channel connection URL fields                                         |
-| `sessions.summary`                  | normal  | `sessions.list` and read-only session/workflow/AutoFix summary events                                                                                                                                              |
-| `sessions.content`                  | high    | `sessions.read`, full message text in `session.beforeSend`, tool titles in `session.toolFinished`, and session text in channel notices                                                                             |
+| `sessions.summary`                  | normal  | `sessions.list`, `sessions.get` and the session, workflow step and AutoFix events: state, progress, model, branch and pull requests, none of the conversation                                                      |
+| `sessions.content`                  | high    | `sessions.read` with tool calls, `sessions.search`, `session.output`, message text in `session.beforeSend`, tool titles and plan steps, and session text in channel notices                                        |
 | `sessions.start`                    | high    | `sessions.start` (up to 3 concurrent and 10 per rolling 24 hours) and `sessions.send` to sessions started by this plugin                                                                                           |
 | `tools`                             | normal  | Exposes functions declared under `tools` on Kettu's MCP service for agents to call                                                                                                                                 |
 | `prompt.attach`                     | caution | `session.beforeSend` hook (attach context) and composer `@` mention sources (`mentions`)                                                                                                                           |
@@ -90,8 +91,10 @@ permission fails with an error that names it.
 | `remote.stream`                     | high    | `remote.inbox.status`, `remote.inbox.send`, `remote.stream.send`, `remote.message` events, and Tier 3 local stream bus channels                                                                                    |
 | `remote.forward`                    | high    | `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list` (loopback-only tunnels)                                                                                           |
 | `desktop.control`                   | high    | Desktop input injection and control mode for native remote-desktop plugins (verified at runtime by the host)                                                                                                       |
-| `usage.read`                        | normal  | `usage.limits.list` (cached per-account subscription quota snapshots; no PII or extra provider requests)                                                                                                           |
+| `usage.read`                        | normal  | `usage.buckets.list`, `usage.limits.list` and a turn's numbers on `session.turnEnded` (opaque keys; no PII or extra provider requests)                                                                             |
 | `providers.read`                    | normal  | `providers.list` (sanitized summaries of configured Model Providers on this host; never exposes API keys or custom headers)                                                                                        |
+| `projects.paths`                    | caution | Adds `projectPath`, the folder, where the session, task and `workspace.*` calls and events name a project by `projectKey` and `projectName`                                                                        |
+| `workspace.read`                    | normal  | `workspace.*` lists of projects, tasks, workflows, Routines, artifacts, agents, MCP servers, commands, roles and Bots by name and state, and `workspace.changed`                                                   |
 | `projects.add`                      | caution | `projects.add` (asks the user in a confirmation card to add a local folder as a Kettu project; never adds without confirmation)                                                                                    |
 
 ## Tools, settings and storage

@@ -49,6 +49,8 @@ export interface RenderedTurn {
   steps?: string
   /** The turn's final agent reply (and any turn-end note after it), when present. */
   reply?: string
+  /** The turn's tool calls, for a reader that asked for them. */
+  tools?: ToolEntry[]
 }
 
 export interface CarriedContext {
@@ -285,7 +287,7 @@ function refText(ref: ContentRef, named: (name: string) => string): string {
   }
 }
 
-function contentText(content: readonly UserContent[]): string {
+export function contentText(content: readonly UserContent[]): string {
   return content
     .map((item) => (item.type === 'text' ? item.text : refText(item.ref, (name) => name)))
     .join('')

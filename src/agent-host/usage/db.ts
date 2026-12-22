@@ -30,6 +30,7 @@ import {
   normalizeModel,
   priceFor,
   PRICES,
+  QUARTER_MS,
   type FileCursor,
   type ModelTotal,
   type RunningTotal,
@@ -40,9 +41,6 @@ import { buildTurnUsage, parseTurnEntryId } from './record'
 import { keepsNewer } from './rows'
 
 export const SCHEMA_VERSION = 9
-
-/** Every time zone's offset is a multiple of 15 minutes, so a local day is a range of these. */
-export const QUARTER_MS = 900_000
 
 /** Claude Code's rows, whose sessions are looked up one by one; `claudf` is the next key after them. */
 const CLAUDE_KEYS = "source = 'log' AND key >= 'claude' AND key < 'claudf'"
@@ -613,6 +611,45 @@ export interface DbSummaryFilter {
   projects?: readonly string[]
 }
 
+/** Which quarter hours to read, by their number since the epoch, and of what. */
+export interface BucketQuery {
+  /** The first quarter hour. */
+  from: number
+  /** The first one after them. */
+  to: number
+  agentId?: AgentId
+  source?: UsageSource
+  /** Raw `buckets.project` values to include ('' stands for no project). */
+  projects?: readonly string[]
+  limit: number
+}
+
+/** The use of one model by one agent in one folder within a quarter hour. */
+export interface BucketRow {
+  quarter: number
+  source: UsageSource
+  agentId: AgentId
+  model: string
+  /** As it was stored; '' for none. */
+  project: string
+  requests: number
+  turns: number
+  input: number
+  output: number
+  reasoning: number
+  cacheRead: number
+  cacheWrite: number
+  cacheWrite1h: number
+  /** In USD; null when no price is known. */
+  cost: number | null
+}
+
+export interface BucketPage {
+  rows: BucketRow[]
+  /** The quarter hour the next page starts at; null after the last. */
+  next: number | null
+}
+
 /** What one agent's rows from one source hold, for Settings and the page's first day. */
 export interface SourceStats {
   agentId: AgentId
@@ -751,6 +788,17 @@ function prepareAll(db: DatabaseSync) {
       SELECT b.quarter, b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
       WHERE b.quarter >= ? AND b.quarter < ?
       GROUP BY b.quarter, b.agent_id, b.source, b.model`),
+    bucketPage: sql(`
+      SELECT b.quarter, b.source, b.agent_id, b.model, b.project,
+        SUM(b.cache_write_1h) AS cache_write_1h, ${SUMS}
+      FROM buckets b ${PRICE_JOIN}
+      WHERE b.quarter >= ? AND b.quarter < ?
+        AND (? IS NULL OR b.agent_id = ?)
+        AND (? IS NULL OR b.source = ?)
+        AND (? IS NULL OR b.project IN (SELECT value FROM json_each(?)))
+      GROUP BY b.quarter, b.source, b.agent_id, b.model, b.project
+      ORDER BY b.quarter, b.source, b.agent_id, b.model, b.project
+      LIMIT ?`),
     filteredDayBuckets: sql(`
       SELECT b.quarter, b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
       ${FILTER_WHERE}
@@ -1208,6 +1256,49 @@ export class UsageDb {
   /** Distinct raw project paths stored in buckets ('' stands for no project). */
   projects(): string[] {
     return this.guard((sql) => sql.distinctProjects.all().map((row) => String(row.project)), [])
+  }
+
+  /**
+   * The stored quarter hours of a range, oldest first. A page never ends inside one, so what it
+   * holds of a quarter hour is all of it; it is larger than `limit` only when a single one is.
+   */
+  buckets(query: BucketQuery): BucketPage {
+    const agentId = query.agentId ?? null
+    const source = query.source ?? null
+    const projects = query.projects ? JSON.stringify(query.projects) : null
+    return this.guard(
+      (sql) => {
+        const read = (from: number, to: number, limit: number): BucketRow[] =>
+          sql.bucketPage
+            .all(from, to, agentId, agentId, source, source, projects, projects, limit)
+            .map((row) => {
+              const sums = parts(row)
+              return {
+                quarter: num(row.quarter),
+                source: row.source === 'log' ? 'log' : 'kettu',
+                agentId: String(row.agent_id) as AgentId,
+                model: String(row.model),
+                project: String(row.project),
+                requests: sums.requests,
+                turns: sums.turns,
+                input: sums.input,
+                output: sums.output,
+                reasoning: sums.reasoning,
+                cacheRead: sums.cacheRead,
+                cacheWrite: sums.cacheWrite,
+                cacheWrite1h: num(row.cache_write_1h),
+                cost: sums.cost,
+              }
+            })
+        const rows = read(query.from, query.to, query.limit + 1)
+        if (rows.length <= query.limit) return { rows, next: null }
+        const cut = rows[rows.length - 1]!.quarter
+        const whole = rows.filter((row) => row.quarter < cut)
+        if (whole.length > 0) return { rows: whole, next: cut }
+        return { rows: read(cut, cut + 1, -1), next: cut + 1 < query.to ? cut + 1 : null }
+      },
+      { rows: [], next: null },
+    )
   }
 
   /**

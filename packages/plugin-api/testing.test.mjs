@@ -371,3 +371,76 @@ test('create.mjs starts a plugin whose own test passes', () => {
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('shows sessions, use and what Kettu holds only as the permissions allow', async () => {
+  const source = {
+    source: '',
+    manifest: {
+      name: 'reader',
+      extensions: {
+        'sh.kettu': {
+          script: 'main.js',
+          permissions: ['sessions.summary', 'usage.read', 'workspace.read'],
+        },
+      },
+    },
+  }
+  const wider = structuredClone(source)
+  wider.manifest.extensions['sh.kettu'].permissions.push('sessions.content', 'projects.paths')
+  /** @type {import('./testing.d.ts').PluginHarnessOptions} */
+  const options = {
+    sessions: [
+      {
+        id: 's1',
+        projectKey: 'app',
+        projectPath: '/code/app',
+        activity: { entry: 't1', kind: 'execute', startedAt: 1, title: 'pnpm test' },
+      },
+      { id: 's2', origin: 'subagent', parentId: 's1' },
+    ],
+    turns: {
+      s1: [
+        { number: 1, agent: 'codex', user: 'Fix the clock', assistant: 'Done' },
+        { number: 2, agent: 'codex', user: 'Thanks', assistant: 'The clock runs' },
+      ],
+    },
+    usageBuckets: [{ quarterMs: 900_000 }, { quarterMs: 900_000 }, { quarterMs: 1_800_000 }],
+    workspace: {
+      tasks: /** @type {any} */ ([
+        { id: 'a', projectPath: '/code/app', archived: false },
+        { id: 'b', projectPath: '/code/app', archived: false },
+      ]),
+    },
+  }
+  const plugin = loadPluginFromSource(source, options)
+  const wide = loadPluginFromSource(wider, options)
+  const list = /** @type {any} */ (await plugin.call('sessions.list'))
+  assert.deepEqual(
+    list.sessions.map((/** @type {any} */ session) => session.id),
+    ['s1'],
+  )
+  assert.equal(list.sessions[0].projectPath, undefined)
+  assert.deepEqual(list.sessions[0].activity, { entry: 't1', kind: 'execute', startedAt: 1 })
+  const all = /** @type {any} */ (await wide.call('sessions.list', { includeSubagents: true }))
+  assert.equal(all.sessions.length, 2)
+  assert.equal(all.sessions[0].projectPath, '/code/app')
+  assert.equal(all.sessions[0].activity.title, 'pnpm test')
+  await assert.rejects(() => plugin.call('sessions.search', { id: 's1', text: 'clock' }))
+  const found = /** @type {any} */ (await wide.call('sessions.search', { id: 's1', text: 'CLOCK' }))
+  assert.deepEqual(
+    found.matches.map((/** @type {any} */ match) => [match.turn, match.role]),
+    [
+      [2, 'assistant'],
+      [1, 'user'],
+    ],
+  )
+  const range = { from: 0, to: 10_000_000, limit: 1 }
+  const page = /** @type {any} */ (await plugin.call('usage.buckets.list', range))
+  assert.equal(page.buckets.length, 2)
+  const rest = /** @type {any} */ (
+    await plugin.call('usage.buckets.list', { ...range, cursor: page.nextCursor })
+  )
+  assert.deepEqual([rest.buckets.length, rest.nextCursor], [1, null])
+  const tasks = /** @type {any} */ (await plugin.call('workspace.tasks', { limit: 1 }))
+  assert.deepEqual(tasks, { tasks: [{ id: 'a', archived: false }], nextCursor: 'a' })
+})

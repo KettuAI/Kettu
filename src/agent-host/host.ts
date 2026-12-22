@@ -410,6 +410,7 @@ import { PluginChannels } from './plugin-runtime/channels'
 import { CardImageProxy } from './plugin-runtime/card-images'
 import { PluginHostClient } from './plugin-runtime/client'
 import { PluginHooks, type RequestFacts } from './plugin-runtime/hooks'
+import { WorkspaceWatch } from './plugin-runtime/workspace-watch'
 import { InstalledScripts } from './plugin-runtime/installed'
 import { PluginRefs } from './plugin-runtime/refs'
 import { PluginViews } from './plugin-runtime/views'
@@ -420,6 +421,7 @@ import { agentLimitWindows } from './plugin-runtime/usage-api'
 import { createPluginApi, type ColorMode } from './plugin-runtime/functions'
 import type { PLUGIN_EVENTS } from '@shared/plugin-events'
 import { PluginActivityStore } from './plugin-runtime/activity'
+import { createPluginData } from './host/plugin-data'
 import { createPluginDomains, type PluginHostParts } from './host/plugin-domains'
 import {
   createBinaryHttpsTransport,
@@ -1083,6 +1085,14 @@ export class AgentHost {
     clean: (target) => this.redactPluginLog(target),
     log: (level, message) => writeLog(level, 'plugins', message),
   })
+  /** Projects, sessions and use as plugins may see them. */
+  private readonly pluginData = createPluginData(() => ({
+    platform: this.options.platform,
+    projects: this.projects,
+    sessions: this.sessions,
+    usage: this.usage,
+    scratch: (folder) => this.scratch.contains(folder),
+  }))
   /** The parts of Kettu plugins may use, each with what it cleans up when a plugin stops. */
   private readonly pluginDomains = createPluginDomains(() => this.pluginParts())
   /** The plugin host, which runs the scripts of the installed plugins that are on. */
@@ -1092,11 +1102,7 @@ export class AgentHost {
       locale: () => this.settings.locale,
       colorMode: () => this.colorMode,
       sessions: {
-        list: () => this.sessions.list(),
-        turns: (sessionId, before, limit) =>
-          this.sessions.historyTurnPage(sessionId, before, limit),
-        info: (sessionId) => this.sessions.sessionInfo(sessionId),
-        summary: (sessionId) => this.sessions.summary(sessionId),
+        ...this.pluginData.sessions,
         startedBy: (starter) => this.sessions.startedBy(starter),
         agents: () => this.agents.statuses(),
         defaultAgent: () => this.settings.defaultAgent,
@@ -1111,7 +1117,6 @@ export class AgentHost {
         send: (pluginId, sessionId, text) =>
           this.sessions.sendFromPlugin(pluginId, sessionId, text),
         now: () => Date.now(),
-        platform: () => this.options.platform,
       },
       own: {
         setting: (pluginId, key) => this.plugins.settingValue(pluginId, key),
@@ -1165,6 +1170,7 @@ export class AgentHost {
         hostId: () => os.hostname(),
         cachedLimits: (agentId) => this.agents.cachedUsageLimits(agentId),
         agentOrder: () => this.settings.agentOrder,
+        buckets: this.pluginData.buckets,
       },
       providers: {
         list: () => this.providerLibrary.list(),
@@ -1174,6 +1180,7 @@ export class AgentHost {
         onInvalidate: (pluginId) => this.externalQuotas.invalidatePlugin(pluginId),
       },
       projects: this.pluginProjectAdds,
+      projectRefs: this.pluginData.refs,
       domains: this.pluginDomains.calls,
     }),
     activity: { record: (pluginId, fact) => this.pluginActivity.record(pluginId, fact) },
@@ -1249,8 +1256,15 @@ export class AgentHost {
   private readonly pluginHooks = new PluginHooks({
     client: this.pluginHost,
     refs: this.pluginRefs,
+    infos: this.pluginData.infos,
     title: (pluginId) => this.plugins.titleOf(pluginId),
     log: (level, message) => writeLog(level, 'plugins', message),
+  })
+  /** Tells plugins which of the lists they read changed. */
+  private readonly pluginWorkspace = new WorkspaceWatch({
+    wanted: () => this.pluginHooks.wants('workspace.changed'),
+    tell: (lists) => this.pluginHooks.emit('workspace.changed', null, { lists }),
+    fromPlugins: (kind) => this.plugins.resources(kind),
   })
   /** Kettu's notices as the channels of plugins hear of them, and the answers relayed from there. */
   private readonly pluginChannels = new PluginChannels({
@@ -4753,21 +4767,19 @@ export class AgentHost {
         attention: (task, kind) => this.taskAttention(task, kind),
         step: (event, info) => {
           this.scheduleActivity()
-          this.pluginHooks.emit(event === 'started' ? 'task.stepStarted' : 'task.stepEnded', null, {
-            task: {
-              id: info.taskId,
-              title: info.title,
-              workflow: info.workflowName,
-              project: info.projectPath,
-            },
-            step: {
-              id: info.stepId,
-              name: info.stepName,
-              round: info.round,
-              agent: info.agentId,
-              outcome: info.outcome,
-            },
-          })
+          const name = event === 'started' ? 'task.stepStarted' : 'task.stepEnded'
+          if (!this.pluginHooks.wants(name)) return
+          const step = {
+            id: info.stepId,
+            name: info.stepName,
+            round: info.round,
+            agent: info.agentId,
+            outcome: info.outcome,
+          }
+          const { taskId: id, title, workflowName: workflow, projectPath: project } = info
+          void this.pluginData
+            .taskEvent({ id, title, workflow, project }, project)
+            .then(({ task, extra }) => this.pluginHooks.emit(name, null, { task, step }, {}, extra))
         },
         ended: (view, written) => {
           this.scheduleActivity()
@@ -4945,11 +4957,17 @@ export class AgentHost {
       send: (portId, event) => this.hub.send([portId], event),
       servicePort: () => this.artifactService.listeningPort,
     })
+    const syncedChanges = watchSyncedChanges(() =>
+      options.send({ type: 'host:sync-local-changed' }),
+    )
     this.hub = new PortHub({
       handlers: this.handlers(),
       validators: createValidators(platform),
       closed: (portId) => this.portClosed(portId),
-      broadcasted: watchSyncedChanges(() => options.send({ type: 'host:sync-local-changed' })),
+      broadcasted: (event) => {
+        syncedChanges(event)
+        this.pluginWorkspace.saw(event)
+      },
       log,
     })
     this.projects.setActivityLookup(() => {
@@ -5789,7 +5807,9 @@ export class AgentHost {
     if (JSON.stringify(previous.marketplace.mcp) !== JSON.stringify(next.marketplace.mcp)) {
       // What a server gave can no longer be read once it leaves the library.
       for (const sessionId of this.sessionMcp.keys()) this.toolNamesOf(sessionId)
+      this.pluginWorkspace.note('mcpServers')
     }
+    if (previous.defaultAgent !== next.defaultAgent) this.pluginWorkspace.note('agents')
     this.settings = next
     if (this.localHostName() !== previousHostName) {
       this.bots.hostNameChanged()
@@ -8175,6 +8195,7 @@ export class AgentHost {
       artifacts: this.artifacts,
       artifactService: this.artifactService,
       bots: this.bots,
+      commands: this.commands,
       files: this.files,
       git: this.git,
       hostFs: this.hostFs,
@@ -8183,9 +8204,12 @@ export class AgentHost {
       pluginHost: this.pluginHost,
       plugins: this.plugins,
       projects: this.projects,
+      projectRefs: this.pluginData.refs,
       providers: this.providerLibrary,
+      roles: this.roles,
       routines: this.routines,
       sessions: this.sessions,
+      sessionInfos: this.pluginData.infos,
       tasks: this.tasks,
       usage: this.usage,
       workflows: this.workflowLibrary,
@@ -10454,6 +10478,7 @@ export class AgentHost {
       this.pluginRecalls.stop()
       this.pluginHost.stop()
       this.pluginDomains.dispose()
+      this.pluginWorkspace.dispose()
       this.load.stop()
       this.usage.stop()
       this.artifacts.stop()

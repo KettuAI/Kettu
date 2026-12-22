@@ -104,6 +104,8 @@ export class PluginHostClient {
   private readonly inFlightActivations = new Map<string, number>()
   private readonly deactivatedGeneration = new Map<string, number>()
   private statuses = new Map<string, PluginStatus>()
+  /** Who hears of each event, kept because some are asked about for every word an agent writes. */
+  private readonly heard = new Map<string, { id: string; permissions: readonly string[] }[]>()
   private readonly logBuffers = new Map<string, PluginLogEntry[]>()
   private nextLogId = 1
   private readonly defaultRedact = createRedactor()
@@ -125,6 +127,7 @@ export class PluginHostClient {
     this.bumpGeneration(plugin.id)
     this.plugins.set(plugin.id, { ...plugin, activation: [...plugin.activation] })
     this.grants.set(plugin.id, [...permissions])
+    this.heard.clear()
   }
 
   /** Forgets a plugin, as when it is removed or turned off, and unloads its script. */
@@ -132,6 +135,7 @@ export class PluginHostClient {
     const generation = this.bumpGeneration(pluginId)
     const hadPlugin = this.plugins.delete(pluginId)
     this.grants.delete(pluginId)
+    this.heard.clear()
     const needsDeactivate =
       this.statuses.get(pluginId)?.state === 'active' ||
       (this.inFlightActivations.get(pluginId) ?? 0) > 0
@@ -318,7 +322,13 @@ export class PluginHostClient {
    * The plugins an event may be sent to: those whose manifests name it and that hold the
    * permission it needs, but for one that crashed too often.
    */
-  subscribers(event: string, permission: string): { id: string; permissions: readonly string[] }[] {
+  subscribers(
+    event: string,
+    permission: string,
+  ): readonly { id: string; permissions: readonly string[] }[] {
+    const key = `${event} ${permission}`
+    const known = this.heard.get(key)
+    if (known) return known
     const out: { id: string; permissions: readonly string[] }[] = []
     for (const [id, plugin] of this.plugins) {
       const permissions = this.grants.get(id) ?? []
@@ -326,6 +336,7 @@ export class PluginHostClient {
       if (this.statuses.get(id)?.state === 'disabled') continue
       out.push({ id, permissions })
     }
+    this.heard.set(key, out)
     return out
   }
 
@@ -659,6 +670,7 @@ export class PluginHostClient {
   }
 
   private changed(dropped: readonly string[] = []): void {
+    this.heard.clear()
     this.options.onStatus?.(this.status(), dropped)
   }
 }

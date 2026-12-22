@@ -16,9 +16,22 @@ import type {
   RemotePortSummary,
   RemoteStreamSendInput,
   SessionInfo,
+  SessionsListOptions,
+  SessionsReadOptions,
   SessionTurn,
+  UsageBucket,
   UsageLimitsListOptions,
   UsageLimitsListResult,
+  WorkspaceAgent,
+  WorkspaceArtifact,
+  WorkspaceBot,
+  WorkspaceCommand,
+  WorkspaceMcpServer,
+  WorkspaceProject,
+  WorkspaceRole,
+  WorkspaceRoutine,
+  WorkspaceTask,
+  WorkspaceWorkflow,
 } from './index.d.ts'
 
 export interface RecordedFetchRequest {
@@ -61,6 +74,23 @@ export interface RecordedWsFrame {
   encoding: 'text' | 'base64'
 }
 
+/** A session of a test: its id, and what matters of the rest. */
+export type TestSession = Partial<SessionInfo> & { id: string }
+
+/** What Kettu holds in a test, by the list that returns it. */
+export interface TestWorkspace {
+  projects?: WorkspaceProject[]
+  tasks?: WorkspaceTask[]
+  workflows?: WorkspaceWorkflow[]
+  routines?: WorkspaceRoutine[]
+  artifacts?: WorkspaceArtifact[]
+  agents?: WorkspaceAgent[]
+  mcpServers?: WorkspaceMcpServer[]
+  commands?: WorkspaceCommand[]
+  roles?: WorkspaceRole[]
+  bots?: WorkspaceBot[]
+}
+
 export interface PluginHarnessOptions {
   /** Initial non-secret settings keyed by setting key. */
   settings?: Record<string, string | boolean>
@@ -82,23 +112,25 @@ export interface PluginHarnessOptions {
   wsOpen?: (socket: FakeWsSocket) => void | Promise<void>
   /** Handler invoked on `network.ws.send`. */
   wsSend?: (frame: RecordedWsFrame) => void
-  /** Static sessions list returned by `sessions.list`. */
-  sessions?: SessionInfo[]
+  /**
+   * The sessions `sessions.list` filters and `sessions.get` finds; what one leaves out is filled
+   * in. Give `projectPath`, an activity's `title` and a plan's `step` as well: the plugin gets
+   * them only with the permission they need, as in Kettu.
+   */
+  sessions?: TestSession[]
   /** Dynamic handler for `sessions.list`. */
-  sessionsList?: (options: {
-    project?: string
-    includeArchived?: boolean
-    limit?: number
-  }) =>
-    | SessionInfo[]
-    | { sessions: SessionInfo[] }
-    | Promise<SessionInfo[] | { sessions: SessionInfo[] }>
+  sessionsList?: (
+    options: SessionsListOptions,
+  ) =>
+    | TestSession[]
+    | { sessions: TestSession[] }
+    | Promise<TestSession[] | { sessions: TestSession[] }>
+  /** The conversations `sessions.read` and `sessions.search` read, by session id. */
+  turns?: Record<string, SessionTurn[]>
   /** Dynamic handler for `sessions.read`. */
-  sessionsRead?: (options: {
-    id: string
-    before?: number
-    limit?: number
-  }) =>
+  sessionsRead?: (
+    options: SessionsReadOptions,
+  ) =>
     | { total: number; turns: SessionTurn[]; moreBefore: number | null }
     | Promise<{ total: number; turns: SessionTurn[]; moreBefore: number | null }>
   /** Dynamic handler for `sessions.start`. */
@@ -167,6 +199,10 @@ export interface PluginHarnessOptions {
   usageLimitsList?: (
     options: UsageLimitsListOptions,
   ) => UsageLimitsListResult | Promise<UsageLimitsListResult>
+  /** What `usage.buckets.list` pages through; what one leaves out is filled in. */
+  usageBuckets?: (Partial<UsageBucket> & { quarterMs: number })[]
+  /** What the calls of `workspace.*` return. */
+  workspace?: TestWorkspace
   /** Configured model providers returned by `providers.list`. */
   providers?: PluginProviderSummary[]
   /** Handler answering `projects.add`. */
