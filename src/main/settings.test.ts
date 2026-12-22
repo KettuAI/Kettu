@@ -38,7 +38,7 @@ import enHostsLocale from '@shared/locales/en/hosts.json'
 import zhHostsLocale from '@shared/locales/zh-CN/hosts.json'
 import enSettingsLocale from '@shared/locales/en/settings.json'
 import zhSettingsLocale from '@shared/locales/zh-CN/settings.json'
-import { extractPortableSettings } from './sync/provider'
+import { extractPortableSettings, PORTABLE_SETTINGS_KEYS } from './sync/provider'
 import { setLocale } from './i18n'
 import { SettingsStore } from './settings'
 import {
@@ -5098,6 +5098,33 @@ describe('global toggle window shortcut setting (#4242)', () => {
   })
 })
 
+describe('area capture shortcut setting', () => {
+  it('starts unset and in the foreground only, and keeps valid values across a restart', async () => {
+    expect(DEFAULT_SETTINGS.shortcuts).toMatchObject({ captureArea: '', captureAreaGlobal: false })
+    const store = await SettingsStore.load(dir)
+    store.update(
+      validateSettingsPatch({ shortcuts: { captureArea: 'cmd+alt+4', captureAreaGlobal: true } }),
+    )
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().shortcuts).toMatchObject({
+      captureArea: 'Mod+Alt+4',
+      captureAreaGlobal: true,
+    })
+  })
+
+  it('refuses a key alone, a system key and a switch that is no switch', () => {
+    for (const captureArea of ['K', 'F12', 'Mod+C']) {
+      expect(() => validateSettingsPatch({ shortcuts: { captureArea } })).toThrow()
+      const read = parseSettingsFile({ version: 1, shortcuts: { captureArea } })
+      expect(read.settings.shortcuts.captureArea).toBe('')
+      expect(read.problems).toHaveLength(1)
+    }
+    expect(() =>
+      validateSettingsPatch({ shortcuts: { captureAreaGlobal: 'yes' as never } }),
+    ).toThrow()
+  })
+})
+
 describe('appearance.zoom 默认缩放与重置行为', () => {
   it('默认界面缩放为 100%，且重置步进（step = 0）回到 100%', async () => {
     expect(DEFAULT_SETTINGS.appearance.zoom).toBe(1)
@@ -5951,6 +5978,34 @@ describe('notifications.botWork setting (#5503)', () => {
     expect(fromOlder.general.autoArchiveFinishedBotWork).toBe(
       DEFAULT_SETTINGS.general.autoArchiveFinishedBotWork,
     )
+  })
+
+  it('takes only the offered days to archive inactive sessions, and keeps the answer here', () => {
+    const patch = {
+      general: { archiveInactiveDays: 30, archiveInactiveConfirmedDays: 30 },
+    } as const
+    expect(validateSettingsPatch(patch)).toEqual(patch)
+    for (const days of [0, 8, '7', true]) {
+      expect(() => validateSettingsPatch({ general: { archiveInactiveDays: days } })).toThrow()
+      expect(() =>
+        validateSettingsPatch({ general: { archiveInactiveConfirmedDays: days } }),
+      ).toThrow()
+    }
+    expect(DEFAULT_SETTINGS.general.archiveInactiveDays).toBeNull()
+    expect(DEFAULT_SETTINGS.general.archiveInactiveConfirmedDays).toBeNull()
+
+    const remote = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(withHostSettings(DEFAULT_SETTINGS, hostSettingsPart(remote)).general).toMatchObject(
+      patch.general,
+    )
+    const older = hostSettingsPart(DEFAULT_SETTINGS)
+    delete older.general.archiveInactiveDays
+    delete older.general.archiveInactiveConfirmedDays
+    expect(withHostSettings(remote, older).general.archiveInactiveDays).toBeNull()
+
+    // The choice syncs; that its user saw what goes does not.
+    expect(PORTABLE_SETTINGS_KEYS).toContain('general.archiveInactiveDays')
+    expect(PORTABLE_SETTINGS_KEYS).not.toContain('general.archiveInactiveConfirmedDays')
   })
 
   it('validates and forwards optional bots search exclusion and archived work retention settings', () => {

@@ -4958,7 +4958,8 @@ export class BrowserViews {
       return true
     }
     // The app's shortcuts still work while the page has focus, as in an artifact's frame.
-    const key = forwardedKey(input, process.platform, this.deps.settings?.().shortcuts?.overrides)
+    const shortcuts = this.deps.settings?.().shortcuts
+    const key = forwardedKey(input, process.platform, shortcuts?.overrides, shortcuts?.captureArea)
     if (!key) return false
     const contents = liveContents(this.deps.window())
     if (!contents) return true

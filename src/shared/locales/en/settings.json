@@ -382,6 +382,20 @@
       "name": "Allow agents to archive sessions",
       "description": "On by default. Grants agents permission to archive finished sessions when needed—finished sessions are not automatically archived after every task. Turn off to block agents from archiving regular sessions.",
       "keywords": "archive agent session permission sidebar keep manual auto archive finished"
+    },
+    "archiveInactive": {
+      "name": "Auto-archive inactive sessions",
+      "description": "Archives sessions without activity for this long. Sessions that are running, waiting for you, unread, pinned, open on a device, or that hold a draft or unmerged changes stay. Nothing is deleted, and you can restore a session at any time.",
+      "keywords": "archive auto archive inactive idle old sessions days sidebar clean up",
+      "off": "Off",
+      "days": "After {{days}} days",
+      "waiting": "Set to {{days}} days on another computer. Nothing is archived on this one until you review how many sessions that takes.",
+      "review": "Review",
+      "dialogTitle": "Archive sessions inactive for {{days}} days?",
+      "dialogCount_one": "{{count}} session will be archived shortly, together with its sub-sessions. From then on, Kettu archives sessions as they reach that age. Nothing is deleted, worktrees stay, and you can restore a session at any time.",
+      "dialogCount_other": "{{count}} sessions will be archived shortly, together with their sub-sessions. From then on, Kettu archives sessions as they reach that age. Nothing is deleted, worktrees stay, and you can restore a session at any time.",
+      "dialogNone": "No session to archive has been inactive that long yet. From then on, Kettu archives sessions as they reach that age. Nothing is deleted, worktrees stay, and you can restore a session at any time.",
+      "confirm": "Turn on"
     }
   },
   "appearance": {
@@ -6350,6 +6364,7 @@
     "conflictBadge": "Conflict",
     "groups": {
       "global": "Global",
+      "captureArea": "Screenshot",
       "general": "General",
       "sessions": "Sessions",
       "composer": "Composer",
@@ -6371,11 +6386,23 @@
       "waylandHint": "On Linux Wayland, compositors may restrict global shortcuts while other apps are focused.",
       "waylandLimited": "Registered, though Linux Wayland compositors may block global shortcuts while another app is focused."
     },
+    "captureArea": {
+      "clearTitle": "Clear shortcut"
+    },
     "items": {
       "toggleWindow": {
         "name": "Show or hide Kettu",
         "description": "Bring Kettu’s main window to the front from any app, or hide it when already focused.",
         "keywords": "global shortcut hotkey toggle show hide summon bring front window"
+      },
+      "captureArea": {
+        "name": "Capture an area to the composer",
+        "description": "Opens the macOS area picker and attaches the picture to the current session. Esc cancels. Needs Screen Recording permission.",
+        "keywords": "screenshot screen capture area region grab snip shortcut hotkey attach composer"
+      },
+      "captureAreaGlobal": {
+        "name": "Also in the background",
+        "description": "The shortcut works while another app is in front, then brings Kettu forward with the picture."
       },
       "newSession": {
         "name": "New session",
@@ -6459,7 +6486,8 @@
       "conflictCustom": "Conflicts with “{{name}}”. Change it first or pick another shortcut.",
       "conflictBuiltin": "Conflicts with built-in shortcut “{{name}}”. Pick another shortcut.",
       "conflictStopShortcut": "Conflicts with the Computer use emergency stop shortcut.",
-      "conflictToggleWindow": "Conflicts with the global “Show or hide Kettu” shortcut."
+      "conflictToggleWindow": "Conflicts with the global “Show or hide Kettu” shortcut.",
+      "conflictCaptureArea": "Conflicts with the “Capture an area to the composer” shortcut."
     },
     "filterPlaceholder": "Filter shortcuts…",
     "fixedHint": "Fixed shortcut, cannot be changed",

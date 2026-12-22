@@ -401,6 +401,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
           'auto-hide-floating-board',
           'new-session-board',
           'guided-questions',
+          'archive-inactive',
         ]),
       ],
     }

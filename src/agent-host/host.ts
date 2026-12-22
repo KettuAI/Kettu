@@ -138,6 +138,7 @@ import type {
   ThemeCallAnswer,
   ThemeCallResult,
 } from '@shared/host-control'
+import { effectiveIdleArchiveDays } from '@shared/idle-archive'
 import { CONTENT_ENTRIES, CURRENT_FORMATS, type ArtifactExportFormat } from '@shared/artifact-types'
 import {
   isComputerScreenToolName,
@@ -461,6 +462,7 @@ import { piModelRequests } from './model-requests/pi'
 import { byHarness } from './model-requests/reader'
 import { AcpMessages, acpModelRequests } from './model-requests/acp-messages'
 import { IdleRelease } from './idle-release'
+import { IDLE_DAY_MS, IdleArchiver } from './sessions/idle-archive'
 import { LoadMonitor } from './load/monitor'
 import { SystemReader } from './load/system'
 import { PortHub, type Handlers } from './rpc'
@@ -731,6 +733,20 @@ export class AgentHost {
   private readonly media: MediaService
   private botWorkRetentionStartTimer: ReturnType<typeof setTimeout> | null = null
   private botWorkRetentionInterval: ReturnType<typeof setInterval> | null = null
+  /** Archives the sessions left without activity for as long as the user chose. */
+  private readonly idleArchiver = new IdleArchiver({
+    now: () => Date.now(),
+    days: () =>
+      effectiveIdleArchiveDays(
+        this.settings.archiveInactiveDays,
+        this.settings.archiveInactiveConfirmedDays,
+      ),
+    connected: () => this.hub.interactivePorts().length > 0,
+    candidates: (idleMs) => this.sessions.inactiveSessions(idleMs),
+    archive: (sessionId, idleMs, wanted) =>
+      this.sessions.archiveInactive(sessionId, idleMs, wanted),
+    log: (level, message) => this.diagnostics.log(level, message),
+  })
   private readonly htmlPreviews: HtmlPreviews
   private gitUnsubscribe: (() => void)[] = []
   /** Ports keeping a project's git status live, by path key. */
@@ -3772,6 +3788,12 @@ export class AgentHost {
       botWorkFrom: (bot, level) => this.bots?.workFrom(bot, level) ?? null,
       botWorkPermission: (sessionId) =>
         this.bots?.workPermissionForSession(null, sessionId) ?? null,
+      sessionInUse: (sessionId) =>
+        this.agentInbox.hasOpenFor(sessionId) ||
+        this.dispatcher.hasOpenDispatchFrom(sessionId) ||
+        this.tasks.hasOpenTaskOf(sessionId) ||
+        this.bots.hasOpenWorkFrom(sessionId),
+      terminalsOpen: (sessionId) => this.terminalsOpen(sessionId),
       workflowStepActive: (sessionId) => this.tasks?.isActiveStepSession(sessionId) ?? false,
       botWorkPermissionRequested: (snapshot) => {
         void this.bots?.onWorkPermissionRequested(snapshot).catch((error: unknown) => {
@@ -5156,6 +5178,7 @@ export class AgentHost {
       host.scheduleUpdateAutoResume(interruptedIds, worktreesChecked, agentsDetected)
     }
     host.startBotWorkRetentionMaintenance(worktreesChecked)
+    void worktreesChecked.catch(() => {}).then(() => host.idleArchiver.start())
     return host
   }
 
@@ -9842,6 +9865,20 @@ export class AgentHost {
     })
   }
 
+  /**
+   * Whether ending the session's terminals would take something: one that runs a command, waits for
+   * a password, or that the user opened. A host that cannot tell counts as holding one.
+   */
+  private async terminalsOpen(sessionId: string): Promise<boolean> {
+    const answer = await this.terminalCall({ kind: 'list', sessionId })
+    // Without a terminal host no terminal is open.
+    if ('error' in answer) return answer.error.code !== 'unavailable'
+    if (answer.result.kind !== 'list') return true
+    return answer.result.terminals.some(
+      (item) => item.exitCode === null && (item.busy || item.password || item.opener === 'user'),
+    )
+  }
+
   /** `terminal-result`: the terminal host's answer to a call this host forwarded. */
   terminalResult(callId: number, answer: TerminalCallAnswer): void {
     const resolve = this.terminalCalls.get(callId)
@@ -10252,6 +10289,7 @@ export class AgentHost {
       const reopenItems = this.fileAccessTools.pendingReopenItems()
       this.fileAccessTools.shutdown()
       this.stopBotWorkRetentionMaintenance()
+      this.idleArchiver.stop()
       // Stores every thread as it stands; from here on what the agents send changes none.
       this.sessions.shutdown()
       this.sshTools.disconnectAll()
@@ -11257,7 +11295,6 @@ export class AgentHost {
         )
       },
       'sessions.attachEarly': ({ sessionId }) => sessions.attachEarly(sessionId),
-      'sessions.setDrafts': ({ sessionIds }, { portId }) => sessions.setDrafts(sessionIds, portId),
       'sessions.cancel': ({ sessionId }) => sessions.cancel(sessionId),
       'sessions.runningWork': ({ sessionIds }) => ({ sessions: sessions.runningWork(sessionIds) }),
       'sessions.usages': ({ sessionIds }) =>
@@ -11725,6 +11762,11 @@ export class AgentHost {
         await this.bots.removeEndedRequestsForSession(null, sessionId)
         this.options.send({ type: 'host:media-revoke', sessionId })
       },
+      'sessions.reportDrafts': ({ sessionIds }, { device }) =>
+        sessions.noteDrafts(sessionIds, device?.id ?? null),
+      'sessions.countInactive': async ({ days }) => ({
+        count: await sessions.countInactive(days * IDLE_DAY_MS),
+      }),
       'sessions.removeEmpty': ({ keep }) => sessions.removeEmptyOnce(keep),
       'sessions.takeReturned': ({ sessionId }, { portId }) =>
         sessions.takeReturned(sessionId, portId),

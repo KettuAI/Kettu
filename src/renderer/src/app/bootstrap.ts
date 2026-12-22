@@ -19,7 +19,6 @@ import { hasPendingSessions } from '@renderer/stores/pending-sessions'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { launchTarget } from '@renderer/app/restore'
 import { restoreDraftAttachments } from '@renderer/features/session/composer/attachments'
-import { draftedSessions, subscribeDraftedIds } from '@renderer/features/session/composer/drafts'
 import { allPanes, focusedPane, readLayout } from '@renderer/features/split/layout'
 import { openCatalogRow } from '@renderer/features/marketplace/plugin-landing'
 import {
@@ -262,6 +261,7 @@ import {
   hostRequestsClosed,
   hostRequestsOpened,
 } from '@renderer/features/settings/host-requests'
+import { draftReportHostClosed, draftReportHostOpened } from './draft-report'
 import { goneHosts, hostListed, initHostSessions } from './host-sessions'
 import { isAutomaticNavigation, withAutomaticNavigation } from './navigation-context'
 import { reportWindowContent } from './window-content'
@@ -765,14 +765,6 @@ export function setWindowHidden(hidden: boolean): void {
   showFront(true)
 }
 
-/**
- * Each host hears which of its sessions have an unsent draft here, so it does not compact one the
- * user is about to go on with. An older host has no such request.
- */
-function tellDrafts(): void {
-  host('sessions.setDrafts', { sessionIds: draftedSessions() }).catch(() => {})
-}
-
 /** Unread with no mark of the user's, so being in view makes it read. */
 function unreadByItself(summary: SessionSummary | undefined): boolean {
   return summary?.attention === 'unread' && !summary.manualUnread
@@ -966,7 +958,6 @@ export function bootstrap(): Promise<unknown> {
       clearHostPluginProjectAdds(null)
       return
     }
-    tellDrafts()
     if (!wasDisconnected) {
       showFront()
       return
@@ -975,6 +966,7 @@ export function bootstrap(): Promise<unknown> {
     hostBrowserTabsOpened(null)
     // A host that stopped before it recorded the removal runs it now; one that did does nothing.
     void removeEmptySessions()
+    draftReportHostOpened(null)
     void loadHostState()
     artifactsChanged()
     refreshHostPlugins(null, { loadSurfaces: true })
@@ -989,7 +981,6 @@ export function bootstrap(): Promise<unknown> {
     rewatchFiles(null)
   })
   useViewStore.subscribe(() => showFront())
-  subscribeDraftedIds(tellDrafts)
   useSessionsStore.subscribe((state, prev) => {
     if (windowHidden) return
     const visibleIds = visibleFrontSessionIds()
@@ -1078,6 +1069,7 @@ export function bootstrap(): Promise<unknown> {
     initHostSessions({
       event: (hostId, event) => onHostEvent(event, hostId),
       opened: (hostId) => {
+        draftReportHostOpened(hostId)
         hostBrowserTabsOpened(hostId)
         artifactsHostOpened(hostId)
         routinesHostOpened(hostId)
@@ -1097,7 +1089,6 @@ export function bootstrap(): Promise<unknown> {
         void loadPendingPluginProjectAdds(hostId)
         rewatchAll((sessionId) => sessionHost(sessionId) === hostId)
         showFront(true)
-        tellDrafts()
         rewatchGit(hostId)
         void loadGitTools(hostId)
         void loadAutoFixSnapshot(hostId)
@@ -1106,6 +1097,7 @@ export function bootstrap(): Promise<unknown> {
         if (waitingSessions.size > 0) closeUnlistedPanes(waitingSessions)
       },
       closed: (hostId) => {
+        draftReportHostClosed(hostId)
         clearHostSessionBrowserTabs(hostId)
         clearHostPluginProjectAdds(hostId)
         hostRequestsClosed(hostId)
@@ -1124,7 +1116,6 @@ export function bootstrap(): Promise<unknown> {
         fleetHostOpened(hostId)
         rewatchAll((sessionId) => sessionHost(sessionId) === hostId)
         showFront(true)
-        tellDrafts()
         rewatchGit(hostId)
         rewatchFiles(hostId)
       },
@@ -1193,6 +1184,7 @@ export function bootstrap(): Promise<unknown> {
   void takeReturnedMessages()
   // Asked first, so the host reads the threads before the ones the launch opens.
   void removeEmptySessions()
+  draftReportHostOpened(null)
   refreshLocalArtifacts()
   const sessionState = loadSessionState()
   void loadAgents()

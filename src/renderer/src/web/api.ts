@@ -884,6 +884,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       retryGlobal: async () => ({ shortcut: '', state: 'disabled', wayland: false }),
       onGlobalStatusChanged: () => () => {},
     },
+    areaCapture: { start: async () => {}, take: async () => null },
     themes: themesApi,
     avatars: {
       load: async (url) => {

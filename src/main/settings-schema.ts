@@ -152,6 +152,7 @@ import {
   IN_VIEW_MINUTES,
   OUT_OF_VIEW_MINUTES,
 } from '@shared/idle-release'
+import { IDLE_ARCHIVE_DAYS, isIdleArchiveDays } from '@shared/idle-archive'
 import { LANGUAGE_SETTINGS, resolveLocale, type Locale } from '@shared/locale'
 import {
   catalogSkillId,
@@ -447,8 +448,8 @@ const isStopShortcutValue: Check = (value, path) =>
     ? null
     : `"${path}" must be empty or two or more modifiers and a key, such as Control+Alt+Command+.`
 
-/** Validates the optional desktop global toggle-window shortcut (empty = disabled). */
-const isToggleWindowShortcut: Check = (value, path) => {
+/** Validates an optional desktop global shortcut (empty = disabled). */
+const isOptionalGlobalShortcut: Check = (value, path) => {
   if (value === '') return null
   const checked = validateGlobalShortcut(value)
   if (checked.ok) return null
@@ -846,6 +847,12 @@ function isAutoFixMaxFailures(value: unknown, path: string): string | null {
     : `"${path}" must be an integer between ${AUTOFIX_FAILURES_MIN} and ${AUTOFIX_FAILURES_MAX}`
 }
 
+function isIdleArchiveChoice(value: unknown, path: string): string | null {
+  return value === null || isIdleArchiveDays(value)
+    ? null
+    : `"${path}" must be null or one of ${IDLE_ARCHIVE_DAYS.join(', ')}`
+}
+
 const SECTION_FIELDS = {
   general: {
     language: oneOf(...LANGUAGE_SETTINGS),
@@ -867,6 +874,8 @@ const SECTION_FIELDS = {
     autoSwitchAccountOnLimit: isBoolean,
     autoArchiveFinishedSessions: isBoolean,
     autoArchiveFinishedBotWork: isBoolean,
+    archiveInactiveDays: isIdleArchiveChoice,
+    archiveInactiveConfirmedDays: isIdleArchiveChoice,
     agentPasswords: isBoolean,
     strictPermissions: isBoolean,
     documentProjectFiles: isBoolean,
@@ -1027,7 +1036,9 @@ const SECTION_FIELDS = {
   },
   shortcuts: {
     overrides: isShortcutOverrides,
-    toggleWindow: isToggleWindowShortcut,
+    toggleWindow: isOptionalGlobalShortcut,
+    captureArea: isOptionalGlobalShortcut,
+    captureAreaGlobal: isBoolean,
   },
   cloud: { enabled: isBoolean, marketplaceCatalog: isBoolean },
   onboarding: { done: isBoolean, step: oneOf(...ONBOARDING_STEPS) },
@@ -2817,6 +2828,9 @@ export function mergeSettings(
   if (patch.shortcuts?.toggleWindow !== undefined) {
     edit('shortcuts').toggleWindow = sanitizeToggleWindowShortcut(patch.shortcuts.toggleWindow)
   }
+  if (patch.shortcuts?.captureArea !== undefined) {
+    edit('shortcuts').captureArea = sanitizeToggleWindowShortcut(patch.shortcuts.captureArea)
+  }
   if (patch.proxy) {
     next.proxy = normalizeProxy(patch.proxy)
     cloned.add('proxy')
@@ -3367,8 +3381,8 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
         target[key] = readShortcutOverrides(value[key], problems)
         continue
       }
-      if (section === 'shortcuts' && key === 'toggleWindow') {
-        const problem = isToggleWindowShortcut(value[key], 'shortcuts.toggleWindow')
+      if (section === 'shortcuts' && (key === 'toggleWindow' || key === 'captureArea')) {
+        const problem = isOptionalGlobalShortcut(value[key], `shortcuts.${key}`)
         if (problem) problems.push(problem)
         else target[key] = sanitizeToggleWindowShortcut(value[key])
         continue
@@ -4058,6 +4072,8 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     autoSwitchAccountOnLimit: settings.general.autoSwitchAccountOnLimit,
     autoArchiveFinishedSessions: settings.general.autoArchiveFinishedSessions,
     autoArchiveFinishedBotWork: settings.general.autoArchiveFinishedBotWork,
+    archiveInactiveDays: settings.general.archiveInactiveDays,
+    archiveInactiveConfirmedDays: settings.general.archiveInactiveConfirmedDays,
     botWorkNotifications: settings.notifications.botWork,
     agentPasswords: settings.general.agentPasswords,
     strictPermissions: settings.general.strictPermissions,

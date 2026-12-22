@@ -703,6 +703,10 @@ export interface SessionRecord {
   pinnedAt?: number // when the user pinned it, which orders pinned sessions
   pinScope?: SessionPinScope // 'project' keeps it at top of its project; omitted means global Pinned group
   archivedAt?: number // when the user archived it; off the sidebar while set
+  /** When it was last restored or imported, from which its time without activity counts anew. */
+  unarchivedAt?: number
+  /** Who holds an unsent draft for it: paired devices by id, `local` for this computer's windows. */
+  draftedOn?: string[]
   /** Archived alone: the sub-sessions it left in the list, which restoring it puts back under it. */
   leftSubSessions?: string[]
   startedBy?: string // the session whose agent started it through start_session, or `plugin:<id>`
@@ -2153,6 +2157,10 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
         ? { pinScope: 'project' as const }
         : {}),
       ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
+      ...(isTime(item.unarchivedAt) ? { unarchivedAt: item.unarchivedAt } : {}),
+      ...(Array.isArray(item.draftedOn) && item.draftedOn.length > 0
+        ? { draftedOn: item.draftedOn.filter(isString) }
+        : {}),
       ...leftSubSessionsOf(item.leftSubSessions),
       ...(isString(item.startedBy) ? { startedBy: item.startedBy } : {}),
       ...(parseRemoteStarter(item.remoteStartedBy)

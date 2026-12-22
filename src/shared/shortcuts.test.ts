@@ -15,6 +15,7 @@ import {
   canTriggerFindInSession,
   eventToShortcut,
   findAllShortcutConflicts,
+  findCaptureAreaConflict,
   findShortcutConflict,
   findToggleWindowConflict,
   formatShortcutForPlatform,
@@ -1196,5 +1197,24 @@ describe('toggleSidePanel shortcut (#6440)', () => {
     expect(zhSettings.shortcuts.items.toggleSidePanel.name).toBe('显示或隐藏侧边面板')
     expect(enMain.menu.toggleSidePanel).toBe('Show or Hide Side Panel')
     expect(zhMain.menu.toggleSidePanel).toBe('显示或隐藏侧边面板')
+  })
+})
+
+describe('area capture shortcut conflicts', () => {
+  it('is checked against every other shortcut, and they against it', () => {
+    expect(findCaptureAreaConflict('Mod+K', null, 'darwin')).toMatchObject({ kind: 'custom' })
+    expect(findCaptureAreaConflict('Mod+F', null, 'darwin')).toMatchObject({ kind: 'builtin' })
+    expect(
+      findCaptureAreaConflict('Alt+Space', null, 'darwin', { toggleWindowShortcut: 'Alt+Space' }),
+    ).toMatchObject({ kind: 'toggle-window' })
+    expect(findCaptureAreaConflict('Mod+Alt+4', null, 'darwin')).toBeNull()
+
+    const taken = { captureAreaShortcut: 'Mod+Alt+4' }
+    expect(findToggleWindowConflict('Mod+Alt+4', null, 'darwin', taken)).toMatchObject({
+      kind: 'capture-area',
+    })
+    expect(findShortcutConflict('newSession', 'Mod+Alt+4', null, 'darwin', taken)).toMatchObject({
+      kind: 'capture-area',
+    })
   })
 })

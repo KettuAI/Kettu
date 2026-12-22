@@ -75,7 +75,6 @@ function setup(options: Options = {}) {
   const prompts: string[] = []
   const cancels: string[] = []
   const targets = new Map<string, SessionTarget>()
-  const devices = new Map<string, string>()
   let created = 0
   let entries = 0
 
@@ -215,10 +214,6 @@ function setup(options: Options = {}) {
     file,
     returned,
     portOpen: () => true,
-    portDevice: (portId: string) => {
-      const id = devices.get(portId)
-      return id === undefined ? null : ({ id, name: id } as never)
-    },
     threads,
     reportsDir: path.join(dir, 'reports'),
     diagnostics: new Diagnostics(),
@@ -266,7 +261,6 @@ function setup(options: Options = {}) {
     connection,
     context,
     targets,
-    devices,
     prompts,
     cancels,
     add,
@@ -510,18 +504,15 @@ describe('compacting an idle session before its prompt cache expires (#9167)', (
     expect(h.compacts()).toBe(0)
   })
 
-  it('leaves a session with a draft on any device alone, also once that device is away', async () => {
+  it('leaves a session with a draft on any device alone until it is gone', async () => {
     const h = setup()
     const id = await h.start()
-    h.devices.set('phone-1', 'phone')
-    h.devices.set('phone-2', 'phone')
-    h.sessions.setDrafts([id], 'phone-1')
-    h.sessions.setDrafts([], 'window')
-    h.sessions.portClosed('phone-1')
+    h.sessions.noteDrafts([id], 'phone')
+    h.sessions.noteDrafts([], null)
     await pass(56 * MINUTE)
     expect(h.compacts()).toBe(0)
     // The same phone is back without the draft, and there is still time.
-    h.sessions.setDrafts([], 'phone-2')
+    h.sessions.noteDrafts([], 'phone')
     await pass(1_000)
     expect(h.compacts()).toBe(1)
   })

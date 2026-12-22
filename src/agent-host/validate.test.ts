@@ -2687,15 +2687,29 @@ describe('attachments', () => {
   })
 })
 
-describe('the sessions a client holds a draft for', () => {
-  it('takes their ids and nothing of the drafts', () => {
-    expect(posix['sessions.setDrafts']({ sessionIds: ['a', 'b'], text: 'secret' })).toEqual({
-      sessionIds: ['a', 'b'],
-    })
-    rejects(() => posix['sessions.setDrafts']({}))
-    rejects(() => posix['sessions.setDrafts']({ sessionIds: 'a' }))
-    rejects(() => posix['sessions.setDrafts']({ sessionIds: [1] }))
-    rejects(() => posix['sessions.setDrafts']({ sessionIds: Array(10_001).fill('a') }))
+describe('requests about inactive sessions', () => {
+  const requests = createValidators('darwin')
+
+  it('counts only for the offered days', () => {
+    expect(requests['sessions.countInactive']({ days: 30, extra: 1 })).toEqual({ days: 30 })
+    for (const days of [undefined, null, 0, 8, '7']) {
+      expect(() => requests['sessions.countInactive']({ days })).toThrow()
+    }
+  })
+
+  it('takes a list of session ids as the drafts', () => {
+    const report = requests['sessions.reportDrafts']
+    expect(report({ sessionIds: ['a', 'b'], extra: 1 })).toEqual({ sessionIds: ['a', 'b'] })
+    expect(report({ sessionIds: [] })).toEqual({ sessionIds: [] })
+    for (const sessionIds of [
+      undefined,
+      'a',
+      [1],
+      [''],
+      Array.from({ length: 10_001 }, () => 'a'),
+    ]) {
+      expect(() => report({ sessionIds })).toThrow()
+    }
   })
 })
 

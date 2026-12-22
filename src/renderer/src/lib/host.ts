@@ -198,9 +198,6 @@ function learnDeviceHomeHost(deviceId: string, botId: string, requestId: unknown
 /** The other hosts that last heard which of their sessions the window shows. */
 const showing = new Set<string>()
 
-/** The other hosts that last heard of drafts for sessions of theirs. */
-const drafting = new Set<string>()
-
 /** Deeper than any request, result or event nests. */
 const MAX_DEPTH = 64
 
@@ -255,7 +252,6 @@ export function forgetHostSessions(hostId: string): void {
   for (const [id, on] of botRequestHosts) if (on === hostId) botRequestHosts.delete(id)
   for (const [id, on] of deviceHomeHosts) if (on === hostId) deviceHomeHosts.delete(id)
   showing.delete(hostId)
-  drafting.delete(hostId)
 }
 
 /** The other host a terminal runs on, or null for this computer's and the unknown. */
@@ -532,13 +528,6 @@ export function host<M extends HostMethod>(
   if (method === 'sessions.show') {
     const { sessionIds, focused, opened } = params as HostParams<'sessions.show'>
     return showOnHosts(sessionIds, focused, opened) as Promise<HostResult<M>>
-  }
-  if (method === 'sessions.setDrafts') {
-    const { sessionIds } = params as HostParams<'sessions.setDrafts'>
-    return dispatchShowOnHosts(sessionIds, drafting, {
-      sendLocal: (ids) => hostAt(null, 'sessions.setDrafts', { sessionIds: ids }),
-      sendRemote: (hostId, ids) => hostAt(hostId, 'sessions.setDrafts', { sessionIds: ids }),
-    }) as Promise<HostResult<M>>
   }
   return hostAt(routeOf(method, params), method, params)
 }
