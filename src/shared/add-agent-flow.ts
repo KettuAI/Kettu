@@ -29,6 +29,8 @@ export interface AddAgentConfigInput {
   supportsProviders: boolean
   /** Usable provider IDs selected to bind to the agent. */
   selectedProviderIds: readonly string[]
+  /** The user switched some off, which has to be saved even when none is left on. */
+  providersDecided?: boolean
   /** Whether the official/native source should stay enabled (false disables it). */
   officialEnabled: boolean
   /** Codebuddy site for key-only added agents, or null when not applicable. */
@@ -448,7 +450,7 @@ export async function runAddAgentFlow(
     const desiredProviderIds = dedupeProviderIds(plan.config.selectedProviderIds)
     const needsBind =
       completed.appliedProviderIds === null
-        ? desiredProviderIds.length > 0
+        ? desiredProviderIds.length > 0 || plan.config.providersDecided === true
         : !sameStringList(completed.appliedProviderIds, desiredProviderIds)
     if (needsBind) {
       try {

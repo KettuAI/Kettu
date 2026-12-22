@@ -808,7 +808,13 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
       if (url.endsWith('/models')) {
         return new Response(
           JSON.stringify({
-            data: [{ id: 'deepseek-chat', context_length: 131072 }, { id: 'deepseek-v4-preview' }],
+            data: [
+              { id: 'deepseek-chat', context_length: 131072 },
+              {
+                id: 'deepseek-v4-preview',
+                pricing: { prompt: '0.0000003', completion: '0.0000012', request: '0' },
+              },
+            ],
           }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         )
@@ -865,6 +871,7 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     const sync = await library.syncModels(ds.id)
     expect(sync.upstreamCount).toBe(2)
     expect(sync.added.map((m) => m.id)).toEqual(['deepseek-v4-preview'])
+    expect(sync.added[0]?.price).toEqual({ currency: 'USD', input: 0.3, output: 1.2 })
     expect(sync.missing).toEqual(['deepseek-coder'])
     expect(sync.unchanged).toEqual(['deepseek-chat'])
     expect(library.get(ds.id)?.models.find((m) => m.id === 'deepseek-coder')?.missingUpstream).toBe(

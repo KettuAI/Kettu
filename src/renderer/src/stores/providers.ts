@@ -307,7 +307,13 @@ export function useProvidersActions(): ProvidersScopeActions {
       },
       updateProvider: (providerId, patch) => {
         const mHostKey = providerMutationHostKey(hostId)
-        const shouldProject = patch.models !== undefined || patch.followPresetUpdates !== undefined
+        const shouldProject =
+          patch.models !== undefined ||
+          patch.followPresetUpdates !== undefined ||
+          patch.name !== undefined ||
+          patch.disabled !== undefined ||
+          patch.newModels !== undefined ||
+          patch.turnedOn !== undefined
         return providerMutationQueue.enqueue(mHostKey, providerId, {
           ...(shouldProject
             ? { applyOptimistic: (base) => applyProviderPatchOptimistic(base, patch) }

@@ -1,13 +1,16 @@
-// Settings › Model providers section: compact header, discovered config strip,
-// compact 4-column table (no "Used in"), and flat inline catalog empty state.
+// Settings > Model providers: the list of them, or the catalog to add the first one from.
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Add01Icon, PlugSocketIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { DiscoveredConfigProvider, ModelProvider } from '@shared/providers'
+import type {
+  DiscoveredConfigProvider,
+  ModelProvider,
+  ProviderUpdatePatch,
+} from '@shared/providers'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { toast } from '@renderer/components/ui/toast'
-import type { HostRequest } from '@renderer/lib/host'
+import { errorMessage, type HostRequest } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
 import { agentName } from '@renderer/stores/agents'
 import { reloadAgentProviderConfig } from '@renderer/stores/agent-providers'
@@ -20,16 +23,26 @@ import {
   usePendingProviderImport,
   useProvidersActions,
 } from '@renderer/stores/providers'
+import { openModelMenu } from '@renderer/stores/model-menu-request'
+import {
+  clearProviderSearchRequest,
+  useProviderSearchRequest,
+} from '@renderer/stores/provider-search-request'
 import { openProviderSettings, useViewStore } from '@renderer/stores/view'
 import { ImportConfigProviderDialog } from '../agent-model-providers'
 import { ControlError, SetButton, WindowRevokedNotice } from '../controls'
 import type { GroupDef, RowDef, SectionDef } from '../model'
 import { PendingCard } from '../rows'
 import { AddProviderDialog, type AddProviderStart } from './add-provider-dialog'
-import { hostOfEndpoints } from './helpers'
+import { enabledModelsCount, hostOfEndpoints, openExternalUrl } from './helpers'
 import { UpdateKeyDialog } from './provider-detail-dialogs'
 import { ProviderDetailPage } from './provider-detail-page'
-import { DiscoveredStrip, EmptyProvidersCatalog, ProviderListTable } from './providers-rows'
+import {
+  DiscoveredStrip,
+  EmptyProvidersCatalog,
+  ProviderListTable,
+  TurnedOnNotice,
+} from './providers-rows'
 import {
   applyProvidersDiscoverError,
   applyProvidersDiscoverResult,
@@ -41,6 +54,7 @@ import {
   providersHostTargetOf,
   setAddProviderDialogOpen,
   setImportDialogTarget,
+  setJustAddedProvider,
   setKeyDialogTarget,
   startProviderRetry,
   syncProvidersSectionState,
@@ -66,7 +80,8 @@ export function useProvidersSection(): SectionDef {
   if (currentState !== sectionState) {
     setSectionState(currentState)
   }
-  const { hostEpoch, discovered, importing, retrying, keyTarget, addState } = currentState
+  const { hostEpoch, discovered, importing, retrying, keyTarget, addState, justAddedId } =
+    currentState
   const currentTarget = providersHostTargetOf(currentState)
   const retryingId = retrying?.providerId ?? null
 
@@ -176,16 +191,21 @@ export function useProvidersSection(): SectionDef {
   const pendingImport = usePendingProviderImport()
   const activeImport =
     active && hostId === null && state.loaded && pendingImport ? pendingImport : null
-  const dialogOpen = activeImport ? true : addState.open
+  const wanted = useProviderSearchRequest((s) => s.query)
+  const activeSearch = active && state.loaded && !activeImport ? wanted : null
+  const dialogOpen = activeImport || activeSearch !== null ? true : addState.open
   const dialogStart: AddProviderStart = activeImport
     ? { kind: 'import', draft: activeImport.draft, nonce: activeImport.nonce }
-    : addState.start
+    : activeSearch !== null
+      ? { kind: 'pick', query: activeSearch }
+      : addState.start
 
   const presets = state.presets?.presets ?? []
 
   const openAdd = (start: AddProviderStart = { kind: 'pick' }) => {
     if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) return
     if (hostId === null && pendingImport) clearPendingProviderImport(pendingImport.nonce)
+    clearProviderSearchRequest()
     setSectionState((prev) => openAddProviderDialog(prev, currentTarget, start))
   }
 
@@ -212,6 +232,32 @@ export function useProvidersSection(): SectionDef {
       })
   }
 
+  const announceAdded = (provider: ModelProvider) => {
+    if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) return
+    setSectionState((prev) => setJustAddedProvider(prev, currentTarget, provider.id))
+    toast(
+      t('providers.toast.providerAdded', {
+        name: provider.name,
+        count: enabledModelsCount(provider.models),
+      }),
+      { label: t('providers.toast.chooseModel'), onClick: openModelMenu },
+    )
+  }
+
+  const topUp = (provider: ModelProvider) => {
+    const preset = presets.find((item) => item.id === provider.presetId)
+    const url = preset?.dashboardUrl || preset?.keyUrl
+    if (url) openExternalUrl(url)
+    else openProviderSettings(provider.id)
+  }
+
+  const update = (provider: ModelProvider, patch: ProviderUpdatePatch) => {
+    void actions
+      .updateProvider(provider.id, patch)
+      .catch((e: unknown) => toast(errorMessage(e), undefined, { tone: 'warning' }))
+  }
+
+  const isEmpty = state.loaded && state.providers.length === 0
   const hero = (
     <header className="kmp-head">
       <div className="kmp-head__row">
@@ -225,7 +271,9 @@ export function useProvidersSection(): SectionDef {
           </SetButton>
         </span>
       </div>
-      <p className="kmp-head__sub">{t('pages.providers', onHost)}</p>
+      <p className="kmp-head__sub">
+        {isEmpty ? t('providers.list.emptySubtitle') : t('pages.providers', onHost)}
+      </p>
     </header>
   )
 
@@ -248,6 +296,7 @@ export function useProvidersSection(): SectionDef {
         onOpenChange={(next) => {
           if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) return
           if (!next && activeImport) clearPendingProviderImport(activeImport.nonce)
+          if (!next) clearProviderSearchRequest()
           setSectionState((prev) => setAddProviderDialogOpen(prev, currentTarget, next))
         }}
         onTest={async (input) => {
@@ -261,9 +310,7 @@ export function useProvidersSection(): SectionDef {
             throw createStaleProviderTargetError()
           }
           const added = await actions.createProvider(input)
-          if (isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) {
-            toast(t('providers.toast.providerAdded'))
-          }
+          announceAdded(added)
           void actions
             .test({
               providerId: added.id,
@@ -324,13 +371,13 @@ export function useProvidersSection(): SectionDef {
             }
             return request('providers.import', input)
           }}
-          onImported={() => {
+          onImported={(provider) => {
             const importedAgentId = importing.agentId
             void actions.refresh()
             void reloadAgentProviderConfig(hostId, importedAgentId)
             if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) return
             setSectionState((prev) => setImportDialogTarget(prev, currentTarget, null))
-            toast(t('providers.toast.providerAdded'))
+            announceAdded(provider)
             void refreshDiscoveredFor(currentTarget, request)
           }}
         />
@@ -353,6 +400,8 @@ export function useProvidersSection(): SectionDef {
     }
   }
 
+  const turnedOn = state.providers.filter((provider) => provider.turnedOn)
+
   const plainGroup: GroupDef = {
     id: 'providers-main',
     label: t('sections.providers'),
@@ -373,12 +422,19 @@ export function useProvidersSection(): SectionDef {
               className={state.providers.length > 0 ? 'kmp-detail-alert' : undefined}
             />
           )}
+          <TurnedOnNotice
+            providers={turnedOn}
+            onRead={() => turnedOn.forEach((provider) => update(provider, { turnedOn: false }))}
+          />
           <DiscoveredStrip entries={discovered} onImport={openImport} />
           {state.providers.length > 0 ? (
             <ProviderListTable
               providers={state.providers}
               retryingId={retryingId}
+              justAddedId={justAddedId}
               onOpen={(id) => openProviderSettings(id)}
+              onToggle={(provider, on) => update(provider, { disabled: !on })}
+              onTopUp={topUp}
               onRetry={handleRetry}
               onChangeKey={openChangeKey}
             />
@@ -388,6 +444,7 @@ export function useProvidersSection(): SectionDef {
               onPickPreset={(preset) => openAdd({ kind: 'preset', preset })}
               onOpenAll={() => openAdd({ kind: 'pick' })}
               onPickCustom={() => openAdd({ kind: 'custom' })}
+              onImportLink={() => openAdd({ kind: 'link' })}
             />
           )}
         </div>
