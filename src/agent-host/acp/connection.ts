@@ -352,6 +352,7 @@ import {
 } from './cursor-config'
 import { runWithCursorWorkspaceTrust } from './cursor-trust'
 import { resolveCrowMcpSessionError, type AcpStderrTracker } from './crow-mcp'
+import { nameDevinModels } from './devin-models'
 import {
   SESSION_MODELS_META,
   mergeHermesModelConfig,
@@ -1080,6 +1081,8 @@ export class AcpConnection implements AgentConnection {
   private droidElicitationSeq = 0
   /** Cursor 被规范化为布尔开关的字符串下拉选项编码表，供 `setConfigOption` 还原线上字符串值。 */
   private readonly cursorBooleanSelects = new Map<string, CursorBooleanSelectEncoding>()
+  /** The effort options of Devin's models, by model id, as its sessions showed them. */
+  private readonly devinEfforts = new Map<string, ConfigOption>()
   /** Sessions whose model selector came from legacy ACP `models` (`SessionModelState`) or Hermes config fallback. */
   private readonly legacyModelSessions = new Set<string>()
   /** Latest known config snapshot for Hermes and legacy-model sessions, used after `session/set_model`. */
@@ -2147,6 +2150,10 @@ export class AcpConnection implements AgentConnection {
     return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'cursor'
   }
 
+  private get devin(): boolean {
+    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'devin'
+  }
+
   private get gemini(): boolean {
     return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'gemini'
   }
@@ -2170,7 +2177,11 @@ export class AcpConnection implements AgentConnection {
         if (selection) this.codebuddyUnsyncedModels.set(sessionId, selection)
       }
       if (
-        (this.cursor || this.agy || this.hermes || this.legacyModelSessions.has(sessionId)) &&
+        (this.cursor ||
+          this.devin ||
+          this.agy ||
+          this.hermes ||
+          this.legacyModelSessions.has(sessionId)) &&
         update.sessionUpdate === 'config_option_update'
       ) {
         const mapped = this.config(update.configOptions, null)
@@ -2996,6 +3007,7 @@ export class AcpConnection implements AgentConnection {
     }
     if (this.cursor) return normalizeCursorConfig(mapped, this.cursorBooleanSelects)
     if (this.agy) return sanitizeAgyModelChoices(mapped)
+    if (this.devin) return nameDevinModels(mapped, this.devinEfforts)
     return mapped
   }
 

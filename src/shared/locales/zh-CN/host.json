@@ -1080,6 +1080,11 @@
       "required": "DevEco Code 没有可用的模型。请登录华为账号，或在它的配置里添加服务商。"
     }
   },
+  "devin": {
+    "auth": {
+      "loginDescription": "在这台电脑上登录 Devin"
+    }
+  },
   "trae": {
     "auth": {
       "personal": "使用 TRAE 账号登录",

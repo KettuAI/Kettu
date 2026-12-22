@@ -13,4 +13,13 @@ export const DEVIN: AgentDefinition = {
   installs: {
     archive: {},
   },
+  // Offered before `devin acp` ever ran, since a missing sign-in is found without starting it.
+  terminalLogins: [
+    {
+      id: 'devin-login',
+      name: 'agent.signIn.terminal',
+      description: 'devin.auth.loginDescription',
+      args: ['auth', 'login'],
+    },
+  ],
 }

@@ -1089,6 +1089,11 @@
       "required": "DevEco Code has no model to run. Sign in with a HUAWEI ID, or add a provider to its settings."
     }
   },
+  "devin": {
+    "auth": {
+      "loginDescription": "Signs in to Devin on this computer"
+    }
+  },
   "trae": {
     "auth": {
       "personal": "Sign in with a TRAE account",
