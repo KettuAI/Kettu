@@ -76,6 +76,7 @@ import { isScratchSubdirPath, ScratchFolders } from './scratch'
 import { HostError } from './errors'
 import { SessionTools, type SessionToolsDeps } from './session-tools'
 import { SYNTHETIC_MODE_ID, toolEntryId } from './session-updates'
+import { SSH_EXEC, SSH_REQUEST_ACCESS, SshTools } from './ssh/tools'
 import {
   carriedBoundaryIndex,
   CONTINUE_COLD_CACHE_IDLE_MS,
@@ -183,6 +184,7 @@ function manager(
     onBotWorkActivity?: SessionManagerDeps['onBotWorkActivity']
     botMainReportedWorkSessions?: SessionManagerDeps['botMainReportedWorkSessions']
     botPaused?: SessionManagerDeps['botPaused']
+    sshOutcomeOwed?: SessionManagerDeps['sshOutcomeOwed']
     agentInbox?: SessionManagerDeps['agentInbox']
     git?: SessionManagerDeps['git']
     updateAutoResumeConcurrency?: SessionManagerDeps['updateAutoResumeConcurrency']
@@ -283,6 +285,7 @@ function manager(
       ? { botMainReportedWorkSessions: extra.botMainReportedWorkSessions }
       : {}),
     ...(extra.botPaused ? { botPaused: extra.botPaused } : {}),
+    ...(extra.sshOutcomeOwed ? { sshOutcomeOwed: extra.sshOutcomeOwed } : {}),
     ...(extra.updateAutoResumeConcurrency !== undefined
       ? { updateAutoResumeConcurrency: extra.updateAutoResumeConcurrency }
       : {}),
@@ -20490,7 +20493,11 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
 })
 
 describe('stop_session cascade teardown (#3505)', () => {
-  async function setupStopHarness(name: string, settings?: Record<string, unknown>) {
+  async function setupStopHarness(
+    name: string,
+    settings?: Record<string, unknown>,
+    sshOutcomeOwed?: SessionManagerDeps['sshOutcomeOwed'],
+  ) {
     const repo = path.join(dir, name)
     await mkdir(repo, { recursive: true })
 
@@ -20593,6 +20600,7 @@ describe('stop_session cascade teardown (#3505)', () => {
           sessionsChanged: () => {},
           restoreConfig: (_agentId: string, config: unknown) => config,
         },
+        ...(sshOutcomeOwed ? { sshOutcomeOwed } : {}),
         ...(settings ? { settings } : {}),
       },
     )
@@ -21071,6 +21079,149 @@ describe('stop_session cascade teardown (#3505)', () => {
         expect(fx.sessions.summary(work.sessionId).workPending).toBeUndefined(),
       )
     })
+
+    it.each(['access', 'exec', 'rollout'] as const)(
+      'stays pending after an SSH %s card is answered until its result reached it (#7862)',
+      async (card) => {
+        let ssh: SshTools | null = null
+        const fx = await setupStopHarness(
+          `repo-bot-done-ssh-${card}`,
+          undefined,
+          (sessionId) => ssh?.owesOutcome(sessionId) ?? false,
+        )
+        const { sessions } = fx
+        const servers = ['web-1', 'web-2'].map((alias, index) => ({
+          id: alias,
+          alias,
+          host: `10.0.0.${index + 1}`,
+          port: 22,
+          username: 'ops',
+          groups: [],
+          tier: 'production' as const,
+          note: '',
+          hostKey: { algorithm: 'ssh-ed25519', fingerprint: `SHA256:${alias}`, verifiedAt: 1 },
+          updatedAt: 1,
+        }))
+        let deliver = () => {}
+        const delivery = new Promise<void>((resolve) => {
+          deliver = resolve
+        })
+        const told: string[] = []
+        ssh = new SshTools({
+          hostName: () => 'Test Host',
+          vault: () => ({ enabled: true, servers, credentials: [], plainTextSecrets: false }),
+          secrets: () => ({ byId: {}, plainText: false }),
+          sessionMode: () => ({ mode: 'auto', tier: 'ask', unattended: false, agentName: 'Codex' }),
+          askAccess: (id, draft) => sessions.sshAccessAsked(id, draft),
+          settleAccess: (id, entryId, outcome, device) =>
+            sessions.sshAccessSettled(id, entryId, outcome, device),
+          askExec: (id, draft) => sessions.sshExecAsked(id, draft),
+          recordExecDirect: (id, draft) => sessions.sshExecDirect(id, draft),
+          updateExec: (id, entryId, changes) => sessions.sshExecUpdated(id, entryId, changes),
+          askRollout: (id, entryId) => sessions.sshRolloutAsked(id, entryId),
+          recordAlert: () => {},
+          audit: () => {},
+          tell: async (id, text) => {
+            told.push(text)
+            await delivery
+            await sessions.sendCardAnswer(id, text)
+          },
+          outcomeSettled: (id) => sessions.sshOutcomeSettled(id),
+          waitMs: 1,
+        })
+        vi.spyOn(ssh.pool, 'exec').mockResolvedValue({
+          exitCode: 0,
+          stdout: 'ok',
+          stderr: '',
+          truncated: false,
+          timedOut: false,
+          durationMs: 1,
+        })
+
+        const { sessionId } = await sessions.createBotWorkSession({
+          projectPath: fx.repo,
+          agentId: 'codex',
+          model: null,
+          prompt: 'Restart the servers',
+          title: 'Bot SSH work',
+          level: 'full',
+          worktree: false,
+          bot: botRef,
+        })
+        await vi.waitFor(() => expect(fx.activePrompts.size).toBe(1))
+        const acp = [...fx.activePrompts.keys()][0]!
+        const caller = { sessionId, project: fx.repo }
+        const aliases = servers.map((server) => server.alias)
+        if (card !== 'access') {
+          ssh.leases.grant({
+            sessionId,
+            agentName: 'Codex',
+            servers,
+            level: 'exec',
+            durationMinutes: 15,
+            approvedByDevice: 'Test Host',
+          })
+        }
+        const pending = await (card === 'access'
+          ? ssh.call(
+              SSH_REQUEST_ACCESS,
+              { servers: aliases, level: 'read', reason: 'Logs' },
+              caller,
+            )
+          : ssh.call(SSH_EXEC, { servers: aliases, command: 'systemctl restart nginx' }, caller))
+        expect(pending.structuredContent).toMatchObject({ status: 'pending' })
+
+        fx.activePrompts.get(acp)!.resolve({ stopReason: 'end_turn', tokens: null })
+        fx.activePrompts.delete(acp)
+        await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
+        ssh.abortTurn(sessionId)
+        expect(sessions.summary(sessionId).permissionCount).toBe(1)
+
+        const kind = card === 'access' ? 'ssh_access' : 'ssh_exec'
+        const entryId = (await sessions.open(sessionId)).entries.find(
+          (entry) => entry.kind === kind,
+        )!.id
+        const expectOwed = () => {
+          const summary = sessions.summary(sessionId)
+          expect(summary.permissionCount).toBe(0)
+          expect(summary.status).toBe('ready')
+          expect(summary.workPending).toBe(true)
+        }
+        if (card === 'access') {
+          sessions.answerSshAccess(sessionId, entryId, 'allow')
+        } else {
+          sessions.answerSshExec(sessionId, entryId, 'run', card === 'rollout')
+        }
+        expectOwed()
+        if (card === 'rollout') {
+          await vi.waitFor(() => expect(sessions.summary(sessionId).permissionCount).toBe(1))
+          sessions.answerSshRollout(sessionId, entryId, 'continue')
+          expectOwed()
+        }
+        await vi.waitFor(() => expect(told).toHaveLength(1))
+        expectOwed()
+
+        // The result wakes the session, whose work is done once that turn ends.
+        deliver()
+        await vi.waitFor(() => expect(fx.activePrompts.has(acp)).toBe(true))
+        await vi.waitFor(() => expect(ssh!.owesOutcome(sessionId)).toBe(false))
+        expect(sessions.summary(sessionId).status).toBe('running')
+        fx.activePrompts.get(acp)!.resolve({ stopReason: 'end_turn', tokens: null })
+        fx.activePrompts.delete(acp)
+        await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
+        expect(sessions.summary(sessionId).workPending).toBeUndefined()
+
+        // A card that ends unanswered leaves no result to wait for.
+        void ssh.call(
+          SSH_REQUEST_ACCESS,
+          { servers: aliases, level: 'exec', reason: 'More' },
+          caller,
+        )
+        await vi.waitFor(() => expect(sessions.summary(sessionId).permissionCount).toBe(1))
+        ssh.disconnectAll()
+        expect(ssh.owesOutcome(sessionId)).toBe(false)
+      },
+    )
 
     it('never marks a session outside a Bot', async () => {
       const fx = await setupStopHarness('repo-bot-done-plain')
