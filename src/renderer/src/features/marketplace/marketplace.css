@@ -1376,6 +1376,9 @@
   display: grid;
   gap: var(--space-2);
 }
+.k-workflow-approve__file > .k-workflow-problems {
+  margin-top: 0;
+}
 .k-workflow-approve__head {
   display: flex;
   flex-wrap: wrap;
