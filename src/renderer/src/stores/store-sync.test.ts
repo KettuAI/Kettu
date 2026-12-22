@@ -9729,6 +9729,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         permissionCount: 0,
         running: false,
         own: { permissionCount: 0, running: false },
+        latestAt: 0,
       }
       expect(activityMod.classifyActivityNode(archivedNode)).toBeNull()
 
@@ -9745,6 +9746,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         permissionCount: 0,
         running: false,
         own: { permissionCount: 0, running: false },
+        latestAt: 0,
       }
       expect(activityMod.classifyActivityNode(botWorkWaitingNode)).toMatchObject({
         bucket: 'background',
