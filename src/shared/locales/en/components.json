@@ -61,7 +61,8 @@
     "tooltip-frame": "Tooltip",
     "usage-limits": "Plan limits",
     "usage-totals": "Usage figures",
-    "usage-chart": "Usage chart"
+    "usage-chart": "Usage chart",
+    "board-card": "Board card"
   },
   "choose": {
     "title": "Components",

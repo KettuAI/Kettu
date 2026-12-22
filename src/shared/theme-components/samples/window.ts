@@ -4,6 +4,7 @@ export const WINDOW_SAMPLES: {
   'window.activity': ComponentData<'window.activity'>
   'window.actions': ComponentData<'window.actions'>
   'window.chip': ComponentData<'window.chip'>
+  'board.card': ComponentData<'board.card'>
   'panel.launcher': ComponentData<'panel.launcher'>
   'panel.tab': ComponentData<'panel.tab'>
   'search.result': ComponentData<'search.result'>
@@ -33,6 +34,14 @@ export const WINDOW_SAMPLES: {
     tone: 'running',
     pressed: false,
     room: 'wide',
+  },
+  'board.card': {
+    id: 'agents',
+    title: 'Agents',
+    open: true,
+    first: true,
+    place: 'thread',
+    tone: 'live',
   },
   'panel.launcher': {
     id: 'terminal',

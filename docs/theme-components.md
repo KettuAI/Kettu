@@ -1453,6 +1453,52 @@ To start from:
 >
 ```
 
+### `board.card`
+
+One card of a session's board: Git, its agents, its commands, its status or its artifacts. The rows in it are Kettu's and come as `body`, which folds and scrolls by itself; without `body` the card shows none. The card with the project above them stays Kettu's. The order in `layout` holds until the user moves a card.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `id` | text | `git`, `agents`, `terminals`, `status` or `artifacts` |
+| `title` | text | Its name |
+| `open` | flag | Whether its rows show |
+| `first` | flag | Whether it is the first one |
+| `place` | text | `thread` beside the thread, `over` when the window is so narrow that it lies over the thread, or `panel` for the side panel, where Kettu draws no cards but sections with a line between them |
+| `tone` | text | What a folded card points at: `live`, `green` or `danger`; `summary` says it in words (may be missing) |
+
+| Action | What a press does |
+| --- | --- |
+| `toggle` | Folds or unfolds it |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `body` | Its rows |
+| `summary` | What is in it, in a few words, for while it is folded |
+| `grip` | The handle to move it by; none when it is the only one |
+| `buttons` | Its own buttons, such as Fetch for Git |
+
+| Layout | Values |
+| --- | --- |
+| `order`, `hide`, `hover` | `git`, `agents`, `terminals`, `status`, `artifacts` |
+
+To start from:
+
+```html
+<div class="top" data-place="{place}">
+  <k-part name="grip" class="grip" />
+  <button class="head" k-action="toggle">
+    <span class="title">{title}</span>
+    <k-icon name="ArrowRight01" size="12" class="caret" />
+    <span class="summary" aria-hidden="{open}">
+      <i class="dot" k-if="tone" data-tone="{tone}"></i>
+      <k-part name="summary" class="words" />
+    </span>
+  </button>
+  <k-part name="buttons" />
+</div>
+<k-part name="body" class="body" />
+```
+
 ### `panel.launcher`
 
 One row of the side panel's list of what it can show: the kinds of tab, the session's artifacts and the panes of plugins. The keys that pick a row stay as they are.
