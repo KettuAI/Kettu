@@ -4,6 +4,7 @@
 import path from 'node:path'
 import { diffHunkStats } from '@shared/diff-hunks'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
+import { splitRecommended } from '@shared/recommended'
 import type { LiveQuickOptions } from '@shared/remote/push'
 import {
   previewsCommand,
@@ -64,19 +65,6 @@ export function allowOnceOption(
       return null
   }
   return options.find((option) => option.kind === 'allow_once')?.id ?? null
-}
-
-function stripRecommendedMarker(raw: string): { label: string; recommended: boolean } {
-  const trimmed = raw.trim()
-  for (const marker of ['(Recommended)', '（推荐）', '(推荐)']) {
-    if (trimmed.startsWith(marker)) {
-      return { label: trimmed.slice(marker.length).trim(), recommended: true }
-    }
-    if (trimmed.endsWith(marker)) {
-      return { label: trimmed.slice(0, -marker.length).trim(), recommended: true }
-    }
-  }
-  return { label: trimmed, recommended: false }
 }
 
 /** Computes added/removed line counts from a tool's diff content for mobile approval cards. */
@@ -164,7 +152,7 @@ export function liveQuickOptions(
     }
     const parsed = first.options.map((opt, idx) => ({
       index: idx,
-      ...stripRecommendedMarker(opt.label),
+      ...splitRecommended(opt.label),
     }))
     const chosen =
       parsed.length <= 3 ? parsed : [parsed.find((item) => item.recommended) ?? parsed[0]!]

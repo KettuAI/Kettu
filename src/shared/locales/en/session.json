@@ -2222,6 +2222,10 @@
     "typing": "Type your answer",
     "separator": ", ",
     "of": "{{agent}} · question {{number}} of {{count}}",
+    "round_one": "{{count}} question for you",
+    "round_other": "{{count}} questions for you",
+    "roundHint": "Answer any of them, then send them together",
+    "recommended": "Recommended",
     "otherTell": "Something else? Tell {{agent}}",
     "reviewStep": "Review",
     "reviewAction": "Review",
@@ -3554,6 +3558,15 @@
     "sentEdited": "Sent to <b>{{place}}</b> · You changed and sent it at {{time}}",
     "kept": "Kept in Kettu, not sent to <b>{{place}}</b>",
     "failed": "Could not send it to <b>{{place}}</b>",
+    "files_one": "with {{count}} file",
+    "files_other": "with {{count}} files",
+    "filesNotSent_one": "{{count}} file not sent",
+    "filesNotSent_other": "{{count}} files not sent",
+    "fileProblem": {
+      "unsupported": "This channel cannot send files yet",
+      "missing": "Not found, will not be sent",
+      "changed": "Changed since, will not be sent"
+    },
     "ask": "{{sender}}: {{text}}"
   },
   "channelSource": {

@@ -72,8 +72,8 @@ permission fails with an error that names it.
 | Permission                          | Risk    | Calls / Capabilities                                                                                                                                                                                               |
 | ----------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | none                                |         | `api.version`, `app.locale`, `app.colorMode`, `settings.get`, `settings.secret`, `storage.*`, `random.bytes`, `crypto.sha256`, `crypto.hmacSha256`, `encoding.base64Encode`, `encoding.base64Decode`, `status.set` |
-| `network:<domain>`, `network:*.<d>` | normal  | `network.fetch`, `network.download`, and `network.ws.*` for that host or its subdomains (default-port HTTPS/WSS only, no private networks)                                                                         |
-| `network.custom`                    | high    | Allows `network.fetch`, `network.download`, and `network.ws.*` to reach origins saved by the user in `url` settings or Bot channel connection URL fields                                                           |
+| `network:<domain>`, `network:*.<d>` | normal  | `network.fetch`, `network.download`, `network.upload`, and `network.ws.*` for that host or its subdomains (default-port HTTPS/WSS only, no private networks)                                                       |
+| `network.custom`                    | high    | Allows `network.fetch`, `network.download`, `network.upload`, and `network.ws.*` to reach origins saved by the user in `url` settings or Bot channel connection URL fields                                         |
 | `sessions.summary`                  | normal  | `sessions.list` and read-only session/workflow/AutoFix summary events                                                                                                                                              |
 | `sessions.content`                  | high    | `sessions.read`, full message text in `session.beforeSend`, tool titles in `session.toolFinished`, and session text in channel notices                                                                             |
 | `sessions.start`                    | high    | `sessions.start` (up to 3 concurrent and 10 per rolling 24 hours) and `sessions.send` to sessions started by this plugin                                                                                           |
@@ -119,8 +119,7 @@ permission and is kept until the script sets another, the plugin's state that Ke
 needs setup, off or stopped after crashing) never follows it.
 
 Each plugin also has a small storage of its own, read and written with `storage.get`,
-`storage.set`, `storage.delete` and `storage.keys`: at most 256 KB of JSON and 1,000 keys. It is
-removed with the plugin.
+`storage.set`, `storage.delete` and `storage.keys`. It is removed with the plugin.
 
 The sandbox has no source of randomness but `Math.random`, which is no good for a secret.
 `random.bytes(length)` gives 1 to 256 bytes from the system's cryptographic source as lowercase
@@ -145,6 +144,33 @@ keeps the body, up to 10 MB, on the host: the script gets `{ status, headers, fi
 the plugin that downloaded it, for 5 minutes or until its
 script is unloaded, and a plugin holds at most 10 such files, 64 MB in all. Small files may still
 go to `bots.inbound` as `{ name, base64 }`, within the 1 MB of JSON one call carries.
+
+## Uploads
+
+A Bot may send files and images with its reply. A channel that declares `outboundFiles` in its
+`capabilities` gets them in `payload.files` of `botChannel.reply` and `botChannel.send`, each as
+`{ handle, name, size, mimeType, kind }` with `kind` as `image` or `file`: at most 5, of at most
+10 MB each. The script never holds the bytes; it sends them on with `network.upload`, to an address
+`network.fetch` could reach, and gets what `network.fetch` gives:
+
+```js
+kettu.on('botChannel.reply', async ({ chatId, payload }) => {
+  for (const file of payload.files ?? []) {
+    await kettu.call('network.upload', {
+      url: 'https://api.example.com/upload',
+      headers: { authorization: `Bearer ${token}` },
+      // A multipart form; without `field`, the file's bytes are the whole body.
+      file: { handle: file.handle, field: file.kind === 'image' ? 'photo' : 'document' },
+      fields: { chat_id: chatId },
+    })
+  }
+})
+```
+
+A handle works for this plugin alone, more than once if a platform wants a second try, and only
+until the listener settles, so await every upload in it. A message with files gives the listener 115
+seconds. A channel that does not declare `outboundFiles` gets the text as before, with one line
+added that says how many files could not be sent.
 
 ## When a script runs
 

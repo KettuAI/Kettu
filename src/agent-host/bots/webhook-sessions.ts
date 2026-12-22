@@ -18,6 +18,8 @@ import {
 } from '@shared/bots'
 import { effectiveBotRequestLevel, grantLevelRank } from '@shared/bot-grants'
 import { invalidParams } from '../errors'
+import { outsideReason, outsideWorkError } from './outside-reasons'
+import { isHostOutdated } from './webhook-fields'
 
 /** The latest redelivery ids each key remembers, to take a repeated call once. */
 const SEEN_KEPT = 50
@@ -111,6 +113,7 @@ export interface WebhookSessionsHost {
     call: WebhookWaitingCall,
     status: 'failed' | 'expired',
     reason: string,
+    error?: unknown,
   ): void
   sameDay(a: number, b: number): boolean
   changed(): void
@@ -513,6 +516,10 @@ export class WebhookSessions {
     try {
       await this.host.follow(bot, hook, request, call, this.repeatIdOf(session, call))
     } catch (error) {
+      if (isHostOutdated(error)) {
+        this.refuse(bot, session, call, error)
+        return true
+      }
       this.host.log(
         'warn',
         `Webhook ${hook.id}: call ${call.deliveryId} opens a new session, the last one did not take it: ${String(error)}`,
@@ -554,7 +561,7 @@ export class WebhookSessions {
       outcome: 'opened',
       requestId: request.id,
       ...(request.status === 'failed'
-        ? { error: request.error ?? 'The work could not start.' }
+        ? { error: outsideWorkError(request) ?? 'The work could not start.' }
         : {}),
     })
     if (previous && previous.id !== request.id) await this.putAway(previous)
@@ -578,8 +585,7 @@ export class WebhookSessions {
   private refuse(bot: Bot, session: WebhookKeySession, call: WebhookWaitingCall, error: unknown) {
     const caller = this.callers.get(call)
     if (!caller) {
-      const reason = error instanceof Error ? error.message : String(error)
-      this.drop(bot, session, call, 'failed', reason)
+      this.drop(bot, session, call, 'failed', outsideReason(error), error)
       return
     }
     this.take(bot.id, session, call)
@@ -592,11 +598,12 @@ export class WebhookSessions {
     call: WebhookWaitingCall,
     status: 'failed' | 'expired',
     reason: string,
+    error?: unknown,
   ): void {
     this.take(bot.id, session, call)
     const caller = this.callers.get(call)
     if (caller) caller.reject(invalidParams(reason))
-    else this.host.dropped(bot, session.webhookId, call, status, reason)
+    else this.host.dropped(bot, session.webhookId, call, status, reason, error)
   }
 
   /** Takes a call out as if it had never come, so the sender may deliver it again. */

@@ -287,6 +287,7 @@ import {
 import {
   readPluginThemes,
   readThemeFolder,
+  setThemeAppVersion,
   readThemeSources,
   readThemeTweaksFolder,
   ThemeStore,
@@ -408,6 +409,7 @@ async function start(): Promise<void> {
   const themeSourcesFile = join(userDataPath, 'theme-sources.json')
   const pluginThemesFile = join(userDataPath, PLUGIN_THEMES_FILE)
   // Read while Electron starts, so the first window already has the right theme and bounds.
+  setThemeAppVersion(app.getVersion())
   const loading = Promise.all([
     SettingsStore.load(userDataPath),
     WindowStateStore.load(userDataPath),
@@ -669,6 +671,8 @@ async function start(): Promise<void> {
     })()
   }
   let trackedThemeId = settings.get().appearance.colorTheme
+  let configSyncRef: ConfigSyncService | null = null
+  let systemShuttingDown = false
   const themes = new ThemeStore(
     themeFolder,
     themeSources,
@@ -700,6 +704,7 @@ async function start(): Promise<void> {
         applyWindowTheme(chosen)
         syncThemeDesktopIcons()
         broadcast('themes:changed', state)
+        configSyncRef?.localChanged()
         browserViewsRef.current?.lookChanged()
         computerOverlayRef.current?.settingsChanged()
         hostAdmin?.themesChanged(themes.hostThemes())
@@ -1178,13 +1183,19 @@ async function start(): Promise<void> {
     cipher: identityCipher,
     plainTextAllowed: false,
     servers: () => settings.get().marketplace.mcp,
-    changed: (contents) => hostRef.current?.pushMarketKeys(contents),
+    changed: (contents) => {
+      hostRef.current?.pushMarketKeys(contents)
+      configSyncRef?.localChanged()
+    },
     log: createLogger('market-keys'),
   })
   const sshSecrets = await SshSecretsStore.load({
     file: sshSecretsFile(userDataPath),
     cipher: identityCipher,
-    changed: (secrets) => hostRef.current?.pushSshSecrets(secrets),
+    changed: (secrets) => {
+      hostRef.current?.pushSshSecrets(secrets)
+      configSyncRef?.localChanged()
+    },
     log: createLogger('ssh-secrets'),
   })
   const sshVault = await SshVault.load({
@@ -1192,6 +1203,7 @@ async function start(): Promise<void> {
     secrets: sshSecrets,
     changed: (snapshot) => {
       hostRef.current?.pushSshVault(snapshot)
+      configSyncRef?.localChanged()
       broadcast('ssh-vault:changed', snapshot)
       hostAdmin?.sshVaultChanged(snapshot)
     },
@@ -1474,7 +1486,6 @@ async function start(): Promise<void> {
   })
   let remoteHostRef: RemoteHost | null = null
   let inboxStatusRef: (() => Promise<HostInboxStatus>) | null = null
-  let configSyncRef: ConfigSyncService | null = null
   let sharingRef: Sharing | null = null
   const ownRelayCaps = new OwnRelayCapabilities()
   let ownRelayKeysRef: () => Readonly<Record<string, string>> = () => ({})
@@ -1559,6 +1570,7 @@ async function start(): Promise<void> {
     sshSecrets: () => sshSecrets.pushPayload(),
     onSshAudit: (record) => void sshAudit.append(record),
     onSshProbeResults: (results) => void sshVault.applyProbeResults(results),
+    onSyncedDataChanged: () => configSyncRef?.localChanged(),
     onBattery: () => (process.platform === 'win32' ? powerMonitor.isOnBatteryPower() : null),
     browserTabs: () => browserTabsReporter.takeLocalSnapshot(),
     browserBoundSessions: () =>
@@ -2329,6 +2341,7 @@ async function start(): Promise<void> {
     broadcast('hosts:changed', hostsStatus())
     relayToken.update()
     configSyncRef?.onOnlinePeersChanged()
+    configSyncRef?.localChanged()
   }
   const readComputerModel = (): Promise<string> =>
     readSystemComputerModel(computerModelForRun, (model) => {
@@ -2796,9 +2809,17 @@ async function start(): Promise<void> {
     broadcast('config-sync:changed', state)
     hostAdmin?.syncChanged(state)
   })
-  void configSync.start().catch((error: unknown) => {
-    configSyncLog.warn(`配置云同步初始化失败: ${String(error)}`)
-  })
+  void configSync
+    .start()
+    .then(() =>
+      configSync.startAutomatic({
+        hostReady: () => agentHost.state === 'ready',
+        online: () => net.isOnline(),
+      }),
+    )
+    .catch((error: unknown) => {
+      configSyncLog.warn(`配置云同步初始化失败: ${String(error)}`)
+    })
   const artifacts = new Artifacts({
     content: (ref, version) => {
       const { hostId, id } = artifactOn(ref)
@@ -2969,6 +2990,8 @@ async function start(): Promise<void> {
       browserTabsReporter.dispose()
       clockJump?.stop()
       betaVerificationRef?.stop()
+      // While the hosts still run, and never when the system is what waits.
+      if (!systemShuttingDown) await configSync.flushAutomatic()
       configSync.stop()
       account.stop()
       relayToken.stop()
@@ -3343,6 +3366,7 @@ async function start(): Promise<void> {
   syncCaptureShortcut(settings.get().shortcuts)
   settings.onChange((next, changed) => {
     broadcast('settings:changed', next)
+    configSync.localChanged()
     if (changed.has('appearance') || changed.has('general')) {
       browserViews.lookChanged()
       externalBrowser.lookChanged()
@@ -3594,7 +3618,6 @@ async function start(): Promise<void> {
   ipcReady = true
   installMenu(menuDeps)
 
-  let systemShuttingDown = false
   const handleQuerySessionEnd = (reasons?: readonly string[]): void => {
     markPendingSessionEnd(reasons)
   }
@@ -3808,6 +3831,7 @@ async function start(): Promise<void> {
     account.retryAvatar()
     relayToken.resume()
     remoteHost.resume()
+    configSync.resumed()
     externalBrowser.probeExtensionsOnResume()
   }
   clockJump = watchClockJump((jumpMs) => {

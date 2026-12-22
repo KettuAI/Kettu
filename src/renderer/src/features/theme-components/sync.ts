@@ -1,0 +1,49 @@
+// Which theme draws which part, and bringing those parts in when that changes.
+
+import type { ComponentId } from '@shared/theme-components/catalog'
+import { BUILTIN_THEME_ID, type ThemesState } from '@shared/themes'
+import { applyComponentStyle } from '@renderer/lib/theme-style'
+import { useThemeComponentsStore } from './active'
+
+/** The theme each part comes from: the user's pick, then the chosen theme, then Kettu. */
+export function componentSources(
+  state: ThemesState,
+  shownId: string | null,
+  picks: Readonly<Record<string, string>>,
+): ReadonlyMap<ComponentId, string> {
+  const sources = new Map<ComponentId, string>()
+  if (state.safeMode?.active) return sources
+  const holds = (themeId: string): readonly ComponentId[] =>
+    state.installed.find((item) => item.id === themeId)?.components ?? []
+  if (shownId) for (const id of holds(shownId)) sources.set(id, shownId)
+  for (const [name, themeId] of Object.entries(picks)) {
+    const id = name as ComponentId
+    if (themeId === BUILTIN_THEME_ID) sources.delete(id)
+    else if (holds(themeId).includes(id)) sources.set(id, themeId)
+  }
+  return sources
+}
+
+/** Reads and compiles what the theme draws itself; `current` says whether it is still wanted. */
+export async function syncThemeComponents(
+  sources: ReadonlyMap<ComponentId, string>,
+  revision: number,
+  current: () => boolean,
+): Promise<void> {
+  if (sources.size === 0) {
+    if (Object.keys(useThemeComponentsStore.getState().active).length === 0) return
+    useThemeComponentsStore.setState({ active: {} })
+    applyComponentStyle('')
+    return
+  }
+  try {
+    const { compileComponents } = await import('./runtime')
+    const { active, css } = await compileComponents(sources, revision)
+    if (!current()) return
+    // The style first, so no part shows without it.
+    applyComponentStyle(css)
+    useThemeComponentsStore.setState({ active })
+  } catch (error) {
+    console.error('Could not read what the theme draws itself', error)
+  }
+}

@@ -12,6 +12,19 @@ import {
   type SshSecretsPush,
   type SshTestResult,
 } from '@shared/ssh-vault'
+import type { SshSignIn, SshSignInError } from './sign-in'
+
+/** What a check reports when the user's part of a sign-in was not completed. */
+export function signInFailedResult(
+  error: SshSignInError,
+): Pick<SshTestResult, 'status' | 'authReason' | 'errorCode' | 'error'> {
+  return {
+    status: 'auth_failed',
+    authReason: 'other',
+    errorCode: error.reason === 'rejected' ? 'sign_in_rejected' : 'sign_in_needed',
+    error: `The sign-in the server asked the user for was not completed (${error.reason}).`,
+  }
+}
 
 export class SshUnverifiedHostError extends Error {
   constructor(readonly server: ManagedSshServer) {
@@ -118,6 +131,8 @@ export interface SshTransportContext {
   allServers: readonly ManagedSshServer[]
   credentials: readonly SshCredentialMeta[]
   secrets: SshSecretsPush
+  /** Starts the user's part of a sign-in when the server asks for more than what is saved. */
+  signIn?: SshSignIn
 }
 
 export interface SshExecRequest extends SshTransportContext {
@@ -135,6 +150,13 @@ export interface SshReadFileRequest extends SshTransportContext {
   maxBytes?: number
 }
 
+export interface SshDisconnectOptions {
+  /** Keeps what outlives a turn: forwards, approved commands, and signed-in connections. */
+  keepHeld?: boolean
+  /** With `keepHeld`, closes the connections the user signed in to as well. */
+  closeSignedIn?: boolean
+}
+
 /** Unified transport contract implemented by both ssh2 and system-ssh backends. */
 export interface SshTransport {
   exec(options: SshExecRequest): Promise<SshExecOutput>
@@ -142,11 +164,9 @@ export interface SshTransport {
   acquireForForward(options: SshTransportContext): Promise<SshForwardClientLease>
   probe(
     server: ManagedSshServer,
-    allServers: readonly ManagedSshServer[],
-    credentials: readonly SshCredentialMeta[],
-    secrets: SshSecretsPush,
+    options?: { signal?: AbortSignal; signIn?: SshSignIn },
   ): Promise<SshTestResult>
-  disconnectSession(sessionId: string, options?: { keepHeld?: boolean }): number
+  disconnectSession(sessionId: string, options?: SshDisconnectOptions): number
   disconnectServers(sessionId: string, serverIds: readonly string[]): number
   disconnectServersAcrossSessions(serverIds: readonly string[]): number
   disconnectAll(): number

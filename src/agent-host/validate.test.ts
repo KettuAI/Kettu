@@ -6924,6 +6924,34 @@ describe('static model provider requests', () => {
     rejects(() => revoke(null))
   })
 
+  it('takes answers to an SSH server only as short single lines, and never repeats one', () => {
+    const answer = posix['ssh.answerSignIn']
+    const base = { askId: 'ask-1', round: 1 }
+    expect(answer({ ...base, answers: ['123456', ''] })).toEqual({
+      ...base,
+      answers: ['123456', ''],
+    })
+    expect(answer({ ...base, answers: null })).toEqual({ ...base, answers: null })
+    for (const answers of [
+      undefined,
+      'canary',
+      [],
+      ['canary\n'],
+      [`canary${'x'.repeat(2000)}`],
+      Array(11).fill('canary'),
+      [{ canary: 1 }],
+    ]) {
+      expect(() => answer({ ...base, answers })).toThrow(/^(?!.*canary)/)
+    }
+    rejects(() => answer({ ...base, round: 0, answers: ['1'] }))
+    rejects(() => posix['ssh.claimSignIn']({}))
+    rejects(() => posix['ssh.probeServers']({ serverIds: ['a'], signIn: 'yes' }))
+    expect(posix['ssh.probeServers']({ serverIds: ['a'], signIn: true })).toEqual({
+      serverIds: ['a'],
+      signIn: true,
+    })
+  })
+
   it('validates ssh.probeDraft logins, addresses, trusted keys and secret sizes', () => {
     const probe = posix['ssh.probeDraft']
     const base = {

@@ -55,6 +55,7 @@ import { ActivitySidebarBody } from '@renderer/features/sidebar/activity-sidebar
 import { SidebarList, SidebarNotices } from '@renderer/features/sidebar/app-sidebar'
 import { GroupFolderDialog } from '@renderer/features/sidebar/group-folder-dialog'
 import { SidebarHeadActions } from '@renderer/features/sidebar/sidebar-head-actions'
+import { WindowBottom } from '@renderer/features/theme-components/window-bottom'
 import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
 import { useArchiveQuestion } from '@renderer/features/sidebar/archive-confirm-model'
 import { useRestartQuestion } from '@renderer/features/sidebar/restart-model'
@@ -102,6 +103,7 @@ import {
 } from '@renderer/stores/session-import'
 import { showSearch, useViewStore } from '@renderer/stores/view'
 import { useSignInTerminalStore } from '@renderer/stores/sign-in-terminal'
+import { useSshSignInStore } from '@renderer/stores/ssh-sign-in'
 import { usePathRequest } from '@renderer/web/host-path-request'
 import { useKeyboardShortcuts } from './shortcuts'
 import { useAttentionNotices } from './attention-notices'
@@ -208,6 +210,11 @@ const TopologyOverlay = lazyPart(() =>
 const ReportDialog = lazyPart(() =>
   import('@renderer/features/report/report-dialog').then((m) => ({ default: m.ReportDialog })),
 )
+const SshSignInDialog = lazyPart(() =>
+  import('@renderer/features/ssh-sign-in/ssh-sign-in-dialog').then((m) => ({
+    default: m.SshSignInDialog,
+  })),
+)
 const SignInsDialog = lazyPart(() =>
   import('@renderer/features/browser/sign-ins-dialog').then((m) => ({ default: m.SignInsDialog })),
 )
@@ -274,6 +281,7 @@ export function App() {
     launchCoverShown || launchCoverExiting || onboarding || onboardingExiting
   // Settings and global modals stay mounted once loaded, so they close with their own exits.
   const settingsLoaded = useMountedOnce(settingsOpen)
+  const sshSignInMounted = useMountedOnce(useSshSignInStore((s) => s.requests.length > 0))
   const pathPicker = useMountedOnce(usePathRequest((s) => s.asked !== null))
   const installMounted = useInstallWindow((s) => s.mounted)
   const updateDialogMounted = useMountedOnce(useUpdatesStore((s) => s.dialogOpen))
@@ -525,6 +533,11 @@ export function App() {
         )}
         {/* Mount unconditionally so local-mode own-relay account-free discovery prompts work too. */}
         <DiscoveryRequestDialog />
+        {sshSignInMounted && (
+          <PartBoundary>
+            <SshSignInDialog />
+          </PartBoundary>
+        )}
         {pathPicker && (
           <PartBoundary>
             <HostPathDialog />
@@ -701,60 +714,63 @@ function WorkbenchFrame({
         initial: classicInitial,
       }
   return (
-    <div ref={frame} data-kettu-region="workbench" className="relative h-full">
-      <AppShell
-        className={cn('kettu-frame', peek === 'closing' && 'kettu-peek-out')}
-        chrome="mac"
-        lights={false}
-        workspacePlacement="none"
-        header={false}
-        sideCards={false}
-        sidebarStyle={sidebarStyle}
-        sidebarBody={isActivity ? ACTIVITY_SIDEBAR_BODY : undefined}
-        nav={nav?.nav ?? EMPTY_NAV}
-        active={nav?.active}
-        onNavigate={nav?.onNavigate}
-        user={account?.user}
-        userMenu={account?.userMenu}
-        userAction={account?.userAction}
-        userTools={account?.userTools}
-        list={SIDEBAR_LIST}
-        footCards={SIDEBAR_NOTICES}
-        sidebarActions={SIDEBAR_HEAD_ACTIONS}
-        switcher={HOST_SWITCHER}
-        onSearch={() => showSearch(true)}
-        collapsed={collapsed}
-        onCollapsedChange={(next) => useViewStore.setState({ sidebarCollapsed: next })}
-        drawer={drawer}
-        onDrawerChange={(open) => useViewStore.setState({ sidebarDrawer: open })}
-        peek={peek !== null}
-        peekClosing={peek === 'closing'}
-        sidebarWidth={sidebarWidthConfig}
-        onSidebarWidthChange={(width) => {
-          useToolbarStore.setState({ sidebarWidth: Math.round(width) })
-          if (isActivity) setActivityInitial(Math.round(width))
-          else setClassicInitial(Math.round(width))
-          clearTimeout(save.current)
-          save.current = setTimeout(
-            () => writeJson(isActivity ? SIDEBAR_WIDTH_ACTIVITY : SIDEBAR_WIDTH, width),
-            300,
-          )
-        }}
-        corner={CORNER}
-        labels={{
-          search: t('nav.searchField'),
-          searchKey,
-          menu: t('nav.label'),
-          resize: t('nav.resize'),
-          account: t('account.signedOut'),
-          openSidebar: t('nav.openSidebar'),
-        }}
-      >
-        {MAIN_FRAME}
-      </AppShell>
-      <CornerDragHole />
-      {!isWeb && drawer && <DrawerDragHole />}
-      {peek && <PeekDragHole />}
+    <div className="flex h-full flex-col">
+      <div ref={frame} data-kettu-region="workbench" className="relative min-h-0 flex-1">
+        <AppShell
+          className={cn('kettu-frame', peek === 'closing' && 'kettu-peek-out')}
+          chrome="mac"
+          lights={false}
+          workspacePlacement="none"
+          header={false}
+          sideCards={false}
+          sidebarStyle={sidebarStyle}
+          sidebarBody={isActivity ? ACTIVITY_SIDEBAR_BODY : undefined}
+          nav={nav?.nav ?? EMPTY_NAV}
+          active={nav?.active}
+          onNavigate={nav?.onNavigate}
+          user={account?.user}
+          userMenu={account?.userMenu}
+          userAction={account?.userAction}
+          userTools={account?.userTools}
+          list={SIDEBAR_LIST}
+          footCards={SIDEBAR_NOTICES}
+          sidebarActions={SIDEBAR_HEAD_ACTIONS}
+          switcher={HOST_SWITCHER}
+          onSearch={() => showSearch(true)}
+          collapsed={collapsed}
+          onCollapsedChange={(next) => useViewStore.setState({ sidebarCollapsed: next })}
+          drawer={drawer}
+          onDrawerChange={(open) => useViewStore.setState({ sidebarDrawer: open })}
+          peek={peek !== null}
+          peekClosing={peek === 'closing'}
+          sidebarWidth={sidebarWidthConfig}
+          onSidebarWidthChange={(width) => {
+            useToolbarStore.setState({ sidebarWidth: Math.round(width) })
+            if (isActivity) setActivityInitial(Math.round(width))
+            else setClassicInitial(Math.round(width))
+            clearTimeout(save.current)
+            save.current = setTimeout(
+              () => writeJson(isActivity ? SIDEBAR_WIDTH_ACTIVITY : SIDEBAR_WIDTH, width),
+              300,
+            )
+          }}
+          corner={CORNER}
+          labels={{
+            search: t('nav.searchField'),
+            searchKey,
+            menu: t('nav.label'),
+            resize: t('nav.resize'),
+            account: t('account.signedOut'),
+            openSidebar: t('nav.openSidebar'),
+          }}
+        >
+          {MAIN_FRAME}
+        </AppShell>
+        <CornerDragHole />
+        {!isWeb && drawer && <DrawerDragHole />}
+        {peek && <PeekDragHole />}
+      </div>
+      <WindowBottom />
     </div>
   )
 }

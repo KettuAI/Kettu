@@ -108,6 +108,7 @@ import { isPermissionScope, isRoutineReportPolicy } from '@shared/routines'
 import { invalidParams, notFound } from '../errors'
 import { isAbsolutePath, isInside, samePath } from '../paths'
 import { writeFileAtomic, type LogFn } from '../storage'
+import { parseHeldReplyFiles, type HeldReplyFile } from './reply-files'
 import { parseWebhookSessionsState, type WebhookSessionsState } from './webhook-sessions'
 
 /** Bot ID validation pattern preventing path traversal. */
@@ -280,6 +281,8 @@ export interface BotStoredChannelReply {
   createdAt: number
   /** The work whose result it is, for a shared app's thread that has no chat of its own. */
   requestId?: string
+  /** The files that go with it once the owner sends it. */
+  files?: HeldReplyFile[]
 }
 
 /** A server allowed just once in one session, until that session's work ends. */
@@ -391,6 +394,7 @@ function parseChannelReply(raw: unknown): BotStoredChannelReply | null {
   const platformChatId = text(raw.platformChatId)
   if (!id || !chatId || !sessionId || !entryId || !channelKey || !platformChatId) return null
   if (typeof raw.body !== 'string') return null
+  const files = parseHeldReplyFiles(raw.files)
   return {
     id,
     chatId,
@@ -406,6 +410,7 @@ function parseChannelReply(raw: unknown): BotStoredChannelReply | null {
     body: raw.body,
     createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : 0,
     ...(text(raw.requestId) ? { requestId: text(raw.requestId)! } : {}),
+    ...(files.length > 0 ? { files } : {}),
   }
 }
 
@@ -1415,6 +1420,13 @@ function storedBot(bot: Bot): Bot & { limitsVersion: number; grantsVersion: numb
   return copy
 }
 
+function parseErrorCause(raw: unknown): Pick<BotRequest, 'errorCause'> {
+  if (typeof raw !== 'object' || raw === null) return {}
+  const { cause, error } = raw as Record<string, unknown>
+  if (cause !== 'host_outdated' && cause !== 'host_offline' && cause !== 'grant_gone') return {}
+  return typeof error === 'string' ? { errorCause: { cause, error } } : {}
+}
+
 function parseRequest(raw: unknown): BotRequest | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
   const o = raw as Record<string, unknown>
@@ -1475,6 +1487,7 @@ function parseRequest(raw: unknown): BotRequest | null {
       ? { parentRequestId: o.parentRequestId }
       : {}),
     ...(o.handedOff === true ? { handedOff: true as const } : {}),
+    ...(o.fromChannel === true ? { fromChannel: true as const } : {}),
     ...(Array.isArray(o.handoffChain) && o.handoffChain.length > 0
       ? { handoffChain: parseChain(o.handoffChain, null, o.botId) }
       : {}),
@@ -1513,6 +1526,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     status: o.status as BotRequest['status'],
     summary: typeof o.summary === 'string' ? o.summary : null,
     error: typeof o.error === 'string' ? o.error : null,
+    ...parseErrorCause(o.errorCause),
     dedupKey: typeof o.dedupKey === 'string' ? o.dedupKey : null,
     createdAt: typeof o.createdAt === 'number' ? o.createdAt : 0,
     updatedAt: typeof o.updatedAt === 'number' ? o.updatedAt : 0,

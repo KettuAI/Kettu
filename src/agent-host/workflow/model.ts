@@ -236,6 +236,8 @@ export interface TaskRecord {
    * absent from records stored before 0.1.97.
    */
   outside?: boolean
+  /** Whether the session that started it had come through a channel, which every step keeps. */
+  channel?: true
   pinnedAt: number | null
   archivedAt: number | null
   unread: boolean
@@ -616,6 +618,7 @@ export function taskRecordOf(value: unknown): TaskRecord | null {
     typeof value.needing === 'boolean' &&
     (value.from === null || (isRecord(value.from) && isString(value.from.sessionId))) &&
     (value.outside === undefined || typeof value.outside === 'boolean') &&
+    (value.channel === undefined || value.channel === true) &&
     isNullableTime(value.pinnedAt) &&
     isNullableTime(value.archivedAt) &&
     typeof value.unread === 'boolean' &&

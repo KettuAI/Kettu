@@ -2,6 +2,7 @@
 // host-level actions of the Settings page. The remote host hands each call to its parent, the
 // desktop app's main process or the daemon, which runs it with the checks of the local page.
 
+import type { ThemeComponentSource } from '../theme-components/files'
 import type { ThumbnailPage, ThumbnailPart } from '../artifacts'
 import { DEFAULT_CLI_SETTINGS, resolveCliSettings, type CliSettings } from '../cli-agents'
 import { isComputerApp, isStopShortcut, type ComputerUseStatus } from '../computer-use'
@@ -1220,6 +1221,7 @@ export interface HostAdminContract {
   }
   /** Validated `theme.css` text (base + tweak) for an installed or tweaked theme on the host. */
   'themes.css': { params: { id: string }; result: string | null }
+  'themes.components': { params: { id: string }; result: ThemeComponentSource[] }
   /** User's tweak `theme.css` text for `id` on the host, or empty string when absent. */
   'themes.readTweakCss': { params: { id: string }; result: string }
   /** Validated package or tweak asset bytes (base64) and MIME type for a theme on the host. */
@@ -1423,6 +1425,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'themes.path': true,
   'themes.installMarketplace': true,
   'themes.css': true,
+  'themes.components': true,
   'themes.readTweakCss': true,
   'themes.asset': true,
   'themes.setTweak': true,

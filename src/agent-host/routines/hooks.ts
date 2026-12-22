@@ -47,6 +47,8 @@ export interface RoutineSessionStart {
   /** The session's title; absent leaves it to the prompt and the agent. */
   title?: string
   routine: RoutineRef
+  /** A session that came through a channel made, changed or ran the routine. */
+  startedOutside?: boolean
   /** What the run may do without asking. */
   scope: PermissionScope
   /** 允许本次运行在项目目录外只读与搜索的额外文件夹路径。 */

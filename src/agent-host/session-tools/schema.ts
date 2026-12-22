@@ -332,6 +332,13 @@ const INFO: Record<string, Schema> = {
   effort: MODE_INFO,
 }
 
+const PINNED: Schema = {
+  type: 'boolean',
+  description:
+    'Whether the user pinned it: skip it when tidying up on your own. Absent when an older ' +
+    'paired computer does not report pins.',
+}
+
 const INFO_REQUIRED = [
   'id',
   'title',
@@ -502,7 +509,8 @@ export const SESSION_TOOLS: Tool[] = [
     description:
       'Lists sessions on this computer or a paired remote computer (host), newest first. Defaults ' +
       'to the current project locally, or all projects when project is "*" or when listing a ' +
-      'remote host.',
+      'remote host. Skip pinned ones when tidying up; if pinned is absent (older ' +
+      'hosts), it is unknown.',
     inputSchema: object({
       host: HOST,
       project: PROJECT_FILTER,
@@ -511,7 +519,7 @@ export const SESSION_TOOLS: Tool[] = [
       limit: LIMIT,
     }),
     outputSchema: output({
-      sessions: { type: 'array', items: object(INFO, INFO_REQUIRED) },
+      sessions: { type: 'array', items: object({ ...INFO, pinned: PINNED }, INFO_REQUIRED) },
     }),
     annotations: { readOnlyHint: true },
   },
@@ -538,6 +546,7 @@ export const SESSION_TOOLS: Tool[] = [
     outputSchema: output(
       {
         ...INFO,
+        pinned: PINNED,
         context_usage: {
           ...CONTEXT_USAGE,
           description:

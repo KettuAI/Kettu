@@ -1,0 +1,40 @@
+// Every event a plugin's script may listen to, with the permission it needs: null for one that
+// comes with something its manifest declares, or that is about the plugin itself.
+
+import { PLUGIN_QUOTA_EVENTS } from './external-quotas'
+import { PLUGIN_BOT_CHANNEL_EVENTS, PLUGIN_WS_EVENTS } from './plugin-bot-channels'
+import { PLUGIN_CHANNEL_EVENT } from './plugin-channels'
+import { PLUGIN_MEMORY_EVENTS } from './plugin-memory'
+import { PLUGIN_REF_EVENTS } from './plugin-refs'
+import { PLUGIN_REMOTE_MESSAGE_EVENT } from './plugin-remote'
+import { PLUGIN_SYNC_EVENTS } from './plugin-sync'
+import { PLUGIN_VIEW_EVENTS } from './plugin-views'
+import { PLUGIN_HOOK_EVENTS } from './plugins'
+
+/** The events delivered to the plugins that are loaded, each as its call's value changes. */
+export const PLUGIN_EVENTS = ['app.locale', 'app.colorMode', 'settings.changed'] as const
+
+/** `network` stands for any permission of the network. */
+type EventPermission = string | null
+
+function all(names: readonly string[], permission: EventPermission): [string, EventPermission][] {
+  return names.map((name) => [name, permission])
+}
+
+export const PLUGIN_EVENT_PERMISSIONS: Readonly<Record<string, EventPermission>> =
+  Object.fromEntries([
+    ...all(PLUGIN_EVENTS, null),
+    ...all(PLUGIN_VIEW_EVENTS, null),
+    ...PLUGIN_REF_EVENTS.map((name): [string, EventPermission] => [
+      name,
+      name.startsWith('mention.') ? 'prompt.attach' : null,
+    ]),
+    [PLUGIN_CHANNEL_EVENT, null],
+    ...all(Object.values(PLUGIN_BOT_CHANNEL_EVENTS), 'bots.bridge'),
+    ...all(Object.values(PLUGIN_WS_EVENTS), 'network'),
+    [PLUGIN_REMOTE_MESSAGE_EVENT, 'remote.stream'],
+    ...all(Object.values(PLUGIN_SYNC_EVENTS), null),
+    ...all(Object.values(PLUGIN_MEMORY_EVENTS), null),
+    ...all(Object.values(PLUGIN_QUOTA_EVENTS), null),
+    ...Object.entries(PLUGIN_HOOK_EVENTS),
+  ])

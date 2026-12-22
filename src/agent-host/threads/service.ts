@@ -250,10 +250,13 @@ function runPlain(
       )
       return null
     }
-    case 'remove':
-      db.remove(request.sessionIds)
+    case 'remove': {
+      const sent = db.remove(request.sessionIds)
       indexer?.removed(request.sessionIds)
-      return null
+      return sent
+    }
+    case 'sentRefs':
+      return db.sentRefs(request.after)
     case 'mentions':
       return db.mentions(request.sessionId, request.text)
     case 'outline':

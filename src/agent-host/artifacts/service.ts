@@ -128,6 +128,7 @@ import {
   type ExtensionTools,
 } from '../marketplace/extension-tools'
 import { REPORT_DELIVERY } from '../bots/delivery'
+import { ATTACH_REPLY_FILES } from '../bots/reply-file-tools'
 import {
   BOT_ASKING_TOOLS,
   BOT_AUTO_ALLOW_TOOLS,
@@ -339,7 +340,8 @@ const TIERED_TOOLS: ReadonlySet<string> = new Set([
   ...SETTINGS_TOOL_NAMES,
   ...ROUTINE_TOOL_NAMES,
   ...MCP_TOOL_NAMES,
-  ...BOT_AUTO_ALLOW_TOOLS,
+  // Attaching files is part of a reply to a channel, not something the user asks for by name.
+  ...BOT_AUTO_ALLOW_TOOLS.filter((name) => name !== ATTACH_REPLY_FILES),
 ])
 /** The group of tools each guide topic is about, for the tools it lists to call by the gateway. */
 const TOPIC_GROUPS: Partial<Record<GuideTopic, McpToolGroup>> = {
@@ -402,6 +404,7 @@ const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
   OPEN_BOT_CHAT,
   LIST_BOT_CHANNEL_TARGETS,
   SEND_BOT_CHANNEL_MESSAGE,
+  ATTACH_REPLY_FILES,
   'ssh_read_file',
   SSH_LIST_PORTS,
   SSH_FORWARD_PORT,
@@ -1624,6 +1627,7 @@ export class ArtifactService {
     isDerived: boolean
     isSubsession?: boolean
     hasWorktree?: boolean
+    answersChannel?: boolean
     routineAllowSubsessions?: boolean
     isBotRoutine?: boolean
   } {
@@ -1637,6 +1641,10 @@ export class ArtifactService {
       ...(info.parentId != null ? { isSubsession: true } : {}),
       ...(info.origin === 'bot_work'
         ? { hasWorktree: typeof info.worktreePath === 'string' && info.worktreePath !== '' }
+        : {}),
+      ...((info.origin === 'bot_main' || info.origin === 'bot_work') &&
+      this.deps.bots?.answersChannel?.(sessionId)
+        ? { answersChannel: true }
         : {}),
       ...(info.origin === 'routine'
         ? {

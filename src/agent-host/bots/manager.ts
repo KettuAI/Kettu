@@ -205,6 +205,7 @@ import {
   parseBotDelivery,
   type BotDeliveryAction,
 } from '@shared/bot-delivery'
+import type { BotReplyFile } from '@shared/bot-reply-files'
 import type { BotChannelReplyLength, BotChannelReplySend } from '@shared/plugin-bot-channels'
 import {
   isRankedHarness,
@@ -261,7 +262,14 @@ import type {
   ChannelReplyTarget,
   ChannelSendResult,
 } from './channels/types'
-import { channelReplyText, replyQuoteId, type ChatTurnOrigin } from './channel-chats'
+import { channelReplyText, chatReplySend, replyQuoteId, type ChatTurnOrigin } from './channel-chats'
+import type { FilePlace, LocalFile } from './channels/local-files'
+import {
+  ReplyFiles,
+  type AttachedFiles,
+  type ReadFiles,
+  type SessionReplyRoute,
+} from './reply-files'
 import {
   checksPassed,
   CHECKS_FAILED_TEXT,
@@ -404,12 +412,23 @@ import {
   webhookFields,
   withWebhookFields,
   type RoutedWebhookCall,
+  hostOutdated,
+  isHostOutdated,
   isQueueFull,
   webhookRefusal,
   headerToken,
   queryToken,
 } from './webhook-fields'
 import { BotTargets } from './bot-targets'
+import { WorkLevels } from './work-levels'
+import {
+  namedCause,
+  outsideReason,
+  outsideWorkError,
+  remoteError,
+  setWorkError,
+  workErrorCause,
+} from './outside-reasons'
 import { BotRoutineRuns } from './routine-runs'
 import { DeliveryActions } from './delivery-actions'
 import { WorkStall } from './work-stall'
@@ -418,6 +437,9 @@ import { BotMoves } from './bot-moves'
 export class BotManager {
   private readonly storage: BotStorage
   readonly channels: BotChannelManager
+  private readonly replyFiles: ReplyFiles
+  /** Kept replies being sent now, so a second press does not send one twice. */
+  private readonly sendingReplies = new Set<string>()
   private readonly bots = new Map<string, Bot>()
   private readonly roles = new Map<string, BotRoleSnapshot>()
   private readonly requests = new Map<string, BotRequest>()
@@ -688,6 +710,7 @@ export class BotManager {
   private readonly deletingWorkSessions = new Set<string>()
   readonly avatarPacks: AvatarPackStore
   private readonly targets: BotTargets
+  private readonly workLevels: WorkLevels
   private readonly routineRuns: BotRoutineRuns
   private readonly deliveryActions: DeliveryActions
   private readonly workStall: WorkStall
@@ -783,6 +806,20 @@ export class BotManager {
       callRemote: (call) => this.callRemote(call),
       startWaitingFor: (hostId) => this.startWaitingFor(hostId),
     })
+    this.workLevels = new WorkLevels({
+      deps: this.deps,
+      bots: this.bots,
+      requests: this.requests,
+      targets: this.targets,
+      outsideChatOf: (bot, sessionId) => this.outsideChatOf(bot, sessionId),
+      isRequestFromOutside: (request) => this.isRequestFromOutside(request),
+      findLatestRequestForSession: (hostId, sessionId) =>
+        this.findLatestRequestForSession(hostId, sessionId),
+      requestTemporaryGrants: (bot, request) => this.requestTemporaryGrants(bot, request),
+      setWebhookWorkLevel: (request, level) => this.setWebhookWorkLevel(request, level),
+      capRequestLevel: (bot, request, target, temporary) =>
+        this.capRequestLevel(bot, request, target, temporary),
+    })
     this.avatarPacks = new AvatarPackStore(deps.userDataPath)
     this.channels = new BotChannelManager({
       userDataPath: deps.userDataPath,
@@ -807,6 +844,12 @@ export class BotManager {
       onChannelsChanged: (channels) => this.deps.emit({ type: 'bot.channelsChanged', channels }),
       log: deps.log,
       now: deps.now,
+    })
+    this.replyFiles = new ReplyFiles({
+      platform: this.deps.platform,
+      route: (sessionId) => this.replyRouteOf(sessionId),
+      place: (sessionId, botId) => this.filePlaceOf(sessionId, botId),
+      takesFiles: (channelKey) => this.channels.takesFiles(channelKey),
     })
     this.moves = new BotMoves({
       deps: this.deps,
@@ -2119,12 +2162,58 @@ export class BotManager {
     return true
   }
 
+  /** Whether a session's reply goes back to a channel, so files may be attached to it. */
+  answersChannel(sessionId: string): boolean {
+    const ref = this.deps.sessions.botRefOf?.(sessionId)
+    const opening = this.deps.sessions.botChatIdOf?.(sessionId)
+    const bot = ref && opening ? this.bots.get(ref.botId) : undefined
+    if (bot) return botChats(bot).find((chat) => chat.id === opening)?.kind === 'channel'
+    return this.replyRouteOf(sessionId) !== null
+  }
+
+  /** Attaches files to the reply of a session's running turn. */
+  async attachReplyFiles(sessionId: string, paths: readonly string[]): Promise<AttachedFiles> {
+    await this.load()
+    return this.replyFiles.attach(sessionId, paths)
+  }
+
+  /** The channel a session answers: a channel chat's, or the shared app's thread its work is for. */
+  private replyRouteOf(sessionId: string): SessionReplyRoute | null {
+    const found = this.findBotChatBySession(sessionId)
+    if (found) {
+      const { bot, chat } = found
+      if (chat.kind !== 'channel' || !chat.channel) return null
+      const { channelKey } = chat.channel
+      const typed = this.deps.sessions.chatTurn?.(sessionId)?.origin.kind === 'kettu'
+      return { botId: bot.id, channelKey, send: typed ? 'kettu_only' : chatReplySend(bot, chat) }
+    }
+    const request = this.workRequestOf(sessionId)
+    const bot = request && this.bots.get(request.botId)
+    if (!bot || request.targetHostId !== null || request.source.kind !== 'channel') return null
+    const { channelKey } = request.source
+    return channelKey
+      ? { botId: bot.id, channelKey, send: this.threadReplySend(bot, channelKey) }
+      : null
+  }
+
+  /** Where the files a session sends may come from. */
+  private filePlaceOf(sessionId: string, botId: string): FilePlace | null {
+    const chat = this.findBotChatBySession(sessionId)
+    const folder =
+      chat?.bot.id === botId
+        ? this.storage.workspaceDir(botId)
+        : (this.deps.sessions.folderOf?.(sessionId) ?? null)
+    return folder === null ? null : { folder, granted: this.readRoots(botId, sessionId) }
+  }
+
   /** Lists verified paired/allowlisted external channel targets for one Bot (no secrets or unapproved groups). */
   async listPairedChannelTargets(botId: string): Promise<ChannelPairedTarget[]> {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
-    return this.channels.listPairedTargets(bot.id, botChats(bot))
+    return this.channels
+      .listPairedTargets(bot.id, botChats(bot))
+      .map((target) => ({ ...target, outboundFiles: this.channels.takesFiles(target.channelKey) }))
   }
 
   /** Returns recent secret-free audit records for proactive outbound channel push attempts. */
@@ -2146,9 +2235,15 @@ export class BotManager {
     title?: string
     body: string
     meta?: string
+    /** Paths of the files to go with it. */
+    files?: readonly string[]
     recordInChannelChat?: boolean
   }): Promise<
-    ChannelSendResult & { recordedInChannelChat: boolean; channelChatSessionId: string | null }
+    ChannelSendResult & {
+      recordedInChannelChat: boolean
+      channelChatSessionId: string | null
+      files?: BotReplyFile[]
+    }
   > {
     await this.load()
     if (!this.canSendProactiveChannelMessage(params.callerSessionId)) {
@@ -2171,6 +2266,10 @@ export class BotManager {
     const bot = this.bots.get(params.botId)
     if (!bot) throw notFound(`Bot ${params.botId} not found`)
 
+    const files = await this.replyFiles.readPaths(
+      { sessionId: params.callerSessionId, botId: bot.id, channelKey: params.channelKey },
+      params.files ?? [],
+    )
     const result = await this.channels.sendProactive({
       botId: bot.id,
       channelKey: params.channelKey,
@@ -2181,6 +2280,7 @@ export class BotManager {
         body: params.body,
         ...(params.meta !== undefined ? { meta: params.meta } : {}),
       },
+      ...(files ? { files: files.message } : {}),
       callerSessionId: params.callerSessionId,
       knownChats: botChats(bot),
     })
@@ -2209,6 +2309,7 @@ export class BotManager {
             sendAs: result.target.sendAs,
             ask: null,
             body: entryBody,
+            ...(files ? { files: files.shown } : {}),
             state: 'sent',
             by: 'owner',
             at: this.now(),
@@ -2230,6 +2331,7 @@ export class BotManager {
       ...result,
       recordedInChannelChat,
       channelChatSessionId,
+      ...(files ? { files: files.shown } : {}),
     }
   }
 
@@ -2366,13 +2468,19 @@ export class BotManager {
     while (request && !seen.has(request.id)) {
       seen.add(request.id)
       const { kind, sessionId: source, hostId } = request.source
-      if (kind === 'channel' || kind === 'webhook' || hostId) channel = true
+      if (kind === 'channel' || kind === 'webhook' || hostId || request.fromChannel) channel = true
       else if (source) from.push(source)
       const serving = this.handoffServing(request.id)
       if (serving) from.push(serving.sourceSessionId)
       request = request.parentRequestId ? this.requests.get(request.parentRequestId) : undefined
     }
     return { channel, from }
+  }
+
+  /** The mark of work asked for by a session that has come through a channel by now. */
+  private channelMark(sessionId: string | null | undefined): Pick<BotRequest, 'fromChannel'> {
+    if (!sessionId || !this.deps.sessions.cameThroughChannel?.(sessionId)) return {}
+    return { fromChannel: true }
   }
 
   /**
@@ -2795,6 +2903,11 @@ export class BotManager {
       scopeLevel,
       ...(request.requestedMode ? { requestedMode: request.requestedMode } : {}),
     }
+  }
+
+  /** How far local work from outside may go now; a webhook's only with `webhooks`. */
+  workCeiling(sessionId: string, options?: { webhooks?: boolean }): BotGrantLevel | null {
+    return this.workLevels.ceilingOf(sessionId, options)
   }
 
   /** Cancels planned limit continuations on local work sessions already superseded before startup. */
@@ -3636,6 +3749,7 @@ export class BotManager {
     this.wakeBoundaries.set(request.id, { wokeAt: request.updatedAt, priorTurnEndedAt })
     try {
       if (!request.sessionId) throw new Error('Work session no longer exists.')
+      await this.workLevels.capResumed(bot, request)
       const from = resumeFrom(bot, 'released')
       if (request.targetHostId === null) {
         await this.deps.sessions.sendMessage(
@@ -3651,7 +3765,7 @@ export class BotManager {
           text: RESUME_PROMPT,
           from,
         })
-        if (!res.ok) throw new Error(res.message)
+        if (!res.ok) throw remoteError(res)
       }
     } catch (error) {
       this.wakeBoundaries.delete(request.id)
@@ -3667,7 +3781,7 @@ export class BotManager {
   private async failResumed(bot: Bot, request: BotRequest, error: unknown): Promise<void> {
     const prevStatus = request.status
     request.status = 'failed'
-    request.error = error instanceof Error ? error.message : String(error)
+    setWorkError(request, error)
     request.summary = null
     request.endedAt = this.now()
     request.updatedAt = this.now()
@@ -4530,6 +4644,7 @@ export class BotManager {
     ) {
       await this.deps.sessions.dropPreparedForBot?.(botId).catch(() => {})
     }
+    if (changes.channels !== undefined) await this.capGroupChats(next)
     await this.channels.syncAll()
     // Refresh role freshness on non-role saves so external ROLE.md edits surface promptly.
     const view = await this.emitBotChanged(this.bots.get(botId) ?? next, {
@@ -5414,7 +5529,9 @@ export class BotManager {
 
     // Check live Bot MCP tool grants for remote (or uncached) work sessions before waking or escalating.
     const mcpTarget =
-      isPlainToolPermission && snapshot.permission.risk !== 'destructive'
+      isPlainToolPermission &&
+      !snapshot.permission.mustAsk &&
+      snapshot.permission.risk !== 'destructive'
         ? (snapshot.mcpTool ?? snapshot.permission.mcpTool ?? titleMcpToolTarget(snapshot))
         : null
     if (mcpTarget && hasBotMcpToolGrant(bot.grants, mcpTarget.server, mcpTarget.tool)) {
@@ -6426,6 +6543,17 @@ export class BotManager {
         if (!(error instanceof HostError && error.code === 'busy')) throw error
       }
       this.deps.sessions.markBotContextDirty?.(chat.sessionId)
+    }
+  }
+
+  /** Lowers the open group chats that go further than their channels let them now. */
+  private async capGroupChats(bot: Bot): Promise<void> {
+    for (const chat of botChats(bot)) {
+      if (chat.archived || !chat.sessionId || !isBotOutsideChat(chat)) continue
+      // One that is busy is lowered before its next turn.
+      await this.deps.sessions.capBotChat?.(chat.sessionId).catch((error: unknown) => {
+        this.deps.log('warn', `Could not lower the chat ${chat.sessionId}: ${String(error)}`)
+      })
     }
   }
 
@@ -9525,6 +9653,7 @@ export class BotManager {
       title,
       prompt,
       source: source ?? { kind: 'main' },
+      ...this.channelMark(source?.sessionId ?? (fromMainChat ? bot.mainSessionId : null)),
       ...(parent ? { parentRequestId: parent.id } : {}),
       ...(handedOff ? { handedOff: true as const } : {}),
       ...trail,
@@ -9939,6 +10068,7 @@ export class BotManager {
       title,
       prompt,
       source: params.source ?? { kind: 'main' },
+      ...this.channelMark(params.source?.sessionId ?? (fromMainChat ? bot.mainSessionId : null)),
       ...(parent ? { parentRequestId: parent.id } : {}),
       ...(handedOff ? { handedOff: true as const } : {}),
       ...trail,
@@ -10079,7 +10209,7 @@ export class BotManager {
     )
     request.level = level
     request.scope = scopeOfLevel(level === 'full' ? 'commands' : level)
-    this.capToWebhook(request)
+    this.workLevels.capToEntry(request)
     if (request.level === 'read') {
       delete request.inPlace
       delete request.currentBranch
@@ -11191,6 +11321,7 @@ export class BotManager {
     this.wakeBoundaries.set(request.id, { wokeAt: now, priorTurnEndedAt })
     const from = resumeFrom(bot, 'cut')
     try {
+      await this.workLevels.capResumed(bot, request)
       if (request.targetHostId === null) {
         await this.deps.sessions.sendMessage(
           request.sessionId,
@@ -11205,9 +11336,15 @@ export class BotManager {
           text: RESUME_PROMPT,
           from,
         })
-        if (!res.ok) throw new Error(res.message)
+        if (!res.ok) throw remoteError(res)
       }
-    } catch {
+    } catch (error) {
+      if (isHostOutdated(error)) {
+        // A new session there would start over; the user learns which computer to update instead.
+        this.wakeBoundaries.delete(request.id)
+        await this.failResumed(bot, request, error)
+        return request
+      }
       // 原会话已无法接收续跑指令，回退到干净重新发起新会话。
       this.wakeBoundaries.delete(request.id)
       request.status = prevStatus
@@ -11268,7 +11405,7 @@ export class BotManager {
       this.clearWait(request)
     }
     if (request.workspace) {
-      this.capToWebhook(request)
+      this.workLevels.capToEntry(request)
       if (!this.hasConcurrencySlot(bot)) {
         this.resetRequestForRestart(request)
         return this.queueAgain(bot, request)
@@ -12099,6 +12236,8 @@ export class BotManager {
           ...(options.now ? { now: true } : {}),
         })
         if (!res.ok) {
+          // Not a conflict: trying again changes nothing until that computer is updated.
+          if (res.code === 'outdated') throw hostOutdated(res.message)
           const data = res.code === 'offline' ? { reason: 'host_offline' } : undefined
           throw new HostError('conflict', res.message, data)
         }
@@ -13047,13 +13186,18 @@ export class BotManager {
     // The list keeps a cause it can say in the user's language, not the caller's English text.
     const record = (answer: WebhookAnswer, routed?: RoutedWebhookCall) => {
       // Accepted for want of time, and then turned down with no work to show for it.
-      const late = answer.status === 'accepted' && routed?.cause === 'host_offline'
+      const late =
+        answer.status === 'accepted' &&
+        (routed?.cause === 'host_offline' || routed?.cause === 'host_outdated')
       this.recordDelivery(bot.id, {
         id: call.deliveryId,
         webhookId: hook.id,
         at,
         status: answer.status,
         ...(routed?.cause && (answer.status !== 'accepted' || late) ? { cause: routed.cause } : {}),
+        ...(routed?.detail && (answer.status !== 'accepted' || late)
+          ? { reason: routed.detail }
+          : {}),
         ...(routed?.outcome ? { outcome: routed.outcome } : {}),
         ...(routed?.requestId ? { requestId: routed.requestId } : {}),
       })
@@ -13125,15 +13269,17 @@ export class BotManager {
         const why = webhookRefusal(error)
         if (why === 'host_offline') {
           // Asks the caller to try again: 429 with `Retry-After`, where `rejected` would be final.
-          const reason = (error as Error).message
-          return { answer: { status: 'rate_limited' }, cause: why, reason }
+          return { answer: { status: 'rate_limited' }, cause: why, reason: outsideReason(error) }
         }
         if (error instanceof HostError && error.code === 'conflict') {
           return { answer: { status: 'rate_limited' }, ...(why ? { cause: why } : {}) }
         }
+        const reason = outsideReason(error)
         return {
-          answer: { status: 'rejected', reason: (error as Error).message },
+          answer: { status: 'rejected', reason },
+          reason,
           cause: why ?? 'start_failed',
+          ...(why === 'host_outdated' ? { detail: (error as Error).message } : {}),
         }
       })
       .then((routed) => {
@@ -13407,8 +13553,17 @@ export class BotManager {
         })
         if (changed) this.emitDeliveries(bot.id)
       },
-      dropped: (bot, webhookId, call, status, reason) => {
+      dropped: (bot, webhookId, call, status, reason, error) => {
         this.deps.log('warn', `Webhook ${webhookId}: call ${call.deliveryId} was not worked on`)
+        if (isHostOutdated(error)) {
+          const why = { cause: 'host_outdated' as const, reason: (error as Error).message }
+          const changed = this.changeDeliveries(bot.id, (list) =>
+            list.some((item) => item.id === call.deliveryId)
+              ? list.map((item) => (item.id === call.deliveryId ? { ...item, ...why } : item))
+              : list,
+          )
+          if (changed) this.emitDeliveries(bot.id)
+        }
         void this.sendWebhookResult(bot, {
           id: null,
           source: { kind: 'webhook', webhookId, deliveryId: call.deliveryId },
@@ -13542,16 +13697,6 @@ export class BotManager {
     request.prompt = relevelWebhookPrompt(request.prompt, level)
   }
 
-  /** Lowers a webhook's work about to start to what its entry allows now; read once it is gone. */
-  private capToWebhook(request: BotRequest): void {
-    if (request.source.kind !== 'webhook') return
-    const { webhookId } = request.source
-    const bot = this.bots.get(request.botId)
-    const hook = bot?.webhooks?.find((item) => item.id === webhookId)
-    const ceiling = bot && hook ? botWebhookCeiling(bot, hook) : 'read'
-    this.setWebhookWorkLevel(request, minGrantLevel(effectiveBotRequestLevel(request), ceiling))
-  }
-
   private async routeWebhookCall(
     bot: Bot,
     hook: BotWebhook,
@@ -13640,7 +13785,10 @@ export class BotManager {
     if (request.status === 'failed') {
       void this.sendWebhookResult(bot, request)
       return {
-        answer: { status: 'rejected', reason: request.error ?? 'The work could not start.' },
+        answer: {
+          status: 'rejected',
+          reason: outsideWorkError(request) ?? 'The work could not start.',
+        },
         outcome: 'opened',
         requestId: request.id,
         cause: 'start_failed',
@@ -13677,7 +13825,10 @@ export class BotManager {
    */
   private async sendWebhookResult(
     bot: Bot,
-    request: Pick<BotRequest, 'source' | 'summary' | 'status' | 'error' | 'endedAt'> & {
+    request: Pick<
+      BotRequest,
+      'source' | 'summary' | 'status' | 'error' | 'errorCause' | 'endedAt'
+    > & {
       id: string | null
     },
   ): Promise<void> {
@@ -13696,7 +13847,7 @@ export class BotManager {
         key: src.webhookKey ?? null,
         status: request.status === 'delivered' ? 'done' : request.status,
         result,
-        error: request.error,
+        error: outsideWorkError(request),
         finishedAt: request.endedAt ?? this.now(),
       }),
       'utf8',
@@ -14056,7 +14207,6 @@ export class BotManager {
       (declared === 'review_first' || declared === 'kettu_only' ? declared : 'auto')
     const silentAck = send !== 'auto'
     const threadKey = message.threadId ?? `${message.channelKey}:${message.chatId}`
-    const ceiling = grantLevelRank(botChannelCeiling(bot, message.channelKey))
     const existing = [...this.requests.values()].find(
       (r) =>
         r.botId === bot.id &&
@@ -14067,8 +14217,8 @@ export class BotManager {
         r.sessionId !== null &&
         r.status !== 'cancelled' &&
         r.status !== 'expired' &&
-        // Work started before the entry was lowered or put on hold goes further than it may now.
-        grantLevelRank(effectiveBotRequestLevel(r)) <= ceiling,
+        // Work started before its entry or its project was lowered goes further than it may now.
+        this.workLevels.isWithin(bot, r),
     )
     if (existing) {
       existing.source = {
@@ -14086,10 +14236,16 @@ export class BotManager {
         })
         return { accepted: true }
       } catch (error) {
+        const cause = namedCause(error)
+        if (isHostOutdated(error)) {
+          // Said even where answers wait for a review: the message reached no one.
+          await this.noteChannelMessageNotSent(bot, existing, error as Error)
+          return { accepted: false, reply: outsideReason(error), reason: cause }
+        }
         return {
           accepted: false,
-          reply: silentAck ? undefined : `Could not continue task: ${(error as Error).message}`,
-          reason: (error as Error).message,
+          reply: silentAck ? undefined : `Could not continue task: ${outsideReason(error)}`,
+          reason: cause ?? (error as Error).message,
         }
       }
     }
@@ -14154,6 +14310,31 @@ export class BotManager {
         reply: silentAck ? undefined : `Could not start task: ${(error as Error).message}`,
         reason: (error as Error).message,
       }
+    }
+  }
+
+  /** Tells the owner in the Bot's chat which computer a channel's message did not reach, and why. */
+  private async noteChannelMessageNotSent(
+    bot: Bot,
+    request: BotRequest,
+    error: Error,
+  ): Promise<void> {
+    this.deps.log(
+      'warn',
+      `A channel's message to work ${request.id} was not sent: ${error.message}`,
+    )
+    const sessionId =
+      this.chatSessionOfRequest(bot, request) ??
+      (await this.ensureMainSession(bot.id).catch(() => null))
+    if (!sessionId) return
+    try {
+      await this.deps.sessions.addNotice?.(sessionId, {
+        severity: 'warning',
+        title: t('notice.channelMessageNotSent.title'),
+        description: error.message,
+      })
+    } catch (failure) {
+      this.deps.log('warn', `Could not note it in chat ${sessionId}: ${String(failure)}`)
     }
   }
 
@@ -14235,27 +14416,30 @@ export class BotManager {
     }
     if (src.kind !== 'channel' || !src.channelKey || !src.chatId) return
 
-    const binding = bot.channels?.[src.channelKey]
-    const declared = this.channels.listChannels().find((item) => item.channelKey === src.channelKey)
-      ?.capabilities.replyModes?.[0]
-    // A shared app's thread replies at once unless its entry, or the channel, says otherwise.
-    const send: BotChannelReplySend =
-      binding?.replyMode ??
-      (declared === 'review_first' || declared === 'kettu_only' ? declared : 'auto')
+    const attached = request.sessionId ? this.replyFiles.take(request.sessionId) : []
+    const files = request.status === 'failed' ? [] : attached
+    const send = this.threadReplySend(bot, src.channelKey)
     if (send === 'kettu_only') return
-    const replyMode: BotChannelReplyLength = binding?.replyLength ?? 'summary'
+    const replyMode: BotChannelReplyLength =
+      bot.channels?.[src.channelKey]?.replyLength ?? 'summary'
     if (send === 'review_first') {
       // As in a group's chat: a failure has nothing to look over, a result waits for the owner.
-      if (request.status !== 'failed' && request.summary?.trim()) {
-        await this.holdThreadReply(bot, request, replyMode)
+      if (request.status !== 'failed' && (request.summary?.trim() || files.length > 0)) {
+        await this.holdThreadReply(bot, request, replyMode, files)
       }
       return
     }
 
     const body =
       request.status === 'failed'
-        ? `Task failed: ${request.error ?? 'Unknown error'}`
+        ? (workErrorCause(request) === 'host_outdated' && outsideWorkError(request)) ||
+          `Task failed: ${outsideWorkError(request) ?? 'Unknown error'}`
         : formatExternalReply(request.summary, replyMode)
+    const workSessionId = request.sessionId ?? ''
+    const sending = await this.replyFiles.read(
+      { sessionId: workSessionId, botId: bot.id, channelKey: src.channelKey },
+      files,
+    )
 
     const sent = await this.channels.sendReply(
       {
@@ -14271,9 +14455,25 @@ export class BotManager {
         title: `${request.title} · ${request.projectName}`,
         body,
         status: request.status === 'failed' ? 'failed' : 'done',
-        meta: `${request.targetHostName}${request.branch ? ` · ${request.branch}` : ''}`,
+        ...(workErrorCause(request)
+          ? {}
+          : {
+              meta: `${request.targetHostName}${request.branch ? ` · ${request.branch}` : ''}`,
+            }),
       },
+      sending?.message,
     )
+    if (sending && !this.disposed) {
+      // The thread has no chat of its own here, so the work's session keeps what went and what not.
+      await this.deps.sessions.addChannelReplyEntry?.(workSessionId, {
+        ...this.threadReplyDraft(bot, request, src.channelKey, body),
+        files: sending.shown,
+        state: sent ? 'sent' : 'failed',
+        by: 'auto',
+        at: this.now(),
+        ...(sent ? {} : { error: this.notSentText(src.channelKey, bot.id) }),
+      })
+    }
     if (sent && !this.disposed) {
       request.source = { ...request.source, repliedAt: this.now() }
       request.updatedAt = this.now()
@@ -14297,6 +14497,7 @@ export class BotManager {
     bot: Bot,
     request: BotRequest,
     length: BotChannelReplyLength,
+    files: readonly LocalFile[],
   ): Promise<void> {
     const src = request.source
     if (!src.channelKey || !src.chatId) return
@@ -14309,20 +14510,18 @@ export class BotManager {
     const latest = this.bots.get(bot.id) ?? bot
     if (!sessionId) return
     const chat = botChatOfSession(latest, sessionId) ?? botChats(latest)[0]
-    const body = channelReplyText(request.summary ?? '', length, t('bot.channel.reply.more'))
-    const chatTitle = src.senderLabel?.trim() || request.title
-    const draft: Omit<BotChannelReplyEntry, 'id' | 'after' | 'kind'> = {
-      botId: bot.id,
-      replyId: makeId('reply'),
-      channelKey: src.channelKey,
-      channelTitle: src.channelTitle ?? src.channelKey,
-      chatTitle,
-      sendAs: this.channels.connectionLabel(bot.id, src.channelKey),
-      ask: src.asked ? { senderLabel: src.senderLabel ?? null, text: src.asked } : null,
-      body,
-      state: 'waiting',
-      tookMs: Math.max(0, this.now() - request.createdAt),
-    }
+    const body = channelReplyText(
+      request.summary?.trim() || t('bot.channel.reply.done'),
+      length,
+      t('bot.channel.reply.more'),
+    )
+    const kept = await this.replyFiles.hold(
+      { sessionId: request.sessionId ?? '', botId: bot.id, channelKey: src.channelKey },
+      files,
+    )
+    const thread = this.threadReplyDraft(bot, request, src.channelKey, body)
+    const { chatTitle } = thread
+    const draft = { ...thread, ...(kept ? { files: kept.shown } : {}) }
     const entryId = await this.deps.sessions.addChannelReplyEntry?.(sessionId, draft)
     if (!entryId) return
     const stored: BotStoredChannelReply = {
@@ -14340,6 +14539,7 @@ export class BotManager {
       body,
       createdAt: this.now(),
       requestId: request.id,
+      ...(kept ? { files: kept.held } : {}),
     }
     this.channelReplies.set(bot.id, [...(this.channelReplies.get(bot.id) ?? []), stored])
     this.notifyBot(
@@ -14350,6 +14550,45 @@ export class BotManager {
       sessionId,
     )
     await this.emitBotChanged(this.bots.get(bot.id) ?? latest)
+  }
+
+  /** The card or line of a shared app thread's reply, as it stands before anything is sent. */
+  private threadReplyDraft(
+    bot: Bot,
+    request: BotRequest,
+    channelKey: string,
+    body: string,
+  ): Omit<BotChannelReplyEntry, 'id' | 'after' | 'kind' | 'chatTitle'> & { chatTitle: string } {
+    const src = request.source
+    return {
+      botId: bot.id,
+      replyId: makeId('reply'),
+      channelKey,
+      channelTitle: src.channelTitle ?? channelKey,
+      chatTitle: src.senderLabel?.trim() || request.title,
+      sendAs: this.channels.connectionLabel(bot.id, channelKey),
+      ask: src.asked ? { senderLabel: src.senderLabel ?? null, text: src.asked } : null,
+      body,
+      state: 'waiting',
+      tookMs: Math.max(0, this.now() - request.createdAt),
+    }
+  }
+
+  /** How a shared app's thread is answered: at once, unless its entry or the channel says else. */
+  private threadReplySend(bot: Bot, channelKey: string): BotChannelReplySend {
+    const declared = this.channels.listChannels().find((item) => item.channelKey === channelKey)
+      ?.capabilities.replyModes?.[0]
+    return (
+      bot.channels?.[channelKey]?.replyMode ??
+      (declared === 'review_first' || declared === 'kettu_only' ? declared : 'auto')
+    )
+  }
+
+  /** Why the last reply on a channel did not go, in the user's words. */
+  private notSentText(channelKey: string, botId: string): string {
+    const detail = this.channels.lastReplyError(channelKey, botId)
+    const text = t('bot.channel.reply.notSent')
+    return detail ? `${text}: ${detail}` : text
   }
 
   /** Removes a Bot chat when its bound session is deleted or detached externally. */
@@ -14655,11 +14894,14 @@ export class BotManager {
     this.chatWaitNoticed.delete(sessionId)
     // Read before anything waits: a queued message may start the next turn right after this one.
     const turn = this.deps.sessions.chatTurn?.(sessionId) ?? null
+    const files = this.replyFiles.take(sessionId)
     if (!turn || turn.origin.kind === 'kettu' || update.lastTurnReason === 'cancelled') return
+    const text = turn.reply?.trim() ?? ''
     await this.replyToChannel(bot, chat, sessionId, turn.origin, {
       failed:
         update.status === 'failed' || update.lastTurnReason === 'failed' || Boolean(update.error),
-      text: turn.reply?.trim() ?? '',
+      text: text || (files.length > 0 ? t('bot.channel.reply.done') : ''),
+      files,
     })
   }
 
@@ -14698,12 +14940,12 @@ export class BotManager {
     chat: BotChat,
     sessionId: string,
     origin: Exclude<ChatTurnOrigin, { kind: 'kettu' }>,
-    result: { failed: boolean; text: string },
+    result: { failed: boolean; text: string; files: readonly LocalFile[] },
   ): Promise<void> {
     const channel = chat.channel!
     const binding = bot.channels?.[channel.channelKey]
     const outside = isBotOutsideChat(chat)
-    const send: BotChannelReplySend = outside ? (binding?.replyMode ?? 'review_first') : 'auto'
+    const send = chatReplySend(bot, chat)
     if (send === 'kettu_only') return
     const length: BotChannelReplyLength = outside ? (binding?.replyLength ?? 'summary') : 'full'
     const target = this.channelTarget(bot, chat, origin, length)
@@ -14741,8 +14983,10 @@ export class BotManager {
       ...(origin.kind === 'report' ? { report: true as const } : {}),
       ...(origin.at !== null ? { tookMs: Math.max(0, now - origin.at) } : {}),
     }
+    const route = { sessionId, botId: bot.id, channelKey: channel.channelKey }
     if (send === 'auto') {
-      const sent = await this.channels.sendReply(target, { body, status: 'done' })
+      const files = await this.replyFiles.read(route, result.files)
+      const sent = await this.channels.sendReply(target, { body, status: 'done' }, files?.message)
       const detail = sent ? null : this.channels.lastReplyError(channel.channelKey, bot.id)
       if (!sent) {
         this.deps.log(
@@ -14755,6 +14999,7 @@ export class BotManager {
         : t('bot.channel.reply.notSent')
       await this.deps.sessions.addChannelReplyEntry?.(sessionId, {
         ...draft,
+        ...(files ? { files: files.shown } : {}),
         state: sent ? 'sent' : 'failed',
         by: 'auto',
         at: this.now(),
@@ -14762,7 +15007,11 @@ export class BotManager {
       })
       return
     }
-    const entryId = await this.deps.sessions.addChannelReplyEntry?.(sessionId, draft)
+    const kept = await this.replyFiles.hold(route, result.files)
+    const entryId = await this.deps.sessions.addChannelReplyEntry?.(sessionId, {
+      ...draft,
+      ...(kept ? { files: kept.shown } : {}),
+    })
     if (!entryId) return
     const stored: BotStoredChannelReply = {
       id: draft.replyId,
@@ -14778,6 +15027,7 @@ export class BotManager {
       length,
       body,
       createdAt: now,
+      ...(kept ? { files: kept.held } : {}),
     }
     this.channelReplies.set(bot.id, [...(this.channelReplies.get(bot.id) ?? []), stored])
     const latest = this.bots.get(bot.id) ?? bot
@@ -14813,17 +15063,36 @@ export class BotManager {
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
     const stored = this.channelReplies.get(botId)?.find((item) => item.id === replyId)
-    if (!stored) throw new HostError('conflict', t('bot.channel.reply.answered'))
-    const now = this.now()
+    if (!stored || this.sendingReplies.has(replyId)) {
+      throw new HostError('conflict', t('bot.channel.reply.answered'))
+    }
     if (action === 'keep') {
       this.removeChannelReply(botId, replyId)
       await this.deps.sessions.updateChannelReplyEntry?.(stored.sessionId, stored.entryId, {
         state: 'kept',
         by: 'owner',
-        at: now,
+        at: this.now(),
       })
       return this.emitBotChanged(this.bots.get(botId) ?? bot)
     }
+    this.sendingReplies.add(replyId)
+    try {
+      return await this.sendKeptReply(bot, stored, text)
+    } finally {
+      this.sendingReplies.delete(replyId)
+    }
+  }
+
+  /** Sends a reply kept for the owner with its files, as written or as they changed it. */
+  private async sendKeptReply(
+    bot: Bot,
+    stored: BotStoredChannelReply,
+    text: string | undefined,
+  ): Promise<BotView> {
+    const { id: replyId, channelKey } = stored
+    const botId = bot.id
+    const now = this.now()
+    const files = await this.keptFiles(bot, stored)
     const written = text?.trim().slice(0, BOT_CHANNEL_REPLY_CHARS) ?? ''
     const edited = written !== '' && written !== stored.body
     const body = edited ? written : stored.body
@@ -14838,6 +15107,7 @@ export class BotManager {
         replyMode: stored.length,
       },
       { body, status: 'done' },
+      files?.message,
     )
     if (!sent) {
       const detail = this.channels.lastReplyError(stored.channelKey, botId)
@@ -14845,9 +15115,7 @@ export class BotManager {
         'warn',
         `Failed to deliver owner-approved reply ${replyId} (bot=${botId} channel=${stored.channelKey} chat=${stored.platformChatId})${detail ? `: ${detail}` : ''}`,
       )
-      const errorText = detail
-        ? `${t('bot.channel.reply.notSent')}: ${detail}`
-        : t('bot.channel.reply.notSent')
+      const errorText = this.notSentText(channelKey, botId)
       await this.deps.sessions.updateChannelReplyEntry?.(stored.sessionId, stored.entryId, {
         error: errorText,
       })
@@ -14859,6 +15127,7 @@ export class BotManager {
       by: 'owner',
       at: now,
       error: undefined,
+      ...(files ? { files: files.shown } : {}),
       ...(edited ? { body, edited: true } : {}),
     })
     const request = stored.requestId ? this.requests.get(stored.requestId) : undefined
@@ -14870,6 +15139,34 @@ export class BotManager {
       this.emitRequest(request)
     }
     return this.emitBotChanged(this.bots.get(botId) ?? bot)
+  }
+
+  /**
+   * The files to go with a kept reply. One that is gone or changed since its card was shown stops
+   * the first Send, which the card then says; the next one goes without it.
+   */
+  private async keptFiles(bot: Bot, stored: BotStoredChannelReply): Promise<ReadFiles | null> {
+    if (!stored.files) return null
+    const from = stored.requestId
+      ? (this.requests.get(stored.requestId)?.sessionId ?? '')
+      : stored.sessionId
+    const files = await this.replyFiles.release(
+      { sessionId: from, botId: bot.id, channelKey: stored.channelKey },
+      stored.files,
+    )
+    if (files.told) return files
+    const kept = { ...stored, files: files.held }
+    this.channelReplies.set(
+      bot.id,
+      (this.channelReplies.get(bot.id) ?? []).map((item) => (item.id === stored.id ? kept : item)),
+    )
+    const names = files.shown.flatMap((file) => (file.problem ? [file.name] : []))
+    const error = t('bot.channel.reply.filesChanged', { names: names.join(', ') })
+    await this.deps.sessions.updateChannelReplyEntry?.(stored.sessionId, stored.entryId, {
+      files: files.shown,
+      error,
+    })
+    throw new HostError('conflict', error)
   }
 
   private removeChannelReply(botId: string, replyId: string): void {
@@ -16084,6 +16381,7 @@ export class BotManager {
     const resumeText = options.waitingBackground ? RESUME_BACKGROUND_PROMPT : RESUME_PROMPT
     const from = resumeFrom(bot, options.waitingBackground ? 'background' : 'cut')
     try {
+      await this.workLevels.capResumed(bot, request)
       if (request.targetHostId === null) {
         await this.deps.sessions.sendMessage(
           request.sessionId,
@@ -16107,7 +16405,7 @@ export class BotManager {
           }
           request.cutAt = this.now()
         } else if (!res.ok) {
-          throw new Error(res.message)
+          throw remoteError(res)
         }
       }
       this.deps.log('info', `Bot work ${request.id} was cut off and resumed`)
@@ -16117,7 +16415,7 @@ export class BotManager {
       this.wakeBoundaries.delete(request.id)
       this.releaseStartupAutoResumeSlot(request.id)
       request.status = 'failed'
-      request.error = error instanceof Error ? error.message : String(error)
+      setWorkError(request, error)
       request.summary = null
       request.endedAt = now
       request.updatedAt = now
@@ -16510,7 +16808,11 @@ export class BotManager {
         continue
       }
       request.status = 'expired'
-      request.error = `${request.targetHostName} did not come back online within 24 hours.`
+      setWorkError(
+        request,
+        `${request.targetHostName} did not come back online within 24 hours.`,
+        'host_offline',
+      )
       request.summary = null
       request.endedAt = now
       request.updatedAt = now
@@ -18206,7 +18508,7 @@ export class BotManager {
         continue
       }
       if (next.workspace) {
-        this.capToWebhook(next)
+        this.workLevels.capToEntry(next)
         await this.launchRequest(bot, next)
         continue
       }
@@ -18539,6 +18841,11 @@ export class BotManager {
     return { status, summary: lines.join('\n') }
   }
 
+  /** Why handed-off work failed; what began outside may end up in the answer that goes there. */
+  private handoffErrorOf(request: BotRequest): string | null {
+    return this.isRequestFromOutside(request) ? outsideWorkError(request) : request.error
+  }
+
   private synthesizeHandoffOutcome(handoff: BotHandoffRecord): {
     status: 'completed' | 'failed'
     summary: string
@@ -18572,7 +18879,10 @@ export class BotManager {
       }
       return {
         status,
-        summary: cleanText(req.error) ?? cleanText(req.summary) ?? `Task "${req.title}" failed.`,
+        summary:
+          cleanText(this.handoffErrorOf(req)) ??
+          cleanText(req.summary) ??
+          `Task "${req.title}" failed.`,
       }
     }
 
@@ -18601,7 +18911,7 @@ export class BotManager {
         if (req.status === 'expired') {
           return `- ${req.title} (expired)`
         }
-        return `- ${req.title} (failed): ${cleanText(req.error) ?? cleanText(req.summary) ?? 'Failed.'}`
+        return `- ${req.title} (failed): ${cleanText(this.handoffErrorOf(req)) ?? cleanText(req.summary) ?? 'Failed.'}`
       }),
       ...childHandoffs.map((child) => {
         if (child.status === 'completed') {

@@ -1,0 +1,60 @@
+// Loaded with the first theme that draws a part itself: turns its files into what the page shows.
+
+import type { ComponentId } from '@shared/theme-components/catalog'
+import { componentId, componentSpec } from '@shared/theme-components/catalog'
+import { checkTemplate } from '@shared/theme-components/check'
+import { COMPONENTS_DIR, componentAssets } from '@shared/theme-components/files'
+import { scopeComponentCss } from '@shared/theme-components/scope-css'
+import { parseTemplate } from '@shared/theme-components/template'
+import { rewriteThemeCssUrls } from '@shared/theme-css'
+import { resolveThemeAssetUrl } from '@renderer/lib/theme-assets'
+import { KIT_CSS } from './kit-css'
+import type { ActiveComponent } from './active'
+import { ComponentView } from './view'
+
+export async function compileComponents(
+  sources: ReadonlyMap<ComponentId, string>,
+  revision: number,
+): Promise<{ active: Partial<Record<ComponentId, ActiveComponent>>; css: string }> {
+  const themes = [...new Set(sources.values())]
+  const read = await Promise.all(
+    themes.map(async (by) => ({ by, files: await window.kettu.themes.readComponents(by) })),
+  )
+  const active: Partial<Record<ComponentId, ActiveComponent>> = {}
+  const css: string[] = []
+  await Promise.all(
+    read.flatMap(({ by, files }) =>
+      files.map(async (file) => {
+        // Another version of Kettu may have sent it, so it is checked by what this one gives.
+        const id = componentId(file.id)
+        if (!id || sources.get(id) !== by) return
+        try {
+          const template = parseTemplate(file.html)
+          const wrong = checkTemplate(template, componentSpec(id))[0]
+          if (wrong) throw wrong
+          const urls = new Map<string, string>()
+          const cssAssets = componentAssets(`${COMPONENTS_DIR}${id}.css`, file.css)
+          await Promise.all(
+            [...template.images, ...cssAssets].map(async (asset) => {
+              const url = await resolveThemeAssetUrl(by, asset, revision)
+              if (url) urls.set(asset, url)
+            }),
+          )
+          if (file.css.trim()) {
+            css.push(
+              scopeComponentCss(
+                rewriteThemeCssUrls(file.css, (asset) => urls.get(asset) ?? null),
+                id,
+                by,
+              ),
+            )
+          }
+          active[id] = { id, by, template, images: urls, View: ComponentView }
+        } catch (error) {
+          console.warn(`${by}: ${COMPONENTS_DIR}${id} does not read, so Kettu draws it`, error)
+        }
+      }),
+    ),
+  )
+  return { active, css: [KIT_CSS, ...css].join('\n') }
+}

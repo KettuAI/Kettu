@@ -8,6 +8,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import { BOT_CHANNEL_REPLY_CHARS } from '@shared/bots'
+import type { BotReplyFile } from '@shared/bot-reply-files'
 import type { BotChannelReplyEntry as Entry } from '@shared/thread'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
@@ -16,7 +17,8 @@ import { toast } from '@renderer/components/ui/toast'
 import { emitAppEvent } from '@renderer/app/events'
 import { ChannelMark } from '@renderer/features/bots/channel-mark'
 import { useChannelName, useChannelView } from '@renderer/features/bots/channel-view'
-import { clockTime, shortDuration } from '@renderer/lib/format'
+import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
+import { bytes, clockTime, shortDuration } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { containsActiveElement } from '@renderer/lib/protected-surface'
 import { cn } from '@renderer/lib/utils'
@@ -47,6 +49,41 @@ function placeOf(entry: Entry, channelName: string): string {
   return entry.chatTitle ?? channelName
 }
 
+/** The files a reply carries, each with why it does not go when it does not. */
+function ReplyFiles({ files }: { files: readonly BotReplyFile[] }) {
+  const { t } = useTranslation('session')
+  return (
+    <ul className="ks-bot-reply__files">
+      {files.map((file, index) => (
+        <li key={`${index}:${file.name}`} className="ks-bot-reply__file">
+          <FileTypeIcon path={file.name} className="size-4 shrink-0" />
+          <span className="min-w-0 truncate" dir="auto" title={file.name}>
+            {file.name}
+          </span>
+          <span className="ks-bot-reply__size">{bytes(file.size)}</span>
+          {file.problem && (
+            <span className="ks-bot-reply__problem">
+              {t(`channelReply.fileProblem.${file.problem}`)}
+            </span>
+          )}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/** What became of a reply's files, said after its line. */
+function useFilesText(entry: Entry): string {
+  const { t } = useTranslation('session')
+  if (entry.state !== 'sent' || !entry.files) return ''
+  const unsent = entry.files.filter((file) => file.problem).length
+  const sent = entry.files.length - unsent
+  return [
+    ...(sent > 0 ? [t('channelReply.files', { count: sent })] : []),
+    ...(unsent > 0 ? [t('channelReply.filesNotSent', { count: unsent })] : []),
+  ].join(' \u00b7 ')
+}
+
 function ReplyLine({
   entry,
   channelName,
@@ -61,6 +98,7 @@ function ReplyLine({
   const time = entry.at ? clockTime(entry.at) : ''
   const sent = entry.state === 'sent'
   const failed = entry.state === 'failed'
+  const files = useFilesText(entry)
   const key =
     entry.state === 'kept'
       ? 'channelReply.kept'
@@ -78,7 +116,7 @@ function ReplyLine({
   return (
     <div
       data-entry-id={entry.id}
-      title={entry.error}
+      title={entry.error ?? entry.files?.map((file) => file.name).join('\n')}
       className={cn('ks-settings-line', failed && 'ks-settings-line--fail', className)}
     >
       <HugeiconsIcon
@@ -90,6 +128,7 @@ function ReplyLine({
       <span className="min-w-0 truncate">
         <Trans t={t} i18nKey={key} values={{ place, time }} components={{ b: <b dir="auto" /> }} />
       </span>
+      {files && <span className="shrink-0">· {files}</span>}
     </div>
   )
 }
@@ -208,6 +247,7 @@ function ReplyCard({
                   className="text-ui [&>:first-child]:mt-0 [&>:last-child]:mb-0"
                 />
               )}
+              {entry.files && <ReplyFiles files={entry.files} />}
               {entry.error && (
                 <p role="alert" className="ks-card-error">
                   {entry.error}

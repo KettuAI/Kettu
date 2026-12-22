@@ -23,6 +23,7 @@ export type SettingFields = Record<string, SettingRecord>
 /** Settings that hold several entries, merged entry by entry. All others are a single value. */
 const MERGED_SETTINGS: ReadonlySet<string> = new Set<PortableSettingKey>([
   'appearance.themeMix',
+  'appearance.themeComponents',
   'appearance.sidebarHidden',
   'appearance.trayWidgets',
   'appearance.fonts',
