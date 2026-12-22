@@ -1696,6 +1696,28 @@ export function forgetSession(sessionId: string): void {
   })
 }
 
+/**
+ * Catches a session up with its host: the host sends the patches it holds back before it answers,
+ * so they are applied here without waiting for a frame. False when the host did not answer, which
+ * leaves the replica as it was.
+ */
+export async function catchUpSession(sessionId: string): Promise<boolean> {
+  const gen = replicaGens.get(sessionId)
+  if (gen === undefined) return false
+  let seq: number
+  try {
+    seq = (await host('sessions.snapshot', { sessionId })).seq
+  } catch {
+    return false
+  }
+  if (!isCurrentReplicaGen(sessionId, gen)) return false
+  flush()
+  const replica = useThreadsStore.getState().replicas[sessionId]
+  if (!replica?.state) return false
+  if (replica.seq < seq) await fetchSnapshot(sessionId, 'sessions.snapshot', true)
+  return true
+}
+
 /** Retries opening a session whose snapshot failed. */
 export function reloadSession(sessionId: string): Promise<void> {
   invalidateMediaForSession(sessionId)

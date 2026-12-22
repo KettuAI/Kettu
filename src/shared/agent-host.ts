@@ -1667,6 +1667,12 @@ export const REMOVED_WHILE_STARTING = 'removed_while_starting'
  */
 export const ALREADY_ANSWERED = 'already_answered'
 
+/**
+ * The `reason` in the `data` of the `not_found` a queued message's requests fail with when it was
+ * sent or taken out already; hosts before it answer with a bare `not_found`.
+ */
+export const NOT_QUEUED = 'not_queued'
+
 /** A message the host kept to give back, to a session's composer or New session's (null). */
 export interface ReturnedMessage {
   sessionId: string | null

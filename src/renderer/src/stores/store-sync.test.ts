@@ -15416,10 +15416,114 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     it('ignores a queue error that settles after another session is shown', async () => {
       const { reportQueueError } = await import('@renderer/features/session/queue-stack-state')
 
-      const shown = { sessionId: 'b', message: 'error of b' }
-      expect(reportQueueError(shown, 'a', 'late error of a')).toBe(shown)
-      expect(reportQueueError(shown, 'a', null)).toBe(shown)
-      expect(reportQueueError(shown, 'b', null)).toEqual({ sessionId: 'b', message: null })
+      const shown = { sessionId: 'b', shape: '1:q1', message: 'error of b' }
+      expect(reportQueueError(shown, 'a', '1:q1', 'late error of a')).toBe(shown)
+      expect(reportQueueError(shown, 'a', '1:q1', null)).toBe(shown)
+      expect(reportQueueError(shown, 'b', '1:q1', null)).toEqual({
+        sessionId: 'b',
+        shape: '1:q1',
+        message: null,
+      })
+    })
+  })
+
+  describe('queue actions on a message that left the queue (#9314)', () => {
+    const queued = (id: string) => ({
+      id,
+      content: [{ type: 'text' as const, text: `text of ${id}` }],
+      at: 1,
+    })
+    const snapshotWith = (sessionId: string, seq: number, ids: string[]): SessionSnapshot => {
+      const snapshot = makeSnapshot(sessionId, seq)
+      return { ...snapshot, session: { ...snapshot.session, queue: ids.map(queued) } }
+    }
+    const portError = (code: string, data?: unknown) =>
+      Object.assign(new Error('worded by the host'), { code, data })
+
+    /** Opens a session holding `before`; the action then fails and the host's queue is `after`. */
+    async function failing(
+      sessionId: string,
+      error: Error,
+      before: string[],
+      after: string[] | null,
+    ) {
+      const threads = await import('./threads')
+      const { settleQueuedRequest } = await import('@renderer/features/session/queue-request')
+      hostMock.mockImplementation((method: string) =>
+        Promise.resolve(
+          method === 'sessions.open' ? snapshotWith(sessionId, 1, before) : undefined,
+        ),
+      )
+      await threads.focusSession(sessionId)
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'sessions.unqueue') return Promise.reject(error)
+        if (method !== 'sessions.snapshot') return Promise.resolve(undefined)
+        return after === null
+          ? Promise.reject(portError('not_found'))
+          : Promise.resolve(snapshotWith(sessionId, 2, after))
+      })
+      return {
+        settle: () => settleQueuedRequest(sessionId, before[0]!, Promise.reject(error)),
+        replica: () => threads.useThreadsStore.getState().replicas[sessionId],
+        ids: () =>
+          threads.useThreadsStore
+            .getState()
+            .replicas[sessionId]?.state?.session.queue.map((item) => item.id),
+      }
+    }
+
+    it('refreshes the queue without an error when the host says it left', async () => {
+      const gone = portError('not_found', { reason: 'not_queued' })
+      const h = await failing('gone', gone, ['q1', 'q2'], ['q2'])
+      await expect(h.settle()).resolves.toBe(false)
+      expect(h.ids()).toEqual(['q2'])
+
+      // Being sent, it is still listed until the agent takes it.
+      const sending = await failing('sending', gone, ['q1'], ['q1'])
+      await expect(sending.settle()).resolves.toBe(false)
+    })
+
+    it('tells a sent message from other failures on a host that gives no reason', async () => {
+      const bare = portError('not_found')
+      const gone = await failing('old-gone', bare, ['q1', 'q2'], ['q2'])
+      await expect(gone.settle()).resolves.toBe(false)
+
+      const listed = await failing('old-listed', bare, ['q1'], ['q1'])
+      await expect(listed.settle()).rejects.toBe(bare)
+    })
+
+    it('keeps a missing session and other failures as errors', async () => {
+      const bare = portError('not_found')
+      const missing = await failing('missing', bare, ['q1'], null)
+      await expect(missing.settle()).rejects.toBe(bare)
+      expect(missing.replica()?.status).toBe('ready')
+
+      // The host moved the message to the front before it failed: shown over the queue as it is.
+      const failed = portError('agent_error')
+      const moved = await failing('moved', failed, ['q1', 'q2'], ['q2', 'q1'])
+      await expect(moved.settle()).rejects.toBe(failed)
+      expect(moved.ids()).toEqual(['q2', 'q1'])
+    })
+
+    it('leaves the draft alone when the edited message was sent', async () => {
+      const { editQueuedMessage } = await import('@renderer/app/actions')
+      const { readDraft, writeDraft } = await import('@renderer/features/session/composer/drafts')
+      const gone = portError('not_found', { reason: 'not_queued' })
+      await failing('edit-gone', gone, ['q1'], [])
+      writeDraft('edit-gone', 'my draft')
+      await expect(editQueuedMessage('edit-gone', queued('q1'), null)).resolves.toBe(0)
+      expect(readDraft('edit-gone')).toBe('my draft')
+    })
+
+    it('drops an error once the queue or the session changes', async () => {
+      const { currentQueueError, queueShape } =
+        await import('@renderer/features/session/queue-stack-state')
+      const shape = queueShape([queued('q1'), queued('q2')])
+      const shown = { sessionId: 'a', shape, message: 'failed' }
+      expect(currentQueueError(shown, 'a', shape)).toBe(shown)
+      const shapes = [[queued('q2'), queued('q1')], [queued('q1')], []].map(queueShape)
+      for (const next of shapes) expect(currentQueueError(shown, 'a', next).message).toBeNull()
+      expect(currentQueueError(shown, 'b', shape).message).toBeNull()
     })
   })
 

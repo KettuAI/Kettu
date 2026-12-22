@@ -21,15 +21,32 @@ export function tightenQueueScroll(scroll: QueueScroll, max: number): boolean {
 /** The latest queue action's error of the session the composer shows. */
 export interface QueueError {
   sessionId: string
+  /** The queue it was shown over, as `queueShape` names it. */
+  shape: string
   message: string | null
+}
+
+/** Names a queue by its length and first message, whose change makes an earlier error stale. */
+export function queueShape(queue: readonly { id: string }[]): string {
+  return `${queue.length}:${queue[0]?.id ?? ''}`
+}
+
+/** The error to go on showing: none once the session, the queue's length or its front changed. */
+export function currentQueueError(shown: QueueError, sessionId: string, shape: string): QueueError {
+  if (shown.sessionId === sessionId && (shown.message === null || shown.shape === shape)) {
+    return shown
+  }
+  return { sessionId, shape, message: null }
 }
 
 /** Records an action's outcome, ignoring one that settles after its session was left. */
 export function reportQueueError(
   shown: QueueError,
   sessionId: string,
+  shape: string,
   message: string | null,
 ): QueueError {
-  if (shown.sessionId !== sessionId || shown.message === message) return shown
-  return { sessionId, message }
+  if (shown.sessionId !== sessionId) return shown
+  if (shown.message === message && (message === null || shown.shape === shape)) return shown
+  return { sessionId, shape, message }
 }

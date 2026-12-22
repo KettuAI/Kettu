@@ -88,6 +88,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   ALREADY_ANSWERED,
+  NOT_QUEUED,
   DEFAULT_ARCHIVED_LIST_LIMIT,
   MAX_ARCHIVED_LIST_LIMIT,
   REMOVED_WHILE_STARTING,
@@ -3421,6 +3422,11 @@ function agentAddedNothing(
     const kind = thread.byId[id]?.kind
     return kind !== 'agent' && kind !== 'thought' && kind !== 'tool' && kind !== 'plan'
   })
+}
+
+/** The error for a queued message that was sent or taken out already. */
+function notQueued(): HostError {
+  return new HostError('not_found', t('session.noQueued'), { reason: NOT_QUEUED })
 }
 
 /** Attachments referenced by one queued prompt. */
@@ -33851,9 +33857,9 @@ export class SessionManager {
     const live = await this.revive(sessionId)
     const { queue } = live.thread.session
     const index = queue.findIndex((item) => item.id === itemId)
-    if (index === -1) throw notFound(t('session.noQueued'))
+    if (index === -1) throw notQueued()
     const inFlight = this.steeringInFlightOf(live).get(itemId)
-    if (inFlight?.phase === 'sending') throw notFound(t('session.noQueued'))
+    if (inFlight?.phase === 'sending') throw notQueued()
     if (inFlight) {
       inFlight.cancelled = true
       this.steeringInFlightOf(live).delete(itemId)
@@ -34135,7 +34141,7 @@ export class SessionManager {
     if (existing && !existing.cancelled) return existing.promise
 
     const item = live.thread.session.queue.find((i) => i.id === itemId)
-    if (!item) throw notFound(t('session.noQueued'))
+    if (!item) throw notQueued()
     const queuedMeta = live.kettuQueued.get(itemId)
     if (queuedMeta?.due && !queuedMeta.due()) {
       this.removeQueuedItem(live, itemId, true)
@@ -34423,7 +34429,7 @@ export class SessionManager {
     }
     const { queue } = live.thread.session
     const item = queue.find((i) => i.id === itemId)
-    if (!item) throw notFound(t('session.noQueued'))
+    if (!item) throw notQueued()
     if (!live.turn || live.turn.ended) throw new HostError('busy', t('session.noTurn'))
     this.update(live, { queue: [item, ...queue.filter((i) => i.id !== itemId)] })
     this.persist(live)
@@ -44207,7 +44213,7 @@ export class SessionManager {
       throw new HostError('restricted', t('session.side.archived'))
     }
     const item = this.sideQueues.find(sessionId, itemId)
-    if (!item) throw notFound(t('session.noQueued'))
+    if (!item) throw notQueued()
     const live = await this.revive(sessionId)
     const run = this.sideRuns.get(sessionId)
     const itemAgent =
