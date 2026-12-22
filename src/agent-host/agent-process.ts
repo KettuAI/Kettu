@@ -13,6 +13,7 @@ import {
   type Terminated,
   type ToolOptions,
 } from './process-tree'
+import { QUIT_KILL_WAIT_MS } from './quit'
 import {
   DEFAULT_SPAWN_BUSY_RETRY_DELAYS_MS,
   SpawnRetryAbortedError,
@@ -45,10 +46,6 @@ export interface StopTimings {
 
 export const STOP_TIMINGS: StopTimings = { eofMs: 2_000, termMs: 3_000 }
 
-// How long a quit's kill waits for the exit, so that the reap of what is left starts before the
-// record's last write: the longest quit adds up to 5.25 s of the 6 s main allows.
-const KILL_WAIT_MS = 500
-
 /** What runs for a started agent and a stop ends: its process, or what it spawned. */
 export interface AgentRun {
   /** Null for a run with no process of its own. */
@@ -66,7 +63,7 @@ export interface AgentRun {
   /**
    * Ends it now, for a quit that cannot wait for `stop` any longer, wherever the stop has got to:
    * `SIGKILL` to the groups its stop listed, else to its own, or `taskkill /T /F` with the quit's
-   * limit on Windows. Resolves once it has exited, or after KILL_WAIT_MS.
+   * limit on Windows. Resolves once it has exited, or after QUIT_KILL_WAIT_MS.
    */
   kill(): Promise<void>
 }
@@ -248,7 +245,8 @@ export function spawnAgent(spec: LaunchSpec, options: SpawnOptions): SpawnedAgen
       if (terminated) killSurvivors(control, terminated)
       else signalGroup(control, child.pid, 'SIGKILL')
     }
-    await waitForExit(exited, KILL_WAIT_MS)
+    // The reap of what is left then starts before the process record's last write.
+    await waitForExit(exited, QUIT_KILL_WAIT_MS)
   }
 
   return {

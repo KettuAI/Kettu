@@ -5,6 +5,7 @@ import type { ArtifactCall } from '../artifacts/model'
 import { INDEX_FILE, SearchIndex } from '../search/index'
 import { Indexer, type IndexerOptions } from '../search/indexer'
 import { IndexReads } from '../search/reads'
+import { startWalFolding, type WalFoldingOptions } from '../wal'
 import { ThreadDb, ThreadDbError } from './db'
 import { DiffCompactor, type DiffCompactorOptions } from './diff-compactor'
 import type { ThreadReply, ThreadRequest, ThreadWorkerData } from './protocol'
@@ -20,6 +21,7 @@ export function startThreadService(
   now?: () => number,
   indexing?: IndexerOptions,
   compaction?: DiffCompactorOptions,
+  walFolding?: WalFoldingOptions,
 ): (request: ThreadRequest) => void {
   const log = (level: 'info' | 'warn' | 'error', message: string): void =>
     reply({ type: 'log', level, message })
@@ -38,6 +40,7 @@ export function startThreadService(
   let reads: IndexReads | null = null
   let diffCompactor: DiffCompactor | null = null
   let closed = false
+  let stopWalFolding: (() => void) | null = null
   if (db) {
     try {
       if (!reader) {
@@ -57,6 +60,15 @@ export function startThreadService(
     if (!reader) {
       diffCompactor = new DiffCompactor(db, log, compaction)
       diffCompactor.start()
+      const writer = db
+      stopWalFolding = startWalFolding(
+        {
+          'thread database': (minBytes) => writer.foldWal(minBytes),
+          'search index': (minBytes) => indexer?.current().foldWal(minBytes),
+        },
+        log,
+        walFolding,
+      )
     }
   }
   let recoveries = db?.recoveries ?? 0
@@ -119,7 +131,10 @@ export function startThreadService(
       )
       return
     }
-    if (request.op === 'close') closed = true
+    if (request.op === 'close') {
+      closed = true
+      stopWalFolding?.()
+    }
     try {
       const answered = run(db, request, indexer, reads, diffCompactor)
       reply(
@@ -321,9 +336,10 @@ function runPlain(
       return null
     case 'close':
       diffCompactor?.stop()
+      // The threads first: the index is made again from them.
+      db.close()
       indexer?.stop()
       reads?.close()
-      db.close()
       return null
   }
 }

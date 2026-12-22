@@ -187,10 +187,9 @@ export interface ToolLimits {
 }
 
 /**
- * Long enough for a slow machine, except while quitting, which main cuts short 6 s after
- * `host:shutdown`; the longest quit adds up to 5.25 s. A CIM query took 22 to 34 s on a loaded
- * windows-11-arm runner, and 77 s for its first, so a Windows listing outside a quit, which runs
- * in the background, gets 90 s.
+ * Long enough for a slow machine, except while quitting, which `QUIT_LIMITS` keeps short. A CIM
+ * query took 22 to 34 s on a loaded windows-11-arm runner, and 77 s for its first, so a Windows
+ * listing outside a quit, which runs in the background, gets 90 s.
  */
 export function toolLimits(platform: Platform): ToolLimits {
   return {
@@ -198,8 +197,8 @@ export function toolLimits(platform: Platform): ToolLimits {
     taskkillMs: 10_000,
     // A CIM query takes 250 to 450 ms on windows-latest, `ps` 10 to 50 ms.
     quitListMs: platform === 'win32' ? 1_500 : 1_000,
-    // `taskkill /T /F` on a Windows process tree routinely exceeds 500 ms; quitStopMs (3.5 s) and
-    // KILL_WAIT_MS (0.5 s) still bound the overall quit window within main's 6 s shutdown budget.
+    // `taskkill /T /F` on a Windows process tree routinely exceeds 500 ms; quitStopMs and
+    // QUIT_KILL_WAIT_MS still bound the wait for it.
     quitTaskkillMs: platform === 'win32' ? 1_500 : 500,
   }
 }
