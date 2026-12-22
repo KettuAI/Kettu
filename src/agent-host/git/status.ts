@@ -114,7 +114,7 @@ export function emptyStatus(projectPath: string, now: number): GitStatus {
 }
 
 export const GIT_CONFIG_PATTERN =
-  '^(remote\\..+\\.url|branch\\..+\\.(remote|merge|pushremote)|remote\\.pushdefault|push\\.default)$'
+  '^(remote\\..+\\.(url|gh-resolved)|branch\\..+\\.(remote|merge|pushremote)|remote\\.pushdefault|push\\.default)$'
 
 /** Remote branch inferred from `refs/remotes/<remote>/<branch>` when no upstream is configured. */
 export interface InferredUpstream {
