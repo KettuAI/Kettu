@@ -4177,7 +4177,8 @@ export interface HostContract {
   }
   'git.createPullRequest': {
     params: { projectPath: string; title: string; body: string; base: string; draft: boolean }
-    result: PullRequest
+    /** `existing` when the branch already had this one open, so none was created. */
+    result: PullRequest & { existing?: boolean }
   }
   'git.commit': { params: { projectPath: string; oid: string }; result: CommitDetails }
   'git.changes': { params: { projectPath: string }; result: ChangedFile[] }

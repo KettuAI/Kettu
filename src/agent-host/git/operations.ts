@@ -904,7 +904,7 @@ export function publishRepository(
 }
 
 export interface PullRequestDraft {
-  /** The repository the pull request goes to, as owner/repo. */
+  /** The repository the pull request goes to, as `--repo` takes it. */
   repo: string
   /** The branch with the commits, as owner:branch when it lives in another repository. */
   head: string
@@ -912,6 +912,12 @@ export interface PullRequestDraft {
   title: string
   body: string
   draft: boolean
+}
+
+/** The last pull request URL that has a line of its own in gh's output. */
+export function pullRequestUrlIn(log: string): string | null {
+  const lines = log.split('\n').map((line) => line.trim())
+  return lines.findLast((line) => GITHUB_PULL_REQUEST_URL.test(line)) ?? null
 }
 
 /** Opens a pull request with gh and returns its URL. */
@@ -937,11 +943,7 @@ export async function createPullRequest(
     ],
     CREATE_PR_TIMEOUT_MS,
   )
-  const url = log
-    .split('\n')
-    .map((line) => line.trim())
-    .reverse()
-    .find((line) => GITHUB_PULL_REQUEST_URL.test(line))
+  const url = pullRequestUrlIn(log)
   if (!url) throw new Error(`${t('git.noPullRequestUrl')}\n${log}`.trim())
   return { url, log }
 }
