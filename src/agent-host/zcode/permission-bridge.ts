@@ -16,6 +16,7 @@ import { optionAnswer, type PermissionRequest, type SessionTarget } from '../con
 import { t } from '../i18n'
 import { isFileMutationToolKind, isOutsideStepAllowedPaths } from '../routines/scope'
 import type { MapperContext, MapperOutput } from '../session-updates'
+import { literalPercents } from '../windows-batch'
 import { extractZCodeToolLocations, zcodeToolKind } from './mapper'
 import { parseZCodeMcpToolName, type ZCodePermissionHookSpec } from './mcp-config'
 
@@ -373,18 +374,21 @@ function assertSafeCmdValue(value: string, label: string): void {
   }
 }
 
+/** In a batch file, unlike on a command line, `%%` is a literal `%`. */
+function batchFileText(value: string): string {
+  return value.replace(/"/g, '""').replace(/%/g, '%%')
+}
+
 function renderWindowsHookWrapper(nodeRuntime: NodeRuntime, scriptPath: string): string {
   const lines = ['@echo off']
   for (const [key, value] of Object.entries(nodeRuntime.env)) {
     assertSafeCmdValue(key, 'env key')
     assertSafeCmdValue(value, 'env value')
-    const escapedKey = key.replace(/"/g, '')
-    const escapedVal = value.replace(/"/g, '""')
-    lines.push(`set "${escapedKey}=${escapedVal}"`)
+    lines.push(`set "${batchFileText(key.replace(/"/g, ''))}=${batchFileText(value)}"`)
   }
   const cmdParts = [nodeRuntime.command, scriptPath].map((part) => {
     assertSafeCmdValue(part, 'argument')
-    return `"${part.replace(/"/g, '""')}"`
+    return `"${batchFileText(part)}"`
   })
   lines.push(cmdParts.join(' '))
   return `${lines.join('\r\n')}\r\n`
@@ -546,7 +550,7 @@ export async function startZCodePermissionBridge(
         )
         return {
           command: input.comspec?.trim() || 'cmd.exe',
-          args: ['/d', '/c', cmdPath],
+          args: ['/d', '/c', literalPercents(cmdPath)],
           timeoutMs: DEFAULT_HOOK_TIMEOUT_MS,
         }
       }

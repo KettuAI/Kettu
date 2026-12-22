@@ -288,13 +288,6 @@ type ProgramAttemptResult =
  */
 export async function runProgram(options: ProgramOptions): Promise<ProgramRun> {
   const { platform } = options
-  const { file, args, shell } = spawnArguments({
-    command: options.program,
-    args: [...options.args],
-    env: {},
-    shell: needsShell(options.program, platform),
-    display: { command: options.program, args: [...options.args], env: {} },
-  })
   const output = new TextRing(16 * 1024)
   let stdout = ''
   let timedOut = false
@@ -322,13 +315,18 @@ export async function runProgram(options: ProgramOptions): Promise<ProgramRun> {
     new Promise<ProgramAttemptResult>((resolve) => {
       let child: ChildProcessWithoutNullStreams
       try {
+        const { file, args, windowsVerbatimArguments } = spawnArguments({
+          command: options.program,
+          args: [...options.args],
+          shell: needsShell(options.program, platform),
+        })
         child = spawnFn(file, args, {
           cwd: options.cwd,
           env: options.env as NodeJS.ProcessEnv,
           stdio: 'pipe',
           detached: platform !== 'win32',
           windowsHide: true,
-          shell,
+          windowsVerbatimArguments,
         }) as ChildProcessWithoutNullStreams
       } catch (error) {
         // Node throws instead of emitting `error` when a start fails for any reason but a missing or

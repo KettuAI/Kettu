@@ -13,7 +13,6 @@ import {
   type Terminated,
   type ToolOptions,
 } from './process-tree'
-import { quoteCmd } from './quote'
 import {
   DEFAULT_SPAWN_BUSY_RETRY_DELAYS_MS,
   SpawnRetryAbortedError,
@@ -22,6 +21,7 @@ import {
   transientSpawnBusyFailureCode,
 } from './spawn-retry'
 import { ChildOutputDecoder } from './stderr-decode'
+import { spawnWords, type SpawnWords } from './windows-batch'
 
 export type SpawnImpl = typeof spawn
 
@@ -100,13 +100,11 @@ export interface SpawnRetryOptions extends SpawnOptions {
 }
 
 /**
- * Node.js refuses to spawn `.cmd` and `.bat` files without a shell (CVE-2024-27980), so
- * those go through cmd.exe as one quoted line. Every word comes from the catalog or a
- * program the user picked in a native dialog, never from typed text.
+ * What to spawn for `spec`: the program itself, or cmd.exe for a `.cmd` or `.bat` on Windows.
+ * Throws when an argument cannot reach such a script as it is.
  */
-export function spawnArguments(spec: LaunchSpec): { file: string; args: string[]; shell: boolean } {
-  if (!spec.shell) return { file: spec.command, args: spec.args, shell: false }
-  return { file: [spec.command, ...spec.args].map(quoteCmd).join(' '), args: [], shell: true }
+export function spawnArguments(spec: Pick<LaunchSpec, 'command' | 'args' | 'shell'>): SpawnWords {
+  return spawnWords(spec.command, spec.args, spec.shell)
 }
 
 function waitForExit(exited: Promise<ExitInfo>, ms: number): Promise<boolean> {
@@ -122,7 +120,7 @@ function waitForExit(exited: Promise<ExitInfo>, ms: number): Promise<boolean> {
 export function spawnAgent(spec: LaunchSpec, options: SpawnOptions): SpawnedAgent {
   const { platform } = options
   const timings = options.timings ?? STOP_TIMINGS
-  const { file, args, shell } = spawnArguments(spec)
+  const { file, args, windowsVerbatimArguments } = spawnArguments(spec)
   const control = options.control ?? processControl(platform)
   const spawnFn = options.spawnImpl ?? spawn
   const child = spawnFn(file, args, {
@@ -132,7 +130,7 @@ export function spawnAgent(spec: LaunchSpec, options: SpawnOptions): SpawnedAgen
     // Its own process group on macOS and Linux, so the whole tree can be stopped together.
     detached: platform !== 'win32',
     windowsHide: true,
-    shell,
+    windowsVerbatimArguments,
   })
   const startedAt = Date.now()
   let hasExited = false
