@@ -1801,10 +1801,7 @@ export const PromptBox = memo(function PromptBox({
       chooseItem(row)
       return true
     }
-    if (!open && !modified && box.historyPosition && event.key === 'Escape') {
-      box.leaveHistory()
-      return true
-    }
+    if (!open && !modified && event.key === 'Escape' && box.leaveHistory()) return true
     if (
       !open &&
       !modified &&
@@ -1986,7 +1983,10 @@ export const PromptBox = memo(function PromptBox({
             }}
             onCaret={setCaret}
             onKeyDown={keyDown}
-            onUndo={removal.undo}
+            // Undo while a sent message shows puts the draft back, as Escape does.
+            onUndo={(depth) =>
+              removal.undo(depth) || (box.historyPosition !== null && box.leaveHistory())
+            }
             onPaste={box.onPaste}
             onFocus={() => {
               setFocused(true)
@@ -1994,6 +1994,7 @@ export const PromptBox = memo(function PromptBox({
             }}
             onBlur={blur}
             onCompositionStart={() => {
+              box.cancelHistory()
               compositionStore.set({ open: mentionOpen || hashOpen })
             }}
             onCompositionEnd={() => {
