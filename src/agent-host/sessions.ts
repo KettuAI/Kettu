@@ -44710,7 +44710,7 @@ export class SessionManager {
     const botMcpTool =
       isBotSession && isPlainToolGate
         ? resolveBotMcpToolTarget({
-            ...(request.mcpTool ? { mcpTool: request.mcpTool } : {}),
+            ...(request.mcpTool !== undefined ? { mcpTool: request.mcpTool } : {}),
             ...(gateEntry?.kind === 'tool'
               ? {
                   title: gateEntry.title,

@@ -8,6 +8,7 @@
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import { compactDiffItem } from '@shared/diff-hunks'
 import { kettuTool } from '@shared/locales/en/session.json'
+import { mcpCallOf } from '@shared/mcp-call'
 import { isBinaryMediaPlaceholder, mediaKindOfName } from '@shared/media'
 import { fenced } from '../codex/mapper'
 import { unsafeCommand, type Shell } from '../command-safety'
@@ -27,7 +28,6 @@ const GATEWAY_NAME = `${OWN_PREFIX}${GATEWAY_TOOL}`
 const TERMINAL_RUN_NAME = `${OWN_PREFIX}terminal_run`
 const LAZY_MCP_TOOL = 'call_mcp_tool'
 const AGY_MCP_ORIGIN = Symbol('agyMcpOrigin')
-const DOUBLE_UNDERSCORE_MCP = /^mcp__(\S+?)__(\S+)$/
 const TITLE_MCP_NAME = /^(?:run\s+)?(mcp_\S+)$/i
 const LAZY_WRAPPER_TITLE = /^(?:run\s+)?call_mcp_tool$/i
 const MCP_RESOURCE_TOOLS: ReadonlySet<string> = new Set(['list_resources', 'read_resource'])
@@ -39,6 +39,16 @@ const KETTU_TOOLS: ReadonlySet<string> = new Set(Object.keys(kettuTool))
 export interface AgyMcpOrigin {
   readonly server: string
   readonly tool: string
+  /** Set when the call came through Kettu's gateway: whether the gateway's own name was flat. */
+  readonly gateway?: 'flat' | 'named'
+}
+
+/** The MCP server and tool a call runs, as `resolveAgyMcpIdentity` finds them. */
+export interface AgyMcpIdentity {
+  readonly server: string
+  readonly tool: string
+  /** Whether it is exactly one configured server; only then may a lasting grant name it. */
+  readonly configured: boolean
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -96,67 +106,120 @@ function titleMcpName(title: string | null | undefined): string | null {
   return match?.[1] ?? null
 }
 
-/** Splits an agy flat MCP tool name (`mcp_<server>_<tool>` or `mcp__<server>__<tool>`). */
-function splitAgyFlatMcpName(
-  flatName: string,
-  knownServers?: readonly string[],
-): AgyMcpOrigin | null {
-  const double = DOUBLE_UNDERSCORE_MCP.exec(flatName)
-  if (double) return { server: double[1]!, tool: double[2]! }
-  if (!flatName.startsWith('mcp_')) return null
-  const rest = flatName.slice('mcp_'.length)
-  if (knownServers && knownServers.length > 0) {
-    const sorted = [...new Set(knownServers)]
-      .filter((server) => server !== '')
-      .sort((a, b) => b.length - a.length)
-    for (const server of sorted) {
-      if (rest.startsWith(`${server}_`) && rest.length > server.length + 1) {
-        return { server, tool: rest.slice(server.length + 1) }
-      }
-    }
-    for (const server of sorted) {
-      const sanitized = server.replace(/[^A-Za-z0-9_]/g, '_')
-      if (
-        sanitized !== server &&
-        sanitized !== '' &&
-        sanitized !== SERVICE_NAME &&
-        rest.startsWith(`${sanitized}_`) &&
-        rest.length > sanitized.length + 1
-      ) {
-        return { server, tool: rest.slice(sanitized.length + 1) }
-      }
-    }
-  }
-  const split = rest.indexOf('_')
-  if (split > 0 && split < rest.length - 1) {
-    return { server: rest.slice(0, split), tool: rest.slice(split + 1) }
-  }
-  return null
+/** The names a server goes by in agy's calls: its own, and the one agy rewrites it to. */
+function agyNamesOf(server: string): Set<string> {
+  return new Set([server, server.replace(/[^A-Za-z0-9_]/g, '_')])
 }
 
 /**
- * Resolves the concrete MCP `{ server, tool }` identity for an agy tool call update, preferring
- * authoritative unwrapped origin over flat `mcp_<server>_<tool>` splitting and `_meta`/`title`
- * fallbacks so underscore-containing server names never spoof `kettu`.
+ * Every server and tool an agy flat MCP tool name (`mcp_<server>_<tool>` or
+ * `mcp__<server>__<tool>`) may stand for among the configured servers. Kettu's own server always
+ * counts, for the tools it has.
+ */
+function flatCandidates(flatName: string, servers: readonly string[]): AgyMcpOrigin[] {
+  const found = new Map<string, AgyMcpOrigin>()
+  for (const server of new Set([SERVICE_NAME, ...servers])) {
+    if (server === '') continue
+    for (const name of agyNamesOf(server)) {
+      for (const prefix of [`mcp_${name}_`, `mcp__${name}__`]) {
+        if (!flatName.startsWith(prefix) || flatName.length === prefix.length) continue
+        const tool = flatName.slice(prefix.length)
+        if (server === SERVICE_NAME && !KETTU_TOOLS.has(tool)) continue
+        found.set(`${server}\0${tool}`, { server, tool })
+      }
+    }
+  }
+  return [...found.values()]
+}
+
+function resolveFlat(flatName: string, servers: readonly string[]): AgyMcpIdentity | null {
+  const found = flatCandidates(flatName, servers)
+  return found.length === 1 ? { ...found[0]!, configured: true } : null
+}
+
+/** Resolves a server a call names apart from its tool, which agy may have rewritten. */
+function resolveNamed(origin: AgyMcpOrigin, servers: readonly string[]): AgyMcpIdentity | null {
+  const { server, tool } = origin
+  const found = [...new Set([SERVICE_NAME, ...servers])].filter((one) =>
+    agyNamesOf(one).has(server),
+  )
+  if (found.length > 1) return null
+  return { server: found[0] ?? server, tool, configured: found.length === 1 }
+}
+
+/**
+ * The one place that decides which MCP server an agy tool call belongs to, for its title, its
+ * permission card and any lasting grant. A flat name counts only when it fits exactly one server
+ * of `knownServers`, by its own name or the one agy rewrites it to; otherwise this is null. A
+ * server the call names apart from its tool, but which is not configured, comes back with
+ * `configured` false: it may be shown, and never granted.
  */
 export function resolveAgyMcpIdentity(
   update: acp.ToolCallUpdate,
-  knownServers?: readonly string[],
-): AgyMcpOrigin | null {
+  knownServers: readonly string[] = [],
+): AgyMcpIdentity | null {
   const origin = agyMcpOrigin(update)
-  if (origin) return origin
+  if (origin) {
+    // Kettu's gateway takes a server's exact name, so only the gateway itself can be mistaken.
+    if (origin.gateway === 'flat' && !resolveFlat(GATEWAY_NAME, knownServers)) return null
+    if (!origin.gateway) return resolveNamed(origin, knownServers)
+    return { server: origin.server, tool: origin.tool, configured: true }
+  }
   const rawName = toolName(update) ?? readAgyMetaToolName(update)
   if (rawName !== null) {
     if (rawName === LAZY_MCP_TOOL) return null
-    if (rawName.startsWith('mcp_')) return splitAgyFlatMcpName(rawName, knownServers)
+    if (rawName.startsWith('mcp_')) return resolveFlat(rawName, knownServers)
     // `_meta` may give the tool's bare name beside its server.
-    return toolName(update) === null ? readAgyMetaMcpOrigin(update) : null
+    if (toolName(update) !== null) return null
   }
   const metaOrigin = readAgyMetaMcpOrigin(update)
-  if (metaOrigin) return metaOrigin
-  const fromTitle = titleMcpName(update.title)
-  if (fromTitle !== null) return splitAgyFlatMcpName(fromTitle, knownServers)
-  return null
+  if (metaOrigin) return resolveNamed(metaOrigin, knownServers)
+  const fromTitle = rawName === null ? titleMcpName(update.title) : null
+  return fromTitle !== null ? resolveFlat(fromTitle, knownServers) : null
+}
+
+/**
+ * The MCP tool a permission request hands the host for lasting grants. Null says an agy call has
+ * no single configured server, so none is offered or applied, nor read from the call's title.
+ */
+export function permissionMcpTool(
+  call: acp.ToolCallUpdate,
+  identity: AgyMcpIdentity | null,
+): { server: string; tool: string; rawInput?: unknown } | null {
+  if (!identity?.configured) return null
+  return {
+    server: identity.server,
+    tool: identity.tool,
+    ...(call.rawInput !== undefined ? { rawInput: call.rawInput } : {}),
+  }
+}
+
+/** The MCP tool another ACP agent's call names, by its name or, without one, its title. */
+export function titledMcpTool(
+  call: acp.ToolCallUpdate,
+  title: string | null | undefined,
+): { server: string; tool: string; rawInput?: unknown } | undefined {
+  const named = mcpCallOf(toolName(call) ?? '') ?? mcpCallOf(title ?? '')
+  if (!named?.direct) return undefined
+  return {
+    server: named.server,
+    tool: named.tool,
+    ...(call.rawInput !== undefined ? { rawInput: call.rawInput } : {}),
+  }
+}
+
+/** The names of the MCP servers a session is opened with, and of those its folder declares. */
+export function mcpServerNames(options: {
+  mcpServers?: readonly McpServer[]
+  projectServers?: readonly string[]
+}): string[] {
+  const given = (options.mcpServers ?? []).map((server) => server.name)
+  return [...new Set([...given, ...(options.projectServers ?? [])])].filter(Boolean)
+}
+
+/** Whether a flat name may be Kettu's own tool. */
+export function namesKettuTool(flatName: string): boolean {
+  return flatName.startsWith(OWN_PREFIX) && KETTU_TOOLS.has(flatName.slice(OWN_PREFIX.length))
 }
 
 /**
@@ -179,8 +242,9 @@ function toolInput(update: acp.ToolCallUpdate): Record<string, unknown> | null {
 export function agyMcpOrigin(update: acp.ToolCallUpdate): AgyMcpOrigin | null {
   const origin = (update as { [AGY_MCP_ORIGIN]?: unknown })[AGY_MCP_ORIGIN]
   if (!origin || typeof origin !== 'object') return null
-  const { server, tool } = origin as { server?: unknown; tool?: unknown }
-  return typeof server === 'string' && typeof tool === 'string' ? { server, tool } : null
+  const { server, tool, gateway } = origin as Partial<AgyMcpOrigin>
+  if (typeof server !== 'string' || typeof tool !== 'string') return null
+  return { server, tool, ...(gateway ? { gateway } : {}) }
 }
 
 /** 为工具调用更新附着精确 MCP 来源（使用 Symbol 键，不参与 JSON 序列化且随浅拷贝传播）。 */
@@ -406,7 +470,7 @@ export function throughGateway<T extends acp.ToolCallUpdate>(update: T): T {
       rawInput,
       ...('args' in update ? { args: rawInput } : {}),
     },
-    { server, tool },
+    { server, tool, gateway: agyMcpOrigin(update) ? 'named' : 'flat' },
   )
 }
 
@@ -717,13 +781,17 @@ export function fromAgy<T extends acp.ToolCallUpdate>(
     ) {
       const canonical = formatAgyMcpTitle(mcp.server, mcp.tool)
       if (next.title !== canonical) next = { ...next, title: canonical }
-    } else if (
-      rawName !== null &&
-      rawName.startsWith('mcp_') &&
-      (isWrapperOrEmptyTitle(next.title) ||
-        next.title?.trim().toLowerCase() === `run ${rawName.toLowerCase()}`)
-    ) {
-      next = { ...next, title: rawName }
+    } else {
+      const flatName = rawName ?? titleMcpName(next.title)
+      if (
+        flatName?.startsWith('mcp_') &&
+        (isWrapperOrEmptyTitle(next.title) ||
+          mcpCallOf(next.title ?? '') !== null ||
+          next.title?.trim().toLowerCase() === `run ${flatName.toLowerCase()}`)
+      ) {
+        // `mcp__a__b` reads as tool `b` of a server `a`, which is not known here.
+        next = { ...next, title: flatName.replace(/^mcp__/, '') }
+      }
     }
     // MCP tool calls are never shell commands; avoid terminal icons and `Run {}` command cards.
     if (next.kind === 'execute') {
