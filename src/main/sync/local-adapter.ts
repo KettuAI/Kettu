@@ -1740,7 +1740,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         deleteOutcomes.push({ domain: 'hosts-network', itemId, status: 'applied' })
       } catch (error: unknown) {
         const reason = errorMessage(error)
-        this.deps.log?.warn(`Failed to remove synced own relay "${relayId}": ${reason}`)
+        this.deps.log?.warn(`Failed to remove a synced own relay: ${reason}`)
         deleteOutcomes.push({
           domain: 'hosts-network',
           itemId,
@@ -2406,7 +2406,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           await this.deps.ownRelayKeys.set(relayId, entry.key)
         } catch (error: unknown) {
           const reason = errorMessage(error)
-          this.deps.log?.warn(`Failed to apply synced own-relay key "${relayId}": ${reason}`)
+          this.deps.log?.warn(`Failed to apply a synced own-relay key: ${reason}`)
           for (const itemId of entry.itemIds) {
             upsertOutcomes.push({
               domain: 'secrets',
@@ -2425,7 +2425,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           }
         } catch (error: unknown) {
           const reason = errorMessage(error)
-          this.deps.log?.warn(`Failed to delete synced own-relay key "${relayId}": ${reason}`)
+          this.deps.log?.warn(`Failed to delete a synced own-relay key: ${reason}`)
           for (const itemId of itemIds) {
             deleteOutcomes.push({
               domain: 'secrets',

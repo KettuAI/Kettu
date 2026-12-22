@@ -312,7 +312,7 @@ import {
 } from './app-log'
 import { attachWindowsSessionEndListeners, WindowsSessionEndWatcher } from './windows-session-end'
 import { addLogSecret, flushLogSync, redactLogText } from '@shared/log/process-log'
-import { writeReport } from '@shared/log/report-bundle'
+import { settingsPatchForLog, writeReport } from '@shared/log/report-bundle'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import {
   appFocused,
@@ -1741,7 +1741,8 @@ async function start(): Promise<void> {
             await applyLoginItemChange(validated.general.openAtLogin, settings)
           }
         },
-        changed: (patch) => actionLog.info('settings.update', { patch, by: 'agent' }),
+        changed: (patch) =>
+          actionLog.info('settings.update', { patch: settingsPatchForLog(patch), by: 'agent' }),
         addAgent: async (harnessId, name, configDir) => {
           if (!agentFoldersRef) throw new Error('Agent registry is still starting.')
           agentFoldersRef.remember(configDir)
