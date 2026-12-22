@@ -159,6 +159,7 @@ import {
   MAX_SKILL_DISPLAY_NAME,
   MCP_RUN_LIMITS,
   MCP_RUN_MODES,
+  SKILL_COPY,
   type MarketServer,
   type MarketSkill,
   type McpRun,
@@ -1771,10 +1772,11 @@ function parseMarketSkill(raw: unknown, path: string, strict: boolean): MarketSk
     'version',
     'agents',
     'on',
+    'copy',
   ]
   const extra = extraKey(raw, allowed, path, strict)
   if (extra) return extra
-  const { id, name, displayName, description, source, origin, version, on } = raw
+  const { id, name, displayName, description, source, origin, version, on, copy } = raw
   const sourceProblem = oneOf(
     'catalog',
     'github',
@@ -1825,6 +1827,9 @@ function parseMarketSkill(raw: unknown, path: string, strict: boolean): MarketSk
   if (typeof served === 'string') return served
   const onProblem = isBoolean(on, `${path}.on`)
   if (onProblem) return onProblem
+  // It names a folder on the host.
+  const copied = from === 'local' && typeof copy === 'string' && SKILL_COPY.test(copy)
+  if (copy !== undefined && !copied && strict) return `"${path}.copy" is not a skill's copy`
   return {
     id,
     name,
@@ -1835,6 +1840,7 @@ function parseMarketSkill(raw: unknown, path: string, strict: boolean): MarketSk
     version: version as string | null,
     agents: served.agents,
     on: on as boolean,
+    ...(copied ? { copy } : {}),
   }
 }
 
@@ -2685,6 +2691,22 @@ function settledPluginItems<
 }
 
 /**
+ * The skills a patch leaves, each kept one with the copy it had: a client may send an entry it read
+ * before a sync, or leave out a field it does not know.
+ */
+function settledCopies(list: readonly MarketSkill[], next: readonly MarketSkill[]): MarketSkill[] {
+  const before = new Map(list.map((skill) => [skill.id, skill]))
+  return next.map((skill) => {
+    const kept = before.get(skill.id)
+    if (!kept || kept.copy === skill.copy) return skill
+    const settled = { ...skill }
+    if (kept.copy === undefined) delete settled.copy
+    else settled.copy = kept.copy
+    return settled
+  })
+}
+
+/**
  * A kept list with an edit applied; throws when it would then repeat a name or run past `max`,
  * or, unless it is the plugin service's own, drop or add an item a plugin brought.
  */
@@ -2723,12 +2745,13 @@ function editedList<T extends { id: string; name: string; on: boolean; agents: '
  * background and direct connections stay on while remote access is. Throws a `SettingsError`
  * when an edit of the servers or skills would leave two with one name, or drop or add an item a
  * plugin brought, which only the plugin service's own patch (`plugins`) may do; any other patch
- * changes such an item's switch and agents alone.
+ * changes such an item's switch and agents alone. Only the skill service's own patch (`copies`)
+ * changes which copy a kept skill's files are in.
  */
 export function mergeSettings(
   current: SettingsFile,
   patch: SettingsPatch,
-  options: { plugins?: boolean } = {},
+  options: { plugins?: boolean; copies?: boolean } = {},
 ): SettingsFile {
   const own = options.plugins === true
   const next: SettingsFile = { ...current }
@@ -2868,6 +2891,10 @@ export function mergeSettings(
       'skill',
       own,
     )
+  }
+  if (options.copies !== true && (patch.marketplace?.skills || patch.marketplace?.skillsEdit)) {
+    const marketplace = edit('marketplace')
+    marketplace.skills = settledCopies(current.marketplace.skills, marketplace.skills)
   }
   if (patch.marketplace?.disabledBuiltinSkills !== undefined) {
     const marketplace = edit('marketplace')
