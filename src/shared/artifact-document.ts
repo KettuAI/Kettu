@@ -34,6 +34,22 @@ export function markdownBlocks(text: string): MarkdownBlock[] {
 }
 
 /**
+ * The code in the Markdown at any depth, in order: FencedCode, CodeBlock (indented) and InlineCode.
+ * A fence ends only at one of the same mark that is at least as long, or with what holds it.
+ */
+export function markdownCode(text: string): MarkdownBlock[] {
+  const code: MarkdownBlock[] = []
+  markdown.parse(text).iterate({
+    enter({ name, from, to }) {
+      if (!/^(?:FencedCode|CodeBlock|InlineCode)$/.test(name)) return
+      code.push({ from, to, kind: name })
+      return false
+    },
+  })
+  return code
+}
+
+/**
  * Where the marks that open a block or its lines lie: list bullets and numbers, heading hashes,
  * quote marks and task boxes, none of which is shown as words.
  */
