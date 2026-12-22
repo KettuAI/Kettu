@@ -2,7 +2,7 @@
 
 import { useEffect } from 'react'
 import { create } from 'zustand'
-import type { AgentStatus, HostEvent } from '@shared/agent-host'
+import type { AgentStatus, HostEvent, HostParams, HostResult } from '@shared/agent-host'
 import {
   hasUsableBoundProvider,
   moveProviderRefs,
@@ -556,6 +556,17 @@ function updateHostState(
   }))
 }
 
+/** Asks the host for one of its lists; an answer of another shape counts as a failed read. */
+async function readShaped<M extends 'providers.list' | 'agentProviders.listAll'>(
+  hostId: string | null,
+  method: M,
+  shaped: (answer: unknown) => boolean,
+): Promise<HostResult<M>> {
+  const answer = await hostAt(hostId, method, undefined as HostParams<M>)
+  if (!shaped(answer)) throw new Error(`Unexpected answer to ${method}`)
+  return answer
+}
+
 const hostReads = new Map<string, Promise<void>>()
 
 /**
@@ -573,8 +584,12 @@ export function loadHostModelProviders(
   const configsToken = agentConfigQueue.beginHostRead(key)
   updateHostState(hostId, (prev) => ({ ...prev, loading: true }))
   const run: Promise<void> = Promise.allSettled([
-    hostAt(hostId, 'providers.list', undefined),
-    hostAt(hostId, 'agentProviders.listAll', undefined),
+    readShaped(hostId, 'providers.list', Array.isArray),
+    readShaped(
+      hostId,
+      'agentProviders.listAll',
+      (answer) => typeof answer === 'object' && answer !== null,
+    ),
   ]).then(([providersRes, configsRes]) => {
     if (hostReads.get(key) !== run) return
     hostReads.delete(key)

@@ -1038,6 +1038,13 @@ describe("another host's model providers (#9267)", () => {
     expect(env.state()).toMatchObject({ loaded: false, unsupported: true })
   })
 
+  it('counts an answer it cannot read as a failed read instead of waiting for good', async () => {
+    const env = await setup(() => Promise.resolve(null))
+    await env.loadHostModelProviders(HOST_A)
+    expect(env.state()).toMatchObject({ loaded: false, loading: false })
+    expect(env.state()?.error).toBeTruthy()
+  })
+
   it('drops the late reply of a connection the host has since replaced', async () => {
     const late = deferred<unknown>()
     let reads = 0
