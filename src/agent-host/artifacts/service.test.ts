@@ -374,6 +374,12 @@ describe('what an agent reads before it searches its tools', () => {
     expect(plan?.description).not.toContain('two or more steps')
   })
 
+  it("offers agents and Bots no tool that disconnects the owner's devices or computers", async () => {
+    const service = await everythingOn()
+    const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+    expect(tools.map((tool) => tool.name).filter((name) => /disconnect/i.test(name))).toEqual([])
+  })
+
   // Claude Code 把其余 MCP 工具放在搜索后面按需加载；这里固定每次请求都完整发送的那几个。
   it('lists the plan tool, the entries to artifacts and the browser, and the memory tools from the start', async () => {
     const service = await everythingOn()

@@ -731,6 +731,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         return failed
       },
       removeDevice: (id) => admin('remote.removeDevice', { id }),
+      disconnectDevice: (id) => admin('remote.disconnectDevice', { id }),
       activity: (id) => admin('remote.activity', { id }),
       reset: () => done(admin('remote.reset')),
       retryDirect: () => done(admin('remote.retryDirect')),
@@ -840,6 +841,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       setAddresses: () => unsupported('connect to other hosts'),
       setRelayRoute: () => unsupported('connect to other hosts'),
       remove: () => unsupported('connect to other hosts'),
+      disconnect: () => unsupported('connect to other hosts'),
       retry: () => unsupported('connect to other hosts'),
       measureRelays: () => unsupported('connect to other hosts'),
       updateSsh: () => unsupported('connect to other hosts'),

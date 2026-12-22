@@ -1559,6 +1559,10 @@
   gap: 8px;
 }
 
+.topo-actions__note {
+  flex-basis: 100%;
+}
+
 .topo-bar {
   display: flex;
   gap: 2px;

@@ -13,6 +13,8 @@ interface TopologyStore {
   select: string | null
   /** Whether the standby paths are drawn for every link, not only the selected one's. */
   showStandby: boolean
+  /** When the user disconnected each device from here, by its id, which the inspector notes. */
+  dropped: Record<string, number>
 }
 
 export const useTopologyStore = create<TopologyStore>()(() => ({
@@ -21,6 +23,7 @@ export const useTopologyStore = create<TopologyStore>()(() => ({
   scope: 'local',
   select: null,
   showStandby: false,
+  dropped: {},
 }))
 
 /** Opens Network topology over the window, centered on `hostId`, with `select` selected. */
@@ -33,6 +36,10 @@ export function openTopology(
     select: options.select ?? null,
     scope: options.scope ?? 'local',
   })
+}
+
+export function noteDropped(device: string): void {
+  useTopologyStore.setState((s) => ({ dropped: { ...s.dropped, [device]: Date.now() } }))
 }
 
 export function closeTopology(): void {
