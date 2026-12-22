@@ -78,6 +78,13 @@ const EMOJI_GLOBAL =
 const EMOJI_EM = 1.29
 // Text stars, which ratings use too, come from the CJK fallback font at a full em.
 const TEXT_STAR = /[\u2605\u2606]/
+// Pictographs drawn as text take about as much. Signs that draw at 0.67em or less keep their
+// width: copyright, registered, trademark, double exclamation, information, the up-down arrow and
+// the small squares.
+const TEXT_PICTOGRAPH =
+  /(?![\u00a9\u00ae\u203c\u2122\u2139\u2195\u25aa\u25ab])\p{Extended_Pictographic}/u
+// VS15 asks for the text form of the character before it and draws nothing itself.
+const TEXT_SELECTOR = '\ufe0e'
 
 const INLINE_ATOM_TAGS = new Set(['code', 'a'])
 const BOLD_TAGS = new Set(['strong', 'b'])
@@ -220,6 +227,7 @@ function measureRunPx(
     return ''
   })
   for (const ch of rest) {
+    if (ch === TEXT_SELECTOR) continue
     if (WIDE_CHAR_SINGLE.test(ch)) {
       px += fontSize * (mono ? 0.98 : 1.02) * scale
       hasBreak = true
@@ -228,7 +236,7 @@ function measureRunPx(
       hasBreak = true
     } else if (mono) {
       px += monoSize * 0.6
-    } else if (TEXT_STAR.test(ch)) {
+    } else if (TEXT_STAR.test(ch) || TEXT_PICTOGRAPH.test(ch)) {
       px += fontSize * 1.02 * scale
     } else if (/[MWQO]/.test(ch)) {
       px += fontSize * 0.82 * scale

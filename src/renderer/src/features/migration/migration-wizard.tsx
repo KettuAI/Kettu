@@ -312,7 +312,7 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
                   <ScanStepLine
                     state={stepStates.download}
                     label={
-                      progress?.version && progress.sizeBytes
+                      stepStates.download !== 'error' && progress?.version && progress.sizeBytes
                         ? t('settings:migration.wizard.stepDownloadDone', {
                             version: progress.version,
                             size: storageBytes(progress.sizeBytes),
@@ -323,7 +323,7 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
                   <ScanStepLine
                     state={stepStates.verify}
                     label={
-                      progress?.sha256Prefix
+                      stepStates.verify !== 'error' && progress?.sha256Prefix
                         ? t('settings:migration.wizard.stepVerifyDone', {
                             hash: progress.sha256Prefix,
                           })
