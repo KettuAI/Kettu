@@ -1192,8 +1192,9 @@ export interface AgentStatus {
   kettuServer: { runs: boolean; active: boolean | null }
   // Whether a session of the agent gets the skills turned on for it; absent on older hosts.
   skills?: boolean
-  // Whether the agent can follow a terminal the user runs a reply's block in: it gets Kettu's
-  // server with `terminal_wait` and `terminal_read` on. Absent on older hosts, which always tell it.
+  // Whether the agent can follow a terminal the user runs a reply's block in: it has Kettu's
+  // server (the running process, or a start while none runs) with `terminal_wait` and
+  // `terminal_read` on. Absent on older hosts, which always tell it.
   followsTerminals?: boolean
   capabilities: {
     loadSession: boolean

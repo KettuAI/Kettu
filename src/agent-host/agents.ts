@@ -14311,8 +14311,9 @@ export class AgentManager {
         active: this.running(slot) ? (slot.runtime?.kettu ?? null) : null,
       },
       skills: takesSkills(slot.id, this.kettuOn(slot.id)),
+      // A running process keeps the server it started with; the setting is for the next start.
       followsTerminals:
-        this.kettuOn(slot.id) &&
+        ((this.running(slot) ? slot.runtime?.kettu : null) ?? this.kettuOn(slot.id)) &&
         mcpHttp !== false &&
         offersTerminalFollow(this.deps.settings().mcp.kettu),
       capabilities: {
