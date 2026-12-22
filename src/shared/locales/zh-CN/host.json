@@ -2362,6 +2362,7 @@
     "allowedPathsList": "必须是相对文件或目录路径列表",
     "tooManyAllowedPaths": "允许的路径不能超过 {{max}} 个",
     "allowedPathText": "必须是无 .. 与绝对根目录的相对路径，最多 {{max}} 个字符",
+    "allowedPathPattern": "使用了不支持的写法：只支持通配符 *、** 和 ?，不支持开头的 ! 或 {a,b} 列表",
     "inputMapping": "必须是包含 placeholder、allow_attachments、required 或 choices 的映射",
     "inputOnlyMode": "仅在 mode 为 input 时才允许配置 input",
     "inputNoDocument": "input 步骤不能设置 output: document",

@@ -187,6 +187,7 @@
     "session_gone": "它的会话被删除了。",
     "start_failed": "它的会话启动失败。",
     "merge_failed": "汇合时合并分支失败。",
+    "paths_outside": "它改动了允许路径之外的文件：",
     "extendLimit": "允许再退回 1 轮",
     "reopenRound": "重开此轮次",
     "switchModel": "切换模型…"

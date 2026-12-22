@@ -534,6 +534,7 @@ export type StuckReason =
   | 'session_gone' // its session was deleted
   | 'start_failed' // its session could not start
   | 'merge_failed' // merging a branch at the end conflicted or failed
+  | 'paths_outside' // it changed files outside its `allowed_paths`, which the detail lists
 
 /** What a round was sent back with, shown on top of its session and given to its agent. */
 export interface SentBack {
@@ -1043,6 +1044,7 @@ export type ReportCheck =
   | 'deliverables'
   | 'committed'
   | 'merged'
+  | 'allowed_paths'
   | 'picks'
 
 export type PickCheck =
@@ -1403,6 +1405,56 @@ export function normalizeStepAllowedPath(value: unknown): string | null {
     return null
   }
   return normalized.endsWith('/') ? `${segments.join('/')}/` : segments.join('/')
+}
+
+/**
+ * Whether a normalized `allowed_paths` entry uses pattern syntax that is not supported, a leading
+ * `!` or a `{a,b}` list, which would otherwise be read as a plain name that matches nothing.
+ */
+export function hasUnsupportedPathPattern(entry: string): boolean {
+  return entry.startsWith('!') || /\{[^{}/]*,[^{}/]*\}/.test(entry)
+}
+
+/** Greedy wildcard match in at most `pattern.length * value.length` steps. */
+function wildcardMatch(
+  pattern: readonly string[],
+  value: readonly string[],
+  star: string,
+  same: (pattern: string, value: string) => boolean,
+): boolean {
+  let p = 0
+  let v = 0
+  let starAt = -1
+  let resume = 0
+  while (v < value.length) {
+    if (p < pattern.length && pattern[p] === star) {
+      starAt = p++
+      resume = v
+    } else if (p < pattern.length && same(pattern[p]!, value[v]!)) {
+      p++
+      v++
+    } else if (starAt >= 0) {
+      p = starAt + 1
+      v = ++resume
+    } else return false
+  }
+  while (pattern[p] === star) p++
+  return p === pattern.length
+}
+
+/**
+ * Whether a file, relative to the project with `/` separators, is covered by an `allowed_paths`
+ * entry. A plain entry covers that file or everything in that folder. In a pattern, `*` and `?`
+ * match within one name and `**` matches any number of folders; every other character is literal.
+ */
+export function matchesStepAllowedPath(entry: string, file: string): boolean {
+  const segments = entry.split('/').filter(Boolean)
+  const last = segments.at(-1)
+  if (last === undefined) return false
+  if (entry.endsWith('/') || !/[*?]/.test(last)) segments.push('**')
+  return wildcardMatch(segments, file.split('/'), '**', (pattern, name) =>
+    wildcardMatch([...pattern], [...name], '*', (a, b) => a === '?' || a === b),
+  )
 }
 
 /**
