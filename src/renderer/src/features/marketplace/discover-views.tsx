@@ -78,6 +78,7 @@ import {
 } from './discover-model'
 import { buildSearchKindChips, summarizeListDescription } from '@shared/marketplace-discover'
 import { getVerb } from '@shared/marketplace-get'
+import { settledVersion } from '@shared/marketplace-updates'
 import { useBusy, useConnectFlow, useInstalling, useKeptSkill, useMatchedServer } from './hooks'
 import { McpInstallDialog } from './install-dialogs'
 import { MarketPageHead } from './market-rail'
@@ -1095,8 +1096,7 @@ function CommunityWorkflowPill({
   const busy = useBusy(busyKey('community', item.id))
 
   if (added) {
-    const installedVer = added.origin?.kind === 'community' ? added.origin.version : null
-    const nextVer = updateFor(standing, installedVer)
+    const nextVer = updateFor(standing, settledVersion(added))
     if (nextVer) {
       return <WorkflowUpdateButton entry={added} name={name} tab={tab} size="sm" />
     }

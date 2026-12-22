@@ -3424,6 +3424,12 @@ export interface HostContract {
     params: { workflowId: string; hash: string }
     result: ApprovedWorkflowEntry<WireWorkflowEntry>
   }
+  // Keeps the user's own file over the waiting version of that hash, which is not offered again. An
+  // older host has no such method and leaves `keepable` off its waiting versions.
+  'workflows.keepMine': {
+    params: { workflowId: string; hash: string }
+    result: WireWorkflowEntry
+  }
   // Puts back the user's file an approval replaced, its approval and the waiting version with it.
   'workflows.undoApprove': {
     params: { workflowId: string; copyId: string }
@@ -5567,6 +5573,7 @@ export const HOST_METHODS = [
   'workflows.cancelPlan',
   'workflows.update',
   'workflows.approve',
+  'workflows.keepMine',
   'workflows.undoApprove',
   'workflows.remove',
   'workflows.pin',

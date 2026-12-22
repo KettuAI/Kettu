@@ -1158,6 +1158,10 @@ export class WorkflowSuggestions {
           },
           text,
         )
+        // The version waits beside a file the user may have edited: which to use is theirs to say.
+        if (entry.hash !== record.hash && entry.pending?.edited !== false) {
+          throw new HostError('conflict', t('workflow.editedChoose', { name: entry.name }))
+        }
         record.added = entry.id
         this.persist()
         return null

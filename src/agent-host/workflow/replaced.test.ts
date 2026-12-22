@@ -4,7 +4,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { MAX_CONFIG_BACKUPS } from '../config-backup'
 import { approveForAgent } from './agent-approval'
-import { WorkflowLibrary, workflowsFile } from './library'
+import { WorkflowLibrary, workflowsFile, type CommunityOrigin, type PluginOrigin } from './library'
 
 const dirs: string[] = []
 
@@ -184,5 +184,214 @@ describe('approving a waiting version over the user’s own edits (#9098)', () =
     expect(held).toHaveLength(1)
     expect(readFileSync(file, 'utf8')).toBe(MINE)
     expect((await library.read(id)).entry.pending).toMatchObject({ edited: true })
+  })
+})
+
+describe('a new version that arrives over the user’s own edits (#9344)', () => {
+  const THIRD = FLOW('Third version.')
+  const PLUGIN: PluginOrigin = {
+    kind: 'plugin',
+    pluginId: 'p0123456789ab',
+    name: 'flow',
+    plugin: 'P',
+  }
+  const LISTING = (version: string): CommunityOrigin => ({
+    kind: 'community',
+    listingId: 'abcdefgh23',
+    version,
+    handle: 'someone',
+    slug: 'flow',
+    official: false,
+  })
+
+  /** Each source at its first version, with `next` bringing the text its source has now. */
+  async function source(kind: 'plugin' | 'marketplace' | 'github') {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'kettu-wf-upstream-'))
+    dirs.push(root)
+    const upstream = { text: FIRST }
+    let library = await open(root, upstream)
+    let version = 0
+    const bring = async (text: string): Promise<string> => {
+      upstream.text = text
+      version++
+      if (kind === 'plugin') return library.installPlugin(text, PLUGIN)
+      if (kind === 'marketplace') {
+        return (await library.installListing(text, LISTING(`1.0.${version}`))).entry.id
+      }
+      if (version === 1) return (await library.add({ kind: 'url', url: URL })).id
+      return (await library.update(id)).entry.id
+    }
+    const id = await bring(FIRST)
+    const file = path.join(root, 'workflows', `${id}.yaml`)
+    return {
+      root,
+      id,
+      file,
+      next: bring,
+      text: () => readFileSync(file, 'utf8'),
+      get library() {
+        return library
+      },
+      approve: async () => library.approve(id, (await library.read(id)).entry.hash),
+      /** Starts again from what is stored, after `change` edits the workflow's record. */
+      restart: async (change?: (record: Record<string, unknown>) => void) => {
+        await library.flush()
+        if (change) {
+          const state = path.join(root, 'state', 'workflows.json')
+          const data = JSON.parse(readFileSync(state, 'utf8')) as {
+            entries: Record<string, Record<string, unknown>>
+          }
+          change(data.entries[id]!)
+          writeFileSync(state, JSON.stringify(data), 'utf8')
+        }
+        library = await open(root, upstream)
+      },
+    }
+  }
+
+  it.each(['plugin', 'marketplace', 'github'] as const)(
+    'sets a %s update aside, whether or not the workflow was approved',
+    async (kind) => {
+      for (const approved of [true, false]) {
+        const s = await source(kind)
+        if (approved) await s.approve()
+        writeFileSync(s.file, MINE, 'utf8')
+
+        await s.next(SECOND)
+
+        expect(s.text()).toBe(MINE)
+        await s.restart()
+        const read = await s.library.read(s.id)
+        expect(read.entry).toMatchObject({
+          approval: approved ? 'changed' : 'pending',
+          pending: { edited: true, keepable: true },
+        })
+        expect(read.pending?.text).toBe(SECOND)
+
+        // A newer version takes the place of the one waiting, never of the file.
+        await s.next(THIRD)
+        expect(s.text()).toBe(MINE)
+        expect((await s.library.read(s.id)).pending?.text).toBe(THIRD)
+      }
+    },
+  )
+
+  it('replaces a file nobody edited or approved, as before', async () => {
+    const s = await source('plugin')
+    await s.next(SECOND)
+    expect(s.text()).toBe(SECOND)
+    expect((await s.library.read(s.id)).entry).toMatchObject({ approval: 'pending', pending: null })
+  })
+
+  it('sets the version aside when an older record cannot say whether the file was edited', async () => {
+    const s = await source('github')
+    await s.restart((record) => delete record.installed)
+    await s.next(SECOND)
+    expect(s.text()).toBe(FIRST)
+    const { pending } = (await s.library.read(s.id)).entry
+    expect(pending).toMatchObject({ keepable: true })
+    expect(pending).not.toHaveProperty('edited')
+  })
+
+  it('leaves the edits alone when the source has nothing new', async () => {
+    for (const older of [false, true]) {
+      const s = await source('github')
+      await s.approve()
+      if (older) await s.restart((record) => delete record.installed)
+      writeFileSync(s.file, MINE, 'utf8')
+      expect(await s.library.update(s.id)).toMatchObject({
+        changed: false,
+        entry: { approval: 'changed', pending: null },
+      })
+      expect(s.text()).toBe(MINE)
+    }
+  })
+
+  it('takes the new version with a copy of the edits, and Undo puts them back unapproved', async () => {
+    for (const approved of [true, false]) {
+      const s = await source('marketplace')
+      if (approved) await s.approve()
+      writeFileSync(s.file, MINE, 'utf8')
+      await s.next(SECOND)
+      const before = await s.library.read(s.id)
+
+      const done = await s.library.approve(s.id, before.entry.pending!.hash)
+      expect(done).toMatchObject({ approval: 'approved', origin: { version: '1.0.2' } })
+      expect(s.text()).toBe(SECOND)
+
+      await s.restart()
+      await s.library.undoApprove(s.id, done.replacedCopy!)
+      expect(s.text()).toBe(MINE)
+      expect(await s.library.read(s.id)).toEqual(before)
+      await expect(s.library.resolve(s.id)).rejects.toMatchObject({ code: 'restricted' })
+    }
+  })
+
+  it.each(['plugin', 'marketplace', 'github'] as const)(
+    'keeps the user’s file and offers a %s version again only once there is a newer one',
+    async (kind) => {
+      const s = await source(kind)
+      await s.approve()
+      writeFileSync(s.file, MINE, 'utf8')
+      await s.next(SECOND)
+      const { hash } = (await s.library.read(s.id)).entry.pending!
+
+      const kept = await s.library.keepMine(s.id, hash)
+      expect(kept).toMatchObject({ approval: 'changed', pending: null })
+      expect(kept.kept).toEqual({ version: kind === 'marketplace' ? '1.0.2' : null })
+
+      await s.restart()
+      await s.next(SECOND)
+      expect(s.text()).toBe(MINE)
+      expect((await s.library.read(s.id)).entry.pending).toBeNull()
+
+      await s.next(THIRD)
+      expect(s.text()).toBe(MINE)
+      const read = await s.library.read(s.id)
+      expect(read.pending).toMatchObject({ text: THIRD, edited: true })
+      expect((await s.library.approve(s.id, read.pending!.hash)).kept).toBeUndefined()
+    },
+  )
+
+  it('refuses to keep the file over a version other than the one shown', async () => {
+    const s = await source('github')
+    await s.approve()
+    writeFileSync(s.file, MINE, 'utf8')
+    await s.next(SECOND)
+    const { hash } = (await s.library.read(s.id)).entry.pending!
+    await s.next(THIRD)
+    await expect(s.library.keepMine(s.id, hash)).rejects.toMatchObject({ code: 'conflict' })
+    expect((await s.library.read(s.id)).pending?.text).toBe(THIRD)
+  })
+
+  it('keeps what the user saves while an update arrives', async () => {
+    const s = await source('github')
+    await s.approve()
+    const later = FLOW('Saved after the update.')
+    await Promise.all([
+      s.library.saveUserWorkflow({ workflowId: s.id, text: MINE, approve: false }),
+      s.next(SECOND),
+      s.library.saveUserWorkflow({ workflowId: s.id, text: later, approve: false }),
+    ])
+    expect(s.text()).toBe(later)
+    expect((await s.library.read(s.id)).pending).toMatchObject({ text: SECOND, edited: true })
+  })
+
+  it('never lets an agent approve edits its own call did not bring', async () => {
+    const s = await source('plugin')
+    await s.approve()
+    writeFileSync(s.file, MINE, 'utf8')
+    for (const text of [FIRST, SECOND]) {
+      await s.next(text)
+      const { approved, held } = await approveForAgent(
+        { library: s.library, record: () => {} },
+        { sessionId: 's1', direct: true },
+        (entry) => entry.id === s.id,
+      )
+      expect(approved).toEqual([])
+      expect(held).toHaveLength(1)
+      expect(s.text()).toBe(MINE)
+      expect((await s.library.read(s.id)).entry.approval).toBe('changed')
+    }
   })
 })
