@@ -18464,6 +18464,10 @@ body[data-sidebar-sorting]
 :is(.kettu-settings, .kettu-sd) .k-models-row[data-pin] {
   grid-template-columns: minmax(0, 1fr) 140px;
 }
+/* A custom model's delete button has a column of its own unless there is an auto-compact one. */
+:is(.kettu-settings, .kettu-sd) .k-models-row[data-pin][data-custom] {
+  grid-template-columns: minmax(0, 1fr) 140px auto;
+}
 :is(.kettu-settings, .kettu-sd) .k-models-head[data-compact],
 :is(.kettu-settings, .kettu-sd) .k-models-row[data-compact] {
   grid-template-columns: minmax(0, 1fr) 156px;

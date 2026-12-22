@@ -552,6 +552,7 @@ export const FavoriteModelsGroup = memo(
                 <div
                   className="k-models-row"
                   data-pin="true"
+                  data-custom="true"
                   data-compact={showCompactCol || undefined}
                 >
                   <div className="k-models-row__main">
