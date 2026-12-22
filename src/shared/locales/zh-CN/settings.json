@@ -5698,6 +5698,8 @@
       "disableOfficialSignedOutDesc": "当前官方账号未登录；勾选后将隐藏全部官方原生模型，仅使用模型服务商 运行（不清除终端登录，可随时在详情页重新开启）。",
       "disableNativeDesc": "隐藏全部 CLI 原生模型，仅使用模型服务商 运行（不清除终端配置，可随时在详情页重新开启）。",
       "submitNamed": "添加 {{name}}",
+      "addAnyway": "仍然添加",
+      "addAnywayHint": "已读取到模型列表，但这些接口没有通过测试：{{endpoints}}。可以仍然添加，但在接口可用之前，会话可能会失败。",
       "retryBind": "重试绑定",
       "bindFailed": "{{provider}} 已创建，但绑定到 {{agent}} 失败：{{error}}。点击「重试绑定」可继续绑定，不会重复创建。",
       "disableOfficialFailed": "{{provider}} 已创建并绑定到 {{agent}}，但关闭 {{agent}} 的官方账号失败：{{error}}。可重试或关闭弹窗。",
