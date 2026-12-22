@@ -96,6 +96,8 @@ interface TurnCacheCheck {
   compacted: boolean
   /** Number of model requests observed during this turn. */
   requestCount: number
+  /** The most input tokens one of its requests had, cached ones included; absent until one says. */
+  peakContextTokens?: number
 }
 
 /** 回合取消链路的关键阶段单调时间戳（毫秒），用于定位停止卡顿阶段（#4721 / #4722）。 */

@@ -1,9 +1,12 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import { PLUGIN_BEFORE_SEND_DEADLINE_MS } from '@shared/plugin-host'
+import { applyPatches, type Patch, type ThreadState } from '@shared/thread'
 import { pluginClient, type TestPluginHost } from '../testing/plugin-host'
 import { ATTACH_ITEMS, PluginHooks, requestFacts, type RequestFacts } from './hooks'
 import { PluginRefs } from './refs'
+import { PluginSessionInfos } from './session-info'
+import { OUTPUT_CHUNK_CHARS } from './session-output'
 
 const session = {
   id: 's1',
@@ -39,6 +42,12 @@ function setup() {
   const hooks = new PluginHooks({
     client,
     refs: new PluginRefs({ client, source: () => null, locale: () => 'en', log }),
+    infos: new PluginSessionInfos({
+      refs: {
+        of: async (folders) => folders.map(() => ({ projectKey: 'repo', projectName: 'Repo' })),
+      },
+      mode: () => 'default',
+    }),
     title: (id) => `Plugin ${id}`,
     log,
   })
@@ -131,6 +140,156 @@ describe('what a plugin is sent', () => {
     }
     await new Promise((resolve) => setTimeout(resolve, 400))
     expect(told(host, 'order')).toEqual(['read', 'edit', 'execute', 'fetch'])
+  })
+})
+
+describe('a session as it changes', () => {
+  const listen = (event: string) =>
+    `kettu.on('${event}', (p) => console.log('EVENT ' + JSON.stringify(p)))`
+  type Told = Record<string, unknown> & { session: { activity: { entry: string } | null } }
+  const parsed = (host: TestPluginHost, id: string) =>
+    told(host, id).map((line) => JSON.parse(line) as Told)
+
+  it('adds the numbers of a turn only for a plugin that may read use too', async () => {
+    const { hooks, host, add } = setup()
+    const script = listen('session.turnEnded')
+    add('summary', script, ['session.turnEnded'], ['sessions.summary'])
+    add('both', script, ['session.turnEnded'], ['sessions.summary', 'usage.read'])
+    add('use', script, ['session.turnEnded'], ['usage.read'])
+    hooks.emit('session.turnEnded', session, { outcome: 'end_turn' }, undefined, {
+      'usage.read': { usage: { inputTokens: 5 } },
+    })
+    await vi.waitFor(() => expect(told(host, 'both')).toHaveLength(1))
+    await vi.waitFor(() => expect(told(host, 'summary')).toHaveLength(1))
+    expect(parsed(host, 'both')[0]).toMatchObject({ usage: { inputTokens: 5 } })
+    expect(parsed(host, 'summary')[0]).not.toHaveProperty('usage')
+    expect(told(host, 'use')).toEqual([])
+  })
+
+  it('tells what a session does now a few times a second, the last state always', async () => {
+    const { hooks, host, add } = setup()
+    const event = 'session.activityChanged'
+    add('p', listen(event), [event], ['sessions.summary'])
+    const doing = (n: number): SessionSummary => ({
+      ...session,
+      activity: {
+        entryId: `t${n}`,
+        toolKind: 'read',
+        title: `Read secret ${n}`,
+        detail: null,
+        startedAt: n,
+      },
+    })
+    let prev = session
+    for (let n = 1; n <= 50; n++) {
+      const next = doing(n)
+      hooks.watch.changed(prev, next)
+      prev = next
+    }
+    await vi.waitFor(
+      () => expect(parsed(host, 'p').at(-1)?.session.activity?.entry).toBe('t50'),
+      3_000,
+    )
+    expect(told(host, 'p')).toHaveLength(2)
+    expect(told(host, 'p').join()).not.toContain('secret')
+    // A change of something else is none of its activity.
+    hooks.watch.changed(prev, { ...prev, updatedAt: 99 })
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    expect(told(host, 'p')).toHaveLength(2)
+  })
+
+  it('tells of a new name and of the archive, whoever the session belongs to', async () => {
+    const { hooks, host, add } = setup()
+    const events = ['session.renamed', 'session.archived', 'session.unarchived']
+    add('p', events.map(listen).join(';'), events, ['sessions.summary'])
+    const run = { ...session, origin: 'routine' as const }
+    hooks.watch.changed(run, { ...run, title: 'New name' })
+    hooks.watch.changed(run, { ...run, archivedAt: 5 })
+    hooks.watch.changed({ ...run, archivedAt: 5 }, run)
+    await vi.waitFor(() => expect(told(host, 'p')).toHaveLength(3))
+    const [renamed, archived, back] = parsed(host, 'p')
+    expect(renamed).toMatchObject({ previous: 'Fix the clock', session: { title: 'New name' } })
+    expect(archived).toMatchObject({ session: { archived: true, origin: 'routine' } })
+    expect(back).toMatchObject({ session: { archived: false } })
+  })
+
+  /** A thread with a reply and a command, and what applies patches to it as the manager does. */
+  function thread(hooks: PluginHooks) {
+    let state = { byId: {}, order: [] } as unknown as ThreadState
+    return (patch: Patch) => {
+      state = applyPatches(state, [patch])
+      hooks.watch.output({ id: 's1', origin: 'user' }, patch, state)
+    }
+  }
+  const reply: Patch = {
+    op: 'entry.add',
+    entry: { kind: 'agent', id: 'a1', markdown: '', attachments: [], streaming: true },
+  }
+
+  it('sends what is written and printed only to a plugin that may read it and names it', async () => {
+    const { hooks, host, add } = setup()
+    const script = listen('session.output')
+    add('reads', script, ['session.output'], ['sessions.summary', 'sessions.content'])
+    add('summary', script, ['session.output'], ['sessions.summary'])
+    add('silent', script, [], ['sessions.content'])
+    const apply = thread(hooks)
+    apply(reply)
+    for (const word of ['The ', 'key ', 'is ', 'safe']) {
+      apply({ op: 'entry.appendText', id: 'a1', text: word } as Patch)
+    }
+    apply({
+      op: 'entry.add',
+      entry: {
+        kind: 'tool',
+        id: 't1',
+        title: 'Run it',
+        toolKind: 'execute',
+        status: 'in_progress',
+        content: [{ type: 'markdown', markdown: 'one line' }],
+        locations: [],
+        permission: null,
+        permissionResult: null,
+      },
+    })
+    await vi.waitFor(() => expect(told(host, 'reads')).toHaveLength(1), 3_000)
+    expect(parsed(host, 'reads')[0]).toEqual({
+      sessionId: 's1',
+      origin: 'user',
+      chunks: [
+        { entry: 'a1', kind: 'reply', text: 'The key is safe' },
+        { entry: 't1', kind: 'tool', text: 'one line' },
+      ],
+    })
+    expect(told(host, 'summary')).toEqual([])
+    expect(told(host, 'silent')).toEqual([])
+  })
+
+  it('sends what is left before a turn is told as ended, and keeps the end of a flood', async () => {
+    const { hooks, host, add } = setup()
+    add(
+      'p',
+      `kettu.on('session.output', ({ chunks }) => console.log('EVENT ' + JSON.stringify(chunks.map((c) => [c.text.length, c.text.slice(-3), c.cut === true]))))
+       kettu.on('session.turnEnded', () => console.log('EVENT "ended"'))`,
+      ['session.output', 'session.turnEnded'],
+      ['sessions.summary', 'sessions.content'],
+    )
+    const apply = thread(hooks)
+    apply(reply)
+    apply({ op: 'entry.appendText', id: 'a1', text: `${'x'.repeat(200_000)}end` } as Patch)
+    hooks.emit('session.turnEnded', session, { outcome: 'end_turn' })
+    await vi.waitFor(() => expect(told(host, 'p')).toHaveLength(2), 3_000)
+    expect(told(host, 'p').map((line) => JSON.parse(line) as unknown)).toEqual([
+      [[OUTPUT_CHUNK_CHARS, 'end', true]],
+      'ended',
+    ])
+  })
+
+  it('works nothing out while nobody listens', () => {
+    const { hooks, add } = setup()
+    add('p', '', ['session.turnEnded'], ['sessions.summary', 'sessions.content'])
+    expect(hooks.watch.wantsChanges()).toBe(false)
+    expect(hooks.watch.wants('session.output')).toBe(false)
+    expect(hooks.wants('session.turnEnded')).toBe(true)
   })
 })
 

@@ -486,7 +486,7 @@
     "permission": {
       "sessionsSummary": {
         "name": "查看会话",
-        "description": "查看每个会话的标题、项目、智能体、状态和正在做什么，不含对话内容。"
+        "description": "查看每个会话的标题、项目、智能体、模型、分支、PR、状态和进度，不含对话内容。"
       },
       "tools": {
         "name": "给智能体工具",
@@ -502,7 +502,7 @@
       },
       "sessionsContent": {
         "name": "读取对话",
-        "description": "读取你的会话里说过的所有内容。"
+        "description": "读取你的会话里说过的所有内容，以及智能体正在写和正在运行的内容。"
       },
       "requestsAnswer": {
         "name": "转达回答",
@@ -545,8 +545,8 @@
         "description": "仅读取模型服务商的脱敏摘要（名称、端点地址与模型列表），绝不包含 API key 或自定义请求头。"
       },
       "usageRead": {
-        "name": "读取订阅额度快照",
-        "description": "只读访问已缓存的订阅额度快照（脱敏账号标识、套餐名称、已用/剩余比例与重置时间），不包含邮箱、凭证，也不会额外请求服务商。"
+        "name": "读取用量和额度",
+        "description": "查看智能体用了多少 Token、估算费用（按模型和项目），以及各个订阅还剩多少额度。不含对话、邮箱和凭证。"
       },
       "projectsAdd": {
         "name": "请求添加项目",
@@ -646,7 +646,7 @@
       },
       "workspaceRead": {
         "name": "查看 Kettu 里有什么",
-        "description": "查看项目、任务、Workflow、定时任务、产物、智能体和扩展的清单，不含里面的内容。"
+        "description": "查看项目、任务、工作流、定时任务、产物、智能体、Bot、MCP 服务器、命令和角色的清单，不含里面的内容。"
       },
       "projectsPaths": {
         "name": "查看项目位置",
@@ -734,7 +734,7 @@
       "quotaSource": "外部额度数据源：{{title}}",
       "quotaSourceNote": "以只读方式在「用量 › 套餐额度」与侧边栏额度环中展示外部额度",
       "memoryBackend": "记忆提供方：{{title}}",
-      "memoryBackendNote": "支持{{layers}}记忆；可在「设置 › 记忆」中启用",
+      "memoryBackendNote": "支持{{layers}}记忆。在「设置 › 记忆」中选用后会收到记忆全文。",
       "connects": "连接到哪里",
       "server": "MCP 服务器 {{name}}",
       "connectsTo": "连接到 {{host}}",

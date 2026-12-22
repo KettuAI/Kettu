@@ -145,7 +145,13 @@ export function pluginItem(id: string): { pluginId: string; name: string } | nul
  * every other one is only told.
  */
 export const PLUGIN_HOOK_EVENTS = {
+  'session.created': 'sessions.summary',
   'session.started': 'sessions.summary',
+  'session.renamed': 'sessions.summary',
+  'session.archived': 'sessions.summary',
+  'session.unarchived': 'sessions.summary',
+  'session.activityChanged': 'sessions.summary',
+  'session.output': 'sessions.content',
   'session.beforeSend': 'prompt.attach',
   'session.permissionRequested': 'requests.check',
   'session.toolFinished': 'sessions.summary',
@@ -155,6 +161,7 @@ export const PLUGIN_HOOK_EVENTS = {
   'task.stepStarted': 'sessions.summary',
   'task.stepEnded': 'sessions.summary',
   'autofix.changed': 'sessions.summary',
+  'workspace.changed': 'workspace.read',
 } as const satisfies Record<string, FixedPermission>
 
 export type PluginHookEvent = keyof typeof PLUGIN_HOOK_EVENTS

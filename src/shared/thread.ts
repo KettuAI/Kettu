@@ -4065,7 +4065,7 @@ export function stripToolOutputMeta(content: readonly ToolContent[]): ToolConten
 }
 
 /** 从围栏代码块还原原始正文；若不是完整围栏结构则原样返回。 */
-function unwrapFencedOutput(markdown: string): string {
+export function unwrapFencedOutput(markdown: string): string {
   const open = /^(`{3,})\n/.exec(markdown)
   if (!open) return markdown
   const fence = open[1]!

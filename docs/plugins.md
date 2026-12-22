@@ -144,8 +144,8 @@ The same table, with every call and event and the texts the user sees, is in [`p
 | _(none)_                            | —       | `api.version`, `app.locale`, `app.colorMode`, `settings.get`, `settings.secret`, `storage.*`, `status.set`, `random.bytes`, `crypto.sha256`, `crypto.hmacSha256`, `encoding.base64Encode`, `encoding.base64Decode` |
 | `network:<domain>`, `network:*.<d>` | normal  | `network.fetch`, `network.download`, `network.upload`, and `network.ws.*` to that domain or its subdomains (default-port HTTPS/WSS, public IPs only, no redirects)                                                 |
 | `network.custom`                    | high    | Extends `network.*` to origins explicitly saved by the user in `url` settings or Bot channel connection URL fields (may use `http://`, custom ports, or private/loopback addresses; still no redirects)            |
-| `sessions.summary`                  | normal  | `sessions.list` and read-only session, workflow step, and AutoFix summary events (no message text)                                                                                                                 |
-| `sessions.content`                  | high    | `sessions.read`, user prompt text in `session.beforeSend`, tool titles in `session.toolFinished`, and session text in channel notices                                                                              |
+| `sessions.summary`                  | normal  | [Sessions](./plugin-api/sessions.md): `sessions.list`, `sessions.get` and the session, workflow step and AutoFix events: state, progress, model, branch and pull requests, none of the conversation                |
+| `sessions.content`                  | high    | [Sessions](./plugin-api/sessions.md): `sessions.read` with tool calls, `sessions.search`, `session.output`, message text in `session.beforeSend`, tool titles and plan steps, and session text in channel notices  |
 | `sessions.start`                    | high    | `sessions.start` (capped at Auto mode, max 3 working at once, max 10 starts per rolling 24 hours) and `sessions.send` to plugin-started sessions                                                                   |
 | `tools`                             | normal  | Registers declared `tools` on Kettu's MCP service for agents to invoke                                                                                                                                             |
 | `prompt.attach`                     | caution | `session.beforeSend` hook (attach context; never mutates user prompt) and composer `@` `mentions`                                                                                                                  |
@@ -157,7 +157,10 @@ The same table, with every call and event and the texts the user sees, is in [`p
 | `remote.stream`                     | high    | `remote.inbox.status`, `remote.inbox.send`, `remote.stream.send`, `remote.message` events, and Tier 3 local stream bus                                                                                             |
 | `remote.forward`                    | high    | `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list` (loopback-only tunnels)                                                                                           |
 | `desktop.control`                   | high    | Desktop input injection and control mode for native remote-desktop plugins (checked at runtime on the host)                                                                                                        |
-| `usage.read`                        | normal  | `usage.limits.list` (cached per-account subscription quota snapshots using opaque non-PII keys; triggers no provider requests)                                                                                     |
+| `usage.read`                        | normal  | [Use and limits](./plugin-api/usage.md): `usage.buckets.list`, `usage.limits.list`, and a turn's numbers on `session.turnEnded` with `sessions.summary`; opaque keys, no provider requests                         |
+| `providers.read`                    | normal  | `providers.list` (sanitized summaries of the configured model providers; never API keys or custom headers)                                                                                                         |
+| `projects.paths`                    | caution | The folder of a project (`projectPath`) in what the session, task and `workspace.*` calls and events give; without it they name a project by `projectKey` and `projectName`                                        |
+| `workspace.read`                    | normal  | [What Kettu holds](./plugin-api/workspace.md): `workspace.*` lists of projects, tasks, workflows, Routines, artifacts, agents, MCP servers, commands, roles and Bots by name and state, and `workspace.changed`    |
 | `projects.add`                      | caution | `projects.add` (asks the user in a confirmation card to add a local folder as a Kettu sidebar project; blocks unsafe paths and never adds without explicit confirmation)                                           |
 
 ### Update Approval Gate
@@ -294,6 +297,8 @@ Handle six hooks (activated via `syncBackend:<id>`):
 ### Memory Backend (`memoryBackend`)
 
 A plugin declaring `memoryBackend: { id, title, description?, layers, capabilities }` can back any subset of `global`, `project`, and `bot` memory layers in **Settings > Memory**. Project scopes carry portable `projectKey` + `projectName` identifiers (never local paths).
+
+A chosen backend receives the text of the user's memories in every layer it is used for. The install confirmation and **Settings > Memory** tell the user so.
 
 Handle seven hooks (activated via `memoryBackend:<id>`):
 

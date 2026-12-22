@@ -4674,6 +4674,7 @@ describe('a plugin that checks a request', () => {
       new PluginHooks({
         client,
         refs: { content: () => Promise.reject(new Error('Not used')) },
+        infos: { one: () => Promise.reject(new Error('Not used')) },
         title: () => 'Command guard',
         log: () => {},
       }),

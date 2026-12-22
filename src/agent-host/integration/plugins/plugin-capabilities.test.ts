@@ -882,7 +882,12 @@ describe('plugin-projects-add', () => {
       expect(JSON.parse(confirmedAnswer.notice!)).toEqual({
         outcome: 'added',
         added: true,
-        project: { path: mirrorDir, name: 'Remote Mirror' },
+        project: {
+          path: mirrorDir,
+          name: 'Remote Mirror',
+          projectKey: expect.any(String),
+          projectName: 'Remote Mirror',
+        },
       })
     }
     const projectsAfter = await window.request('projects.list', undefined)
@@ -902,7 +907,12 @@ describe('plugin-projects-add', () => {
       expect(JSON.parse(repeatAnswer.notice!)).toEqual({
         outcome: 'already_registered',
         added: false,
-        project: { path: mirrorDir, name: 'Remote Mirror' },
+        project: {
+          path: mirrorDir,
+          name: 'Remote Mirror',
+          projectKey: expect.any(String),
+          projectName: 'Remote Mirror',
+        },
       })
     }
     expect(askedEvents()).toHaveLength(2)

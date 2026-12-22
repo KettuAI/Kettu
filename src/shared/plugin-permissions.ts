@@ -56,8 +56,8 @@ export const PERMISSION_TABLE = {
   'extensions.register': { risk: 'high', text: 'extensionsRegister', pending: true },
   'plugins.call': { risk: 'caution', text: 'pluginsCall', pending: true },
   // What Kettu holds
-  'workspace.read': { risk: 'normal', text: 'workspaceRead', pending: true },
-  'projects.paths': { risk: 'caution', text: 'projectsPaths', pending: true },
+  'workspace.read': { risk: 'normal', text: 'workspaceRead' },
+  'projects.paths': { risk: 'caution', text: 'projectsPaths' },
   'projects.add': { risk: 'caution', text: 'projectsAdd' },
   artifacts: { risk: 'caution', text: 'artifacts', pending: true },
   memory: { risk: 'high', text: 'memory', pending: true },

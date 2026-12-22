@@ -19,6 +19,7 @@ import { PLUGIN_PERMISSIONS } from '@shared/plugins'
 import { PLUGIN_SYNC_LIMITS, pluginSyncBackendId, syncBackendTrigger } from '@shared/plugin-sync'
 import type { PortChannel } from '@shared/port-channel'
 import { loadEngine, type Engine } from '../../plugin-host/engine'
+import { createPluginDomains } from '../host/plugin-domains'
 import { readPackage, readPackageFolder } from '../plugins/package'
 import { createPluginService, type PluginService } from '../../plugin-host/start'
 import type { PluginApiCall } from './call'
@@ -32,6 +33,7 @@ import {
   createCustomHttpTransport,
   type HttpTransport,
 } from './network'
+import { PluginSessionInfos } from './session-info'
 import { PluginStorage } from './storage'
 import { PluginSyncBackendDispatcher } from './sync-backend'
 import { PluginWebSockets } from './ws'
@@ -620,8 +622,14 @@ function apiDeps() {
   const sessions = {
     list: vi.fn(() => []),
     turns: vi.fn(async () => ({ turns: [], total: 0 })),
-    info: vi.fn(() => null),
-    summary: vi.fn(),
+    get: vi.fn(() => null),
+    infos: new PluginSessionInfos({
+      refs: {
+        of: async (folders) => folders.map(() => ({ projectKey: null, projectName: null })),
+      },
+      mode: () => null,
+    }),
+    projectFolders: vi.fn(async () => []),
     startedBy: vi.fn(() => []),
     agents: vi.fn(() => []),
     defaultAgent: vi.fn(() => null),
@@ -970,7 +978,11 @@ describe('the sample plugin and the published types', () => {
       const body = types.split(`export interface ${block} {`)[1]!.split('\n}\n')[0]!
       return [...body.matchAll(/^ {2}'([A-Za-z0-9.]+)': /gm)].map((match) => match[1]!)
     }
-    expect(names('KettuCalls').sort()).toEqual(Object.keys(createPluginApi(apiDeps().deps)).sort())
+    const domains = createPluginDomains(() => {
+      throw new Error('No call runs here')
+    }).calls
+    const api = createPluginApi({ ...apiDeps().deps, domains })
+    expect(names('KettuCalls').sort()).toEqual(Object.keys(api).sort())
     expect(names('KettuEvents').sort()).toEqual(Object.keys(PLUGIN_EVENT_PERMISSIONS).sort())
   })
 })

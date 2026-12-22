@@ -9,8 +9,8 @@
         "zh-CN": "查看会话"
       },
       "description": {
-        "en": "See each session’s title, project, agent, state and what it is doing, but not what was said in it.",
-        "zh-CN": "查看每个会话的标题、项目、智能体、状态和正在做什么，不含对话内容。"
+        "en": "See each session’s title, project, agent, model, branch, pull requests, state and progress, but not what was said in it.",
+        "zh-CN": "查看每个会话的标题、项目、智能体、模型、分支、PR、状态和进度，不含对话内容。"
       }
     },
     {
@@ -21,8 +21,8 @@
         "zh-CN": "读取对话"
       },
       "description": {
-        "en": "Read everything said in your sessions.",
-        "zh-CN": "读取你的会话里说过的所有内容。"
+        "en": "Read everything said in your sessions, and what agents write and run as it happens.",
+        "zh-CN": "读取你的会话里说过的所有内容，以及智能体正在写和正在运行的内容。"
       }
     },
     {
@@ -110,6 +110,30 @@
       }
     },
     {
+      "permission": "workspace.read",
+      "risk": "normal",
+      "title": {
+        "en": "See what is in Kettu",
+        "zh-CN": "查看 Kettu 里有什么"
+      },
+      "description": {
+        "en": "See the lists of your projects, tasks, Workflows, Routines, artifacts, agents, Bots, MCP servers, commands and roles, but not what is in them.",
+        "zh-CN": "查看项目、任务、工作流、定时任务、产物、智能体、Bot、MCP 服务器、命令和角色的清单，不含里面的内容。"
+      }
+    },
+    {
+      "permission": "projects.paths",
+      "risk": "caution",
+      "title": {
+        "en": "See project folders",
+        "zh-CN": "查看项目位置"
+      },
+      "description": {
+        "en": "See where your projects are on this computer.",
+        "zh-CN": "查看你的项目在这台电脑上的文件夹路径。"
+      }
+    },
+    {
       "permission": "projects.add",
       "risk": "caution",
       "title": {
@@ -137,12 +161,12 @@
       "permission": "usage.read",
       "risk": "normal",
       "title": {
-        "en": "Read subscription usage limits",
-        "zh-CN": "读取订阅额度快照"
+        "en": "Read usage and limits",
+        "zh-CN": "读取用量和额度"
       },
       "description": {
-        "en": "Read cached subscription quota snapshots (account keys, plan labels, usage percentages and reset times), without email addresses, credentials or extra provider requests.",
-        "zh-CN": "只读访问已缓存的订阅额度快照（脱敏账号标识、套餐名称、已用/剩余比例与重置时间），不包含邮箱、凭证，也不会额外请求服务商。"
+        "en": "See how many tokens your agents used and what that cost by estimate, for each model and project, and how much of each subscription is left. No conversations, email addresses or credentials.",
+        "zh-CN": "查看智能体用了多少 Token、估算费用（按模型和项目），以及各个订阅还剩多少额度。不含对话、邮箱和凭证。"
       }
     },
     {
@@ -262,8 +286,10 @@
     "remote.inbox.status": "remote.stream",
     "remote.stream.send": "remote.stream",
     "requests.answer": "requests.answer",
+    "sessions.get": "sessions.summary",
     "sessions.list": "sessions.summary",
     "sessions.read": "sessions.content",
+    "sessions.search": "sessions.content",
     "sessions.send": "sessions.start",
     "sessions.start": "sessions.start",
     "settings.get": null,
@@ -273,7 +299,18 @@
     "storage.get": null,
     "storage.keys": null,
     "storage.set": null,
-    "usage.limits.list": "usage.read"
+    "usage.buckets.list": "usage.read",
+    "usage.limits.list": "usage.read",
+    "workspace.agents": "workspace.read",
+    "workspace.artifacts": "workspace.read",
+    "workspace.bots": "workspace.read",
+    "workspace.commands": "workspace.read",
+    "workspace.mcpServers": "workspace.read",
+    "workspace.projects": "workspace.read",
+    "workspace.roles": "workspace.read",
+    "workspace.routines": "workspace.read",
+    "workspace.tasks": "workspace.read",
+    "workspace.workflows": "workspace.read"
   },
   "events": {
     "app.locale": null,
@@ -310,7 +347,13 @@
     "memory.update": null,
     "memory.delete": null,
     "quota.read": null,
+    "session.created": "sessions.summary",
     "session.started": "sessions.summary",
+    "session.renamed": "sessions.summary",
+    "session.archived": "sessions.summary",
+    "session.unarchived": "sessions.summary",
+    "session.activityChanged": "sessions.summary",
+    "session.output": "sessions.content",
     "session.beforeSend": "prompt.attach",
     "session.permissionRequested": "requests.check",
     "session.toolFinished": "sessions.summary",
@@ -319,6 +362,7 @@
     "session.pullRequestChanged": "sessions.summary",
     "task.stepStarted": "sessions.summary",
     "task.stepEnded": "sessions.summary",
-    "autofix.changed": "sessions.summary"
+    "autofix.changed": "sessions.summary",
+    "workspace.changed": "workspace.read"
   }
 }

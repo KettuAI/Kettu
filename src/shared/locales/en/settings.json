@@ -4982,7 +4982,7 @@
       "supportsLayers": "Supports {{layers}}",
       "routedPartialToast": "{{name}} only supports {{layers}} — applied as a per-layer override; other layers stay on {{defaultName}}.",
       "syncBoundaryNote": "Managed by {{provider}}. This layer is excluded from Kettu E2EE Cloud Sync.",
-      "syncBoundaryShort": "Managed by {{provider}}; excluded from Kettu E2EE Cloud Sync.",
+      "syncBoundaryShort": "{{provider}} receives the text of these memories; excluded from Kettu E2EE Cloud Sync.",
       "warning": "Changing the memory backend redirects where new and existing memory reads and writes go.",
       "states": {
         "needsSetup": "Needs setup",
@@ -4999,7 +4999,8 @@
         "name": "Default memory backend",
         "description": "The storage backend used by default across memory layers without an explicit override.",
         "label": "Default provider",
-        "hint": "Used across memory layers unless overridden below."
+        "hint": "Used across memory layers unless overridden below.",
+        "receives": "{{name}} receives the text of your memories."
       },
       "perLayer": {
         "label": "Per-layer provider",

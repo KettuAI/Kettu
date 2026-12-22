@@ -494,7 +494,7 @@
     "permission": {
       "sessionsSummary": {
         "name": "See sessions",
-        "description": "See each session’s title, project, agent, state and what it is doing, but not what was said in it."
+        "description": "See each session’s title, project, agent, model, branch, pull requests, state and progress, but not what was said in it."
       },
       "tools": {
         "name": "Give agents tools",
@@ -510,7 +510,7 @@
       },
       "sessionsContent": {
         "name": "Read conversations",
-        "description": "Read everything said in your sessions."
+        "description": "Read everything said in your sessions, and what agents write and run as it happens."
       },
       "requestsAnswer": {
         "name": "Relay answers",
@@ -553,8 +553,8 @@
         "description": "Read sanitized summaries of your Model Providers (name, endpoints and enabled models), never API keys or custom headers."
       },
       "usageRead": {
-        "name": "Read subscription usage limits",
-        "description": "Read cached subscription quota snapshots (account keys, plan labels, usage percentages and reset times), without email addresses, credentials or extra provider requests."
+        "name": "Read usage and limits",
+        "description": "See how many tokens your agents used and what that cost by estimate, for each model and project, and how much of each subscription is left. No conversations, email addresses or credentials."
       },
       "projectsAdd": {
         "name": "Ask to add projects",
@@ -654,7 +654,7 @@
       },
       "workspaceRead": {
         "name": "See what is in Kettu",
-        "description": "See the lists of your projects, tasks, Workflows, Routines, artifacts, agents and extensions, but not what is in them."
+        "description": "See the lists of your projects, tasks, Workflows, Routines, artifacts, agents, Bots, MCP servers, commands and roles, but not what is in them."
       },
       "projectsPaths": {
         "name": "See project folders",
@@ -755,7 +755,7 @@
       "quotaSource": "External quota source: {{title}}",
       "quotaSourceNote": "Shows read-only plan quotas in Usage › Plan quota and the sidebar plan ring",
       "memoryBackend": "Memory provider: {{title}}",
-      "memoryBackendNote": "Supports {{layers}} memory; choose it in Settings › Memory",
+      "memoryBackendNote": "{{layers}} memory. Once you choose it in Settings › Memory, it receives the text of those memories.",
       "connects": "Where it connects",
       "server": "MCP server {{name}}",
       "connectsTo": "Connects to {{host}}",

@@ -105,6 +105,126 @@ function decodeEncodedString(value, encoding, allowedEncodings, field, encodingF
   return decodeHexStrict(value, field)
 }
 
+const EMPTY_SESSION = {
+  title: null,
+  projectKey: null,
+  projectName: null,
+  project: '/scratch',
+  agent: 'claude-code',
+  state: 'ready',
+  doing: null,
+  parentId: null,
+  createdAt: 0,
+  updatedAt: 0,
+  archived: false,
+  origin: 'user',
+  model: null,
+  effort: null,
+  mode: null,
+  branch: null,
+  pullRequests: [],
+  attention: 'none',
+  waiting: 0,
+  activity: null,
+  plan: null,
+  background: null,
+  turnStartedAt: null,
+  lastTurn: null,
+}
+
+/**
+ * A session a test gave, whole, without what the plugin's permissions do not show.
+ *
+ * @param {Record<string, any>} given
+ * @param {string[]} permissions
+ */
+function sessionFor(given, permissions) {
+  const { projectPath, ...info } = /** @type {Record<string, any>} */ ({
+    ...EMPTY_SESSION,
+    ...given,
+  })
+  const content = permissions.includes('sessions.content')
+  const { title, detail, ...activity } = info.activity ?? {}
+  const { step, ...plan } = info.plan ?? {}
+  return {
+    ...info,
+    ...(permissions.includes('projects.paths') ? { projectPath: projectPath ?? info.project } : {}),
+    activity: info.activity && {
+      ...activity,
+      ...(content && title !== undefined ? { title } : {}),
+      ...(content && detail !== undefined ? { detail } : {}),
+    },
+    plan: info.plan && { ...plan, ...(content && step !== undefined ? { step } : {}) },
+  }
+}
+
+/**
+ * A page of a list whose next one starts after the item the cursor names.
+ *
+ * @param {any[]} all
+ * @param {{ limit?: number, cursor?: string }} opts
+ */
+function pageAfter(all, { limit = 200, cursor }) {
+  const at = cursor === undefined ? -1 : all.findIndex((item) => item.id === cursor)
+  if (cursor !== undefined && at < 0) {
+    throw new Error('The list changed since; read it again without a cursor')
+  }
+  const items = all.slice(at + 1, at + 1 + limit)
+  const more = at + 1 + items.length < all.length
+  return { items, nextCursor: more ? items[items.length - 1].id : null }
+}
+
+const QUARTER_MS = 900_000
+const EMPTY_BUCKET = {
+  source: 'kettu',
+  counted: true,
+  agentId: 'claude-code',
+  harnessId: 'claude-code',
+  accountKey: 'acct_test',
+  projectKey: null,
+  model: '',
+  rows: 1,
+  turns: 1,
+  inputTokens: 0,
+  outputTokens: 0,
+  reasoningTokens: 0,
+  cacheReadTokens: 0,
+  cacheWriteTokens: 0,
+  cacheWrite1hTokens: 0,
+  estUsd: null,
+}
+
+/**
+ * The buckets of a range, in pages that end at a whole quarter hour.
+ *
+ * @param {Record<string, any>[]} given
+ * @param {Record<string, any>} opts
+ */
+function bucketPage(given, opts) {
+  if (typeof opts?.from !== 'number' || typeof opts.to !== 'number' || opts.to <= opts.from) {
+    throw new Error('from and to must be times in milliseconds, to later than from')
+  }
+  const from = Math.max(opts.from, opts.cursor === undefined ? 0 : opts.cursor * QUARTER_MS)
+  const limit = opts.limit ?? 500
+  const all = given
+    .map((bucket) => /** @type {Record<string, any>} */ ({ ...EMPTY_BUCKET, ...bucket }))
+    .filter(
+      (bucket) =>
+        bucket.quarterMs >= from &&
+        bucket.quarterMs < opts.to &&
+        ['agentId', 'projectKey', 'source'].every(
+          (key) => opts[key] === undefined || bucket[key] === opts[key],
+        ),
+    )
+    .sort((a, b) => a.quarterMs - b.quarterMs)
+  if (all.length <= limit) return { buckets: all, nextCursor: null }
+  const cut = all[limit]?.quarterMs
+  const whole = all.filter((bucket) => bucket.quarterMs < cut)
+  const buckets = whole.length > 0 ? whole : all.filter((b) => b.quarterMs === cut)
+  const next = whole.length > 0 ? cut : cut + QUARTER_MS
+  return { buckets, nextCursor: String(next / QUARTER_MS) }
+}
+
 /** @param {unknown} rawInput */
 function cryptoSha256(rawInput) {
   const input = requireOptions(rawInput, ['data', 'encoding'], 'crypto.sha256 input')
@@ -414,6 +534,26 @@ export function loadPluginFromSource(input, options = {}) {
   let nextTunnelId = 1
   /** @type {Map<string, any>} */
   const startedSessions = new Map()
+  /** @returns {Record<string, any>[]} */
+  const knownSessions = () =>
+    [...(options.sessions ?? []), ...startedSessions.values()].map((session) => ({
+      ...EMPTY_SESSION,
+      ...session,
+    }))
+  /**
+   * Items without their folder, for a plugin that may not see paths.
+   *
+   * @param {readonly any[]} items
+   * @returns {any[]}
+   */
+  const placed = (items) =>
+    permissions.includes('projects.paths')
+      ? [...items]
+      : items.map((item) => {
+          const shown = { ...item }
+          delete shown.projectPath
+          return shown
+        })
   /** @type {Map<string, any>} */
   const forwardTunnels = new Map()
   /** @type {Array<{ level: string, text: string }>} */
@@ -695,32 +835,104 @@ export function loadPluginFromSource(input, options = {}) {
     },
     'sessions.list': async (opts = {}) => {
       need('sessions.summary')
-      const sessions = options.sessionsList
+      const listed = options.sessionsList
         ? await options.sessionsList(opts)
-        : (options.sessions ?? [])
-      return json({ sessions: Array.isArray(sessions) ? sessions : (sessions.sessions ?? []) })
+        : knownSessions().filter(
+            (session) =>
+              (opts.origins ?? (opts.parentId ? [session.origin] : ['user'])).includes(
+                session.origin,
+              ) ||
+              (opts.includeSubagents === true && session.origin === 'subagent'),
+          )
+      const sessions = Array.isArray(listed) ? listed : (listed.sessions ?? [])
+      const shown = options.sessionsList
+        ? sessions
+        : sessions.filter(
+            (session) =>
+              (opts.projectKey === undefined || session.projectKey === opts.projectKey) &&
+              (opts.project === undefined || session.project === opts.project) &&
+              (opts.parentId === undefined || session.parentId === opts.parentId) &&
+              (opts.includeArchived === true || !session.archived),
+          )
+      return json({
+        sessions: shown
+          .slice(0, opts.limit ?? 50)
+          .map((session) => sessionFor(session, permissions)),
+      })
+    },
+    'sessions.get': (id) => {
+      need('sessions.summary')
+      const session = knownSessions().find((item) => item.id === id)
+      if (!session) throw new Error(`No session ${id}`)
+      return json(sessionFor(session, permissions))
     },
     'sessions.read': async (opts) => {
       need('sessions.content')
       if (options.sessionsRead) return json(await options.sessionsRead(opts))
-      return { total: 0, turns: [], moreBefore: null }
+      const all = options.turns?.[opts?.id] ?? []
+      const page = all
+        .filter((turn) => opts.before === undefined || turn.number < opts.before)
+        .slice(-(opts?.limit ?? 5))
+      const first = page[0]?.number ?? null
+      return json({
+        total: all.length,
+        turns: page.map(({ tools, ...turn }) => ({
+          ...turn,
+          ...(opts.tools === true ? { tools: tools ?? [] } : {}),
+        })),
+        moreBefore: first !== null && first > 1 ? first : null,
+      })
+    },
+    'sessions.search': (opts) => {
+      need('sessions.content')
+      const words = String(opts?.text ?? '')
+        .toLowerCase()
+        .split(/\s+/)
+        .filter(Boolean)
+      if (words.join('').length < 2) {
+        throw new Error('text must hold at least 2 characters to look for')
+      }
+      const limit = opts.limit ?? 20
+      const found = (options.turns?.[opts.id] ?? [])
+        .flatMap((turn) =>
+          /** @type {const} */ (['user', 'assistant']).map((role) => ({
+            turn: turn.number,
+            role,
+            excerpt: turn[role].slice(0, 200),
+            count: turn[role].toLowerCase().split(/** @type {string} */ (words[0])).length - 1,
+            text: turn[role].toLowerCase(),
+          })),
+        )
+        .filter((match) => words.every((word) => match.text.includes(word)))
+        .reverse()
+      return json({
+        matches: found.slice(0, limit).map(({ turn, role, excerpt, count }) => ({
+          turn,
+          role,
+          excerpt,
+          count,
+        })),
+        more: found.length > limit,
+      })
     },
     'sessions.start': async (opts) => {
       need('sessions.start')
       if (options.sessionsStart) return json(await options.sessionsStart(opts))
       const id = `sess-${nextSessionId++}`
-      const info = {
-        id,
-        title: opts.title ?? 'Plugin session',
-        project: opts.project ?? '/scratch',
-        agent: opts.agent ?? 'claude',
-        state: 'running',
-        doing: 'working',
-        parentId: null,
-        createdAt: clock.now,
-        updatedAt: clock.now,
-        archived: false,
-      }
+      const info = sessionFor(
+        {
+          id,
+          title: opts.title ?? 'Plugin session',
+          project: opts.project ?? '/scratch',
+          agent: opts.agent ?? 'claude',
+          state: 'running',
+          doing: 'working',
+          createdAt: clock.now,
+          updatedAt: clock.now,
+          turnStartedAt: clock.now,
+        },
+        permissions,
+      )
       startedSessions.set(id, info)
       return json(info)
     },
@@ -875,6 +1087,48 @@ export function loadPluginFromSource(input, options = {}) {
           accounts: options.usageLimits ?? [],
         },
       )
+    },
+    'usage.buckets.list': (opts) => {
+      need('usage.read')
+      return json({ hostId: 'host_test', ...bucketPage(options.usageBuckets ?? [], opts) })
+    },
+    ...Object.fromEntries(
+      /** @type {const} */ ([
+        'projects',
+        'workflows',
+        'routines',
+        'agents',
+        'mcpServers',
+        'commands',
+        'roles',
+        'bots',
+      ]).map((list) => [
+        `workspace.${list}`,
+        (/** @type {{ includeArchived?: boolean }} */ opts = {}) => {
+          need('workspace.read')
+          const items = placed(options.workspace?.[list] ?? [])
+          return json({
+            [list]:
+              list === 'projects' && opts.includeArchived !== true
+                ? items.filter((item) => !item.archived)
+                : items,
+          })
+        },
+      ]),
+    ),
+    'workspace.tasks': (opts = {}) => {
+      need('workspace.read')
+      const all = placed(options.workspace?.tasks ?? [])
+      const { items, nextCursor } = pageAfter(
+        opts.includeArchived === true ? all : all.filter((task) => !task.archived),
+        opts,
+      )
+      return json({ tasks: items, nextCursor })
+    },
+    'workspace.artifacts': (opts = {}) => {
+      need('workspace.read')
+      const { items, nextCursor } = pageAfter(placed(options.workspace?.artifacts ?? []), opts)
+      return json({ artifacts: items, nextCursor })
     },
     'providers.list': () => {
       need('providers.read')

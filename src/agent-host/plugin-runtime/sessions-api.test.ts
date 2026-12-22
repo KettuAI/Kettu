@@ -3,6 +3,8 @@ import type { AgentStatus, SessionSummary } from '@shared/agent-host'
 import type { AgentId, ThreadEntry } from '@shared/thread'
 import { historyPage, threadTurns, type RenderedTurn } from '../carried-context'
 import type { ToolSession } from '../session-tools/types'
+import type { PluginSessionFilter } from '../sessions/plugin-sessions'
+import { PluginSessionInfos } from './session-info'
 import {
   PLUGIN_DAILY_START_LIMIT,
   PLUGIN_DAILY_START_WINDOW_MS,
@@ -10,6 +12,7 @@ import {
   sessionCalls,
   type PluginSessionsDeps,
 } from './sessions-api'
+import { TOOLS_PAGE_CHARS } from './tool-text'
 
 const paged = (all: RenderedTurn[], before: number | undefined, limit: number) => ({
   turns: historyPage(all, before, limit),
@@ -59,14 +62,44 @@ const AGENT = {
   hidden: false,
 } as unknown as AgentStatus
 
-function api(overrides: Partial<PluginSessionsDeps> = {}) {
+function api({
+  shown,
+  permissions = [],
+  ...overrides
+}: Partial<PluginSessionsDeps> & {
+  shown?: Partial<SessionSummary>
+  permissions?: string[]
+} = {}) {
+  const known = [
+    summary('a'),
+    summary('archived', { archivedAt: 5 }),
+    summary('scheduled', { origin: 'routine' }),
+    summary('elsewhere', { projectPath: '/other' }),
+  ]
+  // As the session manager filters them; whom plugins may know of is its own test.
+  const list = vi.fn((filter: PluginSessionFilter) =>
+    known.filter(
+      (item) =>
+        filter.origins.has(item.origin) &&
+        (filter.archived || item.archivedAt === null) &&
+        (filter.parentId === undefined || item.parentId === filter.parentId) &&
+        (filter.folders === undefined || filter.folders.includes(item.projectPath)),
+    ),
+  )
   const deps = {
-    list: vi.fn(() => [
-      summary('a'),
-      summary('archived', { archivedAt: 5 }),
-      summary('scheduled', { origin: 'routine' } as Partial<SessionSummary>),
-      summary('elsewhere', { projectPath: '/other' }),
-    ]),
+    list,
+    get: vi.fn((id: string) => (id === 'ghost' ? null : { ...summary(id), ...shown })),
+    infos: new PluginSessionInfos({
+      refs: {
+        of: async (folders) =>
+          folders.map((folder) => ({
+            projectKey: folder ? `key:${folder.slice(1)}` : null,
+            projectName: folder ? folder.slice(1) : null,
+          })),
+      },
+      mode: () => 'default',
+    }),
+    projectFolders: vi.fn(async (key: string) => (key === 'key:other' ? ['/other'] : [])),
     turns: vi.fn(async (_id: string, before: number | undefined, limit: number) =>
       paged(
         [1, 2, 3].map((number) => ({
@@ -79,8 +112,6 @@ function api(overrides: Partial<PluginSessionsDeps> = {}) {
         limit,
       ),
     ),
-    info: vi.fn((id: string) => (id === 'a' ? started('a') : null)),
-    summary: vi.fn((id: string) => summary(id)),
     startedBy: vi.fn((): ToolSession[] => []),
     agents: vi.fn(() => [AGENT]),
     defaultAgent: vi.fn((): AgentId | null => 'claude-code'),
@@ -94,8 +125,9 @@ function api(overrides: Partial<PluginSessionsDeps> = {}) {
     ...overrides,
   }
   const calls = sessionCalls(deps as unknown as PluginSessionsDeps)
-  const run = async (name: string, ...args: unknown[]) => calls[name]!.run(CONTEXT, args)
-  return { deps, calls, run }
+  const run = async (name: string, ...args: unknown[]) =>
+    calls[name]!.run({ ...CONTEXT, permissions }, args)
+  return { deps, list, calls, run }
 }
 
 describe('sessions.list', () => {
@@ -103,59 +135,106 @@ describe('sessions.list', () => {
     const { run } = api()
     const { sessions } = (await run('sessions.list')) as { sessions: Record<string, unknown>[] }
     expect(sessions.map((item) => item.id)).toEqual(['a', 'elsewhere'])
-    expect(Object.keys(sessions[0]!).sort()).toEqual([
-      'agent',
-      'archived',
-      'createdAt',
-      'doing',
-      'id',
-      'parentId',
-      'project',
-      'state',
-      'title',
-      'updatedAt',
-    ])
+    expect(sessions[0]).toEqual({
+      id: 'a',
+      title: 'Title of a',
+      projectKey: 'key:repo',
+      projectName: 'repo',
+      project: '/repo',
+      agent: 'claude-code',
+      state: 'ready',
+      doing: null,
+      parentId: null,
+      createdAt: 1,
+      updatedAt: 2,
+      archived: false,
+      origin: 'user',
+      model: null,
+      effort: null,
+      mode: 'default',
+      branch: null,
+      pullRequests: [],
+      attention: 'none',
+      waiting: 0,
+      activity: null,
+      plan: null,
+      background: null,
+      turnStartedAt: null,
+      lastTurn: null,
+    })
   })
 
-  it('takes a project, archived ones and a limit, and nothing else', async () => {
-    const { run } = api()
+  it('takes its filters and a limit, and nothing else', async () => {
+    const { run, list } = api()
     const ids = async (options: unknown) =>
       ((await run('sessions.list', options)) as { sessions: { id: string }[] }).sessions.map(
         (item) => item.id,
       )
     expect(await ids({ project: '/other' })).toEqual(['elsewhere'])
+    expect(await ids({ projectKey: 'key:other' })).toEqual(['elsewhere'])
+    expect(await ids({ projectKey: 'key:gone' })).toEqual([])
     expect(await ids({ includeArchived: true })).toEqual(['a', 'archived', 'elsewhere'])
     expect(await ids({ limit: 1 })).toEqual(['a'])
-    for (const bad of [{ limit: 0 }, { limit: 'x' }, { includeArchived: 1 }, { text: 'q' }, []]) {
-      await expect(run('sessions.list', bad)).rejects.toThrow()
+    expect(await ids({ origins: ['routine'] })).toEqual(['scheduled'])
+
+    await run('sessions.list', { includeSubagents: true })
+    expect([...list.mock.lastCall![0].origins]).toEqual(['user', 'subagent'])
+    // What a session started may be of any kind.
+    await run('sessions.list', { parentId: 'a' })
+    expect(list.mock.lastCall![0]).toMatchObject({ parentId: 'a' })
+    expect(list.mock.lastCall![0].origins.has('task')).toBe(true)
+
+    for (const bad of [
+      { limit: 0 },
+      { limit: 'x' },
+      { includeArchived: 1 },
+      { text: 'q' },
+      { origins: [] },
+      { origins: ['nobody'] },
+      { origins: 'user' },
+      { parentId: '' },
+      { projectKey: 5 },
+      { project: '/repo', projectKey: 'key:repo' },
+      [],
+    ]) {
+      await expect(run('sessions.list', bad), JSON.stringify(bad)).rejects.toThrow()
     }
   })
 
-  it('matches project paths by platform path rules', async () => {
-    const win = api({
-      platform: 'win32',
-      list: vi.fn(() => [
-        summary('w1', { projectPath: 'C:\\Work\\Repo' }),
-        summary('w2', { projectPath: 'D:\\Other' }),
-      ]),
-    })
-    const winIds = async (project: string) =>
-      (
-        (await win.run('sessions.list', { project })) as { sessions: { id: string }[] }
-      ).sessions.map((item) => item.id)
-    expect(await winIds('c:/work/repo/')).toEqual(['w1'])
-    expect(await winIds('\\\\?\\C:\\Work\\Repo')).toEqual(['w1'])
+  it('shows what was written in a session, and where its folder is, only by permission', async () => {
+    const shown: Partial<SessionSummary> = {
+      status: 'running',
+      activity: {
+        entryId: 't1',
+        toolKind: 'execute',
+        title: 'curl https://secret.example',
+        detail: 'the detail',
+        startedAt: 7,
+      },
+      plan: {
+        done: 1,
+        total: 3,
+        current: { index: 1, text: 'Rotate the leaked key', status: 'in_progress' },
+      },
+    } as Partial<SessionSummary>
+    const seen = async (permissions: string[]) => {
+      const { deps } = api({ shown, permissions })
+      return deps.infos.one(deps.get('a')!, permissions)
+    }
+    const summaryOnly = await seen(['sessions.summary'])
+    expect(summaryOnly.activity).toEqual({ entry: 't1', kind: 'execute', startedAt: 7 })
+    expect(summaryOnly.plan).toEqual({ done: 1, total: 3, current: 2 })
+    expect(JSON.stringify(summaryOnly)).not.toMatch(/secret|detail|leaked/)
+    expect(summaryOnly).not.toHaveProperty('projectPath')
 
-    const linux = api({
-      platform: 'linux',
-      list: vi.fn(() => [summary('l1', { projectPath: '/other' })]),
-    })
-    const linuxIds = async (project: string) =>
-      (
-        (await linux.run('sessions.list', { project })) as { sessions: { id: string }[] }
-      ).sessions.map((item) => item.id)
-    expect(await linuxIds('/other/')).toEqual(['l1'])
-    expect(await linuxIds('/Other')).toEqual([])
+    const content = await seen(['sessions.summary', 'sessions.content'])
+    expect(content.activity).toMatchObject({ title: 'curl https://secret.example' })
+    expect(content.plan).toMatchObject({ step: 'Rotate the leaked key' })
+    expect(content).not.toHaveProperty('projectPath')
+    expect(await seen(['sessions.summary', 'projects.paths'])).toHaveProperty(
+      'projectPath',
+      '/repo',
+    )
   })
 })
 
@@ -220,6 +299,89 @@ describe('sessions.read', () => {
     expect(Buffer.byteLength(out.turns[0]!.assistant, 'utf8')).toBeLessThanOrEqual(24 * 1024)
     expect(out.turns[0]!.assistant).toContain(conclusion)
     expect(out.turns[0]!.assistant).toContain('[... earlier steps omitted ...]')
+  })
+
+  const tool = (id: string, output: string): ThreadEntry => ({
+    kind: 'tool',
+    id,
+    title: `Run ${id}`,
+    toolKind: 'execute',
+    status: 'completed',
+    rawInput: `command of ${id}`,
+    content: [{ type: 'markdown', markdown: output }],
+    locations: [],
+    permission: null,
+    permissionResult: null,
+  })
+  const withTools = (perTurn: ThreadEntry[][]) =>
+    api({
+      turns: vi.fn(async (_id: string, before: number | undefined, limit: number) =>
+        paged(
+          perTurn.map((tools, index) => ({
+            number: index + 1,
+            agentId: 'claude-code' as AgentId,
+            user: `question ${index + 1}`,
+            assistant: `answer ${index + 1}`,
+            tools: tools as RenderedTurn['tools'],
+          })),
+          before,
+          limit,
+        ),
+      ),
+    })
+  type Page = {
+    turns: { number: number; tools: Record<string, unknown>[]; toolsOmitted?: number }[]
+    moreBefore: number | null
+  }
+
+  it('adds the tool calls when asked, each output cut to the size asked for', async () => {
+    const { run } = withTools([[tool('t1', `start${'x'.repeat(5_000)}end`)]])
+    expect(await run('sessions.read', { id: 'a' })).not.toHaveProperty('turns.0.tools')
+    const page = (await run('sessions.read', { id: 'a', tools: true, toolOutput: 100 })) as Page
+    const [call] = page.turns[0]!.tools
+    expect(call).toMatchObject({
+      id: 't1',
+      title: 'Run t1',
+      kind: 'execute',
+      status: 'completed',
+      input: 'command of t1',
+      outputChars: 5_008,
+    })
+    // No output at all still says what ran.
+    const bare = (await run('sessions.read', { id: 'a', tools: true, toolOutput: 0 })) as Page
+    expect(bare.turns[0]!.tools[0]).toMatchObject({ input: 'command of t1', outputChars: 5_008 })
+    expect(call!.output).toMatch(/^start.*\n\[4908 characters left out\]\n.*end$/)
+    for (const bad of [{ toolOutput: 100 }, { tools: 'yes' }, { tools: true, toolOutput: 1e6 }]) {
+      await expect(run('sessions.read', { id: 'a', ...bad })).rejects.toThrow()
+    }
+  })
+
+  it('never gives a page too large to cross, and says where the rest is', async () => {
+    const big = 'y'.repeat(60_000)
+    const { run } = withTools(
+      [1, 2, 3].map((n) => Array.from({ length: 5 }, (_, i) => tool(`t${n}-${i}`, big))),
+    )
+    const read = async (before?: number) =>
+      (await run('sessions.read', {
+        id: 'a',
+        limit: 3,
+        tools: true,
+        toolOutput: 64_000,
+        ...(before === undefined ? {} : { before }),
+      })) as Page
+    const latest = await read()
+    expect(latest.turns.map((turn) => turn.number)).toEqual([2, 3])
+    expect(latest.moreBefore).toBe(2)
+    expect((await read(2)).turns.map((turn) => turn.number)).toEqual([1])
+
+    // One turn too large by itself still comes, shortened, and says what it lost.
+    const { run: huge } = withTools([
+      Array.from({ length: 6_000 }, (_, i) => tool(`t${i}`, 'z'.repeat(400))),
+    ])
+    const page = (await huge('sessions.read', { id: 'a', tools: true })) as Page
+    expect(JSON.stringify(page).length).toBeLessThan(TOOLS_PAGE_CHARS + 1_000)
+    expect(page.turns[0]!.toolsOmitted).toBeGreaterThan(0)
+    expect(page.turns[0]!.tools.at(-1)).toMatchObject({ id: 't5999' })
   })
 })
 
