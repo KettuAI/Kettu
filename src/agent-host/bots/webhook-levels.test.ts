@@ -21,9 +21,11 @@ import type { AgentConnection, PromptResult, SessionTarget } from '../connection
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
+import type { SessionEvents } from '../sessions/deps'
 import { returnedFile, sessionsFile } from '../storage'
-import { BotManager, type BotManagerDeps, type BotSessionBridge } from './manager'
+import { BotManager } from './manager'
+import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import { signWebhookBody, webhookAckFrame } from './webhooks'
 
 const PLATFORM = process.platform as Platform
