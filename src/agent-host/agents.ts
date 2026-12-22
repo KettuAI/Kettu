@@ -1122,7 +1122,7 @@ class Slot {
   /** The process whose refused sign-in was checked against the Google sign-in agy holds. */
   signInChecked: AgentRun | null = null
   signInCheck: Promise<void> | null = null
-  /** The process a sign-in through Kettu ended in, which may hold it without storing it. */
+  /** The process signed in through Kettu or by its own account, which it may not have stored. */
   authenticatedRun: AgentRun | null = null
   /** The last read of the usage with the agent's stored sign-in found that there is none. */
   storedSignInMissing = false
@@ -8023,7 +8023,7 @@ export class AgentManager {
 
   /**
    * Whether the agent is signed out when it stores no sign-in: not with a key or a gateway, nor
-   * while the process a sign-in through Kettu ended in still runs.
+   * while the process known to be signed in still runs.
    */
   private needsStoredSignIn(slot: Slot): boolean {
     const { account, authenticatedRun } = slot
@@ -9317,6 +9317,7 @@ export class AgentManager {
       // `_codebuddy.ai/getUserInfo` reads cached local session metadata without validating the
       // cloud token; while 401 credential expiry is active, never flip back to `'signed-in'`.
       if (slot.credentialExpired) return
+      slot.authenticatedRun = slot.launched
       this.setAccount(slot, account)
       if (slot.signIn !== 'signed-in') this.signedIn(slot.id)
     } else if (!slot.apiKey && slot.account?.kind === 'account') {
