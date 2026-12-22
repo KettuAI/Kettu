@@ -31,8 +31,10 @@ import {
   useSettingsHostStore,
   type HostScope,
 } from '@renderer/stores/host-scope'
+import { usableAgents } from '@renderer/stores/agents'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { prefersReducedMotion } from '@renderer/stores/settings'
+import { sortAgentsForSettingsList } from '@shared/agent-availability'
 import { FLEET_UPDATE_ROW } from '@shared/fleet-harness-updates'
 import { queryWords } from '@shared/word-match'
 import {
@@ -340,13 +342,36 @@ function SettingsLayout({
       openSettingsRow('permissions', 'always-allow-project-config', asked)
       return
     }
-    // Redirect legacy Workflows custom-models row to Agents.
-    if (active === 'workflows' && asked === 'workflow-custom-models') {
-      openSettingsRow('agents', null, asked)
+    // Redirect legacy lists that are now behind an Always allow row.
+    if (active === 'permissions' && item === null && asked === 'no-allowed-apps') {
+      openSettingsRow('permissions', null, 'always-allow-apps')
       return
     }
+    if (active === 'permissions' && item === null && asked === 'page-permissions') {
+      openSettingsRow('permissions', null, 'always-allow-artifacts')
+      return
+    }
+    // Redirect legacy Browser proxy row to Advanced > Network.
+    if (active === 'browser' && asked === 'proxy') {
+      openSettingsRow('advanced', null, 'browser-proxy')
+      return
+    }
+    // Custom model IDs are set on each agent's page, so a link that names no agent opens the first.
+    if (
+      asked === 'workflow-custom-models' &&
+      (active === 'workflows' || (active === 'agents' && item === null))
+    ) {
+      const { order, byId } = scope.useAgentsStore.getState()
+      const first = sortAgentsForSettingsList(usableAgents(order, byId)).find(
+        (agent) => agent.id !== 'fake-agent',
+      )
+      if (first) {
+        openSettingsRow('agents', first.id, asked)
+        return
+      }
+    }
     useViewStore.setState((s) => ({ settings: { ...s.settings, row: null } }))
-  }, [asked, active, item])
+  }, [asked, active, item, scope])
 
   // Every page, and the results, start at the top; a search result starts at its row, and the
   // list, back from an item's page, at that item, which takes the focus.
