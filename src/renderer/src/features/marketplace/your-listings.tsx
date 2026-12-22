@@ -29,6 +29,7 @@ import {
   type PublishDraft,
   type PublishKind,
   type ReadyMarketPublished,
+  type SourceDraft,
 } from '@shared/market-publish'
 import { skillTitle } from '@shared/marketplace'
 import { LEGACY_OFFICIAL } from '@shared/workflow'
@@ -60,6 +61,7 @@ import { publishedItem } from './published-keys'
 import { askAgent, folderShown, harnessName, isHarness, listingSubject } from './published-model'
 import { PublishedSignedOut, PublishedSkeleton, ReadFailed } from './published'
 import { kettuPluginSubject, skillSubject, workflowSubject } from './tile-art'
+import { draftName, useSourceDrafts } from './use-source-drafts'
 import { ItemTile } from './tiles'
 import { useWorkflows } from './workflow-actions'
 import { workflowName } from './workflow-model'
@@ -370,6 +372,32 @@ function RefusedVersionCard({
         </Button>
       }
       onOpen={fix}
+    />
+  )
+}
+
+/** A version of the listing's repository that waits for its publisher. */
+function SourceDraftCard({ listing, draft }: { listing: MineListing; draft: SourceDraft }) {
+  const { t } = useTranslation('marketplace')
+  const icon = usePublishedIcon(listing.id)
+  const { busy, open } = useSourceDrafts(listing)
+  // What this computer cannot check opens the listing, which says why.
+  const review = () =>
+    listing.source?.private || listing.source?.authorization === 'revoked'
+      ? openMarketplace({ item: publishedItem(listing.id), tab: 'published' })
+      : open(draft)
+  return (
+    <NeedsCard
+      tile={<ItemTile subject={listingSubject(listing, icon)} />}
+      title={listing.name}
+      status={t('publishFlow.listings.ready', { version: draftName(draft) })}
+      detail={draft.tag ? t('githubSource.fromRelease') : t('githubSource.fromBranch')}
+      action={
+        <Button size="sm" variant="primary" loading={busy === draft.id} onClick={review}>
+          {t('publishFlow.listings.review')}
+        </Button>
+      }
+      onOpen={review}
     />
   )
 }
@@ -702,7 +730,10 @@ function Listings({ published, error }: { published: ReadyMarketPublished; error
       .filter((version) => version.status === 'refused')
       .map((version) => ({ listing, version })),
   )
-  const needs = refusedVersions.length + drafts.length
+  const sourceDrafts = listings.flatMap((listing) =>
+    (listing.drafts ?? []).map((draft) => ({ listing, draft })),
+  )
+  const needs = refusedVersions.length + sourceDrafts.length + drafts.length
   const inReview = listings.flatMap((listing) => {
     const held = reviewVersions(listing).find((version) => version.status === 'held')
     return held ? [{ listing, version: held }] : []
@@ -1002,6 +1033,9 @@ function Listings({ published, error }: { published: ReadyMarketPublished; error
                         version={version}
                         originPath={published.origins[listing.id]?.path ?? null}
                       />
+                    ))}
+                    {sourceDrafts.map(({ listing, draft }) => (
+                      <SourceDraftCard key={draft.id} listing={listing} draft={draft} />
                     ))}
                     {[...drafts]
                       .sort((a, b) => Number(b.error !== null) - Number(a.error !== null))

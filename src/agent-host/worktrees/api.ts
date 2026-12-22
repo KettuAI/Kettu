@@ -51,6 +51,32 @@ export interface AddRepositoryRequest {
  */
 export type WorktreeBranchRemoval = 'keep' | 'delete' | 'discard'
 
+export interface RemoveWorktreeOptions {
+  branch: WorktreeBranchRemoval
+  /** What was seen before: anything changed since stops the removal. */
+  expected: WorktreeInspection
+  /** Checks again, as the last thing before deleting, that nothing in it would be lost. */
+  onlySettled?: true
+  /** With `onlySettled`: finishes a removal that passed the check and left part of the folder. */
+  finishLeftover?: true
+}
+
+/** Why a worktree still holds work that removing it could lose. */
+export type WorktreeUnsettled = 'uncommitted' | 'unpushed' | 'unknown'
+
+/** What in the worktree is not kept anywhere else; null when it can go. */
+export function worktreeUnsettled(
+  state: WorktreeInspection,
+  finishLeftover = false,
+): WorktreeUnsettled | null {
+  if (state.uncommitted > 0) return 'uncommitted'
+  if (state.unlisted && !finishLeftover) return 'unknown'
+  if (!state.branchExists) return 'unknown'
+  if (state.repositories?.some((entry) => entry.exists && !entry.branchExists)) return 'unknown'
+  if (!state.merged || state.unsavedHead) return 'unpushed'
+  return null
+}
+
 /** Outcome of removing a worktree or task folder. */
 export interface RemoveWorktreeResult {
   branchDeleted: boolean
@@ -157,7 +183,7 @@ export interface WorktreeGit {
   remove(
     projectPath: string,
     record: WorktreeRecord,
-    options: { branch: WorktreeBranchRemoval; expected: WorktreeInspection },
+    options: RemoveWorktreeOptions,
   ): Promise<RemoveWorktreeResult>
   /** Adds another source repository to an existing task-folder worktree on the same branch. */
   addRepository(request: AddRepositoryRequest): Promise<WorktreeRepositoryRecord>

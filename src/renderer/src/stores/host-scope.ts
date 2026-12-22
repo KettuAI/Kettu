@@ -71,6 +71,7 @@ import {
 import { marketPublishedChanged } from './market-published'
 import { createMcpStore, useMcpStore, type McpStoreHook } from './mcp'
 import { useRemoteStore, type RemoteStore } from './remote'
+import { startingAgent } from '@shared/agent-availability'
 import { useSettingsStore, type SettingsStore } from './settings'
 import { createSharing, localSharing, type Sharing } from './sharing'
 import { receiveSshForwards, receiveSshLeases, receiveSshVault } from './ssh-vault'
@@ -513,7 +514,7 @@ export function cachedHostSettingsStateOf(hostId: string | null): {
   return { settings: state.settings, loaded: state.loaded }
 }
 
-/** Reactive read of a target host's configured `defaultAgent` and whether it is disabled. */
+/** Reactive read of the agent a target host's settings start new sessions with, and whether it is off. */
 export function useHostDefaultAgent(hostId: string | null): {
   defaultAgent: AgentId | null
   loaded: boolean
@@ -522,7 +523,7 @@ export function useHostDefaultAgent(hostId: string | null): {
   const scope = hostId === null ? LOCAL_SCOPE : hostScope(hostId)
   return scope.useSettingsStore(
     useShallow((s) => {
-      const defaultAgent = s.settings.general.defaultAgent
+      const defaultAgent = startingAgent(s.settings.general)
       return {
         defaultAgent,
         loaded: s.loaded,

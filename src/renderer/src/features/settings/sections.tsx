@@ -35,6 +35,7 @@ import {
   type LightModel,
   type SettingsFile,
   type ThinkingTranslationModel,
+  type DefaultAgentUnset,
 } from '@shared/settings'
 import type { AgentOptions, AgentStatus, LightAgent } from '@shared/agent-host'
 import { ProxyTestRow } from './proxy-test-row'
@@ -124,7 +125,11 @@ import {
 } from './controls'
 import type { AllowedSite } from './allowed-sites'
 import { LanguageFlag } from './language-flag'
-import { resolveDefaultAgentSettingState } from '@shared/agent-availability'
+import {
+  defaultAgentChoice,
+  defaultAgentPatch,
+  resolveDefaultAgentSettingState,
+} from '@shared/agent-availability'
 import { harnessOf } from '@shared/agents'
 import { supportsModelProviders, type AgentProvidersConfig } from '@shared/agent-providers'
 import type { ModelProvider } from '@shared/providers'
@@ -201,6 +206,10 @@ export function DefaultAgent({ text }: { text: ReactNode }) {
   )
   const [apply, error] = useApply()
   const options = [
+    // An older host keeps no last used agent.
+    ...(settings.general.defaultAgentUnset !== undefined
+      ? [{ value: 'last', label: t('general.defaultAgent.lastUsed') }]
+      : []),
     { value: 'ask', label: t('general.defaultAgent.askEachTime') },
     ...state.options.map((agent) => ({
       value: agent.id as string,
@@ -234,11 +243,13 @@ export function DefaultAgent({ text }: { text: ReactNode }) {
         <ControlError error={error} />
         <SettingSelect
           label={t('general.defaultAgent.name')}
-          value={value ?? 'ask'}
+          value={defaultAgentChoice(settings.general)}
           options={options}
           selected={selected}
           onChange={(v) => {
-            apply({ general: { defaultAgent: v === 'ask' ? null : (v as AgentId) } })
+            apply({
+              general: defaultAgentPatch(v as AgentId | DefaultAgentUnset, settings.general),
+            })
             if (hostId !== null) resetNewSessionDefaultAgent(hostId)
           }}
         />

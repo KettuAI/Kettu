@@ -243,6 +243,13 @@
     }
   },
   "notice": {
+    "worktreeKept": {
+      "title": "Worktree kept",
+      "uncommitted": "{{path}} has uncommitted changes, so Kettu did not clean it up.",
+      "unpushed": "{{path}} has commits that are neither pushed nor merged, so Kettu did not clean it up.",
+      "unknown": "Kettu could not check {{path}} for unsaved work, so it did not clean it up.",
+      "turn": "This session went on after its work had ended, so Kettu did not clean up {{path}}."
+    },
     "historyUnavailable": {
       "title": "Earlier history is not available",
       "description": "{{agent}} cannot replay sessions, so this one continues without its history."
@@ -1955,7 +1962,9 @@
       "check_failed": "The Kettu Marketplace’s check didn’t pass.",
       "conflict": "Something else changed it at the same time. Try again.",
       "script_not_allowed": "A plugin with a script can only be published by Kettu’s own publisher for now.",
-      "kind_closed": "Claude Code and Codex plugins take no new versions. Convert it to a Kettu plugin instead."
+      "kind_closed": "Claude Code and Codex plugins take no new versions. Convert it to a Kettu plugin instead.",
+      "draftGone": "This version isn’t waiting any more. It may have been published or put away on another computer.",
+      "privateDraft": "This computer can’t read a private repository, so its new version can’t be checked and published here yet."
     },
     "check": {
       "link": "It is a link. Replace it with the file itself, or remove it.",
@@ -2046,7 +2055,8 @@
         "nameWide": "The name ({{language}}) is {{over}} CJK characters too long to fit on one line in a list. Shorten it: Kettu doesn’t cut it.",
         "description": "The one-line description ({{language}}) is {{over}} characters too long to fit on one line in a list. Shorten it: Kettu doesn’t cut it.",
         "descriptionWide": "The one-line description ({{language}}) is {{over}} CJK characters too long to fit on one line in a list. Shorten it: Kettu doesn’t cut it."
-      }
+      },
+      "versionNotRelease": "It says version {{version}}, but the release is {{tag}}. Make them the same."
     }
   },
   "marketCommunity": {

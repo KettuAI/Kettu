@@ -187,6 +187,18 @@ export async function repositoryInfo(
   }
 }
 
+/** The newest release that is out and no pre-release; null for a repository without one. */
+export async function latestRelease(
+  repository: GithubRepository,
+  fetcher: typeof fetch = fetch,
+): Promise<RepositoryRelease | null> {
+  const answer = parsed(
+    await api(repository, 'releases/latest', 'application/vnd.github+json', INFO_BYTES, fetcher),
+  )
+  const tag = filled(answer?.tag_name)
+  return tag === null ? null : { tag, notes: filled(answer?.body) }
+}
+
 /** The release of a tag, in one request of GitHub's API; throws when the tag has none. */
 export async function releaseAt(
   repository: GithubRepository,

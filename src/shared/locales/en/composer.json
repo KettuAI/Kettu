@@ -344,7 +344,8 @@
     },
     "lastRequest": {
       "title": "Last request",
-      "running": "running"
+      "running": "running",
+      "cacheHit": "Last request: {{percent}} cache hit"
     },
     "everyRequest": "Every request",
     "mcp": {

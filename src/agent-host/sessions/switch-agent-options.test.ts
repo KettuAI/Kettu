@@ -14,6 +14,7 @@ import { agentOptionsFile, AgentOptionsStore } from '../agent-options'
 import type { AgentManager } from '../agents'
 import type { AgentConnection, PromptResult, SessionOptions, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
+import { pathKey } from '../paths'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager, type SessionEvents } from '../sessions'
@@ -443,6 +444,109 @@ async function createSwitchHarness(opts: SwitchHarnessOptions = {}) {
     sessionConfigPatches,
   }
 }
+
+describe('the model and level the next session starts with (#8054)', () => {
+  const prompt = (text: string) => [{ type: 'text' as const, text }]
+
+  it('goes on with what the user switched an account to', async () => {
+    const h = await createSwitchHarness()
+    const created = await h.sessions.create({
+      agentId: AGY_SLOT_A,
+      projectPath: h.repoDir,
+      options: { model: 'gemini-4-neon', thought_level: 'xhigh' },
+      prompt: prompt('one'),
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+    expect(h.sessions.isOwnSession(created.id)).toBe(true)
+
+    // The level comes along from the account before, and only the model is chosen.
+    await h.sessions.switchAgent({
+      sessionId: created.id,
+      agentId: AGY_SLOT_B,
+      content: prompt('two'),
+      options: { model: 'gemini-4-neon' },
+    })
+    await vi.waitFor(() => expect(h.promptSnapshots).toHaveLength(2))
+    expect(h.optionsStore.rememberedOf(AGY_SLOT_B)).toMatchObject({
+      model: 'gemini-4-neon',
+      thought_level: 'xhigh',
+    })
+  })
+
+  it('leaves out only a model that is no longer offered', async () => {
+    const h = await createSwitchHarness()
+    h.optionsStore.started(AGY_SLOT_A, agyConfig())
+    const option = (id: string) => agyConfig().find((o) => o.id === id)!
+    h.optionsStore.chose(AGY_SLOT_A, option('model'), 'gemini-gone', agyConfig())
+    h.optionsStore.chose(AGY_SLOT_A, option('thought_level'), 'low', agyConfig())
+    const created = await h.sessions.create({
+      agentId: AGY_SLOT_A,
+      projectPath: h.repoDir,
+      prompt: prompt('one'),
+    })
+    // The message waits for the user to agree to the other model, as it does for any lost value.
+    const { config, queuePaused } = (await h.sessions.open(created.id)).session
+    expect(queuePaused).toBe(true)
+    expect(optionValue(config, 'model')).toBe('gemini-4-neon')
+    expect(optionValue(config, 'thought_level')).toBe('low')
+  })
+
+  it("gives way to the project's own default when that changed since", async () => {
+    const h = await createSwitchHarness()
+    const before = agyConfig('gemini-4-neon', 'medium')
+    h.optionsStore.started(AGY_SLOT_A, before, pathKey(h.repoDir, process.platform))
+    h.optionsStore.chose(AGY_SLOT_A, before[2]!, 'low', before)
+    // The harness's agent now starts sessions of this folder at `high`.
+    const created = await h.sessions.create({
+      agentId: AGY_SLOT_A,
+      projectPath: h.repoDir,
+      prompt: prompt('one'),
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+    const { config } = (await h.sessions.open(created.id)).session
+    expect(optionValue(config, 'thought_level')).toBe('high')
+  })
+
+  it('is not changed by a chat with a Bot', async () => {
+    const h = await createSwitchHarness()
+    const before = agyConfig()
+    h.optionsStore.started(AGY_SLOT_A, before)
+    h.optionsStore.chose(AGY_SLOT_A, before[2]!, 'medium', before)
+    const bot = makeBot(AGY_SLOT_A)
+    const { sessionId } = await h.sessions.createBotMainSession({
+      bot,
+      workspaceDir: h.repoDir,
+      workspaceScoped: true,
+      title: bot.name,
+      level: 'commands',
+    })
+    await h.sessions.setConfigOption(sessionId, 'thought_level', 'xhigh')
+    expect(h.sessions.isOwnSession(sessionId)).toBe(false)
+    expect(h.optionsStore.rememberedOf(AGY_SLOT_A).thought_level).toBe('medium')
+  })
+
+  it('is not changed by a sub-session', async () => {
+    const h = await createSwitchHarness()
+    const parent = await h.sessions.create({
+      agentId: AGY_SLOT_A,
+      projectPath: h.repoDir,
+      options: { model: 'gemini-4-neon', thought_level: 'medium' },
+      prompt: prompt('one'),
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(parent.id).status).toBe('ready'))
+    const child = await h.sessions.create({
+      agentId: AGY_SLOT_A,
+      projectPath: h.repoDir,
+      parentId: parent.id,
+      options: { thought_level: 'low' },
+      prompt: prompt('two'),
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(child.id).status).toBe('ready'))
+    await h.sessions.setConfigOption(child.id, 'thought_level', 'xhigh')
+    expect(h.sessions.isOwnSession(child.id)).toBe(false)
+    expect(h.optionsStore.rememberedOf(AGY_SLOT_A).thought_level).toBe('medium')
+  })
+})
 
 describe('sessions.switchAgent option preservation (#7037)', () => {
   it('preserves remembered thought_level and mode immediately on handOver and opens takeover with fullAccess: true in one shot', async () => {

@@ -198,6 +198,7 @@ import {
   LISTING_ABOUT_CHARS,
   LISTING_DESCRIPTION_CHARS,
   LISTING_ID,
+  PIN_PATH,
   DRAFT_ABOUT_CHARS,
   parseDraftEdits,
   LICENSE_ID,
@@ -2991,6 +2992,13 @@ function listingId(o: Fields): string {
   return id
 }
 
+function sourceDraft(params: unknown): { id: string; draft: string } {
+  const o = fields(params)
+  const draft = string(o, 'draft', 64)
+  if (!/^[A-Za-z0-9_-]+$/.test(draft)) throw invalidParams('draft is not a draft id')
+  return { id: listingId(o), draft }
+}
+
 /** Where a skill to add comes from: the catalog, a github.com URL or a folder on the host. */
 function skillSource(value: unknown, platform: Platform): SkillSource {
   const o = fields(value)
@@ -4552,11 +4560,32 @@ export function createValidators(platform: Platform): Validators {
       if (commit !== undefined && !/^[0-9a-f]{40}$/.test(commit)) {
         throw invalidParams('commit must be a full commit id')
       }
+      if (o.follow !== undefined && o.follow !== 'release' && o.follow !== 'branch') {
+        throw invalidParams('follow must be release or branch')
+      }
       return {
         url,
+        ...(o.follow !== undefined ? { follow: o.follow } : {}),
         ...(subpath !== undefined ? { subpath } : {}),
         ...(commit !== undefined ? { commit } : {}),
       }
+    },
+    'market.githubAccess': (params) => {
+      const repository = string(fields(params), 'repository', 201)
+      if (!/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(repository)) {
+        throw invalidParams('repository must be owner/repo')
+      }
+      return { repository }
+    },
+    'market.claimListing': (params) => ({ id: listingId(fields(params)) }),
+    'market.createSourceDraft': (params) => ({ id: listingId(fields(params)) }),
+    'market.checkSourceDraft': sourceDraft,
+    'market.dismissSourceDraft': sourceDraft,
+    'market.unpinField': (params) => {
+      const o = fields(params)
+      const path = string(o, 'path', 64)
+      if (!PIN_PATH.test(path)) throw invalidParams('path must name a field of a listing')
+      return { id: listingId(o), path }
     },
     'market.checkZipPublish': (params) => {
       const o = fields(params)
@@ -6010,7 +6039,13 @@ export function createValidators(platform: Platform): Validators {
         if (o.why !== 'merged' && o.why !== 'discarded') {
           throw invalidParams('why must be merged or discarded')
         }
-        return { sessionId: id, op: 'clean' as const, why: o.why }
+        return {
+          sessionId: id,
+          op: 'clean' as const,
+          why: o.why,
+          ...(o.turnEndedAt === undefined ? {} : { turnEndedAt: count(o, 'turnEndedAt') }),
+          ...(o.explain === true ? { explain: true as const } : {}),
+        }
       }
       if (o.op === 'sync') {
         const delivery = parseBotDelivery(o.delivery)

@@ -1,0 +1,581 @@
+// The user sends ended Bot work on: it runs and reports again, and no cleanup, late or not, takes a
+// worktree that holds work kept nowhere else. Runs real git, worktrees, sessions and Bots together.
+
+import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { SessionSummary } from '@shared/agent-host'
+import type { BotRemoteCall, BotRequest } from '@shared/bots'
+import type { Platform } from '@shared/platform'
+import { DEFAULT_SETTINGS } from '@shared/settings'
+import type { AgentId, ConfigOption, StopReason } from '@shared/thread'
+import type { AgentManager } from '../agents'
+import type { AgentConnection, PromptResult } from '../connection'
+import { Diagnostics } from '../diagnostics'
+import { createExec } from '../git/exec'
+import { Projects } from '../projects'
+import type { ScratchFolders } from '../scratch'
+import { SessionManager, type SessionEvents } from '../sessions'
+import { projectsFile, returnedFile, sessionsFile } from '../storage'
+import { createWorktreeGit } from '../worktrees/git'
+import { WorktreeManager } from '../worktrees/manager'
+import { BotManager, type BotManagerDeps, type BotSessionBridge } from './manager'
+import { BotWorkUserSends } from './user-send'
+import { signWebhookBody } from './webhooks'
+
+const PLATFORM = process.platform as Platform
+const GIT_ENV = {
+  ...process.env,
+  GIT_AUTHOR_NAME: 'Test',
+  GIT_AUTHOR_EMAIL: 'test@example.com',
+  GIT_COMMITTER_NAME: 'Test',
+  GIT_COMMITTER_EMAIL: 'test@example.com',
+  GIT_CONFIG_GLOBAL: os.devNull,
+  GIT_CONFIG_NOSYSTEM: '1',
+}
+
+const cleanups: (() => Promise<void>)[] = []
+
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+})
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', args, { cwd, env: GIT_ENV, encoding: 'utf8' }).trim()
+}
+
+async function makeRepo(): Promise<{ dir: string; repo: string }> {
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-resumed-work-')))
+  cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 5 }))
+  const repo = path.join(dir, 'app')
+  await mkdir(repo)
+  await writeFile(path.join(repo, 'notes.txt'), 'committed\n')
+  git(repo, 'init', '-b', 'trunk')
+  git(repo, 'add', '.')
+  git(repo, 'commit', '-m', 'first')
+  return { dir, repo }
+}
+
+/** One run of the host on `dir`; a second one on the same folder is a restart. */
+async function startHost(dir: string, repo: string) {
+  const projects = new Projects({
+    file: projectsFile(dir, () => {}),
+    platform: PLATFORM,
+    now: () => Date.now(),
+  } as ConstructorParameters<typeof Projects>[0])
+  await projects.load()
+  await projects.add(repo)
+
+  const worktrees = new WorktreeManager({
+    git: createWorktreeGit({
+      exec: createExec(() => GIT_ENV).exec,
+      platform: PLATFORM,
+      homeDir: dir,
+    }),
+    platform: PLATFORM,
+    root: () => path.join(dir, 'worktrees'),
+    settings: (folder) => projects.worktreeSettings(folder),
+    env: async () => GIT_ENV,
+    log: () => {},
+  })
+
+  const modes = ['read-only', 'agent', 'agent-full-access']
+  let mode = 'agent'
+  const config = (): ConfigOption[] => [
+    {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: mode,
+      choices: modes.map((value) => ({ value, name: value })),
+    },
+  ]
+  const turns: ((stopReason: StopReason) => void)[] = []
+  let refuse: Error | null = null
+  let acp = 0
+  const connection: Partial<AgentConnection> = {
+    isClosed: false,
+    systemPromptAppend: true,
+    newSession: async () => ({ sessionId: `acp-${++acp}`, config: config() }),
+    resumeSession: async (id) => ({ sessionId: id, config: config() }),
+    setConfigOption: async (_session, id, value) => {
+      if (id === 'mode') mode = String(value)
+      return config()
+    },
+    prompt: () =>
+      new Promise<PromptResult>((resolve) => {
+        turns.push((stopReason) => resolve({ stopReason, tokens: null, models: [] }))
+      }),
+    cancel: async () => turns.shift()?.('cancelled'),
+    register: () => {},
+    unregister: () => {},
+    reopen: () => {},
+    closeSession: async () => {},
+  }
+  const runtime = {
+    init: { capabilities: { resumeSession: true, closeSession: true } },
+    connection,
+  }
+  const events = {
+    summary: (summary: SessionSummary) => {
+      void bots.onLocalSessionUpdate({
+        sessionId: summary.id,
+        ...stateOf(summary),
+        branch: summary.branch,
+        archivedAt: summary.archivedAt,
+        origin: summary.origin,
+      })
+    },
+  }
+  const stateOf = (summary: SessionSummary) => ({
+    status: summary.status,
+    permissionCount: summary.permissionCount,
+    error: summary.error ?? null,
+    lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+    lastTurnReason: summary.lastTurn?.reason ?? null,
+    workPending: summary.workPending === true,
+    interrupted: summary.interrupted ?? null,
+    agentId: summary.agentId,
+    ...(summary.botOutsideOnly ? { outsideOnly: true as const } : {}),
+    ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
+  })
+  const sessions: SessionManager = new SessionManager({
+    platform: PLATFORM,
+    agents: {
+      has: (id: AgentId) => id === 'codex',
+      name: () => 'Codex',
+      isDisabled: () => false,
+      assertEnabled: () => {
+        if (refuse) throw refuse
+      },
+      runningConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_id: string, value: unknown[]) => value,
+      offersFullAccess: () => true,
+      status: () => ({ capabilities: {}, signIn: 'signed-in' }),
+      whileOpening: (_id: string, start: Promise<unknown>) => start,
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      authRequired: () => {},
+      signedIn: () => {},
+    } as unknown as AgentManager,
+    projects,
+    scratch: { contains: () => false } as unknown as ScratchFolders,
+    worktrees,
+    file: sessionsFile(dir, () => {}),
+    returned: returnedFile(dir, () => {}),
+    portOpen: () => true,
+    threads: null,
+    reportsDir: path.join(dir, 'reports'),
+    diagnostics: new Diagnostics(),
+    git: () => null,
+    events: new Proxy(events, {
+      get: (target, key) => target[key as keyof typeof target] ?? (() => {}),
+    }) as unknown as SessionEvents,
+    settings: () => ({ startModes: {} }) as never,
+    botWorkHasActiveRequest: (sessionId) => bots.hasActiveRequestForWorkSession(sessionId),
+  } as ConstructorParameters<typeof SessionManager>[0])
+
+  const reports: string[] = []
+  const secrets = new Map<string, string>()
+  const remoteCalls: BotRemoteCall[] = []
+  const bridge = {
+    createMainSession: async () => ({ sessionId: 'main-1' }),
+    createWorkSession: (params) => sessions.createBotWorkSession(params),
+    sendMessage: async (id, content, options) => {
+      if (sessions.has(id)) {
+        await sessions.queue(id, content, undefined, undefined, undefined, { from: options?.from })
+      } else reports.push(JSON.stringify(content))
+    },
+    addNotice: () => {},
+    readLatestReply: async () => 'Done.',
+    archiveSession: (id) => sessions.archive(id),
+    stopSession: (id) => sessions.cancel(id),
+    deleteSession: async () => {},
+    countBotWorkSessions: () => 0,
+    isBotMainNonEmpty: () => false,
+    hasActiveMainSession: () => true,
+    isSessionRunning: (id) => sessions.isSessionWorking(id),
+    sessionHoldReason: (id) => sessions.sessionHoldReason(id),
+    botRefOf: (id) => sessions.botRefOf(id),
+    workState: (id) => (sessions.has(id) ? stateOf(sessions.summary(id)) : null),
+    upsertReceiptJob: () => {},
+    addHandoffEntry: () => null,
+    updateHandoffEntry: () => {},
+    worktreeState: (id) => sessions.worktreeState(id),
+    isBotWorktreeMerged: (id) => sessions.isBotWorktreeMerged(id),
+    removeBotWorktree: (id, why, options) => sessions.removeBotWorktree(id, why, options),
+  } as BotSessionBridge
+  const bots: BotManager = new BotManager({
+    userDataPath: dir,
+    platform: PLATFORM,
+    homeDir: dir,
+    hostName: () => 'Test',
+    settings: () => ({ ...DEFAULT_SETTINGS, bots: { maxConcurrent: 6 } }) as never,
+    projects: () => projects.list(),
+    projectsScanned: () => projects.listScanned(),
+    agents: () => [],
+    sessions: bridge,
+    emit: () => {},
+    log: () => {},
+    reportDebounceMs: 1,
+    webhooks: {
+      secret: (id: string) => secrets.get(id) ?? null,
+      setSecret: async (id: string, secret: string | null) => {
+        if (secret !== null) secrets.set(id, secret)
+      },
+      baseUrl: () => 'https://hooks.example.test/',
+      changed: () => {},
+      fetch: () => Promise.reject(new Error('No network in tests')),
+    },
+    remote: async (call: BotRemoteCall) => {
+      remoteCalls.push(call)
+      if (call.kind === 'list_targets') {
+        const project = { path: '/srv/api', name: 'api' }
+        const far = { hostId: 'far', name: 'Far', platform: 'linux', online: true, self: false }
+        return { ok: true, data: [{ ...far, projects: [project], agents: [], load: null }] }
+      }
+      if (call.kind === 'dispatch_session') {
+        return { ok: true, data: { sessionId: 'far-1', branch: 'kettu/far', worktree: true } }
+      }
+      if (call.kind === 'work_delivery') return { ok: true, data: { result: 'kept' } }
+      return { ok: true, data: null }
+    },
+  } as BotManagerDeps)
+  await sessions.load()
+  await bots.load()
+  const sends = new BotWorkUserSends(sessions, bots)
+
+  let stopped = false
+  const stop = async (): Promise<void> => {
+    if (stopped) return
+    stopped = true
+    bots.dispose()
+    sessions.shutdown()
+    await sessions.flush()
+    await projects.flush()
+    projects.dispose()
+  }
+  cleanups.push(stop)
+
+  const notices = async (sessionId: string, about: string): Promise<number> =>
+    (await sessions.open(sessionId)).entries.filter(
+      (entry) => entry.kind === 'notice' && entry.description?.includes(about),
+    ).length
+  const request = async (botId: string, id: string): Promise<BotRequest> =>
+    (await bots.workOf(botId)).find((item) => item.id === id)!
+  const running = () => vi.waitFor(() => expect(turns.length).toBeGreaterThan(0), 10_000)
+  const say = (sessionId: string, text = 'continue') =>
+    sends.run(sessionId, () => sessions.queue(sessionId, [{ type: 'text', text }], 'port'))
+  let calls = 0
+  const call = (hookId: string, body: object) => {
+    // Two alike within a second have one signature, which counts as one call sent twice.
+    const raw = Buffer.from(JSON.stringify({ ...body, n: ++calls }))
+    const at = Math.floor(Date.now() / 1000)
+    return bots.handleWebhookCall({
+      deliveryId: `wh_${calls}`,
+      entryId: hookId,
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-kettu-timestamp': String(at),
+        'x-kettu-signature': signWebhookBody(secrets.get(hookId)!, at, raw),
+      },
+      body: raw,
+      receivedAt: Date.now(),
+    })
+  }
+  const folder = (sessionId: string): string => sessions.summary(sessionId).worktree!.path
+  return {
+    worktrees,
+    sessions,
+    bots,
+    sends,
+    reports,
+    notices,
+    remoteCalls,
+    request,
+    running,
+    say,
+    call,
+    folder,
+    stop,
+    end: (stopReason: StopReason = 'end_turn') => turns.shift()!(stopReason),
+    refuse: (error: Error | null) => {
+      refuse = error
+    },
+  }
+}
+
+type Host = Awaited<ReturnType<typeof startHost>>
+
+async function startWork(h: Host, repo: string, hostId: string | null = null) {
+  const bot = await h.bots.create({
+    name: 'Worker',
+    handle: 'worker',
+    agentId: 'codex',
+    grants: [
+      { kind: 'project', hostId: null, path: repo, level: 'commands' },
+      { kind: 'project', hostId: 'far', path: '/srv/api', level: 'commands' },
+    ],
+  })
+  await h.bots.ensureMainSession(bot.id)
+  const work = await h.bots.dispatch({
+    botId: bot.id,
+    targetHostId: hostId,
+    projectPath: hostId === null ? repo : '/srv/api',
+    title: 'Fix',
+    prompt: 'Fix',
+  })
+  if (hostId === null) await h.running()
+  return { botId: bot.id, id: work.id, sessionId: work.sessionId! }
+}
+
+/** Work the user cancelled, whose untouched worktree is cleaned up. */
+async function cancelledWork(h: Host, repo: string) {
+  const work = await startWork(h, repo)
+  const first = h.folder(work.sessionId)
+  await h.sessions.cancel(work.sessionId)
+  await vi.waitFor(() => expect(h.sessions.worktreeState(work.sessionId)).toBe('removed'), 10_000)
+  expect((await h.request(work.botId, work.id)).status).toBe('cancelled')
+  expect(existsSync(first)).toBe(false)
+  return work
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 600))
+
+describe('ended Bot work the user sends on (#9456)', { timeout: 30_000 }, () => {
+  it('keeps uncommitted files, reports to the Bot and settles as delivered', async () => {
+    const { dir, repo } = await makeRepo()
+    const h = await startHost(dir, repo)
+    const work = await cancelledWork(h, repo)
+    await h.say(work.sessionId)
+    await h.running()
+    expect((await h.request(work.botId, work.id)).status).toBe('running')
+    const file = path.join(h.folder(work.sessionId), 'new.txt')
+    await writeFile(file, 'work\n')
+    h.end()
+    await vi.waitFor(() => expect(h.reports).toHaveLength(1), 10_000)
+    await settle()
+    expect((await h.request(work.botId, work.id)).status).toBe('delivered')
+    expect(existsSync(file)).toBe(true)
+    expect(h.sessions.worktreeState(work.sessionId)).toBe('active')
+    expect(await h.notices(work.sessionId, 'uncommitted')).toBe(1)
+  })
+
+  it('keeps commits that are not pushed', async () => {
+    const { dir, repo } = await makeRepo()
+    const h = await startHost(dir, repo)
+    const work = await cancelledWork(h, repo)
+    await h.say(work.sessionId)
+    await h.running()
+    const folder = h.folder(work.sessionId)
+    await writeFile(path.join(folder, 'new.txt'), 'work\n')
+    git(folder, 'add', '.')
+    git(folder, 'commit', '-m', 'work')
+    h.end()
+    await vi.waitFor(() => expect(h.reports).toHaveLength(1), 10_000)
+    await settle()
+    expect((await h.request(work.botId, work.id)).status).toBe('delivered')
+    expect(existsSync(path.join(folder, 'new.txt'))).toBe(true)
+    expect(await h.notices(work.sessionId, 'neither pushed')).toBe(1)
+  })
+
+  it('does the same after a restart', async () => {
+    const { dir, repo } = await makeRepo()
+    const before = await startHost(dir, repo)
+    const work = await cancelledWork(before, repo)
+    await before.stop()
+    const h = await startHost(dir, repo)
+    await h.say(work.sessionId)
+    await h.running()
+    const file = path.join(h.folder(work.sessionId), 'new.txt')
+    await writeFile(file, 'work\n')
+    h.end()
+    await vi.waitFor(() => expect(h.reports).toHaveLength(1), 10_000)
+    await settle()
+    expect((await h.request(work.botId, work.id)).status).toBe('delivered')
+    expect(existsSync(file)).toBe(true)
+  })
+
+  it('goes back to cancelled when the message cannot be sent', async () => {
+    const { dir, repo } = await makeRepo()
+    const h = await startHost(dir, repo)
+    const work = await cancelledWork(h, repo)
+    h.refuse(new Error('off'))
+    const first = h.say(work.sessionId)
+    const second = h.say(work.sessionId, 'again')
+    await expect(first).rejects.toThrow('off')
+    await expect(second).rejects.toThrow('off')
+    expect((await h.request(work.botId, work.id)).status).toBe('cancelled')
+    await h.sends.run(work.sessionId, () => undefined)
+    expect((await h.request(work.botId, work.id)).status).toBe('cancelled')
+  })
+
+  it('starts again work on a paired computer that was sent on over there', async () => {
+    const { dir, repo } = await makeRepo()
+    const h = await startHost(dir, repo)
+    const work = await startWork(h, repo, 'far')
+    await h.bots.cancelRequest(work.id)
+    const update = {
+      kind: 'session_update' as const,
+      hostId: 'far',
+      sessionId: work.sessionId,
+      permissionCount: 0,
+      branch: 'kettu/again',
+    }
+    const ended = { status: 'ready', lastTurnReason: 'end_turn' as const }
+    await h.bots.onRemoteEvent({ ...update, ...ended, lastTurnEndedAt: 500 })
+    expect((await h.request(work.botId, work.id)).status).toBe('cancelled')
+    // Seen only once its turn was over, as after this computer was away.
+    await h.bots.onRemoteEvent({ ...update, ...ended, lastTurnEndedAt: 900, resumedAt: 700 })
+    expect(await h.request(work.botId, work.id)).toMatchObject({
+      status: 'delivered',
+      remoteResumedAt: 700,
+    })
+    const cleans = h.remoteCalls.filter((call) => call.kind === 'work_delivery')
+    expect(cleans.at(-1)).toMatchObject({ op: 'clean', turnEndedAt: 900 })
+  })
+})
+
+describe('cleaning up a Bot work worktree (#9456)', { timeout: 30_000 }, () => {
+  it('leaves uncommitted work alone when the task is cleared from the list', async () => {
+    const { dir, repo } = await makeRepo()
+    const h = await startHost(dir, repo)
+    const work = await startWork(h, repo)
+    const file = path.join(h.folder(work.sessionId), 'new.txt')
+    await writeFile(file, 'work\n')
+    await h.bots.cleanupRequests([work.id])
+    expect(h.sessions.summary(work.sessionId).archivedAt).not.toBeNull()
+    expect(existsSync(file)).toBe(true)
+  })
+
+  it('looks at the commit checked out, not only at the branch it made', async () => {
+    const { dir, repo } = await makeRepo()
+    const h = await startHost(dir, repo)
+    const work = await startWork(h, repo)
+    const folder = h.folder(work.sessionId)
+    git(folder, 'checkout', '-b', 'fix/other')
+    await writeFile(path.join(folder, 'new.txt'), 'work\n')
+    git(folder, 'add', '.')
+    git(folder, 'commit', '-m', 'work')
+    git(folder, 'checkout', '--detach')
+    h.end()
+    await vi.waitFor(() => expect(h.reports).toHaveLength(1), 10_000)
+    await settle()
+    expect(existsSync(folder)).toBe(true)
+
+    // Squash-merged, the same worktree goes.
+    git(repo, 'merge', '--squash', 'fix/other')
+    git(repo, 'commit', '-m', 'work (#1)')
+    expect(await h.sessions.removeBotWorktree(work.sessionId, 'merged')).toBe('removed')
+    expect(existsSync(folder)).toBe(false)
+  })
+
+  it('keeps a folder it cannot check', async () => {
+    const { dir, repo } = await makeRepo()
+    const h = await startHost(dir, repo)
+    const work = await startWork(h, repo)
+    const folder = h.folder(work.sessionId)
+    await writeFile(path.join(folder, 'new.txt'), 'work\n')
+    await rm(path.join(folder, '.git'))
+    git(repo, 'worktree', 'prune')
+    h.end()
+    await vi.waitFor(() => expect(h.reports).toHaveLength(1), 10_000)
+    await settle()
+    expect(existsSync(path.join(folder, 'new.txt'))).toBe(true)
+    expect(await h.notices(work.sessionId, 'could not check')).toBe(1)
+  })
+
+  it('keeps cancelled webhook work through the next call and once its key moves on', async () => {
+    const { dir, repo } = await makeRepo()
+    const h = await startHost(dir, repo)
+    const bot = await h.bots.create({
+      name: 'Worker',
+      handle: 'worker',
+      agentId: 'codex',
+      grants: [{ kind: 'project', hostId: null, path: repo, level: 'full' }],
+    })
+    await h.bots.ensureMainSession(bot.id)
+    const { webhookId } = await h.bots.createWebhook(bot.id, {
+      name: 'Shop',
+      instruction: 'Answer.',
+      maxLevel: 'full',
+      project: { hostId: null, path: repo, name: 'app' },
+    })
+    await h.call(webhookId, { sessionKey: 'c1' })
+    await h.running()
+    const [work] = await h.bots.workOf(bot.id)
+    const sessionId = work!.sessionId!
+    const file = path.join(h.folder(sessionId), 'new.txt')
+    await writeFile(file, 'work\n')
+    await h.bots.cancelRequest(work!.id)
+    await settle()
+    expect(existsSync(file)).toBe(true)
+
+    await h.call(webhookId, { sessionKey: 'c1' })
+    await h.running()
+    expect(await h.request(bot.id, work!.id)).toMatchObject({ status: 'running', sessionId })
+    h.end()
+    await vi.waitFor(async () => {
+      expect((await h.request(bot.id, work!.id)).status).toBe('delivered')
+    }, 10_000)
+    await settle()
+    expect(existsSync(file)).toBe(true)
+
+    // A new session takes the key over, which puts the old one away.
+    const told = vi.spyOn(h.sessions, 'addBotNotice')
+    await h.call(webhookId, { sessionKey: 'c1', sessionReset: true })
+    await vi.waitFor(() => {
+      expect(h.sessions.summary(sessionId).archivedAt).not.toBeNull()
+    }, 10_000)
+    await settle()
+    expect(existsSync(file)).toBe(true)
+    // This host stores no threads, so the archived one is not read back.
+    expect(told).toHaveBeenCalledExactlyOnceWith(
+      sessionId,
+      expect.objectContaining({ description: expect.stringContaining('uncommitted') }),
+      { once: true },
+    )
+  })
+
+  it('stops when a turn starts while it looks, and has one that comes later wait', async () => {
+    const { dir, repo } = await makeRepo()
+    const h = await startHost(dir, repo)
+    const work = await startWork(h, repo)
+    const folder = h.folder(work.sessionId)
+
+    const inspect = h.worktrees.inspect.bind(h.worktrees)
+    const looked = vi.spyOn(h.worktrees, 'inspect').mockImplementationOnce(async (...args) => {
+      const state = await inspect(...args)
+      await h.say(work.sessionId)
+      return state
+    })
+    h.end()
+    await vi.waitFor(() => expect(looked).toHaveBeenCalled(), 10_000)
+    await h.running()
+    await settle()
+    expect(existsSync(folder)).toBe(true)
+    expect((await h.request(work.botId, work.id)).status).toBe('running')
+
+    const remove = h.worktrees.remove.bind(h.worktrees)
+    let sent: Promise<unknown> | undefined
+    const removed = vi.spyOn(h.worktrees, 'remove').mockImplementationOnce(async (...args) => {
+      sent = h.say(work.sessionId)
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      return remove(...args)
+    })
+    h.end()
+    await vi.waitFor(() => expect(removed).toHaveBeenCalled(), 10_000)
+    await sent
+    await h.running()
+    const next = h.folder(work.sessionId)
+    expect(next).not.toBe(folder)
+    expect(existsSync(next)).toBe(true)
+    expect(existsSync(folder)).toBe(false)
+  })
+})

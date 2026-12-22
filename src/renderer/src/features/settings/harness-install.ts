@@ -44,7 +44,7 @@ export type SettingsHook = {
 
 /**
  * The patch that adds these harnesses' default agents. On a host with no agent and no default
- * agent chosen, the first becomes the default agent, so New session can start at once.
+ * agent chosen, the first stands in as the last used one, so New session can start at once.
  */
 export function addDefaultAgents(
   agents: AgentsStoreHook,
@@ -55,12 +55,17 @@ export function addDefaultAgents(
     agents: Object.fromEntries(harnesses.map((id) => [id, { enabled: true }])),
   }
   const { order, byId } = agents.getState()
+  const { general } = settings.getState().settings
   if (
     harnesses.length > 0 &&
-    settings.getState().settings.general.defaultAgent === null &&
+    general.defaultAgent === null &&
     usableAgents(order, byId).length === 0
   ) {
-    patch.general = { defaultAgent: harnesses[0]! }
+    if (general.defaultAgentUnset === 'last') patch.general = { lastUsedAgent: harnesses[0]! }
+    // An older host has no last used agent.
+    else if (general.defaultAgentUnset === undefined) {
+      patch.general = { defaultAgent: harnesses[0]! }
+    }
   }
   return patch
 }

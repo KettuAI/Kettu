@@ -638,6 +638,8 @@ export type HostToMain =
   // The harnesses whose user program the host's first start found, in the order to add them: the
   // settings' owner adds their default agents and records the first start as done.
   | { type: 'host:first-start'; harnesses: HarnessId[] }
+  // The user started a session with this agent, or switched one to it.
+  | { type: 'host:agent-used'; agentId: AgentId }
   | { type: 'host:agent-processes'; processes: AgentProcess[] }
   | { type: 'host:projects'; paths: string[] }
   /** An artifact was made, changed, deleted or restored. */
