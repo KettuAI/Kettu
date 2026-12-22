@@ -18,7 +18,24 @@ function isFastFoldable(text: string): boolean {
   return true
 }
 
+// Hangul syllables stay whole: taken apart into letters, one syllable would match the start of
+// another and the match would end inside a character. Decomposed text is put together instead.
+const HANGUL_LETTERS = /[\u1100-\u11ff]+/g
+
+function isHangulSyllable(code: number): boolean {
+  return code >= 0xac00 && code <= 0xd7a3
+}
+
+/** The syllable a Hangul vowel or final consonant completes after `before`, or null. */
+function joinHangul(before: string, char: string): string | null {
+  const code = char.charCodeAt(0)
+  if (code < 0x1161 || code > 0x11c2 || before === '') return null
+  const joined = (before + char).normalize('NFC')
+  return joined.length === 1 ? joined : null
+}
+
 function foldChar(char: string): string {
+  if (isHangulSyllable(char.charCodeAt(0))) return char
   return char.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase()
 }
 
@@ -34,14 +51,24 @@ export function fold(text: string): Folded {
   let folded = ''
   const from: number[] = []
   let at = 0
+  // The last folded character, held back while a Hangul letter may still join it.
+  let last = ''
   for (const char of text) {
-    const next = foldChar(char)
-    for (let i = 0; i < next.length; i++) from.push(at)
-    folded += next
+    const joined = joinHangul(last, char)
+    if (joined !== null) {
+      last = joined
+    } else {
+      const next = foldChar(char)
+      for (let i = 0; i < next.length; i++) from.push(at)
+      if (next !== '') {
+        folded += last
+        last = next
+      }
+    }
     at += char.length
   }
   from.push(at)
-  return { text: folded, from }
+  return { text: folded + last, from }
 }
 
 /** The text as matching reads it: no case, no accents. */
@@ -62,7 +89,10 @@ export function foldBulk(text: string): string {
   if (isFastFoldable(text)) {
     return ASCII_SIMPLE_LOWER ? text.toLowerCase() : text.toLocaleLowerCase()
   }
-  const stripped = text.normalize('NFD').replace(/\p{M}/gu, '')
+  const stripped = text
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(HANGUL_LETTERS, (letters) => letters.normalize('NFC'))
   // Whole-string toLocaleLowerCase maps word-final Greek Sigma (U+03A3) to final sigma (U+03C2),
   // whereas per-character foldText/queryWords maps it to medial sigma (U+03C3).
   if (stripped.includes('\u03a3')) return fold(text).text
