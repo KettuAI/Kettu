@@ -33,8 +33,27 @@ export const SKIPPED_ITEM_CATEGORIES = [
 ] as const
 export type SkippedItemCategory = (typeof SKIPPED_ITEM_CATEGORIES)[number]
 
-export const DEFAULT_MIGRATOR_RELEASE_BASE_URL =
-  'https://github.com/KettuAI/migrate/releases/latest/download'
+/** The one `kettu-migrate.mjs` release a version of Kettu runs. */
+export interface PinnedMigrator {
+  tag: string
+  version: string
+  /** Null until the release is out; without both values Kettu runs no helper. */
+  sizeBytes: number | null
+  sha256: string | null
+}
+
+/**
+ * Kettu runs a helper only when its bytes match the size and SHA-256 here, never on the word of
+ * the manifest downloaded beside it. Moving to another release changes these values together.
+ */
+export const PINNED_MIGRATOR: PinnedMigrator = {
+  tag: 'v0.1.0',
+  version: '0.1.0',
+  sizeBytes: null,
+  sha256: null,
+}
+/** Where releases are, each in a folder named by its tag. */
+export const MIGRATOR_RELEASES_URL = 'https://github.com/KettuAI/migrate/releases/download'
 export const MIGRATOR_MANIFEST_FILENAME = 'manifest.json'
 export const MIGRATOR_BUNDLE_FILENAME = 'kettu-migrate.mjs'
 export const MIGRATOR_MAX_BUNDLE_BYTES = 2 * 1024 * 1024
