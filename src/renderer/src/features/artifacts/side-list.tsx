@@ -530,6 +530,9 @@ function ArtifactRow({
                 versions: artifact.version,
                 files: artifact.files,
                 sessionId: artifact.sessionId,
+                kind: artifactKind(artifact),
+                project: artifact.project,
+                scratch: artifact.scratch,
                 deletedAt: artifact.deletedAt,
                 type: artifact.type,
               }}

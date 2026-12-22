@@ -238,6 +238,12 @@ function escapeLinkLabel(title: string): string {
   return singleLine.replace(/([[\]\\])/g, '\\$1')
 }
 
+/** An artifact named in text pasted elsewhere: its title as a link, its id and `place`, its project. */
+export function artifactReference(artifact: { id: string; title: string }, place: string): string {
+  const where = place.replace(/\s+/g, ' ').trim()
+  return `[${escapeLinkLabel(artifact.title)}](${artifactLink(artifact.id)}) (\`${artifact.id}\`, ${where})`
+}
+
 function unescapeLinkLabel(label: string): string {
   return label.replace(/\\([[\]\\])/g, '$1')
 }
