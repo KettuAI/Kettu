@@ -27,8 +27,10 @@ import type {
 import type { PublishListingText, PublishVisibility } from '@shared/market-publish'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import {
+  STEP_PATHS_TIMEOUT_MS,
   summarizeReportPendingWork,
   type RemoteSessionInspect,
+  type RemoteStepPaths,
   type RemoteSessionPermission,
   type RemoteStarterRef,
   type RemoteToolMarkReadResult,
@@ -208,6 +210,7 @@ import { foldBulk, longEnough, queryWords } from '@shared/search-fold'
 import { findSkillTokens, mentionedSkills } from '@shared/slash'
 import { originLabel, type BrowserOriginAnswer, type BrowserOriginDecision } from '@shared/browser'
 import {
+  MAX_OUTSIDE_LISTED,
   MAX_STEP_ALLOWED_PATHS,
   STEP_ALLOWED_PATH_CHARS,
   normalizeStepAllowedPath,
@@ -785,6 +788,7 @@ import type {
   TaskStepStart,
 } from './workflow/engine'
 import { workflowOptionsFromConfig } from './workflow/host-agents'
+import { recordStepFiles, stepFilesOutside, type StepPathsGit } from './workflow/step-paths'
 import {
   attachmentText,
   denialAnswer,
@@ -1431,6 +1435,8 @@ export interface SessionManagerDeps {
   scratch: ScratchFolders
   /** Makes and prepares sessions' worktrees; without it no session gets one. */
   worktrees?: WorktreeManager
+  /** Compares the files of a paired computer's step with its `allowedPaths`; without it none are. */
+  stepGit?: StepPathsGit
   file: JsonFile<SessionsFile>
   /** External content-addressed store for frozen prompt prefixes; defaults next to `sessions.json`. */
   promptPrefixes?: PromptPrefixStore
@@ -12547,6 +12553,7 @@ export class SessionManager {
       'routine',
       'task',
       'stepAllowedPaths',
+      'stepPathBase',
       'interrupted',
       'sessionAlwaysAllow',
       'waitingDecisions',
@@ -12666,6 +12673,7 @@ export class SessionManager {
       'routine',
       'task',
       'stepAllowedPaths',
+      'stepPathBase',
       'configDir',
       'cache',
       'model',
@@ -20443,7 +20451,15 @@ export class SessionManager {
     }
     if (params.startedBy !== undefined) record.startedBy = params.startedBy
     if (params.remoteStartedBy !== undefined) record.remoteStartedBy = params.remoteStartedBy
-    if (stepAllowedPaths) record.stepAllowedPaths = [...stepAllowedPaths]
+    if (stepAllowedPaths) {
+      record.stepAllowedPaths = [...stepAllowedPaths]
+      try {
+        await this.recordStepBase(record)
+      } catch (error) {
+        if (newWorktree && worktree) void this.discardWorktree(projectPath, worktree)
+        throw error
+      }
+    }
     const kept = joinNeeds(commandTools, roleTools)
     if (kept) record.commandTools = kept
     if (role) record.role = sessionRole(role)
@@ -35555,6 +35571,7 @@ export class SessionManager {
         delete record.routine
         delete record.task
         delete record.stepAllowedPaths
+        delete record.stepPathBase
         delete record.interrupted
         delete record.sessionAlwaysAllow
         delete record.waitingDecisions
@@ -35699,6 +35716,7 @@ export class SessionManager {
     delete forkRecord.routine
     delete forkRecord.task
     delete forkRecord.stepAllowedPaths
+    delete forkRecord.stepPathBase
     // Drop inherited frozen prompt prefix when moving to a new worktree or leaving a non-user/Bot
     // origin so workspace blocks and guides rebuild for the forked session.
     if (own || baseRecord.origin !== 'user' || baseRecord.bot !== undefined) {
@@ -35866,6 +35884,7 @@ export class SessionManager {
       'routine',
       'task',
       'stepAllowedPaths',
+      'stepPathBase',
       'interrupted',
       'sessionAlwaysAllow',
       'waitingDecisions',
@@ -35994,6 +36013,7 @@ export class SessionManager {
         'routine',
         'task',
         'stepAllowedPaths',
+        'stepPathBase',
         'configDir',
         'cache',
         'model',
@@ -47484,6 +47504,54 @@ export class SessionManager {
       choices,
       held: this.firstHeld(sessionId),
       ...(runningWork.length > 0 ? { runningWork } : {}),
+    }
+  }
+
+  /** Records the files a step with `allowedPaths` starts from, where its folder is in Git. */
+  private async recordStepBase(record: SessionRecord): Promise<void> {
+    delete record.stepPathBase
+    const git = this.deps.stepGit
+    if (!git) return
+    try {
+      const base = await recordStepFiles(
+        git,
+        workDir(record),
+        record.worktree ?? null,
+        AbortSignal.timeout(STEP_PATHS_TIMEOUT_MS),
+      )
+      if (base) record.stepPathBase = base
+    } catch (error) {
+      throw new HostError('git_error', (error as Error).message)
+    }
+  }
+
+  /** Records them again for the next round of a paired computer's step in the same session. */
+  async recordStepPaths(sessionId: string): Promise<{ recorded: boolean }> {
+    const record = this.recordOf(sessionId)
+    if (!record.stepAllowedPaths) return { recorded: false }
+    await this.recordStepBase(record)
+    const live = this.live.get(sessionId)
+    if (live) this.persist(live)
+    else this.saveRecord(sessionId)
+    return { recorded: record.stepPathBase !== undefined }
+  }
+
+  /** The files the session's step changed that `allowed` does not cover. */
+  async checkStepPaths(sessionId: string, allowed: readonly string[]): Promise<RemoteStepPaths> {
+    const base = this.recordOf(sessionId).stepPathBase
+    const git = this.deps.stepGit
+    if (!base || !git) return { recorded: false, files: [], more: 0, error: null }
+    try {
+      const signal = AbortSignal.timeout(STEP_PATHS_TIMEOUT_MS)
+      const files = await stepFilesOutside(git, base, allowed, new Set(), signal)
+      return {
+        recorded: true,
+        files: files.slice(0, MAX_OUTSIDE_LISTED),
+        more: Math.max(files.length - MAX_OUTSIDE_LISTED, 0),
+        error: null,
+      }
+    } catch (error) {
+      return { recorded: true, files: [], more: 0, error: (error as Error).message || 'git failed' }
     }
   }
 

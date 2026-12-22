@@ -438,6 +438,25 @@ export async function handleHostBridgeCall(params: {
           return { ok: true, data: inspectFromSnapshot(snap) }
         }
       }
+      case 'record_step_paths':
+      case 'check_step_paths': {
+        try {
+          const data =
+            call.kind === 'record_step_paths'
+              ? await callHost(call.hostId, 'sessions.recordStepPaths', {
+                  sessionId: call.sessionId,
+                })
+              : await callHost(call.hostId, 'sessions.checkStepPaths', {
+                  sessionId: call.sessionId,
+                  allowedPaths: call.allowedPaths,
+                })
+          return { ok: true, data }
+        } catch (error) {
+          // Null tells an older host, which cannot answer, from a session that is gone.
+          if (!isPortError(error) || error.code !== 'unknown_method') throw error
+          return { ok: true, data: null }
+        }
+      }
       case 'read_history': {
         try {
           const res = (await callHost(call.hostId, 'sessions.toolHistory', {

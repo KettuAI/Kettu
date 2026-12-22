@@ -274,6 +274,7 @@ import type {
   RemoteDispatchResult,
   RemoteHistoryTurn,
   RemoteSessionInspect,
+  RemoteStepPaths,
   RemoteStarterRef,
   RemoteToolDelivery,
   RemoteToolMarkReadResult,
@@ -3863,6 +3864,16 @@ export interface HostContract {
     params: { sessionId: string }
     result: RemoteSessionInspect
   }
+  // Records the files again before a paired computer's step sends its next round to the session.
+  'sessions.recordStepPaths': {
+    params: { sessionId: string }
+    result: { recorded: boolean }
+  }
+  // The files changed since then that `allowedPaths` does not cover.
+  'sessions.checkStepPaths': {
+    params: { sessionId: string; allowedPaths: string[] }
+    result: RemoteStepPaths
+  }
   // 统一跨机调度 RPC：返回单会话的全部格式化轮次历史，用于远端分页读取。
   'sessions.toolHistory': {
     params: { sessionId: string }
@@ -5303,6 +5314,8 @@ export const HOST_METHODS = [
   'sessions.recordRemoteDelegation',
   'sessions.toolCatalog',
   'sessions.toolInspect',
+  'sessions.recordStepPaths',
+  'sessions.checkStepPaths',
   'sessions.toolHistory',
   'sessions.toolSend',
   'sessions.botSend',
