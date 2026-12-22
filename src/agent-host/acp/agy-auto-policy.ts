@@ -1170,7 +1170,9 @@ export function parseShellCommand(command: string, shell: Shell = 'posix'): Pars
 
   const pushWord = (text: string, quoted: boolean): void => {
     if (pendingRedirect === 'write') {
-      if (text !== '/dev/null' && !/^&[12]$/.test(text)) writeRedirects.push(text)
+      const discarded =
+        text === '/dev/null' || (shell === 'powershell' && !quoted && /^\$null$/i.test(text))
+      if (!discarded && !/^&[12]$/.test(text)) writeRedirects.push(text)
       pendingRedirect = null
     } else if (pendingRedirect === 'read') {
       if (text !== '/dev/null') readRedirects.push(text)
@@ -2176,8 +2178,12 @@ export function evaluateAgyCommand(
         }
       }
       for (const writeTarget of clause.writeRedirects) {
+        const expanded = expandLeadingVariable(writeTarget, at)
+        const target = expanded ?? writeTarget
+        // What follows a leading variable must be plain too, or the path is still unknown.
+        const unknown = expanded === null || (expanded !== writeTarget && /[$`]/.test(expanded))
         const sensitive = isSensitiveWritePath(
-          writeTarget,
+          target,
           at.cwd,
           platform,
           home,
@@ -2191,7 +2197,7 @@ export function evaluateAgyCommand(
             reason: t('antigravity.auto.reason.sensitiveWrite', { target: sensitive.label }),
             grantPrefix: null,
           })
-        } else if (!isInSafeWriteArea(writeTarget, at)) {
+        } else if (unknown || !isInSafeWriteArea(target, at)) {
           verdict = worseVerdict(verdict, {
             safe: false,
             risk: 'risky',
@@ -2230,6 +2236,35 @@ function commandHeadOf(words: readonly string[]): string | null {
   return null
 }
 
+function evaluateAssignment(name: string): CommandVerdict {
+  if (SAFE_ENV_VAR.test(name)) return SAFE_VERDICT
+  return {
+    safe: false,
+    risk: 'risky',
+    reason: t('antigravity.auto.reason.sensitiveEnv', { name }),
+    grantPrefix: null,
+  }
+}
+
+function evaluateExportCommand(args: readonly string[]): CommandVerdict {
+  for (const arg of args) {
+    if (arg.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*$/.test(arg)) continue
+    const name = ENV_ASSIGN.exec(arg)?.[1]
+    if (name === undefined) {
+      // The shell builds the name itself, so which variable it sets is unknown.
+      return {
+        safe: false,
+        risk: 'risky',
+        reason: t('antigravity.auto.reason.complexCommand'),
+        grantPrefix: null,
+      }
+    }
+    const assigned = evaluateAssignment(name)
+    if (!assigned.safe) return assigned
+  }
+  return SAFE_VERDICT
+}
+
 /** 评估单个子句的词列表（去除安全环境变量前缀后分派到各命令规则）。 */
 function evaluateClauseWords(
   rawWords: readonly string[],
@@ -2245,14 +2280,8 @@ function evaluateClauseWords(
   for (; start < rawWords.length; start++) {
     const m = ENV_ASSIGN.exec(rawWords[start]!)
     if (!m) break
-    if (!SAFE_ENV_VAR.test(m[1]!)) {
-      return {
-        safe: false,
-        risk: 'risky',
-        reason: t('antigravity.auto.reason.sensitiveEnv', { name: m[1]! }),
-        grantPrefix: null,
-      }
-    }
+    const assigned = evaluateAssignment(m[1]!)
+    if (!assigned.safe) return assigned
   }
   const words = rawWords.slice(start)
   if (words.length === 0) return SAFE_VERDICT
@@ -2403,6 +2432,8 @@ function evaluateClauseWords(
 
   // 8. 具体高关注 CLI 精细判定。
   switch (head) {
+    case 'export':
+      return evaluateExportCommand(args)
     case 'git':
       return evaluateGitCommand(args, ctx)
     case 'gh':
@@ -4175,6 +4206,7 @@ type NetworkFlagRole =
   | 'document'
   | 'template'
   | 'scheme'
+  | 'program'
   | 'url'
   | 'text'
   | 'none'
@@ -4230,6 +4262,7 @@ const CURL_SHORT_FLAGS = flagRoles([
 ])
 
 const WGET_LONG_FLAGS = flagRoles([
+  ['program', 'execute use-askpass'],
   ['method', 'method'],
   ['body', 'post-data body-data'],
   ['upload', 'post-file body-file'],
@@ -4239,16 +4272,17 @@ const WGET_LONG_FLAGS = flagRoles([
   ['config', 'config input-file'],
   [
     'text',
-    'accept accept-regex base bind-address ca-certificate ca-directory certificate certificate-type ciphers compression connect-timeout crl-file cut-dirs default-page dns-timeout domains egd-file exclude-directories exclude-domains execute follow-tags ftp-password ftp-user header http-password http-user ignore-tags include-directories level limit-rate load-cookies local-encoding max-redirect password pinnedpubkey prefer-family private-key private-key-type progress proxy-password proxy-user quota random-file read-timeout referer regex-type reject reject-regex remote-encoding report-speed restrict-file-names secure-protocol start-pos timeout tries use-askpass user user-agent wait waitretry',
+    'accept accept-regex base bind-address ca-certificate ca-directory certificate certificate-type ciphers compression connect-timeout crl-file cut-dirs default-page dns-timeout domains egd-file exclude-directories exclude-domains follow-tags ftp-password ftp-user header http-password http-user ignore-tags include-directories level limit-rate load-cookies local-encoding max-redirect password pinnedpubkey prefer-family private-key private-key-type progress proxy-password proxy-user quota random-file read-timeout referer regex-type reject reject-regex remote-encoding report-speed restrict-file-names secure-protocol start-pos timeout tries user user-agent wait waitretry',
   ],
   ['none', 'proxy'],
 ])
 const WGET_SHORT_FLAGS = flagRoles([
+  ['program', 'e'],
   ['output', 'o a'],
   ['document', 'O'],
   ['outputDir', 'P'],
   ['config', 'i'],
-  ['text', 'e B t T w Q U l A R D I X'],
+  ['text', 'B t T w Q U l A R D I X'],
 ])
 
 /** Whether a curl or wget operand may be anything but an `http` or `https` address. */
@@ -4473,6 +4507,10 @@ function evaluateNetworkCommand(
         if (!/^https?$/i.test(value ?? '')) {
           recordRisk('destructive', t('antigravity.auto.reason.sensitiveUrl'))
         }
+        break
+      case 'program':
+        // Destructive, so that a session grant for the command never covers it.
+        recordRisk('destructive', t('antigravity.auto.reason.opaqueCommand', { command: head }))
         break
       case 'url':
         if (value?.startsWith('@')) recordConfig(value.slice(1))
