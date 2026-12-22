@@ -677,6 +677,19 @@ function SshExecSettledLine({ entry, className }: { entry: Entry; className?: st
   )
 }
 
+/** What an SSH command ran and what each server answered, inside its call's row. */
+export function SshExecDetails({ entry }: { entry: Entry }) {
+  const nodes = entry.outcome && 'nodes' in entry.outcome ? entry.outcome.nodes : []
+  return (
+    <div className="flex flex-col gap-1.5">
+      {hasCommandText(entry.command) && <CommandBlock command={entry.command} />}
+      {nodes.map((item) => (
+        <NodeResultRow key={item.serverId} item={item} />
+      ))}
+    </div>
+  )
+}
+
 function NodeResultRow({ item }: { item: SshExecNodeOutcome }) {
   const { t } = useTranslation('session')
   const ok = item.status === 'ok'
