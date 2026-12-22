@@ -99,6 +99,7 @@ import {
   readThemeTweaksFolder,
   ThemeStore,
 } from '../main/themes'
+import { watchThemeFolder } from '../main/theme-watch'
 import { installDiscoveredMcp } from '../main/mcp-install'
 import { watchClockJump, type ClockJumpWatcher } from '../main/clock-jump'
 import { RelayFeatures, RelayToken, readRelayFeatures } from '../main/relay-token'
@@ -1892,6 +1893,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       `Kettu daemon ${options.version} running (pid ${process.pid}), data in ${options.dataPath}`,
     )
 
+    const stopWatchingThemes = watchThemeFolder(themesDir, () => themes.refresh({ rescan: true }))
     started = true
     let stopped: Promise<void> | null = null
     return {
@@ -1906,6 +1908,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           }
           clockJump.stop()
           updater.stop()
+          stopWatchingThemes()
           await configSync?.flushAutomatic()
           configSync?.stop()
           relayToken?.stop()

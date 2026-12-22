@@ -24,6 +24,8 @@ A format 2 theme package holds `theme.json`, an optional `theme.css`, `assets/`,
 
 - **Files Kettu does not know are left out**: a package may carry files a newer Kettu reads. An older one installs the theme without them and names them after installing. Unknown types inside `assets/`, unsafe paths, and files over their size limit still refuse the package.
 - **A package of components alone** has no `light`, `dark`, `fonts`, `tokens`, `backgrounds`, `window`, `icons`, `sounds` or `theme.css`. Using it changes only the parts it draws and leaves the user's theme as it is (from 0.1.98). The user can also take one component of any theme, under **Components** on its page or among the installed themes.
+- **Saving a file shows it at once** (from 0.1.98): Kettu watches its themes folder, so an installed theme can be edited in place. **Show in Finder** on the theme's page opens it. A template or style with a mistake leaves that part to Kettu, and the theme's page names the file and the line.
+- **Inspect components** (from 0.1.98), in the menu of a theme's page and under **Components** among the installed themes, shows what each part of the running app is called, which theme draws it, and its fields and actions. It copies the template and style to start from.
 - **`minKettuVersion`** in `theme.json`, such as `"0.2.0"`, is the oldest Kettu the theme works with. An older one refuses the theme and says which version it needs.
 - **`layout`** in `theme.json` arranges groups of the interface by their public name: `at` places a group, `show` leaves it out, `order` and `hide` take ids of its entries, and `hover` shows entries only while their row is pointed at. It is a default: an arrangement the user made wins.
 

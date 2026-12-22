@@ -1122,11 +1122,16 @@ export async function readThemeFolder(
           ? await readThemePackageFolderDetailed(item.fullPath, stats?.counters)
           : await readSingleJsonThemeDetailed(item.fullPath, stats?.counters)
       if (detailed.result.ok) {
+        const edited = cached !== undefined && cached.fingerprint !== detailed.fingerprint
+        const edits = (cached?.installed.edits ?? 0) + (edited ? 1 : 0)
         // Drop `result.payload` immediately so scanning many themes does not retain every
         // package's file buffers in memory until the whole folder finishes.
         return {
           ok: true,
-          installed: toInstalled(id, detailed.result),
+          installed: {
+            ...toInstalled(id, detailed.result),
+            ...(edits > 0 ? { edits } : {}),
+          },
           ...(detailed.fingerprint ? { fingerprint: detailed.fingerprint } : {}),
         }
       }

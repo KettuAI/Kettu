@@ -63,18 +63,19 @@ const cell = (value: string): string => value.replaceAll('|', '\\|')
 const table = (head: readonly string[], rows: readonly (readonly string[])[]): string =>
   [head, head.map(() => '---'), ...rows].map((row) => `| ${row.map(cell).join(' | ')} |`).join('\n')
 
-function rowsOf(fields: Fields, prefix = ''): string[][] {
+export function fieldRows(fields: Fields, prefix = ''): string[][] {
   return Object.entries(fields).flatMap(([name, { type, about, optional }]) => {
     const path = `${prefix}${name}`
     const row = [`\`${path}\``, typeName(type), optional ? `${about} (may be missing)` : about]
     if (typeof type === 'string') return [row]
     return 'group' in type
-      ? [row, ...rowsOf(type.group, `${path}.`)]
-      : [row, ...rowsOf(type.list, `${path}[].`)]
+      ? [row, ...fieldRows(type.group, `${path}.`)]
+      : [row, ...fieldRows(type.list, `${path}[].`)]
   })
 }
 
-function section(id: string, spec: ComponentSpec, starter: string): string {
+/** What the reference says of one component, with the template to start from. */
+export function componentSection(id: string, spec: ComponentSpec, starter: string): string {
   const { about, fields, actions, parts, layout, trust } = spec
   const said = [`### \`${id}\``, about]
   if (trust) {
@@ -83,7 +84,7 @@ function section(id: string, spec: ComponentSpec, starter: string): string {
     )
   }
   if (Object.keys(fields).length > 0)
-    said.push(table(['Field', 'Type', 'What it is'], rowsOf(fields)))
+    said.push(table(['Field', 'Type', 'What it is'], fieldRows(fields)))
   if (actions) {
     const rows = Object.entries(actions).map(([name, what]) => [`\`${name}\``, what])
     said.push(table(['Action', 'What a press does'], rows))
@@ -166,7 +167,7 @@ ${AREAS.filter(([, parts]) => Object.keys(parts).length > 0)
   .map(([area, parts]) =>
     [
       `## ${area}`,
-      ...Object.entries(parts).map(([id, spec]) => section(id, spec, starterOf(id))),
+      ...Object.entries(parts).map(([id, spec]) => componentSection(id, spec, starterOf(id))),
     ].join('\n\n'),
   )
   .join('\n\n')}

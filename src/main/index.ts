@@ -293,6 +293,7 @@ import {
   readThemeTweaksFolder,
   ThemeStore,
 } from './themes'
+import { watchThemeFolder } from './theme-watch'
 import {
   collectAllowedThemeIds,
   readThemeMix,
@@ -1485,7 +1486,9 @@ async function start(): Promise<void> {
   nativePluginsUpdateInterval.unref?.()
   nativeTheme.on('updated', () => island.appearanceChanged())
   nativeTheme.on('updated', () => agentHost.pushColorMode(colorMode()))
+  const stopWatchingThemes = watchThemeFolder(themesDir, () => themes.refresh({ rescan: true }))
   app.on('will-quit', () => {
+    stopWatchingThemes()
     clearTimeout(nativePluginsUpdateTimer)
     clearInterval(nativePluginsUpdateInterval)
     island.quit()

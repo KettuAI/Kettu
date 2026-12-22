@@ -12,6 +12,11 @@
   justify-content: space-between;
   gap: 12px;
 }
+.kc-choose__acts {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
 .kc-choose__problem {
   color: var(--warning);
   overflow-wrap: anywhere;

@@ -1,7 +1,7 @@
 // Loaded with the first theme that draws a part itself: turns its files into what the page shows.
 
 import type { ComponentId } from '@shared/theme-components/catalog'
-import { componentId, componentSpec } from '@shared/theme-components/catalog'
+import { COMPONENT_IDS, componentId, componentSpec } from '@shared/theme-components/catalog'
 import { checkTemplate } from '@shared/theme-components/check'
 import {
   COMPONENTS_DIR,
@@ -35,17 +35,22 @@ export function readStarters(ids: readonly ComponentId[]): Promise<ThemeComponen
   )
 }
 
+/** `every` also draws the parts no theme does, from Kettu's templates to start from. */
 export async function compileComponents(
-  sources: ReadonlyMap<ComponentId, string>,
+  given: ReadonlyMap<ComponentId, string>,
   revision: number,
+  every = false,
 ): Promise<{ active: Partial<Record<ComponentId, ActiveComponent>>; css: string }> {
+  const sources = every
+    ? new Map([...COMPONENT_IDS.map((id) => [id, BUILTIN_THEME_ID] as const), ...given])
+    : given
   const themes = [...new Set(sources.values())]
   const read = await Promise.all(
     themes.map(async (by) => ({
       by,
       files:
         by === BUILTIN_THEME_ID
-          ? await readStarters([...sources.keys()])
+          ? await readStarters([...sources.keys()].filter((id) => sources.get(id) === by))
           : await window.kettu.themes.readComponents(by),
     })),
   )

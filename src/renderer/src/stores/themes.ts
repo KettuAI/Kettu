@@ -176,16 +176,18 @@ export function receiveThemes(
         : (activeInstalled?.id ?? null)
   const previous = useThemesStore.getState()
   const activeTweakKey = JSON.stringify(nextId ? (state.tweaks?.[nextId] ?? null) : null)
-  const activePackageKey = activeInstalled
-    ? JSON.stringify({
-        id: activeInstalled.id,
-        hasCss: activeInstalled.hasCss === true,
-        components: activeInstalled.components ?? null,
-        assets: activeInstalled.assets ?? null,
-        marketVersion: activeInstalled.marketplace?.version ?? null,
-        githubCommit: activeInstalled.github?.commit ?? null,
-      })
-    : ''
+  const activePackageKey = JSON.stringify([
+    activeInstalled && {
+      id: activeInstalled.id,
+      hasCss: activeInstalled.hasCss === true,
+      components: activeInstalled.components ?? null,
+      assets: activeInstalled.assets ?? null,
+      marketVersion: activeInstalled.marketplace?.version ?? null,
+      githubCommit: activeInstalled.github?.commit ?? null,
+    },
+    // Any theme may lend a component, its icons or its sounds.
+    state.installed.map(({ edits = 0 }) => edits),
+  ])
   // Main's answers are new objects each time; a theme that stays the same keeps its own.
   const sameTheme =
     nextId === previous.shownId && JSON.stringify(next) === JSON.stringify(previous.shown)

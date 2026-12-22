@@ -80,5 +80,23 @@
     },
     "count_one": "{{count}} component",
     "count_other": "{{count}} components"
+  },
+  "inspect": {
+    "start": "Inspect components",
+    "about": "See what each part is called and how a theme can draw it.",
+    "title": "Inspect components",
+    "hint": "Click a part to look at it. Hold {{key}} to use the app as usual. Esc leaves.",
+    "leave": "Stop inspecting",
+    "drawnBy": "Drawn by {{name}}",
+    "inside": "Inside",
+    "fields": "Fields",
+    "actions": "Actions",
+    "parts": "Parts Kettu draws",
+    "copyTemplate": "Copy template",
+    "copyStyle": "Copy style",
+    "copyAll": "Copy for an agent",
+    "copyName": "Copy",
+    "copied": "Copied",
+    "onlyStyle": "This has no component of its own yet. A theme's theme.css reaches it as:"
   }
 }
