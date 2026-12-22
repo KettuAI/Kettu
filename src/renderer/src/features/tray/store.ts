@@ -7,7 +7,7 @@ import type { AgentStatus, HostEvent } from '@shared/agent-host'
 import { filterValidAgentStatuses, hasValidAgentId } from '@shared/agents'
 import type { IslandState } from '@shared/island'
 import type { Locale } from '@shared/locale'
-import type { PortConnectionState } from '@shared/port-rpc'
+import { formatPortErrorMessage, type PortConnectionState } from '@shared/port-rpc'
 import type { RemoteStatus } from '@shared/remote/status'
 import type { RoutineView } from '@shared/routines'
 import type { SettingsFile } from '@shared/settings'
@@ -302,7 +302,7 @@ export function trayController(
         (error: unknown) => {
           if (!live() || seq !== (which === 'usageToday' ? todayReadSeq : weekReadSeq)) return
           const prev = store.getState()[which]
-          const message = error instanceof Error ? error.message : String(error)
+          const message = formatPortErrorMessage(error)
           console.warn(`The menu bar panel could not read usage (${which})`, error)
           store.setState(
             which === 'usageToday'

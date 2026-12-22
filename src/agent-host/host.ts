@@ -283,16 +283,22 @@ import {
   HiddenLightExecutionError,
   HiddenLightTargetError,
   inspectLightAgent,
+  LISTING_TRANSLATION_ERROR_KEYS,
   PULL_REQUEST_DRAFT_ERROR_KEYS,
   REPORT_DRAFT_ERROR_KEYS,
   runHiddenLightTask,
   supportsHiddenCandidate,
   THOUGHT_TRANSLATION_ERROR_KEYS,
+  type HiddenLightErrorKeys,
   type LightAgentCandidateInfo,
   type LightTarget,
 } from './light-model'
 import { reportDraftPrompt, writeReportDraft } from './report-draft'
-import { listingTranslationPrompt, runThoughtTranslationWithFallback } from './thought-translation'
+import {
+  listingTranslationPrompt,
+  runThoughtTranslationWithFallback,
+  translationFailureLog,
+} from './thought-translation'
 import { Diagnostics } from './diagnostics'
 import { isDiskFullError } from './disk-full'
 import { HostError, invalidParams, notFound } from './errors'
@@ -9132,24 +9138,14 @@ export class AgentHost {
         ...(result.fallbackFrom ? { fallbackFrom: result.fallbackFrom } : {}),
       }
     } catch (error) {
-      if (error instanceof HostError) throw error
-      if (error instanceof HiddenLightTargetError) {
-        throw new HostError(
-          params.auto ? 'unavailable' : 'agent_error',
-          formatHiddenLightTargetError(error, THOUGHT_TRANSLATION_ERROR_KEYS, (id) =>
-            this.agents.name(id),
-          ),
-        )
-      }
-      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : activeAgentId
-      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
-      const agent = failedId ? this.agents.name(failedId) : ''
-      const reason = cause instanceof Error ? cause.message : String(cause)
-      this.diagnostics.log(
-        'warn',
-        `${agent}: could not translate a thinking summary: ${logText(cause)}`,
-      )
-      throw new HostError('agent_error', t('thought.translateFailed', { agent, reason }))
+      throw this.translationFailure(error, {
+        what: 'a thinking summary',
+        text: params.text,
+        activeAgentId,
+        keys: THOUGHT_TRANSLATION_ERROR_KEYS,
+        failed: 'thought.translateFailed',
+        targetCode: params.auto ? 'unavailable' : 'agent_error',
+      })
     }
   }
 
@@ -9180,7 +9176,14 @@ export class AgentHost {
     const lightAgents = this.sessions.lightAgents()
     const anchorAgent = preferred ?? lightAgents[0]?.agentId ?? null
     if (anchorAgent === null) {
-      throw new HostError('agent_error', t('thought.listingNoAgent'))
+      throw this.translationFailure(new HiddenLightTargetError('no-agent'), {
+        what: 'a listing',
+        text: params.text,
+        activeAgentId: null,
+        keys: LISTING_TRANSLATION_ERROR_KEYS,
+        failed: 'thought.listingFailed',
+        targetCode: 'unavailable',
+      })
     }
     const override =
       this.settings.thinkingTranslationModel ?? DEFAULT_SETTINGS.general.thinkingTranslationModel
@@ -9220,22 +9223,45 @@ export class AgentHost {
       })
       return { translation: result.translation }
     } catch (error) {
-      if (error instanceof HostError) throw error
-      if (error instanceof HiddenLightTargetError) {
-        throw new HostError(
-          'agent_error',
-          formatHiddenLightTargetError(error, THOUGHT_TRANSLATION_ERROR_KEYS, (id) =>
-            this.agents.name(id),
-          ),
-        )
-      }
-      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : activeAgentId
-      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
-      const agent = failedId ? this.agents.name(failedId) : ''
-      const reason = cause instanceof Error ? cause.message : String(cause)
-      this.diagnostics.log('warn', `${agent}: could not translate a listing: ${logText(cause)}`)
-      throw new HostError('agent_error', t('thought.listingFailed', { agent, reason }))
+      throw this.translationFailure(error, {
+        what: 'a listing',
+        text: params.text,
+        activeAgentId,
+        keys: LISTING_TRANSLATION_ERROR_KEYS,
+        failed: 'thought.listingFailed',
+        targetCode: 'unavailable',
+      })
     }
+  }
+
+  /** Logs why a translation failed, and gives the error its caller is told. */
+  private translationFailure(
+    error: unknown,
+    input: {
+      what: string
+      text: string
+      activeAgentId: AgentId | null
+      keys: HiddenLightErrorKeys
+      failed: 'thought.translateFailed' | 'thought.listingFailed'
+      /** The code when no agent or model can translate at all. */
+      targetCode: 'agent_error' | 'unavailable'
+    },
+  ): HostError {
+    const agentName = (id: AgentId): string => this.agents.name(id)
+    this.diagnostics.log('warn', translationFailureLog(error, { ...input, agentName }))
+    if (error instanceof HostError) return error
+    if (error instanceof HiddenLightTargetError) {
+      return new HostError(
+        input.targetCode,
+        formatHiddenLightTargetError(error, input.keys, agentName),
+      )
+    }
+    const failedId =
+      error instanceof HiddenLightExecutionError ? error.agentId : input.activeAgentId
+    const cause = error instanceof HiddenLightExecutionError ? error.cause : error
+    const agent = failedId ? agentName(failedId) : ''
+    const reason = cause instanceof Error ? cause.message : String(cause)
+    return new HostError('agent_error', t(input.failed, { agent, reason }))
   }
 
   /** A page's question to the agent, in a hidden session with no tools in the reports' folder. */

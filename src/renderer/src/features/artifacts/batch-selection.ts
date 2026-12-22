@@ -1,5 +1,7 @@
 // Selection state helpers and sequential batch runner for the Artifacts page.
 
+import { errorMessage } from '@renderer/lib/host'
+
 /** Which list on the Artifacts page currently owns multi-select mode. */
 export type SelectionScope = 'live' | 'trash'
 
@@ -129,9 +131,7 @@ export async function runBatchArtifactOp<T extends { id: string }>(
     formatError?: (reason: unknown) => string
   } = {},
 ): Promise<BatchArtifactOpResult> {
-  const formatError =
-    options.formatError ??
-    ((reason: unknown) => (reason instanceof Error ? reason.message : String(reason)))
+  const formatError = options.formatError ?? errorMessage
   const seen = new Set<string>()
   const succeededIds: string[] = []
   const failedIds: string[] = []
