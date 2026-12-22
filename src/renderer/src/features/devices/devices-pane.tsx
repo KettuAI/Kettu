@@ -87,6 +87,9 @@ import { DeviceScreen } from './device-screen'
 import { rowOf, useAddable } from './device-marks'
 import { DeviceRow } from './device-row'
 import { DeviceSetup, HostSetup } from './device-setup'
+import { paneGlide } from '@renderer/features/shell/pane-glide'
+
+const DEVICES_GLIDE = paneGlide('.kp-devrow', { own: ':focus-visible' })
 
 // The hardware buttons in groups: navigation, volume, then turning the device.
 const BUTTONS: {
@@ -603,7 +606,7 @@ function NoDevice({ sessionId, readOnly }: { sessionId: string; readOnly: boolea
     return <Notice icon={SmartPhone01Icon} title={t('picker.none')} />
   }
   const list = groups.length > 0 && (
-    <div className="kp-devlist">
+    <div ref={DEVICES_GLIDE} className="kp-devlist">
       {groups.map((group) => (
         <section key={group.title}>
           <h3 className="kp-devlist__head">{group.title}</h3>
