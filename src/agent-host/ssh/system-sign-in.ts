@@ -37,13 +37,16 @@ const refused = (stderr: string): boolean =>
 /**
  * Runs ssh and stops it when this side closes the pipe, also when Kettu itself is gone: ssh asks
  * nothing of its stdin, so it would otherwise stay connected with nobody using it.
+ *
+ * ssh and the script ignore SIGTERM: the ssh of Debian and Ubuntu starts the script to show the
+ * server's instructions and sends it that at once, before it could say them. SIGHUP stops ssh.
  */
 const WRAPPER = `exec 3<&0
-"$@" </dev/null 3<&- &
+(trap '' TERM; exec "$@") </dev/null 3<&- &
 ssh=$!
 printf '\\n%s pid %s\\n' "$KETTU_ASK" "$ssh" >&2
-trap 'kill "$ssh" 2>/dev/null' TERM INT HUP
-{ read -r _ <&3; kill "$ssh"; } 2>/dev/null &
+trap 'kill -HUP "$ssh" 2>/dev/null' TERM INT HUP
+{ read -r _ <&3; kill -HUP "$ssh"; } 2>/dev/null &
 watch=$!
 wait "$ssh"; code=$?
 kill "$watch" 2>/dev/null
@@ -51,6 +54,10 @@ exit "$code"
 `
 
 const ASKPASS = `#!/bin/sh
+if [ "$SSH_ASKPASS_PROMPT" = none ]; then
+  printf '\\n%s note\\n%s\\n%s end\\n' "$KETTU_ASK" "$1" "$KETTU_ASK" >&2
+  exit 0
+fi
 printf '\\n%s ask %s %s\\n%s\\n%s end\\n' "$KETTU_ASK" "$$" "$PPID" "$1" "$KETTU_ASK" >&2
 while IFS= read -r line <&2; do
   case $line in
@@ -63,6 +70,8 @@ exit 1
 
 /** Since OpenSSH 8.5, which names the connection a question belongs to: `(user@host) `. */
 const QUESTION = /^\(([^\n]+?@[^\n]+?)\) ([\s\S]*)$/
+/** ssh's own note about a security key, which is not the server's text. */
+const KEY_NOTE = /^Confirm user presence for key /
 const MIN_VERSION = 8.05
 const MAX_SAID = 16 * 1024
 const KILL_AFTER_MS = 3_000
@@ -155,6 +164,8 @@ export async function openMaster(options: MasterOptions): Promise<SshMaster> {
         ...utf8Locale(env, options.platform),
         SSH_ASKPASS: askpass,
         SSH_ASKPASS_REQUIRE: 'force',
+        // ssh sets it to `none` for text that is no question.
+        SSH_ASKPASS_PROMPT: '',
         KETTU_ASK: mark,
       },
       stdio: ['pipe', 'ignore', 'pipe'],
@@ -191,6 +202,7 @@ export async function openMaster(options: MasterOptions): Promise<SshMaster> {
     let said = ''
     let line = ''
     let question: { pid: string; parent: string; lines: string[] } | null = null
+    let note: string[] | null = null
 
     const settle = (error: Error | null): void => {
       if (settled) return
@@ -251,6 +263,14 @@ export async function openMaster(options: MasterOptions): Promise<SshMaster> {
         }, settle)
     }
     const onLine = (text: string): void => {
+      if (note) {
+        if (text === `${mark} end`) {
+          const told = note.join('\n')
+          note = null
+          if (!KEY_NOTE.test(told)) said = `${said}${told}\n`.slice(-MAX_SAID)
+        } else if (note.length < 200) note.push(text)
+        return
+      }
       if (question) {
         if (text === `${mark} end`) {
           const asked = question
@@ -266,6 +286,7 @@ export async function openMaster(options: MasterOptions): Promise<SshMaster> {
       if (text.startsWith(`${mark} `)) {
         const [, kind, pid, parent] = text.split(' ')
         if (kind === 'pid' && pid) sshPid = pid
+        else if (kind === 'note') note = []
         else if (kind === 'ask' && pid && parent) question = { pid, parent, lines: [] }
         return
       }

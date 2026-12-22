@@ -23,7 +23,7 @@ import type {
 import { formatHostKeyFingerprint } from '../../main/ssh-secrets'
 import { SshClientPool } from './client-pool'
 import { SshSignInError, SshSignIns, type SshSignInTimings } from './sign-in'
-import { hopConfig, namesQuestions } from './system-sign-in'
+import { hopConfig, namesQuestions, openMaster } from './system-sign-in'
 import { SSH_EXEC, SshTools } from './tools'
 
 /** An answer nothing but the server may ever see. */
@@ -515,7 +515,7 @@ for (const { name, open, skip } of PATHS) {
 
     it.each([
       ['cancelled', desk((_ask, answer) => setImmediate(() => answer(null)))],
-      ['timeout', desk(() => {}, { timings: { waitMs: 300 } })],
+      ['timeout', desk(() => {}, { timings: { waitMs: 1500 } })],
       ['away', desk(typed, { front: null })],
       ['away', desk(typed, { attended: false })],
     ] as const)('stops when it is %s', async (reason, { signIns, asks, events }) => {
@@ -689,6 +689,51 @@ describe('sign-in by the user, one path alone', { timeout: 30_000 }, () => {
     expect((await run(path, server, signIns, 'a')).exitCode).toBe(0)
     expect(asks).toHaveLength(1)
   })
+
+  // As in Debian and Ubuntu, whose ssh starts the script for them and stops it at once.
+  it.skipIf(process.platform === 'win32')(
+    'shows instructions ssh hands to the script, and never as a question',
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'ktsi-'))
+      cleanups.push(() => rm(dir, { recursive: true, force: true }))
+      const ssh = join(dir, 'ssh')
+      await writeFile(
+        ssh,
+        `#!/bin/sh
+for text in 'Two-step sign-in' '(root@elsewhere) ${SECRET_TEXT}' 'Confirm user presence for key X'; do
+  SSH_ASKPASS_PROMPT=none "$SSH_ASKPASS" "$text" &
+  kill "$!"
+  wait "$!"
+done
+"$SSH_ASKPASS" '(deploy@box) Verification code: ' >"$0.answer" || exit 1
+for last; do :; done
+eval "\${last#LocalCommand=}"
+exec sleep 30
+`,
+        { mode: 0o700 },
+      )
+      const { signIns, asks } = desk(typed)
+      const master = await openMaster({
+        program: { command: ssh, args: [] },
+        args: (ready) => ready,
+        askDir: dir,
+        platform: process.platform,
+        flow: signIns.forSession('session-1')('box'),
+        target: { name: 'box', address: 'deploy@box' },
+        signal: new AbortController().signal,
+      })
+      expect(asks).toMatchObject([
+        {
+          server: 'box',
+          instructions: `Two-step sign-in\n\n(root@elsewhere) ${SECRET_TEXT}`,
+          prompts: [{ text: 'Verification code:', echo: false }],
+        },
+      ])
+      expect(await readFile(`${ssh}.answer`, 'utf8')).toBe(`${CANARY}\n`)
+      master.close()
+      await master.closed
+    },
+  )
 
   it('lets no hop of the system ssh ask for more than keyboard-interactive, once', () => {
     const config = hopConfig(true, ['/home/a b/.ssh/config'])
