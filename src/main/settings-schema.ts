@@ -152,6 +152,7 @@ import {
   IN_VIEW_MINUTES,
   OUT_OF_VIEW_MINUTES,
 } from '@shared/idle-release'
+import { IDLE_ARCHIVE_DAYS, isIdleArchiveDays } from '@shared/idle-archive'
 import { LANGUAGE_SETTINGS, resolveLocale, type Locale } from '@shared/locale'
 import {
   catalogSkillId,
@@ -846,6 +847,12 @@ function isAutoFixMaxFailures(value: unknown, path: string): string | null {
     : `"${path}" must be an integer between ${AUTOFIX_FAILURES_MIN} and ${AUTOFIX_FAILURES_MAX}`
 }
 
+function isIdleArchiveChoice(value: unknown, path: string): string | null {
+  return value === null || isIdleArchiveDays(value)
+    ? null
+    : `"${path}" must be null or one of ${IDLE_ARCHIVE_DAYS.join(', ')}`
+}
+
 const SECTION_FIELDS = {
   general: {
     language: oneOf(...LANGUAGE_SETTINGS),
@@ -867,6 +874,8 @@ const SECTION_FIELDS = {
     autoSwitchAccountOnLimit: isBoolean,
     autoArchiveFinishedSessions: isBoolean,
     autoArchiveFinishedBotWork: isBoolean,
+    archiveInactiveDays: isIdleArchiveChoice,
+    archiveInactiveConfirmedDays: isIdleArchiveChoice,
     agentPasswords: isBoolean,
     strictPermissions: isBoolean,
     documentProjectFiles: isBoolean,
@@ -4062,6 +4071,8 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     autoSwitchAccountOnLimit: settings.general.autoSwitchAccountOnLimit,
     autoArchiveFinishedSessions: settings.general.autoArchiveFinishedSessions,
     autoArchiveFinishedBotWork: settings.general.autoArchiveFinishedBotWork,
+    archiveInactiveDays: settings.general.archiveInactiveDays,
+    archiveInactiveConfirmedDays: settings.general.archiveInactiveConfirmedDays,
     botWorkNotifications: settings.notifications.botWork,
     agentPasswords: settings.general.agentPasswords,
     strictPermissions: settings.general.strictPermissions,

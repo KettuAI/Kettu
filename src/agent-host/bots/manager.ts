@@ -2490,6 +2490,22 @@ export class BotManager {
     return { grants, proposer: { createdBy } }
   }
 
+  /** Whether work a regular session handed to a Bot is unfinished or its change still waits. */
+  hasOpenWorkFrom(sessionId: string): boolean {
+    for (const handoffs of [this.handoffs, this.settlingHandoffs]) {
+      for (const handoff of handoffs.values()) {
+        if (handoff.sourceSessionId === sessionId) return true
+      }
+    }
+    for (const req of this.requests.values()) {
+      if (req.source.sessionId !== sessionId || (req.source.hostId ?? null) !== null) continue
+      if (req.archivedAt !== null || req.supersededBy) continue
+      if (!BOT_TERMINAL_STATUSES.has(req.status)) return true
+      if (hasPendingBotDelivery(req.delivery)) return true
+    }
+    return false
+  }
+
   /**
    * Whether `sessionId` is a Bot's main conversation with active dispatched work, outgoing handoffs,
    * or a pending completion report debounce, used by SessionManager to hold the main agent warm

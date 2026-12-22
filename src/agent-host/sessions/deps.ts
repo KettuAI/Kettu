@@ -644,6 +644,10 @@ export interface SessionManagerDeps {
   botWorkSuperseded?(sessionId: string): boolean
   /** Whether BotManager already reports completion of local `workSessionId` back to `callerSessionId`. */
   botWorkReportsTo?(workSessionId: string, callerSessionId: string): boolean
+  /** Whether a workflow, a Bot, another computer or the inbox still waits on the session. */
+  sessionInUse?(sessionId: string): boolean
+  /** Whether a terminal of the session is open that ending it would take from the user. */
+  terminalsOpen?(sessionId: string): Promise<boolean>
   /** Whether an SSH card of the session has an outcome that has not reached it yet. */
   sshOutcomeOwed?(sessionId: string): boolean
   /** 该本地会话是否正处于运行中的工作流步骤（阻止 idle in view 误释放引发失步）。 */
