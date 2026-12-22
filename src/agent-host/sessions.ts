@@ -47629,9 +47629,9 @@ export class SessionManager {
 
   /**
    * The session's permission mode on the shared 1..4 scale and whether it plans: a live ranked
-   * mode first, a live Full access mode of an unranked harness, then the session's persisted task
-   * permission policy, then the mode its stored options hold (before an attach brings a live
-   * one). Null rank when none of them says.
+   * mode first, a live Full access mode of an unranked harness, then a stored plan mode, the
+   * session's persisted task permission policy and the mode its stored options hold (before an
+   * attach brings a live one). Null rank when none of them says.
    */
   private modeRankOf(sessionId: string): { rank: ModeRank | null; planning: boolean } {
     const record = this.recordOf(sessionId)
@@ -47651,8 +47651,16 @@ export class SessionManager {
     const policy = live?.taskPermission ?? record.permissionPolicy ?? null
     const policyRank = policy?.level ? workflowPermissionRank(policy.level) : null
     const savedMode = effective === null ? this.storedModeOf(record) : undefined
+    // Codex keeps plan apart from its mode. A stored plan also outranks the permission policy.
+    if (
+      effective === null &&
+      (savedMode === 'plan' ||
+        (harness === 'codex' && record.config?.[CODEX_COLLABORATION_OPTION_ID] === 'plan'))
+    ) {
+      return { rank: null, planning: true }
+    }
     const savedRank =
-      savedMode === undefined || savedMode === 'plan'
+      savedMode === undefined
         ? null
         : isRanked(harness)
           ? starterRank(harness, savedMode, false)
