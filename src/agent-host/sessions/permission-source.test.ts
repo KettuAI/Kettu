@@ -32,6 +32,8 @@ describe('permissionSource', () => {
     ).toBeUndefined()
     // An agent Kettu does not answer for runs that turn in its narrower mode alone.
     expect(permissionSource(source({ passing: true }))).toBeUndefined()
+    // Nor does one that may do more than the session.
+    expect(permissionSource(source({ passing: true, mode: 'full-access' }))).toBeUndefined()
     expect(
       permissionSource(source({ record: { origin: 'bot_work', sessionAlwaysAllow: true } })),
     ).toBeUndefined()

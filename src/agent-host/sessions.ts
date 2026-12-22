@@ -2601,7 +2601,7 @@ export class SessionManager {
     const permission = permissionSource({
       record,
       scope,
-      passing: live?.botTurn === true,
+      passing: live?.botTurn === true || Boolean(live?.outsideTurn),
       mode: effectiveModeOf(record.agentId, config)?.value ?? this.storedModeOf(record),
       ranked: isRanked(harnessOf(record.agentId)),
       policyReplaced: () => this.policyReplacedByMode(record.id),
