@@ -451,6 +451,461 @@ To start from:
 </span>
 ```
 
+## Conversation
+
+### `thread.user`
+
+A message sent to the agent, with what came with it and what can be done with it.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `words` | flag | Whether it has words, not attachments alone |
+| `card` | flag | Whether the words come in a card that names their sender, such as another session |
+| `device` | text | Paired device it was sent from (may be missing) |
+| `steered` | text | That it went into a turn already running (may be missing) |
+| `at` | number | When it was sent, in milliseconds (may be missing) |
+| `ended` | text | How the turn ended, when it got no reply (may be missing) |
+| `canEdit` | flag | Whether the conversation can go back to it to edit it |
+| `copied` | flag | Whether it was just copied |
+
+| Action | What a press does |
+| --- | --- |
+| `copy` | Copies it |
+| `edit` | Goes back to it to edit it, asking first when something would be lost |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `message` | Its words |
+| `attachments` | Files and pictures sent with it |
+| `notes` | What stands under it, such as the command or the routine it came from |
+| `channel` | Chat channel it came from |
+| `actions` | The time, Edit and Copy as Kettu draws them |
+
+To start from:
+
+```html
+<k-part name="channel" />
+<k-part class="files" name="attachments" />
+<div class="bubble" k-if="words" data-card="{card}">
+  <k-part name="message" />
+</div>
+<k-part name="notes" />
+<div class="row">
+  <span class="meta">
+    <span class="at" k-if="at">{at | ago}</span>
+    <span k-if="device">· {device}</span>
+    <span k-if="steered">· {steered}</span>
+    <button k-if="canEdit" k-action="edit"><k-icon name="PencilEdit02" size="14" /></button>
+    <button k-action="copy"><k-icon name="{copied ? 'Tick02' : 'Copy01'}" size="14" /></button>
+  </span>
+  <span class="ended" k-if="ended">{ended}</span>
+</div>
+```
+
+### `thread.reply`
+
+A message of the agent.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `agent` | text | Agent, such as `claude-code` |
+| `agentName` | text | Name of the agent |
+| `model` | text | Id of the model the session uses now (may be missing) |
+| `writing` | flag | Whether it is still being written |
+| `at` | number | When it came, in milliseconds (may be missing) |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `message` | What it says, with its code and pictures |
+| `agent` | Mark of the agent |
+
+To start from:
+
+```html
+<k-part name="message" />
+```
+
+### `thread.footer`
+
+The row under a reply: when it came, how long it took, what it cost, Copy and Fork.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `shown` | flag | Whether the pointer is on the reply or something here is open |
+| `at` | number | When the reply came, in milliseconds (may be missing) |
+| `took` | text | How long the turn took (may be missing) |
+| `ended` | text | How the turn ended, when it did not end on its own (may be missing) |
+| `cost` | text | What the turn cost, or its tokens where no price is known (may be missing) |
+| `error` | text | What went wrong with the fork (may be missing) |
+| `copied` | flag | Whether the reply was just copied |
+| `canFork` | flag | Whether the session can be forked from here |
+| `forking` | flag | Whether it is being forked |
+
+| Action | What a press does |
+| --- | --- |
+| `copy` | Copies the reply |
+| `fork` | Forks the session from here |
+| `cost` | Opens the tokens and the cost by model |
+
+To start from:
+
+```html
+<div class="ended" k-if="ended">{ended}</div>
+<div class="row" data-shown="{shown}">
+  <button k-action="copy"><k-icon name="{copied ? 'Tick02' : 'Copy01'}" size="15" /></button>
+  <button k-if="canFork" k-action="fork"><k-icon name="GitFork" size="15" /></button>
+  <span class="meta">
+    <span class="at" k-if="at">{at | ago}</span>
+    <span k-if="took">· {took}</span>
+    <span k-if="cost">·</span>
+    <button class="cost" k-if="cost" k-action="cost">{cost}</button>
+  </span>
+  <span class="error" k-if="error" title="{error}">{error}</span>
+</div>
+```
+
+### `thread.working`
+
+The last line of the conversation while the agent works: for how long, and on what.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `phase` | text | What the turn is at, such as `thinking`, `writing`, `tool`, `approval`, `question` or `waiting_model` |
+| `label` | text | The same in the language of the interface |
+| `waiting` | flag | Whether it waits for you |
+| `since` | number | Seconds the turn has run (may be missing) |
+| `tokens` | number | Tokens the turn added (may be missing) |
+| `silent` | group | A model that has not answered for a while (may be missing) |
+| `silent.seconds` | number | Seconds waited |
+| `silent.error` | text | The last error, in words (may be missing) |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `dots` | The moving dots, unless it waits for you |
+
+To start from:
+
+```html
+<div class="line">
+  <i class="attention" k-if="waiting"></i>
+  <k-part k-if="!waiting" name="dots" />
+  <span class="words">{label}</span>
+  <span class="count" k-if="since != null">{since | span}</span>
+  <span class="count" k-if="tokens">↓ {tokens | tokens}</span>
+  <span class="count" k-if="silent" title="{silent.error}">{silent.seconds | clock}</span>
+</div>
+```
+
+### `thread.latest`
+
+The button that jumps to the end of the conversation, there while the end is out of view. Kettu places it over the composer.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `mark` | text | `idle`, `running`, `waiting`, `ended` or `failed` |
+| `state` | text | What the agent does or how the turn ended (may be missing) |
+| `label` | text | What a press does, for screen readers |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `dots` | The moving dots, while the agent works |
+
+To start from:
+
+```html
+<span class="face" data-mark="{mark}">
+  <k-part k-if="mark == 'running'" name="dots" />
+  <i class="attention" k-if="mark == 'waiting'"></i>
+  <k-icon k-if="mark != 'running' && mark != 'waiting'" name="ArrowDown02" size="16" />
+</span>
+```
+
+### `thread.tool`
+
+A step of the work: a tool call, or something written to memory. Kettu gathers the steps between two replies under a line of its own.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `kind` | text | What it does: `read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`, `switch_mode`, `memory` or `other` |
+| `name` | text | What it did or does, such as `Read`, or the name of the tool |
+| `target` | text | What it works on, such as a file or a command (may be missing) |
+| `note` | text | What is said beside it, such as who allowed it (may be missing) |
+| `status` | text | `running`, `success`, `error` or `cancelled` |
+| `said` | text | That it failed or was cancelled (may be missing) |
+| `seconds` | number | Seconds it has run or took (may be missing) |
+| `rail` | flag | Whether it stands with other steps under their line, not on its own |
+| `more` | flag | Whether a press on it opens something |
+| `open` | flag | Whether its details are open |
+
+| Action | What a press does |
+| --- | --- |
+| `more` | Opens or closes its details, or goes to what it wrote |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `icon` | Icon of what it does |
+| `summary` | What it works on, with the lines added and removed and the note |
+| `body` | Its details, while they are open |
+| `pictures` | Pictures it made or read, or Undo for what it wrote to memory |
+
+To start from:
+
+```html
+<div class="step" data-rail="{rail}" data-open="{open}" data-status="{status}">
+  <i class="dot" k-if="rail"></i>
+  <div class="head" k-if="more" k-action="more">
+    <k-icon k-if="!rail" class="chevron" name="{open ? 'ArrowDown01' : 'ArrowRight01'}" size="12" />
+    <k-part class="icon" name="icon" size="14" />
+    <span class="name">{name}</span>
+    <k-part class="summary" name="summary" />
+    <span class="said" k-if="said">{said}</span>
+    <span class="time" k-if="seconds">{seconds | round(1)}s</span>
+    <k-icon k-if="rail" class="chevron" name="{open ? 'ArrowUp01' : 'ArrowDown01'}" size="12" />
+  </div>
+  <div class="head" k-if="!more">
+    <k-part class="icon" name="icon" size="14" />
+    <span class="name">{name}</span>
+    <k-part class="summary" name="summary" />
+    <span class="said" k-if="said">{said}</span>
+    <span class="time" k-if="seconds">{seconds | round(1)}s</span>
+  </div>
+  <k-part k-if="!open" class="pictures" name="pictures" />
+</div>
+<k-part class="body" name="body" />
+```
+
+### `thread.thought`
+
+A thought of the agent among its steps.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `label` | text | What Kettu calls it |
+| `title` | text | Its first words (may be missing) |
+| `thinking` | flag | Whether it is still thinking |
+| `seconds` | number | Seconds it has thought or took (may be missing) |
+| `rail` | flag | Whether it stands with other steps under their line, not on its own |
+| `more` | flag | Whether it has words to open |
+| `open` | flag | Whether they are open |
+
+| Action | What a press does |
+| --- | --- |
+| `more` | Opens or closes the thought |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `icon` | Icon of a thought |
+| `body` | The thought, while it is open |
+| `translate` | Translate, while it is open and can be translated |
+
+To start from:
+
+```html
+<div class="step" data-rail="{rail}" data-thinking="{thinking}">
+  <i class="dot" k-if="rail"></i>
+  <div class="head" k-if="more" k-action="more">
+    <k-icon k-if="!rail" class="chevron" name="{open ? 'ArrowDown01' : 'ArrowRight01'}" size="12" />
+    <k-part class="icon" name="icon" size="14" />
+    <span class="name">{label}</span>
+    <span class="title" k-if="title">{title}</span>
+    <span class="time" k-if="seconds">{seconds | round(1)}s</span>
+    <k-icon k-if="rail" class="chevron" name="{open ? 'ArrowUp01' : 'ArrowDown01'}" size="12" />
+  </div>
+  <div class="head" k-if="!more">
+    <k-part class="icon" name="icon" size="14" />
+    <span class="name">{label}</span>
+    <span class="time" k-if="seconds">{seconds | round(1)}s</span>
+  </div>
+  <k-part name="translate" />
+</div>
+<k-part class="body" name="body" />
+```
+
+### `thread.subagent`
+
+A sub-agent at work for this session, which opens as a session of its own.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `state` | text | `waiting`, `failed`, `running`, `stopped`, `done` or `pending` |
+| `said` | text | The same in the language of the interface (may be missing) |
+| `name` | text | Its title |
+| `about` | text | What it was asked to do (may be missing) |
+| `model` | text | Its model (may be missing) |
+| `tools` | number | Number of tool calls (may be missing) |
+| `seconds` | number | Seconds it has worked (may be missing) |
+| `meta` | text | The model, the tools and the time in one line, or that it waits for you |
+
+| Action | What a press does |
+| --- | --- |
+| `open` | Opens it |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `agent` | Its mark, with the color of its agent |
+
+To start from:
+
+```html
+<button class="row" k-action="open" data-state="{state}">
+  <k-part class="agent" name="agent" size="16" />
+  <span class="name">{name}</span>
+  <span class="about">{about}</span>
+  <span class="meta" k-if="meta">{meta}</span>
+  <i class="waiting" k-if="state == 'waiting'"></i>
+  <k-icon class="failed" k-if="state == 'failed'" name="AlertCircle" size="14" />
+  <i class="running" k-if="state == 'running'"></i>
+  <k-icon class="done" k-if="state == 'done'" name="Tick02" size="12" />
+  <k-icon class="chevron" name="ArrowRight01" size="16" />
+</button>
+```
+
+### `thread.changes`
+
+The files a turn changed, under its reply.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `files` | number | Number of files |
+| `label` | text | The same in words |
+| `repositories` | text | In how many repositories, when there are several, in words (may be missing) |
+| `added` | number | Lines added, once counted (may be missing) |
+| `removed` | number | Lines removed, once counted (may be missing) |
+| `open` | flag | Whether the list is open |
+| `undone` | flag | Whether the changes were undone |
+| `undo` | text | Name of Undo, or that it was done; missing where nothing can be undone (may be missing) |
+| `review` | text | Name of the button that shows the changes or opens the files (may be missing) |
+| `commit` | text | Name of Commit (may be missing) |
+
+| Action | What a press does |
+| --- | --- |
+| `more` | Opens or closes the list |
+| `undo` | Undoes the changes, asking first |
+| `review` | Shows the changes, or opens the files |
+| `commit` | Opens the changes to commit them |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `list` | The files with their lines and menus, while the list is open |
+
+To start from:
+
+```html
+<div class="card">
+  <div class="head">
+    <button class="toggle" k-action="more">
+      <k-icon class="chevron" name="{open ? 'ArrowDown01' : 'ArrowRight01'}" size="14" />
+      <b>{label}</b>
+      <span class="muted" k-if="repositories">· {repositories}</span>
+      <span class="added" k-if="added != null">+{added}</span>
+      <span class="removed" k-if="removed != null">−{removed}</span>
+    </button>
+    <k-space />
+    <button class="button" k-if="undo" k-action="undo">{undo}</button>
+    <button class="button" k-if="review" k-action="review">{review}</button>
+    <button class="button" k-if="commit" k-action="commit" data-main="true">{commit}</button>
+  </div>
+  <k-part name="list" />
+</div>
+```
+
+### `thread.compaction`
+
+The line where the agent shortened what it remembers of the conversation.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `state` | text | `in_progress`, `completed`, `failed` or `cancelled` |
+| `label` | text | The same in the language of the interface |
+| `more` | flag | Whether it has a summary to open |
+| `open` | flag | Whether the summary is open |
+| `heading` | text | What Kettu calls the summary |
+
+| Action | What a press does |
+| --- | --- |
+| `more` | Opens or closes the summary |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `summary` | The summary, while it is open |
+
+To start from:
+
+```html
+<div class="line">
+  <hr />
+  <button k-if="more" k-action="more" class="words">
+    <k-icon name="Layers01" size="14" /> {label}
+    <k-icon name="{open ? 'ArrowUp01' : 'ArrowDown01'}" size="12" />
+  </button>
+  <span class="words" k-if="!more" data-state="{state}">
+    <k-icon name="{state == 'failed' ? 'Alert02' : 'Layers01'}" size="14" /> {label}
+  </span>
+  <hr />
+</div>
+<div class="summary" k-if="open">
+  <b>{heading}</b>
+  <k-part name="summary" />
+</div>
+```
+
+### `thread.code`
+
+The row over a block of code. Blocks of up to three lines have none.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `language` | text | Language, such as `ts` (may be missing) |
+| `file` | group | File the code is of (may be missing) |
+| `file.folder` | text | Its folder, with the last slash |
+| `file.name` | text | Its name |
+| `lines` | number | Number of lines |
+| `wrap` | flag | Whether long lines wrap |
+| `copied` | flag | Whether the code was just copied |
+
+| Action | What a press does |
+| --- | --- |
+| `wrap` | Wraps long lines, or stops wrapping them |
+| `copy` | Copies the code |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `icon` | Icon of the file |
+| `title` | What stands for the file, such as a command |
+
+To start from:
+
+```html
+<div class="row">
+  <k-part name="title" />
+  <k-part name="icon" />
+  <span class="file" k-if="file" title="{file.folder}{file.name}">
+    <span class="folder">{file.folder}</span>{file.name}
+  </span>
+  <span class="language" k-if="language">{language}</span>
+  <k-space />
+  <button k-action="wrap"><k-icon name="TextWrap" size="13" /></button>
+  <button k-action="copy"><k-icon name="{copied ? 'Tick02' : 'Copy01'}" size="13" /></button>
+</div>
+```
+
+### `thread.empty`
+
+The heading of the New session page.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `line` | text | The line to show |
+| `period` | text | `morning`, `afternoon`, `evening` or `late` |
+| `moment` | text | The period, or `first`, `back`, `monday`, `friday` or `weekend` |
+| `name` | text | Name on the account, once signed in (may be missing) |
+
+To start from:
+
+```html
+<span>{line}</span>
+```
+
 ## Sidebar
 
 ### `sidebar.pages`
