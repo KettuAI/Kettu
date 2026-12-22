@@ -29900,7 +29900,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           },
         }),
       )
-      vi.stubGlobal('sessionStorage', createMemoryStorage())
+      // An import an earlier test left running may load the store before the pages are saved, or
+      // mark this run as loaded: start from a fresh store that always takes this for a first load.
+      vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: () => {} })
+      vi.resetModules()
       const tabs: { id: string; url: string }[] = []
       let selected: string | null = null
       let report: (state: unknown) => void = () => {}
