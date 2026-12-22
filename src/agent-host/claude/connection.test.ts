@@ -1953,6 +1953,57 @@ describe('a turn', () => {
     expect(await custom.connection.readContext!('closed', '/repo', {})).toMatchObject(window)
   })
 
+  it('keeps cached model windows unclamped and apart per provider (#9115)', async () => {
+    const s = await setup()
+    s.sdk.settings = { autoCompactWindow: 400_000 }
+    s.sdk.context = {
+      model: 'claude-opus-5-6',
+      totalTokens: 12_000,
+      maxTokens: 400_000,
+      rawMaxTokens: 400_000,
+      categories: [{ name: 'Messages', tokens: 12_000 }],
+    }
+    const { sessionId } = await s.connection.newSession('/repo')
+    s.connection.register(sessionId, new Target())
+    for (const contextWindow of [1_000_000, 400_000]) {
+      s.sdk.script = (query) => {
+        query.running()
+        query.finish({ modelUsage: { 'claude-opus-5-6': { contextWindow } } as never })
+      }
+      await s.connection.prompt(sessionId, [{ type: 'text', text: 'go' }])
+    }
+    expect(await s.connection.readContext!('closed', '/repo', {})).toMatchObject({
+      size: 1_000_000,
+      autoCompactWindow: 400_000,
+    })
+    const provider = (token: string) => {
+      const env = {
+        ANTHROPIC_BASE_URL: 'https://gateway.example',
+        ANTHROPIC_AUTH_TOKEN: token,
+        ANTHROPIC_MODEL: 'claude-opus-5-6',
+      }
+      return { providerLaunch: { env, claudeFlagEnv: env } }
+    }
+    const elsewhere = await s.connection.readContext!('closed', '/repo', provider('one'))
+    expect(elsewhere?.size).toBe(400_000)
+
+    s.sdk.script = (query) => {
+      query.running()
+      query.finish({
+        modelUsage: { 'claude-opus-5-6': { contextWindow: 800_000 } } as never,
+      })
+    }
+    const own = await s.connection.newSession('/repo', provider('one'))
+    s.connection.register(own.sessionId, new Target())
+    await s.connection.prompt(own.sessionId, [{ type: 'text', text: 'go' }])
+    const sizes = await Promise.all(
+      [provider('one'), provider('two'), {}].map(
+        async (options) => (await s.connection.readContext!('closed', '/repo', options))?.size,
+      ),
+    )
+    expect(sizes).toEqual([800_000, 400_000, 1_000_000])
+  })
+
   it('keeps the context it knows when a provider counts no tokens', async () => {
     const turn =
       (counts: boolean) =>
