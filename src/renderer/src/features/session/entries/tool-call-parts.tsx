@@ -111,6 +111,12 @@ export const ToolBody = memo(function ToolBody({
       : content
   const path = entry.locations[0]?.path
   const failureDetails = command ? null : failedToolFallbackDetails(entry)
+  // The card's own row already names the file and its counts, so a diff alone needs no head.
+  const onlyBlock =
+    visibleContent.length === 1 &&
+    media.length === 0 &&
+    !command &&
+    !Object.values(failureDetails ?? {}).some(Boolean)
   return (
     <>
       {command && (
@@ -218,7 +224,7 @@ export const ToolBody = memo(function ToolBody({
             </ToolCallSection>
           )
         }
-        if (c.type === 'diff') {
+        if (c.type === 'diff' && !onlyBlock) {
           return (
             <ToolCallSection key={index} label={t('toolCall.section.changes')} labels={labels}>
               {block(c)}
