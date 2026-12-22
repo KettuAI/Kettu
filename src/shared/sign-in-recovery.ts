@@ -30,6 +30,29 @@ export interface SignInRecoveryState {
   postClearAction: PostClearSignInAction
 }
 
+/** The methods that show a code to enter on any computer, which hosts of every version name so. */
+const DEVICE_CODE_METHODS: ReadonlySet<string> = new Set([
+  'chat-gpt-device-code', // Codex
+  'grok-device-login', // Grok
+  'device-pairing', // Droid
+])
+
+/**
+ * An agent's sign-in methods in the order to offer them. A browser sign-in comes back to the
+ * loopback address of the computer the agent runs on, so when that is another computer than the
+ * one in use, the device code goes first. A local WSL distribution is a host of its own but the
+ * same computer: Windows forwards localhost to it, so it keeps the agent's order.
+ */
+export function orderSignInMethods(
+  methods: readonly AgentAuthMethod[],
+  { remote, wsl }: { remote: boolean; wsl: boolean },
+): readonly AgentAuthMethod[] {
+  if (!remote || wsl) return methods
+  const deviceCode = methods.filter((method) => DEVICE_CODE_METHODS.has(method.id))
+  if (deviceCode.length === 0) return methods
+  return [...deviceCode, ...methods.filter((method) => !DEVICE_CODE_METHODS.has(method.id))]
+}
+
 /** Whether `method` can be invoked directly on this client to trigger interactive re-login. */
 function isRunnableAgentMethod(method: AgentAuthMethod, remote: boolean): boolean {
   return method.type === 'agent' && (!remote || method.delegated === true)

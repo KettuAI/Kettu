@@ -11,7 +11,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { AgentAuthMethod } from '@shared/agent-host'
 import { signsInWithKeyOnly } from '@shared/agents'
-import { resolveSignInRecovery } from '@shared/sign-in-recovery'
+import { orderSignInMethods, resolveSignInRecovery } from '@shared/sign-in-recovery'
 import type { AgentId } from '@shared/thread'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
@@ -41,6 +41,7 @@ import {
   useAgentsStore,
   useSignInPage,
 } from '@renderer/stores/agents'
+import { hostWslDistroById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
 
 const NO_METHODS: AgentAuthMethod[] = []
 
@@ -65,7 +66,11 @@ export function SignIn({
   const name = agentName(agentId, hostId)
   // An agent that signs in only with its key declares no method; its key is set on its page.
   const keyOnly = signsInWithKeyOnly(agentId)
-  const methods = useMemo<AgentAuthMethod[]>(
+  // A device, or this window on another host: an agent method that hands over no page opens its
+  // browser on the computer the agent runs on.
+  const remote = isWeb || hostId !== null
+  const wsl = useHostPlatformsStore((s) => hostWslDistroById(s, hostId) !== null)
+  const methods = useMemo<readonly AgentAuthMethod[]>(
     () =>
       keyOnly
         ? [
@@ -77,8 +82,8 @@ export function SignIn({
               envVars: [],
             },
           ]
-        : declared,
-    [keyOnly, declared, name, t],
+        : orderSignInMethods(declared, { remote, wsl }),
+    [keyOnly, declared, remote, wsl, name, t],
   )
   const [busy, setBusy] = useState<string | null>(null)
   const [clearing, setClearing] = useState(false)
@@ -90,9 +95,6 @@ export function SignIn({
   const setError = (message: string | null) =>
     setErrorState(message === null ? null : { target: targetKey, message })
   const page = useSignInPage(hostId, agentId)
-  // A device, or this window on another host: an agent method that hands over no page opens its
-  // browser on the computer the agent runs on.
-  const remote = isWeb || hostId !== null
   const listed = page === null ? methods : NO_METHODS
   const recovery = useMemo(
     () =>
