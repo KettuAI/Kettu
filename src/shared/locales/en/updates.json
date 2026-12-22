@@ -603,5 +603,17 @@
     "unsupported": "Kettu has no update command for the way {{name}} was installed. Update it the way you installed it.",
     "unknown": "Kettu cannot tell how {{name}} was installed, so it does not guess a command. Update it the way you installed it.",
     "copyInUse": "Kettu uses the copy at {{path}}"
+  },
+  "version": {
+    "skip": "Skip this version",
+    "skipOn": "Skip on {{hosts}}",
+    "stopSkipping": "Stop skipping",
+    "skipped": "Skipped",
+    "skippedNote": "Skipped · you’ll hear about the next version",
+    "skippedVersion": "{{version}} is skipped",
+    "skippedInstalls": "Skipped, but already prepared: it installs when Kettu quits",
+    "skippedToast": "Skipped Kettu {{version}}",
+    "skippedToastDesc": "You’ll hear about the next version. You can still update in Settings › Updates.",
+    "skipFailed": "Couldn’t change the skipped version"
   }
 }

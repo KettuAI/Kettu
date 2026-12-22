@@ -85,8 +85,21 @@
   font-size: 10.5px;
   font-weight: 600;
   color: var(--text-tertiary);
+  white-space: pre;
   pointer-events: none;
   animation: topo-fade 0.6s ease both;
+}
+
+/* Only the name gives way, so that what follows it in some languages stays. */
+.topo-zone:has(> .topo-zone__name) {
+  display: flex;
+}
+
+.topo-zone__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: auto;
 }
 
 .topo-svg {
@@ -541,6 +554,7 @@
   font-size: 12px;
   line-height: 1.5;
   color: var(--text-secondary);
+  overflow-wrap: anywhere;
 }
 
 .topo-more {
@@ -1023,6 +1037,24 @@
   flex: 1;
 }
 
+/* The computer at the center can have a long name, which leaves the controls their room. */
+.topo-head__sub > span {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topo-head .ui-segc__label {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topo-head > :is(.ui-segc, .ui-buttonc) {
+  flex: none;
+}
+
 .topo-check {
   display: inline-flex;
   flex: none;
@@ -1232,6 +1264,7 @@
   flex-direction: column;
   gap: 18px;
   padding: 18px 18px 24px;
+  overflow-wrap: anywhere;
   animation: topo-fade 0.25s ease both;
 }
 
@@ -1297,6 +1330,10 @@
   font-size: 11.5px;
   font-weight: 600;
   color: var(--text-secondary);
+}
+
+.topo-sec > h3 > .topo-link {
+  flex: none;
 }
 
 .topo-sec__aside {

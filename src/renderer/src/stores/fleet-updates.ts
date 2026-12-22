@@ -13,6 +13,7 @@ import {
 import {
   deriveFleetCombinedView,
   deriveFleetHarnessSummary,
+  fleetClientDismissId,
   fleetHarnessHostKey,
   parseFleetHarnessKey,
   type FleetCombinedView,
@@ -34,6 +35,7 @@ import {
   FLEET_CONFIRM_TIMEOUT_ERROR,
   FLEET_HOST_BUSY_ERROR,
   FLEET_RESTART_INCOMPLETE_ERROR,
+  FLEET_REMOTE_CHECK_STALE_MS,
   FLEET_RESTART_SESSION_TTL_MS,
   FLEET_RESTART_TIMEOUT_MS,
   FLEET_WORK_CHECK_FAILED_ERROR,
@@ -66,6 +68,7 @@ import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import { localDay } from '@shared/remote/relay-report'
 import {
   isPrereleaseVersion,
+  skippedVersionOnOffer,
   type UpdateChannel,
   type UpdateConfirmationAction,
   type UpdateConfirmationRequest,
@@ -1104,6 +1107,17 @@ function recordCheckedIdleResult(hostId: string, status: UpdateStatus): void {
   }
 }
 
+/**
+ * Whether a host that skipped the version it found is to be asked for a newer one. Nothing else
+ * checks a host again by itself once it has found a version.
+ */
+function skippedCheckDue(hostId: string, status: UpdateStatus, now: number): boolean {
+  if (skippedVersionOnOffer(status) === null) return false
+  if (status.phase && status.phase !== 'available' && status.phase !== 'ready') return false
+  const last = autoCheckAttempts.get(hostId)
+  return last === undefined || now - last >= FLEET_REMOTE_CHECK_STALE_MS
+}
+
 /** This computer's running version, and the channel that version belongs to. */
 function selfBuild(): { selfVersion: string | null; selfChannel: UpdateChannel } {
   const localStatus = useUpdatesStore.getState().status
@@ -1122,6 +1136,8 @@ function canAutoCheckRemoteHost(hostId: string, status: UpdateStatus, now: numbe
   const last = autoCheckAttempts.get(hostId)
   if (last !== undefined && now - last < AUTO_CHECK_COOLDOWN_MS) return false
   if (updateChannelOf(status) === 'beta') return true
+  // A check that found only the skipped version reminded of nothing, so it was not the day's one.
+  if (status.skipped) return true
   if (!stableHostsCheckedOn(localDay(now)).includes(hostId)) return true
   return canOfferSelfVersionToHost({
     hostVersion: status.current,
@@ -1262,11 +1278,12 @@ export async function syncRemoteHostUpdates(
         const now = Date.now()
         const latestByChannel = latestKnownFleetVersionByChannel()
         if (
-          needsRemoteUpdateCheck(status, now, {
+          skippedCheckDue(hostId, status, now) ||
+          (needsRemoteUpdateCheck(status, now, {
             fleetLatestByChannel: latestByChannel,
             confirmedIdleVersion: confirmedIdleVersionOf(hostId, status),
           }) &&
-          (options?.forceCheck || canAutoCheckRemoteHost(hostId, status, now))
+            (options?.forceCheck || canAutoCheckRemoteHost(hostId, status, now)))
         ) {
           recordAutoCheck(hostId, status, now)
           try {
@@ -1768,6 +1785,7 @@ export function initFleetUpdates(): () => void {
       const needsCheck =
         Boolean(info?.updates) &&
         (!remoteStatus ||
+          skippedCheckDue(host.id, remoteStatus, now) ||
           (needsRemoteUpdateCheck(remoteStatus, now, {
             fleetLatestByChannel: latestByChannel,
             confirmedIdleVersion: confirmedIdleVersionOf(host.id, remoteStatus),
@@ -1890,6 +1908,37 @@ export function restoreFleetDismissed(snapshot: FleetDismissSnapshot): void {
     dismissedVersion: snapshot.prevKey,
   })
   setSettingsDot(snapshot.prevDot)
+}
+
+/**
+ * Skips a Kettu version on one computer (null: this one), or with a null version stops skipping,
+ * which brings its reminder back even where the card was closed on it before.
+ */
+export async function skipKettuVersion(
+  hostId: string | null,
+  version: string | null,
+): Promise<UpdateStatus> {
+  const previous =
+    hostId === null
+      ? useUpdatesStore.getState().status
+      : useFleetUpdatesStore.getState().remoteStatuses[hostId]
+  const status =
+    hostId === null
+      ? await window.kettu.updates.skip(version)
+      : await adminCall(hostId, 'updates.skip', { version })
+  if (hostId === null) useUpdatesStore.setState({ status })
+  else applyRemoteUpdateStatus(hostId, status)
+  if (version === null && previous?.skipped) {
+    const id = fleetClientDismissId(hostId, previous.skipped)
+    const { dismissedTaskIds } = useFleetUpdatesStore.getState()
+    if (dismissedTaskIds.includes(id)) {
+      const kept = dismissedTaskIds.filter((entry) => entry !== id)
+      persistDismissedTaskIds(kept)
+      persistDismissedBanner(null)
+      useFleetUpdatesStore.setState({ dismissedTaskIds: kept, dismissedVersion: null })
+    }
+  }
+  return status
 }
 
 export function resetFleetCompleted(): void {

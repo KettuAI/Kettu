@@ -176,8 +176,8 @@ export async function resumeOffset(
 }
 
 export interface EachLineOptions {
-  /** Only lines holding these bytes are decoded and passed on; the rest are skipped unread. */
-  contains?: string
+  /** Only lines holding one of these are decoded and passed on; the rest are skipped unread. */
+  contains?: string | readonly string[]
   signal?: AbortSignal
 }
 
@@ -191,8 +191,11 @@ export async function eachLine(
   line: (text: string, end: number) => void,
   options: EachLineOptions = {},
 ): Promise<number> {
-  const needle = options.contains ? Buffer.from(options.contains) : null
-  const overlapLen = needle && needle.length > 1 ? needle.length - 1 : 0
+  const wanted = typeof options.contains === 'string' ? [options.contains] : options.contains
+  const needles = wanted?.length ? wanted.map((text) => Buffer.from(text)) : null
+  const holdsNeedle = (bytes: Buffer): boolean =>
+    needles === null || needles.some((needle) => bytes.indexOf(needle) >= 0)
+  const overlapLen = Math.max(0, ...(needles ?? []).map((needle) => needle.length - 1))
   let carryParts: Buffer[] = []
   let carryLen = 0
   let carryMatched = false
@@ -200,15 +203,13 @@ export async function eachLine(
   let offset = start
 
   const checkPieceMatchesNeedle = (piece: Buffer): boolean => {
-    if (!needle) return true
+    if (!needles) return true
     if (carryMatched) return true
     if (piece.length === 0) return false
-    if (piece.indexOf(needle) >= 0) return true
+    if (holdsNeedle(piece)) return true
     if (carryTail && overlapLen > 0) {
       const head = piece.subarray(0, Math.min(piece.length, overlapLen))
-      if (Buffer.concat([carryTail, head], carryTail.length + head.length).indexOf(needle) >= 0) {
-        return true
-      }
+      if (holdsNeedle(Buffer.concat([carryTail, head], carryTail.length + head.length))) return true
     }
     return false
   }
@@ -237,7 +238,7 @@ export async function eachLine(
       if (newline < 0) {
         if (from < chunk.length) {
           const piece = from === 0 ? chunk : chunk.subarray(from)
-          if (needle && !carryMatched) {
+          if (needles && !carryMatched) {
             if (checkPieceMatchesNeedle(piece)) {
               carryMatched = true
               carryTail = null
@@ -246,7 +247,7 @@ export async function eachLine(
             }
           }
           // Only retain unfinished slices when unfiltered or when a match is still possible.
-          // When `needle` is set and hasn't matched yet, slices are still needed in case a later
+          // When `needles` are set and none matched yet, slices are still needed in case a later
           // chunk matches; concatenating only once at the delimiter keeps copies O(n) linear.
           carryParts.push(piece)
           carryLen += piece.length
@@ -257,7 +258,7 @@ export async function eachLine(
       if (carryParts.length > 0) {
         const totalLen = carryLen + piece.length
         const end = offset + totalLen + 1
-        const matched = !needle || carryMatched || checkPieceMatchesNeedle(piece)
+        const matched = carryMatched || checkPieceMatchesNeedle(piece)
         if (totalLen > 0 && matched) {
           if (piece.length > 0) carryParts.push(piece)
           const joined = Buffer.concat(carryParts, totalLen)
@@ -270,7 +271,7 @@ export async function eachLine(
         offset = end
       } else {
         const end = offset + piece.length + 1
-        if (piece.length > 0 && (!needle || piece.indexOf(needle) >= 0)) {
+        if (piece.length > 0 && holdsNeedle(piece)) {
           line(piece.toString('utf8').replace(/\r$/, ''), end)
         }
         offset = end

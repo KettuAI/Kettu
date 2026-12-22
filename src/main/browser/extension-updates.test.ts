@@ -76,6 +76,7 @@ function makeHarness(options?: {
   let appState: AppState = {
     lastRunVersion: '0.1.0',
     dismissedUpdate: null,
+    skippedUpdate: null,
     updateAfterMove: null,
     notifiedUpdate: null,
     updateSources: null,

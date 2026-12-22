@@ -4894,6 +4894,7 @@ export class SessionManager {
       stillRunning: live ? this.stillRunning(live) : null,
       ...(this.workPending(record, status) ? { workPending: true as const } : {}),
       ...(record.botDelivery ? { botDeliveryAt: record.botDelivery.reportedAt } : {}),
+      ...(record.botOutsideOnly ? { botOutsideOnly: true as const } : {}),
       ...(record.interrupted ? { interrupted: { ...record.interrupted } } : {}),
       ...(session?.swarm
         ? {
@@ -11237,6 +11238,7 @@ export class SessionManager {
           ? { requestedMode: params.mode.trim() }
           : {}),
       },
+      ...(params.bot.sourceKind === 'webhook' ? { botOutsideOnly: true as const } : {}),
       description: null,
       branch: worktree?.branch ?? null,
       ...(resolvedProvider.provider ? { provider: resolvedProvider.provider } : {}),
@@ -12653,6 +12655,7 @@ export class SessionManager {
       'stepPathBase',
       'interrupted',
       'sessionAlwaysAllow',
+      'botOutsideOnly',
       'waitingDecisions',
       'memorySentAt',
       'promptPrefixRef',
@@ -12779,6 +12782,7 @@ export class SessionManager {
       'suggestRoute',
       'interrupted',
       'sessionAlwaysAllow',
+      'botOutsideOnly',
       'waitingDecisions',
       'memorySentAt',
       'memorySentTo',
@@ -13028,6 +13032,7 @@ export class SessionManager {
     options?: { joins?: boolean },
   ): void {
     const { record } = live
+    for (const { from } of prompts) if (from) this.keepOutsideScope(live, from)
     const added = prompts
       .map((prompt) => originOfPrompt(record, prompt, (from) => this.isFromOutside(from)))
       .reduce(joinedOrigin)
@@ -13041,6 +13046,26 @@ export class SessionManager {
       record.startedOutside = true
     }
     record.turnOrigin = options?.joins ? joinedOrigin(turnOriginOf(record), added) : added
+  }
+
+  /**
+   * A webhook's later call may find its session let go since the last one. The session then answers
+   * within the level it was opened at again, and never above the one the call came with.
+   */
+  private keepOutsideScope(live: Live, from: FromSession): void {
+    const { record } = live
+    if (!record.botOutsideOnly || !record.botWorkPermission || !from.bot?.level) return
+    if (live.routineScope !== null || !BOT_GATED_HARNESSES.has(harnessOf(record.agentId))) return
+    const level = minGrantLevel(record.botWorkPermission.level, from.bot.level)
+    if (level !== 'full') live.routineScope = scopeOfLevel(level)
+  }
+
+  /** The owner made a webhook's session go further, so no call from outside may use it again. */
+  private noteOwnerWidened(live: Live): void {
+    if (!live.record.botOutsideOnly) return
+    delete live.record.botOutsideOnly
+    if (live.saved) this.save(live)
+    this.touch(live.id)
   }
 
   /** Who set off the session's last turn; a subagent's work belongs to its session's turn. */
@@ -32303,6 +32328,7 @@ export class SessionManager {
     roleTransition?: { kind: 'set'; role: FoundRole } | { kind: 'clear'; previousTitle: string },
     maxRank?: ModeRank,
   ): Promise<void> {
+    this.noteOwnerWidened(live)
     const ownsLock = handoff === undefined
     let active: { token: symbol; generation: number }
     if (ownsLock) {
@@ -33108,6 +33134,13 @@ export class SessionManager {
           !existing.channel
         )
       })
+    // An agent's own commands may change its permissions in ways Kettu does not see.
+    if (
+      isRealUserPrompt &&
+      content.some((part) => part.type === 'text' && part.text.trimStart().startsWith('/'))
+    ) {
+      this.noteOwnerWidened(live)
+    }
     const entryId = this.nextId(live)
     const entry: ThreadEntry = {
       kind: 'user',
@@ -35082,7 +35115,7 @@ export class SessionManager {
     patch: Partial<
       Pick<
         NonNullable<SessionRecord['task']>,
-        'taskTitle' | 'generatedTitle' | 'titleLocked' | 'round'
+        'taskTitle' | 'generatedTitle' | 'titleLocked' | 'round' | 'outside'
       >
     >,
   ): void {
@@ -35093,6 +35126,7 @@ export class SessionManager {
     const nextTask = { ...record.task }
     if (patch.taskTitle !== undefined) nextTask.taskTitle = patch.taskTitle
     if (patch.round !== undefined) nextTask.round = patch.round
+    if (patch.outside) nextTask.outside = true
     if (patch.titleLocked !== undefined) {
       if (patch.titleLocked) nextTask.titleLocked = true
       else delete nextTask.titleLocked
@@ -35930,6 +35964,7 @@ export class SessionManager {
         delete record.stepPathBase
         delete record.interrupted
         delete record.sessionAlwaysAllow
+        delete record.botOutsideOnly
         delete record.waitingDecisions
         delete record.memorySentAt
         delete record.promptPrefixRef
@@ -36245,6 +36280,7 @@ export class SessionManager {
       'stepPathBase',
       'interrupted',
       'sessionAlwaysAllow',
+      'botOutsideOnly',
       'waitingDecisions',
       'promptPrefixRef',
       'promptPrefixSnapshot',
@@ -36380,6 +36416,7 @@ export class SessionManager {
         'suggestRoute',
         'interrupted',
         'sessionAlwaysAllow',
+        'botOutsideOnly',
         'waitingDecisions',
         'memorySentAt',
         'memorySentTo',
@@ -43103,7 +43140,7 @@ export class SessionManager {
     this.deps.usage.record(
       recordRows({
         sessionId: live.id,
-        acpSessionId: live.record.acpSessionId,
+        acpSessionId: result.sessionId ?? live.record.acpSessionId,
         agentId: live.record.agentId,
         project: live.record.projectPath,
         turnEntryId: `suggest-${randomUUID()}`,
@@ -44172,6 +44209,7 @@ export class SessionManager {
         ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
       })
       return {
+        sessionId: result.sessionId,
         text: result.text,
         synthetic: false,
         tokens: result.tokens,
@@ -44280,7 +44318,7 @@ export class SessionManager {
     this.deps.usage.record(
       recordRows({
         sessionId: live.id,
-        acpSessionId: live.record.acpSessionId,
+        acpSessionId: result.sessionId ?? live.record.acpSessionId,
         agentId: entry.agentId,
         project: live.record.projectPath,
         turnEntryId: `side-${entry.id}`,
@@ -45882,6 +45920,16 @@ export class SessionManager {
         given = note ? { optionId, note } : { optionId }
       }
     }
+    // Allowing something for good, or a plan that goes on in another mode, outlasts this turn. A
+    // tool allowed for the whole Bot is a grant of its own and changes nothing here.
+    if (
+      !botMcpAllow &&
+      (result.kind === 'allow_always' ||
+        sessionAllow ||
+        (pending.plan && result.kind !== 'reject_once'))
+    ) {
+      this.noteOwnerWidened(live)
+    }
     this.settlePermission(live, requestId, result)
     live.answered.set(requestId, device ?? null)
     if (live.answered.size > ANSWERS_KEPT) {
@@ -46279,6 +46327,15 @@ export class SessionManager {
     optionId: string,
     value: string | boolean,
   ): Promise<void> {
+    const before = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (before?.botOutsideOnly) {
+      // Taken back before the change, so no call from outside comes in between.
+      const live = await this.revive(sessionId)
+      const option = live.thread.session.config.find((item) => item.id === optionId)
+      if (option?.category !== 'model' && option?.category !== 'thought_level') {
+        this.noteOwnerWidened(live)
+      }
+    }
     await this.setConfigOptionInternal(sessionId, optionId, value, { remember: true })
     this.noteModeChosen(sessionId, optionId)
   }
@@ -47904,6 +47961,7 @@ export class SessionManager {
       ...(permission ? { permission } : {}),
       choices,
       held: this.firstHeld(sessionId),
+      outside: this.turnOrigin(sessionId) === 'outside',
       ...(runningWork.length > 0 ? { runningWork } : {}),
     }
   }
@@ -50615,6 +50673,7 @@ export class SessionManager {
       throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
     }
 
+    this.noteOwnerWidened(live)
     const previousAgentId = live.record.agentId
     const currentRank = this.starterRank(sessionId)
 
@@ -51681,6 +51740,7 @@ export class SessionManager {
     failureReason?: SessionFailureReason
     retryAt?: number
     pendingWork?: ReportPendingWork | null
+    outside?: boolean
   }): Promise<void> {
     const completedAt = this.now()
     const endedFailure =
@@ -51705,6 +51765,7 @@ export class SessionManager {
       title: params.targetTitle,
       hostId: params.targetHostId,
       hostName: params.targetHostName,
+      ...(params.outside ? { outside: true as const } : {}),
       ended: {
         agent: params.targetAgentName,
         stopReason: params.stopReason,

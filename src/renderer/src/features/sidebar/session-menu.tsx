@@ -672,6 +672,7 @@ export function SessionMenuItems({
           <DropdownMenuItem
             key={name}
             {...props}
+            data-reason={reason ? '' : undefined}
             disabled={disabled}
             title={reason ?? undefined}
             className={cn(reason && 'h-auto items-start py-1.5')}
@@ -1138,6 +1139,7 @@ export function MultiSessionMenuItems({
                   <DropdownMenuItem
                     key={name}
                     {...props}
+                    data-reason={reason ? '' : undefined}
                     disabled={disabled}
                     title={reason ?? undefined}
                     className={cn(reason && 'h-auto items-start py-1.5')}
@@ -1367,18 +1369,27 @@ function OpenInSplitItem({
   const { t } = useTranslation('sidebar')
   const accelerator = SPLIT_ACCELERATORS[side]
   return (
-    <DropdownMenuItem disabled={reason !== null} onClick={onClick} data-accelerator={accelerator}>
-      {side === 'right' ? (
-        <MenuGlyph icon={SidebarRightIcon} />
-      ) : (
-        <MenuGlyph icon={SidebarBottomIcon} />
-      )}
-      {label}
-      {reason ? (
-        <span className="ml-auto pl-3 text-xs text-tertiary">{t(`row.noRoom.${reason}`)}</span>
-      ) : (
-        <DropdownMenuShortcut>{shortcutLabel(accelerator)}</DropdownMenuShortcut>
-      )}
+    <DropdownMenuItem
+      data-accelerator={accelerator}
+      data-reason={reason ? '' : undefined}
+      disabled={reason !== null}
+      className={cn(reason && 'h-auto items-start py-1.5')}
+      onClick={onClick}
+    >
+      <Glyph
+        icon={side === 'right' ? SidebarRightIcon : SidebarBottomIcon}
+        size={15}
+        className={cn('shrink-0 text-icon', reason && 'mt-0.5')}
+      />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate">{label}</span>
+        {reason && (
+          <span className="mt-0.5 text-caption leading-snug text-tertiary">
+            {t(`row.noRoom.${reason}`)}
+          </span>
+        )}
+      </span>
+      {!reason && <DropdownMenuShortcut>{shortcutLabel(accelerator)}</DropdownMenuShortcut>}
     </DropdownMenuItem>
   )
 }

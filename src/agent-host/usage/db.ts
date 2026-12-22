@@ -13,24 +13,69 @@ import type {
   UsageSource,
   UsageSummary,
 } from '@shared/usage'
+import { harnessOf } from '@shared/agents'
 import { isAgyPlaceholderModel, resolveAgyModelName } from '../acp/agy-proto'
 import { transaction } from '../sqlite'
 import { foldWal, foldWalToClose } from '../wal'
+import {
+  GAP_PREFIX,
+  HIDDEN_PREFIX,
+  isHiddenKey,
+  leavesNoLog,
+  sessionGaps,
+  type SessionUsage,
+} from './gaps'
 import {
   canonicalModel,
   normalizeModel,
   priceFor,
   PRICES,
   type FileCursor,
+  type ModelTotal,
+  type RunningTotal,
+  type SessionTotals,
   type UsageRow,
 } from './model'
 import { buildTurnUsage, parseTurnEntryId } from './record'
 import { keepsNewer } from './rows'
 
-export const SCHEMA_VERSION = 8
+export const SCHEMA_VERSION = 9
 
 /** Every time zone's offset is a multiple of 15 minutes, so a local day is a range of these. */
 export const QUARTER_MS = 900_000
+
+/** Claude Code's rows, whose sessions are looked up one by one; `claudf` is the next key after them. */
+const CLAUDE_KEYS = "source = 'log' AND key >= 'claude' AND key < 'claudf'"
+
+/** What version 9 adds, to find what Claude Code's messages leave out of a session's usage. */
+const GAP_SCHEMA = `
+  CREATE INDEX IF NOT EXISTS usage_claude_session ON usage (session_id) WHERE ${CLAUDE_KEYS};
+  CREATE INDEX IF NOT EXISTS usage_kettu_session ON usage (session_id) WHERE source = 'kettu';
+  -- The running totals in a session's log.
+  CREATE TABLE IF NOT EXISTS totals (
+    session_id TEXT NOT NULL,
+    seq        INTEGER NOT NULL,
+    agent_id   TEXT NOT NULL,
+    project    TEXT,
+    at         INTEGER NOT NULL,
+    until      INTEGER,
+    start      INTEGER,
+    base       INTEGER NOT NULL,
+    models     TEXT NOT NULL,
+    PRIMARY KEY (session_id, seq)
+  ) STRICT, WITHOUT ROWID;
+  -- Sessions with messages stored under another one, which a fork copied them to.
+  CREATE TABLE IF NOT EXISTS kin (
+    session_id TEXT NOT NULL,
+    other      TEXT NOT NULL,
+    PRIMARY KEY (session_id, other)
+  ) STRICT, WITHOUT ROWID;
+  -- Sessions whose usage changed since their gaps were last worked out.
+  CREATE TABLE IF NOT EXISTS unsettled (
+    session_id TEXT PRIMARY KEY,
+    agent_id   TEXT NOT NULL
+  ) STRICT, WITHOUT ROWID;
+`
 
 const SCHEMA = `
   CREATE TABLE usage (
@@ -80,6 +125,7 @@ const SCHEMA = `
     seen_at   INTEGER NOT NULL
   ) STRICT;
   CREATE INDEX cursors_by_agent ON cursors (agent_id);
+  ${GAP_SCHEMA}
 `
 
 /** Kettu's buckets summed again from its rows on the pre-v4 schema (used by upgrades 1 and 2). */
@@ -471,6 +517,22 @@ function upgradeToV8(db: DatabaseSync): void {
   `)
 }
 
+/**
+ * Version 9 reads Claude Code's running totals, which earlier versions skipped: its logs are read
+ * again from their start. The rows stay, since a session's log may be gone by now.
+ */
+function upgradeToV9(db: DatabaseSync): void {
+  db.exec(`
+    ${GAP_SCHEMA}
+    DELETE FROM cursors WHERE agent_id = 'claude-code' OR agent_id LIKE 'claude-code~%';
+    INSERT OR IGNORE INTO unsettled (session_id, agent_id)
+      SELECT session_id, MIN(agent_id) FROM usage
+      WHERE source = 'kettu' AND session_id IS NOT NULL
+        AND (agent_id = 'claude-code' OR agent_id LIKE 'claude-code~%')
+      GROUP BY session_id;
+  `)
+}
+
 /** The price list the queries join, in a temporary table of this connection. */
 function fillPrices(db: DatabaseSync): Set<string> {
   db.exec(`CREATE TEMP TABLE IF NOT EXISTS prices (
@@ -744,6 +806,47 @@ function prepareAll(db: DatabaseSync) {
         AND length(u.key) > length(?) + length(u.model) + 1
         AND substr(u.key, length(u.key) - length(u.model)) = ':' || u.model
         AND substr(u.key, length(?) + 1, length(u.key) - length(?) - length(u.model) - 1) = t.value`),
+    moveRow: sql('UPDATE usage SET session_id = ? WHERE key = ?'),
+    claudeRows: sql(`SELECT * FROM usage WHERE ${CLAUDE_KEYS} AND session_id = ?`),
+    kettuRows: sql("SELECT * FROM usage WHERE source = 'kettu' AND session_id = ?"),
+    agentKettuRows: sql("SELECT * FROM usage WHERE source = 'kettu' AND agent_id = ?"),
+    // A row an agent's log gave, not one worked out beside it.
+    logRow: sql(`
+      SELECT 1 FROM usage WHERE source = 'log' AND agent_id = ?
+        AND key NOT GLOB '${GAP_PREFIX}*' AND key NOT GLOB '${HIDDEN_PREFIX}*' LIMIT 1`),
+    // The sessions Kettu has a record of that the agent's own log holds as well.
+    recordedLogSessions: sql(`
+      SELECT DISTINCT session_id FROM usage WHERE source = 'log' AND agent_id = ?
+        AND key NOT GLOB '${HIDDEN_PREFIX}*'
+        AND session_id IN (SELECT session_id FROM usage WHERE source = 'kettu' AND agent_id = ?)`),
+    hiddenRows: sql(`SELECT * FROM usage WHERE key GLOB '${HIDDEN_PREFIX}*'`),
+    addKin: sql('INSERT OR IGNORE INTO kin (session_id, other) VALUES (?, ?)'),
+    dropKin: sql('DELETE FROM kin WHERE session_id = ? AND other = ?'),
+    kin: sql('SELECT other FROM kin WHERE session_id = ?'),
+    unsettle: sql('INSERT OR IGNORE INTO unsettled (session_id, agent_id) VALUES (?, ?)'),
+    unsettledAgents: sql('SELECT DISTINCT agent_id FROM unsettled'),
+    unsettled: sql('SELECT session_id FROM unsettled WHERE agent_id = ? LIMIT ?'),
+    settled: sql('DELETE FROM unsettled WHERE session_id = ?'),
+    totalsOf: sql('SELECT * FROM totals WHERE session_id = ?'),
+    putTotal: sql(`
+      INSERT OR REPLACE INTO totals (session_id, seq, agent_id, project, at, until, start, base, models)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    closeTotals: sql('UPDATE totals SET until = ? WHERE session_id = ? AND until IS NULL'),
+    dropTotals: sql('DELETE FROM totals WHERE session_id = ?'),
+    deleteTotals: sql('DELETE FROM totals WHERE agent_id = ?'),
+    deleteTotalsLike: sql('DELETE FROM totals WHERE agent_id LIKE ?'),
+    unsettleRecord: sql(`
+      INSERT OR IGNORE INTO unsettled (session_id, agent_id)
+      SELECT DISTINCT session_id, agent_id FROM usage
+      WHERE source = 'kettu' AND agent_id = ? AND session_id IS NOT NULL`),
+    unsettleRecordLike: sql(`
+      INSERT OR IGNORE INTO unsettled (session_id, agent_id)
+      SELECT DISTINCT session_id, agent_id FROM usage
+      WHERE source = 'kettu' AND agent_id LIKE ? AND session_id IS NOT NULL`),
+    unsettleGaps: sql(`
+      INSERT OR IGNORE INTO unsettled (session_id, agent_id)
+      SELECT DISTINCT session_id, agent_id FROM usage
+      WHERE ${CLAUDE_KEYS} AND key GLOB '${GAP_PREFIX}*'`),
     deleteRows: sql('DELETE FROM usage WHERE source = ? AND agent_id = ?'),
     deleteRowsLike: sql('DELETE FROM usage WHERE source = ? AND agent_id LIKE ?'),
     deleteBuckets: sql('DELETE FROM buckets WHERE source = ? AND agent_id = ?'),
@@ -841,6 +944,7 @@ export class UsageDb {
       if (from <= 4) upgradeToV5(db)
       if (from <= 5) upgradeToV6(db)
       if (from <= 7) upgradeToV8(db)
+      if (from <= 8) upgradeToV9(db)
       db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
     })
   }
@@ -933,49 +1037,114 @@ export class UsageDb {
     )
   }
 
+  private insert(sql: Statements, row: UsageRow): void {
+    this.ensureModelPrice(sql, row.model)
+    const cost = rowCost(row.cost)
+    sql.insertRow.run(
+      row.key,
+      row.source,
+      row.agentId,
+      row.sessionId,
+      row.project,
+      row.model,
+      row.at,
+      row.input,
+      row.output,
+      row.reasoning,
+      row.cacheRead,
+      row.cacheWrite,
+      row.cacheWrite1h,
+      row.turn,
+      cost,
+    )
+    this.bucket(sql, { ...row, cost }, 1)
+  }
+
+  private remove(sql: Statements, row: UsageRow): void {
+    sql.deleteRow.run(row.key)
+    this.bucket(sql, row, -1)
+  }
+
+  /** Marks a Claude Code session whose usage changed, so what its messages leave out is worked out again. */
+  private unsettle(sql: Statements, row: UsageRow): void {
+    if (!row.sessionId || harnessOf(row.agentId) !== 'claude-code' || isHiddenKey(row.key)) return
+    sql.unsettle.run(row.sessionId, row.agentId)
+  }
+
   /**
-   * Stores rows, adding each new one to its bucket and moving a grown one by the difference,
-   * and the cursor they were read up to, in one transaction. Returns how many rows changed.
+   * Keeps a message two logs hold, which a fork's copy makes, with the session it came from. Where
+   * the copy does not say, the session it is missing from remembers which one has it.
    */
-  write(rows: readonly UsageRow[], cursor: FileCursor | null = null): number {
+  private placeCopy(sql: Statements, stored: UsageRow, row: UsageRow): void {
+    if (row.source !== 'log' || !row.sessionId || !stored.sessionId) return
+    if (row.sessionId === stored.sessionId || harnessOf(row.agentId) !== 'claude-code') return
+    if (row.copied) {
+      sql.moveRow.run(row.sessionId, row.key)
+      sql.dropKin.run(row.sessionId, stored.sessionId)
+      this.unsettle(sql, stored)
+    } else {
+      sql.addKin.run(row.sessionId, stored.sessionId)
+    }
+    this.unsettle(sql, row)
+  }
+
+  private writeTotals(sql: Statements, read: SessionTotals): void {
+    const { sessionId, agentId, project } = read
+    if (read.whole) sql.dropTotals.run(sessionId)
+    else if (read.next !== null) sql.closeTotals.run(read.next, sessionId)
+    for (const total of read.totals) {
+      sql.putTotal.run(
+        sessionId,
+        total.seq,
+        agentId,
+        project,
+        total.at,
+        total.until,
+        total.start,
+        total.base ? 1 : 0,
+        JSON.stringify(total.models),
+      )
+    }
+    sql.unsettle.run(sessionId, agentId)
+  }
+
+  /**
+   * Stores rows, adding each new one to its bucket and moving a grown one by the difference, with
+   * the running totals read beside them and the cursor they were read up to, in one transaction.
+   * Returns how many rows changed.
+   */
+  write(
+    rows: readonly UsageRow[],
+    cursor: FileCursor | null = null,
+    totals: SessionTotals | null = null,
+  ): number {
     return this.guard((sql, db) => {
       let changed = 0
       this.transaction(db, () => {
+        if (totals) this.writeTotals(sql, totals)
         for (const row of rows) {
           this.ensureModelPrice(sql, row.model)
           const cost = rowCost(row.cost)
           const stored = sql.row.get(row.key)
           if (!stored) {
-            sql.insertRow.run(
-              row.key,
-              row.source,
-              row.agentId,
-              row.sessionId,
-              row.project,
-              row.model,
-              row.at,
-              row.input,
-              row.output,
-              row.reasoning,
-              row.cacheRead,
-              row.cacheWrite,
-              row.cacheWrite1h,
-              row.turn,
-              cost,
-            )
-            this.bucket(sql, { ...row, cost }, 1)
+            this.insert(sql, row)
+            this.unsettle(sql, row)
             changed++
             continue
           }
           const previous = fromRow(stored)
+          this.placeCopy(sql, previous, row)
           const nextRow = { ...row, cost }
           const nextAgentId =
             previous.source === 'log' && nextRow.source === 'log' ? row.agentId : previous.agentId
           const agentChanged = nextAgentId !== previous.agentId
           if (!agentChanged && !keepsNewer(previous, nextRow)) continue
+          this.unsettle(sql, row)
           sql.updateRow.run(
             nextAgentId,
-            row.sessionId,
+            row.copied || row.source !== 'log'
+              ? row.sessionId
+              : (previous.sessionId ?? row.sessionId),
             row.project,
             row.model,
             row.at,
@@ -1286,6 +1455,117 @@ export class UsageDb {
     }, null)
   }
 
+  /**
+   * Works out what the messages of up to `limit` changed sessions leave out of their usage, and
+   * brings the rows that hold it up to date. Returns how many rows changed and whether more
+   * sessions wait. An agent no log was read for is left alone: Kettu's own record counts for it.
+   */
+  settle(limit: number): { changed: number; more: boolean } {
+    return this.guard(
+      (sql, db) => {
+        let changed = 0
+        let done = 0
+        this.transaction(db, () => {
+          for (const { agent_id } of sql.unsettledAgents.all()) {
+            if (done >= limit) break
+            const agentId = String(agent_id) as AgentId
+            if (!sql.logRow.get(agentId)) continue
+            for (const { session_id } of sql.unsettled.all(agentId, limit - done)) {
+              changed += this.settleSession(sql, String(session_id), agentId)
+              sql.settled.run(String(session_id))
+              done++
+            }
+          }
+        })
+        return { changed, more: done >= limit }
+      },
+      { changed: 0, more: false },
+    )
+  }
+
+  private settleSession(sql: Statements, sessionId: string, agentId: AgentId): number {
+    const stored = new Map<string, UsageRow>()
+    const messages: UsageRow[] = []
+    for (const row of sql.claudeRows.all(sessionId).map(fromRow)) {
+      if (row.key.startsWith(GAP_PREFIX)) stored.set(row.key, row)
+      else messages.push(row)
+    }
+    const kin = sql.kin.all(sessionId).map((row) => String(row.other))
+    for (const other of kin) {
+      for (const row of sql.claudeRows.all(other).map(fromRow)) {
+        if (!row.key.startsWith(GAP_PREFIX)) messages.push(row)
+      }
+    }
+    const totals = sql.totalsOf.all(sessionId)
+    const session: SessionUsage = {
+      sessionId,
+      messages,
+      turns: sql.kettuRows
+        .all(sessionId)
+        .map(fromRow)
+        .filter((row) => harnessOf(row.agentId) === 'claude-code' && !isHiddenKey(row.key)),
+      agentId: totals[0] ? (String(totals[0].agent_id) as AgentId) : agentId,
+      project: totals[0]?.project ? String(totals[0].project) : null,
+      totals: totals.map((row): RunningTotal => ({
+        seq: num(row.seq),
+        at: num(row.at),
+        until: row.until === null ? null : num(row.until),
+        start: row.start === null ? null : num(row.start),
+        base: num(row.base) === 1,
+        models: JSON.parse(String(row.models)) as ModelTotal[],
+      })),
+      shared: kin.length > 0,
+    }
+    let changed = 0
+    for (const row of sessionGaps(session)) {
+      const old = stored.get(row.key)
+      stored.delete(row.key)
+      if (old && sameUsage(old, row)) continue
+      if (old) this.remove(sql, old)
+      this.insert(sql, row)
+      changed++
+    }
+    for (const row of stored.values()) {
+      this.remove(sql, row)
+      changed++
+    }
+    return changed
+  }
+
+  /**
+   * Shows the requests Kettu made of an agent for itself among the agent's logs, where those do not
+   * hold them. An agent that keeps such a session until Kettu removes it may have it read before or
+   * after the record is shown; its log counts then. Returns how many rows changed.
+   */
+  settleHidden(agentId: AgentId): number {
+    return this.guard((sql, db) => {
+      if (!sql.logRow.get(agentId)) return 0
+      const hidden = sql.agentKettuRows
+        .all(agentId)
+        .map(fromRow)
+        .filter((row) => isHiddenKey(row.key))
+      if (hidden.length === 0) return 0
+      const logged = new Set(
+        leavesNoLog(agentId)
+          ? []
+          : sql.recordedLogSessions.all(agentId, agentId).map((row) => String(row.session_id)),
+      )
+      let changed = 0
+      this.transaction(db, () => {
+        for (const row of hidden) {
+          const key = `${HIDDEN_PREFIX}${row.key}`
+          const shown = sql.row.get(key)
+          const inLog = row.sessionId !== null && logged.has(row.sessionId)
+          if (inLog === !shown) continue
+          if (shown) this.remove(sql, fromRow(shown))
+          else this.insert(sql, { ...row, key, source: 'log', turn: 0 })
+          changed++
+        }
+      })
+      return changed
+    }, 0)
+  }
+
   /** Forgets an agent's imported rows and cursors, so the next scan reads its logs afresh. */
   removeLogs(agentId: AgentId, includeAdded = !agentId.includes('~')): void {
     this.guard((sql, db) => {
@@ -1294,12 +1574,16 @@ export class UsageDb {
         deleted += Number(sql.deleteRows.run('log', agentId).changes ?? 0)
         deleted += Number(sql.deleteBuckets.run('log', agentId).changes ?? 0)
         deleted += Number(sql.deleteCursors.run(agentId).changes ?? 0)
+        sql.deleteTotals.run(agentId)
+        if (harnessOf(agentId) === 'claude-code') sql.unsettleRecord.run(agentId)
         // Shared base readers (e.g. antigravity) also clear their added instances' rows and cursors.
         if (includeAdded && !agentId.includes('~')) {
           const prefix = `${agentId}~%`
           deleted += Number(sql.deleteRowsLike.run('log', prefix).changes ?? 0)
           deleted += Number(sql.deleteBucketsLike.run('log', prefix).changes ?? 0)
           deleted += Number(sql.deleteCursorsLike.run(prefix).changes ?? 0)
+          sql.deleteTotalsLike.run(prefix)
+          if (agentId === 'claude-code') sql.unsettleRecordLike.run(prefix)
         }
       })
       if (deleted > 0) this.reclaimDb(db)
@@ -1355,6 +1639,9 @@ export class UsageDb {
     this.guard((sql, db) => {
       let deleted = 0
       this.transaction(db, () => {
+        // What was worked out from the record goes with it.
+        sql.unsettleGaps.run()
+        for (const row of sql.hiddenRows.all().map(fromRow)) this.remove(sql, row)
         deleted += Number(sql.deleteSourceRows.run('kettu').changes ?? 0)
         deleted += Number(sql.deleteSourceBuckets.run('kettu').changes ?? 0)
       })
@@ -1435,6 +1722,20 @@ function addParts(sum: TokenParts, add: TokenParts): void {
   sum.cacheSaved += add.cacheSaved
   // Priced groups add up; the sum stays null while every group it holds is unpriced.
   if (add.cost !== null) sum.cost = (sum.cost ?? 0) + add.cost
+}
+
+/** Whether a worked-out row still says the same. */
+function sameUsage(a: UsageRow, b: UsageRow): boolean {
+  return (
+    a.at === b.at &&
+    a.agentId === b.agentId &&
+    a.project === b.project &&
+    a.input === b.input &&
+    a.output === b.output &&
+    a.cacheRead === b.cacheRead &&
+    a.cacheWrite === b.cacheWrite &&
+    a.cacheWrite1h === b.cacheWrite1h
+  )
 }
 
 function rowCost(value: number | null | undefined): number | null {

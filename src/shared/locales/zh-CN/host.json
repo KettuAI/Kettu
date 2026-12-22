@@ -2243,6 +2243,7 @@
     "needsGithub": "请提供 github.com 上的仓库，或仓库里的某个文件夹",
     "noSkillFile": "{{url}} 里没有 {{file}}",
     "manySkills": "{{url}} 里有 {{count}} 个技能，请指定其中一个的文件夹",
+    "copyGone": "这个 .zip 解开的那一份已经删掉了，请重新选择这个 .zip。",
     "notFolder": "{{folder}} 不是文件夹",
     "folderNoSkillFile": "{{folder}} 里没有 {{file}}",
     "folderChildSkills_other": "{{folder}} 里没有 {{file}}，但包含 {{count}} 个技能子目录，请选择包含 {{file}} 的具体子目录",

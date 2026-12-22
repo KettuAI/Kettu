@@ -43,6 +43,7 @@ describe('AppStateStore local rollout and beta fields', () => {
         version: 1,
         lastRunVersion: '0.1.60',
         dismissedUpdate: '0.1.61',
+        skippedUpdate: '0.1.62',
       }),
       'utf8',
     )
@@ -50,6 +51,7 @@ describe('AppStateStore local rollout and beta fields', () => {
     const store = await AppStateStore.load(dir)
     expect(store.get().lastRunVersion).toBe('0.1.60')
     expect(store.get().dismissedUpdate).toBe('0.1.61')
+    expect(store.get().skippedUpdate).toBe('0.1.62')
     expect(store.get().rolloutSeed).toMatch(/^[0-9a-f]{32}$/)
     expect(store.get().versionActiveMinutes).toBeNull()
     expect(store.get().dismissedBetaPromptVersion).toBeNull()
@@ -118,6 +120,7 @@ describe('AppStateStore local rollout and beta fields', () => {
         version: 1,
         lastRunVersion: '0.1.85',
         dismissedUpdate: null,
+        skippedUpdate: null,
         lastSignedOut: { reason: 'unknown-reason', at: 1_700_000_000_000 },
       }),
       'utf8',
@@ -144,6 +147,7 @@ describe('AppStateStore local rollout and beta fields', () => {
         version: 1,
         lastRunVersion: '0.1.96',
         dismissedUpdate: null,
+        skippedUpdate: null,
         stableCheck: { at: 'today', latest: '0.1.96' },
       }),
       'utf8',
@@ -164,6 +168,7 @@ describe('AppStateStore local rollout and beta fields', () => {
         version: 1,
         lastRunVersion: '0.1.70',
         dismissedUpdate: null,
+        skippedUpdate: null,
         rolloutSeed: 'not-valid-hex',
         versionActiveMinutes: { version: '0.1.70', minutes: -5 },
         dismissedBetaPromptVersion: '0.1.71',

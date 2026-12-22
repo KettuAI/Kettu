@@ -1531,6 +1531,12 @@ export function registerIpcHandlers({
   handle('update:restart-when-idle', 0, () => updater.restartWhenIdle())
   handle('update:cancel-restart-when-idle', 0, () => updater.cancelRestartWhenIdle())
   handle('update:dismiss', 0, () => updater.dismiss())
+  handle('update:skip', 1, (_, version) => {
+    if (version !== null && typeof version !== 'string') {
+      throw new Error('"update:skip" takes a version string or null')
+    }
+    return updater.skip(version)
+  })
   handle('update:release-notes', 2, (_, version, options) =>
     updater.releaseNotes(version, releaseNotesOptions(options)),
   )

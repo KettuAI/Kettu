@@ -4069,7 +4069,6 @@
       "githubPlaceholder": "粘贴 GitHub 仓库、子目录或标签地址",
       "fetch": "拉取并检查",
       "foundIn": "在 {{source}} 中找到 {{count}} 个包",
-      "pickOne": "选择一个",
       "manifests": "Kettu 通过清单文件识别类型：SKILL.md、plugin.json、theme.json、workflow.yaml 或 server.json。",
       "formatGuide": "格式说明",
       "noUpload": "点击发布前不会上传任何文件。",
@@ -4078,8 +4077,13 @@
         "zip": "无法读取该压缩包",
         "nothing": "未找到可发布的内容",
         "nothingText": "请确认仓库或文件夹中包含有效的清单文件。",
-        "again": "重试"
-      }
+        "again": "重试",
+        "item": "{{name}} 没法发布"
+      },
+      "pickSome": "选择要发布的，每一项各开一个发布页",
+      "pinned": "只拉一次，固定在 {{commit}}",
+      "review_other": "继续发布 {{count}} 项",
+      "pickOne": "选择一个"
     },
     "review": {
       "back": "你的发布",
@@ -4164,7 +4168,8 @@
       "body": "版本 {{version}} 已上架到市场“{{section}}”分区，所有登录 Kettu 的用户都可以安装。",
       "privateBody": "版本 {{version}} 已就绪，可在登录你账号的电脑上安装。",
       "heldTitle": "{{name}} 正在审核中",
-      "heldBody": "版本 {{version}} 被安全扫描标记，正在等待人工审核，通常一天内完成。"
+      "heldBody": "版本 {{version}} 被安全扫描标记，正在等待人工审核，通常一天内完成。",
+      "next": "下一项"
     }
   },
   "appearance": {
@@ -4620,7 +4625,8 @@
       "reason": "原因：{{reason}}",
       "from": "从 {{source}} 读到",
       "previewTitle": "预览：别人看到的就是这样",
-      "previewSub": "去掉了虚线框和来源标签，最上面加上发现页里的那一行"
+      "previewSub": "去掉了虚线框和来源标签，最上面加上发现页里的那一行",
+      "waiting_other": "后面还有 {{count}} 项"
     },
     "resubmit": "重新提交",
     "install": "安装",
@@ -4654,7 +4660,10 @@
       "confirmed": "你确认过",
       "computed": "按文件算出来，这里改不了",
       "computedFrom": "按 {{file}} 算出来，这里改不了",
-      "auto": "自动生成"
+      "auto": "自动生成",
+      "repositoryFile": "仓库 · {{file}}",
+      "repositoryInfo": "GitHub · 仓库信息",
+      "release": "GitHub · release {{tag}}"
     },
     "readme": {
       "notAdopted": "根据包里的文件写的，还没采用",

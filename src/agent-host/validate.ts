@@ -90,6 +90,7 @@ import {
   BOT_MAX_PRIVATE_EXCEPTIONS,
   BOT_WEBHOOK_AUTH_HEADER_CHARS,
   BOT_WEBHOOK_ID_RE,
+  BOT_WEBHOOK_IDLE_MINUTES,
   BOT_WEBHOOK_INSTRUCTION_CHARS,
   BOT_WEBHOOK_NAME_CHARS,
   BOT_WEBHOOK_URL_CHARS,
@@ -97,6 +98,7 @@ import {
   isBotGrant,
   isBotGrantLevel,
   isBotWebhookAuthMode,
+  isBotWebhookIdleMinutes,
   normalizeBotAvatar,
   isBotHandle,
   isBotHostProjectMode,
@@ -2081,6 +2083,14 @@ function botWebhookInput(raw: unknown, partial: boolean): Partial<BotWebhookInpu
       if (!project) throw invalidParams('project must name a project with its path')
       out.project = project
     }
+  }
+  if (o.sessionIdleMinutes !== undefined) {
+    if (o.sessionIdleMinutes !== null && !isBotWebhookIdleMinutes(o.sessionIdleMinutes)) {
+      throw invalidParams(
+        `sessionIdleMinutes must be null or one of ${BOT_WEBHOOK_IDLE_MINUTES.join(', ')}`,
+      )
+    }
+    out.sessionIdleMinutes = o.sessionIdleMinutes
   }
   return out
 }
@@ -4498,6 +4508,7 @@ export function createValidators(platform: Platform): Validators {
       return { url }
     },
     'market.inspectLocal': (params) => ({ path: absolutePath(fields(params), 'path', platform) }),
+    'market.releaseLocal': (params) => ({ path: absolutePath(fields(params), 'path', platform) }),
     'market.installGithubTheme': (params) => {
       const o = fields(params)
       const url = string(o, 'url', URL_CHARS)
@@ -4537,7 +4548,15 @@ export function createValidators(platform: Platform): Validators {
         }
         subpath = o.subpath
       }
-      return { url, ...(subpath !== undefined ? { subpath } : {}) }
+      const commit = optionalString(o, 'commit', 40)
+      if (commit !== undefined && !/^[0-9a-f]{40}$/.test(commit)) {
+        throw invalidParams('commit must be a full commit id')
+      }
+      return {
+        url,
+        ...(subpath !== undefined ? { subpath } : {}),
+        ...(commit !== undefined ? { commit } : {}),
+      }
     },
     'market.checkZipPublish': (params) => {
       const o = fields(params)

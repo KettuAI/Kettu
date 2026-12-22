@@ -87,6 +87,8 @@ export interface PersistedRemoteDispatch {
   settledAt?: number
   status: SessionStatus
   round: number
+  /** Whether someone else's text set off the turn that sent it; absent before 0.1.97. */
+  outside?: boolean
 }
 
 interface PersistedLedgerFile {
@@ -128,6 +130,8 @@ export interface SessionDispatcherDeps {
     failureReason?: SessionFailureReason
     retryAt?: number
     pendingWork?: ReportPendingWork | null
+    /** The report counts as someone else's text, as the turn it reports on did. */
+    outside?: boolean
   }): Promise<void>
   /** Creates a local session, for a manual delegation to another local project. */
   createLocalSession(params: {
@@ -896,6 +900,7 @@ export class SessionDispatcher {
         settled: false,
         status: created.status,
         round: 1,
+        outside: from.outside === true,
       }
       this.dispatches.set(entry.id, entry)
       this.pruneAndPersist()
@@ -1180,6 +1185,7 @@ export class SessionDispatcher {
           settled: false,
           status: 'running',
           round: nextRound,
+          outside: from?.outside === true,
         }
         this.dispatches.set(record.id, record)
         this.pruneAndPersist()
@@ -1461,6 +1467,7 @@ export class SessionDispatcher {
           settled: false,
           status: outcome.summary.status,
           round: nextRound,
+          outside: from?.outside === true,
         }
         this.dispatches.set(record.id, record)
         this.pruneAndPersist()
@@ -1605,6 +1612,7 @@ export class SessionDispatcher {
         settled: false,
         status: created.status,
         round: 1,
+        outside: from.outside === true,
       }
       this.dispatches.set(record.id, record)
       this.pruneAndPersist()
@@ -1981,6 +1989,7 @@ export class SessionDispatcher {
     // 2. Wake the originating agent session with a structured report unless suppressed by stop_session.
     if (options?.deliverReport !== false && item.kind === 'agent' && item.report) {
       const failure = stopReason === null ? (options?.failure ?? null) : null
+      const outside = await this.reportsOutside(item, inspected)
       await this.deps
         .deliverRemoteReport({
           originSessionId: item.originSessionId,
@@ -1998,6 +2007,7 @@ export class SessionDispatcher {
               }
             : {}),
           ...(pendingWork ? { pendingWork } : {}),
+          ...(outside ? { outside: true } : {}),
         })
         .catch((error: unknown) => {
           this.deps.log(
@@ -2006,6 +2016,21 @@ export class SessionDispatcher {
           )
         })
     }
+  }
+
+  /**
+   * Whether a report counts as someone else's text: the turn that sent the work did, or the target
+   * says its own turn does. What an earlier version on either side leaves out counts as if it did.
+   */
+  private async reportsOutside(
+    item: PersistedRemoteDispatch,
+    inspected: RemoteSessionInspect | null,
+  ): Promise<boolean> {
+    if (item.outside !== false) return true
+    const target =
+      inspected ??
+      (await this.inspectRemoteSession(item.targetHostId, item.targetSessionId).catch(() => null))
+    return target?.outside !== false
   }
 
   private syncEventsNeeded(): void {

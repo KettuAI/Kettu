@@ -34,11 +34,13 @@ import {
 import { WORKFLOW_FILE_BYTES } from '@shared/workflow'
 import { HostError } from '../errors'
 import { t } from '../i18n'
+import { HARNESS_MANIFESTS } from '../plugins/convert'
 import { MANIFEST_FILE, readPackage, safePackagePath, type PackageFile } from '../plugins/package'
 import { parseWorkflow, problemText } from '../workflow/format'
 import { frontmatter } from './frontmatter'
 import { SKILL_FILE, SKILL_MD_BYTES, importedSkillFields } from './skill-catalog'
 import { commitAt, filesAt, treeAt } from './github-tree'
+import type { KeepArchive } from './skill-copies'
 import { isIgnoredSkillEntry, skillDirs } from './skills'
 import {
   DEFAULT_GITHUB_REF,
@@ -107,7 +109,13 @@ const NON_THEME_JSON = new Set([
 
 const SHORTHAND_REPO = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?$/
 
+/** A release's page; its tag may hold slashes, which GitHub escapes or not. */
+const RELEASE_PAGE = /^(?:https:\/\/)?github\.com\/([^/]+)\/([^/]+)\/releases\/tag\/([^?#]+)$/i
+const TAG = /^[A-Za-z0-9_@+-][A-Za-z0-9_.@+/-]{0,254}$/
+
 export interface ParsedGithubInput extends GithubSource {
+  /** The tag, when the address is a release's page; `ref` then names it. */
+  tag: string | null
   /** Exact repository-relative file path when the user pasted a `/blob/<ref>/<file>` URL. */
   blobFile: string | null
   canonicalUrl: string
@@ -115,14 +123,16 @@ export interface ParsedGithubInput extends GithubSource {
 
 /**
  * Parses `owner/repo`, `github.com/owner/repo...`, or full `https://github.com/...` URLs
- * (including `/tree/<ref>/<subpath>` and `/blob/<ref>/<file>`). Returns null on invalid input
- * or unsafe path segments.
+ * (including `/tree/<ref>/<subpath>`, `/blob/<ref>/<file>` and `/releases/tag/<tag>`). Returns
+ * null on invalid input or unsafe path segments.
  */
 export function parseGithubInput(raw: string): ParsedGithubInput | null {
   const trimmed = raw.trim().replace(/\/+$/, '')
   if (!trimmed || trimmed.length > 2048 || trimmed.includes('\0') || trimmed.includes('\\')) {
     return null
   }
+  const release = RELEASE_PAGE.exec(trimmed)
+  if (release) return releaseInput(release[1]!, release[2]!, release[3]!)
   // Reject dot/traversal segments before WHATWG URL normalization can collapse them.
   if (/(?:^|\/)\.\.?(?:\/|$)/.test(trimmed) || /%2e%2e|%2f|%5c/i.test(trimmed)) {
     return null
@@ -167,9 +177,24 @@ export function parseGithubInput(raw: string): ParsedGithubInput | null {
 
   return {
     ...parsed,
+    tag: null,
     blobFile,
     canonicalUrl: githubOriginUrl(parsed, parsed.path),
   }
+}
+
+function releaseInput(owner: string, repo: string, encoded: string): ParsedGithubInput | null {
+  let tag: string
+  try {
+    tag = decodeURIComponent(encoded)
+  } catch {
+    return null
+  }
+  const repository = githubSource(`https://github.com/${owner}/${repo}`)
+  if (!repository || repository.path !== '' || !TAG.test(tag)) return null
+  if (tag.split('/').some((part) => part === '' || part === '.' || part === '..')) return null
+  const source = { ...repository, ref: tag }
+  return { ...source, tag, blobFile: null, canonicalUrl: githubOriginUrl(source) }
 }
 
 /** Canonical GitHub `/blob/<ref>/<file>` URL suitable for workflow and single-file theme loaders. */
@@ -628,12 +653,14 @@ function inspectWorkflowBuffer(
 
 /**
  * Discovers all Kettu extension candidates inside an already-unpacked GitHub tarball rooted at
- * `source.path` (or `source.blobFile`).
+ * `source.path` (or `source.blobFile`). `publishing` adds what can be published but not installed
+ * from GitHub: Claude Code and Codex plugins, avatar packs and MCP bundles.
  */
 export function discoverTarballItems(
   tarball: Tarball,
   source: ParsedGithubInput,
   appVersion: string,
+  { publishing = false }: { publishing?: boolean } = {},
 ): MarketInspectItem[] {
   const items: MarketInspectItem[] = []
   const commit = tarball.commit
@@ -729,6 +756,13 @@ export function discoverTarballItems(
       items.push(item)
       continue
     }
+    if (publishing) {
+      const harness = inspectHarnessPlugin(tarball, dir, fallbackName, linkFound)
+      if (harness) {
+        items.push(harness)
+        continue
+      }
+    }
     if (byBase.has('theme.json')) {
       const files = filterThemePackageFiles(filesUnderDir(tarball, dir))
       const item = inspectThemeFiles(files, dir, fallbackName, linkFound, false)
@@ -754,6 +788,11 @@ export function discoverTarballItems(
       const item = inspectWorkflowBuffer(wfFile.data, dir, fallbackName, linkFound, false)
       item.githubUrl = githubBlobUrl(source, commit, wfFile.path)
       items.push(item)
+      continue
+    }
+
+    if (publishing && byBase.has(AVATAR_PACK_MANIFEST)) {
+      items.push(inspectAvatarPackFiles(filesUnderDir(tarball, dir), dir, fallbackName, linkFound))
       continue
     }
 
@@ -795,12 +834,16 @@ export function discoverTarballItems(
           candidate.githubUrl = githubBlobUrl(source, commit, file.path)
           items.push(candidate)
         }
+      } else if (publishing && lower.endsWith('.mcpb')) {
+        items.push(bundleItem(file.path, base, file.data.length))
       }
     }
 
     if (depth < MAX_DISCOVER_DEPTH) {
       const subdirs = [...(dirSubdirs.get(dir) ?? [])].sort()
       for (const sub of subdirs) {
+        // Its plugin.json is the harness plugin's own, not a Kettu plugin's.
+        if (publishing && HARNESS_DIRS.has(path.posix.basename(sub))) continue
         queue.push({ dir: sub, depth: depth + 1 })
       }
     }
@@ -808,6 +851,159 @@ export function discoverTarballItems(
 
   items.sort((a, b) => a.subpath.localeCompare(b.subpath) || a.kind.localeCompare(b.kind))
   return items
+}
+
+const HARNESS_DIRS = new Set(HARNESS_MANIFESTS.map(({ file }) => file.split('/')[0]!))
+const HARNESS_MARKETPLACE = '.claude-plugin/marketplace.json'
+
+/** A Claude Code or Codex plugin's folder, which converts into a Kettu plugin when published. */
+function inspectHarnessPlugin(
+  tarball: Tarball,
+  dir: string,
+  fallbackName: string,
+  linkFound: string | null,
+): MarketInspectItem | null {
+  const files = filesUnderDir(tarball, dir)
+  const manifest = HARNESS_MANIFESTS.map(({ file }) => files.find((each) => each.path === file))
+    .filter((file) => file !== undefined)
+    .at(0)
+  if (!manifest) return null
+  const raw = jsonRecord(manifest.data)
+  const name = cleanText(raw?.name)
+  const problem = linkFound
+    ? `Symlinks are not allowed (${linkFound})`
+    : name
+      ? null
+      : `${manifest.path} needs a name`
+  return {
+    key: itemKey('agent-plugin', dir),
+    kind: 'agent-plugin',
+    name: cleanText(raw?.displayName) ?? (name ? displayTitle(name) : fallbackName),
+    slug: toHandle(name ?? fallbackName),
+    version: cleanText(raw?.version),
+    description: cleanText(raw?.description),
+    subpath: dir,
+    summary: {
+      fileCount: files.length,
+      bytes: files.reduce((sum, file) => sum + file.data.length, 0),
+    },
+    valid: problem === null,
+    ...(problem === null ? {} : { problem }),
+  }
+}
+
+function jsonRecord(data: Buffer): Record<string, unknown> | null {
+  try {
+    const value = JSON.parse(data.toString('utf8').replace(/^\uFEFF/, '')) as unknown
+    return isRecord(value) ? value : null
+  } catch {
+    return null
+  }
+}
+
+/** An MCP bundle before its own manifest is read. */
+function bundleItem(subpath: string, base: string, bytes: number): MarketInspectItem {
+  return {
+    key: itemKey('mcp-server', subpath),
+    kind: 'mcp-server',
+    name: base,
+    version: null,
+    description: null,
+    subpath,
+    isFile: true,
+    summary: { fileCount: 1, bytes },
+    valid: false,
+  }
+}
+
+async function inspectBundle(
+  data: Buffer,
+  subpath: string,
+  base: string,
+): Promise<MarketInspectItem> {
+  const item = bundleItem(subpath, base, data.length)
+  if (data.length > PUBLISH_LIMITS.bytes) {
+    return { ...item, problem: 'MCP bundle exceeds size limit.' }
+  }
+  try {
+    const files = await readSafeZipFiles(data, {
+      maxBytes: PUBLISH_LIMITS.bytes,
+      maxFiles: PUBLISH_LIMITS.files,
+    })
+    const manifest = files.find((file) => file.path === 'manifest.json')
+    if (!manifest) throw new Error('Missing manifest.json inside .mcpb archive.')
+    const raw = JSON.parse(manifest.data.toString('utf8')) as unknown
+    if (!isRecord(raw)) throw new Error('Invalid manifest.json.')
+    const name = cleanText(raw.display_name) ?? cleanText(raw.name) ?? base
+    return {
+      ...item,
+      name,
+      slug: toHandle(cleanText(raw.name) ?? name),
+      version: cleanText(raw.version),
+      description: cleanText(raw.description),
+      valid: true,
+    }
+  } catch (error) {
+    return { ...item, problem: (error as Error).message }
+  }
+}
+
+/**
+ * The folders `.claude-plugin/marketplace.json` lists, as paths in the repository; null without
+ * the file or when it lists none here. A plugin it takes from another repository is left out,
+ * since only this download is read.
+ */
+function marketplaceFolders(tarball: Tarball, root: string): string[] | null {
+  const at = root === '' ? HARNESS_MARKETPLACE : `${root}/${HARNESS_MARKETPLACE}`
+  const file = tarball.files.find((each) => each.path === at)
+  const raw = file && file.data.length <= MANIFEST_SNIFF_BYTES ? jsonRecord(file.data) : null
+  if (!raw || !Array.isArray(raw.plugins)) return null
+  const metadata = isRecord(raw.metadata) ? raw.metadata : {}
+  const base = cleanText(metadata.pluginRoot) ?? ''
+  const folders = new Set<string>()
+  for (const plugin of raw.plugins as unknown[]) {
+    const source = isRecord(plugin) ? cleanText(plugin.source) : null
+    if (source === null) continue
+    const inside = path.posix
+      .normalize(source.startsWith('.') ? source : `${base}/${source}`)
+      .replace(/^\.?\/|\/+$/g, '')
+    const folder = inside === '.' ? '' : inside
+    if (folder !== '' && !safePackagePath(folder)) continue
+    const full = [root, folder].filter(Boolean).join('/')
+    if (full === '' || tarball.files.some((each) => each.path.startsWith(`${full}/`))) {
+      folders.add(full)
+    }
+  }
+  return folders.size > 0 ? [...folders] : null
+}
+
+/**
+ * What of a repository can be published: the folders its `.claude-plugin/marketplace.json` lists,
+ * else every folder with a manifest, at most 50 of them and four levels down.
+ */
+export async function discoverPublishItems(
+  tarball: Tarball,
+  source: ParsedGithubInput,
+  appVersion: string,
+): Promise<MarketInspectItem[]> {
+  const walk = (folder: string) =>
+    discoverTarballItems(tarball, { ...source, path: folder }, appVersion, { publishing: true })
+  const listed = source.blobFile === null ? marketplaceFolders(tarball, source.path) : null
+  const found = new Map((listed ?? []).flatMap(walk).map((item) => [item.key, item]))
+  const items = found.size > 0 ? [...found.values()] : walk(source.path)
+  return Promise.all(
+    items.slice(0, MAX_DISCOVER_ITEMS).map((item) => {
+      const file = item.subpath.toLowerCase().endsWith('.mcpb')
+        ? tarball.files.find((each) => each.path === item.subpath)
+        : undefined
+      return file ? inspectBundle(file.data, file.path, item.name) : item
+    }),
+  )
+}
+
+/** Where an address's archive is; a release's tag is named as one, never taken for a branch. */
+export function archiveUrl(source: ParsedGithubInput): string {
+  return tarballUrl(source.tag === null ? source : { ...source, ref: `refs/tags/${source.tag}` })
 }
 
 /** Downloads and inspects a public GitHub repository, branch, tag, or subpath. */
@@ -820,9 +1016,11 @@ export async function inspectGithubRepo(
   if (!source) {
     throw new HostError('invalid_params', 'Enter a valid GitHub repository URL or owner/repo.')
   }
-  const gz = await downloadTarball(tarballUrl(source), INSPECT_TAR_LIMITS, fetcher)
+  const gz = await downloadTarball(archiveUrl(source), INSPECT_TAR_LIMITS, fetcher)
   const tarball = await readTarball(gz, INSPECT_TAR_LIMITS)
-  const items = discoverTarballItems(tarball, source, appVersion)
+  // An address with a slash in its ref does not read back, so such a tag gives way to its commit.
+  const named = source.tag?.includes('/') ? { ...source, ref: tarball.commit } : source
+  const items = discoverTarballItems(tarball, named, appVersion)
   return {
     source,
     tarball,
@@ -922,7 +1120,7 @@ export async function extractGithubThemeFiles(
   if (!source) {
     throw new HostError('invalid_params', 'Enter a valid GitHub repository URL or owner/repo.')
   }
-  const gz = await downloadTarball(tarballUrl(source), INSPECT_TAR_LIMITS, fetcher)
+  const gz = await downloadTarball(archiveUrl(source), INSPECT_TAR_LIMITS, fetcher)
   const tarball = await readTarball(gz, INSPECT_TAR_LIMITS)
 
   let rawFiles: { path: string; data: Buffer }[]
@@ -1295,9 +1493,48 @@ async function inspectSingleLocalPackageDir(
   return null
 }
 
+/** The skills in the folders of an unpacked archive, as deep as in a local folder. */
+function zipSkillItems(files: readonly { path: string; data: Buffer }[]): MarketInspectItem[] {
+  const all = skillDirs({ files }, '').filter((dir) => {
+    const parts = dir.split('/')
+    return parts.length <= MAX_LOCAL_DEPTH && !parts.some((part) => IGNORED_DIRS.has(part))
+  })
+  return all
+    .filter((dir) => !all.some((outer) => dir !== outer && within(outer, dir)))
+    .slice(0, MAX_DISCOVER_ITEMS)
+    .map((dir) => {
+      const own = files
+        .filter((file) => within(dir, file.path))
+        .map((file) => ({ ...file, path: file.path.slice(dir.length + 1) }))
+      return inspectSkillFiles(own, dir, path.posix.basename(dir), null)
+    })
+}
+
+/** Points an archive's valid skills at the copy `keep` makes of the files they were read from. */
+async function keepZipSkills(
+  archive: string,
+  name: string,
+  files: readonly { path: string; data: Buffer }[],
+  items: MarketInspectItem[],
+  keep: KeepArchive | undefined,
+): Promise<MarketInspectItem[]> {
+  for (const item of items) item.localPath = archive
+  const valid = items.filter((item) => item.valid)
+  if (!keep || valid.length === 0) return items
+  const skills = valid.map((item) => item.subpath)
+  const dir = await keep({ archive, name, files, skills })
+  for (const item of valid) {
+    const parts = item.subpath.split('/').filter(Boolean)
+    item.localPath = path.join(dir, ...parts)
+    item.unpackedFrom = path.join(archive, ...parts)
+  }
+  return items
+}
+
 async function inspectLocalFile(
   targetPath: string,
   appVersion: string,
+  keep?: KeepArchive,
 ): Promise<MarketInspectItem[]> {
   const base = path.basename(targetPath)
   const lower = base.toLowerCase()
@@ -1320,48 +1557,9 @@ async function inspectLocalFile(
         },
       ]
     }
-    const data = await readFile(targetPath)
-    try {
-      const files = await readSafeZipFiles(data, {
-        maxBytes: PUBLISH_LIMITS.bytes,
-        maxFiles: PUBLISH_LIMITS.files,
-      })
-      const manifestEntry = files.find((file) => file.path === 'manifest.json')
-      if (!manifestEntry) throw new Error('Missing manifest.json inside .mcpb archive.')
-      const raw = JSON.parse(manifestEntry.data.toString('utf8')) as unknown
-      if (!isRecord(raw)) throw new Error('Invalid manifest.json.')
-      const name = cleanText(raw.display_name) ?? cleanText(raw.name) ?? base
-      return [
-        {
-          key: itemKey('mcp-server', ''),
-          kind: 'mcp-server',
-          name,
-          slug: toHandle(cleanText(raw.name) ?? name),
-          version: cleanText(raw.version),
-          description: cleanText(raw.description),
-          subpath: '',
-          localPath: targetPath,
-          isFile: true,
-          summary: { fileCount: 1, bytes: stat.size },
-          valid: true,
-        },
-      ]
-    } catch (error) {
-      return [
-        {
-          key: itemKey('mcp-server', ''),
-          kind: 'mcp-server',
-          name: base,
-          version: null,
-          description: null,
-          subpath: '',
-          localPath: targetPath,
-          isFile: true,
-          valid: false,
-          problem: (error as Error).message,
-        },
-      ]
-    }
+    return [
+      { ...(await inspectBundle(await readFile(targetPath), '', base)), localPath: targetPath },
+    ]
   }
 
   if (lower.endsWith('.yaml') || lower.endsWith('.yml')) {
@@ -1459,9 +1657,8 @@ async function inspectLocalFile(
     }
     if (files.some((file) => file.path === SKILL_FILE)) {
       const item = inspectSkillFiles(files, '', fallback, null)
-      item.localPath = targetPath
       item.isFile = true
-      return [item]
+      return keepZipSkills(targetPath, fallback, files, [item], keep)
     }
     if (files.some((file) => file.path === 'workflow.yaml')) {
       const wf = files.find((file) => file.path === 'workflow.yaml')!
@@ -1476,16 +1673,20 @@ async function inspectLocalFile(
       item.localPath = targetPath
       return [item]
     }
-    return []
+    return keepZipSkills(targetPath, fallback, files, zipSkillItems(files), keep)
   }
 
   return []
 }
 
-/** Inspects a local file or folder on the host and returns all recognized extension candidates. */
+/**
+ * Inspects a local file or folder on the host and returns all recognized extension candidates.
+ * `keep` is handed the files of an archive with valid skills, which are then installed from there.
+ */
 export async function inspectLocalPath(
   targetPath: string,
   appVersion: string,
+  keep?: KeepArchive,
 ): Promise<MarketInspectLocalResult> {
   let info
   try {
@@ -1497,7 +1698,7 @@ export async function inspectLocalPath(
     throw new HostError('invalid_params', 'Symlinks are not allowed as package roots.')
   }
   if (info.isFile()) {
-    const items = await inspectLocalFile(targetPath, appVersion)
+    const items = await inspectLocalFile(targetPath, appVersion, keep)
     return { path: targetPath, isFile: true, items }
   }
   if (!info.isDirectory()) {

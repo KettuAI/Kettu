@@ -123,6 +123,14 @@ export interface ListingSource {
   private?: true
 }
 
+/** What a version was read from on GitHub; a private repository's name only its publisher gets. */
+export interface VersionSource {
+  repository?: string
+  folder: string
+  tag?: string
+  commit: string
+}
+
 /** A listing's name and one line in one language, as the service takes them. */
 export interface ListingLocaleText {
   name?: string
@@ -196,7 +204,7 @@ export interface PublishManifest {
   tags?: string[]
   /** The language `name` and `description` are written in, a BCP 47 tag. */
   language?: string
-  locales?: Record<string, { name?: string; description?: string }>
+  locales?: Record<string, { name?: string; description?: string; readme?: string }>
   examples?: Record<string, string[]>
   homepage?: string
   license?: string
@@ -257,6 +265,8 @@ export interface MineVersion {
   findings?: VersionFinding[]
   /** Why a `refused` version was not approved, and when. */
   refusal?: { reason: string; at: string; field?: string }
+  /** The repository and commit it was published from, if any. */
+  source?: VersionSource
   publishedAt: string
 }
 
