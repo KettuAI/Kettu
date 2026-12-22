@@ -78,7 +78,8 @@ export function subscribeWindowBlurred(listener: (blurred: boolean) => void): ()
 
 /**
  * Mirrors the window's system focus onto `<html data-window-blurred="">`, which pauses the same
- * decorative loops: while any loop runs the compositor draws every vsync, even at a lower rate.
+ * decorative loops but the small marks of a running task: while any CSS loop runs the compositor
+ * draws every vsync, even at a lower rate.
  */
 export function setWindowBlurred(blurred: boolean): void {
   if (typeof document === 'undefined' || !document.documentElement) return
