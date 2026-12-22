@@ -8,6 +8,7 @@ import type board from './locales/en/board.json'
 import type bots from './locales/en/bots.json'
 import type browser from './locales/en/browser.json'
 import type common from './locales/en/common.json'
+import type components from './locales/en/components.json'
 import type composer from './locales/en/composer.json'
 import type control from './locales/en/control.json'
 import type devices from './locales/en/devices.json'
@@ -49,6 +50,7 @@ declare module 'i18next' {
       bots: typeof bots
       browser: typeof browser
       common: typeof common
+      components: typeof components
       composer: typeof composer
       control: typeof control
       devices: typeof devices

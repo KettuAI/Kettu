@@ -16,6 +16,7 @@ import type { RowDef, SectionDef } from './model'
 import {
   AlwaysOnTop,
   BackgroundMotion,
+  TrustInKettuLook,
   CloseSidePanelWithLastTab,
   ColorMode,
   ReduceMotion,
@@ -118,6 +119,12 @@ export function useAppearanceSection(): SectionDef {
         setting: 'appearance.background-motion',
         group: themeGroup,
         render: () => <BackgroundMotion label={t('appearance.backgroundMotion.name')} />,
+      },
+      {
+        id: 'trust-in-kettu-look',
+        setting: 'appearance.trust-in-kettu-look',
+        group: themeGroup,
+        render: () => <TrustInKettuLook label={t('appearance.trustInKettuLook.name')} />,
       },
       {
         id: 'zoom',

@@ -34,6 +34,17 @@
   * {
     @apply border-border outline-focus;
   }
+  /* An approval or a sign-in reads the same wherever it stands, in a reply's prose or in a page. */
+  .kettu-trust {
+    min-width: 0;
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: var(--ui-size);
+    font-weight: var(--weight-normal);
+    font-feature-settings: var(--ui-features);
+    line-height: 1.4;
+    user-select: none;
+  }
   /* A sheet cuts its content at the title row, above its card, so what comes first on the card is
      cut to the card's rounded top, or its background, scroll fade or picture would square the
      corners. It is in this layer so that a scroller there keeps its own overflow. A sheet below
