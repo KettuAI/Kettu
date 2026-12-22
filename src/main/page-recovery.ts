@@ -5,6 +5,7 @@
 import { app, BrowserWindow, dialog } from 'electron'
 import { PAGE_RECOVERY_HASH } from '@shared/page-recovery'
 import { t } from './i18n'
+import { liveContents } from './live-contents'
 import { createLogger } from './log'
 import { loadRenderer } from './renderer'
 import { RestartPolicy, type RestartPolicyOptions } from './restart-policy'
@@ -90,7 +91,7 @@ export function revivePage(window: BrowserWindow): boolean {
   if (!page) return false
   page.wanted = true
   if (page.asking) return true
-  if (!page.failed && !window.webContents.isCrashed()) return false
+  if (!page.failed && !liveContents(window)?.isCrashed()) return false
   log.info("Loading the window's page again to show the window")
   page.policy.reset()
   reload(window, page)

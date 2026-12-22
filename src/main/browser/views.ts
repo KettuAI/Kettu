@@ -54,6 +54,7 @@ import type { ThemesState } from '@shared/themes'
 import { forwardedKey } from '../artifacts/guards'
 import { limitBroadcasts } from '../events'
 import { sendEvent } from '../events'
+import { liveContents } from '../live-contents'
 import { createLogger } from '../log'
 import { isAuxiliaryWindow } from '../window'
 import { notifyWindowChildBlur, notifyWindowChildFocus } from '../window-focus'
@@ -3568,15 +3569,12 @@ export class BrowserViews {
   private isHostWindowFocused(window: BrowserWindow | null): window is BrowserWindow {
     if (!window || window.isDestroyed() || window !== this.visibleWindow()) return false
     if (typeof window.isFocused === 'function' && !window.isFocused()) return false
-    if (typeof window.webContents.isDestroyed === 'function' && window.webContents.isDestroyed()) {
-      return false
-    }
-    return true
+    return liveContents(window) !== null
   }
 
   private isHostRendererFocused(window: BrowserWindow | null): boolean {
     if (!this.isHostWindowFocused(window)) return false
-    return typeof window.webContents.isFocused === 'function' && window.webContents.isFocused()
+    return liveContents(window)?.isFocused?.() === true
   }
 
   private isContentsFocused(contents: WebContents | null): boolean {
@@ -3589,7 +3587,8 @@ export class BrowserViews {
     if (window.isDestroyed() || window !== this.visibleWindow()) return null
     const existing = this.hostFocus.get(window)
     if (existing) return existing
-    const contents = window.webContents
+    const contents = liveContents(window)
+    if (!contents) return null
     const rendererFocused = this.isHostRendererFocused(window)
     const state: HostFocusState = {
       rendererFocused,
@@ -3635,11 +3634,8 @@ export class BrowserViews {
    * active, so background operations never steal OS focus from other applications.
    */
   private restoreHostFocus(window: BrowserWindow | null): void {
-    if (!this.isHostWindowFocused(window)) return
-    if (typeof window.webContents.isFocused === 'function' && window.webContents.isFocused()) {
-      return
-    }
-    window.webContents.focus()
+    if (!this.isHostWindowFocused(window) || this.isHostRendererFocused(window)) return
+    liveContents(window)?.focus()
   }
 
   private preservingHostFocus(window: BrowserWindow | null, run: () => void): void {
@@ -4166,16 +4162,15 @@ export class BrowserViews {
   /** Mod+T typed in a page or its overlay: a new tab, whose address field takes the keys. */
   private newTabFromKey(sessionId: string): void {
     if (this.newTab(sessionId) === null) return
-    const window = this.deps.window()
-    if (window && !window.isDestroyed()) window.webContents.focus()
+    liveContents(this.deps.window())?.focus()
   }
 
   /** Mod+F typed in a page or its overlay: return focus to the window and open the find bar. */
   private openFindFromKey(sessionId: string): void {
-    const window = this.deps.window()
-    if (!window || window.isDestroyed()) return
-    window.webContents.focus()
-    sendEvent(window.webContents, 'app:shortcut', {
+    const contents = liveContents(this.deps.window())
+    if (!contents) return
+    contents.focus()
+    sendEvent(contents, 'app:shortcut', {
       key: 'f',
       code: 'KeyF',
       shiftKey: false,
@@ -4361,7 +4356,7 @@ export class BrowserViews {
           webPreferences: DEVTOOLS_WEB_PREFERENCES,
         })
     if (!popup || (typeof popup.isDestroyed === 'function' && popup.isDestroyed())) return null
-    if (popup.webContents) limitBroadcasts(popup.webContents, [])
+    limitBroadcasts(liveContents(popup), [])
     if (typeof popup.on === 'function') {
       popup.on('resize', () => {
         if (tab.devtoolsWindow === popup && tab.devtoolsView) {
@@ -4591,7 +4586,7 @@ export class BrowserViews {
     // Move keyboard focus from the paused page back to the host window so the dialog bar can
     // receive Enter/Escape or prompt typing immediately without stealing OS focus from other apps.
     if (this.isShown(tab) && this.isHostWindowFocused(tab.hostWindow)) {
-      tab.hostWindow.webContents.focus()
+      liveContents(tab.hostWindow)?.focus()
     }
   }
 
@@ -4736,8 +4731,7 @@ export class BrowserViews {
     )
     if (!annotation) return
     // Return keyboard focus to the host window so the session composer can immediately accept notes.
-    const window = this.deps.window()
-    if (window && !window.isDestroyed()) window.webContents.focus()
+    liveContents(this.deps.window())?.focus()
     this.deps.annotated?.({ sessionId: tab.sessionId, tabId: tab.id, annotation })
   }
 
@@ -4822,11 +4816,11 @@ export class BrowserViews {
     // The app's shortcuts still work while the page has focus, as in an artifact's frame.
     const key = forwardedKey(input, process.platform, this.deps.settings?.().shortcuts?.overrides)
     if (!key) return false
-    const window = this.deps.window()
-    if (!window || window.isDestroyed()) return true
+    const contents = liveContents(this.deps.window())
+    if (!contents) return true
     // Mod+L goes to the pane's address field, which needs the keyboard back from the page.
-    if (key.key.toLowerCase() === 'l' && !key.shiftKey && !key.altKey) window.webContents.focus()
-    sendEvent(window.webContents, 'app:shortcut', { ...key, browserSession: sessionId })
+    if (key.key.toLowerCase() === 'l' && !key.shiftKey && !key.altKey) contents.focus()
+    sendEvent(contents, 'app:shortcut', { ...key, browserSession: sessionId })
     return true
   }
 

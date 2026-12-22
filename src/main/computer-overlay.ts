@@ -27,6 +27,7 @@ import type { Locale } from '@shared/locale'
 import type { RemoteDesktopIndicatorState, RemoteDesktopPointerEvent } from '@shared/remote-desktop'
 import type { SettingsFile } from '@shared/settings'
 import type { ThemesState } from '@shared/themes'
+import { liveContents } from './live-contents'
 import { createLogger } from './log'
 import { loadRenderer, rendererPage } from './renderer'
 import { appFocused, createOverlayWindow } from './window'
@@ -221,17 +222,16 @@ export class ComputerOverlay {
   settingsChanged(): void {
     this.syncShortcut()
     for (const page of [this.label, this.light]) {
-      if (!page || page.window.isDestroyed()) continue
-      page.window.webContents.send(CHANNELS.settingsChanged, this.deps.settings())
-      page.window.webContents.send(CHANNELS.themesChanged, this.deps.themes())
+      const contents = liveContents(page?.window)
+      if (!contents) continue
+      contents.send(CHANNELS.settingsChanged, this.deps.settings())
+      contents.send(CHANNELS.themesChanged, this.deps.themes())
     }
   }
 
   /** Whether `contents` is one of the overlay's pages, the only senders of its channels. */
   owns(contents: WebContents): boolean {
-    return [this.label, this.light].some(
-      (page) => page !== null && !page.window.isDestroyed() && page.window.webContents === contents,
-    )
+    return [this.label, this.light].some((page) => liveContents(page?.window) === contents)
   }
 
   private syncSoon(): void {
@@ -463,9 +463,9 @@ export class ComputerOverlay {
 
   private send(): void {
     for (const page of [this.label, this.light]) {
-      if (!page || !page.loaded || page.window.isDestroyed()) continue
+      if (!page || !page.loaded) continue
       const state = this.state(page.part)
-      if (state) page.window.webContents.send(CHANNELS.state, state)
+      if (state) liveContents(page.window)?.send(CHANNELS.state, state)
     }
   }
 
@@ -550,7 +550,7 @@ export class ComputerOverlay {
 
   private sender(event: IpcMainEvent): Page | null {
     if (!this.ownFrame(event)) return null
-    return [this.label, this.light].find((page) => page?.window.webContents === event.sender)!
+    return [this.label, this.light].find((page) => liveContents(page?.window) === event.sender)!
   }
 
   private onAction(event: IpcMainEvent, action: unknown): void {
