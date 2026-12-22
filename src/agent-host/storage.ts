@@ -1120,6 +1120,8 @@ export interface RunningSessionSnapshot {
   waitingForUser: boolean
   /** True when the session was waiting on background tasks, timers, or subagents. */
   waitingBackground?: boolean
+  /** True when a loop, cron job or timer was set to wake the session again. */
+  scheduled?: boolean
   /** Session origin when recorded (`user`, `task`, `routine`, `bot_main`, `bot_work`, `subagent`). */
   origin?: SessionRecord['origin']
   /** Parent session id for child sessions or native subagents when present. */
@@ -2612,6 +2614,7 @@ function interruptedOf(value: unknown): { interrupted?: SessionInterrupted } {
   if (!isTime(value.at) || !INTERRUPTED_REASONS.has(value.reason)) return {}
   const waitingForUser = value.waitingForUser === true ? true : undefined
   const waitingBackground = value.waitingBackground === true ? true : undefined
+  const scheduled = value.scheduled === true ? true : undefined
   const fromVersion =
     isString(value.fromVersion) && value.fromVersion !== '' && value.fromVersion.length <= 256
       ? value.fromVersion
@@ -2622,6 +2625,7 @@ function interruptedOf(value: unknown): { interrupted?: SessionInterrupted } {
       reason: value.reason as SessionInterruptedReason,
       ...(waitingForUser ? { waitingForUser } : {}),
       ...(waitingBackground ? { waitingBackground } : {}),
+      ...(scheduled ? { scheduled } : {}),
       ...(fromVersion ? { fromVersion } : {}),
     },
   }
@@ -2659,6 +2663,7 @@ export function parseRunningSessionsFile(
     if (existing) {
       if (item.waitingForUser) existing.waitingForUser = true
       if (waitingBackground) existing.waitingBackground = true
+      if (item.scheduled === true) existing.scheduled = true
       if (startedAt > existing.startedAt) existing.startedAt = startedAt
       if (origin && !existing.origin) existing.origin = origin
       if (parentId && !existing.parentId) existing.parentId = parentId
@@ -2668,6 +2673,7 @@ export function parseRunningSessionsFile(
         startedAt,
         waitingForUser: item.waitingForUser,
         ...(waitingBackground ? { waitingBackground: true } : {}),
+        ...(item.scheduled === true ? { scheduled: true } : {}),
         ...(origin ? { origin } : {}),
         ...(parentId ? { parentId } : {}),
       })

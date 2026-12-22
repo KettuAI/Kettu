@@ -17,6 +17,8 @@ export interface UpdateResumeSession {
   waitingForUser: boolean
   /** True when the session was waiting on background tasks, timers, or subagents. */
   waitingBackground?: boolean
+  /** True when a loop, cron job or timer was set to wake the session again. */
+  scheduled?: boolean
 }
 
 export interface UpdateResumeFile {
@@ -28,13 +30,17 @@ export interface UpdateResumeFile {
 
 export function isUpdateResumeSession(value: unknown): value is UpdateResumeSession {
   if (typeof value !== 'object' || value === null) return false
-  const { sessionId, waitingForUser, waitingBackground } = value as Record<string, unknown>
+  const { sessionId, waitingForUser, waitingBackground, scheduled } = value as Record<
+    string,
+    unknown
+  >
   return (
     typeof sessionId === 'string' &&
     sessionId.length > 0 &&
     sessionId.length <= 256 &&
     typeof waitingForUser === 'boolean' &&
-    (waitingBackground === undefined || typeof waitingBackground === 'boolean')
+    (waitingBackground === undefined || typeof waitingBackground === 'boolean') &&
+    (scheduled === undefined || typeof scheduled === 'boolean')
   )
 }
 
@@ -50,11 +56,13 @@ export function normalizeUpdateResumeSessions(
     if (existing) {
       if (item.waitingForUser) existing.waitingForUser = true
       if (waitingBackground) existing.waitingBackground = true
+      if (item.scheduled) existing.scheduled = true
     } else if (byId.size < UPDATE_RESUME_MAX_SESSIONS) {
       byId.set(item.sessionId, {
         sessionId: item.sessionId,
         waitingForUser: item.waitingForUser,
         ...(waitingBackground ? { waitingBackground: true } : {}),
+        ...(item.scheduled ? { scheduled: true } : {}),
       })
     }
   }

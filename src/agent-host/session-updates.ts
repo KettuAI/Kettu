@@ -137,7 +137,8 @@ export type MapperEffect =
   // full list of background tasks, background subagents among them, so that list alone decides.
   | { kind: 'backgroundRunning'; running: boolean; listed: boolean }
   // How many jobs the agent scheduled to wake the session later, such as cron and /loop wakeups.
-  | { kind: 'scheduled'; jobs: number }
+  // `recurring`: those of them that repeat, for an agent that tells them apart.
+  | { kind: 'scheduled'; jobs: number; recurring?: number }
   // The agent finished its reply and is idle waiting for background work (sub-agents, background
   // commands, or scheduled timers) while keeping its prompt open.
   | { kind: 'waitingBackground'; waiting: boolean }

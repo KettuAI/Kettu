@@ -203,6 +203,53 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
     await rm(tmpDir, { recursive: true, force: true })
   })
 
+  it('leaves work cut off between two scheduled runs to the user unless an update cut it off', async () => {
+    for (const [reason, resumed] of [
+      ['restart', false],
+      ['crash', false],
+      ['update', true],
+    ] as const) {
+      const first = makeManager()
+      await first.load()
+      const bot = await first.create({
+        name: `Loop Bot ${reason}`,
+        handle: `loop-${reason}`,
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 2 },
+      })
+      const req = await first.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: `Watch CI ${reason}`,
+        prompt: 'Check CI every 5 minutes',
+      })
+      await first.dispose()
+
+      clock += 5_000
+      fake.workStates.set(req.sessionId!, {
+        status: 'closed',
+        permissionCount: 0,
+        error: null,
+        lastTurnEndedAt: clock - 2_000,
+        workPending: false,
+        interrupted: { at: clock - 1_000, reason, waitingBackground: true, scheduled: true },
+      })
+
+      const second = makeManager()
+      await second.load()
+      await vi.waitFor(() => {
+        const line = resumed ? 'was cut off and resumed' : 'it waits for the user'
+        expect(logs.some((l) => l.message.includes(req.id) && l.message.includes(line))).toBe(true)
+      })
+      expect(logs.some((l) => l.message.includes(`${req.id} was cut off and resumed`))).toBe(
+        resumed,
+      )
+      await second.dispose()
+    }
+  })
+
   it('retries skipped request-failed worktree cleanup once idle and releases bot work hold after cut-off resume', async () => {
     const first = makeManager()
     await first.load()
