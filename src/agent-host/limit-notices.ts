@@ -4,6 +4,7 @@
 
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
 import {
+  isLimitExhausted,
   limitLevel,
   shownPercent,
   type LimitView,
@@ -34,8 +35,8 @@ interface Seen {
 // A reset reported within this of the one before belongs to the same period of the window.
 const SAME_PERIOD_MS = 60_000
 
-function levelOf(limit: PlanLimit): Level {
-  if (limit.state === 'reached') return 'reached'
+function levelOf(limit: PlanLimit, now: number): Level {
+  if (limit.state === 'reached' || isLimitExhausted(limit, now)) return 'reached'
   return limitLevel(limit) === 'bad' ? 'near' : 'ok'
 }
 
@@ -76,7 +77,7 @@ export class LimitNotices {
         }
         continue
       }
-      const level = levelOf(limit)
+      const level = levelOf(limit, now)
       const before = this.seen.get(key)
       if (!before) {
         this.seen.set(key, { level, resetsAt: limit.resetsAt, said: new Set() })

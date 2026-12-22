@@ -19610,6 +19610,96 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(updateWsl).toHaveBeenCalledExactlyOnceWith(WSL_ID)
       })
 
+      it('follows the strategy of a batch and ignores it for one host (#9100)', async () => {
+        const busyWork = { sessions: [{}], terminals: [] }
+        const { node, updateFleetNode, updateWsl, useFleetUpdatesStore } = await setupWsl(
+          '0.1.90',
+          unreachable,
+          busyWork,
+        )
+        useFleetUpdatesStore.setState({ strategy: 'downloadOnly' })
+        await updateFleetNode(WSL_ID, { joinBatch: true })
+        expect(updateWsl).not.toHaveBeenCalled()
+        expect(node()?.phase).toBe('available')
+
+        useFleetUpdatesStore.setState({ strategy: 'now' })
+        await updateFleetNode(WSL_ID)
+        expect(updateWsl).not.toHaveBeenCalled()
+        expect(node()?.phase).toBe('waiting_idle')
+        await updateFleetNode(WSL_ID, { joinBatch: true })
+        expect(updateWsl).toHaveBeenCalledExactlyOnceWith(WSL_ID)
+      })
+
+      it('says when another change already runs on the host (#9100)', async () => {
+        const { node, updateFleetNode, updateWsl } = await setupWsl('0.1.90', unreachable)
+        updateWsl.mockResolvedValue({ ok: false, reason: 'busy' } as never)
+        await updateFleetNode(WSL_ID)
+        expect(node()).toMatchObject({ phase: 'failed', error: 'busy', canTrigger: true })
+      })
+
+      it('counts background terminals in what it waits for (#9111)', async () => {
+        const { node, updateFleetNode, updateWsl } = await setupWsl('0.1.90', unreachable, {
+          sessions: [],
+          terminals: [{ background: true }, { background: false }],
+        })
+        await updateFleetNode(WSL_ID)
+        expect(updateWsl).not.toHaveBeenCalled()
+        expect(node()).toMatchObject({
+          phase: 'waiting_idle',
+          progress: null,
+          busyTerminals: 2,
+          backgroundTerminals: 1,
+        })
+      })
+
+      it('fails with a retry when it cannot check what runs there (#9111)', async () => {
+        const { configureSshAutoUpdateForTesting, node, updateFleetNode, updateWsl } =
+          await setupWsl('0.1.90', unreachable)
+        configureSshAutoUpdateForTesting({ busyProbe: async () => ({ ok: false }) })
+        const update = updateFleetNode(WSL_ID)
+        await vi.advanceTimersByTimeAsync(2_000)
+        await update
+        expect(node()).toMatchObject({
+          phase: 'failed',
+          error: 'work_check_failed',
+          canTrigger: true,
+        })
+        configureSshAutoUpdateForTesting({ busyProbe: null })
+        await updateFleetNode(WSL_ID)
+        expect(updateWsl).toHaveBeenCalledExactlyOnceWith(WSL_ID)
+      })
+
+      it('stops waiting when the check keeps failing or an update has started', async () => {
+        const { configureSshAutoUpdateForTesting, node, updateFleetNode, updateWsl } =
+          await setupWsl('0.1.90', unreachable)
+        const { useHostsStore } = await import('./hosts')
+        let ok = true
+        const busyProbe = vi.fn(async () =>
+          ok ? { ok: true as const, sessions: 1, terminals: 0 } : { ok: false as const },
+        )
+        configureSshAutoUpdateForTesting({ busyProbe })
+        await updateFleetNode(WSL_ID)
+        expect(node()?.phase).toBe('waiting_idle')
+        ok = false
+        await vi.advanceTimersByTimeAsync(3_000)
+        expect(node()?.phase).toBe('waiting_idle')
+        await vi.advanceTimersByTimeAsync(6_000)
+        expect(node()).toMatchObject({ phase: 'failed', error: 'work_check_failed' })
+
+        ok = true
+        await updateFleetNode(WSL_ID)
+        expect(node()?.phase).toBe('waiting_idle')
+        useHostsStore.setState({
+          wslUpdates: { [WSL_ID]: { state: 'updating', version: '0.1.91' } },
+        })
+        busyProbe.mockClear()
+        await vi.advanceTimersByTimeAsync(9_000)
+        expect(busyProbe).not.toHaveBeenCalled()
+        useHostsStore.setState({ wslUpdates: {} })
+        expect(node()?.phase).not.toBe('waiting_idle')
+        expect(updateWsl).not.toHaveBeenCalled()
+      })
+
       it('retries through this computer after its own download failed', async () => {
         const { node, updateFleetNode, updateWsl } = await setupWsl('0.1.90', {
           ...unreachable,
@@ -19629,6 +19719,167 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         await updateFleetNode(WSL_ID)
         expect(requestMock).toHaveBeenCalledWith(WSL_ID, 'updates.download', undefined)
         expect(updateWsl).not.toHaveBeenCalled()
+      })
+    })
+
+    describe('a failed check of running work before a restart (#9257)', () => {
+      const HOST_ID = 'box'
+      const idle = { sessions: [], terminals: [] }
+      const background = { sessions: [], terminals: [{ background: true }] }
+      const coded = (code: string) => Object.assign(new Error(code), { code })
+
+      /** An SSH host updated with nobody watching, or a WSL host the user updates. */
+      async function setupHost(kind: 'ssh' | 'wsl', readWork: () => unknown) {
+        const unreachable = makeUpdateStatus({
+          current: '0.1.90',
+          phase: 'failed',
+          state: { kind: 'error', message: 'fetch failed', manual: true },
+          outcome: { kind: 'failed', code: 'check_failed', message: 'fetch failed', at: NOW },
+        })
+        const read = vi.fn(readWork)
+        installKettuBridge(
+          vi.fn(async (_hostId: string, method: string) => {
+            if (method === 'updates.runningWork') return read()
+            if (method === 'updates.check') return unreachable
+            throw new Error(`unexpected RPC ${method}`)
+          }),
+        )
+        const restart = vi.fn(async () => ({ ok: true }))
+        Object.assign((window as unknown as { kettu: { hosts: object } }).kettu.hosts, {
+          updateSsh: restart,
+          updateWsl: restart,
+        })
+        // What a host too old to know background terminals lists: nothing busy.
+        hostAtMock.mockResolvedValue([])
+        terminalsAtMock.mockResolvedValue([])
+
+        const { DEFAULT_SETTINGS } = await import('@shared/settings')
+        const { useSettingsStore } = await import('./settings')
+        const { useHostsStore } = await import('./hosts')
+        const { useUpdatesStore } = await import('./updates')
+        const fleet = await import('./fleet-updates')
+        const settings = structuredClone(DEFAULT_SETTINGS)
+        settings.remote.autoUpdateSshDaemons = true
+        useSettingsStore.setState({ settings, loaded: true })
+        useHostsStore.setState({
+          status: {
+            self: { deviceId: 'local', name: 'PC', platform: 'win32', version: '0.1.91' },
+            hosts: [
+              {
+                ...makeRemoteHost(HOST_ID, 'Box', '0.1.90'),
+                connection: { state: 'online', relay: 'self', terminal: true },
+                ...(kind === 'ssh'
+                  ? { ssh: { target: 'dev@box' } }
+                  : { wsl: { distro: 'Ubuntu', port: 4500, startup: 'on_launch' } }),
+              },
+            ],
+          } as never,
+          sshUpdates: {},
+          wslUpdates: {},
+        })
+        useUpdatesStore.setState({ status: makeUpdateStatus({ current: '0.1.91' }) })
+        fleet.useFleetUpdatesStore.setState({
+          hostInfos: { [HOST_ID]: makeHostInfo('Box', '0.1.90', kind === 'wsl') },
+          remoteStatuses: kind === 'wsl' ? { [HOST_ID]: unreachable } : {},
+        })
+        const settle = async (update: Promise<void>) => {
+          await vi.advanceTimersByTimeAsync(2_500)
+          await update
+        }
+        return {
+          ...fleet,
+          node: () => fleet.computeFleetSummary(NOW).nodes.find((n) => n.id === HOST_ID),
+          read,
+          restart,
+          settle,
+          start: () =>
+            settle(
+              kind === 'ssh'
+                ? fleet.evaluateAutoUpdateSshHosts(HOST_ID)
+                : fleet.updateFleetNode(HOST_ID),
+            ),
+        }
+      }
+
+      describe.each(['ssh', 'wsl'] as const)('on a computer reached over %s', (kind) => {
+        it('asks an older version, which does not know the request, for its lists', async () => {
+          const { read, restart, start } = await setupHost(kind, () => {
+            throw coded('unknown_method')
+          })
+          await start()
+          expect(read).toHaveBeenCalledOnce()
+          expect(hostAtMock).toHaveBeenCalledWith(HOST_ID, 'sessions.list', {})
+          expect(terminalsAtMock).toHaveBeenCalledWith(HOST_ID, 'terminals.list', {})
+          expect(restart).toHaveBeenCalledOnce()
+        })
+
+        it.each([
+          ['a timeout', () => Promise.reject(coded('timeout'))],
+          ['a dropped connection', () => Promise.reject(coded('host_offline'))],
+          ['an answer it cannot read', () => ({ sessions: 'none' })],
+          ['no answer', () => undefined],
+        ])('never restarts after %s, and says so', async (_name, readWork) => {
+          const { node, read, restart, start } = await setupHost(kind, readWork)
+          await start()
+          expect(read).toHaveBeenCalledTimes(3)
+          expect(hostAtMock).not.toHaveBeenCalled()
+          expect(restart).not.toHaveBeenCalled()
+          expect(node()).toMatchObject({
+            phase: 'failed',
+            error: 'work_check_failed',
+            canTrigger: true,
+          })
+        })
+
+        it('goes on when trying again succeeds', async () => {
+          let failures = 1
+          const { node, restart, start } = await setupHost(kind, () => {
+            if (failures-- > 0) throw coded('timeout')
+            return idle
+          })
+          await start()
+          expect(restart).toHaveBeenCalledOnce()
+          expect(node()?.error).toBeNull()
+        })
+
+        it('checks again on a retry, whatever the strategy of a batch', async () => {
+          let work: unknown = null
+          const { node, restart, retryFleetNode, settle, start, useFleetUpdatesStore } =
+            await setupHost(kind, () => work)
+          useFleetUpdatesStore.setState({ strategy: 'now' })
+          await start()
+          await settle(retryFleetNode(HOST_ID))
+          expect(node()?.error).toBe('work_check_failed')
+
+          work = background
+          await settle(retryFleetNode(HOST_ID))
+          expect(node()).toMatchObject({ phase: 'waiting_idle', backgroundTerminals: 1 })
+          await vi.advanceTimersByTimeAsync(9_000)
+          expect(restart).not.toHaveBeenCalled()
+
+          work = idle
+          await vi.advanceTimersByTimeAsync(6_000)
+          expect(restart).toHaveBeenCalledOnce()
+        })
+
+        it('shows a check that keeps failing while it waits', async () => {
+          let work: unknown = { sessions: [{}], terminals: [] }
+          const { node, restart, start } = await setupHost(kind, () => work)
+          await start()
+          expect(node()?.phase).toBe('waiting_idle')
+          work = null
+          await vi.advanceTimersByTimeAsync(9_000)
+          expect(node()).toMatchObject({ phase: 'failed', error: 'work_check_failed' })
+          expect(restart).not.toHaveBeenCalled()
+        })
+      })
+
+      it('leaves an SSH host with background work alone when nobody asked', async () => {
+        const { node, restart, start } = await setupHost('ssh', () => background)
+        await start()
+        await vi.advanceTimersByTimeAsync(9_000)
+        expect(restart).not.toHaveBeenCalled()
+        expect(node()).toMatchObject({ phase: 'available', error: null })
       })
     })
   })
@@ -31270,6 +31521,30 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(useTasksStore.getState().summaries).toEqual({})
     })
 
+    it.each([
+      ['this computer', null],
+      ['another host', 'host-a'],
+    ])('drops a task %s no longer lists and its late answer (#9110)', async (_name, hostId) => {
+      const { useTasksStore } = await import('./tasks')
+      useTasksStore.getState().receive(taskView('t1', 'before', 100), hostId)
+      useTasksStore.getState().receive(taskView('t2', 'kept', 100), hostId)
+      useTasksStore.getState().receive(taskView('t3', 'elsewhere', 100), 'host-b')
+      let answerAction!: (view: TaskView) => void
+      const sent = new Promise<TaskView>((resolve) => (answerAction = resolve))
+      const action = useTasksStore.getState().request(hostId, () => sent)
+      const { load, answer } = await pendingList(hostId)
+      answer([taskView('t2', 'kept', 100)])
+      await load
+      expect(Object.keys(useTasksStore.getState().views)).toEqual(['t2', 't3'])
+
+      answerAction(taskView('t1', 'stale', 400))
+      await action
+      const { summaries, views, hosts } = useTasksStore.getState()
+      expect(Object.keys(summaries)).toEqual(['t2', 't3'])
+      expect(Object.keys(views)).toEqual(['t2', 't3'])
+      expect(hosts).toEqual({ t2: hostId, t3: 'host-b' })
+    })
+
     it('does not bring back a task whose host disconnected while the action ran', async () => {
       const { tasksHostClosed, useTasksStore } = await import('./tasks')
       useTasksStore.getState().receive(taskView('t1', 'before', 100), 'host-a')
@@ -31384,6 +31659,159 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(view.useViewStore.getState().main).toMatchObject({ kind: 'new', botId })
       expect(shownDraft()).toBe('Ask')
       expect(hostMock).not.toHaveBeenCalledWith('projects.add', expect.anything())
+    })
+  })
+
+  describe('side chat reading place (#8973)', () => {
+    const place = { item: 'e3', entry: 'e3', offset: -12, from: null, older: null }
+
+    it('keeps the place apart from the thread, drops it for a new question or a gone session', async () => {
+      const rp = await import('@renderer/features/session/reading-position')
+      const side = await import('./side-chat')
+      const threads = await import('./threads')
+      const key = rp.sideChatPlace('s1')
+      const thread = { ...place, item: 't1', entry: 't1' }
+
+      rp.leaveThread('s1', thread)
+      rp.leaveThread(key, place)
+      expect(rp.readingPosition(key)).toEqual(place)
+      expect(rp.readingPosition('s1')).toEqual(thread)
+
+      hostMock.mockResolvedValue({ outcome: 'asked' })
+      await side.askSide('s1', 'Why?', null)
+      expect(rp.readingPosition(key)).toBeNull()
+      expect(rp.readingPosition('s1')).toEqual(thread)
+
+      rp.leaveThread(key, place)
+      threads.forgetSession('s1')
+      expect(rp.readingPosition(key)).toBeNull()
+      expect(rp.readingPosition('s1')).toBeNull()
+    })
+  })
+
+  describe('side panel an agent terminal opened (#8935)', () => {
+    const S = 's-8935'
+
+    const setup = async (placement: 'side' | 'bottom' = 'side') => {
+      const view = await import('./view')
+      const terms = await import('./terminals')
+      const settings = await import('./settings')
+      settings.useSettingsStore.setState((s) => ({
+        settings: {
+          ...s.settings,
+          appearance: { ...s.settings.appearance, closeSidePanelWithLastTab: false },
+        },
+      }))
+      terms.useTerminalsStore.setState({ byId: {}, active: {}, order: {}, split: {} })
+      view.openSession(S, '/repo')
+      view.useViewStore.setState({
+        terminalPlacement: placement,
+        sidePane: {},
+        sideOrder: {},
+        sideTabs: {},
+        sideDocs: {},
+        bottomTerminalOpen: {},
+      })
+      const arrive = (id: string, by: 'agent' | 'user' | 'reply' = 'agent') =>
+        terms.takeTerminalEvent({
+          type: 'terminal.info',
+          info: {
+            id,
+            projectPath: '/repo',
+            sessionId: S,
+            shell: 'zsh',
+            title: 'zsh',
+            name: null,
+            namedBy: null,
+            createdAt: 1,
+            busy: false,
+            exitCode: null,
+            owner:
+              by === 'user'
+                ? null
+                : {
+                    agentId: 'claude-code',
+                    sessionId: S,
+                    ...(by === 'reply' ? { fromReply: true as const } : {}),
+                  },
+            agentAllowed: false,
+            control: { kind: 'idle' },
+            waiting: null,
+            waitingSource: null,
+            localUrl: null,
+          },
+        })
+      const remove = (id: string) => terms.takeTerminalEvent({ type: 'terminal.removed', id })
+      const shown = () => view.useViewStore.getState().sidePane[S]
+      return { view, terms, arrive, remove, shown }
+    }
+
+    it('closes with the last such terminal, also while another session shows', async () => {
+      const { view, arrive, remove, shown } = await setup()
+      arrive('a')
+      arrive('b')
+      remove('a')
+      expect(shown()).toBe('terminal')
+      remove('b')
+      expect(shown()).toBeUndefined()
+
+      arrive('c')
+      expect(shown()).toBe('terminal')
+      view.openSession('s-other', '/repo')
+      remove('c')
+      expect(shown()).toBeUndefined()
+    })
+
+    it('stays once the user used it, opened it, or ran a code block in it', async () => {
+      const { view, arrive, remove, shown } = await setup()
+      arrive('a')
+      view.keepSidePanelOpen(S)
+      remove('a')
+      expect(shown()).toBe('surfaces')
+
+      arrive('b')
+      remove('b')
+      expect(shown()).toBe('surfaces')
+
+      view.closeSidePanel(S)
+      arrive('c')
+      view.closeSidePanel(S)
+      view.toggleTerminal(S, true)
+      remove('c')
+      expect(shown()).toBe('surfaces')
+
+      view.closeSidePanel(S)
+      arrive('d', 'reply')
+      remove('d')
+      expect(shown()).toBe('surfaces')
+    })
+
+    it('goes back to closed with the tabs it had, and stays on one the user picked', async () => {
+      const { view, terms, arrive, remove, shown } = await setup()
+      view.toggleSidePane(S, 'git', true)
+      view.closeSidePanel(S)
+      arrive('own', 'user')
+      arrive('a')
+      remove('a')
+      expect(shown()).toBeUndefined()
+      expect(view.useViewStore.getState().sideTabs[S]).toEqual(['git'])
+      expect(view.useViewStore.getState().sideLast[S]).toBe('git')
+      expect(terms.useTerminalsStore.getState().byId['own']).toBeDefined()
+
+      arrive('b')
+      view.toggleSidePane(S, 'git', true)
+      remove('b')
+      expect(shown()).toBe('git')
+    })
+
+    it('folds the bottom dock and leaves the side panel alone', async () => {
+      const { view, arrive, remove, shown } = await setup('bottom')
+      view.toggleSidePane(S, 'git', true)
+      arrive('a')
+      expect(view.useViewStore.getState().bottomTerminalOpen[S]).toBe(true)
+      remove('a')
+      expect(view.useViewStore.getState().bottomTerminalOpen[S]).toBeUndefined()
+      expect(shown()).toBe('git')
     })
   })
 })

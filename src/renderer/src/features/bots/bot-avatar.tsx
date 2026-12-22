@@ -337,6 +337,7 @@ export function BotAvatar({
       )}
       {badge === 'running' && (
         <span
+          data-running-mark
           aria-hidden
           className={cn(
             'absolute -right-1 -bottom-0.5 inline-flex items-center gap-[1.5px] rounded-full bg-(--bg-raised) px-[3px] py-[2px] ring-1 ring-(--border-default)',

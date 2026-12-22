@@ -183,6 +183,8 @@ export interface OpenSessionLinkOptions {
   other?: boolean
   /** Explicit destination override, which still honors confirmation rules. */
   destination?: LinkDestination
+  /** Always asks first, for a link whose text may hide its address. */
+  ask?: boolean
 }
 
 /**
@@ -204,7 +206,7 @@ export function openSessionLink(
     ? planLinkOpenIn(url, prefs, context, known, options.destination)
     : planLinkOpen(url, prefs, context, known, options.other ?? false)
   const targetSession = canUseSession ? resolved : null
-  if (plan.ask) {
+  if (plan.ask || options.ask) {
     askLinkConfirm(url, plan.destination, targetSession)
   } else {
     openLinkIn(url, plan.destination, targetSession)

@@ -468,20 +468,25 @@ describe('Windows CIM inspection, taskkill, and .cmd stop command', () => {
     )
 
     expect(spawned).toHaveLength(1)
-    expect(spawned[0]!.file).toBe(
-      '"C:\\Program Files\\Hermes\\hermes.cmd" --profile "my work" gateway stop --yes',
-    )
-    expect(spawned[0]!.args).toEqual([])
+    expect(spawned[0]!.file).toBe(process.env.comspec ?? 'cmd.exe')
+    expect(spawned[0]!.args).toEqual([
+      '/e:on',
+      '/v:off',
+      '/d',
+      '/s',
+      '/c',
+      '""C:\\Program Files\\Hermes\\hermes.cmd" --profile "my work" gateway stop --yes"',
+    ])
     expect(spawned[0]!.options).toMatchObject({
       cwd: 'C:\\runs\\run-1',
       stdio: 'ignore',
       detached: false,
       windowsHide: true,
-      shell: true,
+      windowsVerbatimArguments: true,
       env: { HERMES_HOME: 'C:\\runs\\run-1\\home' },
     })
 
-    // `.exe` on Windows does not use a shell.
+    // `.exe` on Windows does not go through cmd.exe.
     await runGatewayStopCommand(
       'C:\\Program Files\\Hermes\\hermes.exe',
       ['gateway', 'stop', '--yes'],
@@ -492,7 +497,7 @@ describe('Windows CIM inspection, taskkill, and .cmd stop command', () => {
     )
     expect(spawned[1]!.file).toBe('C:\\Program Files\\Hermes\\hermes.exe')
     expect(spawned[1]!.args).toEqual(['gateway', 'stop', '--yes'])
-    expect(spawned[1]!.options.shell).toBe(false)
+    expect(spawned[1]!.options.windowsVerbatimArguments).toBe(false)
 
     // A hung `.bat` stop command gets its process tree killed on timeout and waits for exit.
     const killedPids: number[] = []
@@ -880,14 +885,14 @@ describe('stopping the gateway of a session that ended', () => {
     const home = path.join(run.dir, HERMES_HOME_FOLDER)
     await writeRecord(home, record(home, 5150))
 
-    const spawnedStop: Array<{ file: string; args: readonly string[]; shell: unknown }> = []
+    const spawnedStop: Array<{ file: string; args: readonly string[]; verbatim: unknown }> = []
     const killedPids: number[] = []
     const fakeSpawn = ((
       file: string,
       args: readonly string[],
       options: Record<string, unknown>,
     ) => {
-      spawnedStop.push({ file, args, shell: options.shell })
+      spawnedStop.push({ file, args, verbatim: options.windowsVerbatimArguments })
       const child = Object.assign(new EventEmitter(), { pid: 9001, kill: () => true })
       queueMicrotask(() => child.emit('close', 0, null))
       return child as unknown as ChildProcess
@@ -939,9 +944,16 @@ describe('stopping the gateway of a session that ended', () => {
 
     expect(spawnedStop).toEqual([
       {
-        file: '"C:\\Program Files\\Hermes\\hermes.cmd" gateway stop --yes',
-        args: [],
-        shell: true,
+        file: process.env.comspec ?? 'cmd.exe',
+        args: [
+          '/e:on',
+          '/v:off',
+          '/d',
+          '/s',
+          '/c',
+          '""C:\\Program Files\\Hermes\\hermes.cmd" gateway stop --yes"',
+        ],
+        verbatim: true,
       },
     ])
     expect(killedPids).toEqual([5150])

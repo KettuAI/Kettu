@@ -33,6 +33,7 @@ const MAX_LISTED = 200
 /** 对齐 OpenCode `SkillScan.scan` 的最大目录扫描深度。 */
 const SKILL_SCAN_MAX_DEPTH = 6
 const SKILL_FILE = 'SKILL.md'
+const CODEX_SCAN_MAX_DEPTH = 8
 
 /** A server a folder's own files declare, by its content digest, and how to run it. */
 export interface FolderServer extends DeclaredMcpServer {
@@ -51,6 +52,8 @@ export interface FolderSettings {
   items: DeclaredItem[]
   files: string[]
   digest: string
+  /** Set when instruction files such as `AGENTS.md` are all the folder's trust would load. */
+  instructionsOnly?: true
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -151,28 +154,85 @@ export async function folderServers(cwd: string, platform: Platform): Promise<Fo
 
 /**
  * The folders a harness reads its project config from for `cwd`: `cwd` and each folder above it
- * up to the nearest one holding `.git`, farthest first; `cwd` alone outside a repository.
+ * up to the nearest one holding `.git`, or one of `markers`, farthest first; `cwd` alone where
+ * there is none.
  */
 export async function projectRoots(
   cwd: string,
   platform: Platform = process.platform as Platform,
+  markers: readonly string[] = ['.git'],
 ): Promise<string[]> {
   const p = platform === 'win32' ? path.win32 : path.posix
   const dirs: string[] = []
   let dir = p.resolve(cwd)
   for (;;) {
     dirs.push(dir)
-    if (await exists(p.join(dir, '.git'))) return dirs.reverse()
+    for (const marker of markers) {
+      if (await exists(p.join(dir, marker))) return dirs.reverse()
+    }
     const parent = p.dirname(dir)
     if (parent === dir) return [p.resolve(cwd)]
     dir = parent
   }
 }
 
+/** What the user's own Codex config says about finding a project's root and instructions. */
+export interface CodexDiscovery {
+  /** The names that mark a project's root; none keeps Codex to the session's folder. */
+  markers: readonly string[]
+  /** The instruction files looked for in each folder, the first one found winning. */
+  instructions: readonly string[]
+}
+
+const CODEX_INSTRUCTIONS = ['AGENTS.override.md', 'AGENTS.md']
+const CODEX_DISCOVERY: CodexDiscovery = { markers: ['.git'], instructions: CODEX_INSTRUCTIONS }
+
+/** Reads `CodexDiscovery` from the user's own `config.toml`, Codex's defaults where it is silent. */
+export async function codexDiscovery(
+  configFile: string,
+  platform: Platform = process.platform as Platform,
+): Promise<CodexDiscovery> {
+  const text = await readText(configFile, true)
+  if (text === null) return CODEX_DISCOVERY
+  let config: Record<string, unknown>
+  try {
+    config = parseToml(text) as Record<string, unknown>
+  } catch {
+    return CODEX_DISCOVERY
+  }
+  const strings = (value: unknown): string[] | null =>
+    Array.isArray(value) && value.every((item) => typeof item === 'string') ? value : null
+  // Codex takes file names alone here, never a path.
+  const separators = platform === 'win32' ? /[/\\:\0]/ : /[/\0]/
+  const fallbacks = (strings(config.project_doc_fallback_filenames) ?? []).filter(
+    (name) => name !== '' && name !== '.' && name !== '..' && !separators.test(name),
+  )
+  return {
+    markers: strings(config.project_root_markers) ?? CODEX_DISCOVERY.markers,
+    instructions:
+      Number(config.project_doc_max_bytes ?? 1) === 0
+        ? []
+        : [...new Set([...CODEX_INSTRUCTIONS, ...fallbacks])],
+  }
+}
+
+/** The main checkout of the linked Git worktree at `root`, or null for any other folder. */
+async function mainCheckout(root: string, platform: Platform): Promise<string | null> {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const link = /^gitdir:\s*(.+?)\s*$/m.exec((await readText(p.join(root, '.git'))) ?? '')
+  if (!link) return null
+  const gitDir = p.resolve(root, link[1]!)
+  const worktrees = p.dirname(await realpath(gitDir).catch(() => gitDir))
+  const common = p.dirname(worktrees)
+  if (p.basename(worktrees) !== 'worktrees' || p.basename(common) !== '.git') return null
+  return p.dirname(common)
+}
+
 /**
- * Whether the user's own Codex config marks `cwd`, or a folder above it up to its repository's
- * root, untrusted. A thread's own trust level wins over the user's, so such a folder is never
- * given "trusted".
+ * Whether the user's own Codex config marks `cwd`, or a folder above it up to its project's or
+ * repository's root, untrusted; for a linked worktree also its main checkout, whose trust Codex
+ * applies to it. A thread's own trust level wins over the user's, so such a folder is never given
+ * "trusted".
  */
 export async function codexUntrusted(
   configFile: string,
@@ -189,14 +249,24 @@ export async function codexUntrusted(
   }
   if (!isRecord(projects)) return false
   const p = platform === 'win32' ? path.win32 : path.posix
+  const keyOf = (folder: string) =>
+    platform === 'win32' ? p.resolve(folder).toLowerCase() : p.resolve(folder)
   const marked = new Set<string>()
   for (const [folder, entry] of Object.entries(projects)) {
-    if (isRecord(entry) && entry.trust_level === 'untrusted') marked.add(p.resolve(folder))
+    if (isRecord(entry) && entry.trust_level === 'untrusted') marked.add(keyOf(folder))
   }
   if (marked.size === 0) return false
-  for (const folder of await projectRoots(cwd, platform)) {
+  const { markers } = await codexDiscovery(configFile, platform)
+  const repository = await projectRoots(cwd, platform)
+  const main = await mainCheckout(repository[0]!, platform)
+  const folders = new Set([
+    ...repository,
+    ...(await projectRoots(cwd, platform, markers)),
+    ...(main ? [main] : []),
+  ])
+  for (const folder of folders) {
     const real = await realpath(folder).catch(() => folder)
-    if (marked.has(folder) || marked.has(real)) return true
+    if (marked.has(keyOf(folder)) || marked.has(keyOf(real))) return true
   }
   return false
 }
@@ -595,10 +665,11 @@ export async function folderSettings(
   cwd: string,
   platform: Platform,
   home?: string,
+  codex: CodexDiscovery = CODEX_DISCOVERY,
 ): Promise<FolderSettings | null> {
   switch (harness) {
     case 'codex':
-      return codexSettings(cwd, platform)
+      return codexSettings(cwd, platform, codex)
     case 'opencode':
     case 'kilo':
     case 'deveco':
@@ -650,17 +721,108 @@ async function kiroSettings(cwd: string, platform: Platform): Promise<FolderSett
 }
 
 /**
- * Codex's project layer: `.codex/config.toml` from the repository's root down to `cwd`, its keys
- * besides `mcp_servers` and the variables `shell_environment_policy` sets, and every other file
- * under `.codex`, such as exec-policy rules. Codex loads all of it only in a trusted folder.
+ * The instruction files Codex loads for `roots`, relative to `base`: in each folder the first of
+ * the names that is a file or a link to one, unless it is blank.
  */
-async function codexSettings(cwd: string, platform: Platform): Promise<FolderSettings | null> {
+async function codexInstructionFiles(
+  roots: readonly string[],
+  base: string,
+  names: readonly string[],
+  platform: Platform,
+): Promise<string[]> {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const files: string[] = []
+  for (const root of roots) {
+    for (const name of names) {
+      const file = p.join(root, name)
+      const info = await stat(file).catch(() => null)
+      if (!info?.isFile()) continue
+      const text = info.size > MAX_FILE_BYTES ? null : await readText(file, true)
+      if (text === null || text.trim() !== '') files.push(p.relative(base, file))
+      break
+    }
+  }
+  return files
+}
+
+/**
+ * What a trusted `.codex` folder loads that `codexSettings` does not list on its own: a
+ * `config.toml` that is a link or too large to read, files deeper down, and for a linked worktree
+ * the hooks of its main checkout, which Codex runs in place of the worktree's.
+ */
+async function codexUnlisted(
+  roots: readonly string[],
+  base: string,
+  platform: Platform,
+): Promise<{ items: DeclaredItem[]; files: string[]; parts: unknown[] }> {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const items: DeclaredItem[] = []
+  const files: string[] = []
+  const parts: unknown[] = []
+  const add = (file: string, kind: DeclaredItem['kind'], content: unknown): void => {
+    const relative = p.relative(base, file)
+    items.push({ kind, target: clip(relative) })
+    files.push(relative)
+    parts.push([relative, content])
+  }
+  const git = (await projectRoots(base, platform))[0]!
+  const main = await mainCheckout(git, platform)
+  for (const root of roots) {
+    const folder = p.join(root, '.codex')
+    if (!(await stat(folder).catch(() => null))?.isDirectory()) continue
+    const config = p.join(folder, 'config.toml')
+    const info = await lstat(config).catch(() => null)
+    if (info && (!info.isFile() || info.size > MAX_FILE_BYTES)) {
+      add(config, 'setting', [sha(await readText(config, true)), info.size, info.mtimeMs])
+    }
+    for (const file of await filesUnder(folder, base, platform, CODEX_SCAN_MAX_DEPTH)) {
+      const full = p.join(base, file)
+      if (full !== config) add(full, 'setting', sha(await readText(full, true)))
+    }
+    const inside = p.relative(git, root)
+    if (!main || inside.startsWith('..') || p.isAbsolute(inside)) continue
+    const hooks = p.join(main, inside, '.codex', 'hooks.json')
+    const hooksText = await readText(hooks, true)
+    if (hooksText !== null) add(hooks, 'hook', sha(hooksText))
+    const mainConfig = p.join(main, inside, '.codex', 'config.toml')
+    const mainText = await readText(mainConfig, true)
+    if (mainText === null) continue
+    let declares = true
+    try {
+      declares = Object.hasOwn(parseToml(mainText) as Record<string, unknown>, 'hooks')
+    } catch {
+      // One that does not read is asked about.
+    }
+    if (declares) add(mainConfig, 'hook', sha(mainText))
+  }
+  return { items, files, parts }
+}
+
+/**
+ * Codex's project layer: `.codex/config.toml` from the project's root down to `cwd`, its keys
+ * besides `mcp_servers` and the variables `shell_environment_policy` sets, every other file under
+ * `.codex`, such as exec-policy rules, and the instruction files such as `AGENTS.md`. Codex loads
+ * all of it only in a folder not marked untrusted. Like Codex's own trust, an answer covers the
+ * folder's instructions whatever they say later, so they are no part of the digest; anything under
+ * `.codex` that comes along asks again.
+ */
+async function codexSettings(
+  cwd: string,
+  platform: Platform,
+  discovery: CodexDiscovery,
+): Promise<FolderSettings | null> {
   const p = platform === 'win32' ? path.win32 : path.posix
   const base = p.resolve(cwd)
   const items: DeclaredItem[] = []
   const files: string[] = []
   const parts: unknown[] = []
-  for (const root of await projectRoots(cwd, platform)) {
+  const roots = await projectRoots(cwd, platform, discovery.markers)
+  const instructions = await codexInstructionFiles(roots, base, discovery.instructions, platform)
+  const instructionItems = instructions.map((file): DeclaredItem => ({
+    kind: 'setting',
+    target: clip(file),
+  }))
+  for (const root of roots) {
     const folder = p.join(root, '.codex')
     const config = p.join(folder, 'config.toml')
     const text = await readText(config)
@@ -695,8 +857,28 @@ async function codexSettings(cwd: string, platform: Platform): Promise<FolderSet
     }
     parts.push(await filesDigest(base, other, platform))
   }
-  if (items.length === 0) return null
-  return { harness: 'codex', items, files: [...new Set(files)], digest: sha(parts) }
+  if (items.length === 0) {
+    if (instructions.length === 0) return null
+    const unlisted = await codexUnlisted(roots, base, platform)
+    if (unlisted.items.length === 0) {
+      return {
+        harness: 'codex',
+        items: instructionItems,
+        files: instructions,
+        digest: sha('codex-instructions'),
+        instructionsOnly: true,
+      }
+    }
+    items.push(...unlisted.items)
+    files.push(...unlisted.files)
+    parts.push(unlisted.parts)
+  }
+  return {
+    harness: 'codex',
+    items: [...instructionItems, ...items],
+    files: [...new Set([...instructions, ...files])],
+    digest: sha(parts),
+  }
 }
 
 /**

@@ -35,7 +35,7 @@ function SubSessionList({ rows }: { rows: SubSessionsQuestion['subSessions'] }) 
           <span className="min-w-0 flex-1 truncate">{sessionTitle(summary)}</span>
           {work ? (
             <span className="flex shrink-0 items-center gap-1.5 text-small text-tertiary">
-              {work.kind === 'turn' && <RingSpinner aria-hidden />}
+              {work.kind === 'turn' && <RingSpinner data-running-mark aria-hidden />}
               {t(`work.${work.kind}`, { count: work.count })}
             </span>
           ) : unverified ? (

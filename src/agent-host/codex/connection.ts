@@ -1224,9 +1224,9 @@ export class CodexConnection implements AgentConnection {
 
   private reportUnresponsive(reason: string): void {
     if (this.isClosed || this.unresponsiveReported) return
-    this.unresponsiveReported = true
     this.hooks.log('warn', reason)
-    this.hooks.unresponsive?.(reason)
+    // A report nothing acted on must not end the probing, or the connection stays wedged for good.
+    this.unresponsiveReported = this.hooks.unresponsive?.(reason) ?? false
   }
 
   private async rpcRequest<T>(
@@ -1261,7 +1261,6 @@ export class CodexConnection implements AgentConnection {
             this.reportUnresponsive(
               `Codex app-server did not answer liveness probe while waiting on ${method}`,
             )
-            return
           }
           arm()
         })

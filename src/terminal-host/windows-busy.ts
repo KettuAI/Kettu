@@ -20,6 +20,8 @@ const CONSOLE_HELPERS = new Set([
   'conpty_console_list_agent',
 ])
 
+const REMOTE_CLIENTS = new Set(['ssh', 'plink', 'wsl', 'docker', 'podman', 'kubectl'])
+
 // Must finish well under QuitFlow's BUSY_TIMEOUT_MS (2000 ms) even when WMI is slow.
 const PROCESS_LIST_TIMEOUT_MS = 1500
 const MAX_BUFFER_BYTES = 4 * 1024 * 1024
@@ -61,16 +63,23 @@ export function parseWindowsProcesses(output: string): WindowsProcess[] | null {
   return processes.length > 0 ? processes : null
 }
 
+/** Whether `name` is a client whose commands run elsewhere, out of Windows' process table. */
+export function isRemoteClient(name: string): boolean {
+  return REMOTE_CLIENTS.has(normalizedProcessName(name))
+}
+
 /**
- * Whether `shellPid` has any descendant process other than Windows console helpers. Console helper
- * nodes are traversed transparently so commands underneath them are still detected, and cycles
- * caused by PID reuse terminate safely.
+ * The descendants of `shellPid` other than Windows console helpers and those in `background`. Both
+ * are traversed transparently so commands underneath them are still detected, and cycles caused by
+ * PID reuse terminate safely.
  */
-export function hasRunningChildProcess(
+export function commandProcesses(
   shellPid: number,
   processes: readonly WindowsProcess[],
-): boolean {
-  if (!Number.isSafeInteger(shellPid) || shellPid <= 0) return false
+  background?: ReadonlySet<number>,
+): WindowsProcess[] {
+  const found: WindowsProcess[] = []
+  if (!Number.isSafeInteger(shellPid) || shellPid <= 0) return found
   const childrenByParent = new Map<number, WindowsProcess[]>()
   for (const proc of processes) {
     if (!Number.isSafeInteger(proc.pid) || proc.pid <= 0) continue
@@ -83,16 +92,23 @@ export function hasRunningChildProcess(
   const visited = new Set<number>([shellPid])
   const queue: number[] = [shellPid]
   for (let head = 0; head < queue.length; head++) {
-    const children = childrenByParent.get(queue[head]!)
-    if (!children) continue
-    for (const child of children) {
+    for (const child of childrenByParent.get(queue[head]!) ?? []) {
       if (visited.has(child.pid)) continue
       visited.add(child.pid)
-      if (!isConsoleHelper(child.name)) return true
       queue.push(child.pid)
+      if (!isConsoleHelper(child.name) && !background?.has(child.pid)) found.push(child)
     }
   }
-  return false
+  return found
+}
+
+/** Whether `shellPid` runs anything besides console helpers and what is in `background`. */
+export function hasRunningChildProcess(
+  shellPid: number,
+  processes: readonly WindowsProcess[],
+  background?: ReadonlySet<number>,
+): boolean {
+  return commandProcesses(shellPid, processes, background).length > 0
 }
 
 /** Reads the Windows process table once via built-in Windows PowerShell; null on any failure. */

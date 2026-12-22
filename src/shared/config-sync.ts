@@ -307,6 +307,11 @@ export const DEFAULT_SYNC_OPTIONAL_DOMAINS: Readonly<SyncOptionalDomains> = {
 export type SyncStateKind =
   'disabled' | 'locked' | 'idle' | 'syncing' | 'pro_required' | 'generation_mismatch' | 'error'
 
+/** Sync errors the settings page explains instead of showing their text. */
+export type SyncErrorCode =
+  /** Data in the cloud does not decrypt with this device's master key. */
+  'key_mismatch'
+
 /** 暴露给主进程与客户端的同步状态总览。 */
 export interface SyncStatusSummary {
   state: SyncStateKind
@@ -323,6 +328,7 @@ export interface SyncStatusSummary {
   enabledDomains: ConfigSyncDomain[]
   optionalDomains: SyncOptionalDomains
   error: string | null
+  errorCode?: SyncErrorCode
 }
 
 /** 远端密文库的状态响应。 */
@@ -684,6 +690,8 @@ export interface ConfigSyncState {
   onlinePeers: ConfigSyncOnlinePeer[]
   managePlanUrl: string
   error: string | null
+  /** Set when `error` has one; hosts before it was added leave it out. */
+  errorCode?: SyncErrorCode
 }
 
 /** 渲染层 `window.kettu.configSync` 统一接口契约。 */
@@ -931,8 +939,13 @@ export function resolveSyncHandoffDialogView(
     keyInitialized &&
     handoff?.direction === 'outgoing' &&
     handoff.status === 'completed'
-  const role: SyncHandoffDialogRole =
-    !keyInitialized || hasLiveOutgoingCompletion ? 'receive' : 'send'
+  // A device that has a key receives another one only when asked to, or while a request runs.
+  const receives =
+    preferredRole === 'receive' ||
+    (preferredRole === undefined &&
+      handoff?.direction === 'outgoing' &&
+      handoff.status === 'pending')
+  const role: SyncHandoffDialogRole = !keyInitialized || receives ? 'receive' : 'send'
   const pendingIncomingHandoff =
     handoff?.direction === 'incoming' && handoff.status === 'pending' ? handoff : null
   const outgoingHandoff =
@@ -946,7 +959,7 @@ export function resolveSyncHandoffDialogView(
     role,
     outgoingHandoff,
     pendingIncomingHandoff,
-    showPeerList: role === 'receive' && !keyInitialized,
+    showPeerList: role === 'receive' && !hasLiveOutgoingCompletion,
     showWaitingNewDeviceHint: role === 'send' && pendingIncomingHandoff === null,
   }
 }

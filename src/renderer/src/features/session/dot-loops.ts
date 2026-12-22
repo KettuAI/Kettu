@@ -61,8 +61,8 @@ function entryDurationMs(entry: SchedulerEntry): number {
 export interface DotLoopSchedulerDeps {
   /** 采样周期（毫秒），默认 60ms（约 16.67fps）。 */
   intervalMs?: number
-  /** 判断全局是否处于暂停状态（页面隐藏、窗口失焦或开启减弱动效）。 */
-  isHeld: () => boolean
+  /** Whether an entry must hold still now: all do on page hide and reduced motion, beats on blur too. */
+  isHeld: (entry: SchedulerEntry) => boolean
   /** 单调时钟来源，默认使用 performance.now。 */
   now?: () => number
   setInterval?: (fn: () => void, ms: number) => ReturnType<typeof globalThis.setInterval>
@@ -73,12 +73,12 @@ export interface DotLoopSchedulerDeps {
  * 九点状态动画的共享限帧调度器：
  * 全页面所有可见且活跃的 `TurnDots` / `BackgroundDots` 共用同一个低频节拍定时器，
  * 在同一帧内批量更新已变化的圆点透明度，避免高刷屏（100Hz/120Hz）下连续动画或相位错开导致的满帧合成。
- * 当窗口失焦、隐藏、开启减弱动效或全部实例滚出视口时立刻停表，实现后台零唤醒。
+ * 当窗口隐藏、开启减弱动效或全部实例滚出视口时立刻停表；窗口可见但失焦时仅九点运行标记继续，扫光暂停。
  */
 export class DotLoopScheduler {
   private readonly entries = new Set<SchedulerEntry>()
   private readonly intervalMs: number
-  private readonly isHeld: () => boolean
+  private readonly isHeld: (entry: SchedulerEntry) => boolean
   private readonly now: () => number
   private readonly scheduleInterval: (
     fn: () => void,
@@ -109,7 +109,7 @@ export class DotLoopScheduler {
   add(entry: SchedulerEntry): void {
     this.entries.add(entry)
     this.paint(entry)
-    if (!this.isHeld() && !entry.paused && entry.visible) {
+    if (!this.isHeld(entry) && !entry.paused && entry.visible) {
       entry.lastTickAt = this.now()
     } else {
       entry.lastTickAt = null
@@ -129,7 +129,7 @@ export class DotLoopScheduler {
   /** Updates manual pause state, preserving phase and ensuring the shared timer stays synced. */
   setPaused(entry: SchedulerEntry, paused: boolean): void {
     if (entry.paused === paused) {
-      if (!paused && entry.visible && !this.isHeld()) {
+      if (!paused && entry.visible && !this.isHeld(entry)) {
         if (entry.lastTickAt === null) entry.lastTickAt = this.now()
         this.syncTimer()
       }
@@ -137,7 +137,7 @@ export class DotLoopScheduler {
     }
     this.freezeElapsed(entry)
     entry.paused = paused
-    if (!paused && entry.visible && !this.isHeld()) {
+    if (!paused && entry.visible && !this.isHeld(entry)) {
       entry.lastTickAt = this.now()
     }
     this.syncTimer()
@@ -146,7 +146,7 @@ export class DotLoopScheduler {
   /** Updates viewport visibility (driven by IntersectionObserver) and resumes timer when visible. */
   setVisible(entry: SchedulerEntry, visible: boolean): void {
     if (entry.visible === visible) {
-      if (visible && !entry.paused && !this.isHeld()) {
+      if (visible && !entry.paused && !this.isHeld(entry)) {
         if (entry.lastTickAt === null) entry.lastTickAt = this.now()
         this.syncTimer()
       }
@@ -154,7 +154,7 @@ export class DotLoopScheduler {
     }
     this.freezeElapsed(entry)
     entry.visible = visible
-    if (visible && !entry.paused && !this.isHeld()) {
+    if (visible && !entry.paused && !this.isHeld(entry)) {
       entry.lastTickAt = this.now()
     }
     this.syncTimer()
@@ -162,10 +162,9 @@ export class DotLoopScheduler {
 
   /** 响应窗口聚焦/失焦、页面显隐或减弱动效变更，统一切换停表或续播。 */
   refreshHeld(): void {
-    const held = this.isHeld()
     const currentNow = this.now()
     for (const entry of this.entries) {
-      if (held || entry.paused || !entry.visible) {
+      if (this.isHeld(entry) || entry.paused || !entry.visible) {
         this.freezeElapsed(entry, currentNow)
       } else if (entry.lastTickAt === null) {
         entry.lastTickAt = currentNow
@@ -176,14 +175,10 @@ export class DotLoopScheduler {
 
   /** 单次共享节拍：所有活跃且可见实例对齐到同一时刻推进相位并仅写入发生变化的圆点。 */
   tick(): void {
-    if (this.isHeld()) {
-      this.refreshHeld()
-      return
-    }
     const currentNow = this.now()
     let activeCount = 0
     for (const entry of this.entries) {
-      if (entry.paused || !entry.visible) {
+      if (entry.paused || !entry.visible || this.isHeld(entry)) {
         this.freezeElapsed(entry, currentNow)
         continue
       }
@@ -223,9 +218,8 @@ export class DotLoopScheduler {
   }
 
   private hasActiveEntry(): boolean {
-    if (this.isHeld()) return false
     for (const entry of this.entries) {
-      if (!entry.paused && entry.visible) return true
+      if (!entry.paused && entry.visible && !this.isHeld(entry)) return true
     }
     return false
   }
@@ -247,12 +241,13 @@ export class DotLoopScheduler {
   }
 }
 
-function held(): boolean {
+function held(entry: SchedulerEntry): boolean {
   if (typeof document === 'undefined') return true
   const root = document.documentElement
   return (
     root.hasAttribute('data-page-hidden') ||
-    root.hasAttribute('data-window-blurred') ||
+    // The dots say a task is running, so they go on in a visible window without the focus.
+    (isBeatLoopEntry(entry) && root.hasAttribute('data-window-blurred')) ||
     prefersReducedMotion()
   )
 }
@@ -290,10 +285,10 @@ function reobserveContainer(container: Element): void {
  * fresh visibility after focus restoration, page show, or pane/tab switches.
  */
 function reobserveHiddenEntries(): void {
-  if (held() || observedContainers.size === 0 || !visibilityObserver) return
+  if (observedContainers.size === 0 || !visibilityObserver) return
   for (const container of observedContainers) {
     const entry = observedEntries.get(container)
-    if (!entry || entry.paused || entry.visible) continue
+    if (!entry || entry.paused || entry.visible || held(entry)) continue
     reobserveContainer(container)
   }
 }
@@ -324,7 +319,7 @@ function follow(): void {
 
 /**
  * Drives the frame-paced opacity loop for a 3x3 dot grid; when `spec` is null all dots stay still.
- * Pauses on `paused`, page hide, OS window blur, reduced motion, or while scrolled out of view.
+ * Pauses on `paused`, page hide, reduced motion, or while scrolled out of view.
  */
 export function useDotLoops(
   cells: RefObject<((Element & ElementCSSInlineStyle) | null)[]>,

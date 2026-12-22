@@ -12,6 +12,7 @@ import {
   askVendor,
   parseSignIn,
   readSignInFile,
+  SignInMissingError,
   UsageReadError,
   variable,
   type SignInPlace,
@@ -74,11 +75,18 @@ async function storedToken(place: SignInPlace): Promise<string> {
     variable(place, 'CLINE_PROVIDER_SETTINGS_PATH') ??
     path.join(dataDir, 'settings', 'providers.json')
   const text = await readSignInFile(file)
-  const settings =
-    text === null ? null : object(object(object(parseSignIn(text))?.providers)?.cline)
+  const providers = text === null ? null : object(object(parseSignIn(text))?.providers)
+  const settings = object(providers?.cline)
   const auth = object(object(settings?.settings)?.auth)
   const token = typeof auth?.accessToken === 'string' ? auth.accessToken.trim() : ''
-  if (!token) throw new UsageReadError(t('usageRead.notSignedIn', { vendor: VENDOR }))
+  if (!token) {
+    // Cline also runs with a key, its own or another provider's.
+    const others = Object.keys(providers ?? {}).some((id) => id !== 'cline')
+    if (others || object(settings?.settings)?.apiKey) {
+      throw new UsageReadError(t('usageRead.notSignedIn', { vendor: VENDOR }))
+    }
+    throw new SignInMissingError(VENDOR)
+  }
   const expiresAt = number(auth?.expiresAt)
   if (expiresAt !== null && expiresAt > 0 && expiresAt <= place.now) {
     throw new UsageReadError(t('usageRead.signInExpired', { vendor: VENDOR }))

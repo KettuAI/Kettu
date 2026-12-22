@@ -23,6 +23,7 @@ import type { AgentInit, McpServer } from '../connection'
 import { serverPath, type ServerCommand } from '../mcp-router/router'
 import type { Access } from './connections'
 import { getEnv, type Env } from '../find-command'
+import { literalPercents } from '../windows-batch'
 import { isBridgeSpec } from './mcp-terminal-files'
 
 /** The values of each server's inputs, by server id and input name. */
@@ -125,11 +126,12 @@ function filled(
 
 /**
  * `npx` is a `.cmd` script on Windows, which an agent cannot start as a program, so it runs
- * through `cmd /c` there.
+ * through `cmd /c` there. The agent quotes the words itself, which leaves cmd.exe expanding
+ * `%NAME%` in them.
  */
 function program(command: string, args: string[], platform: Platform): [string, string[]] {
   if (platform === 'win32' && command.toLowerCase() === 'npx') {
-    return ['cmd', ['/c', command, ...args]]
+    return ['cmd', ['/c', command, ...args.map(literalPercents)]]
   }
   return [command, args]
 }

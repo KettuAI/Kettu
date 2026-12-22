@@ -972,14 +972,42 @@ export function sheetNameFrom(text: string): string {
   return isExcelName(cleaned) ? cleaned : `${cleaned}_`
 }
 
-/** A formula with the sheets it names renamed by `renamed`, whose keys are in lower case. */
-function renameInFormula(
+/**
+ * New names for the sheets among `names` whose own name does not fit, by the old one in lower case:
+ * each one a sheet may take in Excel, and unlike every other name in the workbook.
+ */
+export function renamedSheets(
+  names: readonly string[],
+  fits: (name: string) => boolean,
+): Map<string, string> {
+  const taken = new Set(names.map((name) => name.toLowerCase()))
+  const renamed = new Map<string, string>()
+  for (const name of names) {
+    if (fits(name)) continue
+    const base = sheetNameFrom(name)
+    let next = base
+    for (let n = 2; taken.has(next.toLowerCase()); n++) {
+      next = `${clipName(base, SHEET_LIMITS.name - ` ${n}`.length)} ${n}`
+    }
+    taken.add(next.toLowerCase())
+    renamed.set(name.toLowerCase(), next)
+  }
+  return renamed
+}
+
+/**
+ * A formula with the sheets it names renamed by `renamed`; its keys and `sheets`, the names of all
+ * the workbook's sheets, are in lower case.
+ */
+export function renameInFormula(
   formula: string,
   renamed: ReadonlyMap<string, string>,
   sheets: ReadonlySet<string>,
 ): string {
+  // No sheet's name holds a `[`: it starts another workbook's, whose sheets keep their names.
   const rename = (names: string[]): string | null =>
-    names.some((name) => renamed.has(name.toLowerCase()))
+    names.some((name) => renamed.has(name.toLowerCase())) &&
+    !names.some((name) => name.includes('['))
       ? `'${names
           .map((name) => renamed.get(name.toLowerCase()) ?? name)
           .join(':')
@@ -993,7 +1021,9 @@ function renameInFormula(
       if (last === undefined) return all
       if (first === undefined) return rename([last]) ?? all
       // `Jan:Mar!A1` spans sheets, while in `Jan!A1:Jan!B2` what stands before the `:` is a cell.
-      if (sheets.has(first.toLowerCase()) && !parseCell(first)) return rename([first, last]) ?? all
+      if (first.startsWith('[') || (sheets.has(first.toLowerCase()) && !parseCell(first))) {
+        return rename([first, last]) ?? all
+      }
       return `${first}:${rename([last]) ?? `${last}!`}`
     },
   )
@@ -1006,18 +1036,10 @@ function renameInFormula(
 export function withExcelNames(book: Workbook): Workbook {
   if (book.sheets.every((sheet) => isExcelName(sheet.name))) return book
   const sheets = new Set(book.sheets.map((sheet) => sheet.name.toLowerCase()))
-  const taken = new Set(sheets)
-  const renamed = new Map<string, string>()
-  for (const { name } of book.sheets) {
-    if (isExcelName(name)) continue
-    const base = sheetNameFrom(name)
-    let next = base
-    for (let n = 2; taken.has(next.toLowerCase()); n++) {
-      next = `${clipName(base, SHEET_LIMITS.name - ` ${n}`.length)} ${n}`
-    }
-    taken.add(next.toLowerCase())
-    renamed.set(name.toLowerCase(), next)
-  }
+  const renamed = renamedSheets(
+    book.sheets.map((sheet) => sheet.name),
+    isExcelName,
+  )
   const cellOf = (input: CellInput): CellInput => {
     if (typeof input === 'string') {
       return input.startsWith('=') ? renameInFormula(input, renamed, sheets) : input

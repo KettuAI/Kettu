@@ -415,6 +415,8 @@ export interface ControlOverlayState {
   width: number
   /** Whether the host desktop window currently holds OS focus (drives overlay light animation). */
   hostFocused?: boolean
+  /** A divider that resizes the surface is dragged: the light keeps only its thin still rim. */
+  resizing?: boolean
   /** True when the surface belongs to a Bot-owned work session (watch-only; no Take over). */
   readOnly?: boolean
 }

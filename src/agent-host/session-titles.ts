@@ -97,8 +97,8 @@ export interface LocalizeSessionTitleRequest {
   model: ModelPick
   /** Upstream auto-generated session title to localize. */
   title: string
-  /** Target UI language as a validated BCP 47 tag. */
-  language: string
+  /** Target UI language as a validated BCP 47 tag; omitted to keep the title's own language. */
+  language?: string
   /** Optional user-configured naming constraints appended to the localization prompt. */
   constraints?: string
   log(message: string): void
@@ -224,12 +224,18 @@ export function sessionTitleInstruction(language?: string, constraints?: string)
   )
 }
 
-/** Builds the lightweight-model instruction for localizing an upstream English session title. */
-export function localizeSessionTitleInstruction(language: string, constraints?: string): string {
-  const target = targetLanguageLabel(language.trim())
+/**
+ * Builds the lightweight-model instruction for rewriting an upstream session title: into
+ * `language`, or without one in the title's own unless the constraints ask for another.
+ */
+export function localizeSessionTitleInstruction(language?: string, constraints?: string): string {
+  const goal = language
+    ? `natural, concise ${targetLanguageLabel(language.trim())}`
+    : 'a natural, concise title that follows the naming constraints, in its own language unless ' +
+      'they ask for another'
   const customRule = formatSessionTitleConstraintsClause(constraints)
   return (
-    `Rewrite each session title below into natural, concise ${target}. ` +
+    `Rewrite each session title below into ${goal}. ` +
     'Preserve the original meaning and keep conventional technical terms, product names, ' +
     'identifiers, version numbers, and issue or PR numbers (such as PR #3486, API, ESLint, or React) intact. ' +
     `${TITLE_STYLE_RULE} ` +
@@ -478,8 +484,9 @@ export function writeSessionTitleFromContext(
 }
 
 /**
- * Asks a lightweight model in a hidden session to localize an upstream English session title into
- * `request.language`, passing only the upstream title itself, then removes the hidden session.
+ * Asks a lightweight model in a hidden session to rewrite an upstream session title into
+ * `request.language` or by `request.constraints`, passing only the upstream title itself, then
+ * removes the hidden session.
  */
 export function localizeSessionTitle(
   runtime: HiddenRuntime,

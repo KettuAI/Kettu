@@ -1,8 +1,8 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AppDetailsOptions, NativeImage } from 'electron'
+import type { AppDetailsOptions, NativeImage, ShortcutDetails } from 'electron'
 
 vi.mock('electron', () => ({
   app: {
@@ -22,7 +22,7 @@ vi.mock('electron', () => ({
   },
 }))
 
-const { AppIconController, APP_USER_MODEL_ID } = await import('./app-icon')
+const { AppIconController, APP_USER_MODEL_ID, syncWindowsShortcuts } = await import('./app-icon')
 const { AppStateStore } = await import('./app-state')
 const {
   appBundlePathFromExecPath,
@@ -37,6 +37,7 @@ const {
   parseMacBundleIconStamp,
   resolveMacAppBundlePath,
 } = await import('./mac-bundle-icon')
+const { createWindowsThemeIconStore, icoSizes } = await import('./windows-theme-icon')
 
 const tempDirs: string[] = []
 
@@ -64,6 +65,7 @@ describe('AppIconController deferred Windows shortcut sync with cached pinnedApp
     const syncWindowsShortcuts = vi.fn(() => ({
       pinnedAppId: syncedPinnedId,
       updated: [],
+      iconsInUse: [],
     }))
 
     const controller = new AppIconController({
@@ -721,5 +723,184 @@ describe('AppIconController Linux window and desktop launcher icon synchronizati
     controller.syncShortcuts()
     expect(setIcon).toHaveBeenCalledTimes(1)
     expect(syncLinuxDesktopIcon).not.toHaveBeenCalled()
+  })
+})
+
+describe('Windows theme app icon on the taskbar and shortcuts', () => {
+  const EXEC = 'C:\\Program Files\\Kettu\\Kettu.exe'
+  const builtIn = (icon: string): string =>
+    `C:\\Program Files\\Kettu\\resources\\app-icons\\${icon}.ico`
+
+  async function setup() {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-theme-ico-'))
+    tempDirs.push(dir)
+    const icoDir = join(dir, 'icons')
+    const source = async (name: string): Promise<string> => {
+      const path = join(dir, name)
+      await writeFile(path, name)
+      return path
+    }
+    const links = new Map<string, ShortcutDetails>([
+      [join(dir, 'desktop', 'Kettu.lnk'), { target: EXEC, icon: EXEC, iconIndex: 0 }],
+    ])
+    const readOnly = new Set<string>()
+    const appDetails: AppDetailsOptions[] = []
+    const store = createWindowsThemeIconStore({
+      dir: icoDir,
+      render: (bytes) =>
+        bytes.toString().startsWith('bad')
+          ? null
+          : [16, 256].map((size) => ({ size, png: Buffer.from(`${size}:${bytes.toString()}`) })),
+      warn: vi.fn(),
+    })
+    const controller = new AppIconController({
+      platform: 'win32',
+      isPackaged: true,
+      resolvePath: builtIn,
+      fileExists: () => true,
+      loadImage: fakeImage,
+      createEmptyImage: fakeImage,
+      setDockIcon: vi.fn(),
+      getWindows: () => [
+        {
+          isDestroyed: () => false,
+          setIcon: vi.fn(),
+          setAppDetails: (options: AppDetailsOptions) => void appDetails.push(options),
+        },
+      ],
+      appName: 'Kettu',
+      execPath: EXEC,
+      syncWindowsShortcuts: (icon, icoPath) =>
+        syncWindowsShortcuts(icon, icoPath, {
+          execPath: EXEC,
+          appName: 'Kettu',
+          baseAppId: APP_USER_MODEL_ID,
+          dirs: {
+            appData: join(dir, 'appdata'),
+            desktop: join(dir, 'desktop'),
+            programData: null,
+            publicDir: null,
+          },
+          fileExists: (path) => links.has(path),
+          listDir: (path) =>
+            path.endsWith('TaskBar')
+              ? [...links.keys()]
+                  .filter((link) => link.startsWith(path))
+                  .map((link) => link.slice(path.length + 1))
+              : [],
+          readShortcutLink: (path) => ({ ...links.get(path)! }),
+          writeShortcutLink: (path, _operation, details) => {
+            if (readOnly.has(path)) return false
+            links.set(path, { ...links.get(path), ...details })
+            return true
+          },
+          warn: vi.fn(),
+        }),
+      prepareWindowsThemeIcon: store.prepare,
+      pruneWindowsThemeIcons: store.prune,
+      flushWindowsThemeIcons: store.flush,
+      warn: vi.fn(),
+    })
+    const settle = async (): Promise<void> => {
+      // The first wait ends the prepare, the second the prune its result asks for.
+      await controller.flush()
+      await new Promise((resolve) => setImmediate(resolve))
+      await controller.flush()
+    }
+    const desktop = join(dir, 'desktop', 'Kettu.lnk')
+    const files = (): Promise<string[]> => readdir(icoDir).catch(() => [])
+    return { dir, icoDir, source, links, readOnly, appDetails, controller, settle, desktop, files }
+  }
+
+  it('uses the theme icon, replaces it with the next one and returns to the built-in one', async () => {
+    const t = await setup()
+    t.controller.apply('kettu', { deferShortcutSync: true })
+    t.controller.setThemeIcon(await t.source('aurora.png'))
+    // Startup's deferred sync leaves the shortcuts to the icon that is being made.
+    t.controller.syncShortcuts()
+    expect(t.links.get(t.desktop)?.icon).toBe(EXEC)
+    await t.settle()
+
+    const [first] = await t.files()
+    expect(first).toMatch(/^theme-[0-9a-f]{12}\.ico$/)
+    const firstPath = join(t.icoDir, first!)
+    expect(t.links.get(t.desktop)?.icon).toBe(firstPath)
+    expect(t.appDetails.at(-1)?.appIconPath).toBe(firstPath)
+    expect(t.appDetails.at(-1)?.appId).toBe(`${APP_USER_MODEL_ID}.${first!.slice(0, -4)}`)
+    const ico = await readFile(firstPath)
+    expect([ico.readUInt16LE(2), ico.readUInt16LE(4), ico[6], ico[22]]).toEqual([1, 2, 16, 0])
+    expect(ico.subarray(ico.readUInt32LE(34)).toString()).toBe('256:aurora.png')
+
+    t.appDetails.length = 0
+    t.controller.applyToWindow({
+      isDestroyed: () => false,
+      setAppDetails: (options) => void t.appDetails.push(options),
+    })
+    expect(t.appDetails.at(-1)?.appIconPath).toBe(firstPath)
+
+    t.controller.setThemeIcon(await t.source('dusk.png'))
+    await t.settle()
+    const after = await t.files()
+    expect(after).toHaveLength(1)
+    expect(after[0]).not.toBe(first)
+    expect(t.links.get(t.desktop)?.icon).toBe(join(t.icoDir, after[0]!))
+
+    t.controller.setThemeIcon(null)
+    await t.settle()
+    expect(t.links.get(t.desktop)?.icon).toBe(EXEC)
+    expect(t.appDetails.at(-1)).toMatchObject({
+      appId: APP_USER_MODEL_ID,
+      appIconPath: builtIn('kettu'),
+    })
+    expect(await t.files()).toEqual([])
+  })
+
+  it('falls back to the chosen built-in icon when the theme icon cannot be used', async () => {
+    const t = await setup()
+    t.controller.apply('ink')
+    t.controller.setThemeIcon(await t.source('aurora.png'))
+    await t.settle()
+    for (const path of [await t.source('bad.png'), join(t.dir, 'missing.png')]) {
+      t.controller.setThemeIcon(path)
+      await t.settle()
+      expect(t.links.get(t.desktop)?.icon).toBe(builtIn('ink'))
+      expect(t.appDetails.at(-1)?.appIconPath).toBe(builtIn('ink'))
+      expect(await t.files()).toEqual([])
+    }
+    expect(icoSizes(31)).toEqual([])
+    expect(icoSizes(100)).toEqual([16, 24, 32, 48, 64, 100])
+    expect(icoSizes(1024)).toEqual([16, 24, 32, 48, 64, 128, 256])
+  })
+
+  it("leaves the user's own shortcuts alone and keeps an icon a shortcut still needs", async () => {
+    const t = await setup()
+    const pinned = (name: string): string =>
+      join(
+        t.dir,
+        'appdata',
+        'Microsoft',
+        'Internet Explorer',
+        'Quick Launch',
+        'User Pinned',
+        'TaskBar',
+        name,
+      )
+    const withArgs = { target: EXEC, args: '--profile work', icon: EXEC, iconIndex: 0 }
+    const ownIcon = { target: EXEC, icon: 'D:\\icons\\mine.ico', iconIndex: 0 }
+    t.links.set(pinned('Work.lnk'), withArgs)
+    t.links.set(pinned('Mine.lnk'), ownIcon)
+
+    t.controller.apply('kettu')
+    t.controller.setThemeIcon(await t.source('aurora.png'))
+    await t.settle()
+    const [first] = await t.files()
+    expect(t.links.get(pinned('Work.lnk'))).toEqual(withArgs)
+    expect(t.links.get(pinned('Mine.lnk'))).toEqual(ownIcon)
+
+    t.readOnly.add(t.desktop)
+    t.controller.setThemeIcon(null)
+    await t.settle()
+    expect(t.links.get(t.desktop)?.icon).toBe(join(t.icoDir, first!))
+    expect(await t.files()).toEqual([first])
   })
 })

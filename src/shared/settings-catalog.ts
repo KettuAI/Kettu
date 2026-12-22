@@ -773,6 +773,17 @@ const ENTRIES = {
     part: 'host',
     kind: 'info',
   },
+  'conversation.auto-translate-thoughts': {
+    section: 'conversation',
+    row: 'auto-translate-thoughts',
+    group: 'conversation.groups.display',
+    name: 'conversation.autoTranslateThoughts.name',
+    description: 'conversation.autoTranslateThoughts.description',
+    keywords: 'conversation.autoTranslateThoughts.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('thread', 'autoTranslateThoughts', (file) => file.thread.autoTranslateThoughts),
+  },
   'general.background': {
     section: 'general',
     row: 'background',
@@ -4285,7 +4296,7 @@ export function sameValue(a: SettingScalar, b: SettingScalar): boolean {
   return a === b || ((a === null || a === '') && (b === null || b === ''))
 }
 
-/** Merges patches in order, the later winning key by key, lists and proxy configs replaced whole. */
+/** Merges patches in order, the later winning key by key, lists, fonts and proxy configs replaced whole. */
 export function mergePatches(patches: readonly SettingsPatch[]): SettingsPatch {
   const merged: Record<string, unknown> = {}
   for (const patch of patches) {
@@ -4347,8 +4358,11 @@ function deepMerge(
   for (const [key, value] of Object.entries(b)) {
     const held = out[key]
     // Discriminated union proxy configs must replace whole so switching modes leaves no stale fields.
+    // The fonts too, or a font set back to the theme's would stay.
     const replaceWhole =
-      (parentKey === 'browser' && key === 'proxy') || parentKey === 'agentProxies'
+      (parentKey === 'browser' && key === 'proxy') ||
+      (parentKey === 'appearance' && key === 'fonts') ||
+      parentKey === 'agentProxies'
     out[key] =
       !replaceWhole && isRecord(held) && isRecord(value) ? deepMerge(held, value, key) : value
   }

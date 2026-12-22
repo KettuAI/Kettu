@@ -104,8 +104,11 @@ function attachLegacyRpcUsageServer(child: FakeStdioChild, usageResponse: unknow
   })
 }
 
+const CMD_EXE = process.env.comspec ?? 'cmd.exe'
+const cmdArgs = (line: string): string[] => ['/e:on', '/v:off', '/d', '/s', '/c', `"${line}"`]
+
 describe('vendorSpawnSpec', () => {
-  it('quotes Windows .cmd and .bat wrappers into a single shell command line', () => {
+  it('runs Windows .cmd and .bat wrappers through cmd.exe as one quoted command line', () => {
     expect(
       vendorSpawnSpec(
         'C:\\Users\\Alice Smith\\AppData\\Roaming\\npm\\qodercli.cmd',
@@ -113,15 +116,15 @@ describe('vendorSpawnSpec', () => {
         'win32',
       ),
     ).toEqual({
-      file: '"C:\\Users\\Alice Smith\\AppData\\Roaming\\npm\\qodercli.cmd" status -o json',
-      args: [],
-      shell: true,
+      file: CMD_EXE,
+      args: cmdArgs('"C:\\Users\\Alice Smith\\AppData\\Roaming\\npm\\qodercli.cmd" status -o json'),
+      windowsVerbatimArguments: true,
     })
 
     expect(vendorSpawnSpec('C:\\Tools\\QODERCLICN.BAT', ['--sdk'], 'win32')).toEqual({
-      file: 'C:\\Tools\\QODERCLICN.BAT --sdk',
-      args: [],
-      shell: true,
+      file: CMD_EXE,
+      args: cmdArgs('"C:\\Tools\\QODERCLICN.BAT" --sdk'),
+      windowsVerbatimArguments: true,
     })
   })
 
@@ -129,13 +132,13 @@ describe('vendorSpawnSpec', () => {
     expect(vendorSpawnSpec('C:\\Users\\alice\\bin\\qodercli.exe', ['--sdk'], 'win32')).toEqual({
       file: 'C:\\Users\\alice\\bin\\qodercli.exe',
       args: ['--sdk'],
-      shell: false,
+      windowsVerbatimArguments: false,
     })
 
     expect(vendorSpawnSpec('/usr/local/bin/qodercli.cmd', ['--sdk'], 'darwin')).toEqual({
       file: '/usr/local/bin/qodercli.cmd',
       args: ['--sdk'],
-      shell: false,
+      windowsVerbatimArguments: false,
     })
   })
 })
@@ -179,10 +182,9 @@ describe('Qoder vendor usage Windows shim spawning and error handling', () => {
       balances: [],
     })
     expect(calls).toHaveLength(1)
-    const expectedPrefix = shim.includes(' ') ? `"${shim}"` : shim
-    expect(calls[0]?.command).toBe(`${expectedPrefix} --sdk`)
-    expect(calls[0]?.args).toEqual([])
-    expect(calls[0]?.options.shell).toBe(true)
+    expect(calls[0]?.command).toBe(CMD_EXE)
+    expect(calls[0]?.args).toEqual(cmdArgs(`"${shim}" --sdk`))
+    expect(calls[0]?.options.windowsVerbatimArguments).toBe(true)
     expect(calls[0]?.options.windowsHide).toBe(true)
     expect(children[0]?.killed).toBe(true)
   })
@@ -225,9 +227,9 @@ describe('Qoder vendor usage Windows shim spawning and error handling', () => {
     expect(usage?.limits[0]?.amount).toEqual({ used: 50, total: 500, unit: 'credits' })
     expect(calls).toHaveLength(2)
     for (const call of calls) {
-      expect(call.command).toBe(`"${shim}" --sdk`)
-      expect(call.args).toEqual([])
-      expect(call.options.shell).toBe(true)
+      expect(call.command).toBe(CMD_EXE)
+      expect(call.args).toEqual(cmdArgs(`"${shim}" --sdk`))
+      expect(call.options.windowsVerbatimArguments).toBe(true)
       expect(call.options.windowsHide).toBe(true)
     }
   })
@@ -263,9 +265,9 @@ describe('Qoder vendor usage Windows shim spawning and error handling', () => {
       username: null,
     })
     expect(calls).toHaveLength(1)
-    expect(calls[0]?.command).toBe(`"${shim}" status -o json`)
-    expect(calls[0]?.args).toEqual([])
-    expect(calls[0]?.options.shell).toBe(true)
+    expect(calls[0]?.command).toBe(CMD_EXE)
+    expect(calls[0]?.args).toEqual(cmdArgs(`"${shim}" status -o json`))
+    expect(calls[0]?.options.windowsVerbatimArguments).toBe(true)
     expect(calls[0]?.options.windowsHide).toBe(true)
   })
 

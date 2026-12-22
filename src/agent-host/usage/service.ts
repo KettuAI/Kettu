@@ -6,6 +6,7 @@ import { harnessOf } from '@shared/agents'
 import type { AgentId } from '@shared/thread'
 import type { ScanProgress } from '@shared/usage'
 import { UsageDb } from './db'
+import { releasePeerLogs } from './log-owners'
 import type { LogReader, ScanContext } from './model'
 import type { ScanRequest, ScanResult, UsageReply, UsageRequest } from './protocol'
 
@@ -144,6 +145,16 @@ export function startUsageService(
     const results: ScanResult[] = []
     let cancelled = false
     try {
+      try {
+        const released = await releasePeerLogs(store, request, resolveReader, {
+          signal: controller.signal,
+          log,
+        })
+        if (released > 0) changed.call()
+      } catch (error) {
+        if (controller.signal.aborted) return { results, cancelled: true }
+        log('warn', `Checking who owns shared logs failed: ${(error as Error).message}`)
+      }
       const ignoreCursors = new Set(request.ignoreCursors ?? [])
       for (const agentId of request.agents) {
         const reader = resolveReader(agentId)

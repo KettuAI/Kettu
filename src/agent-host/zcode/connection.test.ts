@@ -1705,4 +1705,154 @@ describe('ZCodeConnection', () => {
     expect(spawnedArgs[0]![resumeIdx + 1]).toBe('zcode-imported-sid-77')
     conn.close()
   })
+
+  it('stops collect() children on cancel, close and delete without writing the mapping back (#8813)', async () => {
+    const root = await makeTempDir()
+    const home = path.join(root, 'home')
+    await mkdir(home, { recursive: true })
+
+    interface Run {
+      signal: AbortSignal
+      args: readonly string[]
+      /** Ends the child with a full answer, as one that ignored the abort would. */
+      finish: (remoteId: string) => void
+    }
+    const runs: Run[] = []
+    const authStates: string[] = []
+    const spawn: HostedSpawn = (opts) => {
+      // The child is not tied to the signal, so it ends only when the test says so.
+      return mockChild(({ stdout, close }) => {
+        runs.push({
+          signal: opts.signal!,
+          args: opts.args,
+          finish: (remoteId) => {
+            stdout.write(JSON.stringify({ sessionId: remoteId, response: 'answer' }))
+            setImmediate(() => close(0))
+          },
+        })
+      })
+    }
+    let programGate: Promise<void> | null = null
+    let resolving = 0
+    const makeConn = (): ZCodeConnection =>
+      new ZCodeConnection({
+        def: ZCODE,
+        hooks: {
+          traffic: () => {},
+          account: () => {},
+          authState: (state) => authStates.push(state),
+          ignored: () => {},
+          log: () => {},
+        },
+        spec: {
+          command: '/usr/local/bin/zcode',
+          args: [],
+          env: {},
+          shell: false,
+          display: { command: '/usr/local/bin/zcode', args: [], env: {} },
+        },
+        env: { HOME: home },
+        home,
+        platform: 'darwin',
+        kettuDir: path.join(root, 'kettu-ext'),
+        currentCli: async (cli) => {
+          resolving += 1
+          await programGate
+          return cli
+        },
+        spawn,
+      })
+    const started = async (count: number): Promise<void> => {
+      await vi.waitFor(() => expect(runs).toHaveLength(count))
+    }
+    const conn = makeConn()
+    await conn.initialize()
+    authStates.length = 0
+
+    // 1. cancel() stops every collect of that session, and none of another session.
+    const main = await conn.newSession('/repo')
+    const helper = await conn.newSession('/repo')
+    const first = conn.collect(helper.sessionId, 'first')
+    const second = conn.collect(helper.sessionId, 'second')
+    await started(2)
+    await conn.cancel(main.sessionId)
+    expect(runs.map((run) => run.signal.aborted)).toEqual([false, false])
+    await conn.cancel(helper.sessionId)
+    expect(runs.map((run) => run.signal.aborted)).toEqual([true, true])
+    runs[0]!.finish('cancelled-1')
+    runs[1]!.finish('cancelled-2')
+    expect(await Promise.all([first, second])).toEqual([[], []])
+
+    // 2. A finished collect is no longer registered; the cancelled ones left no conversation.
+    const third = conn.collect(helper.sessionId, 'third')
+    await started(3)
+    expect(runs[2]!.args).not.toContain('--resume')
+    runs[2]!.finish('helper-remote')
+    expect(await third).toEqual(['answer'])
+    await conn.cancel(helper.sessionId)
+    expect(runs[2]!.signal.aborted).toBe(false)
+
+    // 3. closeSession() then an immediate reopen: the old run neither writes nor touches the new one.
+    const stale = conn.collect(helper.sessionId, 'stale')
+    await started(4)
+    await conn.closeSession(helper.sessionId)
+    expect(runs[3]!.signal.aborted).toBe(true)
+    await conn.resumeSession(helper.sessionId, '/repo')
+    const fresh = conn.collect(helper.sessionId, 'fresh')
+    await started(5)
+    runs[3]!.finish('stale-remote')
+    expect(await stale).toEqual([])
+    expect(runs[4]!.signal.aborted).toBe(false)
+    expect(runs[4]!.args).toContain('helper-remote')
+    runs[4]!.finish('helper-remote')
+    expect(await fresh).toEqual(['answer'])
+
+    // 4. deleteSession() stops the run too, and its mapping stays gone.
+    const deleted = await conn.newSession('/repo')
+    const doomed = conn.collect(deleted.sessionId, 'doomed')
+    await started(6)
+    await conn.deleteSession(deleted.sessionId)
+    expect(runs[5]!.signal.aborted).toBe(true)
+    runs[5]!.finish('deleted-remote')
+    expect(await doomed).toEqual([])
+
+    // 5. A cancel while the program is still being resolved starts no child at all.
+    let openGate!: () => void
+    programGate = new Promise((resolve) => (openGate = resolve))
+    const resolvedBefore = resolving
+    const early = conn.collect(helper.sessionId, 'early')
+    await vi.waitFor(() => expect(resolving).toBe(resolvedBefore + 1))
+    await conn.cancel(helper.sessionId)
+    openGate()
+    expect(await early).toEqual([])
+    expect(runs).toHaveLength(6)
+    programGate = null
+
+    // 6. close() stops runs of every session and rejects them as closed.
+    const a = conn.collect(main.sessionId, 'a').catch((error: unknown) => error)
+    const b = conn.collect(helper.sessionId, 'b').catch((error: unknown) => error)
+    await started(8)
+    conn.close()
+    expect(runs.slice(6).map((run) => run.signal.aborted)).toEqual([true, true])
+    runs[6]!.finish('closed-a')
+    runs[7]!.finish('closed-b')
+    expect(await a).toMatchObject({ kind: 'closed' })
+    expect(await b).toMatchObject({ kind: 'closed' })
+    expect(authStates).toEqual([])
+
+    // 7. After a restart only the mapping of the run that finished is there.
+    const next = makeConn()
+    await next.initialize()
+    for (const [index, id] of [main, helper, deleted].map((s) => s.sessionId).entries()) {
+      await next.resumeSession(id, '/repo')
+      const run = next.collect(id, 'after restart')
+      await started(9 + index)
+      runs[8 + index]!.finish('later')
+      await run
+    }
+    expect(runs[8]!.args).not.toContain('--resume')
+    expect(runs[9]!.args).toContain('helper-remote')
+    expect(runs[10]!.args).not.toContain('--resume')
+    next.close()
+  })
 })

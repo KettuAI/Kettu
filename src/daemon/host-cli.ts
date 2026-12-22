@@ -14,6 +14,7 @@ import {
   type SshStep,
 } from '@shared/remote/hosts'
 import type { ControlClient } from './control'
+import { canConfirm, type ConfirmTerminal } from './questions'
 
 export interface HostCliTerminal {
   write(text: string): void
@@ -302,9 +303,18 @@ export function pairHostDiscovered(
   client: ControlClient,
   relayId: string,
   reverse: boolean,
-  terminal: HostCliTerminal,
+  terminal: HostCliTerminal & ConfirmTerminal,
   signal: AbortSignal,
 ): Promise<number> {
+  // Checked before the host hears of this computer, so no request is left waiting there.
+  if (!canConfirm(terminal)) {
+    client.close()
+    terminal.error(
+      'Pairing needs a person to compare a code. Run `kettu hosts pair` yourself in a terminal on this computer, ' +
+        'or add the computer from the Kettu app in Settings > Computers > Add computer.',
+    )
+    return Promise.resolve(1)
+  }
   return runHostPairing(
     client,
     terminal,

@@ -358,6 +358,13 @@ export function botDeliveryOutcome(
   return { kind: 'delivering', pr }
 }
 
+const FULL_COMMIT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i
+
+/** What a delivery merges into, as labels name it: a full commit id in its short form. */
+export function deliveryBaseName(base: string): string {
+  return FULL_COMMIT_ID.test(base) ? base.slice(0, 7) : base
+}
+
 /** Where a job came from, as the work record's source filter groups it. */
 export type BotRecordSource = 'chat' | 'channel' | 'routine' | 'webhook' | 'handoff'
 

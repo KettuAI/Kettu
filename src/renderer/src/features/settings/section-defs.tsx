@@ -169,6 +169,7 @@ import {
   AllowedSitesState,
   AlwaysOnTop,
   AutoCollapseAfterTurn,
+  AutoTranslateThoughts,
   AutoExpandDepthChoice,
   AutoExpandToolsChoice,
   AutoFixMaxFailures,
@@ -559,6 +560,14 @@ export function useConversationSection(): SectionDef {
         group: display,
         render: () => (
           <ThinkingTranslationModelChoice label={t('general.thinkingTranslationModel.name')} />
+        ),
+      },
+      {
+        id: 'auto-translate-thoughts',
+        setting: 'conversation.auto-translate-thoughts',
+        group: display,
+        render: () => (
+          <AutoTranslateThoughts label={t('conversation.autoTranslateThoughts.name')} />
         ),
       },
       {
@@ -1849,7 +1858,12 @@ export function useAboutSection(): SectionDef {
               },
             ] satisfies RowDef[])
           : []),
-        { id: 'issues', setting: 'about.issues', group: contact, render: () => <NewIssue /> },
+        {
+          id: 'issues',
+          setting: 'about.issues',
+          group: contact,
+          render: () => <NewIssue info={info} />,
+        },
         {
           id: 'email',
           setting: 'about.email',
@@ -2099,7 +2113,10 @@ function useDesktopHostsSection(): SectionDef {
     const found = discovered?.state === 'ok' ? discovered.hosts : []
     const computers =
       discovered?.state === 'ok'
-        ? (discovered.computers ?? []).filter((computer) => computer.state !== 'added')
+        ? (discovered.computers ?? []).filter(
+            // One in the list above needs no second row; one folded out of it says why.
+            (computer) => computer.state !== 'added' || computer.otherAccount,
+          )
         : []
     const accountTotal = found.length + computers.length
     const account = group('account-hosts', t('hosts.account.group'), {
@@ -2131,9 +2148,11 @@ function useDesktopHostsSection(): SectionDef {
           item: {
             name: computer.name,
             description: t(
-              computer.state === 'remote_off'
-                ? 'hosts.account.computer.remoteOff'
-                : 'hosts.state.offline',
+              computer.otherAccount
+                ? 'hosts.account.computer.addedOtherAccount'
+                : computer.state === 'remote_off'
+                  ? 'hosts.account.computer.remoteOff'
+                  : 'hosts.state.offline',
             ),
           },
           group: account,

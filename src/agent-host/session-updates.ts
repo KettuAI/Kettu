@@ -118,7 +118,8 @@ export type MapperEffect =
   | { kind: 'limits-allowed' }
   // Extra usage starts or stops letting requests through while the plan's used-up windows refuse them.
   | { kind: 'extra-usage'; inUse: boolean }
-  | { kind: 'title'; title: string | null }
+  // `byUser`: the user named the session in the agent itself, so the title is not the agent's own.
+  | { kind: 'title'; title: string | null; byUser?: true }
   // The adapter's native session title generator failed or cannot run for this session, so the
   // host may fall back to its own lightweight title writer.
   | { kind: 'titleFallback' }
@@ -137,7 +138,8 @@ export type MapperEffect =
   // full list of background tasks, background subagents among them, so that list alone decides.
   | { kind: 'backgroundRunning'; running: boolean; listed: boolean }
   // How many jobs the agent scheduled to wake the session later, such as cron and /loop wakeups.
-  | { kind: 'scheduled'; jobs: number }
+  // `recurring`: those of them that repeat, for an agent that tells them apart.
+  | { kind: 'scheduled'; jobs: number; recurring?: number }
   // The agent finished its reply and is idle waiting for background work (sub-agents, background
   // commands, or scheduled timers) while keeping its prompt open.
   | { kind: 'waitingBackground'; waiting: boolean }
@@ -223,6 +225,20 @@ export function firstUserMessage(thread: ThreadState): string | null {
 
 const collapse = (text: string): string => text.replace(/\s+/g, ' ').trim()
 
+/** Whether the user gave this title with a `/rename <title>` message of the thread. */
+export function renamedByMessage(title: string, thread: ThreadState): boolean {
+  const command = `/rename ${collapse(title)}`
+  return thread.order.some((id) => {
+    const entry = thread.byId[id]
+    return (
+      entry?.kind === 'user' &&
+      collapse(
+        entry.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n'),
+      ) === command
+    )
+  })
+}
+
 /**
  * Whether a title is only the first user message again: the whole of it, whatever its spacing, or
  * the message cut and ending in an ellipsis. Adapters send the first message as the title just
@@ -242,11 +258,11 @@ export function repeatsFirstMessage(title: string, message: string | null): bool
  * Bot main context, or mid-message Bot mention guidance) and any blank lines the host added after it.
  */
 const AHEAD_BLOCK =
-  /^\s*<(?:kettu-guide>[\s\S]*?<\/kettu-guide>|kettu-memory>[\s\S]*?<\/kettu-memory>|kettu-bot-memory(?:\s+[^<>]*)?>[\s\S]*?<\/kettu-bot-memory>|kettu-role(?:\s+[^<>]*)?>[\s\S]*?<\/kettu-role>|kettu-workspace>[\s\S]*?<\/kettu-workspace>|kettu-bot-context>[\s\S]*?<\/kettu-bot-context>|kettu-bot-mention>[\s\S]*?<\/kettu-bot-mention>)(?:[ \t]*\r?\n)*/
+  /^\s*<(?:kettu-guide>[\s\S]*?<\/kettu-guide>|diagram-note>[\s\S]*?<\/diagram-note>|kettu-memory>[\s\S]*?<\/kettu-memory>|kettu-bot-memory(?:\s+[^<>]*)?>[\s\S]*?<\/kettu-bot-memory>|kettu-role(?:\s+[^<>]*)?>[\s\S]*?<\/kettu-role>|kettu-workspace>[\s\S]*?<\/kettu-workspace>|kettu-bot-context>[\s\S]*?<\/kettu-bot-context>|kettu-bot-mention>[\s\S]*?<\/kettu-bot-mention>)(?:[ \t]*\r?\n)*/
 
 /** A replayed user message's text without any internal Kettu preamble blocks sent ahead of it. */
 export function withoutAhead(text: string): string {
-  if (!text.includes('<kettu-')) return text
+  if (!text.includes('<kettu-') && !text.includes('<diagram-note>')) return text
   let rest = text
   for (;;) {
     const next = rest.replace(AHEAD_BLOCK, '')
@@ -258,7 +274,7 @@ export function withoutAhead(text: string): string {
 }
 
 const AHEAD_TAG =
-  /^\s*(?:<kettu-(?:guide|memory|workspace|bot-context|bot-mention)>|<kettu-(?:bot-memory|role)(?:[\s>]|$))/
+  /^\s*(?:<diagram-note>|<kettu-(?:guide|memory|workspace|bot-context|bot-mention)>|<kettu-(?:bot-memory|role)(?:[\s>]|$))/
 
 /**
  * A title an agent made from the first prompt, without what Kettu sent ahead of it. Empty when

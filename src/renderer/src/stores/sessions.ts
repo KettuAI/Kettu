@@ -459,6 +459,7 @@ function activityBucketAffected(prev: SessionSummary, next: SessionSummary): boo
     hasActiveBackgroundWork(prev) !== hasActiveBackgroundWork(next) ||
     hasStillRunningWork(prev) !== hasStillRunningWork(next) ||
     prev.attention !== next.attention ||
+    prev.manualUnread !== next.manualUnread ||
     prev.permissionCount !== next.permissionCount ||
     prev.directPermissionCount !== next.directPermissionCount ||
     Boolean(prev.interrupted) !== Boolean(next.interrupted) ||
@@ -2561,29 +2562,59 @@ registerSummaryFrameHandlers(
   (id) => useSessionsStore.getState().byId[id],
 )
 
+/** Whether the session's menu offers to mark it read: it is unread, or marked so under a failure. */
+export function isMarkedUnread(
+  summary: Pick<SessionSummary, 'attention' | 'manualUnread'>,
+): boolean {
+  return summary.attention === 'unread' || summary.manualUnread === true
+}
+
+/** `summary` with the user's unread mark set or taken back; a wait or a failure still shows first. */
+function withUnreadMark(summary: SessionSummary, unread: boolean): SessionSummary {
+  const next = { ...summary }
+  if (unread) {
+    next.manualUnread = true
+    if (next.attention === 'none') next.attention = 'unread'
+  } else {
+    delete next.manualUnread
+    if (next.attention === 'unread') next.attention = 'none'
+  }
+  return next
+}
+
 /**
- * Updates a session's unread attention state optimistically in the local store and persists the
- * change through its owning host, rolling back only if the host request fails while the
- * optimistic value still stands.
+ * Shows sessions the user just opened as read at once. The host takes back the marks itself, by the
+ * `opened` of `sessions.show`, and like it this keeps one that a wait or a failure hides.
+ */
+export function clearOpenedMarks(sessionIds: readonly string[]): void {
+  const { byId, upsert } = useSessionsStore.getState()
+  for (const id of sessionIds) {
+    const summary = byId[id]
+    if (summary?.manualUnread && summary.attention === 'unread') {
+      upsert(withUnreadMark(summary, false))
+    }
+  }
+}
+
+/**
+ * Updates a session's unread mark optimistically in the local store and persists the change
+ * through its owning host, rolling back only if the host request fails while the optimistic value
+ * still stands.
  */
 export async function markSessionUnread(sessionId: string, unread: boolean): Promise<void> {
   cancelPendingSummary(sessionId)
   const prev = useSessionsStore.getState().byId[sessionId]
-  const target = unread ? 'unread' : 'none'
-  const optimistic =
-    prev !== undefined &&
-    ((unread && prev.attention === 'none') || (!unread && prev.attention === 'unread'))
-  if (optimistic) {
-    useSessionsStore.getState().upsert({ ...prev, attention: target })
-  }
+  const next = prev && isMarkedUnread(prev) !== unread ? withUnreadMark(prev, unread) : null
+  if (next) useSessionsStore.getState().upsert(next)
   try {
     await host('sessions.markUnread', { sessionId, unread })
   } catch (error) {
-    if (optimistic) {
-      const current = useSessionsStore.getState().byId[sessionId]
-      if (current && current.attention === target) {
-        useSessionsStore.getState().upsert({ ...current, attention: prev.attention })
-      }
+    const current = useSessionsStore.getState().byId[sessionId]
+    if (prev && next && current && current.attention === next.attention) {
+      const restored = { ...current, attention: prev.attention }
+      delete restored.manualUnread
+      if (prev.manualUnread) restored.manualUnread = true
+      useSessionsStore.getState().upsert(restored)
     }
     throw error
   }
@@ -2596,12 +2627,12 @@ export async function markSessionsRead(sessionIds: readonly string[]): Promise<v
   for (const sessionId of unique) cancelPendingSummary(sessionId)
   const { byId } = useSessionsStore.getState()
   const optimisticUpdates: SessionSummary[] = []
-  const optimisticPrev = new Map<string, SessionSummary['attention']>()
+  const optimisticPrev = new Map<string, SessionSummary>()
   for (const sessionId of unique) {
     const prev = byId[sessionId]
     if (prev && prev.attention === 'unread') {
-      optimisticPrev.set(sessionId, prev.attention)
-      optimisticUpdates.push({ ...prev, attention: 'none' })
+      optimisticPrev.set(sessionId, prev)
+      optimisticUpdates.push(withUnreadMark(prev, false))
     }
   }
   if (optimisticUpdates.length > 0) {
@@ -2615,11 +2646,15 @@ export async function markSessionsRead(sessionIds: readonly string[]): Promise<v
   results.forEach((result, index) => {
     if (result.status !== 'rejected') return
     const sessionId = unique[index]!
-    const prevAttention = optimisticPrev.get(sessionId)
-    if (!prevAttention) return
+    const prev = optimisticPrev.get(sessionId)
+    if (!prev) return
     const current = latestById[sessionId]
     if (current && current.attention === 'none') {
-      rollbacks.push({ ...current, attention: prevAttention })
+      rollbacks.push({
+        ...current,
+        attention: prev.attention,
+        ...(prev.manualUnread ? { manualUnread: true as const } : {}),
+      })
     }
   })
   if (rollbacks.length > 0) {

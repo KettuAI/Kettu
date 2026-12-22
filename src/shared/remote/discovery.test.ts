@@ -254,6 +254,46 @@ describe('accountComputers', () => {
     expect(computers).toEqual([{ name: 'mini', platform: 'darwin', state: 'added' }])
   })
 
+  it('marks an added host that turned this account away, and only that one', () => {
+    const known = (name: string, clientId: string) => ({
+      id: '0123456789abcdef0123456789abcdef',
+      name,
+      platform: 'win32' as const,
+      clientId,
+    })
+    const client = (name: string, id: string) => ({
+      id,
+      kind: 'desktop',
+      name,
+      os: 'Windows 11',
+      lastUsedAt: now - 30_000,
+      current: false,
+    })
+    const computers = accountComputers({
+      listed: [],
+      known: [
+        { ...known('desk', 'fam-desk'), account: 'acc-1', otherAccount: 'acc-1' },
+        { ...known('attic', 'fam-attic'), account: null, otherAccount: 'acc-1' },
+        { ...known('den', 'fam-den'), account: 'acc-1', otherAccount: 'acc-2' },
+        { ...known('mini', 'fam-mini'), account: 'acc-1' },
+      ],
+      clients: [client('attic', 'fam-attic')],
+      account: 'acc-1',
+      now,
+    })
+    expect(computers).toEqual([
+      { name: 'desk', platform: 'win32', state: 'added', otherAccount: true },
+      { name: 'attic', platform: 'win32', state: 'added', otherAccount: true },
+      { name: 'den', platform: 'win32', state: 'added' },
+      { name: 'mini', platform: 'win32', state: 'added' },
+    ])
+    expect(parseDiscoveredHosts({ state: 'ok', hosts: [], computers })).toEqual({
+      state: 'ok',
+      hosts: [],
+      computers,
+    })
+  })
+
   it('matches a renamed older host without clientId using its recorded aliases', () => {
     const computers = accountComputers({
       listed: [],

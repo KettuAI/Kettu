@@ -203,7 +203,7 @@
     "exportFailed": "Could not export “{{title}}”: {{error}}",
     "deleted": "Moved “{{title}}” to Recently deleted",
     "undo": "Undo",
-    "reference": "Reference in message",
+    "reference": "Mention in conversation",
     "copyReference": "Copy reference",
     "referenceCopied": "Copied the reference",
     "referenceCopyFailed": "Couldn’t copy the reference",

@@ -193,6 +193,7 @@ import type {
   ThreadEntry,
   UserContent,
 } from '@shared/thread'
+import { TranslationRuns } from '@shared/thought-auto-translate'
 import {
   defaultAgentInboxAnswerLabel,
   formatAgentInboxFollowUpPrompt,
@@ -435,6 +436,7 @@ import { PreparedRecords, preparedFile, settingsTargets } from './prepared'
 import { processControl, type ProcessControl } from './process-tree'
 import { ProjectHooksAnswers } from './project-hooks'
 import {
+  codexDiscovery,
   codexUntrusted,
   folderNotice,
   folderServers,
@@ -596,14 +598,14 @@ import {
   readExternalMcpToken,
   rotateExternalMcpToken,
 } from './external-mcp-token'
-import { resolveCliAgentsSettings } from '@shared/cli-agents'
+import { resolveCliAgentsSettings, type CliAgentsCommand } from '@shared/cli-agents'
 import {
   EXTERNAL_MCP_SERVER_NAME,
   isExternalStarter,
   resolveExternalMcpSettings,
   type ExternalMcpStatus,
 } from '@shared/external-mcp'
-import type { CliSessionEvent } from './cli-agents'
+import { cliAgentsCommand, type CliSessionEvent } from './cli-agents'
 import type { RouterCaller } from './mcp-router/router'
 import { installedTerminalApps } from './marketplace/mcp-terminal-apps'
 import {
@@ -744,6 +746,8 @@ export interface HostOptions {
    * run the bridge itself.
    */
   mcpCommandPath?: string | null
+  /** The AppImage the desktop app runs from; null elsewhere. */
+  appImagePath?: string | null
   settings: HostSettings
   baseEnv: Env
   send(message: HostToMain): void
@@ -1056,10 +1060,12 @@ export class AgentHost {
   /** The checks going now, by server id, which a second ask joins. */
   private readonly mcpChecking = new Map<string, Promise<McpCheck>>()
   private readonly inFlightListingTranslations = new Map<string, Promise<{ translation: string }>>()
-  private readonly inFlightThoughtTranslations = new Map<
-    string,
-    Promise<{ translation: string; agent: string; model: string | null; fallbackFrom?: string }>
-  >()
+  private readonly thoughtTranslations = new TranslationRuns<{
+    translation: string
+    agent: string
+    model: string | null
+    fallbackFrom?: string
+  }>()
   /** When each server was last checked after a failed call. */
   private readonly failureChecks = new Map<string, number>()
   private readonly mcpInstallCalls = new Map<number, (error: string | null) => void>()
@@ -2525,7 +2531,7 @@ export class AgentHost {
           self: { pids: [computer.selfPid, process.pid], ids: computer.selfIds },
           settings: () => this.settings.computerUse,
           allowAppsDirectly: (sessionId) =>
-            this.sessions.isSessionFullAccess(sessionId) ||
+            this.sessions.surfaceAccessOf(sessionId).fullAccess ||
             this.sessions.relaxedSurfaceAccess(sessionId),
           turnRefusal: (sessionId) => this.sessions.computerRefusal(sessionId),
           sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Untitled',
@@ -2693,6 +2699,7 @@ export class AgentHost {
         this.syncBridgeEventsNeeded()
       },
       sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Session',
+      turnFromOutside: (sessionId) => this.sessions.turnOrigin(sessionId) === 'outside',
       recordDelegation: (params) => this.sessions.recordRemoteDelegation(params),
       deliverRemoteReport: (params) => this.sessions.deliverCrossHostReport(params),
       createLocalSession: (params) => this.sessions.create(params),
@@ -3122,6 +3129,7 @@ export class AgentHost {
               ...(params.serviceTier !== undefined ? { serviceTier: params.serviceTier } : {}),
               ...(params.role !== undefined ? { role: params.role } : {}),
               worktree: params.worktree === true,
+              ...(params.currentBranch ? { currentBranch: true as const } : {}),
               ...(params.repositories ? { repositories: params.repositories } : {}),
               ...(params.baseBranch !== undefined ? { baseBranch: params.baseBranch } : {}),
               ...(params.visibility ? { visibility: params.visibility } : {}),
@@ -3437,6 +3445,7 @@ export class AgentHost {
       projects: this.projects,
       scratch: this.scratch,
       worktrees: this.worktrees,
+      stepGit: createTaskGit(this.execRunner.exec),
       artifactAccount: () => this.artifacts.account(),
       onThreadHistoryChanged: (sessionId) => this.media.forgetSession(sessionId),
       onThreadEntry: (_sessionId, _agentId, entry) => {
@@ -3494,17 +3503,15 @@ export class AgentHost {
             turnsOff: true,
           }
         }
-        const codexUserUntrusted = (agent: AgentId, folder: string): Promise<boolean> => {
-          const config = mcpConfigPaths(
+        const codexConfigFile = (agent: AgentId): string | null =>
+          mcpConfigPaths(
             platform,
             home,
             this.agents.mcpDiscoveryAgents().filter(({ id }) => id === agent),
             [],
             (name, of) => this.env.get(name, of),
             true,
-          ).find((file) => file.layout === 'codex')
-          return config ? codexUntrusted(config.path, folder, platform) : Promise.resolve(false)
-        }
+          ).find((file) => file.layout === 'codex')?.path ?? null
         const harness = harnessOf(agentId)
         if (harness === 'grok') return grokDeclared(agentId, cwd)
         if (harness === 'gemini') {
@@ -3542,15 +3549,20 @@ export class AgentHost {
             notice: await folderNotice(harness, cwd, platform),
           }
         }
+        const codexConfig = harness === 'codex' ? codexConfigFile(agentId) : null
+        const discovery = codexConfig ? await codexDiscovery(codexConfig, platform) : undefined
         const ownFiles =
           harness === 'codex'
-            ? codexProjectMcpPaths(await projectRoots(cwd, platform), platform)
+            ? codexProjectMcpPaths(await projectRoots(cwd, platform, discovery?.markers), platform)
             : harnessProjectMcpPaths(harness, cwd, platform)
-        const [servers, found, own, untrusted] = await Promise.all([
+        const [servers, found, ownNames, untrusted] = await Promise.all([
           folderServers(cwd, platform),
-          folderSettings(harness, cwd, platform, home),
-          readOwnMcpServers(ownFiles),
-          harness === 'codex' ? codexUserUntrusted(agentId, cwd) : false,
+          folderSettings(harness, cwd, platform, home, discovery),
+          // Codex would start one Kettu cannot read or list too, so it turns off every name.
+          harness === 'codex'
+            ? readConfiguredMcpNames(ownFiles)
+            : readOwnMcpServers(ownFiles).then((own) => own.map((server) => server.name)),
+          codexConfig ? codexUntrusted(codexConfig, cwd, platform) : false,
         ])
         // What the user's own Codex keeps untrusted never loads, so there is nothing to ask.
         const settings = untrusted ? null : found
@@ -3560,7 +3572,7 @@ export class AgentHost {
         return {
           servers,
           settings,
-          harnessServers: own.map((server) => server.name),
+          harnessServers: ownNames,
           harnessDigests: servers
             .filter((server) => server.files.some((file) => relative.has(file)))
             .map((server) => server.digest),
@@ -3775,6 +3787,7 @@ export class AgentHost {
             sessionId,
           )
         },
+        builtinsOff: (sessionId) => this.artifactService.builtinsOff(sessionId),
         memoryDisabled: () => this.artifactService.isMemoryGroupDisabled(),
         memoryTools: (sessionId) => this.artifactService.memoryAccessFor(sessionId),
         turnEnded: (sessionId) => {
@@ -4487,9 +4500,9 @@ export class AgentHost {
         },
         isSessionInFront: (sessionId) => this.sessions.showing(sessionId).length > 0,
         shownChanged: (sessionId) => this.sessions.syncShown(sessionId),
-        markRead: (sessionId) => {
-          if (this.sessions.has(sessionId)) this.sessions.markUnread(sessionId, false)
-        },
+        markRead: (sessionId) => this.sessions.noteSeen(sessionId),
+        opened: (sessionId) => this.sessions.noteOpened(sessionId),
+        messaged: (sessionId) => this.sessions.dropUnreadMark(sessionId),
         countWorkingSessions: () => this.sessions.countWorkingSessions(),
         upsertReceiptJob: (sessionId, botId, job) =>
           this.sessions.upsertBotReceiptJob(sessionId, botId, job),
@@ -7380,12 +7393,7 @@ export class AgentHost {
       await this.findBridge(this.options.mcpBridgePath ?? null)
     }
     const command = this.mcpCommand ?? this.mcpBridge
-    const dataArg = bridgeDataArg(
-      this.options.platform ?? process.platform,
-      this.options.homeDir ?? os.homedir(),
-      process.env,
-      this.options.userDataPath,
-    )
+    const dataArg = this.bridgeData()
     const bridgeArgs = [
       'mcp',
       'connect',
@@ -7405,6 +7413,29 @@ export class AgentHost {
       toolCount: this.artifactService.externalTools().length,
       activeConnections: this.artifactService.externalActiveConnections,
     }
+  }
+
+  /** The data folder a copied command names, or null where it finds this host's by itself. */
+  private bridgeData(): string | null {
+    return bridgeDataArg(
+      this.options.platform ?? process.platform,
+      this.options.homeDir ?? os.homedir(),
+      process.env,
+      this.options.userDataPath,
+    )
+  }
+
+  /** What runs `kettu agents` on this computer, for the switch that turns it on. */
+  private async cliCommand(): Promise<CliAgentsCommand | null> {
+    if (this.mcpCommand === null && this.mcpBridge === null) {
+      await this.findBridge(this.options.mcpBridgePath ?? null)
+    }
+    return cliAgentsCommand({
+      daemonCommand: this.mcpCommand,
+      bridge: this.mcpBridge,
+      appImage: this.options.appImagePath ?? null,
+      dataArg: this.bridgeData(),
+    })
   }
 
   /** The connect file a terminal's bridge reads: this start's port and a fresh key. */
@@ -9128,7 +9159,7 @@ export class AgentHost {
   /**
    * Translates a displayed thinking summary for a session using the dedicated thinking translation
    * model (or falling back to the lightweight task model) without modifying the stored thread
-   * entry. Concurrent identical requests share one run.
+   * entry. Concurrent identical requests share one run, and an automatic one runs only once.
    */
   private translateThought(
     params: HostParams<'sessions.translateThought'>,
@@ -9138,16 +9169,9 @@ export class AgentHost {
     }
     const digest = createHash('sha256').update(params.text).digest('hex')
     const key = `${params.sessionId}\0${params.entryId}\0${params.language}\0${digest}`
-    const existing = this.inFlightThoughtTranslations.get(key)
-    if (existing) return existing
-
-    const run = this.runThoughtTranslation(params).finally(() => {
-      if (this.inFlightThoughtTranslations.get(key) === run) {
-        this.inFlightThoughtTranslations.delete(key)
-      }
-    })
-    this.inFlightThoughtTranslations.set(key, run)
-    return run
+    return this.thoughtTranslations.run(key, params.auto === true, () =>
+      this.runThoughtTranslation(params),
+    )
   }
 
   private async runThoughtTranslation(
@@ -9203,7 +9227,7 @@ export class AgentHost {
       if (error instanceof HostError) throw error
       if (error instanceof HiddenLightTargetError) {
         throw new HostError(
-          'agent_error',
+          params.auto ? 'unavailable' : 'agent_error',
           formatHiddenLightTargetError(error, THOUGHT_TRANSLATION_ERROR_KEYS, (id) =>
             this.agents.name(id),
           ),
@@ -9526,7 +9550,7 @@ export class AgentHost {
       this.browserAskAnsweredPending.delete(page)
     }
     const strictOrigins =
-      !isExternalStarter(page) && this.sessions.isSessionFullAccess(page)
+      !isExternalStarter(page) && this.sessions.surfaceAccessOf(page).fullAccess
         ? false
         : this.settings.strictPermissions === true ||
           isExternalStarter(page) ||
@@ -10548,6 +10572,7 @@ export class AgentHost {
       ],
       places: await this.agents.mcpPlaces(),
       external: await this.externalMcpStatus(),
+      cli: await this.cliCommand(),
     }
   }
 
@@ -11324,11 +11349,12 @@ export class AgentHost {
         }
       },
       'sessions.unwatch': ({ sessionId }, { portId }) => sessions.unwatch(sessionId, portId),
-      'sessions.show': ({ sessionIds, focused }, { portId }) =>
-        sessions.show(sessionIds, portId, focused),
+      'sessions.show': ({ sessionIds, focused, opened }, { portId }) =>
+        sessions.show(sessionIds, portId, focused, opened),
       'sessions.prompt': ({ sessionId, content, language }, { portId, device }) => {
         sessions.assertUserWritable(sessionId)
         this.shareSurfaces(sessionId, content)
+        sessions.dropUnreadMark(sessionId)
         return sessions.prompt(sessionId, content, portId, fromDevice(device), language)
       },
       'sessions.attachEarly': ({ sessionId }) => sessions.attachEarly(sessionId),
@@ -11423,6 +11449,7 @@ export class AgentHost {
                 ...(fast !== undefined ? { fast } : {}),
               }
             : undefined
+        sessions.dropUnreadMark(sessionId)
         return sessions.sideAsk(
           sessionId,
           question,
@@ -11563,6 +11590,9 @@ export class AgentHost {
         return { agents, roles }
       },
       'sessions.toolInspect': ({ sessionId }) => sessions.toolInspectSession(sessionId),
+      'sessions.recordStepPaths': ({ sessionId }) => sessions.recordStepPaths(sessionId),
+      'sessions.checkStepPaths': ({ sessionId, allowedPaths }) =>
+        sessions.checkStepPaths(sessionId, allowedPaths),
       'sessions.toolHistory': async ({ sessionId }): Promise<{ turns: RemoteHistoryTurn[] }> => {
         const rawTurns = await sessions.historyTurns(sessionId)
         const turns: RemoteHistoryTurn[] = rawTurns.map((turn) => {
@@ -11686,6 +11716,7 @@ export class AgentHost {
                 ...(requestId !== undefined ? { requestId } : {}),
               }
             : undefined
+        sessions.dropUnreadMark(sessionId)
         return sessions.queue(
           sessionId,
           content,
@@ -11773,7 +11804,7 @@ export class AgentHost {
       'sessions.unarchive': ({ sessionId }) => sessions.unarchive(sessionId),
       'sessions.markUnread': ({ sessionId, unread }) => {
         sessions.assertUserWritable(sessionId)
-        return sessions.markUnread(sessionId, unread)
+        return sessions.markUnread(sessionId, unread, true)
       },
       'sessions.dismissReference': ({ sessionId, url }) => {
         sessions.assertUserWritable(sessionId)
@@ -11800,8 +11831,8 @@ export class AgentHost {
       'routines.markSeen': ({ routineId }) => routines.markSeen(routineId),
       'bots.list': () => this.bots.list(),
       'bots.get': ({ botId }) => this.bots.get(botId),
-      'bots.show': ({ botId, chatSessionId }, { portId }) =>
-        this.bots.show(botId, portId, chatSessionId ?? null),
+      'bots.show': ({ botId, chatSessionId, opened }, { portId }) =>
+        this.bots.show(botId, portId, chatSessionId ?? null, opened),
       'bots.create': (draft) => this.bots.create(draft),
       'bots.update': ({ botId, changes }) => this.bots.update(botId, changes),
       'bots.delete': ({ botId, keepSessions }) => this.bots.delete(botId, keepSessions ?? true),
@@ -11928,6 +11959,7 @@ export class AgentHost {
       'bots.channelsList': () => this.bots.listChannels(),
       'bots.channelConfigure': ({ channelKey, config }) =>
         this.bots.configureChannel(channelKey, config),
+      'bots.grantConfirm': ({ botId, grant }) => this.bots.confirmGrant(botId, grant),
       'bots.channelBind': ({ botId, channelKey, binding }) =>
         this.bots.bindChannel(botId, channelKey, binding),
       'bots.channelTest': ({ channelKey, botId }) => this.bots.testChannel(channelKey, botId),

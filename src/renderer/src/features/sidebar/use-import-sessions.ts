@@ -35,6 +35,7 @@ import {
   computeHarnessChips,
   countUnaddedSelectedProjects,
   filterDiscoveredSessions,
+  foldEarlierVersions,
   groupDiscoveredByProject,
   isSessionPickable,
   mergeDiscoveredSessions,
@@ -46,6 +47,7 @@ import {
   toggleRowSelection,
   type BatchImportItemState,
   type ImportScope,
+  type ImportSessionRow,
 } from './import-sessions-model'
 
 interface ScopeDiscoveryCache {
@@ -67,6 +69,8 @@ function emptyScopeCache(): ScopeDiscoveryCache {
     error: null,
   }
 }
+
+const NOT_LOADING: Record<ImportScope, boolean> = { all: false, project: false }
 
 function isUnsupportedV2Error(error: unknown): boolean {
   const code = errorCode(error)
@@ -187,8 +191,8 @@ export function useImportSessions({
     all: emptyScopeCache(),
     project: emptyScopeCache(),
   }))
-  const [loading, setLoading] = useState(false)
-  const [loadingMore, setLoadingMore] = useState(false)
+  const [loading, setLoading] = useState<Record<ImportScope, boolean>>(NOT_LOADING)
+  const [loadingMore, setLoadingMore] = useState<Record<ImportScope, boolean>>(NOT_LOADING)
   // Counts the discoveries started, since each one drops the search it overtakes.
   const [searchRound, setSearchRound] = useState(0)
   // What the host found for `queryKey`: nothing when the search failed.
@@ -199,6 +203,8 @@ export function useImportSessions({
   } | null>(null)
   const [focusedKey, setFocusedKey] = useState<string | null>(null)
   const [selectedKeys, setSelectedKeys] = useState<ReadonlySet<string>>(() => new Set())
+  // Conversations whose earlier versions are shown, by `versionGroup`.
+  const [expandedVersions, setExpandedVersions] = useState<ReadonlySet<string>>(() => new Set())
   const [busyRowKey, setBusyRowKey] = useState<string | null>(null)
   const [registeringConfigDir, setRegisteringConfigDir] = useState(false)
   const [continuingAgent, setContinuingAgent] = useState(false)
@@ -215,7 +221,7 @@ export function useImportSessions({
 
   // Generation guards & ephemeral caches.
   const run = useRef(0)
-  const discoverSeq = useRef(0)
+  const discoverSeq = useRef<Record<ImportScope, number>>({ all: 0, project: 0 })
   const searchSeq = useRef(0)
   const previewSeq = useRef(0)
   const previewCacheRef = useRef<Map<string, SessionImportPreview>>(new Map())
@@ -226,7 +232,12 @@ export function useImportSessions({
     project: emptyScopeCache(),
   })
 
-  const refreshControl = useRefresh({ busy: loading })
+  // The scope on screen, for answers that arrive after a switch.
+  const scopeRef = useRef<ImportScope>(effectiveInitialScope)
+
+  const refreshAll = useRefresh({ busy: loading.all })
+  const refreshProject = useRefresh({ busy: loading.project })
+  const refreshControl = scope === 'project' ? refreshProject : refreshAll
 
   const resetAllState = useCallback((nextScope: ImportScope) => {
     const empty = { all: emptyScopeCache(), project: emptyScopeCache() }
@@ -234,14 +245,17 @@ export function useImportSessions({
     previewCacheRef.current.clear()
     lastClickedKeyRef.current = null
     batchStopRef.current = false
+    scopeRef.current = nextScope
     setScope(nextScope)
     setQuery('')
     setSelectedHarnesses(new Set())
     setScopeCache(empty)
-    setLoadingMore(false)
+    setLoading(NOT_LOADING)
+    setLoadingMore(NOT_LOADING)
     setServerSearchResult(null)
     setFocusedKey(null)
     setSelectedKeys(new Set())
+    setExpandedVersions(new Set())
     setBusyRowKey(null)
     setRegisteringConfigDir(false)
     setContinuingAgent(false)
@@ -384,15 +398,6 @@ export function useImportSessions({
       const isMore = options?.more === true
       const cursor = isMore ? scopeCacheRef.current[targetScope].nextCursor : null
       if (isMore && cursor === null) return
-      // A search must not supersede a running discovery, which alone clears `loading`; a new
-      // discovery does supersede a running search, but its further pages do not.
-      if (!isMore) searchSeq.current += 1
-      const search = searchSeq.current
-      if (!isServerSearch) discoverSeq.current += 1
-      const discover = discoverSeq.current
-      const isStale = (): boolean =>
-        run.current !== atRun ||
-        (isServerSearch ? searchSeq.current !== search : discoverSeq.current !== discover)
       if (
         !isServerSearch &&
         !isMore &&
@@ -401,11 +406,22 @@ export function useImportSessions({
       ) {
         return
       }
+      // A search must not supersede a running discovery, which alone clears `loading`; a new
+      // discovery does supersede a running search, but its further pages do not.
+      if (!isMore) searchSeq.current += 1
+      const search = searchSeq.current
+      if (!isServerSearch) discoverSeq.current[targetScope] += 1
+      const discover = discoverSeq.current[targetScope]
+      const isStale = (): boolean =>
+        run.current !== atRun ||
+        (isServerSearch
+          ? searchSeq.current !== search
+          : discoverSeq.current[targetScope] !== discover)
       if (isMore) {
-        setLoadingMore(true)
+        setLoadingMore((prev) => ({ ...prev, [targetScope]: true }))
       } else if (!isServerSearch) {
-        setLoading(true)
-        setLoadingMore(false)
+        setLoading((prev) => ({ ...prev, [targetScope]: true }))
+        setLoadingMore((prev) => ({ ...prev, [targetScope]: false }))
         setSearchRound((round) => round + 1)
       }
       try {
@@ -452,9 +468,11 @@ export function useImportSessions({
         const nextCache = { ...scopeCacheRef.current, [targetScope]: entry }
         scopeCacheRef.current = nextCache
         setScopeCache(nextCache)
-        setSelectedKeys((prev) => pruneSelectedKeys(prev, sessions))
-        if (isMore) setLoadingMore(false)
-        else setLoading(false)
+        if (scopeRef.current === targetScope) {
+          setSelectedKeys((prev) => pruneSelectedKeys(prev, sessions))
+        }
+        const setDone = isMore ? setLoadingMore : setLoading
+        setDone((prev) => ({ ...prev, [targetScope]: false }))
       } catch (error) {
         if (isStale()) return
         if (isServerSearch) {
@@ -466,7 +484,7 @@ export function useImportSessions({
           return
         }
         if (isMore) {
-          setLoadingMore(false)
+          setLoadingMore((prev) => ({ ...prev, [targetScope]: false }))
           toast(i18n.t('sidebar:import.discoveryErrorTitle'), undefined, {
             tone: 'warning',
             description: errorMessage(error),
@@ -481,17 +499,25 @@ export function useImportSessions({
         const nextCache = { ...scopeCacheRef.current, [targetScope]: entry }
         scopeCacheRef.current = nextCache
         setScopeCache(nextCache)
-        setLoading(false)
+        setLoading((prev) => ({ ...prev, [targetScope]: false }))
       }
     },
     [discoverLegacyV1, hostId, listableV1Agents, scopedProjectPath],
   )
 
+  /** Forgets both scopes' lists and drops their running requests, before a fresh discovery. */
+  const dropScopes = useCallback(() => {
+    scopeCacheRef.current = { all: emptyScopeCache(), project: emptyScopeCache() }
+    discoverSeq.current.all += 1
+    discoverSeq.current.project += 1
+    setLoading(NOT_LOADING)
+    setLoadingMore(NOT_LOADING)
+  }, [])
+
   // Initial open effect + cleanup generation bump.
   useEffect(() => {
     const previewCache = previewCacheRef.current
     run.current += 1
-    discoverSeq.current += 1
     previewSeq.current += 1
     batchStopRef.current = false
     if (!open) {
@@ -501,7 +527,6 @@ export function useImportSessions({
     void runDiscover(effectiveInitialScope, { force: true })
     return () => {
       run.current += 1
-      discoverSeq.current += 1
       previewSeq.current += 1
       batchStopRef.current = true
       previewCache.clear()
@@ -564,7 +589,10 @@ export function useImportSessions({
     [rawSessions, scope, scopedProjectPath, trimmedQuery.length],
   )
 
-  const harnessSummary = useMemo(() => computeHarnessChips(scopedSessions), [scopedSessions])
+  const harnessSummary = useMemo(
+    () => computeHarnessChips(foldEarlierVersions(scopedSessions).map((row) => row.session)),
+    [scopedSessions],
+  )
 
   const visibleSessions = useMemo(
     () =>
@@ -589,9 +617,17 @@ export function useImportSessions({
   )
 
   // Flat visible list in exact displayed (grouped) order for Shift-click range & keyboard nav.
+  // Folded versions are not in it, so a range never picks what is not on screen.
   const orderedVisibleSessions = useMemo(
-    () => projectGroups.flatMap((group) => group.sessions),
-    [projectGroups],
+    () =>
+      projectGroups.flatMap((group) =>
+        group.rows.flatMap(({ session, earlier }) =>
+          session.versionGroup !== undefined && expandedVersions.has(session.versionGroup)
+            ? [session, ...earlier]
+            : [session],
+        ),
+      ),
+    [projectGroups, expandedVersions],
   )
 
   const focusedSession = useMemo(() => {
@@ -700,7 +736,6 @@ export function useImportSessions({
     (nextOpen: boolean) => {
       if (!nextOpen) {
         run.current += 1
-        discoverSeq.current += 1
         previewSeq.current += 1
         batchStopRef.current = true
         previewCacheRef.current.clear()
@@ -714,14 +749,15 @@ export function useImportSessions({
     (next: ImportScope) => {
       if (next === scope || batchRunning) return
       if (next === 'project' && !canScopeToProject) return
+      scopeRef.current = next
       setScope(next)
       setSelectedHarnesses(new Set())
       setServerSearchResult(null)
-      if (!scopeCacheRef.current[next].loaded) {
+      if (!scopeCacheRef.current[next].loaded && !loading[next]) {
         void runDiscover(next)
       }
     },
-    [scope, batchRunning, canScopeToProject, runDiscover],
+    [scope, batchRunning, canScopeToProject, loading, runDiscover],
   )
 
   const toggleHarness = useCallback((harnessId: HarnessId | null) => {
@@ -740,13 +776,13 @@ export function useImportSessions({
   const rescan = useCallback(() => {
     if (batchRunning) return
     previewCacheRef.current.clear()
-    scopeCacheRef.current = { all: emptyScopeCache(), project: emptyScopeCache() }
+    dropScopes()
     setServerSearchResult(null)
     void refreshControl.run(() => runDiscover(scope, { force: true }))
-  }, [batchRunning, refreshControl, runDiscover, scope])
+  }, [batchRunning, dropScopes, refreshControl, runDiscover, scope])
 
   const showMore = useCallback(() => {
-    if (loading || loadingMore || batchRunning) return
+    if (loading[scope] || loadingMore[scope] || batchRunning) return
     void runDiscover(scope, { more: true })
   }, [batchRunning, loading, loadingMore, runDiscover, scope])
 
@@ -789,6 +825,36 @@ export function useImportSessions({
       if (target) setFocusedKey(target.dedupeKey)
     },
     [orderedVisibleSessions, effectiveFocusedKey],
+  )
+
+  const toggleVersions = useCallback(
+    ({ session, earlier }: ImportSessionRow, expand?: boolean) => {
+      const group = session.versionGroup
+      if (group === undefined || earlier.length === 0) return
+      const shown = expandedVersions.has(group)
+      if ((expand ?? !shown) === shown) return
+      setExpandedVersions((prev) => {
+        const next = new Set(prev)
+        if (shown) next.delete(group)
+        else next.add(group)
+        return next
+      })
+      if (shown && earlier.some((s) => s.dedupeKey === effectiveFocusedKey)) {
+        setFocusedKey(session.dedupeKey)
+      }
+    },
+    [expandedVersions, effectiveFocusedKey],
+  )
+
+  /** Shows or folds the earlier versions of the focused session's conversation. */
+  const expandFocused = useCallback(
+    (expand: boolean) => {
+      const row = projectGroups
+        .flatMap((group) => group.rows)
+        .find((r) => [r.session, ...r.earlier].some((s) => s.dedupeKey === effectiveFocusedKey))
+      if (row) toggleVersions(row, expand)
+    },
+    [projectGroups, effectiveFocusedKey, toggleVersions],
   )
 
   const toggleFocusedSelection = useCallback(() => {
@@ -1060,8 +1126,8 @@ export function useImportSessions({
             .catch(() => undefined)
         }
         previewCacheRef.current.clear()
-        scopeCacheRef.current = { all: emptyScopeCache(), project: emptyScopeCache() }
-        await runDiscover(scope, { force: true })
+        dropScopes()
+        await runDiscover(scopeRef.current, { force: true })
         if (run.current === token) setRegisteringConfigDir(false)
       } catch (error) {
         if (run.current !== token) return
@@ -1072,7 +1138,7 @@ export function useImportSessions({
         })
       }
     },
-    [hostId, registeringConfigDir, runDiscover, scope, t],
+    [dropScopes, hostId, registeringConfigDir, runDiscover, t],
   )
 
   /** Opens a session that is already imported into Kettu. */
@@ -1335,7 +1401,7 @@ export function useImportSessions({
   const hasActiveFilter = trimmedQuery.length > 0 || selectedHarnesses.size > 0
   const viewState = resolveImportDialogViewState({
     batchActive,
-    loading: loading || !activeScopeData.loaded || searching,
+    loading: loading[scope] || !activeScopeData.loaded || searching,
     error: activeScopeData.error,
     scopedCount: scopedSessions.length,
     visibleCount: orderedVisibleSessions.length,
@@ -1357,6 +1423,9 @@ export function useImportSessions({
     focusedSession,
     effectiveFocusedKey,
     selectedKeys,
+    expandedVersions,
+    toggleVersions,
+    expandFocused,
     selectedCount: selectedPickableSessions.length,
     unaddedSelectedProjectCount,
     busyRowKey,
@@ -1374,7 +1443,7 @@ export function useImportSessions({
     batchItems,
     viewState,
     hasMore: trimmedQuery.length === 0 && activeScopeData.nextCursor !== null,
-    loadingMore,
+    loadingMore: loadingMore[scope],
     showMore,
     discoveryError: activeScopeData.error,
     refreshPhase: refreshControl.phase,

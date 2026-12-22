@@ -94,7 +94,9 @@ import {
 } from '@shared/routines'
 import type { AgentInit, ForkPoint, RewindPoint } from './connection'
 import type { StorageWriteOutcome } from './disk-full'
+import { isTurnOrigin, type TurnOrigin } from './turn-origin'
 import { isVersion } from './versions'
+import { isPathBases, type PathBase } from './workflow/model'
 
 export type LogFn = (level: 'info' | 'warn' | 'error', message: string) => void
 
@@ -628,9 +630,13 @@ export interface SessionRecord {
   folders?: string[]
   title: string | null
   titleSource?: 'agent' | 'written' | 'given' // absent: the cut first line (or none); 'given': set explicitly by an agent, plugin or workflow
+  /** The naming constraints had their one try at the agent's own title, or the user gave it. */
+  titleConstrained?: true
   createdAt: number
   updatedAt: number
   lastViewedAt: number | null
+  /** The user marked it unread, which only opening it, or writing in it, takes back. */
+  manualUnread?: true
   parentId: string | null
   origin: 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work'
   routine?: RoutineRef // a routine's run, when origin is 'routine'
@@ -650,6 +656,10 @@ export interface SessionRecord {
   modeChosen?: true
   /** Persisted relative file/folder allowlist constraining auto-approved edits in a workflow step session. */
   stepAllowedPaths?: string[]
+  /** The files before a paired computer's step began here, which its changes are found against. */
+  stepPathBase?: PathBase[]
+  /** Who set off the session's last turn, which the turns that carry it on keep. */
+  turnOrigin?: TurnOrigin
   /** Whether a routine session is allowed to spawn sub-sessions via `start_session`. */
   routineAllowSubsessions?: boolean
   bot?: BotSessionRef // Owning Bot metadata for bot_main and bot_work sessions
@@ -1117,6 +1127,8 @@ export interface RunningSessionSnapshot {
   waitingForUser: boolean
   /** True when the session was waiting on background tasks, timers, or subagents. */
   waitingBackground?: boolean
+  /** True when a loop, cron job or timer was set to wake the session again. */
+  scheduled?: boolean
   /** Session origin when recorded (`user`, `task`, `routine`, `bot_main`, `bot_work`, `subagent`). */
   origin?: SessionRecord['origin']
   /** Parent session id for child sessions or native subagents when present. */
@@ -1899,6 +1911,7 @@ function projectWorktreeOf(value: unknown): { worktree?: Partial<ProjectWorktree
   if (defaultWorkspace === 'local' || defaultWorkspace === 'worktree') {
     worktree.defaultWorkspace = defaultWorkspace
   }
+  if (value.botsOnCurrentBranch === true) worktree.botsOnCurrentBranch = true
   return Object.keys(worktree).length > 0 ? { worktree } : {}
 }
 
@@ -2075,9 +2088,11 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       item.titleSource === 'given'
         ? { titleSource: item.titleSource }
         : {}),
+      ...(item.titleConstrained === true ? { titleConstrained: true as const } : {}),
       createdAt: item.createdAt,
       updatedAt: item.updatedAt,
       lastViewedAt: item.lastViewedAt,
+      ...(item.manualUnread === true ? { manualUnread: true as const } : {}),
       parentId: item.parentId,
       origin,
       ...routineRefOf(item.routine),
@@ -2092,6 +2107,8 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(parseStepAllowedPaths(item.stepAllowedPaths)
         ? { stepAllowedPaths: parseStepAllowedPaths(item.stepAllowedPaths)! }
         : {}),
+      ...(isPathBases(item.stepPathBase) ? { stepPathBase: item.stepPathBase } : {}),
+      ...(isTurnOrigin(item.turnOrigin) ? { turnOrigin: item.turnOrigin } : {}),
       ...(typeof item.routineAllowSubsessions === 'boolean'
         ? { routineAllowSubsessions: item.routineAllowSubsessions }
         : {}),
@@ -2608,6 +2625,7 @@ function interruptedOf(value: unknown): { interrupted?: SessionInterrupted } {
   if (!isTime(value.at) || !INTERRUPTED_REASONS.has(value.reason)) return {}
   const waitingForUser = value.waitingForUser === true ? true : undefined
   const waitingBackground = value.waitingBackground === true ? true : undefined
+  const scheduled = value.scheduled === true ? true : undefined
   const fromVersion =
     isString(value.fromVersion) && value.fromVersion !== '' && value.fromVersion.length <= 256
       ? value.fromVersion
@@ -2618,6 +2636,7 @@ function interruptedOf(value: unknown): { interrupted?: SessionInterrupted } {
       reason: value.reason as SessionInterruptedReason,
       ...(waitingForUser ? { waitingForUser } : {}),
       ...(waitingBackground ? { waitingBackground } : {}),
+      ...(scheduled ? { scheduled } : {}),
       ...(fromVersion ? { fromVersion } : {}),
     },
   }
@@ -2655,6 +2674,7 @@ export function parseRunningSessionsFile(
     if (existing) {
       if (item.waitingForUser) existing.waitingForUser = true
       if (waitingBackground) existing.waitingBackground = true
+      if (item.scheduled === true) existing.scheduled = true
       if (startedAt > existing.startedAt) existing.startedAt = startedAt
       if (origin && !existing.origin) existing.origin = origin
       if (parentId && !existing.parentId) existing.parentId = parentId
@@ -2664,6 +2684,7 @@ export function parseRunningSessionsFile(
         startedAt,
         waitingForUser: item.waitingForUser,
         ...(waitingBackground ? { waitingBackground: true } : {}),
+        ...(item.scheduled === true ? { scheduled: true } : {}),
         ...(origin ? { origin } : {}),
         ...(parentId ? { parentId } : {}),
       })

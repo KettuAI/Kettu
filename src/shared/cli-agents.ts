@@ -22,6 +22,12 @@ export interface CliAgentsSettings {
   enabled: boolean
 }
 
+/** What runs `kettu agents` on the host's computer; a subcommand and its options follow `args`. */
+export interface CliAgentsCommand {
+  command: string
+  args: string[]
+}
+
 /** Settings stored under `settings.json` -> `cli`. */
 export interface CliSettings {
   agents: CliAgentsSettings

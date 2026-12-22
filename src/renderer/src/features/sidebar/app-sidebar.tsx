@@ -183,7 +183,6 @@ import { HostHover } from './host-hover'
 import { HostHoverContext } from './host-hover-context'
 import { useFlatCollapsibleScope } from './flat-scope'
 import { useHeadingSortScope } from './heading-sort-scope'
-import { OnlyHostBar } from './only-host-bar'
 import { useHostLabel } from './host-label'
 import { RemoteHostPill } from './host-pill'
 import { resolveRemoteHostPill } from './host-pill-model'
@@ -222,6 +221,8 @@ import { SessionRow } from './session-row'
 import {
   readRememberedSidebarScrollTop,
   rememberSidebarScrollTop,
+  SHORT_WINDOW,
+  sidebarScroller,
   useSidebarGlide,
 } from './sidebar-glide'
 import { setSidebarTabStopKey, tabStopKey, useIsGroupTabStop } from './tab-stop-store'
@@ -326,19 +327,34 @@ export function SidebarList() {
   useLayoutEffect(() => {
     const previous = prevHostFilterRef.current
     prevHostFilterRef.current = hostFilter
-    const scroller = listRef.current?.closest<HTMLElement>('.ui-as-side__nav') ?? null
-    resetSidebarScrollForHostFilter(previous, hostFilter, scroller)
+    resetSidebarScrollForHostFilter(previous, hostFilter, sidebarScroller(listRef.current))
   }, [hostFilter])
   useLayoutEffect(() => {
-    const scroller = listRef.current?.closest<HTMLElement>('.ui-as-side__nav') ?? null
-    if (!scroller) return
-    const saved = readRememberedSidebarScrollTop()
-    if (saved > 0 && scroller.scrollTop === 0) scroller.scrollTop = saved
-    const onScroll = () => rememberSidebarScrollTop(scroller.scrollTop)
-    scroller.addEventListener('scroll', onScroll, { passive: true })
+    const list = listRef.current
+    const nav = list?.closest<HTMLElement>('.ui-as-side__nav')
+    if (!list || !nav) return
+    const sync = () => {
+      const top = sidebarScroller(list)?.scrollTop ?? 0
+      rememberSidebarScrollTop(top)
+      nav.toggleAttribute('data-scrolled', top > 0)
+    }
+    const restore = () => {
+      const saved = readRememberedSidebarScrollTop()
+      const scroller = sidebarScroller(list)
+      if (scroller && saved > 0 && scroller.scrollTop === 0) scroller.scrollTop = saved
+      sync()
+    }
+    restore()
+    // Captured on the nav, which holds the list's scroller and is the scroller in a short window;
+    // growing or shrinking past that height keeps the place in the list.
+    const options = { passive: true, capture: true }
+    const short = window.matchMedia(SHORT_WINDOW)
+    nav.addEventListener('scroll', sync, options)
+    short.addEventListener('change', restore)
     return () => {
-      rememberSidebarScrollTop(scroller.scrollTop)
-      scroller.removeEventListener('scroll', onScroll)
+      sync()
+      nav.removeEventListener('scroll', sync, options)
+      short.removeEventListener('change', restore)
     }
   }, [])
   const hostOrder = useViewStore((s) => s.hostOrder)
@@ -562,7 +578,6 @@ export function SidebarList() {
         ) : (
           // One computer, or only one shown: no computer layer, just Bot and Projects.
           <HostHover>
-            {hosts && <OnlyHostBar hostId={hosts[0] ?? null} />}
             <BotsGroup
               hostId={hosts?.[0] ?? null}
               away={hosts?.[0] != null && away.includes(hosts[0])}
@@ -2173,9 +2188,10 @@ const ProjectGroup = memo(function ProjectGroup({
       folderRow.removeAttribute('data-stuck')
       return
     }
-    const scroller = folderRow.closest<HTMLElement>('.ui-as-side__nav')
+    // The scroll is captured here from the list inside, or from the nav itself in a short window.
+    const nav = folderRow.closest<HTMLElement>('.ui-as-side__nav')
     const container = folderRow.parentElement
-    if (!scroller || !container) return
+    if (!nav || !container) return
     let wasStuck = false
     const syncStuck = () => {
       const nextStuck =
@@ -2186,12 +2202,12 @@ const ProjectGroup = memo(function ProjectGroup({
       }
     }
     syncStuck()
-    scroller.addEventListener('scroll', syncStuck, { passive: true })
+    nav.addEventListener('scroll', syncStuck, { passive: true, capture: true })
     const observer = new ResizeObserver(syncStuck)
-    observer.observe(scroller)
+    observer.observe(nav)
     observer.observe(container)
     return () => {
-      scroller.removeEventListener('scroll', syncStuck)
+      nav.removeEventListener('scroll', syncStuck, { capture: true })
       observer.disconnect()
       folderRow.removeAttribute('data-stuck')
     }

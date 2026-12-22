@@ -166,6 +166,7 @@ import {
 } from '../cursor-config'
 import { runWithCursorWorkspaceTrust } from '../cursor-trust'
 import { resolveCrowMcpSessionError } from '../crow-mcp'
+import { nameDevinModels } from '../devin-models'
 import { forkPointMeta, forksAtMessage } from '../fork-point'
 import {
   describeHiddenDeniedTool,
@@ -676,6 +677,8 @@ export class AcpV2Connection implements AgentConnection {
   private readonly agyHidden = new Set<string>()
   private readonly agyDirtyHidden = new Set<string>()
   private readonly cursorBooleanSelects = new Map<string, CursorBooleanSelectEncoding>()
+  /** The effort options of Devin's models, by model id, as its sessions showed them. */
+  private readonly devinEfforts = new Map<string, ConfigOption>()
   private readonly agyCleaner: AgySessionCleaner | null = null
   private readonly agyAppDataDirs = new Map<string, string>()
   private readonly agyListedAppDataDirs = new Map<string, string>()
@@ -1103,6 +1106,10 @@ export class AcpV2Connection implements AgentConnection {
     return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'cursor'
   }
 
+  private get devin(): boolean {
+    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'devin'
+  }
+
   private get gemini(): boolean {
     return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'gemini'
   }
@@ -1146,6 +1153,7 @@ export class AcpV2Connection implements AgentConnection {
     const mapped = mapV2Config(options)
     if (this.cursor) return normalizeCursorConfig(mapped, this.cursorBooleanSelects)
     if (this.agy) return sanitizeAgyModelChoices(mapped)
+    if (this.devin) return nameDevinModels(mapped, this.devinEfforts)
     return mapped
   }
 

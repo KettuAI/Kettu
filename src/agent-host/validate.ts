@@ -111,6 +111,7 @@ import {
   BOT_CHAT_TITLE_CHARS,
   BOT_MAX_AUTHORIZED_ROOTS,
   normalizeBotChannels,
+  normalizeBotGrantHolds,
   parseBotChannelProject,
   normalizeBotCreatedBy,
   normalizeBotLimits,
@@ -256,6 +257,7 @@ import { REPORT_ERROR_MAX, REPORT_ORIGINS, type ReportOrigin } from '@shared/rep
 import {
   AUTO_MODEL_ID_CHARS,
   MAX_AUTO_MODEL_POOL,
+  MAX_CHECKED_STEP_PATHS,
   MAX_STEP_ALLOWED_PATHS,
   MAX_STEP_INPUT_ATTACHMENTS,
   MAX_WORKFLOW_DURATION_MINUTES,
@@ -1687,6 +1689,7 @@ function worktreeSettings(value: unknown, platform: Platform): ProjectWorktreeSe
     }
     defaultWorkspace = o.defaultWorkspace
   }
+  const botsOnCurrentBranch = optionalFlag(o, 'botsOnCurrentBranch')
   return {
     branchTemplate: template,
     copy: [...new Set(copy)],
@@ -1694,6 +1697,7 @@ function worktreeSettings(value: unknown, platform: Platform): ProjectWorktreeSe
     waitForSetup: flag(o, 'waitForSetup'),
     ...(repositories === undefined ? {} : { repositories }),
     ...(defaultWorkspace === undefined ? {} : { defaultWorkspace }),
+    ...(botsOnCurrentBranch === undefined ? {} : { botsOnCurrentBranch }),
   }
 }
 
@@ -2366,6 +2370,26 @@ function botChanges(value: unknown): BotChanges {
     changes.syncMode = o.syncMode
   }
   return changes
+}
+
+function stepAllowedPaths(value: unknown, max: number): string[] {
+  if (!Array.isArray(value)) {
+    throw invalidParams('allowedPaths must be a list of relative file or directory paths')
+  }
+  if (value.length > max) {
+    throw invalidParams(`allowedPaths may have at most ${max} entries`)
+  }
+  const normalized: string[] = []
+  value.forEach((item, index) => {
+    const clean = normalizeStepAllowedPath(item)
+    if (clean === null) {
+      throw invalidParams(
+        `allowedPaths[${index}] must be a relative path without .. or absolute roots, up to ${STEP_ALLOWED_PATH_CHARS} characters`,
+      )
+    }
+    if (!normalized.includes(clean)) normalized.push(clean)
+  })
+  return normalized
 }
 
 function sessionId(o: Fields): string {
@@ -4990,22 +5014,7 @@ export function createValidators(platform: Platform): Validators {
       }
       let allowedPaths: string[] | undefined
       if (o.allowedPaths !== undefined) {
-        if (!Array.isArray(o.allowedPaths)) {
-          throw invalidParams('allowedPaths must be a list of relative file or directory paths')
-        }
-        if (o.allowedPaths.length > MAX_STEP_ALLOWED_PATHS) {
-          throw invalidParams(`allowedPaths may have at most ${MAX_STEP_ALLOWED_PATHS} entries`)
-        }
-        const normalized: string[] = []
-        o.allowedPaths.forEach((item, index) => {
-          const clean = normalizeStepAllowedPath(item)
-          if (clean === null) {
-            throw invalidParams(
-              `allowedPaths[${index}] must be a relative path without .. or absolute roots, up to ${STEP_ALLOWED_PATH_CHARS} characters`,
-            )
-          }
-          if (!normalized.includes(clean)) normalized.push(clean)
-        })
+        const normalized = stepAllowedPaths(o.allowedPaths, MAX_STEP_ALLOWED_PATHS)
         if (normalized.length > 0) allowedPaths = normalized
       }
       let bot: import('@shared/bots').BotSessionRef | undefined
@@ -5084,6 +5093,7 @@ export function createValidators(platform: Platform): Validators {
       // Only for the Bot work a home computer sends: the role file and how to deliver, at most.
       const botContext =
         bot !== undefined ? optionalString(o, 'botContext', BOT_CONTEXT_CHARS) : undefined
+      const currentBranch = bot !== undefined && optionalFlag(o, 'currentBranch') === true
       return {
         agentId: agentId(o),
         // null: no project, so the host makes a scratch folder.
@@ -5101,6 +5111,7 @@ export function createValidators(platform: Platform): Validators {
         ...(allowedPaths !== undefined ? { allowedPaths } : {}),
         ...(bot !== undefined ? { bot } : {}),
         ...(botContext ? { botContext } : {}),
+        ...(currentBranch ? { currentBranch } : {}),
         ...(registerProject !== undefined ? { registerProject } : {}),
         ...(authorizedRoots !== undefined ? { authorizedRoots } : {}),
         ...(from !== undefined ? { from } : {}),
@@ -5411,10 +5422,12 @@ export function createValidators(platform: Platform): Validators {
     'sessions.modelRequestRaw': (params) => {
       const o = fields(params)
       const raw = string(o, 'raw', RAW_HANDLE_CHARS)
+      // Antigravity's reader routes by this prefix, so it stays on the handle passed on.
+      const records = raw.replace(/^(?:tr|acp):/, '')
       if (
-        raw !== 'system' &&
-        !/^\d+-\d+(,\d+-\d+)*$/.test(raw) &&
-        !/^msg_[A-Za-z0-9_]+(,msg_[A-Za-z0-9_]+)*$/.test(raw)
+        records !== 'system' &&
+        !/^\d+-\d+(,\d+-\d+)*$/.test(records) &&
+        !/^msg_[A-Za-z0-9_]+(,msg_[A-Za-z0-9_]+)*$/.test(records)
       ) {
         throw invalidParams('raw must name records of a page')
       }
@@ -5445,6 +5458,7 @@ export function createValidators(platform: Platform): Validators {
         entryId: string(o, 'entryId', ACP_ID_CHARS),
         text,
         language,
+        ...(o.auto === true ? { auto: true } : {}),
       }
     },
     'sessions.watch': session,
@@ -5458,9 +5472,16 @@ export function createValidators(platform: Platform): Validators {
       if (o.focused !== undefined && typeof o.focused !== 'boolean') {
         throw invalidParams('focused must be a boolean')
       }
+      const { opened } = o
+      if (opened !== undefined && !(Array.isArray(opened) && opened.length <= SHOWN_SESSIONS)) {
+        throw invalidParams(`opened must be a list of at most ${SHOWN_SESSIONS}`)
+      }
       return {
         sessionIds: o.sessionIds.map((value) => sessionId({ sessionId: value })),
         ...(o.focused !== undefined ? { focused: o.focused } : {}),
+        ...(opened !== undefined
+          ? { opened: opened.map((value) => sessionId({ sessionId: value })) }
+          : {}),
       }
     },
     'sessions.prompt': (params) => {
@@ -5823,6 +5844,14 @@ export function createValidators(platform: Platform): Validators {
       return o.agentId === undefined ? {} : { agentId: agentId(o, 'agentId') }
     },
     'sessions.toolInspect': session,
+    'sessions.recordStepPaths': session,
+    'sessions.checkStepPaths': (params) => {
+      const o = fields(params)
+      return {
+        sessionId: sessionId(o),
+        allowedPaths: stepAllowedPaths(o.allowedPaths, MAX_CHECKED_STEP_PATHS),
+      }
+    },
     'sessions.toolHistory': session,
     'sessions.toolSend': (params) => {
       const o = fields(params)
@@ -6194,11 +6223,13 @@ export function createValidators(platform: Platform): Validators {
     'bots.get': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
     'bots.show': (params) => {
       const o = fields(params)
+      const opened = optionalFlag(o, 'opened')
       return {
         botId: o.botId === null ? null : string(o, 'botId', ID_CHARS),
         ...(o.chatSessionId === undefined || o.chatSessionId === null
           ? {}
           : { chatSessionId: string(o, 'chatSessionId', ID_CHARS) }),
+        ...(opened === undefined ? {} : { opened }),
       }
     },
     'bots.create': (params) => botDraft(params),
@@ -6688,6 +6719,12 @@ export function createValidators(platform: Platform): Validators {
       }
       if (raw.maxLevel !== undefined) binding.maxLevel = externalMaxLevel(raw.maxLevel)
       return { botId, channelKey, binding }
+    },
+    'bots.grantConfirm': (params) => {
+      const o = fields(params)
+      const [grant] = normalizeBotGrantHolds([o.grant])
+      if (!grant) throw invalidParams('grant must name an SSH server, a channel or a webhook')
+      return { botId: string(o, 'botId', ID_CHARS), grant }
     },
     'bots.channelTest': (params) => {
       const o = fields(params)

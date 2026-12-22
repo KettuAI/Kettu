@@ -89,6 +89,10 @@
     "uipiBanner": "Windows 远端当前聚焦于管理员权限窗口，受系统 UIPI 保护限制，键鼠输入暂时无法注入。",
     "jpegFallbackBanner": "当前处于非安全 HTTP 环境，浏览器无法启用 WebCodecs 硬件解码，已自动降级为 JPEG 帧流。",
     "permissionLostBanner": "宿主机上的屏幕录制或辅助功能权限已被撤销。",
+    "noActiveDisplay": {
+      "title": "没有可用的显示器",
+      "summary": "宿主机当前没有活跃的显示器，因此没有画面可显示。接上显示器后，画面会自动出现。"
+    },
     "closed": {
       "host_disconnected": "宿主机已断开远程桌面连接。",
       "kicked_by_owner": "宿主机所有者已终止本次连接。",

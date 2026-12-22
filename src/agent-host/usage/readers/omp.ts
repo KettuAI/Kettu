@@ -127,19 +127,23 @@ export async function peerListing(
   primary: string,
 ): Promise<(key: string) => boolean> {
   const { home, platform } = context
-  const p = pathApi(platform)
   const roots = await Promise.all(
     [primary, ...(context.peerPaths ?? [])].map(async (root) =>
       logPathKey(await canonicalLocationKey(root, home, platform), platform),
     ),
   )
-  return (key) =>
-    roots.some((root) => {
-      const relative = p.relative(root, key)
-      if (relative === '' || p.isAbsolute(relative)) return false
-      const segments = relative.split(p.sep)
-      return segments[0] !== '..' && segments.length - 1 <= MAX_DEPTH
-    })
+  return (key) => listsLog(roots, key, platform)
+}
+
+/** Whether a file lies within the depth both harnesses list of one of these folders, by path key. */
+export function listsLog(roots: readonly string[], key: string, platform: Platform): boolean {
+  const p = pathApi(platform)
+  return roots.some((root) => {
+    const relative = p.relative(root, key)
+    if (relative === '' || p.isAbsolute(relative)) return false
+    const segments = relative.split(p.sep)
+    return segments[0] !== '..' && segments.length - 1 <= MAX_DEPTH
+  })
 }
 
 export function ompSessionsFolder(
@@ -388,6 +392,10 @@ export function createOmpReader(agentId: AgentId = AGENT_ID): LogReader {
     },
 
     forAgent: (id) => createOmpReader(id),
+
+    async rowKeys(file, signal) {
+      return (await readLog(file, null, signal, agentId)).rows.map((row) => row.key)
+    },
 
     async scan(context) {
       const roots = ompRoots(context.env, context.home, context.platform, context.extraPaths)

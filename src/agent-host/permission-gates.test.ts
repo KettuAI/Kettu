@@ -6,6 +6,7 @@ const STOPS_IN_AUTO: GateAction[] = [
   'marketplace.delete',
   'browser.upload',
   'repo.config',
+  'ssh.access.production',
   'ssh.exec.risky',
   'device.erase',
 ]
@@ -27,6 +28,16 @@ const PASSES_IN_AUTO: GateAction[] = [
   'ssh.exec',
 ]
 
+const ASKS_WHEN_UNATTENDED: GateAction[] = [
+  'settings.change',
+  'extension.install',
+  'mcp.add',
+  'mcp.switch',
+  'routine.change',
+  'bot.change',
+  'memory.global',
+]
+
 const ALL = [...STOPS_IN_AUTO, ...PASSES_IN_AUTO]
 
 describe('gateFor', () => {
@@ -42,6 +53,13 @@ describe('gateFor', () => {
 
   it.each(PASSES_IN_AUTO)('applies %s directly in Auto', (action) => {
     expect(gateFor('auto', action)).toBe('allow')
+  })
+
+  it.each(PASSES_IN_AUTO)('decides %s in an unattended Auto turn', (action) => {
+    const asks = ASKS_WHEN_UNATTENDED.includes(action)
+    expect(gateFor('auto', action, false)).toBe(asks ? 'ask' : 'allow')
+    expect(gateFor('full', action, false)).toBe('allow')
+    expect(gateFor('ask', action, false)).toBe('default')
   })
 
   it.each(ALL)('keeps each gate rule for %s in Ask', (action) => {

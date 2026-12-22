@@ -853,6 +853,36 @@ describe('channel chats of a Bot', () => {
     expect((await manager.workOf(bot.id))[0]?.source.repliedAt).toBeTypeOf('number')
   })
 
+  it('opens new work for a thread once its entry goes less far than the work it had', async () => {
+    const bot = await manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+    })
+    await manager.configureChannel(GH_KEY, { enabled: true, defaultBotId: bot.id })
+    await manager.bindChannel(bot.id, GH_KEY, { enabled: true, maxLevel: 'full' })
+    const comment = (n: number) =>
+      manager.channels.handlePluginInbound(GH, {
+        channel: 'github',
+        dedupId: `gh-${n}`,
+        chatId: 'KettuAI/Kettu',
+        threadId: 'pr-12',
+        messageId: `comment-${n}`,
+        senderId: 'octo',
+        senderLabel: 'octo',
+        isDirect: false,
+        text: '@dev please review',
+      })
+    const levels = async () => (await manager.workOf(bot.id)).map((work) => work.level).sort()
+    await comment(1)
+    await comment(2)
+    expect(await levels()).toEqual(['full'])
+    await manager.bindChannel(bot.id, GH_KEY, { maxLevel: 'read' })
+    await comment(3)
+    expect(await levels()).toEqual(['full', 'read'])
+  })
+
   it("keeps files a channel message brings in the Bot's space and says where they are", async () => {
     const { botId, say } = await botWithTelegram()
     await say('', {

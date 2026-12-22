@@ -4191,6 +4191,21 @@
 .mx-inspect-row:nth-last-child(1 of .mx-inspect-row) {
   border-bottom: 0;
 }
+/* A sibling of its row, since text inside a disabled button cannot be selected. */
+.mx-inspect-problem {
+  margin: 0;
+  padding: 0 12px 10px;
+  border-bottom: 1px solid var(--hairline);
+  font-size: var(--text-small);
+  line-height: 1.45;
+  color: var(--danger);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.mx-inspect-row:has(+ .mx-inspect-problem),
+.mx-inspect-problem:nth-last-child(1 of .mx-inspect-row, .mx-inspect-problem) {
+  border-bottom: 0;
+}
 .mx-inspect-row--static,
 .mx-inspect-row:disabled {
   cursor: default;

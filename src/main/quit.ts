@@ -527,7 +527,7 @@ export class QuitFlow {
           unsavedFiles: unsavedCount,
         })
         const emitConfirmation = (busySummary: UpdateBusySummary): UpdateConfirmationAction[] => {
-          const choices = updateConfirmationChoices(busySummary)
+          const choices = updateConfirmationChoices(busySummary, reason === 'move')
           if (isUpdate && requestId) {
             this.deps.onUpdateConfirmation?.({
               requestId,

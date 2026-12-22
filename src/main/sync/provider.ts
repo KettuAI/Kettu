@@ -163,6 +163,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.trayWidgets',
   'appearance.fonts',
   'thread.outlineSummaries',
+  'thread.autoTranslateThoughts',
   'thread.promptCacheExpiryNotice',
   'thread.promptCacheDropNotice',
   'thread.guidedQuestions',
@@ -221,6 +222,20 @@ export const PORTABLE_SETTINGS_KEYS = [
 
 export type PortableSettingKey = (typeof PORTABLE_SETTINGS_KEYS)[number]
 const PORTABLE_SETTINGS_SET = new Set<string>(PORTABLE_SETTINGS_KEYS)
+
+/** Portable settings without a default: clearing one removes its key from the settings. */
+const CLEARABLE_SETTINGS_KEYS: ReadonlySet<string> = new Set<PortableSettingKey>([
+  'terminal.fontFamily',
+])
+
+/**
+ * Whether a synced value marks its setting as cleared. The mark is `null` rather than a `deleted`
+ * record because 0.1.94 and earlier apply it, while they would answer a `deleted` one by uploading
+ * their own value again.
+ */
+export function isClearedSetting(key: string, value: unknown): boolean {
+  return value === null && CLEARABLE_SETTINGS_KEYS.has(key)
+}
 
 const BINARY_EXTENSIONS = new Set([
   '.exe',
@@ -919,7 +934,16 @@ export function extractPortableSettings(
 
   for (const key of PORTABLE_SETTINGS_KEYS) {
     const raw = getNestedValue(settings, key)
-    if (raw === undefined) continue
+    if (raw === undefined) {
+      // Only a missing key is cleared: a value that cannot leave this device is left out instead.
+      if (
+        CLEARABLE_SETTINGS_KEYS.has(key) &&
+        isRecord(getNestedValue(settings, key.slice(0, key.lastIndexOf('.'))))
+      ) {
+        out[key] = null
+      }
+      continue
+    }
 
     if (key === 'general.defaultAgent') {
       if (raw === null) {

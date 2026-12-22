@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { FrontBotTracker, FrontSessionsTracker } from './front-sessions'
+import { FrontBotTracker, FrontSessionsTracker, OpenedSessionsTracker } from './front-sessions'
 
 function deferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void
@@ -279,5 +279,44 @@ describe('FrontBotTracker (#7064)', () => {
     await Promise.resolve()
     expect(calls.at(-1)).toEqual({ hostId: null, params: { botId: null } })
     expect(tracker.sync({ hostId: null, botId: null, chatSessionId: null, send })).toBe(false)
+  })
+})
+
+describe('OpenedSessionsTracker', () => {
+  const view = (shown: string[], held = shown, focused = shown[0] ?? null) => ({
+    shown,
+    held,
+    focused,
+  })
+
+  it('counts a session the user opens or comes back to, not one that stays', () => {
+    const tracker = new OpenedSessionsTracker()
+    expect(tracker.note(view(['a']))).toEqual(['a'])
+    expect(tracker.note(view(['a']))).toEqual([])
+    expect(tracker.note(view(['a', 'b']))).toEqual(['b'])
+    expect(tracker.note(view([]))).toEqual([])
+    expect(tracker.note(view(['a']))).toEqual(['a'])
+  })
+
+  it('counts nothing the app restored', () => {
+    const tracker = new OpenedSessionsTracker()
+    expect(tracker.note({ ...view(['a'], ['a', 'b']), automatic: true })).toEqual([])
+    expect(tracker.note(view(['a', 'b']))).toEqual([])
+  })
+
+  it('counts a folded pane the user turns to, not one that unfolds', () => {
+    const tracker = new OpenedSessionsTracker()
+    tracker.note(view(['a', 'b']))
+    expect(tracker.note(view(['a'], ['a', 'b']))).toEqual([])
+    expect(tracker.note(view(['a', 'b']))).toEqual([])
+    expect(tracker.note(view(['a'], ['a', 'b']))).toEqual([])
+    expect(tracker.note(view(['b'], ['a', 'b']))).toEqual(['b'])
+  })
+
+  it('counts a pane opened out of view once it shows', () => {
+    const tracker = new OpenedSessionsTracker()
+    tracker.note(view(['a']))
+    expect(tracker.note(view(['a'], ['a', 'b']))).toEqual([])
+    expect(tracker.note(view(['a', 'b']))).toEqual(['b'])
   })
 })

@@ -24,6 +24,7 @@ import type { Platform } from './platform'
 import type { PortErrorCode } from './port-rpc'
 import type { ModeRank, WorkflowPermissionMode } from './permission-modes'
 import type { FromSession, SessionStatus, UserContent } from './thread'
+import { MAX_OUTSIDE_LISTED } from './workflow'
 
 /** The session on another host that started this one, so the target allows no further hop. */
 export interface RemoteStarterRef {
@@ -52,6 +53,8 @@ export interface HostTargetProject {
   repositories?: string[]
   /** Default worktree repository hint for multi-repo projects. */
   defaultWorktreeRepositories?: HostTargetDefaultWorktreeRepos
+  /** True when Bots may work on this Git project's current branch, without a worktree. */
+  botsOnCurrentBranch?: true
 }
 
 function stripWinExtendedPrefix(value: string): string {
@@ -214,13 +217,22 @@ function uniqueGitRepositories(
  * worktree repository hints only when the project contains more than one non-missing Git repo.
  */
 export function toHostTargetProject(
-  project: Pick<Project, 'path' | 'name' | 'repositories' | 'worktreeRepositories'>,
+  project: Pick<
+    Project,
+    'path' | 'name' | 'repositories' | 'worktreeRepositories' | 'botsOnCurrentBranch'
+  >,
   platform: Platform,
   worktreeRepositoriesOverride?: 'all' | readonly string[],
 ): HostTargetProject {
   const gitRepos = uniqueGitRepositories(project, platform)
+  // Without a repository there is no worktree to go without, so the setting says nothing.
+  const currentBranch =
+    project.botsOnCurrentBranch === true &&
+    (project.repositories === undefined || gitRepos.length > 0)
+      ? { botsOnCurrentBranch: true as const }
+      : {}
   if (gitRepos.length <= 1) {
-    return { path: project.path, name: project.name }
+    return { path: project.path, name: project.name, ...currentBranch }
   }
   const labelByKey = new Map<string, string>()
   const labelSet = new Set<string>()
@@ -259,6 +271,7 @@ export function toHostTargetProject(
     multiRepo: true,
     repositories,
     defaultWorktreeRepositories,
+    ...currentBranch,
   }
 }
 
@@ -582,6 +595,53 @@ export function summarizeReportPendingWork(
   }
 }
 
+/** How long a computer takes at most to record or compare the files of a paired one's step. */
+export const STEP_PATHS_TIMEOUT_MS = 60_000
+
+/** The files a step's session changed outside its `allowed_paths`, from `sessions.checkStepPaths`. */
+export interface RemoteStepPaths {
+  /** False when the files were not recorded before the step, as outside Git. */
+  recorded: boolean
+  /** Relative to the session's folder, with `/`; at most `MAX_OUTSIDE_LISTED`. */
+  files: string[]
+  /** How many more there are. */
+  more: number
+  /** Why the files could not be compared. */
+  error: string | null
+}
+
+const STEP_PATH_CHARS = 1024
+const STEP_PATHS_ERROR_CHARS = 2000
+
+/**
+ * Reads a paired computer's answer, whose text is shown and goes into a prompt: bounded, one line a
+ * file. Null when it is no such answer.
+ */
+export function parseRemoteStepPaths(value: unknown): RemoteStepPaths | null {
+  if (typeof value !== 'object' || value === null) return null
+  const { recorded, files, more, error } = value as Record<string, unknown>
+  if (typeof recorded !== 'boolean' || !Array.isArray(files)) return null
+  if (error !== null && typeof error !== 'string') return null
+  if (typeof more !== 'number' || !Number.isSafeInteger(more) || more < 0) return null
+  const listed: string[] = []
+  for (const file of files.slice(0, MAX_OUTSIDE_LISTED)) {
+    if (typeof file !== 'string' || !file) return null
+    listed.push(oneLine(file, STEP_PATH_CHARS))
+  }
+  if (more > 0 && listed.length === 0) return null
+  return {
+    recorded,
+    files: listed,
+    more: more + files.length - listed.length,
+    error: error === null ? null : oneLine(error, STEP_PATHS_ERROR_CHARS),
+  }
+}
+
+function oneLine(text: string, chars: number): string {
+  const line = text.slice(0, chars).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, '\uFFFD')
+  return text.length > chars ? `${line}...` : line
+}
+
 /** One formatted turn of history, from `sessions.toolHistory`. */
 export interface RemoteHistoryTurn {
   number: number
@@ -687,6 +747,8 @@ export type HostBridgeCall =
   | { kind: 'list_agents'; hostId: string; agentId?: AgentId }
   | { kind: 'list_sessions'; hostId: string; projectPath?: string }
   | { kind: 'inspect_session'; hostId: string; sessionId: string }
+  | { kind: 'record_step_paths'; hostId: string; sessionId: string }
+  | { kind: 'check_step_paths'; hostId: string; sessionId: string; allowedPaths: string[] }
   | { kind: 'read_history'; hostId: string; sessionId: string }
   | { kind: 'create_session'; hostId: string; params: HostBridgeCreateSessionParams }
   | {

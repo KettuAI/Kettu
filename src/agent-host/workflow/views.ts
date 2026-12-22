@@ -223,6 +223,7 @@ export function summaryOf(task: TaskRecord): TaskSummary {
     pinnedAt: task.pinnedAt,
     archivedAt: task.archivedAt,
     unread: task.unread,
+    ...(task.manualUnread ? { manualUnread: true as const } : {}),
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
     endedAt: task.endedAt,

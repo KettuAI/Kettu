@@ -44,6 +44,16 @@ export class UsageReadError extends Error {
   }
 }
 
+/**
+ * The harness holds no sign-in on this computer, nor another credential it would run with. A
+ * reader throws it only then: never for a sign-in it cannot read, or one its vendor refuses.
+ */
+export class SignInMissingError extends UsageReadError {
+  constructor(vendor: string) {
+    super(t('usageRead.notSignedIn', { vendor }))
+  }
+}
+
 const TIMEOUT_MS = 10_000
 
 /** A variable of the agent's environment, trimmed; undefined when unset or blank. */

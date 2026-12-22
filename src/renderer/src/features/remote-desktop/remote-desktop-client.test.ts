@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactElement, ReactNode } from 'react'
 import type { StateCreator } from 'zustand/vanilla'
+import { PortRequestError, type PortErrorCode } from '@shared/port-rpc'
+import type { HostConnection } from '@shared/remote/hosts'
 import type {
   RemoteDesktopBinaryViewerHandle,
   RemoteDesktopEvent,
@@ -310,6 +312,9 @@ const flushMicrotasks = async (): Promise<void> => {
   await Promise.resolve()
 }
 
+const portFailure = (code: PortErrorCode): PortRequestError =>
+  new PortRequestError({ code, message: code })
+
 function makeStatus(overrides: Partial<RemoteDesktopHostStatus> = {}): RemoteDesktopHostStatus {
   return {
     supported: true,
@@ -551,8 +556,8 @@ describe('remote-desktop-client status cache, prefetch, and live sync', () => {
     hook.unmount()
   })
 
-  it('caches unsupported status on RPC failure and prevents pre-clear requests from repopulating cache', async () => {
-    hostRequestMock.mockRejectedValueOnce(new Error('Method not found'))
+  it('caches unsupported status for a host that does not know the request and prevents pre-clear requests from repopulating cache', async () => {
+    hostRequestMock.mockRejectedValue(portFailure('unknown_method'))
 
     clientModule.prefetchRemoteDesktopHostStatus('host-headless')
     await flushMicrotasks()
@@ -576,6 +581,102 @@ describe('remote-desktop-client status cache, prefetch, and live sync', () => {
     expect(afterClear.current.status).toBeNull()
     expect(afterClear.current.loading).toBe(true)
     afterClear.unmount()
+  })
+
+  describe('failed status requests (#9015)', () => {
+    const refresh = () => clientModule.refreshRemoteDesktopHostStatus('host-a')
+    const watch = () => {
+      // The mount's own request fails too, so only the explicit refreshes below decide.
+      hostRequestMock.mockRejectedValueOnce(portFailure('timeout'))
+      return mountHook(() => clientModule.useRemoteDesktopHostStatus('host-a', true))
+    }
+
+    it('keeps the last status when a refresh times out', async () => {
+      const ready = makeStatus()
+      hostRequestMock.mockResolvedValueOnce(ready)
+      await refresh()
+      const hook = watch()
+
+      hostRequestMock.mockRejectedValueOnce(portFailure('timeout'))
+      await refresh()
+      expect(hook.current).toMatchObject({ status: ready, loading: false, unknown: false })
+
+      const next = makeStatus({ viewerCount: 1 })
+      hostRequestMock.mockResolvedValueOnce(next)
+      await refresh()
+      expect(hook.current).toMatchObject({ status: next, loading: false, unknown: false })
+      hook.unmount()
+    })
+
+    it('is unknown after a first failure, and can be tried again', async () => {
+      const hook = watch()
+      hostRequestMock.mockRejectedValueOnce(portFailure('timeout'))
+      await refresh()
+      expect(hook.current).toMatchObject({ status: null, loading: false, unknown: true })
+
+      const retry = createDeferred<RemoteDesktopHostStatus>()
+      hostRequestMock.mockReturnValueOnce(retry.promise)
+      hook.current.refresh()
+      expect(hook.current).toMatchObject({ status: null, loading: true, unknown: false })
+      retry.resolve(makeStatus())
+      await flushMicrotasks()
+      expect(hook.current).toMatchObject({ status: makeStatus(), loading: false, unknown: false })
+      hook.unmount()
+    })
+
+    it('takes an unavailable service as unsupported only when the host says it has none', async () => {
+      const hook = watch()
+      let hostInfo: object = {}
+      hostRequestMock.mockImplementation((_hostId, method) =>
+        method === 'host.info'
+          ? Promise.resolve(hostInfo as RemoteDesktopHostStatus)
+          : Promise.reject(portFailure('unavailable')),
+      )
+      await refresh()
+      expect(hook.current).toMatchObject({ status: null, unknown: true })
+
+      hostInfo = { remoteDesktop: false }
+      await refresh()
+      expect(hook.current.status?.supported).toBe(false)
+      expect(hook.current.unknown).toBe(false)
+      hook.unmount()
+    })
+
+    it('keeps the status of a host that goes offline and drops it with the host or its account', async () => {
+      const ready = makeStatus()
+      const online = { state: 'online', peer: true } as const
+      const prune = (connection: HostConnection | null) =>
+        clientModule.pruneRemoteDesktopHostStatuses(
+          connection ? [{ id: 'host-a', connection }] : [],
+        )
+      for (const gone of [
+        null,
+        { state: 'stopped', reason: 'removed' },
+        { state: 'stopped', reason: 'other_account' },
+        { state: 'offline', relay: 'wrong_account' },
+        { state: 'offline', relay: 'signed_out' },
+      ] satisfies (HostConnection | null)[]) {
+        hostRequestMock.mockResolvedValueOnce(ready)
+        await refresh()
+        const hook = watch()
+        await flushMicrotasks()
+        prune({ state: 'offline' })
+        prune({ state: 'connecting' })
+        prune(online)
+        expect(hook.current.status).toEqual(ready)
+
+        // An answer still on its way must not bring the dropped status back.
+        const late = createDeferred<RemoteDesktopHostStatus>()
+        hostRequestMock.mockReturnValueOnce(late.promise)
+        const pending = refresh()
+        prune(gone)
+        expect(hook.current.status).toBeNull()
+        late.resolve(ready)
+        await pending
+        expect(hook.current).toMatchObject({ status: null, unknown: false })
+        hook.unmount()
+      }
+    })
   })
 })
 
@@ -892,6 +993,56 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     vi.advanceTimersByTime(10 * 60_000)
     expect(conn.isClosed()).toBe(false)
     expect(useRemoteDesktopSessionsStore.getState().byKey[key]?.phase).toBe('live')
+  })
+
+  it('drops the no-display notice only once the host has a display again (#7940)', () => {
+    const fake = createFakeBinaryHandle()
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => fake.handle,
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => true,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+    })
+    attachRemoteDesktopViewer('host-a', 'Studio PC', noopCanvasSink)
+    fake.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+    const noticeCode = () =>
+      useRemoteDesktopSessionsStore.getState().byKey[remoteDesktopSessionKey('host-a')]?.notice
+        ?.code
+    const changeDisplays = (count: number): void =>
+      fake.emit({
+        type: 'control',
+        message: {
+          type: 'displays.changed',
+          displays: Array.from({ length: count }, (_, index) => ({
+            id: index + 1,
+            index,
+            name: `Display ${index + 1}`,
+            width: 1920,
+            height: 1080,
+            scaleFactor: 1,
+            primary: index === 0,
+          })),
+          activeDisplayIndex: 0,
+        },
+      })
+
+    fake.emit({
+      type: 'control',
+      message: { type: 'notice', code: 'no_active_display', message: 'No active display' },
+    })
+    changeDisplays(0)
+    expect(noticeCode()).toBe('no_active_display')
+    changeDisplays(1)
+    expect(noticeCode()).toBeUndefined()
+
+    fake.emit({
+      type: 'control',
+      message: { type: 'notice', code: 'uipi_blocked', message: 'Blocked' },
+    })
+    changeDisplays(1)
+    expect(noticeCode()).toBe('uipi_blocked')
   })
 
   it('auto-disconnects a suspended session after the 5-minute idle timeout expires', () => {

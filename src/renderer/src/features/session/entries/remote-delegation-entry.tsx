@@ -185,7 +185,11 @@ export const RemoteDelegationEntry = memo(function RemoteDelegationEntry({
           ) : hostOffline && !done ? (
             <span>{t('remoteDelegation.hostOffline')}</span>
           ) : running ? (
-            <Spinner aria-label={t('status.running')} className="size-3.5 text-info" />
+            <Spinner
+              data-running-mark
+              aria-label={t('status.running')}
+              className="size-3.5 text-info"
+            />
           ) : done ? (
             <span>{t('status.done')}</span>
           ) : null}

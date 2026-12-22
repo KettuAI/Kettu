@@ -120,8 +120,9 @@ function InspectRow({
   if (item.subpath) summaryBits.push(item.subpath)
   else if (item.localPath) summaryBits.push(homeShort(item.localPath))
 
-  if (!item.valid && item.problem) {
-    summaryBits.push(item.problem)
+  const problem = item.valid ? null : item.problem
+  if (problem) {
+    // Shown in full under the row instead.
   } else if (item.kind === 'agent-plugin' && item.summary) {
     if (item.summary.tools) {
       summaryBits.push(t('redesign.smartAdd.summaryTools', { count: item.summary.tools }))
@@ -161,45 +162,52 @@ function InspectRow({
   }
 
   return (
-    <button
-      type="button"
-      className="mx-inspect-row"
-      data-invalid={!item.valid || undefined}
-      disabled={!selectable || !item.valid}
-      onClick={onToggle}
-    >
-      {selectable && (
-        <span
-          className="mx-chk"
-          data-checked={checked && item.valid ? 'true' : undefined}
-          aria-hidden="true"
-        >
-          {checked && item.valid && <Icon icon={Tick02Icon} size={11} />}
-        </span>
-      )}
-      <InspectItemTile item={item} />
-      <span className="mx-inspect-row__body">
-        <span className="mx-inspect-row__title">
-          <b>{item.name}</b>
-          <span className="mx-tag" data-tone={item.kind === 'agent-plugin' ? 'blue' : undefined}>
-            {kindBadge}
+    <>
+      <button
+        type="button"
+        className="mx-inspect-row"
+        data-invalid={!item.valid || undefined}
+        disabled={!selectable || !item.valid}
+        onClick={onToggle}
+      >
+        {selectable && (
+          <span
+            className="mx-chk"
+            data-checked={checked && item.valid ? 'true' : undefined}
+            aria-hidden="true"
+          >
+            {checked && item.valid && <Icon icon={Tick02Icon} size={11} />}
           </span>
-          {item.version && <span className="mx-tag mx-mono">v{item.version}</span>}
+        )}
+        <InspectItemTile item={item} />
+        <span className="mx-inspect-row__body">
+          <span className="mx-inspect-row__title">
+            <b>{item.name}</b>
+            <span className="mx-tag" data-tone={item.kind === 'agent-plugin' ? 'blue' : undefined}>
+              {kindBadge}
+            </span>
+            {item.version && <span className="mx-tag mx-mono">v{item.version}</span>}
+          </span>
+          <span className="mx-inspect-row__sub">{summaryBits.join(' · ')}</span>
         </span>
-        <span className="mx-inspect-row__sub">{summaryBits.join(' · ')}</span>
-      </span>
-      {!selectable && item.valid && (
-        <span className="mx-tag" data-tone="success">
-          {t('redesign.smartAdd.manifestValid')}
-        </span>
+        {!selectable && item.valid && (
+          <span className="mx-tag" data-tone="success">
+            {t('redesign.smartAdd.manifestValid')}
+          </span>
+        )}
+        {!item.valid && (
+          <span className="mx-tag" data-tone="warn">
+            <Icon icon={Alert02Icon} size={12} />
+            {t('redesign.smartAdd.invalid')}
+          </span>
+        )}
+      </button>
+      {problem && (
+        <p className="mx-inspect-problem" data-selectable="">
+          {problem}
+        </p>
       )}
-      {!item.valid && (
-        <span className="mx-tag" data-tone="warn">
-          <Icon icon={Alert02Icon} size={12} />
-          {t('redesign.smartAdd.invalid')}
-        </span>
-      )}
-    </button>
+    </>
   )
 }
 

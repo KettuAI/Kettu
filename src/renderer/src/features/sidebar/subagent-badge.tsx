@@ -92,7 +92,9 @@ export function SubagentBadge({
       >
         <Glyph icon={SUBAGENT_ICON} size={11} className="size-[11px]! text-tertiary" />
         {count}
-        {running > 0 && <RingSpinner aria-hidden className="size-[9px] border-[1.25px]" />}
+        {running > 0 && (
+          <RingSpinner data-running-mark aria-hidden className="size-[9px] border-[1.25px]" />
+        )}
       </HoverCardTrigger>
       {mounted && (
         <HoverCardContent

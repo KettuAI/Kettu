@@ -93,7 +93,11 @@ export const SessionStartedEntry = memo(function SessionStartedEntry({
             {t('status.failed')}
           </span>
         ) : running ? (
-          <Spinner aria-label={t('status.running')} className="size-3.5 text-info" />
+          <Spinner
+            data-running-mark
+            aria-label={t('status.running')}
+            className="size-3.5 text-info"
+          />
         ) : child ? (
           <span>{t('status.done')}</span>
         ) : null}

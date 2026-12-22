@@ -44,6 +44,7 @@ import {
   type SessionTarget,
 } from '../connection'
 import type { HostedContext } from '../driver'
+import { guideBlock } from '../guide/guide'
 import { t } from '../i18n'
 import type { OpenCodeSessions } from '../model-requests/opencode'
 import { pathKey } from '../paths'
@@ -1888,7 +1889,7 @@ export class OpenCodeConnection implements AgentConnection {
       !session.hidden && offer ? mentionedSkillIds(input.text, offer.skills, offer.commands) : []
     const ahead = session.ahead
     session.ahead = null
-    const text = ahead ? `<kettu-guide>\n${ahead}\n</kettu-guide>\n\n${input.text}` : input.text
+    const text = ahead ? `${guideBlock(ahead)}\n\n${input.text}` : input.text
     const body = (
       files: PromptFile[],
       said: string,

@@ -83,14 +83,18 @@ export async function requestBatchOverStdio(
   timeoutMs = 20_000,
   runtime: StdioRpcRuntime = {},
 ): Promise<StdioRpcBatchResult> {
-  const { file, args: spawnArgs, shell } = vendorSpawnSpec(command, args, runtime.platform)
+  const {
+    file,
+    args: spawnArgs,
+    windowsVerbatimArguments,
+  } = vendorSpawnSpec(command, args, runtime.platform)
   let child: ChildProcess
   try {
     child = (runtime.spawn ?? spawn)(file, spawnArgs, {
       env,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
-      ...(shell ? { shell: true } : {}),
+      windowsVerbatimArguments,
     })
   } catch (error) {
     throw error instanceof Error ? error : new Error(String(error))

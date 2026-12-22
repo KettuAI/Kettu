@@ -408,15 +408,22 @@ function measureCeiling(el: HTMLElement): RectBox | null {
   return width > 0 && height > 0 ? { left, top, right, bottom, width, height } : null
 }
 
-// The toaster's inline inset from its anchor strip (`--ui-ts-offset` of `.ui-ts[data-inline]`).
+// The toaster's inline inset from its anchor strip (`--ui-ts-offset` of `.ui-ts[data-inline]`), and
+// the one its phone media query sets instead.
 const TOAST_INSET = 20
+const PHONE_TOAST_INSET = 12
+const PHONE_TOASTER = '(max-width: 600px)'
 // Between the top bar's lower edge and a top toast.
 const TOP_GAP = 8
 
+function toastInsetNow(): number {
+  return window.matchMedia(PHONE_TOASTER).matches ? PHONE_TOAST_INSET : TOAST_INSET
+}
+
 // Top toasts hang a gap under the top bar, which a theme may resize.
-function topAnchorOffsetOf(area: HTMLElement): number {
+function topAnchorOffsetOf(area: HTMLElement, toastInset: number): number {
   const bar = Number.parseFloat(window.getComputedStyle(area).getPropertyValue('--head-height'))
-  return (Number.isFinite(bar) && bar > 0 ? bar : 52) + TOP_GAP - TOAST_INSET
+  return (Number.isFinite(bar) && bar > 0 ? bar : 52) + TOP_GAP - toastInset
 }
 
 function measureToastFloorCandidate(el: HTMLElement): ToastFloorCandidate | null {
@@ -522,6 +529,7 @@ export function Toaster() {
     if (!box) return
     const fit = () => {
       const elevatedRects = getActivePageElevatedRects()
+      const toastInset = toastInsetNow()
       if (!area) {
         const viewportRect = {
           left: 0,
@@ -535,8 +543,8 @@ export function Toaster() {
           area: viewportRect,
           floorTop: viewportRect.bottom,
           elevatedRects,
-          topAnchorOffset: topAnchorOffsetOf(document.documentElement),
-          toastInset: TOAST_INSET,
+          topAnchorOffset: topAnchorOffsetOf(document.documentElement, toastInset),
+          toastInset,
         })
         prevLayoutRef.current = null
         floorAnimRef.current?.cancel()
@@ -572,8 +580,8 @@ export function Toaster() {
         floorTop,
         elevatedRects,
         ceilingRects,
-        topAnchorOffset: topAnchorOffsetOf(area),
-        toastInset: TOAST_INSET,
+        topAnchorOffset: topAnchorOffsetOf(area, toastInset),
+        toastInset,
       })
       const prevLayout = prevLayoutRef.current
       prevLayoutRef.current = resolved

@@ -123,6 +123,11 @@ describe('sameProjectConfigSkipped & projectConfigSkippedMessageKind', () => {
     expect(projectConfigSkippedMessageKind({ settings: true, mcpCount: 0 })).toBe('settings')
     expect(projectConfigSkippedMessageKind({ settings: false, mcpCount: 2 })).toBe('mcp')
     expect(projectConfigSkippedMessageKind({ settings: true, mcpCount: 1 })).toBe('both')
+    const instructions = { settings: true, instructions: true }
+    expect(projectConfigSkippedMessageKind({ ...instructions, mcpCount: 0 })).toBe('instructions')
+    expect(projectConfigSkippedMessageKind({ ...instructions, mcpCount: 1 })).toBe(
+      'instructionsMcp',
+    )
   })
 
   it('recognizes Gemini CLI untrusted folder approval errors', () => {

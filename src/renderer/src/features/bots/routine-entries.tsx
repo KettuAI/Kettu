@@ -85,6 +85,7 @@ import {
 } from '@renderer/features/routines/model'
 import { RunMark } from '@renderer/features/routines/run-mark'
 import { ScheduleField } from '@renderer/features/routines/schedule-field'
+import { useOptionNames } from '@renderer/features/session/composer/option-names'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import {
   DangerButton,
@@ -248,6 +249,7 @@ function isFollowingBotAgent(bot: BotView, routine: RoutineView): boolean {
 
 /** Human-readable Bot agent + model + effort summary for inheritance display. */
 function useBotAgentSummary(bot: BotView, home: string | null): string {
+  const names = useOptionNames()
   const options = useAgentOptionsStore((s) => optionsOn(s, home)[bot.agentId])
   const modelName = useMemo(() => {
     if (!bot.model) return null
@@ -259,8 +261,9 @@ function useBotAgentSummary(bot: BotView, home: string | null): string {
     const levelOpt =
       (bot.model ? options?.levels[bot.model] : undefined) ??
       options?.config.find((o) => o.category === 'thought_level')
-    return levelOpt?.choices?.find((c) => c.value === bot.effort)?.name ?? bot.effort
-  }, [options, bot.model, bot.effort])
+    const name = levelOpt?.choices?.find((c) => c.value === bot.effort)?.name ?? bot.effort
+    return names.level({ value: bot.effort, name })
+  }, [options, bot.model, bot.effort, names])
   return [agentName(bot.agentId, home), modelName, effortName].filter(Boolean).join(' · ')
 }
 

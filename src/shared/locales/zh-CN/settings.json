@@ -342,6 +342,12 @@
       "description": "多题问答中选择预设单选项后自动跳到下一题，并在最后一题后先进入汇总确认页再提交。",
       "keywords": "问答 卡片 单选 自动 下一题 汇总 确认 回顾 ask question auto advance review"
     },
+    "autoTranslateThoughts": {
+      "name": "自动翻译思考内容",
+      "description": "思考写完后，如果不是界面语言，就自动翻译。每次翻译都会消耗思考翻译模型的用量。",
+      "keywords": "思考 自动 翻译 译文 推理 摘要 语言 用量 额度 token thinking thought auto translate reasoning",
+      "noAgent": "没有可用于翻译的智能体"
+    },
     "restorePromptOnCancel": {
       "name": "打断输出后回填上一条提示词到输入框",
       "description": "默认关闭。主动停止当前输出后，将刚刚发出的提示词放回输入框方便修改重发，不会自动发送。若输入框已有未发送草稿，会保留当前草稿并将被打断的提示词收入暂存草稿箱。",
@@ -574,13 +580,6 @@
       "previewModel": "Gemini 4 Neon",
       "previewModelDesc": "旗舰级推理与系统代码架构",
       "previewEffortLabel": "思考强度",
-      "previewFastMode": "快速模式",
-      "previewLevels": {
-        "low": "低",
-        "medium": "中",
-        "high": "高",
-        "extra": "极高"
-      },
       "options": {
         "morph": "悬停胶囊",
         "vernier": "游标推子",
@@ -2659,7 +2658,8 @@
       "name": "问题和建议",
       "description": "在 GitHub 上提 issue，用什么语言都可以。",
       "keywords": "反馈 联系 问题 建议 功能 feedback contact bug feature request issue",
-      "open": "新建 issue"
+      "reportBug": "报告问题",
+      "suggestFeature": "建议功能"
     },
     "email": {
       "name": "邮箱",
@@ -2706,7 +2706,7 @@
     "updates": "管理本机与已配对电脑的 Kettu 及智能体 Harness 更新，以及自动更新偏好。",
     "updates_web": "查看 {{host}} 的 Kettu 版本与更新状态。",
     "about": "Kettu 的版本、代码仓库和联系方式。",
-    "archived": "从侧边栏移走但仍保留。恢复项目或会话即可放回原处。",
+    "archived": "从侧边栏移走但仍保留。恢复项目、工作流或会话即可放回原处。",
     "artifacts": "页面要读取项目文件或向你的智能体提问时会先问你。只保存自己数据的页面不会问。",
     "sharing": "把产物发布为链接，发布到 Kettu 或你自己的 Cloudflare 账号；发布到 Kettu 的可以选择谁能打开。",
     "remote": "让手机和其他电脑连到这台电脑：设备、中继、直连、端口隧道和文件收件箱。",
@@ -2815,8 +2815,9 @@
     "noMatchProjectAgent": "{{project}} 中没有使用 {{agent}} 的已归档会话。",
     "noMatchGeneric": "试试清除或调整筛选条件。",
     "emptyTitle": "还没有已归档内容",
-    "emptyHint": "可以在侧边栏中从项目或会话的菜单里归档。",
+    "emptyHint": "可以在侧边栏中从项目、工作流或会话的菜单里归档。",
     "projectsHeading": "已归档项目",
+    "workflowsHeading": "已归档工作流",
     "sessionsHeading": "已归档会话",
     "restoreProject": "恢复",
     "removeProject": "移除项目…",
@@ -3519,6 +3520,8 @@
       "discoveredViaOwn": "经自建中继 {{relay}} 发现",
       "computer": {
         "added": "已添加",
+        "addedOtherAccount": "已添加，登录的是其他账号",
+        "addedOtherAccountHint": "它现在登录的是另一个 Kettu 账号，所以不在上面的列表里。在那台电脑上登录这个账号后就会回来。",
         "remoteOff": "未开启远程访问",
         "remoteOffHint": "这台电脑可能未打开远程访问、未开启账号发现，或仅使用了自建中继。请在那台电脑的设置 › 远程控制里检查。",
         "lastSeen": "上次在线 {{ago}}"
@@ -5838,6 +5841,8 @@
       "syncedWithRelay": "已同步 · {{age}} · 在线设备实时经中继热推 · 离线走官方云端",
       "syncedCloudOnly": "已同步 · {{age}} · 离线经云端密文库同步",
       "error": "同步遇到错误：{{message}}",
+      "keyMismatch": "本机的同步密钥与云端数据不匹配。请换成能正常同步的电脑上的密钥。",
+      "replaceKey": "替换密钥",
       "quotaName": "云端密文库用量",
       "quotaCatalogDesc": "查看已同步加密对象数与零知识密文库配额用量。",
       "quotaDesc": "共 {{objects}} 条加密对象（{{domains}} 个同步域）· 服务端零知识，仅保存 AES-256-GCM 密文"
@@ -6087,6 +6092,7 @@
         "handoffToNewDesc": "在新设备上点击「从在线电脑转交密钥」后，此处将弹出 6 位安全核对码供你当面核验批准。",
         "handoffFromPeerTitle": "从在线已配对电脑请求主密钥",
         "handoffFromPeerDesc": "选择一台当前在线且已开启云同步的旧电脑，发起经 Noise 加密通道的一次性密钥转交。",
+        "receiveWarn": "转交来的密钥会替换本机的同步密钥，之后用旧密钥加密的数据只能凭旧恢复码读取；不会删除本机现有配置。",
         "sasHintOutgoing": "请确认“{{device}}”屏幕上显示的 6 位安全码一致并点击批准：",
         "handoffDone": "主密钥转交已完成，本机已安全写入系统钥匙串。",
         "handoffFailed": "密钥转交未完成，请重试或改用恢复码恢复。",
@@ -6499,7 +6505,7 @@
       "instructionsRequired": "请填写角色说明（系统提示词）。",
       "byteCount": "{{used}} / {{limit}} KiB",
       "tooLarge": "角色文件大小超过 32 KiB 上限。",
-      "previewTitle": "Markdown frontmatter 实时预览",
+      "previewTitle": "文件内容",
       "save": "保存角色",
       "saving": "保存中…",
       "delete": "删除角色"

@@ -80,6 +80,7 @@ import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { deliveryBaseName } from '@renderer/features/bots/bot-tasks'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { DecisionFullCard } from '@renderer/features/session/decision/decision-card'
 import { answeredBy, respondToPermission } from '@renderer/features/session/entries/helpers'
@@ -1008,7 +1009,7 @@ export default function OverviewPage() {
       const answerLabel =
         action === 'merge'
           ? req.delivery?.base
-            ? t('workbench.stage.botDeliveryMerge', { base: req.delivery.base })
+            ? t('workbench.stage.botDeliveryMerge', { base: deliveryBaseName(req.delivery.base) })
             : t('workbench.stage.botDeliveryMergeAny')
           : action === 'push_pr'
             ? t('workbench.stage.botDeliveryPushPr')

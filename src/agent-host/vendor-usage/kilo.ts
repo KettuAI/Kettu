@@ -93,7 +93,7 @@ export async function readKiloProfile(
   const {
     file,
     args: spawnArgs,
-    shell,
+    windowsVerbatimArguments,
   } = vendorSpawnSpec(
     command,
     [
@@ -112,7 +112,7 @@ export async function readKiloProfile(
       env,
       stdio: 'ignore',
       windowsHide: true,
-      ...(shell ? { shell: true } : {}),
+      windowsVerbatimArguments,
     })
   } catch (error) {
     throw error instanceof Error ? error : new Error(String(error))
@@ -164,7 +164,7 @@ export async function readKiloProfile(
     stop.abort()
     server.off('exit', onExit)
     if (server.pid !== undefined && server.exitCode === null && server.signalCode === null) {
-      if (shell && process.platform === 'win32' && !options.spawn) {
+      if (windowsVerbatimArguments && process.platform === 'win32' && !options.spawn) {
         // On Windows, killing cmd.exe alone leaves the child `kilo serve` process running.
         void processControl('win32')
           .taskkill([server.pid])

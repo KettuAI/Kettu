@@ -1,5 +1,5 @@
 import type { TFunction } from 'i18next'
-import type { StillRunning } from '@shared/agent-host'
+import { showsFailure, type StillRunning } from '@shared/agent-host'
 import type { KnownExpiry } from '@shared/prompt-cache'
 import type { SessionNode } from '@renderer/stores/sessions'
 
@@ -35,8 +35,7 @@ export interface RowStatus {
   unread: boolean
 }
 
-const failed = (node: SessionNode): boolean =>
-  node.summary.attention === 'error' || node.summary.status === 'failed'
+const failed = (node: SessionNode): boolean => showsFailure(node.summary)
 
 const interrupted = (node: SessionNode): boolean => Boolean(node.summary.interrupted)
 

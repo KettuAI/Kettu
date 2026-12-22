@@ -4,6 +4,7 @@ import { SIDE_IMAGE_LIMIT, SIDE_QUOTE_CHARS } from '@shared/attachments'
 import type { AgentId, SideChatImage, SideChatQueuedItem, SideChatView } from '@shared/thread'
 import type { SideChatAskResult, SideChatImageInput } from '@shared/agent-host'
 import { prepareImage } from '@renderer/features/session/composer/image-work'
+import { leaveThread, sideChatPlace } from '@renderer/features/session/reading-position'
 import { errorMessage, host } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -672,6 +673,8 @@ export function askSide(
     useThreadsStore.getState().replicas[sessionId]?.state?.session.sideChat,
   )
   useSideChatStore.setState((s) => ({ seen: { ...s.seen, [sessionId]: latest } }))
+  // Asked while the pane is closed, the question shows once it opens rather than the old place.
+  leaveThread(sideChatPlace(sessionId), null)
   return host('sessions.sideAsk', {
     sessionId,
     question,

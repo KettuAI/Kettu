@@ -120,14 +120,18 @@ async function requestQoderControlUsage(
   handshakeTimeoutMs: number,
   runtime: QoderSpawnRuntime = {},
 ): Promise<unknown> {
-  const { file, args: spawnArgs, shell } = vendorSpawnSpec(command, args, runtime.platform)
+  const {
+    file,
+    args: spawnArgs,
+    windowsVerbatimArguments,
+  } = vendorSpawnSpec(command, args, runtime.platform)
   let child: ChildProcess
   try {
     child = (runtime.spawn ?? spawn)(file, spawnArgs, {
       env,
       stdio: ['pipe', 'pipe', 'ignore'],
       windowsHide: true,
-      ...(shell ? { shell: true } : {}),
+      windowsVerbatimArguments,
     })
   } catch (error) {
     throw error instanceof Error ? error : new Error(String(error))
@@ -583,14 +587,18 @@ function defaultRunStatusCommand(
   runtime: QoderSpawnRuntime = {},
 ): Promise<QoderCommandOutput> {
   return new Promise((resolve, reject) => {
-    const { file, args: spawnArgs, shell } = vendorSpawnSpec(command, args, runtime.platform)
+    const {
+      file,
+      args: spawnArgs,
+      windowsVerbatimArguments,
+    } = vendorSpawnSpec(command, args, runtime.platform)
     let child: ChildProcess
     try {
       child = (runtime.spawn ?? spawn)(file, spawnArgs, {
         env,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
-        ...(shell ? { shell: true } : {}),
+        windowsVerbatimArguments,
       })
     } catch (error) {
       reject(error instanceof Error ? error : new Error(String(error)))

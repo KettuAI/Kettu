@@ -14,6 +14,7 @@ import {
 } from 'electron'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import type { Platform } from '@shared/platform'
+import { windowContent, type WindowContent } from '@shared/window-content'
 import { normalizeWindowsUrlPathname } from '@shared/windows-path'
 import { addressKey, parseDirectAddress } from '@shared/remote/address'
 import { DEVICE_ID } from '@shared/remote/device'
@@ -100,6 +101,7 @@ import type {
   ReportPrepareResult,
   UnsavedFile,
 } from '@shared/ipc'
+import { settingsPatchForLog } from '@shared/log/report-bundle'
 import { THEME_ID, type ThemesState } from '@shared/themes'
 import {
   isReleaseHighlightLang,
@@ -289,6 +291,7 @@ export interface IpcDeps {
     retry(): ToggleWindowShortcutStatus
   }
   onPageVisibility?: (windowId: number, hidden: boolean) => void
+  onWindowContent?: (contents: WebContents, content: WindowContent) => void
   /** 远程访问页点击重试中继时同步清除账号刷新冷却并触发中继凭证重刷。 */
   onRetryRelay?: () => void
 }
@@ -1039,6 +1042,7 @@ export function registerIpcHandlers({
   nativePlugins,
   globalShortcut,
   onPageVisibility,
+  onWindowContent,
   onRetryRelay,
 }: IpcDeps): void {
   handle('app:get-info', 0, () => appInfo())
@@ -1087,7 +1091,7 @@ export function registerIpcHandlers({
       await applyLoginItemChange(validated.general.openAtLogin, settings)
     }
     const next = settings.update(patch)
-    actionLog.info('settings.update', { patch })
+    actionLog.info('settings.update', { patch: settingsPatchForLog(patch) })
     return next
   })
   handle('settings:add-agent', 4, (_, harness, name, folder, options) =>
@@ -2191,6 +2195,12 @@ export function registerIpcHandlers({
     if (browserViews.isReadOnly(page)) return null
     return browserViews.newTab(page)
   })
+  handle('browser:open-tab', 2, (_, id, url) => {
+    const page = sessionId(id)
+    const address = browserUrl(url)
+    if (browserViews.isReadOnly(page)) return null
+    return browserViews.newTab(page, address)
+  })
   handle('browser:restore-tab', 2, (_, id, url) => {
     const page = sessionId(id)
     const address = browserUrl(url)
@@ -2213,6 +2223,12 @@ export function registerIpcHandlers({
   handle('browser:bounds', 2, (_, id, bounds) =>
     browserViews.setBounds(sessionId(id), bounds === null ? null : browserBounds(bounds)),
   )
+  handle('browser:resizing', 1, (_, resizing) => {
+    if (typeof resizing !== 'boolean') {
+      throw new Error('"browser:resizing" takes whether the page is being resized')
+    }
+    browserViews.setResizing(resizing)
+  })
   // The pane's own controls act for the user, except while the agent has the page: they are held
   // back as a click on it is, and only Take over takes it.
   handle('browser:navigate', 2, (_, id, url) => {
@@ -2505,6 +2521,12 @@ export function registerIpcHandlers({
     }
     const window = BrowserWindow.fromWebContents(event.sender)
     if (window) syncWindowColorMode(window, mode)
+  })
+
+  on('window:content', (event, main, side) => {
+    const content = windowContent(main, side)
+    if (content) onWindowContent?.(event.sender, content)
+    else log.warn('Rejected "window:content" with an unknown kind')
   })
 
   on('app:close-window', (event) => BrowserWindow.fromWebContents(event.sender)?.close())

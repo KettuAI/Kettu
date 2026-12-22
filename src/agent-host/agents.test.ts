@@ -5588,6 +5588,13 @@ describe('Devin cold-start model discovery (#6684)', () => {
       expect(await terminalLogin.agents.hasStaleConfigOptions('devin')).toBe(false)
 
       await terminalLogin.agents.stop('devin')
+      // What the login stores; its usage is never asked, since the server is not Devin's own.
+      const stored = path.join(dir, 'AppData', 'Roaming', 'devin', 'credentials.toml')
+      await mkdir(path.dirname(stored), { recursive: true })
+      await writeFile(
+        stored,
+        'windsurf_api_key = "fake-key"\napi_server_url = "https://devin.example"\n',
+      )
       serverChoices = [{ value: 'swe-2-1-pro', name: 'SWE-2.1 Pro' }]
       await terminalLogin.agents.refreshAccount('devin', { force: true, afterSignIn: true })
       await vi.waitFor(() => {

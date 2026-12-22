@@ -34,8 +34,8 @@
   },
   "drag": {
     "dropToMention": "松手 @引用",
-    "overlaySingle": "松手在对话中引用 {{name}}",
-    "overlayMany": "松手在对话中引用 {{count}} 项",
+    "overlaySingle": "松手 @ {{name}}",
+    "overlayMany": "松手 @ {{count}} 项",
     "overlayHint": "将作为 @引用 附加到输入框"
   },
   "review": {
@@ -82,7 +82,7 @@
     "edit": "编辑",
     "copyPath": "复制路径",
     "showChanges": "看改动",
-    "reference": "在对话中引用",
+    "reference": "@ 到当前对话",
     "quoteLine": "在对话中引用第 {{line}} 行",
     "quoteLines": "在对话中引用第 {{start}}–{{end}} 行",
     "quoteSelection": "在对话中引用选中的内容",
@@ -320,7 +320,7 @@
     "newFolderLabel": "新文件夹的名字",
     "renameLabel": "{{name}} 的新名字",
     "openTerminal": "在终端中打开",
-    "mention": "引用到对话",
+    "mention": "@ 到当前对话",
     "noComposer": "打开这个会话后才能在消息里引用文件",
     "cut": "剪切",
     "copy": "复制",

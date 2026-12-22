@@ -1,4 +1,9 @@
-import { hasActiveBackgroundWork, isActivelyRunning, type SessionSummary } from './agent-host'
+import {
+  hasActiveBackgroundWork,
+  isActivelyRunning,
+  showsFailure,
+  type SessionSummary,
+} from './agent-host'
 
 export type FamilyMemberStatus =
   'waiting' | 'error' | 'auth' | 'running' | 'background' | 'starting' | 'unread' | 'idle'
@@ -24,7 +29,7 @@ export function familyMemberStatus(
     SessionSummary,
     'status' | 'attention' | 'permissionCount' | 'phase' | 'stillRunning'
   > &
-    Partial<Pick<SessionSummary, 'origin'>>,
+    Partial<Pick<SessionSummary, 'origin' | 'manualUnread'>>,
   isCurrent: boolean,
 ): FamilyMemberStatus {
   if (
@@ -34,12 +39,14 @@ export function familyMemberStatus(
   ) {
     return 'waiting'
   }
-  if (summary.status === 'failed' || summary.attention === 'error') return 'error'
+  if (showsFailure(summary)) return 'error'
   if (summary.status === 'auth_required') return 'auth'
   if (isActivelyRunning(summary)) return 'running'
   if (hasActiveBackgroundWork(summary)) return 'background'
   if (summary.status === 'starting') return 'starting'
-  if (!isCurrent && summary.attention === 'unread' && summary.origin !== 'subagent') return 'unread'
+  // The one in view counts as read, unless the user marked it unread themselves.
+  const unread = summary.attention === 'unread' && (!isCurrent || summary.manualUnread === true)
+  if (unread && summary.origin !== 'subagent') return 'unread'
   return 'idle'
 }
 

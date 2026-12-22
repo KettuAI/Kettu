@@ -6,6 +6,7 @@ import { Switch } from '@renderer/components/ui/switch'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
 import { rowGlide } from '@renderer/lib/row-glide'
+import { useOptionNames } from './option-names'
 import { isFast, isUltracode, lockedNow, useSwitchLine } from './switch-options'
 
 const glideSwitches = rowGlide('.kettu-switch-row:not([data-disabled])')
@@ -31,6 +32,7 @@ export function SwitchRows({
   className?: string
 }) {
   const line = useSwitchLine(agent)
+  const names = useOptionNames()
   if (options.length === 0) return null
   return (
     <div ref={glideSwitches} className={cn('kettu-switch-rows', className)} data-mm-line="">
@@ -39,13 +41,14 @@ export function SwitchRows({
         const locked = lockedNow(o, running)
         const ultra = isUltracode(o)
         const said = line(o, running)
+        const label = names.option(o)
         const name: ReactNode =
           ultra && on ? (
             <ShimmerText className="kettu-ultra-text" duration={2.4}>
-              {o.name}
+              {label}
             </ShimmerText>
           ) : (
-            o.name
+            label
           )
         return (
           <button

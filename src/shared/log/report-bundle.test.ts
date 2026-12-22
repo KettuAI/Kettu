@@ -9,6 +9,7 @@ import {
   agentForReport,
   buildReportFiles,
   settingsForReport,
+  settingsPatchForLog,
   type ReportParts,
 } from './report-bundle'
 import { createRedactor } from './redact'
@@ -434,6 +435,100 @@ describe('settingsForReport', () => {
     expect(JSON.parse(files.get('logs/main.log') as string).data.patch.remote).toEqual(shown)
     expect(settingsForReport({ remote: { relayPreference: 'official:hk-1' } })).toEqual({
       remote: { relayPreference: 'official:hk-1' },
+    })
+  })
+
+  it('masks every own relay in all log text and keeps the records whole', async () => {
+    const pin = 'q83vEjRWeJCrze8SNFZ4kKvN7xI0VniQq83vEjRWeJA'
+    const base = await parts(['messages', 'verbose'])
+    base.settings = {
+      ...settings,
+      remote: {
+        ...settings.remote,
+        ownRelays: [
+          {
+            id: 'relay-ann-lee-dev',
+            name: 'Ann "home" relay',
+            url: 'https://relay.ann-lee.dev:7443',
+            pin,
+            enabled: true,
+          },
+          // A name that is an ordinary word, and one of a record's own.
+          { id: 'default', name: 'info', url: 'https://[fd00::7]', pin: null, enabled: false },
+          { id: 'nas', name: null, url: 'http://nas:8080', pin: null, enabled: false },
+        ],
+        ownRelay: { url: 'https://relay.ann-lee.dev:7443', pin },
+      },
+    }
+    const messages = [
+      'Added relay at https://relay.ann-lee.dev:7443',
+      'getaddrinfo ENOTFOUND RELAY.ann-lee.dev',
+      'wss://relay.ann-lee.dev:7443/v1/host closed',
+      `Failed to delete synced own-relay key "relay-ann-lee-dev", pin ${pin}`,
+      'Checked Ann "home" relay, then {"name":"Ann \\"home\\" relay"}',
+      'connect ECONNREFUSED fd00::7:443 and http://nas:8080',
+    ]
+    const at = NOW - 60_000
+    const main = path.join(base.logDir!, 'main.log')
+    const verbose = path.join(base.logDir!, 'verbose-main.log')
+    const records = [
+      ...messages.map((message) => line(1, message)),
+      JSON.stringify({
+        time: new Date(at).toISOString(),
+        level: 'info',
+        message: 'the default of nasty information',
+        data: { keys: { 'relay-ann-lee-dev': 'https://relay.ann-lee.dev:7443' } },
+      }),
+      '    at https://relay.ann-lee.dev:7443 (a line that is no record)',
+    ].join('\n')
+    for (const file of [main, verbose]) {
+      await writeFile(file, records)
+      await utimes(file, new Date(NOW), new Date(NOW))
+    }
+    base.host = {
+      ...host,
+      agents: [
+        {
+          ...host.agents[0]!,
+          traffic: [{ at, direction: 'out', message: { text: messages[0] } }],
+          stderr: messages[1],
+        },
+      ],
+      log: messages.map((message) => ({ at, level: 'info', message, data: { message } })),
+      mcpLogs: [{ instance: 'i1', server: 'files', text: messages.join('\n') }],
+    } as unknown as DiagnosticsBundle
+
+    const files = await buildReportFiles(base)
+    const all = text(files)
+    for (const leaked of ['ann-lee', 'Ann \\"home', 'Ann "home', 'fd00::7', '//nas', pin]) {
+      expect(all.toLowerCase(), leaked).not.toContain(leaked.toLowerCase())
+    }
+    const kept = (files.get('logs/main.log') as string).trimEnd().split('\n')
+    const parsed = kept.slice(0, -1).map((entry) => JSON.parse(entry))
+    expect(parsed[0]).toMatchObject({ level: 'info', message: 'Added relay at <relay>' })
+    expect(parsed.at(-1)).toMatchObject({
+      level: 'info',
+      message: 'the default of nasty information',
+      data: { keys: { '<relay>': '<relay>' } },
+    })
+    expect(JSON.parse(files.get('host-log.json') as string)[0]).toMatchObject({ at, level: 'info' })
+  })
+
+  it('writes a settings change to the log without the own relays it refers to', () => {
+    const remote = {
+      relayPreference: 'own:https://relay.ann-lee.dev',
+      relayOrder: ['own:relay-ann-lee-dev', 'official'],
+      webhookRelayId: 'relay-ann-lee-dev',
+      terminal: true,
+    }
+    expect(settingsPatchForLog({ appearance: { theme: 'dark' }, remote })).toEqual({
+      appearance: { theme: 'dark' },
+      remote: {
+        relayPreference: 'own:<set>',
+        relayOrder: ['own:<set>', 'official'],
+        webhookRelayId: '<set>',
+        terminal: true,
+      },
     })
   })
 

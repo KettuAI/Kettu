@@ -312,6 +312,7 @@ class DualModeMockExtensionClient {
   readonly attached = new Set<number>()
   readonly events: { method: string; tabId?: number; kind?: string; cdpMethod?: string }[] = []
   readonly receivedStates: Record<string, unknown>[] = []
+  readonly tabRequests: { method: string; params: Record<string, unknown> }[] = []
   private nextTabId = 200
 
   async connectTcp(port: number, token: string): Promise<void> {
@@ -368,6 +369,9 @@ class DualModeMockExtensionClient {
   }
 
   private handleReq(id: number, method: string, params: Record<string, unknown>): void {
+    if (method === 'tabs.create' || method === 'tabs.focus') {
+      this.tabRequests.push({ method, params })
+    }
     if (method === 'tabs.list') {
       this.send({ type: 'reply', id, ok: true, result: { tabs: [...this.tabs.values()] } })
       return
@@ -379,7 +383,7 @@ class DualModeMockExtensionClient {
         windowId: 1,
         title: 'New Tab',
         url: String(params.url ?? 'about:blank'),
-        active: true,
+        active: params.active !== false,
         groupId: 77,
         inKettuGroup: true,
       }
@@ -826,6 +830,75 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
     // 切换后应同时向旧标签下发 idle（撤销护盾）并向新选中标签下发 agent（恢复护盾）。
     expect(evals.some((e) => e.expr.includes('"kind":"idle"'))).toBe(true)
     expect(evals.some((e) => e.expr.includes('"kind":"agent"'))).toBe(true)
+  })
+
+  it('keeps agent tabs in the background and raises only what the user opens (#9026)', async () => {
+    const { server, external, tools } = await setup({ withExtensionHost: true })
+    const extServer = external.getExtensionServer()
+    const ext = new DualModeMockExtensionClient()
+    await ext.connectTcp(extServer.port!, extServer.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('prof-work', 'Work')
+    await vi.waitFor(() => expect(extServer.listConnections()).toHaveLength(1))
+
+    const directRequests = () =>
+      server.commands.filter((c) =>
+        ['Target.createTarget', 'Target.activateTarget', 'Page.bringToFront'].includes(c.method),
+      )
+    const agentWork = async (sessionId: string, firstCall: number) => {
+      const calls: [string, Record<string, unknown>][] = [
+        ['browser_navigate', { url: 'http://localhost:5173/' }],
+        ['browser_tabs', { action: 'new' }],
+        ['browser_tabs', { action: 'select', index: 0 }],
+      ]
+      for (const [index, [tool, args]] of calls.entries()) {
+        expect('result' in (await tools.call(firstCall + index, sessionId, tool, args))).toBe(true)
+      }
+      const { tabs, agentTab } = external.sessionState(sessionId)
+      expect(tabs).toHaveLength(2)
+      expect(agentTab).toBe(tabs[0]?.id)
+      return tabs[0]!.id
+    }
+
+    external.setSessionEngine('s-direct', 'autoconnect')
+    const directTab = await agentWork('s-direct', 1)
+    expect(directRequests().map((c) => [c.method, c.params.background])).toEqual([
+      ['Target.createTarget', true],
+      ['Target.createTarget', true],
+    ])
+
+    // Input to a tab that is not shown needs the emulated focus.
+    const focusEmulation = 'Emulation.setFocusEmulationEnabled'
+    expect(
+      server.commands.filter((c) => c.method === focusEmulation).map((c) => c.params.enabled),
+    ).toEqual([true, true])
+
+    external.setSessionEngine('s-ext', 'extension')
+    const extTab = await agentWork('s-ext', 11)
+    expect(ext.tabRequests.map((r) => [r.method, r.params.active])).toEqual([
+      ['tabs.create', false],
+      ['tabs.create', false],
+    ])
+    expect(ext.events.filter((e) => e.cdpMethod === focusEmulation)).toHaveLength(2)
+
+    // The user's own focus action and links still come to the front.
+    server.commands.length = 0
+    await external.focusTab(directTab)
+    await expect(external.openLink('s-direct', 'http://localhost:6000/')).resolves.toBe(true)
+    expect(directRequests().map((c) => [c.method, c.params.background])).toEqual([
+      ['Target.activateTarget', undefined],
+      ['Target.createTarget', false],
+      ['Target.activateTarget', undefined],
+    ])
+
+    ext.tabRequests.length = 0
+    await external.focusTab(extTab)
+    await expect(external.openLink('s-ext', 'http://localhost:6000/')).resolves.toBe(true)
+    expect(ext.tabRequests.map((r) => [r.method, r.params.active])).toEqual([
+      ['tabs.focus', undefined],
+      ['tabs.create', true],
+      ['tabs.focus', undefined],
+    ])
   })
 
   it('lists and switches to Chrome direct (autoconnect) via browser_targets and browser_select_target (#4814)', async () => {

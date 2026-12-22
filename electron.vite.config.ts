@@ -80,6 +80,11 @@ export default defineConfig({
     plugins: [ssh2PureJs(), csstreeInlineData(), notices(), runtime()],
     build: {
       rolldownOptions: {
+        input: {
+          index: resolve('src/main/index.ts'),
+          // Run by its path from outside the app, so it keeps one name.
+          'agents-cli': resolve('src/daemon/agents-cli-main.ts'),
+        },
         output: {
           // Explicit .cjs keeps unpacked CommonJS chunks (notably the session router) immune to an
           // ancestor package.json with "type": "module" outside app.asar.

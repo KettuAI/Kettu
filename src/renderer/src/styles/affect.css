@@ -380,17 +380,47 @@
 }
 /* 侧栏滚动导航区隔离绘制与层叠边界，防止行内微动画与悬停态触发主内容区或整窗重绘。
    The list's scrollbar sits in the sidebar's right padding: the gutter is always kept and the
-   list reaches into the padding by as much, so rows are as wide with or without a bar. */
+   list reaches into the padding by as much, so rows are as wide with or without a bar. The fixed
+   menu over the list keeps the same gutter, so its rows are as wide as the list's. */
 .kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__nav {
   --scrollbar-gutter-size: var(--scrollbar-size-tight);
   margin-right: calc(-1 * var(--scrollbar-size-tight));
+}
+.kettu-frame.ui-as-app
+  > .ui-as-side
+  > .ui-as-side__nav
+  > :is(.ui-as-side__group, .ui-as-side__list) {
   scrollbar-gutter: stable;
   scrollbar-width: var(--scrollbar-width);
   contain: layout paint style;
   isolation: isolate;
 }
-.kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__nav::-webkit-scrollbar {
+.kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__nav > .ui-as-side__group {
+  overflow: hidden;
+}
+.kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__nav::-webkit-scrollbar,
+.kettu-frame.ui-as-app
+  > .ui-as-side
+  > .ui-as-side__nav
+  > :is(.ui-as-side__group, .ui-as-side__list)::-webkit-scrollbar {
   display: block;
+}
+/* In a short window the menu scrolls with the list, and the nav around both keeps the gutter.
+   The height is app-shell.tsx's and SHORT_WINDOW's in features/sidebar/sidebar-glide.ts. */
+@media (max-height: 560px) {
+  .kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__nav {
+    scrollbar-gutter: stable;
+    scrollbar-width: var(--scrollbar-width);
+    contain: layout paint style;
+    isolation: isolate;
+  }
+  .kettu-frame.ui-as-app
+    > .ui-as-side
+    > .ui-as-side__nav
+    > :is(.ui-as-side__group, .ui-as-side__list) {
+    overflow: visible;
+    scrollbar-gutter: auto;
+  }
 }
 /* The sidebar's head keeps the corner controls' room however long the list grows; the list
    scrolls instead of squeezing it. */
@@ -723,7 +753,8 @@
 .kettu-sheet-head {
   margin-bottom: min(var(--border-width), var(--sheet-head));
 }
-/* What fills the card with a background of its own, cut to the card's rounded top. */
+/* What fills the card with a background of its own, cut to the card's rounded top. What follows a
+   sheet's head is cut the same way (globals.css); this is for a part it does not reach. */
 .kettu-sheet-body {
   overflow: clip;
   border-radius: var(--sheet-inside-radius) var(--sheet-inside-radius) 0 0;
@@ -1486,12 +1517,38 @@ li[data-row-exit='dust'] > * {
   display: flex;
   flex-direction: column;
 }
-/* Separate the global top navigation group from the host/session list below with the same hairline
-   and vertical rhythm used between hosts. */
-.ui-as-side__nav > .ui-as-side__group + .kettu-side-list {
-  margin-top: 11px;
-  padding-top: 10px;
-  border-top: var(--hairline) solid var(--border-subtle);
+/* The menu stays over the scrolling list, 10 px apart. A hairline at the list's top edge shows
+   only once rows have scrolled under it. */
+.ui-as-side__nav > .ui-as-side__group:first-child {
+  padding-bottom: 10px;
+}
+.ui-as-side__nav > .ui-as-side__group:first-child::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: var(--hairline);
+  background: transparent;
+  pointer-events: none;
+}
+.ui-as-side__nav[data-scrolled] > .ui-as-side__group:first-child::after {
+  background: var(--border-subtle);
+}
+/* Scrolling together in a short window, the two are separated by the same hairline and vertical
+   rhythm used between hosts. */
+@media (max-height: 560px) {
+  .ui-as-side__nav > .ui-as-side__group:first-child {
+    padding-bottom: 0;
+  }
+  .ui-as-side__nav > .ui-as-side__group:first-child::after {
+    content: none;
+  }
+  .ui-as-side__list > .kettu-side-list {
+    margin-top: 11px;
+    padding-top: 10px;
+    border-top: var(--hairline) solid var(--border-subtle);
+  }
 }
 /* Its groups follow the menu's as App Shell spaces sibling groups. */
 .kettu-side-list .ui-as-side__group.ui-as-side__group {
@@ -6404,6 +6461,7 @@ li[data-row-exit='dust'] > * {
 
 /* Unified Files workspace: full-width file tab bar above editable stage + review dock and right explorer rail. */
 .kp-files-ws {
+  --files-drawer-width: min(268px, 84%);
   position: relative;
   display: flex;
   flex: 1;
@@ -6438,6 +6496,23 @@ li[data-row-exit='dust'] > * {
   min-width: 0;
   min-height: 0;
 }
+.kp-files-ws__empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  container: kp-files-empty / inline-size;
+}
+/* Beside the drawer over a narrow workspace, the empty state takes the space left of it. */
+.kp-files-ws__empty[data-drawer] {
+  margin-right: var(--files-drawer-width);
+}
+@container kp-files-empty (inline-size < 160px) {
+  .kp-files-ws__empty[data-drawer] > .kp-empty {
+    display: none;
+  }
+}
 .kp-rail-resizer {
   position: relative;
   flex: none;
@@ -6469,7 +6544,7 @@ li[data-row-exit='dust'] > * {
   right: 0;
   bottom: 0;
   z-index: 20;
-  width: min(268px, 84%);
+  width: var(--files-drawer-width);
   border-left: var(--hairline) solid var(--border-default);
   box-shadow: var(--elevation-popover);
 }
@@ -16996,6 +17071,43 @@ body[data-sidebar-sorting]
   min-width: 0;
   max-width: 100%;
 }
+/* A badge wider than the name column ends in an ellipsis rather than run into the row's end. */
+:is(.kettu-settings, .kettu-sd) .k-host-title__tail:not(:has(> .ui-ss-badge ~ .ui-ss-badge)) {
+  flex-wrap: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-host-title__tail > .ui-ss-badge {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+:is(.kettu-settings, .kettu-sd) .k-host-title__tail > .ui-ss-badge > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The end of a computer's row takes a line of its own once the name would keep too little room.
+   Narrower containers stack every row already. */
+@container ui-as-main (width > 600px) {
+  :is(.kettu-settings, .kettu-sd) .k-host-row {
+    flex-wrap: wrap;
+    row-gap: var(--space-2);
+  }
+  :is(.kettu-settings, .kettu-sd) .k-host-row > .k-thing {
+    flex: 1 1 180px;
+  }
+  :is(.kettu-settings, .kettu-sd) .k-host-row > :is(.k-end, .k-host-end) {
+    margin-left: auto;
+  }
+}
+:is(.kettu-settings, .kettu-sd) .k-host-end {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-host-end > .k-load-cols {
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
+}
 :is(.kettu-settings, .kettu-sd) .k-host-title__tail:empty {
   display: none;
 }
@@ -18331,7 +18443,7 @@ body[data-sidebar-sorting]
 }
 :is(.kettu-settings, .kettu-sd) .k-models-head[data-pin],
 :is(.kettu-settings, .kettu-sd) .k-models-row[data-pin] {
-  grid-template-columns: minmax(0, 1fr) 84px;
+  grid-template-columns: minmax(0, 1fr) 140px;
 }
 :is(.kettu-settings, .kettu-sd) .k-models-head[data-compact],
 :is(.kettu-settings, .kettu-sd) .k-models-row[data-compact] {
@@ -18339,7 +18451,7 @@ body[data-sidebar-sorting]
 }
 :is(.kettu-settings, .kettu-sd) .k-models-head[data-pin][data-compact],
 :is(.kettu-settings, .kettu-sd) .k-models-row[data-pin][data-compact] {
-  grid-template-columns: minmax(0, 1fr) 84px 156px;
+  grid-template-columns: minmax(0, 1fr) 140px 156px;
 }
 :is(.kettu-settings, .kettu-sd) .k-models-head {
   padding-top: 9px;
@@ -18365,6 +18477,16 @@ body[data-sidebar-sorting]
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
+}
+:is(.kettu-settings, .kettu-sd) .k-models-row__pin > .ui-as-anchor,
+:is(.kettu-settings, .kettu-sd) .k-models-row__pin .ui-ss-select.k-select {
+  width: 100%;
+}
+:is(.kettu-settings, .kettu-sd) .k-models-row__main > .ui-sg-label > .k-mono {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 :is(.kettu-settings, .kettu-sd) .k-models-dash {
   font-size: var(--text-small);
@@ -18408,6 +18530,12 @@ body[data-sidebar-sorting]
   }
   :is(.kettu-settings, .kettu-sd) .k-models-row[data-pin][data-compact] {
     grid-template-columns: minmax(0, 1fr) auto;
+  }
+  :is(.kettu-settings, .kettu-sd)
+    .k-models-row[data-pin][data-compact]
+    .k-models-row__pin
+    .ui-ss-select.k-select {
+    width: 140px;
   }
   :is(.kettu-settings, .kettu-sd) .k-models-row[data-pin][data-compact] .k-models-row__compact {
     grid-column: 1 / -1;
@@ -21849,63 +21977,13 @@ button.kettu-wf-node.is-selected {
   margin: 0 -4px;
 }
 
-/* "Only Studio · LAN · Show all" above the list when one computer of several is shown. */
-.kettu-only-host {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  margin: 0 0 6px;
-  padding: 0 4px 0 8px;
-  border-radius: var(--radius-card);
-  font-size: var(--text-small);
-  color: var(--muted);
-  background: var(--bg-subtle);
-}
-.kettu-only-host > svg {
-  flex: none;
-  width: 13px;
-  height: 13px;
-}
-.kettu-only-host__text {
-  display: flex;
-  flex: 1 1 auto;
-  gap: 4px;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-}
-.kettu-only-host__text > b {
-  font-weight: var(--weight-medium);
-  color: var(--ink);
-}
-.kettu-only-host__route {
-  overflow: hidden;
-  color: var(--faint);
-  text-overflow: ellipsis;
-}
-.kettu-only-host__all {
-  flex: none;
-  height: 20px;
-  padding: 0 6px;
-  border-radius: calc(var(--radius-card) * 0.75);
-  font-size: var(--text-small);
-  color: var(--accent);
-  transition: background-color var(--duration-fast) ease;
-}
-.kettu-only-host__all:hover {
-  background: var(--shell-hover);
-}
-.kettu-only-host__all:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
-}
-
 /* The computer bar: the switcher at the panel's foot, its menu opening upward. */
+/* What follows, the account row or the panel's end, is 8 px away; the bar sits 2 px from it. */
 .kettu-host-foot {
+  position: relative;
   flex: none;
-  padding: 5px 0 4px;
+  margin-bottom: -6px;
+  padding: 5px 0 0;
   border-top: var(--hairline) solid var(--border-subtle);
 }
 .kettu-host-bar {
@@ -21956,6 +22034,57 @@ button.kettu-wf-node.is-selected {
   font-size: var(--text-small);
   color: var(--faint);
   white-space: nowrap;
+}
+.kettu-host-bar__route {
+  display: inherit;
+  align-items: center;
+  min-width: 0;
+}
+/* Beside Show all the route takes only what the name leaves. When it does not fit, it wraps after
+   the empty box to a second line, which is cut off, so it is shown whole or not at all. */
+.kettu-host-bar[data-only-one] .kettu-host-bar__state {
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  justify-content: flex-end;
+  gap: 0;
+  height: 1lh;
+}
+.kettu-host-bar[data-only-one] .kettu-host-bar__state::before {
+  content: '';
+  height: 100%;
+}
+.kettu-host-bar[data-only-one] .kettu-host-bar__route {
+  flex: none;
+}
+.kettu-host-bar__all {
+  display: grid;
+  flex: none;
+  place-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: calc(var(--radius-card) * 0.75);
+  font-size: var(--text-small);
+  color: var(--accent);
+  white-space: nowrap;
+}
+.kettu-host-bar > .kettu-host-bar__all {
+  visibility: hidden;
+}
+/* The button over the place the bar keeps for it: past the bar's padding, arrows and gap, and
+   centered on its 30 px under the foot's own 5. */
+.kettu-host-foot > .kettu-host-bar__all {
+  position: absolute;
+  top: 10px;
+  right: 27px;
+  transition: background-color var(--duration-fast) ease;
+}
+.kettu-host-foot > .kettu-host-bar__all:hover {
+  background: var(--shell-hover);
+}
+.kettu-host-foot > .kettu-host-bar__all:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 .kettu-host-bar__chev {
   position: relative;

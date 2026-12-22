@@ -31,6 +31,7 @@ import {
   stepTocWidth,
 } from '@shared/markdown-toc'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { useHostNoticeRoom } from '@renderer/features/shell/host-notice'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { cardIn, cardOut } from '@renderer/lib/motion'
 import { cn } from '@renderer/lib/utils'
@@ -184,6 +185,8 @@ export function ArtifactShell({
   )
   const tier = tierOf(width || (where === 'panel' ? 560 : 1280))
   const narrow = tier === 'narrow'
+  // In the main area the bar is the window's title row, which the window's notice goes under.
+  const noticeRoom = useHostNoticeRoom(where === 'main')
 
   useLayoutEffect(() => {
     const el = root.current
@@ -614,6 +617,7 @@ export function ArtifactShell({
     '--avs-content-b': `${bottomRoom}px`,
     '--avs-chrome-l': `${chromeLeft}px`,
     '--avs-chrome-r': `${chromeRight}px`,
+    '--avs-notice': `${noticeRoom}px`,
   } as CSSProperties
 
   return (

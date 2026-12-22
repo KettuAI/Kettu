@@ -87,7 +87,10 @@ export function startTerminalHost(
       projects,
       loadPty: options.loadPty ?? (() => loadNodePty(message.platform)),
       findOnPath: options.findOnPath,
-      windowsProcesses: message.platform === 'win32' ? () => listWindowsProcesses(env) : undefined,
+      windowsProcesses:
+        message.platform === 'win32'
+          ? (timeoutMs) => listWindowsProcesses(env, timeoutMs)
+          : undefined,
       unixProcesses:
         message.platform !== 'win32' ? () => listUnixProcesses(message.platform) : undefined,
       killWindowsTree:

@@ -16,5 +16,9 @@ client's newline-separated JSON-RPC both ways, unchanged.
 It connects only to a loopback address. When Kettu is not running, or refuses the connection, it
 writes one line to stderr and exits with status 1; it never starts Kettu.
 
+`kettu-mcp-bridge agents <subcommand>` is the desktop app's `kettu agents`: it runs
+`out/main/agents-cli.js` of the app it ships in on the app's own Electron, as Node.js. The app shows
+the whole command once Command line is on; nothing is added to `PATH`.
+
 `node native/mcp-bridge/build.mjs <folder>` builds it for this computer with Cargo and copies it
 into the folder; `tools/install/device-helpers.mjs` puts it among the app's helpers.

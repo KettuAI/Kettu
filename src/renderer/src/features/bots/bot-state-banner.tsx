@@ -6,11 +6,13 @@ import {
   ArrowRight01Icon,
   PauseIcon,
   PlayIcon,
+  Shield01Icon,
   WifiDisconnected01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { harnessOf } from '@shared/agents'
 import { rawBotIdFromKey, scopedBotIdForHost } from '@shared/bot-sidebar-dedupe'
+import { botGrantHoldPage } from '@shared/bot-settings-sections'
 import type { BotView } from '@shared/bots'
 import type { ConfigSyncBotTakeoverFallback } from '@shared/config-sync'
 import {
@@ -35,7 +37,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import { isAway, useOtherHost, type OtherHost } from '@renderer/stores/hosts'
-import { openBot } from '@renderer/stores/view'
+import { openBot, openBotManage } from '@renderer/stores/view'
 
 function buildTakeoverFallback(bot: BotView): ConfigSyncBotTakeoverFallback {
   const safeAvatar =
@@ -190,6 +192,29 @@ export function BotStateBanner({
             {t('state.relocatedOpenNew', { host: newHostName })}
           </Button>
         )}
+      </div>
+    )
+  }
+
+  const held = bot.grantHolds ?? []
+  if (!bot.paused && held[0]) {
+    const page = botGrantHoldPage(held[0])
+    return (
+      <div role="status" className="kbb-banner" data-tone="warn">
+        <Glyph icon={Shield01Icon} size={16} />
+        <span className="kbb-banner__text">
+          <b>{t('held.bannerTitle', { name: bot.name })}</b>
+          {' · '}
+          {t('held.bannerBody', { count: held.length })}
+        </span>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => openBotManage(bot.id, page)}
+        >
+          {t('held.review')}
+        </Button>
       </div>
     )
   }
