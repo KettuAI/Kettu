@@ -762,6 +762,7 @@
 
 .k-ov-detail-lead {
   margin: 0 0 16px;
+  overflow-wrap: anywhere;
   font-size: 13.5px;
   line-height: 1.6;
   color: var(--text-primary);

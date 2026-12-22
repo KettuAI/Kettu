@@ -36,6 +36,8 @@ import { Button } from '@renderer/components/ui/button'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
+import { deliveryBaseName } from '@renderer/features/bots/bot-tasks'
+import { DeliveryMergeButton } from '@renderer/features/bots/delivery-merge-button'
 import { DecisionFullCard } from '@renderer/features/session/decision/decision-card'
 import { Entry } from '@renderer/features/session/entries/entry'
 import {
@@ -974,7 +976,7 @@ export function NativeBotDeliveryDetail({
       ? t('workbench.stage.botDeliveryContinue')
       : primaryAction === 'merge'
         ? delivery.base
-          ? t('workbench.stage.botDeliveryMerge', { base: delivery.base })
+          ? t('workbench.stage.botDeliveryMerge', { base: deliveryBaseName(delivery.base) })
           : t('workbench.stage.botDeliveryMergeAny')
         : t('workbench.stage.botDeliveryPushPr')
 
@@ -1069,26 +1071,30 @@ export function NativeBotDeliveryDetail({
           <Icon icon={Delete02Icon} size={13} />
           <span>{t('workbench.stage.botDeliveryDiscard')}</span>
         </Button>
-        <Button
+        <DeliveryMergeButton
           variant="default"
           size="sm"
           data-ov-primary=""
+          className="max-w-60"
           disabled={busy}
           onClick={() => void runAction(primaryAction)}
+          base={primaryAction === 'merge' ? delivery.base : null}
+          icon={
+            <Icon
+              icon={
+                primaryAction === 'continue'
+                  ? PlayIcon
+                  : primaryAction === 'merge'
+                    ? GitMergeIcon
+                    : GitPullRequestIcon
+              }
+              size={13}
+            />
+          }
+          label={primaryLabel}
         >
-          <Icon
-            icon={
-              primaryAction === 'continue'
-                ? PlayIcon
-                : primaryAction === 'merge'
-                  ? GitMergeIcon
-                  : GitPullRequestIcon
-            }
-            size={13}
-          />
-          <span>{primaryLabel}</span>
           <kbd className="k-ov-kbd">{shortcut}</kbd>
-        </Button>
+        </DeliveryMergeButton>
       </StageActionDock>
     </div>
   )
