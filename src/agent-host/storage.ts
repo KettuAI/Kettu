@@ -1908,6 +1908,7 @@ function projectWorktreeOf(value: unknown): { worktree?: Partial<ProjectWorktree
   if (defaultWorkspace === 'local' || defaultWorkspace === 'worktree') {
     worktree.defaultWorkspace = defaultWorkspace
   }
+  if (value.botsOnCurrentBranch === true) worktree.botsOnCurrentBranch = true
   return Object.keys(worktree).length > 0 ? { worktree } : {}
 }
 

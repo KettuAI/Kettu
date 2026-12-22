@@ -921,9 +921,13 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'and Auto and otherwise waits for an interactive confirmation card ' +
       'where the user can check or uncheck individual projects.\n' +
       '- A Bot work session with write access in a registered project automatically isolates in a ' +
-      'git worktree (overriding `worktree: false` with a note in the `start_session` result; to ' +
-      'run directly in place without a worktree, use a read-only grant, an authorized extra ' +
-      'folder, or a regular user session). In multi-repo projects with more than 8 repositories, ' +
+      'git worktree. Only where the user turned on "Let Bots work on the current branch" (Project ' +
+      'settings > Worktree settings, off by default, kept on the computer the project is on; ' +
+      '`list_targets` marks such projects) does `worktree: false` run it on the current branch: it ' +
+      'then changes the user’s own checkout, waits for other Bot work doing the same there, and has ' +
+      'no `report_delivery`. Pass it only when the user asked for that. Elsewhere `worktree: false` ' +
+      'is overridden with a note in the `start_session` result; a read-only grant, an authorized ' +
+      'extra folder, or a regular user session runs in place. In multi-repo projects with more than 8 repositories, ' +
       'pass `repositories` (relative or full paths) to `start_session` to pick which ' +
       'sub-repositories to include.\n' +
       '- A Bot work session that changed code in its own worktree runs the checks ROLE.md names ' +

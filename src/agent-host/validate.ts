@@ -1688,6 +1688,7 @@ function worktreeSettings(value: unknown, platform: Platform): ProjectWorktreeSe
     }
     defaultWorkspace = o.defaultWorkspace
   }
+  const botsOnCurrentBranch = optionalFlag(o, 'botsOnCurrentBranch')
   return {
     branchTemplate: template,
     copy: [...new Set(copy)],
@@ -1695,6 +1696,7 @@ function worktreeSettings(value: unknown, platform: Platform): ProjectWorktreeSe
     waitForSetup: flag(o, 'waitForSetup'),
     ...(repositories === undefined ? {} : { repositories }),
     ...(defaultWorkspace === undefined ? {} : { defaultWorkspace }),
+    ...(botsOnCurrentBranch === undefined ? {} : { botsOnCurrentBranch }),
   }
 }
 
@@ -5090,6 +5092,7 @@ export function createValidators(platform: Platform): Validators {
       // Only for the Bot work a home computer sends: the role file and how to deliver, at most.
       const botContext =
         bot !== undefined ? optionalString(o, 'botContext', BOT_CONTEXT_CHARS) : undefined
+      const currentBranch = bot !== undefined && optionalFlag(o, 'currentBranch') === true
       return {
         agentId: agentId(o),
         // null: no project, so the host makes a scratch folder.
@@ -5107,6 +5110,7 @@ export function createValidators(platform: Platform): Validators {
         ...(allowedPaths !== undefined ? { allowedPaths } : {}),
         ...(bot !== undefined ? { bot } : {}),
         ...(botContext ? { botContext } : {}),
+        ...(currentBranch ? { currentBranch } : {}),
         ...(registerProject !== undefined ? { registerProject } : {}),
         ...(authorizedRoots !== undefined ? { authorizedRoots } : {}),
         ...(from !== undefined ? { from } : {}),

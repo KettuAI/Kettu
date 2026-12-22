@@ -2121,6 +2121,8 @@ export interface BotRequest {
   queueAt?: number
   /** Set when it changes files in its folder itself, without a worktree of its own. */
   inPlace?: true
+  /** Set when the Bot asked to work on a Git project's current branch and the project lets it. */
+  currentBranch?: true
   /** Concise label of the pending escalated request waiting on the user (for sidebar subtitle). */
   waitingTitle?: string | null
   /** Entry id of the escalated `bot_work_request` card, while waiting. */
@@ -2633,6 +2635,8 @@ export type BotRemoteCall =
       /** Optional explicit role reference requested by `start_session`. */
       role?: string | null
       worktree?: boolean
+      /** Asks the target to work on the project's current branch; its own setting decides. */
+      currentBranch?: true
       /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
       repositories?: string[]
       /** Optional explicit base branch/ref requested via `start_session(baseBranch: ...)`. */

@@ -3123,6 +3123,7 @@ export class AgentHost {
               ...(params.serviceTier !== undefined ? { serviceTier: params.serviceTier } : {}),
               ...(params.role !== undefined ? { role: params.role } : {}),
               worktree: params.worktree === true,
+              ...(params.currentBranch ? { currentBranch: true as const } : {}),
               ...(params.repositories ? { repositories: params.repositories } : {}),
               ...(params.baseBranch !== undefined ? { baseBranch: params.baseBranch } : {}),
               ...(params.visibility ? { visibility: params.visibility } : {}),

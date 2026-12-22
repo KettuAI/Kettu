@@ -721,6 +721,8 @@ export interface BotSessionBridge {
     /** Optional explicit role reference to apply to the Bot work session. */
     role?: string | null
     worktree: boolean
+    /** Asks to work on the project's current branch; the project's own setting decides. */
+    currentBranch?: true
     /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
     repositories?: string[]
     /** Optional explicit base branch/ref for the new worktree. */
@@ -1098,6 +1100,8 @@ export interface DispatchParams {
   /** Level the user allowed for this one target from a "Just this once" card. */
   once?: BotGrantLevel
   worktree?: boolean
+  /** The Bot asked for no worktree; followed only where the project lets Bots do that. */
+  currentBranch?: true
   /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
   repositories?: string[]
   /** Optional explicit base branch/ref for the new worktree. */
@@ -1598,6 +1602,7 @@ type WriterProbe = Pick<
   level?: BotGrantLevel
   requestedMode?: string | null
   workspace?: true
+  inPlace?: true
 }
 
 /** What a webhook call came to: the answer for the caller and the work it led to. */
@@ -12025,13 +12030,14 @@ export class BotManager {
         t.projects.length > 0
           ? t.projects
               .map((p) => {
-                if (!p.multiRepo) return `${p.name} [${p.path}]`
+                const branch = p.botsOnCurrentBranch ? ', worktree: false allowed' : ''
+                if (!p.multiRepo) return `${p.name} [${p.path}${branch}]`
                 const count = p.repositories?.length ?? 0
                 const hint =
                   p.defaultWorktreeRepositories === 'explicit_required'
                     ? ', pass repositories — see list_targets'
                     : ''
-                return `${p.name} [${p.path}, multi-repo: ${count} repos${hint}]`
+                return `${p.name} [${p.path}, multi-repo: ${count} repos${hint}${branch}]`
               })
               .join(', ')
           : '(none)'
@@ -13192,7 +13198,13 @@ export class BotManager {
       typeof params.baseBranch === 'string' && params.baseBranch.trim() !== ''
         ? checkWorktreeBase(params.baseBranch.trim(), 'baseBranch')
         : undefined
-    const useWorktree = botWorktreeForLevel(level, { extraFolder: isExtraFolder })
+    const isolates = botWorktreeForLevel(level, { extraFolder: isExtraFolder })
+    const currentBranch =
+      isolates &&
+      params.currentBranch === true &&
+      authorized.source === 'project' &&
+      authorized.project.botsOnCurrentBranch === true
+    const useWorktree = isolates && !currentBranch
     if (useWorktree && !isExtraFolder && authorized.source === 'project') {
       const repoCheck = validateTargetWorktreeRepositories({
         project: authorized.project,
@@ -13214,7 +13226,7 @@ export class BotManager {
 
     // Work that would wait in line is not taken once the line is full.
     const offline = targetHostId !== null && (!hostInfo || !hostInfo.online)
-    const writesInPlace = isExtraFolder && level !== 'read'
+    const writesInPlace = currentBranch || (isExtraFolder && level !== 'read')
     const writerAhead = offline
       ? null
       : this.writerAhead({
@@ -13225,6 +13237,7 @@ export class BotManager {
           level,
           scope,
           requestedMode,
+          ...(writesInPlace ? { inPlace: true as const } : {}),
         })
     if (before || writerAhead || (!offline && !this.hasConcurrencySlot(bot))) {
       this.assertQueueRoom(bot)
@@ -13270,6 +13283,7 @@ export class BotManager {
         : {}),
       ...(requestedBaseBranch !== undefined ? { baseBranch: requestedBaseBranch } : {}),
       ...(writesInPlace ? { inPlace: true as const } : {}),
+      ...(currentBranch ? { currentBranch: true as const } : {}),
       branch: null,
       sessionId: null,
       status: 'received',
@@ -13795,11 +13809,15 @@ export class BotManager {
     )
     request.level = level
     request.scope = scopeOfLevel(level === 'full' ? 'commands' : level)
-    request.worktree = botWorktreeForLevel(level, {
-      workspace: request.workspace,
-      extraFolder: target.source === 'extra_folder',
-    })
-    if (level === 'read') delete request.inPlace
+    if (level === 'read') {
+      delete request.inPlace
+      delete request.currentBranch
+    }
+    request.worktree =
+      botWorktreeForLevel(level, {
+        workspace: request.workspace,
+        extraFolder: target.source === 'extra_folder',
+      }) && !request.currentBranch
     return rawGranted
   }
 
@@ -13878,9 +13896,18 @@ export class BotManager {
     for (const other of this.requests.values()) {
       if (other.id === work.id || this.folderKey(other) !== key) continue
       if (!this.holdsFolder(other)) continue
+      // Work on a repository's current branch is in nobody's way who has a worktree.
+      if (other.currentBranch && !work.inPlace) continue
       if (!ahead || other.createdAt < ahead.createdAt) ahead = other
     }
     return ahead
+  }
+
+  /** Work that asked for the current branch but got a worktree goes on like any isolated work. */
+  private noteIsolated(request: BotRequest): void {
+    if (!request.currentBranch) return
+    delete request.currentBranch
+    delete request.inPlace
   }
 
   /** Records whether started work changes files in its folder itself or in a worktree. */
@@ -13890,7 +13917,8 @@ export class BotManager {
     if (request.extraFolder || !request.worktree || request.branch === null) {
       request.inPlace = true
       request.worktree = false
-      this.gitFolders.delete(key)
+      if (request.currentBranch) this.gitFolders.add(key)
+      else this.gitFolders.delete(key)
     } else {
       delete request.inPlace
       this.gitFolders.add(key)
@@ -14416,7 +14444,10 @@ export class BotManager {
     request.branch = typeof match.branch === 'string' ? match.branch : null
     request.worktree =
       useWorktree &&
-      (typeof match.worktree === 'boolean' ? match.worktree : request.branch !== null)
+      (typeof match.worktree === 'boolean'
+        ? match.worktree
+        : request.branch !== null && !request.currentBranch)
+    if (request.worktree) this.noteIsolated(request)
     const resolvedBase = normalizeWorktreeBaseBranch(match.baseBranch ?? null)
     if (resolvedBase !== null) request.worktreeBase = resolvedBase
     else delete request.worktreeBase
@@ -14538,14 +14569,20 @@ export class BotManager {
     }
     const level = effectiveBotRequestLevel(request)
     request.level = level
-    if (level === 'read') delete request.inPlace
+    if (level === 'read') {
+      delete request.inPlace
+      delete request.currentBranch
+    }
     const launchScope = scopeOfLevel(level === 'full' ? 'commands' : level)
     request.scope = launchScope
     const useWorktree = botWorktreeForLevel(level, {
       workspace: request.workspace,
       extraFolder: request.extraFolder,
     })
-    request.worktree = useWorktree
+    // The computer it runs on has the last word: it isolates the work after all when the
+    // project's setting was turned off since, so what it answers is what gets recorded.
+    const currentBranch = useWorktree && request.currentBranch === true
+    request.worktree = useWorktree && !currentBranch
     const launchRequestedMode =
       botRef.sourceKind === 'main' || botRef.sourceKind === 'handoff'
         ? (request.requestedMode ?? null)
@@ -14583,7 +14620,8 @@ export class BotManager {
           ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
           ...(Object.keys(extraOptions).length > 0 ? { options: extraOptions } : {}),
           ...(request.role ? { role: request.role } : {}),
-          worktree: useWorktree,
+          worktree: useWorktree && !currentBranch,
+          ...(currentBranch ? { currentBranch: true as const } : {}),
           ...(request.repositories && request.repositories.length > 0
             ? { repositories: request.repositories }
             : {}),
@@ -14595,6 +14633,7 @@ export class BotManager {
         request.sessionId = created.sessionId
         request.branch = created.branch
         request.worktree = useWorktree && (created.worktree ?? created.branch !== null)
+        if (request.worktree) this.noteIsolated(request)
         const resolvedBase = normalizeWorktreeBaseBranch(created.baseBranch)
         if (resolvedBase !== null) request.worktreeBase = resolvedBase
         else delete request.worktreeBase
@@ -14642,7 +14681,8 @@ export class BotManager {
             ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
             ...(request.serviceTier ? { serviceTier: request.serviceTier } : {}),
             ...(request.role ? { role: request.role } : {}),
-            worktree: useWorktree,
+            worktree: useWorktree && !currentBranch,
+            ...(currentBranch ? { currentBranch: true as const } : {}),
             ...(request.repositories && request.repositories.length > 0
               ? { repositories: request.repositories }
               : {}),
@@ -14714,7 +14754,10 @@ export class BotManager {
           request.branch = typeof data?.branch === 'string' ? data.branch : null
           request.worktree =
             useWorktree &&
-            (typeof data?.worktree === 'boolean' ? data.worktree : request.branch !== null)
+            (typeof data?.worktree === 'boolean'
+              ? data.worktree
+              : request.branch !== null && !currentBranch)
+          if (request.worktree) this.noteIsolated(request)
           const resolvedBase = normalizeWorktreeBaseBranch(
             typeof data?.baseBranch === 'string' ? data.baseBranch : null,
           )

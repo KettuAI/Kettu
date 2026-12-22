@@ -1571,6 +1571,8 @@ export interface Project {
   worktreeDefault?: 'local' | 'worktree'
   /** Project-level default repositories for multi-repo worktrees; omitted when using the default <= 8 rule. */
   worktreeRepositories?: 'all' | string[]
+  /** Bots may work on the current branch here when they ask to; absent when off and on older hosts. */
+  botsOnCurrentBranch?: true
 }
 
 /** One external folder suggested by a `.code-workspace` file in the project folder. */
@@ -2867,6 +2869,9 @@ export interface HostContract {
       bot?: BotSessionRef
       // What a remote Bot work session is told about delivering its change, as its home would.
       botContext?: string
+      // A Bot asks to work on the project's current branch instead of in a worktree. The host
+      // follows it only where the project's own setting allows it.
+      currentBranch?: boolean
       // Set false to skip adding the folder to the main sidebar project list (used by Bot extra folders).
       registerProject?: boolean
       // Optional authorized grant roots that must contain the resolved `projectPath` via realpath

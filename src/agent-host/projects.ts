@@ -349,6 +349,9 @@ export class Projects {
         : Array.isArray(record.worktree?.repositories)
           ? { worktreeRepositories: [...record.worktree.repositories] }
           : {}),
+      ...(record.worktree?.botsOnCurrentBranch === true
+        ? { botsOnCurrentBranch: true as const }
+        : {}),
       ...this.repositoryField(record),
     }
   }
@@ -1288,6 +1291,7 @@ export class Projects {
       ...(storedDefault === 'local' || storedDefault === 'worktree'
         ? { defaultWorkspace: storedDefault }
         : {}),
+      botsOnCurrentBranch: stored.botsOnCurrentBranch === true,
     }
   }
 
@@ -1306,6 +1310,10 @@ export class Projects {
     }
     if (settings.defaultWorkspace === 'local' || settings.defaultWorkspace === 'worktree') {
       differs.defaultWorkspace = settings.defaultWorkspace
+    }
+    // A client that does not know the setting leaves it out, which must not change it.
+    if (settings.botsOnCurrentBranch ?? record.worktree?.botsOnCurrentBranch) {
+      differs.botsOnCurrentBranch = true
     }
     if (Object.keys(differs).length > 0) record.worktree = differs
     else delete record.worktree
