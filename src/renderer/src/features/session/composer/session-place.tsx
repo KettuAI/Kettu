@@ -210,7 +210,7 @@ export function BotChatLevelMenu({
             >
               <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="truncate text-primary">{t(`grants.access.${item}`)}</span>
-                <span className="text-[11.5px] text-tertiary">
+                <span className="text-[calc(11.5px*var(--ui-scale))] text-tertiary">
                   {t(`chats.accessHints.${item}`)}
                 </span>
               </div>
@@ -221,7 +221,7 @@ export function BotChatLevelMenu({
           ))}
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
-        <p className="px-2 pt-1 pb-1.5 text-[11.5px] leading-4 text-tertiary">
+        <p className="px-2 pt-1 pb-1.5 text-[calc(11.5px*var(--ui-scale))] leading-4 text-tertiary">
           {granted ? t('chats.levelNoteGrants', { list: granted }) : t('chats.levelNote')}{' '}
           <button
             type="button"

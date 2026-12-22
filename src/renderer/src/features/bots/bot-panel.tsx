@@ -1932,7 +1932,7 @@ function TaskRow({
                   <DropdownMenuContent
                     align="start"
                     sideOffset={4}
-                    className="min-w-[184px] max-w-[260px]"
+                    className="min-w-[calc(184px*var(--ui-scale))] max-w-[calc(260px*var(--ui-scale))]"
                   >
                     <DropdownMenuGroup>
                       <DropdownMenuLabel>{t('work.moveTo')}</DropdownMenuLabel>

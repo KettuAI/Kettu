@@ -211,7 +211,7 @@ export function SshAuditPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <span
                     className={cn(
-                      'rounded-md px-1.5 py-0.5 text-[11px] font-medium',
+                      'rounded-md px-1.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium',
                       isDanger
                         ? 'bg-(--danger-tint) text-(--danger)'
                         : isSuccess
@@ -221,24 +221,24 @@ export function SshAuditPage() {
                   >
                     {t(`sshServers.audit.actions.${rec.action}`)}
                   </span>
-                  <span className="font-mono text-[12px] font-medium text-foreground">
+                  <span className="font-mono text-[calc(12px*var(--ui-scale))] font-medium text-foreground">
                     {rec.servers.map(nameOf).join(', ')}
                   </span>
                   {rec.tier === 'production' && (
-                    <span className="rounded bg-(--danger-tint) px-1.5 py-0.5 text-[10px] font-semibold text-(--danger)">
+                    <span className="rounded bg-(--danger-tint) px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-semibold text-(--danger)">
                       PROD
                     </span>
                   )}
-                  <span className="ml-auto font-mono text-[11px] text-tertiary tabular-nums">
+                  <span className="ml-auto font-mono text-[calc(11px*var(--ui-scale))] text-tertiary tabular-nums">
                     {formatTime(rec.timestamp)}
                   </span>
                 </div>
                 {(rec.command || rec.path) && (
-                  <p className="rounded-md bg-(--bg-code-block) px-2 py-1 font-mono text-[11px] break-words text-foreground">
+                  <p className="rounded-md bg-(--bg-code-block) px-2 py-1 font-mono text-[calc(11px*var(--ui-scale))] break-words text-foreground">
                     {rec.command ?? rec.path}
                   </p>
                 )}
-                <div className="flex flex-wrap items-center gap-2 text-[12px] text-secondary">
+                <div className="flex flex-wrap items-center gap-2 text-[calc(12px*var(--ui-scale))] text-secondary">
                   <span>{rec.summary}</span>
                   <span className="text-tertiary">· {rec.agentName}</span>
                   {rec.approvedByDevice && (

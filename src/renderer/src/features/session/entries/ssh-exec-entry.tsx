@@ -84,7 +84,7 @@ function CommandBlock({ command }: { command: string }) {
       <pre
         data-selectable=""
         data-search-body=""
-        className="max-h-40 overflow-y-auto pr-7 font-mono text-[12px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-foreground"
+        className="max-h-40 overflow-y-auto pr-7 font-mono text-[calc(12px*var(--ui-scale))] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-foreground"
       >
         {command}
       </pre>
@@ -182,26 +182,26 @@ function SshExecApprovalCard({
                   {t('ssh.exec.title', { count: entry.targets.length })}
                 </span>
                 {entry.hasProduction && (
-                  <span className="rounded-md bg-(--danger-tint) px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-(--danger)">
+                  <span className="rounded-md bg-(--danger-tint) px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-semibold tracking-wide text-(--danger)">
                     PROD
                   </span>
                 )}
                 {isHighRisk && (
-                  <span className="rounded-md bg-(--danger-tint) px-1.5 py-0.5 text-[10px] font-semibold text-(--danger)">
+                  <span className="rounded-md bg-(--danger-tint) px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-semibold text-(--danger)">
                     {t('ssh.exec.highRiskBadge')}
                   </span>
                 )}
                 {entry.fullAccessOverride && (
-                  <span className="rounded-md bg-subtle px-1.5 py-0.5 text-[10px] font-medium text-secondary">
+                  <span className="rounded-md bg-subtle px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-secondary">
                     {t('ssh.exec.fullAccessGuard')}
                   </span>
                 )}
               </div>
-              <p className="text-[12px] text-secondary">
+              <p className="text-[calc(12px*var(--ui-scale))] text-secondary">
                 {t('ssh.exec.subtitle', { agent: agentName, host: hostLabel ?? 'localhost' })}
               </p>
             </div>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-(--warning-tint) px-2.5 py-0.5 text-[11px] font-medium text-(--attention)">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-(--warning-tint) px-2.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium text-(--attention)">
               <span className="size-1.5 rounded-full bg-(--attention-dot)" />
               {t('status.needsApproval')}
             </span>
@@ -210,7 +210,7 @@ function SshExecApprovalCard({
           {/* Body */}
           <div className="flex flex-col gap-3 px-4 py-3">
             {isHighRisk && (
-              <div className="flex items-start gap-2 rounded-xl border border-(--danger-border) bg-(--danger-tint) px-3 py-2 text-[12px] text-(--danger)">
+              <div className="flex items-start gap-2 rounded-xl border border-(--danger-border) bg-(--danger-tint) px-3 py-2 text-[calc(12px*var(--ui-scale))] text-(--danger)">
                 <HugeiconsIcon
                   icon={Alert02Icon}
                   size={15}
@@ -235,7 +235,7 @@ function SshExecApprovalCard({
                   <span
                     key={target.id}
                     className={cn(
-                      'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px]',
+                      'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[calc(11px*var(--ui-scale))]',
                       target.tier === 'production'
                         ? 'border-(--danger-border) bg-(--danger-tint) text-foreground'
                         : 'border-border-subtle bg-surface text-secondary',
@@ -243,7 +243,7 @@ function SshExecApprovalCard({
                   >
                     <span className="font-medium text-foreground">{target.alias}</span>
                     {target.tier === 'production' && (
-                      <span className="font-sans text-[10px] font-semibold text-(--danger)">
+                      <span className="font-sans text-[calc(10px*var(--ui-scale))] font-semibold text-(--danger)">
                         PROD
                       </span>
                     )}
@@ -254,7 +254,7 @@ function SshExecApprovalCard({
                 <button
                   type="button"
                   onClick={() => setExpanded((prev) => !prev)}
-                  className="inline-flex w-fit items-center gap-1 text-[12px] font-medium text-secondary hover:text-foreground"
+                  className="inline-flex w-fit items-center gap-1 text-[calc(12px*var(--ui-scale))] font-medium text-secondary hover:text-foreground"
                 >
                   <HugeiconsIcon
                     icon={expanded ? ArrowDown01Icon : ArrowRight01Icon}
@@ -288,7 +288,7 @@ function SshExecApprovalCard({
                     value={canaryAlias}
                     disabled={disabled}
                     onChange={(e) => setCanaryAlias(e.target.value)}
-                    className="h-7 rounded-md border border-border-default bg-surface px-2 font-mono text-[11px] text-foreground outline-none focus:border-(--focus)"
+                    className="h-7 rounded-md border border-border-default bg-surface px-2 font-mono text-[calc(11px*var(--ui-scale))] text-foreground outline-none focus:border-(--focus)"
                   >
                     {entry.targets.map((target) => (
                       <option key={target.id} value={target.alias}>
@@ -359,13 +359,18 @@ function SshExecRunningCard({ entry, className }: { entry: Entry; className?: st
             : t('ssh.exec.rollingProgress', { completed, total, failed: 0 })}
         </p>
         {!expanded && commandPreview && (
-          <p title={entry.command} className="truncate font-mono text-[11px] text-secondary">
+          <p
+            title={entry.command}
+            className="truncate font-mono text-[calc(11px*var(--ui-scale))] text-secondary"
+          >
             {commandPreview}
           </p>
         )}
       </div>
       {entry.phase === 'rolling' && (
-        <span className="shrink-0 font-mono text-[11px] text-tertiary tabular-nums">{pct}%</span>
+        <span className="shrink-0 font-mono text-[calc(11px*var(--ui-scale))] text-tertiary tabular-nums">
+          {pct}%
+        </span>
       )}
       {hasCommand && (
         <HugeiconsIcon
@@ -480,7 +485,7 @@ function SshCanaryReviewCard({
                       alias: canary?.alias ?? entry.canaryTargetAlias,
                     })}
               </p>
-              <p className="font-mono text-[11px] text-secondary tabular-nums">
+              <p className="font-mono text-[calc(11px*var(--ui-scale))] text-secondary tabular-nums">
                 {t('ssh.canary.meta', {
                   code: canary?.exitCode ?? '—',
                   ms: canary?.durationMs ?? 0,
@@ -488,7 +493,7 @@ function SshCanaryReviewCard({
                 })}
               </p>
             </div>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-(--warning-tint) px-2.5 py-0.5 text-[11px] font-medium text-(--attention)">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-(--warning-tint) px-2.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium text-(--attention)">
               <span className="size-1.5 rounded-full bg-(--attention-dot)" />
               {t('status.needsApproval')}
             </span>
@@ -503,7 +508,7 @@ function SshCanaryReviewCard({
             {preview ? (
               <pre
                 data-selectable=""
-                className="max-h-44 overflow-y-auto rounded-xl border border-border-subtle bg-(--bg-code-block) p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-foreground"
+                className="max-h-44 overflow-y-auto rounded-xl border border-border-subtle bg-(--bg-code-block) p-3 font-mono text-[calc(11px*var(--ui-scale))] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-foreground"
               >
                 {preview}
               </pre>
@@ -511,7 +516,7 @@ function SshCanaryReviewCard({
               <p className="text-hint text-tertiary">{t('ssh.canary.noOutput')}</p>
             )}
             {failed && (
-              <div className="flex items-center gap-2 text-[12px] text-(--danger)">
+              <div className="flex items-center gap-2 text-[calc(12px*var(--ui-scale))] text-(--danger)">
                 <HugeiconsIcon icon={Shield01Icon} size={14} strokeWidth={1.9} />
                 <span>{t('ssh.canary.failedAdvice')}</span>
               </div>
@@ -632,7 +637,7 @@ function SshExecSettledLine({ entry, className }: { entry: Entry; className?: st
       {commandPreview && (
         <span
           title={entry.command}
-          className="min-w-0 truncate rounded bg-subtle px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+          className="min-w-0 truncate rounded bg-subtle px-1.5 py-0.5 font-mono text-[calc(11px*var(--ui-scale))] text-foreground"
         >
           {commandPreview}
         </span>
@@ -696,12 +701,12 @@ function NodeResultRow({ item }: { item: SshExecNodeOutcome }) {
   const skipped = item.status === 'skipped' || item.status === 'cancelled'
   const preview = [item.stdout, item.stderr, item.error].filter(Boolean).join('\n').trim()
   return (
-    <div className="rounded-xl border border-border-subtle bg-surface px-3 py-2 text-[12px]">
+    <div className="rounded-xl border border-border-subtle bg-surface px-3 py-2 text-[calc(12px*var(--ui-scale))]">
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-mono font-semibold text-foreground">{item.alias}</span>
         <span
           className={cn(
-            'rounded px-1.5 py-0.5 text-[10px] font-medium',
+            'rounded px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium',
             ok
               ? 'bg-(--success-tint) text-(--success)'
               : skipped
@@ -715,14 +720,14 @@ function NodeResultRow({ item }: { item: SshExecNodeOutcome }) {
               ? t('ssh.nodeStatus.skipped')
               : t('ssh.nodeStatus.failed', { code: item.exitCode ?? 'err' })}
         </span>
-        <span className="ml-auto font-mono text-[11px] text-tertiary tabular-nums">
+        <span className="ml-auto font-mono text-[calc(11px*var(--ui-scale))] text-tertiary tabular-nums">
           {item.durationMs} ms
         </span>
       </div>
       {preview && (
         <pre
           data-selectable=""
-          className="mt-1.5 max-h-28 overflow-y-auto rounded-lg bg-(--bg-code-block) p-2 font-mono text-[11px] whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-secondary"
+          className="mt-1.5 max-h-28 overflow-y-auto rounded-lg bg-(--bg-code-block) p-2 font-mono text-[calc(11px*var(--ui-scale))] whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-secondary"
         >
           {preview}
         </pre>

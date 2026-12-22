@@ -754,6 +754,12 @@ export function useAppearanceSection(): SectionDef {
         render: () => null,
       },
       {
+        id: 'ui-size',
+        setting: 'appearance.ui-size',
+        group: textGroup,
+        render: () => null,
+      },
+      {
         id: 'text-size',
         setting: 'appearance.text-size',
         group: textGroup,

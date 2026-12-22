@@ -13,7 +13,7 @@ export function LaunchState() {
   if (!error) return <div data-kettu-region="launch" className="h-full" />
   return (
     <div data-kettu-region="launch" className="flex h-full items-center justify-center px-6 pb-10">
-      <div className="w-full max-w-[460px]">
+      <div className="w-full max-w-[calc(460px*var(--ui-scale))]">
         <FailedState
           title={t('launch.loadFailed')}
           message={error}

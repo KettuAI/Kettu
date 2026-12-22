@@ -836,11 +836,11 @@ export function BotMemoryDocPage({
               </span>
             </div>
             <Skeleton
-              className="my-1 h-[32px] w-3/5 max-w-full rounded-md"
+              className="my-1 h-[calc(32px*var(--ui-scale))] w-3/5 max-w-full rounded-md"
               data-memory-skeleton="title"
             />
             <Skeleton
-              className="mt-1.5 h-[22px] w-4/5 max-w-full rounded-md"
+              className="mt-1.5 h-[calc(22px*var(--ui-scale))] w-4/5 max-w-full rounded-md"
               data-memory-skeleton="summary"
             />
             <div className="kbmd-meta" aria-hidden>

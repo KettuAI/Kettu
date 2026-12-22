@@ -249,7 +249,7 @@ function OverflowRow({
       <TooltipTrigger render={<button ref={btnRef} className={className} {...props} />}>
         {children}
       </TooltipTrigger>
-      <TooltipContent className="max-w-sm flex-col items-start gap-0.5 wrap-anywhere whitespace-pre-wrap">
+      <TooltipContent className="max-w-[calc(24rem*var(--ui-scale))] flex-col items-start gap-0.5 wrap-anywhere whitespace-pre-wrap">
         <span className="font-medium">{tipTitle}</span>
         {tipDesc && <span className="opacity-80">{tipDesc}</span>}
       </TooltipContent>
@@ -300,7 +300,7 @@ function OverflowAction({
       }}
     >
       <TooltipTrigger render={button} />
-      <TooltipContent className="max-w-sm wrap-anywhere whitespace-pre-wrap">
+      <TooltipContent className="max-w-[calc(24rem*var(--ui-scale))] wrap-anywhere whitespace-pre-wrap">
         <span>{label}</span>
       </TooltipContent>
     </Tooltip>
@@ -832,7 +832,7 @@ export function ExperimentCard({
                     {caption}
                   </span>
                 </TooltipTrigger>
-                <TooltipContent className="max-w-sm wrap-anywhere whitespace-pre-wrap">
+                <TooltipContent className="max-w-[calc(24rem*var(--ui-scale))] wrap-anywhere whitespace-pre-wrap">
                   <span>{caption}</span>
                 </TooltipContent>
               </Tooltip>
@@ -895,11 +895,11 @@ const css = /* css */ `
   --ui-xcc-time: 520ms;
   box-sizing: border-box;
   width: 100%;
-  max-width: 340px;
+  max-width: calc(340px * var(--ui-scale));
   container-type: inline-size;
-  font-family: "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  font-size: 13px;
-  line-height: 20px;
+  font-family: var(--aui-font, "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
   font-weight: 400;
   color: var(--ui-xcc-ink);
   text-align: left;
@@ -943,12 +943,12 @@ const css = /* css */ `
 .ui-xcc__col[data-passed]:not([data-hot]) { opacity: 0.35; }
 
 .ui-xcc__titles { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; min-width: 0; }
-.ui-xcc__name { overflow: hidden; text-align: start; font-size: 13px; line-height: 20px; font-weight: 500; color: var(--ui-xcc-strong); white-space: nowrap; text-overflow: ellipsis; }
-.ui-xcc__sub { display: flex; align-items: center; gap: 6px; min-width: 0; height: 20px; overflow: hidden; font-size: 12px; line-height: 16px; color: var(--ui-xcc-muted); white-space: nowrap; }
-.ui-xcc__tag { display: inline-flex; flex: none; max-width: 100%; min-width: 0; align-items: center; gap: 5px; height: 20px; padding: 0 6px 0 5px; border-radius: 5px; background: var(--ui-xcc-tag-bg); font-size: 12px; font-weight: 500; color: var(--ui-xcc-tag); }
+.ui-xcc__name { overflow: hidden; text-align: start; font-size: calc(13px * var(--ui-scale)); line-height: calc(20px * var(--ui-scale)); font-weight: 500; color: var(--ui-xcc-strong); white-space: nowrap; text-overflow: ellipsis; }
+.ui-xcc__sub { display: flex; align-items: center; gap: 6px; min-width: 0; height: calc(20px * var(--ui-scale)); overflow: hidden; font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-xcc-muted); white-space: nowrap; }
+.ui-xcc__tag { display: inline-flex; flex: none; max-width: 100%; min-width: 0; align-items: center; gap: 5px; height: calc(20px * var(--ui-scale)); padding: 0 6px 0 5px; border-radius: 5px; background: var(--ui-xcc-tag-bg); font-size: calc(12px * var(--ui-scale)); font-weight: 500; color: var(--ui-xcc-tag); }
 .ui-xcc__tag-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ui-xcc__note { min-width: 0; overflow: hidden; text-align: start; text-overflow: ellipsis; }
-.ui-xcc__lead { display: inline-flex; flex: none; align-items: center; gap: 4px; height: 24px; padding: 0 7px; border-radius: 6px; background: var(--ui-xcc-tag-bg); font-size: 12px; line-height: 16px; font-weight: 500; color: var(--ui-xcc-tag); white-space: nowrap; font-variant-numeric: tabular-nums; animation: ui-xcc-pop 360ms var(--ui-xcc-ease) both; }
+.ui-xcc__lead { display: inline-flex; flex: none; align-items: center; gap: 4px; height: calc(24px * var(--ui-scale)); padding: 0 7px; border-radius: 6px; background: var(--ui-xcc-tag-bg); font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); font-weight: 500; color: var(--ui-xcc-tag); white-space: nowrap; font-variant-numeric: tabular-nums; animation: ui-xcc-pop 360ms var(--ui-xcc-ease) both; }
 .ui-xcc__lead b { color: inherit; }
 
 /* ----- Body ----- */
@@ -960,7 +960,7 @@ const css = /* css */ `
 .ui-xcc__switch { margin: -3px; padding: 3px; overflow-x: auto; scrollbar-width: none; }
 .ui-xcc__switch::-webkit-scrollbar { display: none; }
 .ui-xcc__thumb { position: absolute; top: 3px; left: 0; height: calc(100% - 6px); border-radius: 6px; background: var(--ui-xcc-fill); transition: transform 90ms ease-out, width 90ms ease-out; }
-.ui-xcc__metric { position: relative; height: 28px; padding: 4px 10px; border-radius: 6px; box-shadow: inset 0 0 0 0.5px var(--ui-xcc-line); font-size: 13px; line-height: 20px; font-weight: 500; color: var(--ui-xcc-text); text-align: center; white-space: nowrap; transition: color 140ms ease, background-color 140ms ease; }
+.ui-xcc__metric { position: relative; height: calc(28px * var(--ui-scale)); padding: 4px 10px; border-radius: 6px; box-shadow: inset 0 0 0 0.5px var(--ui-xcc-line); font-size: calc(13px * var(--ui-scale)); line-height: calc(20px * var(--ui-scale)); font-weight: 500; color: var(--ui-xcc-text); text-align: center; white-space: nowrap; transition: color 140ms ease, background-color 140ms ease; }
 .ui-xcc__metric:hover { background: var(--ui-xcc-wash); color: var(--ui-xcc-ink); }
 .ui-xcc__metric[aria-checked="true"] { background: none; color: var(--ui-xcc-ink); }
 
@@ -969,7 +969,7 @@ const css = /* css */ `
 .ui-xcc__row[data-hot] { background: var(--ui-xcc-wash); }
 .ui-xcc__row[data-dim] { opacity: 0.55; }
 .ui-xcc__row[aria-checked="true"] { background: var(--ui-xcc-pick); box-shadow: 0 0 0 0.5px var(--ui-xcc-pick-line); }
-.ui-xcc__badge { display: grid; place-items: center; min-width: 20px; max-width: 56px; padding: 0 4px; height: 20px; border-radius: 5px; background: color-mix(in srgb, var(--ui-xcc-color) 14%, transparent); font-size: 11px; font-weight: 500; line-height: 1; color: color-mix(in srgb, var(--ui-xcc-color) 80%, var(--ui-xcc-strong)); transition: background-color 220ms ease, color 220ms ease; }
+.ui-xcc__badge { display: grid; place-items: center; min-width: 20px; max-width: calc(56px * var(--ui-scale)); padding: 0 4px; height: calc(20px * var(--ui-scale)); border-radius: 5px; background: color-mix(in srgb, var(--ui-xcc-color) 14%, transparent); font-size: calc(11px * var(--ui-scale)); font-weight: 500; line-height: 1; color: color-mix(in srgb, var(--ui-xcc-color) 80%, var(--ui-xcc-strong)); transition: background-color 220ms ease, color 220ms ease; }
 .ui-xcc__badge > * { grid-area: 1 / 1; transition: opacity 180ms ease, transform 260ms var(--ui-xcc-ease); }
 .ui-xcc__badge span { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .ui-xcc__badge svg { opacity: 0; transform: scale(0.5); }
@@ -978,18 +978,18 @@ const css = /* css */ `
 .ui-xcc__row[aria-checked="true"] .ui-xcc__badge svg { opacity: 1; transform: none; }
 .ui-xcc__label { overflow: hidden; text-align: start; color: var(--ui-xcc-ink); white-space: nowrap; text-overflow: ellipsis; }
 .ui-xcc__value { font-weight: 500; color: var(--ui-xcc-strong); font-variant-numeric: tabular-nums; }
-.ui-xcc__lift { min-width: 50px; height: 20px; padding: 0 6px; border-radius: 5px; background: var(--ui-xcc-tag-bg); font-size: 11px; font-weight: 500; line-height: 20px; color: var(--ui-xcc-tag); text-align: center; font-variant-numeric: tabular-nums; transition: background-color 240ms ease, color 240ms ease; }
+.ui-xcc__lift { min-width: calc(50px * var(--ui-scale)); height: calc(20px * var(--ui-scale)); padding: 0 6px; border-radius: 5px; background: var(--ui-xcc-tag-bg); font-size: calc(11px * var(--ui-scale)); font-weight: 500; line-height: calc(20px * var(--ui-scale)); color: var(--ui-xcc-tag); text-align: center; font-variant-numeric: tabular-nums; transition: background-color 240ms ease, color 240ms ease; }
 .ui-xcc__track { grid-column: 2 / -1; height: 3px; overflow: hidden; border-radius: 1.5px; background: var(--ui-xcc-track); }
 .ui-xcc__bar { display: block; width: 100%; height: 100%; border-radius: 1.5px; background: var(--ui-xcc-color); transform-origin: 0 50%; transition: transform 620ms var(--ui-xcc-ease); }
 
 /* ----- A question: the mark in the chart's place, the question wraps, answers with a second line ----- */
 .ui-xcc__mark { display: grid; flex: none; place-items: center; width: 20px; height: 20px; }
 .ui-xcc[data-kind="choice"] .ui-xcc__head { align-items: flex-start; }
-.ui-xcc[data-kind="choice"] .ui-xcc__name { white-space: normal; font-size: 14px; line-height: 20px; }
+.ui-xcc[data-kind="choice"] .ui-xcc__name { white-space: normal; font-size: calc(14px * var(--ui-scale)); line-height: calc(20px * var(--ui-scale)); }
 .ui-xcc[data-kind="choice"] .ui-xcc__sub { margin-top: 4px; }
 /* Every answer, your own too, is a tile of the same width, edges in line with the switch, the title and the last row */
 .ui-xcc[data-kind="choice"] .ui-xcc__rows { gap: 6px; margin-top: 10px; }
-.ui-xcc[data-kind="choice"] .ui-xcc__row { grid-template-columns: auto minmax(0, 1fr); align-items: start; column-gap: 10px; row-gap: 2px; width: 100%; min-height: 40px; margin: 0; padding: 10px 12px; border-radius: 8px; box-shadow: inset 0 0 0 0.5px var(--ui-xcc-tile-line); }
+.ui-xcc[data-kind="choice"] .ui-xcc__row { grid-template-columns: auto minmax(0, 1fr); align-items: start; column-gap: 10px; row-gap: 2px; width: 100%; min-height: calc(40px * var(--ui-scale)); margin: 0; padding: 10px 12px; border-radius: 8px; box-shadow: inset 0 0 0 0.5px var(--ui-xcc-tile-line); }
 .ui-xcc[data-kind="choice"] .ui-xcc__row[data-hot] { background: var(--ui-xcc-wash); }
 .ui-xcc[data-kind="choice"] :is(.ui-xcc__row[aria-checked="true"], .ui-xcc__other[data-picked]) { background: var(--ui-xcc-pick); box-shadow: inset 0 0 0 1px var(--ui-xcc-pick-line); }
 /* Answers are read side by side, so pointing at one doesn't fade the others */
@@ -998,27 +998,27 @@ const css = /* css */ `
 .ui-xcc[data-kind="choice"] .ui-xcc__label { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
 /* One answer: round marks that fill with a dot, like radio buttons; several keep the square that turns into a check */
 .ui-xcc[data-kind="choice"]:not([data-multiple]) .ui-xcc__badge { width: 20px; min-width: 20px; padding: 0; border-radius: 50%; }
-.ui-xcc__desc { grid-column: 2; overflow: hidden; font-size: 12px; line-height: 16px; color: var(--ui-xcc-muted); white-space: nowrap; text-overflow: ellipsis; }
+.ui-xcc__desc { grid-column: 2; overflow: hidden; font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-xcc-muted); white-space: nowrap; text-overflow: ellipsis; }
 .ui-xcc[data-kind="choice"] .ui-xcc__desc { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
 /* Several answers: the badge turns into a check box once picked, like the single answer's */
 .ui-xcc__other { cursor: text; align-items: start; }
 .ui-xcc__other[data-picked] .ui-xcc__badge { background: var(--ui-xcc-color); color: #fff; }
 .ui-xcc__other[data-picked] .ui-xcc__badge span { opacity: 0; transform: scale(0.5); }
 .ui-xcc__other[data-picked] .ui-xcc__badge svg { opacity: 1; transform: none; }
-.ui-xcc__input { min-width: 0; height: 20px; padding: 0; border: 0; outline: 0; background: none; font: inherit; color: var(--ui-xcc-ink); }
-textarea.ui-xcc__input { display: block; width: 100%; height: auto; min-height: 20px; max-height: 160px; field-sizing: content; resize: none; line-height: 20px; overflow-wrap: anywhere; }
+.ui-xcc__input { min-width: 0; height: calc(20px * var(--ui-scale)); padding: 0; border: 0; outline: 0; background: none; font: inherit; color: var(--ui-xcc-ink); }
+textarea.ui-xcc__input { display: block; width: 100%; height: auto; min-height: calc(20px * var(--ui-scale)); max-height: 160px; field-sizing: content; resize: none; line-height: calc(20px * var(--ui-scale)); overflow-wrap: anywhere; }
 .ui-xcc__input::placeholder { color: var(--ui-xcc-faint); }
-.ui-xcc__secondary { flex: none; height: 28px; padding: 0 10px; border-radius: 6px; font-size: 13px; line-height: 20px; font-weight: 500; color: var(--ui-xcc-text); transition: background-color 140ms ease, color 140ms ease; }
+.ui-xcc__secondary { flex: none; height: calc(28px * var(--ui-scale)); padding: 0 10px; border-radius: 6px; font-size: calc(13px * var(--ui-scale)); line-height: calc(20px * var(--ui-scale)); font-weight: 500; color: var(--ui-xcc-text); transition: background-color 140ms ease, color 140ms ease; }
 .ui-xcc__secondary:hover { background: var(--ui-xcc-wash); color: var(--ui-xcc-ink); }
 .ui-xcc__secondary:disabled, .ui-xcc__action:disabled { opacity: 0.5; cursor: default; pointer-events: none; }
-.ui-xcc__kbd { margin-left: 4px; padding: 0 4px; border-radius: 4px; background: rgba(255, 255, 255, 0.16); font: inherit; font-size: 11px; line-height: 16px; font-weight: 500; }
+.ui-xcc__kbd { margin-left: 4px; padding: 0 4px; border-radius: 4px; background: rgba(255, 255, 255, 0.16); font: inherit; font-size: calc(11px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); font-weight: 500; }
 
 /* ----- The last row inside the card ----- */
-.ui-xcc__foot { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 8px 0 12px; border-top: 0.5px solid var(--ui-xcc-line); }
-.ui-xcc__caption { flex: 1; min-width: 0; overflow: hidden; font-size: 12px; line-height: 16px; color: var(--ui-xcc-muted); white-space: nowrap; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.ui-xcc__foot { display: flex; align-items: center; gap: 8px; height: calc(44px * var(--ui-scale)); padding: 0 8px 0 12px; border-top: 0.5px solid var(--ui-xcc-line); }
+.ui-xcc__caption { flex: 1; min-width: 0; overflow: hidden; font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-xcc-muted); white-space: nowrap; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .ui-xcc__caption > span { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: top; animation: ui-xcc-in 280ms var(--ui-xcc-ease) both; }
 /* Primary: the dark chip */
-.ui-xcc__action { display: inline-flex; align-items: center; gap: 4px; flex: 0 1 auto; min-width: 0; max-width: 65%; height: 28px; padding: 0 7px 0 10px; border-radius: 6px; background: var(--ui-xcc-primary); font-size: 13px; line-height: 20px; font-weight: 500; color: var(--ui-xcc-on-primary); white-space: nowrap; animation: ui-xcc-pop 360ms var(--ui-xcc-ease) both; transition: opacity 160ms ease; }
+.ui-xcc__action { display: inline-flex; align-items: center; gap: 4px; flex: 0 1 auto; min-width: 0; max-width: 65%; height: calc(28px * var(--ui-scale)); padding: 0 7px 0 10px; border-radius: 6px; background: var(--ui-xcc-primary); font-size: calc(13px * var(--ui-scale)); line-height: calc(20px * var(--ui-scale)); font-weight: 500; color: var(--ui-xcc-on-primary); white-space: nowrap; animation: ui-xcc-pop 360ms var(--ui-xcc-ease) both; transition: opacity 160ms ease; }
 .ui-xcc__action-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ui-xcc__action:hover { opacity: 0.9; }
 .ui-xcc__action svg { transition: transform 220ms var(--ui-xcc-ease); }
@@ -1038,15 +1038,15 @@ textarea.ui-xcc__input { display: block; width: 100%; height: auto; min-height: 
   .ui-xcc__switch { gap: 2px; }
   .ui-xcc__metric { flex: 1; padding: 4px 6px; }
   .ui-xcc__row { column-gap: 7px; }
-  .ui-xcc__lift { min-width: 44px; padding: 0 4px; }
+  .ui-xcc__lift { min-width: calc(44px * var(--ui-scale)); padding: 0 4px; }
   .ui-xcc__foot { padding: 0 8px 0 10px; }
 }
 
 @media (pointer: coarse) {
-  .ui-xcc__metric { height: 34px; padding: 7px 12px; }
+  .ui-xcc__metric { height: calc(34px * var(--ui-scale)); padding: 7px 12px; }
   .ui-xcc__row { padding: 10px 6px 11px; }
-  .ui-xcc__foot { height: 52px; }
-  .ui-xcc__action { height: 34px; }
+  .ui-xcc__foot { height: calc(52px * var(--ui-scale)); }
+  .ui-xcc__action { height: calc(34px * var(--ui-scale)); }
 }
 
 @media (prefers-reduced-motion: reduce) {

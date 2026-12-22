@@ -75,12 +75,12 @@ export function computeColumns(containerWidth: number): number {
 }
 
 /** 根据容器宽度与列数估算 16:10 预览卡片的单行高度（真实首行测量就绪后会被精确值覆盖）。 */
-export function estimateCardHeight(containerWidth: number, cols: number): number {
+export function estimateCardHeight(containerWidth: number, cols: number, uiScale = 1): number {
   const safeWidth = Number.isFinite(containerWidth) && containerWidth > 0 ? containerWidth : 960
   const safeCols = Math.max(1, cols)
   const cardWidth = (safeWidth - GRID_COLUMN_GAP * (safeCols - 1)) / safeCols
   const pageWidth = Math.max(0, cardWidth - CARD_HORIZONTAL_CHROME)
-  return Math.round(CARD_CHROME_HEIGHT + (pageWidth * 10) / 16)
+  return Math.round(CARD_CHROME_HEIGHT * uiScale + (pageWidth * 10) / 16)
 }
 
 /** 将分组与卡片展平为绝对定位的虚拟行列表，并建立 ID 到坐标的 O(1) 索引。 */
@@ -88,6 +88,7 @@ export function buildVirtualGridLayout<T extends { id: string }>(
   groups: readonly VirtualGroupInput<T>[],
   cols: number,
   cardHeight: number,
+  headHeight = GROUP_HEAD_HEIGHT,
 ): VirtualGridLayout<T> {
   const safeCols = Math.max(1, cols)
   const safeHeight = Math.max(120, Math.round(cardHeight))
@@ -111,9 +112,9 @@ export function buildVirtualGridLayout<T extends { id: string }>(
         groupKey: group.key,
         groupIndex,
         top: y,
-        height: GROUP_HEAD_HEIGHT,
+        height: headHeight,
       })
-      y += GROUP_HEAD_HEIGHT
+      y += headHeight
       if (group.folded || group.artifacts.length === 0) continue
       y += GROUP_HEAD_TO_GRID_GAP
     }

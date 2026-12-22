@@ -28,6 +28,7 @@ export const PROTECTED_MIRRORED_ATTRS = [
   'data-client',
   'data-platform',
   'data-reduce-motion',
+  'data-ui-size',
   'data-text-size',
   'data-code-size',
 ] as const

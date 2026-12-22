@@ -13,7 +13,7 @@
   flex: none;
   align-items: center;
   gap: var(--space-1);
-  height: 18px;
+  height: calc(18px * var(--ui-scale));
   padding: 0 6px;
   border-radius: var(--radius);
   background: var(--chip);
@@ -40,7 +40,7 @@
   flex: none;
   align-items: center;
   gap: var(--space-1);
-  height: 18px;
+  height: calc(18px * var(--ui-scale));
   padding: 0 6px;
   border-radius: var(--radius);
   background: var(--tone-amber-fill);
@@ -88,7 +88,7 @@
 }
 .k-plug-banner small {
   font-size: var(--text-small);
-  line-height: 16px;
+  line-height: calc(16px * var(--ui-scale));
   color: var(--muted);
 }
 
@@ -98,8 +98,8 @@
   flex: none;
   align-items: center;
   gap: calc(5px * var(--spacing-scale));
-  height: 28px;
-  max-width: 220px;
+  height: calc(28px * var(--ui-scale));
+  max-width: calc(220px * var(--ui-scale));
   padding: 0 10px;
   border: 0;
   border-radius: calc(var(--radius) * 4 / 3);
@@ -152,7 +152,7 @@
   overflow: hidden;
   font-size: var(--text-small);
   font-weight: var(--weight-normal);
-  line-height: 16px;
+  line-height: calc(16px * var(--ui-scale));
   letter-spacing: 0;
   color: var(--muted);
   text-overflow: ellipsis;
@@ -202,12 +202,12 @@
 .k-plug-high {
   display: inline-flex;
   align-items: center;
-  height: 17px;
+  height: calc(17px * var(--ui-scale));
   padding: 0 6px;
   border-radius: 999px;
   background: var(--danger-tint);
   box-shadow: inset 0 0 0 0.5px var(--danger-border);
-  font-size: calc(10.5px * var(--type-scale-caption));
+  font-size: calc(10.5px * var(--type-scale-caption) * var(--ui-scale));
   font-weight: var(--weight-medium);
   line-height: 1;
   color: var(--danger);
@@ -221,11 +221,11 @@
 .k-plug-kind {
   display: inline-flex;
   align-items: center;
-  height: 17px;
+  height: calc(17px * var(--ui-scale));
   padding: 0 6px;
   border-radius: var(--radius);
   background: var(--chip);
-  font-size: calc(10.5px * var(--type-scale-caption));
+  font-size: calc(10.5px * var(--type-scale-caption) * var(--ui-scale));
   font-weight: var(--weight-medium);
   line-height: 1;
   color: var(--muted);
@@ -237,8 +237,8 @@
   align-items: flex-start;
   gap: var(--space-2);
   margin: 0;
-  font-size: calc(12.5px * var(--type-scale-small));
-  line-height: 18px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
   color: var(--muted);
   overflow-wrap: anywhere;
 }
@@ -297,7 +297,7 @@
   gap: calc(6px * var(--spacing-scale));
   margin: 14px 0 0;
   font-size: var(--ui-size);
-  line-height: 20px;
+  line-height: calc(20px * var(--ui-scale));
   color: var(--muted);
   overflow-wrap: anywhere;
 }
@@ -359,13 +359,13 @@
 .k-plug-sec__lead {
   margin: 0 2px 10px;
   font-size: var(--text-small);
-  line-height: 18px;
+  line-height: calc(18px * var(--ui-scale));
   color: var(--muted);
 }
 .k-plug-sec__hint {
   margin: 8px 2px 0;
   font-size: var(--text-small);
-  line-height: 18px;
+  line-height: calc(18px * var(--ui-scale));
   color: var(--muted);
 }
 .k-plug-home .k-plug-sec > .ui-sg-card + .ui-sg-card {
@@ -383,8 +383,8 @@
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
   margin: 10px 2px 0;
-  font-size: calc(12.5px * var(--type-scale-small));
-  line-height: 18px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
   color: var(--tone-amber);
 }
 .k-plug-missing > svg {
@@ -393,12 +393,12 @@
 .k-plug-required {
   display: inline-flex;
   align-items: center;
-  height: 16px;
+  height: calc(16px * var(--ui-scale));
   margin-left: 6px;
   padding: 0 5px;
   border-radius: calc(var(--radius) * 5 / 6);
   background: var(--chip);
-  font-size: calc(10.5px * var(--type-scale-caption));
+  font-size: calc(10.5px * var(--type-scale-caption) * var(--ui-scale));
   font-weight: var(--weight-medium);
   vertical-align: 1px;
   color: var(--muted);
@@ -407,10 +407,10 @@
 /* Where else the plugin shows up: the place, what it adds there, and a way to it */
 .k-plug-where {
   display: grid;
-  grid-template-columns: 16px 96px minmax(0, 1fr) auto;
+  grid-template-columns: 16px calc(96px * var(--ui-scale)) minmax(0, 1fr) auto;
   align-items: center;
   gap: calc(10px * var(--spacing-scale));
-  min-height: 52px;
+  min-height: calc(52px * var(--ui-scale));
   padding: 10px 14px;
 }
 .k-plug-where + .k-plug-where {
@@ -452,7 +452,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  height: 26px;
+  height: calc(26px * var(--ui-scale));
   padding: 0 8px;
   border-radius: calc(var(--radius) * 7 / 6);
   font-size: var(--text-small);
@@ -535,7 +535,7 @@
   display: inline-flex;
   flex: none;
   align-items: center;
-  height: 19px;
+  height: calc(19px * var(--ui-scale));
   padding: 0 7px;
   border-radius: 999px;
   background: var(--chip);
@@ -581,7 +581,7 @@
 .k-plug-diag__seg-btn {
   display: inline-flex;
   align-items: center;
-  height: 24px;
+  height: calc(24px * var(--ui-scale));
   padding: 0 9px;
   border: 0;
   border-radius: var(--radius);
@@ -619,7 +619,7 @@
   border-radius: calc(var(--radius) * 4 / 3);
   background: var(--bg-code-block);
   font-family: var(--code-face);
-  font-size: calc(11.5px * var(--type-scale-small));
+  font-size: calc(11.5px * var(--type-scale-small) * var(--ui-scale));
   line-height: 1.6;
   color: var(--text-primary);
   overflow-y: auto;
@@ -643,7 +643,7 @@
 }
 .k-plug-diag__lvl {
   flex: none;
-  width: 40px;
+  width: calc(40px * var(--ui-scale));
   font-weight: var(--weight-semibold);
   color: var(--muted);
 }

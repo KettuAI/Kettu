@@ -254,7 +254,7 @@ function MemoryProposal({
                   values={{ agent: name, action: what }}
                   components={{ b: <b dir="auto" /> }}
                 />
-                <span className="ml-1.5 inline-flex h-[18px] items-center rounded bg-(--bg-subtle) px-1.5 align-middle text-[11px] font-normal text-tertiary">
+                <span className="ml-1.5 inline-flex h-[calc(18px*var(--ui-scale))] items-center rounded bg-(--bg-subtle) px-1.5 align-middle text-[calc(11px*var(--ui-scale))] font-normal text-tertiary">
                   {t('memory.globalAlwaysAsks')}
                 </span>
               </>

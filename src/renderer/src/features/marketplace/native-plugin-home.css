@@ -7,7 +7,7 @@
   flex: none;
   align-items: center;
   gap: var(--space-1);
-  height: 20px;
+  height: calc(20px * var(--ui-scale));
   padding: 0 7px;
   border-radius: var(--radius);
   background: var(--tone-amber-fill);
@@ -33,7 +33,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   color: var(--muted);
 }
 .k-native-meta__sep {
@@ -114,7 +114,7 @@
 }
 .k-native-alert__body small {
   font-size: var(--text-small);
-  line-height: 17px;
+  line-height: calc(17px * var(--ui-scale));
   color: var(--muted);
   overflow-wrap: anywhere;
 }
@@ -125,7 +125,7 @@
   align-items: center;
   justify-content: space-between;
   gap: calc(14px * var(--spacing-scale));
-  min-height: 54px;
+  min-height: calc(54px * var(--ui-scale));
   padding: 11px 14px;
 }
 .k-native-row + .k-native-row {
@@ -154,7 +154,7 @@
 }
 .k-native-row__text small {
   font-size: var(--text-small);
-  line-height: 17px;
+  line-height: calc(17px * var(--ui-scale));
   color: var(--muted);
 }
 .k-native-row__end {
@@ -169,11 +169,11 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  height: 22px;
+  height: calc(22px * var(--ui-scale));
   padding: 0 8px;
   border-radius: var(--radius);
   background: var(--chip);
-  font-size: calc(11.5px * var(--type-scale-caption));
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--muted);
   white-space: nowrap;
@@ -208,7 +208,7 @@
 }
 .k-rd-tcc-head small {
   font-size: var(--text-small);
-  line-height: 17px;
+  line-height: calc(17px * var(--ui-scale));
   color: var(--muted);
 }
 .k-rd-tcc-poll {
@@ -232,6 +232,6 @@
 }
 .k-native-foot__hint {
   font-size: var(--text-small);
-  line-height: 17px;
+  line-height: calc(17px * var(--ui-scale));
   color: var(--faint);
 }

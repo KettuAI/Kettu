@@ -388,7 +388,7 @@ export function PortDiscoveryRow() {
                       ) : (
                         <button
                           type="button"
-                          className="rounded px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-muted"
+                          className="rounded px-1.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium text-primary hover:bg-muted"
                           disabled={busy}
                           onClick={() => void handleOpenTunnel(entry.port)}
                         >

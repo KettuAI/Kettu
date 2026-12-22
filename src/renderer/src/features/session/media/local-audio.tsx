@@ -21,7 +21,7 @@ export function LocalAudio({
   const src = useMemo(() => playedUrl(media), [media])
   useEffect(playOneAtATime, [])
   return (
-    <span className="group/media block w-full max-w-[420px]">
+    <span className="group/media block w-full max-w-[calc(420px*var(--ui-scale))]">
       <audio
         src={src}
         controls

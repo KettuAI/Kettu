@@ -629,7 +629,7 @@ export const CompactionEntry = memo(function CompactionEntry({ sessionId, entryI
           className="ks-compaction-summary mx-px mt-1.5 mb-px rounded-xl bg-card px-3.5 py-2.5 text-muted-foreground shadow-card"
           data-selectable=""
         >
-          <div className="mb-1 text-[10px] leading-4 font-medium tracking-[0.5px] uppercase">
+          <div className="mb-1 text-[calc(10px*var(--ui-scale))] leading-4 font-medium tracking-[0.5px] uppercase">
             {t('compaction.summary')}
           </div>
           <Markdown

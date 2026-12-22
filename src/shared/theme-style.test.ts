@@ -481,3 +481,15 @@ describe('resolvePreviewColors and resolveThemeColors (#8070)', () => {
     expect(minimal['toast-foreground']).toBe('#e9edf2')
   })
 })
+
+describe('themeCss heights', () => {
+  it('scales the heights a theme sets with the interface text size, and nothing else', () => {
+    const css = themeCss({
+      ...themeWith({}),
+      tokens: { 'row-height': 34, 'top-bar': 48, radius: 8 },
+    })
+    expect(css).toContain('--row-height: calc(34px * var(--ui-scale, 1))')
+    expect(css).toContain('--top-bar: 48px')
+    expect(css).toContain('--radius: 8px')
+  })
+})

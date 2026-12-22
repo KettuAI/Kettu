@@ -399,7 +399,7 @@ export function ModelMenuLoading() {
   return (
     <span
       role="status"
-      className="inline-flex h-7 animate-in items-center gap-1.5 px-1.5 text-[13px] font-medium text-muted-foreground fade-in fill-mode-backwards delay-200 animation-duration-(--duration-base)"
+      className="inline-flex h-7 animate-in items-center gap-1.5 px-1.5 text-[calc(13px*var(--ui-scale))] font-medium text-muted-foreground fade-in fill-mode-backwards delay-200 animation-duration-(--duration-base)"
     >
       <Spinner aria-hidden className="size-3.5 shrink-0" />
       <span className="truncate shimmer">{t('controls.readingModels')}</span>

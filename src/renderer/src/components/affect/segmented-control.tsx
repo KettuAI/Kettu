@@ -416,11 +416,11 @@ const css = /* css */ `
   --ui-segc-focus: rgba(0, 96, 226, 0.35);
   --ui-segc-ease: cubic-bezier(0.25, 0.9, 0.3, 1);
   /* Size: md – 28px chips, 4px 10px */
-  --ui-segc-h: 28px;
+  --ui-segc-h: calc(28px * var(--ui-scale));
   --ui-segc-px: 10px;
-  --ui-segc-fs: 13px;
-  --ui-segc-lh: 20px;
-  --ui-segc-icon: 16px;
+  --ui-segc-fs: calc(13px * var(--ui-scale));
+  --ui-segc-lh: calc(20px * var(--ui-scale));
+  --ui-segc-icon: calc(16px * var(--ui-scale));
   --ui-segc-gap: 8px;
   --ui-segc-pad: 2px;
   --ui-segc-ring: 3px;
@@ -430,15 +430,15 @@ const css = /* css */ `
   min-width: 0;
   vertical-align: middle;
   border-radius: 8px;
-  font-family: "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--aui-font, "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
   font-size: var(--ui-segc-fs);
   font-weight: 500;
   line-height: var(--ui-segc-lh);
   color: var(--ui-segc-text);
   -webkit-font-smoothing: antialiased;
 }
-.ui-segc[data-size="sm"] { --ui-segc-h: 24px; --ui-segc-px: 8px; --ui-segc-fs: 12px; --ui-segc-lh: 16px; --ui-segc-icon: 14px; --ui-segc-gap: 6px; }
-.ui-segc[data-size="lg"] { --ui-segc-h: 32px; --ui-segc-px: 12px; --ui-segc-icon: 16px; --ui-segc-gap: 8px; }
+.ui-segc[data-size="sm"] { --ui-segc-h: calc(24px * var(--ui-scale)); --ui-segc-px: 8px; --ui-segc-fs: calc(12px * var(--ui-scale)); --ui-segc-lh: calc(16px * var(--ui-scale)); --ui-segc-icon: calc(14px * var(--ui-scale)); --ui-segc-gap: 6px; }
+.ui-segc[data-size="lg"] { --ui-segc-h: calc(32px * var(--ui-scale)); --ui-segc-px: 12px; --ui-segc-icon: calc(16px * var(--ui-scale)); --ui-segc-gap: 8px; }
 .ui-segc[data-full] { display: flex; width: 100%; }
 .ui-segc[data-disabled] { opacity: 0.5; pointer-events: none; }
 .ui-segc *, .ui-segc *::before, .ui-segc *::after { box-sizing: border-box; }
@@ -521,33 +521,33 @@ const css = /* css */ `
   flex: none;
   place-items: center;
   min-width: 16px;
-  height: 16px;
+  height: calc(16px * var(--ui-scale));
   padding: 0 4px;
   border-radius: 5px;
   background: var(--ui-segc-fill);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: calc(11px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--ui-segc-text);
   animation: ui-segc-in 200ms var(--ui-segc-ease) both;
 }
 .ui-segc__opt[data-active] .ui-segc__count { background: var(--ui-segc-card); box-shadow: 0 0 0 0.5px var(--ui-segc-line); color: var(--ui-segc-ink); }
-.ui-segc[data-size="sm"] .ui-segc__count { min-width: 14px; height: 14px; padding: 0 3px; border-radius: 4px; font-size: 10px; line-height: 14px; }
+.ui-segc[data-size="sm"] .ui-segc__count { min-width: 14px; height: calc(14px * var(--ui-scale)); padding: 0 3px; border-radius: 4px; font-size: calc(10px * var(--ui-scale)); line-height: calc(14px * var(--ui-scale)); }
 .ui-segc__badge {
   display: inline-flex;
   flex: none;
   align-items: center;
-  height: 18px;
+  height: calc(18px * var(--ui-scale));
   padding: 0 6px;
   border-radius: 5px;
   background: var(--ui-segc-accent-soft);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: calc(11px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   font-weight: 500;
   color: var(--ui-segc-accent);
 }
-.ui-segc[data-size="sm"] .ui-segc__badge { height: 16px; padding: 0 5px; font-size: 10px; }
+.ui-segc[data-size="sm"] .ui-segc__badge { height: calc(16px * var(--ui-scale)); padding: 0 5px; font-size: calc(10px * var(--ui-scale)); }
 
 /* The indicator: left and right edges slide separately – the one facing the target leads a touch. Short and crisp */
 .ui-segc__pill {
@@ -596,9 +596,9 @@ const css = /* css */ `
 
 /* Touch screens: every option at least 40px tall */
 @media (hover: none) and (pointer: coarse) {
-  .ui-segc[data-size] { --ui-segc-h: 40px; }
-  .ui-segc[data-size="lg"] { --ui-segc-h: 44px; }
-  .ui-segc[data-variant="tray"][data-size] { --ui-segc-h: 44px; }
+  .ui-segc[data-size] { --ui-segc-h: calc(40px * var(--ui-scale)); }
+  .ui-segc[data-size="lg"] { --ui-segc-h: calc(44px * var(--ui-scale)); }
+  .ui-segc[data-variant="tray"][data-size] { --ui-segc-h: calc(44px * var(--ui-scale)); }
   .ui-segc[data-variant="underline"] .ui-segc__opt { height: var(--ui-segc-h); }
 }
 @media (prefers-reduced-motion: reduce) {
