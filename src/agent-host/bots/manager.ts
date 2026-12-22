@@ -375,6 +375,7 @@ import {
   signWebhookBody,
   webhookData,
   webhookPrompt,
+  webhookWorkTitle,
   type WebhookAnswer,
   type WebhookCall,
 } from './webhooks'
@@ -17470,7 +17471,7 @@ export class BotManager {
         ...(hook.project
           ? { targetHostId: hook.project.hostId, projectPath: hook.project.path }
           : { targetHostId: null, projectPath: '', workspace: true }),
-        title: hook.name,
+        title: webhookWorkTitle(hook.name, call),
         prompt: webhookPrompt({
           bot,
           role,

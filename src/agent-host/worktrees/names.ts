@@ -123,6 +123,14 @@ export function checkWorktreeBranch(name: string): string {
   return name
 }
 
+/** `name-suffix`, with the end of a name cut that would leave no room for it. */
+export function nameWithSuffix(name: string, suffix: string): string {
+  const kept = name
+    .slice(0, MAX_BRANCH_LENGTH - suffix.length - 1)
+    .replace(/(?:[-./]|[\uD800-\uDBFF])+$/, '')
+  return `${kept}-${suffix}`
+}
+
 /**
  * Rejects malformed or option-like worktree base refs before they reach git.
  */
