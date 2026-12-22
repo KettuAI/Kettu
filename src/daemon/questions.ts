@@ -2,6 +2,21 @@
 
 import { createInterface, type Interface } from 'node:readline'
 
+/** The terminal of a command that gives access, which only a person at it may confirm. */
+export interface ConfirmTerminal {
+  /** What kept the command from starting, as a line on stderr. */
+  error(message: string): void
+  /** Answers come from a terminal, not from a pipe or a file. */
+  stdinIsTTY: boolean
+  /** What to confirm, such as a code to compare, shows on a terminal. */
+  stdoutIsTTY: boolean
+}
+
+/** Whether a person can both read what to confirm and answer it. */
+export function canConfirm(terminal: Pick<ConfirmTerminal, 'stdinIsTTY' | 'stdoutIsTTY'>): boolean {
+  return terminal.stdinIsTTY && terminal.stdoutIsTTY
+}
+
 export interface Questions {
   /** Asks with `initial` typed for the owner to edit; null once input ends. */
   ask(question: string, initial?: string): Promise<string | null>
