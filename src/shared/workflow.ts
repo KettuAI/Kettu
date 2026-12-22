@@ -359,6 +359,8 @@ export interface PendingWorkflowRead extends PendingWorkflowVersion {
   text: string
   /** Null when it no longer reads. */
   workflow: Workflow | null
+  /** What keeps it from being approved, empty when nothing does. Absent from an older host. */
+  problems?: WorkflowProblem[]
 }
 
 /**
@@ -526,8 +528,8 @@ export type RoundState =
 
 export type StuckReason =
   | 'send_back_limit' // an arrow back was taken as often as it may be
-  | 'no_report' // the session stopped without reporting, once after a reminder
-  | 'no_pick' // the session stopped without picking, once after a reminder
+  | 'no_report' // the session stopped without reporting: after a reminder, cancelled, or on an error
+  | 'no_pick' // the session stopped without picking, in the same ways
   | 'picks_refused' // three picks in a row did not hold
   | 'session_gone' // its session was deleted
   | 'start_failed' // its session could not start

@@ -145,11 +145,13 @@ export const WorkflowChart = memo(function WorkflowChart({
     [workflow.steps],
   )
 
+  // The chart scales to the width inside the scroller, so the scrollbar keeps its room even while
+  // hidden: coming and going, it would resize the chart back and forth.
   return (
     <div
       ref={box}
       className={cn(
-        'flex max-h-[380px] min-w-0 justify-center overflow-auto rounded-xl bg-(--bg-code-block) bg-[radial-gradient(var(--thread-line-strong)_0.8px,transparent_1px)] bg-size-[14px_14px] px-2 py-2',
+        'flex max-h-[380px] min-w-0 justify-center overflow-auto scrollbar-gutter-stable rounded-xl bg-(--bg-code-block) bg-[radial-gradient(var(--thread-line-strong)_0.8px,transparent_1px)] bg-size-[14px_14px] px-2 py-2',
         className,
       )}
     >
