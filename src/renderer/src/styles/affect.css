@@ -10694,20 +10694,22 @@ li[data-row-exit='dust'] > * {
 .kettu-settings .k-relay-chain-row[data-off] .k-relay-chain-row__body {
   opacity: 0.72;
 }
+/* One line: the name is cut, the rank and the type stay whole */
 .kettu-settings .k-relay-chain-row__title {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: calc(6px * var(--spacing-scale));
 }
+.kettu-settings .k-relay-chain-row__title > :not(.k-name) {
+  flex: none;
+}
+/* The status, then the description, which runs on under it when it is long */
 .kettu-settings .k-relay-chain-row__meta {
   display: block;
+  margin-top: calc(2px * var(--spacing-scale));
 }
-.kettu-settings .k-relay-own-meta {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: calc(5px * var(--spacing-scale));
+.kettu-settings .k-relay-chain-row__meta > .ui-ss-badge {
+  margin-inline-end: calc(6px * var(--spacing-scale));
 }
 .kettu-settings .k-relay-rank {
   display: inline-flex;
