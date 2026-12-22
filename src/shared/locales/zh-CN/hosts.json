@@ -39,6 +39,8 @@
     "tooMany": "等待处理的终端请求太多",
     "unknownProject": "终端只能在已知项目的文件夹里打开",
     "outsideProject": "终端只能在所属项目的文件夹里打开",
+    "notSignIn": "项目之外只能运行智能体的登录命令",
+    "noHome": "打不开用户主目录",
     "shellExited": "Shell 已退出",
     "noSuchTerminal": "这个会话里没有终端“{{id}}”",
     "terminalGone": "没有终端“{{id}}”",

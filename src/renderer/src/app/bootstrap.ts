@@ -16,7 +16,7 @@ import {
   takeReturnedMessages,
 } from '@renderer/app/actions'
 import { hasPendingSessions } from '@renderer/stores/pending-sessions'
-import { onAppEvent } from '@renderer/app/events'
+import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { launchTarget } from '@renderer/app/restore'
 import { restoreDraftAttachments } from '@renderer/features/session/composer/attachments'
 import { allPanes, focusedPane, readLayout } from '@renderer/features/split/layout'
@@ -1150,9 +1150,17 @@ export function bootstrap(): Promise<unknown> {
       agentId: event.agentId as AgentId,
       force: true,
       afterSignIn: true,
-    }).catch((error: unknown) =>
-      console.warn(`Could not read the account after sign-in: ${errorMessage(error)}`),
-    )
+    })
+      .catch((error: unknown) =>
+        console.warn(`Could not read the account after sign-in: ${errorMessage(error)}`),
+      )
+      .finally(() =>
+        emitAppEvent({
+          kind: 'sign-in-checked',
+          agentId: event.agentId,
+          hostId: event.hostId,
+        }),
+      )
   })
   // Before any composer shows, so each finds its draft's attachments.
   void restoreDraftAttachments()
