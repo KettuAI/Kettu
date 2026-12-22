@@ -74,7 +74,7 @@
     0 0 0 0.5px var(--border-default), 0 6px 16px -6px rgb(from var(--canvas-ink) r g b / 20%);
   --thread-pill-shadow: 0 6px 16px -6px rgb(from var(--canvas-ink) r g b / 30%);
   /* The first Mod+Q's HUD: dark glass in every mode, its countdown the dark mode's control blue. */
-  --hud-bg: rgb(from var(--toast) r g b / 82%);
+  --hud-bg: rgb(from var(--night) r g b / 82%);
   --hud-edge: transparent;
   --hud-shadow:
     inset 0 0 0 0.5px var(--hud-edge), 0 12px 32px -8px rgb(from var(--scrim) r g b / 35%);
@@ -206,12 +206,12 @@
   --bot-figure-beak: color-mix(in srgb, var(--limit-warn) 90%, var(--canvas));
   /* Declarative Bot avatar rig facial paints (features/bots/bot-rig.tsx). */
   --bot-rig-white: var(--canvas);
-  --bot-rig-screen-ink: color-mix(in srgb, var(--canvas) 97%, var(--toast));
-  --bot-rig-screen-mouth: color-mix(in srgb, var(--canvas) 89%, var(--toast));
-  --bot-rig-ink: color-mix(in srgb, var(--toast) 92%, var(--ansi-blue));
-  --bot-rig-clay-ink: color-mix(in srgb, var(--toast) 90%, var(--ansi-blue));
-  --bot-rig-visor-bg: color-mix(in srgb, var(--toast) 85%, var(--ansi-blue));
-  --bot-rig-scanline: color-mix(in srgb, var(--toast) 65%, var(--ansi-bright-blue));
+  --bot-rig-screen-ink: color-mix(in srgb, var(--canvas) 97%, var(--night));
+  --bot-rig-screen-mouth: color-mix(in srgb, var(--canvas) 89%, var(--night));
+  --bot-rig-ink: color-mix(in srgb, var(--night) 92%, var(--ansi-blue));
+  --bot-rig-clay-ink: color-mix(in srgb, var(--night) 90%, var(--ansi-blue));
+  --bot-rig-visor-bg: color-mix(in srgb, var(--night) 85%, var(--ansi-blue));
+  --bot-rig-scanline: color-mix(in srgb, var(--night) 65%, var(--ansi-bright-blue));
   --bot-rig-cyan: color-mix(in srgb, var(--ansi-bright-cyan) 75%, var(--canvas));
   --bot-rig-cyan-deep: var(--ansi-cyan);
   --bot-rig-green: var(--ansi-bright-green);
@@ -223,7 +223,7 @@
   --bot-rig-felt-2: color-mix(in srgb, var(--ansi-yellow) 28%, var(--canvas));
   --bot-rig-felt-3: color-mix(in srgb, var(--ansi-yellow) 42%, var(--canvas));
   --bot-rig-felt-rim: rgb(from var(--bot-rig-felt-0) r g b / 48%);
-  --bot-rig-felt-shadow: rgb(from var(--toast) r g b / 30%);
+  --bot-rig-felt-shadow: rgb(from var(--night) r g b / 30%);
   /* Kettu's own MCP server's tile in Settings, in the fox's orange. */
   --brand-kettu-tile: linear-gradient(180deg, #ff7a3d, #e8540f);
   /* Running work, in the ink's grays: blue is kept for data and code. */
@@ -299,21 +299,25 @@
   /* Drawn over a picture or a clip, the same in both themes: a clip's play button and its glyph,
      the white of its time and bar, the shade under them, a grid's +N and a preview's Open pill. */
   --media-control: rgb(from var(--canvas) r g b / 92%);
-  --media-control-ink: var(--toast);
+  --media-control-ink: var(--night);
   --media-foreground: var(--canvas);
   --media-track: rgb(from var(--canvas) r g b / 30%);
   --media-shade: rgb(from var(--scrim) r g b / 55%);
   --media-badge: rgb(from var(--scrim) r g b / 65%);
   --media-overlay: rgb(from var(--scrim) r g b / 72%);
-  /* A toast, dark in both themes; the dark blocks leave it to this one. */
-  --toast: #161c24;
-  --toast-foreground: #e9edf2;
+  /* A toast, a card of the page: its surface, text and meaning colors in each theme. */
+  --toast: #ffffff;
+  --toast-foreground: #383838;
   /* A toast's icon by what it reports, and its quiet dismiss button. */
-  --toast-success: #7fd1a1;
-  --toast-warning: #f0a27f;
-  --toast-info: #9ab8da;
-  --toast-muted: #8a94a3;
-  --elevation-toast: 0 0 0 1px rgb(255 255 255 / 6%), 0 12px 30px -10px rgb(10 16 24 / 50%);
+  --toast-success: #2e7550;
+  --toast-warning: #936600;
+  --toast-info: #48525f;
+  --toast-muted: #686868;
+  --elevation-toast: 0 0 0 1px rgb(0 0 0 / 10%), 0 12px 32px rgb(0 0 0 / 14%);
+  /* A deep ink that stays dark in both themes, for avatars, bots, media controls and the drawn
+     menu bars, and the warning on a dark tooltip. */
+  --night: color-mix(in srgb, var(--kettu-tile) 97.4%, var(--canvas));
+  --night-warning: color-mix(in srgb, var(--attention-dot) 55%, var(--canvas));
   /* 悬停提示与划词悬浮条语义色：浅色保持黑底白字，暗色使用深灰浮层、柔和微亮描边与白字。 */
   --tooltip-bg: #1f1f1f;
   --tooltip-fg: #ffffff;
@@ -439,8 +443,8 @@
 
   /* The account's avatar, a letter on a dark gradient, and the tile Kettu's mark sits on in
      the update card: dark in both themes, with white on them. */
-  --avatar-from: color-mix(in srgb, var(--toast) 82%, var(--canvas));
-  --avatar-to: var(--toast);
+  --avatar-from: color-mix(in srgb, var(--night) 82%, var(--canvas));
+  --avatar-to: var(--night);
   --kettu-tile: #10161e;
   --on-fill: #ffffff;
 
@@ -1016,7 +1020,7 @@
   --canvas-guide: var(--edit-ring);
   --canvas-guide-label: var(--attention);
   --agent-ink: var(--fill-ink);
-  --agent-flag: var(--toast);
+  --agent-flag: var(--night);
   --agent-flag-ink: var(--bg-app);
   /* The light along a surface an agent uses: luminance-balanced fox, honey amber, coral rose and
      warm tangerine, turning smoothly. Dark adds the light to the surface under it. */
@@ -1285,7 +1289,7 @@
     --mark: oklch(0.8 0.13 88 / 32%);
     --checker: rgb(230 236 245 / 7%);
     --media-control: rgb(from var(--canvas) r g b / 92%);
-    --media-control-ink: var(--toast);
+    --media-control-ink: var(--night);
     --media-foreground: var(--canvas);
     --media-track: rgb(from var(--canvas) r g b / 30%);
     --media-shade: rgb(from var(--scrim) r g b / 55%);
@@ -1296,6 +1300,13 @@
     --tooltip-fg: #f4f4f5;
     --tooltip-border: rgb(255 255 255 / 14%);
 
+    --toast: #212124;
+    --toast-foreground: #d0d0d0;
+    --toast-success: #6fbf8f;
+    --toast-warning: #d9b463;
+    --toast-info: #aeb6c1;
+    --toast-muted: #98989b;
+    --elevation-toast: 0 0 0 1px rgb(255 255 255 / 12%), 0 12px 32px rgb(0 0 0 / 14%);
     --elevation-popover: 0 12px 28px -10px rgb(0 0 0 / 50%), 0 1px 2px rgb(0 0 0 / 40%);
     --elevation-tray-pop: 0 -14px 32px -12px rgb(0 0 0 / 60%);
     --elevation-control: 0 0 #0000;
@@ -1388,8 +1399,8 @@
 
     /* The account's avatar, a letter on a dark gradient, and the tile Kettu's mark sits on in
        the update card: dark in both themes, with white on them. */
-    --avatar-from: color-mix(in srgb, var(--toast) 82%, var(--canvas));
-    --avatar-to: var(--toast);
+    --avatar-from: color-mix(in srgb, var(--night) 82%, var(--canvas));
+    --avatar-to: var(--night);
     --kettu-tile: #10161e;
     --on-fill: #ffffff;
 
@@ -2006,7 +2017,7 @@
   --mark: oklch(0.8 0.13 88 / 32%);
   --checker: rgb(230 236 245 / 7%);
   --media-control: rgb(from var(--canvas) r g b / 92%);
-  --media-control-ink: var(--toast);
+  --media-control-ink: var(--night);
   --media-foreground: var(--canvas);
   --media-track: rgb(from var(--canvas) r g b / 30%);
   --media-shade: rgb(from var(--scrim) r g b / 55%);
@@ -2017,6 +2028,13 @@
   --tooltip-fg: #f4f4f5;
   --tooltip-border: rgb(255 255 255 / 14%);
 
+  --toast: #212124;
+  --toast-foreground: #d0d0d0;
+  --toast-success: #6fbf8f;
+  --toast-warning: #d9b463;
+  --toast-info: #aeb6c1;
+  --toast-muted: #98989b;
+  --elevation-toast: 0 0 0 1px rgb(255 255 255 / 12%), 0 12px 32px rgb(0 0 0 / 14%);
   --elevation-popover: 0 12px 28px -10px rgb(0 0 0 / 50%), 0 1px 2px rgb(0 0 0 / 40%);
   --elevation-tray-pop: 0 -14px 32px -12px rgb(0 0 0 / 60%);
   --elevation-control: 0 0 #0000;
@@ -2109,8 +2127,8 @@
 
   /* The account's avatar, a letter on a dark gradient, and the tile Kettu's mark sits on in
      the update card: dark in both themes, with white on them. */
-  --avatar-from: color-mix(in srgb, var(--toast) 82%, var(--canvas));
-  --avatar-to: var(--toast);
+  --avatar-from: color-mix(in srgb, var(--night) 82%, var(--canvas));
+  --avatar-to: var(--night);
   --kettu-tile: #10161e;
   --on-fill: #ffffff;
 
@@ -3155,10 +3173,10 @@
   );
   --tray-bar-win-mica: linear-gradient(
     90deg,
-    color-mix(in srgb, var(--toast) 78%, var(--ansi-blue)) 0%,
-    color-mix(in srgb, var(--toast) 55%, var(--ansi-cyan)) 45%,
-    color-mix(in srgb, var(--toast) 60%, var(--ansi-magenta)) 75%,
-    color-mix(in srgb, var(--toast) 78%, var(--ansi-blue)) 100%
+    color-mix(in srgb, var(--night) 78%, var(--ansi-blue)) 0%,
+    color-mix(in srgb, var(--night) 55%, var(--ansi-cyan)) 45%,
+    color-mix(in srgb, var(--night) 60%, var(--ansi-magenta)) 75%,
+    color-mix(in srgb, var(--night) 78%, var(--ansi-blue)) 100%
   );
   --tray-bar-mac-light: linear-gradient(
     90deg,
@@ -3168,16 +3186,16 @@
   );
   --tray-bar-mac-dark: linear-gradient(
     90deg,
-    color-mix(in srgb, var(--toast) 88%, var(--canvas)) 0%,
-    color-mix(in srgb, var(--toast) 84%, var(--canvas)) 50%,
-    color-mix(in srgb, var(--toast) 88%, var(--canvas)) 100%
+    color-mix(in srgb, var(--night) 88%, var(--canvas)) 0%,
+    color-mix(in srgb, var(--night) 84%, var(--canvas)) 50%,
+    color-mix(in srgb, var(--night) 88%, var(--canvas)) 100%
   );
   --tray-bar-mac-color: linear-gradient(
     90deg,
-    color-mix(in srgb, var(--toast) 68%, var(--ansi-cyan)) 0%,
-    color-mix(in srgb, var(--toast) 52%, var(--ansi-cyan)) 48%,
-    color-mix(in srgb, var(--toast) 48%, var(--ansi-green)) 82%,
-    color-mix(in srgb, var(--toast) 62%, var(--ansi-cyan)) 100%
+    color-mix(in srgb, var(--night) 68%, var(--ansi-cyan)) 0%,
+    color-mix(in srgb, var(--night) 52%, var(--ansi-cyan)) 48%,
+    color-mix(in srgb, var(--night) 48%, var(--ansi-green)) 82%,
+    color-mix(in srgb, var(--night) 62%, var(--ansi-cyan)) 100%
   );
   --tray-bar-mac-notch: color-mix(in srgb, var(--canvas-ink) 96%, var(--canvas));
   --tray-bar-lin-gnome: color-mix(in srgb, var(--canvas-ink) 92%, var(--canvas));
@@ -3192,13 +3210,13 @@
   --tray-bar-focus-dark-ring: rgb(from var(--canvas) r g b / 24%);
   --tray-bar-focus-light: rgb(from var(--canvas-ink) r g b / 8%);
   --tray-bar-focus-light-ring: rgb(from var(--canvas-ink) r g b / 15%);
-  --tray-stage-light: color-mix(in srgb, var(--canvas) 92%, var(--toast));
-  --tray-stage-dark: color-mix(in srgb, var(--toast) 82%, var(--limit-ok));
+  --tray-stage-light: color-mix(in srgb, var(--canvas) 92%, var(--night));
+  --tray-stage-dark: color-mix(in srgb, var(--night) 82%, var(--limit-ok));
   --tray-edge-light: rgb(from var(--canvas) r g b / 38%);
   --tray-edge-dark: rgb(from var(--canvas-ink) r g b / 20%);
   --tray-swatch-ring: rgb(from var(--canvas-ink) r g b / 15%);
   --tray-notch-bg: var(--canvas-ink);
-  --tray-notch-cam: color-mix(in srgb, var(--toast) 85%, var(--limit-ok));
+  --tray-notch-cam: color-mix(in srgb, var(--night) 85%, var(--limit-ok));
   --tray-sibling-ok: var(--usage-green);
   --tray-sibling-ok-inner: color-mix(in srgb, var(--usage-green) 10%, var(--canvas));
 }

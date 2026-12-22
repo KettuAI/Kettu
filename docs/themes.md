@@ -46,22 +46,22 @@ Each key `<name>` in `THEME_VALUE_TOKENS` (`src/shared/theme-tokens.ts`) maps to
 
 ### Elevation and Shadows
 
-| Token                     | Kind     | Default (light)                                                          | Notes                               |
-| ------------------------- | -------- | ------------------------------------------------------------------------ | ----------------------------------- |
-| `elevation-card`          | `shadow` | `0 1px 1px -1px rgb(0 0 0 / 10%), 0 1px 2px rgb(0 0 0 / 5%)`             | Cards and flat raised containers    |
-| `elevation-control`       | `shadow` | `0 1px 1px -1px rgb(0 0 0 / 10%), 0 1px 2px rgb(0 0 0 / 5%)`             | Resting controls and inputs         |
-| `elevation-control-hover` | `shadow` | `0 1px 1px -1px rgb(0 0 0 / 12%), 0 1px 2px rgb(0 0 0 / 6%)`             | Hovered outline controls            |
-| `elevation-raised`        | `shadow` | `0 1px 1px -1px rgb(0 0 0 / 10%), 0 1px 2px rgb(0 0 0 / 5%)`             | Selected rows and raised pills      |
-| `elevation-float`         | `shadow` | `0 1px 2px rgb(0 0 0 / 5%), 0 10px 24px -10px rgb(0 0 0 / 14%)`          | Floating toolbars and composer lift |
-| `elevation-popover`       | `shadow` | `0 12px 28px -10px rgb(0 0 0 / 16%), 0 1px 2px rgb(0 0 0 / 5%)`          | Popovers, menus, and hover cards    |
-| `elevation-dialog`        | `shadow` | `0 24px 56px -16px rgb(0 0 0 / 22%), 0 1px 2px rgb(0 0 0 / 5%)`          | Dialogs and settings modal          |
-| `elevation-toast`         | `shadow` | `0 0 0 1px rgb(255 255 255 / 6%), 0 12px 30px -10px rgb(10 16 24 / 50%)` | Toast stack notifications           |
-| `elevation-primary`       | `shadow` | `0 2px 4px rgb(0 0 0 / 10%)`                                             | Primary action elevation            |
-| `elevation-thumb`         | `shadow` | `0 1px 3px rgb(0 0 0 / 22%)`                                             | Switch and slider thumb shadow      |
-| `elevation-sunk`          | `shadow` | `0 0 #0000`                                                              | Pressed or recessed controls        |
-| `elevation-sheet`         | `shadow` | `0 0 #0000`                                                              | Main workbench sheets               |
-| `elevation-tray-pop`      | `shadow` | `0 -14px 32px -16px rgb(0 0 0 / 22%)`                                    | Upward-expanding composer trays     |
-| `elevation-attention`     | `shadow` | `0 16px 36px -22px rgb(30 45 70 / 25%)`                                  | Attention and approval cards        |
+| Token                     | Kind     | Default (light)                                                 | Notes                               |
+| ------------------------- | -------- | --------------------------------------------------------------- | ----------------------------------- |
+| `elevation-card`          | `shadow` | `0 1px 1px -1px rgb(0 0 0 / 10%), 0 1px 2px rgb(0 0 0 / 5%)`    | Cards and flat raised containers    |
+| `elevation-control`       | `shadow` | `0 1px 1px -1px rgb(0 0 0 / 10%), 0 1px 2px rgb(0 0 0 / 5%)`    | Resting controls and inputs         |
+| `elevation-control-hover` | `shadow` | `0 1px 1px -1px rgb(0 0 0 / 12%), 0 1px 2px rgb(0 0 0 / 6%)`    | Hovered outline controls            |
+| `elevation-raised`        | `shadow` | `0 1px 1px -1px rgb(0 0 0 / 10%), 0 1px 2px rgb(0 0 0 / 5%)`    | Selected rows and raised pills      |
+| `elevation-float`         | `shadow` | `0 1px 2px rgb(0 0 0 / 5%), 0 10px 24px -10px rgb(0 0 0 / 14%)` | Floating toolbars and composer lift |
+| `elevation-popover`       | `shadow` | `0 12px 28px -10px rgb(0 0 0 / 16%), 0 1px 2px rgb(0 0 0 / 5%)` | Popovers, menus, and hover cards    |
+| `elevation-dialog`        | `shadow` | `0 24px 56px -16px rgb(0 0 0 / 22%), 0 1px 2px rgb(0 0 0 / 5%)` | Dialogs and settings modal          |
+| `elevation-toast`         | `shadow` | `0 0 0 1px rgb(0 0 0 / 10%), 0 12px 32px rgb(0 0 0 / 14%)`      | Toast stack notifications           |
+| `elevation-primary`       | `shadow` | `0 2px 4px rgb(0 0 0 / 10%)`                                    | Primary action elevation            |
+| `elevation-thumb`         | `shadow` | `0 1px 3px rgb(0 0 0 / 22%)`                                    | Switch and slider thumb shadow      |
+| `elevation-sunk`          | `shadow` | `0 0 #0000`                                                     | Pressed or recessed controls        |
+| `elevation-sheet`         | `shadow` | `0 0 #0000`                                                     | Main workbench sheets               |
+| `elevation-tray-pop`      | `shadow` | `0 -14px 32px -16px rgb(0 0 0 / 22%)`                           | Upward-expanding composer trays     |
+| `elevation-attention`     | `shadow` | `0 16px 36px -22px rgb(30 45 70 / 25%)`                         | Attention and approval cards        |
 
 ### Backdrop Blur
 
@@ -259,7 +259,7 @@ Kettu draws every scrollbar itself, the same on each platform: nothing at rest, 
 ### 12. Toasts
 
 - **Value tokens**:
-  - `elevation-toast` (`shadow`, default `0 0 0 1px rgb(255 255 255 / 6%), 0 12px 30px -10px rgb(10 16 24 / 50%)`)
+  - `elevation-toast` (`shadow`, default `0 0 0 1px rgb(0 0 0 / 10%), 0 12px 32px rgb(0 0 0 / 14%)`)
   - `blur-surface` (`length`, `0..40`, default `0`)
 - **Color tokens**: `toast` (fallback `bg-surface` when a theme defines `bg-surface`), `toast-foreground` (`text-primary`), `toast-success` (`success`), `toast-warning` (`warning`), `toast-info` (`info`), `toast-muted` (`text-tertiary`).
 - **Selectors**: `[data-kettu-slot="toast"]` (with `[data-toast-placement="bottom" | "top"]`). Toasts always sit below elevated inline trust cards in the Top Layer so themed toast CSS can never cover trust decisions.
