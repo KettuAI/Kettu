@@ -723,7 +723,8 @@
 .kettu-sheet-head {
   margin-bottom: min(var(--border-width), var(--sheet-head));
 }
-/* What fills the card with a background of its own, cut to the card's rounded top. */
+/* What fills the card with a background of its own, cut to the card's rounded top. What follows a
+   sheet's head is cut the same way (globals.css); this is for a part it does not reach. */
 .kettu-sheet-body {
   overflow: clip;
   border-radius: var(--sheet-inside-radius) var(--sheet-inside-radius) 0 0;

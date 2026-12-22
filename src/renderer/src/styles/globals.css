@@ -34,6 +34,15 @@
   * {
     @apply border-border outline-focus;
   }
+  /* A sheet cuts its content at the title row, above its card, so what comes first on the card is
+     cut to the card's rounded top, or its background, scroll fade or picture would square the
+     corners. It is in this layer so that a scroller there keeps its own overflow. A sheet below
+     another (--sheet-head: 0) has its head on the card, so what follows stays square. */
+  .kettu-sheet-head + * {
+    overflow: clip;
+    border-start-start-radius: min(var(--sheet-inside-radius), var(--sheet-head));
+    border-start-end-radius: min(var(--sheet-inside-radius), var(--sheet-head));
+  }
   html {
     @apply font-sans;
     font-feature-settings: var(--ui-features);
