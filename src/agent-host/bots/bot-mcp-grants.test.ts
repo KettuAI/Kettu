@@ -1,14 +1,4 @@
-import {
-  access,
-  mkdir,
-  mkdtemp,
-  readFile,
-  realpath,
-  rm,
-  symlink,
-  writeFile,
-} from 'node:fs/promises'
-import os from 'node:os'
+import { access, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, HostEvent, Project } from '@shared/agent-host'
@@ -26,7 +16,9 @@ import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SESSION_TIMINGS, SessionManager, type SessionEvents } from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
-import { BotManager, type BotManagerDeps, type BotSessionBridge } from './manager'
+import { QuietBotManager } from '../testing/bot-manager'
+import { tempFolder } from '../testing/temp'
+import type { BotManager, BotManagerDeps, BotSessionBridge } from './manager'
 import {
   BotTools,
   REGISTER_PROJECT,
@@ -192,20 +184,21 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
   const botManagers: BotManager[] = []
 
   beforeEach(async () => {
-    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-mcp-'))
+    tmpDir = await tempFolder('kettu-bot-mcp-')
     fakeHome = path.join(tmpDir, 'home')
     await mkdir(fakeHome, { recursive: true })
   })
 
   afterEach(async () => {
+    // The Bot managers first: until disposed, they still open and change sessions, which a
+    // session manager already flushed would write again as the folder goes.
+    for (const bm of botManagers.splice(0)) {
+      await bm.dispose()
+    }
     for (const sm of sessionManagers.splice(0)) {
       sm.shutdown()
       await sm.flush()
     }
-    for (const bm of botManagers.splice(0)) {
-      await bm.dispose()
-    }
-    await rm(tmpDir, { recursive: true, force: true })
   })
 
   async function createBotManager(options?: {
@@ -271,7 +264,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       },
       log: () => {},
     }
-    const manager = new BotManager(deps)
+    const manager = new QuietBotManager(deps)
     await manager.load()
     botManagers.push(manager)
     return { manager, projectList, addProject, removeProject, events }
@@ -2324,7 +2317,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       await sessions.load()
       sessionManagers.push(sessions)
 
-      const manager = new BotManager({
+      const manager = new QuietBotManager({
         userDataPath: stackDir,
         platform: process.platform === 'win32' ? 'win32' : 'darwin',
         homeDir: fakeHome,
@@ -2599,7 +2592,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
 
     // Worker host has a synced replica Bot with the same ID as the Home Host Bot.
     const workerEvents: HostEvent[] = []
-    const workerManager = new BotManager({
+    const workerManager = new QuietBotManager({
       userDataPath: workerDataDir,
       platform: 'linux',
       homeDir: fakeHome,
@@ -2629,7 +2622,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     let remoteWorkSessionId: string | null = null
     const escalatedCards: Array<{ mainSessionId: string; requestId: string }> = []
 
-    const homeManager = new BotManager({
+    const homeManager = new QuietBotManager({
       userDataPath: homeDataDir,
       platform: 'win32',
       homeDir: fakeHome,
