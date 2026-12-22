@@ -4017,6 +4017,16 @@ describe('worktree requests', () => {
       text: 'Inspecting files.',
       language: 'zh-CN',
     })
+    for (const [auto, kept] of [
+      [true, { auto: true }],
+      [false, {}],
+    ] as const) {
+      const params = { sessionId: 's1', entryId: 'e1', text: 'Inspecting.', language: 'en' }
+      expect(posix['sessions.translateThought']({ ...params, auto })).toEqual({
+        ...params,
+        ...kept,
+      })
+    }
     rejects(() =>
       posix['sessions.translateThought']({
         sessionId: 's1',

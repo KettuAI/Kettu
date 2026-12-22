@@ -343,6 +343,12 @@
       "description": "Picking a single choice advances to the next question, and multi-question cards open a final review before submitting.",
       "keywords": "question card ask single select auto advance next review summary"
     },
+    "autoTranslateThoughts": {
+      "name": "Translate thinking automatically",
+      "description": "Translates each thought once it is finished, when it is not in the app’s language. Every translation uses the thinking translation model’s tokens.",
+      "keywords": "thinking thought auto automatic translate translation reasoning summary language tokens usage credits",
+      "noAgent": "No agent can translate thinking"
+    },
     "restorePromptOnCancel": {
       "name": "Restore last prompt to composer after interrupting",
       "description": "Off by default. When you stop a running turn, puts the prompt you just sent back into the composer for quick editing without resending. If the composer already has a draft, keeps your draft and saves the interrupted prompt to Prompt Stash.",

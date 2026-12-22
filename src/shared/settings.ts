@@ -308,6 +308,7 @@ export interface SettingsFile {
     openLinksIn: OpenLinksIn // where a click on a link in a reply opens it
     // By site: its registrable domain, or the whole host when that is the domain. Replaced whole.
     alwaysOpenIn: Record<string, LinkDestination>
+    autoTranslateThoughts: boolean // translate each finished thought that is not in the app's language
     webLinkPreviews: boolean // automatically fetch Open Graph previews for public web links in replies
   }
   browser: {
@@ -1251,6 +1252,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     confirmLinks: true,
     openLinksIn: 'browser',
     alwaysOpenIn: {},
+    autoTranslateThoughts: false,
     webLinkPreviews: true,
   },
   browser: {

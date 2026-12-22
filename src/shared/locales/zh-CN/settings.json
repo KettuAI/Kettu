@@ -342,6 +342,12 @@
       "description": "多题问答中选择预设单选项后自动跳到下一题，并在最后一题后先进入汇总确认页再提交。",
       "keywords": "问答 卡片 单选 自动 下一题 汇总 确认 回顾 ask question auto advance review"
     },
+    "autoTranslateThoughts": {
+      "name": "自动翻译思考内容",
+      "description": "思考写完后，如果不是界面语言，就自动翻译。每次翻译都会消耗思考翻译模型的用量。",
+      "keywords": "思考 自动 翻译 译文 推理 摘要 语言 用量 额度 token thinking thought auto translate reasoning",
+      "noAgent": "没有可用于翻译的智能体"
+    },
     "restorePromptOnCancel": {
       "name": "打断输出后回填上一条提示词到输入框",
       "description": "默认关闭。主动停止当前输出后，将刚刚发出的提示词放回输入框方便修改重发，不会自动发送。若输入框已有未发送草稿，会保留当前草稿并将被打断的提示词收入暂存草稿箱。",

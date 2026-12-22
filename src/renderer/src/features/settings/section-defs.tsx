@@ -169,6 +169,7 @@ import {
   AllowedSitesState,
   AlwaysOnTop,
   AutoCollapseAfterTurn,
+  AutoTranslateThoughts,
   AutoExpandDepthChoice,
   AutoExpandToolsChoice,
   AutoFixMaxFailures,
@@ -559,6 +560,14 @@ export function useConversationSection(): SectionDef {
         group: display,
         render: () => (
           <ThinkingTranslationModelChoice label={t('general.thinkingTranslationModel.name')} />
+        ),
+      },
+      {
+        id: 'auto-translate-thoughts',
+        setting: 'conversation.auto-translate-thoughts',
+        group: display,
+        render: () => (
+          <AutoTranslateThoughts label={t('conversation.autoTranslateThoughts.name')} />
         ),
       },
       {

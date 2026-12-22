@@ -773,6 +773,17 @@ const ENTRIES = {
     part: 'host',
     kind: 'info',
   },
+  'conversation.auto-translate-thoughts': {
+    section: 'conversation',
+    row: 'auto-translate-thoughts',
+    group: 'conversation.groups.display',
+    name: 'conversation.autoTranslateThoughts.name',
+    description: 'conversation.autoTranslateThoughts.description',
+    keywords: 'conversation.autoTranslateThoughts.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('thread', 'autoTranslateThoughts', (file) => file.thread.autoTranslateThoughts),
+  },
   'general.background': {
     section: 'general',
     row: 'background',
