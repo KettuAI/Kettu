@@ -130,7 +130,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: pnpm
+          # A self-hosted Mac keeps pnpm's store on its disk, so saving it again only holds the runner.
+          cache: ${{ !(matrix.target == '--mac --arm64' && vars.MACOS_RUNNER) && 'pnpm' || '' }}
       - run: pnpm install --frozen-lockfile
       # main keeps 0.0.0, so a release needs no version commit; installers and update files take it
       # from package.json.
@@ -329,11 +330,13 @@ jobs:
   # The protocol bridge is no part of the installers or the daemon's package: the app and the
   # daemon download it the first time a provider needs it. Every target builds here from one
   # macOS runner, which signs and notarizes the macOS builds like the other native components;
-  # each asset is named by the bridge's own version, which the release's manifest pins.
+  # each asset is named by the bridge's own version, which the release's manifest pins. It never
+  # takes MACOS_RUNNER: the Apple silicon build would wait for it there, and both change the user's
+  # keychain search list, so they must not share a Mac.
   protocol-bridge:
     name: Protocol bridge
     needs: [version, mac-signing]
-    runs-on: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
+    runs-on: macos-latest
     permissions:
       contents: read
     env:
