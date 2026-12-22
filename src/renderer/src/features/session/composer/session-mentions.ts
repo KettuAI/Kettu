@@ -18,6 +18,7 @@ import {
   SESSION_MENTION_LIMIT,
   sessionMentionToken,
   toComposerHostId,
+  withholdSessionMentions,
   type BotSessionMentionCandidate,
   type FilteredMentionableSessions,
   type ComposerHostPerspective,
@@ -25,11 +26,14 @@ import {
   type ParsedSessionMention,
   type RestoredSessionMentions,
   type SessionMentionRef,
+  type WithheldSessionMentions,
 } from '@shared/bot-session-mentions'
 import { botWorkVisibility, isBotPlaceGrant, type BotView } from '@shared/bots'
 import type { Platform } from '@shared/platform'
+import { toast } from '@renderer/components/ui/toast'
 import { botHost, host, hostAt } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { i18n } from '@renderer/lib/i18n'
 import { hostPlatform } from '@renderer/lib/platform'
 import { hostProviderStateOf, useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
@@ -44,7 +48,7 @@ import { findProjectForSession, useProjectsStore } from '@renderer/stores/projec
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { filterDelegateAgents, isDelegatableAgentStatus } from './delegation'
-import { readDraftSessionMentions, writeDraftSessionMentions } from './drafts'
+import { readDraftSessionMentions, writeDraft, writeDraftSessionMentions } from './drafts'
 import { addStoredRefs } from './stored-refs'
 
 interface SessionMentionsStore {
@@ -363,6 +367,72 @@ export type SessionEligibilityResult =
       message: string
     }
 
+function botGrantForCandidate(
+  candidate: BotSessionMentionCandidate,
+  botId: string,
+): ReturnType<typeof botGrantForSessionCandidate> {
+  const { byId, homes } = useBotsStore.getState()
+  const bot = byId[botId]
+  return botGrantForSessionCandidate(candidate, {
+    grants: Array.isArray(bot?.grants) ? bot.grants : [],
+    botHomeHostId: bot ? (homes?.[bot.id] ?? botHost(bot.id)) : null,
+    selfHostId: useHostsStore.getState().status?.self.hostId ?? null,
+  })
+}
+
+/**
+ * Which of `refs` a message to this Bot must not carry, by session id. A session this window does
+ * not know counts as not granted; a deleted one is left to the send, which omits it.
+ */
+export function ungrantedSessionMentionIds(
+  refs: readonly SessionMentionRef[],
+  botId: string,
+): ReadonlySet<string> {
+  const { byId } = useSessionsStore.getState()
+  const deleted = deletedSessionMentionIds(refs)
+  const maps = buildLookupMaps()
+  const out = new Set<string>()
+  for (const { sessionId } of refs) {
+    if (deleted.has(sessionId)) continue
+    const summary = byId[sessionId]
+    if (!summary || !botGrantForCandidate(summaryToCandidate(summary, maps), botId)) {
+      out.add(sessionId)
+    }
+  }
+  return out
+}
+
+/**
+ * Takes the references this Bot is not granted out of a draft about to be sent to it, and says so.
+ * Returns the text left, or null when nothing changed.
+ */
+export function dropUngrantedDraftMentions(
+  draft: string,
+  text: string,
+  botId: string,
+): string | null {
+  const refs = draftSessionMentions(draft)
+  const ungranted = ungrantedSessionMentionIds(refs, botId)
+  if (ungranted.size === 0) return null
+  const checked = withholdSessionMentions(text, refs, (ref) => ungranted.has(ref.sessionId))
+  if (!checked.withheld) return null
+  writeDraft(draft, checked.text)
+  toastRemovedMentions(checked.withheld, botId)
+  return checked.text
+}
+
+/** Says how many references were removed from a draft because the Bot is not granted them. */
+export function toastRemovedMentions(withheld: WithheldSessionMentions, botId: string): void {
+  toast(
+    i18n.t('composer:mentions.botUngrantedRemoved', {
+      count: new Set(withheld.tokens.map(({ ref }) => ref.sessionId)).size,
+      bot: useBotsStore.getState().byId[botId]?.name ?? 'Bot',
+    }),
+    undefined,
+    { tone: 'warning' },
+  )
+}
+
 /**
  * Shared eligibility check used by the `@` menu, sidebar drag, and sidebar row context menu so
  * all three entry points enforce identical rules and produce the same user-facing reason copy.
@@ -408,17 +478,9 @@ export function checkComposerSessionEligibility(
   const selfHostId = maps.hostsStatus?.self.hostId ?? null
   let refHostId: string | null | undefined
   if (target.botId) {
-    const botsState = useBotsStore.getState()
-    const bot = botsState.byId[target.botId] ?? null
-    const botHomeHostId = bot ? (botsState.homes?.[bot.id] ?? botHost(bot.id)) : null
-    const grants = bot && Array.isArray(bot.grants) ? bot.grants : []
-    const granted = botGrantForSessionCandidate(candidate, {
-      grants,
-      botHomeHostId,
-      selfHostId,
-    })
+    const granted = botGrantForCandidate(candidate, target.botId)
     if (!granted) {
-      const botName = bot?.name ?? 'Bot'
+      const botName = useBotsStore.getState().byId[target.botId]?.name ?? 'Bot'
       return {
         ok: false,
         reason: 'ungranted',

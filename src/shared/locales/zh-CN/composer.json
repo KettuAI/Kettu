@@ -603,6 +603,7 @@
     "cannotReferenceType": "此会话无法引用",
     "computerOfflineReason": "{{name}} 不在线",
     "botNotGrantedReason": "{{bot}} 没有 {{project}} 项目的授权",
+    "botUngrantedRemoved_other": "已移除 {{count}} 个会话引用：{{bot}} 没有对应项目的权限",
     "noComposerInView": "当前页面没有输入框",
     "projectSessions": "项目会话",
     "projectSessionsHint": "已授权项目",

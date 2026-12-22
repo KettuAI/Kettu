@@ -28738,6 +28738,174 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(paneAfter?.view.kind === 'new' ? paneAfter.view.botId : undefined).toBeUndefined()
     })
 
+    describe('session references a Bot is not granted (#9134)', () => {
+      const PROJECT = '/repo/refs-a'
+      const setup = async (grants: import('@shared/bots').BotGrant[]) => {
+        const bots = await import('./bots')
+        const sessions = await import('./sessions')
+        const drafts = await import('@renderer/features/session/composer/drafts')
+        const mentions = await import('@renderer/features/session/composer/session-mentions')
+        const transfer = await import('@renderer/features/session/new-session/draft-transfer')
+        const { startNewSessionBotChat } =
+          await import('@renderer/features/session/new-session/send-bot-chat')
+
+        const bot = makeBotView('bot-refs', { name: 'Refs', grants })
+        bots.useBotsStore.getState().receiveBot(bot, null)
+        const session = (id: string, overrides: Partial<SessionSummary>): SessionSummary => ({
+          id,
+          agentId: 'claude-code',
+          projectPath: PROJECT,
+          scratch: false,
+          title: `Title ${id}`,
+          status: 'ready',
+          attention: 'none',
+          permissionCount: 0,
+          createdAt: 100,
+          updatedAt: 100,
+          parentId: null,
+          origin: 'user',
+          routine: null,
+          description: null,
+          missing: false,
+          branch: null,
+          pr: null,
+          cache: null,
+          model: null,
+          pinnedAt: null,
+          archivedAt: null,
+          acpSessionId: null,
+          ...overrides,
+        })
+        const all = [
+          session('refs-a', {}),
+          session('refs-b', { projectPath: '/repo/refs-b' }),
+          session('refs-scratch', { projectPath: `${PROJECT}/scratch`, scratch: true }),
+          session('refs-archived', { projectPath: '/repo/refs-b', archivedAt: 200 }),
+        ]
+        sessions.useSessionsStore.setState((s) => ({
+          byId: { ...s.byId, ...Object.fromEntries(all.map((item) => [item.id, item])) },
+        }))
+
+        const projectKey = drafts.newSessionDraftId({ projectPath: PROJECT })
+        const botKey = drafts.newSessionDraftId({ botId: bot.id })
+        // The last one is a session this window has not loaded.
+        const ids = [...all.map((item) => item.id), 'refs-unknown']
+        const token = (id: string) => `[[session:${id}]]`
+        const text = `Compare ${ids.map(token).join(', ')} now`
+        const fill = (key: string) => {
+          mentions.setDraftSessionMentions(
+            key,
+            ids.map((id) => ({
+              kind: 'session' as const,
+              id,
+              sessionId: id,
+              hostId: null,
+              clientHostId: null,
+              projectPath: PROJECT,
+              projectName: 'refs',
+              title: `Title ${id}`,
+            })),
+          )
+          drafts.writeDraft(key, text)
+          drafts.flushDraft(key)
+        }
+        const move = (from: string, to: string, toBotId: string | null) =>
+          transfer.transferNewSessionDraft({
+            fromDraftKey: from,
+            fromHostId: null,
+            toDraftKey: to,
+            toHostId: null,
+            toBotId,
+          })
+        const refIds = (key: string) => mentions.draftSessionMentions(key).map((ref) => ref.id)
+        return {
+          bots,
+          bot,
+          drafts,
+          projectKey,
+          botKey,
+          ids,
+          text,
+          token,
+          fill,
+          move,
+          refIds,
+          startNewSessionBotChat,
+        }
+      }
+      const grantA = {
+        kind: 'project' as const,
+        hostId: null,
+        path: PROJECT,
+        level: 'read' as const,
+      }
+
+      it('removes every reference for a Bot without grants and restores them on the way back', async () => {
+        const s = await setup([])
+        s.fill(s.projectKey)
+        const moved = s.move(s.projectKey, s.botKey, s.bot.id)
+        expect(moved.withheldMentions?.tokens).toHaveLength(5)
+        expect(s.drafts.readDraft(s.botKey)).toBe('Compare , , , ,  now')
+        expect(s.refIds(s.botKey)).toEqual([])
+
+        s.move(s.botKey, s.projectKey, null)
+        expect(s.drafts.readDraft(s.projectKey)).toBe(s.text)
+        expect(s.refIds(s.projectKey)).toEqual(s.ids)
+      })
+
+      it('keeps only the granted project and brings the others back after an edit', async () => {
+        const s = await setup([grantA])
+        s.fill(s.projectKey)
+        s.move(s.projectKey, s.botKey, s.bot.id)
+        expect(s.drafts.readDraft(s.botKey)).toBe('Compare [[session:refs-a]], , , ,  now')
+        expect(s.refIds(s.botKey)).toEqual(['refs-a'])
+
+        s.drafts.writeDraft(s.botKey, `${s.drafts.readDraft(s.botKey)} please`)
+        s.move(s.botKey, s.projectKey, null)
+        expect(s.drafts.readDraft(s.projectKey)).toBe(`${s.text} please`)
+        expect([...s.refIds(s.projectKey)].sort()).toEqual([...s.ids].sort())
+      })
+
+      it('checks again before the first message is sent', async () => {
+        const s = await setup([grantA])
+        s.fill(s.botKey)
+        const sent: string[] = []
+        hostAtMock.mockImplementation((_host: string | null, method: string, params?: unknown) => {
+          if (method === 'bots.newChat') {
+            // The grant is withdrawn while the chat opens.
+            const bot = makeBotView(s.bot.id, {
+              name: 'Refs',
+              grants: [],
+              chats: [
+                ...s.bot.chats!,
+                {
+                  id: 'chat-refs',
+                  kind: 'user',
+                  sessionId: null,
+                  title: '',
+                  archived: false,
+                  createdAt: 2_000,
+                  updatedAt: 2_000,
+                },
+              ],
+            })
+            return Promise.resolve({ chatId: 'chat-refs', bot })
+          }
+          if (method === 'bots.sendChat') {
+            sent.push(JSON.stringify(params))
+            return Promise.resolve({ sessionId: 'sess-refs', bot: s.bot })
+          }
+          return Promise.resolve(undefined)
+        })
+        await s.startNewSessionBotChat({ botId: s.bot.id, draftKey: s.botKey, paneId: null })
+        expect(sent).toHaveLength(1)
+        expect(sent[0]).toContain('Compare')
+        expect(sent[0]).not.toContain('Title refs-')
+        expect(sent[0]).not.toContain('/repo/refs-')
+        expect(sent[0]).not.toContain('session:')
+      })
+    })
+
     it('routes remote Bot chats through their home host and preserves moved draft on sendChat failure', async () => {
       const viewMod = await import('./view')
       const botsMod = await import('./bots')
