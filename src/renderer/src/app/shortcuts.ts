@@ -59,6 +59,7 @@ import {
   toggleTerminal,
   useViewStore,
 } from '@renderer/stores/view'
+import { showZoomHint } from '@renderer/stores/zoom-hint'
 import { focusedPane, paneOrder } from '@renderer/features/split/layout'
 import { newSession, newSessionNoProject, openProjectDialog } from './actions'
 import { toggleAlwaysOnTop } from './always-on-top'
@@ -882,7 +883,9 @@ function zoomStep(key: string): ZoomStep | null {
 
 function zoomBy(step: ZoomStep): void {
   const { settings, update } = useSettingsStore.getState()
-  update({ appearance: { zoom: stepZoom(settings.appearance.zoom, step) } }).catch(
+  const zoom = stepZoom(settings.appearance.zoom, step)
+  update({ appearance: { zoom } }).then(
+    () => showZoomHint(zoom),
     (error: unknown) => console.warn(`Could not change the zoom: ${errorMessage(error)}`),
   )
 }

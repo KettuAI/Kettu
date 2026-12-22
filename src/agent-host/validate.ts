@@ -6990,6 +6990,10 @@ export function createValidators(platform: Platform): Validators {
       if (!WORKFLOW_HASH.test(hash)) throw invalidParams('hash must be a SHA-256 in hex')
       return { workflowId: workflowId(o), hash }
     },
+    'workflows.undoApprove': (params) => {
+      const o = fields(params)
+      return { workflowId: workflowId(o), copyId: string(o, 'copyId', 64) }
+    },
     'workflows.remove': (params) => ({ workflowId: workflowId(fields(params)) }),
     'workflows.pin': (params) => {
       const o = fields(params)

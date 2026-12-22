@@ -1,7 +1,7 @@
 // The Requests pane: each request the session made to its model, by turn, as the agent recorded
 // it. A row opens in place to its parameters, tokens, what it sent and received, and its records.
 
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
@@ -64,7 +64,7 @@ import {
 import { cn } from '@renderer/lib/utils'
 import { panelSession } from '@renderer/stores/view'
 import { REQUESTS_ICON } from './icon'
-import { useModelRequests, useRequestRaw } from './use-model-requests'
+import { useModelRequests, useOlderInView, useRequestRaw } from './use-model-requests'
 import './requests-pane.css'
 import { rowGlide } from '@renderer/lib/row-glide'
 
@@ -243,23 +243,38 @@ function RequestList({
     scroller.current.scrollTop = scroller.current.scrollHeight
   }, [turns])
 
-  useEffect(() => {
+  // Older turns go in above the rows in view, which stay where they are. The browser's own scroll
+  // anchoring does not do this at the top of the list, or while what is above the turns shows.
+  const lastTop = useRef(0)
+  const firstRow = useRef<{ element: Element; offset: number } | null>(null)
+  useLayoutEffect(() => {
     const root = scroller.current
-    const target = sentinel.current
-    // A failed page waits for Retry instead of failing again on every scroll.
-    if (!root || !target || !more || olderFailed) return
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) onOlder()
-      },
-      { root, rootMargin: '200px 0px 0px 0px' },
-    )
-    observer.observe(target)
-    return () => observer.disconnect()
-  }, [more, olderFailed, onOlder])
+    const start = sentinel.current
+    if (!root || !start) return
+    const offsetOf = (element: Element) =>
+      element.getBoundingClientRect().top - start.getBoundingClientRect().bottom
+    // A page cut within a turn adds rows inside it, so an open turn is followed by its first row.
+    const turn = root.querySelector('.kr-turn')
+    const element = turn?.querySelector('.kr-row') ?? turn
+    const last = firstRow.current
+    if (last?.element.isConnected && last.element !== element) {
+      const added = offsetOf(last.element) - last.offset
+      if (added > 0) root.scrollTop = lastTop.current + added
+    }
+    lastTop.current = root.scrollTop
+    firstRow.current = element ? { element, offset: offsetOf(element) } : null
+  }, [turns, folded])
+
+  useOlderInView(scroller, sentinel, { more, loadingOlder, olderFailed, loadOlder: onOlder })
 
   return (
-    <div ref={scroller} className="kr-scroll">
+    <div
+      ref={scroller}
+      className="kr-scroll"
+      onScroll={(event) => {
+        lastTop.current = event.currentTarget.scrollTop
+      }}
+    >
       {source === 'acp' && (
         <AcpBody
           sessionId={sessionId}

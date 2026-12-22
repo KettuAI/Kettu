@@ -34,7 +34,7 @@ function isFiniteNumber(value: unknown): value is number {
 
 function parseAccount(value: unknown): AgentAccount | null {
   if (value === null || value === undefined || typeof value !== 'object') return null
-  const { kind, label, email, tier } = value as Record<string, unknown>
+  const { kind, label, email, tier, id } = value as Record<string, unknown>
   if (typeof kind !== 'string' || !ACCOUNT_KINDS.has(kind as AgentAccount['kind'])) return null
   if (typeof label !== 'string') return null
   if (email !== null && typeof email !== 'string') return null
@@ -43,6 +43,7 @@ function parseAccount(value: unknown): AgentAccount | null {
     label,
     email,
     ...(typeof tier === 'string' ? { tier } : {}),
+    ...(typeof id === 'string' && id ? { id } : {}),
   }
 }
 

@@ -1,6 +1,6 @@
 import { app, BrowserWindow, Menu, type MenuItemConstructorOptions } from 'electron'
 import type { AppCommand } from '@shared/ipc'
-import type { ZoomStep } from '@shared/settings'
+import type { ZoomLevel, ZoomStep } from '@shared/settings'
 import {
   menuRegistersAcceleratorOnMac,
   resolveShortcut,
@@ -20,7 +20,8 @@ export interface MenuDeps {
   browserFocused(): boolean
   /** Toggles DevTools for a focused built-in browser view; returns true when handled. */
   toggleBrowserDevTools?(): boolean
-  zoom(step: ZoomStep): void
+  /** Zooms every window a step and returns the zoom now set. */
+  zoom(step: ZoomStep): ZoomLevel
   /** 读取当前主窗口是否处于置顶状态，用于渲染窗口菜单勾选态。 */
   alwaysOnTop(): boolean
   /** 切换主窗口置顶状态。 */
@@ -106,6 +107,8 @@ export function installMenu(deps: MenuDeps): void {
       ? { accelerator }
       : { accelerator, registerAccelerator: false }
   }
+  const zoomBy = (step: ZoomStep): void =>
+    toCurrentWindow({ kind: 'zoom-hint', zoom: deps.zoom(step) })
   const toggleDevToolsItem: MenuItemConstructorOptions = {
     label: t('menu.toggleDevTools'),
     accelerator: 'Alt+Cmd+I',
@@ -242,21 +245,21 @@ export function installMenu(deps: MenuDeps): void {
           click: () => toCurrentWindow({ kind: 'toggle-side-panel' }),
         },
         { type: 'separator' },
-        { label: t('menu.resetZoom'), accelerator: 'Cmd+0', click: () => deps.zoom(0) },
-        { label: t('menu.zoomIn'), accelerator: 'Cmd+=', click: () => deps.zoom(1) },
-        { label: t('menu.zoomOut'), accelerator: 'Cmd+-', click: () => deps.zoom(-1) },
+        { label: t('menu.resetZoom'), accelerator: 'Cmd+0', click: () => zoomBy(0) },
+        { label: t('menu.zoomIn'), accelerator: 'Cmd+=', click: () => zoomBy(1) },
+        { label: t('menu.zoomOut'), accelerator: 'Cmd+-', click: () => zoomBy(-1) },
         // Hidden twins, so each key zooms with Shift and without, as in Chrome.
         {
           label: t('menu.zoomIn'),
           accelerator: 'Cmd+Plus',
           visible: false,
-          click: () => deps.zoom(1),
+          click: () => zoomBy(1),
         },
         {
           label: t('menu.zoomOut'),
           accelerator: 'Cmd+_',
           visible: false,
-          click: () => deps.zoom(-1),
+          click: () => zoomBy(-1),
         },
         ...development,
         { type: 'separator' },

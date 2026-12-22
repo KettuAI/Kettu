@@ -119,7 +119,10 @@
     "showAll": "Show all",
     "showFullDiff": "Show full diff",
     "mcp": "{{server}}: {{tool}}",
-    "hookFailed": "Hook failed"
+    "hookFailed": "Hook failed",
+    "hookName": "{{event}} hook",
+    "hookNameMatcher": "{{event}} hook ({{matcher}})",
+    "hookOrigin": "This hook comes from the agent’s own settings, not from Kettu."
   },
   "kettuTool": {
     "read_kettu_guide": "Read Kettu guide",

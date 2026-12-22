@@ -1524,6 +1524,14 @@ function chatLevelLabel(level: BotGrantLevel): string {
   }
 }
 
+/**
+ * The title of a chat as the agent may read it in Kettu's own words. A private channel chat's comes
+ * from its plugin until someone renames the chat, so it is left out.
+ */
+function chatTitleForAgent(chat: BotChat): string {
+  return chat.channel?.direct && !chat.titleManuallySet ? '' : chat.title
+}
+
 /** What a chat that holds a channel conversation tells its agent about where it talks. */
 function channelChatLines(bot: Bot, chat: BotChat, level: BotGrantLevel): string {
   const channel = chat.channel
@@ -2807,10 +2815,10 @@ export class BotManager {
     reason: 'archived' | 'removed',
   ): RedirectedChatNote {
     const chat = botChatOfSession(bot, sourceSessionId)
-    const rawTitle = (chat?.title || this.deps.sessions.sessionTitle?.(sourceSessionId) || '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 80)
+    const known = chat?.channel?.direct
+      ? chatTitleForAgent(chat)
+      : chat?.title || this.deps.sessions.sessionTitle?.(sourceSessionId)
+    const rawTitle = (known || '').replace(/\s+/g, ' ').trim().slice(0, 80)
     return {
       reason,
       ...(rawTitle ? { title: rawTitle } : {}),
@@ -12077,6 +12085,7 @@ export class BotManager {
           ) ?? null)
         : null)
     const otherChat = chat !== null && chat.kind !== 'main' && !isBotDefaultChat(bot, chat)
+    const agentTitle = chat ? chatTitleForAgent(chat) : ''
     const level = chat ? botChatLevel(bot, chat) : this.chatLevelOf(bot, chatSessionId)
     const temporary = this.getTemporaryGrants(bot.id, chatSessionId)
     const info = await this.listTargetsForBot(bot.id, chatSessionId, {
@@ -12131,7 +12140,7 @@ export class BotManager {
       '<kettu-bot-context>',
       `You are Kettu Bot "${bot.name}" (@${bot.handle}, id=${bot.id}).`,
       otherChat
-        ? `This is one of your chats beside the main one${chat.title ? ` ("${chat.title}")` : ''}: it has its own context but shares your role, memory, folder, grants and work. Work you hand out from here reports back here.`
+        ? `This is one of your chats beside the main one${agentTitle ? ` ("${agentTitle}")` : ''}: it has its own context but shares your role, memory, folder, grants and work. Work you hand out from here reports back here.`
         : 'This is your main chat. The user may open other chats beside it; they share your role, memory, folder, grants and work.',
       chat?.kind === 'channel' ? channelChatLines(bot, chat, level) : '',
       `Your current working directory is this Bot’s own folder, where this chat runs at ${chatLevelLabel(level)}; keep your notes in notes/, find what the user sent you in inbox/, and put scratch files and command output in tmp/, which is cleared after 7 days.`,
@@ -17785,7 +17794,9 @@ export class BotManager {
 
   /** The open chat a channel conversation holds, opened on its first message. */
   private async channelChatFor(bot: Bot, message: ChannelInboundMessage): Promise<BotChat> {
-    const chatTitle = message.chatTitle?.trim() || null
+    const givenTitle = message.chatTitle?.trim() || null
+    // A private chat's name only titles a new chat: it is not kept as a group's name is.
+    const chatTitle = message.isDirect ? null : givenTitle
     const topicId = message.isDirect ? null : message.threadId
     const channel: BotChatChannel = {
       channelKey: message.channelKey,
@@ -17823,7 +17834,7 @@ export class BotManager {
       id: makeId('chat'),
       kind: 'channel',
       sessionId: null,
-      title: (chatTitle ?? fallback).slice(0, BOT_CHAT_TITLE_CHARS),
+      title: (givenTitle ?? fallback).slice(0, BOT_CHAT_TITLE_CHARS),
       archived: false,
       createdAt: now,
       updatedAt: now,

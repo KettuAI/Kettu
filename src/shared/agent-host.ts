@@ -494,6 +494,7 @@ import type { TurnPhase } from './turn-phase'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from './turn-undo'
 import type {
   ApprovedWorkflow,
+  ApprovedWorkflowEntry,
   PendingWorkflowRead,
   SessionTaskRef,
   WorkflowAddSource,
@@ -568,6 +569,11 @@ export interface AgentAccount {
   email: string | null
   /** The subscription's multiple of the base plan, such as "5x" of Claude Max; absent when unknown. */
   tier?: string
+  /**
+   * An opaque hash of the vendor's own id for the account, the same on every computer, for an agent
+   * whose sign-in may name no email. Only for comparing accounts: never shown, logged or reported.
+   */
+  id?: string
 }
 
 export interface PlanLimit {
@@ -3407,7 +3413,15 @@ export interface HostContract {
     result: { entry: WireWorkflowEntry; changed: boolean }
   }
   // Approves the file the user was shown; naming a waiting version's hash makes it the one used.
-  'workflows.approve': { params: { workflowId: string; hash: string }; result: WireWorkflowEntry }
+  'workflows.approve': {
+    params: { workflowId: string; hash: string }
+    result: ApprovedWorkflowEntry<WireWorkflowEntry>
+  }
+  // Puts back the user's file an approval replaced, its approval and the waiting version with it.
+  'workflows.undoApprove': {
+    params: { workflowId: string; copyId: string }
+    result: WireWorkflowEntry
+  }
   'workflows.remove': { params: { workflowId: string }; result: void }
   // Who does a step for every task of the workflow; null goes back to Auto.
   'workflows.pin': {
@@ -5540,6 +5554,7 @@ export const HOST_METHODS = [
   'workflows.cancelPlan',
   'workflows.update',
   'workflows.approve',
+  'workflows.undoApprove',
   'workflows.remove',
   'workflows.pin',
   'workflows.setEnabled',

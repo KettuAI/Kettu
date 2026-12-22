@@ -2,7 +2,12 @@
 // agents, and every view shows the newest of those readings.
 
 import type { AgentStatus, PlanLimit, PlanResets, ResetsError } from '@shared/agent-host'
-import { planAccountCardKey, planAccountKey, planOwnKey } from '@shared/plan-accounts'
+import {
+  planAccountCardKey,
+  planAccountKey,
+  planAccountKeys,
+  planOwnKey,
+} from '@shared/plan-accounts'
 import { isLimitExhausted, summarizeAgentPlanLimits } from '@shared/plan-limits'
 import type { AgentId } from '@shared/thread'
 
@@ -29,9 +34,9 @@ export const readAtOf = (limits: readonly PlanLimit[]): number | null =>
   limits.length > 0 ? Math.max(...limits.map((limit) => limit.observedAt)) : null
 
 /**
- * What tells one subscription account on any computer: the harness, the email, the plan and its
- * tier. Null when the agent signs in some other way or reports no email, so its account cannot be
- * told.
+ * What tells one subscription account on any computer: the harness with the vendor's id for the
+ * account, else with the email, the plan and its tier. Null when the agent signs in some other way
+ * or reports neither, so its account cannot be told.
  */
 export function accountKey(agent: Pick<AgentStatus, 'harnessId' | 'account'>): string | null {
   return planAccountKey(agent)
@@ -47,20 +52,25 @@ export interface PlanReading {
 /**
  * The newest reading of each account on any of `hosts`. Limits belong to the account, so one
  * signed in on several computers shows one reading everywhere; windows of two readings are never
- * mixed, so a window only an older one has does not come back.
+ * mixed, so a window only an older one has does not come back. A reading is found by each key its
+ * account goes by on `hosts`.
  */
 export function newestReadings(hosts: readonly HostPlanList[]): Map<string, PlanReading> {
   const readings = new Map<string, PlanReading>()
+  const keys = planAccountKeys(hosts.flatMap(({ agents }) => agents))
   for (const { hostId, agents } of hosts) {
     for (const agent of agents) {
       if (agent.officialDisabled === true) continue
-      const key = accountKey(agent)
+      const key = keys.of(agent)
       const readAt = readAtOf(agent.limits)
       if (key === null || readAt === null) continue
       const kept = readings.get(key)
       if (kept && kept.readAt >= readAt) continue
       readings.set(key, { hostId, limits: agent.limits, readAt })
     }
+  }
+  for (const [key, reading] of [...readings]) {
+    for (const alias of keys.aliases(key)) readings.set(alias, reading)
   }
   return readings
 }
@@ -143,10 +153,11 @@ export function accountAgents(
 ): AccountAgent[] {
   const found: AccountAgent[] = []
   const names = new Map<string, Set<string>>()
+  const keys = planAccountKeys(hosts.flatMap(({ agents }) => agents))
   for (const { hostId, agents } of hosts) {
     for (const agent of agents) {
       if (agent.officialDisabled === true) continue
-      const account = accountKey(agent)
+      const account = keys.of(agent)
       const key = account === null ? ownKey(hostId, agent.id) : accountCardKey(account)
       names.set(key, (names.get(key) ?? new Set()).add(agent.name))
       const same = found.find((other) => other.key === key)
@@ -307,12 +318,13 @@ export function limitWays(
   options?: { force?: boolean },
 ): Map<string, LimitWay[]> {
   const ways = new Map<string, (LimitWay & { running: boolean })[]>()
+  const keys = planAccountKeys(hosts.flatMap(({ agents }) => agents))
   for (const { hostId, agents } of hosts) {
     if (!reachable(hostId)) continue
     for (const agent of agents) {
       if (agent.disabled || agent.registered === false || agent.officialDisabled === true) continue
       const running = agent.state === 'ready'
-      const account = accountKey(agent)
+      const account = keys.of(agent)
       if (agent.providers !== undefined) {
         if (!running && agent.state !== 'available') continue
         ways.set(ownKey(hostId, agent.id), [{ hostId, agentId: agent.id, running }])
@@ -330,12 +342,24 @@ export function limitWays(
       ways.set(key, [...(ways.get(key) ?? []), { hostId, agentId: agent.id, running }])
     }
   }
+  const accountOf = new Map(
+    hosts.flatMap(({ agents }) =>
+      agents.flatMap((agent) => {
+        const account = keys.of(agent)
+        return account === null ? [] : [[accountCardKey(account), account] as const]
+      }),
+    ),
+  )
+  // A card of fewer computers than `hosts` may go by one of the account's other keys.
   return new Map(
-    [...ways].map(([key, list]) => [
-      key,
-      [...list.filter((way) => way.running), ...list.filter((way) => !way.running)].map(
-        ({ hostId, agentId }) => ({ hostId, agentId }),
-      ),
-    ]),
+    [...ways].flatMap(([key, list]) => {
+      const ordered = [
+        ...list.filter((way) => way.running),
+        ...list.filter((way) => !way.running),
+      ].map(({ hostId, agentId }) => ({ hostId, agentId }))
+      const account = accountOf.get(key)
+      const aliases = account === undefined ? [] : keys.aliases(account).map(accountCardKey)
+      return [key, ...aliases].map((each) => [each, ordered] as const)
+    }),
   )
 }

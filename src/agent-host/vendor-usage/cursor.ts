@@ -6,6 +6,7 @@
 import { execFile, spawn } from 'node:child_process'
 import path from 'node:path'
 import type { AgentAccount, PlanLimit } from '@shared/agent-host'
+import { isCodexLimitRejectionError } from '../codex/account'
 import { stripAnsi } from '../exit-reason'
 import { t } from '../i18n'
 import { number, object, percentLimit, time, type VendorUsage } from './common'
@@ -374,6 +375,64 @@ function percent(value: unknown): number | null {
 }
 
 /**
+ * What is left of the on-demand budget, in cents, by the fields of the CLI's own
+ * `GetCurrentPeriodUsageResponse.SpendLimitUsage` (2026.12.15). A member's own limit and the
+ * team's pool each stop the spending. A budget of zero or none says nothing: null.
+ */
+function onDemandLeft(value: unknown): number | null {
+  const spend = object(value)
+  if (!spend) return null
+  const left: number[] = []
+  for (const [limit, remaining] of [
+    [spend.individualLimit, spend.individualRemaining],
+    [spend.pooledLimit, spend.pooledRemaining],
+  ]) {
+    if ((number(limit) ?? 0) > 0) left.push(number(remaining) ?? 0)
+  }
+  const least = left.length > 0 ? Math.min(...left) : 0
+  return least > 0 ? least : null
+}
+
+/** The pool a model's use counts in; null when the last reading cannot tell. */
+export function cursorPoolOf(
+  model: unknown,
+  autoModels: readonly string[] | null,
+): 'auto' | 'other_models' | null {
+  if (typeof model !== 'string') return null
+  const id = model
+    .trim()
+    .toLowerCase()
+    .replace(/\[.*\]$/, '')
+  if (!id) return null
+  if (id === 'auto' || id === 'default') return 'auto'
+  if (!autoModels) return null
+  const listed = autoModels.map((name) => name.trim().toLowerCase())
+  if (listed.includes(id)) return 'auto'
+  // Perhaps a listed model with its effort or speed in the id, perhaps another model.
+  return listed.some((name) => name && id.startsWith(`${name}-`)) ? null : 'other_models'
+}
+
+const LIMITED_REPLY = /(?:^|\n\n)(?:Upgrade your plan|Add a payment method) to continue$/
+const UNANSWERED_REPLY =
+  /(?:^|\n\n)(?:Please sign in|Check your settings) to continue$|^(?:Copied request ID: |Request ID: |No request ID found|No prompt content provided)/
+const ERROR_REPLY = /(?:^|\n\n)Error: /g
+
+/**
+ * How a turn that ended normally went. Cursor's ACP mode never fails a prompt: it writes the
+ * request's error as the end of the reply and answers `end_turn` (read in CLI 2026.12.15).
+ */
+export function cursorTurnOutcome(reply: string | null): 'answered' | 'limited' | 'unclear' {
+  const text = reply?.trim()
+  if (!text) return 'unclear'
+  if (LIMITED_REPLY.test(text)) return 'limited'
+  if (UNANSWERED_REPLY.test(text)) return 'unclear'
+  const error = [...text.matchAll(ERROR_REPLY)].at(-1)
+  if (!error) return 'answered'
+  const said = text.slice(error.index + error[0].length)
+  return isCodexLimitRejectionError(new Error(said)) ? 'limited' : 'unclear'
+}
+
+/**
  * The current period's usage and the plan: a merged plan has one included pool, the others an
  * Auto pool and a pool for the other models beside the total.
  */
@@ -400,7 +459,17 @@ export function parseCursorUsage(usage: unknown, plan: unknown, now: number): Ve
     }
   }
   const tier = typeof info?.planName === 'string' && info.planName ? info.planName : undefined
-  return { ...(tier ? { tier } : {}), limits, balances: [] }
+  const left = onDemandLeft(body.spendLimitUsage)
+  const autoModels = Array.isArray(body.autoBucketModels)
+    ? body.autoBucketModels.filter((id): id is string => typeof id === 'string')
+    : null
+  return {
+    ...(tier ? { tier } : {}),
+    ...(left !== null ? { extraUsageLeft: left } : {}),
+    ...(autoModels ? { autoModels } : {}),
+    limits,
+    balances: [],
+  }
 }
 
 /**

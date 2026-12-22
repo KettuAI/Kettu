@@ -102,7 +102,10 @@
     "showAll": "显示全部",
     "showFullDiff": "显示完整差异",
     "mcp": "{{server}}：{{tool}}",
-    "hookFailed": "Hook 失败"
+    "hookFailed": "Hook 失败",
+    "hookName": "{{event}} Hook",
+    "hookNameMatcher": "{{event}} Hook（{{matcher}}）",
+    "hookOrigin": "这个 Hook 来自智能体自己的设置，不是 Kettu 的。"
   },
   "kettuTool": {
     "read_kettu_guide": "读取 Kettu 指南",

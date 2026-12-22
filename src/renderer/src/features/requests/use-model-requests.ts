@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import type {
   ModelRequest,
   ModelRequestRaw,
@@ -23,7 +23,10 @@ export interface ModelRequestsState {
   /** Whether turns before these remain to be read. */
   more: boolean
   loadingOlder: boolean
-  /** The page before these could not be read; the rows and its cursor stay, for a retry. */
+  /**
+   * The page before these could not be read, or held nothing new; the rows and its cursor stay,
+   * for a retry.
+   */
   olderFailed: boolean
   /** Why the newest page could not be read. */
   error: string | null
@@ -59,6 +62,10 @@ export function mergeTurns(older: RequestTurn[], newer: RequestTurn[]): RequestT
   for (const turn of newer) if (byId.has(turn.id)) out.push(turn)
   return out
 }
+
+/** How much some turns hold, to tell whether a page added anything. */
+const held = (turns: RequestTurn[]): number =>
+  turns.reduce((n, turn) => n + 1 + turn.requests.length, 0)
 
 /** What changes with each request the session makes, to read the newest page again on. */
 function requestStamp(session: SessionView | undefined): string {
@@ -161,12 +168,18 @@ export function useModelRequests(sessionId: string): ModelRequestsState & {
     host('sessions.modelRequests', { sessionId, before: from })
       .then((page) => {
         before.current = page?.before ?? null
-        setState((s) => ({
-          ...s,
-          turns: page ? mergeTurns(page.turns, s.turns) : s.turns,
-          more: !!page?.before,
-          loadingOlder: false,
-        }))
+        setState((s) => {
+          const turns = page ? mergeTurns(page.turns, s.turns) : s.turns
+          const more = !!page?.before
+          return {
+            ...s,
+            turns,
+            more,
+            loadingOlder: false,
+            // Reading on by itself past a page that added nothing might never end.
+            olderFailed: more && held(turns) === held(s.turns),
+          }
+        })
       })
       .catch(() => setState((s) => ({ ...s, loadingOlder: false, olderFailed: true })))
       .finally(() => {
@@ -175,6 +188,37 @@ export function useModelRequests(sessionId: string): ModelRequestsState & {
   }, [sessionId])
 
   return { ...state, loadOlder, retry: () => setAttempt((n) => n + 1) }
+}
+
+/**
+ * Reads older pages one at a time while `sentinel`, where they go in, is in view of `scroller` or
+ * just above it. An observer reports only changes, and a page may be too short to move the
+ * sentinel out, so each page read gets a new observer, which reports where the sentinel is now.
+ */
+export function useOlderInView(
+  scroller: RefObject<Element | null>,
+  sentinel: RefObject<Element | null>,
+  {
+    more,
+    loadingOlder,
+    olderFailed,
+    loadOlder,
+  }: Pick<ModelRequestsState, 'more' | 'loadingOlder' | 'olderFailed'> & { loadOlder: () => void },
+): void {
+  useEffect(() => {
+    const root = scroller.current
+    const target = sentinel.current
+    // A failed page waits for Retry instead of failing again on every scroll.
+    if (!root || !target || !more || loadingOlder || olderFailed) return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.at(-1)?.isIntersecting) loadOlder()
+      },
+      { root, rootMargin: '200px 0px 0px 0px' },
+    )
+    observer.observe(target)
+    return () => observer.disconnect()
+  }, [scroller, sentinel, more, loadingOlder, olderFailed, loadOlder])
 }
 
 export interface RequestRawState {
