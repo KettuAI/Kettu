@@ -732,6 +732,41 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     await agents.stopAll()
   })
 
+  it('cancels an agy usage read in flight when the host stops, without recording a failure (#8464)', async () => {
+    let started: ProgramOptions | null = null
+    const runProgram = vi.fn(
+      (options: ProgramOptions): Promise<ProgramRun> =>
+        new Promise((resolve) => {
+          started = options
+          options.signal?.addEventListener('abort', () =>
+            resolve({
+              code: null,
+              signal: 'SIGTERM',
+              timedOut: false,
+              aborted: true,
+              output: new TextRing(1024),
+              stdout: '',
+            }),
+          )
+        }),
+    )
+    const agents = await createAgyManager({
+      version: '1.5.30',
+      busyRef: { count: 0 },
+      liveRef: { count: 0 },
+      runProgram,
+    })
+
+    const refresh = agents.refreshLimits('antigravity', { force: true, probePlan: false })
+    await vi.waitFor(() => expect(started).not.toBeNull(), { timeout: 5_000 })
+    await agents.stopAll()
+
+    expect(started!.signal?.aborted).toBe(true)
+    await refresh
+    expect(runProgram).toHaveBeenCalledTimes(1)
+    expect(agents.status('antigravity').limitsError).toBeUndefined()
+  })
+
   it('uses narrowed activeTurnSessions for keyring default accounts so idle timers do not starve refreshes (#6277)', async () => {
     const busyRef = { count: 2 }
     const activeTurnRef = { count: 0 }

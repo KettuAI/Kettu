@@ -15,6 +15,8 @@ export interface ScanRequest {
   extraPaths?: Partial<Record<AgentId, readonly string[]>>
   /** Optional sibling-claimed paths excluded from default-instance auto-discovery. */
   excludePaths?: Partial<Record<AgentId, readonly string[]>>
+  /** Log folders of the harness that shares an agent's log format (Pi and Oh My Pi). */
+  peerPaths?: Partial<Record<AgentId, readonly string[]>>
   /** Agents whose saved file cursors should be ignored on this scan (e.g. after ownership transfer). */
   ignoreCursors?: readonly AgentId[]
   home: string
