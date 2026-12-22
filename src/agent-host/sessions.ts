@@ -1022,6 +1022,7 @@ import { GenUiCards } from './sessions/genui-cards'
 import { ThreadPages } from './sessions/thread-pages'
 import { ArchivedList } from './sessions/archived-list'
 import { CommandLists } from './sessions/command-lists'
+import { permissionSource } from './sessions/permission-source'
 
 /** Input shared by `prepareBotMainSession` and `createBotMainSession`. */
 export interface BotMainSessionPrepareParams {
@@ -2484,6 +2485,7 @@ export class SessionManager {
       ...(record.externalWorktree ? { externalWorktree: true as const } : {}),
       ...(record.importInfo ? { importInfo: { ...record.importInfo } } : {}),
       ...(record.agentWorktree ? { agentWorktree: { ...record.agentWorktree } } : {}),
+      ...this.permissionSummary(record, live),
       ...(live?.prepared
         ? {
             prepared: {
@@ -2495,6 +2497,28 @@ export class SessionManager {
           }
         : {}),
     }
+  }
+
+  /** What answers the session's permission requests besides the user, for its summary. */
+  private permissionSummary(
+    record: SessionRecord,
+    live: Live | undefined,
+  ): Pick<SessionSummary, 'permission'> {
+    const config = live?.thread.session.config ?? []
+    const scope =
+      live !== undefined
+        ? live.routineScope
+        : record.origin === 'bot_main' && record.bot?.botId && !record.botModeChosen
+          ? (this.deps.botMainScope?.(record.bot.botId, record.agentId, record.id) ?? null)
+          : null
+    const permission = permissionSource({
+      record,
+      scope,
+      mode: effectiveModeOf(record.agentId, config)?.value ?? this.storedModeOf(record),
+      ranked: isRanked(harnessOf(record.agentId)),
+      policyReplaced: () => this.policyReplacedByMode(record.id),
+    })
+    return permission ? { permission } : {}
   }
 
   list(projectPath?: string, options?: { excludeArchived?: boolean }): SessionSummary[] {

@@ -40,6 +40,7 @@ import { botHost, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useResolvedHostLabel } from '@renderer/stores/hosts'
+import { BotGrantEffects } from '@renderer/features/permissions/bot-grant-effects'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
 import { useAnswering } from './use-answering'
@@ -358,7 +359,11 @@ function BotTargetAccessCard({
             ),
           }}
         >
-          {(unregisterOnly || levels.length > 1 || !requested || isFolderMigration) && (
+          {(unregisterOnly ||
+            levels.length > 1 ||
+            !requested ||
+            isFolderMigration ||
+            (bot && !registerOnly)) && (
             <div className="ks-bot-access__body">
               {unregisterOnly && (
                 <p className="ks-bot-access__note">{t('bots:targetAccess.unregisterSafeNote')}</p>
@@ -458,6 +463,19 @@ function BotTargetAccessCard({
                     )}
                   />
                 </div>
+              )}
+              {bot && !registerOnly && !unregisterOnly && (
+                <BotGrantEffects
+                  home={botHome}
+                  agentId={bot.agentId}
+                  grants={[
+                    {
+                      hostId: entry.hostId,
+                      level: isFolderMigration ? migration.targetLevel : level,
+                    },
+                  ]}
+                  place="plain"
+                />
               )}
               {hint && (
                 <p className="ks-bot-access__hint">

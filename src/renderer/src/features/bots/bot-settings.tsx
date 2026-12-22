@@ -155,6 +155,7 @@ import {
 } from './bot-page-model'
 import { formatBotCreator } from './bot-provenance'
 import { BotSettingsStyles } from './bot-settings-styles'
+import { BotGrantEffects } from '@renderer/features/permissions/bot-grant-effects'
 import { ChannelEntryPage, ChannelEntryRows, Fact, PlainRow, Section } from './channel-entries'
 import { HeldGrants } from './held-grants'
 import { isPrivateEntry, usesChannel } from './channel-view'
@@ -1298,7 +1299,15 @@ function ProjectsPage({
       <Section
         label={t('manage.granted')}
         count={places.length || undefined}
-        foot={t('manage.levelsNote')}
+        note={
+          <BotGrantEffects
+            home={home}
+            agentId={bot.agentId}
+            grants={places.flatMap(({ grant }) => ('hostId' in grant ? [grant] : []))}
+            place="note"
+            fallback={<GroupNote>{t('manage.levelsNote')}</GroupNote>}
+          />
+        }
       >
         {places.length === 0 && (
           <div className="k-row">

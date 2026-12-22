@@ -206,6 +206,7 @@ export function Section({
   description,
   actions,
   foot,
+  note,
   children,
 }: {
   label: string
@@ -213,6 +214,8 @@ export function Section({
   description?: ReactNode
   actions?: ReactNode
   foot?: ReactNode
+  /** Under the card like `foot`, with paragraphs of its own. */
+  note?: ReactNode
   children: ReactNode
 }) {
   return (
@@ -220,6 +223,7 @@ export function Section({
       <GroupLabel group={{ id: label, label, count, description, actions }} />
       <RowGroup>{children}</RowGroup>
       {foot && <GroupNote>{foot}</GroupNote>}
+      {note}
     </section>
   )
 }

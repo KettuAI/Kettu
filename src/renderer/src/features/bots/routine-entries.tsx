@@ -61,6 +61,7 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
+import { RoutinePermissionEffect } from '@renderer/features/permissions/routine-permission-effect'
 import { openActiveRun } from '@renderer/features/routines/actions'
 import { DeleteRoutineDialog } from '@renderer/features/routines/delete-routine-dialog'
 import { FailedRunDetails } from '@renderer/features/routines/failed-run'
@@ -699,6 +700,13 @@ export function NewBotRoutinePage({
             grantLevel={grantLevel}
             onChange={setPermissionMode}
           />
+          <RoutinePermissionEffect
+            hostId={home}
+            agentId={bot.agentId}
+            scope={scope}
+            permissionMode={permissionMode}
+            bot={{ grantLevel, workspace: projectPath === null }}
+          />
           <PlainRow
             name={t('manage.routineAllowSubsessions')}
             line={t('manage.routineAllowSubsessionsHint', { name: bot.name })}
@@ -1181,6 +1189,13 @@ function BotRoutineBody({
             permissionMode={routine.permissionMode ?? null}
             grantLevel={grantLevel}
             onChange={(permissionMode) => save({ permissionMode })}
+          />
+          <RoutinePermissionEffect
+            hostId={home}
+            agentId={followingBot ? bot.agentId : routine.agentId}
+            scope={routine.scope}
+            permissionMode={routine.permissionMode ?? null}
+            bot={{ grantLevel, workspace: routine.projectPath === null }}
           />
           <PlainRow
             name={t('manage.routineAllowSubsessions')}

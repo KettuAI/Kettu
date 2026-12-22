@@ -301,6 +301,35 @@ export function grantLevelOfScope(level: PermissionScope['level']): BotGrantLeve
   return level === 'edit' ? 'write' : level
 }
 
+/**
+ * What a Bot's routine runs at: its chosen mode capped to the Bot's grant for the target, or without
+ * one its scope capped to the grant, which is `BOT_WORKSPACE_LEVEL` in the Bot's own workspace.
+ */
+export function botRoutineLevel(input: {
+  permissionMode: WorkflowPermissionMode | null | undefined
+  scope: PermissionScope
+  grantLevel: BotGrantLevel
+  workspace: boolean
+}): {
+  permissionMode: WorkflowPermissionMode | null
+  level: BotGrantLevel
+  scope: PermissionScope
+} {
+  const permissionMode = capBotRoutinePermissionMode(input.permissionMode, input.grantLevel)
+  const level =
+    permissionMode !== null
+      ? grantLevelOfWorkflowPermission(permissionMode)
+      : minGrantLevel(
+          input.workspace ? BOT_WORKSPACE_LEVEL : input.grantLevel,
+          grantLevelOfScope(input.scope.level),
+        )
+  return {
+    permissionMode,
+    level,
+    scope: { level: scopeLevelOf(level === 'full' ? 'commands' : level), web: input.scope.web },
+  }
+}
+
 /** The scope a non-full level is gated by; network is not a grant, so web is always on. */
 export function scopeOfLevel(level: Exclude<BotGrantLevel, 'full'>): PermissionScope {
   return { level: scopeLevelOf(level), web: true }
