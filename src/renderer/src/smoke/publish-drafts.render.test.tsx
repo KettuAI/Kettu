@@ -4,7 +4,12 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { PublishPlan } from '@shared/agent-host'
-import type { MarketPublished, MineListing, PublishDraftEdits } from '@shared/market-publish'
+import {
+  LISTING_LINE_CHARS,
+  type MarketPublished,
+  type MineListing,
+  type PublishDraftEdits,
+} from '@shared/market-publish'
 import { applyLanguage } from '@renderer/lib/i18n'
 import type { HostRequest } from '@renderer/lib/host'
 import { endPublishFlow, openPublishReview } from '@renderer/features/marketplace/publish-flow'
@@ -98,7 +103,7 @@ const request = ((method: string, params: unknown) => {
 const sent = (method: string) =>
   requests.filter((each) => each.method === method).map((each) => each.params)
 
-async function openPage(edits?: PublishDraftEdits): Promise<() => void> {
+async function openPage(edits?: PublishDraftEdits, open = plan): Promise<() => void> {
   const published: MarketPublished = {
     account: ACCOUNT,
     mine: { publisher: null, listings: [listing], storage: { bytes: 0, limit: 1 } },
@@ -131,7 +136,7 @@ async function openPage(edits?: PublishDraftEdits): Promise<() => void> {
   const hostId = `publish-drafts-${++hosts}`
   publishedStore(hostId, request).setState({ account: ACCOUNT, published })
   answers['market.published'] = () => published
-  const id = openPublishReview({ folder: FOLDER, label: null, draftId: null, plan })
+  const id = openPublishReview({ folder: FOLDER, label: null, draftId: null, plan: open })
   flow = id
   const page = render(
     <HostScopeContext.Provider value={{ ...LOCAL_SCOPE, hostId, request }}>
@@ -159,6 +164,21 @@ async function typeReadme(value: string): Promise<void> {
     fireEvent.change(screen.getByRole('textbox', { name: 'README' }), { target: { value } })
   })
 }
+
+async function typeIn(field: 'Name' | 'One-liner', value: string): Promise<HTMLElement> {
+  await click('button', field)
+  const input = screen.getByRole('textbox', { name: field })
+  await act(async () => fireEvent.change(input, { target: { value } }))
+  return input
+}
+
+async function press(target: HTMLElement, key: string): Promise<void> {
+  await act(async () => fireEvent.keyDown(target, { key }))
+  await settle()
+}
+
+const lastUnsaved = () =>
+  (sent('market.saveDraftEdits').at(-1) as { edits: PublishDraftEdits } | undefined)?.edits.unsaved
 
 /** Past the pause the page waits for before it saves the folder's draft. */
 const pause = () => act(() => new Promise((resolve) => setTimeout(resolve, 800)))
@@ -262,5 +282,91 @@ describe('the draft of a listing whose edits save at once', () => {
     endPublishFlow(flow!)
     await openPage({ ...oldEdits, about: null, unsaved: { about: 'A README not saved' } })
     expect(document.body.textContent).toContain('A README not saved')
+  })
+})
+
+describe('a name or one-liner that is left empty, cancelled or too long', () => {
+  it.each([
+    ['Name', 'Enter'],
+    ['Name', 'Escape'],
+    ['One-liner', 'Enter'],
+    ['One-liner', 'Escape'],
+  ] as const)('%s left empty with %s is the listing’s again', async (field, key) => {
+    await openPage()
+    const input = await typeIn(field, '')
+    await pause()
+    await press(input, key)
+    await pause()
+    expect(screen.queryByRole('textbox', { name: field })).toBeNull()
+    expect(document.body.textContent).toContain(listing.name)
+    expect(document.body.textContent).toContain(listing.description)
+    expect(lastUnsaved() ?? {}).toEqual({})
+    expect(sent('market.updateListing')).toEqual([])
+  })
+
+  it('takes a cancelled line out of the draft before the page closes', async () => {
+    const close = await openPage()
+    const input = await typeIn('One-liner', 'Half a thou')
+    await pause()
+    expect(lastUnsaved()).toEqual({ description: 'Half a thou' })
+    await press(input, 'Escape')
+    close()
+    expect(lastUnsaved()).toEqual({})
+    expect(sent('market.updateListing')).toEqual([])
+  })
+
+  it('goes back to an earlier change that is not on the listing', async () => {
+    await openPage({ ...oldEdits, about: null, unsaved: { description: 'Not saved yet' } })
+    await press(await typeIn('One-liner', 'Something else'), 'Escape')
+    expect(document.body.textContent).toContain('Not saved yet')
+    await pause()
+    expect(lastUnsaved() ?? { description: 'Not saved yet' }).toEqual({
+      description: 'Not saved yet',
+    })
+  })
+
+  it('leaves another language as the listing has it', async () => {
+    await openPage()
+    await pickLanguage(/简体中文/)
+    await press(await typeIn('One-liner', ''), 'Enter')
+    await pause()
+    expect(document.body.textContent).toContain('写 PR 描述')
+    expect(lastUnsaved() ?? {}).toEqual({})
+    expect(sent('market.writeListingText')).toEqual([])
+  })
+
+  it('keeps a line that is too long in the draft', async () => {
+    const long = 'x'.repeat(LISTING_LINE_CHARS + 1)
+    await openPage()
+    await press(await typeIn('One-liner', long), 'Enter')
+    await pause()
+    expect(lastUnsaved()).toEqual({ description: long })
+    expect(sent('market.updateListing')).toEqual([])
+  })
+})
+
+describe('the README of a first publish', () => {
+  const first: PublishPlan = {
+    ...plan,
+    ask: { ...plan.ask!, listingId: null, previous: null, version: '1.0.0' },
+    about: 'The README in the folder',
+  }
+
+  it('is read only in another language than its own', async () => {
+    await openPage(undefined, first)
+    await pickLanguage(/简体中文/)
+    expect(document.body.textContent).toContain('The README in the folder')
+    expect(screen.queryByRole('button', { name: 'README' })).toBeNull()
+    await pickLanguage(/English/)
+    expect(screen.getByRole('button', { name: 'README' })).toBeTruthy()
+  })
+
+  it('is written in its own language from any of them', async () => {
+    answers['market.writeListing'] = () => ({ category: 'coding' })
+    await openPage(undefined, { ...first, about: '' })
+    await settle()
+    await pickLanguage(/简体中文/)
+    await click('button', 'Let an agent write it')
+    expect(sent('market.writeListing').at(-1)).toMatchObject({ task: 'readme', language: 'en' })
   })
 })

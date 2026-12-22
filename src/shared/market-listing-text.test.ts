@@ -6,6 +6,7 @@ import {
   localesOf,
   publishLanguages,
   publishLeft,
+  restoreEmptyText,
   textTooLong,
   withDraftText,
   type LeftInput,
@@ -103,7 +104,43 @@ describe('publishLeft', () => {
     const left = publishLeft(input(en, { readme: '' }))
     expect(left.blocking).toEqual([])
     expect(left.suggested).toEqual([{ id: 'readme' }])
-    expect(publishLeft(input(en)).suggested).toEqual([{ id: 'readme-original', language: 'en' }])
+    // The one README a listing has stays in its own language.
+    expect(publishLeft(input(en)).suggested).toEqual([])
+    expect(publishLeft(input(en, { ownReadme: ' ' })).suggested).toEqual([
+      { id: 'readme-original', language: 'en' },
+    ])
+    expect(publishLeft(input(en, { ownReadme: '它做什么' })).suggested).toEqual([])
+  })
+})
+
+describe('restoreEmptyText', () => {
+  const source: ListingText = {
+    original: 'en',
+    texts: {
+      en: { name: 'pr', description: 'Write PR descriptions.', origin: 'original' },
+      'zh-CN': { name: 'PR', description: '写 PR 描述', origin: 'machine' },
+    },
+  }
+  const typed = (code: string, name: string, description: string): ListingText => ({
+    ...source,
+    texts: { ...source.texts, [code]: { name, description, origin: 'confirmed' } },
+  })
+
+  it('gives an empty part the listing’s, and keeps the other', () => {
+    expect(restoreEmptyText(typed('en', ' ', 'New line'), source, 'en').texts.en).toMatchObject({
+      name: 'pr',
+      description: 'New line',
+    })
+  })
+
+  it('leaves a translation the Marketplace’s when nothing else changed', () => {
+    expect(restoreEmptyText(typed('zh-CN', 'PR', ''), source, 'zh-CN')).toEqual(source)
+  })
+
+  it('drops a language the listing does not have, unless a part of it was written', () => {
+    expect(restoreEmptyText(typed('ja', 'pr', ''), source, 'ja')).toEqual(source)
+    const half = typed('ja', 'PR の説明', '')
+    expect(restoreEmptyText(half, source, 'ja')).toBe(half)
   })
 })
 

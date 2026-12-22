@@ -140,11 +140,16 @@ export class PublishDrafts {
     return [...this.drafts].reverse()
   }
 
-  /** Keeps a draft, in place of an earlier one of the same folder. */
+  /**
+   * Keeps a draft, in place of an earlier one of the same folder, whose edits from the publish
+   * page it takes over.
+   */
   async put(draft: NewDraft): Promise<PublishDraft> {
     await this.ready
+    const edits = draft.edits ?? this.drafts.find((d) => d.path === draft.path)?.edits
     const kept: PublishDraft = {
       ...draft,
+      ...(edits ? { edits } : {}),
       id: randomUUID(),
       createdAt: this.now(),
       problems: draft.problems ?? [],

@@ -171,6 +171,25 @@ export function withUnsavedText(base: ListingText, unsaved: UnsavedListing): Lis
   return { original: base.original, texts }
 }
 
+/**
+ * The text with the parts of one language that were left empty as `source`, the listing, has them;
+ * a language the listing does not have goes again unless some of it was written.
+ */
+export function restoreEmptyText(now: ListingText, source: ListingText, code: string): ListingText {
+  const was = now.texts[code]
+  if (!was || (was.name.trim() !== '' && was.description.trim() !== '')) return now
+  const own = source.texts[code]
+  const originalName = now.texts[now.original]?.name ?? ''
+  const name = was.name.trim() === '' ? (own?.name ?? originalName) : was.name
+  const description = was.description.trim() === '' ? (own?.description ?? '') : was.description
+  const texts = { ...now.texts }
+  if (own && name === own.name && description === own.description) texts[code] = own
+  else if (!own && description === '' && name === originalName) delete texts[code]
+  else if (name === was.name && description === was.description) return now
+  else texts[code] = { ...was, name, description }
+  return { ...now, texts }
+}
+
 /** The languages other than the original the publisher wrote, as the service takes them. */
 export function localesOf(listing: ListingText): ListingLocales {
   const out: ListingLocales = {}
@@ -201,6 +220,11 @@ export interface LeftInput {
   /** The listing's longer text in the original language, which can be empty. */
   readme: string
   /**
+   * The README in the interface language, empty when there is none yet; left out where the
+   * listing has the one README in its original language.
+   */
+  ownReadme?: string
+  /**
    * The issues a check of the folder found, while the publisher has not changed its text; once
    * they have, the issues are worked out from the page's text the same way.
    */
@@ -209,8 +233,8 @@ export interface LeftInput {
 
 /**
  * What still blocks a publish, and what is only suggested: an empty name or one line, English
- * missing, text too long, a category and failed checks block; a README only in the original, or
- * none, is suggested only. Languages left out are the Marketplace's to machine-translate.
+ * missing, text too long, a category and failed checks block; a README only in the original, where
+ * each language can have its own, or none, is suggested only. Languages left out are the Marketplace's to machine-translate.
  */
 export function publishLeft(input: LeftInput): { blocking: LeftItem[]; suggested: LeftItem[] } {
   const { listing } = input
@@ -236,7 +260,10 @@ export function publishLeft(input: LeftInput): { blocking: LeftItem[]; suggested
   if (input.failedChecks > 0) blocking.push({ id: 'checks' })
 
   if (input.readme.trim() === '') suggested.push({ id: 'readme' })
-  else if (base(input.interfaceLanguage) !== base(listing.original)) {
+  else if (
+    input.ownReadme?.trim() === '' &&
+    base(input.interfaceLanguage) !== base(listing.original)
+  ) {
     suggested.push({ id: 'readme-original', language: listing.original })
   }
   return { blocking, suggested }
