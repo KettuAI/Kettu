@@ -417,6 +417,8 @@ export interface SideAnswerEvents {
 }
 
 export interface SideAnswer {
+  /** The hidden session that answered, when it had one of its own. */
+  sessionId?: string
   text: string
   /** True when the agent gave a note in place of an answer. */
   synthetic: boolean

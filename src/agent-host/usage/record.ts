@@ -1,9 +1,10 @@
 // Kettu's own record: a turn's rows, one per model, from what its agent reported.
 
+import { randomUUID } from 'node:crypto'
 import { harnessOf } from '@shared/agents'
 import type { AgentId, HarnessId, TokenTotals, TurnModelUsage, TurnUsage } from '@shared/thread'
 import { turnModelTotalTokens } from '@shared/turn-usage'
-import type { ModelTokens } from '../connection'
+import type { CollectedTurn, ModelTokens } from '../connection'
 import { canonicalModel, estimateRowCost, normalizeModel, PRICES, type UsageRow } from './model'
 
 /** Harnesses whose output leaves the reasoning out, so the total adds it (OpenCode's own does). */
@@ -66,6 +67,26 @@ export function recordRows(turn: RecordedTurn): UsageRow[] {
   // The page counts turns by one row each; the models of a turn share its time and key prefix.
   if (recorded[0]) recorded[0].turn = 1
   return recorded
+}
+
+/** The rows of a small request Kettu made for itself, such as a title, which is no turn of a session. */
+export function recordHidden(
+  agentId: AgentId,
+  turn: CollectedTurn,
+  sessionId: string,
+  at: number,
+): UsageRow[] {
+  return recordRows({
+    sessionId: 'kettu',
+    acpSessionId: sessionId,
+    agentId,
+    project: null,
+    turnEntryId: `task-${randomUUID()}`,
+    at,
+    tokens: turn.tokens,
+    models: turn.models ?? [],
+    model: turn.model,
+  }).map((row) => ({ ...row, turn: 0 }))
 }
 
 /**

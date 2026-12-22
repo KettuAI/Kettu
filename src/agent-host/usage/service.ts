@@ -18,6 +18,8 @@ export const NOTICE_MS = 200
  * the worker 100-200 ms on a year of logs, so more often would slow the scan it reports on.
  */
 export const CHANGE_MS = 1000
+/** How many sessions are settled at a time, so queries are answered in between. */
+const SETTLE_SESSIONS = 40
 
 export interface ScanOutcome {
   results: ScanResult[]
@@ -143,6 +145,26 @@ export function startUsageService(
     return derived
   }
 
+  /** Fills in what the logs just read leave out; stops early when `signal` aborts. */
+  async function settle(
+    store: UsageDb,
+    agents: readonly AgentId[],
+    signal?: AbortSignal,
+  ): Promise<void> {
+    try {
+      for (const agentId of agents) if (store.settleHidden(agentId) > 0) changed.call()
+      for (;;) {
+        if (closed || signal?.aborted) return
+        const { changed: rows, more } = store.settle(SETTLE_SESSIONS)
+        if (rows > 0) changed.call()
+        if (!more) return
+        await new Promise((resolve) => setImmediate(resolve))
+      }
+    } catch (error) {
+      log('warn', `Working out what the logs leave out failed: ${(error as Error).message}`)
+    }
+  }
+
   async function scan(store: UsageDb, request: ScanRequest): Promise<ScanOutcome> {
     const controller = new AbortController()
     scanning = controller
@@ -178,8 +200,8 @@ export function startUsageService(
           ...(excludePaths && excludePaths.length > 0 ? { excludePaths } : {}),
           ...(peerPaths && peerPaths.length > 0 ? { peerPaths } : {}),
           cursor: (id) => (ignoreCursor ? null : store.cursor(id)),
-          commit: (rows, cursor) => {
-            if (store.write(rows, cursor) > 0) changed.call()
+          commit: (rows, cursor, totals) => {
+            if (store.write(rows, cursor, totals) > 0) changed.call()
           },
           plan: (files, bytes) => {
             progress!.files += files
@@ -205,6 +227,7 @@ export function startUsageService(
           results.push({ agentId, found: null, error: message })
         }
       }
+      await settle(store, request.agents, controller.signal)
     } finally {
       scanning = null
       progress = null
@@ -301,6 +324,7 @@ export function startUsageService(
       case 'clearRecord':
         answer(() => {
           store.clearRecord()
+          queue = queue.then(() => settle(store, []))
           changed.call()
           scheduleReclaim(reclaimSliceRestMs)
           return null
