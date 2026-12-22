@@ -1038,6 +1038,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       budget: input.budget ?? null,
       status: defaultStatus(),
       models,
+      ...(input.modelsPicked === true ? { modelsPicked: true } : {}),
       createdAt: now,
       updatedAt: now,
     }
@@ -1898,9 +1899,13 @@ export class ProviderLibrary implements ProviderLibraryService {
         }
       }
 
+      // Taking away the last ticked model must not offer all the unticked ones instead.
+      const lastTickedRemoved =
+        current.models.some((m) => m.enabled) && !nextModels.some((m) => m.enabled)
       const nextEntry: StoredProvider = {
         ...cloneProvider(current),
         models: nextModels,
+        ...(lastTickedRemoved ? { modelsPicked: true } : {}),
         updatedAt: this.now(),
       }
       await this.writeEntriesSnapshot(this.withEntry(input.providerId, nextEntry))

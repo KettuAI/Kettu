@@ -358,6 +358,8 @@ export interface ProviderCreateInput {
   quotaSpec?: ProviderQuotaSpec | null
   budget?: ProviderBudget | null
   models?: readonly ProviderModel[]
+  /** The user ticked or unticked a model while adding it (see `ModelProvider.modelsPicked`). */
+  modelsPicked?: boolean
 }
 
 export interface ProviderUpdatePatch {

@@ -17,6 +17,7 @@ async function makeTempDir(): Promise<string> {
 function makeFakePort(): { port: ProviderLibraryPort; imported: ImportProviderPayload[] } {
   const imported: ImportProviderPayload[] = []
   const store: ModelProvider[] = []
+  const keys = new Map<string, string>()
   let seq = 0
   const port: ProviderLibraryPort = {
     async listProviders() {
@@ -34,8 +35,8 @@ function makeFakePort(): { port: ProviderLibraryPort; imported: ImportProviderPa
         },
       ]
     },
-    async readProviderKey() {
-      return null
+    async readProviderKey(id) {
+      return keys.get(id) ?? null
     },
     async importProvider(input) {
       imported.push(input)
@@ -68,6 +69,7 @@ function makeFakePort(): { port: ProviderLibraryPort; imported: ImportProviderPa
         updatedAt: 1,
       }
       store.push(created)
+      if (input.key) keys.set(created.id, input.key)
       return created
     },
   }
@@ -230,5 +232,44 @@ describe('旧版按智能体 API Key 平滑迁移', () => {
       key: 'sk-openai-123',
       authKind: 'bearer',
     })
+  })
+
+  it('gives each key at one address its own provider (#9139)', async () => {
+    const root = await makeTempDir()
+    const keys = ['fake-key-a', 'fake-key-b', 'fake-key-a']
+    const agents = await Promise.all(
+      keys.map(async (key, i) => {
+        const configDir = path.join(root, `claude-${i}`)
+        await mkdir(configDir, { recursive: true })
+        await writeFile(
+          path.join(configDir, 'settings.json'),
+          JSON.stringify({
+            env: {
+              ANTHROPIC_BASE_URL: 'https://relay.example.com',
+              ANTHROPIC_AUTH_TOKEN: key,
+            },
+          }),
+        )
+        return {
+          agentId: `claude-code~${i}` as const,
+          harnessId: 'claude-code' as const,
+          hasLegacyApiKey: true,
+          configDir,
+          env: {},
+        }
+      }),
+    )
+    const { port, imported } = makeFakePort()
+    const result = await migrateLegacyAgentApiKeys({
+      agents,
+      existingConfigs: {},
+      port,
+      platform: 'darwin',
+      home: root,
+    })
+
+    expect(result.errors).toEqual([])
+    expect(imported.map((p) => p.key)).toEqual(['fake-key-a', 'fake-key-b'])
+    expect(result.migrated.map((m) => m.providerId)).toEqual(['p-1', 'p-2', 'p-1'])
   })
 })

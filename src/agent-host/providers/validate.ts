@@ -401,6 +401,12 @@ export function validateProviderCreate(params: unknown): ProviderCreateInput {
   if (o.quotaSpec !== undefined) out.quotaSpec = validateQuotaSpec(o.quotaSpec)
   if (o.budget !== undefined) out.budget = validateBudget(o.budget)
   if (o.models !== undefined) out.models = validateModels(o.models)
+  if (o.modelsPicked !== undefined) {
+    if (typeof o.modelsPicked !== 'boolean') {
+      throw invalidParams('modelsPicked must be a boolean')
+    }
+    out.modelsPicked = o.modelsPicked
+  }
   return out
 }
 
