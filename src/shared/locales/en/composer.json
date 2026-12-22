@@ -505,13 +505,13 @@
     "attached": "Screenshot attached to the composer",
     "attach": "Attach",
     "discard": "Discard",
-    "kept": "The screenshot is kept here until you attach or discard it.",
+    "kept": "Kept here until you attach or discard it.",
     "noComposer": "No composer is open for the screenshot",
     "unavailable": "The composer can’t take attachments right now",
     "failed": "Could not take the screenshot",
-    "permissionTitle": "Kettu needs Screen Recording to capture an area",
-    "permissionBody": "Turn on Kettu in System Settings › Privacy & Security › Screen & System Audio Recording, then press the shortcut again. If it still fails, quit and reopen Kettu.",
-    "openSettings": "Open System Settings"
+    "permissionTitle": "Allow Screen Recording",
+    "permissionBody": "In Privacy & Security › Screen & System Audio Recording, turn on Kettu and reopen it.",
+    "openSettings": "Open Settings"
   },
   "history": {
     "label": "History"
