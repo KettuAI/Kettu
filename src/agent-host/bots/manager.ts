@@ -20634,9 +20634,11 @@ export class BotManager {
   /** Work that waited a day for its computer or in line expires, with one notification each. */
   private async expireWaiting(): Promise<void> {
     if (this.disposed) return
-    this.webhookSessions.wakeWaiting()
-    await this.webhookSessions.settled()
-    if (this.disposed) return
+    if (this.webhookSessions.nextExpiry() !== null) {
+      this.webhookSessions.wakeWaiting()
+      await this.webhookSessions.settled()
+      if (this.disposed) return
+    }
     const now = this.now()
     for (const request of [...this.requests.values()]) {
       if (this.disposed) return
@@ -20816,7 +20818,18 @@ export class BotManager {
     }
   }
 
-  private async applySessionState(
+  /** Not async itself: other work is recorded without a step more, which callers would wait for. */
+  private applySessionState(
+    request: BotRequest,
+    update: Parameters<BotManager['recordSessionState']>[1],
+  ): Promise<void> {
+    return request.source.kind === 'webhook'
+      ? this.recordWebhookState(request, update)
+      : this.recordSessionState(request, update)
+  }
+
+  /** Records webhook work so its key's next call waits until that is done. */
+  private async recordWebhookState(
     request: BotRequest,
     update: Parameters<BotManager['recordSessionState']>[1],
   ): Promise<void> {

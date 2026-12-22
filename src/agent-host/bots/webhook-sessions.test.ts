@@ -517,6 +517,34 @@ describe('webhook calls with a session key', () => {
     expect(fresh).toEqual(known)
   })
 
+  it('waits again when other work took the free slot while the quota was read', async () => {
+    const { hookId } = await botWith({}, { maxConcurrent: 1 })
+    await send(hookId, { sessionKey: 'c1', n: 1 })
+    const first = created[0]!.sessionId
+    await finish(first)
+
+    let read!: () => void
+    let reading!: () => void
+    const started = new Promise<void>((resolve) => (reading = resolve))
+    const quota = manager as unknown as { assertUnattendedPlanQuota(): Promise<void> }
+    vi.spyOn(quota, 'assertUnattendedPlanQuota').mockImplementationOnce(() => {
+      reading()
+      return new Promise<void>((resolve) => (read = resolve))
+    })
+    const followUp = send(hookId, { sessionKey: 'c1', n: 2 })
+    await started
+    await send(hookId, { n: 'other' })
+    expect(created).toHaveLength(2)
+    read()
+    expect(await followUp).toEqual(ACCEPTED)
+    await manager.webhookSessionsSettled()
+    expect(sent).toEqual([])
+
+    await finish(created[1]!.sessionId)
+    await vi.waitFor(() => expect(sent.map((item) => item.sessionId)).toEqual([first]))
+    expect(created).toHaveLength(2)
+  })
+
   it('counts each call toward the daily limit, not only each session', async () => {
     const { hookId } = await botWith({}, { maxDaily: 2 })
     await send(hookId, { sessionKey: 'c1', n: 1 })

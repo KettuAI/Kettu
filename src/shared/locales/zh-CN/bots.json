@@ -1076,7 +1076,7 @@
     "webhookMergeHint": "带着同一个 X-Kettu-Key 请求头或 ?kettu_key= 参数的调用，并进还没结束的那段",
     "webhookMergeBy": "按 X-Kettu-Key / kettu_key",
     "webhookSessionsTitle": "接着同一段会话",
-    "webhookSessionsFoot": "不带 key 时，每次调用都开一段新会话。key 最多 {{chars}} 个字符，只能用英文字母、数字和符号，不能有空格。每个 Webhook 最多给 {{count}} 个 key 留着会话，超过时归档最久没用的那段，那个 key 下次重新开。这些会话始终算外部会话，权限不会超过这个 Webhook；调低以后，超出的会话会立刻停下并归档。",
+    "webhookSessionsFoot": "不带 key 时，每次调用都开一段新会话。key 最多 {{chars}} 个字符，只能用英文字母、数字和符号，不能有空格。每个 Webhook 最多给 {{count}} 个 key 留着会话，超过时归档最久没用的那段，那个 key 下次重新开。这些会话始终算外部会话，权限不会超过这个 Webhook；调低以后，超出的会话会立刻停下并归档。你在这段会话里写的内容，后面带同一个 key 的调用也能用到。",
     "webhookSessionKey": "同一个 key，同一段会话",
     "webhookSessionKeyHint": "在 JSON 请求体里写上 sessionKey。同一个 key 的调用接着用同一段会话，活做完了也一样；会话还在运行时按先后排队。会话被归档、删除或换了智能体，就开一段新的。",
     "webhookSessionReset": "重新开始",

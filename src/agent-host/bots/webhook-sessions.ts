@@ -445,6 +445,8 @@ export class WebhookSessions {
             continue
           }
           if (this.host.bot(botId) !== bot || isOpen(request)) continue
+          // Other work may have taken the free slot, or the folder, while the quota was read.
+          if (this.host.mustWait(bot, request)) return
           if (await this.follow(bot, hook, session, request, call)) {
             await this.enforce(botId, session)
             continue

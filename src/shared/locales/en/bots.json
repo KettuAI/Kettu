@@ -1112,7 +1112,7 @@
     "webhookMergeHint": "Calls with the same X-Kettu-Key header or ?kettu_key= query join the session still open for it",
     "webhookMergeBy": "By X-Kettu-Key / kettu_key",
     "webhookSessionsTitle": "Going on in one session",
-    "webhookSessionsFoot": "Without a key, every call opens a session of its own. A key is up to {{chars}} letters, digits and symbols, without spaces. Each webhook keeps sessions for {{count}} keys; past that, the one unused the longest is archived and its key starts a new session. These sessions always count as outside: they go no further than this webhook may, and when you lower it, one that goes further is stopped and archived at once.",
+    "webhookSessionsFoot": "Without a key, every call opens a session of its own. A key is up to {{chars}} letters, digits and symbols, without spaces. Each webhook keeps sessions for {{count}} keys; past that, the one unused the longest is archived and its key starts a new session. These sessions always count as outside: they go no further than this webhook may, and when you lower it, one that goes further is stopped and archived at once. What you write in such a session is there for later calls with the same key to use.",
     "webhookSessionKey": "Same key, same session",
     "webhookSessionKeyHint": "Put “sessionKey” in the JSON body. Calls with the same key go on in one session, even after its work ended, and wait their turn while it runs. An archived or deleted session, or another agent, starts a new one.",
     "webhookSessionReset": "Start over",
