@@ -76,6 +76,8 @@ import {
 export const WORKTREE_ADD_TIMEOUT_MS = 300_000
 export const WORKTREE_REMOVE_TIMEOUT_MS = 120_000
 const MAX_SUFFIX = 100
+/** Room for the pairs of several hundred worktrees with a few targets and two checks each. */
+const MERGE_CHECK_CACHE_SIZE = 4096
 const DEFAULT_REMOVE_RETRY_DELAYS_MS = [100, 200, 400, 800] as const
 const RETRYABLE_WORKTREE_REMOVE_RE =
   /permission denied|resource busy|ebusy|directory not empty|failed to delete|unable to unlink|being used by another process/i
@@ -1701,24 +1703,71 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return true
   }
 
-  /** Merging `head` into `target` changes nothing, as after a squash merge. */
-  async function mergesToNothing(cwd: string, target: string, head: string): Promise<boolean> {
-    // Needs git 2.38; an older git, or a conflict, counts as not merged.
+  /** Least recently used first. A check still running is in it too, so callers share it. */
+  const mergeChecks = new Map<string, Promise<boolean | null>>()
+
+  /**
+   * Answers a check of two commit ids, whose answer never changes, from memory when it ran before.
+   * A check that failed to run is null: it counts as not merged and runs again the next time.
+   */
+  async function remembered(
+    name: 'merge-tree' | 'cherry',
+    check: (cwd: string, target: string, head: string) => Promise<boolean | null>,
+    cwd: string,
+    target: string,
+    head: string,
+  ): Promise<boolean> {
+    const key = [name, cwd, target, head].join('\0')
+    const answer = mergeChecks.get(key) ?? check(cwd, target, head)
+    mergeChecks.delete(key)
+    mergeChecks.set(key, answer)
+    if (mergeChecks.size > MERGE_CHECK_CACHE_SIZE) {
+      mergeChecks.delete(mergeChecks.keys().next().value!)
+    }
+    const forget = (): void => {
+      if (mergeChecks.get(key) === answer) mergeChecks.delete(key)
+    }
+    try {
+      const result = await answer
+      if (result === null) forget()
+      return result ?? false
+    } catch (error) {
+      forget()
+      throw error
+    }
+  }
+
+  /** Merging `head` into `target` changes nothing, as after a squash merge; null if it cannot tell. */
+  async function mergesToNothing(
+    cwd: string,
+    target: string,
+    head: string,
+  ): Promise<boolean | null> {
+    // Needs git 2.38, and an older git cannot tell; exit code 1 is a conflict, so not merged.
     const merged = await git(cwd, ['merge-tree', '--write-tree', target, head])
-    if (!ok(merged)) return false
+    if (merged.failure === null && merged.code === 1) return false
+    if (!ok(merged)) return null
     const tree = await git(cwd, ['rev-parse', '--verify', '--quiet', `${target}^{tree}`])
-    if (!ok(tree)) return false
+    if (!ok(tree)) return null
     return merged.stdout.split('\n')[0]!.trim() === tree.stdout.trim()
   }
 
-  /** Every non-empty commit on `head` since `target` has an equivalent patch-id in `target`. */
-  async function cherryPickedInto(cwd: string, target: string, head: string): Promise<boolean> {
+  /**
+   * Every non-empty commit on `head` since `target` has an equivalent patch-id in `target`; null
+   * if it cannot tell.
+   */
+  async function cherryPickedInto(
+    cwd: string,
+    target: string,
+    head: string,
+  ): Promise<boolean | null> {
     // `git cherry` skips merge commits, so decline this fallback if `target..head` contains any
     // merge commit whose changes were not already proven contained in `target` above.
     const merges = await git(cwd, ['rev-list', '--merges', '--max-count=1', `${target}..${head}`])
-    if (!ok(merges) || merges.stdout.trim() !== '') return false
+    if (!ok(merges)) return null
+    if (merges.stdout.trim() !== '') return false
     const result = await git(cwd, ['cherry', target, head])
-    if (!ok(result)) return false
+    if (!ok(result)) return null
     const lines = result.stdout
       .split('\n')
       .map((line) => line.trim())
@@ -1794,10 +1843,14 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     let merged = await isAncestor(repoPath, head, baseOid)
     for (const target of targets) {
       if (merged) break
+      merged = await isAncestor(repoPath, head, target)
+    }
+    // Seconds each in a large repository, so only when no target has the branch's own commits.
+    for (const target of targets) {
+      if (merged) break
       merged =
-        (await isAncestor(repoPath, head, target)) ||
-        (await mergesToNothing(repoPath, target, head)) ||
-        (await cherryPickedInto(repoPath, target, head))
+        (await remembered('merge-tree', mergesToNothing, repoPath, target, head)) ||
+        (await remembered('cherry', cherryPickedInto, repoPath, target, head))
     }
     return { exists: existsOnDisk, branchExists: true, head, uncommitted, unpushed, merged }
   }
