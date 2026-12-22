@@ -7,7 +7,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { REMOTE_DESKTOP_PLUGIN_ID, type NativePluginRecord } from '@shared/native-plugins'
 import type { RemoteDesktopHostStatus } from '@shared/remote-desktop'
 import { isWeb } from '@renderer/lib/platform'
-import { isAway, useOtherHosts } from '@renderer/stores/hosts'
+import { isHostOnline, useOtherHosts } from '@renderer/stores/hosts'
 import {
   isRemoteDesktopSessionAlive,
   useRemoteDesktopSessionsStore,
@@ -16,6 +16,7 @@ import {
 import { useWebHostStore } from '@renderer/stores/web-host'
 import {
   prefetchRemoteDesktopHostStatus,
+  pruneRemoteDesktopHostStatuses,
   useCachedRemoteDesktopStatuses,
   useRemoteDesktopHostStatus,
 } from './remote-desktop-client'
@@ -118,9 +119,14 @@ export function useRemoteDesktopAvailability(): RemoteDesktopAvailability {
   const cachedStatuses = useCachedRemoteDesktopStatuses()
   const sessions = useRemoteDesktopSessionsStore((s) => s.byKey)
 
-  // Prefetch Remote Desktop status once per online paired host (deduplicated & cached).
+  useEffect(() => {
+    if (!isWeb) pruneRemoteDesktopHostStatuses(otherHosts)
+  }, [otherHosts])
+
+  // Prefetch Remote Desktop status each time a paired host comes online (deduplicated & cached),
+  // so one that failed while the host was still connecting is read again.
   const onlineHostKey = otherHosts
-    .filter((host) => !isAway(host.connection))
+    .filter((host) => isHostOnline(host.connection))
     .map((host) => host.id)
     .sort()
     .join(',')
