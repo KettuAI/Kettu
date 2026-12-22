@@ -603,6 +603,7 @@ import {
   OPTION_IDS as CLAUDE_OPTION_IDS,
 } from './claude/config'
 import { isCodexLimitRejectionError } from './codex/account'
+import { cursorTurnOutcome } from './vendor-usage/cursor'
 import { MODE_ID as CODEX_MODE_ID, peerSpeedOptionId } from './codex/config'
 import { isReservedCodexTitle } from './codex/mapper'
 import { CONFIG as DSH_CONFIG } from './dsh/options'
@@ -39941,6 +39942,24 @@ export class SessionManager {
         now,
       })
     }
+    if (
+      stopReason === 'end_turn' &&
+      harnessOf(live.record.agentId) === 'cursor' &&
+      !live.record.provider &&
+      turn.hadOutput
+    ) {
+      this.flushPatches(live)
+      const outcome = cursorTurnOutcome(latestTurnReply(threadEntries(live.thread)))
+      if (outcome === 'limited') {
+        this.deps.agents.noteCursorLimitRejected?.(live.record.agentId, now)
+      } else if (outcome === 'answered') {
+        this.deps.agents.noteCursorTurnSucceeded?.(live.record.agentId, {
+          model: this.modelOptionOf(live.thread.session.config, live.record.model),
+          turnStartedAt: turn.startedAt,
+          now,
+        })
+      }
+    }
     if (turnTokens) {
       const usage = live.thread.session.usage
       const pending = usage?.pending === true
@@ -40768,13 +40787,13 @@ export class SessionManager {
       errorClass.kind !== 'account_disabled_or_revoked' &&
       !isNonLimitTurnError(failureText) &&
       !(rawError !== undefined && isNonLimitTurnError(rawError))
-    if (
-      allowLimit &&
-      harnessOf(live.record.agentId) === 'codex' &&
-      !live.record.provider &&
-      isCodexLimitRejectionError(error, mapped)
-    ) {
-      this.deps.agents.noteCodexLimitRejected?.(live.record.agentId, now)
+    if (allowLimit && !live.record.provider && isCodexLimitRejectionError(error, mapped)) {
+      const harness = harnessOf(live.record.agentId)
+      if (harness === 'codex') {
+        this.deps.agents.noteCodexLimitRejected?.(live.record.agentId, now)
+      } else if (harness === 'cursor') {
+        this.deps.agents.noteCursorLimitRejected?.(live.record.agentId, now)
+      }
     }
     const rawLastTurn = this.failedTurn(live, failureText, now, { allowLimit })
     const classifiedFailure = classifySessionFailure({
@@ -41276,13 +41295,13 @@ export class SessionManager {
       !isNonLimitTurnError(mappedConnect.message) &&
       !(rawConnectError !== undefined && isNonLimitTurnError(rawConnectError))
     const failedAt = this.now()
-    if (
-      allowLimit &&
-      harnessOf(live.record.agentId) === 'codex' &&
-      !live.record.provider &&
-      isCodexLimitRejectionError(error, mappedConnect)
-    ) {
-      this.deps.agents.noteCodexLimitRejected?.(live.record.agentId, failedAt)
+    if (allowLimit && !live.record.provider && isCodexLimitRejectionError(error, mappedConnect)) {
+      const harness = harnessOf(live.record.agentId)
+      if (harness === 'codex') {
+        this.deps.agents.noteCodexLimitRejected?.(live.record.agentId, failedAt)
+      } else if (harness === 'cursor') {
+        this.deps.agents.noteCursorLimitRejected?.(live.record.agentId, failedAt)
+      }
     }
     const rawConnectLastTurn = this.failedTurn(live, mappedConnect.message, failedAt, {
       allowLimit,

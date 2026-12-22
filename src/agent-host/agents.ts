@@ -54,7 +54,13 @@ import {
   type GrokSignIn,
 } from './vendor-usage/grok'
 import { parseMistralAccount } from './vendor-usage/mistral-vibe'
-import { KeychainRefused, parseCursorAbout, type CursorSignIn } from './vendor-usage/cursor'
+import { readCodebuddyAccountId } from './vendor-usage/codebuddy'
+import {
+  cursorPoolOf,
+  KeychainRefused,
+  parseCursorAbout,
+  type CursorSignIn,
+} from './vendor-usage/cursor'
 import { readAuggieAccount } from './vendor-usage/auggie'
 import { readCopilotStatus, sanitizeCopilotStderr } from './vendor-usage/copilot'
 import { readKiloProfile } from './vendor-usage/kilo'
@@ -1009,6 +1015,17 @@ class Slot {
   codexExtraUsageConfirmedByTurnAt = 0
   /** Cooldown timestamp for background quota refreshes triggered by live Codex turn outcomes. */
   codexTurnRefreshAt = 0
+  /** What Cursor's last read left to spend on demand; null when it did not tell. */
+  cursorExtraLeft: number | null = null
+  /**
+   * Set once Cursor refused a turn for its limit, with what was left then: the same money left
+   * proves nothing until a turn succeeds or more is there.
+   */
+  cursorRefused: { left: number | null } | null = null
+  /** When each of Cursor's used-up windows was first read so. */
+  cursorUsedUpSince = new Map<string, number>()
+  /** The models Cursor's Auto pool counts, as last read. */
+  cursorAutoModels: string[] | null = null
   optionsRun: Promise<void> | null = null
   /** Queued background options re-read when an account/plan transition occurs mid-start or mid-read. */
   optionsRefreshPending = false
@@ -6612,6 +6629,11 @@ export class AgentManager {
     } else if (!slot.credentialExpired) {
       slot.signIn = 'signed-in'
     }
+    if (slot.def.id === 'cursor' && before?.email && before.email !== slot.account.email) {
+      this.resetCursorExtraUsage(slot)
+      const own = endExtraUsage([...slot.limits.values()], Date.now())
+      slot.limits = new Map(own.map((limit) => [limit.window, limit]))
+    }
     const identityChanged = accountIdentityChanged(beforeSnapshot, accountSnapshot(slot))
     const modelsMayHaveChanged = accountModelsMayHaveChanged(slot, before, slot.account)
     const codexWorkspaceChanged =
@@ -7082,6 +7104,11 @@ export class AgentManager {
 
   private revokeCodexExtraUsage(slot: Slot, now: number): void {
     slot.codexExtraUsageConfirmedByTurnAt = 0
+    this.dropExtraUsage(slot, now)
+  }
+
+  /** The vendor refused a request: extra usage covers none of the used-up windows any more. */
+  private dropExtraUsage(slot: Slot, now: number): void {
     let changed = false
     for (const [window, limit] of slot.limits) {
       if (!limit.extraUsage) continue
@@ -7184,6 +7211,77 @@ export class AgentManager {
       slot.resetsReadAt = 0
       void this.refreshLimits(agentId, { force: true }).catch(() => {})
     }
+  }
+
+  private resetCursorExtraUsage(slot: Slot): void {
+    slot.cursorExtraLeft = null
+    slot.cursorRefused = null
+    slot.cursorUsedUpSince.clear()
+    slot.cursorAutoModels = null
+  }
+
+  /** Applies what a read of Cursor's usage tells of on-demand spending to the windows just read. */
+  private syncCursorExtraUsage(slot: Slot, usage: VendorUsage, now: number): void {
+    if (usage.limits.length === 0) return
+    const usedUp = [...slot.limits.values()].filter(isExhaustedPlanLimit).map((l) => l.window)
+    for (const window of slot.cursorUsedUpSince.keys()) {
+      if (!usedUp.includes(window)) slot.cursorUsedUpSince.delete(window)
+    }
+    for (const window of usedUp) {
+      if (!slot.cursorUsedUpSince.has(window)) slot.cursorUsedUpSince.set(window, now)
+    }
+    if (usage.autoModels) slot.cursorAutoModels = usage.autoModels
+    const left = usage.extraUsageLeft ?? null
+    slot.cursorExtraLeft = left
+    if (usedUp.length === 0) slot.cursorRefused = null
+    if (left === null) return
+    const refused = slot.cursorRefused
+    if (refused) {
+      refused.left ??= left
+      if (left <= refused.left) return
+      slot.cursorRefused = null
+    }
+    const covered = coverWithExtraUsage([...slot.limits.values()], now)
+    slot.limits = new Map(covered.map((limit) => [limit.window, limit]))
+  }
+
+  /**
+   * Records a Cursor turn that was answered: the used-up windows its model counts in, used up
+   * before the turn started, are covered by on-demand spending.
+   */
+  noteCursorTurnSucceeded(
+    agentId: AgentId,
+    details: { model?: ConfigOption; turnStartedAt: number; now?: number },
+  ): void {
+    const slot = this.slots.get(agentId)
+    if (!slot || slot.def.id !== 'cursor' || throughGateway(slot)) return
+    if (this.isOfficialDisabled(agentId)) return
+    const now = details.now ?? Date.now()
+    const pool = cursorPoolOf(details.model?.value, slot.cursorAutoModels)
+    const proven = [...slot.limits.values()].filter(
+      (limit) =>
+        isExhaustedPlanLimit(limit) &&
+        ((limit.window !== 'auto' && limit.window !== 'other_models') || limit.window === pool) &&
+        (slot.cursorUsedUpSince.get(limit.window) ?? limit.observedAt) <= details.turnStartedAt,
+    )
+    if (proven.length === 0) return
+    slot.cursorRefused = null
+    let changed = false
+    for (const limit of coverWithExtraUsage(proven, now)) {
+      if (limit === slot.limits.get(limit.window)) continue
+      slot.limits.set(limit.window, { ...limit, observedAt: Math.max(limit.observedAt, now) })
+      changed = true
+    }
+    if (changed) this.emit(slot)
+  }
+
+  /** Cursor refused a turn for its limit: on-demand spending does not carry the account on. */
+  noteCursorLimitRejected(agentId: AgentId, now = Date.now()): void {
+    const slot = this.slots.get(agentId)
+    if (!slot || slot.def.id !== 'cursor' || throughGateway(slot)) return
+    if (this.isOfficialDisabled(agentId)) return
+    slot.cursorRefused = { left: slot.cursorExtraLeft }
+    this.dropExtraUsage(slot, now)
   }
 
   /** The plan accepts requests again: a window's block is over unless the window is full. */
@@ -9316,6 +9414,13 @@ export class AgentManager {
     }
     const account = parseCodebuddyUserInfo(reply)
     if (account) {
+      const id = await readCodebuddyAccountId({
+        env: this.deps.env.agentEnv(slot.id),
+        home: this.deps.homeDir ?? os.homedir(),
+        platform: this.deps.platform,
+        now: Date.now(),
+      })
+      if (id) account.id = id
       // `_codebuddy.ai/getUserInfo` reads cached local session metadata without validating the
       // cloud token; while 401 credential expiry is active, never flip back to `'signed-in'`.
       if (slot.credentialExpired) return
@@ -9655,6 +9760,7 @@ export class AgentManager {
         slot.claudeAuthStatusOAuthToken = false
         slot.grokIdentityCache = null
         slot.limits.clear()
+        this.resetCursorExtraUsage(slot)
         this.clearAntigravityLimitsDeferred(slot)
         slot.agyOptionsAllowShrink = false
         slot.agyStaleCatalogProbedSignature = null
@@ -9688,6 +9794,10 @@ export class AgentManager {
       slot.agyLimitsReason = null
     }
     const gateway = throughGateway(slot)
+    // Another account's sign-in: the name and email known are those of the one before.
+    if (usage.accountId && slot.account?.id && slot.account.id !== usage.accountId) {
+      slot.account = null
+    }
     if (usage.account && !gateway) {
       slot.account = {
         ...usage.account,
@@ -9703,6 +9813,12 @@ export class AgentManager {
     }
     if (slot.def.id === 'antigravity' && !gateway && !slot.account && slot.agyEmail) {
       slot.account = { kind: 'account', label: '', email: slot.agyEmail }
+    }
+    if (usage.accountId && !gateway && (!slot.account || slot.account.kind === 'account')) {
+      slot.account = {
+        ...(slot.account ?? { kind: 'account', label: '', email: null }),
+        id: usage.accountId,
+      }
     }
     // 成功读到厂商配额即证明当前凭据有效，需同步翻转登录态避免卡在「需要登录」。
     slot.proxyAuthGuardSeq++
@@ -9725,6 +9841,7 @@ export class AgentManager {
         ? usage.limits
         : mergeReadLimits([...slot.limits.values()], usage.limits, now)
     slot.limits = new Map(nextLimits.map((item) => [item.window, item]))
+    if (slot.def.id === 'cursor') this.syncCursorExtraUsage(slot, usage, now)
     this.emit(slot)
     if (wasRequired) this.hooks.signedIn(slot.id)
     if (!options?.skipOptionsRefresh) {
