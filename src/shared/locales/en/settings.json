@@ -53,7 +53,8 @@
     "results": "Search results",
     "resultsLine_one": "{{count}} setting matches “{{query}}”. Esc clears the search.",
     "resultsLine_other": "{{count}} settings match “{{query}}”. Esc clears the search.",
-    "close": "Close settings"
+    "close": "Close settings",
+    "hostUnread": "Couldn’t read the settings of {{name}}"
   },
   "hostPicker": {
     "label": "Settings for",
@@ -1857,6 +1858,8 @@
       }
     },
     "advanced": "Advanced",
+    "readingList": "Reading the agents…",
+    "listUnread": "Couldn’t read the agents",
     "readingAccount": "Reading the account…",
     "readingUsage": "Reading plan usage…",
     "usageOnceRunning": "Plan usage shows once it runs",
@@ -2492,6 +2495,11 @@
       "onlyApiLine": "Model API only · {{names}}",
       "noSourcesLine": "No model sources enabled",
       "noSourcesPill": "No sources",
+      "reading": "Reading model providers…",
+      "readFailed": {
+        "title": "Couldn’t read the model providers",
+        "tooOld": "Kettu on that computer is too old to show them here. Update it there."
+      },
       "expandAccount": "Manage",
       "collapseAccount": "Collapse",
       "accountBypassedTitle": "Official source disabled · Runs only via Model APIs below",
@@ -2557,6 +2565,7 @@
       "group": "Models",
       "description": "Choose which models appear on the model menu home, set auto-compact windows, and add custom model IDs.",
       "customOnlyDescription": "Add custom or relay model IDs for this agent.",
+      "readFailed": "Couldn’t read this agent’s models.",
       "columns": {
         "model": "Model",
         "menuHome": "Menu home",

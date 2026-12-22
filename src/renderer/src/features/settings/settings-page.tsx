@@ -28,6 +28,7 @@ import {
   hostScope,
   HostScopeContext,
   LOCAL_SCOPE,
+  retryHostScope,
   useSettingsHostStore,
   type HostScope,
 } from '@renderer/stores/host-scope'
@@ -47,7 +48,7 @@ import {
   type SettingsPart,
 } from '@renderer/stores/view'
 import { guardSettingsNavigation } from '@renderer/stores/unsaved-guard'
-import { Skel } from './controls'
+import { SetButton, Skel } from './controls'
 import { HostPicker } from './host-picker'
 import { HOST_SECTIONS } from './host-sections'
 import {
@@ -59,7 +60,7 @@ import {
   type RowDef,
   type SectionDef,
 } from './model'
-import { GroupLabel, PageHeader, RowFrame, RowGroup, RowText, SectionBody } from './rows'
+import { GroupLabel, Notice, PageHeader, RowFrame, RowGroup, RowText, SectionBody } from './rows'
 import { SettingsDialogFrame } from './settings-dialog'
 import { attachCardGlide, useSettingsNavGlide } from './settings-glide'
 import { SETTINGS_CORE_STYLES } from './settings-styles'
@@ -208,6 +209,8 @@ function SettingsLayout({
   const hostPage = HOST_SECTIONS.has(page.id)
   // Another host's values show once it sent them, never the defaults in their place.
   const waiting = scope.useSettingsStore((s) => !s.loaded) && hostPage && scope.hostId !== null
+  const readError = scope.useSettingsStore((s) => s.error ?? null)
+  const unread = hostPage && scope.hostId !== null ? readError : null
   const item = useViewStore((s) => (s.settings.section === active ? s.settings.item : null))
   const scroller = useRef<HTMLDivElement>(null)
   const navList = useRef<HTMLDivElement>(null)
@@ -532,6 +535,8 @@ function SettingsLayout({
                   {item && page.itemPage ? (
                     waiting ? (
                       <SettingsSkeleton />
+                    ) : unread !== null ? (
+                      <SettingsUnread hostId={scope.hostId!} error={unread} />
                     ) : (
                       page.itemPage(item)
                     )
@@ -542,8 +547,14 @@ function SettingsLayout({
                           {page.description}
                         </PageHeader>
                       )}
-                      {waiting ? <SettingsSkeleton /> : <SectionBody section={page} />}
-                      {!waiting && page.footer}
+                      {waiting ? (
+                        <SettingsSkeleton />
+                      ) : unread !== null ? (
+                        <SettingsUnread hostId={scope.hostId!} error={unread} />
+                      ) : (
+                        <SectionBody section={page} />
+                      )}
+                      {!waiting && unread === null && page.footer}
                     </section>
                   )}
                 </div>
@@ -578,6 +589,30 @@ function SettingsSkeleton() {
         </RowGroup>
       </section>
     </div>
+  )
+}
+
+/** In place of another host's settings when it did not send them: why, and trying again. */
+function SettingsUnread({ hostId, error }: { hostId: string; error: string }) {
+  const { t } = useTranslation(['settings', 'common'])
+  const [busy, setBusy] = useState(false)
+  const name = useOtherHost(hostId)?.name ?? ''
+  const retry = () => {
+    setBusy(true)
+    void retryHostScope(hostId).finally(() => setBusy(false))
+  }
+  return (
+    <Notice
+      variant="error"
+      title={t('page.hostUnread', { name })}
+      action={
+        <SetButton size="sm" loading={busy} onClick={retry}>
+          {t('common:actions.retry')}
+        </SetButton>
+      }
+    >
+      {error}
+    </Notice>
   )
 }
 

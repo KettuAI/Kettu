@@ -11,7 +11,6 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentProvider, AgentStatus, ProviderBalance } from '@shared/agent-host'
-import { supportsModelProviders } from '@shared/agent-providers'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
@@ -21,7 +20,7 @@ import { balanceLabel, mediumAgo, money } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
-import { useAgentProviderConfig } from '@renderer/stores/agent-providers'
+import { officialSourceOff, useAgentProviderConfig } from '@renderer/stores/agent-providers'
 import { usePlanReadings } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { Fact, UsageGroup } from './agent-parts'
@@ -425,10 +424,7 @@ function ProviderUsage({
 }) {
   const { t } = useTranslation('settings')
   const { hostId } = useHostScope()
-  const { config: providerConfig } = useAgentProviderConfig(hostId, status.id)
-  const officialDisabled =
-    status.officialDisabled === true ||
-    (supportsModelProviders(status.harnessId) && providerConfig.officialDisabled === true)
+  const officialDisabled = officialSourceOff(useAgentProviderConfig(hostId, status.id), status)
   const readings = usePlanReadings()
   const limits = officialDisabled ? [] : newestLimits(readings, status)
   if (limits.length > 0) {

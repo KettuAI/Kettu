@@ -52,7 +52,8 @@
     "noMatchHint": "试试其他关键词，例如“主题”“代理”或 Shell。",
     "results": "搜索结果",
     "resultsLine_other": "“{{query}}”匹配 {{count}} 项设置。按 Esc 清除搜索。",
-    "close": "关闭设置"
+    "close": "关闭设置",
+    "hostUnread": "无法读取“{{name}}”的设置"
   },
   "hostPicker": {
     "label": "设置对象",
@@ -1849,6 +1850,8 @@
       }
     },
     "advanced": "高级",
+    "readingList": "正在读取智能体…",
+    "listUnread": "无法读取智能体",
     "readingAccount": "正在读取账号…",
     "readingUsage": "正在读取套餐用量…",
     "usageOnceRunning": "运行后显示套餐用量",
@@ -2474,6 +2477,11 @@
       "onlyApiLine": "仅使用模型服务商 · {{names}}",
       "noSourcesLine": "未启用任何模型来源",
       "noSourcesPill": "无模型来源",
+      "reading": "正在读取模型服务商…",
+      "readFailed": {
+        "title": "无法读取模型服务商",
+        "tooOld": "那台电脑上的 Kettu 版本太旧，无法在这里显示。请先在那台电脑上更新。"
+      },
       "expandAccount": "展开管理",
       "collapseAccount": "收起",
       "accountBypassedTitle": "已停用官方来源 · 仅通过下方模型服务商 运行",
@@ -2539,6 +2547,7 @@
       "group": "模型",
       "description": "选择模型菜单首页显示的模型、设置自动压缩窗口，并添加你自己的模型 ID。",
       "customOnlyDescription": "为此智能体添加自定义或中转模型 ID。",
+      "readFailed": "无法读取这个智能体的模型。",
       "columns": {
         "model": "模型",
         "menuHome": "菜单首页",
