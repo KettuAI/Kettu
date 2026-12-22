@@ -256,6 +256,7 @@ import { REPORT_ERROR_MAX, REPORT_ORIGINS, type ReportOrigin } from '@shared/rep
 import {
   AUTO_MODEL_ID_CHARS,
   MAX_AUTO_MODEL_POOL,
+  MAX_CHECKED_STEP_PATHS,
   MAX_STEP_ALLOWED_PATHS,
   MAX_STEP_INPUT_ATTACHMENTS,
   MAX_WORKFLOW_DURATION_MINUTES,
@@ -2366,6 +2367,26 @@ function botChanges(value: unknown): BotChanges {
     changes.syncMode = o.syncMode
   }
   return changes
+}
+
+function stepAllowedPaths(value: unknown, max: number): string[] {
+  if (!Array.isArray(value)) {
+    throw invalidParams('allowedPaths must be a list of relative file or directory paths')
+  }
+  if (value.length > max) {
+    throw invalidParams(`allowedPaths may have at most ${max} entries`)
+  }
+  const normalized: string[] = []
+  value.forEach((item, index) => {
+    const clean = normalizeStepAllowedPath(item)
+    if (clean === null) {
+      throw invalidParams(
+        `allowedPaths[${index}] must be a relative path without .. or absolute roots, up to ${STEP_ALLOWED_PATH_CHARS} characters`,
+      )
+    }
+    if (!normalized.includes(clean)) normalized.push(clean)
+  })
+  return normalized
 }
 
 function sessionId(o: Fields): string {
@@ -4990,22 +5011,7 @@ export function createValidators(platform: Platform): Validators {
       }
       let allowedPaths: string[] | undefined
       if (o.allowedPaths !== undefined) {
-        if (!Array.isArray(o.allowedPaths)) {
-          throw invalidParams('allowedPaths must be a list of relative file or directory paths')
-        }
-        if (o.allowedPaths.length > MAX_STEP_ALLOWED_PATHS) {
-          throw invalidParams(`allowedPaths may have at most ${MAX_STEP_ALLOWED_PATHS} entries`)
-        }
-        const normalized: string[] = []
-        o.allowedPaths.forEach((item, index) => {
-          const clean = normalizeStepAllowedPath(item)
-          if (clean === null) {
-            throw invalidParams(
-              `allowedPaths[${index}] must be a relative path without .. or absolute roots, up to ${STEP_ALLOWED_PATH_CHARS} characters`,
-            )
-          }
-          if (!normalized.includes(clean)) normalized.push(clean)
-        })
+        const normalized = stepAllowedPaths(o.allowedPaths, MAX_STEP_ALLOWED_PATHS)
         if (normalized.length > 0) allowedPaths = normalized
       }
       let bot: import('@shared/bots').BotSessionRef | undefined
@@ -5823,6 +5829,14 @@ export function createValidators(platform: Platform): Validators {
       return o.agentId === undefined ? {} : { agentId: agentId(o, 'agentId') }
     },
     'sessions.toolInspect': session,
+    'sessions.recordStepPaths': session,
+    'sessions.checkStepPaths': (params) => {
+      const o = fields(params)
+      return {
+        sessionId: sessionId(o),
+        allowedPaths: stepAllowedPaths(o.allowedPaths, MAX_CHECKED_STEP_PATHS),
+      }
+    },
     'sessions.toolHistory': session,
     'sessions.toolSend': (params) => {
       const o = fields(params)

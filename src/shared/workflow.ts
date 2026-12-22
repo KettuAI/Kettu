@@ -141,6 +141,10 @@ export const STEP_PERMISSION_CAPS = ['read-only', 'ask', 'accept-edits', 'auto']
 export type StepPermissionCap = (typeof STEP_PERMISSION_CAPS)[number]
 export const MAX_STEP_ALLOWED_PATHS = 20
 export const STEP_ALLOWED_PATH_CHARS = 260
+/** Entries one check of a step's files takes: its own and those of steps in the same folder. */
+export const MAX_CHECKED_STEP_PATHS = 200
+/** Files listed of those a step changed outside its `allowed_paths`; the rest are counted. */
+export const MAX_OUTSIDE_LISTED = 50
 
 /** Optional input widget configuration for a `mode: 'input'` step. */
 export interface StepInputConfig {

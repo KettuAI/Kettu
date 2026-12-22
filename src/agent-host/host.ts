@@ -3437,6 +3437,7 @@ export class AgentHost {
       projects: this.projects,
       scratch: this.scratch,
       worktrees: this.worktrees,
+      stepGit: createTaskGit(this.execRunner.exec),
       artifactAccount: () => this.artifacts.account(),
       onThreadHistoryChanged: (sessionId) => this.media.forgetSession(sessionId),
       onThreadEntry: (_sessionId, _agentId, entry) => {
@@ -11564,6 +11565,9 @@ export class AgentHost {
         return { agents, roles }
       },
       'sessions.toolInspect': ({ sessionId }) => sessions.toolInspectSession(sessionId),
+      'sessions.recordStepPaths': ({ sessionId }) => sessions.recordStepPaths(sessionId),
+      'sessions.checkStepPaths': ({ sessionId, allowedPaths }) =>
+        sessions.checkStepPaths(sessionId, allowedPaths),
       'sessions.toolHistory': async ({ sessionId }): Promise<{ turns: RemoteHistoryTurn[] }> => {
         const rawTurns = await sessions.historyTurns(sessionId)
         const turns: RemoteHistoryTurn[] = rawTurns.map((turn) => {

@@ -264,6 +264,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.recordRemoteDelegation': HOST_MS,
   'sessions.toolCatalog': AGENT_MS,
   'sessions.toolInspect': HOST_MS,
+  'sessions.recordStepPaths': AGENT_MS,
+  'sessions.checkStepPaths': AGENT_MS,
   'sessions.toolHistory': HOST_MS,
   'sessions.toolSend': AGENT_MS,
   'sessions.toolArchive': AGENT_MS,

@@ -95,6 +95,7 @@ import {
 import type { AgentInit, ForkPoint, RewindPoint } from './connection'
 import type { StorageWriteOutcome } from './disk-full'
 import { isVersion } from './versions'
+import { isPathBases, type PathBase } from './workflow/model'
 
 export type LogFn = (level: 'info' | 'warn' | 'error', message: string) => void
 
@@ -650,6 +651,8 @@ export interface SessionRecord {
   modeChosen?: true
   /** Persisted relative file/folder allowlist constraining auto-approved edits in a workflow step session. */
   stepAllowedPaths?: string[]
+  /** The files before a paired computer's step began here, which its changes are found against. */
+  stepPathBase?: PathBase[]
   /** Whether a routine session is allowed to spawn sub-sessions via `start_session`. */
   routineAllowSubsessions?: boolean
   bot?: BotSessionRef // Owning Bot metadata for bot_main and bot_work sessions
@@ -2092,6 +2095,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(parseStepAllowedPaths(item.stepAllowedPaths)
         ? { stepAllowedPaths: parseStepAllowedPaths(item.stepAllowedPaths)! }
         : {}),
+      ...(isPathBases(item.stepPathBase) ? { stepPathBase: item.stepPathBase } : {}),
       ...(typeof item.routineAllowSubsessions === 'boolean'
         ? { routineAllowSubsessions: item.routineAllowSubsessions }
         : {}),
