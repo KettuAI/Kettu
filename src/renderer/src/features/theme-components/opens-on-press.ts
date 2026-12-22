@@ -1,4 +1,4 @@
-import type { KeyboardEvent, SyntheticEvent } from 'react'
+import type { KeyboardEvent, MouseEvent, SyntheticEvent } from 'react'
 
 const OWN_PRESS =
   '[data-kc-action], a[href], button, input, textarea, select, [role="button"], [role="switch"], [role="checkbox"], [role="menuitem"]'
@@ -12,18 +12,21 @@ function isCards(event: SyntheticEvent<HTMLElement>): boolean {
 }
 
 /** For the element a template is drawn in: a press on it opens it, with the mouse and the keys. */
-export function opensOnPress(open: () => void, role = 'button') {
+export function opensOnPress(
+  open: (event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) => void,
+  role = 'button',
+) {
   return {
     role,
     tabIndex: 0,
-    onClick: (event: SyntheticEvent<HTMLElement>) => {
-      if (isCards(event)) open()
+    onClick: (event: MouseEvent<HTMLElement>) => {
+      if (isCards(event)) open(event)
     },
     onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
       if (event.target !== event.currentTarget) return
       if (event.key !== 'Enter' && event.key !== ' ') return
       event.preventDefault()
-      open()
+      open(event)
     },
   }
 }

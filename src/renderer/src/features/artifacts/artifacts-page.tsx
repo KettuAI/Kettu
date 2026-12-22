@@ -9,7 +9,6 @@ import {
   type CSSProperties,
   type FocusEvent,
   type KeyboardEvent,
-  type MouseEvent,
   type ReactElement,
   type ReactNode,
 } from 'react'
@@ -119,7 +118,7 @@ import {
 } from '@renderer/stores/view'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { artifactSharing, isArtifactPublishedNow } from './artifact-host'
-import { ArtifactCard, CardSkeleton } from './artifact-card'
+import { ArtifactCard, CardSkeleton, type SelectEvent } from './artifact-card'
 import type { OpenAt } from './artifact-tile'
 import { askForArtifact } from './ask'
 import { runBatchRestore, runBatchSoftDelete } from './batch-ops'
@@ -537,11 +536,7 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
     }
   }
 
-  const toggleCardSelection = (
-    scope: SelectionScope,
-    id: string,
-    event: MouseEvent<HTMLButtonElement>,
-  ) => {
+  const toggleCardSelection = (scope: SelectionScope, id: string, event: SelectEvent) => {
     if (batchBusy || away) return
     const ordered = scope === 'live' ? renderedLiveIds : orderedTrashIds
     const current = scope === 'live' ? activeLiveSelection : activeTrashSelection
@@ -704,7 +699,7 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
     toggleSelectionRef.current = toggleCardSelection
   })
   const handleToggleSelection = useCallback(
-    (scope: SelectionScope, id: string, event: MouseEvent<HTMLButtonElement>) => {
+    (scope: SelectionScope, id: string, event: SelectEvent) => {
       toggleSelectionRef.current(scope, id, event)
     },
     [],
@@ -1533,11 +1528,7 @@ const ArtifactTileCell = memo(function ArtifactTileCell({
   selecting: boolean
   selected: boolean
   enterIndex: number | null
-  onToggleSelection: (
-    scope: SelectionScope,
-    id: string,
-    event: MouseEvent<HTMLButtonElement>,
-  ) => void
+  onToggleSelection: (scope: SelectionScope, id: string, event: SelectEvent) => void
 }) {
   const { t } = useTranslation('artifacts')
   const kind = artifactKind(artifact)
@@ -1568,8 +1559,7 @@ const ArtifactTileCell = memo(function ArtifactTileCell({
         : {
             active: selecting,
             selected,
-            onToggle: (event: MouseEvent<HTMLButtonElement>) =>
-              onToggleSelection(scope, artifact.id, event),
+            onToggle: (event: SelectEvent) => onToggleSelection(scope, artifact.id, event),
           },
     [away, selecting, selected, onToggleSelection, scope, artifact.id],
   )

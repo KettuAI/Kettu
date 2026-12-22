@@ -1,0 +1,257 @@
+:scope {
+  display: block;
+  min-width: 0;
+  height: 100%;
+  color: var(--text-tertiary);
+  font-size: calc(12px * var(--ui-scale));
+  cursor: pointer;
+}
+:scope[aria-disabled='true'] {
+  cursor: default;
+}
+.page,
+.thread,
+.overview,
+.sidebar,
+.panel {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+.page,
+.overview,
+.sidebar {
+  flex-direction: column;
+  gap: 8px;
+}
+.page,
+.thread {
+  padding: 8px;
+  border-radius: 20px;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+  transition: box-shadow var(--duration-md) ease;
+}
+:scope:hover > .page,
+:scope:hover > .thread {
+  box-shadow: var(--card-shadow-hover);
+}
+:scope[data-open] > .thread,
+:scope[data-chosen] > .page {
+  outline: 2px solid var(--control-on);
+}
+.thread {
+  align-items: center;
+  gap: 16px;
+}
+.thread[data-did='created'] {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.page .picture,
+.thread[data-did='created'] .picture {
+  order: 1;
+  width: auto;
+}
+.thread[data-did='created'] .picture {
+  overflow: hidden;
+  max-height: calc(230px * var(--ui-scale));
+}
+.sheet {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  overflow: hidden;
+  height: calc(56px * var(--ui-scale));
+  padding: 0 10px;
+  border-radius: 7px;
+  background: var(--card);
+}
+.fact + .fact::before {
+  content: '·';
+  margin-right: 6px;
+  opacity: 0.6;
+}
+.overview {
+  height: 100%;
+  padding: 9px;
+  border-radius: 9px;
+  background: var(--bg-subtle);
+}
+.overview:hover {
+  background: var(--hover);
+}
+.panel {
+  align-items: center;
+  gap: 10px;
+  height: calc(36px * var(--ui-scale));
+  padding: 0 10px;
+  border-radius: var(--radius-md);
+}
+.panel:hover {
+  background: var(--hover);
+}
+:scope[data-open] > .panel {
+  background: var(--bg-selected);
+}
+[data-state='deleted'],
+[data-state='erased'],
+:scope[data-off] {
+  opacity: 0.7;
+}
+.picture {
+  display: block;
+  min-width: 0;
+}
+.picture:empty {
+  display: none;
+}
+.page .picture {
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--bg-subtle);
+}
+.thread .picture {
+  flex: none;
+  width: 240px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--bg-subtle);
+}
+.sidebar .picture {
+  padding: 7px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+}
+.text {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+.page .text,
+.thread .text {
+  padding: 2px 6px 4px;
+}
+.sidebar .text,
+.panel .text {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.page .head,
+.thread .head {
+  min-height: 26px;
+}
+.sidebar .head,
+.panel .head {
+  flex: 1;
+}
+b {
+  flex: 1;
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: calc(13px * var(--ui-scale));
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thread b {
+  font-size: calc(14px * var(--ui-scale));
+  font-weight: 600;
+}
+.overview b,
+.sidebar b {
+  font-size: calc(12px * var(--ui-scale));
+}
+.new {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: middle;
+}
+.kind {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--hover);
+  color: var(--text-secondary);
+  font-size: calc(10.5px * var(--ui-scale));
+}
+.end {
+  opacity: 0;
+}
+:scope:is(:hover, :focus-within) .end,
+.end:has([aria-expanded='true']) {
+  opacity: 1;
+}
+.meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.meta:empty {
+  display: none;
+}
+.meta > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.meta .time {
+  flex: none;
+}
+.overview .time {
+  margin-left: auto;
+}
+.overview .time::before {
+  content: none;
+}
+.replies {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.writing {
+  color: var(--attention);
+}
+p {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 2px 0 0;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.buttons {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+.buttons button {
+  height: calc(26px * var(--ui-scale));
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--hover);
+  color: var(--text-primary);
+  font: inherit;
+}
+.panel .buttons {
+  display: none;
+}
+.panel:hover .buttons {
+  display: flex;
+}

@@ -27,6 +27,8 @@ import { Button } from '@renderer/components/ui/button'
 import { Ring } from '@renderer/components/ui/ring'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
+import { artifactData } from '@renderer/features/artifacts/artifact-data'
+import { KIND_ICON } from '@renderer/features/artifacts/kinds'
 import { artifactKind, type ArtifactKind } from '@renderer/features/artifacts/model'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
@@ -36,6 +38,9 @@ import { sessionPullRequests } from '@renderer/features/sidebar/session-prs'
 import type { PartButton } from '@renderer/features/theme-components/data'
 import { CancelTaskDialog } from '@renderer/features/tasks/task-menu'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
+import { Glyph } from '@renderer/features/shell/glyph'
+import { opensOnPress } from '@renderer/features/theme-components/opens-on-press'
+import { ThemePart } from '@renderer/features/theme-components/theme-part'
 import { basename, clockTime, limitShort, longAgo, shortDuration } from '@renderer/lib/format'
 import { artifactHost, botHost, errorMessage, host, routineHost } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
@@ -1226,33 +1231,67 @@ export function PanoramaView({
                         ? ts('project.noProject')
                         : basename(hostPath(art.project))
                       return (
-                        <button
+                        <ThemePart
                           key={art.id}
-                          type="button"
-                          className="k-ov-art-card"
-                          title={art.title}
-                          onClick={() => openArtifact(art.id)}
+                          id="artifacts.card"
+                          draw={() => {
+                            const kindName = t(`workbench.panorama.delivery.kind.${kind}`)
+                            return {
+                              data: artifactData({
+                                place: 'overview',
+                                title: art.title,
+                                kind,
+                                kindName,
+                                version: art.version,
+                                versionText: `v${art.version}`,
+                                facts: [kindName, `v${art.version}`],
+                                time: longAgo(art.updatedAt, now),
+                                project: projectLabel,
+                              }),
+                              parts: {
+                                check: null,
+                                picture: null,
+                                icon: (size) => <Glyph icon={KIND_ICON[kind]} size={size ?? 12} />,
+                                agent: null,
+                                changes: null,
+                                dots: null,
+                                menu: null,
+                              },
+                              root: {
+                                render: <div {...opensOnPress(() => openArtifact(art.id))} />,
+                              },
+                            }
+                          }}
                         >
-                          <div className="k-ov-art-thumb">
-                            <div className="k-ov-art-thumb__top">
-                              <span className="k-ov-kind-tag" data-kind={kind}>
-                                {t(`workbench.panorama.delivery.kind.${kind}`)}
-                              </span>
-                              <span className="k-ov-mono k-ov-art-thumb__ver">v{art.version}</span>
+                          <button
+                            type="button"
+                            className="k-ov-art-card"
+                            title={art.title}
+                            onClick={() => openArtifact(art.id)}
+                          >
+                            <div className="k-ov-art-thumb">
+                              <div className="k-ov-art-thumb__top">
+                                <span className="k-ov-kind-tag" data-kind={kind}>
+                                  {t(`workbench.panorama.delivery.kind.${kind}`)}
+                                </span>
+                                <span className="k-ov-mono k-ov-art-thumb__ver">
+                                  v{art.version}
+                                </span>
+                              </div>
+                              <div className="k-ov-art-thumb__lines" aria-hidden="true">
+                                <span className="k-ov-art-thumb__line k-ov-art-thumb__line--lg" />
+                                <span className="k-ov-art-thumb__line k-ov-art-thumb__line--sm" />
+                              </div>
                             </div>
-                            <div className="k-ov-art-thumb__lines" aria-hidden="true">
-                              <span className="k-ov-art-thumb__line k-ov-art-thumb__line--lg" />
-                              <span className="k-ov-art-thumb__line k-ov-art-thumb__line--sm" />
+                            <div className="k-ov-art-card__title" dir="auto">
+                              {art.title}
                             </div>
-                          </div>
-                          <div className="k-ov-art-card__title" dir="auto">
-                            {art.title}
-                          </div>
-                          <div className="k-ov-art-card__foot">
-                            <span className="truncate">{projectLabel}</span>
-                            <span>{longAgo(art.updatedAt, now)}</span>
-                          </div>
-                        </button>
+                            <div className="k-ov-art-card__foot">
+                              <span className="truncate">{projectLabel}</span>
+                              <span>{longAgo(art.updatedAt, now)}</span>
+                            </div>
+                          </button>
+                        </ThemePart>
                       )
                     })}
                   </div>

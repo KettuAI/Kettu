@@ -1,4 +1,5 @@
 :scope {
+  container-type: inline-size;
   display: flex;
   align-items: center;
   gap: 9px;
@@ -162,4 +163,14 @@
 }
 .buttons button[aria-disabled='true'] {
   opacity: 0.5;
+}
+/* Narrow, the name keeps its room: the buttons show while the row is pointed at. */
+@container (max-width: 300px) {
+  .time,
+  .buttons {
+    display: none;
+  }
+  :scope:is(:hover, :focus-within) .buttons {
+    display: flex;
+  }
 }

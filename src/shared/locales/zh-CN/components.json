@@ -62,7 +62,13 @@
     "usage-limits": "套餐额度",
     "usage-totals": "用量数字",
     "usage-chart": "用量图表",
-    "board-card": "看板卡片"
+    "board-card": "看板卡片",
+    "routines-card": "定时任务卡片",
+    "tasks-card": "工作流任务详情",
+    "bots-profile": "Bot 资料",
+    "browser-bar": "浏览器工具栏",
+    "artifacts-card": "产物卡片",
+    "artifacts-bar": "产物工具栏"
   },
   "choose": {
     "title": "组件",

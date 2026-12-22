@@ -123,6 +123,7 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { guardMainNavigation } from '@renderer/stores/unsaved-guard'
 import { openBotManage, openSession, openTask } from '@renderer/stores/view'
 import { CancelTaskDialog } from '@renderer/features/tasks/task-menu'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { pageGlide } from '@renderer/lib/row-glide'
 import { BotAvatar } from './bot-avatar'
 import { useBotLastSync } from './bot-last-sync'
@@ -170,6 +171,7 @@ import { DeliveryMergeButton } from './delivery-merge-button'
 import { revealBotRequest } from './reveal-request'
 import { useBotMemoryAccess } from './use-bot-memory-access'
 import { useBotRequestSource } from './use-bot-request-source'
+import { ProfilePart } from './profile-part'
 
 /** The section's rows; the cards that ask for an answer keep a surface of their own. */
 const glideSection = pageGlide(
@@ -399,6 +401,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   // The collapsing header follows the scroll through CSS variables only: a class toggled at the
   // threshold that changed the switcher's padding moved everything below it by 4px each time the
   // scroll crossed it, and the profile showed through the bar while it faded in.
+  const ownProfile = useThemeComponent('bots.profile') === null
   const syncScroll = useCallback(() => {
     scrollFrame.current = 0
     const el = scrollRef.current
@@ -434,7 +437,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
     const observer = new ResizeObserver(() => syncScroll())
     observer.observe(idEl)
     return () => observer.disconnect()
-  }, [isSubpage, syncScroll])
+  }, [isSubpage, syncScroll, ownProfile])
 
   const handleViewChange = (next: BotPanelView) => {
     setBotPanelView(bot.id, next)
@@ -705,22 +708,35 @@ export const BotProfileColumn = memo(function BotProfileColumn({
 
           <div className="kbp-main-area">
             <div ref={scrollRef} className="kbp-scroll-main" onScroll={onListScroll}>
-              <div ref={idRef} className="kbp-id">
-                <BotAvatar
-                  avatar={bot.avatar}
-                  name={bot.name}
-                  botId={bot.id}
-                  size={64}
-                  status={avatarStatus}
-                />
-                <div className="kbp-id__name">{bot.name}</div>
-                <div className="kbp-id__st">
-                  {statusNode}
-                  <i>·</i>
-                  <span className="truncate">{hostName}</span>
+              <ProfilePart
+                bot={bot}
+                state={panelStatus}
+                face={avatarStatus}
+                working={workingTotal}
+                waiting={totalWaiting}
+                role={roleLine}
+                hostId={botHost(bot.id)}
+                hostName={hostName}
+                ref={idRef}
+                onSettings={openSettings}
+              >
+                <div ref={idRef} className="kbp-id">
+                  <BotAvatar
+                    avatar={bot.avatar}
+                    name={bot.name}
+                    botId={bot.id}
+                    size={64}
+                    status={avatarStatus}
+                  />
+                  <div className="kbp-id__name">{bot.name}</div>
+                  <div className="kbp-id__st">
+                    {statusNode}
+                    <i>·</i>
+                    <span className="truncate">{hostName}</span>
+                  </div>
+                  {roleLine && <div className="kbp-id__role">{roleLine}</div>}
                 </div>
-                {roleLine && <div className="kbp-id__role">{roleLine}</div>}
-              </div>
+              </ProfilePart>
 
               <div ref={segRef} className="kbp-seg">
                 <SegmentedControl
