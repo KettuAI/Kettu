@@ -51,7 +51,6 @@ import {
   sessionsShown,
   shownPanel,
   showPanelSidePane,
-  toggleSidePane,
   useViewStore,
   type SidePane,
 } from '@renderer/stores/view'
@@ -193,10 +192,28 @@ interface SavedPages {
   selected: number
 }
 
+/** What is still to open of a session's saved pages. */
+interface PendingPages {
+  pages: SavedPage[]
+  /** The page that was selected, until it is open. */
+  selected: SavedPage | null
+  /** The pages' places in the row, set once restoring began. */
+  stagedKeys: string[] | null
+  /** The tab the browser selected by itself as its first; another one selected is the user's. */
+  autoSelected: string | null
+}
+
 const savedPages = readJson<Record<string, SavedPages>>(PAGES_KEY, {})
 // Sessions whose pages an earlier run left, until this run opens them again. A page that only
 // loads again in a running app finds main still holding its pages, so it restores none.
-const toRestore = new Map(firstLoad() ? Object.entries(savedPages) : [])
+const toRestore = new Map<string, PendingPages>(
+  (firstLoad() ? Object.entries(savedPages) : []).map(([sessionId, { pages, selected }]) => [
+    sessionId,
+    { pages, selected: pages[selected] ?? null, stagedKeys: null, autoSelected: null },
+  ]),
+)
+/** Sessions whose pages are being opened again now. */
+const restoring = new Set<string>()
 for (const [sessionId, saved] of toRestore) {
   awaitSurfaceKeys(
     sessionId,
@@ -235,13 +252,20 @@ function sameStringList(a: readonly string[], b: readonly string[]): boolean {
 
 function rememberPages(state: BrowserState): void {
   if (isDraftBrowserSession(state.sessionId)) return
-  if (toRestore.has(state.sessionId)) return
-  const pages = state.tabs.flatMap((tab) => (tab.url ? [{ id: tab.id, url: tab.url }] : []))
+  if (restoring.has(state.sessionId)) return
+  const pending = toRestore.get(state.sessionId)
+  if (pending && !pending.stagedKeys) return
+  const open = state.tabs.flatMap((tab) => (tab.url ? [{ id: tab.id, url: tab.url }] : []))
+  // Pages a restore could not open yet stay saved beside the open ones.
+  const pages = pending ? [...open, ...pending.pages] : open
   const before = savedPages[state.sessionId]
   if (pages.length === 0 && !before) return
   delete savedPages[state.sessionId]
   if (pages.length > 0) {
-    const selected = pages.findIndex((page) => page.id === state.selected)
+    const keepsSelected =
+      pending?.selected && (open.length === 0 || state.selected === pending.autoSelected)
+    const selectedId = keepsSelected ? pending.selected?.id : state.selected
+    const selected = pages.findIndex((page) => page.id === selectedId)
     savedPages[state.sessionId] = { pages, selected: Math.max(selected, 0) }
   }
   for (const id of Object.keys(savedPages).slice(0, -REMEMBERED_SESSIONS)) delete savedPages[id]
@@ -384,7 +408,8 @@ export function commitDraftBrowserTransfer(fromPanel: string, toSessionId: strin
 
 /**
  * Opens the pages a session had when the app last ran, each at its address and in its place in
- * the row, once its side panel shows. A session that already has pages keeps those.
+ * the row, once its side panel shows. A session that already has pages keeps those. Pages that
+ * could not be opened stay saved, and the next call opens only them.
  */
 export async function restorePages(sessionId: string): Promise<void> {
   const { byId } = useSessionsStore.getState()
@@ -392,39 +417,68 @@ export async function restorePages(sessionId: string): Promise<void> {
     forgetSavedPages(sessionId)
     return
   }
-  const saved = toRestore.get(sessionId)
-  if (!saved) return
-  toRestore.delete(sessionId)
-  if (useBrowserStore.getState().bySession[sessionId]?.tabs.length) {
-    awaitSurfaceKeys(sessionId, [])
-    return
-  }
-  const shown = useViewStore.getState().sidePane[sessionId]
-  const stagedKeys = stageSurfaceKeys(
-    sessionId,
-    saved.pages.map((page) => surfaceKey('browser', page.id)),
-  )
-  const opened: string[] = []
-  try {
-    for (let index = 0; index < saved.pages.length; index++) {
-      const page = saved.pages[index]!
-      const id = await window.kettu.browser.newTab(sessionId)
-      if (!id) break
-      const staged = stagedKeys[index] ?? surfaceKey('browser', page.id)
-      replaceSurfaceKey(sessionId, staged, surfaceKey('browser', id))
-      await window.kettu.browser.navigate(sessionId, page.url)
-      opened.push(id)
+  const pending = toRestore.get(sessionId)
+  if (!pending || restoring.has(sessionId)) return
+  if (!pending.stagedKeys) {
+    if (useBrowserStore.getState().bySession[sessionId]?.tabs.length) {
+      toRestore.delete(sessionId)
+      awaitSurfaceKeys(sessionId, [])
+      return
     }
-    const selected = opened[saved.selected] ?? opened[0]
-    if (selected) await window.kettu.browser.selectTab(sessionId, selected)
+    const stagedKeys = stageSurfaceKeys(
+      sessionId,
+      pending.pages.map((page) => surfaceKey('browser', page.id)),
+    )
+    // Pages left for a later try keep their staged ids, which no open tab can have.
+    const staged = pending.pages.map((page, index) => ({
+      id: stagedKeys[index]!.slice(surfaceKey('browser').length),
+      url: page.url,
+    }))
+    pending.selected = pending.selected && staged[pending.pages.indexOf(pending.selected)]!
+    pending.pages = staged
+    pending.stagedKeys = stagedKeys
+  }
+  const forgotten = (): boolean => toRestore.get(sessionId) !== pending
+  restoring.add(sessionId)
+  try {
+    let select: string | null = null
+    for (const page of pending.pages) {
+      // Main opens no other address, so trying again would never succeed.
+      if (/^https?:/i.test(page.url)) {
+        let id: string | null
+        try {
+          id = await window.kettu.browser.restoreTab(sessionId, page.url)
+        } catch (error) {
+          console.error('Could not reopen a page', error)
+          if (forgotten()) return
+          continue
+        }
+        if (forgotten()) return
+        if (!id) break
+        replaceSurfaceKey(sessionId, surfaceKey('browser', page.id), surfaceKey('browser', id))
+        pending.autoSelected ??= id
+        if (page === pending.selected) select = id
+      }
+      pending.pages = pending.pages.filter((other) => other !== page)
+      if (page === pending.selected) pending.selected = null
+    }
+    const shown = useBrowserStore.getState().bySession[sessionId]?.selected
+    if (select && select !== shown && shown === pending.autoSelected) {
+      await window.kettu.browser.selectTab(sessionId, select)
+    }
   } catch (error) {
     console.error('Could not reopen the pages', error)
   } finally {
-    finishSurfaceRestore(sessionId, stagedKeys)
+    restoring.delete(sessionId)
+    if (forgotten() || pending.pages.length === 0) {
+      finishSurfaceRestore(sessionId, pending.stagedKeys)
+    }
+    if (!forgotten()) {
+      if (pending.pages.length === 0) toRestore.delete(sessionId)
+      const state = useBrowserStore.getState().bySession[sessionId]
+      if (state) rememberPages(state)
+    }
   }
-  // Opening them is no reason to leave what the panel showed.
-  const now = useViewStore.getState().sidePane[sessionId]
-  if (shown && now && now !== shown) toggleSidePane(sessionId, shown, true)
 }
 
 /**
