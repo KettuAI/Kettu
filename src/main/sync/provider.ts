@@ -873,6 +873,8 @@ export interface ExportedSyncItems {
   failedThemeIds?: string[]
   /** Items on disk that cannot be exported (secret-like content or size) so sync never tombstones remote copies. */
   skippedSensitiveItems?: SkippedSensitiveSyncItem[]
+  /** The keys of the projects open here; absent when they could not be read. */
+  projectKeys?: string[]
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -2624,6 +2626,12 @@ export function exportPortableWorkspace(
     }
   }
 
+  const projectKeys = input.tasksBoard?.flatMap((meta) =>
+    meta.key
+      ? [resolveExportedProjectKey(meta.key, meta.folderName, discriminatorOfProjectEntry(meta))]
+      : [],
+  )
+
   // 13. client-prefs 域（跨端轻量 UI 偏好，供 Web/移动端单对象快速解密读取）
   const clientPrefs: Record<string, PortableClientPrefsItem> = {}
   if (enabledDomains.has('client-prefs')) {
@@ -2667,6 +2675,7 @@ export function exportPortableWorkspace(
     ...(unavailableScopes ? { unavailableScopes } : {}),
     ...(failedThemeIds && failedThemeIds.length > 0 ? { failedThemeIds } : {}),
     ...(skippedSensitiveItems.length > 0 ? { skippedSensitiveItems } : {}),
+    ...(projectKeys ? { projectKeys } : {}),
   }
 
   // Second line of defense: assert zero sensitive leaks only across enabled domains.

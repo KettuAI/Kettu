@@ -1,7 +1,11 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { Platform } from '@shared/platform'
+import type { ProjectFolderMove } from '@shared/project-move'
+import { beginFolderChange } from '../../agent-host/host/folder-change'
+import { requestMove } from '../../agent-host/project-move/move'
 import { BrowserOrigins, BrowserOriginStore } from './origins'
 
 describe('BrowserOrigins strictPermissions gating', () => {
@@ -70,6 +74,51 @@ describe('BrowserOrigins strictPermissions gating', () => {
     expect(store.list()).toEqual(moved)
     await store.flush()
     expect((await BrowserOriginStore.load(tmpDir)).list()).toEqual(moved)
+  })
+
+  it("stores a project's sites under its new folder once the host has changed it", async () => {
+    const root = await realpath(tmpDir)
+    const [from, to] = [path.join(root, 'app'), path.join(root, 'app-old')]
+    const file = path.join(root, 'state', 'browser-origins.json')
+    const platform = process.platform as Platform
+    await mkdir(to)
+    await mkdir(path.dirname(file))
+    await writeFile(
+      path.join(root, 'state', 'projects.json'),
+      JSON.stringify({ version: 1, projects: [{ path: from, name: 'app' }] }),
+    )
+    const store = await BrowserOriginStore.load(root)
+    store.add(from, 'https://one.example')
+    store.add(path.join(from, 'web'), 'https://two.example')
+    await store.flush()
+
+    // As the app does it: the host changes its own files, then names the change to this process.
+    await requestMove(root, { id: '1', from, to, at: 1 })
+    const begin = async (): Promise<void> => {
+      await beginFolderChange({
+        userDataPath: root,
+        platform,
+        settings: { locale: 'en', marketplace: { mcp: [], skills: [] } },
+        send: (message: { type: string; moves?: ProjectFolderMove[] }) => {
+          if (message.type === 'host:project-moves') store.projectsMoved(message.moves!, platform)
+        },
+      } as unknown as Parameters<typeof beginFolderChange>[0])
+    }
+    await begin()
+    await begin() // Every later start names it again.
+    // Asked for in the new folder, with nothing left to ask again.
+    const origins = new BrowserOrigins(store, {
+      asked: () => {},
+      settled: () => {},
+      changed: () => {},
+    })
+    origins.setProject('s', to)
+    expect(origins.needsAsking('s', 'https://one.example/page')).toBe(false)
+    await store.flush()
+    expect(JSON.parse(await readFile(file, 'utf8')).projects).toEqual({
+      [to]: ['https://one.example'],
+      [path.join(to, 'web')]: ['https://two.example'],
+    })
   })
 
   it('leaves the sites of a project that took the old folder, however often it starts', async () => {

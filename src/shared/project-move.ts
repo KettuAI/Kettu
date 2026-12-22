@@ -2,7 +2,7 @@
 // waits for work to end.
 
 /** The first version whose hosts can change a project's folder. */
-export const PROJECT_FOLDER_CHANGE_SINCE = '0.1.97'
+export const PROJECT_FOLDER_CHANGE_SINCE = '0.1.98'
 
 /**
  * Why a folder cannot take a project's place. `project` and `extra` name the project that already

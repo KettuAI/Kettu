@@ -59,6 +59,7 @@ import {
   withoutLaterFields,
   type CollectionItemRecord,
 } from './merge'
+import { projectIsAway } from './open-projects'
 import {
   assertNoSensitiveLeak,
   assertSafeSecretsVaultItem,
@@ -526,6 +527,8 @@ interface PersistedItemState {
   pendingUpload?: boolean
   /** True while an unresolved conflict holds this item from automatic reconcile, upload, or tombstone. */
   conflictHold?: boolean
+  /** Its project left this computer, or has a folder of another name: not deleted, only away. */
+  projectAway?: boolean
   /**
    * AES-256-GCM ciphertext (base64) holding a pending `secrets` item value at rest so `state.json`
    * never persists plaintext secret payloads.
@@ -3627,6 +3630,7 @@ export class ConfigSyncManager {
         seenItemIds.add(itemId)
         const key = itemKey(domain, itemId)
         const existing = state.items[key]
+        delete existing?.projectAway
         if (existing?.conflictHold || this.hasUnresolvedConflict(domain, itemId, state)) {
           continue
         }
@@ -3759,6 +3763,9 @@ export class ConfigSyncManager {
           continue
         }
         if (!entry.record.deleted) {
+          // Kept once set, since another project may take the name before this one is back.
+          if (projectIsAway(entry.record, exported.projectKeys)) entry.projectAway = true
+          if (entry.projectAway) continue
           state.lamport += 1
           entry.record = createTombstoneRecord({
             domain,
