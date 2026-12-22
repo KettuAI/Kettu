@@ -12518,7 +12518,7 @@ export class SessionManager {
       .sort((a, b) => a.createdAt - b.createdAt)
     const out: { title: string; createdAt: number; turns: RenderedTurn[] }[] = []
     for (const record of chats) {
-      const turns = await this.historyTurns(record.id).catch(() => null)
+      const turns = await this.historyTurns(record.id, true).catch(() => null)
       if (!turns || turns.length === 0) continue
       out.push({
         title: record.customTitle ?? record.title ?? '',
@@ -33578,22 +33578,33 @@ export class SessionManager {
     return record.earlier?.[0]?.agentId ?? record.agentId
   }
 
-  /** The session's turns as the history tool reads them, numbered over the whole thread. */
-  async historyTurns(sessionId: string): Promise<RenderedTurn[]> {
-    const name = (id: AgentId): string => this.deps.agents.name(id)
+  /**
+   * The session's turns as the history tool reads them, numbered over the whole thread;
+   * `forFile` writes them for an exported file.
+   */
+  async historyTurns(sessionId: string, forFile = false): Promise<RenderedTurn[]> {
+    const turnsOf = (entries: readonly ThreadEntry[], record: SessionRecord): RenderedTurn[] =>
+      threadTurns(
+        entries,
+        this.firstAgentOf(record),
+        (id) => this.deps.agents.name(id),
+        undefined,
+        undefined,
+        forFile,
+      )
     if (!this.live.has(sessionId)) {
       const record = this.recordOf(sessionId)
       const entries = await this.storedHistory(record)
-      if (entries) return threadTurns(entries, this.firstAgentOf(record), name)
+      if (entries) return turnsOf(entries, record)
     }
     const live = await this.revive(sessionId)
     if (this.leftOut(live) > 0) {
       await this.flushed(live)
       const entries = await this.storedHistory(live.record)
-      if (entries) return threadTurns(entries, this.firstAgentOf(live.record), name)
+      if (entries) return turnsOf(entries, live.record)
       await this.ensureWhole(live)
     }
-    return threadTurns(threadEntries(live.thread), this.firstAgentOf(live.record), name)
+    return turnsOf(threadEntries(live.thread), live.record)
   }
 
   /**
