@@ -63,6 +63,8 @@ describe('THEME_VALUE_TOKENS', () => {
       'prose-size',
       'thread-prose-size',
       'ui-size',
+      'ui-px',
+      'ui-scale',
       'code-size',
       'code-size-offset',
       'code-line-height-offset',

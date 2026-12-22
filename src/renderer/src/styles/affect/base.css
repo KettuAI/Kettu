@@ -1,0 +1,213 @@
+/* affectUI components keep their colors in variables on their root class. These point them at the
+   theme's tokens, so they follow the chosen theme and color mode. The doubled class outranks the
+   component's own rules, which it injects after this sheet. */
+
+/* The button's primary and destructive fills share tokens with the shadcn button. */
+.ui-buttonc.ui-buttonc {
+  --ui-btnc-solid: var(--primary-from);
+  --ui-btnc-solid-hover: var(--primary-hover-from);
+  --ui-btnc-on-solid: var(--primary-foreground);
+  --ui-btnc-danger: var(--button-danger-fg);
+  --ui-btnc-danger-bg: var(--button-danger-bg);
+  --ui-btnc-danger-bg-hover: var(--button-danger-hover-bg);
+}
+/* The button stops its motion under the system's reduced motion only; the app's own Reduce motion
+   setting stops it too. */
+:root[data-reduce-motion='always'] .ui-buttonc,
+:root[data-reduce-motion='always'] .ui-buttonc .ui-buttonc__icon {
+  transition-duration: 1ms;
+}
+:root[data-reduce-motion='always'] .ui-buttonc .ui-buttonc__label,
+:root[data-reduce-motion='always'] .ui-buttonc .ui-buttonc__icon {
+  animation: none;
+}
+:root[data-reduce-motion='always'] .ui-buttonc[data-loading] .ui-buttonc__label::after {
+  animation: none;
+  opacity: 0;
+}
+
+/* The cards' main answers are the same primary button, without the card's own shadow. */
+.ui-prc.ui-prc {
+  --ui-prc-primary: var(--primary-from);
+  --ui-prc-on-primary: var(--primary-foreground);
+}
+.ui-prc.ui-prc .ui-prc__btn--primary:hover {
+  background: var(--primary-hover-from);
+  opacity: 1;
+}
+.ui-prc.ui-prc .ui-prc__btn--primary .ui-prc__kbd {
+  background: color-mix(in srgb, var(--ui-prc-on-primary) 16%, transparent);
+  color: color-mix(in srgb, var(--ui-prc-on-primary) 72%, transparent);
+}
+.ui-prc.ui-prc[data-risk='destructive'] .ui-prc__btn--primary {
+  background: var(--ui-prc-card);
+  box-shadow: var(--ui-prc-shadow);
+  color: var(--ui-prc-danger-fg);
+}
+.ui-prc.ui-prc[data-risk='destructive'] .ui-prc__btn--primary:hover {
+  background: var(--ui-prc-danger-bg);
+  opacity: 1;
+}
+.ui-prc.ui-prc[data-risk='destructive'] .ui-prc__btn--primary .ui-prc__kbd {
+  background: var(--ui-prc-danger-bg);
+  color: var(--ui-prc-danger-fg);
+}
+.ui-apc.ui-apc {
+  --ui-apc-primary: var(--primary-from);
+  --ui-apc-primary-hover: var(--primary-hover-from);
+  --ui-apc-primary-ink: var(--primary-foreground);
+  --ui-apc-primary-kbd: color-mix(in srgb, var(--primary-foreground) 14%, transparent);
+  --ui-apc-primary-kbd-ink: color-mix(in srgb, var(--primary-foreground) 70%, transparent);
+}
+.ui-apc.ui-apc .ui-apc__btn--primary:not(:focus-visible) {
+  box-shadow: none;
+}
+.ui-xcc.ui-xcc {
+  --ui-xcc-primary: var(--primary-from);
+  --ui-xcc-on-primary: var(--primary-foreground);
+}
+.ui-xcc.ui-xcc .ui-xcc__action:hover {
+  background: var(--primary-hover-from);
+  opacity: 1;
+}
+.ui-xcc.ui-xcc .ui-xcc__action .ui-xcc__kbd {
+  background: color-mix(in srgb, var(--ui-xcc-on-primary) 14%, transparent);
+  color: color-mix(in srgb, var(--ui-xcc-on-primary) 72%, transparent);
+}
+
+/* Tabs: the gliding pill marks the current tab, so the tabs carry no ring of their own. */
+.ui-as .ui-as-tabs {
+  gap: calc(2px * var(--spacing-scale));
+}
+.ui-as .ui-as-tabs__tab {
+  box-shadow: none;
+}
+
+.ui-ts.ui-ts {
+  font-family: inherit;
+  --ui-ts-width: calc(384px * var(--ui-scale));
+  --ui-ts-card: var(--toast);
+  --ui-ts-line: color-mix(in srgb, var(--toast-foreground) 14%, transparent);
+  --ui-ts-ink: var(--toast-foreground);
+  --ui-ts-text: color-mix(in srgb, var(--toast-foreground) 80%, var(--toast));
+  --ui-ts-muted: var(--toast-muted);
+  --ui-ts-faint: color-mix(in srgb, var(--toast-muted) 65%, var(--toast));
+  --ui-ts-button: var(--toast);
+  --ui-ts-button-hover: color-mix(in srgb, var(--toast-foreground) 5%, var(--toast));
+  --ui-ts-hairline: color-mix(in srgb, var(--toast-foreground) 18%, transparent);
+  --ui-ts-success: var(--toast-success);
+  --ui-ts-danger: var(--danger);
+  --ui-ts-shadow: var(--elevation-toast);
+  --ui-ts-focus: color-mix(in srgb, var(--focus) 50%, transparent);
+}
+@container style(--elevation-toast: none) {
+  .ui-ts.ui-ts {
+    --ui-ts-shadow: 0 0 0 var(--hairline) var(--ui-ts-line);
+  }
+}
+/* A toast is a card as wide as its text, centred in the stack; those behind it take its width. The
+   stack's empty sides let the pointer through until it is fanned out. */
+.ui-ts:not([data-expanded]) {
+  pointer-events: none;
+}
+.ui-ts .ui-ts__toast {
+  width: fit-content;
+  min-width: min(220px, 100%);
+  max-width: 100%;
+  margin-inline: auto;
+  pointer-events: auto;
+}
+.ui-ts .ui-ts__toast[data-removing] {
+  pointer-events: none;
+}
+@supports (anchor-name: --toast-front) {
+  .ui-ts:not([data-expanded]) .ui-ts__toast:not([data-behind], [data-removing]) {
+    anchor-name: --toast-front;
+  }
+  .ui-ts .ui-ts__toast[data-behind] {
+    left: anchor(--toast-front left, 0px);
+    right: anchor(--toast-front right, 0px);
+    width: auto;
+    min-width: 0;
+  }
+}
+.ui-ts .ui-ts__card {
+  border-radius: var(--radius-card);
+}
+.ui-ts .ui-ts__content {
+  padding: 12px 9px 12px 14px;
+}
+.ui-ts .ui-ts__title {
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  line-height: calc(18px * var(--ui-scale));
+}
+.ui-ts .ui-ts__desc {
+  margin-top: 3px;
+  font-size: var(--text-caption);
+  line-height: 1.5;
+}
+.ui-ts .ui-ts__icon {
+  width: 15px;
+  height: 18px;
+}
+.ui-ts .ui-ts__status,
+.ui-ts .ui-ts__icon[data-type='custom'] > * {
+  width: 15px;
+  height: 15px;
+}
+.ui-ts .ui-ts__action {
+  height: calc(26px * var(--ui-scale));
+  padding: 0 12px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  box-shadow: inset 0 0 0 1px var(--ui-ts-line);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+}
+@container not style(--blur-surface: 0px) {
+  [data-kettu-slot='toast'] .ui-ts__card {
+    backdrop-filter: blur(var(--blur-surface));
+    -webkit-backdrop-filter: blur(var(--blur-surface));
+  }
+}
+.ui-ts .ui-ts__icon[data-type='info'] {
+  color: var(--toast-info);
+}
+.ui-ts.ui-ts:has([data-multi-action]) {
+  --ui-ts-width: calc(560px * var(--ui-scale));
+  width: min(560px * var(--ui-scale), calc(100% - 2 * var(--ui-ts-offset)));
+}
+.ui-ts .ui-ts__toast:has([data-multi-action]) .ui-ts__title {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+}
+.ui-ts .ui-ts__action {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(5px * var(--spacing-scale));
+}
+.ui-ts .ui-ts__action-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--ui-ts-text);
+}
+.ui-ts .ui-ts__close {
+  border-radius: var(--radius);
+  transition:
+    color var(--duration-md) ease,
+    background-color var(--duration-md) ease;
+}
+.ui-ts .ui-ts__close:hover,
+.ui-ts .ui-ts__close:focus-visible {
+  background: color-mix(in srgb, var(--toast-foreground) 8%, transparent);
+}
+:root[data-reduce-motion='always'] .ui-ts .ui-ts__close {
+  transition: none;
+}
+@media (hover: none) and (pointer: coarse) {
+  .ui-ts .ui-ts__action {
+    margin: -8px 0;
+  }
+}

@@ -1731,7 +1731,7 @@ function FileMedia({
           aria-label={name}
           onLoadedMetadata={(event) => setSeconds(event.currentTarget.duration)}
           onError={(event) => failed(playerFailure(event.currentTarget))}
-          className="w-full max-w-[420px]"
+          className="w-full max-w-[calc(420px*var(--ui-scale))]"
         />
         {meta}
       </div>

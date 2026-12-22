@@ -1013,7 +1013,7 @@ function MergedProvenanceBadge({
         side="bottom"
         align="start"
         sideOffset={6}
-        className="w-auto min-w-[236px] max-w-[320px] p-2.5"
+        className="w-auto min-w-[calc(236px*var(--ui-scale))] max-w-[calc(320px*var(--ui-scale))] p-2.5"
       >
         <div className="k-u-qtip">
           <div className="k-u-qtip__title">
@@ -1492,7 +1492,7 @@ function QuotaBarRow({
         side="bottom"
         align="center"
         sideOffset={6}
-        className="pointer-events-none w-auto min-w-[236px] max-w-[320px] p-2.5"
+        className="pointer-events-none w-auto min-w-[calc(236px*var(--ui-scale))] max-w-[calc(320px*var(--ui-scale))] p-2.5"
       >
         <div className="k-u-qtip">
           <div className="k-u-qtip__title">

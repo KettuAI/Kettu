@@ -88,7 +88,7 @@ export function ChipView({
           ? 'max-w-65 gap-1.25 font-medium text-control-on'
           : chip.kind === 'quote'
             ? cn(
-                'mx-0.5 mb-0.5 h-6 max-w-62 gap-1.25 rounded-md border pr-1.25 pl-1.75 text-[12.5px] leading-5',
+                'mx-0.5 mb-0.5 h-6 max-w-62 gap-1.25 rounded-md border pr-1.25 pl-1.75 text-[calc(12.5px*var(--ui-scale))] leading-5',
                 chip.quote.entryId ? 'cursor-pointer' : 'cursor-default',
                 state === 'selected'
                   ? 'border-transparent bg-[color-mix(in_srgb,var(--control-on)_6%,var(--bg-subtle))] shadow-[inset_0_0_0_1.5px_var(--control-on)]'

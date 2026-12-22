@@ -1,0 +1,390 @@
+/* New session's agent menu: the effort and the switches under its models. */
+.kettu-am-settings {
+  display: flex;
+  flex-direction: column;
+}
+.kettu-am-switches {
+  padding: 2px 0;
+}
+/* Lined up with the menu's own model rows, whose marks are 16 px. */
+.kettu-am-switches .kettu-switch-row {
+  font-size: var(--text-menu);
+}
+.kettu-am-switches .kettu-switch-row__icon {
+  width: 16px;
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.kettu-dial, .kettu-switch-rows),
+  :is(.kettu-dial, .kettu-switch-rows) :is(*, *::before, *::after) {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* New session's start hangs from a fixed height instead of centering, so the heading and the
+   composer stay put while what lies under them changes: Pick up, or the workflow card. */
+.ui-as-start.kettu-start {
+  flex-shrink: 0;
+  justify-content: flex-start;
+  min-height: 0;
+  padding-top: max(56px, calc(22vh - 8px));
+  padding-bottom: 32px;
+}
+.ui-as-start.kettu-start > .ui-as-start__composer {
+  flex-shrink: 0;
+}
+.ui-as-start.kettu-start .ui-as-start__title {
+  font-size: calc(28px * var(--type-scale-display) * var(--ui-scale));
+  line-height: calc(34px * var(--type-scale-display) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+}
+
+/* New session: the notes under the composer and the sessions to pick up. */
+.kettu-start__notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  width: 100%;
+  margin-top: 10px;
+}
+.kettu-start__notes:empty {
+  display: none;
+}
+.kettu-start__error {
+  margin: 0;
+  padding: 0 11px;
+  overflow: hidden;
+  font-size: var(--text-small);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--danger);
+}
+/* New session without an agent: the install guide. */
+.kettu-guide {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 14px 0 12px;
+  border-radius: calc(var(--radius) * 7 / 3);
+  background: var(--composer-panel);
+  box-shadow: inset 0 0 0 0.5px var(--composer-line);
+}
+.kettu-guide__head {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  padding: 13px 14px 10px;
+}
+.kettu-guide__head b {
+  font-size: calc(13.5px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  color: var(--composer-ink);
+}
+.kettu-guide__head span {
+  font-size: var(--text-small);
+  color: var(--composer-muted);
+}
+.kettu-guide__rows {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--composer-hover-fill);
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0 6px;
+  list-style: none;
+}
+.kettu-guide__row {
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--spacing-scale));
+  padding: 7px 8px;
+  border-radius: calc(var(--radius) * 5 / 3);
+}
+.kettu-guide__tile {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: calc(30px * var(--ui-scale));
+  height: calc(30px * var(--ui-scale));
+  border-radius: calc(var(--radius) * 4 / 3);
+  box-shadow: inset 0 0 0 0.5px var(--composer-line);
+}
+.kettu-guide__name {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.kettu-guide__name b {
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+  color: var(--composer-ink);
+}
+.kettu-guide__name small {
+  overflow: hidden;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--composer-muted);
+}
+.kettu-guide__name small[data-error] {
+  color: var(--danger);
+}
+.kettu-guide__busy {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(7px * var(--spacing-scale));
+  font-size: var(--text-small);
+  color: var(--composer-muted);
+}
+.kettu-guide__foot {
+  display: flex;
+  gap: calc(2px * var(--spacing-scale));
+  margin-top: 6px;
+  padding: 6px 8px 8px;
+  border-top: calc(var(--border-width) * 0.5) solid var(--composer-line);
+}
+.kettu-pickup {
+  display: grid;
+  grid-template-rows: 1fr;
+  width: 100%;
+  max-width: calc(640px * var(--ui-scale));
+  margin-top: 28px;
+  animation: ui-as-cmd-in var(--duration-open) ease both var(--duration-xs);
+  transition:
+    grid-template-rows var(--duration-base) var(--ease-standard),
+    margin-top var(--duration-base) var(--ease-standard),
+    opacity var(--duration-base) ease,
+    visibility 0s linear 0s;
+}
+.kettu-pickup__body {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--composer-hover-fill);
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  min-height: 0;
+  overflow: hidden;
+}
+.kettu-pickup[data-hidden] {
+  grid-template-rows: 0fr;
+  margin-top: 0;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  animation: none;
+  transition:
+    grid-template-rows var(--duration-base) var(--ease-standard),
+    margin-top var(--duration-base) var(--ease-standard),
+    opacity var(--duration-base) ease,
+    visibility 0s linear var(--duration-base);
+}
+.kettu-pickup__label {
+  margin: 0;
+  padding: 0 10px 6px;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--composer-faint);
+}
+.kettu-pickup__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+.kettu-pickup__all {
+  padding: 0 10px 6px;
+  border-radius: var(--radius);
+  font-size: var(--text-small);
+  color: var(--composer-faint);
+  transition: color var(--duration-xs) ease;
+}
+.kettu-pickup__all:hover {
+  color: var(--composer-ink);
+}
+.kettu-pickup__all:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.kettu-pickup__row {
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--spacing-scale));
+  height: calc(36px * var(--ui-scale));
+  padding: 0 10px;
+  border-radius: calc(var(--radius) * 1.5);
+  font-size: var(--ui-size);
+  text-align: left;
+  color: var(--composer-ink);
+}
+.kettu-pickup__row:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.kettu-pickup__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kettu-pickup__status {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  font-size: var(--text-small);
+  color: var(--composer-muted);
+}
+.kettu-pickup__status[data-status='waiting'] {
+  color: var(--composer-waiting);
+}
+.kettu-pickup__status[data-status='failed'] {
+  color: var(--danger);
+}
+.kettu-pickup__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--composer-waiting-dot);
+  box-shadow: 0 0 0 3px var(--composer-waiting-halo);
+}
+.kettu-pickup__project {
+  flex: none;
+  width: calc(96px * var(--ui-scale));
+  overflow: hidden;
+  font-size: var(--text-small);
+  text-align: right;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--composer-faint);
+}
+/* The project menu's folder marks take the line icons' 15px, so every name starts in one place. */
+.kettu-menu-mark {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 15px;
+}
+/* A provider out of credit, another agent about to take over, or a terminal that holds the
+   session: a tinted note over the text, inside the writing area. */
+.kettu-credit,
+.kettu-switch {
+  margin: -4px -6px 10px;
+  padding: 8px 8px 8px 12px;
+  border-radius: calc(var(--radius) * 5 / 3);
+  background: var(--ui-ccc-wash);
+  box-shadow: inset 0 0 0 0.5px var(--ui-ccc-line);
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--ui-ccc-ink);
+}
+/* The composer body's unlayered button reset beats the button's own padding utilities. */
+:is(.kettu-credit, .kettu-switch) [data-slot='button'] {
+  padding-inline: calc(var(--spacing) * 2);
+}
+/* New session's menus as AppShell's: rows in the quiet gray, the chosen one in ink. */
+:is(.kettu-project-menu, .kettu-agent-menu) [role='option'] {
+  color: var(--composer-text);
+}
+:is(.kettu-project-menu, .kettu-agent-menu)
+  [role='option']:is([data-selected], [aria-selected='true']) {
+  font-weight: var(--weight-medium);
+  color: var(--composer-ink);
+}
+
+/* All affectUI components inherit the app's UI font stack (including Platform Chinese weight
+   pinning and user/theme font overrides) instead of hardcoded Inter fallbacks. Doubled classes
+   outrank each component's own style block injected after this sheet. */
+.ui-pmc.ui-pmc,
+.ui-cmc.ui-cmc,
+.ui-fmc.ui-fmc,
+.ui-drpc.ui-drpc,
+.ui-mdpc.ui-mdpc,
+.ui-ccc.ui-ccc,
+.ui-segc.ui-segc,
+.ui-buttonc.ui-buttonc,
+.ui-apc.ui-apc,
+.ui-prc.ui-prc,
+.ui-xcc.ui-xcc,
+.ui-tcc-group.ui-tcc-group,
+.ui-ansc.ui-ansc,
+.ui-mac.ui-mac,
+.ui-sgc.ui-sgc,
+.ui-stc.ui-stc,
+.ui-thinkc.ui-thinkc,
+.ui-cwc.ui-cwc,
+.ui-agc.ui-agc,
+.ui-ts.ui-ts,
+.ui-tfc.ui-tfc,
+.ui-tvc.ui-tvc,
+.ui-alc.ui-alc,
+.ui-atrc.ui-atrc,
+.ui-crsc.ui-crsc {
+  font-family: var(--font-sans);
+}
+/* The second line of an item that is off says why: it wraps in full, and the row grows with it. */
+.ui-as .ui-as-menu__item:disabled .ui-as-menu__label small {
+  overflow: visible;
+  white-space: normal;
+}
+.ui-as.ui-as,
+.ui-as.ui-as .ui-as-side__item,
+.ui-as.ui-as .ui-as-menu__item,
+.ui-as.ui-as .ui-as-menu__empty,
+.ui-pmc.ui-pmc,
+.ui-cmc.ui-cmc,
+.ui-fmc.ui-fmc,
+.ui-drpc.ui-drpc,
+.ui-mdpc.ui-mdpc,
+.ui-ccc.ui-ccc {
+  font-size: var(--ui-size);
+}
+
+/* The built-in theme's menus and palettes draw the text of their items in the primary text, the
+   sidebar rows' color, like the shell's own menus. An installed theme's rules below come later
+   and win. */
+.ui-cmc.ui-cmc {
+  --ui-cmc-ink: var(--shell-text);
+}
+.ui-pmc.ui-pmc {
+  --ui-pmc-ink: var(--shell-text);
+}
+.ui-mdpc.ui-mdpc {
+  --ui-mdpc-ink: var(--shell-text);
+}
+.ui-fmc.ui-fmc {
+  --ui-fmc-ink: var(--shell-text);
+}
+/* Segmented controls map their track, thumb and text roles to Kettu's segment tokens so active
+   selection and interactive hover states remain clearly distinguished in both light and dark. */
+.ui-segc.ui-segc {
+  --ui-segc-ink: var(--segment-text-active);
+  --ui-segc-text: var(--segment-text);
+  --ui-segc-hover-text: var(--segment-text-hover);
+  --ui-segc-wash: var(--segment-wash);
+  --ui-segc-fill: var(--segment-fill);
+  --ui-segc-track: var(--segment-track);
+  --ui-segc-card: var(--segment-thumb);
+  --ui-segc-card-shadow: var(--segment-thumb-shadow);
+}
+.ui-segc[data-variant='tray'] {
+  box-shadow: inset 0 0 0 1px var(--segment-track-border);
+}
+.ui-segc.ui-segc .ui-segc__icon {
+  color: var(--segment-icon);
+}
+.ui-segc.ui-segc .ui-segc__opt[data-active] .ui-segc__icon {
+  color: var(--ui-segc-ink);
+}
+@media (hover: hover) {
+  .ui-segc.ui-segc .ui-segc__opt:not([data-active]):not(:disabled):hover {
+    color: var(--ui-segc-hover-text);
+  }
+  .ui-segc.ui-segc .ui-segc__opt:not([data-active]):not(:disabled):hover .ui-segc__icon {
+    color: var(--ui-segc-hover-text);
+  }
+}

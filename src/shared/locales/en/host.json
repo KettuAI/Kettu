@@ -2342,7 +2342,12 @@
     "draftFailed": "{{agent}} could not draft the description: {{reason}}"
   },
   "thought": {
-    "listingNoAgent": "No agent is available to translate this description. Enable an agent or check Settings › General › Model for lightweight tasks.",
+    "listingNoAgent": "No agent is available to translate this description. Turn on an agent, or choose another model for lightweight tasks in Settings.",
+    "listingSingleNoHidden": "{{agent}} cannot clean up temporary sessions without leaving history, so it cannot translate in the background. Turn on a supported agent, update {{agent}}, or choose another model for lightweight tasks in Settings.",
+    "listingNoHiddenAgent": "None of your enabled agents can clean up temporary sessions without leaving history, so Kettu cannot translate in the background. Turn on a supported agent, or choose another model for lightweight tasks in Settings.",
+    "listingPinnedNoHidden": "The model for lightweight tasks is set to {{agent}}, which cannot clean up temporary sessions without leaving history, and no other agent can take over. Choose another model in Settings or update {{agent}}.",
+    "listingPinnedUnavailable": "The model for lightweight tasks is set to {{agent}}, which is turned off or unavailable, and no other agent can take over. Turn it on or choose another model in Settings.",
+    "listingPinnedUnavailableReason": "The model for lightweight tasks is set to {{agent}}, which is unavailable, and no other agent can take over. Fix it or choose another model in Settings: {{reason}}",
     "listingFailed": "{{agent}} could not translate this description: {{reason}}",
     "translateNoAgent": "No agent is available to translate this thinking summary. Enable an agent or check Settings › General › Model for lightweight tasks.",
     "translateSingleNoHidden": "{{agent}} cannot clean up temporary sessions without leaving history, so it cannot translate thinking summaries in the background. Enable a supported agent, update {{agent}}, or check Settings › General › Model for lightweight tasks.",

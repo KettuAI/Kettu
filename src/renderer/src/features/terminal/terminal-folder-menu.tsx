@@ -51,13 +51,15 @@ function FolderMenuItems({
         <span className="flex items-center gap-1.5">
           <span className="truncate text-primary">{option.name}</span>
           {option.isCurrent && (
-            <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.25 text-[10px] font-medium text-tertiary">
+            <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.25 text-[calc(10px*var(--ui-scale))] font-medium text-tertiary">
               {t('panel.currentFolder')}
             </span>
           )}
         </span>
         {option.hint && (
-          <span className="block truncate font-mono text-[11px] text-tertiary">{option.hint}</span>
+          <span className="block truncate font-mono text-[calc(11px*var(--ui-scale))] text-tertiary">
+            {option.hint}
+          </span>
         )}
       </span>
     </DropdownMenuItem>

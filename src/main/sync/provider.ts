@@ -144,6 +144,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   // Note: appearance.trayIconStyle and appearance.trayIconColor stay local-only so a Windows
   // colored tray choice does not overwrite a macOS monochrome template preference across machines.
   // Note: appearance.backgroundMotion stays local-only: it depends on what each computer can spare.
+  // Note: appearance.uiSize stays local-only: it depends on each computer's screen.
   'appearance.effortStyle',
   'appearance.effortGlow',
   'appearance.textSize',

@@ -103,7 +103,7 @@
 }
 .kro-field__label {
   font-size: var(--ui-size);
-  line-height: 18px;
+  line-height: calc(18px * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--ink);
 }
@@ -117,14 +117,14 @@
 }
 :is(.kettu-settings, .kettu-sd) .k-input--full.kro-textarea {
   height: auto;
-  min-height: 156px;
+  min-height: calc(156px * var(--ui-scale));
   padding: 8px 10px;
   line-height: 1.5;
   resize: vertical;
 }
 .kro-field__hint {
   font-size: var(--text-small);
-  line-height: 16px;
+  line-height: calc(16px * var(--ui-scale));
   color: var(--muted);
 }
 .kro-field__hint code {
@@ -132,7 +132,7 @@
 }
 .kro-field__error {
   font-size: var(--text-small);
-  line-height: 16px;
+  line-height: calc(16px * var(--ui-scale));
   color: var(--danger);
 }
 :is(.kettu-settings, .kettu-sd) .k-inset.k-code-preview.kro-preview__code {

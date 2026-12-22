@@ -1,0 +1,913 @@
+/* A request for permission on Permission Request, across the column as the screen sets it: clean
+   neutral surface while awaiting input, ghost secondary actions, and a soft sunken settled row
+   once answered. */
+.ks-thread .ui-prc.ks-permission {
+  max-width: none;
+  --ui-prc-text: var(--thread-prose);
+  --ui-prc-muted: var(--thread-quiet);
+  --ui-prc-icon: var(--thread-quiet);
+}
+.ks-thread .ui-prc.ks-permission .ui-prc__card {
+  position: relative;
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  box-shadow:
+    0 0 0 var(--hairline) var(--border-default),
+    var(--elevation-card);
+}
+.ks-thread .ui-prc.ks-permission .ui-prc__card:has(> .ui-prc__result) {
+  border-radius: var(--radius-code);
+  background: var(--bg-code-block);
+  box-shadow: var(--code-block-ring);
+}
+.ks-permission .ui-prc__head {
+  padding: 12px 12px 0 14px;
+}
+.ks-permission .ui-prc__sub {
+  margin-top: 2px;
+  font: calc(12px * var(--ui-scale))/calc(18px * var(--ui-scale)) var(--font-mono);
+  color: var(--ui-prc-ink);
+}
+.ks-permission .ui-prc__why {
+  margin: 6px 14px 0 52px !important;
+}
+.ks-permission__why-stack {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--spacing-scale));
+  white-space: normal;
+}
+.ks-permission__reason-text {
+  white-space: pre-line;
+}
+.ks-permission__review {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  white-space: normal;
+}
+.ks-permission__review-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(5px * var(--spacing-scale)) calc(6px * var(--spacing-scale));
+}
+.ks-permission__review-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: calc(18px * var(--ui-scale));
+  padding: 0 6px 0 5px;
+  border-radius: calc(var(--radius) * 2 / 3);
+  background: var(--info-tint);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--info);
+}
+.ks-permission__review[data-tone='escalated-hard'] .ks-permission__review-badge {
+  background: var(--warning-tint);
+  color: var(--warning);
+}
+.ks-permission__review[data-tone='approved'] .ks-permission__review-badge {
+  background: var(--success-tint);
+  color: var(--success);
+}
+.ks-permission__review-mode {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  min-height: calc(18px * var(--ui-scale));
+  padding: 0 6px;
+  border-radius: calc(var(--radius) * 2 / 3);
+  background: var(--bg-subtle);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--thread-quiet);
+}
+.ks-permission__review-trigger {
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--thread-prose);
+}
+.ks-permission__review-detail {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  font-family: var(--font-mono);
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--thread-muted);
+  overflow-wrap: anywhere;
+}
+.ks-permission .ui-prc__preview {
+  margin-top: 10px;
+  padding: 8px 8px 6px;
+}
+.ks-permission .ui-prc__list {
+  grid-template-columns: repeat(auto-fill, minmax(calc(240px * var(--ui-scale)), 1fr));
+  column-gap: var(--space-2);
+}
+.ks-permission .ui-prc__item {
+  min-height: calc(26px * var(--ui-scale));
+}
+.ks-permission .ui-prc__item-label {
+  flex: 0 1 auto;
+  font: calc(12px * var(--ui-scale))/calc(18px * var(--ui-scale)) var(--font-mono);
+}
+.ks-permission .ui-prc__answer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: 8px 12px 10px 14px;
+}
+.ks-permission .ui-prc__buttons {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-left: auto;
+}
+/* Quiet ghost answers distinguished by icon and semantic tint; primary stays restrained blue. */
+.ks-thread .ui-prc.ks-permission .ui-prc__btn {
+  gap: calc(6px * var(--spacing-scale));
+  height: calc(30px * var(--ui-scale));
+  padding: 0 10px 0 11px;
+  border-radius: calc(var(--radius) * 4 / 3);
+}
+.ks-thread .ui-prc.ks-permission .ui-prc__btn:not(.ui-prc__btn--primary, .ks-permission__other) {
+  background: transparent;
+  box-shadow: none;
+}
+.ks-thread .ui-prc.ks-permission .ui-prc__btn:not(.ui-prc__btn--primary):hover {
+  background: var(--thread-hover);
+}
+.ks-permission .ui-prc__btn-label {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+}
+.ks-thread .ui-prc.ks-permission .ui-prc__btn--deny {
+  color: var(--ui-prc-danger-fg);
+}
+.ks-thread .ui-prc.ks-permission .ui-prc__btn--deny:hover {
+  background: var(--danger-tint);
+}
+.ks-thread .ui-prc.ks-permission .ks-permission__always {
+  padding-right: 12px;
+  color: var(--ui-prc-ok-fg);
+}
+.ks-thread .ui-prc.ks-permission .ks-permission__always:hover {
+  background: var(--success-tint);
+}
+.ks-permission .ks-permission__other {
+  box-shadow: none;
+  background: transparent;
+  color: var(--ui-prc-text);
+}
+.ks-permission .ks-permission__other:hover {
+  background: var(--ui-prc-wash);
+}
+.ks-permission .ui-prc__more-body {
+  grid-template-columns: minmax(0, 1fr);
+  padding: 10px 14px 0;
+}
+/* A file another device offers: over the window's top right corner, clear of the composer. */
+.ks-inbox-ask-slot {
+  position: fixed;
+  top: calc(var(--head-height) + var(--space-2));
+  right: var(--space-4);
+  z-index: 40;
+  width: min(360px * var(--ui-scale), calc(100vw - 2 * var(--space-4)));
+}
+/* It never takes the focus, so the keys on its buttons would promise what they do not do. */
+.ks-inbox-ask .ui-prc__kbd {
+  display: none;
+}
+/* The whole name: a cut one could hide what the file really is. */
+.ks-inbox-ask .ui-prc__item-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ks-permission__command {
+  min-width: 0;
+  padding: 9px 12px;
+  border-radius: var(--radius-code);
+  background: var(--bg-code-block);
+  box-shadow: var(--code-block-ring);
+  font: calc(12px * var(--ui-scale))/calc(18px * var(--ui-scale)) var(--font-mono);
+  color: var(--thread-ink);
+}
+.ks-permission__command pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ks-permission__command pre > span {
+  color: var(--thread-faint);
+}
+/* A change of Kettu's settings on the permission card: a gear in the agent's place, who asks in
+   the interface face, the rows on a sunk block, and View in Settings at the answers' left. */
+.ks-settings-card .ui-prc__avatar {
+  color: var(--ui-prc-icon);
+}
+.ks-settings-card .ui-prc__sub {
+  font-family: var(--font-sans);
+  color: var(--ui-prc-muted);
+}
+.ks-settings-card .ui-prc__buttons {
+  flex: 1;
+}
+.ks-settings-card .ks-settings-card__view {
+  margin-right: auto;
+  color: var(--ui-prc-text);
+}
+.ks-settings-rows {
+  margin: 0;
+  padding: 4px 0;
+  list-style: none;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: var(--bg-subtle);
+}
+.ks-settings-rows__row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  padding: 5px 12px;
+  font-size: var(--ui-size);
+  line-height: calc(20px * var(--ui-scale));
+  color: var(--thread-ink);
+}
+.ks-settings-rows__name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ks-settings-rows__place,
+.ks-settings-rows__arrow {
+  color: var(--thread-faint);
+}
+.ks-settings-rows__value {
+  display: inline-flex;
+  flex: none;
+  gap: var(--space-1);
+  max-width: 55%;
+  overflow-wrap: anywhere;
+}
+.ks-settings-rows__value del {
+  color: var(--thread-faint);
+  text-decoration-color: currentColor;
+}
+.ks-settings-rows__value ins {
+  text-decoration: none;
+}
+.ks-settings-rows__warn {
+  display: flex;
+  align-items: flex-start;
+  gap: calc(7px * var(--spacing-scale));
+  margin: 2px 8px 6px;
+  padding: 7px 10px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: var(--warning-tint);
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--warning);
+}
+.ks-settings-rows__warn > svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+/* A Routine on the settings card's sunk block: each setting's name at the left and its value at
+   the right, then the prompt's first three lines, and a note on what goes with it. */
+.ks-routine-rows > ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ks-routine-rows__label {
+  flex: none;
+  color: var(--thread-faint);
+}
+.ks-routine-rows .ks-routine-rows__value {
+  flex: 1;
+  justify-content: flex-end;
+  max-width: none;
+  text-align: right;
+}
+.ks-routine-rows .ks-routine-rows__value ins[data-danger='true'] {
+  color: var(--danger);
+  font-weight: var(--weight-semibold);
+}
+/* A command line, an address or a reference on an MCP server's card, which may run long. */
+.ks-routine-rows .ks-mcp-rows__mono {
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.ks-routine-rows__block {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  padding: 5px 12px;
+  font-size: var(--ui-size);
+  line-height: calc(20px * var(--ui-scale));
+}
+.ks-routine-rows__prompt {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: calc(2px * var(--spacing-scale));
+}
+.ks-routine-rows__prompt-text {
+  color: var(--thread-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ks-routine-rows__old,
+.ks-routine-rows__old .ks-routine-rows__prompt-text {
+  color: var(--thread-faint);
+  text-decoration-color: currentColor;
+}
+.ks-routine-rows__prompt-text[data-clamped] {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.ks-routine-rows__more {
+  font-size: var(--text-small);
+  color: var(--thread-quiet);
+}
+.ks-routine-rows__more:hover {
+  color: var(--thread-prose);
+}
+.ks-routine-rows__note {
+  margin: 0;
+  padding: 5px 12px;
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--thread-quiet);
+}
+/* Delete is the danger action, as the app's destructive buttons draw it. */
+.ui-prc.ui-prc.ks-routine-card--danger {
+  --ui-prc-primary: var(--shell-danger);
+  --ui-prc-on-primary: var(--on-fill);
+}
+.ui-prc.ui-prc.ks-routine-card--danger .ui-prc__btn--primary:hover {
+  background: var(--shell-danger-hover);
+}
+
+/* Bot handoff and on-request Bot creation rows, wider-grant pill, and idle-Bot review rows. */
+.kbh-wider {
+  display: inline-flex;
+  align-items: center;
+  height: calc(18px * var(--ui-scale));
+  padding: 0 6px;
+  border-radius: calc(var(--radius) * 1.5);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--attention);
+  background: color-mix(in oklab, var(--attention) 12%, transparent);
+}
+.kbh-grants {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1);
+}
+.kbh-gr {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+}
+/* A proposed new Bot: who it is, then its facts as a short list. */
+.kbh-nb__id {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 12px;
+  border-radius: calc(var(--radius) * 5 / 3);
+  background: var(--bg-subtle);
+}
+.kbh-nb__who {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  min-width: 0;
+}
+.kbh-nb__name {
+  font-size: calc(15px * var(--type-scale-heading) * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  line-height: calc(20px * var(--ui-scale));
+  color: var(--text-primary);
+}
+.kbh-nb__handle {
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.kbh-facts {
+  display: grid;
+  grid-template-columns: calc(76px * var(--ui-scale)) 1fr;
+  gap: calc(7px * var(--spacing-scale)) calc(10px * var(--spacing-scale));
+  margin: 12px 2px 0;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+}
+.kbh-facts dt {
+  color: var(--text-tertiary);
+}
+.kbh-facts dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+  margin: 0;
+  color: var(--text-primary);
+}
+/* Several values in one fact, such as grants, one per line on the values' own left edge. */
+.kbh-facts__lines {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: calc(2px * var(--spacing-scale));
+  min-width: 0;
+}
+.kbh-facts__lines > span {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+}
+.kbh-facts del {
+  color: var(--text-tertiary);
+  text-decoration-color: currentColor;
+}
+.kbh-facts ins {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  text-decoration: none;
+}
+.kbh-facts__arrow {
+  color: var(--text-tertiary);
+}
+/* On a change card's sunk block, the facts and the note keep the identity row's inset. */
+.ks-settings-rows .kbh-facts,
+.ks-settings-rows .kbh-note {
+  margin-inline: 12px;
+  margin-bottom: 8px;
+}
+.kbh-facts dd.kbh-facts__block {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-1);
+}
+.kbh-facts__role {
+  max-height: 8rem;
+  margin: 0;
+  overflow-y: auto;
+  padding: 8px;
+  border-radius: var(--radius);
+  background: var(--bg-surface);
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+}
+.kbh-idle {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  margin: 4px -6px 0;
+}
+.kbh-idle__row {
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--spacing-scale));
+  padding: 8px 6px;
+  border-radius: calc(var(--radius) * 1.5);
+}
+.kbh-idle__row:hover {
+  background: var(--bg-hover);
+}
+.kbh-idle__name {
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+}
+.kbh-idle__sub {
+  font-size: var(--text-small);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.kbh-note {
+  font-size: var(--text-small);
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--text-tertiary);
+  margin-top: 10px;
+}
+
+/* A Bot's missing grant: what to grant when it named no project, and the level to add at. */
+.ks-bot-access__body {
+  display: grid;
+  gap: var(--space-2);
+  padding-left: 38px;
+}
+.ks-bot-access__picks {
+  display: grid;
+  max-height: 176px;
+  overflow-y: auto;
+}
+.ks-bot-access__pick {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: calc(28px * var(--ui-scale));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--text-primary);
+}
+.ks-bot-access__pick > svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+.ks-bot-access__pick > span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-bot-access__pick > small {
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+.ks-bot-access__level {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+.ks-bot-access__levelbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(5px * var(--spacing-scale));
+  height: calc(24px * var(--ui-scale));
+  padding: 0 6px 0 8px;
+  border-radius: calc(var(--radius) * 7 / 6);
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+.ks-bot-access__levelbtn:hover,
+.ks-bot-access__levelbtn[aria-expanded='true'] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.ks-bot-access__hint {
+  font-size: var(--text-small);
+  color: var(--warning);
+}
+.ks-bot-access__level > b {
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+}
+.ks-bot-access__prod {
+  display: inline-flex;
+  align-items: center;
+  height: calc(18px * var(--ui-scale));
+  padding: 0 6px;
+  border-radius: calc(var(--radius) * 5 / 6);
+  background: var(--warning-tint);
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  color: var(--warning);
+}
+.ks-bot-access__note {
+  font-size: var(--text-small);
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+
+/* What came of a settings change, as the turn's end reads: one muted line, Undo at its end. */
+.ks-settings-line {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-height: 24px;
+  min-width: 0;
+  font-size: var(--text-small);
+  color: var(--thread-quiet);
+}
+.ks-settings-line b {
+  font-weight: var(--weight-medium);
+  color: var(--thread-prose);
+}
+.ks-settings-line__done {
+  color: var(--success);
+}
+.ks-settings-line--fail,
+.ks-settings-line--fail b {
+  color: var(--danger);
+}
+.ks-settings-line--hit {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-height: calc(26px * var(--ui-scale));
+  max-width: calc(100% + 12px);
+  margin: 0 -6px;
+  padding: 0 7px 0 6px;
+  border-radius: calc(var(--radius) * 7 / 6);
+  font-size: var(--text-small);
+  color: var(--thread-quiet);
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.ks-settings-line--hit:hover {
+  background: var(--bg-hover);
+  color: var(--thread-ink);
+}
+.ks-settings-line--hit:hover b,
+.ks-settings-line--hit:hover .ks-settings-line__trail {
+  color: var(--thread-ink);
+}
+.ks-settings-line--hit:focus-visible {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+.ks-settings-line__trail {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+  margin-left: 2px;
+  font-weight: var(--weight-medium);
+  color: var(--thread-faint);
+  transition: color var(--duration-fast) ease;
+}
+.ks-settings-line__trail svg {
+  flex: none;
+  transition: transform var(--duration-fast) ease;
+}
+.ks-settings-line--hit:hover .ks-settings-line__trail svg {
+  transform: translateX(1px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ks-settings-line--hit,
+  .ks-settings-line__trail,
+  .ks-settings-line__trail svg {
+    transition: none;
+  }
+  .ks-settings-line--hit:hover .ks-settings-line__trail svg {
+    transform: none;
+  }
+}
+:root[data-reduce-motion='always']
+  :is(.ks-settings-line--hit, .ks-settings-line__trail, .ks-settings-line__trail svg) {
+  transition: none;
+}
+:root[data-reduce-motion='always'] .ks-settings-line--hit:hover .ks-settings-line__trail svg {
+  transform: none;
+}
+.ks-settings-line__note {
+  flex: none;
+  color: var(--thread-faint);
+}
+.ks-settings-line__toggle {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: calc(var(--radius) * 5 / 6);
+  color: var(--thread-faint);
+}
+.ks-settings-line__toggle:hover {
+  background: var(--thread-hover);
+  color: var(--thread-prose);
+}
+.ks-settings-line__toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.ks-settings-line__undo {
+  flex: none;
+}
+/* A line that opens something opens it from anywhere on its text, not only from Open: the
+   button's hit area stretches over the line, which ends where its content does, and the
+   line's other buttons stay above it. */
+.ks-settings-line:has(.ks-settings-line__open) {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+}
+.ks-settings-line__open::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+/* A pressed button's scale would make it the hit area's containing block, shrinking the area
+   under the pointer so the press never lands as a click. */
+.ks-settings-line__open:active {
+  scale: none;
+}
+.ks-settings-line:has(.ks-settings-line__open) > button:not(.ks-settings-line__open) {
+  position: relative;
+  z-index: 1;
+}
+.ks-settings-line__rows {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  margin: 2px 0 0 20px;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--thread-quiet);
+}
+
+.ks-permission__cwd {
+  display: block;
+  margin-top: 4px;
+  overflow: hidden;
+  font-family: var(--font-sans);
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  color: var(--thread-muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-permission__note {
+  font-size: var(--text-small);
+  color: var(--thread-muted);
+}
+.ks-card-error {
+  min-width: 0;
+  margin-top: 6px;
+  font-size: var(--text-small);
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.ks-add {
+  color: var(--thread-add);
+}
+.ks-del {
+  color: var(--thread-del);
+}
+
+/* An agent's questions on Experiment Card as a question: quiet elevated card with a 2.5 px left
+   fox rail and borderless option rows that tint cleanly on hover and selection. */
+.ks-thread .ui-xcc.ks-question {
+  max-width: none;
+}
+.ks-thread .ui-xcc.ks-question > .ui-xcc__card {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  box-shadow:
+    0 0 0 var(--hairline) var(--border-default),
+    var(--elevation-card);
+}
+.ks-thread .ui-xcc.ks-question[data-kind='choice'] .ui-xcc__rows {
+  gap: calc(2px * var(--spacing-scale));
+  margin-top: 8px;
+}
+.ks-thread .ui-xcc.ks-question[data-kind='choice'] .ui-xcc__row {
+  min-height: calc(36px * var(--ui-scale));
+  padding: 8px 10px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  box-shadow: none;
+}
+.ks-thread .ui-xcc.ks-question[data-kind='choice'] .ui-xcc__row[data-hot] {
+  background: none;
+}
+.ks-thread .ui-xcc.ks-question[data-kind='choice'] .ui-xcc__row[data-hot]:where(:focus-visible) {
+  background: var(--thread-hover);
+}
+.ks-thread
+  .ui-xcc.ks-question[data-kind='choice']
+  :is(.ui-xcc__row[aria-checked='true'], .ui-xcc__other[data-picked]) {
+  background: var(--control-on-tint);
+  box-shadow: none;
+}
+
+/* Final review step on multi-question cards: each question over its full answer, clickable to edit. */
+.ks-question .ui-xcc__rows {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--thread-hover);
+}
+.ks-question-review {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--thread-hover);
+  display: grid;
+  gap: calc(2px * var(--spacing-scale));
+  margin-top: 8px;
+}
+.ks-question-review__row {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: calc(10px * var(--spacing-scale));
+  width: 100%;
+  margin: 0;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: none;
+  box-shadow: none;
+  font: inherit;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+/* The tint is a layer of its own, so the gliding hover fill shows under it. */
+.ks-question-review__row[data-answered]::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--control-on-tint);
+}
+.ks-question-review__row:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+.ks-question-review__row:focus-visible {
+  outline: 2px solid var(--ui-xcc-focus);
+  outline-offset: 1px;
+}
+.ks-question-review__badge {
+  display: grid;
+  place-items: center;
+  min-width: 20px;
+  height: calc(20px * var(--ui-scale));
+  padding: 0 5px;
+  border-radius: calc(var(--radius) * 5 / 6);
+  background: color-mix(in srgb, var(--ui-xcc-c1) 14%, transparent);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  color: color-mix(in srgb, var(--ui-xcc-c1) 80%, var(--ui-xcc-strong));
+}
+.ks-question-review__row[data-answered] .ks-question-review__badge {
+  background: var(--ui-xcc-c1);
+  color: var(--ui-xcc-card);
+}
+.ks-question-review__content {
+  display: grid;
+  gap: calc(2px * var(--spacing-scale));
+  min-width: 0;
+}
+.ks-question-review__question {
+  font-size: var(--text-small);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--ui-xcc-muted);
+  overflow-wrap: anywhere;
+}
+.ks-question-review__answer {
+  font-size: var(--ui-size);
+  line-height: calc(20px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--ui-xcc-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ks-question-review__answer--quiet {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(5px * var(--spacing-scale));
+  font-weight: var(--weight-normal);
+  color: var(--ui-xcc-muted);
+}
+.ks-question-review__edit {
+  flex: none;
+  align-self: center;
+  font-size: var(--text-small);
+  line-height: calc(16px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--ui-xcc-muted);
+  opacity: 0;
+  transition: opacity var(--duration-xs) ease;
+}
+.ks-question-review__row:is(:hover, :focus-visible) .ks-question-review__edit {
+  opacity: 1;
+}
+@media (hover: none) {
+  .ks-question-review__edit {
+    opacity: 0.7;
+  }
+}

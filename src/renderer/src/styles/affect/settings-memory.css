@@ -1,0 +1,528 @@
+/* Memory: an entry's page reads as a short document; its rows lead with the title */
+:is(.kettu-settings, .kettu-sd) .k-mem {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  max-width: calc(720px * var(--ui-scale));
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+  min-height: 32px;
+  margin-top: 6px;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__layer {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(5px * var(--spacing-scale));
+  min-width: 0;
+  height: calc(24px * var(--ui-scale));
+  padding: 0 10px 0 8px;
+  border-radius: 999px;
+  background: var(--chip);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--text);
+  white-space: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__title {
+  min-width: 0;
+  margin: 14px 0 0;
+  font-family: var(--font-display);
+  font-size: calc(22px * var(--type-scale-display) * var(--ui-scale));
+  line-height: calc(30px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.2px;
+  color: var(--strong);
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__summary {
+  min-width: 0;
+  margin: 6px 0 0;
+  font-size: calc(14px * var(--ui-scale));
+  line-height: calc(22px * var(--ui-scale));
+  color: var(--text);
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+  margin: 14px 0 0;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__dot {
+  color: var(--faint);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__session {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(3px * var(--spacing-scale));
+  min-width: 0;
+  max-width: calc(320px * var(--ui-scale));
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--text);
+  cursor: pointer;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__session > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__session:hover {
+  color: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__session:hover > span {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__body {
+  position: relative;
+  min-width: 0;
+  margin-top: 20px;
+  padding: 20px 24px 22px;
+  border-radius: var(--radius-card);
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__prose {
+  font-size: calc(14px * var(--ui-scale));
+  line-height: 1.7;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__empty {
+  margin: 0;
+  font-size: var(--ui-size);
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__pending {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+  min-width: 0;
+  margin-top: 14px;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__pending .k-mem__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+  margin-top: 12px;
+}
+/* Editing: the title and summary become fields where they stood, the text its Markdown source */
+:is(.kettu-settings, .kettu-sd) .k-mem__edit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__field {
+  width: calc(100% + 20px);
+  margin-left: -10px;
+  padding: 2px 10px;
+  border: 0;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--line);
+  outline: none;
+  transition: box-shadow var(--duration-sm) ease;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__field:focus {
+  box-shadow:
+    inset 0 0 0 1px var(--line-strong),
+    0 0 0 3px var(--ui-ts-focus);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__field::placeholder,
+:is(.kettu-settings, .kettu-sd) .k-mem__source::placeholder {
+  color: var(--placeholder);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__field--grow {
+  display: block;
+  field-sizing: content;
+  padding-block: 4px;
+  font: inherit;
+  font-size: calc(14px * var(--ui-scale));
+  line-height: calc(22px * var(--ui-scale));
+  resize: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__body--edit {
+  padding: 0;
+  transition: box-shadow var(--duration-sm) ease;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__body--edit:focus-within {
+  box-shadow:
+    var(--card-shadow),
+    0 0 0 3px var(--ui-ts-focus);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__hint {
+  position: absolute;
+  top: 10px;
+  right: 14px;
+  font-size: var(--text-caption);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--faint);
+  pointer-events: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__source {
+  display: block;
+  width: 100%;
+  min-height: 280px;
+  field-sizing: content;
+  padding: 18px 24px 20px;
+  border: 0;
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: calc(12.5px + var(--code-size-offset));
+  font-variant-ligatures: var(--code-ligatures);
+  line-height: 1.75;
+  color: var(--ink);
+  resize: none;
+  outline: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__savebar {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  min-width: 0;
+  margin-top: 4px;
+  padding: 14px 0 6px;
+  background: linear-gradient(to bottom, transparent, var(--panel) 40%);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__keys {
+  margin-right: auto;
+  font-size: var(--text-small);
+  color: var(--faint);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-row {
+  min-height: calc(56px * var(--ui-scale));
+  padding-left: 18px;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-row__text {
+  flex: 1;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-row__text > small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-row__end {
+  gap: var(--space-2);
+  font-size: var(--text-small);
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-row__project {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(4px * var(--spacing-scale));
+  max-width: calc(140px * var(--ui-scale));
+  height: calc(20px * var(--ui-scale));
+  padding: 0 7px 0 6px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--chip);
+  font-family: inherit;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-sm) ease,
+    color var(--duration-sm) ease;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-row__project:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-row__project:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--ui-ts-focus);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-row__project > svg {
+  flex: none;
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-row__project > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-row__who {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-search {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: calc(34px * var(--ui-scale));
+  margin-top: 4px;
+  padding: 0 12px;
+  border-radius: calc(var(--radius) * 5 / 3);
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+  color: var(--muted);
+  transition: box-shadow var(--duration-sm) ease;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-search:focus-within {
+  box-shadow:
+    var(--card-shadow),
+    0 0 0 3px var(--ui-ts-focus);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-search > input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: var(--ui-size);
+  color: var(--ink);
+  outline: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-search > input::placeholder {
+  color: var(--placeholder);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-search__clear {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: calc(var(--radius) * 5 / 6);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-search__clear:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-search__badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: calc(20px * var(--ui-scale));
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--chip);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  color: var(--muted);
+  white-space: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-more {
+  justify-content: center;
+  min-height: calc(44px * var(--ui-scale));
+  color: var(--muted);
+}
+/* Pluggable memory provider pill, per-layer disclosure, and non-silent degraded guide */
+:is(.kettu-settings, .kettu-sd) .k-mem-source-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(5px * var(--spacing-scale));
+  max-width: calc(220px * var(--ui-scale));
+  height: calc(22px * var(--ui-scale));
+  margin-left: 4px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  font-family: inherit;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-xs) ease,
+    border-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-source-pill > span:not(.ks-dot) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-source-pill > svg {
+  flex: none;
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-source-pill:hover {
+  border-color: var(--line-strong);
+  background: var(--hover);
+  color: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-source-pill:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--ui-ts-focus);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem__tags .k-mem-source-pill {
+  height: calc(24px * var(--ui-scale));
+  margin-left: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-disclosure {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-disclosure__trigger {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-disclosure__trigger:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--ui-ts-focus);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-disclosure__title {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-disclosure__chev {
+  display: inline-grid;
+  place-items: center;
+  color: var(--muted);
+  transition: transform var(--duration-sm) ease;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-disclosure__chev[data-open] {
+  transform: rotate(180deg);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-disclosure__body {
+  border-top: 1px solid var(--line);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-disclosure__error {
+  padding: 10px 16px 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-layer-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--spacing-scale));
+  min-height: calc(52px * var(--ui-scale));
+  padding: 10px 16px 10px 24px;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-layer-row + .k-mem-layer-row {
+  border-top: 1px solid var(--line);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-layer-row__icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: calc(var(--radius) * 7 / 6);
+  background: var(--chip);
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-layer-row__label {
+  flex: 1;
+  min-width: 0;
+}
+@container ui-as-main (max-width: 560px) {
+  :is(.kettu-settings, .kettu-sd) .k-mem-layer-row {
+    flex-wrap: wrap;
+    padding-left: 16px;
+  }
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-degraded {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 28px 24px;
+  text-align: center;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-degraded__icon {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--chip);
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-degraded__title {
+  margin: 2px 0 0;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-semibold);
+  color: var(--strong);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-degraded__desc {
+  max-width: calc(440px * var(--ui-scale));
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--muted);
+  text-wrap: pretty;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-degraded__detail {
+  max-width: calc(440px * var(--ui-scale));
+  margin: 0;
+  font-size: var(--text-caption);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--faint);
+  overflow-wrap: anywhere;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-degraded__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  margin-top: 6px;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-import-target {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  font-size: var(--text-small);
+  white-space: nowrap;
+}
+/* A proposed memory's text in its card: rendered Markdown, which keeps its own line breaks */
+.ui-prc__why:has(.ks-memory-text) {
+  white-space: normal;
+}
+.ks-memory-text {
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: inherit;
+}

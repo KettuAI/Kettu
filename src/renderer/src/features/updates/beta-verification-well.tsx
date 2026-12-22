@@ -32,7 +32,7 @@ export function BetaChannelPill() {
 export function BetaMiniPill() {
   const { t } = useTranslation('updates')
   return (
-    <span className="inline-flex h-4.25 shrink-0 items-center rounded-full bg-(--primary-from) px-1.5 text-[10.5px] leading-none font-medium text-(--primary-foreground)">
+    <span className="inline-flex h-4.25 shrink-0 items-center rounded-full bg-(--primary-from) px-1.5 text-[calc(10.5px*var(--ui-scale))] leading-none font-medium text-(--primary-foreground)">
       {t('beta.shortBadge')}
     </span>
   )

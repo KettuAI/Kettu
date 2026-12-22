@@ -12,6 +12,7 @@ import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { errorMessage } from '@renderer/lib/host'
 import { isHosted, isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import {
@@ -827,7 +828,7 @@ export function SyncRemoteBotBackupsRow() {
         tone: 'success',
       })
     } catch (error) {
-      toast(error instanceof Error ? error.message : String(error), undefined, {
+      toast(errorMessage(error), undefined, {
         tone: 'warning',
       })
     }

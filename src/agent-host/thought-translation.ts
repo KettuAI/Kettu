@@ -3,6 +3,7 @@
 // that is removed afterwards.
 
 import { THOUGHT_TRANSLATE_MAX_CHARS } from '@shared/agent-host'
+import { redactLogText } from '@shared/log/process-log'
 import type { LightModel, ThinkingTranslationModel } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import { targetLanguageLabel } from './language-label'
@@ -18,7 +19,7 @@ import {
   type PinnedLightFallback,
   type RunHiddenLightTaskResult,
 } from './light-model'
-import { LocalizedError } from './localized-error'
+import { LocalizedError, logText } from './localized-error'
 import { askSmallModelWithModel, type ModelPick } from './outline-titles'
 import type { SessionProviderLaunchSpec } from './providers/adapters'
 import { REPORT_TIMEOUT_MS, type HiddenRuntime } from './reports'
@@ -486,4 +487,57 @@ export async function runThoughtTranslationWithFallback(
     agent: input.agentName(lightResult.target.agentId),
     ...(fallbackFrom ? { fallbackFrom } : {}),
   }
+}
+
+const LOG_REASON_CHARS = 200
+/** How much of the source text a reason may repeat before it counts as quoting it. */
+const QUOTED_CHARS = 16
+
+/** Whether `reason` repeats a stretch of the text that was to be translated. */
+function quotes(reason: string, text: string): boolean {
+  const source = text.replace(/\s+/g, ' ').trim()
+  const size = Math.min(QUOTED_CHARS, source.length)
+  if (size < 8) return false
+  for (let at = 0; at + size <= reason.length; at++) {
+    if (source.includes(reason.slice(at, at + size))) return true
+  }
+  return false
+}
+
+function logReason(error: unknown, text: string): string {
+  const reason = Array.from(redactLogText(logText(error).replace(/\s+/g, ' ').trim()))
+    .slice(0, LOG_REASON_CHARS)
+    .join('')
+  if (reason === '') return 'no reason given'
+  return quotes(reason, text) ? 'the reason quotes the text and is left out' : reason
+}
+
+/**
+ * The log line of a failed translation of `what`. An agent's own words may repeat what it was
+ * asked, so they are masked, cut short, and left out when they quote `text`.
+ */
+export function translationFailureLog(
+  error: unknown,
+  input: {
+    what: string
+    text: string
+    activeAgentId: AgentId | null
+    agentName(agentId: AgentId): string
+  },
+): string {
+  const { what, text, agentName } = input
+  if (error instanceof HiddenLightTargetError) {
+    const details = [
+      error.agentId === null ? '' : `chosen agent ${agentName(error.agentId)}`,
+      error.skippedAgents.length === 0
+        ? ''
+        : `cannot run hidden sessions: ${error.skippedAgents.map(agentName).join(', ')}`,
+      error.cause === undefined ? '' : logReason(error.cause, text),
+    ].filter((detail) => detail !== '')
+    return [`could not translate ${what}: ${error.kind}`, ...details].join('; ')
+  }
+  const failed = error instanceof HiddenLightExecutionError ? error.agentId : input.activeAgentId
+  const cause = error instanceof HiddenLightExecutionError ? error.cause : error
+  const line = `could not translate ${what}: ${logReason(cause, text)}`
+  return failed === null ? line : `${agentName(failed)}: ${line}`
 }

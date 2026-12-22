@@ -3632,7 +3632,8 @@
         "showOriginal": "See original",
         "showTranslation": "See translation",
         "language": "Language of the description",
-        "translateFailed": "Couldn’t translate: {{reason}}"
+        "translateFailed": "Couldn’t translate: {{reason}}",
+        "chooseModel": "Choose a model in Settings"
       }
     }
   },

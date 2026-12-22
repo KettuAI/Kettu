@@ -30,13 +30,26 @@ import {
 import { THEME_VALUE_TOKENS } from './theme-tokens'
 import { INLINE_CODE_COLOR_TOKENS } from './theme-tweaks'
 
+const UI_SCALED_TOKENS: ReadonlySet<string> = new Set([
+  'row-height',
+  'sidebar-row-height',
+  'control-height',
+  'control-height-sm',
+  'control-height-lg',
+  'button-height',
+  'card-header',
+  'code-block-header-height',
+])
+
 function formatValueToken(token: string, raw: number | string): string | null {
   const spec = THEME_VALUE_TOKENS[token]
   if (!spec) return null
   if (spec.kind === 'length' || spec.kind === 'number') {
     if (typeof raw !== 'number' || !Number.isFinite(raw)) return null
     const clamped = Math.min(spec.max, Math.max(spec.min, raw))
-    return spec.kind === 'length' ? `${clamped}px` : `${clamped}`
+    if (spec.kind === 'number') return `${clamped}`
+    // A theme sets heights for 13 px interface text; they follow the size the user chose.
+    return UI_SCALED_TOKENS.has(token) ? `calc(${clamped}px * var(--ui-scale, 1))` : `${clamped}px`
   }
   if (spec.kind === 'enum') {
     return typeof raw === 'string' && spec.values.includes(raw) ? raw : null

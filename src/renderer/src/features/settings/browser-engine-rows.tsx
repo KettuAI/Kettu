@@ -36,6 +36,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
 import { BrowserMark } from '@renderer/features/browser/sign-in-parts'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import { errorMessage } from '@renderer/lib/host'
 import {
   openBrowserExtensionUpdateDialog,
   useBrowserExtensionUpdatesStore,
@@ -118,7 +119,7 @@ function ExtensionProfileRow({
       })
       .catch((error: unknown) => {
         setPing((prev) => ({
-          result: { ok: false, error: error instanceof Error ? error.message : String(error) },
+          result: { ok: false, error: errorMessage(error) },
           seq: (prev?.seq ?? 0) + 1,
         }))
         onPingFailed()
@@ -375,7 +376,7 @@ export function BrowserExternalConnectionRow() {
       })
       .catch((error: unknown) => {
         if (probeSeq.current === seq) {
-          setTestError(error instanceof Error ? error.message : String(error))
+          setTestError(errorMessage(error))
         }
       })
   }

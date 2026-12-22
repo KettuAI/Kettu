@@ -244,12 +244,12 @@ export function YamlPane({
           <Glyph icon={CodeIcon} size={13} />
           <span>{t('editor.yamlSyncHint')}</span>
           {localesCount > 0 && (
-            <span className="rounded-full bg-surface px-2 py-0.5 text-[10.5px] text-secondary shadow-(--thread-card-shadow)">
+            <span className="rounded-full bg-surface px-2 py-0.5 text-[calc(10.5px*var(--ui-scale))] text-secondary shadow-(--thread-card-shadow)">
               {t('editor.preservedLocales', { count: localesCount })}
             </span>
           )}
           {hasComments && (
-            <span className="rounded-full bg-surface px-2 py-0.5 text-[10.5px] text-secondary shadow-(--thread-card-shadow)">
+            <span className="rounded-full bg-surface px-2 py-0.5 text-[calc(10.5px*var(--ui-scale))] text-secondary shadow-(--thread-card-shadow)">
               {t('editor.preservedComments')}
             </span>
           )}

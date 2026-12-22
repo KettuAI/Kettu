@@ -46,7 +46,9 @@ export const CommitAuthorAvatar = memo(function CommitAuthorAvatar({
       data-avatar-state={showImage ? 'image' : 'initials'}
       className={cn(
         'relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full select-none after:pointer-events-none after:absolute after:inset-0 after:rounded-full after:ring-1 after:ring-inset after:ring-border-subtle',
-        size === 20 ? 'size-5 text-[10px]' : 'size-4.5 text-[9px]',
+        size === 20
+          ? 'size-5 text-[calc(10px*var(--ui-scale))]'
+          : 'size-4.5 text-[calc(9px*var(--ui-scale))]',
         showImage && 'bg-subtle',
         className,
       )}

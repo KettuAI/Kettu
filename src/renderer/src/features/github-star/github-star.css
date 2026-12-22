@@ -177,7 +177,7 @@
   gap: var(--space-2);
   padding: 4px 4px 4px 12px;
   border-radius: 999px;
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   color: var(--composer-faint);
   white-space: nowrap;
   pointer-events: auto;

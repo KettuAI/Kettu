@@ -123,7 +123,7 @@ export function SavedLoginMenu({
           </button>
         }
       />
-      <DropdownMenuContent align="end" className="w-[300px]">
+      <DropdownMenuContent align="end" className="w-[calc(300px*var(--ui-scale))]">
         <DropdownMenuGroup>
           <DropdownMenuLabel>{t('sshServers.login.savedMenuTitle')}</DropdownMenuLabel>
           {options.map(({ cred, users }) => (

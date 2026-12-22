@@ -17,7 +17,7 @@ export function AccountAvatar({ identity, size }: { identity: Identity; size: 24
       <AvatarFallback
         className={cn(
           'bg-linear-135 from-(--avatar-from) to-(--avatar-to) font-semibold text-(--on-fill)',
-          size === 24 ? 'text-[11px]' : 'text-control',
+          size === 24 ? 'text-[calc(11px*var(--ui-scale))]' : 'text-control',
         )}
       >
         {identity.initial && !hidden ? (

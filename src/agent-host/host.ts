@@ -283,16 +283,22 @@ import {
   HiddenLightExecutionError,
   HiddenLightTargetError,
   inspectLightAgent,
+  LISTING_TRANSLATION_ERROR_KEYS,
   PULL_REQUEST_DRAFT_ERROR_KEYS,
   REPORT_DRAFT_ERROR_KEYS,
   runHiddenLightTask,
   supportsHiddenCandidate,
   THOUGHT_TRANSLATION_ERROR_KEYS,
+  type HiddenLightErrorKeys,
   type LightAgentCandidateInfo,
   type LightTarget,
 } from './light-model'
 import { reportDraftPrompt, writeReportDraft } from './report-draft'
-import { listingTranslationPrompt, runThoughtTranslationWithFallback } from './thought-translation'
+import {
+  listingTranslationPrompt,
+  runThoughtTranslationWithFallback,
+  translationFailureLog,
+} from './thought-translation'
 import { Diagnostics } from './diagnostics'
 import { isDiskFullError } from './disk-full'
 import { HostError, invalidParams, notFound } from './errors'
@@ -1648,7 +1654,7 @@ export class AgentHost {
       runNow: (routineId) => this.routines.runNow(routineId),
       agents: () => this.agents.statuses(),
       agentOptions: (agentId) => this.toolAgentOptions(agentId),
-      hasRawOptions: (agentId) => this.agentOptions.get(agentId) !== null,
+      hasRawOptions: (agentId) => this.agentOptions.withConfig(agentId) !== null,
       optionsStale: (agentId) =>
         this.agentProviders?.isOfficialDisabled(agentId)
           ? Promise.resolve(false)
@@ -2808,7 +2814,7 @@ export class AgentHost {
         },
         carried: (callerId, agentId) => this.sessions.carriedOptions(callerId, agentId),
         agentOptions: (agentId) => this.toolAgentOptions(agentId),
-        hasRawOptions: (agentId) => this.agentOptions.get(agentId) !== null,
+        hasRawOptions: (agentId) => this.agentOptions.withConfig(agentId) !== null,
         optionsStale: (agentId) =>
           this.agentProviders?.isOfficialDisabled(agentId)
             ? Promise.resolve(false)
@@ -3446,10 +3452,12 @@ export class AgentHost {
               )
         },
         directTools: (sessionId) => this.artifactService.directToolsForSession(sessionId),
-        library: async (sessionId, record, connection, transports, taken, project = []) => {
+        library: async (sessionId, record, connection, transports, taken, project, aside) => {
           const handed = new Map<string, McpHanded>()
-          this.sessionMcp.set(sessionId, handed)
-          this.sessionToolNames.delete(sessionId)
+          if (!aside) {
+            this.sessionMcp.set(sessionId, handed)
+            this.sessionToolNames.delete(sessionId)
+          }
           const folder =
             record.worktree && record.worktree.removed !== 'branch'
               ? (record.worktree.cwd ?? record.worktree.path)
@@ -8715,7 +8723,7 @@ export class AgentHost {
    * disabled/signed-out official sources.
    */
   private toolAgentOptions(agentId: AgentId): AgentOptions | null {
-    const cached = this.agentOptions.get(agentId)
+    const cached = this.agentOptions.withConfig(agentId)
     if (!this.agentProviders) return cached
     const status = this.agents.has(agentId) ? this.agents.status(agentId) : null
     return mergeProviderToolOptions({
@@ -9132,24 +9140,14 @@ export class AgentHost {
         ...(result.fallbackFrom ? { fallbackFrom: result.fallbackFrom } : {}),
       }
     } catch (error) {
-      if (error instanceof HostError) throw error
-      if (error instanceof HiddenLightTargetError) {
-        throw new HostError(
-          params.auto ? 'unavailable' : 'agent_error',
-          formatHiddenLightTargetError(error, THOUGHT_TRANSLATION_ERROR_KEYS, (id) =>
-            this.agents.name(id),
-          ),
-        )
-      }
-      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : activeAgentId
-      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
-      const agent = failedId ? this.agents.name(failedId) : ''
-      const reason = cause instanceof Error ? cause.message : String(cause)
-      this.diagnostics.log(
-        'warn',
-        `${agent}: could not translate a thinking summary: ${logText(cause)}`,
-      )
-      throw new HostError('agent_error', t('thought.translateFailed', { agent, reason }))
+      throw this.translationFailure(error, {
+        what: 'a thinking summary',
+        text: params.text,
+        activeAgentId,
+        keys: THOUGHT_TRANSLATION_ERROR_KEYS,
+        failed: 'thought.translateFailed',
+        targetCode: params.auto ? 'unavailable' : 'agent_error',
+      })
     }
   }
 
@@ -9180,7 +9178,14 @@ export class AgentHost {
     const lightAgents = this.sessions.lightAgents()
     const anchorAgent = preferred ?? lightAgents[0]?.agentId ?? null
     if (anchorAgent === null) {
-      throw new HostError('agent_error', t('thought.listingNoAgent'))
+      throw this.translationFailure(new HiddenLightTargetError('no-agent'), {
+        what: 'a listing',
+        text: params.text,
+        activeAgentId: null,
+        keys: LISTING_TRANSLATION_ERROR_KEYS,
+        failed: 'thought.listingFailed',
+        targetCode: 'unavailable',
+      })
     }
     const override =
       this.settings.thinkingTranslationModel ?? DEFAULT_SETTINGS.general.thinkingTranslationModel
@@ -9220,22 +9225,45 @@ export class AgentHost {
       })
       return { translation: result.translation }
     } catch (error) {
-      if (error instanceof HostError) throw error
-      if (error instanceof HiddenLightTargetError) {
-        throw new HostError(
-          'agent_error',
-          formatHiddenLightTargetError(error, THOUGHT_TRANSLATION_ERROR_KEYS, (id) =>
-            this.agents.name(id),
-          ),
-        )
-      }
-      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : activeAgentId
-      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
-      const agent = failedId ? this.agents.name(failedId) : ''
-      const reason = cause instanceof Error ? cause.message : String(cause)
-      this.diagnostics.log('warn', `${agent}: could not translate a listing: ${logText(cause)}`)
-      throw new HostError('agent_error', t('thought.listingFailed', { agent, reason }))
+      throw this.translationFailure(error, {
+        what: 'a listing',
+        text: params.text,
+        activeAgentId,
+        keys: LISTING_TRANSLATION_ERROR_KEYS,
+        failed: 'thought.listingFailed',
+        targetCode: 'unavailable',
+      })
     }
+  }
+
+  /** Logs why a translation failed, and gives the error its caller is told. */
+  private translationFailure(
+    error: unknown,
+    input: {
+      what: string
+      text: string
+      activeAgentId: AgentId | null
+      keys: HiddenLightErrorKeys
+      failed: 'thought.translateFailed' | 'thought.listingFailed'
+      /** The code when no agent or model can translate at all. */
+      targetCode: 'agent_error' | 'unavailable'
+    },
+  ): HostError {
+    const agentName = (id: AgentId): string => this.agents.name(id)
+    this.diagnostics.log('warn', translationFailureLog(error, { ...input, agentName }))
+    if (error instanceof HostError) return error
+    if (error instanceof HiddenLightTargetError) {
+      return new HostError(
+        input.targetCode,
+        formatHiddenLightTargetError(error, input.keys, agentName),
+      )
+    }
+    const failedId =
+      error instanceof HiddenLightExecutionError ? error.agentId : input.activeAgentId
+    const cause = error instanceof HiddenLightExecutionError ? error.cause : error
+    const agent = failedId ? agentName(failedId) : ''
+    const reason = cause instanceof Error ? cause.message : String(cause)
+    return new HostError('agent_error', t(input.failed, { agent, reason }))
   }
 
   /** A page's question to the agent, in a hidden session with no tools in the reports' folder. */
@@ -11545,7 +11573,7 @@ export class AgentHost {
               status.harnessId === 'cursor' ||
               status.harnessId === 'hermes' ||
               status.harnessId === 'zcode') &&
-            !this.agentOptions.get(status.id)
+            !this.agentOptions.withConfig(status.id)
           const stale = !missing && (await this.agents.hasStaleConfigOptions(status.id))
           if (missing || stale) {
             await this.agents.readFirstOptions(status.id).catch(() => {})

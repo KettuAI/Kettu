@@ -326,7 +326,7 @@ const chatCss = /* css */ `
   padding: 9px 14px;
   border-radius: 16px;
   background: var(--chip);
-  font-size: 14px;
+  font-size: calc(14px * var(--ui-scale));
   line-height: 1.5;
   color: var(--ink);
   /* Keeps line breaks; long links break instead of running out of the bubble */
@@ -339,7 +339,7 @@ const chatCss = /* css */ `
   flex-direction: column;
   align-items: flex-start;
   gap: 12px;
-  font-size: 14px;
+  font-size: calc(14px * var(--ui-scale));
   line-height: 1.6;
   color: var(--ink);
   min-width: 0;
@@ -757,8 +757,8 @@ export const css = /* css */ `
 
 .ui-as-start__title {
   margin: 0;
-  font-size: 28px;
-  line-height: 34px;
+  font-size: calc(28px * var(--ui-scale));
+  line-height: calc(34px * var(--ui-scale));
   font-weight: 500;
   letter-spacing: -0.025em;
   color: var(--ink);
@@ -799,11 +799,11 @@ export const css = /* css */ `
   align-items: center;
   gap: 7px;
   max-width: 100%;
-  height: 32px;
+  height: calc(32px * var(--ui-scale));
   padding: 0 12px 0 11px;
   border-radius: 16px;
   /* No fill and no outline – a soft tint only on hover */
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--text);
   transition: background-color 140ms ease, color 140ms ease;
 }
@@ -814,7 +814,7 @@ export const css = /* css */ `
 /* Narrow: a little less room around the column; on a phone the composer runs almost edge to edge */
 @container ui-as (max-width: 600px) {
   .ui-as-start { width: calc(100% - 24px); padding: 56px 0 40px; }
-  .ui-as-start__title { font-size: 23px; line-height: 29px; }
+  .ui-as-start__title { font-size: calc(23px * var(--ui-scale)); line-height: calc(29px * var(--ui-scale)); }
   .ui-as-start__composer { margin-top: 22px; }
   .ui-as-chips { margin-top: 14px; }
   .ui-as-chips__row { gap: 6px; }
@@ -840,15 +840,15 @@ export const composerCss = /* css */ `
 .ui-as-composer__field {
   display: block;
   width: 100%;
-  min-height: 20px;
+  min-height: calc(20px * var(--ui-scale));
   margin: 0;
   padding: 0;
   border: 0;
   resize: none;
   background: transparent;
   font: inherit;
-  font-size: 14px;
-  line-height: 20px;
+  font-size: calc(14px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
   color: var(--ink);
 }
 .ui-as-composer__field::placeholder { color: var(--placeholder); }
@@ -864,11 +864,11 @@ export const composerCss = /* css */ `
 .ui-as-composer__end > .ui-as-anchor { min-width: 0; }
 .ui-as-ghost--model { min-width: 0; max-width: 100%; }
 .ui-as-ghost--model svg { flex: none; }
-.ui-as-ghost--model span { min-width: 0; max-width: 180px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ui-as-ghost--model span { min-width: 0; max-width: calc(180px * var(--ui-scale)); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .ui-as-ghost[data-active] { color: var(--ink); }
 .ui-as-ghost[data-active] svg { color: var(--accent); }
 .ui-as-ghost--model > svg:last-child { margin-left: -2px; color: var(--faint); }
-.ui-as-composer .ui-as-menu, .ui-as-composer__tray .ui-as-menu { min-width: 248px; }
+.ui-as-composer .ui-as-menu, .ui-as-composer__tray .ui-as-menu { min-width: calc(248px * var(--ui-scale)); }
 .ui-as-composer__tray .ui-as-anchor { display: flex; }
 /* Dictation: the mic turns red and pulses while it listens */
 .ui-as-mic[aria-pressed="true"] { background: rgba(220, 38, 38, 0.1); color: #dc2626; animation: ui-as-listen 1s ease-in-out infinite; }
@@ -882,11 +882,11 @@ export const composerCss = /* css */ `
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 28px;
+  height: calc(28px * var(--ui-scale));
   padding: 0 4px 0 9px;
   border-radius: 8px;
   background: var(--chip);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-scale));
   color: var(--ink);
   animation: ui-as-pop 240ms var(--ease);
 }
@@ -897,10 +897,10 @@ export const composerCss = /* css */ `
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 28px;
+  height: calc(28px * var(--ui-scale));
   padding: 0 8px;
   border-radius: 8px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-scale));
   color: var(--text);
   transition: background-color 140ms ease;
 }
@@ -910,8 +910,8 @@ export const composerCss = /* css */ `
 .ui-as-send {
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: calc(30px * var(--ui-scale));
+  height: calc(30px * var(--ui-scale));
   margin-left: 2px;
   border-radius: 50%;
   background: var(--ink);
@@ -925,18 +925,18 @@ export const composerCss = /* css */ `
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 37px;
+  height: calc(37px * var(--ui-scale));
   padding: 0 8px 0 6px;
 }
 .ui-as-tray-link {
   display: flex;
   align-items: center;
   gap: 7px;
-  height: 26px;
+  height: calc(26px * var(--ui-scale));
   padding: 0 9px 0 7px;
   border-radius: 999px;
   /* Like the composer's own controls: regular weight in a quiet gray */
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--muted);
 }
 .ui-as-tray-link:hover { background: var(--hover); color: var(--ink); }
@@ -951,6 +951,6 @@ export const composerCss = /* css */ `
 .ui-as-apps svg { width: 13px; height: 13px; }
 /* Touch: the tray's links at a finger's height (the tray keeps its own) */
 @media (pointer: coarse) {
-  .ui-as-tray-link { height: 32px; }
+  .ui-as-tray-link { height: calc(32px * var(--ui-scale)); }
 }
 `;

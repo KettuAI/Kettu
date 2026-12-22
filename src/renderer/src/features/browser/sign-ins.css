@@ -4,7 +4,7 @@
 .ksi {
   display: flex;
   flex-direction: column;
-  max-height: min(680px, calc(100vh - 64px), var(--dialog-room));
+  max-height: min(680px * var(--ui-scale), calc(100vh - 64px), var(--dialog-room));
   overflow: hidden;
 }
 .ksi-head {
@@ -23,7 +23,7 @@
 .ksi-steps {
   display: flex;
   gap: 16px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--shell-faint);
 }
 .ksi-steps > li {
@@ -34,11 +34,11 @@
 .ksi-steps i {
   display: grid;
   place-items: center;
-  width: 16px;
-  height: 16px;
+  width: calc(16px * var(--ui-scale));
+  height: calc(16px * var(--ui-scale));
   border-radius: 50%;
   box-shadow: inset 0 0 0 1px var(--shell-line-strong);
-  font-size: 10px;
+  font-size: calc(10px * var(--ui-scale));
   font-style: normal;
   font-weight: 600;
 }
@@ -67,8 +67,8 @@
 }
 .ksi-lead {
   margin: 0;
-  font-size: 13px;
-  line-height: 20px;
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
   color: var(--shell-text);
 }
 .ksi-foot {
@@ -84,7 +84,7 @@
   align-items: center;
   gap: 7px;
   min-width: 0;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--shell-muted);
 }
 .ksi-note b {
@@ -112,7 +112,7 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  min-height: 56px;
+  min-height: calc(56px * var(--ui-scale));
   padding: 9px 14px;
   text-align: left;
 }
@@ -140,7 +140,7 @@
   min-width: 0;
 }
 .ksi-src__text b {
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-scale));
   font-weight: 500;
   color: var(--shell-ink);
 }
@@ -148,8 +148,8 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px 10px;
-  font-size: 12px;
-  line-height: 16px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   color: var(--shell-muted);
 }
 .ksi-profile {
@@ -191,14 +191,14 @@
   min-width: 0;
 }
 .ksi-alt-guide__body b {
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-scale));
   font-weight: 550;
   color: var(--shell-ink);
 }
 .ksi-alt-guide__body p {
   margin: 0;
-  font-size: 12px;
-  line-height: 17px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
   color: var(--shell-muted);
 }
 .ksi-alt-guide__actions {
@@ -212,7 +212,7 @@
   flex: none;
   align-items: center;
   gap: 8px;
-  height: 34px;
+  height: calc(34px * var(--ui-scale));
   padding: 0 11px;
   border-radius: 10px;
   background: var(--bg-surface);
@@ -233,7 +233,7 @@
   outline: 0;
   background: none;
   font: inherit;
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-scale));
   color: var(--shell-ink);
 }
 .ksi-search input::placeholder {
@@ -258,7 +258,7 @@
   align-items: baseline;
   gap: 8px;
   padding: 0 2px 6px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   font-weight: 500;
   color: var(--shell-ink);
 }
@@ -270,7 +270,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 36px;
+  min-height: calc(36px * var(--ui-scale));
   padding: 6px 8px;
   border-radius: 9px;
   text-align: left;
@@ -288,20 +288,20 @@
 }
 .ksi-site__text b {
   overflow: hidden;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-scale));
   font-weight: 400;
   color: var(--shell-ink);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .ksi-site__text small {
-  font-size: 12px;
-  line-height: 16px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   color: var(--shell-muted);
 }
 .ksi-site__note {
   flex: none;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-scale));
   color: var(--shell-faint);
 }
 .ksi-more {
@@ -309,10 +309,10 @@
   align-items: center;
   gap: 6px;
   align-self: flex-start;
-  height: 28px;
+  height: calc(28px * var(--ui-scale));
   padding: 0 8px;
   border-radius: 7px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--shell-muted);
 }
 .ksi-more:hover {
@@ -328,7 +328,7 @@
 .ksi-empty {
   margin: 0;
   padding: 18px 4px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-scale));
   color: var(--shell-muted);
   text-align: center;
 }
@@ -338,11 +338,11 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: 18px;
-  height: 18px;
+  width: calc(18px * var(--ui-scale));
+  height: calc(18px * var(--ui-scale));
   overflow: hidden;
   border-radius: 5px;
-  font-size: 10px;
+  font-size: calc(10px * var(--ui-scale));
   font-weight: 600;
   color: var(--tile-ink);
 }
@@ -355,10 +355,10 @@
   background: var(--bg-surface);
 }
 .ksi-tile--lg {
-  width: 20px;
-  height: 20px;
+  width: calc(20px * var(--ui-scale));
+  height: calc(20px * var(--ui-scale));
   border-radius: 6px;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--ui-scale));
 }
 
 /* Step 3: macOS's prompt drawn beside what to do in it. */
@@ -376,14 +376,14 @@
   min-width: 0;
 }
 .ksi-how > b {
-  font-size: 14px;
+  font-size: calc(14px * var(--ui-scale));
   font-weight: 600;
   color: var(--shell-ink);
 }
 .ksi-how p {
   margin: 0;
-  font-size: 12.5px;
-  line-height: 18px;
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
   color: var(--shell-text);
 }
 .ksi-how p + p {
@@ -397,7 +397,7 @@
   padding: 8px 10px;
   border-radius: 10px;
   background: var(--shell-chip);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-scale));
 }
 /* The site's name keeps its room; where it came from wraps beside it. */
 .ksi-onesite b {
@@ -411,9 +411,9 @@
 }
 .ksi-onesite small {
   flex: 1 1 0;
-  min-width: 64px;
-  font-size: 11px;
-  line-height: 13px;
+  min-width: calc(64px * var(--ui-scale));
+  font-size: calc(11px * var(--ui-scale));
+  line-height: calc(13px * var(--ui-scale));
   color: var(--shell-muted);
 }
 .ksi-kc {
@@ -421,7 +421,7 @@
   flex: none;
   flex-direction: column;
   gap: 8px;
-  width: 236px;
+  width: calc(236px * var(--ui-scale));
   padding: 16px 14px 12px;
   border-radius: 12px;
   background: var(--keychain-prompt);
@@ -444,8 +444,8 @@
 }
 .ksi-kc p {
   margin: 0;
-  font-size: 10.5px;
-  line-height: 14px;
+  font-size: calc(10.5px * var(--ui-scale));
+  line-height: calc(14px * var(--ui-scale));
 }
 .ksi-kc p:first-of-type {
   font-weight: 600;
@@ -457,17 +457,17 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 10px;
+  font-size: calc(10px * var(--ui-scale));
 }
 .ksi-kc__field span {
   flex: 1;
-  height: 20px;
+  height: calc(20px * var(--ui-scale));
   padding: 0 6px;
   border-radius: 5px;
   background: var(--keychain-prompt-field);
   box-shadow: inset 0 0 0 var(--hairline) var(--keychain-prompt-edge);
-  font-size: 10px;
-  line-height: 20px;
+  font-size: calc(10px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
   letter-spacing: 1px;
 }
 .ksi-kc__btns {
@@ -479,13 +479,13 @@
   flex: 1;
 }
 .ksi-kc__btn {
-  height: 20px;
+  height: calc(20px * var(--ui-scale));
   padding: 0 8px;
   border-radius: 5px;
   background: var(--keychain-prompt-field);
   box-shadow: 0 0 0 var(--hairline) var(--keychain-prompt-edge);
-  font-size: 10px;
-  line-height: 20px;
+  font-size: calc(10px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
 }
 .ksi-kc__btn[data-pick] {
   position: relative;
@@ -530,15 +530,15 @@
   color: var(--shell-text);
 }
 .ksi-result > b {
-  font-size: 15px;
+  font-size: calc(15px * var(--ui-scale));
   font-weight: 600;
   color: var(--shell-ink);
 }
 .ksi-result p {
-  max-width: 400px;
+  max-width: calc(400px * var(--ui-scale));
   margin: 0;
-  font-size: 12.5px;
-  line-height: 18px;
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
   color: var(--shell-text);
 }
 .ksi-chips {
@@ -546,7 +546,7 @@
   flex-wrap: wrap;
   justify-content: center;
   gap: 6px;
-  max-width: 470px;
+  max-width: calc(470px * var(--ui-scale));
   max-height: 160px;
   margin-top: 12px;
   overflow: auto;
@@ -555,18 +555,18 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 26px;
+  height: calc(26px * var(--ui-scale));
   padding: 0 9px 0 5px;
   border-radius: 8px;
   background: var(--shell-chip);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--shell-text);
 }
 .ksi-chip .ksi-tile {
-  width: 16px;
-  height: 16px;
+  width: calc(16px * var(--ui-scale));
+  height: calc(16px * var(--ui-scale));
   border-radius: 4px;
-  font-size: 9px;
+  font-size: calc(9px * var(--ui-scale));
 }
 
 /* Settings › Browser: the Bring row's note wraps, since what stays behind is the point of it. */
@@ -577,11 +577,11 @@
 /* Settings › Browser: Show all under the first brought sites, lined up with their names. */
 .ui-sg-row.ksi-brought-more {
   justify-content: flex-start;
-  min-height: 40px;
+  min-height: calc(40px * var(--ui-scale));
 }
 .ksi-brought-more button {
   padding-left: 36px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-scale));
   color: var(--shell-accent);
 }
 .ksi-brought-more button:hover {
@@ -594,12 +594,12 @@
   flex: none;
   align-items: center;
   gap: 6px;
-  height: 22px;
+  height: calc(22px * var(--ui-scale));
   margin-right: -6px;
   padding: 0 8px 0 6px;
   border-radius: 6px;
   background: var(--shell-accent-soft);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-scale));
   font-weight: 500;
   color: var(--shell-accent);
   white-space: nowrap;
@@ -651,12 +651,12 @@
   min-width: 0;
 }
 .ksi-offer b {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-scale));
   font-weight: 500;
   color: var(--shell-ink);
 }
 .ksi-offer small {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-scale));
   color: var(--shell-muted);
 }
 .ksi-offer > svg:last-child {

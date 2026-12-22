@@ -53,7 +53,7 @@ import type { PluginMentionGroup, PluginRow } from './use-plugin-mentions'
 /** Quiet inline keycap used in the popover's bottom navigation hint bar. */
 function MentionKbd({ children }: { children: string }) {
   return (
-    <kbd className="inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-sm border border-subtle bg-surface px-1 font-sans text-[10px] leading-none font-medium text-secondary">
+    <kbd className="inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-sm border border-subtle bg-surface px-1 font-sans text-[calc(10px*var(--ui-scale))] leading-none font-medium text-secondary">
       {children}
     </kbd>
   )

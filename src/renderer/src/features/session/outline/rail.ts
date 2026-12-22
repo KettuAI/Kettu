@@ -37,6 +37,7 @@ const DASH_HEIGHT = 2
 export const REST_PITCH = 5
 export const OPEN_PITCH = 10
 // The hover list's rows have a fixed height, so the pointed row can stay level with its dash.
+/** A row's height at the default interface text size. */
 export const LIST_ROW = 32
 export const LIST_PAD = 5
 // Vertical margin kept between the hover list and the thread viewport or window edge.
@@ -108,6 +109,8 @@ export interface ListAlignmentInput {
   boundBottom: number
   /** Current popup top in viewport coordinates while already open, or null on initial open. */
   currentTop: number | null
+  /** A row's height at the interface text size in use. */
+  rowHeight?: number
 }
 
 export interface ListAlignment {
@@ -135,19 +138,20 @@ export function alignOutlineList({
   boundTop,
   boundBottom,
   currentTop,
+  rowHeight = LIST_ROW,
 }: ListAlignmentInput): ListAlignment {
   if (rowCount <= 0) return { top: boundTop, scroll: 0 }
   const safeIndex = clamp(index, rowCount - 1)
-  const total = 2 * LIST_PAD + rowCount * LIST_ROW
+  const total = 2 * LIST_PAD + rowCount * rowHeight
   const visible = Math.min(total, Math.max(0, maxList))
   const maxScroll = Math.max(0, total - visible)
-  const rowTop = LIST_PAD + safeIndex * LIST_ROW
-  const center = rowTop + LIST_ROW / 2
+  const rowTop = LIST_PAD + safeIndex * rowHeight
+  const center = rowTop + rowHeight / 2
   const minTop = boundTop
   const maxTop = Math.max(minTop, boundBottom - visible)
 
   // Keep the pointed row fully inside the list's padded viewport whenever the list fits a row.
-  const minVisibleScroll = rowTop + LIST_ROW + LIST_PAD - visible
+  const minVisibleScroll = rowTop + rowHeight + LIST_PAD - visible
   const maxVisibleScroll = rowTop - LIST_PAD
   let minRowScroll: number
   let maxRowScroll: number

@@ -308,7 +308,7 @@ function Chip({
   )
 
   const popoverClassName =
-    'ks-plan-pop app-region-no-drag w-[380px] max-w-[calc(100vw-24px)] bg-transparent p-0 shadow-none'
+    'ks-plan-pop app-region-no-drag w-[calc(380px*var(--ui-scale))] max-w-[calc(100vw-24px)] bg-transparent p-0 shadow-none'
 
   if (tapToOpen) {
     return (

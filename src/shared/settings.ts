@@ -359,6 +359,7 @@ export interface SettingsFile {
     trayIconColor: string // #RRGGBB hex tint used when trayIconStyle is 'color'
     effortStyle: EffortStyle // how the model picker draws adjustable effort levels
     effortGlow: boolean // ambient depth glow at the bottom of the model picker card
+    uiSize: UiSize // interface text in px (12-16, default 13); every step and row follows it
     textSize: TextSize // the composer in px (12-22, default 15); thread prose a pixel less
     codeSize: CodeSize // code blocks, inline code, editor and diffs in px (10-20, default 12)
     codeLigatures: boolean // draw the code font's ligatures in code, the editor and diffs
@@ -894,6 +895,23 @@ export function normalizeAppIcon(value: unknown): AppIcon | null {
   return isAppIcon(value) ? value : null
 }
 
+/** Interface text size bounds, default and presets (in px); replies, code and the terminal keep theirs. */
+export const UI_SIZE_MIN = 12
+export const UI_SIZE_MAX = 16
+export const DEFAULT_UI_SIZE = 13
+export const UI_SIZE_PRESETS = [12, 13, 14, 15, 16] as const
+export type UiSize = number
+
+/** A whole number of pixels from 12 to 16; null otherwise. */
+export function normalizeUiSize(value: unknown): UiSize | null {
+  return typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= UI_SIZE_MIN &&
+    value <= UI_SIZE_MAX
+    ? value
+    : null
+}
+
 /** Text size bounds, default and presets (composer in px; thread prose 1 px less). */
 export const TEXT_SIZE_MIN = 12
 export const TEXT_SIZE_MAX = 22
@@ -1338,6 +1356,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     trayIconColor: DEFAULT_TRAY_ICON_COLOR,
     effortStyle: 'morph',
     effortGlow: false,
+    uiSize: DEFAULT_UI_SIZE,
     textSize: DEFAULT_TEXT_SIZE,
     codeSize: DEFAULT_CODE_SIZE,
     codeLigatures: false,

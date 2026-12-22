@@ -1,0 +1,497 @@
+/* shell: the window frame on AffectUI's App Shell (components/affect/app-shell.tsx). Its variables
+   point at the shell's tokens; the page is the desk, which <html> paints once. */
+.ui-as.ui-as {
+  --tray: var(--shell-tray);
+  --card: var(--shell-card);
+  --page: var(--bg-sidebar);
+  --panel: var(--bg-app);
+  --line: var(--border-subtle);
+  --line-soft: var(--shell-line-soft);
+  --strong: var(--shell-strong);
+  --ink: var(--shell-ink);
+  --text: var(--shell-text);
+  --muted: var(--shell-muted);
+  --faint: var(--shell-faint);
+  --placeholder: var(--shell-faint);
+  --chip: var(--shell-chip);
+  --chip-hover: var(--shell-chip-hover);
+  --hover: var(--shell-hover);
+  --accent: var(--shell-accent);
+  --button: var(--shell-button);
+  --button-hover: var(--shell-button-hover);
+  --accent-soft: var(--shell-accent-soft);
+  --shadow: var(--shell-shadow);
+  --card-shadow: var(--shell-card-shadow);
+  --card-shadow-hover: var(--shell-card-shadow-hover);
+  --frame: var(--shell-frame);
+  --line-strong: var(--shell-line-strong);
+  --edge-active: var(--shell-edge-active);
+  --subtle: var(--shell-subtle);
+  --disabled: var(--shell-disabled);
+  --on-ink: var(--shell-on-ink);
+  --ink-hover: var(--shell-ink-hover);
+  --select: var(--shell-select);
+  --toggle-off: var(--switch-off);
+  --switch-on: var(--shell-switch-on);
+  --logo-bg: var(--shell-logo-bg);
+  --radius-panel: var(--radius-card);
+  --font: var(--font-sans);
+}
+[data-installed-theme] .ui-as-app > .ui-as-scrim {
+  background: var(--scrim);
+}
+
+/* The window: the desk shows through the frame, which keeps no color of its own. */
+.kettu-frame.ui-as-app {
+  --page: transparent;
+  min-height: 0;
+}
+/* The main area holds the sheets (features/shell/sheet.ts) on the desk: its gaps are padding, so
+   the desk around them drags the window, and it draws no panel of its own. It reaches the window's
+   top, where the sheets have their heads in the title row, or starts below the window's notice about
+   the agent host while that shows in the row (features/shell/host-notice.ts). */
+.kettu-frame.ui-as-app > .ui-as-main {
+  min-height: 0;
+  margin: 0;
+  padding: var(--notice-room, 0px) var(--frame-gap) var(--frame-gap) 0;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+/* As DESK in features/shell/sheet.ts: drawn first, so the sheets' own regions over it win. */
+.kettu-frame.ui-as-app > .ui-as-main::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  -webkit-app-region: drag;
+}
+:root[data-overlay-open] .kettu-frame.ui-as-app > .ui-as-main::before {
+  -webkit-app-region: no-drag;
+}
+/* Leaving the onboarding, whose stage drew this window: the main area grows into place and the
+   sidebar slides in beside it. The main area settles last, which ends it. */
+[data-arriving] .kettu-frame.ui-as-app > .ui-as-main {
+  animation: kettu-arrive-main calc(480ms * var(--motion-scale)) var(--ease-out-quint)
+    calc(80ms * var(--motion-scale)) backwards;
+}
+[data-arriving] .kettu-frame.ui-as-app > .ui-as-side {
+  animation: kettu-arrive-side calc(400ms * var(--motion-scale)) var(--ease-out-quint)
+    var(--duration-sm) backwards;
+}
+@keyframes kettu-arrive-main {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+    transform: scale(0.955);
+  }
+}
+@keyframes kettu-arrive-side {
+  from {
+    opacity: 0;
+    transform: translateX(-14px);
+  }
+}
+/* 侧栏滚动导航区隔离绘制与层叠边界，防止行内微动画与悬停态触发主内容区或整窗重绘。
+   The list's scrollbar sits in the sidebar's right padding: the gutter is always kept and the
+   list reaches into the padding by as much, so rows are as wide with or without a bar. The fixed
+   menu over the list keeps the same gutter, so its rows are as wide as the list's. */
+.kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__nav {
+  --scrollbar-gutter-size: var(--scrollbar-size-tight);
+  margin-right: calc(-1 * var(--scrollbar-size-tight));
+}
+.kettu-frame.ui-as-app
+  > .ui-as-side
+  > .ui-as-side__nav
+  > :is(.ui-as-side__group, .ui-as-side__list) {
+  scrollbar-gutter: stable;
+  scrollbar-width: var(--scrollbar-width);
+  contain: layout paint style;
+  isolation: isolate;
+}
+.kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__nav > .ui-as-side__group {
+  overflow: hidden;
+}
+.kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__nav::-webkit-scrollbar,
+.kettu-frame.ui-as-app
+  > .ui-as-side
+  > .ui-as-side__nav
+  > :is(.ui-as-side__group, .ui-as-side__list)::-webkit-scrollbar {
+  display: block;
+}
+/* In a short window the menu scrolls with the list, and the nav around both keeps the gutter.
+   The height is app-shell.tsx's and SHORT_WINDOW's in features/sidebar/sidebar-glide.ts. */
+@media (max-height: 560px) {
+  .kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__nav {
+    scrollbar-gutter: stable;
+    scrollbar-width: var(--scrollbar-width);
+    contain: layout paint style;
+    isolation: isolate;
+  }
+  .kettu-frame.ui-as-app
+    > .ui-as-side
+    > .ui-as-side__nav
+    > :is(.ui-as-side__group, .ui-as-side__list) {
+    overflow: visible;
+    scrollbar-gutter: auto;
+  }
+}
+/* The sidebar's head keeps the corner controls' room however long the list grows; the list
+   scrolls instead of squeezing it. */
+.kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__head {
+  flex: none;
+}
+/* The head is the title row's part over the sidebar, where the corner's buttons are at its left and
+   the sidebar's own at its right. */
+.kettu-frame.ui-as-app > .ui-as-side {
+  padding-top: 0;
+}
+.kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__head[data-chrome='mac'] {
+  align-items: center;
+  justify-content: flex-end;
+  height: var(--title-row);
+  margin-bottom: 0;
+}
+.kettu-frame.ui-as-app
+  > .ui-as-side
+  > :is(.ui-as-side__search, .ui-as-side__nav, .ui-as-side__ws:has(> .kettu-host-switcher)) {
+  /* 12 px on a phone, where no row is above them. */
+  margin-top: max(4px, 12px - var(--title-row));
+}
+.kettu-side-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+  -webkit-app-region: no-drag;
+}
+.kettu-side-head-actions .ui-as-icon-btn {
+  flex: none;
+}
+.kettu-side-head-actions .ui-as-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.kettu-side-head-actions .ui-as-icon-btn[data-popup-open] {
+  background: var(--hover);
+  color: var(--ink);
+}
+:is(.ui-as-corner__tools, .kettu-side-head-actions)
+  .ui-as-icon-btn:not([data-pin-window])[aria-pressed='true'] {
+  background: var(--select);
+  color: var(--ink);
+}
+:is(.ui-as-corner__tools, .kettu-side-head-actions)
+  .ui-as-icon-btn:not([data-pin-window])[aria-pressed='true']:hover {
+  background: var(--select);
+  color: var(--ink);
+}
+/* The frame's column widths change on every sidebar toggle and drag. An inherited custom property
+   set on the frame restyles every element in the window (about 40 ms with a long thread open), so
+   these are registered as not inherited, and only the parts that read them take them over. */
+@property --side-w {
+  syntax: '*';
+  inherits: false;
+}
+@property --side-col {
+  syntax: '*';
+  inherits: false;
+}
+@property --panel-w {
+  syntax: '*';
+  inherits: false;
+}
+@property --panel-col {
+  syntax: '*';
+  inherits: false;
+}
+@property --corner-space {
+  syntax: '*';
+  inherits: false;
+}
+.ui-as-app > :is(.ui-as-side, .ui-as-resizer, .ui-as-panel),
+.ui-as-app::before {
+  --side-w: inherit;
+  --side-col: inherit;
+  --panel-w: inherit;
+  --panel-col: inherit;
+}
+.ui-as-app > .ui-as-side > * {
+  --side-w: inherit;
+}
+/* Keep the persistent sidebar capped on medium-width windows (>= 760 px) so a previously wide
+   dragged sidebar never squeezes the main thread column below a comfortable reading width. */
+@container ui-as (min-width: 760px) {
+  .kettu-frame.ui-as-app:not([data-collapsed]):not([data-peek]) {
+    --side-col: min(var(--side-w, 272px), max(220px, calc(100cqi - 440px)));
+  }
+  .kettu-frame.ui-as-app:not([data-collapsed]):not([data-peek]) > .ui-as-side {
+    width: var(--side-col);
+  }
+  /* Lift the isolated sidebar above the resizer (15) and main pane while a sidebar popover is open,
+     staying below the fixed corner controls (21) and command menu (60). */
+  .kettu-frame.ui-as-app:not([data-collapsed]):not([data-peek])
+    > .ui-as-side:has(.ui-as-popover, .ui-as-chat-menu) {
+    z-index: 20;
+  }
+  .kettu-frame.ui-as-app > .ui-as-resizer[data-edge='left'] {
+    left: calc(var(--side-col) - 6px);
+  }
+}
+/* A narrow window's sidebar (< 760 px) is a drawer: the sheets keep the gap on their left too, the
+   drawer takes the sidebar's color, and the corner controls stay over it. */
+@container ui-as (max-width: 759px) {
+  .kettu-frame.ui-as-app > .ui-as-main {
+    padding-left: var(--frame-gap);
+  }
+  .kettu-frame.ui-as-app > .ui-as-side {
+    background: var(--bg-sidebar);
+  }
+  .kettu-frame.ui-as-app > .ui-as-corner {
+    z-index: 51;
+  }
+}
+/* While the sidebar slides, the frame cuts the sheets to its shape and draws their edge under the
+   title row, and a wing of sheet fills it where it is wider than they are (app/app.tsx). */
+.kettu-slide[data-sliding] {
+  overflow: clip;
+}
+.kettu-slide[data-sliding]::after {
+  content: '';
+  position: absolute;
+  inset: var(--title-row) 0 0;
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  pointer-events: none;
+}
+.kettu-slide__wing {
+  display: none;
+  position: absolute;
+  inset-block: var(--title-row) 0;
+  left: 0;
+  background: var(--bg-app);
+}
+.kettu-slide[data-sliding] > .kettu-slide__wing {
+  display: block;
+}
+/* Collapsing hides the whole sidebar instead of the shell's rail of icons; the toggle, Back and
+   Forward stay in the top left corner, and the first column keeps the desk's gap on the sheets'
+   left, as on their other sides. */
+.ui-as-app[data-collapsed] {
+  --side-col: var(--frame-gap);
+}
+.ui-as-app[data-collapsed] > .ui-as-side {
+  visibility: hidden;
+  opacity: 0;
+}
+.ui-as-app[data-collapsed] > .ui-as-side-open {
+  visibility: visible;
+  opacity: 1;
+  background: var(--panel);
+  transition:
+    opacity var(--duration-lg) ease var(--duration-md),
+    visibility 0s;
+}
+.ui-as-app[data-collapsed] > .ui-as-side-open:hover {
+  background: var(--chip);
+}
+/* Collapsed, with the toggle pointed at (features/shell/sidebar-peek.ts): the sidebar floats over
+   the page on its own layer and the columns stay as they are; the corner's controls stay over it. */
+.kettu-frame.ui-as-app[data-peek] {
+  --side-col: var(--frame-gap);
+}
+.kettu-frame.ui-as-app[data-peek] > .ui-as-side {
+  position: absolute;
+  z-index: 30;
+  inset-block: 0;
+  left: 0;
+  border-radius: 0 var(--radius-card) var(--radius-card) 0;
+  background: var(--bg-sidebar);
+  box-shadow:
+    0 0 0 var(--hairline) var(--border-subtle),
+    var(--elevation-dialog);
+  will-change: opacity, translate;
+  animation: kettu-peek-in var(--duration-frame-rise) var(--ease-out-quint) backwards;
+}
+/* Out of the grid, the sidebar no longer holds the first column, so the main area keeps the second. */
+.kettu-frame.ui-as-app[data-peek] > .ui-as-main {
+  grid-column: 2;
+}
+.kettu-frame.ui-as-app[data-peek] > .ui-as-corner {
+  z-index: 51;
+}
+.kettu-frame.ui-as-app.kettu-peek-out[data-peek] > .ui-as-side {
+  opacity: 0;
+  translate: -8px 0;
+  transition:
+    opacity var(--duration-md) ease,
+    translate var(--duration-md) ease;
+}
+@keyframes kettu-peek-in {
+  from {
+    opacity: 0;
+    translate: -8px 0;
+  }
+}
+/* Reduce motion keeps the fade and drops the slide and sidebar expand/collapse transitions. */
+@keyframes kettu-peek-fade {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kettu-frame.ui-as-app,
+  .kettu-frame.ui-as-app > .ui-as-side,
+  .kettu-frame.ui-as-app > .ui-as-side-open,
+  .kettu-frame.ui-as-app.kettu-peek-out[data-peek] > .ui-as-side {
+    transition: none !important;
+  }
+  .kettu-frame.ui-as-app[data-peek] > .ui-as-side {
+    will-change: opacity;
+    animation-name: kettu-peek-fade;
+  }
+}
+:root[data-reduce-motion='always'] .kettu-frame.ui-as-app,
+:root[data-reduce-motion='always'] .kettu-frame.ui-as-app > .ui-as-side,
+:root[data-reduce-motion='always'] .kettu-frame.ui-as-app > .ui-as-side-open,
+:root[data-reduce-motion='always'] .kettu-frame.ui-as-app.kettu-peek-out[data-peek] > .ui-as-side {
+  transition: none !important;
+}
+:root[data-reduce-motion='always'] .kettu-frame.ui-as-app[data-peek] > .ui-as-side {
+  will-change: opacity;
+  animation-name: kettu-peek-fade;
+}
+.ui-as-side__group.ui-as-chats {
+  display: none;
+}
+/* The corner sits on the frame, not the screen, and leaves the traffic lights their room when the
+   window draws its own. Its controls keep clear of the lights, and the sidebar toggle stands apart
+   from Back and Forward, which go together. */
+.kettu-frame .ui-as-corner {
+  position: absolute;
+  top: 0;
+  gap: var(--corner-gap);
+  height: var(--title-row);
+  padding-left: var(--corner-start);
+}
+.kettu-frame .ui-as-corner__tools {
+  gap: 0;
+}
+.ui-as-corner__tools > .ui-as-icon-btn {
+  flex: none;
+}
+.ui-as-corner__tools > [data-sidebar-toggle] {
+  margin-right: 2px;
+}
+.ui-as-corner__tools > [data-history] {
+  width: 24px;
+}
+.ui-as-corner__tools > [data-pin-window] {
+  width: 24px;
+  margin-left: 2px;
+}
+.ui-as-corner__tools > [data-toolbar-item]:not([data-pin-window]) {
+  margin-left: 2px;
+}
+/* Active Always on top uses the theme's accent tint so it stays visible while working in other apps. */
+:is(.ui-as-corner__tools, .kettu-side-head-actions) > [data-pin-window][aria-pressed='true'] {
+  background: var(--control-on-tint);
+  box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--control-on) 30%, transparent);
+  color: var(--control-on);
+}
+:is(.ui-as-corner__tools, .kettu-side-head-actions) > [data-pin-window][aria-pressed='true']:hover {
+  background: color-mix(in srgb, var(--control-on) 12%, transparent);
+  color: var(--control-on);
+}
+/* 调试模式标记保留待用户处理状态的狐狸橙，悬停时维持同色。 */
+.ui-as-corner__tools > [data-debug-marker],
+.ui-as-corner__tools > [data-debug-marker]:hover {
+  width: 24px;
+  margin-left: 2px;
+  color: var(--attention);
+}
+.ui-as-corner[data-lights='window'] .ui-as-lights {
+  width: var(--traffic-lights);
+  height: 12px;
+}
+.ui-as-corner .ui-as-icon-btn {
+  -webkit-app-region: no-drag;
+}
+.ui-as-corner .ui-as-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.ui-as-corner .ui-as-icon-btn[data-popup-open] {
+  background: var(--hover);
+  color: var(--ink);
+}
+/* The sidebar's title bar drags the window; drawn first, so the corner's buttons over it win. */
+.kettu-frame.ui-as-app::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--side-col);
+  height: var(--title-row);
+  pointer-events: none;
+  -webkit-app-region: drag;
+}
+:root[data-overlay-open] .kettu-frame.ui-as-app::before {
+  -webkit-app-region: no-drag;
+}
+.kettu-frame > .ui-as-resizer {
+  -webkit-app-region: no-drag;
+}
+/* A sheet: a card on the desk that starts under the title row, with the sheet's head on the desk
+   above it. The card is drawn behind the sheet's content; the edge is a border of the sheet too, so
+   its content stays inside. A sheet below another has its head on the card (--sheet-head: 0). */
+.kettu-sheet {
+  --sheet-line: var(--border-subtle);
+  --agent-dot-ring: var(--sheet-head-fill);
+  isolation: isolate;
+  overflow: clip;
+  overflow-clip-margin: border-box;
+  border: var(--border-width) solid transparent;
+  border-top: 0;
+  border-radius: var(--radius-card);
+}
+.kettu-sheet::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: var(--sheet-head) calc(-1 * var(--border-width)) calc(-1 * var(--border-width));
+  border: var(--border-width) solid var(--sheet-line);
+  border-radius: var(--radius-card);
+  background: var(--bg-app);
+  pointer-events: none;
+}
+/* The content starts inside the card's edge. */
+.kettu-sheet-head {
+  margin-bottom: min(var(--border-width), var(--sheet-head));
+}
+/* What fills the card with a background of its own, cut to the card's rounded top. What follows a
+   sheet's head is cut the same way (globals.css); this is for a part it does not reach. */
+.kettu-sheet-body {
+  overflow: clip;
+  border-radius: var(--sheet-inside-radius) var(--sheet-inside-radius) 0 0;
+}
+/* Sheets one above another: only the first reaches the title row. */
+.kettu-sheet-below {
+  --sheet-head: 0px;
+  --sheet-head-fill: var(--bg-app);
+  --head-height: var(--top-bar);
+}
+/* The account row's Settings button marks what needs you there with a fox dot. */
+.ui-as-user-action {
+  position: relative;
+}
+.ui-as-user-action__dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--attention-dot);
+  box-shadow: 0 0 0 1.5px var(--bg-sidebar);
+}

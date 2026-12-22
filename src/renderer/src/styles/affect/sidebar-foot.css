@@ -1,0 +1,492 @@
+/* The account menu on Profile Menu (features/account/account-menu.tsx), as wide as the sidebar and
+   at least 260 px. */
+.kettu-account .ui-pmc.kettu-account__card {
+  width: 100%;
+  max-width: none;
+}
+.kettu-account .ui-pmc__items {
+  max-height: none;
+  overflow: visible;
+}
+/* A short window scrolls the card instead of letting the popover flip below the window: it stays
+   between the corner controls (61 px from the top) and its row (54 px from the bottom, gap
+   included). */
+.kettu-account .ui-pmc__card {
+  max-height: calc(100dvh - 115px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.kettu-account .ui-pmc__avatar > .kettu-account__avatar {
+  display: grid;
+  place-items: center;
+  background: var(--shell-accent-soft);
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+  color: var(--ui-pmc-accent);
+}
+.kettu-account .ui-pmc__icon :is(.hgi, svg) {
+  width: 16px;
+  height: 16px;
+}
+/* The shell's icons scale their stroke like everywhere else; the card's fixed 1.1 px made them heavy. */
+.kettu-account .ui-pmc__icon svg * {
+  vector-effect: none;
+}
+/* Tighter than Profile Menu's own: 30 px rows, rounder corners, lighter shortcuts and dividers. */
+.kettu-account .ui-pmc__card {
+  border-radius: var(--radius-card);
+}
+.kettu-account .ui-pmc__item {
+  height: var(--sidebar-row-height);
+  border-radius: var(--sidebar-item-radius);
+}
+.kettu-account :is(.ui-pmc__kbd, .ui-pmc__note) {
+  color: var(--text-disabled);
+  font-variant-numeric: tabular-nums;
+}
+.kettu-account .ui-pmc__divider {
+  background: var(--border-default);
+}
+/* The plan, right after the account's name. */
+.kettu-account__plan {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: var(--bg-selected);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--text-secondary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kettu-account__plan[data-paid] {
+  background: var(--shell-accent-soft);
+  color: var(--control-on);
+}
+/* What the account uses: quieter than the labels, darker than the shortcuts. */
+.kettu-account__value {
+  flex: none;
+  font-size: var(--ui-size);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.kettu-account__value[data-level='warn'] {
+  color: var(--warning);
+}
+.kettu-account__value[data-level='bad'] {
+  color: var(--danger);
+}
+.kettu-account__value > span,
+.kettu-account__value[data-unread] {
+  color: var(--text-disabled);
+}
+/* Signed out or signing in, the header, the line and the button are one group. */
+.kettu-account[data-prompt] .ui-pmc__user {
+  margin-bottom: 0;
+  border-bottom: 0;
+}
+.kettu-account .ui-pmc__heading {
+  padding: 0 8px 10px;
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--text-secondary);
+  white-space: normal;
+}
+.kettu-account .ui-pmc__item[data-button] {
+  justify-content: center;
+  gap: 6px;
+  background: var(--bg-selected);
+}
+.kettu-account .ui-pmc__item[data-button='primary'] {
+  background: var(--shell-accent-soft);
+  font-weight: var(--weight-medium);
+  color: var(--control-on);
+}
+.kettu-account .ui-pmc__item[data-button] :is(.ui-pmc__label, .ui-pmc__icon) {
+  flex: none;
+}
+.kettu-account .ui-pmc__item[data-button] .ui-pmc__icon:empty {
+  display: none;
+}
+.kettu-account .ui-pmc__item[data-button]:is(:hover, :active) {
+  background-image: linear-gradient(var(--bg-hover), var(--bg-hover));
+}
+.kettu-account .ui-pmc__item[data-button]:focus-visible {
+  outline: 2px solid var(--ui-pmc-focus);
+  outline-offset: -2px;
+}
+/* A host's state as a dot on its icon's corner, cut out of what it sits on. */
+.kettu-host-mark {
+  position: relative;
+  display: grid;
+  place-items: center;
+}
+.kettu-host-mark__dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--bg-sidebar);
+}
+.kettu-host-mark__dot[data-state='online'] {
+  background: var(--success);
+}
+.kettu-host-mark__dot[data-state='connecting'] {
+  background: var(--limit-warn);
+  contain: strict;
+  will-change: opacity;
+  /* 限制主机重连状态点以 15fps 步进闪烁，降低高刷屏合成频率。 */
+  animation: kettu-host-dot calc(1.2s * var(--motion-scale)) steps(18, end) infinite;
+}
+@keyframes kettu-host-dot {
+  50% {
+    opacity: 0.35;
+  }
+}
+/* The host switcher at the sidebar's top (features/account/host-switcher.tsx): App Shell's
+   workspace button, its tile centered on the nav icons' column and its name on their text column,
+   as the account row's avatar and name are. */
+/* 直连 / 自托管 Web 端顶部不渲染主机切换器时隐藏槽位，避免占据空白高度。 */
+.kettu-frame .ui-as-side__ws:empty {
+  display: none;
+}
+/* It takes the place where the nav starts with one host; the nav follows 6 px under it. */
+.kettu-frame .ui-as-side__ws:has(> .kettu-host-switcher) {
+  margin: 12px 0 0;
+}
+.kettu-frame.ui-as-app
+  > .ui-as-side
+  > .ui-as-side__ws:has(> .kettu-host-switcher)
+  + .ui-as-side__nav {
+  margin-top: 6px;
+}
+.kettu-host-switcher {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+.kettu-host-switcher > .ui-as-side__workspace {
+  width: 100%;
+  height: 32px;
+  padding: 0 8px 0 4px;
+}
+/* 托管 Web 端顶部只读主机标识不可点击展开，保持静默悬停态。 */
+.kettu-host-switcher[data-readonly] > .ui-as-side__workspace {
+  cursor: default;
+}
+.kettu-host-switcher[data-readonly] > .ui-as-side__workspace:hover {
+  background: transparent;
+}
+.kettu-host-switcher > .ui-as-side__workspace[aria-expanded='true'] {
+  background: var(--hover);
+}
+.kettu-host-switcher > .ui-as-side__workspace > svg:last-child {
+  flex: none;
+  margin-left: auto;
+}
+.kettu-host-switcher .ui-as-side__name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kettu-host-switcher__note {
+  flex: none;
+  margin-left: 2px;
+  font-size: var(--text-small);
+  font-weight: var(--weight-normal);
+  color: var(--faint);
+}
+/* 侧边栏折叠为窄轨时隐藏状态短注，仅保留紧凑主机图标对齐。 */
+.ui-as-app > .ui-as-side[data-rail] .kettu-host-switcher__note {
+  display: none;
+}
+.kettu-host-switcher[data-away] .ui-as-side__name,
+.kettu-host-tile[data-away] > svg,
+.kettu-host-switcher[data-away] .kettu-host-tile > svg {
+  opacity: 0.5;
+}
+/* On a hovered row the cut takes the row's fill: the translucent hover over the surface below. */
+.kettu-host-switcher:not([data-readonly])
+  > .ui-as-side__workspace:is(:hover, [aria-expanded='true'])
+  .kettu-host-mark__dot {
+  box-shadow:
+    0 0 0 1.5px var(--hover),
+    0 0 0 1.5px var(--bg-sidebar);
+}
+/* A host's system mark on App Shell's logo tile, in ink, as the menus draw it. */
+.ui-as-side__logo.kettu-host-tile {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  border-radius: var(--radius);
+  color: var(--shell-ink);
+}
+.ui-as .kettu-host-tile > svg {
+  width: 13px;
+  height: 13px;
+  color: var(--shell-ink);
+}
+.ui-as-side__logo.kettu-host-tile[data-workspace] {
+  background: var(--control-on-tint);
+  color: var(--control-on);
+}
+.ui-as .kettu-host-tile[data-workspace] > svg {
+  color: var(--control-on);
+}
+.ui-as .kettu-host-tile[data-logo='apple'] > svg {
+  transform: translateY(-0.5px);
+}
+.ui-as .kettu-host-tile[data-logo='windows'] > svg {
+  width: 11px;
+  height: 11px;
+}
+/* The host menu: as wide as the sidebar, each host on two lines; adding a host is a step quieter.
+   No check: the chosen host's row rests under the menu's glide fill, which follows the pointer and
+   the arrows there and dims the other hosts, as the model picker does. */
+.kettu-host-menu.ui-as-menu {
+  width: var(--as-popover-anchor-w, 100%);
+  min-width: min(240px * var(--ui-scale), var(--as-popover-max-w, calc(100vw - 16px)));
+}
+.kettu-host-menu .ui-as-menu__list {
+  --glide-fill-bg: var(--shell-select);
+  isolation: isolate;
+}
+.kettu-host-menu .ui-as-menu__item[aria-checked='true'] > svg:last-child:not(:first-child) {
+  display: none;
+}
+.kettu-host-menu .ui-as-menu__item {
+  transition:
+    color var(--duration-xs) ease,
+    opacity var(--duration-md) ease-out;
+}
+.kettu-host-menu
+  .ui-as-menu__list[data-pointing]
+  .ui-as-menu__item[role='menuitemradio']:not([data-glide-active]) {
+  opacity: 0.55;
+}
+.kettu-host-menu .ui-as-menu__logo {
+  width: 20px;
+  height: 20px;
+}
+.kettu-host-menu .kettu-host-mark__dot {
+  box-shadow: 0 0 0 1.5px var(--card);
+}
+.kettu-host-menu .ui-as-menu__item:is(:hover, :focus-visible) .kettu-host-mark__dot {
+  box-shadow:
+    0 0 0 1.5px var(--hover),
+    0 0 0 1.5px var(--card);
+}
+.kettu-host-menu .ui-as-menu__item:has(.kettu-host-tile[data-away]) .ui-as-menu__text {
+  opacity: 0.5;
+}
+.kettu-host-menu .ui-as-menu__item[role='menuitem'] {
+  color: var(--muted);
+}
+/* The account row is the person alone on one line, the avatar on the nav icons' column and the
+   name on their text column. */
+.kettu-frame .ui-as-side__foot .ui-as-user {
+  height: calc(36px * var(--ui-scale));
+  gap: calc(5px * var(--spacing-scale));
+  padding: 0 6px 0 3px;
+}
+.kettu-frame .ui-as-side__foot .ui-as-user > :is(img, .ui-as-user__initials) {
+  width: 22px;
+  height: 22px;
+}
+/* The cards over the account row (features/sidebar/app-sidebar.tsx) lay out as the foot's own
+   children. The rail's rule hides this box, and the cards inside go with it: the elevated update
+   card's slot keeps itself shown against outside CSS, so hiding the slot alone would not work. */
+.kettu-foot-cards {
+  display: contents;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kettu-host-mark__dot[data-state='connecting'] {
+    animation: none;
+  }
+}
+:root[data-reduce-motion='always'] .kettu-host-mark__dot[data-state='connecting'] {
+  animation: none;
+}
+
+/* The account row's plan ring (features/account/plan-ring.tsx). Its wrapper lays out no box, so
+   the popover opens against the row, where the account menu opens. */
+.kettu-plan-ring {
+  display: contents;
+}
+.kettu-plan-ring__button[aria-expanded='true'] {
+  background: var(--bg-selected);
+}
+/* An account that reports only a balance shows its amount in place of the rings. */
+.kettu-plan-ring__button--amount {
+  width: auto;
+  padding: 0 6px;
+}
+/* Wider than the sidebar's 260 px menu, so each card fits a window's name beside "100%". */
+.ui-as-user-menu .ui-as-user-pop.kettu-plan-ring__pop {
+  min-width: min(280px * var(--ui-scale), var(--as-popover-max-w, calc(100vw - 16px)));
+}
+.kettu-plan-pop {
+  padding: 4px;
+  border-radius: var(--radius-card);
+  background: var(--shell-card);
+  box-shadow:
+    0 0 0 0.5px var(--border-subtle),
+    var(--elevation-popover);
+  font-size: var(--ui-size);
+  line-height: calc(20px * var(--ui-scale));
+  color: var(--text-primary);
+}
+.kettu-plan-pop__head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: 4px 8px 6px;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.kettu-plan-pop__host {
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  font-weight: var(--weight-normal);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* The cards lie on an inset panel, darker than the card in both modes; with many accounts it
+   scrolls inside the window, Open Usage staying in reach under it. */
+.kettu-plan-pop__well {
+  max-height: min(480px * var(--ui-scale), calc(100vh - 200px));
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: calc(var(--radius) * 5 / 3);
+  background: var(--menu-well);
+}
+.kettu-plan-pop .kettu-plan-card {
+  display: flex;
+  flex-direction: column;
+  padding: 8px 8px 9px;
+  background: var(--bg-surface);
+  box-shadow:
+    0 0 0 0.5px var(--border-subtle),
+    var(--elevation-card);
+  text-align: left;
+  cursor: default;
+  transition: box-shadow var(--duration-sm) ease;
+}
+.kettu-plan-pop .kettu-plan-card:is(:hover, :focus-visible) {
+  box-shadow:
+    0 0 0 1.5px var(--focus-ring-color),
+    var(--elevation-card);
+}
+.kettu-plan-pop .kettu-plan-card[data-sortable] {
+  cursor: grab;
+}
+.kettu-plan-pop .kettu-plan-card[data-dragging] {
+  cursor: grabbing;
+}
+.kettu-plan-card__pools {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  row-gap: 8px;
+  margin-top: 8px;
+}
+.kettu-plan-card__pool {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.kettu-plan-card__pool:nth-child(odd) {
+  padding-right: 9px;
+}
+.kettu-plan-card__pool:nth-child(even) {
+  padding-left: 9px;
+  border-left: var(--hairline) solid var(--border-subtle);
+}
+.kettu-plan-card__pool-name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: calc(10.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  line-height: calc(13px * var(--ui-scale));
+  color: var(--text-secondary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kettu-plan-card__pool-body {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.kettu-plan-pop__row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  text-align: left;
+  border-radius: calc(var(--radius) * 7 / 6);
+  outline: none;
+  cursor: default;
+  transition: background-color var(--duration-sm) ease;
+}
+.kettu-plan-pop__row {
+  gap: calc(10px * var(--spacing-scale));
+  height: calc(30px * var(--ui-scale));
+  margin-top: 4px;
+  padding: 0 8px;
+  color: var(--text-primary);
+}
+.kettu-plan-pop__row > :is(.hgi, svg) {
+  color: var(--icon-default);
+}
+.kettu-plan-pop__row:is(:hover, :focus-visible) {
+  background: var(--bg-selected);
+}
+.kettu-plan-pop__switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 24px;
+  height: 14px;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--switch-off);
+  cursor: pointer;
+  transition: background-color var(--duration-sm) ease;
+}
+.kettu-plan-pop__switch::after {
+  content: '';
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--switch-thumb);
+  box-shadow: var(--switch-thumb-shadow);
+  transform: translateX(0);
+  transition: transform var(--duration-sm) ease;
+}
+.kettu-plan-pop__switch[aria-checked='true'] {
+  background: var(--switch-on);
+}
+.kettu-plan-pop__switch[aria-checked='true']::after {
+  transform: translateX(10px);
+}
+.kettu-plan-pop__switch:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
+.ui-as-user-action__dot.kettu-remote-dot {
+  top: auto;
+  bottom: 5px;
+  background: var(--success);
+}

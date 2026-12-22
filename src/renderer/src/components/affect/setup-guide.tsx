@@ -264,14 +264,14 @@ const css = /* css */ `
   box-sizing: border-box;
   container-type: inline-size;
   width: 100%;
-  max-width: 320px;
+  max-width: calc(320px * var(--ui-scale));
   border-radius: 10px;
   background: var(--ui-sgc-card);
   box-shadow: var(--ui-sgc-shadow);
-  font-family: "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  font-size: 13px;
+  font-family: var(--aui-font, "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
+  font-size: calc(13px * var(--ui-scale));
   font-weight: 400;
-  line-height: 20px;
+  line-height: calc(20px * var(--ui-scale));
   color: var(--ui-sgc-ink);
   -webkit-font-smoothing: antialiased;
 }
@@ -292,9 +292,9 @@ const css = /* css */ `
   overflow: hidden;
   min-width: 0;
   margin: 0;
-  font-size: 15px;
+  font-size: calc(15px * var(--ui-scale));
   font-weight: 500;
-  line-height: 24px;
+  line-height: calc(24px * var(--ui-scale));
   color: var(--ui-sgc-strong);
   text-align: start;
   white-space: nowrap;
@@ -302,12 +302,12 @@ const css = /* css */ `
 }
 .ui-sgc__actions { display: flex; flex: none; align-items: center; gap: 2px; }
 .ui-sgc__edit {
-  height: 28px;
+  height: calc(28px * var(--ui-scale));
   padding: 0 8px;
   border-radius: 6px;
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-scale));
   font-weight: 500;
-  line-height: 20px;
+  line-height: calc(20px * var(--ui-scale));
   color: var(--ui-sgc-text);
   transition: background-color 100ms ease, color 100ms ease;
 }
@@ -349,8 +349,8 @@ const css = /* css */ `
 }
 .ui-sgc__count {
   flex: none;
-  font-size: 12px;
-  line-height: 16px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   font-variant-numeric: tabular-nums;
   color: var(--ui-sgc-muted);
 }
@@ -394,9 +394,9 @@ const css = /* css */ `
 .ui-sgc__group-title {
   position: relative;
   min-width: 0;
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-scale));
   font-weight: 500;
-  line-height: 20px;
+  line-height: calc(20px * var(--ui-scale));
   color: var(--ui-sgc-strong);
   text-align: start;
   overflow-wrap: anywhere;
@@ -478,8 +478,8 @@ const css = /* css */ `
 .ui-sgc__task[data-state="done"] .ui-sgc__mark svg { animation: ui-sgc-pop 420ms var(--ui-sgc-ease); }
 .ui-sgc__task-label {
   min-width: 0;
-  font-size: 13px;
-  line-height: 20px;
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
   text-align: start;
   white-space: pre-line;
   overflow-wrap: anywhere;
@@ -491,17 +491,17 @@ const css = /* css */ `
 .ui-sgc__task[data-state="done"] .ui-sgc__task-label { text-decoration-color: currentColor; }
 
 /* A task's second line and its link, lined up with the label */
-.ui-sgc__desc { margin: 2px 0 0; padding: 0 16px; font-size: 12px; line-height: 18px; color: var(--ui-sgc-muted); text-wrap: pretty; }
+.ui-sgc__desc { margin: 2px 0 0; padding: 0 16px; font-size: calc(12px * var(--ui-scale)); line-height: calc(18px * var(--ui-scale)); color: var(--ui-sgc-muted); text-wrap: pretty; }
 .ui-sgc__task-text { display: grid; gap: 1px; min-width: 0; }
-.ui-sgc__task-detail { font-size: 12px; line-height: 17px; color: var(--ui-sgc-muted); overflow-wrap: anywhere; }
+.ui-sgc__task-detail { font-size: calc(12px * var(--ui-scale)); line-height: calc(17px * var(--ui-scale)); color: var(--ui-sgc-muted); overflow-wrap: anywhere; }
 .ui-sgc__task-link {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   margin: 0 0 6px 34px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   font-weight: 500;
-  line-height: 18px;
+  line-height: calc(18px * var(--ui-scale));
   color: var(--ui-sgc-accent);
   text-decoration: none;
   opacity: 0;
@@ -525,7 +525,7 @@ const css = /* css */ `
 /* Touch: taller targets */
 @media (pointer: coarse) {
   .ui-sgc__icon-btn { width: 36px; height: 36px; }
-  .ui-sgc__edit { height: 36px; }
+  .ui-sgc__edit { height: calc(36px * var(--ui-scale)); }
   .ui-sgc__group-head { padding-block: 12px; }
   .ui-sgc__task { padding-block: 9px; }
 }

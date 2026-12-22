@@ -1,0 +1,243 @@
+/* shell: Search, the Command Menu near the top of the window on a soft scrim. */
+.kettu-search-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: var(--shell-scrim);
+  transition: opacity var(--duration-frame-rise) ease;
+}
+.kettu-search-scrim:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+}
+.kettu-search-popup {
+  position: fixed;
+  top: min(12vh, 96px);
+  left: 50%;
+  z-index: 50;
+  width: min(600px * var(--ui-scale), calc(100vw - 32px));
+  outline: none;
+  translate: -50% 0;
+  transition:
+    opacity var(--duration-lg) var(--ease-standard),
+    transform var(--duration-lg) var(--ease-standard);
+}
+.kettu-search-popup:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.98);
+}
+.kettu-search {
+  max-width: none;
+  font-family: var(--font-sans);
+}
+.kettu-search .ui-cmc__card {
+  border-radius: var(--radius-modal);
+}
+.kettu-search .ui-cmc__list {
+  max-height: min(420px * var(--ui-scale), calc(100vh - 240px));
+}
+/* These lists hand their bars to the system's thin one; Kettu draws them like every other bar
+   (styles/scrollbars.css). */
+.ui-cmc__list.ui-cmc__list,
+.ui-ccc__menu-panel.ui-ccc__menu-panel,
+.ui-crsc__scroll.ui-crsc__scroll {
+  scrollbar-width: var(--scrollbar-width);
+}
+.ui-as-app .kettu-search .ui-cmc__logo,
+.kettu-search .ui-cmc__logo {
+  width: 20px;
+  height: 20px;
+  background: none;
+  box-shadow: none;
+}
+.kettu-search .ui-cmc__logo .ui-as-tray-link__folder {
+  width: 16px;
+  height: 16px;
+}
+.kettu-search .ui-cmc__logo .kettu-project-folder {
+  width: 18px;
+  height: 18px;
+}
+.kettu-search .ui-cmc__logo:has(.kettu-search-bot-avatar) {
+  overflow: visible;
+}
+.kettu-search .ui-cmc__logo .kettu-search-bot-avatar svg,
+.kettu-search .ui-cmc__logo .kettu-search-bot-avatar img {
+  width: 100%;
+  height: 100%;
+}
+.kettu-search .ui-cmc__logo .kettu-search-bot-avatar img {
+  object-fit: cover;
+}
+/* Scopes bar with an optional trailing filter toggle pinned outside the horizontal tab scroll. */
+.kettu-search .ui-cmc__scopes-bar {
+  display: flex;
+  align-items: center;
+  box-shadow: inset 0 -0.5px 0 var(--ui-cmc-line);
+  margin-bottom: 4px;
+}
+.kettu-search .ui-cmc__scopes-bar > .ui-cmc__scopes {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-bottom: 0;
+  box-shadow: none;
+}
+.kettu-search .ui-cmc__scopes-end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  padding: 0 8px;
+  border-left: calc(var(--border-width) * 0.5) solid var(--ui-cmc-line);
+}
+.kettu-search-archived-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(5px * var(--spacing-scale));
+  height: calc(26px * var(--ui-scale));
+  padding: 0 9px;
+  border-radius: calc(var(--radius) * 7 / 6);
+  font-size: var(--text-small);
+  line-height: calc(16px * var(--ui-scale));
+  white-space: nowrap;
+  color: var(--ui-cmc-muted);
+  transition:
+    background-color var(--duration-sm) ease,
+    color var(--duration-sm) ease,
+    box-shadow var(--duration-sm) ease;
+}
+.kettu-search-archived-toggle:hover {
+  color: var(--ui-cmc-ink);
+  background: var(--bg-hover);
+}
+.kettu-search-archived-toggle[data-active] {
+  color: var(--control-on);
+  background: var(--control-on-tint);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--control-on) 28%, transparent);
+}
+.kettu-search-archived-toggle[data-active]:hover {
+  background: color-mix(in srgb, var(--control-on) 14%, transparent);
+}
+.kettu-search-archived-toggle:focus-visible {
+  outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+.kettu-search-empty__archived {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+  margin-top: 8px;
+}
+/* A row with a second line, the passage a match was found in, grows to hold it. */
+.kettu-search .ui-cmc__item[data-detail] {
+  height: auto;
+  min-height: calc(52px * var(--ui-scale));
+  padding-block: 8px;
+}
+.kettu-search .ui-cmc__text:has(.ui-cmc__detail) {
+  flex-wrap: wrap;
+  row-gap: calc(2px * var(--spacing-scale));
+}
+.kettu-search .ui-cmc__detail {
+  flex: 0 0 100%;
+  overflow: hidden;
+  color: var(--ui-cmc-muted);
+  font-size: var(--text-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* A group named for a plugin leads with its tile. */
+.kettu-search .ui-cmc__label:has(.kpv-tile) {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+}
+/* The name keeps its room; the line after it gives way first. */
+.kettu-search .ui-cmc__name {
+  flex-shrink: 0;
+  max-width: 70%;
+}
+.kettu-search .ui-cmc__hints kbd {
+  min-width: 18px;
+}
+.kettu-search-empty {
+  display: grid;
+  gap: var(--space-1);
+  padding: 28px 16px 32px;
+  text-align: center;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--ui-cmc-muted);
+}
+.kettu-search-skeleton {
+  display: grid;
+  gap: calc(14px * var(--spacing-scale));
+  padding: 4px 8px;
+  text-align: start;
+}
+.kettu-search-skeleton__row {
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--spacing-scale));
+}
+/* A note gives way to the key hints, cut with an ellipsis when the row is short. */
+.kettu-search .ui-cmc__hints > span {
+  flex: none;
+}
+.kettu-search .ui-cmc__hints > .kettu-search-note {
+  display: block;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ui-cmc-muted);
+}
+.kettu-search-empty b {
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+  color: var(--ui-cmc-ink);
+}
+.kettu-search-empty__failure {
+  display: grid;
+  gap: calc(2px * var(--spacing-scale));
+}
+.kettu-search-alerts {
+  display: grid;
+  gap: var(--space-1);
+  padding: 8px 12px;
+  border-top: 0.5px solid var(--ui-cmc-line);
+  background: var(--danger-tint);
+}
+.kettu-search-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--text-small);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--ui-cmc-muted);
+}
+.kettu-search-alert__text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+  min-width: 0;
+}
+.kettu-search-alert__text b {
+  font-weight: var(--weight-medium);
+  color: var(--danger);
+}
+.kettu-search-alert__detail {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kettu-search-scrim,
+  .kettu-search-popup {
+    transition: none;
+  }
+}

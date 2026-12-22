@@ -95,6 +95,18 @@ describe('sidebar-activity-layout', () => {
     })
     expect(maxDown.heights).toEqual({ bots: 500 - MIN_ACTIVITY_VIEW_HEIGHT })
 
+    // Headers grown by the interface text size raise the minimum with them.
+    const largeText = computeActivitySashDrag({
+      views,
+      sashIndex: 1,
+      startHeights: { bots: 180, projects: 320 },
+      containerHeight: 500,
+      deltaY: 500,
+      currentCustomHeights: {},
+      headerHeight: 37,
+    })
+    expect(largeText.heights).toEqual({ bots: 500 - MIN_ACTIVITY_VIEW_HEIGHT - 7 })
+
     // Dragging too far up stops at Bots' minimum height.
     const maxUp = computeActivitySashDrag({
       views,

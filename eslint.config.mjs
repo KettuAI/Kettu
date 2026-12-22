@@ -131,6 +131,21 @@ export default defineConfig([
     },
   },
   {
+    // A failed host request rejects with a plain object, so its text comes from errorMessage. The
+    // files left out meet only errors of their own work: workers, which cannot load it, the diagram
+    // and image renderers, and the smoke tests' console.
+    files: ['src/renderer/**/*.{ts,tsx}'],
+    ignores: [
+      '**/*.test.{ts,tsx}',
+      '**/*-worker.ts',
+      'src/renderer/src/smoke/**',
+      'src/renderer/src/features/session/markdown/mermaid-render.ts',
+      'src/renderer/src/features/session/composer/image-work.ts',
+    ],
+    plugins: { kettu },
+    rules: { 'kettu/no-raw-error-text': 'error' },
+  },
+  {
     // A window outlives its page while it closes, and reading either once destroyed ends the app.
     files: ['src/main/**/*.ts'],
     ignores: ['src/main/live-contents.ts', '**/*.test.ts'],

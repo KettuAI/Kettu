@@ -11,6 +11,7 @@ import type {
   WslStartupMode,
   WslStep,
 } from '@shared/remote/hosts'
+import { errorMessage } from '@renderer/lib/host'
 import type { AddHostFailure } from './ssh-adding'
 
 export type WslRun =
@@ -200,7 +201,7 @@ export function useWslAdding({
       setDistros({
         state: 'failed',
         reason: 'failed',
-        detail: error instanceof Error ? error.message : String(error),
+        detail: errorMessage(error),
       })
     }
   }

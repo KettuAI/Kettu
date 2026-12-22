@@ -57,6 +57,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { Notice } from '@renderer/features/routines/kit'
 import {
+  GROUP_HEAD_HEIGHT,
   buildVirtualGridLayout,
   computeColumns,
   estimateCardHeight,
@@ -67,6 +68,7 @@ import {
   type VirtualGridLayout,
   type VisibleRange,
 } from '@renderer/lib/artifacts-virtual'
+import { useUiScale } from '@renderer/lib/ui-scale'
 import { basename, longAgo } from '@renderer/lib/format'
 import { useHostContext } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -708,8 +710,9 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
   )
 
   // 计算主网格行级虚拟化布局，仅挂载视口及上下缓冲区内的行。
+  const scale = useUiScale()
   const cols = computeColumns(viewport.width)
-  const cardHeight = measuredCardHeight ?? estimateCardHeight(viewport.width, cols)
+  const cardHeight = measuredCardHeight ?? estimateCardHeight(viewport.width, cols, scale)
   const virtualInputs = useMemo<VirtualGroupInput<ArtifactSummary>[]>(
     () =>
       groups.map((g) => ({
@@ -721,8 +724,8 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
     [groups, folded],
   )
   const layout = useMemo(
-    () => buildVirtualGridLayout(virtualInputs, cols, cardHeight),
-    [virtualInputs, cols, cardHeight],
+    () => buildVirtualGridLayout(virtualInputs, cols, cardHeight, GROUP_HEAD_HEIGHT * scale),
+    [virtualInputs, cols, cardHeight, scale],
   )
   const overscanPx = Math.max(480, cardHeight * 2)
   const baseRange = useMemo(

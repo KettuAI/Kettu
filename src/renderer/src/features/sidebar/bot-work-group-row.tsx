@@ -169,7 +169,7 @@ export const BotWorkGroupRow = memo(function BotWorkGroupRow({
         <span className="ui-as-side__text" dir="auto">
           {name}
         </span>
-        <span className="kettu-row-fold-toggle inline-flex shrink-0 items-center gap-0.5 rounded px-1 text-[11.5px] font-normal text-(--faint) tabular-nums">
+        <span className="kettu-row-fold-toggle inline-flex shrink-0 items-center gap-0.5 rounded px-1 text-[calc(11.5px*var(--ui-scale))] font-normal text-(--faint) tabular-nums">
           <span>{count}</span>
           <Glyph icon={open ? ArrowDown01Icon : ArrowRight01Icon} size={11} />
         </span>

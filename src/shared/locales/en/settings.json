@@ -618,6 +618,11 @@
       "description": "Cast a subtle blue-to-violet depth glow along the bottom of the model picker at higher effort levels.",
       "keywords": "effort ambient glow bottom light model picker blue violet"
     },
+    "uiSize": {
+      "name": "Interface text size",
+      "description": "The sidebar, title bar, Settings, menus, dialogs, tips and buttons. Replies, code and the terminal have sizes of their own.",
+      "keywords": "font text size interface ui bigger smaller sidebar menu button settings px"
+    },
     "textSize": {
       "name": "Text size",
       "description": "Thread messages and the composer.",
@@ -788,9 +793,9 @@
       "text": "Text"
     },
     "zoom": {
-      "name": "Zoom",
+      "name": "Window zoom",
       "description": "How large the whole window draws. {{zoomIn}} and {{zoomOut}} work anywhere; over a conversation, scrolling with {{mod}} held works too.",
-      "keywords": "zoom scale size bigger smaller",
+      "keywords": "zoom scale size bigger smaller interface window",
       "zoomIn": "Zoom in",
       "zoomOut": "Zoom out",
       "reset": "Reset"

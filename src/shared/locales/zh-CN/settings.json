@@ -616,6 +616,11 @@
       "description": "随思考强度升高在模型选择器底部投射克制的冷蓝至蓝紫氛围光。",
       "keywords": "氛围光 底光 光效 思考强度 模型选择器 glow"
     },
+    "uiSize": {
+      "name": "界面字号",
+      "description": "侧边栏、标题栏、设置、菜单、弹窗、提示和按钮的文字大小。回复、代码和终端各有自己的字号。",
+      "keywords": "字号 文字大小 字体大小 界面 侧边栏 菜单 按钮 设置 大小 font text size ui"
+    },
     "textSize": {
       "name": "文字大小",
       "description": "对话正文和输入框的文字大小。",
@@ -786,9 +791,9 @@
       "text": "文字"
     },
     "zoom": {
-      "name": "界面缩放",
+      "name": "窗口缩放",
       "description": "整个窗口的显示大小。{{zoomIn}} 和 {{zoomOut}} 在任何地方都可用；指针在对话上时，也可以按住 {{mod}} 滚动滚轮。",
-      "keywords": "缩放 放大 缩小 zoom scale",
+      "keywords": "窗口缩放 界面缩放 缩放 大小 放大 缩小 zoom scale",
       "zoomIn": "放大",
       "zoomOut": "缩小",
       "reset": "重置"
@@ -836,7 +841,7 @@
       "columns": {
         "font": "字体",
         "cjk": "中文字体",
-        "size": "大小"
+        "size": "字号"
       },
       "terminalLabel": "终端",
       "sameAsCode": "跟代码一样"

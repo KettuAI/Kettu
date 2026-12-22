@@ -43,7 +43,7 @@
     "typecheck:fast:tools": "tsgo -p tsconfig.tools.json",
     "typecheck:fast:shared": "tsgo -p src/shared/tsconfig.json",
     "typecheck:fast:plugin-api": "tsgo -p packages/plugin-api/tsconfig.json",
-    "lint": "eslint --cache . && node tools/lint/css-colors.mjs && node tools/lint/css-vars.mjs && node tools/lint/css-portal-vars.mjs && node tools/lint/contrast.mjs && node tools/lint/test-hygiene.mjs",
+    "lint": "eslint --cache . && node tools/lint/css-colors.mjs && node tools/lint/css-vars.mjs && node tools/lint/css-portal-vars.mjs && node tools/lint/contrast.mjs && node tools/lint/test-hygiene.mjs && node tools/lint/file-size.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "package": "pnpm build && pnpm build:dock-tile && electron-builder --dir",

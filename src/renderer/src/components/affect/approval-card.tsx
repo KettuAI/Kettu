@@ -598,7 +598,7 @@ const css = /* css */ `
   background: var(--ui-apc-tray);
   color: var(--ui-apc-text);
   font-family: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-scale));
   line-height: 1.45;
   letter-spacing: -0.006em;
   text-align: left;
@@ -671,9 +671,9 @@ const css = /* css */ `
   margin: 0;
   overflow: hidden;
   color: var(--ui-apc-ink);
-  font-size: 14px;
+  font-size: calc(14px * var(--ui-scale));
   font-weight: 550;
-  line-height: 20px;
+  line-height: calc(20px * var(--ui-scale));
   letter-spacing: -0.011em;
   text-align: start;
   white-space: nowrap;
@@ -683,8 +683,8 @@ const css = /* css */ `
 .ui-apc__desc {
   margin: 1px 0 0;
   overflow: hidden;
-  font-size: 13px;
-  line-height: 18px;
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
   text-align: start;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -694,13 +694,13 @@ const css = /* css */ `
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 22px;
+  height: calc(22px * var(--ui-scale));
   margin-top: 1px;
   padding: 0 7px;
   border-radius: 6px;
   background: var(--ui-apc-low-bg);
   color: var(--ui-apc-low-ink);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
@@ -740,7 +740,7 @@ const css = /* css */ `
 .ui-apc__details {
   display: grid;
   /* Long labels take at most 40% (and 180px) – the values are what you approve */
-  grid-template-columns: fit-content(min(40%, 180px)) minmax(0, 1fr);
+  grid-template-columns: fit-content(min(40%, calc(180px * var(--ui-scale)))) minmax(0, 1fr);
   gap: 6px 16px;
   margin: 0;
 }
@@ -836,8 +836,8 @@ const css = /* css */ `
   overflow: hidden;
   padding: 6px 8px 4px;
   color: var(--ui-apc-muted);
-  font-size: 12.5px;
-  line-height: 16px;
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -859,7 +859,7 @@ const css = /* css */ `
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 12px;
-  min-height: 44px;
+  min-height: calc(44px * var(--ui-scale));
   padding: 6px 2px 2px 10px;
 }
 .ui-apc__expires {
@@ -868,7 +868,7 @@ const css = /* css */ `
   gap: 6px;
   min-width: 0;
   color: var(--ui-apc-muted);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-scale));
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   transition: color 300ms ease;
@@ -900,12 +900,12 @@ const css = /* css */ `
   align-items: center;
   justify-content: center;
   gap: 8px;
-  height: 34px;
+  height: calc(34px * var(--ui-scale));
   padding: 0 12px;
   border: 0;
   border-radius: 10px;
   font: inherit;
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-scale));
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
@@ -974,7 +974,7 @@ const css = /* css */ `
 .ui-apc__note {
   min-width: 0;
   color: var(--ui-apc-muted);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-scale));
   line-height: 1.4;
 }
 
@@ -982,13 +982,13 @@ const css = /* css */ `
   display: inline-grid;
   place-items: center;
   min-width: 20px;
-  height: 20px;
+  height: calc(20px * var(--ui-scale));
   padding: 0 5px;
   border-radius: 6px;
   background: var(--ui-apc-kbd);
   color: var(--ui-apc-muted);
   font: inherit;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   font-weight: 500;
   line-height: 1;
 }
@@ -998,7 +998,7 @@ const css = /* css */ `
 }
 .ui-apc__spinner {
   width: 20px;
-  height: 14px;
+  height: calc(14px * var(--ui-scale));
   fill: none;
   stroke: currentColor;
   stroke-width: 1.8;
@@ -1013,7 +1013,7 @@ const css = /* css */ `
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 48px;
+  min-height: calc(48px * var(--ui-scale));
   padding: 12px 14px;
   outline: none;
   animation: ui-apc-in 420ms var(--ui-apc-ease) 120ms both;
@@ -1055,7 +1055,7 @@ const css = /* css */ `
   min-width: 0;
   overflow: hidden;
   color: var(--ui-apc-ink);
-  font-size: 13.5px;
+  font-size: calc(13.5px * var(--ui-scale));
   font-weight: 500;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -1096,7 +1096,7 @@ const css = /* css */ `
     min-width: 0;
     max-width: 100%;
     height: auto;
-    min-height: 30px;
+    min-height: calc(30px * var(--ui-scale));
     padding: 5px 10px;
     white-space: normal;
     line-height: 1.3;

@@ -102,7 +102,7 @@ export function WorkflowSwitcher({
         side={side}
         align={align}
         sideOffset={6}
-        className="w-[420px] max-w-[92vw] overflow-hidden p-0 shadow-(--thread-float-shadow)"
+        className="w-[calc(420px*var(--ui-scale))] max-w-[92vw] overflow-hidden p-0 shadow-(--thread-float-shadow)"
       >
         {/* 实时搜索栏 */}
         <div className="flex items-center gap-2 border-b border-(--thread-line) px-3 py-2.5 text-tertiary">
@@ -224,7 +224,7 @@ export function WorkflowSwitcher({
                     {t('newSession.workflow.aiGenerateOptionHint')}
                   </span>
                 </span>
-                <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--agent-violet)_11%,transparent)] px-1.5 py-0.5 text-[10.5px] font-medium text-(--agent-violet)">
+                <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--agent-violet)_11%,transparent)] px-1.5 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium text-(--agent-violet)">
                   AI
                 </span>
                 {selection?.kind === 'ai' && (

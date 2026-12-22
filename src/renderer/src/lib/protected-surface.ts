@@ -250,7 +250,12 @@ export function syncProtectedRootAttributes(target: HTMLElement): void {
       target.setAttribute(attr, value)
     }
   }
-  for (const prop of ['--prose-size', '--code-size-offset', '--code-line-height-offset']) {
+  for (const prop of [
+    '--ui-px',
+    '--prose-size',
+    '--code-size-offset',
+    '--code-line-height-offset',
+  ]) {
     const value = html.style.getPropertyValue(prop)
     if (value) {
       if (target.style.getPropertyValue(prop) !== value) target.style.setProperty(prop, value)

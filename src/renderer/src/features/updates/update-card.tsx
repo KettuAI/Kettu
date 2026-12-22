@@ -841,7 +841,7 @@ function BatchCard({
         aside={total > 1 && t('batch.of', { done: updated, total })}
         below={
           waiting && (
-            <div className="truncate text-[11px] leading-3.5 text-warning">
+            <div className="truncate text-[calc(11px*var(--ui-scale))] leading-3.5 text-warning">
               {t('batch.waits', { name: waiting.name })}
             </div>
           )

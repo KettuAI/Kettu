@@ -1,0 +1,351 @@
+/* ==================== Settings > Appearance > Model Picker Customizer ==================== */
+
+:is(.kettu-settings, .kettu-sd) .k-ef-set {
+  display: flex;
+  flex-direction: column;
+  gap: calc(10px * var(--spacing-scale));
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-set__stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px 14px;
+  border-radius: var(--radius-card);
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-set__stage-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 100%;
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-set__stage-tag {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 0.5px var(--line-strong);
+  font-size: calc(10.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--muted);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-set__scene {
+  --ui-mdpc-card: var(--card);
+  --ui-mdpc-strong: var(--composer-strong);
+  --ui-mdpc-ink: var(--composer-ink);
+  --ui-mdpc-text: var(--composer-text);
+  --ui-mdpc-muted: var(--composer-muted);
+  --ui-mdpc-icon: var(--composer-muted);
+  --ui-mdpc-line: var(--composer-line);
+  --ui-mdpc-line-strong: var(--composer-line-strong);
+  --ui-mdpc-fill: var(--composer-chip);
+  --ui-mdpc-bar-off: var(--composer-line-strong);
+  --ui-mdpc-switch: var(--composer-line-strong);
+  --ui-mdpc-knob: var(--composer-thumb);
+  --ui-mdpc-accent: var(--control-on);
+  --ui-mdpc-shadow-pop: var(--composer-pop-shadow);
+  --ui-mdpc-ease: cubic-bezier(0.32, 0.72, 0.24, 1);
+  --ui-mdpc-glide: cubic-bezier(0.25, 1, 0.3, 1);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  width: min(364px * var(--ui-scale), 100%);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-set__card {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: var(--composer-pop-shadow);
+  isolation: isolate;
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-set__card-body {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-set__model-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: calc(40px * var(--ui-scale));
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--composer-chip);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-set__model-mark {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  color: var(--control-on);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-set__model-text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-set__model-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: calc(13px * var(--ui-scale));
+  font-weight: 500;
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--composer-strong);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-set__model-check {
+  display: inline-grid;
+  color: var(--control-on);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-set__model-desc {
+  overflow: hidden;
+  font-size: calc(11.5px * var(--ui-scale));
+  line-height: calc(15px * var(--ui-scale));
+  color: var(--composer-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-set__meters {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(3, calc(34px * var(--ui-scale)));
+  gap: 6px;
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-set__meter {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 1.5px;
+  height: 3.5px;
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-set__meter > i {
+  display: block;
+  border-radius: 1px;
+  background: var(--composer-line-strong);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-set__meter > i[data-on] {
+  background: var(--control-on);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-set__settings {
+  margin: 4px -4px 0;
+  padding: 3px 4px 0;
+  border-top: 0.5px solid var(--composer-line);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-set__toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: calc(30px * var(--ui-scale));
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: calc(13px * var(--ui-scale));
+  color: var(--composer-ink);
+  transition: background-color 100ms ease;
+}
+:is(.kettu-settings, .kettu-sd) .k-ef-set__toggle:hover {
+  background: var(--composer-chip);
+}
+:is(.kettu-settings, .kettu-sd) .k-ef-set__toggle-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  color: var(--composer-muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-ef-set__toggle[aria-checked='true'] .k-ef-set__toggle-icon {
+  color: var(--control-on);
+}
+:is(.kettu-settings, .kettu-sd) .k-ef-set__toggle-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-ef-set__toggle .ui-mdpc__switch {
+  position: relative;
+  flex: none;
+  width: 26px;
+  height: 16px;
+  border-radius: 5px;
+  background: var(--composer-line-strong);
+  transition: background-color 200ms ease;
+}
+:is(.kettu-settings, .kettu-sd) .k-ef-set__toggle .ui-mdpc__switch::after {
+  content: '';
+  position: absolute;
+  border-radius: 3.5px;
+  background: var(--composer-thumb);
+  box-shadow: var(--composer-thumb-shadow);
+}
+:is(.kettu-settings, .kettu-sd) .k-ef-set__toggle[aria-checked='true'] .ui-mdpc__switch {
+  background: var(--control-on);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-set__trigger-bar {
+  display: flex;
+  justify-content: flex-end;
+  width: 100%;
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-set__trigger-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: calc(28px * var(--ui-scale));
+  padding: 0 8px;
+  border-radius: 7px;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+  font-size: calc(12.5px * var(--ui-scale));
+  font-weight: 500;
+  color: var(--composer-strong);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-set__trigger-fast {
+  display: inline-grid;
+  color: var(--control-on);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-set__trigger-effort {
+  font-weight: 400;
+  color: var(--composer-muted);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-set__trigger-chev {
+  color: var(--composer-muted);
+}
+
+/* 5-card visual style selector grid */
+:is(.kettu-settings, .kettu-sd) .k-ef-set__tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: calc(10px * var(--spacing-scale));
+}
+@container ui-as-main (max-width: 440px) {
+  :is(.kettu-settings, .kettu-sd) .k-ef-set__tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-tile__stage {
+  height: calc(44px * var(--ui-scale));
+  padding: 0 8px;
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-thumb-svg {
+  display: block;
+  max-width: 100%;
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-thumb {
+  display: flex;
+  align-items: center;
+  width: 104px;
+  max-width: 100%;
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-thumb--morph {
+  justify-content: space-between;
+  gap: 6px;
+  height: 24px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-thumb__morph-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-thumb__morph-icon,
+:is(.kettu-settings, .kettu-sd) .k-ef-thumb__morph-chev {
+  display: inline-grid;
+  color: var(--muted);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-thumb__line {
+  width: 24px;
+  height: 3px;
+  border-radius: 1.5px;
+  background: var(--line-strong);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-thumb__morph-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: calc(15px * var(--ui-scale));
+  padding: 0 5px 0 3px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-thumb__pill-dot {
+  width: 11px;
+  height: 3px;
+  border-radius: 1.5px;
+  background: var(--ink);
+  opacity: 0.7;
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-thumb--spec {
+  position: relative;
+  justify-content: flex-end;
+  height: 20px;
+  padding: 2px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--effort-well);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-thumb__spec-trail {
+  position: absolute;
+  inset: 2px;
+  border-radius: 4.5px;
+  background: var(--effort-trail-3);
+}
+
+:is(.kettu-settings, .kettu-sd) .k-ef-thumb__spec-thumb {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 100%;
+  border-radius: 4px;
+  background: var(--composer-thumb);
+  box-shadow: var(--effort-thumb-ring-3);
+}
