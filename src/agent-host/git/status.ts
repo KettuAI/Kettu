@@ -98,6 +98,7 @@ export function emptyStatus(projectPath: string, now: number): GitStatus {
       untracked: 0,
       untrackedExact: true,
       conflicted: 0,
+      changed: 0,
       insertions: 0,
       deletions: 0,
     },
@@ -357,6 +358,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
         diffStat,
         fingerprintRead.untrackedCount,
         fingerprintRead.untrackedExact,
+        changedCount,
       ),
       operation,
       commits,
@@ -385,6 +387,7 @@ function changeCounts(
   stat: { insertions: number; deletions: number },
   untrackedCount: number,
   untrackedExact: boolean,
+  changedCount: number,
 ): GitStatus['changes'] {
   return {
     staged: parsed.staged,
@@ -392,6 +395,7 @@ function changeCounts(
     untracked: untrackedCount,
     untrackedExact,
     conflicted: parsed.conflicted,
+    changed: changedCount,
     insertions: stat.insertions,
     deletions: stat.deletions,
   }
