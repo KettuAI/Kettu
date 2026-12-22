@@ -13,6 +13,8 @@ const OFF_ROWS =
 const SIDEBAR_GLIDE: GlideFillOptions = {
   resolve: (target) => {
     const holder = target.closest(HOLDERS)
+    // A row that cannot be picked takes no fill while its section selects.
+    if (holder?.matches('[data-selecting="off"]')) return null
     if (holder) return holder.querySelector(HELD_ROW) ?? undefined
     const row = target.closest('.ui-as-side__item, .kettu-bot-subchat')
     if (row) return row

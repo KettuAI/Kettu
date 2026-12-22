@@ -86,7 +86,7 @@ import { firstWaiting } from '@renderer/features/session/waiting-card'
 import { shownBotChatSessionId } from './activity-sessions'
 import { useArchivePending } from './archive-confirm-model'
 import { quickArchiveSession } from './archive-with-undo'
-import { CompletedPickBox } from './completed-pick'
+import { CompletedPickMark } from './completed-pick'
 import {
   ActivityOrderContext,
   useCompletedPick,
@@ -201,7 +201,7 @@ export const SessionRow = memo(function SessionRow({
   sortGroupKey?: string
   /** True when rendered past a collapsed group's 5-row limit (excluded from drag shifts). */
   pastLimit?: boolean
-  /** The row's key in Completed's selection, where a click checks it while selecting. */
+  /** The row's key in Completed's selection, where a click picks it while selecting. */
   pickKey?: CompletedPickKey
 }) {
   const { t } = useTranslation('sidebar')
@@ -240,7 +240,12 @@ export const SessionRow = memo(function SessionRow({
   const hasChildren = children.length > 0 || hasSwarmRows
   const swarmActive = swarmMembers.some((member) => member.working || member.needsYou)
   const childActive = children.some((c) => c.running || c.permissionCount > 0)
-  const { selecting, checkable, checked, pick: pickCompleted } = useCompletedPick(pickKey)
+  const {
+    selecting,
+    pickable,
+    picked: completedPicked,
+    pick: pickCompleted,
+  } = useCompletedPick(pickKey)
   const activityOrder = useContext(ActivityOrderContext)
   const { expanded: unfolded, shouldLatch } = resolveParentRowExpansion({
     hasChildren,
@@ -248,7 +253,7 @@ export const SessionRow = memo(function SessionRow({
     childActive,
     swarmActive,
   })
-  // Sub-sessions archive with their parent, so one checkbox stands for them all.
+  // Sub-sessions archive with their parent, so one row stands for them all.
   const expanded = unfolded && !selecting
   const nestedCount = children.length + swarmMembers.length
   // A sub-agent has no row, so its parent's stands for it while it shows; expanded Swarm member
@@ -289,7 +294,7 @@ export const SessionRow = memo(function SessionRow({
   const tabStop = useIsSessionTabStop(summary.id, !tabStopDisabled)
   const picked = useSessionSelection((s) => selectionFor(summary.id, s.ids))
   // A row picked alone shows it, though its menu still acts on it alone.
-  const marked = useSessionSelection((s) => s.ids.includes(summary.id)) || checked
+  const marked = useSessionSelection((s) => s.ids.includes(summary.id)) || completedPicked
 
   // A parent expands by itself the first time a sub-session or Swarm member becomes active,
   // then stays as left instead of flickering as members alternate between working and idle.
@@ -771,7 +776,7 @@ export const SessionRow = memo(function SessionRow({
           aria-label={expanded ? t('row.collapse') : t('row.expand')}
           onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => {
-            // While selecting, the whole row is one checkbox.
+            // While selecting, a click anywhere on the row picks it.
             if (selecting) return
             event.stopPropagation()
             setExpanded(!expanded)
@@ -912,8 +917,10 @@ export const SessionRow = memo(function SessionRow({
       data-session-id={summary.id}
       data-popup-open={menuOpen || cardOpen ? '' : undefined}
       tabIndex={tabStop ? 0 : -1}
-      role={checkable ? 'checkbox' : undefined}
-      aria-checked={checkable ? checked : undefined}
+      role={selecting ? 'treeitem' : undefined}
+      aria-selected={pickable ? completedPicked : undefined}
+      aria-disabled={selecting && !pickable ? true : undefined}
+      data-completed-picked={completedPicked ? '' : undefined}
       aria-current={current ? 'page' : undefined}
       aria-expanded={hasChildren && !selecting ? expanded : undefined}
       data-multi-selected={marked ? '' : undefined}
@@ -1027,7 +1034,7 @@ export const SessionRow = memo(function SessionRow({
           return
         }
         if (event.key === 'F2') {
-          if (summary.origin === 'bot_work' || summary.origin === 'bot_main') return
+          if (selecting || summary.origin === 'bot_work' || summary.origin === 'bot_main') return
           event.preventDefault()
           rename.start()
           return
@@ -1043,7 +1050,6 @@ export const SessionRow = memo(function SessionRow({
       }}
       style={{ paddingLeft: pad, WebkitTouchCallout: 'none' }}
     >
-      {selecting && <CompletedPickBox checkable={checkable} checked={checked} />}
       {context ? (
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-center gap-2">
@@ -1075,6 +1081,7 @@ export const SessionRow = memo(function SessionRow({
           {rowBody}
         </>
       )}
+      {completedPicked && <CompletedPickMark />}
     </button>
   )
 
@@ -1133,6 +1140,7 @@ export const SessionRow = memo(function SessionRow({
 
   return (
     <motion.li
+      role={selecting ? 'presentation' : undefined}
       className={cn(
         'relative flex shrink-0 flex-col',
         reorderGroup && 'kettu-sort-row',
@@ -1173,7 +1181,7 @@ export const SessionRow = memo(function SessionRow({
         className="ui-as-chat-row"
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || undefined}
-        data-selecting={selecting ? '' : undefined}
+        data-selecting={selecting ? (pickable ? '' : 'off') : undefined}
         data-has-tools={sidebarRowToolCount({
           renaming: rename.renaming || selecting,
           canArchive: archiveTool,

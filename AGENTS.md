@@ -28,6 +28,7 @@ Kettu is only a GUI: it implements no agent. It drives Claude Code through the C
 - Hover never shifts the layout, and nothing jumps in front of its neighbors.
 - Cards of one grid have one size, however long their text is: cut the text, never stretch the card.
 - A model provider can be added more than once, each with its own name, address and key. Having one never disables adding another.
+- Picking items from a list is shown by the row's or card's selected state, never by a column of checkboxes. A single yes or no is a switch.
 - Motion is purposeful and restrained, and always honors reduce-motion. Micro-interactions are CSS; Motion handles springs, layout, exits and gestures.
 - Respect platform conventions: macOS traffic lights and `Cmd` shortcuts, `Ctrl` on Windows and Linux.
 

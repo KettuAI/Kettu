@@ -1026,16 +1026,28 @@
   outline: none;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 50%, transparent);
 }
-/* A row that is a checkbox has no tools; its section's bar archives it. */
+/* While Completed selects, a row has no tools; the section's bar archives the picked ones. */
 .ui-as.ui-as .ui-as-chat-row[data-selecting] > .ui-as-chat-row__tools {
   display: none;
+}
+/* A row that cannot be archived does not react. */
+.ui-as-chat-row[data-selecting='off'] > .ui-as-chat-row__link {
+  opacity: 0.5;
+  pointer-events: none;
+}
+.ui-as-chat-row > .ui-as-chat-row__link[data-completed-picked]:not(:focus-visible) {
+  box-shadow: var(--tile-on-ring);
 }
 .kettu-row-pick {
   display: grid;
   flex: none;
+  align-self: center;
   place-items: center;
   width: 16px;
-  height: 18px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--control-on);
+  color: var(--on-fill);
 }
 /* The bar under the list while Completed selects, in the sidebar's foot, so the list scrolls
    above it. */
