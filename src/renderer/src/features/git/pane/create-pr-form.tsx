@@ -47,6 +47,7 @@ import { panelSession } from '@renderer/stores/view'
 import { pushRequest, showCreatedPr } from '../steps'
 import { lastLine, pullRequestHead, pushTargetOf } from '../sync'
 import { committable } from './commit-selection'
+import { CreateFailure } from './create-failure'
 import { Field, Note, PAGE_PAD } from './pane-ui'
 import {
   isPullRequestGuideLockActive,
@@ -339,14 +340,15 @@ function CreatePullRequestForm({
         if (alive.current) setError(t('dialog.createPr.notOnGitHub'))
         return
       }
-      const pr = await createPullRequest(projectPath, {
+      const { pr, existing } = await createPullRequest(projectPath, {
         title: form.title.trim(),
         body: form.body,
         base: base.trim(),
         draft: form.draft,
       })
-      clearPullRequestForm(projectPath, branchScope)
-      showCreatedPr(projectPath, pr.number, panelSession(panel))
+      // One that was already open has its own words, so what was typed here is kept.
+      if (!existing) clearPullRequestForm(projectPath, branchScope)
+      showCreatedPr(projectPath, pr.number, panelSession(panel), existing)
     } catch (failure) {
       if (alive.current) setError(errorMessage(failure))
     } finally {
@@ -714,15 +716,7 @@ function CreatePullRequestForm({
               />
               {t('dialog.createPr.draft')}
             </label>
-            {error !== null && (
-              <p
-                role="alert"
-                title={error}
-                className="mt-3 text-small leading-normal text-danger [overflow-wrap:anywhere]"
-              >
-                {lastLine(error)}
-              </p>
-            )}
+            {error !== null && <CreateFailure log={error} />}
             <div className="mt-3.5 flex items-center gap-2">
               <span className="min-w-0 flex-1 truncate text-hint text-tertiary">
                 {!sameBranch && pushesFirst ? t('dialog.createPr.pushesFirst') : ''}

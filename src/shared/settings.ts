@@ -200,6 +200,16 @@ export const LIGHT_MODEL_CHARS = 200
 /** Max characters for optional custom session title naming constraints. */
 export const MAX_SESSION_TITLE_CONSTRAINTS_CHARS = 500
 
+/** Date placeholders the naming constraints' hint shows; any combination of the parts works. */
+export const SESSION_TITLE_DATE_PLACEHOLDERS = [
+  '{{YYYY}}',
+  '{{MM}}',
+  '{{DD}}',
+  '{{YYYY-MM-DD}}',
+  '{{YYYYMMDD}}',
+  '{{MMDD}}',
+] as const
+
 /**
  * Normalizes custom session title naming constraints for storage and prompt building: converts
  * line breaks and tabs to spaces, strips control characters, collapses repeated whitespace, trims,
