@@ -39,7 +39,6 @@ export function startThreadService(
   let indexer: Indexer | null = null
   let reads: IndexReads | null = null
   let diffCompactor: DiffCompactor | null = null
-  let closed = false
   let stopWalFolding: (() => void) | null = null
   if (db) {
     try {
@@ -112,27 +111,7 @@ export function startThreadService(
       )
       return
     }
-    if (request.op === 'reclaimSpace') {
-      void reclaimThreadDbSpace(db, () => closed).then(
-        (result) => {
-          reply({ type: 'result', id: request.id, value: result })
-        },
-        (error: unknown) => {
-          const known = error instanceof ThreadDbError ? error : null
-          reply({
-            type: 'error',
-            id: request.id,
-            message: (error as Error).message,
-            code: known?.code ?? null,
-            ...(known?.data ? { data: known.data } : {}),
-            ...(known?.text ? { text: known.text } : {}),
-          })
-        },
-      )
-      return
-    }
     if (request.op === 'close') {
-      closed = true
       stopWalFolding?.()
     }
     try {
@@ -174,7 +153,7 @@ interface RunResult {
 
 function run(
   db: ThreadDb,
-  request: Exclude<ThreadRequest, { op: 'rebuildSearchIndex' } | { op: 'reclaimSpace' }>,
+  request: Exclude<ThreadRequest, { op: 'rebuildSearchIndex' }>,
   indexer: Indexer | null,
   reads: IndexReads | null,
   diffCompactor: DiffCompactor | null,
@@ -224,11 +203,7 @@ function runPlain(
   db: ThreadDb,
   request: Exclude<
     ThreadRequest,
-    | { op: 'load' }
-    | { op: 'window' }
-    | { op: 'blob' }
-    | { op: 'rebuildSearchIndex' }
-    | { op: 'reclaimSpace' }
+    { op: 'load' } | { op: 'window' } | { op: 'blob' } | { op: 'rebuildSearchIndex' }
   >,
   indexer: Indexer | null,
   reads: IndexReads | null,
@@ -395,31 +370,4 @@ function artifact(db: ThreadDb, call: ArtifactCall): unknown {
     case 'briefs':
       return db.artifactBriefs()
   }
-}
-
-const RECLAIM_PAGES_PER_SLICE = 500
-const RECLAIM_MAX_SLICES = 200
-const RECLAIM_SLICE_REST_MS = 5
-
-async function reclaimThreadDbSpace(
-  db: ThreadDb,
-  isClosed: () => boolean,
-): Promise<{ reclaimedPages: number }> {
-  if (!db.isWritable() || isClosed()) return { reclaimedPages: 0 }
-  let reclaimedPages = 0
-  for (let slice = 0; slice < RECLAIM_MAX_SLICES; slice++) {
-    if (isClosed() || !db.isWritable()) break
-    const { autoVacuum, before, after } = db.reclaimPages(RECLAIM_PAGES_PER_SLICE)
-    if (autoVacuum !== 2) break
-    const reclaimed = Math.max(0, before - after)
-    reclaimedPages += reclaimed
-    if (after <= 0 || reclaimed === 0) break
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, RECLAIM_SLICE_REST_MS).unref()
-    })
-  }
-  if (reclaimedPages > 0 && !isClosed() && db.isWritable()) {
-    db.checkpointPassive()
-  }
-  return { reclaimedPages }
 }

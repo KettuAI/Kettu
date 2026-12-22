@@ -12,3 +12,8 @@ export function uiScale(): number {
 export function useUiScale(): number {
   return useSettingsStore((s) => s.settings.appearance.uiSize / DEFAULT_UI_SIZE)
 }
+
+/** From an Activity bar button to the edge of the bar's column, where its tooltip starts. */
+export function barTipOffset(): number {
+  return 8 * uiScale()
+}

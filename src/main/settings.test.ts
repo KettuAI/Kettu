@@ -6074,39 +6074,32 @@ describe('notifications.botWork setting (#5503)', () => {
     expect(PORTABLE_SETTINGS_KEYS).not.toContain('general.archiveInactiveConfirmedDays')
   })
 
-  it('validates and forwards optional bots search exclusion and archived work retention settings', () => {
-    const patch = validateSettingsPatch({
-      bots: {
-        excludeArchivedWorkFromSearch: false,
-        archivedWorkRetentionDays: 30,
-      },
-    })
-    const updated = mergeSettings(DEFAULT_SETTINGS, patch)
-    expect(updated.bots.excludeArchivedWorkFromSearch).toBe(false)
-    expect(updated.bots.archivedWorkRetentionDays).toBe(30)
-    expect(hostSettings(updated, 'en').bots).toMatchObject({
-      excludeArchivedWorkFromSearch: false,
-      archivedWorkRetentionDays: 30,
-    })
-    expect(hostSettingsPart(updated).bots).toMatchObject({
-      excludeArchivedWorkFromSearch: false,
-      archivedWorkRetentionDays: 30,
-    })
-
-    // Null disables retention pruning cleanly.
-    const disabled = mergeSettings(
-      updated,
-      validateSettingsPatch({ bots: { archivedWorkRetentionDays: null } }),
+  it('validates and forwards the optional search exclusion of archived Bot work', () => {
+    const updated = mergeSettings(
+      DEFAULT_SETTINGS,
+      validateSettingsPatch({ bots: { excludeArchivedWorkFromSearch: false } }),
     )
-    expect(disabled.bots.archivedWorkRetentionDays).toBeNull()
-
-    // Invalid retention values or non-boolean search exclusion flags are rejected.
-    expect(() => validateSettingsPatch({ bots: { archivedWorkRetentionDays: 0 } })).toThrow()
-    expect(() => validateSettingsPatch({ bots: { archivedWorkRetentionDays: 366 } })).toThrow()
-    expect(() => validateSettingsPatch({ bots: { archivedWorkRetentionDays: 14.5 } })).toThrow()
+    expect(hostSettings(updated, 'en').bots?.excludeArchivedWorkFromSearch).toBe(false)
+    expect(hostSettingsPart(updated).bots?.excludeArchivedWorkFromSearch).toBe(false)
     expect(() =>
       validateSettingsPatch({ bots: { excludeArchivedWorkFromSearch: 'yes' } }),
     ).toThrow()
+  })
+
+  it.each([3, 90, null])('passes on %s days of the removed Bot work cleanup unchanged', (days) => {
+    const { settings, problems } = parseSettingsFile({
+      ...DEFAULT_SETTINGS,
+      bots: { ...DEFAULT_SETTINGS.bots, maxConcurrent: 4, archivedWorkRetentionDays: days },
+    })
+    expect(problems).toEqual([])
+    const bots = { maxConcurrent: 4, archivedWorkRetentionDays: days }
+    expect(settings.bots).toMatchObject(bots)
+    expect(hostSettingsPart(settings).bots).toMatchObject(bots)
+    expect(extractPortableSettings(settings).bots).toMatchObject(bots)
+
+    const patch = validateSettingsPatch({ bots: { archivedWorkRetentionDays: days } })
+    expect(mergeSettings(DEFAULT_SETTINGS, patch).bots).toMatchObject(patch.bots!)
+    expect(DEFAULT_SETTINGS.bots).not.toHaveProperty('archivedWorkRetentionDays')
   })
 })
 

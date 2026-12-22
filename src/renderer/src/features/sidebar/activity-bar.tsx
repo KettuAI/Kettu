@@ -61,6 +61,7 @@ import { useNarrowWindow } from '@renderer/features/shell/narrow'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { formatShortcut, isHosted, isWeb } from '@renderer/lib/platform'
 import { useAriaShortcut, useFormattedShortcut } from '@renderer/lib/shortcuts'
+import { barTipOffset } from '@renderer/lib/ui-scale'
 import { useAccountStore } from '@renderer/stores/account'
 import { useBotsStore } from '@renderer/stores/bots'
 import { isAway, shownHosts, useOtherHosts } from '@renderer/stores/hosts'
@@ -223,7 +224,7 @@ function ActivityPageButton({
     <ContextMenu open={menuOpen} onOpenChange={setMenuOpen}>
       <Tooltip disabled={menuOpen || dragging}>
         <TooltipTrigger delay={500} render={<ContextMenuTrigger render={button} />} />
-        <TooltipContent side="right" sideOffset={8} className="kettu-ab-tip">
+        <TooltipContent side="right" sideOffset={barTipOffset} className="kettu-ab-tip">
           <span>{label}</span>
           {detail && <small className="opacity-70">{detail}</small>}
         </TooltipContent>
@@ -292,7 +293,7 @@ function ActivityNewSessionButton({ nav, tabIndex }: { nav: SidebarNavModel; tab
     <ContextMenu open={menuOpen} onOpenChange={setMenuOpen}>
       <Tooltip disabled={menuOpen}>
         <TooltipTrigger delay={500} render={<ContextMenuTrigger render={button} />} />
-        <TooltipContent side="right" sideOffset={8} className="kettu-ab-tip">
+        <TooltipContent side="right" sideOffset={barTipOffset} className="kettu-ab-tip">
           <span>{title}</span>
           <kbd className="font-sans opacity-60">{shortcut}</kbd>
         </TooltipContent>
@@ -483,7 +484,7 @@ function ActivitySessionsButton({ tabIndex }: { tabIndex: number }) {
     <ContextMenu open={menuOpen} onOpenChange={setMenuOpen}>
       <Tooltip disabled={menuOpen}>
         <TooltipTrigger delay={500} render={<ContextMenuTrigger render={button} />} />
-        <TooltipContent side="right" sideOffset={8} className="kettu-ab-tip">
+        <TooltipContent side="right" sideOffset={barTipOffset} className="kettu-ab-tip">
           <span>{label}</span>
           {detail && (
             <small
@@ -545,7 +546,7 @@ function ActivityMoreButton({
         onOpenMarketplace={nav.openMarketplaceSmart}
         onOpenChange={setOpen}
       />
-      <TooltipContent side="right" sideOffset={8} className="kettu-ab-tip">
+      <TooltipContent side="right" sideOffset={barTipOffset} className="kettu-ab-tip">
         <span>{nav.labels.more}</span>
       </TooltipContent>
     </Tooltip>
@@ -630,7 +631,7 @@ function ActivityAccountButton({ tabIndex }: { tabIndex: number }) {
         >
           {avatarNode}
         </TooltipTrigger>
-        <TooltipContent side="right" sideOffset={8} className="kettu-ab-tip">
+        <TooltipContent side="right" sideOffset={barTipOffset} className="kettu-ab-tip">
           <span>{name || t('activityBar.account')}</span>
         </TooltipContent>
       </Tooltip>
@@ -681,7 +682,7 @@ function ActivitySettingsButton({ tabIndex }: { tabIndex: number }) {
         <Icon icon={Settings01Icon} size={20} stroke={1.65} />
         <ActivityCornerBadge badge={badge} />
       </TooltipTrigger>
-      <TooltipContent side="right" sideOffset={8} className="kettu-ab-tip">
+      <TooltipContent side="right" sideOffset={barTipOffset} className="kettu-ab-tip">
         <span>{label}</span>
         <kbd className="font-sans opacity-60">{shortcut}</kbd>
       </TooltipContent>

@@ -19,10 +19,6 @@ import {
 } from '@shared/artifacts'
 import type { AttachmentGrant } from '@shared/attachments'
 import type { BotRemoteAnswer, BotRemoteCall, BotRemoteEvent } from '@shared/bots'
-import type {
-  ArchivedBotWorkPruneOptions,
-  ArchivedBotWorkPruneSummary,
-} from '@shared/storage-cleanup'
 import type { HostBridgeAnswer, HostBridgeCall, HostBridgeEvent } from '@shared/host-dispatch'
 import { formatPortErrorMessage, type PortError } from '@shared/port-rpc'
 import {
@@ -559,12 +555,6 @@ export class AgentHost {
     (result: { ok: boolean; error?: string }) => void
   >()
   private nextRebuildSearchId = 1
-  /** Pending archived bot_work retention prune requests answered by host:storage-prune-bot-work. */
-  private readonly pruneBotWorkRequests = new Map<
-    number,
-    (result: { ok: boolean; summary?: ArchivedBotWorkPruneSummary; error?: string }) => void
-  >()
-  private nextPruneBotWorkId = 1
   /** 最近一次由 agent-host 同步上来的插件同步后端列表与权限快照。 */
   private pluginSyncBackends: PluginSyncBackendInfo[] = []
   private pluginPermissions: Record<string, string[]> = {}
@@ -981,41 +971,6 @@ export class AgentHost {
           error: 'Agent host is not ready',
         })
         this.rebuildSearchRequests.delete(requestId)
-      }
-    })
-  }
-
-  /** Asks agent-host to prune expired archived `bot_work` history safely beyond retention. */
-  pruneArchivedBotWork(
-    options?: ArchivedBotWorkPruneOptions,
-    timeoutMs = 120_000,
-  ): Promise<ArchivedBotWorkPruneSummary> {
-    if (this.host.state !== 'ready') {
-      return Promise.reject(new Error('Agent host is not ready'))
-    }
-    const requestId = this.nextPruneBotWorkId++
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pruneBotWorkRequests.delete(requestId)
-        reject(new Error(`Archived bot_work retention prune timed out after ${timeoutMs} ms`))
-      }, timeoutMs)
-      this.pruneBotWorkRequests.set(requestId, (result) => {
-        clearTimeout(timer)
-        if (result.ok && result.summary) resolve(result.summary)
-        else reject(new Error(result.error ?? 'Failed to prune archived bot_work history'))
-      })
-      if (
-        !this.host.post({
-          type: 'host:storage-prune-bot-work-request',
-          requestId,
-          ...(options ? { options } : {}),
-        })
-      ) {
-        this.pruneBotWorkRequests.get(requestId)?.({
-          ok: false,
-          error: 'Agent host is not ready',
-        })
-        this.pruneBotWorkRequests.delete(requestId)
       }
     })
   }
@@ -1935,17 +1890,6 @@ export class AgentHost {
         resolve({ ok: message.ok, ...(message.error ? { error: message.error } : {}) })
         break
       }
-      case 'host:storage-prune-bot-work': {
-        const resolve = this.pruneBotWorkRequests.get(message.requestId)
-        if (!resolve) break
-        this.pruneBotWorkRequests.delete(message.requestId)
-        resolve({
-          ok: message.ok,
-          ...(message.summary ? { summary: message.summary } : {}),
-          ...(message.error ? { error: message.error } : {}),
-        })
-        break
-      }
       case 'host:granted':
         this.grants.answered(message.requestId)
         break
@@ -2169,10 +2113,6 @@ export class AgentHost {
       resolve({ ok: false, error: 'The agent host stopped before answering' })
     }
     this.rebuildSearchRequests.clear()
-    for (const resolve of this.pruneBotWorkRequests.values()) {
-      resolve({ ok: false, error: 'The agent host stopped before answering' })
-    }
-    this.pruneBotWorkRequests.clear()
     const hadPluginState =
       this.pluginSyncBackends.length > 0 || Object.keys(this.pluginPermissions).length > 0
     this.pluginSyncBackends = []

@@ -212,7 +212,6 @@ import {
   extractBotMentionHandles,
   isBotPathEqualOrInside,
   isWorkingSessionStatus,
-  resolveArchivedBotWorkRetentionDays,
   type Bot,
   type BotGrantAsk,
   type BotGrantLevel,
@@ -228,11 +227,6 @@ import {
   type BotWorkPermissionAnswer,
   type BotWorkVisibility,
 } from '@shared/bots'
-import {
-  parseArchivedBotWorkRetentionDays,
-  type ArchivedBotWorkPruneOptions,
-  type ArchivedBotWorkPruneSummary,
-} from '@shared/storage-cleanup'
 import {
   BOT_WORKSPACE_LEVEL,
   botTurnLevel,
@@ -770,7 +764,6 @@ import {
   type TurnCostSample,
   type TurnUsage,
 } from '@shared/turn-usage'
-import { evaluateArchivedBotWorkRetention, RETENTION_DAY_MS } from './sessions/bot-work-retention'
 import {
   IDLE_COMPACT_MIN_LEFT_MS,
   IdleCompacts,
@@ -1336,8 +1329,6 @@ export class SessionManager {
   private readonly teardownWaiters = new Map<string, (() => void)[]>()
   /** Sessions being archived without their sub-sessions, which stay in the list. */
   private readonly leavingSubSessions = new Set<string>()
-  /** Serializes host-side archived `bot_work` retention pruning passes. */
-  private botWorkPruneQueue: Promise<void> = Promise.resolve()
   /** A look at the idle limit is due once the current work is done. */
   private limitCheck = false
   /** Sessions let go for idleness since this host started, whose resume the cache guard checks. */
@@ -45496,176 +45487,6 @@ export class SessionManager {
         `Could not remove stored threads: ${(error as Error).message}`,
       )
     })
-  }
-
-  /**
-   * Prunes expired archived `bot_work` history beyond the retention window from `threads.db`,
-   * `search-*.db`, and `sessions.json`, without waking upstream agent processes or touching
-   * usage history or Bot memory. Strictly preserves user sessions, Bot main/sibling chats,
-   * active/unarchived sessions, and any session with pending delivery, active worktrees, or
-   * protected descendants.
-   */
-  pruneArchivedBotWork(
-    options?: ArchivedBotWorkPruneOptions,
-  ): Promise<ArchivedBotWorkPruneSummary> {
-    const next = this.botWorkPruneQueue.then(() => this.runPruneArchivedBotWork(options))
-    this.botWorkPruneQueue = next.then(
-      () => undefined,
-      () => undefined,
-    )
-    return next
-  }
-
-  private async runPruneArchivedBotWork(
-    options?: ArchivedBotWorkPruneOptions,
-  ): Promise<ArchivedBotWorkPruneSummary> {
-    let retentionDays: number | null
-    if (options?.retentionDays !== undefined) {
-      const parsed = parseArchivedBotWorkRetentionDays(options.retentionDays)
-      if (parsed === null) {
-        throw invalidParams('retentionDays must be an integer between 1 and 365')
-      }
-      retentionDays = parsed
-    } else {
-      retentionDays = resolveArchivedBotWorkRetentionDays(this.deps.settings().bots)
-    }
-    if (retentionDays === null) {
-      return {
-        retentionDays: null,
-        prunedSessionIds: [],
-        prunedThreadCount: 0,
-        reclaimedPages: 0,
-      }
-    }
-    const cutoffMs = this.now() - retentionDays * RETENTION_DAY_MS
-    const makeContext = (heldTeardownIds?: ReadonlySet<string>) => ({
-      cutoffMs,
-      hasRecord: (id: string) => this.records.has(id),
-      isArchived: (record: SessionRecord) => this.isArchived(record),
-      isLive: (id: string) => this.live.has(id),
-      isActive: (id: string) => this.isWorkSessionActive(id),
-      isTransitioning: (id: string) => {
-        if (this.reviving.has(id) || this.releasing.has(id)) return true
-        const pending = this.teardownPending.get(id) ?? 0
-        return heldTeardownIds?.has(id) ? pending > 1 : pending > 0
-      },
-      isWatched: (id: string) =>
-        (this.watchers.get(id)?.size ?? 0) > 0 || (this.deps.showingPorts?.(id).length ?? 0) > 0,
-      isProtectedByBotManager: (id: string) =>
-        Boolean(
-          this.deps.botWorkProtectedForRetention?.(id) ||
-          this.deps.botWorkHasActiveRequest?.(id) ||
-          this.deps.botWorkHasUnfinishedRequest?.(id),
-        ),
-    })
-
-    const initialContext = makeContext()
-    const candidates = [...this.records.values()]
-      .filter((record) => record.origin === 'bot_work' && record.archivedAt !== undefined)
-      .sort(
-        (a, b) =>
-          (a.archivedAt ?? Number.MAX_SAFE_INTEGER) - (b.archivedAt ?? Number.MAX_SAFE_INTEGER),
-      )
-      .filter(
-        (record) =>
-          evaluateArchivedBotWorkRetention(record, this.descendants(record.id), initialContext)
-            .eligible,
-      )
-
-    const prunedSessionIds: string[] = []
-    let prunedThreadCount = 0
-
-    for (const candidate of candidates) {
-      if (this.stopped) break
-      const current = this.records.get(candidate.id)
-      if (!current) continue
-      const descendants = this.descendants(current.id)
-      const group = [...descendants, current]
-      const groupIds = group.map((item) => item.id)
-      const heldSet = new Set(groupIds)
-      const releases = groupIds.map((id) => this.enterTeardown(id))
-      try {
-        const verified = this.records.get(current.id)
-        if (!verified) continue
-        const verifiedDescendants = this.descendants(verified.id)
-        if (verifiedDescendants.length !== descendants.length) continue
-        const verifiedGroup = [...verifiedDescendants, verified]
-        if (verifiedGroup.some((item) => !heldSet.has(item.id))) continue
-        const verdict = evaluateArchivedBotWorkRetention(
-          verified,
-          verifiedDescendants,
-          makeContext(heldSet),
-        )
-        if (!verdict.eligible) continue
-
-        // Remove stored threads and derived search rows first so a database error never leaves
-        // orphaned rows after removing session metadata from sessions.json.
-        if (this.deps.threads?.remove) {
-          try {
-            await this.deps.threads.remove(groupIds)
-          } catch (error) {
-            this.deps.diagnostics.log(
-              'warn',
-              `Skipped archived bot_work retention prune for ${verified.id}: ${(error as Error).message}`,
-            )
-            continue
-          }
-        }
-
-        for (const item of verifiedGroup) {
-          this.clearContinueTimer(item.id)
-          this.continueRetries.delete(item.id)
-          this.limitRelayChain.delete(item.id)
-          this.autoSwitchingLimit.delete(item.id)
-          void this.deps.fileAccess?.removeSessionCopies(item.id)
-          this.deps.onThreadHistoryChanged?.(item.id)
-        }
-        this.deps.events.ended(groupIds)
-        void this.deps.attachments?.release(queuedAttachments(verifiedGroup))
-        for (const item of verifiedGroup) {
-          this.forgetDeleted(item.id)
-        }
-        this.deps.agentInbox?.removeForSessions(groupIds)
-        prunedSessionIds.push(verified.id)
-        prunedThreadCount += groupIds.length
-      } finally {
-        for (const release of releases) release()
-      }
-    }
-
-    let reclaimedPages = 0
-    if (prunedSessionIds.length > 0) {
-      this.saveIndex([])
-      await this.deps.file.flush()
-      if (this.deps.onBotWorkPruned) {
-        try {
-          await this.deps.onBotWorkPruned(prunedSessionIds)
-        } catch (error) {
-          this.deps.diagnostics.log(
-            'warn',
-            `Could not sync Bot requests after archived bot_work prune: ${(error as Error).message}`,
-          )
-        }
-      }
-      if (this.deps.threads?.reclaimSpace) {
-        try {
-          const reclaimed = await this.deps.threads.reclaimSpace()
-          reclaimedPages = reclaimed.reclaimedPages
-        } catch (error) {
-          this.deps.diagnostics.log(
-            'warn',
-            `Could not reclaim threads.db pages after archived bot_work prune: ${(error as Error).message}`,
-          )
-        }
-      }
-    }
-
-    return {
-      retentionDays,
-      prunedSessionIds,
-      prunedThreadCount,
-      reclaimedPages,
-    }
   }
 
   /** Forgets a deleted session, with the live one a read or a send brought back meanwhile. */
