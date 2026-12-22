@@ -9,6 +9,14 @@ import {
 import { isLocalHostAlias, type StepPick, type TaskView } from '@shared/workflow'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@renderer/components/ui/select'
 import { pinOf, pinValues } from '@renderer/features/marketplace/workflow-model'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
 import { applyMenuModelChoice } from '@renderer/features/session/new-session/start-options'
@@ -40,6 +48,57 @@ function pickOf(entry: AgentOptions | undefined, agentId: AgentId, values: Optio
 /** A pick as the option values the agent menu shows. */
 function valuesOf(entry: AgentOptions | undefined, pick: StepPick): OptionValues {
   return pinValues(entry, pick)
+}
+
+/** A picker beside the agent menu, at its size; the empty value is a choice of its own. */
+function PinSelect({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string
+  value: string
+  options: { value: string; label: string }[]
+  onChange: (value: string) => void
+}) {
+  const shown = options.find((option) => option.value === value)?.label ?? value
+  return (
+    <span className="flex max-w-44 min-w-0 items-center rounded-lg bg-(--thread-chip)">
+      <Select
+        value={value}
+        items={options}
+        onValueChange={(next) => {
+          if (next !== null && next !== value) onChange(next)
+        }}
+      >
+        <SelectTrigger
+          aria-label={label}
+          title={shown}
+          variant="quiet"
+          className="min-w-0 gap-1 rounded-(--button-radius) px-2.25 text-foreground data-placeholder:text-foreground data-[size=default]:h-(--control-height)"
+        >
+          <SelectValue className="min-w-0">
+            <span className="truncate">{shown}</span>
+          </SelectValue>
+        </SelectTrigger>
+        <SelectContent className="max-w-88">
+          <SelectGroup>
+            {options.map((option) => (
+              <SelectItem
+                key={option.value}
+                value={option.value}
+                title={option.label}
+                className="[&>:first-child]:min-w-0 [&>:first-child]:shrink"
+              >
+                <span className="truncate">{option.label}</span>
+              </SelectItem>
+            ))}
+          </SelectGroup>
+        </SelectContent>
+      </Select>
+    </span>
+  )
 }
 
 /**
@@ -105,6 +164,15 @@ export function PinEditor({
   const showHostPicker =
     taskHostId === null &&
     (otherHosts.length > 0 || Boolean(step?.host && !isLocalHostAlias(step.host)))
+
+  const hostOptions = [
+    { value: '', label: localHostLabel },
+    ...otherHosts.map((other) => ({ value: other.id, label: other.name })),
+    // A host no longer paired keeps its place, so the pin made for it still shows.
+    ...(targetHost !== '' && !otherHosts.some((h) => h.id === targetHost)
+      ? [{ value: targetHost, label: targetHost }]
+      : []),
+  ]
 
   const send = async (pick: StepPick | null) => {
     if (pick && !canDoSteps(pick.agentId)) {
@@ -181,45 +249,33 @@ export function PinEditor({
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
         {showHostPicker && (
-          <select
-            aria-label={t('pin.host')}
+          <PinSelect
+            label={t('pin.host')}
             value={targetHost}
-            onChange={(event) => {
-              setTargetHost(event.target.value)
+            options={hostOptions}
+            onChange={(next) => {
+              setTargetHost(next)
               setError(null)
               setNotYet(null)
             }}
-            className="h-7 max-w-44 truncate rounded-lg bg-(--thread-chip) px-2 text-hint text-(--thread-ink) outline-none focus-visible:ring-[1.5px] focus-visible:ring-(--focus)"
-          >
-            <option value="">{localHostLabel}</option>
-            {otherHosts.map((other) => (
-              <option key={other.id} value={other.id}>
-                {other.name}
-              </option>
-            ))}
-            {targetHost !== '' && !otherHosts.some((h) => h.id === targetHost) && (
-              <option value={targetHost}>{targetHost}</option>
-            )}
-          </select>
+          />
         )}
-        <select
-          aria-label={t('pin.permission')}
+        <PinSelect
+          label={t('pin.permission')}
           value={permissionMode}
-          onChange={(event) => {
-            const raw = event.target.value
-            setPermissionMode(isWorkflowPermissionMode(raw) ? raw : '')
+          options={[
+            { value: '', label: t('pin.permissionFollow') },
+            ...WORKFLOW_PERMISSION_MODES.map((level) => ({
+              value: level,
+              label: t(`session:workflow.permission.modes.${level}.name`),
+            })),
+          ]}
+          onChange={(next) => {
+            setPermissionMode(isWorkflowPermissionMode(next) ? next : '')
             setError(null)
             setNotYet(null)
           }}
-          className="h-7 max-w-44 truncate rounded-lg bg-(--thread-chip) px-2 text-hint text-(--thread-ink) outline-none focus-visible:ring-[1.5px] focus-visible:ring-(--focus)"
-        >
-          <option value="">{t('pin.permissionFollow')}</option>
-          {WORKFLOW_PERMISSION_MODES.map((level) => (
-            <option key={level} value={level}>
-              {t(`session:workflow.permission.modes.${level}.name`)}
-            </option>
-          ))}
-        </select>
+        />
         <span className="flex min-w-0 items-center rounded-lg bg-(--thread-chip)">
           <AgentMenu
             only={runsSteps}

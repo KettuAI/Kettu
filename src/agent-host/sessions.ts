@@ -8,6 +8,7 @@ import {
   classifyProviderSwitch,
   decodeProviderModelChoice,
   encodeProviderModelChoice,
+  moveProviderRefs,
   resolveProviderRoute,
   routeUpstreamProtocol,
   sameSessionProvider,
@@ -755,6 +756,7 @@ import {
   FULL_ACCESS_RANK,
   inheritedMode,
   isRanked,
+  isUnrankedFullAccessMode,
   modeLabel,
   modeRank,
   normalizeModeAlias,
@@ -3869,8 +3871,8 @@ export class SessionManager {
   private readonly projectCards = new Map<string, ProjectCard>()
   /** The digest of what each session's notice last named. */
   private readonly projectNotices = new Map<string, string>()
-  /** What Full access last used of each session's folder without a card, as a key. */
-  private readonly projectUsed = new Map<string, string>()
+  /** What Full access used of each session's folder without a card, as keys. */
+  private readonly projectUsed = new Map<string, Set<string>>()
   /** Memory proposals and writes being answered or taken back, by session and entry, with who. */
   private readonly memoryAnswers = new Map<string, FromDevice | null>()
   /** Each setup that waits, by the computer use service's request id, with who said Not now. */
@@ -17179,7 +17181,7 @@ export class SessionManager {
         const folder = await this.folderKey(cwd)
         const allowed = answers.allowed(folder, hooks.digest)
         if (allowed === null) {
-          this.askProject(sessionId, folder, {
+          const ask: ProjectAsk = {
             servers: [],
             settings: {
               harness: 'claude-code',
@@ -17188,7 +17190,15 @@ export class SessionManager {
               files: [],
             },
             files: ['.claude/settings.json'],
-          })
+          }
+          // As in `projectState`: Full access uses them in this session only.
+          if (this.gate(sessionId, 'repo.config') === 'allow') {
+            const live = this.live.get(sessionId)
+            if (live) live.skippedClaudeHooks = false
+            this.recordProjectUsed(sessionId, ask)
+            return false
+          }
+          this.askProject(sessionId, folder, ask)
         } else {
           const live = this.live.get(sessionId)
           if (live) {
@@ -17209,7 +17219,10 @@ export class SessionManager {
         }
         return allowed !== true
       },
-      held: async (cwd, hooks) => answers.allowed(await this.folderKey(cwd), hooks.digest) !== true,
+      held: async (cwd, hooks) => {
+        const allowed = answers.allowed(await this.folderKey(cwd), hooks.digest)
+        return !(allowed ?? this.gate(sessionId, 'repo.config') === 'allow')
+      },
     }
   }
 
@@ -17239,8 +17252,10 @@ export class SessionManager {
       ...ask.servers.map((server) => server.digest).sort(),
       ask.settings?.digest ?? '',
     ].join('\0')
-    if (this.projectUsed.get(sessionId) === key) return
-    this.projectUsed.set(sessionId, key)
+    // The folder's servers and Claude Code's hooks are recorded apart, each under its own key.
+    const used = this.projectUsed.get(sessionId) ?? new Set<string>()
+    if (used.has(key)) return
+    this.projectUsed.set(sessionId, used.add(key))
     const entry: ProjectMcpEntry = {
       kind: 'project_mcp',
       id: this.nextId(live),
@@ -18158,6 +18173,32 @@ export class SessionManager {
         ? ''
         : `,"emptySessionsRemovedAt":${JSON.stringify(data.emptySessionsRemovedAt)}`
     return `{"version":${data.version},"sessions":[${parts.join(',')}]${tail}}`
+  }
+
+  /** Points sessions, their queued prompts and earlier agents at a provider's new id. */
+  moveProvider(fromId: string, toId: string): void {
+    const moved: string[] = []
+    const lives = new Map([...this.live.values()].map((live) => [live.record, live]))
+    for (const record of new Set([...this.records.values(), ...lives.keys()])) {
+      const { provider, earlier, queue, pendingInterSession, config, carry, model } = record
+      const refs = { provider, earlier, queue, pendingInterSession, config, carry, model }
+      const next = moveProviderRefs(refs, fromId, toId)
+      const live = lives.get(record)
+      const waiting = live?.thread.session.queue
+      const nextWaiting = waiting && moveProviderRefs(waiting, fromId, toId)
+      if (next === refs && nextWaiting === waiting) continue
+      for (const [key, value] of Object.entries(next)) {
+        if (value !== undefined) Object.assign(record, { [key]: value })
+      }
+      if (live && nextWaiting) {
+        this.update(live, {
+          provider: record.provider ? { ...record.provider } : null,
+          ...(nextWaiting !== waiting ? { queue: nextWaiting } : {}),
+        })
+      }
+      if (this.records.has(record.id)) moved.push(record.id)
+    }
+    if (moved.length > 0) this.saveIndex(moved)
   }
 
   private saveIndex(dirtyIds?: string | readonly string[], options?: JsonFileSaveOptions): void {
@@ -44683,7 +44724,8 @@ export class SessionManager {
       (live.record.origin === 'task' ||
         ((live.record.startedBy !== undefined || live.record.remoteStartedBy !== undefined) &&
           !isRanked(harnessOf(live.record.agentId)) &&
-          policyForGate?.level != null))
+          policyForGate?.level != null &&
+          !this.policyReplacedByMode(live.id)))
     if (hasPolicyGate) {
       const optionId = this.stepAnswer(live, request)
       if (optionId !== null) {
@@ -45814,7 +45856,19 @@ export class SessionManager {
     optionId: string,
     value: string | boolean,
   ): Promise<void> {
-    return this.setConfigOptionInternal(sessionId, optionId, value, { remember: true })
+    await this.setConfigOptionInternal(sessionId, optionId, value, { remember: true })
+    this.noteModeChosen(sessionId, optionId)
+  }
+
+  /** Remembers that the user picked an unranked session's mode, which its start policy yields to. */
+  private noteModeChosen(sessionId: string, optionId: string): void {
+    const live = this.live.get(sessionId)
+    if (!live || live.record.modeChosen || isRanked(harnessOf(live.record.agentId))) return
+    if (!(live.taskPermission ?? live.record.permissionPolicy)) return
+    const option = live.thread.session.config.find((item) => item.id === optionId)
+    if (option?.category !== 'mode') return
+    live.record.modeChosen = true
+    if (live.saved) this.save(live)
   }
 
   private async setConfigOptionInternal(
@@ -47517,6 +47571,7 @@ export class SessionManager {
       if (policy?.level) return workflowPermissionRank(policy.level)
       return liveRank
     }
+    if (liveRank === null && policy?.level && this.policyReplacedByMode(sessionId)) return 1
     if (policy?.level && (record.origin === 'routine' || record.origin === 'bot_work')) {
       const policyRank = workflowPermissionRank(policy.level)
       return liveRank !== null ? (Math.min(policyRank, liveRank) as ModeRank) : policyRank
@@ -47685,10 +47740,39 @@ export class SessionManager {
   }
 
   /**
-   * The session's permission mode on the shared 1..4 scale and whether it plans: a live ranked
-   * mode first, a live Full access mode of an unranked harness, then a stored plan mode, the
-   * session's persisted task permission policy and the mode its stored options hold (before an
-   * attach brings a live one). Null rank when none of them says.
+   * Whether the user picked an unranked session's mode themselves and it is not Full access, so
+   * the policy the session started with no longer answers for it.
+   */
+  private policyReplacedByMode(sessionId: string): boolean {
+    const record = this.recordOf(sessionId)
+    if (record.modeChosen !== true || isRanked(harnessOf(record.agentId))) return false
+    const config = this.live.get(sessionId)?.thread.session.config ?? []
+    const mode = effectiveModeOf(record.agentId, config)?.value ?? this.storedModeOf(record)
+    return mode === undefined || !isUnrankedFullAccessMode(mode)
+  }
+
+  /**
+   * Whether an unranked session's start policy still holds beside its `mode`: only while the
+   * harness is known to offer no Full access mode, so that Kettu enforces the policy itself, and
+   * the user has not picked a mode. A mode menu Kettu cannot read counts as offering one.
+   */
+  private policyHoldsBesideMode(sessionId: string, mode: string): boolean {
+    if (isUnrankedFullAccessMode(mode)) return true
+    if (this.policyReplacedByMode(sessionId) || isReadOnlyModeValue(mode)) return false
+    const { agentId } = this.recordOf(sessionId)
+    // The cached menu too: a harness may leave the mode out of a session's own, as when untrusted.
+    const choices = [
+      ...(this.live.get(sessionId)?.thread.session.config ?? []),
+      ...(this.deps.options?.get(agentId)?.config ?? []),
+    ].flatMap((option) => (option.category === 'mode' ? (option.choices ?? []) : []))
+    return choices.length > 0 && !choices.some((choice) => isUnrankedFullAccessMode(choice.value))
+  }
+
+  /**
+   * The session's permission mode on the shared 1..4 scale and whether it plans. A live mode
+   * decides; the policy the session started with stands in only before there is one, or as
+   * `policyHoldsBesideMode` says. Before an attach, a stored plan mode comes first and the stored
+   * mode can only narrow the policy. Null rank when none of them says.
    */
   private modeRankOf(sessionId: string): { rank: ModeRank | null; planning: boolean } {
     const record = this.recordOf(sessionId)
@@ -47724,7 +47808,18 @@ export class SessionManager {
           : isFullAccessMode(savedMode)
             ? FULL_ACCESS_RANK
             : null
-    return { rank: liveRank ?? policyRank ?? savedRank, planning: false }
+    if (effective === null && savedMode === undefined) {
+      return { rank: this.policyReplacedByMode(sessionId) ? null : policyRank, planning: false }
+    }
+    const mode = effective?.value ?? savedMode
+    const holds =
+      isRanked(harness) || (mode !== undefined && this.policyHoldsBesideMode(sessionId, mode))
+    const heldRank = holds ? policyRank : null
+    if (effective !== null) return { rank: liveRank ?? heldRank, planning: false }
+    if (policyRank === null || savedRank === null) {
+      return { rank: savedRank ?? heldRank, planning: false }
+    }
+    return { rank: Math.min(policyRank, savedRank) as ModeRank, planning: false }
   }
 
   /**

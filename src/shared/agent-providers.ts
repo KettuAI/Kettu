@@ -957,6 +957,34 @@ export function decodeProviderModelChoice(
   }
 }
 
+/**
+ * Points every reference to a model provider in stored data at its new id: `providerId` fields and
+ * encoded model choices. Returns `value` itself when it holds none.
+ */
+export function moveProviderRefs<T>(value: T, fromId: string, toId: string): T {
+  const fromPrefix = encodeProviderModelChoice(fromId, '')
+  const visit = (node: unknown): unknown => {
+    if (typeof node === 'string') {
+      return node.startsWith(fromPrefix)
+        ? encodeProviderModelChoice(toId, node.slice(fromPrefix.length))
+        : node
+    }
+    if (Array.isArray(node)) {
+      const next = node.map(visit)
+      return next.some((item, index) => item !== node[index]) ? next : node
+    }
+    if (typeof node !== 'object' || node === null) return node
+    let changed = false
+    const next: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(node)) {
+      next[key] = key === 'providerId' && item === fromId ? toId : visit(item)
+      if (next[key] !== item) changed = true
+    }
+    return changed ? next : node
+  }
+  return visit(value) as T
+}
+
 const HERMES_KETTU_MODEL_PREFIX = 'custom:kettu:'
 /** The one model in the config of a Kimi Code process that runs on a model provider. */
 export const KIMI_KETTU_MODEL = 'kettu-model'

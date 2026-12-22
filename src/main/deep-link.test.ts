@@ -145,6 +145,8 @@ describe('createDeepLinkDispatcher', () => {
     expect(dispatcher.handle(`kettu://project?path=${encodeURIComponent(secretPath)}`)).toBe(true)
     expect(commands).toEqual([])
 
+    expect(dispatcher.handle('kettu://session/0123456789abcdef0123456789abcdef/sess-43')).toBe(true)
+
     dispatcher.markReady()
     expect(commands).toEqual([
       {
@@ -156,6 +158,12 @@ describe('createDeepLinkDispatcher', () => {
       {
         kind: 'open-project-target',
         path: secretPath,
+      },
+      {
+        kind: 'open-session',
+        sessionId: 'sess-43',
+        hostId: '0123456789abcdef0123456789abcdef',
+        fromDeepLink: true,
       },
     ])
     expect(JSON.stringify(logs)).not.toContain(secretPath)

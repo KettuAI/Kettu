@@ -26,6 +26,14 @@ export function ProviderStatusDot({ provider }: { provider: ModelProvider }) {
   const { t } = useTranslation('settings')
   const st = provider.status.state
 
+  if (provider.key.unconfirmed) {
+    return (
+      <span className="kmp-st" data-tone="warn">
+        <i />
+        {t('providers.list.statusKeyUnconfirmed')}
+      </span>
+    )
+  }
   if (st === 'unreachable' && provider.isLocal) {
     return (
       <span className="kmp-st" data-tone="warn">

@@ -117,6 +117,25 @@ describe('sync merge engine & local backup rollback', () => {
     expect(Object.keys(pruned.kept)).toEqual([])
   })
 
+  it('reports no conflict over fields that 0.1.94 and earlier leave out (#9080)', () => {
+    const record = (deviceId: string, value: Record<string, unknown>) =>
+      createActiveRecord({
+        domain: 'optional',
+        itemId: 'model-provider:openai',
+        value: { kind: 'model_provider', id: 'openai', ...value },
+        lamport: 1,
+        updatedAt: 1,
+        deviceId,
+        baseChecksum: null,
+      })
+    const local = record('dev_a', { name: 'OpenAI', endpointsModified: true, routeId: 'cn' })
+    const same = record('dev_b', { name: 'OpenAI' })
+    const merged = mergeCollectionItem(local, same)
+    expect(merged).toMatchObject({ winner: 'remote', conflict: null })
+    expect(merged.record.baseChecksum).toBe(same.checksum)
+    expect(mergeCollectionItem(local, record('dev_b', { name: 'Other' })).winner).toBe('conflict')
+  })
+
   it('preserves both local and remote copies on concurrent edits without silent data loss', () => {
     const base = { id: 'role-arch', kind: 'role', name: 'Architect', content: 'v1 prompt' }
     const baseChecksum = computeSyncChecksum(base)

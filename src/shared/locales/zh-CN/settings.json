@@ -5349,6 +5349,7 @@
       "colBalance": "余额 / 限额",
       "localInline": "本机",
       "statusConnected": "已连接",
+      "statusKeyUnconfirmed": "key 待确认",
       "statusAuthError": "key 异常",
       "statusLocalDown": "未运行",
       "statusUnreachable": "不可达",
@@ -5528,6 +5529,11 @@
       "stateLocalDown": "没在运行 · 启动本机反代后再测试",
       "stateError": "连接失败 · {{error}}",
       "stateUntested": "还没有测过",
+      "unconfirmedKey": {
+        "title": "地址变了，已保存的 key 暂不使用",
+        "detail": "确认这个 key 属于下面的地址再使用，否则请更换 key。",
+        "confirm": "使用已存的 key"
+      },
       "connection": {
         "group": "连接",
         "apiKey": "API key",

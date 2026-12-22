@@ -13,6 +13,7 @@ import { useTranslation } from 'react-i18next'
 import { resolveConvertedProtocolProbe } from '@shared/agent-providers'
 import {
   PROVIDER_PROTOCOLS,
+  providerKeyAddresses,
   type ProviderEndpoints,
   type ProviderErrorKind,
   type ProviderProtocol,
@@ -64,6 +65,49 @@ export function EndpointHintTooltip({ hint }: { hint: string }) {
         {hint}
       </TooltipContent>
     </Tooltip>
+  )
+}
+
+/** Shown while the saved key was entered for another address and waits for the user. */
+export function UnconfirmedKeyAlert({
+  endpoints,
+  onConfirm,
+  onReplace,
+}: {
+  endpoints: ProviderEndpoints
+  onConfirm: () => Promise<void>
+  onReplace: () => void
+}) {
+  const { t } = useTranslation('settings')
+  const [busy, setBusy] = useState(false)
+  return (
+    <div className="k-alert kmp-alert" data-tone="amber" role="status">
+      <Icon icon={Alert02Icon} size={18} />
+      <span className="k-alert__body">
+        <b>{t('providers.detail.unconfirmedKey.title')}</b>
+        <small>{t('providers.detail.unconfirmedKey.detail')}</small>
+        {providerKeyAddresses(endpoints).map((address) => (
+          <small key={address} className="kmp-alert__raw k-mono">
+            {address}
+          </small>
+        ))}
+      </span>
+      <span className="kmp-alert__act">
+        <SetButton
+          size="sm"
+          loading={busy}
+          onClick={() => {
+            setBusy(true)
+            void onConfirm().finally(() => setBusy(false))
+          }}
+        >
+          {t('providers.detail.unconfirmedKey.confirm')}
+        </SetButton>
+        <SetButton size="sm" variant="ghost" onClick={onReplace}>
+          {t('providers.list.actionChangeKey')}
+        </SetButton>
+      </span>
+    </div>
   )
 }
 

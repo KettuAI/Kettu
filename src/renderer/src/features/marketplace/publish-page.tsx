@@ -348,6 +348,7 @@ export function LineEditor({
   hint,
   onChange,
   onDone,
+  onCancel,
 }: {
   value: string
   /** The original language's line, shown under another language's. */
@@ -358,6 +359,7 @@ export function LineEditor({
   hint: string | null
   onChange: (value: string) => void
   onDone: () => void
+  onCancel: () => void
 }) {
   const { t } = useTranslation('marketplace')
   const input = useRef<HTMLTextAreaElement>(null)
@@ -378,7 +380,8 @@ export function LineEditor({
           if (event.nativeEvent.isComposing || event.keyCode === 229) return
           if (event.key === 'Enter' || event.key === 'Escape') {
             event.preventDefault()
-            onDone()
+            if (event.key === 'Enter') onDone()
+            else onCancel()
           }
         }}
       />

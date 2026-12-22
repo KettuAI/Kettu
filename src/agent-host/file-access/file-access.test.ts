@@ -24,6 +24,7 @@ import {
 import { PRIMARY_FDA_PROBE_PATH, probeFullDiskAccess } from './probe'
 import { consumeFileAccessReopen, saveFileAccessReopen } from './reopen'
 import { FileAccessTools } from './service'
+import { startAccessRecovery } from './start-recovery'
 
 const CALLER: Caller = { sessionId: 'sess-1', project: '/Users/alice/dev/app' }
 const HOME = '/Users/alice'
@@ -1038,5 +1039,64 @@ describe('Full Disk Access probe and reopen manifest', () => {
       now,
     )
     expect(await consumeFileAccessReopen(tmpRoot, { now: now + 31 * 60_000 })).toBeNull()
+  })
+})
+
+describe('failed start recovery', () => {
+  const LINKED =
+    'Failed to start Antigravity: language server failed to start: open ' +
+    '/Users/alice/.gemini/antigravity-cli/installation_id: operation not permitted'
+  const links: Record<string, string> = {
+    '/Users/alice/.gemini/antigravity-cli': '/Volumes/disk2/AntigravityCLI/data',
+  }
+  const recover = (
+    error: string,
+    status: FileAccessStatus,
+    { grantedBefore = false, platform = 'darwin' as NodeJS.Platform } = {},
+  ) => {
+    const read = vi.fn(async (link: string) => {
+      const target = links[link]
+      if (target === undefined) throw new Error('EINVAL')
+      return target
+    })
+    return startAccessRecovery(error, {
+      platform,
+      homeDir: HOME,
+      readlink: read,
+      status: async () => status,
+      grantedBefore: () => grantedBefore,
+    }).then((recovery) => ({ recovery, read }))
+  }
+
+  it('offers a restart when access is granted, or was earlier in this run', async () => {
+    expect((await recover(LINKED, 'granted')).recovery).toBe('restart')
+    expect((await recover(LINKED, 'denied', { grantedBefore: true })).recovery).toBe('restart')
+    expect((await recover(LINKED, 'unknown', { grantedBefore: true })).recovery).toBe('restart')
+  })
+
+  it('offers the privacy settings only when access was never granted', async () => {
+    const node = "EPERM: operation not permitted, scandir '/Users/alice/Documents/app'"
+    expect((await recover(LINKED, 'denied')).recovery).toBe('settings')
+    expect((await recover(node, 'denied')).recovery).toBe('settings')
+    expect((await recover(LINKED, 'unknown')).recovery).toBeNull()
+  })
+
+  it('reads links on the way without touching the protected place', async () => {
+    const { read } = await recover(LINKED, 'denied')
+    expect(read.mock.calls.flat().some((link) => link.startsWith('/Volumes'))).toBe(false)
+  })
+
+  it('leaves other failures and platforms alone', async () => {
+    const plain = 'open /Users/alice/.gemini/other/id: operation not permitted'
+    const denied = 'open /Volumes/disk2/id: permission denied'
+    expect((await recover(plain, 'granted')).recovery).toBeNull()
+    expect((await recover(denied, 'granted')).recovery).toBeNull()
+    expect((await recover('spawn EPERM', 'granted')).recovery).toBeNull()
+    expect((await recover(LINKED, 'granted', { platform: 'linux' })).recovery).toBeNull()
+  })
+
+  it('finds an unquoted path with spaces', async () => {
+    const spaced = 'open /Users/alice/Library/Mobile Documents/x/id: operation not permitted'
+    expect((await recover(spaced, 'granted')).recovery).toBe('restart')
   })
 })

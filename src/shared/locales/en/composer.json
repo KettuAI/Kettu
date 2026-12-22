@@ -646,6 +646,8 @@
     "cannotReferenceType": "This session can’t be referenced",
     "computerOfflineReason": "{{name}} is offline",
     "botNotGrantedReason": "{{bot}} isn’t granted {{project}}",
+    "botUngrantedRemoved_one": "Removed {{count}} session reference: {{bot}} isn’t granted its project",
+    "botUngrantedRemoved_other": "Removed {{count}} session references: {{bot}} isn’t granted their projects",
     "noComposerInView": "No composer in this view",
     "projectSessions": "Project sessions",
     "projectSessionsHint": "Granted projects",

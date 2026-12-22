@@ -352,6 +352,7 @@ export function StartingComposer({
 export function FailedState({
   title,
   message,
+  note,
   detail,
   onRetry,
   report,
@@ -359,6 +360,8 @@ export function FailedState({
 }: {
   title: string
   message: string
+  /** Why it failed and what fixes it, when Kettu knows. */
+  note?: string
   detail?: string
   onRetry?: () => void
   /** What the report carries of where it failed, and the host it failed on. */
@@ -383,6 +386,7 @@ export function FailedState({
           <span className="text-ui wrap-anywhere text-muted-foreground" data-selectable="">
             {message}
           </span>
+          {note && <span className="pt-1 text-ui wrap-anywhere">{note}</span>}
         </div>
       </div>
       {detail && (

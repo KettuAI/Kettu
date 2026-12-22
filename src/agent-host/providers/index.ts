@@ -5,6 +5,7 @@ import type {
   ModelProvider,
   ProviderBalance,
   ProviderCreateInput,
+  ProviderEndpoints,
   ProviderPresetsState,
   ProviderRefreshModelsInput,
   ProviderRefreshModelsResult,
@@ -42,6 +43,8 @@ export interface ProviderLibraryService {
   create(input: ProviderCreateInput): Promise<ModelProvider>
   update(providerId: string, patch: ProviderUpdatePatch): Promise<ModelProvider>
   setKey(providerId: string, apiKey: string): Promise<ModelProvider>
+  /** Uses the saved key with `endpoints`, the addresses the user was shown. */
+  confirmKey(providerId: string, endpoints: ProviderEndpoints): Promise<ModelProvider>
   clearKey(providerId: string): Promise<ModelProvider>
   remove(providerId: string): Promise<void>
   test(input: ProviderTestInput): Promise<ProviderTestResult>

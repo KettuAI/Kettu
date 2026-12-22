@@ -5893,6 +5893,14 @@ describe('static model provider requests', () => {
       apiKey: 'sk-1234',
     })
     expect(
+      posix['providers.confirmKey']({
+        providerId: 'deepseek',
+        endpoints: { chat: 'https://api.deepseek.com/v1', other: 'https://x.example.com' },
+      }),
+    ).toEqual({ providerId: 'deepseek', endpoints: { chat: 'https://api.deepseek.com/v1' } })
+    rejects(() => posix['providers.confirmKey']({ providerId: 'deepseek', endpoints: {} }))
+    rejects(() => posix['providers.confirmKey']({ providerId: 'deepseek' }))
+    expect(
       posix['providers.test']({
         endpoints: { anthropic: 'http://127.0.0.1:3425' },
         authKind: 'bearer',

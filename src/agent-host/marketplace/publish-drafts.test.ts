@@ -116,6 +116,31 @@ describe('the publish page’s edits', () => {
     expect(drafts.list()).toHaveLength(1)
   })
 
+  it('keeps them when a refused or put-off version takes the draft’s place', async () => {
+    const { open } = await store()
+    const drafts = open()
+    const next = {
+      path: '/home/me/skill',
+      manifest,
+      listingId: null,
+      sessionId: null,
+      sessionTitle: null,
+      agentId: null,
+    }
+    await drafts.saveEdits('/home/me/skill', null, manifest, edits)
+    await drafts.put({ ...next, error: 'Too many requests' })
+    await drafts.put({ ...next, sessionId: 'sess-1', error: null })
+    await drafts.put({ ...next, path: '/home/me/other', error: null })
+    await drafts.flush()
+    const again = open()
+    await again.ready
+    const [other, kept, ...rest] = again.list()
+    expect(rest).toEqual([])
+    expect(kept).toMatchObject({ path: '/home/me/skill', sessionId: 'sess-1', error: null })
+    expect(kept?.edits).toEqual(edits)
+    expect(other).not.toHaveProperty('edits')
+  })
+
   it('drops edits that do not parse and keeps the draft, and fields that do not fit', () => {
     const parsed = parsePublishDraftsFile({
       version: 1,

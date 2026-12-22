@@ -31,6 +31,10 @@ describe('parseNavigationDeepLink', () => {
       ok: true,
       target: { kind: 'session', sessionId: 'sess_abc-1', hostId: REMOTE_HOST },
     })
+    expect(parseNavigationDeepLink(`kettu://session/${REMOTE_HOST}/sess_abc-1`)).toEqual({
+      ok: true,
+      target: { kind: 'session', sessionId: 'sess_abc-1', hostId: REMOTE_HOST },
+    })
   })
 
   it('parses valid project navigation links by path, id, name, or path segment', () => {
@@ -64,7 +68,14 @@ describe('parseNavigationDeepLink', () => {
       ['kettu://session/sess-1?text=evil', 'invalid_params'],
       ['kettu://session/sess-1#prompt=evil', 'invalid_params'],
       ['kettu://session/', 'missing_target'],
-      ['kettu://session/a/b', 'invalid_target'],
+      ['kettu://session/a/b/c', 'invalid_target'],
+      ['kettu://session/a//b', 'invalid_target'],
+      ['kettu://session/../b', 'invalid_target'],
+      ['kettu://session/a%2Fb/c', 'invalid_target'],
+      ['kettu://session/a%00/b', 'invalid_target'],
+      [`kettu://session/${'h'.repeat(129)}/b`, 'invalid_target'],
+      ['kettu://session/a/b?host=a', 'invalid_params'],
+      ['kettu://session/a/b?prompt=evil', 'invalid_params'],
       ['kettu://session/..', 'invalid_target'],
       ['kettu://session/valid/../other', 'invalid_target'],
       ['kettu://session/sess%2F1', 'invalid_target'],

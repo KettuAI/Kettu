@@ -75,6 +75,8 @@ export interface DeepLinkHydrationSnapshot<
   localHostFailed: boolean
   /** True when the client cannot connect to paired remote hosts (e.g. web client). */
   remoteHostsDisabled: boolean
+  /** This computer's own id, which a link copied on another computer names it by. */
+  selfHostId?: string | null
   /** Paired remote hosts reported by main, or null while initial host status is still loading. */
   remoteHosts: readonly DeepLinkRemoteHostInfo[] | null
   /** True when the device key failed to decrypt so no paired remote host can connect. */
@@ -254,8 +256,12 @@ export function createDeepLinkNavigationCoordinator<
     options.onResolve(resolution)
   }
 
+  /** The command's computer, with this one's own id turned into `self`. */
+  const targetHostId = (hostId: string | undefined): string | undefined =>
+    hostId !== undefined && hostId === options.getSnapshot().selfHostId ? 'self' : hostId
+
   const matchesSessionScope = (summary: S, hostId: string | undefined): boolean => {
-    const scope = normalizeDeepLinkHostScope(hostId)
+    const scope = normalizeDeepLinkHostScope(targetHostId(hostId))
     if (scope.kind === 'any') return true
     const actualHost = options.sessionHostOf(summary)
     return scope.kind === 'local' ? actualHost === null : actualHost === scope.hostId
@@ -306,11 +312,12 @@ export function createDeepLinkNavigationCoordinator<
     snapshot: DeepLinkHydrationSnapshot<S, P>,
     timedOut: boolean,
   ): DeepLinkResolution<S, P> | 'wait' => {
+    const hostId = targetHostId(command.hostId)
     const found = resolveExistingSessionTarget(
       snapshot.sessionsById,
       {
         sessionId: command.sessionId,
-        ...(command.hostId ? { hostId: command.hostId } : {}),
+        ...(hostId ? { hostId } : {}),
       },
       options.sessionHostOf,
     )
@@ -323,7 +330,7 @@ export function createDeepLinkNavigationCoordinator<
       return { kind: 'failed', reason: 'timed_out', notify }
     }
 
-    const scope = normalizeDeepLinkHostScope(command.hostId)
+    const scope = normalizeDeepLinkHostScope(hostId)
     const ensureHydration = (hostId: string | null): 'wait' | 'error' | 'done' => {
       if (!options.hydrateSession || !snapshot.canHydrateSession?.(hostId)) return 'done'
       const key = hostKeyOf(hostId)

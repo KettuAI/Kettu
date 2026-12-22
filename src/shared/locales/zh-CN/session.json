@@ -1239,7 +1239,11 @@
   "failed": {
     "reportProblem": "报告问题",
     "install": "安装…",
-    "installing": "正在安装…"
+    "installing": "正在安装…",
+    "accessStale": "Kettu 的 macOS 文件访问权限已失效，重启 Kettu 即可恢复。",
+    "restartKettu": "重启 Kettu",
+    "accessMissing": "macOS 阻止了对此位置的访问。请为 Kettu 开启“完全磁盘访问权限”，然后重试。",
+    "openPrivacySettings": "打开隐私设置"
   },
   "pending": {
     "back": "返回",

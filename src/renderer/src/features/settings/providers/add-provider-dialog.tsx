@@ -333,6 +333,7 @@ export function AddProviderDialog({
   const [models, setModels] = useState<ProviderModel[]>(() =>
     start.kind === 'preset' ? buildInitialModelsFromPreset(start.preset) : [],
   )
+  const [modelsPicked, setModelsPicked] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [pendingBind, setPendingBind] = useState<PendingCreatedProvider | null>(null)
@@ -383,6 +384,7 @@ export function AddProviderDialog({
     setTesting(false)
     setTestResult(null)
     setModels(next.kind === 'preset' ? buildInitialModelsFromPreset(next.preset) : [])
+    setModelsPicked(false)
     setSaveError(null)
     setPendingBind(null)
     setDisableOfficial(Boolean(fromAgentId && fromAgentOfficialOption?.defaultChecked))
@@ -402,6 +404,7 @@ export function AddProviderDialog({
     setLinkError(null)
     setTesting(false)
     setTestResult(null)
+    setModelsPicked(false)
     setSaveError(null)
     setPendingBind(null)
 
@@ -876,6 +879,7 @@ export function AddProviderDialog({
               balanceSpec: finalBalanceSpec,
               quotaSpec: finalQuotaSpec,
               models: models.length > 0 ? models : buildInitialModelsFromPreset(screen.preset),
+              ...(modelsPicked ? { modelsPicked } : {}),
             }
           : {
               name: trimmedName,
@@ -888,6 +892,7 @@ export function AddProviderDialog({
               balanceSpec: finalBalanceSpec,
               quotaSpec: finalQuotaSpec,
               models,
+              ...(modelsPicked ? { modelsPicked } : {}),
             }
       const shouldDisableOfficial =
         canOfferDisableOfficial &&
@@ -1068,6 +1073,7 @@ export function AddProviderDialog({
   const toggleAllModels = () => {
     if (creationLocked) return
     const nextEnabled = !allModelsSelected
+    setModelsPicked(true)
     setModels((prev) => prev.map((m) => ({ ...m, enabled: nextEnabled })))
   }
 
@@ -1726,11 +1732,13 @@ export function AddProviderDialog({
                       compact
                       onToggleModel={(id, enabled) => {
                         if (creationLocked) return
+                        setModelsPicked(true)
                         setModels((prev) => prev.map((m) => (m.id === id ? { ...m, enabled } : m)))
                       }}
                       onBatchSetEnabled={(ids, enabled) => {
                         if (creationLocked) return
                         const set = new Set(ids)
+                        setModelsPicked(true)
                         setModels((prev) =>
                           prev.map((m) => (set.has(m.id) ? { ...m, enabled } : m)),
                         )

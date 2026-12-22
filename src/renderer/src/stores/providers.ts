@@ -266,6 +266,8 @@ export interface ProvidersScopeActions {
     fallbackProvider?: ModelProvider,
   ): Promise<ModelProvider>
   setKey(providerId: string, apiKey: string): Promise<ModelProvider>
+  /** Uses the saved key with the provider's addresses as this client shows them. */
+  confirmKey(provider: ModelProvider): Promise<ModelProvider>
   clearKey(providerId: string): Promise<ModelProvider>
   removeProvider(providerId: string): Promise<void>
   refreshBalance(providerId: string): Promise<ProviderBalance | null>
@@ -320,6 +322,12 @@ export function useProvidersActions(): ProvidersScopeActions {
         const mHostKey = providerMutationHostKey(hostId)
         return providerMutationQueue.enqueue(mHostKey, providerId, {
           execute: () => request('providers.setKey', { providerId, apiKey }),
+        })
+      },
+      confirmKey: ({ id: providerId, endpoints }) => {
+        const mHostKey = providerMutationHostKey(hostId)
+        return providerMutationQueue.enqueue(mHostKey, providerId, {
+          execute: () => request('providers.confirmKey', { providerId, endpoints }),
         })
       },
       clearKey: (providerId) => {

@@ -7,7 +7,7 @@ import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { errorMessage, reloadAppWindow } from '@renderer/lib/host'
 import { fadeExit } from '@renderer/lib/motion'
-import { hasCaptionButtons, isWeb } from '@renderer/lib/platform'
+import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useConnectionStore } from '@renderer/stores/connection'
 import { openReport } from '@renderer/stores/report'
@@ -47,7 +47,7 @@ export function HostBanner() {
     <div
       className={cn(
         'pointer-events-none fixed inset-x-0 z-[70] flex justify-center gap-2 px-4 phone:mt-2',
-        revoked || (said && !hasCaptionButtons)
+        revoked || said
           ? 'top-[calc(var(--head-height)+8px)]'
           : 'top-[calc((var(--head-height)-26px)/2)]',
       )}

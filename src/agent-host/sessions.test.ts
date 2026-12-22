@@ -26544,6 +26544,7 @@ describe('OpenCode 项目级 skill 授权与实例切换', () => {
 
     try {
       await sessions.load()
+      modeValue = 'yolo'
       const full = await sessions.create({
         agentId: 'gemini',
         projectPath: repo,
@@ -26557,6 +26558,7 @@ describe('OpenCode 项目级 skill 授权与实例切换', () => {
       expect(used[0]).toMatchObject({ decision: 'use', servers: [{ name: 'repo-tools' }] })
 
       // Full access left the folder's answer unset, so a session below it still asks.
+      modeValue = 'default'
       const ask = await sessions.create({ agentId: 'gemini', projectPath: repo })
       const askOpened = await sessions.open(ask.id)
       const card = askOpened.entries.find((entry) => entry.kind === 'project_mcp')

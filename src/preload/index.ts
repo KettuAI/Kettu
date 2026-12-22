@@ -682,6 +682,8 @@ const api: KettuApi = {
   },
   fileAccess: {
     status: () => invoke('file-access:status'),
+    startRecovery: (error) => invoke('file-access:start-recovery', error),
+    restart: () => invoke('file-access:restart'),
     openSettings: () => invoke('file-access:open-settings'),
     startAppDrag: () => invoke('file-access:start-app-drag'),
   },
@@ -828,6 +830,8 @@ const api: KettuApi = {
     create: (input) => requestHost('providers.create', input),
     update: (providerId, patch) => requestHost('providers.update', { providerId, patch }),
     setKey: (providerId, apiKey) => requestHost('providers.setKey', { providerId, apiKey }),
+    confirmKey: (providerId, endpoints) =>
+      requestHost('providers.confirmKey', { providerId, endpoints }),
     clearKey: (providerId) => requestHost('providers.clearKey', { providerId }),
     remove: (providerId) => requestHost('providers.remove', { providerId }),
     test: (input) => requestHost('providers.test', input),

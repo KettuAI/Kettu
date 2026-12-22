@@ -1080,6 +1080,39 @@ describe('model provider API keys', () => {
     expect((await load()).contentsForHost().providerKeys).toBeUndefined()
   })
 
+  it('keeps the addresses a key was entered for, and those a sync brings with one (#9003)', async () => {
+    const keys = await load()
+    const addresses = (): unknown => keys.contentsForHost().providerKeyAddresses
+    await keys.setProviderKey('own', 'sk-own-7f3a', [
+      'https://b.example.com',
+      'https://a.example.com',
+    ])
+    await keys.setProviderKey('unknown', 'sk-unknown-7f3a')
+    const own = ['https://a.example.com', 'https://b.example.com']
+    expect((await load()).contentsForHost().providerKeyAddresses).toEqual({ own, unknown: [] })
+
+    await keys.applySyncSecrets({
+      providerKeys: { own: 'sk-own-7f3a', unknown: 'sk-unknown-7f3a', earlier: 'sk-earlier-7f3a' },
+    })
+    expect(addresses()).toEqual({ own, unknown: [], earlier: [] })
+
+    // The same key confirmed elsewhere adds to its addresses; another key starts over.
+    await keys.applySyncSecrets({
+      providerKeys: { own: 'sk-own-7f3a', unknown: 'sk-other-7f3a' },
+      providerKeyAddresses: {
+        own: ['https://c.example.com'],
+        unknown: ['https://d.example.com'],
+      },
+    })
+    expect(addresses()).toEqual({
+      own: [...own, 'https://c.example.com'],
+      unknown: ['https://d.example.com'],
+      earlier: [],
+    })
+    await keys.applySyncSecrets({ providerKeys: { own: 'sk-new-7f3a', unknown: null } })
+    expect(addresses()).toEqual({ own: [], earlier: [] })
+  })
+
   it('stores provider keys in an owner-only file when plainTextAllowed (daemon) and refuses when encryption is required', async () => {
     const strict = await load({ cipher: cipher(false), plainTextAllowed: false })
     await expect(strict.setProviderKey('deepseek', 'sk-strict-12345678')).rejects.toMatchObject({

@@ -155,7 +155,10 @@ export function redactKettuDeepLink(raw: string): string {
     const parsed = new URL(trimmed)
     const host = parsed.hostname.toLowerCase()
     const pathname = parsed.pathname.replace(/\/+$/, '') || ''
-    return `${KETTU_URL_PREFIX}${host}${pathname}`
+    // A session link can name a computer before the id, which logs leave out like `?host=`.
+    const safePath =
+      host === 'session' ? pathname.replace(/^\/+.*\/(?=[^/]+$)/, '/[host]/') : pathname
+    return `${KETTU_URL_PREFIX}${host}${safePath}`
   } catch {
     return `${KETTU_URL_PREFIX}[invalid]`
   }

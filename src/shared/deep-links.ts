@@ -1,4 +1,5 @@
-// Read-only `kettu://` navigation deep links (`kettu://session/<id>` and `kettu://project?...`).
+// Read-only `kettu://` navigation deep links (`kettu://session/<id>`, `kettu://session/<host>/<id>`
+// and `kettu://project?...`).
 // Shared across main, preload, and renderer without Node.js or DOM globals.
 // Security invariant: navigation deep links ONLY focus existing sessions or already-registered
 // projects; they NEVER execute prompts, register new projects, or mutate application state.
@@ -144,7 +145,18 @@ export function parseNavigationDeepLink(raw: string): NavigationDeepLinkParseRes
     const hostResult = parseOptionalHost(parsed.searchParams)
     if (!hostResult.ok) return { ok: false, reason: 'invalid_params' }
 
-    const segment = decodeSingleSegment(parsed.pathname)
+    // The computer may come before the id, as a reply's own links name it, or as `host`, never both.
+    const inPath = /^\/+([^/]+)\/([^/]+)\/*$/.exec(parsed.pathname)
+    const pathHost = inPath ? decodeSingleSegment(inPath[1]!) : undefined
+    if (pathHost !== undefined) {
+      if (pathHost === null || !isValidIdentifier(pathHost, MAX_HOST_ID_CHARS)) {
+        return { ok: false, reason: 'invalid_target' }
+      }
+      if (hostResult.hostId) return { ok: false, reason: 'invalid_params' }
+    }
+    const hostId = pathHost ?? hostResult.hostId
+
+    const segment = decodeSingleSegment(inPath ? inPath[2]! : parsed.pathname)
     if (segment === '') return { ok: false, reason: 'missing_target' }
     if (segment === null || !isValidIdentifier(segment, MAX_SESSION_ID_CHARS)) {
       return { ok: false, reason: 'invalid_target' }
@@ -154,7 +166,7 @@ export function parseNavigationDeepLink(raw: string): NavigationDeepLinkParseRes
       target: {
         kind: 'session',
         sessionId: segment,
-        ...(hostResult.hostId ? { hostId: hostResult.hostId } : {}),
+        ...(hostId ? { hostId } : {}),
       },
     }
   }

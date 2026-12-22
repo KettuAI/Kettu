@@ -42,6 +42,8 @@ export interface MarketKeysPush {
   backupKey?: string
   /** Model provider API keys by provider id, left out with none; agent host memory only. */
   providerKeys?: Record<string, string>
+  /** The addresses each provider key was entered for; one without an entry predates them. */
+  providerKeyAddresses?: Record<string, string[]>
   /** True when provider keys are stored in an unencrypted owner-only file (e.g. daemon). */
   providerKeysPlainText?: boolean
 }
@@ -63,6 +65,8 @@ const WEBHOOK_ID = /^[A-Za-z0-9_-]{16,64}$/
 const MAX_CHANNEL_CONNECTIONS = 1000
 /** The most credentials one connection keeps. */
 const MAX_CHANNEL_FIELDS = 16
+/** The most addresses one model provider key is kept for. */
+const MAX_KEY_ADDRESSES = 64
 const MAX_SEALED_CHARS = 64 * 1024 * 1024
 /** The most a server's OAuth sign-in may hold, in UTF-8 bytes. */
 export const MAX_OAUTH_BYTES = 64 * 1024
@@ -96,6 +100,7 @@ interface Contents {
   botChannelSecrets: Keys
   backupKey: string | null
   providerKeys: Map<string, string>
+  providerKeyAddresses: Map<string, string[]>
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -207,6 +212,26 @@ function parseProviderKeys(raw: unknown): Map<string, string> | null {
   return secrets
 }
 
+/** A valid list of addresses, or an empty one, which leaves the key to be confirmed. */
+function keyAddresses(raw: unknown): string[] {
+  if (!Array.isArray(raw) || raw.length > MAX_KEY_ADDRESSES) return []
+  const texts = raw.filter((each): each is string => typeof each === 'string' && each.length > 0)
+  if (texts.length !== raw.length || texts.some((each) => each.length > MAX_KEY_BYTES)) return []
+  return [...new Set(texts)].sort()
+}
+
+function parseKeyAddresses(
+  raw: unknown,
+  providerKeys: ReadonlyMap<string, string>,
+): Map<string, string[]> {
+  const addresses = new Map<string, string[]>()
+  if (!isRecord(raw)) return addresses
+  for (const [id, list] of Object.entries(raw)) {
+    if (providerKeys.has(id)) addresses.set(id, keyAddresses(list))
+  }
+  return addresses
+}
+
 function parseChannelSecrets(raw: unknown): Keys | null {
   const secrets = parseValues(raw, MAX_CHANNEL_CONNECTIONS)
   if (!secrets) return null
@@ -242,6 +267,7 @@ function parseContents(raw: unknown, version: 1 | 2 | 3): Contents | null {
         botChannelSecrets: new Map(),
         backupKey: null,
         providerKeys: new Map(),
+        providerKeyAddresses: new Map(),
       }
     )
   }
@@ -277,6 +303,7 @@ function parseContents(raw: unknown, version: 1 | 2 | 3): Contents | null {
       botChannelSecrets,
       backupKey,
       providerKeys,
+      providerKeyAddresses: parseKeyAddresses(raw.providerKeyAddresses, providerKeys),
     }
   )
 }
@@ -296,6 +323,7 @@ function contentsObject({
   botChannelSecrets,
   backupKey,
   providerKeys,
+  providerKeyAddresses,
 }: Contents): MarketKeysPush {
   return {
     values: toObject(keys),
@@ -308,6 +336,9 @@ function contentsObject({
     ...(botChannelSecrets.size > 0 ? { botChannelSecrets: toObject(botChannelSecrets) } : {}),
     ...(backupKey ? { backupKey } : {}),
     ...(providerKeys.size > 0 ? { providerKeys: Object.fromEntries(providerKeys) } : {}),
+    ...(providerKeyAddresses.size > 0
+      ? { providerKeyAddresses: Object.fromEntries(providerKeyAddresses) }
+      : {}),
   }
 }
 
@@ -336,6 +367,7 @@ function pruned(
     botChannelSecrets,
     backupKey,
     providerKeys,
+    providerKeyAddresses,
   }: Contents,
   servers: readonly MarketServer[],
 ): Contents {
@@ -348,6 +380,7 @@ function pruned(
     botChannelSecrets,
     backupKey,
     providerKeys,
+    providerKeyAddresses,
   }
   for (const server of servers) {
     const inputs = keys.get(server.id)
@@ -477,6 +510,7 @@ export class MarketKeys {
       botChannelSecrets: new Map(),
       backupKey: null,
       providerKeys: new Map(),
+      providerKeyAddresses: new Map(),
     }
     const canEncrypt = await cipher.available()
     let storedPlainText = !canEncrypt
@@ -716,10 +750,10 @@ export class MarketKeys {
   }
 
   /**
-   * Keeps or, with a null value, clears a model provider's API key. Settles once the file holds
-   * the change; a clearing takes effect immediately.
+   * Keeps or, with a null value, clears a model provider's API key and the addresses it was entered
+   * for. Settles once the file holds the change; a clearing takes effect immediately.
    */
-  async setProviderKey(providerId: unknown, value: unknown): Promise<void> {
+  async setProviderKey(providerId: unknown, value: unknown, addresses?: unknown): Promise<void> {
     if (typeof providerId !== 'string' || !PROVIDER_ID_RE.test(providerId)) {
       throw invalid('Not a model provider')
     }
@@ -727,8 +761,10 @@ export class MarketKeys {
     await this.run(async () => {
       if (this.readOnly) throw new MarketKeysError('unavailable', readOnlyText(this.readOnly))
       const providerKeys = new Map(this.contents.providerKeys)
+      const providerKeyAddresses = new Map(this.contents.providerKeyAddresses)
       if (value === null) {
         if (!providerKeys.delete(providerId)) return
+        providerKeyAddresses.delete(providerId)
       } else {
         const trimmed = value.trim()
         const problem = valueProblem(trimmed, true)
@@ -737,8 +773,9 @@ export class MarketKeys {
           throw invalid('Too many model providers keep keys')
         }
         providerKeys.set(providerId, trimmed)
+        providerKeyAddresses.set(providerId, keyAddresses(addresses))
       }
-      await this.commit({ ...this.contents, providerKeys }, value !== null)
+      await this.commit({ ...this.contents, providerKeys, providerKeyAddresses }, value !== null)
     })
   }
 
@@ -863,6 +900,8 @@ export class MarketKeys {
   /** Applies E2EE synced secrets (upserts & deletes) atomically without ever touching `backupKey`. */
   async applySyncSecrets(patch: {
     providerKeys?: Record<string, string | null>
+    /** The addresses the synced keys were entered for, left out for one that came without them. */
+    providerKeyAddresses?: Record<string, string[]>
     mcpValues?: Record<string, Record<string, string> | null>
     mcpOauth?: Record<string, string | null>
     agentEnv?: Record<string, Record<string, string> | null>
@@ -973,6 +1012,8 @@ export class MarketKeys {
         }
       }
 
+      const providerKeyAddresses = new Map(this.contents.providerKeyAddresses)
+
       const isServerId = (id: string): boolean => id.length > 0 && id.length <= MAX_SERVER_ID
       applyFlat(
         'providerKeys',
@@ -986,6 +1027,18 @@ export class MarketKeys {
         PROVIDER_MAX_COUNT,
         true,
       )
+      for (const id of Object.keys(patch.providerKeys ?? {})) {
+        const key = providerKeys.get(id)
+        const synced = patch.providerKeyAddresses?.[id]
+        if (key === undefined) {
+          providerKeyAddresses.delete(id)
+        } else if (key !== this.contents.providerKeys.get(id)) {
+          providerKeyAddresses.set(id, keyAddresses(synced))
+        } else if (synced && providerKeyAddresses.has(id)) {
+          const both = new Set([...providerKeyAddresses.get(id)!, ...keyAddresses(synced)])
+          providerKeyAddresses.set(id, [...both].sort().slice(0, MAX_KEY_ADDRESSES))
+        }
+      }
       applyNested('mcpValues', keys, patch.mcpValues, isServerId, MAX_MARKET_SERVERS, MAX_INPUTS)
       applyFlat(
         'mcpOauth',
@@ -1032,6 +1085,7 @@ export class MarketKeys {
         botChannelSecrets,
         backupKey: this.contents.backupKey,
         providerKeys,
+        providerKeyAddresses,
       }
       if (!sameContents(next, this.contents)) {
         await this.commit(next, true)
