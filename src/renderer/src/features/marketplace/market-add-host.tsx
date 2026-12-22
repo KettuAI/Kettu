@@ -3,7 +3,6 @@
 
 import { useCallback, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { collectLocalSkillFolders } from '@shared/local-skill-batch'
 import type { BundlePlan } from '@shared/market-community'
 import type { MarketInspectItem } from '@shared/market-inspect'
 import type { ThemeInstallResult } from '@shared/themes'
@@ -16,7 +15,7 @@ import { useAvatarPacksStore } from '@renderer/stores/avatar-packs'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { loadLocalThemes } from '@renderer/stores/themes'
 import { openMarketplace, setMarketplaceTab } from '@renderer/stores/view'
-import { installSkill } from './actions'
+import { installSkill, releaseLocalItems } from './actions'
 import type { SmartAddTab } from './add-dialogs'
 import { MarketAddDialogs } from './market-add-dialogs'
 import { itemKey } from './model'
@@ -46,7 +45,7 @@ export function useMarketAddController(): MarketAddController {
     initialText: '',
   })
   const [importHostId, setImportHostId] = useState<string | null | undefined>(undefined)
-  const [localSkillFolders, setLocalSkillFolders] = useState<string[]>([])
+  const [localSkills, setLocalSkills] = useState<MarketInspectItem[]>([])
   const [localBundlePlan, setLocalBundlePlan] = useState<BundlePlan | null>(null)
   const [themeConflict, setThemeConflict] = useState<Conflict | null>(null)
 
@@ -137,7 +136,7 @@ export function useMarketAddController(): MarketAddController {
     (items: MarketInspectItem[]) => {
       void (async () => {
         const single = items.length === 1
-        const skillFolders = collectLocalSkillFolders(items)
+        const skills = items.filter((item) => item.kind === 'skill' && item.localPath)
         for (const item of items) {
           const target = item.localPath
           if (!target || item.kind === 'skill') continue
@@ -219,13 +218,16 @@ export function useMarketAddController(): MarketAddController {
             }
           }
         }
-        if (skillFolders.length > 0) {
-          setLocalSkillFolders(skillFolders)
-        }
+        if (skills.length > 0) setLocalSkills(skills)
       })()
     },
     [handleThemeInstallResult, pluginInstall, scope, t],
   )
+
+  const closeLocalSkills = useCallback(() => {
+    releaseLocalItems(scope, localSkills)
+    setLocalSkills([])
+  }, [localSkills, scope])
 
   const openAddGithub = useCallback(() => setSmartAddTab('github'), [])
   const openImportAgents = useCallback(
@@ -242,8 +244,8 @@ export function useMarketAddController(): MarketAddController {
       onImportHostIdChange={setImportHostId}
       mcpDialog={mcpDialog}
       onMcpDialogChange={setMcpDialog}
-      localSkillFolders={localSkillFolders}
-      onLocalSkillFoldersChange={setLocalSkillFolders}
+      localSkills={localSkills}
+      onLocalSkillsClose={closeLocalSkills}
       localBundlePlan={localBundlePlan}
       onLocalBundlePlanChange={setLocalBundlePlan}
       themeConflict={themeConflict}

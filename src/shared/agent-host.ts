@@ -2714,6 +2714,8 @@ export interface HostContract {
   'market.inspectGithub': { params: { url: string }; result: MarketInspectGithubResult }
   // Inspects a local folder or file (.zip/.json/.yaml/.mcpb) to identify its asset kind(s).
   'market.inspectLocal': { params: { path: string }; result: MarketInspectLocalResult }
+  // Removes the unpacked copy of a .zip whose skill, at `path`, is not being installed after all.
+  'market.releaseLocal': { params: { path: string }; result: void }
   // Installs a validated theme package or single JSON theme directly from a GitHub URL.
   'market.installGithubTheme': {
     params: { url: string; use?: boolean }
@@ -5325,6 +5327,7 @@ export const HOST_METHODS = [
   'market.checkFolder',
   'market.inspectGithub',
   'market.inspectLocal',
+  'market.releaseLocal',
   'market.installGithubTheme',
   'market.installLocalTheme',
   'market.localThemes',

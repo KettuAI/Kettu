@@ -40,6 +40,7 @@ import { parseWorkflow, problemText } from '../workflow/format'
 import { frontmatter } from './frontmatter'
 import { SKILL_FILE, SKILL_MD_BYTES, importedSkillFields } from './skill-catalog'
 import { commitAt, filesAt, treeAt } from './github-tree'
+import type { KeepArchive } from './skill-copies'
 import { isIgnoredSkillEntry, skillDirs } from './skills'
 import {
   DEFAULT_GITHUB_REF,
@@ -1492,9 +1493,48 @@ async function inspectSingleLocalPackageDir(
   return null
 }
 
+/** The skills in the folders of an unpacked archive, as deep as in a local folder. */
+function zipSkillItems(files: readonly { path: string; data: Buffer }[]): MarketInspectItem[] {
+  const all = skillDirs({ files }, '').filter((dir) => {
+    const parts = dir.split('/')
+    return parts.length <= MAX_LOCAL_DEPTH && !parts.some((part) => IGNORED_DIRS.has(part))
+  })
+  return all
+    .filter((dir) => !all.some((outer) => dir !== outer && within(outer, dir)))
+    .slice(0, MAX_DISCOVER_ITEMS)
+    .map((dir) => {
+      const own = files
+        .filter((file) => within(dir, file.path))
+        .map((file) => ({ ...file, path: file.path.slice(dir.length + 1) }))
+      return inspectSkillFiles(own, dir, path.posix.basename(dir), null)
+    })
+}
+
+/** Points an archive's valid skills at the copy `keep` makes of the files they were read from. */
+async function keepZipSkills(
+  archive: string,
+  name: string,
+  files: readonly { path: string; data: Buffer }[],
+  items: MarketInspectItem[],
+  keep: KeepArchive | undefined,
+): Promise<MarketInspectItem[]> {
+  for (const item of items) item.localPath = archive
+  const valid = items.filter((item) => item.valid)
+  if (!keep || valid.length === 0) return items
+  const skills = valid.map((item) => item.subpath)
+  const dir = await keep({ archive, name, files, skills })
+  for (const item of valid) {
+    const parts = item.subpath.split('/').filter(Boolean)
+    item.localPath = path.join(dir, ...parts)
+    item.unpackedFrom = path.join(archive, ...parts)
+  }
+  return items
+}
+
 async function inspectLocalFile(
   targetPath: string,
   appVersion: string,
+  keep?: KeepArchive,
 ): Promise<MarketInspectItem[]> {
   const base = path.basename(targetPath)
   const lower = base.toLowerCase()
@@ -1617,9 +1657,8 @@ async function inspectLocalFile(
     }
     if (files.some((file) => file.path === SKILL_FILE)) {
       const item = inspectSkillFiles(files, '', fallback, null)
-      item.localPath = targetPath
       item.isFile = true
-      return [item]
+      return keepZipSkills(targetPath, fallback, files, [item], keep)
     }
     if (files.some((file) => file.path === 'workflow.yaml')) {
       const wf = files.find((file) => file.path === 'workflow.yaml')!
@@ -1634,16 +1673,20 @@ async function inspectLocalFile(
       item.localPath = targetPath
       return [item]
     }
-    return []
+    return keepZipSkills(targetPath, fallback, files, zipSkillItems(files), keep)
   }
 
   return []
 }
 
-/** Inspects a local file or folder on the host and returns all recognized extension candidates. */
+/**
+ * Inspects a local file or folder on the host and returns all recognized extension candidates.
+ * `keep` is handed the files of an archive with valid skills, which are then installed from there.
+ */
 export async function inspectLocalPath(
   targetPath: string,
   appVersion: string,
+  keep?: KeepArchive,
 ): Promise<MarketInspectLocalResult> {
   let info
   try {
@@ -1655,7 +1698,7 @@ export async function inspectLocalPath(
     throw new HostError('invalid_params', 'Symlinks are not allowed as package roots.')
   }
   if (info.isFile()) {
-    const items = await inspectLocalFile(targetPath, appVersion)
+    const items = await inspectLocalFile(targetPath, appVersion, keep)
     return { path: targetPath, isFile: true, items }
   }
   if (!info.isDirectory()) {

@@ -29,6 +29,7 @@ import {
 } from '@shared/marketplace'
 import type { AgentId } from '@shared/thread'
 import { listingIdOf } from '@shared/market-community'
+import type { MarketInspectItem } from '@shared/market-inspect'
 import type { BatchUpdateOutcome } from '@shared/marketplace-updates'
 import { applyMarketServerChange, type MarketServerChangeResult } from '@shared/mcp-server-edit'
 import { applyListEdit, type ListEdit } from '@shared/settings'
@@ -436,6 +437,14 @@ export function setSkillAgents(
   agents: AgentChoice,
 ): Promise<boolean> {
   return changeSkill(scope, id, (skill) => ({ ...skill, agents }))
+}
+
+/** Removes the unpacked copies of .zip archives whose skills are not being installed. */
+export function releaseLocalItems(scope: HostScope, items: readonly MarketInspectItem[]): void {
+  // One request removes the whole copy; one that fails leaves it to the host's own time limit.
+  const copied = items.find((item) => item.unpackedFrom !== undefined && item.localPath)
+  if (!copied?.localPath) return
+  void scope.request('market.releaseLocal', { path: copied.localPath }).catch(() => {})
 }
 
 /** Where a kept skill can be installed from again, or null for one only a plugin brings. */

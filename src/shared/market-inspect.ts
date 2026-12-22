@@ -50,6 +50,11 @@ export interface MarketInspectItem {
   githubUrl?: string
   /** Absolute path on the host suitable for the matching local installer or checkFolder RPC. */
   localPath?: string
+  /**
+   * Skill-only, for one in a `.zip`: where it is in the archive. `localPath` is then a copy of the
+   * checked files, which `market.releaseLocal` removes when the skill is not installed.
+   */
+  unpackedFrom?: string
   /** True when this item is a single file (`.yaml`, `.json`, `.zip`, `.mcpb`). */
   isFile?: boolean
   /** Verified YAML contents for local workflow files so the UI can hand off to `workflows.add`. */

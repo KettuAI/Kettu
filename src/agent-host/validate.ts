@@ -4508,6 +4508,7 @@ export function createValidators(platform: Platform): Validators {
       return { url }
     },
     'market.inspectLocal': (params) => ({ path: absolutePath(fields(params), 'path', platform) }),
+    'market.releaseLocal': (params) => ({ path: absolutePath(fields(params), 'path', platform) }),
     'market.installGithubTheme': (params) => {
       const o = fields(params)
       const url = string(o, 'url', URL_CHARS)
