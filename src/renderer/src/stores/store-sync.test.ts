@@ -4672,6 +4672,51 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('files store save-as copy failure (#8719)', () => {
+    it.each([
+      ['a version conflict', Object.assign(new Error('changed on disk'), { code: 'conflict' })],
+      ['an unknown write result', new Error('connection lost')],
+    ])('never deletes the copy after %s', async (_name, failure) => {
+      const filesMod = await import('./files')
+
+      const project = '/project'
+      const path = 'a.txt'
+      const calls: string[] = []
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'files.read') return Promise.resolve(makeTextContent(path, 'A', 'v0'))
+        calls.push(method)
+        if (method === 'files.write') return Promise.reject(failure)
+        return Promise.resolve(undefined)
+      })
+
+      filesMod.notePanel('s1', project)
+      filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      await flushMicrotasks()
+      filesMod.putBuffer(project, {
+        path,
+        version: 'v0',
+        base: EditorState.create({ doc: 'A' }).doc,
+        state: EditorState.create({ doc: 'local edit' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, path, true)
+
+      expect(await filesMod.saveEditsAsCopy(project, path)).toBeNull()
+      await flushMicrotasks()
+
+      expect(calls).toContain('files.write')
+      expect(calls).not.toContain('files.delete')
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        path,
+        dirty: true,
+        saving: false,
+        saveError: failure.message,
+      })
+      expect(filesMod.getBuffer(project, path)?.state.sliceDoc()).toBe('local edit')
+    })
+  })
+
   describe('files store keepEdits undo and disk version sync (#7087)', () => {
     it('clears kept overwrite version on keyboard undo and external reload so saves carry the latest disk version', async () => {
       const filesMod = await import('./files')
@@ -5656,6 +5701,58 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(filesMod.getBuffer(project, 'shared.ts')?.state.sliceDoc()).toBe('dirty-shared.ts')
       expect(filesMod.useFilesStore.getState().pending).toBeNull()
     })
+
+    it.each(['saved', 'failed'])(
+      'keeps an unsaved file reopened at a path whose original moved away while its save %s (#8720)',
+      async (outcome) => {
+        const filesMod = await import('./files')
+        const viewMod = await import('./view')
+
+        const project = '/project'
+        const panel = 's1'
+        const write = deferred<{ version: string; size: number }>()
+        hostMock.mockImplementation((method: string, params?: { path?: string }) => {
+          if (method === 'files.read') {
+            return Promise.resolve(makeTextContent(params?.path ?? 'x', 'v0', 'v0'))
+          }
+          if (method === 'files.write') return write.promise
+          return Promise.resolve(undefined)
+        })
+
+        const openDirty = async (path: string, doc: string) => {
+          viewMod.openFileTab(panel, { kind: 'file', id: path })
+          filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+          await flushMicrotasks()
+          filesMod.putBuffer(project, {
+            path,
+            version: 'v0',
+            base: EditorState.create({ doc: 'v0' }).doc,
+            state: EditorState.create({ doc }),
+            scroll: null,
+            jumped: 0,
+          })
+          filesMod.setDirty(project, path, true)
+        }
+
+        filesMod.notePanel(panel, project)
+        await openDirty('a.ts', 'original edit')
+        const batch = filesMod.closeFileTabsBatch(panel, project, ['a.ts'])
+        filesMod.followMoves(project, [{ from: 'a.ts', to: 'b.ts' }])
+        await openDirty('a.ts', 'new edit')
+
+        if (outcome === 'saved') write.resolve({ version: 'v1', size: 13 })
+        else write.reject(new Error('disk full'))
+
+        expect(await batch).toEqual({ closed: [], blocked: [], focused: null, prompted: null })
+        expect(viewMod.useViewStore.getState().sideDocs[panel]?.map((t) => t.id)).toEqual([
+          'b.ts',
+          'a.ts',
+        ])
+        expect(filesMod.getBuffer(project, 'a.ts')?.state.sliceDoc()).toBe('new edit')
+        expect(filesMod.getBuffer(project, 'b.ts')?.state.sliceDoc()).toBe('original edit')
+        expect(filesMod.useFilesStore.getState().pending).toBeNull()
+      },
+    )
 
     it('appends to pendingQueue without clobbering an already-open confirmation dialog', async () => {
       const filesMod = await import('./files')
