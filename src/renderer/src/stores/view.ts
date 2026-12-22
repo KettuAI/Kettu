@@ -145,13 +145,15 @@ type PageView =
   | { kind: 'session'; sessionId: string }
   // The New session screen; the session is created on the first send. With `noProject`, in a
   // scratch folder of its own rather than the selected project; with `hostId`, on the host chosen
-  // before a project (null being this computer); with `parentId`, as a sub-session of that
+  // before a project (null being this computer); with `scratchFolder`, in that existing scratch
+  // folder instead of one of its own; with `parentId`, as a sub-session of that
   // session, in its project.
   | {
       kind: 'new'
       agentId: AgentId | null
       agentChosen?: boolean
       noProject: boolean
+      scratchFolder?: string
       hostId?: string | null
       parentId?: string
       botId?: string | null
@@ -1385,6 +1387,7 @@ function mirror(s: ViewStore, layout: Layout): Pick<ViewStore, 'main' | 'project
       agentId: view.agentId,
       ...(view.agentChosen ? { agentChosen: true } : {}),
       noProject: view.noProject,
+      ...(view.scratchFolder ? { scratchFolder: view.scratchFolder } : {}),
       ...(view.hostId !== undefined ? { hostId: view.hostId } : {}),
       ...(view.parentId ? { parentId: view.parentId } : {}),
       ...(view.botId ? { botId: view.botId } : {}),
@@ -3553,20 +3556,22 @@ export function closeHiddenArtifacts(hidden: ReadonlySet<string>): void {
 /**
  * The New session screen, in the given project, with No project, or in the selected project; a
  * shown one keeps its agent, and its No project unless given a project. `hostId` targets a host
- * when opening without a project (null for this computer).
+ * when opening without a project (null for this computer). `target` opens it on a Bot, or with No
+ * project in an existing scratch folder.
  */
 export function openNewSession(
   projectPath: string | null,
   agentId: AgentId | null,
   noProject = false,
   hostId?: string | null,
+  target: NewSessionTarget = {},
 ): void {
   guardViewChange(() => {
     let targetPaneId: string | null = null
     useViewStore.setState((s) => {
       const nextLayout = showViewInLayout(
         s.layout,
-        newSessionView(s, projectPath, agentId, noProject, hostId),
+        newSessionView(s, projectPath, agentId, noProject, hostId, target),
       )
       targetPaneId = focusedPane(nextLayout).id
       return {
@@ -3624,6 +3629,11 @@ export function placeNewSession(
   detachPendingPane(targetPaneId)
 }
 
+interface NewSessionTarget {
+  botId?: string
+  scratchFolder?: string
+}
+
 /** The regular draft's choices, with an explicitly requested project taking precedence. */
 function newSessionView(
   s: ViewStore,
@@ -3631,6 +3641,7 @@ function newSessionView(
   agentId: AgentId | null,
   noProject: boolean,
   requestedHostId?: string | null,
+  target: NewSessionTarget = {},
 ): PaneView {
   const draft =
     s.main.kind === 'new' ? { ...s.main, projectPath: s.projectPath } : s.newSessionDraft
@@ -3669,15 +3680,17 @@ function newSessionView(
     nextHost,
     defaultAgentId: agentId,
   })
-  const keepBot =
-    projectPath === null && !noProject && requestedHostId === undefined && !!draft?.botId
+  const keepTarget = projectPath === null && !noProject && requestedHostId === undefined
+  const botId = target.botId ?? (keepTarget ? draft?.botId : undefined)
+  const scratchFolder = target.scratchFolder ?? (keepTarget ? draft?.scratchFolder : undefined)
   return {
     kind: 'new',
     ...resolvedAgent,
     noProject: kept,
     projectPath: nextProjectPath,
     ...(hostId !== undefined ? { hostId } : {}),
-    ...(keepBot && draft?.botId ? { botId: draft.botId } : {}),
+    ...(kept && scratchFolder ? { scratchFolder } : {}),
+    ...(botId ? { botId } : {}),
   }
 }
 
@@ -3702,6 +3715,7 @@ function chooseNewSession(change: {
     }
     if (change.hostId !== prevHost) delete view.agentChosen
     delete view.botId
+    delete view.scratchFolder
     const focused = pane.id === s.layout.focus
     return {
       ...withLayout(s, setPaneViewInLayout(s.layout, pane.id, view)),
