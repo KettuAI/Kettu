@@ -914,12 +914,15 @@ export function isProviderKeyQuota(
   return balanceSpec?.reader === 'new-api' || balanceSpec?.reader === 'sub2api'
 }
 
-/** Format a provider balance in its own currency without exchange conversion. */
+/**
+ * Format a provider balance in its own currency without exchange conversion. One whose last read
+ * failed keeps the amount read before, so show when that was beside it.
+ */
 export function formatProviderBalance(
   balance: ProviderBalance | null | undefined,
   unlimitedLabel?: string,
 ): string | null {
-  if (!balance || balance.error) return null
+  if (!balance) return null
   if (balance.unlimited) return unlimitedLabel ?? '∞'
   if (balance.total === null || !Number.isFinite(balance.total)) return null
   const code = balance.currency.trim().toUpperCase()

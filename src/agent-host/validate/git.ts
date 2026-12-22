@@ -10,7 +10,10 @@ import {
   isValidTagName,
   MAX_PUSH_TAGS,
   DEFAULT_WORKTREE_SETTINGS,
+  GITHUB_PULL_REQUEST_URL,
+  MERGE_METHODS,
   type ChangeSelection,
+  type MergeMethod,
   type ProjectWorktreeSettings,
   type WorktreeInspection,
   type WorktreeRepositoryInspection,
@@ -19,6 +22,7 @@ import type { Platform } from '@shared/platform'
 import type { TaskWorktreeChoice } from '@shared/workflow'
 import { baseRefProblem, MAX_BASE_REF_LENGTH } from '@shared/branch-name'
 import { invalidParams } from '../errors'
+import { parseMergeRequestUrl } from '../git/gitlab'
 import { t } from '../i18n'
 import { MAX_WORKTREE_COPY_PATHS, MAX_WORKTREE_REPOSITORIES } from '../storage'
 import { checkIncludeEntry } from '../worktrees/copy'
@@ -28,6 +32,7 @@ import {
   string,
   PATH_CHARS,
   TEXT_CHARS,
+  URL_CHARS,
   isRecord,
   ID_CHARS,
   absolutePath,
@@ -41,6 +46,30 @@ import {
 export function objectId(o: Fields, key: string): string {
   const value = string(o, key, 64)
   if (!/^[0-9a-f]{4,64}$/i.test(value)) throw invalidParams(`${key} must be a commit id`)
+  return value
+}
+
+/** A commit id in full, as the commit a merge is held to. */
+export function fullObjectId(o: Fields, key: string): string {
+  const value = string(o, key, 64)
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(value)) {
+    throw invalidParams(`${key} must be a full commit id`)
+  }
+  return value
+}
+
+/** A pull request on github.com, or a merge request on any GitLab server. */
+export function mergeUrl(o: Fields, key: string): string {
+  const value = string(o, key, URL_CHARS)
+  if (!GITHUB_PULL_REQUEST_URL.test(value) && !parseMergeRequestUrl(value)) {
+    throw invalidParams(`${key} is not a pull or merge request`)
+  }
+  return value
+}
+
+export function mergeMethod(o: Fields, key: string): MergeMethod {
+  const value = MERGE_METHODS.find((method) => method === o[key])
+  if (!value) throw invalidParams(`${key} must be one of ${MERGE_METHODS.join(', ')}`)
   return value
 }
 

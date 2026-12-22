@@ -45,6 +45,7 @@ import {
   type RunningOperation,
 } from '@renderer/stores/git'
 import { handOffText } from './hand-off'
+import { MergeActions, MergeNote } from './merge-actions'
 import {
   compareUrl,
   continueCommand,
@@ -57,10 +58,13 @@ import {
   type NextKind,
   type NextStep,
   type NextTone,
+  type WaitingVariant,
 } from './next-step'
 import type { OpenGitPane } from './pane/open-pane'
 import { OPERATION } from './results'
+import { waitingWords } from './pr-text'
 import { pushFromPopover, runStep } from './steps'
+import type { MergeState } from './use-merge-state'
 import { commandOf, failureOf, lastLine, stepOf, type OperationKind } from './sync'
 
 const DOT: Record<JourneyTone, string> = {
@@ -93,15 +97,17 @@ export function Journey({
   pr,
   gh,
   glab = null,
+  merge,
 }: {
   status: GitStatus
   pr: PullRequest | null
   gh: GitTools['gh']['state'] | null
   glab?: GitTools['gh']['state'] | null
+  merge: MergeState
 }) {
   const { t } = useTranslation('git')
   const now = useNow()
-  const steps = journeyOf(status, pr, gh, glab)
+  const steps = journeyOf(status, pr, gh, glab, merge.blocker)
   return (
     <ol aria-label={t('journey.title')} className="mt-3.5 -mx-0.5 grid auto-cols-fr grid-flow-col">
       {steps.map((step, i) => {
@@ -209,7 +215,6 @@ const ACTION_ICON: Record<NextAction, IconSvgElement> = {
   openCompare: LinkSquare02Icon,
   handOffFix: MagicWand01Icon,
   openPr: LinkSquare02Icon,
-  mergeOnGitHub: LinkSquare02Icon,
   switchDefault: GitBranchIcon,
 }
 
@@ -232,16 +237,6 @@ const SYNC_KIND: Partial<Record<NextAction, OperationKind>> = {
 type BlockedVariant = 'unknownRemote' | 'localUpstream' | 'otherName'
 type PushVariant = 'plain' | 'pr' | 'updatesPr' | 'updatesMr'
 type CreatePrVariant = 'ready' | 'noGh' | 'signedOut'
-type WaitingVariant =
-  | 'draft'
-  | 'draftMr'
-  | 'conflicts'
-  | 'checks'
-  | 'review'
-  | 'changes'
-  | 'blocked'
-  | 'blockedMr'
-  | 'openMr'
 
 /** The words for a card: its title, and the line under it. */
 function wordsOf(
@@ -341,13 +336,10 @@ function wordsOf(
       }
     }
     case 'waiting':
-      return {
-        title: t(`next.waiting.${variant as WaitingVariant}.title`, {
-          base: v.base,
-          number: v.number,
-        }),
-        note: t(`next.waiting.${variant as WaitingVariant}.note`),
-      }
+      return waitingWords(
+        { base: v.base as string, number: v.number as number },
+        variant as WaitingVariant,
+      )
     case 'merge': {
       const parts = [
         (v.count as number) > 0 && t('next.merge.checks', { count: v.count as number }),
@@ -421,11 +413,7 @@ function labelOf(
     case 'openPr':
       return step.kind === 'merged'
         ? t(mr ? 'next.action.viewMr' : 'next.action.viewPr')
-        : step.kind === 'merge'
-          ? t(mr ? 'next.action.openMr' : 'next.action.openPr')
-          : t(mr ? 'pr.openOnGitLab' : 'pr.openOnGitHub')
-    case 'mergeOnGitHub':
-      return t(mr ? 'next.action.mergeOnGitLab' : 'next.action.mergeOnGitHub')
+        : t(mr ? 'pr.openOnGitLab' : 'pr.openOnGitHub')
     case 'switchDefault':
       return t('next.action.switchTo', { base: v.base })
   }
@@ -438,12 +426,14 @@ function Elapsed({ since }: { since: number }) {
 
 /**
  * The branch popover's lead: what to do next, in one sentence with a main button and at most one
- * more. It reads the same table the progress line does, so the two never disagree.
+ * more. It reads the same table and the same `merge` the progress line does, so the two never
+ * disagree.
  */
 export function NextStepCard({
   status,
   pr,
   gh,
+  merge,
   files,
   onClose,
   onHandOff,
@@ -452,6 +442,7 @@ export function NextStepCard({
   status: GitStatus
   pr: PullRequest | null
   gh: GitTools['gh']['state'] | null
+  merge: MergeState
   /** The working tree's files, for the names a conflict hand-off lists. */
   files: readonly ChangedFile[] | null
   onClose: () => void
@@ -462,7 +453,7 @@ export function NextStepCard({
 }) {
   const { t } = useTranslation('git')
   const { projectPath } = status
-  const step = nextStepOf(status, pr, gh)
+  const step = nextStepOf(status, pr, gh, merge.blocker)
   const running = useGitStore((s) => s.running[projectPath] ?? null)
   const checkingPush = useGitStore((s) => !!s.checkingPush?.[projectPath])
   const failed = useGitStore((s) => s.failed[projectPath] ?? null)
@@ -470,9 +461,14 @@ export function NextStepCard({
   const [seen] = useState(failed)
   const [copied, setCopied] = useState(false)
   const { title, note } = wordsOf(step, status, pr, t)
+  // What the branch itself needs first keeps its own words.
+  const mergeSays =
+    (step.kind === 'waiting' && merge.blocker !== null) ||
+    merge.problem !== null ||
+    (step.kind === 'merge' && merge.unreadable !== null)
   const recent = failed !== null && failed !== seen && !running ? failed : null
 
-  const words = {
+  const reasonWords = {
     upstream: status.upstream?.name ?? status.remote?.name ?? '',
     operation: t(`sync.step.${stepOf(status)}`),
   }
@@ -526,11 +522,7 @@ export function NextStepCard({
   }
 
   const hrefOf = (action: NextAction): string | null =>
-    action === 'openCompare'
-      ? compareUrl(status)
-      : action === 'openPr' || action === 'mergeOnGitHub'
-        ? (pr?.url ?? null)
-        : null
+    action === 'openCompare' ? compareUrl(status) : action === 'openPr' ? (pr?.url ?? null) : null
 
   const buttons = [step.primary, step.secondary].filter((b): b is NextButton => b !== null)
   return (
@@ -571,6 +563,8 @@ export function NextStepCard({
                 </button>
               )}
             </p>
+          ) : mergeSays ? (
+            <MergeNote state={merge} className="mt-0.5" />
           ) : (
             <p className="mt-0.5 text-small leading-normal text-tertiary [overflow-wrap:anywhere]">
               {note}
@@ -578,6 +572,9 @@ export function NextStepCard({
           )}
         </div>
       </div>
+      {step.kind === 'merge' && pr && (
+        <MergeActions projectPath={projectPath} pr={pr} state={merge} popover onLeave={onClose} />
+      )}
       {buttons.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
           {buttons.map((button, i) => (
@@ -600,7 +597,7 @@ export function NextStepCard({
                 button.reason === 'pushFirst'
                   ? t('next.reason.pushFirst')
                   : button.reason
-                    ? t(`reason.${button.reason}`, words)
+                    ? t(`reason.${button.reason}`, reasonWords)
                     : null
               }
               command={commandText(button.action, status)}

@@ -573,6 +573,8 @@
       "closed": "已关闭",
       "open": "已打开",
       "ready": "可以合并",
+      "queue": "走队列",
+      "queued": "排队中",
       "ago": "{{when}}"
     }
   },
@@ -656,6 +658,10 @@
         "title": "和 {{base}} 有冲突",
         "note": "解决后才能合并。"
       },
+      "failing": {
+        "title": "检查没有通过",
+        "note": "检查通过后就能合并。"
+      },
       "checks": {
         "title": "等待检查",
         "note": "检查通过后就能合并。"
@@ -709,16 +715,57 @@
       "pullCount": "拉取 {{count}}",
       "push_other": "推送 {{count}} 个提交",
       "publishBranch": "发布分支",
-      "mergeOnGitHub": "在 GitHub 上合并",
-      "mergeOnGitLab": "在 GitLab 上打开",
-      "openPr": "打开 PR",
-      "openMr": "打开 MR",
       "viewPr": "查看 PR",
       "viewMr": "查看 MR",
       "switchTo": "切换到 {{base}}"
     },
     "reason": {
       "pushFirst": "要先推送这个分支"
+    }
+  },
+  "merge": {
+    "action": "合并",
+    "way": "合并方式：{{method}}",
+    "choose": "合并方式",
+    "method": {
+      "squash": "压缩合并",
+      "merge": "创建合并提交",
+      "rebase": "变基合并",
+      "fastForward": "快进合并"
+    },
+    "methodNote": {
+      "squash": "所有提交合成一个",
+      "merge": "保留每个提交",
+      "rebase": "逐个接到目标分支后面",
+      "fastForward": "直接把目标分支移过来"
+    },
+    "confirm": {
+      "title": "把 {{number}} 合并到 {{base}}？",
+      "description": "方式：{{method}}，包含到提交 {{oid}} 为止的更改。"
+    },
+    "done": "已把 {{number}} 合并到 {{base}}",
+    "failed": "没能合并 {{number}}：{{reason}}",
+    "queueTitle": {
+      "queue": "通过合并队列合并",
+      "queued": "正在排队合并"
+    },
+    "blocker": {
+      "notOpen": "它已经不是打开状态。",
+      "draft": "它还是草稿。",
+      "conflicts": "有冲突，要先解决。",
+      "checksFailed": "有检查没有通过。",
+      "checksPending": "检查还在进行。",
+      "checksUnknown": "读不到检查的状态。",
+      "changesRequested": "审查者要求修改。",
+      "reviewRequired": "还缺少批准。",
+      "discussions": "还有讨论没有解决。",
+      "behind": "分支落后于目标分支，需要先更新。",
+      "permission": "你的账号没有这个仓库的合并权限。",
+      "queued": "它已经在合并队列里。",
+      "queue": "这个仓库通过合并队列合并，请在网页上加入队列。",
+      "methods": "按仓库的规则，这里没有可用的合并方式。",
+      "blocked": "仓库的保护规则还没有满足。",
+      "unknown": "平台还在确认能不能合并。"
     }
   },
   "tree": {

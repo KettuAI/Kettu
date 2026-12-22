@@ -20,7 +20,7 @@
 /* ---------- The pill on the surface ---------- */
 .ctl-pill {
   display: inline-flex;
-  height: 36px;
+  height: calc(36px * var(--ui-scale));
   max-width: 100%;
   overflow: hidden;
   border-radius: var(--radius-card);
@@ -90,8 +90,8 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: 22px;
-  height: 22px;
+  width: calc(22px * var(--ui-scale));
+  height: calc(22px * var(--ui-scale));
   border-radius: calc(var(--radius) * 7 / 6);
   background: color-mix(in srgb, var(--pane-asks) 14%, transparent);
   box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--pane-asks) 30%, transparent);
@@ -99,7 +99,7 @@
 }
 /* Unified compact action button shared by the floating pill and held-input bubble. */
 .ctl-action {
-  height: 26px;
+  height: calc(26px * var(--ui-scale));
   gap: calc(5px * var(--spacing-scale));
   padding: 0 10px;
   border-radius: calc(var(--radius) * 7 / 6);
@@ -278,14 +278,14 @@
   flex-direction: column;
   gap: calc(2px * var(--spacing-scale));
   min-width: 0;
-  font-size: calc(11.5px * var(--type-scale-caption));
-  line-height: 16px;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   letter-spacing: var(--text-ui--letter-spacing);
   color: var(--text-secondary);
 }
 .ctl-bubble__text b {
   font-size: var(--text-hint);
-  line-height: 17px;
+  line-height: calc(17px * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--text-primary);
 }
@@ -309,8 +309,8 @@
 .ctl-click {
   position: absolute;
   z-index: 6;
-  width: 26px;
-  height: 26px;
+  width: calc(26px * var(--ui-scale));
+  height: calc(26px * var(--ui-scale));
   margin: -13px 0 0 -13px;
   border-radius: 50%;
   background: color-mix(in srgb, var(--pane-agent) 10%, transparent);
@@ -353,7 +353,7 @@
     0 3px 8px -2px color-mix(in srgb, var(--pane-fox) 48%, transparent);
   font-size: var(--text-caption);
   font-weight: var(--weight-medium);
-  line-height: 16px;
+  line-height: calc(16px * var(--ui-scale));
   letter-spacing: var(--text-ui--letter-spacing);
 }
 .ctl-pointer__ring {

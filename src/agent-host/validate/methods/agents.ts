@@ -27,6 +27,7 @@ import {
   validateEndpoints,
   validateProviderTest,
   validateProviderSyncApply,
+  validateProviderRefreshBalances,
   validateProviderRefreshModels,
 } from '../../providers/validate'
 import {
@@ -369,6 +370,7 @@ export function agentsValidators(
     'providers.refreshBalance': (params) => ({
       providerId: validateProviderId(fields(params).providerId),
     }),
+    'providers.refreshBalances': validateProviderRefreshBalances,
     'providers.syncModels': (params) => ({
       providerId: validateProviderId(fields(params).providerId),
     }),

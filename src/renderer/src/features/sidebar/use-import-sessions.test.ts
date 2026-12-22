@@ -1374,4 +1374,362 @@ describe('useImportSessions 2.0 controller (#8560)', () => {
 
     hook.unmount()
   })
+
+  const listing = (
+    sessions: DiscoveredImportSession[],
+    nextCursor: string | null = null,
+  ): DiscoverImportableResult => ({
+    sessions,
+    projects: [],
+    unregisteredConfigDirs: [],
+    warnings: [],
+    total: sessions.length,
+    nextCursor,
+  })
+
+  it('keeps a late preview or error out of the pane of another row (#9558)', async () => {
+    const s1 = makeDiscovered('s1')
+    const s2 = makeDiscovered('s2')
+    const s3 = makeDiscovered('s3')
+    const late = { s2: deferred<SessionImportPreview>(), s3: deferred<SessionImportPreview>() }
+    const asked: unknown[] = []
+    hostAtMock.mockImplementation(
+      (_hostId: unknown, method: string, params: Record<string, unknown>) => {
+        if (method === 'sessions.discoverImportable') return Promise.resolve(listing([s1, s2, s3]))
+        if (method !== 'sessions.previewImportable') throw new Error(`Unexpected RPC ${method}`)
+        asked.push(params.nativeSessionId)
+        if (params.nativeSessionId === 's2') return late.s2.promise
+        if (params.nativeSessionId === 's3') return late.s3.promise
+        return Promise.resolve(makePreview(s1))
+      },
+    )
+    const hook = mountHook(() =>
+      useImportSessions({ open: true, requestId: 1, onOpenChange: vi.fn() }),
+    )
+    const pane = () => ({
+      focused: hook.current.focusedSession?.acpSessionId,
+      preview: hook.current.preview?.nativeSessionId,
+      loading: hook.current.previewLoading,
+      error: hook.current.previewError,
+    })
+    const onS1 = { focused: 's1', preview: 's1', loading: false, error: null }
+    await flushMicrotasks()
+    expect(pane()).toEqual(onS1)
+
+    hook.current.moveFocusBy(1)
+    hook.current.moveFocusBy(-1)
+    late.s2.resolve(makePreview(s2))
+    await flushMicrotasks()
+    expect(pane()).toEqual(onS1)
+
+    hook.current.handleRowClick(s3, { focusOnly: true })
+    hook.current.handleRowClick(s1, { focusOnly: true })
+    late.s3.reject(new Error('Too late'))
+    await flushMicrotasks()
+    expect(pane()).toEqual(onS1)
+
+    // The late preview is there for its own row.
+    hook.current.moveFocusBy(1)
+    expect(pane()).toEqual({ focused: 's2', preview: 's2', loading: false, error: null })
+    expect(asked).toEqual(['s1', 's2', 's3'])
+    hook.unmount()
+  })
+
+  it('shows the first preview of a row that was left and focused again (#9558)', async () => {
+    const s1 = makeDiscovered('s1')
+    const s2 = makeDiscovered('s2')
+    const previews = [deferred<SessionImportPreview>(), deferred<SessionImportPreview>()] as const
+    let asked = 0
+    hostAtMock.mockImplementation(
+      (_hostId: unknown, method: string, params: Record<string, unknown>) => {
+        if (method === 'sessions.discoverImportable') return Promise.resolve(listing([s1, s2]))
+        if (method !== 'sessions.previewImportable') throw new Error(`Unexpected RPC ${method}`)
+        return params.nativeSessionId === 's1'
+          ? Promise.resolve(makePreview(s1))
+          : previews[asked++]!.promise
+      },
+    )
+    const hook = mountHook(() =>
+      useImportSessions({ open: true, requestId: 1, onOpenChange: vi.fn() }),
+    )
+    await flushMicrotasks()
+    hook.current.moveFocusBy(1)
+    hook.current.moveFocusBy(-1)
+    hook.current.moveFocusBy(1)
+    expect(asked).toBe(2)
+
+    previews[0].resolve(makePreview(s2))
+    await flushMicrotasks()
+    expect(hook.current.preview?.nativeSessionId).toBe('s2')
+    expect(hook.current.previewLoading).toBe(false)
+    previews[1].reject(new Error('Too late'))
+    await flushMicrotasks()
+    expect(hook.current.preview?.nativeSessionId).toBe('s2')
+    expect(hook.current.previewError).toBeNull()
+    hook.unmount()
+  })
+
+  /** A host with one unfiltered page, and the pages of each search by query and cursor. */
+  function searchHost(
+    list: () => DiscoverImportableResult,
+    searches: Record<string, DiscoverImportableResult | Promise<DiscoverImportableResult>>,
+  ): string[][] {
+    const batches: string[][] = []
+    hostAtMock.mockImplementation(
+      (_hostId: unknown, method: string, params: Record<string, unknown>) => {
+        if (method === 'sessions.previewImportable') {
+          return Promise.resolve(makePreview(makeDiscovered(String(params.nativeSessionId))))
+        }
+        if (method === 'sessions.importBatch') {
+          const items = params.items as { acpSessionId: string; clientKey: string }[]
+          batches.push(items.map((item) => item.acpSessionId))
+          return Promise.resolve({
+            results: items.map((item, index) => ({
+              index,
+              clientKey: item.clientKey,
+              acpSessionId: item.acpSessionId,
+              ok: true,
+              session: makeSummary(`imp-${item.acpSessionId}`, '/projects/kettu'),
+            })),
+            importedCount: items.length,
+            failedCount: 0,
+            addedProjects: [],
+          })
+        }
+        if (method !== 'sessions.discoverImportable') throw new Error(`Unexpected RPC ${method}`)
+        if (!params.query) return Promise.resolve(list())
+        const key = `${String(params.query)}@${String(params.cursor ?? 0)}`
+        const answer = searches[key]
+        if (!answer) throw new Error(`Unexpected search ${key}`)
+        return Promise.resolve(answer)
+      },
+    )
+    return batches
+  }
+
+  it('keeps picks from the list and from several searches until deselected (#9565)', async () => {
+    const a = makeDiscovered('a')
+    const b = makeDiscovered('b', { title: 'Bravo' })
+    const c = makeDiscovered('c', { title: 'Charlie' })
+    let list = listing([a], '500')
+    const batches = searchHost(() => list, {
+      'bravo@0': listing([b]),
+      'charlie@0': listing([c]),
+    })
+    vi.useFakeTimers()
+    try {
+      const hook = mountHook(() =>
+        useImportSessions({ open: true, requestId: 1, onOpenChange: vi.fn() }),
+      )
+      const search = async (query: string) => {
+        hook.current.setQuery(query)
+        await vi.advanceTimersByTimeAsync(200)
+      }
+      await flushMicrotasks()
+      hook.current.handleRowClick(a)
+      await search('bravo')
+      hook.current.handleRowClick(b)
+      await search('charlie')
+      hook.current.handleRowClick(c)
+      expect(hook.current.selectedCount).toBe(3)
+      expect(hook.current.selectedKeys.size).toBe(3)
+
+      // Rows a refreshed first page does not reach stay picked, and one can still be taken off.
+      hook.current.rescan()
+      await vi.advanceTimersByTimeAsync(200)
+      expect(hook.current.selectedCount).toBe(3)
+      await search('bravo')
+      hook.current.handleRowClick(b)
+      expect(hook.current.selectedCount).toBe(2)
+      hook.current.handleRowClick(b)
+
+      await hook.current.startBatchImport()
+      expect(batches.map((items) => [...items].sort())).toEqual([['a', 'b', 'c']])
+      expect(hook.current.batchItems).toHaveLength(3)
+      expect(hook.current.selectedCount).toBe(0)
+      hook.unmount()
+
+      // A complete listing without a picked session shows it can no longer be imported.
+      const again = mountHook(() =>
+        useImportSessions({ open: true, requestId: 1, onOpenChange: vi.fn() }),
+      )
+      await flushMicrotasks()
+      again.current.handleRowClick(a)
+      list = listing([c])
+      again.current.rescan()
+      await flushMicrotasks()
+      expect(again.current.selectedCount).toBe(0)
+      again.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('counts a search pick only in the scope it was made in (#9565)', async () => {
+    const mine = makeDiscovered('mine')
+    const far = makeDiscovered('far', {
+      title: 'Bravo',
+      cwd: '/projects/other',
+      attributedProjectPath: '/projects/other',
+    })
+    searchHost(() => listing([mine], '500'), { 'bravo@0': listing([far]) })
+    vi.useFakeTimers()
+    try {
+      const hook = mountHook(() =>
+        useImportSessions({
+          open: true,
+          requestId: 1,
+          initialScope: 'project',
+          initialProjectPath: projectKettu.path,
+          onOpenChange: vi.fn(),
+        }),
+      )
+      await flushMicrotasks()
+      hook.current.changeScope('all')
+      await flushMicrotasks()
+      hook.current.handleRowClick(mine)
+      hook.current.setQuery('bravo')
+      await vi.advanceTimersByTimeAsync(200)
+      hook.current.handleRowClick(far)
+      expect(hook.current.selectedCount).toBe(2)
+
+      hook.current.setQuery('')
+      hook.current.changeScope('project')
+      await flushMicrotasks()
+      expect([...hook.current.selectedKeys]).toEqual([mine.dedupeKey])
+      expect(hook.current.selectedCount).toBe(1)
+      hook.current.changeScope('all')
+      await flushMicrotasks()
+      expect(hook.current.selectedCount).toBe(2)
+      hook.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('pages through a search and ignores a page of an older one (#9568)', async () => {
+    const widget = (id: string, day: number) =>
+      makeDiscovered(id, {
+        title: `Widget ${id}`,
+        imported: true,
+        updatedAt: `2026-11-0${day}T00:00:00.000Z`,
+      })
+    const [w1, w2, w3] = [widget('w1', 9), widget('w2', 8), widget('w3', 7)]
+    const lateWidget = deferred<DiscoverImportableResult>()
+    const g1 = makeDiscovered('g1', { title: 'Gadget' })
+    const g2 = makeDiscovered('g2', { title: 'Gadget', updatedAt: '2026-11-01T00:00:00.000Z' })
+    searchHost(() => listing([]), {
+      'widget@0': listing([w1, w2], '2'),
+      'widget@2': listing([w2, w3], '4'),
+      'widget@4': lateWidget.promise,
+      'gadget@0': listing([g1], '1'),
+      'gadget@1': listing([g2]),
+    })
+    vi.useFakeTimers()
+    try {
+      const hook = mountHook(() =>
+        useImportSessions({ open: true, requestId: 1, onOpenChange: vi.fn() }),
+      )
+      const shown = () => hook.current.orderedVisibleSessions.map((s) => s.acpSessionId)
+      await flushMicrotasks()
+      hook.current.setQuery('widget')
+      await vi.advanceTimersByTimeAsync(200)
+      expect(shown()).toEqual(['w1', 'w2'])
+      expect(hook.current.hasMore).toBe(true)
+
+      hook.current.showMore()
+      expect(hook.current.loadingMore).toBe(true)
+      await flushMicrotasks()
+      expect(shown()).toEqual(['w1', 'w2', 'w3'])
+      expect(hook.current.query).toBe('widget')
+      expect(hook.current.loadingMore).toBe(false)
+
+      hook.current.showMore()
+      hook.current.setQuery('gadget')
+      await vi.advanceTimersByTimeAsync(200)
+      expect(shown()).toEqual(['g1'])
+      expect(hook.current.loadingMore).toBe(false)
+      lateWidget.resolve(listing([widget('w4', 6)]))
+      await flushMicrotasks()
+      expect(shown()).toEqual(['g1'])
+      expect(hook.current.hasMore).toBe(true)
+
+      hook.current.showMore()
+      await flushMicrotasks()
+      expect(shown()).toEqual(['g1', 'g2'])
+      expect(hook.current.hasMore).toBe(false)
+      hook.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the search and its cursor when a further page fails (#9568)', async () => {
+    const w1 = makeDiscovered('w1', { title: 'Widget' })
+    const failed = deferred<DiscoverImportableResult>()
+    const searches: Parameters<typeof searchHost>[1] = {
+      'widget@0': listing([w1], '1'),
+      'widget@1': failed.promise,
+    }
+    searchHost(() => listing([]), searches)
+    vi.useFakeTimers()
+    try {
+      const hook = mountHook(() =>
+        useImportSessions({ open: true, requestId: 1, onOpenChange: vi.fn() }),
+      )
+      const shown = () => hook.current.orderedVisibleSessions.map((s) => s.acpSessionId)
+      await flushMicrotasks()
+      hook.current.setQuery('widget')
+      await vi.advanceTimersByTimeAsync(200)
+      hook.current.showMore()
+      failed.reject(new Error('Offline'))
+      await flushMicrotasks()
+      expect(toastMock).toHaveBeenCalledTimes(1)
+      expect(shown()).toEqual(['w1'])
+      expect(hook.current.loadingMore).toBe(false)
+
+      searches['widget@1'] = listing([
+        makeDiscovered('w2', { title: 'Widget', updatedAt: '2026-11-01T00:00:00.000Z' }),
+      ])
+      hook.current.showMore()
+      await flushMicrotasks()
+      expect(shown()).toEqual(['w1', 'w2'])
+      hook.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('imports a pick from the second page of an earlier search (#9565, #9568)', async () => {
+    const a = makeDiscovered('a')
+    const w1 = makeDiscovered('w1', { title: 'Widget' })
+    const w2 = makeDiscovered('w2', { title: 'Widget' })
+    const g1 = makeDiscovered('g1', { title: 'Gadget' })
+    const batches = searchHost(() => listing([a], '500'), {
+      'widget@0': listing([w1], '1'),
+      'widget@1': listing([w2]),
+      'gadget@0': listing([g1]),
+    })
+    vi.useFakeTimers()
+    try {
+      const hook = mountHook(() =>
+        useImportSessions({ open: true, requestId: 1, onOpenChange: vi.fn() }),
+      )
+      await flushMicrotasks()
+      hook.current.setQuery('widget')
+      await vi.advanceTimersByTimeAsync(200)
+      hook.current.showMore()
+      await flushMicrotasks()
+      hook.current.handleRowClick(w2)
+      hook.current.setQuery('gadget')
+      await vi.advanceTimersByTimeAsync(200)
+      expect(hook.current.orderedVisibleSessions.map((s) => s.acpSessionId)).toEqual(['g1'])
+      expect(hook.current.selectedCount).toBe(1)
+      await hook.current.startBatchImport()
+      expect(batches).toEqual([['w2']])
+      hook.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

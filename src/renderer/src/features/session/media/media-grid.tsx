@@ -50,7 +50,7 @@ export function MediaGrid({
   // Nothing at all, so the block around the grid is empty and hides.
   if (tiles.length === 0) return null
   return (
-    <div className="grid w-full max-w-[600px] grid-cols-3 gap-1.5">
+    <div className="grid w-full max-w-[calc(600px*var(--ui-scale))] grid-cols-3 gap-1.5">
       {tiles.map((path, i) => (
         <LocalTile
           key={path}

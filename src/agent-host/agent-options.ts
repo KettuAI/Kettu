@@ -735,27 +735,41 @@ export function sanitizeAgentOptionsEntry(entry: AgentOptions): {
   })
 
   if (!changed) return { entry, changed: false }
-  if (finalConfig.length === 0) return { entry: null, changed: true }
 
   const provisional = entry.provisional === true || (hadModelOption && droppedModelOption)
-  return {
-    changed: true,
-    entry: {
-      agentId: entry.agentId,
-      config: finalConfig,
-      levels: nextLevels,
-      ...(nextNoLevels && nextNoLevels.length > 0 ? { noLevels: nextNoLevels } : {}),
-      ...(nextSpeeds ? { speeds: nextSpeeds } : {}),
-      ...(nextNoSpeeds && nextNoSpeeds.length > 0 ? { noSpeeds: nextNoSpeeds } : {}),
-      remembered: nextRemembered,
-      ...(nextDefaults ? { defaults: nextDefaults } : {}),
-      observedAt: entry.observedAt,
-      ...(provisional ? { provisional: true } : {}),
-      ...(nextPinned && nextPinned.length > 0 ? { pinned: nextPinned } : {}),
-      ...(nextRecent && nextRecent.length > 0 ? { recent: nextRecent } : {}),
-      ...(entry.startMode !== undefined ? { startMode: entry.startMode } : {}),
-    },
+  const next: AgentOptions = {
+    agentId: entry.agentId,
+    config: finalConfig,
+    levels: nextLevels,
+    ...(nextNoLevels && nextNoLevels.length > 0 ? { noLevels: nextNoLevels } : {}),
+    ...(nextSpeeds ? { speeds: nextSpeeds } : {}),
+    ...(nextNoSpeeds && nextNoSpeeds.length > 0 ? { noSpeeds: nextNoSpeeds } : {}),
+    remembered: nextRemembered,
+    ...(nextDefaults ? { defaults: nextDefaults } : {}),
+    observedAt: entry.observedAt,
+    ...(provisional ? { provisional: true } : {}),
+    ...(nextPinned && nextPinned.length > 0 ? { pinned: nextPinned } : {}),
+    ...(nextRecent && nextRecent.length > 0 ? { recent: nextRecent } : {}),
+    ...(entry.startMode !== undefined ? { startMode: entry.startMode } : {}),
   }
+  return { entry: holdsNothing(next) ? null : next, changed: true }
+}
+
+/** Whether an entry has neither options of the agent nor anything the user chose, as its pins. */
+function holdsNothing(entry: AgentOptions): boolean {
+  return (
+    entry.config.length === 0 &&
+    [
+      entry.levels,
+      entry.noLevels,
+      entry.speeds,
+      entry.noSpeeds,
+      entry.remembered,
+      entry.defaults,
+      entry.pinned,
+      entry.recent,
+    ].every((kept) => Object.keys(kept ?? {}).length === 0)
+  )
 }
 
 /** 根据最新会话配置（及可选按模型预上报的思考等级映射）同步更新每个模型的思考等级缓存与无思考等级列表。 */
@@ -996,6 +1010,12 @@ export class AgentOptionsStore {
     return this.byAgent.get(agentId) ?? null
   }
 
+  /** The agent's entry when it has options the agent gave, not only what the user chose. */
+  withConfig(agentId: AgentId): AgentOptions | null {
+    const entry = this.get(agentId)
+    return entry && entry.config.length > 0 ? entry : null
+  }
+
   /** Last persisted external config fingerprint for `agentId`, or null when none was recorded. */
   configFingerprint(agentId: AgentId): string | null {
     return this.fingerprints.get(agentId) ?? null
@@ -1162,7 +1182,7 @@ export class AgentOptionsStore {
     modelLevels = stripped.modelLevels
     modelSpeeds = stripped.modelSpeeds
     const current = this.byAgent.get(agentId)
-    if (current) {
+    if (current && current.config.length > 0) {
       // Do not let an old pre-upgrade session update or a transient degraded Antigravity response
       // clobber an existing cached model catalog with an empty or single-model fallback list.
       if (
@@ -1206,9 +1226,11 @@ export class AgentOptionsStore {
     if (kept.length === 0) return
     const provisional: AgentOptions = {
       agentId,
-      config: kept,
       levels: {},
       remembered: {},
+      // What the user chose before any options were kept.
+      ...current,
+      config: kept,
       observedAt: this.now(),
       provisional: true,
     }
@@ -1379,6 +1401,8 @@ export class AgentOptionsStore {
         levels: {},
         pinned: unique,
         observedAt: this.now(),
+        // The agent's own options are still to be read.
+        provisional: true,
       })
       return
     }
@@ -1731,7 +1755,6 @@ export function parseAgentOptionsFile(data: Record<string, unknown>): AgentOptio
     const entry = data.agents[agentId]
     if (!isRecord(entry) || !Array.isArray(entry.config)) continue
     const config = entry.config.map(optionOf).filter((o): o is ConfigOption => o !== null)
-    if (config.length === 0) continue
     const levels: Record<string, ConfigOption> = {}
     if (isRecord(entry.levels)) {
       for (const [model, option] of Object.entries(entry.levels)) {
@@ -1779,12 +1802,12 @@ export function parseAgentOptionsFile(data: Record<string, unknown>): AgentOptio
       remembered,
       ...(Object.keys(defaults).length > 0 ? { defaults } : {}),
       observedAt,
-      ...(entry.provisional === true ? { provisional: true } : {}),
+      ...(entry.provisional === true || config.length === 0 ? { provisional: true } : {}),
       ...(pinned.length > 0 ? { pinned } : {}),
       ...(recent.length > 0 ? { recent } : {}),
     }
     const sanitized = sanitizeAgentOptionsEntry(rawEntry).entry
-    if (sanitized) agents[agentId] = sanitized
+    if (sanitized && !holdsNothing(sanitized)) agents[agentId] = sanitized
   }
   const configFingerprints: Partial<Record<AgentId, string>> = {}
   if (isRecord(data.configFingerprints)) {

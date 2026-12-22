@@ -247,21 +247,21 @@ export function SettingsGeneralScreen({ workspace = sample, onSave, onDelete, ..
 /** Shared with Settings / Security, which builds on these rows */
 export const css = /* css */ `
 /* Settings / General – rows in cards like Settings / Profile, the company context as a field of its own */
-.ui-sg { max-width: 760px; margin: 0 auto; }
+.ui-sg { max-width: calc(760px * var(--ui-scale)); margin: 0 auto; }
 
 .ui-sg-head { margin-top: 36px; }
-.ui-sg-head h2 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--strong); }
-.ui-sg-head p { max-width: 620px; margin: 2px 0 0; font-size: 13px; line-height: 20px; color: var(--muted); }
+.ui-sg-head h2 { margin: 0; font-size: calc(14px * var(--ui-scale)); line-height: calc(20px * var(--ui-scale)); font-weight: 500; color: var(--strong); }
+.ui-sg-head p { max-width: calc(620px * var(--ui-scale)); margin: 2px 0 0; font-size: calc(13px * var(--ui-scale)); line-height: calc(20px * var(--ui-scale)); color: var(--muted); }
 
 .ui-sg-card { position: relative; margin-top: 12px; border-radius: 12px; background: var(--card); box-shadow: var(--card-shadow); }
 .ui-as-page-sub + .ui-sg-card { margin-top: 24px; }
 .ui-sg-card--pad { padding: 4px; }
 
-.ui-sg-row { display: flex; align-items: center; justify-content: space-between; gap: 24px; min-height: 60px; padding: 10px 12px 10px 16px; }
+.ui-sg-row { display: flex; align-items: center; justify-content: space-between; gap: 24px; min-height: calc(60px * var(--ui-scale)); padding: 10px 12px 10px 16px; }
 .ui-sg-row + .ui-sg-row { box-shadow: inset 0 0.5px 0 var(--line); }
 .ui-sg-label { display: grid; min-width: 0; }
-.ui-sg-label b { font-size: 13px; line-height: 20px; font-weight: 500; color: var(--strong); }
-.ui-sg-label small { font-size: 12px; line-height: 16px; color: var(--muted); }
+.ui-sg-label b { font-size: calc(13px * var(--ui-scale)); line-height: calc(20px * var(--ui-scale)); font-weight: 500; color: var(--strong); }
+.ui-sg-label small { font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--muted); }
 /* Long names, addresses and links wrap instead of pushing the control out */
 .ui-sg-label b, .ui-sg-label small { overflow-wrap: anywhere; }
 /* Buttons never squeeze into an ellipsis next to a long label */
@@ -271,13 +271,13 @@ export const css = /* css */ `
 /* Fields: white, a hairline, 32px – the focus ring in the accent's tint */
 .ui-sg-input, .ui-sg-url {
   box-sizing: border-box;
-  width: 260px;
-  height: 32px;
+  width: calc(260px * var(--ui-scale));
+  height: calc(32px * var(--ui-scale));
   border-radius: 8px;
   background: var(--card);
   box-shadow: inset 0 0 0 0.5px var(--line-strong), 0 1px 1px rgba(0, 0, 0, 0.03);
   font: inherit;
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-scale));
   color: var(--ink);
   transition: box-shadow 140ms ease;
 }
@@ -289,7 +289,7 @@ export const css = /* css */ `
 .ui-sg-url input { flex: 1; min-width: 0; height: 100%; padding: 0 10px 0 0; border: 0; outline: none; background: none; font: inherit; color: var(--ink); }
 
 /* The icon: the first letter until there is a picture; a small × to remove it */
-.ui-sg-icon { position: relative; display: grid; flex: none; place-items: center; width: 36px; height: 36px; border-radius: 10px; background: var(--logo-bg, #fff); box-shadow: inset 0 0 0 0.5px var(--line-strong), 0 1px 2px rgba(0, 0, 0, 0.06); font-size: 14px; font-weight: 500; color: var(--ink); }
+.ui-sg-icon { position: relative; display: grid; flex: none; place-items: center; width: 36px; height: 36px; border-radius: 10px; background: var(--logo-bg, #fff); box-shadow: inset 0 0 0 0.5px var(--line-strong), 0 1px 2px rgba(0, 0, 0, 0.06); font-size: calc(14px * var(--ui-scale)); font-weight: 500; color: var(--ink); }
 .ui-sg-icon img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
 .ui-sg-icon__remove { position: absolute; top: -4px; right: -4px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--card); box-shadow: var(--card-shadow); color: var(--muted); }
 .ui-sg-icon__remove:hover { color: var(--ink); }
@@ -298,17 +298,17 @@ export const css = /* css */ `
 .ui-sg-icon__remove:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; box-shadow: var(--card-shadow); color: var(--ink); }
 
 /* Company context: a calm writing field; a count and a button to give it more room */
-.ui-sg-textarea { display: block; box-sizing: border-box; width: 100%; min-height: 140px; margin-bottom: 30px; padding: 12px 12px 6px; border: 0; border-radius: 9px; background: none; font: inherit; font-size: 13px; line-height: 20px; color: var(--ink); resize: none; outline: none; transition: min-height 280ms var(--ease); }
+.ui-sg-textarea { display: block; box-sizing: border-box; width: 100%; min-height: calc(140px * var(--ui-scale)); margin-bottom: 30px; padding: 12px 12px 6px; border: 0; border-radius: 9px; background: none; font: inherit; font-size: calc(13px * var(--ui-scale)); line-height: calc(20px * var(--ui-scale)); color: var(--ink); resize: none; outline: none; transition: min-height 280ms var(--ease); }
 .ui-sg-textarea[data-wide] { min-height: 340px; }
 .ui-sg-textarea::placeholder { color: var(--placeholder); }
 .ui-sg-card--pad:focus-within { box-shadow: var(--card-shadow), 0 0 0 3px var(--accent-soft); }
 .ui-sg-tools { position: absolute; right: 8px; bottom: 8px; display: flex; align-items: center; gap: 6px; }
-.ui-sg-count { font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--faint); }
+.ui-sg-count { font-size: calc(11.5px * var(--ui-scale)); font-variant-numeric: tabular-nums; color: var(--faint); }
 .ui-sg-tools .ui-as-icon-btn { width: 26px; height: 26px; }
-.ui-sg-hint { max-width: 640px; margin: 10px 2px 0; font-size: 12.5px; line-height: 18px; color: var(--muted); }
+.ui-sg-hint { max-width: calc(640px * var(--ui-scale)); margin: 10px 2px 0; font-size: calc(12.5px * var(--ui-scale)); line-height: calc(18px * var(--ui-scale)); color: var(--muted); }
 
 /* Danger zone: the same card, the action in red; confirming asks for the name */
-.ui-sg-danger { display: inline-flex; flex: none; align-items: center; gap: 6px; height: 30px; padding: 0 12px 0 10px; border-radius: 8px; box-shadow: inset 0 0 0 0.5px rgba(220, 38, 38, 0.35); font-size: 13px; font-weight: 500; color: #dc2626; transition: background-color 140ms ease, opacity 140ms ease; }
+.ui-sg-danger { display: inline-flex; flex: none; align-items: center; gap: 6px; height: calc(30px * var(--ui-scale)); padding: 0 12px 0 10px; border-radius: 8px; box-shadow: inset 0 0 0 0.5px rgba(220, 38, 38, 0.35); font-size: calc(13px * var(--ui-scale)); font-weight: 500; color: #dc2626; transition: background-color 140ms ease, opacity 140ms ease; }
 .ui-sg-danger:hover { background: rgba(220, 38, 38, 0.06); }
 .ui-sg-danger:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; box-shadow: inset 0 0 0 0.5px rgba(220, 38, 38, 0.35); }
 .ui-sg-danger--solid { padding: 0 12px; background: #dc2626; box-shadow: none; color: #fff; }
@@ -316,7 +316,7 @@ export const css = /* css */ `
 .ui-sg-danger:disabled { opacity: 0.4; cursor: default; }
 .ui-sg-danger--solid:disabled:hover { background: #dc2626; }
 .ui-sg-confirm { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; padding: 12px 12px 14px 16px; box-shadow: inset 0 0.5px 0 var(--line); animation: ui-as-rise 260ms var(--ease) both; }
-.ui-sg-confirm label { display: grid; gap: 6px; font-size: 12.5px; color: var(--muted); }
+.ui-sg-confirm label { display: grid; gap: 6px; font-size: calc(12.5px * var(--ui-scale)); color: var(--muted); }
 .ui-sg-confirm b { font-weight: 500; color: var(--ink); }
 :where(.dark, [data-theme="dark"]) .ui-sg-danger:not(.ui-sg-danger--solid) { color: #f87171; }
 

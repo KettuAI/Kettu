@@ -51,7 +51,7 @@ export function ShortcutsDialog() {
       <DialogContent
         size="wide"
         showCloseButton
-        className="flex max-h-[min(640px,85svh,var(--dialog-room))] flex-col"
+        className="flex max-h-[min(640px*var(--ui-scale),85svh,var(--dialog-room))] flex-col"
       >
         <DialogHeader>
           <DialogTitle>{t('shortcuts.title')}</DialogTitle>

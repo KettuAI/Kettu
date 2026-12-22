@@ -220,6 +220,17 @@ describe('WebSettings webRemoteAdmin delegation (#4426)', () => {
     expect(fallback.current().appearance.codeBlockExpand).toBe(false)
   })
 
+  it('persists and falls back appearance.uiSize in browser storage', async () => {
+    const storage = memoryStorage()
+    const first = new WebSettings(storage, 10)
+    expect(first.current().appearance.uiSize).toBe(13)
+    await first.update({ appearance: { uiSize: 16 } })
+    expect(new WebSettings(storage, 10).current().appearance.uiSize).toBe(16)
+
+    storage.setItem('kettu.settings', JSON.stringify({ appearance: { uiSize: 40 } }))
+    expect(new WebSettings(storage, 10).current().appearance.uiSize).toBe(13)
+  })
+
   it('persists and falls back appearance.sidebarStyle in browser storage (#8173)', async () => {
     const storage = memoryStorage()
     const first = new WebSettings(storage, 10)

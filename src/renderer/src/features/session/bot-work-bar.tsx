@@ -363,7 +363,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
             >
               {compactBadge ? levelName : fullLevelLabel}
             </TooltipTrigger>
-            <TooltipContent side="top" className="max-w-xs">
+            <TooltipContent side="top" className="max-w-[calc(20rem*var(--ui-scale))]">
               {compactBadge ? (
                 <div className="flex flex-col gap-0.5">
                   <div className="font-medium">{fullLevelLabel}</div>

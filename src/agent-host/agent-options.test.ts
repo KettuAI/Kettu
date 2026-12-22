@@ -955,3 +955,53 @@ describe('AgentOptionsStore.reorderPinned (#9499)', () => {
     expect(reloaded.get('antigravity')?.pinned).toEqual(['a', 'hidden', 'b'])
   })
 })
+
+describe('AgentOptionsStore choices without cached options (#9550)', () => {
+  const open = (root: string) =>
+    new AgentOptionsStore({ file: agentOptionsFile(root, () => {}), changed: () => {} })
+
+  it('keeps the favorites of an agent without options over a restart', async () => {
+    const root = await tempFolder('kettu-agent-options-choices-')
+    const store = open(root)
+    store.setPinned('antigravity', ['a', 'b'])
+    await store.flush()
+
+    const reloaded = open(root)
+    await reloaded.load()
+    expect(reloaded.get('antigravity')?.pinned).toEqual(['a', 'b'])
+    // The agent's own options are still to be read.
+    expect(reloaded.known('antigravity')).toBe(false)
+
+    // A resumed session's options stand in, as they do for an agent with no entry.
+    reloaded.opened('antigravity', [MODE_OPTION, AGY_MODEL_OPTION, AGY_EFFORT_OPTION])
+    expect(reloaded.get('antigravity')).toMatchObject({
+      config: [AGY_MODEL_OPTION, AGY_EFFORT_OPTION],
+      pinned: ['a', 'b'],
+      provisional: true,
+    })
+    reloaded.started('antigravity', [MODE_OPTION, AGY_MODEL_OPTION])
+    expect(reloaded.known('antigravity')).toBe(true)
+    expect(reloaded.get('antigravity')?.pinned).toEqual(['a', 'b'])
+  })
+
+  it('keeps what the user chose when the options kept with it are dropped', () => {
+    const synthetic: ConfigOption = {
+      ...AGY_MODEL_OPTION,
+      value: 'kettu-model',
+      choices: [{ value: 'kettu-model', name: 'kettu-model' }],
+    }
+    const parse = (entry: object) =>
+      parseAgentOptionsFile({
+        version: 1,
+        agents: { kimi: { levels: {}, observedAt: 1, ...entry } },
+      })
+    const kept = { remembered: { effort: 'high' }, pinned: ['a'], recent: ['b'] }
+    for (const config of [[], [synthetic], [{ id: 'unreadable' }]]) {
+      expect(parse({ config, ...kept })).toMatchObject({
+        agents: { kimi: { config: [], ...kept, provisional: true } },
+      })
+      expect(parse({ config, remembered: {} })).toMatchObject({ agents: {} })
+      expect(parse({ config, remembered: {} })).not.toHaveProperty('agents.kimi')
+    }
+  })
+})

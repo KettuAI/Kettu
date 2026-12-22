@@ -1159,6 +1159,7 @@ describe('when idle sessions let their agent go', () => {
       outOfView: 5,
       inView: 30,
       limit: null,
+      compact: false,
     })
     expect(hostSettings(store.get(), 'en').idleSessions).toEqual(store.get().idleSessions)
   })
@@ -1178,6 +1179,9 @@ describe('when idle sessions let their agent go', () => {
     for (const limit of [null, 1, 2, 3, 5]) {
       expect(() => validateSettingsPatch({ idleSessions: { limit } })).not.toThrow()
     }
+    for (const compact of [true, false]) {
+      expect(() => validateSettingsPatch({ idleSessions: { compact } })).not.toThrow()
+    }
     for (const bad of [
       { release: 'always' },
       { release: null },
@@ -1191,6 +1195,8 @@ describe('when idle sessions let their agent go', () => {
       { limit: 4 },
       { limit: 'none' },
       { limit: 1.5 },
+      { compact: 'on' },
+      { compact: null },
       { other: true },
     ]) {
       expect(() => validateSettingsPatch({ idleSessions: bad })).toThrow()
@@ -1206,6 +1212,7 @@ describe('when idle sessions let their agent go', () => {
       outOfView: 5,
       inView: 30,
       limit: 2,
+      compact: false,
     })
     expect(splitSettingsPatch(patch)).toEqual({ host: patch, client: null })
   })
@@ -1220,6 +1227,7 @@ describe('when idle sessions let their agent go', () => {
       outOfView: 60,
       inView: 30,
       limit: 3,
+      compact: false,
     })
     await save({ version: 1, idleSessions: 'never' })
     expect((await SettingsStore.load(dir)).get().idleSessions.release).toBe('auto')
@@ -2899,6 +2907,25 @@ describe('conversation width preset', () => {
 })
 
 describe('size settings and legacy migrations (#8601)', () => {
+  it('keeps the interface text size on this computer, 13 px unless 12 to 16 is chosen', async () => {
+    expect((await SettingsStore.load(dir)).get().appearance.uiSize).toBe(13)
+    for (const bad of ['13', 11, 17, 13.5, null, {}]) {
+      await save({ version: 1, appearance: { uiSize: bad } })
+      expect((await SettingsStore.load(dir)).get().appearance.uiSize).toBe(13)
+      expect(() => validateSettingsPatch({ appearance: { uiSize: bad } })).toThrow()
+    }
+    for (const size of [12, 16]) {
+      const patch = validateSettingsPatch({ appearance: { uiSize: size } })
+      expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+      const store = await SettingsStore.load(dir)
+      store.update(patch)
+      await store.flush()
+      const reloaded = (await SettingsStore.load(dir)).get().appearance
+      expect(reloaded.uiSize).toBe(size)
+      expect(reloaded.zoom).toBe(1)
+    }
+  })
+
   it('defaults textSize/codeSize/terminal.fontSize/zoom, migrates legacy values without quarantine, and sanitizes invalid values', async () => {
     const fresh = (await SettingsStore.load(dir)).get()
     expect(fresh.appearance.textSize).toBe(15)

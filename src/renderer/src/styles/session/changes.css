@@ -1,0 +1,664 @@
+/* A turn's changes: a quiet sunken container with ghost secondary actions and a restrained primary
+   Commit action, followed by borderless file rows. */
+.ks-changes {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--thread-hover);
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  margin: 14px 0 6px;
+  padding: 8px;
+  border-radius: var(--radius-code);
+  background: var(--bg-code-block);
+  box-shadow: var(--code-block-ring);
+}
+.ks-changes [data-diff-block] {
+  border: 0;
+  box-shadow: none;
+}
+.ks-changes__head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(6px * var(--spacing-scale)) calc(10px * var(--spacing-scale));
+  align-items: center;
+  padding: 0 0 4px;
+  font-size: var(--ui-size);
+  color: var(--thread-ink);
+  container-type: inline-size;
+}
+.ks-changes[data-changes-collapsed] > .ks-changes__head {
+  padding-bottom: 0;
+}
+.ks-changes__toggle {
+  display: inline-flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  gap: calc(4px * var(--spacing-scale)) calc(7px * var(--spacing-scale));
+  align-items: center;
+  min-width: 0;
+  min-height: calc(26px * var(--ui-scale));
+  margin: 0;
+  padding: 0 9px 0 6px;
+  border-radius: calc(var(--radius) * 7 / 6);
+  color: inherit;
+  text-align: left;
+  user-select: none;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-xs) var(--ease-standard),
+    color var(--duration-xs) var(--ease-standard),
+    transform var(--duration-instant) var(--ease-standard);
+}
+.ks-changes__toggle:hover {
+  background: var(--bg-hover);
+}
+.ks-changes__toggle:active {
+  background: var(--bg-selected);
+  transform: scale(0.985);
+}
+.ks-changes__chevron {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  color: var(--thread-muted);
+  transition:
+    transform var(--duration-frame-rise) var(--ease-out-quint),
+    color var(--duration-xs) var(--ease-standard);
+}
+.ks-changes__toggle:hover .ks-changes__chevron,
+.ks-changes__repo-toggle:hover .ks-changes__chevron {
+  color: var(--thread-ink);
+}
+.ks-changes__chevron--closed {
+  transform: rotate(-90deg);
+}
+.ks-changes__head b {
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+.ks-changes__repos {
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--thread-muted);
+  white-space: nowrap;
+}
+.ks-changes__list,
+.ks-changes__group-body {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+}
+.ks-changes__groups {
+  display: flex;
+  flex-direction: column;
+}
+.ks-changes__group {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  padding: 6px 0 4px;
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.ks-changes__group[data-changes-group-collapsed] {
+  gap: 0;
+  padding-bottom: 4px;
+}
+.ks-changes__repo-head {
+  display: flex;
+  gap: calc(6px * var(--spacing-scale));
+  align-items: center;
+  min-height: calc(26px * var(--ui-scale));
+  padding: 0 0 2px;
+  font-size: var(--text-small);
+}
+.ks-changes__group[data-changes-group-collapsed] > .ks-changes__repo-head {
+  padding-bottom: 0;
+}
+.ks-changes__repo-toggle {
+  display: inline-flex;
+  flex: 0 1 auto;
+  gap: calc(6px * var(--spacing-scale));
+  align-items: center;
+  min-width: 0;
+  min-height: calc(24px * var(--ui-scale));
+  margin: 0;
+  padding: 0 8px 0 6px;
+  border-radius: var(--radius);
+  color: inherit;
+  text-align: left;
+  user-select: none;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-xs) var(--ease-standard),
+    color var(--duration-xs) var(--ease-standard),
+    transform var(--duration-instant) var(--ease-standard);
+}
+.ks-changes__repo-toggle:hover {
+  background: var(--bg-hover);
+}
+.ks-changes__repo-toggle:active {
+  background: var(--bg-selected);
+  transform: scale(0.985);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ks-changes__toggle,
+  .ks-changes__repo-toggle,
+  .ks-changes__chevron {
+    transition: none;
+  }
+  .ks-changes__toggle:active,
+  .ks-changes__repo-toggle:active {
+    transform: none;
+  }
+}
+:root[data-reduce-motion='always']
+  :is(.ks-changes__toggle, .ks-changes__repo-toggle, .ks-changes__chevron) {
+  transition: none;
+}
+:root[data-reduce-motion='always']
+  :is(.ks-changes__toggle:active, .ks-changes__repo-toggle:active) {
+  transform: none;
+}
+.ks-changes__repo-name {
+  font-weight: var(--weight-semibold);
+  color: var(--thread-ink);
+  white-space: nowrap;
+}
+.ks-changes__repo-branch {
+  min-width: 0;
+  overflow: hidden;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  color: var(--thread-faint);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-changes__repo-summary {
+  display: inline-flex;
+  flex: none;
+  gap: calc(6px * var(--spacing-scale));
+  align-items: center;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  color: var(--thread-muted);
+  white-space: nowrap;
+}
+.ks-changes__repo-count {
+  white-space: nowrap;
+}
+.ks-changes__repo-actions {
+  display: flex;
+  flex: none;
+  gap: var(--space-1);
+  margin-left: auto;
+}
+.ks-btn--repo {
+  height: calc(22px * var(--ui-scale));
+  padding: 0 7px;
+  border-radius: var(--radius);
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  gap: var(--space-1);
+}
+.ks-changes__repo-actions .ks-btn--repo:not(.ks-btn--solid) {
+  background: transparent;
+  box-shadow: none;
+  color: var(--thread-muted);
+}
+.ks-changes__repo-actions .ks-btn--repo:not(.ks-btn--solid):hover {
+  background: var(--thread-hover);
+  color: var(--thread-ink);
+}
+.ks-changes__repo-actions .ks-btn--repo.ks-btn--solid,
+.ks-changes__repo-actions .ks-btn--repo.ks-btn--solid:hover {
+  background: var(--primary-from);
+  box-shadow: none;
+  color: var(--primary-foreground);
+  opacity: 1;
+}
+.ks-changes__repo-actions .ks-btn--repo.ks-btn--solid:hover {
+  background: var(--primary-hover-from);
+}
+.ks-changes__counts {
+  display: inline-flex;
+  gap: var(--space-1);
+}
+.ks-changes__undone {
+  display: inline-flex;
+  align-items: center;
+  height: calc(20px * var(--ui-scale));
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--info-tint);
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--thread-muted);
+}
+.ks-changes__actions {
+  display: flex;
+  gap: var(--space-1);
+  margin-left: auto;
+}
+.ks-changes__actions .ks-btn svg {
+  display: none;
+}
+/* In a narrow column the actions keep only their icons, so the head stays on one line. */
+@container (inline-size < 480px) {
+  .ks-changes__actions .ks-btn {
+    width: 26px;
+    padding: 0;
+    justify-content: center;
+  }
+  .ks-changes__actions .ks-btn svg {
+    display: block;
+  }
+  .ks-changes__actions .ks-btn__label {
+    display: none;
+  }
+}
+.ks-btn {
+  height: calc(26px * var(--ui-scale));
+  padding: 0 9px;
+  border: 0;
+  border-radius: calc(var(--radius) * 7 / 6);
+  background: var(--thread-card);
+  box-shadow:
+    inset 0 0 0 0.5px var(--thread-line-strong),
+    var(--thread-card-shadow);
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--thread-ink);
+}
+.ks-btn:hover {
+  background: var(--thread-hover);
+  color: var(--thread-ink);
+}
+.ks-btn--solid,
+.ks-btn--solid:hover {
+  background: var(--thread-ink);
+  box-shadow: none;
+  color: var(--bg-app);
+}
+.ks-btn--solid:hover {
+  opacity: 0.88;
+}
+.ks-changes__actions .ks-btn:not(.ks-btn--solid) {
+  background: transparent;
+  box-shadow: none;
+  color: var(--thread-muted);
+}
+.ks-changes__actions .ks-btn:not(.ks-btn--solid):hover {
+  background: var(--thread-hover);
+  color: var(--thread-ink);
+}
+.ks-changes__actions .ks-btn--solid,
+.ks-changes__actions .ks-btn--solid:hover {
+  background: var(--primary-from);
+  box-shadow: none;
+  color: var(--primary-foreground);
+  opacity: 1;
+}
+.ks-changes__actions .ks-btn--solid:hover {
+  background: var(--primary-hover-from);
+}
+.ks-btn--primary,
+.ks-btn--primary:hover {
+  background: var(--primary-from);
+  box-shadow: none;
+  color: var(--primary-foreground);
+}
+.ks-btn--primary:hover {
+  background: var(--primary-hover-from);
+}
+.ks-btn--stop,
+.ks-btn--stop:hover {
+  background: var(--danger-tint);
+  box-shadow: inset 0 0 0 var(--hairline) var(--danger-border);
+  color: var(--danger);
+}
+.ks-btn--stop:hover {
+  background: var(--destructive-tint-hover);
+}
+.ks-file {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  width: 100%;
+  height: calc(30px * var(--ui-scale));
+  padding: 0 6px;
+  border-radius: calc(var(--radius) * 7 / 6);
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--thread-muted);
+  text-align: left;
+}
+.ks-file[data-panel-open],
+.ks-file[data-popup-open] {
+  background: var(--thread-hover);
+}
+.ks-file__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--thread-ink);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-file__dir {
+  color: var(--thread-faint);
+}
+/* A changed HTML file: the row and its Preview button fill as one. */
+.ks-file-row {
+  display: flex;
+  gap: var(--space-1);
+  align-items: center;
+  border-radius: calc(var(--radius) * 7 / 6);
+}
+.ks-file-row > .ks-file {
+  flex: 1;
+  min-width: 0;
+}
+.ks-file-row[data-popup-open],
+.ks-file-row:has(> .ks-file[data-panel-open]) {
+  background: var(--thread-hover);
+}
+.ks-file-row > .ks-file[data-panel-open] {
+  background: none;
+}
+.ks-file-row > .ks-page-btn {
+  margin-right: 4px;
+}
+
+/* A small button that opens an HTML file's page: on a changed file's row, and after a reply's
+   reference to the file, where it stands over the text while the reference is hovered. */
+.ks-page-btn {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: var(--space-1);
+  align-items: center;
+  height: calc(22px * var(--ui-scale));
+  padding: 0 7px 0 6px;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--thread-card);
+  box-shadow:
+    inset 0 0 0 0.5px var(--thread-line-strong),
+    var(--thread-card-shadow);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  color: var(--thread-ink);
+  white-space: nowrap;
+}
+.ks-page-btn:hover {
+  /* The card's own color under the hover's tint, so the text beneath never shows through. */
+  background: linear-gradient(var(--thread-hover), var(--thread-hover)), var(--thread-card);
+}
+.ks-page-btn svg {
+  color: var(--thread-muted);
+}
+.ks-ref-page {
+  position: relative;
+  display: inline-block;
+}
+.ks-ref-page__dock {
+  position: absolute;
+  top: 50%;
+  left: 100%;
+  z-index: 1;
+  /* The pointer crosses the gap without leaving the reference. */
+  padding-left: 4px;
+  translate: 0 -50%;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast);
+}
+.ks-ref-page:hover .ks-ref-page__dock,
+.ks-ref-page:focus-within .ks-ref-page__dock {
+  opacity: 1;
+  pointer-events: auto;
+}
+.ks-changes__more[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.ks-changes__more:hover {
+  color: var(--thread-ink);
+}
+
+/* Turn undo preview dialog. */
+.ks-undo__body {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
+  display: flex;
+  flex-direction: column;
+  gap: calc(10px * var(--spacing-scale));
+  max-height: 62vh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+/* These lists lie on the subtle ground, which most installed themes also hover in. */
+[data-installed-theme] :is(.ks-changes, .ks-undo__body, .ks-workspace-open-list) {
+  --glide-fill-bg: var(--bg-selected);
+}
+.ks-undo__banner {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+  padding: 10px 12px;
+  border-radius: calc(var(--radius) * 5 / 3);
+  font-size: var(--ui-size);
+  line-height: 1.45;
+}
+.ks-undo__banner--danger {
+  background: var(--danger-tint);
+  color: var(--danger);
+  box-shadow: inset 0 0 0 var(--hairline) var(--danger-border);
+}
+.ks-undo__banner--warn {
+  background: var(--tone-amber-fill);
+  color: var(--tone-amber);
+  box-shadow: inset 0 0 0 var(--hairline) var(--tone-amber-edge);
+}
+.ks-undo__banner--info {
+  background: var(--info-tint);
+  color: var(--thread-muted);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-subtle);
+}
+.ks-undo__list {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--spacing-scale));
+}
+.ks-undo__groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.ks-undo__group {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--spacing-scale));
+}
+.ks-undo__group-head {
+  display: flex;
+  gap: calc(6px * var(--spacing-scale));
+  align-items: center;
+  padding: 0 2px;
+  font-size: var(--text-small);
+}
+.ks-undo__group-name {
+  font-weight: var(--weight-semibold);
+  color: var(--thread-ink);
+}
+.ks-undo__group-meta {
+  color: var(--thread-faint);
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+}
+.ks-undo__group-conflict {
+  color: var(--danger);
+}
+.ks-undo__repo-pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: calc(17px * var(--ui-scale));
+  padding: 0 6px;
+  border-radius: calc(var(--radius) * 5 / 6);
+  background: var(--bg-surface);
+  box-shadow: inset 0 0 0 var(--hairline) var(--danger-border);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  color: var(--danger);
+}
+.ks-undo__file {
+  position: relative;
+  border-radius: calc(var(--radius) * 5 / 3);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-subtle);
+  overflow: hidden;
+}
+/* The card's ground lies under the gliding hover fill, which is at -1. */
+.ks-undo__file::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  border-radius: inherit;
+  background: var(--bg-subtle);
+}
+.ks-undo__file--blocked {
+  box-shadow: inset 0 0 0 var(--hairline) var(--danger-border);
+}
+.ks-undo__file-head {
+  border-radius: inherit;
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  width: 100%;
+  min-height: calc(36px * var(--ui-scale));
+  padding: 6px 10px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--thread-ink);
+  text-align: left;
+}
+.ks-undo__file-head[data-panel-open] {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.ks-undo__chevron {
+  color: var(--thread-muted);
+  transition: transform var(--duration-fast);
+}
+.ks-undo__file-body {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--spacing-scale));
+  padding: 0 10px 10px;
+}
+.ks-undo__file-reason {
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--danger);
+}
+.ks-undo__file-hint {
+  font-size: var(--text-small);
+  color: var(--thread-muted);
+}
+.ks-undo__badge {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  height: calc(20px * var(--ui-scale));
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+}
+.ks-undo__badge--revert {
+  background: var(--info-tint);
+  color: var(--thread-muted);
+}
+.ks-undo__badge--delete {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+.ks-undo__badge--restore {
+  background: var(--success-tint);
+  color: var(--success);
+}
+.ks-undo__badge--conflict {
+  background: var(--danger-tint);
+  color: var(--danger);
+  box-shadow: inset 0 0 0 var(--hairline) var(--danger-border);
+}
+
+/* A subagent's card, on Tool Call Card's measures; it opens the subagent's session. */
+.ks-subagent {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--subagent-radius);
+  background-color: var(--subagent-bg);
+  box-shadow: var(--subagent-shadow);
+  font-size: var(--ui-size);
+  color: var(--thread-ink);
+}
+.ks-subagent[data-waiting] {
+  box-shadow: var(--attention-ring-shadow);
+}
+.ks-subagent[data-state='done'] {
+  --subagent-border: var(--subagent-done-border);
+  background-image: linear-gradient(var(--subagent-done-bg), var(--subagent-done-bg));
+}
+.ks-subagent[data-state='stopped'] {
+  --subagent-border: var(--subagent-stopped-border);
+  background-image: linear-gradient(var(--subagent-stopped-bg), var(--subagent-stopped-bg));
+}
+.ks-subagent[data-state='failed'] {
+  --subagent-border: var(--subagent-failed-border);
+  background-image: linear-gradient(var(--subagent-failed-bg), var(--subagent-failed-bg));
+}
+.ks-subagent__head {
+  justify-content: flex-start;
+  gap: calc(10px * var(--spacing-scale));
+  width: 100%;
+  height: auto;
+  min-height: calc(44px * var(--ui-scale));
+  padding: 0 12px 0 14px;
+  border-radius: var(--subagent-radius);
+  font-weight: var(--weight-normal);
+  text-align: left;
+  --agent-dot-ring: var(--subagent-bg);
+}
+.ks-subagent__head:hover {
+  background: var(--thread-hover);
+}
+.ks-subagent__head:active {
+  background: var(--pressed);
+}
+.ks-subagent__icon {
+  color: var(--thread-muted);
+}
+.ks-subagent__name {
+  flex: none;
+  max-width: 50%;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: var(--weight-medium);
+  color: var(--thread-ink);
+  text-overflow: ellipsis;
+}
+.ks-subagent__desc {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--thread-muted);
+  text-overflow: ellipsis;
+}
+.ks-subagent__meta {
+  flex: none;
+  font-size: var(--text-small);
+  color: var(--thread-muted);
+  white-space: nowrap;
+}
+.ks-subagent__chevron {
+  color: var(--thread-faint);
+}
+.ks-subagent__head:hover .ks-subagent__chevron {
+  color: var(--thread-ink);
+}

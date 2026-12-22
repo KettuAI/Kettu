@@ -1,0 +1,1257 @@
+/* 侧边栏项目双蓝文件夹：18px 视觉体量与菜单图标均衡，左右 -1px 保持文字与 30px 缩进线严格齐平。 */
+.ui-as-chat-folder > .ui-as-tray-link__folder {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.ui-as-chat-folder > .kettu-project-folder {
+  flex: none;
+  margin-inline: -1px;
+}
+/* Icons and logos stand on their own, with no tile, ring or shadow around them, in a box only as
+   big as the mark, so they line up with the text above them. */
+.ui-as-app :is(.ui-ss-tile, .ui-prc__avatar, .ui-apc__icon, .ui-cmc__logo) {
+  width: 16px;
+  height: 16px;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  overflow: visible;
+}
+.ui-as-chat-row__logo {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  --agent-dot-ring: var(--bg-sidebar);
+}
+/* Bot avatars carry a bordered squircle frame with internal artwork padding, so 18 px matches the
+   visual weight of borderless 14 px agent marks while staying centered on the 16 px icon axis. */
+.ui-as-chat-row__logo--bot {
+  width: 18px;
+  height: 18px;
+  margin-right: -1px;
+}
+/* Kettu's running turn: nine dots in the fox orange (features/session/turn-dots.tsx). */
+.ui-as-app [data-turn-dots] {
+  flex: none;
+}
+/* A sidebar row is a step darker than the shell's text, its icons in the row's color; hovered and
+   current rows are ink. Section labels are small semibold, so their faint gray still reads. */
+.ui-as.ui-as .ui-as-side__item {
+  position: relative;
+  height: var(--sidebar-row-height);
+  border-radius: var(--sidebar-item-radius);
+  color: var(--sidebar-item-fg);
+}
+/* Overview sidebar badge: solid attention pill when requests wait, dot on the collapsed rail. */
+.kettu-overview-badge__pill {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  min-width: 16px;
+  height: calc(16px * var(--ui-scale));
+  margin-left: auto;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--attention-dot);
+  font-size: calc(10.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+  color: var(--on-fill);
+  font-variant-numeric: tabular-nums;
+}
+.kettu-overview-badge__dot {
+  display: none;
+}
+.ui-as-app > .ui-as-side[data-rail] .kettu-overview-badge__pill {
+  display: none;
+}
+.ui-as-app > .ui-as-side[data-rail] .kettu-overview-badge__dot {
+  display: block;
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: var(--status-dot-size);
+  height: var(--status-dot-size);
+  border-radius: var(--status-dot-radius);
+  background: var(--status-dot-waiting);
+  box-shadow: 0 0 0 var(--border-width-strong) var(--bg-sidebar);
+}
+/* Marketplace sidebar update dot: single quiet 7px blue dot centered in the 16px trailing status
+   slot so it aligns with Routines and session indicators. */
+.kettu-market-signal__slot {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-left: auto;
+}
+.kettu-market-signal__dot {
+  display: block;
+  width: calc(var(--status-dot-size) + 1px);
+  height: calc(var(--status-dot-size) + 1px);
+  border-radius: var(--status-dot-radius);
+  background: var(--shell-accent);
+}
+.ui-as-app > .ui-as-side[data-rail] .kettu-market-signal__slot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: var(--status-dot-size);
+  height: var(--status-dot-size);
+  margin-left: 0;
+}
+.ui-as-app > .ui-as-side[data-rail] .kettu-market-signal__dot {
+  width: 100%;
+  height: 100%;
+  box-shadow: 0 0 0 var(--border-width-strong) var(--bg-sidebar);
+}
+/* 侧边栏「定时任务」条目右侧实时运行圆点 + 计数，窄轨态收拢为右上角 6px 圆点。 */
+.kettu-nav-running {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  height: calc(16px * var(--ui-scale));
+  margin-left: auto;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--thread-fox) 12%, transparent);
+  font-size: calc(10.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+  color: var(--thread-fox);
+  font-variant-numeric: tabular-nums;
+}
+.kettu-nav-running__dot {
+  flex: none;
+  width: var(--status-dot-size);
+  height: var(--status-dot-size);
+  border-radius: var(--status-dot-radius);
+  background: var(--status-dot-active);
+  box-shadow: 0 0 0 2px var(--thread-fox-halo);
+}
+.kettu-nav-running__count {
+  line-height: 1;
+}
+.kettu-nav-running__rail-dot {
+  display: none;
+}
+.ui-as-app > .ui-as-side[data-rail] .kettu-nav-running {
+  display: none;
+}
+.ui-as-app > .ui-as-side[data-rail] .kettu-nav-running__rail-dot {
+  display: block;
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: var(--status-dot-size);
+  height: var(--status-dot-size);
+  border-radius: var(--status-dot-radius);
+  background: var(--status-dot-active);
+  box-shadow: 0 0 0 var(--border-width-strong) var(--bg-sidebar);
+}
+.ui-as.ui-as .ui-as-side__item:hover {
+  background: var(--sidebar-item-hover-bg);
+  color: var(--sidebar-item-hover-fg);
+}
+.ui-as.ui-as .ui-as-side__item[aria-current='page'] {
+  background: var(--sidebar-item-active-bg);
+  color: var(--sidebar-item-active-fg);
+}
+.ui-as.ui-as .ui-as-side__item[data-drop] {
+  color: var(--sidebar-item-hover-fg);
+}
+.ui-as.ui-as .ui-as-side__item svg {
+  color: inherit;
+}
+/* The menu at the sidebar's top: its rows, New session included, stand evenly 2 px apart, so a
+   hovered row's fill never runs into the current row's. */
+.ui-as-side__nav > .ui-as-side__group:first-child {
+  gap: calc(2px * var(--spacing-scale));
+}
+/* A menu row whose context menu is open keeps the hover fill, as the session rows do. */
+.ui-as.ui-as .ui-as-side__item[data-popup-open] {
+  background: var(--sidebar-item-hover-bg);
+  color: var(--sidebar-item-hover-fg);
+}
+.ui-as.ui-as .ui-as-side__label {
+  font-size: var(--text-small);
+  font-weight: var(--weight-semibold);
+  color: var(--sidebar-group-fg);
+}
+/* Kettu's list in the sidebar: rows in view in a split take the open row's fill; a row's status
+   and host give way to its tools on hover; Pinned's title folds it; Show more lines up with the
+   folder's sessions. */
+.ui-as-chat-row > .ui-as-chat-row__link.kettu-row-in-view {
+  background: var(--hover);
+  color: var(--ink);
+}
+/* Activity view rows carry a second line for project/host context while keeping hover tools aligned
+   with the first line (title + status indicator). */
+.ui-as.ui-as .ui-as-chat-row > .ui-as-chat-row__link.kettu-activity-row__link {
+  height: auto;
+  min-height: calc(44px * var(--ui-scale));
+  padding-block: 5px;
+  align-items: flex-start;
+}
+.ui-as-chat-row:has(> .kettu-activity-row__link) > .ui-as-chat-row__tools {
+  top: 4px;
+}
+/* 活动视图次要副标题带迷你 Bot 头像或渠道标志时保持同行垂直居中对齐 */
+.kettu-activity-row__context--rich {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+}
+.kettu-activity-row__context-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  transform: translateY(-0.5px);
+}
+.kettu-activity-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.kettu-activity-head__title {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+}
+.kettu-activity-section {
+  display: flex;
+  flex-direction: column;
+}
+.kettu-activity-section + .kettu-activity-section[data-activity-section='completed'] {
+  padding-top: 8px;
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.kettu-activity-section__label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(6px * var(--spacing-scale));
+  padding: 2px 6px 4px;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--faint);
+}
+.kettu-activity-section__heading {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+}
+.kettu-activity-section__action {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: calc(var(--radius) * 5 / 6);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--muted);
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kettu-activity-section__action:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+.kettu-activity-section__action:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.kettu-activity-section__action:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 50%, transparent);
+}
+/* While Completed selects, a row has no tools; the section's bar archives the picked ones. */
+.ui-as.ui-as .ui-as-chat-row[data-selecting] > .ui-as-chat-row__tools {
+  display: none;
+}
+/* A row that cannot be archived does not react. */
+.ui-as-chat-row[data-selecting='off'] > .ui-as-chat-row__link {
+  opacity: 0.5;
+  pointer-events: none;
+}
+.ui-as-chat-row > .ui-as-chat-row__link[data-completed-picked]:not(:focus-visible) {
+  box-shadow: var(--tile-on-ring);
+}
+.kettu-row-pick {
+  display: grid;
+  flex: none;
+  align-self: center;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--control-on);
+  color: var(--on-fill);
+}
+/* The bar under the list while Completed selects, in the sidebar's foot, so the list scrolls
+   above it. */
+.kettu-activity-selection {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 8px 0 4px;
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.kettu-activity-selection__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.kettu-activity-selection__count {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  padding-left: 6px;
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kettu-activity-interrupted-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: 0 6px 6px 28px;
+}
+.kettu-activity-interrupted-actions__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(5px * var(--spacing-scale));
+  padding: 2px 8px;
+  border-radius: calc(var(--radius) * 5 / 6);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--muted);
+  background: transparent;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kettu-activity-interrupted-actions__btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+.kettu-activity-interrupted-actions__btn--primary {
+  color: var(--ink);
+  background: var(--hover);
+}
+.kettu-activity-interrupted-actions__btn--primary:hover:not(:disabled) {
+  background: var(--chip-hover);
+}
+.kettu-activity-interrupted-actions__btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.kettu-activity-interrupted-actions__btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 50%, transparent);
+}
+.kettu-activity-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  padding: 12px 6px 8px;
+}
+.kettu-activity-empty__title {
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text);
+}
+.kettu-activity-empty__body {
+  font-size: var(--text-small);
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--faint);
+}
+/* Kettu's marks in a sidebar row (the turn's dots, an error, a pull request, a caret) keep their
+   own colors instead of the row's. */
+.ui-as.ui-as
+  .ui-as-side__item
+  :is(
+    [data-turn-dots],
+    svg[role='img'],
+    svg[class*='text-'],
+    :is([role='img'], [role='button']) > svg
+  ) {
+  color: revert-layer;
+}
+/* A session's or task's row keeps no room for its tools, More and Pin, while idle. Plain rows
+   collapse an empty trailing status slot so titles span the full row width while idle, then fade
+   their end under the tools through a static mask on hover or focus, since the sidebar's fill is
+   translucent. Rows with a badge (sub-agents, worktree, pull requests) also release the idle
+   reservation so badges align flush at the right edge (or keep only the 16 px status slot while
+   an indicator shows), then swap their end slot on hover, focus, or an open menu/badge popup
+   without animating layout properties. A project's row keeps its tools' room. Touch and phone
+   widths keep App Shell's layout. */
+.ui-as-chat-row,
+.ui-as-chat-folder-row {
+  contain: layout style;
+}
+/* Keep row content strictly clipped horizontally to the body's bounds so trailing badges and
+   status pills can never bleed into the hover/touch tool bar on narrow sidebars. */
+.ui-as-chat-row .kettu-row-body {
+  overflow-x: clip;
+  overflow-y: visible;
+}
+.ui-as-chat-row .kettu-row-body:has(> .ui-as-chat-row__logo--bot) {
+  margin-left: -1px;
+}
+/* While a project folder shows all rows, stick its header to the top of the sidebar scroller with
+   an opaque sidebar ground and a bottom hairline only while stuck. Its tools overlay the row end as
+   on every other row; Collapse is the last row of the list. */
+.ui-as.ui-as .ui-as-chat-folder-row[data-sticky] {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  align-items: center;
+  background: var(--bg-sidebar);
+}
+.ui-as.ui-as .ui-as-chat-folder-row[data-sticky][data-stuck] {
+  box-shadow: inset 0 -1px 0 0 var(--border-subtle);
+}
+.ui-as.ui-as .ui-as-chat-folder-row[data-sticky]::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--sidebar-item-radius);
+  background: transparent;
+  pointer-events: none;
+}
+.ui-as.ui-as
+  .ui-as-chat-folder-row[data-sticky]:is(:hover, :has(:focus-visible), [data-menu])::before {
+  background: var(--hover);
+}
+.ui-as.ui-as .ui-as-chat-folder-row[data-sticky] > .ui-as-chat-folder {
+  position: relative;
+  z-index: 1;
+  background: transparent;
+}
+.ui-as.ui-as .ui-as-chat-folder-row[data-sticky] > .ui-as-chat-row__tools {
+  z-index: 2;
+}
+@media (hover: none), (pointer: coarse), (max-width: 719px) {
+  /* An empty status slot leaves row content and badges flush against the always-visible tools. */
+  :is(.ui-as-chat-row, .ui-as-chat-folder-row) .kettu-row-end[data-empty] {
+    display: none;
+  }
+  /* Archive moves into More with the pin, so a session row keeps room for More alone; App Shell
+     counts it among the visible tools otherwise. Doubled `.ui-as` outranks App Shell's
+     `.ui-as-chat-row__tool { display: grid }`, which is injected after this sheet. */
+  .ui-as.ui-as .ui-as-chat-row__archive {
+    display: none;
+  }
+  .ui-as.ui-as
+    .ui-as-chat-row:has(> .ui-as-chat-row__tools > .ui-as-chat-row__archive)
+    .ui-as-chat-row__link {
+    padding-right: 34px;
+  }
+}
+@media (hover: hover) and (pointer: fine) and (width > 719px) {
+  .ui-as.ui-as .ui-as-chat-row:is(:hover, :has(:focus-visible), [data-menu]) .ui-as-chat-row__link,
+  .ui-as.ui-as
+    .ui-as-chat-folder-row:is(:hover, :has(:focus-visible), [data-menu])
+    > .ui-as-chat-folder {
+    padding-right: 6px;
+  }
+  .ui-as-chat-row:not([data-reserve-end]) .kettu-row-end[data-empty] {
+    display: none;
+  }
+  .ui-as-chat-folder-row[data-has-tools] .kettu-row-end {
+    min-width: calc(42px * var(--ui-scale));
+  }
+  .ui-as-chat-folder-row[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu])
+    .kettu-row-end {
+    opacity: 0;
+    pointer-events: none;
+    transition: none;
+  }
+  /* Trailing tool-bar reservation inside the 6 px row padding: 1 tool (28 px) -> 26 px,
+     2 tools (54 px) -> 52 px, 3 tools (80 px) -> 78 px, leaving 4 px clearance before More. */
+  .ui-as-chat-row[data-has-tools] {
+    --kettu-row-tools-reserve: calc(52px * var(--ui-scale));
+  }
+  .ui-as-chat-row[data-has-tools='1'] {
+    --kettu-row-tools-reserve: calc(26px * var(--ui-scale));
+  }
+  .ui-as-chat-row[data-has-tools='3'] {
+    --kettu-row-tools-reserve: calc(78px * var(--ui-scale));
+  }
+  /* Badged rows stay flush right while idle, then reserve the exact tool-bar width via margin-right
+     on the clipped row body and collapse the trailing status slot so badges (e.g. AI N + spinner)
+     never collide with 1, 2, or 3 hover action buttons even on narrow sidebars. */
+  .ui-as-chat-row[data-has-badges] {
+    .kettu-row-end {
+      min-width: 16px;
+      margin-left: 0;
+      transition: opacity var(--duration-fast) ease;
+    }
+    &[data-has-tools]:not([data-reserve-end]):is(
+        :hover,
+        :has(:focus-visible),
+        [data-menu],
+        [data-badge-open]
+      ) {
+      /* The title shortens to nothing first; a badge that still does not fit wraps to a second line
+         below the clipped row, so it hides whole. The strut keeps the first line at full height. */
+      .kettu-row-body {
+        flex-wrap: wrap;
+        align-content: flex-start;
+        overflow-y: clip;
+        margin-right: var(--kettu-row-tools-reserve);
+      }
+      .kettu-row-body::before {
+        content: '';
+        width: 0;
+        height: 100%;
+        margin-right: -8px;
+      }
+      /* An activity row's height follows its content, so its first line is capped at a badge's height
+         (`h-5`) for the wrapped line to stay clipped and the row not to grow. */
+      .kettu-activity-row__link .kettu-row-body {
+        max-height: max(20px, 1lh);
+      }
+      .kettu-row-end {
+        display: none;
+      }
+    }
+  }
+  /* Foldable group rows with a single More button (e.g. BotWorkGroupRow) keep the 1-tool end slot
+     reserved permanently (18 px + 8 px flex gap = 26 px) and fade only RowEnd on hover so the
+     inline count + chevron never shifts or jitters under the pointer. */
+  .ui-as-chat-row[data-reserve-end][data-has-tools='1'] {
+    .kettu-row-end {
+      min-width: 18px;
+      margin-left: 0;
+    }
+    &:is(:hover, :has(:focus-visible), [data-menu], [data-badge-open]) .kettu-row-end {
+      opacity: 0;
+      pointer-events: none;
+      transition: none;
+    }
+  }
+  /* Plain rows mask their trailing end statically before the hover tools without per-frame
+     gradient interpolation, and hide all trailing end pills/indicators at once. */
+  .ui-as-chat-row[data-has-tools]:not([data-has-badges]):is(
+      :hover,
+      :has(:focus-visible),
+      [data-menu]
+    )
+    .kettu-row-body {
+    mask-image: linear-gradient(
+      to right,
+      black calc(100% - var(--kettu-row-tools-reserve) - 16px),
+      transparent calc(100% - var(--kettu-row-tools-reserve))
+    );
+  }
+  .ui-as-chat-row[data-has-tools]:not([data-has-badges]):is(
+      :hover,
+      :has(:focus-visible),
+      [data-menu]
+    )
+    .kettu-row-end {
+    opacity: 0;
+    pointer-events: none;
+    transition: none;
+  }
+  /* Under the hover tools the host pill, draft tag, pin mark and time hide at once, not half-cut by the fade. */
+  .ui-as-chat-row[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu])
+    :is(.kettu-host-pill, .kettu-draft-tag, .kettu-project-pin-mark, .kettu-row-time) {
+    opacity: 0;
+    pointer-events: none;
+    transition: none;
+  }
+  /* The tools go in the frame the row is left, so no tool shows over the title coming back. */
+  .ui-as-chat-row > .ui-as-chat-row__tools {
+    transition: none;
+  }
+  .ui-as-chat-row:is(:hover, :has(:focus-visible), [data-menu]) > .ui-as-chat-row__tools {
+    transition: opacity var(--duration-fast) ease;
+  }
+}
+.kettu-draft-tag {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: calc(17px * var(--ui-scale));
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  font-size: var(--text-caption);
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  transition: opacity var(--duration-fast) ease;
+}
+.kettu-draft-tag[data-surface] {
+  background: var(--bg-surface);
+}
+.kettu-draft-tag--interactive {
+  cursor: pointer;
+}
+.kettu-project-pin-mark {
+  color: var(--faint);
+  transition: opacity var(--duration-fast) ease;
+}
+.kettu-row-time {
+  flex-shrink: 0;
+  font-size: var(--text-caption);
+  line-height: 1.2;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition: opacity var(--duration-fast) ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-as-chat-row .kettu-row-end,
+  .ui-as-chat-row .kettu-row-body,
+  .ui-as-chat-row > .ui-as-chat-row__tools,
+  .ui-as-chat-row .ui-as-chat-row__tool,
+  .ui-as-chat-folder-row .kettu-row-end,
+  .ui-as-chat-folder-row > .ui-as-chat-row__tools,
+  .ui-as-chat-folder-row .ui-as-chat-row__tool,
+  .ui-as-chat-folder__arrow,
+  .kettu-host-pill,
+  .kettu-draft-tag,
+  .kettu-bots-head__tools,
+  .kettu-bot-row__top-end,
+  .kettu-projects-view,
+  .kettu-projects-toggle-all,
+  .kettu-view-popover__radio,
+  .kettu-view-popover__switch-row,
+  .kettu-view-chip,
+  .kettu-filter-bar__clear,
+  .kettu-host-label__state,
+  .kettu-host-row__end,
+  .kettu-project-pin-mark,
+  .kettu-row-time,
+  .kettu-side-label__arrow,
+  .kettu-pg-head,
+  .kettu-pg-head__arrow,
+  .kettu-pg-head__status,
+  .kettu-pg-head__tools {
+    transition: none !important;
+  }
+}
+:root[data-reduce-motion='always']
+  :is(
+    .ui-as-chat-row .kettu-row-end,
+    .ui-as-chat-row .kettu-row-body,
+    .ui-as-chat-row > .ui-as-chat-row__tools,
+    .ui-as-chat-row .ui-as-chat-row__tool,
+    .ui-as-chat-folder-row .kettu-row-end,
+    .ui-as-chat-folder-row > .ui-as-chat-row__tools,
+    .ui-as-chat-folder-row .ui-as-chat-row__tool,
+    .ui-as-chat-folder__arrow,
+    .kettu-host-pill,
+    .kettu-draft-tag,
+    .kettu-bots-head__tools,
+    .kettu-bot-row__top-end,
+    .kettu-projects-view,
+    .kettu-projects-toggle-all,
+    .kettu-view-popover__radio,
+    .kettu-view-popover__switch-row,
+    .kettu-view-chip,
+    .kettu-filter-bar__clear,
+    .kettu-host-label__state,
+    .kettu-host-row__end,
+    .kettu-project-pin-mark,
+    .kettu-row-time,
+    .kettu-side-label__arrow,
+    .kettu-pg-head,
+    .kettu-pg-head__arrow,
+    .kettu-pg-head__status,
+    .kettu-pg-head__tools
+  ) {
+  transition: none !important;
+}
+/* A deleted row's dust is drawn over it from its own pixels (lib/dust.ts). */
+li[data-row-exit='dust'] > * {
+  visibility: hidden;
+}
+/* Renaming changes neither a row's size nor where its words are: the box has the row's height and
+   corner. The field's height is a length, not a percentage, since only then does Chromium give its
+   text the line height, and the words would sit half a pixel lower. */
+.ui-as.ui-as .ui-as-chat-row__rename {
+  height: var(--sidebar-row-height);
+  border-radius: var(--sidebar-item-radius);
+}
+.ui-as-chat-row__rename input {
+  height: var(--sidebar-row-height);
+  line-height: var(--sidebar-row-height);
+}
+.ui-as.ui-as .ui-as-chat-row__rename.kettu-activity-row__rename {
+  align-items: flex-start;
+  height: auto;
+  min-height: calc(44px * var(--ui-scale));
+  padding-block: 5px;
+}
+.kettu-activity-row__rename input {
+  height: 1lh;
+  margin-block: -1px;
+  line-height: round(up, 1lh, 1px);
+}
+.ui-as-chat-row__rename:has(input[aria-invalid='true']) {
+  box-shadow:
+    inset 0 0 0 1px var(--danger),
+    0 0 0 3px var(--chip);
+}
+.kettu-side-label.ui-as-side__label {
+  display: flex;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+  width: fit-content;
+  border-radius: calc(var(--radius) * 2 / 3);
+  text-align: left;
+}
+.kettu-side-label:hover {
+  color: var(--muted);
+}
+.kettu-side-label__arrow {
+  display: grid;
+  opacity: 0;
+  transform: rotate(90deg);
+  transition:
+    opacity var(--duration-xs) ease,
+    transform var(--duration-frame-rise) var(--ease);
+}
+.kettu-side-label[aria-expanded='false'] .kettu-side-label__arrow {
+  opacity: 1;
+  transform: none;
+}
+.kettu-side-label:is(:hover, :focus-visible) .kettu-side-label__arrow {
+  opacity: 1;
+}
+@media (hover: none), (pointer: coarse), (max-width: 719px) {
+  .kettu-side-label__arrow {
+    opacity: 1;
+  }
+}
+.ui-as.ui-as .ui-as-side__item.kettu-side-more {
+  padding-left: 30px;
+  color: var(--muted);
+}
+.ui-as.ui-as .ui-as-side__item.kettu-side-more:hover {
+  color: var(--ink);
+}
+.kettu-side-list {
+  --kettu-side-row-gap: calc(2px * var(--spacing-scale));
+  display: flex;
+  flex-direction: column;
+}
+/* The menu stays over the scrolling list, 10 px apart. A hairline at the list's top edge shows
+   only once rows have scrolled under it. */
+.ui-as-side__nav > .ui-as-side__group:first-child {
+  padding-bottom: 10px;
+}
+.ui-as-side__nav > .ui-as-side__group:first-child::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: var(--hairline);
+  background: transparent;
+  pointer-events: none;
+}
+.ui-as-side__nav[data-scrolled] > .ui-as-side__group:first-child::after {
+  background: var(--border-subtle);
+}
+/* Scrolling together in a short window, the two are separated by the same hairline and vertical
+   rhythm used between hosts. */
+@media (max-height: 560px) {
+  .ui-as-side__nav > .ui-as-side__group:first-child {
+    padding-bottom: 0;
+  }
+  .ui-as-side__nav > .ui-as-side__group:first-child::after {
+    content: none;
+  }
+  .ui-as-side__list > .kettu-side-list {
+    margin-top: 11px;
+    padding-top: 10px;
+    border-top: var(--hairline) solid var(--border-subtle);
+  }
+}
+/* Its groups follow the menu's as App Shell spaces sibling groups. */
+.kettu-side-list .ui-as-side__group.ui-as-side__group {
+  margin-top: 10px;
+}
+.kettu-side-list .ui-as-side__group > .ui-as-side__label:first-child {
+  margin-top: 6px;
+}
+/* Avoid double top spacing on the first group right below the top-nav divider. */
+.kettu-side-list > [role='group'] > .ui-as-side__group:first-child {
+  margin-top: 0;
+}
+.kettu-side-list
+  > [role='group']
+  > .ui-as-side__group:first-child
+  > :is(.ui-as-side__label, .kettu-host-head, .kettu-pinned-head):first-child {
+  margin-top: 0;
+}
+.kettu-side-list :is(ul, li) {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* Keep a 2 px vertical gap between adjacent sidebar session rows (matching the top nav rhythm) so
+   translucent active and hovered fills never share a boundary pixel under fractional DPI scaling. */
+.kettu-side-list ul,
+.kettu-side-list .kettu-bot-subchats {
+  gap: var(--kettu-side-row-gap);
+}
+.kettu-side-list li > .ui-as-chat-row + ul,
+.kettu-side-list .ui-as-chat-folder-row + .ui-as-chat-folder__chats,
+.kettu-side-list .ui-as-chat-pinned > :not(.kettu-pinned-head) + ul:not(:empty),
+.kettu-side-list .kettu-host-pins > * + ul:not(:empty),
+.kettu-side-list :not(.kettu-bot-rows) > .kettu-side-sortable + .kettu-side-sortable,
+.kettu-side-list .kettu-pg-project-slot + .kettu-pg-project-slot {
+  margin-top: var(--kettu-side-row-gap);
+}
+/* One fill glides to the row under the pointer (lib/glide-fill.ts), as the model picker's does;
+   the row it covers leaves its own hover fill to it. Rows with a fill of their own (the current
+   one, one with its menu open) keep theirs and the glide fill waits unseen. */
+.kettu-glide-fill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  background: var(--glide-fill-bg, var(--sidebar-item-hover-bg));
+  opacity: 0;
+  pointer-events: none;
+  /* Appended after rows in DOM order, so inheriting drag would erase a hovered row's no-drag cutout. */
+  -webkit-app-region: no-drag;
+  transition:
+    transform var(--duration-base) var(--ease-out-expo),
+    width var(--duration-base) var(--ease-out-expo),
+    height var(--duration-base) var(--ease-out-expo),
+    border-radius var(--duration-base) var(--ease-out-expo),
+    opacity var(--duration-md) ease-out;
+}
+/* Floating affectUI popovers and menus are interactive surfaces, never Electron window drag handles. */
+.ui-as-popover {
+  -webkit-app-region: no-drag;
+}
+.kettu-glide-fill[data-glide='false'] {
+  transition: opacity var(--duration-md) ease-out;
+}
+[data-glide-fill] [data-glide-covered] {
+  background: transparent !important;
+}
+/* Bridge the 2 px inter-row gap from above so nested tree connectors stay continuous without
+   double-blending on sibling boundaries. */
+.kettu-tree-line {
+  top: calc(-1 * var(--kettu-side-row-gap, 0px));
+}
+.kettu-tree-line[data-last] {
+  height: calc(15px + var(--kettu-side-row-gap, 0px));
+}
+.kettu-tree-line:not([data-last]) {
+  bottom: 0;
+}
+.kettu-tree-line:not([data-last])::before {
+  top: calc(15px + var(--kettu-side-row-gap, 0px));
+}
+.kettu-row-fold-toggle:focus:not(:focus-visible) {
+  outline: none;
+}
+/* 侧边栏跨主机列表行尾的远端主机轻胶囊（方案 A：本机免标，仅远端展示 OS 图标 + 机器名）。 */
+.kettu-host-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(3px * var(--spacing-scale));
+  height: calc(18px * var(--ui-scale));
+  max-width: calc(96px * var(--ui-scale));
+  padding: 0 5px;
+  border-radius: calc(var(--radius) * 5 / 6);
+  font-size: var(--text-caption);
+  font-weight: 450;
+  line-height: 1;
+  white-space: nowrap;
+  flex: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease,
+    opacity var(--duration-fast) ease;
+}
+.kettu-host-pill--remote {
+  background: color-mix(in srgb, var(--ink) 5.5%, transparent);
+  color: var(--muted);
+}
+.ui-as-chat-row__link[aria-current='page'] .kettu-host-pill--remote,
+.kettu-bot-row__item[aria-current='page'] .kettu-host-pill--remote {
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+}
+.kettu-host-pill--away {
+  opacity: 0.62;
+}
+.kettu-host-pill__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 11px;
+  height: 11px;
+  opacity: 0.78;
+}
+.kettu-host-pill__icon[data-logo='apple'] {
+  transform: translateY(-0.5px);
+}
+.kettu-host-pill__icon[data-logo='windows'] svg {
+  width: 9.5px;
+  height: 9.5px;
+}
+.kettu-host-pill__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* A host's title over its projects, as a group's: its mark, name and state; it folds them. */
+.kettu-host-label.ui-as-side__label {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+}
+.kettu-host-label.kettu-side-label {
+  width: 100%;
+}
+.kettu-host-label :is(h3, .kettu-host-label__name) {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font: inherit;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted);
+}
+/* Open project at the end of a group's title. The button's box hangs outside the title's line so the
+   title keeps its height, and its right edge lines up with the rows' tools. */
+.kettu-projects-label.ui-as-side__label,
+.kettu-host-head {
+  display: flex;
+  align-items: center;
+}
+.kettu-projects-label.ui-as-side__label {
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+/* 单选非在线远端主机时，Projects 标题右侧展示轻量连接态（不显示添加项目按钮）。 */
+.kettu-projects-state {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  flex-shrink: 1;
+  font-weight: var(--weight-normal);
+}
+.kettu-projects-tools {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+  /* The label's padding is 6 px, and the rows' tools end 4 px from the edge. */
+  margin-right: -2px;
+}
+/* 26px active status filter bar rendered under the Projects header while any status filter is on. */
+.kettu-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 26px;
+  margin: 2px 0 4px;
+  padding: 0 8px;
+  border-radius: 7px;
+  background: var(--control-on-tint);
+  color: var(--control-on);
+  font-size: var(--text-small);
+  line-height: 1;
+}
+.kettu-filter-bar--multi {
+  margin: 4px 0 6px;
+}
+.kettu-filter-bar--activity {
+  flex: 0 0 auto;
+  margin: 2px 2px 4px;
+}
+.kettu-filter-bar__icon {
+  flex: none;
+  color: var(--control-on);
+}
+.kettu-filter-bar__text {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: var(--weight-medium);
+}
+.kettu-filter-bar__clear {
+  flex: none;
+  margin-right: -4px;
+  padding: 3px 5px;
+  border-radius: 5px;
+  color: var(--control-on);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: default;
+  outline: none;
+  transition: background-color var(--duration-fast) ease;
+}
+.kettu-filter-bar__clear:hover {
+  background: color-mix(in srgb, var(--control-on) 14%, transparent);
+}
+.kettu-filter-bar__clear:focus-visible {
+  box-shadow: 0 0 0 1.5px var(--control-on);
+}
+.kettu-projects-toggle-all {
+  flex: none;
+  margin: -4px 0;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity var(--duration-fast) ease,
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kettu-projects-label:is(:hover, :has(:focus-visible), [data-menu]) .kettu-projects-toggle-all {
+  opacity: 1;
+  pointer-events: auto;
+}
+/* Multi-host computer list: collapsed hosts sit at the standard inter-row gap, while expanded
+   hosts keep the 22 px rhythm with a centered hairline outside their border box so drag feedback
+   and placeholders keep identical metrics. */
+.kettu-side-list .kettu-side-hosts {
+  margin-top: 0;
+  gap: var(--kettu-side-row-gap);
+}
+.kettu-side-list .kettu-side-hosts > .ui-as-side__group.kettu-host-section {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.kettu-side-list
+  .kettu-side-hosts
+  > .ui-as-side__group.kettu-host-section:has(> .kettu-host-body):not([data-dnd-dragging]):has(
+    ~ .kettu-host-section:not([data-dnd-dragging])
+  ) {
+  margin-bottom: calc(22px - var(--kettu-side-row-gap));
+}
+.kettu-side-list
+  .kettu-side-hosts
+  > .kettu-host-section:has(> .kettu-host-body):not(
+    [data-dnd-dragging],
+    [data-dragging],
+    [data-dnd-placeholder]
+  ):has(
+    ~ .kettu-host-section:not([data-dnd-dragging], [data-dragging], [data-dnd-placeholder])
+  )::after {
+  content: '';
+  position: absolute;
+  top: calc(100% + 11px);
+  right: 0;
+  left: 0;
+  height: var(--hairline);
+  background: var(--border-subtle);
+  pointer-events: none;
+}
+/* A host's heading in the all-hosts view: a row like a project's, a step bolder, its system's mark
+   in the icon column. */
+.ui-as.ui-as .kettu-host-row > .ui-as-side__item.kettu-host-row__item {
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  color: var(--ink);
+}
+/* A folded host keeps its arrow, so the fold is seen without pointing at it. */
+.kettu-host-row > .kettu-host-row__item[aria-expanded='false'] .ui-as-chat-folder__arrow {
+  opacity: 1;
+}
+.kettu-host-row__logo {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+}
+.kettu-host-row__end {
+  display: inline-flex;
+  flex-shrink: 1;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+.kettu-host-label__state {
+  display: inline-flex;
+  min-width: 0;
+  flex-shrink: 1;
+  font-size: var(--text-caption);
+  font-weight: 450;
+  color: var(--faint);
+}
+/* Under the heading its Bots, pins and projects stand as blocks, a little apart. */
+.kettu-host-body {
+  display: flex;
+  flex-direction: column;
+  margin-top: var(--kettu-side-row-gap);
+}
+.kettu-host-body > * + * {
+  margin-top: 6px;
+}
+.kettu-host-pins,
+.kettu-host-projects {
+  display: flex;
+  flex-direction: column;
+}
+@media (hover: none), (pointer: coarse), (max-width: 719px) {
+  .kettu-projects-view,
+  .kettu-projects-toggle-all {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+.kettu-host-head {
+  margin: 16px 0 4px;
+}
+.kettu-side-list .ui-as-side__group > .kettu-host-head:first-child {
+  margin-top: 6px;
+}
+.kettu-host-head > .kettu-host-label {
+  flex: 1 1 0;
+  margin: 0;
+}
+.kettu-add-project {
+  flex: none;
+  margin: -4px -2px -4px 0;
+}
+.kettu-locate-session {
+  flex: none;
+  margin: -4px 0;
+  color: var(--faint);
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease,
+    opacity var(--duration-fast) ease;
+}
+.kettu-projects-label:is(:hover, :has(:focus-visible), [data-menu])
+  .kettu-locate-session:not([data-disabled]) {
+  color: var(--muted);
+}
+.kettu-locate-session:not([data-disabled]):hover {
+  color: var(--ink);
+}
+.kettu-locate-session[data-disabled] {
+  opacity: 0.42;
+  cursor: default;
+}
+.kettu-locate-session[data-disabled]:hover {
+  background: transparent;
+  color: var(--faint);
+}
+/* Subtle compositor-only highlight pulse when revealing or locating a session row, or opening a
+   Bot task from a reference to it. */
+:is(.ui-as-chat-row__link, .kbp-td__title)[data-reveal-pulse] {
+  position: relative;
+}
+:is(.ui-as-chat-row__link, .kbp-td__title)[data-reveal-pulse]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: var(--shell-accent-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--shell-accent) 42%, transparent);
+  opacity: 0;
+  animation: kettu-reveal-pulse calc(950ms * var(--motion-scale)) var(--ease-out-quint) both;
+}
+@keyframes kettu-reveal-pulse {
+  0% {
+    opacity: 0;
+  }
+  18% {
+    opacity: 1;
+  }
+  42% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-as-chat-row__link[data-reveal-pulse]::after {
+    animation: none;
+    opacity: 0.85;
+  }
+  .kbp-td__title[data-reveal-pulse]::after {
+    animation: none;
+  }
+}
+:root[data-reduce-motion='always'] .ui-as-chat-row__link[data-reveal-pulse]::after {
+  animation: none;
+  opacity: 0.85;
+}
+:root[data-reduce-motion='always'] .kbp-td__title[data-reveal-pulse]::after {
+  animation: none;
+}
+.kettu-host-head > .kettu-add-project {
+  margin-right: 4px;
+}
+/* 折叠侧边栏窄轨下隐藏标题行附加操作与展开子列表。 */
+.ui-as-app[data-collapsed] .kettu-add-project,
+.ui-as-app[data-collapsed] .kettu-bots-head__tools,
+.ui-as-app[data-collapsed] .kettu-bots-head__count,
+.ui-as-app[data-collapsed] .kettu-projects-label__count,
+.ui-as-app[data-collapsed] .kettu-bot-fold,
+.ui-as-app[data-collapsed] .kettu-locate-session,
+.ui-as-app[data-collapsed] .kettu-projects-view,
+.ui-as-app[data-collapsed] .kettu-filter-bar,
+.ui-as-app[data-collapsed] .kettu-projects-toggle-all,
+.ui-as-app[data-collapsed] .kettu-draft-tag,
+.ui-as-app[data-collapsed] .kettu-bot-row__expand,
+.ui-as-app[data-collapsed] .kettu-bot-subchats,
+.ui-as-app[data-collapsed] .kettu-pg-head-row,
+.ui-as-app[data-collapsed] .kettu-pg-empty,
+.ui-as-app[data-collapsed] .kettu-pg-ungroup-drop {
+  display: none;
+}
+.ui-as-app[data-collapsed] .kettu-host-body > * + * {
+  margin-top: 0;
+}
+.ui-as-app[data-collapsed] .kettu-pg-body {
+  padding-left: 0;
+}
+.ui-as-app[data-collapsed] .kettu-pg-section + .kettu-pg-section,
+.ui-as-app[data-collapsed] .kettu-pg-ungrouped,
+.ui-as-app[data-collapsed]
+  .kettu-pg-list[data-sort='activity']
+  > .kettu-pg-section:not(:first-child),
+.ui-as-app[data-collapsed]
+  .kettu-pg-list[data-sort='activity']
+  > .kettu-pg-section
+  + .kettu-pg-project-slot {
+  margin-top: 0;
+}

@@ -20,9 +20,7 @@ import type { AgentStatus } from '@shared/agent-host'
 import {
   CONTEXT_WINDOW_PRESETS,
   formatContextTokens,
-  formatProviderBalance,
   isProviderConversionEnabled,
-  isProviderKeyQuota,
   resolveProviderRoute,
   supportedProtocolsForHarness,
   supportsModelProviders,
@@ -116,6 +114,8 @@ import {
   SettingsField,
 } from './settings-dialog'
 import { attachAgentProvidersGlide } from './settings-glide'
+import { hasBalanceFigure } from './providers/balance-age'
+import { BalanceFigure } from './providers/balance-figure'
 
 const FOLLOW_SESSION = '__follow_session__'
 const CONTEXT_AUTO = '__context_auto__'
@@ -681,17 +681,6 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
                     : providerModelsCleared(provider)
                       ? t('agents.modelProviders.noneTicked')
                       : `${t('agents.modelProviders.modelCount', { count: enabledCount })} · ${previewModels.join(', ')}${enabledCount > previewModels.length ? '…' : ''}`
-                const balance = provider.isLocal
-                  ? null
-                  : formatProviderBalance(provider.balance, t('providers.detail.balance.unlimited'))
-                const balanceTitle =
-                  !provider.isLocal && provider.balance && !provider.balance.error
-                    ? provider.balance.unlimited
-                      ? t('providers.detail.balance.keyUnlimitedTooltip')
-                      : isProviderKeyQuota(provider.balance, provider.balanceSpec)
-                        ? t('providers.detail.balance.keyQuotaGroup')
-                        : undefined
-                    : undefined
                 const isAuthBad = provider.status.state === 'auth_error'
                 const isDown = provider.status.state === 'unreachable'
                 const isErr = provider.status.state === 'error'
@@ -789,10 +778,8 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
                               {t('providers.list.actionRetry')}
                             </button>
                           </>
-                        ) : balance ? (
-                          <span className="kmp-num kmp-muted" title={balanceTitle}>
-                            {balance}
-                          </span>
+                        ) : hasBalanceFigure(provider) ? (
+                          <BalanceFigure provider={provider} muted />
                         ) : null}
                         <DropdownMenu>
                           <DropdownMenuTrigger

@@ -3,18 +3,18 @@
 
 import { Add01Icon, ArrowRight01Icon, File01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { isProviderKeyQuota } from '@shared/agent-providers'
 import type { DiscoveredConfigProvider, ModelProvider, ProviderPreset } from '@shared/providers'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { SetButton } from '../controls'
+import { hasBalanceFigure } from './balance-age'
+import { BalanceFigure } from './balance-figure'
 import {
   PARTNER_APPLY_URL,
   catalogGroupOf,
   enabledModelsCount,
-  formatCurrencyAmount,
   formatNameList,
   openExternalUrl,
   presetDescription,
@@ -149,22 +149,6 @@ export function ProviderListTable({
         const isDown = provider.status.state === 'unreachable'
         const isAuthBad = provider.status.state === 'auth_error'
         const isErr = provider.status.state === 'error'
-        const balance =
-          !provider.isLocal && provider.balance && !provider.balance.error
-            ? provider.balance.unlimited
-              ? t('providers.detail.balance.unlimited')
-              : provider.balance.total !== null
-                ? formatCurrencyAmount(provider.balance.total, provider.balance.currency)
-                : null
-            : null
-        const balanceTitle =
-          !provider.isLocal && provider.balance && !provider.balance.error
-            ? provider.balance.unlimited
-              ? t('providers.detail.balance.keyUnlimitedTooltip')
-              : isProviderKeyQuota(provider.balance, provider.balanceSpec)
-                ? t('providers.detail.balance.keyQuotaGroup')
-                : undefined
-            : undefined
 
         return (
           <div
@@ -217,10 +201,8 @@ export function ProviderListTable({
                 >
                   {t('providers.list.actionRetry')}
                 </SetButton>
-              ) : balance ? (
-                <span className="kmp-num" title={balanceTitle}>
-                  {balance}
-                </span>
+              ) : hasBalanceFigure(provider) ? (
+                <BalanceFigure provider={provider} />
               ) : (
                 <span className="kmp-faint">—</span>
               )}

@@ -71,7 +71,7 @@ Cline's `@cline/sdk` is no dependency either: the `cline` package Kettu installs
 | Terminal                    | xterm.js in the renderer, `node-pty` in the terminal host             |
 | Localization                | i18next with react-i18next, catalogs in `src/shared/locales`          |
 
-affectUI items come from its registry with `pnpm shadcn add @affectui/<item> -p src/renderer/src/components/affect`, which needs `AFFECTUI_TOKEN` for Pro items. Pro files keep the license notice at their top and are not under this project's license; change them only where wiring and translated copy need it, and point their color variables at the theme's tokens in `styles/affect.css`.
+affectUI items come from its registry with `pnpm shadcn add @affectui/<item> -p src/renderer/src/components/affect`, which needs `AFFECTUI_TOKEN` for Pro items. Pro files keep the license notice at their top and are not under this project's license; change them only where wiring and translated copy need it, and point their color variables at the theme's tokens in `styles/affect/`.
 
 Never add a library that overlaps one of these. The detailed usage rules are in [CONTRIBUTING.md](./CONTRIBUTING.md); read it before UI work.
 
@@ -152,6 +152,7 @@ Kettu drives agents that run shell commands, so these are not negotiable:
 
 - **Formatting**: Prettier (single quotes, no semicolons, 100 columns) and ESLint own the style; do not format against them.
 - **Imports**: use the `@renderer/*` and `@shared/*` aliases instead of deep relative paths.
+- **File size**: a source file has at most 2,000 lines. The files that already have more are listed in `tools/lint/file-size.json` with a number that only goes down; `pnpm lint` checks both. New code goes into a module of its own, in the folder beside the large file: `sessions/` for `sessions.ts`, `agent-manager/` for `agents.ts`, `host/` for `host.ts`, `styles/affect/` for the styles. A group of a manager's methods is a class that lists what it needs of the manager in an interface, as `src/agent-host/sessions/side-questions.ts` does. After moving code out of a listed file, run `node tools/lint/file-size.mjs --update`.
 - **Shared code**: `src/shared` is a workspace package that clients outside the browser and Node.js run too. It uses only the globals `src/shared/runtime.d.ts` declares, and `pnpm typecheck` checks it against them; its Node.js-only and page-only files are listed in its `tsconfig.json`.
 - **Comments**: English and ASCII only, and only when they say what the code cannot, such as the reason for a workaround or an edge case. No commented-out code.
 - **Dependencies**: ask the maintainer before adding any. Renderer-only libraries go in `devDependencies` because Vite bundles them; only modules a process loads at runtime instead of from the bundle, such as `node-pty` and `electron-updater`, go in `dependencies`. `pnpm shadcn add` installs into `dependencies`, so move what it adds.

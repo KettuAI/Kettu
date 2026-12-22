@@ -1,0 +1,545 @@
+/* An ask once answered, settled onto a quiet sunken surface without heavy shadows. */
+.ks-answered {
+  min-width: 0;
+  border-radius: var(--radius-code);
+  background: var(--bg-code-block);
+  box-shadow: var(--code-block-ring);
+  font-size: var(--ui-size);
+  line-height: calc(20px * var(--ui-scale));
+}
+.ks-answered__head {
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--spacing-scale));
+  min-height: calc(44px * var(--ui-scale));
+  padding: 10px 10px 0 16px;
+  color: var(--thread-muted);
+}
+.ks-answered[data-kind='done'] .ks-answered__head {
+  color: var(--thread-add);
+}
+.ks-answered__title {
+  flex: none;
+  font-weight: var(--weight-medium);
+  color: var(--thread-ink);
+}
+.ks-answered__device {
+  margin-left: -4px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-small);
+  color: var(--thread-muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-answered__list {
+  display: grid;
+  gap: var(--space-2);
+  padding: 2px 16px 12px 42px;
+}
+.ks-answered__list li {
+  display: grid;
+  gap: calc(1px * var(--spacing-scale));
+  min-width: 0;
+}
+.ks-answered__question {
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--thread-muted);
+}
+.ks-answered__answer {
+  color: var(--thread-ink);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.ks-answered__answer--quiet {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  color: var(--thread-muted);
+}
+.ks-answered__toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  height: calc(28px * var(--ui-scale));
+  margin-left: auto;
+  padding: 0 8px 0 10px;
+  border-radius: var(--radius);
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--thread-text);
+  transition: background-color var(--duration-sm) ease;
+}
+.ks-answered__toggle:hover {
+  background: var(--thread-hover);
+}
+.ks-answered__toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.ks-answered__toggle svg {
+  transition: transform var(--duration-md) ease;
+}
+.ks-answered__quote {
+  margin: 2px 16px 12px 42px;
+  padding-left: 10px;
+  border-left: 2px solid var(--thread-line-strong);
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--thread-text);
+}
+.ks-answered__plan {
+  padding: 8px 12px 12px;
+}
+.ks-answered__end {
+  height: 10px;
+}
+.ks-answered__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 10px 0 42px;
+}
+
+/* Approval Card (plan, elicitation, workflow suggestion, setup, Bot channel reply): drop the outer
+   gray tray so only a single clean neutral surface card remains. */
+.ks-thread .ui-apc:is(.ks-plan, .ks-suggest, .ks-setup, .ks-bot-reply) {
+  max-width: none;
+  padding: 0;
+  overflow: visible;
+  border-radius: var(--radius-card);
+  background: transparent;
+}
+.ks-thread .ui-apc:is(.ks-plan, .ks-suggest, .ks-setup, .ks-bot-reply) .ui-apc__card {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  box-shadow:
+    inset 0 0 0 var(--hairline) var(--border-default),
+    var(--elevation-card);
+}
+.ks-thread
+  .ui-apc:is(.ks-plan, .ks-suggest, .ks-setup, .ks-bot-reply)
+  .ui-apc__pending[data-leaving] {
+  top: 0;
+  right: 0;
+  left: 0;
+}
+/* The plan clamps itself, so the card's own scroller would hide the mode and the note under it. */
+.ks-plan .ui-apc__preview {
+  max-height: none;
+  overflow: visible;
+}
+.ks-suggest .ui-apc__preview {
+  max-height: none;
+  overflow: visible;
+}
+.ks-suggest--editing .ui-apc__btn--ghost {
+  background: var(--thread-hover);
+  color: var(--thread-ink);
+}
+.ks-suggest__editing {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  border-top: var(--border-width) solid var(--thread-line);
+  padding-top: 10px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--thread-muted);
+}
+.ks-suggest__revoke {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-shrink: 0;
+  height: calc(24px * var(--ui-scale));
+  padding: 0 8px;
+  border-radius: calc(var(--radius) * 7 / 6);
+  border: var(--hairline) solid var(--border-subtle);
+  background: transparent;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
+}
+.ks-suggest__revoke:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-default);
+  color: var(--text-primary);
+}
+.ks-suggest__revoke:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.ks-suggest-invalid {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+  border-radius: var(--radius-card);
+  border: var(--hairline) solid var(--border-subtle);
+  background: var(--bg-sidebar);
+  padding: 12px 14px;
+  opacity: 0.72;
+}
+.ks-suggest-invalid__badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  border-radius: 999px;
+  border: var(--hairline) solid var(--border-subtle);
+  background: var(--bg-subtle);
+  padding: 2px 8px;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.ks-suggest-invalid__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: 4px;
+  border-top: var(--hairline) solid var(--border-subtle);
+  padding-top: 8px;
+}
+.ks-plan__preview {
+  display: flex;
+  flex-direction: column;
+  gap: calc(10px * var(--spacing-scale));
+  font-size: var(--ui-size);
+  line-height: 1.55;
+  color: var(--thread-ink);
+}
+.ks-plan__label {
+  margin-top: 4px;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--thread-muted);
+}
+.ks-plan__body {
+  position: relative;
+  min-width: 0;
+  padding-right: 28px;
+}
+.ks-plan__copy {
+  position: absolute;
+  top: -4px;
+  right: -6px;
+  display: grid;
+  place-items: center;
+  width: calc(28px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
+  border-radius: var(--radius);
+  color: var(--thread-faint);
+  transition:
+    background-color var(--duration-sm) ease,
+    color var(--duration-sm) ease;
+}
+.ks-plan__copy:hover {
+  background: var(--thread-hover);
+  color: var(--thread-text);
+}
+.ks-plan__changes ul {
+  display: grid;
+  gap: calc(2px * var(--spacing-scale));
+  margin-top: 8px;
+}
+.ks-plan__changes li {
+  display: flex;
+  gap: var(--space-2);
+  padding: 3px 8px;
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+.ks-plan__changes li[data-kind='same'] {
+  font-size: var(--text-small);
+  color: var(--thread-muted);
+}
+.ks-plan__changes li[data-kind='added'] {
+  background: var(--success-tint);
+}
+.ks-plan__changes li[data-kind='removed'] {
+  background: var(--danger-tint);
+  color: var(--thread-text);
+  text-decoration: line-through;
+}
+.ks-plan__changes li > span:first-child {
+  flex: none;
+  width: 10px;
+  font-family: var(--font-mono);
+  font-weight: var(--weight-semibold);
+  text-decoration: none;
+}
+.ks-plan__changes li[data-kind='added'] > span:first-child {
+  color: var(--thread-add);
+}
+.ks-plan__changes li[data-kind='removed'] > span:first-child {
+  color: var(--thread-del);
+}
+.ks-plan__note {
+  height: calc(34px * var(--ui-scale));
+  min-width: 0;
+  padding: 0 12px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--thread-line-strong);
+  font-size: var(--ui-size);
+  color: var(--thread-ink);
+  outline: none;
+  transition: box-shadow var(--duration-sm) ease;
+}
+.ks-plan__note::placeholder {
+  color: var(--thread-muted);
+}
+.ks-plan__note:focus {
+  box-shadow: inset 0 0 0 1px var(--thread-muted);
+}
+.ks-plan__moved {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: calc(22px * var(--ui-scale));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--thread-muted);
+}
+.ks-plan__moved b {
+  font-weight: var(--weight-medium);
+  color: var(--thread-text);
+}
+.ks-answered__head--alone {
+  padding-bottom: 10px;
+}
+
+/* Computer use's setup on Approval Card: a picture of the switch, the step and its dots; only
+   this computer's window can take a step, so elsewhere the card offers Not now alone. */
+.ks-thread .ui-apc.ks-setup {
+  max-width: none;
+}
+[data-elsewhere] .ks-setup .ui-apc__approve {
+  display: none;
+}
+.ks-setup__body {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+.ks-setup__steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.ks-setup__dots {
+  display: flex;
+  gap: calc(6px * var(--spacing-scale));
+}
+.ks-setup__dots span {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--thread-line-strong);
+  transition:
+    width var(--duration-frame-rise) ease,
+    background-color var(--duration-frame-rise) ease;
+}
+.ks-setup__dots span[data-state='current'] {
+  width: 16px;
+  background: var(--thread-ink);
+}
+.ks-setup__dots span[data-state='done'] {
+  background: var(--thread-add);
+}
+.ks-thread .ui-apc__desc {
+  overflow: visible;
+  white-space: normal;
+}
+
+/* Bot channel reply approval on compact Approval Card: 28x28 channel icon slot, single-line
+   metadata header, hairline-separated preview, and a strictly single-row compact footer. */
+.ks-thread .ui-apc.ks-bot-reply .ui-apc__pending > .ui-apc__card {
+  padding: 12px 14px;
+}
+.ks-thread .ui-apc.ks-bot-reply .ui-apc__head {
+  align-items: center;
+  gap: calc(10px * var(--spacing-scale));
+}
+.ks-thread .ui-apc.ks-bot-reply .ui-apc__icon {
+  width: 28px;
+  height: 28px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-subtle);
+  color: var(--icon-default);
+}
+.ks-thread .ui-apc.ks-bot-reply .ui-apc__titles {
+  padding-top: 0;
+}
+.ks-thread .ui-apc.ks-bot-reply .ui-apc__title {
+  font-size: var(--ui-size);
+  font-weight: var(--weight-semibold);
+  line-height: calc(18px * var(--ui-scale));
+}
+.ks-thread .ui-apc.ks-bot-reply .ui-apc__desc {
+  margin-top: 1px;
+  overflow: hidden;
+  font-size: var(--text-small);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-thread .ui-apc.ks-bot-reply .ui-apc__preview {
+  gap: var(--space-2);
+  max-height: none;
+  overflow: visible;
+  margin-top: 10px;
+  padding-top: 10px;
+}
+.ks-thread .ui-apc.ks-bot-reply .ui-apc__card > .ui-apc__foot {
+  flex-wrap: nowrap;
+  margin-top: 10px;
+  padding: 9px 0 0;
+}
+.ks-thread .ui-apc.ks-bot-reply .ui-apc__actions {
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
+  margin-left: 0;
+  gap: calc(6px * var(--spacing-scale));
+}
+.ks-thread .ui-apc.ks-bot-reply .ui-apc__actions > .ui-apc__btn--ghost {
+  margin-right: auto;
+}
+.ks-thread .ui-apc.ks-bot-reply .ui-apc__btn {
+  flex: none;
+  height: calc(28px * var(--ui-scale));
+  min-height: calc(28px * var(--ui-scale));
+  padding: 0 10px;
+  border-radius: calc(var(--radius) * 7 / 6);
+  font-size: var(--text-small);
+  white-space: nowrap;
+  gap: calc(6px * var(--spacing-scale));
+}
+.ks-thread .ui-apc.ks-bot-reply .ui-apc__btn--primary,
+.ks-thread .ui-apc.ks-bot-reply .ui-apc__btn--quiet {
+  padding-right: 7px;
+}
+.ks-thread .ui-apc.ks-bot-reply .ui-apc__kbd {
+  height: calc(18px * var(--ui-scale));
+  min-width: 18px;
+  padding: 0 4px;
+  border-radius: calc(var(--radius) * 5 / 6);
+  font-size: var(--text-caption);
+}
+.ks-bot-reply__preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.ks-bot-reply__preview .ks-card-error {
+  margin-top: 0;
+}
+.ks-bot-reply__ask {
+  overflow: hidden;
+  padding-left: 8px;
+  border-left: 2px solid var(--border-subtle);
+  font-size: var(--text-small);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-bot-reply__note {
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+}
+
+/* An MCP server's form or page on Approval Card. */
+.ks-form__message {
+  font-size: calc(14px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  white-space: pre-wrap;
+  color: var(--thread-ink);
+}
+.ks-form {
+  display: grid;
+  grid-template-columns: 8.25rem minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-3) var(--space-4);
+}
+.ks-form__label {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: calc(34px * var(--ui-scale));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--thread-text);
+}
+.ks-form__label > span {
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-normal);
+  color: var(--thread-muted);
+}
+.ks-form__field {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--space-1);
+  min-width: 0;
+  min-height: calc(34px * var(--ui-scale));
+}
+.ks-form__hint {
+  font-size: var(--text-small);
+  color: var(--thread-muted);
+}
+.ks-form__error {
+  font-size: var(--text-small);
+  color: var(--danger);
+}
+.ks-link {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: var(--bg-code-block);
+  color: var(--thread-text);
+}
+.ks-link__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.ks-link__text b {
+  font-weight: var(--weight-semibold);
+  color: var(--thread-ink);
+}
+.ks-link__text span {
+  overflow: hidden;
+  font: calc(12px * var(--ui-scale))/calc(18px * var(--ui-scale)) var(--font-mono);
+  color: var(--thread-muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-answered__values {
+  display: grid;
+  grid-template-columns: 8.25rem minmax(0, 1fr);
+  gap: calc(6px * var(--spacing-scale)) var(--space-4);
+  padding: 0 16px 12px 42px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+}
+.ks-answered__values dt {
+  color: var(--thread-muted);
+}
+.ks-answered__values dd {
+  overflow-wrap: anywhere;
+  color: var(--thread-ink);
+}

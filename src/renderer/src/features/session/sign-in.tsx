@@ -198,7 +198,7 @@ export function SignIn({
             )}
           </EmptyDescription>
         </EmptyHeader>
-        <EmptyContent className="max-w-[440px] gap-3">
+        <EmptyContent className="max-w-[calc(440px*var(--ui-scale))] gap-3">
           {credentialsCleared && page === null && (
             <p className="text-xs text-muted-foreground">
               {t('signIn.credentialsClearedHint', { agent: name })}

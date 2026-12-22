@@ -194,6 +194,15 @@ describe('claimControlSocket (POSIX)', () => {
     expect(await lstat(lockPath).catch(() => null)).toBeNull()
   })
 
+  it('takes no merge of a pull request from the command line', async () => {
+    const dir = await makeTempDir()
+    const socketPath = path.join(dir, 'control.sock')
+    cleanup.push({ claimed: await claimControlSocket(socketPath, serveReal(process.pid, dir)) })
+    await expect(
+      callControl(socketPath, 'git.mergePullRequest' as 'status', undefined, 2000),
+    ).rejects.toMatchObject({ code: 'unknown_method' })
+  })
+
   it('rejects a second claim while a daemon owns the socket and leaves the live daemon untouched', async () => {
     const dir = await makeTempDir()
     const socketPath = path.join(dir, 'control.sock')

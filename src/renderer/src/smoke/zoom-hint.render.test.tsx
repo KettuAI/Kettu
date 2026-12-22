@@ -118,7 +118,7 @@ describe('The zoom hint', () => {
   })
 
   it('stays away when Settings changes the zoom', async () => {
-    const field = screen.getByRole('combobox', { name: 'Zoom' })
+    const field = screen.getByRole('combobox', { name: 'Window zoom' })
     await act(async () => {
       fireEvent.change(field, { target: { value: '125' } })
       fireEvent.keyDown(field, { key: 'Enter' })

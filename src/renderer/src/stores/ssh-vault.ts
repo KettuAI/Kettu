@@ -9,7 +9,7 @@ import {
   type SshPortForward,
   type SshVaultSnapshot,
 } from '@shared/ssh-vault'
-import { hostAt } from '@renderer/lib/host'
+import { errorMessage, hostAt } from '@renderer/lib/host'
 import type { HostScope } from './host-scope'
 
 export interface HostSshState {
@@ -133,7 +133,7 @@ export async function refreshSshVault(scope: HostScope): Promise<void> {
     patchHost(scope.hostId, {
       loaded: true,
       loading: false,
-      error: error instanceof Error ? error.message : String(error),
+      error: errorMessage(error),
     })
   }
 }

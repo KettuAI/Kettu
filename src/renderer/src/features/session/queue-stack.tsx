@@ -34,6 +34,7 @@ import { eventOriginTarget } from '@renderer/lib/affect-popover'
 import { errorMessage, host } from '@renderer/lib/host'
 import { formatShortcut } from '@renderer/lib/platform'
 import { useClock } from '@renderer/lib/use-now'
+import { uiScale, useUiScale } from '@renderer/lib/ui-scale'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { hostOfSession } from '@renderer/stores/sessions'
 import { prefersReducedMotion } from '@renderer/stores/settings'
@@ -95,9 +96,9 @@ function decisionEventText(event: FromKettuEvent | undefined, t: Translate): str
   return null
 }
 
-const TAB = 58 // Card height as the tab, TUCK of it tucked behind the composer tray
-const ROW = 46 // Card height as an open row
-const STEP = 34 // Visible height of an open row above the one in front of it
+const BASE_TAB = 32 // Card height as the tab, over the TUCK of it behind the composer tray
+const BASE_STEP = 34 // Visible height of an open row above the one in front of it
+const ROW_LAP = 12 // How much of an open row lies behind the one in front of it
 const PEEK = 6 // Visible edge of a folded card above the one in front of it
 const INSET = 12 // Horizontal narrowing per layer back on each side
 const TUCK = 26 // Overlap tucked behind the tray top edge (.kettu-queue bottom margin)
@@ -118,7 +119,7 @@ function queueStackOpenRise(count: number): number {
   if (count <= 1) return 0
   const shown = Math.min(count, SHOWN)
   const foldedAbove = Math.min(Math.max(0, count - SHOWN), 3)
-  return (shown - 1) * STEP + foldedAbove * PEEK
+  return (shown - 1) * BASE_STEP * uiScale() + foldedAbove * PEEK
 }
 
 /**
@@ -167,6 +168,9 @@ export function QueueStack({
     !runState.awaiting
   const sessionId = session.id
   const n = queue.length
+  const scale = useUiScale()
+  const step = BASE_STEP * scale
+  const tab = BASE_TAB * scale + TUCK
   const root = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
   const [offset, setOffset] = useState(0)
@@ -347,7 +351,7 @@ export function QueueStack({
       // Scrolled past: slides down behind the composer tray.
       const d = -pos
       return {
-        y: d * STEP,
+        y: d * step,
         depth: 0,
         shape: 0,
         content: clamp(1 - d * 1.4, 0, 1),
@@ -360,12 +364,12 @@ export function QueueStack({
     if (pos <= last) {
       const lo = Math.floor(pos)
       const content = lerp(FADE[lo]!, FADE[Math.min(lo + 1, last)]!, pos - lo)
-      return { y: -pos * STEP, depth: pos, shape: Math.min(pos, 1), content, front, alpha: 1, z }
+      return { y: -pos * step, depth: pos, shape: Math.min(pos, 1), content, front, alpha: 1, z }
     }
     // Above the view: folds into up to three 6 px edges.
     const d = pos - last
     return {
-      y: -last * STEP - Math.min(d, 3) * PEEK,
+      y: -last * step - Math.min(d, 3) * PEEK,
       depth: last + Math.min(d, 3),
       shape: 1,
       content: FADE[last]! * clamp(1 - d, 0, 1),
@@ -451,8 +455,8 @@ export function QueueStack({
                   transform: `translateY(${p.y}px)`,
                   left: p.depth * INSET,
                   right: p.depth * INSET,
-                  height: lerp(TAB, ROW, p.shape),
-                  paddingBottom: lerp(TUCK, ROW - STEP, p.shape),
+                  height: lerp(tab, step + ROW_LAP, p.shape),
+                  paddingBottom: lerp(TUCK, ROW_LAP, p.shape),
                   borderRadius: `${14 - 2 * p.shape}px ${14 - 2 * p.shape}px ${12 * p.shape}px ${12 * p.shape}px`,
                   opacity: p.alpha,
                   zIndex: p.z,

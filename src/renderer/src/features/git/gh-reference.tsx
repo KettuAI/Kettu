@@ -935,7 +935,8 @@ export function ReferenceCard({
   )
 }
 
-export const REFERENCE_CARD_CLASS = 'flex w-[340px] flex-col gap-2.5 px-3.5 pt-3.5 pb-3.25'
+export const REFERENCE_CARD_CLASS =
+  'flex w-[calc(340px*var(--ui-scale))] flex-col gap-2.5 px-3.5 pt-3.5 pb-3.25'
 
 /** A trigger of the app's own, such as a sidebar badge, that shows a reference's card on hover. */
 export function ReferenceHoverCard({

@@ -38,7 +38,7 @@ export function SignInPage({
   return (
     <ProtectedSurface surface="sign-in" elevated>
       <main className="flex min-h-dvh items-center justify-center bg-app px-5 py-10 text-primary">
-        <div className="flex w-full max-w-sm flex-col gap-6">
+        <div className="flex w-full max-w-[calc(24rem*var(--ui-scale))] flex-col gap-6">
           <div className="flex flex-col items-start gap-4">
             <BrandIcon size={48} />
             <h1 className="text-xl font-semibold">{t('hosted.signIn.title')}</h1>

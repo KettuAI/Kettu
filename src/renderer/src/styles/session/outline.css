@@ -1,0 +1,256 @@
+/* Jump to latest: an ink chevron at rest; the turn's nine dots in the fox orange only while there
+   is a state to show, so rest never reads as a running turn. A running turn moves the dots as the
+   status line does; a turn waiting for the user beats the centre. The chevron and the dots share
+   one grid cell and cross-fade. */
+.ks-jump {
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: var(--thread-card);
+  box-shadow: var(--thread-float-shadow);
+  color: var(--thread-ink);
+}
+.ks-jump:hover {
+  background: var(--bg-app);
+}
+.ks-jump > * {
+  grid-area: 1 / 1;
+  transition:
+    opacity var(--duration-md) ease,
+    transform var(--duration-md) ease;
+}
+.ks-jump__dots {
+  overflow: visible;
+}
+.ks-jump__dots circle {
+  fill: var(--thread-fox);
+  opacity: 0.22;
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: opacity var(--duration-frame-rise) ease;
+}
+.ks-jump:is([data-mark='idle'], [data-mark='ended'], :hover, :focus-visible) .ks-jump__dots,
+.ks-jump:not([data-mark='idle'], [data-mark='ended'], :hover, :focus-visible) .ks-jump__arrow {
+  opacity: 0;
+  transform: scale(0.8);
+}
+/* The waiting beat stops while pointed at and holds still out of view at the thread's end, as the
+   phase loops do in jump-to-latest.tsx. */
+.ks-jump:is(:hover, :focus-visible) circle[data-cell] {
+  animation: none !important;
+}
+.ks-jump[data-active='false'] circle[data-cell] {
+  animation-play-state: paused !important;
+}
+.ks-jump[data-mark='ended'] {
+  color: var(--thread-fox);
+}
+.ks-jump[data-mark='running'] circle[data-still] {
+  opacity: 1;
+}
+.ks-jump[data-mark='waiting'] circle[data-cell='4'] {
+  opacity: 1;
+  /* 等待态中心点心跳按 20fps 步进限帧，避免在 100/120Hz 高刷屏上持续满帧重绘。 */
+  animation: ks-jump-beat calc(1.4s * var(--motion-scale)) steps(28, end) infinite;
+}
+.ks-jump[data-mark='failed'] circle {
+  fill: var(--danger);
+}
+.ks-jump[data-mark='failed'] circle[data-cell='4'] {
+  opacity: 1;
+}
+.ks-jump[data-mark='ended'] .ks-jump__arrow {
+  animation: ks-jump-nudge calc(420ms * var(--motion-scale)) cubic-bezier(0.3, 0, 0.3, 1)
+    calc(600ms * var(--motion-scale)) both;
+}
+.ks-jump[data-mark='failed'] {
+  animation: ks-jump-shake calc(420ms * var(--motion-scale)) cubic-bezier(0.36, 0.07, 0.19, 0.97)
+    calc(340ms * var(--motion-scale)) both;
+}
+@keyframes ks-jump-beat {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.45);
+  }
+}
+@keyframes ks-jump-nudge {
+  0%,
+  100% {
+    transform: none;
+  }
+  45% {
+    transform: translateY(2.5px);
+  }
+}
+@keyframes ks-jump-shake {
+  0%,
+  100% {
+    transform: none;
+  }
+  20% {
+    transform: translateX(-3px);
+  }
+  40% {
+    transform: translateX(3px);
+  }
+  60% {
+    transform: translateX(-2px);
+  }
+  80% {
+    transform: translateX(1.5px);
+  }
+}
+
+/* The message outline: a dash per message at the thread's left, packed at rest. The pointer spreads
+   it into rows of 10 px, each dash lengthening as the pointer nears it, and the message under the
+   pointer shows beside it. Only transform and color move. */
+.ks-outline {
+  width: 36px;
+  height: 0;
+}
+.ks-outline[data-compact] {
+  width: 22px;
+}
+.ks-outline__row {
+  position: absolute;
+  top: -5px;
+  left: 0;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 10px;
+  padding-left: 14px;
+  cursor: pointer;
+  transition: transform var(--duration-lg) var(--ease-out-quint);
+}
+.ks-outline[data-compact] > .ks-outline__row {
+  padding-left: 5px;
+}
+.ks-outline__dash {
+  flex-shrink: 0;
+  width: 20px;
+  height: 2px;
+  border-radius: calc(var(--radius) / 6);
+  background: var(--thread-line-strong);
+  transform-origin: left center;
+  transition:
+    transform var(--duration-base) var(--ease-out-quint),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+.ks-outline__row[data-near] > .ks-outline__dash {
+  background: var(--thread-faint);
+}
+.ks-outline__row[data-current] > .ks-outline__dash {
+  background: var(--thread-muted);
+}
+/* While a find is open: the turns with matches in the find color, the current one deepest. */
+.ks-outline__row[data-quiet] > .ks-outline__dash {
+  background: color-mix(in srgb, var(--thread-line-strong) 60%, transparent);
+}
+.ks-outline__row[data-hits] > .ks-outline__dash {
+  background: color-mix(in srgb, var(--attention-dot) 60%, transparent);
+}
+.ks-outline__row[data-found] > .ks-outline__dash {
+  background: var(--attention-dot);
+}
+.ks-outline__row[data-pointed] > .ks-outline__dash {
+  background: var(--thread-ink);
+}
+.ks-outline__row[data-hits][data-pointed] > .ks-outline__dash {
+  background: var(--attention-dot);
+}
+.ks-outline__keys {
+  position: absolute;
+  left: 8px;
+  width: 26px;
+  border-radius: var(--radius-sm);
+  pointer-events: none;
+}
+.ks-outline[data-compact] > .ks-outline__keys {
+  left: 3px;
+  width: 17px;
+}
+.ks-outline[data-compact] > .ks-outline__keys:focus-visible {
+  outline-offset: 1px;
+}
+/* The ring is drawn around the packed rail, so the pointer spreading it hides the ring. */
+.ks-outline[data-open] > .ks-outline__keys {
+  outline-color: transparent;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ks-outline__row,
+  .ks-outline__dash {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] :is(.ks-outline__row, .ks-outline__dash) {
+  transition: none;
+}
+.ks-outline__item {
+  padding: 6px 8px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--thread-muted);
+}
+.ks-outline__item[data-highlighted],
+.ks-outline__item[data-reading] {
+  color: var(--thread-ink);
+}
+.ks-outline__item[data-reading] {
+  font-weight: var(--weight-medium);
+}
+/* A row with matches in the find's color, as its dash; the current match's turn in bold. */
+.ks-outline__item[data-hits] {
+  color: var(--attention);
+}
+.ks-outline__item[data-quiet]:not([data-highlighted]) {
+  color: color-mix(in srgb, var(--thread-faint) 70%, transparent);
+}
+.ks-outline__hits {
+  flex-shrink: 0;
+  opacity: 0.7;
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+}
+/* What a row ends with when it has no matches: when it was sent, or the running or loading dots. */
+.ks-outline__time,
+.ks-outline__count {
+  flex-shrink: 0;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-normal);
+  font-variant-numeric: tabular-nums;
+  color: var(--thread-faint);
+}
+.ks-outline__item[data-highlighted] .ks-outline__time,
+.ks-outline__item[data-reading] .ks-outline__time {
+  color: var(--thread-muted);
+}
+.ks-outline__state {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 16px;
+}
+/* The card's filter: the words it matched, and a line of the text for a match only there. */
+.ks-outline__item mark {
+  border-radius: calc(var(--radius) * 0.5);
+  background: var(--match);
+  color: inherit;
+}
+.ks-outline__item--two > :last-child {
+  line-height: calc(18px * var(--ui-scale));
+}
+.ks-outline__lines {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: calc(1px * var(--spacing-scale));
+}
+.ks-outline__snippet {
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-normal);
+  color: var(--thread-faint);
+}

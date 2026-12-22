@@ -16,6 +16,10 @@ import {
   TEXT_SIZE_MAX,
   TEXT_SIZE_MIN,
   TEXT_SIZE_PRESETS,
+  DEFAULT_UI_SIZE,
+  UI_SIZE_MAX,
+  UI_SIZE_MIN,
+  UI_SIZE_PRESETS,
   ZOOM_PERCENT_MAX,
   ZOOM_PERCENT_MIN,
   ZOOM_PRESET_PERCENTS,
@@ -186,6 +190,14 @@ export const ZOOM_NUMBER_FIELD: NumberFieldSpec = {
   presets: ZOOM_PRESET_PERCENTS,
 }
 
+export const UI_SIZE_NUMBER_FIELD: NumberFieldSpec = {
+  min: UI_SIZE_MIN,
+  max: UI_SIZE_MAX,
+  defaultValue: DEFAULT_UI_SIZE,
+  unit: 'px',
+  presets: UI_SIZE_PRESETS,
+}
+
 export const TEXT_SIZE_NUMBER_FIELD: NumberFieldSpec = {
   min: TEXT_SIZE_MIN,
   max: TEXT_SIZE_MAX,
@@ -259,6 +271,7 @@ export const AUTOFIX_FAILURES_NUMBER_FIELD: NumberFieldSpec = {
 /** All Settings number-field specs, exported for invariant tests (preset count, bounds, defaults). */
 export const ALL_SETTINGS_NUMBER_FIELDS: Readonly<Record<string, NumberFieldSpec>> = {
   zoom: ZOOM_NUMBER_FIELD,
+  uiSize: UI_SIZE_NUMBER_FIELD,
   textSize: TEXT_SIZE_NUMBER_FIELD,
   codeSize: CODE_SIZE_NUMBER_FIELD,
   terminalSize: TERMINAL_SIZE_NUMBER_FIELD,

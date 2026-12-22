@@ -68,7 +68,7 @@ export const SshAlertEntry = memo(function SshAlertEntry({
 
           <div
             data-selectable=""
-            className="mt-3 grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1.5 rounded-xl border border-(--danger-border) bg-surface p-3 font-mono text-[11px] break-all"
+            className="mt-3 grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1.5 rounded-xl border border-(--danger-border) bg-surface p-3 font-mono text-[calc(11px*var(--ui-scale))] break-all"
           >
             <div className="text-secondary">
               <span className="font-sans font-semibold text-tertiary">{t('ssh.alert.host')}: </span>

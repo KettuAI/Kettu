@@ -39,6 +39,7 @@ import {
 } from './copy-prompt'
 import { filterOutline, queryWords, rowTime } from './filter'
 import { markFound } from './found'
+import { uiScale } from '@renderer/lib/ui-scale'
 import { CARD_CHROME, OutlineCard, type CardAnchor } from './outline-card'
 import {
   alignOutlineList,
@@ -433,7 +434,10 @@ export const MessageOutline = memo(function MessageOutline({
     const top = (view?.top ?? 0) + CARD_INSET
     const box = visible ? rail.current?.getBoundingClientRect() : undefined
     if (!box) return pointAnchor((view?.left ?? 0) + CARD_INSET - CARD_GAP, top)
-    const cardHeight = Math.min(maxList, CARD_CHROME + rows.length * LIST_ROW)
+    const cardHeight = Math.min(
+      maxList,
+      CARD_CHROME * uiScale() + rows.length * LIST_ROW * uiScale(),
+    )
     return pointAnchor(box.right, Math.max(top, box.top - cardHeight / 2))
   }
   const openCard = (): void => {
@@ -559,13 +563,14 @@ export const MessageOutline = memo(function MessageOutline({
     const railEl = rail.current
     if (!railEl || rows.length === 0) return
     const railTop = railEl.getBoundingClientRect().top
-    const total = 2 * LIST_PAD + rows.length * LIST_ROW
+    const total = 2 * LIST_PAD + rows.length * LIST_ROW * uiScale()
     const listHeight = Math.min(total, maxList)
     const bounds = resolveBounds(railTop, listHeight)
     const targetY = railTop + messageOffset(index, rows.length, dashes, around)
     const aligned = alignOutlineList({
       index,
       rowCount: rows.length,
+      rowHeight: LIST_ROW * uiScale(),
       maxList,
       targetY,
       boundTop: bounds.top,
@@ -586,7 +591,7 @@ export const MessageOutline = memo(function MessageOutline({
     if (!railEl || rows.length === 0) return
 
     const railTop = railEl.getBoundingClientRect().top
-    const total = 2 * LIST_PAD + rows.length * LIST_ROW
+    const total = 2 * LIST_PAD + rows.length * LIST_ROW * uiScale()
     const listHeight = Math.min(total, maxList)
     const bounds = resolveBounds(railTop, listHeight)
     const targetY = railTop + messageOffset(index, rows.length, dashes, around)
@@ -595,6 +600,7 @@ export const MessageOutline = memo(function MessageOutline({
       alignOutlineList({
         index,
         rowCount: rows.length,
+        rowHeight: LIST_ROW * uiScale(),
         maxList,
         targetY,
         boundTop: bounds.top,

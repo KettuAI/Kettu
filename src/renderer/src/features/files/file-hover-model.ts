@@ -10,7 +10,7 @@ export const FILE_HOVER_CLOSE_DELAY_MS = 180
  * and still respecting Base UI's `--available-width` / `--available-height` collision clamp.
  */
 export const FILE_HOVER_POPUP_SIZE =
-  'max-h-[min(400px,48vh,var(--available-height,100vh),calc(100vh-32px))] w-[min(540px,42vw,var(--available-width,100vw),calc(100vw-24px))] min-w-[min(260px,calc(100vw-24px))]'
+  'max-h-[min(400px*var(--ui-scale),48vh,var(--available-height,100vh),calc(100vh-32px))] w-[min(540px*var(--ui-scale),42vw,var(--available-width,100vw),calc(100vw-24px))] min-w-[min(260px*var(--ui-scale),calc(100vw-24px))]'
 /** Maximum rendered lines in one hover preview so scrolling stays smooth. */
 export const FILE_HOVER_MAX_LINES = 400
 /** Maximum rendered characters in one hover preview so minified files stay bounded. */

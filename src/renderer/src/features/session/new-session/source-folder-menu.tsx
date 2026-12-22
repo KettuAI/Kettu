@@ -103,12 +103,12 @@ export function SourceFolderMenu({
                         <span className="truncate text-xs text-muted-foreground">{hint}</span>
                       )}
                       {primary && (
-                        <span className="shrink-0 text-[11px] text-muted-foreground">
+                        <span className="shrink-0 text-[calc(11px*var(--ui-scale))] text-muted-foreground">
                           {t('newSession.sourceFolderPrimary')}
                         </span>
                       )}
                     </span>
-                    <span className="truncate font-mono text-[11px] text-muted-foreground">
+                    <span className="truncate font-mono text-[calc(11px*var(--ui-scale))] text-muted-foreground">
                       {display}
                     </span>
                   </span>

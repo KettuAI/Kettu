@@ -17,6 +17,7 @@ import { getProjectOwnershipIndex, normalizeProjectPathKey } from '@shared/proje
 import { projectGroupCollapseKey } from '@shared/project-groups'
 import { collectSidebarCollapsibleScope, hasAnyOpenSidebarGroup } from '@shared/sidebar-collapsed'
 import {
+  ACTIVITY_VIEW_HEADER_HEIGHT,
   computeActivitySashDrag,
   resetActivityViewHeights,
   resolveActivityViewLayouts,
@@ -41,6 +42,7 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isHosted } from '@renderer/lib/platform'
+import { uiScale } from '@renderer/lib/ui-scale'
 import { cn } from '@renderer/lib/utils'
 import { parseShownProjectBotIds, shownProjectBotIdsKey, useBotsStore } from '@renderer/stores/bots'
 import {
@@ -677,6 +679,7 @@ export function ActivityPanel() {
           containerHeight,
           deltaY: moveEvent.clientY - startY,
           currentCustomHeights: initialHeights,
+          headerHeight: ACTIVITY_VIEW_HEADER_HEIGHT * uiScale(),
         })
         latestHeights = result.heights
         setDragHeights(result.heights)
@@ -721,6 +724,7 @@ export function ActivityPanel() {
         containerHeight: container.clientHeight,
         deltaY,
         currentCustomHeights: useViewStore.getState().activityViewHeights,
+        headerHeight: ACTIVITY_VIEW_HEADER_HEIGHT * uiScale(),
       })
       setActivityViewHeights(result.heights)
     },

@@ -33,6 +33,9 @@ export const TRIM_BATCH = 200
 /** How long memory keeps a thread it read back whole, for the edit, fork or handover that asked. */
 export const WHOLE_HOLD_MS = 10 * 60_000
 
+/** How many webhook calls that never ran a session names, as many as a webhook lists. */
+export const DROPPED_CALLS_KEPT = 20
+
 /** How long and how many completed `sessions.queue` requestIds are cached to deduplicate retries. */
 export const QUEUE_REQUEST_DEDUPE_TTL_MS = 10 * 60_000
 

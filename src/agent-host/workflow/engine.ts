@@ -1381,6 +1381,12 @@ export class TaskEngine implements TaskSessionHooks {
     return this.tasks.get(taskId)?.outside === true
   }
 
+  /** The session whose card started the task, null when none did; undefined for an unknown task. */
+  startedFrom(taskId: string): string | null | undefined {
+    const task = this.tasks.get(taskId)
+    return task && (task.from?.sessionId ?? null)
+  }
+
   /** Human-readable fallback title for a workflow step session from task/workflow and step name. */
   private stepFallbackTitle(task: TaskRecord, round: RoundRecord): string | null {
     const step = stepOf(task.workflow, round.stepId)

@@ -478,7 +478,7 @@ export function WorkflowBlueprint({
                     title={t('newSession.workflow.executionSettingsTitle')}
                     aria-label={t('newSession.workflow.executionSettingsTitle')}
                     className={cn(
-                      'inline-flex h-6 items-center gap-1 rounded-[7px] px-2 text-[11px] font-medium transition-colors',
+                      'inline-flex h-6 items-center gap-1 rounded-[7px] px-2 text-[calc(11px*var(--ui-scale))] font-medium transition-colors',
                       hasPoolWarning
                         ? 'bg-(--warning-tint) text-warning hover:opacity-90'
                         : customSettingsCount > 0
@@ -495,7 +495,7 @@ export function WorkflowBlueprint({
                 />
                 <span>{t('newSession.workflow.executionSettings')}</span>
                 {customSettingsCount > 0 && !hasPoolWarning && (
-                  <span className="inline-flex size-3.75 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--control-on)_18%,transparent)] text-[10px] tabular-nums">
+                  <span className="inline-flex size-3.75 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--control-on)_18%,transparent)] text-[calc(10px*var(--ui-scale))] tabular-nums">
                     {customSettingsCount}
                   </span>
                 )}
@@ -689,7 +689,7 @@ export function WorkflowBlueprint({
                   aria-selected={viewMode === 'dag'}
                   onClick={() => setViewMode('dag')}
                   className={cn(
-                    'inline-flex h-5 items-center justify-center gap-1 rounded-[5px] px-1.5 text-[11px] font-medium transition-colors',
+                    'inline-flex h-5 items-center justify-center gap-1 rounded-[5px] px-1.5 text-[calc(11px*var(--ui-scale))] font-medium transition-colors',
                     viewMode === 'dag'
                       ? 'bg-surface text-primary shadow-xs'
                       : 'text-tertiary hover:text-primary',
@@ -704,7 +704,7 @@ export function WorkflowBlueprint({
                   aria-selected={viewMode === 'list'}
                   onClick={() => setViewMode('list')}
                   className={cn(
-                    'inline-flex h-5 items-center justify-center gap-1 rounded-[5px] px-1.5 text-[11px] font-medium transition-colors',
+                    'inline-flex h-5 items-center justify-center gap-1 rounded-[5px] px-1.5 text-[calc(11px*var(--ui-scale))] font-medium transition-colors',
                     viewMode === 'list'
                       ? 'bg-surface text-primary shadow-xs'
                       : 'text-tertiary hover:text-primary',
@@ -814,7 +814,7 @@ export function WorkflowBlueprint({
                       <span className="flex min-w-0 items-center gap-1.5">
                         <span className="truncate text-meta font-medium text-primary">{title}</span>
                         {step.reviewOf.length > 0 && (
-                          <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--agent-violet)_11%,transparent)] px-1.5 py-0.5 text-[10px] font-medium text-(--agent-violet)">
+                          <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--agent-violet)_11%,transparent)] px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-(--agent-violet)">
                             {t('newSession.workflow.freshReviewShort')}
                           </span>
                         )}
@@ -850,7 +850,7 @@ export function WorkflowBlueprint({
                       </span>
                       <span className="flex shrink-0 items-center justify-end gap-1.5 text-small text-tertiary">
                         {remoteHost ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-(--control-on-tint) px-2 py-0.5 text-[10.5px] font-medium text-(--control-on)">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-(--control-on-tint) px-2 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium text-(--control-on)">
                             <Glyph icon={ComputerIcon} size={10} />
                             <span>{remoteHost}</span>
                           </span>
@@ -868,7 +868,7 @@ export function WorkflowBlueprint({
                       side="bottom"
                       align="end"
                       sideOffset={6}
-                      className="w-[316px] max-w-[92vw] overflow-hidden p-0 shadow-(--thread-float-shadow)"
+                      className="w-[calc(316px*var(--ui-scale))] max-w-[92vw] overflow-hidden p-0 shadow-(--thread-float-shadow)"
                     >
                       <WorkflowStepInspector
                         key={`${draftScopeKey ?? ''}:${step.id}`}
@@ -894,7 +894,7 @@ export function WorkflowBlueprint({
                   key={`row-${rowIdx}`}
                   className="kettu-wf-parallel-group my-1 flex flex-col gap-0.5 rounded-xl px-2 py-1.5"
                 >
-                  <div className="flex items-center justify-between px-1.5 pb-0.5 text-[10.5px] font-medium text-(--thread-done)">
+                  <div className="flex items-center justify-between px-1.5 pb-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium text-(--thread-done)">
                     <span>
                       {t('newSession.workflow.parallelGroupLabel', { count: rowSteps.length })}
                     </span>
@@ -1278,7 +1278,7 @@ function DagViewport({
                   <span className="kettu-wf-node__title">{title}</span>
                   <span
                     className={cn(
-                      'shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium',
+                      'shrink-0 rounded-full px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium',
                       modeTone,
                     )}
                   >
@@ -1314,12 +1314,15 @@ function DagViewport({
                 <span className="kettu-wf-node__title">{title}</span>
                 <span className="flex shrink-0 items-center gap-1">
                   <span
-                    className={cn('rounded-full px-1.5 py-0.5 text-[10px] font-medium', modeTone)}
+                    className={cn(
+                      'rounded-full px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium',
+                      modeTone,
+                    )}
                   >
                     {t(`newSession.workflow.mode.${stepMode}`)}
                   </span>
                   {remoteHost && (
-                    <span className="inline-flex max-w-22 items-center gap-0.5 rounded-full bg-(--control-on-tint) px-1.5 py-0.5 text-[10px] font-medium text-(--control-on)">
+                    <span className="inline-flex max-w-22 items-center gap-0.5 rounded-full bg-(--control-on-tint) px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-(--control-on)">
                       <Glyph icon={ComputerIcon} size={9.5} className="shrink-0" />
                       <span className="truncate">{remoteHost}</span>
                     </span>
@@ -1358,7 +1361,7 @@ function DagViewport({
                       />
                     )}
                   </div>
-                  <div className="flex items-center justify-between gap-1.5 text-[10.5px]">
+                  <div className="flex items-center justify-between gap-1.5 text-[calc(10.5px*var(--ui-scale))]">
                     <span className="truncate text-secondary">
                       {names.model ?? t('newSession.workflow.defaultModelShort')}
                     </span>
@@ -1393,7 +1396,7 @@ function DagViewport({
                   </span>
                   <span className="flex shrink-0 items-center gap-1.5">
                     {names.effort && (
-                      <span className="inline-flex items-center gap-1 text-[11px] text-tertiary">
+                      <span className="inline-flex items-center gap-1 text-[calc(11px*var(--ui-scale))] text-tertiary">
                         <EffortArcIcon level={names.effort} />
                         <span>{names.effort}</span>
                       </span>
@@ -1429,7 +1432,7 @@ function DagViewport({
                 side="right"
                 align="center"
                 sideOffset={10}
-                className="w-[316px] max-w-[92vw] overflow-hidden p-0 shadow-(--thread-float-shadow)"
+                className="w-[calc(316px*var(--ui-scale))] max-w-[92vw] overflow-hidden p-0 shadow-(--thread-float-shadow)"
               >
                 <WorkflowStepInspector
                   key={`${draftScopeKey ?? ''}:${step.id}`}
@@ -1482,7 +1485,7 @@ function DagViewport({
           >
             <Glyph icon={MinusSignIcon} size={11} />
           </button>
-          <span className="min-w-9 text-center text-[11px] font-medium text-secondary tabular-nums">
+          <span className="min-w-9 text-center text-[calc(11px*var(--ui-scale))] font-medium text-secondary tabular-nums">
             {Math.round(zoom * 100)}%
           </span>
           <button

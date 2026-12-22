@@ -802,7 +802,7 @@ export const css = /* css */ `
   --ui-ts-shadow: 0 0 0 1px var(--ui-ts-line), 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 24px -6px rgba(0, 0, 0, 0.1);
   --ui-ts-focus: rgba(23, 23, 23, 0.22);
   --ui-ts-ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --ui-ts-width: 356px;
+  --ui-ts-width: calc(356px * var(--ui-scale));
   --ui-ts-offset: 24px;
   position: fixed;
   z-index: 9999;
@@ -812,7 +812,7 @@ export const css = /* css */ `
   margin: 0;
   padding: 0;
   font-family: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  font-size: 13.5px;
+  font-size: calc(13.5px * var(--ui-scale));
   line-height: 1.45;
   color: var(--ui-ts-text);
   -webkit-font-smoothing: antialiased;
@@ -864,8 +864,8 @@ export const css = /* css */ `
 .ui-ts__toast[data-behind] .ui-ts__timer { opacity: 0; }
 
 .ui-ts__text { position: relative; flex: 1; min-width: 0; }
-.ui-ts__title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--ui-ts-ink); font-weight: 500; line-height: 20px; overflow-wrap: anywhere; }
-.ui-ts__desc { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; margin-top: 1px; font-size: 13px; line-height: 18px; color: var(--ui-ts-muted); overflow-wrap: anywhere; }
+.ui-ts__title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--ui-ts-ink); font-weight: 500; line-height: calc(20px * var(--ui-scale)); overflow-wrap: anywhere; }
+.ui-ts__desc { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; margin-top: 1px; font-size: calc(13px * var(--ui-scale)); line-height: calc(18px * var(--ui-scale)); color: var(--ui-ts-muted); overflow-wrap: anywhere; }
 /* Changed text slides in with a soft blur; the old text fades out on top */
 .ui-ts__copy[data-changed] { animation: ui-ts-text-in 300ms var(--ui-ts-ease) both; }
 .ui-ts__ghost { position: absolute; top: 0; left: 0; right: 0; pointer-events: none; animation: ui-ts-text-out 220ms ease both; }
@@ -894,8 +894,8 @@ export const css = /* css */ `
 .ui-ts__icon[data-type="info"] .ui-ts__info { opacity: 1; }
 
 .ui-ts:has([data-multi-action]) {
-  --ui-ts-width: 540px;
-  width: min(540px, calc(100% - 2 * var(--ui-ts-offset)));
+  --ui-ts-width: calc(540px * var(--ui-scale));
+  width: min(540px * var(--ui-scale), calc(100% - 2 * var(--ui-ts-offset)));
 }
 .ui-ts__toast:has([data-multi-action]) .ui-ts__title {
   display: block;
@@ -912,12 +912,12 @@ export const css = /* css */ `
 .ui-ts__action {
   flex: none;
   align-self: center;
-  height: 28px;
+  height: calc(28px * var(--ui-scale));
   margin: -4px 0;
   padding: 0 10px;
   border-radius: 8px;
   background: var(--ui-ts-button);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-scale));
   font-weight: 500;
   color: var(--ui-ts-ink);
   white-space: nowrap;
@@ -936,8 +936,8 @@ export const css = /* css */ `
   display: grid;
   place-items: center;
   flex: none;
-  width: 24px;
-  height: 24px;
+  width: calc(24px * var(--ui-scale));
+  height: calc(24px * var(--ui-scale));
   margin: -3px 0 -3px -4px;
   border-radius: 6px;
   color: var(--ui-ts-muted);
@@ -981,8 +981,8 @@ export const css = /* css */ `
 }
 /* Touch screens: a bigger close button and a taller action button */
 @media (hover: none) and (pointer: coarse) {
-  .ui-ts__close { width: 32px; height: 32px; margin: -7px -4px; }
-  .ui-ts__action { height: 36px; margin: -8px -2px -8px 0; padding: 0 14px; border-radius: 10px; font-size: 13px; }
+  .ui-ts__close { width: calc(32px * var(--ui-scale)); height: calc(32px * var(--ui-scale)); margin: -7px -4px; }
+  .ui-ts__action { height: calc(36px * var(--ui-scale)); margin: -8px -2px -8px 0; padding: 0 14px; border-radius: 10px; font-size: calc(13px * var(--ui-scale)); }
 }
 @media (prefers-reduced-motion: reduce) {
   .ui-ts *:not(.ui-ts__spin):not(.ui-ts__timer), .ui-ts *::before, .ui-ts *::after { animation: none !important; transition: none !important; }

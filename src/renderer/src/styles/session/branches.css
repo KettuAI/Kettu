@@ -1,0 +1,190 @@
+/* Native session branch navigator (Pi). */
+.ks-branch-chip {
+  flex: none;
+}
+.ks-branch-chip[data-locked] {
+  color: var(--shell-faint);
+}
+.ks-branch {
+  display: flex;
+  flex-direction: column;
+}
+.ks-branch__head {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--spacing-scale));
+  padding: 10px 12px;
+  border-bottom: calc(var(--border-width) * 0.5) solid var(--border-subtle);
+}
+.ks-branch__title-row {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+  color: var(--shell-muted);
+}
+.ks-branch__title {
+  font-size: var(--text-small);
+  font-weight: var(--weight-semibold);
+  color: var(--shell-ink);
+}
+.ks-branch__count {
+  font-size: var(--text-caption);
+  color: var(--shell-muted);
+}
+.ks-branch__switching {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(5px * var(--spacing-scale));
+  margin-left: auto;
+  font-size: var(--text-caption);
+  color: var(--shell-muted);
+}
+.ks-branch__notice {
+  display: flex;
+  align-items: flex-start;
+  gap: calc(6px * var(--spacing-scale));
+  font-size: var(--text-caption);
+  line-height: calc(15px * var(--ui-scale));
+  color: var(--shell-muted);
+}
+.ks-branch__error {
+  display: flex;
+  align-items: flex-start;
+  gap: calc(6px * var(--spacing-scale));
+  font-size: var(--text-caption);
+  line-height: calc(15px * var(--ui-scale));
+  color: var(--danger);
+}
+.ks-branch__state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: 20px 14px;
+  font-size: var(--text-small);
+  color: var(--shell-muted);
+}
+.ks-branch__state--error {
+  flex-direction: column;
+  align-items: flex-start;
+}
+.ks-branch__empty {
+  padding: 18px 14px;
+  font-size: var(--text-small);
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--shell-muted);
+}
+.ks-branch__list {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 6px;
+}
+.ks-branch__row {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: transparent;
+  color: var(--shell-ink);
+  text-align: left;
+  transition: background-color var(--duration-xs) ease;
+}
+.ks-branch__row--disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+.ks-branch__row:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1px;
+}
+.ks-branch__node-slot {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  height: calc(17px * var(--ui-scale));
+}
+.ks-branch__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+}
+.ks-branch__dot--current {
+  background: var(--control-on);
+}
+.ks-branch__dot--path {
+  background: var(--shell-ink);
+}
+.ks-branch__dot--other {
+  border: var(--border-width-strong) solid var(--border-strong);
+  background: transparent;
+}
+.ks-branch__main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  min-width: 0;
+}
+.ks-branch__row-top {
+  display: flex;
+  align-items: center;
+  gap: calc(5px * var(--spacing-scale));
+  min-width: 0;
+}
+.ks-branch__label {
+  flex: none;
+  max-width: calc(96px * var(--ui-scale));
+  overflow: hidden;
+  font-size: var(--text-caption);
+  line-height: calc(16px * var(--ui-scale));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-tertiary);
+}
+.ks-branch__row-title {
+  overflow: hidden;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  line-height: calc(17px * var(--ui-scale));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--shell-ink);
+}
+.ks-branch__badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(3px * var(--spacing-scale));
+  margin-left: auto;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  line-height: calc(16px * var(--ui-scale));
+  white-space: nowrap;
+}
+.ks-branch__badge--current {
+  color: var(--control-on);
+}
+.ks-branch__row-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  font-size: var(--text-caption);
+  line-height: calc(15px * var(--ui-scale));
+  color: var(--shell-muted);
+}
+.ks-title[data-unfocused] {
+  color: var(--shell-text);
+}
+.ks-title[data-unfocused]:hover {
+  color: var(--shell-ink);
+}

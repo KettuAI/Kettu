@@ -13,6 +13,7 @@ import { detectProviderBalance, readProviderBalance } from './balance'
 import {
   LOCAL_MODELS_FRESH_MS,
   ProviderLibrary as HostProviderLibrary,
+  BALANCE_FRESH_MS,
   REMOTE_MODELS_FRESH_MS,
 } from './library'
 import {
@@ -33,6 +34,7 @@ import {
 } from './probe'
 import {
   validateProviderCreate,
+  validateProviderRefreshBalances,
   validateProviderRefreshModels,
   validateProviderTest,
   validateProviderUpdate,
@@ -3397,6 +3399,153 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
     pending[4]!.resolve(['model-scope-old'])
     expect((await refreshScopeOld).updatedIds).toEqual([])
     expect(library.get(provider.id)?.models.map((m) => m.id)).toEqual(['model-scope-b'])
+  })
+
+  describe('balances refreshed when needed (#6346)', () => {
+    async function balanceLibrary() {
+      const dir = await makeTempDir()
+      const clock = { now: 5_000_000 }
+      const asked: string[] = []
+      const answer: { status: number; remaining: number; gate: Promise<void> | null } = {
+        status: 200,
+        remaining: 10,
+        gate: null,
+      }
+      const options = {
+        userDataPath: dir,
+        saveSecretKey: async () => {},
+        now: () => clock.now,
+        fetch: (async (input, init) => {
+          const headers = (init?.headers ?? {}) as Record<string, string>
+          asked.push(`${String(input)} ${headers['Authorization'] ?? ''}`)
+          const { status, remaining, gate } = answer
+          if (gate) await gate
+          return new Response(JSON.stringify({ remaining, unit: 'USD' }), { status })
+        }) as typeof fetch,
+      }
+      const library = new ProviderLibrary(options)
+      await library.load()
+      const add = (name: string, balanceSpec: { reader: string } | null = { reader: 'sub2api' }) =>
+        library.create({
+          name,
+          endpoints: { chat: `https://${name}.example.com/v1` },
+          apiKey: `sk-fake-balance-${name}`,
+          balanceSpec,
+        })
+      return { library, options, clock, asked, answer, add }
+    }
+
+    it('asks each provider at most once in two minutes, unless the user asks', async () => {
+      const { library, clock, asked, answer, add } = await balanceLibrary()
+      const one = await add('one')
+      const two = await add('two')
+
+      // A turn on one provider, then a menu and the usage page, from any number of clients.
+      await library.refreshBalances({ providerIds: [one.id] })
+      await library.refreshBalances({ providerIds: [one.id, two.id] })
+      await library.refreshBalances()
+      expect(asked).toHaveLength(2)
+
+      clock.now += BALANCE_FRESH_MS - 1
+      await library.refreshBalances()
+      expect(asked).toHaveLength(2)
+
+      answer.remaining = 7
+      expect((await library.refreshBalance(one.id))?.total).toBe(7)
+      expect(asked).toHaveLength(3)
+
+      clock.now += 1
+      await library.refreshBalances()
+      expect(asked).toHaveLength(4)
+      expect(library.get(two.id)?.balance).toMatchObject({ total: 7, fetchedAt: clock.now })
+    })
+
+    it('shares one read between requests made at the same time', async () => {
+      const { library, asked, answer, add } = await balanceLibrary()
+      const one = await add('one')
+      let open = (): void => {}
+      answer.gate = new Promise((resolve) => (open = resolve))
+      const reads = [
+        library.refreshBalances(),
+        library.refreshBalances({ providerIds: [one.id] }),
+        library.refreshBalance(one.id),
+        library.refreshBalance(one.id),
+      ]
+      open()
+      const results = await Promise.all(reads)
+      expect(asked).toHaveLength(1)
+      expect(results[2]).toMatchObject({ total: 10 })
+    })
+
+    it('keeps the last amount and its time when a read fails, and waits before the next', async () => {
+      const { library, options, clock, asked, answer, add } = await balanceLibrary()
+      const one = await add('one')
+      await library.refreshBalances()
+      const readAt = clock.now
+
+      answer.status = 500
+      clock.now += BALANCE_FRESH_MS
+      await library.refreshBalances()
+      const kept = library.get(one.id)?.balance
+      expect(kept).toMatchObject({ total: 10, fetchedAt: readAt })
+      expect(kept?.error).toContain('500')
+      await library.refreshBalances()
+      expect(asked).toHaveLength(2)
+
+      const reloaded = new ProviderLibrary(options)
+      await reloaded.load()
+      expect(reloaded.get(one.id)?.balance).toEqual(kept)
+
+      answer.status = 200
+      clock.now += BALANCE_FRESH_MS
+      await library.refreshBalances()
+      expect(library.get(one.id)?.balance).toMatchObject({
+        total: 10,
+        fetchedAt: clock.now,
+        error: null,
+      })
+    })
+
+    it('asks nothing for a provider without a balance query, a key, or that is local', async () => {
+      const { library, asked, add } = await balanceLibrary()
+      await add('off', null)
+      const keyless = await add('keyless')
+      await library.clearKey(keyless.id)
+      await library.create({ name: 'local', endpoints: { chat: 'http://127.0.0.1:4100/v1' } })
+      await library.refreshBalances()
+      await library.refreshBalances({ providerIds: ['gone'] })
+      expect(asked).toEqual([])
+    })
+
+    it('drops the balance of another key or address, a late one included, and reads at once', async () => {
+      const { library, asked, answer, add } = await balanceLibrary()
+      const one = await add('one')
+      await library.refreshBalances()
+
+      await library.setKey(one.id, 'sk-fake-balance-other')
+      expect(library.get(one.id)?.balance).toBeNull()
+      answer.status = 500
+      await library.refreshBalances()
+      expect(asked.at(-1)).toContain('Bearer sk-fake-balance-other')
+      expect(library.get(one.id)?.balance?.total).toBeNull()
+
+      let open = (): void => {}
+      Object.assign(answer, { status: 200, gate: new Promise<void>((resolve) => (open = resolve)) })
+      const late = library.refreshBalance(one.id)
+      await library.update(one.id, { endpoints: { chat: 'https://moved.example.com/v1' } })
+      open()
+      expect(await late).toBeNull()
+      expect(library.get(one.id)?.balance).toBeNull()
+    })
+
+    it('validates the providers a client names', () => {
+      expect(validateProviderRefreshBalances(undefined)).toBeUndefined()
+      expect(validateProviderRefreshBalances({ providerIds: ['one', 'one'] })).toEqual({
+        providerIds: ['one'],
+      })
+      expect(() => validateProviderRefreshBalances({ providerIds: ['../bad'] })).toThrow()
+      expect(() => validateProviderRefreshBalances({ providerIds: 'one' })).toThrow()
+    })
   })
 
   it('drops stale in-flight test(), refreshBalance(), and syncModels() writes after key change (#6664)', async () => {

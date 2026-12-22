@@ -1,0 +1,211 @@
+// Settings, Conversation as data.
+
+import { BubbleChatIcon } from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import { localizeUpstreamTitlesState } from '@shared/session-title-settings'
+import { DEFAULT_SETTINGS } from '@shared/settings'
+import { useSettingsStore } from '@renderer/stores/settings'
+import { useViewStore } from '@renderer/stores/view'
+import { useIdleArchiveChoice } from './idle-archive-choice'
+import { IdleArchive } from './idle-archive-row'
+import type { RowDef, SectionDef } from './model'
+import {
+  AutoTranslateThoughts,
+  SessionTitleConstraintsField,
+  ThinkingTranslationModelChoice,
+} from './light-model-controls'
+import {
+  AutoHideFloatingBoard,
+  BoardPlacement,
+  GuidedQuestions,
+  NewSessionBoard,
+  RestoreAttachmentsOnCancel,
+  RestorePromptOnCancel,
+} from './conversation-controls'
+import { GeneralSwitch } from './general-controls'
+import { UsageIndicatorsChoice } from './usage-section'
+import { group } from './section-group'
+
+export function useConversationSection(): SectionDef {
+  const { t } = useTranslation('settings')
+  const board = group('board', t('conversation.groups.board'))
+  const composer = group('composer', t('conversation.groups.composer'))
+  const display = group('display', t('conversation.groups.display'))
+  const sessionTitlesGroup = group('session-titles', t('conversation.groups.sessionTitles'))
+  const boardPlacement = useViewStore((s) => s.boardPlacement)
+  const restorePromptOnCancel = useSettingsStore(
+    (s) => s.settings.thread.restorePromptOnCancel ?? DEFAULT_SETTINGS.thread.restorePromptOnCancel,
+  )
+  const sessionTitles = useSettingsStore(
+    (s) => s.settings.general.sessionTitles ?? DEFAULT_SETTINGS.general.sessionTitles,
+  )
+  const localizeUpstreamTitles = localizeUpstreamTitlesState({ sessionTitles })
+  const idleArchive = useIdleArchiveChoice()
+  return {
+    id: 'conversation',
+    title: t('sections.conversation'),
+    description: t('pages.conversation'),
+    icon: BubbleChatIcon,
+    rows: [
+      {
+        id: 'board-placement',
+        setting: 'conversation.board-placement',
+        group: board,
+        render: () => <BoardPlacement />,
+      },
+      ...(boardPlacement === 'floating'
+        ? [
+            {
+              id: 'auto-hide-floating-board',
+              setting: 'conversation.auto-hide-floating-board',
+              group: board,
+              render: () => (
+                <AutoHideFloatingBoard label={t('conversation.autoHideFloatingBoard.name')} />
+              ),
+            } satisfies RowDef,
+          ]
+        : []),
+      {
+        id: 'new-session-board',
+        setting: 'conversation.new-session-board',
+        group: board,
+        render: () => <NewSessionBoard />,
+      },
+      {
+        id: 'guided-questions',
+        setting: 'conversation.guided-questions',
+        group: group('question', t('conversation.groups.question')),
+        render: () => <GuidedQuestions label={t('conversation.guidedQuestions.name')} />,
+      },
+      {
+        id: 'restore-prompt-on-cancel',
+        setting: 'conversation.restore-prompt-on-cancel',
+        group: composer,
+        render: () => (
+          <RestorePromptOnCancel label={t('conversation.restorePromptOnCancel.name')} />
+        ),
+      },
+      ...(restorePromptOnCancel
+        ? [
+            {
+              id: 'restore-attachments-on-cancel',
+              setting: 'conversation.restore-attachments-on-cancel',
+              group: composer,
+              render: () => (
+                <RestoreAttachmentsOnCancel
+                  label={t('conversation.restoreAttachmentsOnCancel.name')}
+                />
+              ),
+            } satisfies RowDef,
+          ]
+        : []),
+      {
+        id: 'indicators',
+        setting: 'usage.indicators',
+        group: composer,
+        render: () => <UsageIndicatorsChoice />,
+      },
+      {
+        id: 'prompt-suggestions',
+        setting: 'general.prompt-suggestions',
+        group: composer,
+        render: () => (
+          <GeneralSwitch field="promptSuggestions" label={t('general.promptSuggestions.name')} />
+        ),
+      },
+      {
+        id: 'thinking-translation-model',
+        setting: 'general.thinking-translation-model',
+        group: display,
+        render: () => (
+          <ThinkingTranslationModelChoice label={t('general.thinkingTranslationModel.name')} />
+        ),
+      },
+      {
+        id: 'auto-translate-thoughts',
+        setting: 'conversation.auto-translate-thoughts',
+        group: display,
+        render: () => (
+          <AutoTranslateThoughts label={t('conversation.autoTranslateThoughts.name')} />
+        ),
+      },
+      {
+        id: 'session-titles',
+        setting: 'general.session-titles',
+        group: sessionTitlesGroup,
+        render: () => (
+          <GeneralSwitch field="sessionTitles" label={t('general.sessionTitles.name')} />
+        ),
+      },
+      {
+        id: 'session-title-constraints',
+        setting: 'general.session-title-constraints',
+        group: sessionTitlesGroup,
+        layout: 'block',
+        render: (text) => (
+          <SessionTitleConstraintsField
+            text={text}
+            label={t('general.sessionTitleConstraints.name')}
+          />
+        ),
+      },
+      {
+        id: 'localize-upstream-titles',
+        setting: 'general.localize-upstream-titles',
+        description: localizeUpstreamTitles.descriptionKey
+          ? t(localizeUpstreamTitles.descriptionKey)
+          : undefined,
+        group: sessionTitlesGroup,
+        render: () => (
+          <GeneralSwitch
+            field="localizeUpstreamTitles"
+            label={t('general.localizeUpstreamTitles.name')}
+            disabled={localizeUpstreamTitles.disabled}
+          />
+        ),
+      },
+      {
+        id: 'auto-switch-account-on-limit',
+        setting: 'conversation.auto-switch-account-on-limit',
+        group: group('limits', t('conversation.groups.limits')),
+        render: () => (
+          <GeneralSwitch
+            field="autoSwitchAccountOnLimit"
+            label={t('conversation.autoSwitchAccountOnLimit.name')}
+          />
+        ),
+      },
+      {
+        id: 'auto-archive-finished-bot-work',
+        setting: 'conversation.auto-archive-finished-bot-work',
+        group: group('archive', t('conversation.groups.archive')),
+        render: () => (
+          <GeneralSwitch
+            field="autoArchiveFinishedBotWork"
+            label={t('conversation.autoArchiveFinishedBotWork.name')}
+          />
+        ),
+      },
+      {
+        id: 'auto-archive-finished-sessions',
+        setting: 'conversation.auto-archive-finished-sessions',
+        group: group('archive', t('conversation.groups.archive')),
+        render: () => (
+          <GeneralSwitch
+            field="autoArchiveFinishedSessions"
+            label={t('conversation.autoArchiveFinishedSessions.name')}
+          />
+        ),
+      },
+      {
+        id: 'archive-inactive',
+        setting: 'conversation.archive-inactive',
+        description: idleArchive.waiting
+          ? t('conversation.archiveInactive.waiting', { days: idleArchive.days })
+          : undefined,
+        group: group('archive', t('conversation.groups.archive')),
+        render: () => <IdleArchive />,
+      },
+    ],
+  }
+}

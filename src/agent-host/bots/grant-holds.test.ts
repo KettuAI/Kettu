@@ -369,13 +369,15 @@ describe('authorizations an update raised', () => {
     let bundle: BotMoveBundle | null = null
     const inner = manager as unknown as {
       callRemote: (call: { bundle: BotMoveBundle }) => Promise<{ ok: true }>
-      discoverAllTargets: () => Promise<unknown[]>
+      targets: { discoverAllTargets: () => Promise<unknown[]> }
     }
     inner.callRemote = async (call) => {
       bundle = JSON.parse(JSON.stringify(call.bundle)) as BotMoveBundle
       return { ok: true }
     }
-    inner.discoverAllTargets = async () => [{ hostId: 'other', name: 'Other', online: true }]
+    inner.targets.discoverAllTargets = async () => [
+      { hostId: 'other', name: 'Other', online: true },
+    ]
     await manager.moveHome(BOT_ID, 'other')
 
     await manager.dispose()

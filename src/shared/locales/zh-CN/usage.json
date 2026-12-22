@@ -68,6 +68,7 @@
   },
   "figures": {
     "label": "数据概览",
+    "shared": "{{accounts}} 共用同一个智能体，用量分不开，下面的数字是它们的合计",
     "cost": "估算费用",
     "unpriced": "{{tokens}} token 来自没有价格的模型，未计入费用",
     "none": "无用量",

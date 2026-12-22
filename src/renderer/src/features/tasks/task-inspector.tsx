@@ -155,7 +155,7 @@ export function TaskInspector({
                 {item.badge !== undefined && (
                   <span
                     className={cn(
-                      'inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums',
+                      'inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[calc(10px*var(--ui-scale))] font-semibold tabular-nums',
                       item.tone === 'attention'
                         ? 'bg-[color-mix(in_srgb,var(--attention)_14%,transparent)] text-(--attention)'
                         : 'bg-subtle text-secondary',
@@ -543,7 +543,9 @@ function StepDetailBody({
 
         <div className="grid grid-cols-2 gap-2">
           <div className="rounded-lg bg-subtle px-2.5 py-1.5">
-            <div className="text-[10.5px] text-tertiary">{t('inspector.executor')}</div>
+            <div className="text-[calc(10.5px*var(--ui-scale))] text-tertiary">
+              {t('inspector.executor')}
+            </div>
             <div className="mt-0.5 flex items-center gap-1.5 truncate text-meta font-medium text-primary">
               {step.by === 'you' ? (
                 <>
@@ -565,7 +567,9 @@ function StepDetailBody({
           </div>
 
           <div className="rounded-lg bg-subtle px-2.5 py-1.5">
-            <div className="text-[10.5px] text-tertiary">{t('inspector.modelAndEffort')}</div>
+            <div className="text-[calc(10.5px*var(--ui-scale))] text-tertiary">
+              {t('inspector.modelAndEffort')}
+            </div>
             <div className="mt-0.5 truncate text-meta font-medium text-primary">
               {step.by === 'you'
                 ? t('flow.yourCall')
@@ -576,7 +580,9 @@ function StepDetailBody({
           </div>
 
           <div className="rounded-lg bg-subtle px-2.5 py-1.5">
-            <div className="text-[10.5px] text-tertiary">{t('inspector.host')}</div>
+            <div className="text-[calc(10.5px*var(--ui-scale))] text-tertiary">
+              {t('inspector.host')}
+            </div>
             <div className="mt-0.5 flex items-center gap-1 truncate text-meta font-medium text-primary">
               <Glyph
                 icon={ComputerIcon}
@@ -588,7 +594,9 @@ function StepDetailBody({
           </div>
 
           <div className="rounded-lg bg-subtle px-2.5 py-1.5">
-            <div className="text-[10.5px] text-tertiary">{t('inspector.roundAndTime')}</div>
+            <div className="text-[calc(10.5px*var(--ui-scale))] text-tertiary">
+              {t('inspector.roundAndTime')}
+            </div>
             <div className="mt-0.5 truncate text-meta font-medium text-primary tabular-nums">
               {round
                 ? `${t('round', { n: round.n })}${elapsed ? ` · ${elapsed}` : ''}`
@@ -621,7 +629,7 @@ function StepDetailBody({
                   <button
                     type="button"
                     aria-label={t('inspector.permission')}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-(--thread-line) bg-surface px-1.5 py-0.5 text-[11px] font-medium text-secondary transition-colors hover:text-primary"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-(--thread-line) bg-surface px-1.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium text-secondary transition-colors hover:text-primary"
                   />
                 }
               >
@@ -636,7 +644,7 @@ function StepDetailBody({
                 <DropdownMenuGroup>
                   <DropdownMenuLabel className="flex flex-col gap-0.5">
                     <span>{t('inspector.permission')}</span>
-                    <span className="text-[11px] font-normal text-tertiary">
+                    <span className="text-[calc(11px*var(--ui-scale))] font-normal text-tertiary">
                       {t('inspector.permissionHint')}
                     </span>
                   </DropdownMenuLabel>
@@ -806,7 +814,7 @@ function StepDetailBody({
                 {taskAutoPool.map((candidate) => (
                   <span
                     key={`${candidate.agentId}:${candidate.model}`}
-                    className="inline-flex max-w-full items-center gap-1 rounded-full bg-surface px-2 py-0.5 text-[11px] text-primary shadow-[inset_0_0_0_0.5px_var(--border-subtle)]"
+                    className="inline-flex max-w-full items-center gap-1 rounded-full bg-surface px-2 py-0.5 text-[calc(11px*var(--ui-scale))] text-primary shadow-[inset_0_0_0_0.5px_var(--border-subtle)]"
                   >
                     <AgentMark agent={candidate.agentId} size={10} hostId={taskHostId} />
                     <span className="truncate font-medium">

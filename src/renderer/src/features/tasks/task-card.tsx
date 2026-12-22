@@ -39,7 +39,7 @@ export function TaskCard({ task, view }: { task: TaskSummary; view: TaskView | u
     <div className="flex flex-col text-hint text-secondary">
       <div className="flex min-w-0 items-center gap-2">
         <TaskRing task={task} size={16} />
-        <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold text-primary">
+        <span className="min-w-0 flex-1 truncate text-[calc(13.5px*var(--ui-scale))] font-semibold text-primary">
           {workflowTitle(task, view)}
         </span>
         {progress && <span className="shrink-0 text-tertiary tabular-nums">{progress}</span>}

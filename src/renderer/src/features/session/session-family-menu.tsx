@@ -201,7 +201,7 @@ export function SessionFamilyMenu({
         <PopoverContent
           align={variant === 'chip' ? 'end' : 'start'}
           sideOffset={8}
-          className="ks-family-pop w-[368px] max-w-[min(400px,calc(100vw-24px))] gap-0 overflow-hidden p-0"
+          className="ks-family-pop w-[calc(368px*var(--ui-scale))] max-w-[min(400px*var(--ui-scale),calc(100vw-24px))] gap-0 overflow-hidden p-0"
         >
           {open && <SessionFamilyPopoverContent family={family} onClose={() => setOpen(false)} />}
         </PopoverContent>

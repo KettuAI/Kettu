@@ -15,6 +15,7 @@ import {
   type SshConfigHosts,
   type SshStep,
 } from '@shared/remote/hosts'
+import { errorMessage } from '@renderer/lib/host'
 
 /** `user@hostname`, the port when it is not 22, and the jump hosts. */
 export function machineLine(t: TFunction<'settings'>, host: SshConfigHost): string {
@@ -317,7 +318,7 @@ export function useSshAdding({
     try {
       result = await window.kettu.hosts.sshConfig()
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error)
+      const detail = errorMessage(error)
       result = { state: 'failed', reason: 'unreadable', path: '~/.ssh/config', detail }
     }
     if (round === readRound.current) setConfig(result)

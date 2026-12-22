@@ -218,16 +218,13 @@ export interface Turn {
 }
 
 /**
- * In-flight idle-boundary proactive `/compact` fallback for an Antigravity session.
- * Runs outside normal turn status transitions so it never wakes parent Bots or emits
- * spurious turn notifications, and yields immediately when user input or teardown arrives.
+ * An in-flight `/compact` of an idle session, Antigravity's or the user's setting's. Runs outside
+ * normal turn status transitions so it never wakes parent Bots or emits spurious turn
+ * notifications, and yields immediately when user input or teardown arrives.
  */
 export interface ProactiveCompactRun {
   connection: AgentConnection
   acpSessionId: string
-  turnCount: number
-  baselineUsed: number
-  baselineSize: number
   aborted: boolean
   cancelling: boolean
   promise: Promise<void>
@@ -673,7 +670,7 @@ export interface Live {
   contextOverflowNoticeShown: boolean
   /** Idle-boundary proactive `/compact` eligibility and anti-loop state for Antigravity. */
   agyAutoCompact: AgyAutoCompactState
-  /** Currently running idle-boundary proactive `/compact`, if any. */
+  /** Currently running `/compact` of the idle session, if any. */
   proactiveCompact: ProactiveCompactRun | null
   /** When its model list was last read again, and the read running now. */
   modelsReadAt: number | null
