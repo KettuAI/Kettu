@@ -1389,6 +1389,7 @@
       "attachScopeNotice": "仅当前会话临时授权附加，不修改左侧项目配置。",
       "up": "上一级",
       "location": "位置",
+      "editPath": "编辑路径",
       "list": "{{folder}} 里的文件夹",
       "folders": "文件夹",
       "goIn": "进入",

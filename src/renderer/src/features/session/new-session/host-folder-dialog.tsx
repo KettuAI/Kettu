@@ -4,6 +4,7 @@
 
 import {
   useEffect,
+  useEffectEvent,
   useId,
   useMemo,
   useRef,
@@ -19,6 +20,7 @@ import {
   FolderAddIcon,
   HardDriveIcon,
   InformationCircleIcon,
+  PencilEdit02Icon,
   ReloadIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
@@ -26,6 +28,7 @@ import { useTranslation } from 'react-i18next'
 import { normalizeFolderName, validateFolderName } from '@shared/folder-name'
 import type { Platform } from '@shared/platform'
 import type { PathCompletion } from '@shared/remote/host-admin'
+import { onAppEvent } from '@renderer/app/events'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -63,7 +66,7 @@ import { HostScopeContext, hostScope, LOCAL_SCOPE } from '@renderer/stores/host-
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { noProjectKey, useProjectsStore } from '@renderer/stores/projects'
 import { useWebHostStore } from '@renderer/stores/web-host'
-import { homeStart, separator } from '@renderer/web/host-path'
+import { homeStart, separator, typedFolder } from '@renderer/web/host-path'
 import {
   crumbs,
   DRIVES,
@@ -83,6 +86,16 @@ const FOLDERS_GLIDE: GlideFillOptions = {
   resolve: (target) => target.closest('[role="option"]'),
   // The chosen folder has the list's other highlight.
   ownsFill: (row) => row.matches('[aria-selected="true"]'),
+}
+
+const FOLDER_ERRORS = {
+  denied: 'newSession.hostFolders.permissionDenied',
+  missing: 'newSession.hostFolders.folderMissing',
+  unreadable: 'newSession.hostFolders.folderUnreadable',
+} as const
+
+function isComposing(event: KeyboardEvent): boolean {
+  return event.nativeEvent.isComposing || event.keyCode === 229
 }
 
 // The widths of the placeholder rows while a folder is read.
@@ -170,7 +183,7 @@ function Browser({
   purpose: 'project' | 'attach'
   initialFolder?: string
 }) {
-  const { t } = useTranslation(['session', 'common', 'composer'])
+  const { t } = useTranslation(['session', 'common', 'composer', 'web'])
   const otherHost = useOtherHost(hostId)
   const webHost = useWebHostStore((s) => s.host)
   const activeHost = hostId !== null ? otherHost : isWeb ? webHost : null
@@ -198,6 +211,13 @@ function Browser({
   const [newFolderName, setNewFolderName] = useState('')
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
+  // The path being typed in place of the crumbs, or null while they show.
+  const [typed, setTyped] = useState<string | null>(null)
+  const [typedError, setTypedError] = useState<string | null>(null)
+  const [checking, setChecking] = useState(false)
+  // Counts what is asked of the host for the typed path, so an answer to an older one is dropped.
+  const check = useRef(0)
+  const pathInput = useRef<HTMLInputElement>(null)
   const pendingScrollPath = useRef<string | null>(null)
   const trail = useRef<HTMLElement>(null)
   const newFolderInput = useRef<HTMLInputElement>(null)
@@ -250,11 +270,15 @@ function Browser({
   const trailCrumbs = crumbs(shownFolder, platform, drives)
   const thisPc = t('newSession.hostFolders.thisPc')
 
+  const typing = typed !== null
+  // This PC is no path, so typing starts from nothing there.
+  const shownPath = atDrives ? '' : shownFolder
+
   // A deep path keeps its end, the folder shown, in view.
   useEffect(() => {
     const nav = trail.current
     if (nav) nav.scrollLeft = nav.scrollWidth
-  }, [shownFolder])
+  }, [shownFolder, typing])
 
   // Auto-focus the inline folder-name input as soon as folder creation starts.
   useEffect(() => {
@@ -272,7 +296,15 @@ function Browser({
     pendingScrollPath.current = null
   }, [folders, listId])
 
+  const endTyping = () => {
+    check.current++
+    setTyped(null)
+    setTypedError(null)
+    setChecking(false)
+  }
+
   const go = (next: string) => {
+    endTyping()
     setSelected(null)
     setFailed(null)
     setCreatingFolder(false)
@@ -281,6 +313,78 @@ function Browser({
     setFolder(next)
     list.current?.focus()
   }
+
+  const canType = !hostOffline && !opening && !creating
+
+  const startTyping = () => {
+    if (!canType) return
+    if (typing) {
+      pathInput.current?.focus()
+      pathInput.current?.select()
+      return
+    }
+    setCreatingFolder(false)
+    setNewFolderName('')
+    setCreateError(null)
+    setFailed(null)
+    setTyped(shownPath)
+  }
+
+  const cancelTyping = () => {
+    endTyping()
+    list.current?.focus()
+  }
+
+  const goToTyped = async () => {
+    if (typed === null || checking || hostOffline) return
+    // The path shown is the host's own, so its spaces and quotes are part of it.
+    const target = typed === shownPath ? shownPath : typedFolder(typed, platform)
+    if (target === '') return cancelTyping()
+    if (target === null) {
+      setTypedError(t('web:path.start'))
+      return
+    }
+    const asked = ++check.current
+    setChecking(true)
+    setTypedError(null)
+    let problem: string
+    try {
+      const found = await hostAt(hostId, 'paths.complete', { path: listing(target, platform) })
+      if (asked !== check.current) return
+      // An older host names no error, and only leaves out what the path is.
+      if (found.exact?.kind === 'folder' && !found.error) {
+        setRead({ folder: found.folder, completion: found })
+        go(found.folder)
+        return
+      }
+      problem =
+        found.exact?.kind === 'file'
+          ? t('web:path.notFolder')
+          : t(FOLDER_ERRORS[found.error ?? 'missing'])
+    } catch (error) {
+      if (asked !== check.current) return
+      problem = errorMessage(error)
+    }
+    setChecking(false)
+    setTypedError(problem)
+    pathInput.current?.focus()
+  }
+
+  const onEditPath = useEffectEvent(startTyping)
+  useEffect(() => {
+    if (!open) return
+    return onAppEvent((event) => {
+      if (event.kind === 'edit-folder-path') onEditPath()
+    })
+  }, [open])
+
+  useEffect(() => {
+    const input = pathInput.current
+    if (!typing || !input) return
+    input.focus()
+    input.select()
+    input.scrollLeft = input.scrollWidth
+  }, [typing])
 
   const retry = () => {
     setRead(null)
@@ -303,6 +407,7 @@ function Browser({
       newFolderInput.current?.select()
       return
     }
+    endTyping()
     setCreatingFolder(true)
     setNewFolderName('')
     setCreateError(null)
@@ -365,7 +470,8 @@ function Browser({
     !opening &&
     !!completion &&
     !completionError &&
-    !creatingFolder
+    !creatingFolder &&
+    !typing
 
   const openProject = async () => {
     if (!path || !canOpen) return
@@ -411,6 +517,14 @@ function Browser({
 
   // Mod+Enter anywhere in the dialog opens what Open would: the selected folder, else the one shown.
   const onDialogKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // Esc gives the crumbs back first; the dialog closes on the next one.
+    if (event.key === 'Escape' && typing) {
+      event.stopPropagation()
+      if (isComposing(event)) return
+      event.preventDefault()
+      cancelTyping()
+      return
+    }
     if (event.key !== 'Enter' || !isMod(event) || event.altKey || event.shiftKey) return
     event.preventDefault()
     void openProject()
@@ -450,7 +564,10 @@ function Browser({
         </div>
       )}
       <div className="flex flex-col gap-1.5">
-        <div className="flex h-9 items-center rounded-xl bg-card px-1 shadow-outline">
+        <div
+          data-folder-path-bar=""
+          className="flex h-9 items-center rounded-xl bg-card px-1 shadow-outline has-[input:focus-visible]:outline-(length:--border-width-focus) has-[input:focus-visible]:outline-(--focus-ring-color) has-[input:focus-visible]:outline-solid"
+        >
           <Button
             variant="ghost"
             size="icon-sm"
@@ -461,42 +578,98 @@ function Browser({
             <Glyph icon={ArrowUp02Icon} />
           </Button>
           <Separator orientation="vertical" className="mx-1.5 h-4 data-vertical:self-center" />
-          <nav
-            ref={trail}
-            aria-label={t('newSession.hostFolders.location')}
-            className="no-scrollbar flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto scroll-fade-x font-mono text-xs whitespace-nowrap text-tertiary"
-          >
-            {trailCrumbs.map((crumb, i, all) => {
-              // This PC is a place, not a path; a root already ends with its separator.
-              const place = crumb.path === DRIVES
-              const label = place ? thisPc : crumb.name
-              return i === all.length - 1 ? (
-                <span
-                  key={crumb.path}
-                  aria-current="location"
-                  className={cn('shrink-0 px-1.5 font-medium text-primary', place && 'font-sans')}
-                >
-                  {label}
-                </span>
-              ) : (
-                <span key={crumb.path} className="flex shrink-0 items-center gap-0.5">
-                  <button
-                    type="button"
-                    onClick={() => go(crumb.path)}
-                    className={cn(
-                      'rounded-md px-1.5 py-0.5 outline-none hover:bg-hover hover:text-primary focus-ring',
-                      place && 'font-sans',
-                    )}
+          {typing ? (
+            <input
+              ref={pathInput}
+              type="text"
+              value={typed}
+              aria-label={t('newSession.hostFolders.location')}
+              aria-invalid={typedError !== null || undefined}
+              aria-describedby={typedError !== null ? `${listId}-path-error` : undefined}
+              aria-busy={checking}
+              autoComplete="off"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              placeholder={platform === 'win32' ? 'C:\\\u2026' : '/\u2026'}
+              onChange={(event) => {
+                check.current++
+                setChecking(false)
+                setTypedError(null)
+                setTyped(event.target.value)
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter' || isMod(event) || isComposing(event)) return
+                event.preventDefault()
+                void goToTyped()
+              }}
+              className="h-full min-w-0 flex-1 bg-transparent px-1.5 font-mono text-xs text-primary outline-none placeholder:text-tertiary"
+            />
+          ) : (
+            <nav
+              ref={trail}
+              aria-label={t('newSession.hostFolders.location')}
+              className="no-scrollbar flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto scroll-fade-x font-mono text-xs whitespace-nowrap text-tertiary"
+            >
+              {trailCrumbs.map((crumb, i, all) => {
+                // This PC is a place, not a path; a root already ends with its separator.
+                const place = crumb.path === DRIVES
+                const label = place ? thisPc : crumb.name
+                return i === all.length - 1 ? (
+                  <span
+                    key={crumb.path}
+                    aria-current="location"
+                    className={cn('shrink-0 px-1.5 font-medium text-primary', place && 'font-sans')}
                   >
                     {label}
-                  </button>
-                  {!place && !crumb.name.endsWith(separator(platform)) && (
-                    <span aria-hidden>{separator(platform)}</span>
-                  )}
-                </span>
-              )
-            })}
-          </nav>
+                  </span>
+                ) : (
+                  <span key={crumb.path} className="flex shrink-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      onClick={() => go(crumb.path)}
+                      className={cn(
+                        'rounded-md px-1.5 py-0.5 outline-none hover:bg-hover hover:text-primary focus-ring',
+                        place && 'font-sans',
+                      )}
+                    >
+                      {label}
+                    </button>
+                    {!place && !crumb.name.endsWith(separator(platform)) && (
+                      <span aria-hidden>{separator(platform)}</span>
+                    )}
+                  </span>
+                )
+              })}
+            </nav>
+          )}
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={
+                    typing ? t('common:actions.cancel') : t('newSession.hostFolders.editPath')
+                  }
+                  aria-keyshortcuts={typing ? 'Escape' : isMac ? 'Meta+L' : 'Control+L'}
+                  disabled={!typing && !canType}
+                  onClick={typing ? cancelTyping : startTyping}
+                />
+              }
+            >
+              {checking ? (
+                <Spinner />
+              ) : (
+                <Glyph icon={typing ? Cancel01Icon : PencilEdit02Icon} size={14} />
+              )}
+            </TooltipTrigger>
+            <TooltipContent>
+              {typing ? t('common:actions.cancel') : t('newSession.hostFolders.editPath')}
+              <Kbd>{typing ? 'Esc' : formatShortcut('Mod+L')}</Kbd>
+            </TooltipContent>
+          </Tooltip>
           {supportsMkdir && (
             <>
               <Separator orientation="vertical" className="mx-1.5 h-4 data-vertical:self-center" />
@@ -515,27 +688,40 @@ function Browser({
           )}
         </div>
         <div className="flex h-6 items-center justify-between gap-3 px-1 text-hint text-tertiary">
-          <span className="inline-flex items-center gap-1.5">
-            {atDrives ? t('newSession.hostFolders.drives') : t('newSession.hostFolders.folders')}
-            {!hostOffline && current && !('error' in current) && !completionError && (
-              <span className="tabular-nums">{folders.length}</span>
-            )}
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    aria-label={note}
-                    className="grid size-4 place-items-center rounded-full outline-none hover:text-primary focus-ring"
-                  />
-                }
-              >
-                <Glyph icon={InformationCircleIcon} size={13} />
-              </TooltipTrigger>
-              <TooltipContent>{note}</TooltipContent>
-            </Tooltip>
-          </span>
-          {folders.length > 0 && (
+          {typedError !== null ? (
+            <p
+              id={`${listId}-path-error`}
+              role="alert"
+              className="flex min-w-0 items-center gap-1.5 text-danger"
+            >
+              <Glyph icon={AlertCircleIcon} size={13} className="shrink-0" />
+              <span className="truncate" title={typedError}>
+                {typedError}
+              </span>
+            </p>
+          ) : (
+            <span className="inline-flex items-center gap-1.5">
+              {atDrives ? t('newSession.hostFolders.drives') : t('newSession.hostFolders.folders')}
+              {!hostOffline && current && !('error' in current) && !completionError && (
+                <span className="tabular-nums">{folders.length}</span>
+              )}
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label={note}
+                      className="grid size-4 place-items-center rounded-full outline-none hover:text-primary focus-ring"
+                    />
+                  }
+                >
+                  <Glyph icon={InformationCircleIcon} size={13} />
+                </TooltipTrigger>
+                <TooltipContent>{note}</TooltipContent>
+              </Tooltip>
+            </span>
+          )}
+          {folders.length > 0 && !typing && (
             <span className="hidden items-center gap-3.5 @md:inline-flex">
               <span className="inline-flex items-center gap-1.5">
                 <Kbd>↵</Kbd>
@@ -621,13 +807,7 @@ function Browser({
               <EmptyMedia variant="icon" className="text-danger">
                 <Glyph icon={AlertCircleIcon} />
               </EmptyMedia>
-              <EmptyTitle className="text-control">
-                {completionError === 'denied'
-                  ? t('newSession.hostFolders.permissionDenied')
-                  : completionError === 'missing'
-                    ? t('newSession.hostFolders.folderMissing')
-                    : t('newSession.hostFolders.folderUnreadable')}
-              </EmptyTitle>
+              <EmptyTitle className="text-control">{t(FOLDER_ERRORS[completionError])}</EmptyTitle>
               <EmptyDescription>
                 {completionError === 'denied'
                   ? t('newSession.hostFolders.permissionDeniedHint')
@@ -792,7 +972,7 @@ function Browser({
             label={
               attaching ? t('newSession.hostFolders.attaches') : t('newSession.hostFolders.opens')
             }
-            dim={hostOffline || atDrives || !path || !!completionError}
+            dim={hostOffline || atDrives || typing || !path || !!completionError}
             place={atDrives}
             repo={Boolean(
               !atDrives && selected && folders.find((item) => item.path === selected)?.repo,

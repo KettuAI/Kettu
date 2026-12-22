@@ -1451,6 +1451,7 @@
       "attachScopeNotice": "Temporarily attached for this session only — does not change sidebar project settings.",
       "up": "Up one folder",
       "location": "Location",
+      "editPath": "Edit path",
       "list": "Folders in {{folder}}",
       "folders": "Folders",
       "goIn": "Go in",
