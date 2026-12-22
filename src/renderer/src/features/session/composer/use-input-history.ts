@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import type { ThreadEntry, ThreadState } from '@shared/thread'
 import { loadOlder, useThreadsStore } from '@renderer/stores/threads'
 import type { ComposerEditorHandle } from './editor'
@@ -17,10 +17,15 @@ interface Recalled extends InputHistoryPosition {
 }
 
 interface Browsing {
-  id: string
-  /** What the box held before the first Up, put back on leaving. */
+  shown: Recalled
+  /** What the box held before the first Up, and its caret, put back on leaving. */
   draft: string
+  caret: number
 }
+
+// By session, what a composer that closed while browsing takes up again when it reopens. It lives
+// only as long as the window: the stored draft is always the user's own text.
+const suspended = new Map<string, Browsing>()
 
 /** The message's text when it can be recalled: sent by the user, with something to type. */
 function recallable(entry: ThreadEntry | undefined): string | null {
@@ -77,40 +82,73 @@ export function canMoveInputHistory({
  * visual line step through older and newer messages, and past the newest (or on `leave`) the draft
  * comes back. Outside browsing, Up from non-zero offsets and Down stay with the editor. Typing in a
  * recalled message ends the browsing and the text stays as an ordinary draft, so `close` is the
- * box's cue that it was edited.
+ * box's cue that it was edited. A disabled box, or a visit to another session, keeps the browsing
+ * and its draft, but drops a page of history still on its way.
  */
 export function useInputHistory({
   sessionId,
   disabled,
   editor,
-  onRecall,
+  onShow,
   onError,
 }: {
   sessionId: string | null
   disabled: boolean
   editor: RefObject<ComposerEditorHandle | null>
-  /** Puts `text` in the box, a message or the draft it replaced; it is not the draft to save. */
-  onRecall: (text: string) => void
+  /** The box shows `text`, a message or the draft it replaced; it is not the draft to save. */
+  onShow: (text: string) => void
   onError: () => void
 }) {
   const [position, setPosition] = useState<InputHistoryPosition | null>(null)
   const browsing = useRef<Browsing | null>(null)
   const pending = useRef(false)
   const generation = useRef(0)
-  const close = useCallback(() => {
-    browsing.current = null
+  /** Drops the page being waited for, so it changes nothing when it comes; true if there was one. */
+  const cancel = useCallback((): boolean => {
+    const waiting = pending.current
     pending.current = false
     generation.current++
-    setPosition(null)
+    return waiting
   }, [])
+  const close = useCallback(() => {
+    cancel()
+    browsing.current = null
+    setPosition(null)
+  }, [cancel])
 
-  useEffect(() => close, [close, sessionId, disabled])
+  const show = useStableCallback((next: Browsing) => {
+    editor.current?.recall(next.shown.text, browsing.current !== null)
+    browsing.current = next
+    setPosition({ index: next.shown.index, count: next.shown.count })
+    onShow(next.shown.text)
+  })
 
-  /** Ends the browsing and puts the draft back. */
-  const leave = useStableCallback(() => {
+  useEffect(() => {
+    if (disabled) cancel()
+  }, [cancel, disabled])
+
+  // Before paint, so a reopened composer does not flash the draft.
+  useLayoutEffect(() => {
+    if (!sessionId) return
+    const saved = suspended.get(sessionId)
+    suspended.delete(sessionId)
+    // A draft written meanwhile is newer than the browsing.
+    if (saved && editor.current?.text() === saved.draft) show(saved)
+    return () => {
+      if (browsing.current) suspended.set(sessionId, browsing.current)
+      close()
+    }
+  }, [close, editor, sessionId, show])
+
+  /** Ends the browsing, putting the draft back, or the wait for it; false when there was neither. */
+  const leave = useStableCallback((): boolean => {
     const current = browsing.current
+    const waiting = cancel()
+    if (!current) return waiting
     close()
-    if (current) onRecall(current.draft)
+    editor.current?.endRecall(current.draft, current.caret)
+    onShow(current.draft)
+    return true
   })
 
   const move = useStableCallback((forward: boolean): boolean => {
@@ -141,12 +179,12 @@ export function useInputHistory({
     const seek = (): boolean => {
       const replica = useThreadsStore.getState().replicas[sessionId]
       const state = replica?.state
-      if (!state) return false
-      const at = current ? state.order.indexOf(current.id) : state.order.length
-      if (at < 0) {
-        close()
-        return false
-      }
+      if (!state) return forward && leave()
+      const found = current ? state.order.indexOf(current.shown.id) : state.order.length
+      // The message was removed, or is in older history that is no longer loaded: Down goes to the
+      // draft, and Up looks for it in the older pages.
+      if (found < 0 && (forward || replica.older === null)) return leave()
+      const at = Math.max(found, 0)
       for (
         let i = at + (forward ? 1 : -1);
         i >= 0 && i < state.order.length;
@@ -154,16 +192,14 @@ export function useInputHistory({
       ) {
         const next = recalled(state, state.order[i]!)
         if (!next) continue
-        browsing.current = { id: next.id, draft: current?.draft ?? text }
-        setPosition({ index: next.index, count: next.count })
-        onRecall(next.text)
+        show({
+          shown: next,
+          draft: current?.draft ?? text,
+          caret: current?.caret ?? selection.from,
+        })
         return true
       }
-      if (forward) {
-        if (!current) return false
-        leave()
-        return true
-      }
+      if (forward) return leave()
       if (replica.older === null) return current !== null
       const page = loadOlder(sessionId)
       if (!page) return false
@@ -190,5 +226,5 @@ export function useInputHistory({
     return seek()
   })
 
-  return { position, move, close, leave }
+  return { position, move, cancel, close, leave }
 }
