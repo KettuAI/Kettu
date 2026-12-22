@@ -477,6 +477,7 @@ export function BoardGitMultiRepoList({
               className="kb-git-repo-row"
               data-variant={variant}
               data-selected={repo.isSelected ? 'true' : undefined}
+              aria-current={repo.isSelected || undefined}
               data-failed={repo.failed ? 'true' : undefined}
               disabled={repo.failed}
               aria-label={t('git.openRepoHint', { name: repo.name })}

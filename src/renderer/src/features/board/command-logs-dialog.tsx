@@ -49,6 +49,9 @@ import {
 import { Clock } from './row-parts'
 import { useStopTask } from './use-stop-task'
 import { useCommandLog } from './use-task-log'
+import { paneGlide } from '@renderer/features/shell/pane-glide'
+
+const RUNS_GLIDE = paneGlide('.kl-run-item', { own: '[data-selected]' })
 
 type RunListFilter = 'all' | 'live' | 'failed'
 
@@ -206,6 +209,7 @@ const RunListItem = memo(function RunListItem({
       type="button"
       className="kl-run-item"
       data-selected={isSelected || undefined}
+      aria-current={isSelected || undefined}
       onClick={() => onSelectRun(run.id)}
     >
       <span className={`kl-run-item__icon kb-mark kb-mark--${tone}`}>
@@ -567,7 +571,7 @@ export function CommandLogsDialog({
                 ))}
               </div>
             </div>
-            <div className="kl-list">
+            <div ref={RUNS_GLIDE} className="kl-list">
               {filteredRuns.length === 0 ? (
                 <p className="kl-list-empty">{t('logs.emptyRuns')}</p>
               ) : (

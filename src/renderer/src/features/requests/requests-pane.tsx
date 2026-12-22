@@ -66,6 +66,9 @@ import { panelSession } from '@renderer/stores/view'
 import { REQUESTS_ICON } from './icon'
 import { useModelRequests, useRequestRaw } from './use-model-requests'
 import './requests-pane.css'
+import { paneGlide } from '@renderer/features/shell/pane-glide'
+
+const REQUESTS_GLIDE = paneGlide('.kr-row', { own: '[data-open]' })
 
 const ACTION_GLYPH: Record<RequestActionKind, IconSvgElement> = {
   thinking: KIND_GLYPH.think,
@@ -295,7 +298,7 @@ function RequestList({
                   onToggle={() => setFolded({ ...folded, [turn.id]: open })}
                 />
                 {open && (
-                  <div className="kr-table-wrap">
+                  <div ref={REQUESTS_GLIDE} className="kr-table-wrap">
                     <div className="kr-cols" aria-hidden>
                       <span />
                       <span />
@@ -386,7 +389,7 @@ function AcpBody({
         {cell(t('acp.took'), spent > 0 ? shortDuration(spent) : null)}
         {cell(t('acp.tokens'), usedTokens === null ? null : tokens(usedTokens, tokenUnit))}
       </div>
-      <div className="kr-table-wrap">
+      <div ref={REQUESTS_GLIDE} className="kr-table-wrap">
         <div className="kr-cols" aria-hidden>
           <span />
           <span />
