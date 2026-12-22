@@ -44,6 +44,7 @@ import type { StepMode, StepOutput, TaskEnd, Workflow } from '@shared/workflow'
 import type { WorkflowAstStep } from '@shared/workflow-ast'
 import { Button } from '@renderer/components/ui/button'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { hostNoticeRoom } from '@renderer/features/shell/host-notice'
 import {
   headOf,
   intoJoin,
@@ -272,12 +273,14 @@ function CanvasInner({
     const el = box.current
     if (!el) return
     let raf = 0
-    const measure = () =>
+    const measure = () => {
+      const height = el.clientHeight + hostNoticeRoom()
       setSize((prev) =>
-        prev.width === el.clientWidth && prev.height === el.clientHeight
+        prev.width === el.clientWidth && prev.height === height
           ? prev
-          : { width: el.clientWidth, height: el.clientHeight },
+          : { width: el.clientWidth, height },
       )
+    }
     measure()
     const observer = new ResizeObserver(() => {
       if (raf) cancelAnimationFrame(raf)

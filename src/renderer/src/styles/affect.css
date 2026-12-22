@@ -334,11 +334,12 @@
 }
 /* The main area holds the sheets (features/shell/sheet.ts) on the desk: its gaps are padding, so
    the desk around them drags the window, and it draws no panel of its own. It reaches the window's
-   top, where the sheets have their heads in the title row. */
+   top, where the sheets have their heads in the title row, or starts below the window's notice about
+   the agent host while that shows in the row (features/shell/host-notice.ts). */
 .kettu-frame.ui-as-app > .ui-as-main {
   min-height: 0;
   margin: 0;
-  padding: 0 var(--frame-gap) var(--frame-gap) 0;
+  padding: var(--notice-room, 0px) var(--frame-gap) var(--frame-gap) 0;
   overflow: visible;
   border: 0;
   border-radius: 0;
@@ -4536,6 +4537,14 @@ li[data-row-exit='dust'] > * {
 .kp-tscreen__xterm {
   width: 100%;
   height: 100%;
+}
+/* The window's notice about the agent host takes its room from the pane, not from the terminal,
+   whose program would draw again for each new size. The bottom dock keeps its own height. */
+[data-side-panel] .kp-tscreen[data-notice] {
+  overflow: clip;
+}
+[data-side-panel] .kp-tscreen[data-notice] > .kp-tscreen__xterm {
+  height: calc(100% + var(--notice-room, 0px));
 }
 /* xterm.js draws its own scrollbar, which already shows only while scrolling; it takes the same
    gutter, inset, widths and colors as the bars styles/scrollbars.css draws. */

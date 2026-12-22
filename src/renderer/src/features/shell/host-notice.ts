@@ -1,16 +1,12 @@
-// Where the window's host notice and a view on screen meet: a view that says itself that the agent
-// host is away, so the notice does not say it a second time, and one that gives the notice room
-// under its bar, so it lies over none of the view's controls.
+// Where the window's host notice and the views meet: a view that says itself that the agent host is
+// away, so the notice does not say it a second time, and the room the shell keeps for the notice
+// above the main area, so it lies over none of a page's tabs and buttons.
 
-import { useEffect } from 'react'
+import { useEffect, useLayoutEffect, type RefObject } from 'react'
 import { create } from 'zustand'
 import type { PortConnectionState } from '@shared/port-rpc'
 
-const useHostNoticeStore = create<{ said: number; under: number; room: number }>()(() => ({
-  said: 0,
-  under: 0,
-  room: 0,
-}))
+const useHostNoticeStore = create<{ said: number; room: number }>()(() => ({ said: 0, room: 0 }))
 
 /** Whether the agent host is coming back by itself, which leaves nothing to press. */
 export function isHostReturning(state: PortConnectionState): boolean {
@@ -31,24 +27,35 @@ export function useHostAwaySaid(): boolean {
   return useHostNoticeStore((s) => s.said > 0)
 }
 
-/**
- * Keeps the notice under this view's bar, while `under`, and returns the height the view leaves
- * free there: 0 while the notice does not show.
- */
-export function useHostNoticeRoom(under: boolean): number {
-  useEffect(() => {
-    if (!under) return
-    useHostNoticeStore.setState((s) => ({ under: s.under + 1 }))
-    return () => useHostNoticeStore.setState((s) => ({ under: s.under - 1 }))
-  }, [under])
-  return useHostNoticeStore((s) => (under ? s.room : 0))
-}
-
-/** Whether a view on screen gives the notice room under its bar. */
-export function useHostNoticeUnder(): boolean {
-  return useHostNoticeStore((s) => s.under > 0)
-}
-
+/** Sets the height kept free for the notice, 0 while it does not show. */
 export function setHostNoticeRoom(room: number): void {
   useHostNoticeStore.setState({ room })
+}
+
+/** That height, which a view that fits itself to its box adds back, so the notice never refits it. */
+export function hostNoticeRoom(): number {
+  return useHostNoticeStore.getState().room
+}
+
+export function useHostNoticeRoom(): number {
+  return useHostNoticeStore((s) => s.room)
+}
+
+/**
+ * Keeps `--notice-room` on the workbench, which its main area starts below (affect.css). Set on the
+ * element, so the notice renders none of the workbench again.
+ */
+export function useHostNoticeShift(workbench: RefObject<HTMLElement | null>): void {
+  useLayoutEffect(() => {
+    const el = workbench.current
+    if (!el) return
+    const apply = ({ room }: { room: number }): void => {
+      if (room > 0) el.style.setProperty('--notice-room', `${room}px`)
+      else el.style.removeProperty('--notice-room')
+    }
+    apply(useHostNoticeStore.getState())
+    return useHostNoticeStore.subscribe((state, previous) => {
+      if (state.room !== previous.room) apply(state)
+    })
+  }, [workbench])
 }

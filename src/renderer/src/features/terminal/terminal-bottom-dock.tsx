@@ -57,6 +57,7 @@ import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { newSessionDraftId } from '@renderer/features/session/composer/drafts'
 import { surfaceMention } from '@renderer/features/session/composer/chips'
 import { moveTerminalPlacement } from '@renderer/features/shell/open-surfaces'
+import { hostNoticeRoom } from '@renderer/features/shell/host-notice'
 import { PaneIcon, PaneSpinner, PanelButton } from '@renderer/features/shell/panel-button'
 import { SHEET, SHEET_BELOW } from '@renderer/features/shell/sheet'
 import { host } from '@renderer/lib/host'
@@ -166,7 +167,7 @@ export function TerminalBottomDock({
     if (!container) return
     const measure = () => {
       const gap = resizerRef.current?.offsetHeight ?? 0
-      setAvailableHeight(Math.max(0, container.clientHeight - gap))
+      setAvailableHeight(Math.max(0, container.clientHeight + hostNoticeRoom() - gap))
     }
     measure()
     const resizeDefer = createShellResizeDeferrer(container, measure)
