@@ -11028,7 +11028,13 @@ export class AgentManager {
         if (this.hooks.liveSessions(slot.id) > 0) return
         slot.codexOptionsDirty = true
         if (slot.runtime) await this.stopProcess(slot)
-        if (this.stopped || this.isDisabled(slot.id) || slot.signIn === 'required') return
+        if (this.stopped || this.isDisabled(slot.id)) return
+        const wasRequired = slot.signIn === 'required'
+        // The process that said so is gone, and a sign-in may be what the restart waited for.
+        if (wasRequired) await this.ensureReady(slot.id).catch(() => {})
+        if (this.stopped || slot.signIn === 'required') return
+        // The process just started has the current configuration; no second restart.
+        if (wasRequired) slot.codexOptionsDirty = false
         if (this.hooks.liveSessions(slot.id) > 0) return
         if (this.hooks.optionsKnown(slot.id) || slot.codexOptionsDirty) {
           await this.readOptions(slot.id)
@@ -11449,6 +11455,10 @@ export class AgentManager {
     const hadAuthStatus = slot.runtime?.init.capabilities.authStatus === true
     if (afterSignIn && this.shouldRestartIdleAfterSignIn(slot)) {
       await this.stopProcess(slot)
+    } else if (afterSignIn && slot.def.id === 'codex' && slot.runtime) {
+      // app-server reads auth.json only as it starts, so a running one keeps the old credentials.
+      const check = await this.inspectCodexConfig(slot)
+      await this.reconcileCodexRuntime(slot, { ...check, runtimeStale: true, stale: true })
     }
     let authStatusRead = false
     if (
