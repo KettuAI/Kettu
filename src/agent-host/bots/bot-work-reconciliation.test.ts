@@ -2089,7 +2089,6 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
     expect(dispatchCount).toBe(1)
 
     // 2. Both host_online and periodic waiting_host reconciliation ticks fail closed on `failed`.
-    logs.length = 0
     await manager.onRemoteEvent({
       kind: 'host_online',
       hostId: 'win11-31',

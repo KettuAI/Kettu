@@ -4,8 +4,13 @@
 // Kettu also applies a pure host-side idle-boundary fallback once estimated context usage crosses
 // a conservative threshold.
 
-import type { SessionUsage } from '@shared/thread'
 import type { PromptBlock } from '../connection'
+import {
+  isContextAtLeast,
+  isKnownContextUsage,
+  type ContextUsageSample,
+  type IdleCompactOutcome,
+} from '../sessions/idle-compact'
 import { compareVersions } from '../versions'
 
 export const AGY_COMPACT_VERSION = '1.5.9'
@@ -19,10 +24,6 @@ export const AGY_AUTO_COMPACT_RETRY_MIN_TURNS = 3
 /** Minimum additional context-window share (%) beyond the last failed/non-reducing baseline to retry. */
 export const AGY_AUTO_COMPACT_RETRY_MIN_GROWTH_PERCENT = 5
 
-export type ContextUsageSample = Pick<SessionUsage, 'used' | 'size' | 'pending'>
-
-export type AgyAutoCompactOutcome = 'succeeded' | 'failed' | 'aborted'
-
 export interface AgyAutoCompactAttempt {
   /** `cleanTurnCount` when this attempt was triggered. */
   turnCount: number
@@ -30,7 +31,7 @@ export interface AgyAutoCompactAttempt {
   baselineUsed: number
   /** Observed context `size` tokens when this attempt was triggered. */
   baselineSize: number
-  outcome: AgyAutoCompactOutcome
+  outcome: IdleCompactOutcome
 }
 
 export interface AgyAutoCompactState {
@@ -62,27 +63,12 @@ export function createAgyAutoCompactState(): AgyAutoCompactState {
   return { cleanTurnCount: 0, eligibleTurn: null, lastAttempt: null }
 }
 
-/** Whether a context usage sample carries a live, non-pending positive used/size measurement. */
-export function isKnownAgyContextUsage(
-  usage: ContextUsageSample | null | undefined,
-): usage is { used: number; size: number; pending?: false } {
-  return (
-    usage != null &&
-    usage.pending !== true &&
-    Number.isFinite(usage.size) &&
-    usage.size > 0 &&
-    Number.isFinite(usage.used) &&
-    usage.used > 0
-  )
-}
-
 /** Whether observed Antigravity context usage meets or exceeds the proactive auto-compact threshold. */
 export function isAgyContextAboveAutoCompactThreshold(
   usage: ContextUsageSample | null | undefined,
   thresholdPercent = AGY_AUTO_COMPACT_THRESHOLD_PERCENT,
 ): boolean {
-  if (!isKnownAgyContextUsage(usage)) return false
-  return usage.used * 100 >= usage.size * thresholdPercent
+  return isContextAtLeast(usage, thresholdPercent)
 }
 
 /** Resolves the freshest non-pending context usage from session usage or SQLite breakdown. */
@@ -91,8 +77,8 @@ export function effectiveAgyContextUsage(
   breakdown: Pick<ContextUsageSample, 'used' | 'size'> | null | undefined,
 ): { used: number; size: number } | null {
   if (usage?.pending === true) return null
-  if (isKnownAgyContextUsage(usage)) return { used: usage.used, size: usage.size }
-  if (isKnownAgyContextUsage(breakdown)) return { used: breakdown.used, size: breakdown.size }
+  if (isKnownContextUsage(usage)) return { used: usage.used, size: usage.size }
+  if (isKnownContextUsage(breakdown)) return { used: breakdown.used, size: breakdown.size }
   return null
 }
 
@@ -105,7 +91,7 @@ export function observeAgyAutoCompactUsage(
   usage: ContextUsageSample | null | undefined,
   thresholdPercent = AGY_AUTO_COMPACT_THRESHOLD_PERCENT,
 ): void {
-  if (!isKnownAgyContextUsage(usage)) return
+  if (!isKnownContextUsage(usage)) return
   if (!isAgyContextAboveAutoCompactThreshold(usage, thresholdPercent)) {
     state.lastAttempt = null
   }
@@ -126,7 +112,7 @@ export function shouldTriggerAgyAutoCompact(
     options.retryMinGrowthPercent ?? AGY_AUTO_COMPACT_RETRY_MIN_GROWTH_PERCENT
 
   if (state.eligibleTurn === null || state.eligibleTurn !== state.cleanTurnCount) return false
-  if (!isKnownAgyContextUsage(usage)) return false
+  if (!isKnownContextUsage(usage)) return false
   if (!isAgyContextAboveAutoCompactThreshold(usage, thresholdPercent)) return false
 
   const last = state.lastAttempt

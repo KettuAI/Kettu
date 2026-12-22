@@ -5,7 +5,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
-import { readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { realpath, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { ALREADY_ANSWERED, type Project, type SessionSummary } from '@shared/agent-host'
@@ -18,7 +18,6 @@ import {
   type AgentId,
 } from '@shared/agents'
 import { BOT_HANDOFF_TEXT_LIMIT } from '@shared/bot-handoff'
-import { shouldAutoArchiveFinishedBotWork } from '@shared/session-auto-archive'
 import {
   isValidAvatarPackAvatarId,
   isValidAvatarPackId,
@@ -41,8 +40,6 @@ import {
   BOT_MAX_GRANTS,
   BOT_MAX_WEBHOOKS,
   BOT_WEBHOOK_DELIVERIES_KEPT,
-  BOT_EXPORT_MAX_BYTES,
-  BOT_MOVE_MAX_BYTES,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
   BOT_TERMINAL_STATUSES,
@@ -84,14 +81,8 @@ import {
   botSyncMode,
   isBotGrantLevel,
   isBotOutsideChat,
-  checkBotExtraFolderSafety,
   computeBotStatus,
   defaultBotAuthorizedHosts,
-  effectiveAuthorizedHosts,
-  effectiveExtraFolders,
-  filterAuthorizedTargets,
-  inferBotFolderPlatform,
-  isAbsoluteBotFolderPath,
   isBotAuthorizedHost,
   isBotAvatarPalette,
   normalizeBotAvatar,
@@ -100,8 +91,6 @@ import {
   isBotPlaceGrant,
   isBotSyncMode,
   isBotWorkVisibility,
-  isHomeRelativeBotFolderPath,
-  listUnassignedHosts,
   normalizeBotChannels,
   normalizeBotCreatedBy,
   normalizeBotLimits,
@@ -113,9 +102,7 @@ import {
   isBotPrivate,
   isExternalBotSource,
   botHandoffTitle,
-  isBotPathEqualOrInside,
   normalizeBotProjectPath,
-  resolveAuthorizedTarget,
   shouldBotChatInheritAgentStartMode,
   slugifyBotHandle,
   type AuthorizedBotTargetResult,
@@ -135,7 +122,6 @@ import {
   type BotChatStart,
   type BotChannelConfig,
   type BotChannelView,
-  type BotChangeFailReason,
   type BotChanges,
   type BotCheckFolderResult,
   type BotCreatedBy,
@@ -184,18 +170,15 @@ import {
   compareBotQueue,
 } from '@shared/bots'
 import {
-  BOT_WORKSPACE_LEVEL,
   addBotMcpToolGrant,
   authorizedHostsFromGrants,
   botWorktreeForLevel,
-  capBotRoutinePermissionMode,
   deduplicateBotGrants,
   effectiveBotRequestLevel,
   entryCeiling,
   grantLevelForTarget,
   grantLevelOfModeRank,
   grantLevelOfScope,
-  grantLevelOfWorkflowPermission,
   grantLevelRank,
   grantsFromAuthorizedHosts,
   hasBotMcpToolGrant,
@@ -232,18 +215,12 @@ import {
   type ModeRank,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
-import {
-  decodeProviderModelChoice,
-  moveProviderRefs,
-  providerEffortOptionId,
-} from '@shared/agent-providers'
-import { resolveToolAgentStatus, toHostTargetProject } from '@shared/host-dispatch'
+import { decodeProviderModelChoice, moveProviderRefs } from '@shared/agent-providers'
 import type { PortErrorCode } from '@shared/port-rpc'
 import type { ComputerApp, ComputerSetupStep } from '@shared/computer-use'
 import type { Platform } from '@shared/platform'
 import {
   DEFAULT_ROUTINE_REPORT_POLICY,
-  DEFAULT_TIME_LIMIT,
   isPermissionScope,
   isRoutineReportPolicy,
   type PermissionScope,
@@ -254,7 +231,6 @@ import {
 import type {
   BotHandoffDispatchRef,
   BotChannelReplyEntry,
-  ConfigOption,
   FromChannel,
   FromDevice,
   FromSession,
@@ -290,31 +266,22 @@ import { channelReplyText, replyQuoteId, type ChatTurnOrigin } from './channel-c
 import {
   checksPassed,
   CHECKS_FAILED_TEXT,
-  deliveryActionText,
   deliveryAfterAction,
-  deliveryCleaned,
   deliveryContext,
   deliveryFromReport,
-  deliveryMerged,
   deliveryNextText,
   deliveryPassed,
   deliveryStopped,
   isMissingWorktreeOrRepoError,
   type BotDeliveryReport,
 } from './delivery'
-import { botExportName, botExportZip } from './export'
 import {
   BOT_HANDOFF_RESULT_CHARS,
   BOT_ID_RE,
   BotRoleConflictError,
   BotStorage,
   MAX_HANDOFF_HISTORY,
-  collectMoveFiles,
   hashRoleMarkdown,
-  isSafeMovePath,
-  movedBot,
-  parseMovedBot,
-  parseMovedRequest,
   writeMoveFiles,
   type BotChildHandoffOutcome,
   type BotHandoffRecord,
@@ -377,8 +344,6 @@ import {
   chatTitleForAgent,
   sameLocalDay,
   handleTaken,
-  mebibytes,
-  mainChatOnly,
   mainTitleFromText,
   userBlocksOf,
   channelChatLines,
@@ -392,9 +357,7 @@ import {
   DELIVERY_SWEEP_EVERY_MS,
   BOT_HANDOFF_VIEW_DAYS,
   BOT_HANDOFF_VIEW_MAX,
-  DEFAULT_WORK_STALL_NOTICE_MS,
   ASKED_CHARS,
-  REMOTE_TARGETS_TTL_MS,
   PREAMBLE_REMOTE_TARGETS_TIMEOUT_MS,
   EXTERNAL_ACCESS_WAIT_MS,
   OWNER_ACCESS_WAIT_MS,
@@ -405,13 +368,11 @@ import {
   CUT_GRACE_MS,
   WAIT_HOST_MS,
   WAITING_HOST_RECONCILE_MS,
-  DELIVERY_WATCH_MS,
   REPORT_DEBOUNCE_MS,
 } from './manager-timings'
 import { ROLE_STAT_GUARD_MS, sameRoleStat, roleConflictError } from './role-files'
 import {
   type RedirectedChatNote,
-  workStallNoticeText,
   isArchivedOrMissingChatError,
   workReportText,
   attemptNote,
@@ -421,7 +382,6 @@ import {
   legacyView,
   legacyScopeOf,
   withoutGrantHold,
-  targetPolicy,
   botAuthorizesRemoteHost,
   describeGrants,
   normalizeScopeBasename,
@@ -450,11 +410,11 @@ import {
   headerToken,
   queryToken,
 } from './webhook-fields'
-import {
-  isPermanentDeliveryCleanupError,
-  DELIVERY_CLEANUP_MAX_RETRIES,
-  DELIVERY_CLEANUP_MAX_BACKOFF_MS,
-} from './delivery-cleanup'
+import { BotTargets } from './bot-targets'
+import { BotRoutineRuns } from './routine-runs'
+import { DeliveryActions } from './delivery-actions'
+import { WorkStall } from './work-stall'
+import { BotMoves } from './bot-moves'
 
 export class BotManager {
   private readonly storage: BotStorage
@@ -545,13 +505,6 @@ export class BotManager {
   private readonly shownChats = new Map<string, string>()
   /** Serializes per-Bot atomic writes to `bot.json` to prevent concurrent `.tmp` races. */
   private readonly botWrites = new Map<string, Promise<void>>()
-  /** Cached remote host targets from the latest query. */
-  private remoteTargetsCache: BotHostTarget[] = []
-  private remoteTargetsCacheAt = 0
-  /** Coalesces concurrent raw `list_targets` remote probes so callers with different timeouts share one RPC. */
-  private remoteTargetsInFlight: { epoch: number; promise: Promise<BotRemoteAnswer> } | null = null
-  /** Monotonic invalidation epoch bumped on remote host lifecycle/rename events so stale probes never poison freshness. */
-  private remoteTargetsEpoch = 0
   /** 按 Bot ID 缓存记忆条数及并发单飞请求，避免每次 `toView()` / `bots.list` 同步扫盘读取 `.md` 文件。 */
   private readonly memoryCountCache = new Map<string, number>()
   private readonly memoryCountInFlight = new Map<string, Promise<number>>()
@@ -645,7 +598,6 @@ export class BotManager {
     string,
     { failures: number; nextRetryAt: number; stopped: boolean }
   >()
-  private deliverySweepInFlight = false
   /** Projects whose deliveries are being rechecked; true when asked again meanwhile. */
   private readonly deliveryRechecks = new Map<string, boolean>()
   private readonly lastWorkTurnEndedAt = new Map<string, number>()
@@ -736,9 +688,102 @@ export class BotManager {
   /** Work session IDs currently being removed by `deleteRequests`, so session removal events skip duplicate work. */
   private readonly deletingWorkSessions = new Set<string>()
   readonly avatarPacks: AvatarPackStore
+  private readonly targets: BotTargets
+  private readonly routineRuns: BotRoutineRuns
+  private readonly deliveryActions: DeliveryActions
+  private readonly workStall: WorkStall
+  private readonly moves: BotMoves
 
   constructor(private readonly deps: BotManagerDeps) {
+    this.workStall = new WorkStall({
+      deps: this.deps,
+      bots: this.bots,
+      requests: this.requests,
+      unattendedRounds: this.unattendedRounds,
+      unattendedRoundsResetGen: this.unattendedRoundsResetGen,
+      flushingReports: this.flushingReports,
+      mainTurnArmed: this.mainTurnArmed,
+      disposed: () => this.disposed,
+      workStalls: this.workStalls,
+      workStallSessionToRequest: this.workStallSessionToRequest,
+      workPermissions: this.workPermissions,
+      now: () => this.now(),
+      isChatSessionActive: (bot, sessionId) => this.isChatSessionActive(bot, sessionId),
+      unavailableChatReason: (bot, sessionId, error) =>
+        this.unavailableChatReason(bot, sessionId, error),
+      redirectedChatMeta: (bot, sourceSessionId, reason) =>
+        this.redirectedChatMeta(bot, sourceSessionId, reason),
+      rollbackUnattendedRound: (botId, resetGen) => this.rollbackUnattendedRound(botId, resetGen),
+      rollbackMainOtherTurn: (botId, mainSessionId, pushedOther) =>
+        this.rollbackMainOtherTurn(botId, mainSessionId, pushedOther),
+      chatSessionOfRequest: (bot, request) => this.chatSessionOfRequest(bot, request),
+      syncClock: (request) => this.syncClock(request),
+      clearWorkStallTimers: (monitor) => this.clearWorkStallTimers(monitor),
+      clearWorkStallMonitor: (requestId) => this.clearWorkStallMonitor(requestId),
+      outsideMark: (...args) => this.outsideMark(...args),
+      isStoppingSession: (hostId, sessionId) => this.isStoppingSession(hostId, sessionId),
+      finishRequest: (bot, request, prevStatus) => this.finishRequest(bot, request, prevStatus),
+      readWorkReply: (request) => this.readWorkReply(request),
+      routineReportPolicyOf: (request) => this.routineReportPolicyOf(request),
+      enqueueMainTurn: (botId, mainSessionId, slot) =>
+        this.enqueueMainTurn(botId, mainSessionId, slot),
+      hasOpenChildWork: (request) => this.hasOpenChildWork(request),
+    })
+    this.deliveryActions = new DeliveryActions({
+      deps: this.deps,
+      bots: this.bots,
+      requests: this.requests,
+      pendingReports: this.pendingReports,
+      disposed: () => this.disposed,
+      pendingRework: this.pendingRework,
+      wakeBoundaries: this.wakeBoundaries,
+      deliveryCleaning: this.deliveryCleaning,
+      finishingRequests: this.finishingRequests,
+      reportingRequests: this.reportingRequests,
+      autoArchivingWork: this.autoArchivingWork,
+      cleanedUndeliveredWorktrees: this.cleanedUndeliveredWorktrees,
+      deliveryCleanupFailures: this.deliveryCleanupFailures,
+      webhookSessions: this.webhookSessions,
+      now: () => this.now(),
+      load: () => this.load(),
+      refreshReleaseForRequest: (bot, request) => this.refreshReleaseForRequest(bot, request),
+      findLatestRequestForSession: (targetHostId, sessionId) =>
+        this.findLatestRequestForSession(targetHostId, sessionId),
+      emitBotChanged: (bot, options) => this.emitBotChanged(bot, options),
+      emitRequest: (request) => this.emitRequest(request),
+      persistRequests: () => this.persistRequests(),
+      callRemote: (call) => this.callRemote(call),
+      isStoppingSession: (hostId, sessionId) => this.isStoppingSession(hostId, sessionId),
+      sendToWorkSession: (requestId, text, options) =>
+        this.sendToWorkSession(requestId, text, options),
+      syncDeliveryCard: (bot, request) => this.syncDeliveryCard(bot, request),
+      requestHasWorktree: (request) => this.requestHasWorktree(request),
+      removeWorkWorktree: (request, why, options) => this.removeWorkWorktree(request, why, options),
+      recheckProjectDeliveries: (projectPath, targetHostId, excludeRequestId) =>
+        this.recheckProjectDeliveries(projectPath, targetHostId, excludeRequestId),
+      syncRemoteDelivery: (request) => this.syncRemoteDelivery(request),
+      hasOpenChildWork: (request) => this.hasOpenChildWork(request),
+    })
     this.storage = new BotStorage(deps.userDataPath, deps.log)
+    this.targets = new BotTargets({
+      deps: this.deps,
+      storage: this.storage,
+      bots: this.bots,
+      requests: this.requests,
+      temporaryGrants: this.temporaryGrants,
+      loaded: () => this.loaded,
+      disposed: () => this.disposed,
+      activeRequestStarts: this.activeRequestStarts,
+      now: () => this.now(),
+      load: () => this.load(),
+      writeBot: (botId, write) => this.writeBot(botId, write),
+      openChatSessions: (bot) => this.openChatSessions(bot),
+      emitBotChanged: (bot, options) => this.emitBotChanged(bot, options),
+      temporaryGrantKey: (botId, sessionId) => this.temporaryGrantKey(botId, sessionId),
+      getTemporaryGrants: (botId, sessionId) => this.getTemporaryGrants(botId, sessionId),
+      callRemote: (call) => this.callRemote(call),
+      startWaitingFor: (hostId) => this.startWaitingFor(hostId),
+    })
     this.avatarPacks = new AvatarPackStore(deps.userDataPath)
     this.channels = new BotChannelManager({
       userDataPath: deps.userDataPath,
@@ -763,6 +808,45 @@ export class BotManager {
       onChannelsChanged: (channels) => this.deps.emit({ type: 'bot.channelsChanged', channels }),
       log: deps.log,
       now: deps.now,
+    })
+    this.moves = new BotMoves({
+      deps: this.deps,
+      storage: this.storage,
+      channels: this.channels,
+      bots: this.bots,
+      roles: this.roles,
+      requests: this.requests,
+      targets: this.targets,
+      now: () => this.now(),
+      load: () => this.load(),
+      writeBot: (botId, write) => this.writeBot(botId, write),
+      refreshRole: (botId, options) => this.refreshRole(botId, options),
+      openChatSessions: (bot) => this.openChatSessions(bot),
+      emitBotChanged: (bot, options) => this.emitBotChanged(bot, options),
+      persistRequests: () => this.persistRequests(),
+      removeBotRecord: (botId, mode) => this.removeBotRecord(botId, mode),
+      callRemote: (call) => this.callRemote(call),
+    })
+    this.routineRuns = new BotRoutineRuns({
+      deps: this.deps,
+      storage: this.storage,
+      channels: this.channels,
+      bots: this.bots,
+      requests: this.requests,
+      targets: this.targets,
+      now: () => this.now(),
+      globalSettings: () => this.globalSettings(),
+      load: () => this.load(),
+      isBotInFront: (bot) => this.isBotInFront(bot),
+      refreshRole: (botId, options) => this.refreshRole(botId, options),
+      setBotUnread: (botId, unread, options) => this.setBotUnread(botId, unread, options),
+      recordBotWork: (botId, at) => this.recordBotWork(botId, at),
+      todayCount: (botId, now) => this.todayCount(botId, now),
+      emitBotChanged: (bot, options) => this.emitBotChanged(bot, options),
+      emitRequest: (request) => this.emitRequest(request),
+      persistRequests: () => this.persistRequests(),
+      scheduleDrainForBots: (botIds) => this.scheduleDrainForBots(botIds),
+      syncMainDispatchCard: (bot, request) => this.syncMainDispatchCard(bot, request),
     })
   }
 
@@ -824,7 +908,7 @@ export class BotManager {
     this.loaded = true
     await this.reconcileMainSessions()
     if (this.disposed) return
-    await this.reconcileRegisteredProjects(this.deps.projects(), { silent: true })
+    await this.targets.reconcileRegisteredProjects(this.deps.projects(), { silent: true })
     if (this.disposed) return
     await this.moveTopicsIntoChats(
       storedBots.filter((item) => item.legacyTopics).map((item) => item.bot.id),
@@ -857,7 +941,7 @@ export class BotManager {
     this.markCutAtStart()
     for (const request of this.requests.values()) {
       this.syncClock(request)
-      this.syncWorkStallMonitor(request)
+      this.workStall.syncWorkStallMonitor(request)
     }
     this.cancelSupersededContinuations()
     this.armWaitExpiry()
@@ -1172,7 +1256,7 @@ export class BotManager {
     this.tempSweepTimer = null
     if (this.deliverySweepTimer) clearInterval(this.deliverySweepTimer)
     this.deliverySweepTimer = null
-    this.remoteTargetsInFlight = null
+    this.targets.remoteTargetsInFlight = null
     this.deliveryCleanupFailures.clear()
     this.finishingRequests.clear()
     this.reportingRequests.clear()
@@ -2425,7 +2509,7 @@ export class BotManager {
     sshServerName?: (serverId: string) => string | undefined
   }): Promise<{ grants: BotGrant[]; proposer: BotProposerInfo }> {
     await this.load()
-    const targets = await this.discoverAllTargets({ allowCached: true })
+    const targets = await this.targets.discoverAllTargets({ allowCached: true })
     const hostById = new Map(targets.map((t) => [t.hostId, t]))
     const localName = this.deps.hostName().trim() || os.hostname()
     const platformOf = (hostId: string | null): Platform =>
@@ -2675,7 +2759,7 @@ export class BotManager {
         this.autoArchivingWork.has(req.id) ||
         this.pendingRework.has(req.id) ||
         this.wakeBoundaries.has(req.id) ||
-        this.hasPendingMainReport(req)
+        this.deliveryActions.hasPendingMainReport(req)
       if (lifecycleBusy) return true
       if (req.delivery?.steps?.some((step) => step.state === 'running')) return true
       if (this.hasActiveWorkWorktree(req, sessionId)) return true
@@ -3313,7 +3397,7 @@ export class BotManager {
     this.tempSweepTimer.unref?.()
     if (!this.deliverySweepTimer) {
       this.deliverySweepTimer = setInterval(
-        () => void this.sweepDeliveries(),
+        () => void this.deliveryActions.sweepDeliveries(),
         DELIVERY_SWEEP_EVERY_MS,
       )
       this.deliverySweepTimer.unref?.()
@@ -3864,7 +3948,7 @@ export class BotManager {
 
   private emitRequest(request: BotRequest): void {
     this.syncClock(request)
-    this.syncWorkStallMonitor(request)
+    this.workStall.syncWorkStallMonitor(request)
     this.deps.emit({ type: 'bot.request', request: projectRequestForClient(request) })
   }
 
@@ -3967,14 +4051,7 @@ export class BotManager {
     ) {
       return
     }
-    this.syncWorkStallMonitor(request, { activityKind: kind })
-  }
-
-  private hasTrackedWorkPermission(sessionId: string): boolean {
-    for (const item of this.workPermissions.values()) {
-      if (item.workSessionId === sessionId) return true
-    }
-    return false
+    this.workStall.syncWorkStallMonitor(request, { activityKind: kind })
   }
 
   private clearWorkStallTimers(monitor: WorkStallMonitor): void {
@@ -4000,559 +4077,6 @@ export class BotManager {
     if (this.workStallSessionToRequest.get(existing.sessionId) === requestId) {
       this.workStallSessionToRequest.delete(existing.sessionId)
     }
-  }
-
-  private armWorkStallNoticeTimer(
-    request: BotRequest,
-    monitor: WorkStallMonitor,
-    thresholdMs: number,
-    now: number,
-    options?: { forceDelayMs?: number },
-  ): void {
-    const dueAt =
-      options?.forceDelayMs !== undefined
-        ? now + Math.max(0, options.forceDelayMs)
-        : monitor.lastActivityAt + thresholdMs
-    if (
-      options?.forceDelayMs === undefined &&
-      monitor.noticeTimer !== null &&
-      monitor.noticeThresholdMs === thresholdMs &&
-      monitor.noticeDueAt <= dueAt
-    ) {
-      return
-    }
-    if (monitor.noticeTimer !== null) clearTimeout(monitor.noticeTimer)
-    const remaining = Math.max(0, dueAt - now)
-    monitor.noticeDueAt = now + remaining
-    monitor.noticeThresholdMs = thresholdMs
-    const armedEpoch = monitor.activityEpoch
-    const timer = setTimeout(() => {
-      if (monitor.noticeTimer !== timer) return
-      monitor.noticeTimer = null
-      monitor.noticeDueAt = 0
-      monitor.noticeThresholdMs = 0
-      void this.handleWorkStallNoticeTimer(request.id, monitor, armedEpoch, thresholdMs)
-    }, remaining)
-    timer.unref?.()
-    monitor.noticeTimer = timer
-  }
-
-  private armWorkInactivityTimer(
-    request: BotRequest,
-    monitor: WorkStallMonitor,
-    limitMs: number,
-    now: number,
-    options?: { forceDelayMs?: number },
-  ): void {
-    const dueAt =
-      options?.forceDelayMs !== undefined
-        ? now + Math.max(0, options.forceDelayMs)
-        : monitor.lastActivityAt + limitMs
-    if (
-      options?.forceDelayMs === undefined &&
-      monitor.inactivityTimer !== null &&
-      monitor.inactivityLimitMs === limitMs &&
-      monitor.inactivityDueAt <= dueAt
-    ) {
-      return
-    }
-    if (monitor.inactivityTimer !== null) clearTimeout(monitor.inactivityTimer)
-    const remaining = Math.max(0, dueAt - now)
-    monitor.inactivityDueAt = now + remaining
-    monitor.inactivityLimitMs = limitMs
-    const armedEpoch = monitor.activityEpoch
-    const timer = setTimeout(() => {
-      if (monitor.inactivityTimer !== timer) return
-      monitor.inactivityTimer = null
-      monitor.inactivityDueAt = 0
-      monitor.inactivityLimitMs = 0
-      void this.reachInactivityLimit(request.id, monitor, armedEpoch, limitMs)
-    }, remaining)
-    timer.unref?.()
-    monitor.inactivityTimer = timer
-  }
-
-  /**
-   * Synchronizes post-reply/delivery stall detection and inactivity timeout timers for a local
-   * running Bot work request. Pauses/clears timers whenever the session runs a foreground tool,
-   * waits on user approvals or child work, disconnects, ends, cancels, archives, or disposes.
-   */
-  private syncWorkStallMonitor(
-    request: BotRequest,
-    options?: {
-      activityKind?: 'activity' | 'state'
-      deliveryReported?: boolean
-      resetTurn?: boolean
-    },
-  ): void {
-    const eligible =
-      !this.disposed &&
-      request.targetHostId === null &&
-      request.sessionId !== null &&
-      request.status === 'running' &&
-      request.cutAt === undefined &&
-      request.archivedAt === null &&
-      this.requests.get(request.id) === request &&
-      !this.isStoppingSession(null, request.sessionId)
-    if (!eligible) {
-      this.clearWorkStallMonitor(request.id)
-      return
-    }
-    const bot = this.bots.get(request.botId)
-    if (!bot) {
-      this.clearWorkStallMonitor(request.id)
-      return
-    }
-    const sessionId = request.sessionId!
-    const now = this.now()
-    let monitor = this.workStalls.get(request.id)
-    if (monitor && (monitor.sessionId !== sessionId || options?.resetTurn)) {
-      this.clearWorkStallMonitor(request.id)
-      monitor = undefined
-    }
-
-    const snapshot = this.deps.sessions.workActivity?.(sessionId) ?? null
-    if (!monitor) {
-      monitor = {
-        requestId: request.id,
-        sessionId,
-        lastActivityAt: Math.max(now, snapshot?.running ? snapshot.lastActivityAt : 0),
-        activityEpoch: 1,
-        segmentEntryId: snapshot?.segmentEntryId ?? null,
-        deliveryReportedAt: options?.deliveryReported ? now : null,
-        paused: false,
-        stallNoticed: false,
-        noticeTimer: null,
-        noticeDueAt: 0,
-        noticeThresholdMs: 0,
-        inactivityTimer: null,
-        inactivityDueAt: 0,
-        inactivityLimitMs: 0,
-      }
-      this.workStalls.set(request.id, monitor)
-      this.workStallSessionToRequest.set(sessionId, request.id)
-    } else {
-      let sawFreshActivity = false
-      if (snapshot && snapshot.segmentEntryId !== monitor.segmentEntryId) {
-        monitor.segmentEntryId = snapshot.segmentEntryId
-        monitor.deliveryReportedAt = options?.deliveryReported ? now : null
-        monitor.stallNoticed = false
-        monitor.lastActivityAt = Math.max(monitor.lastActivityAt, snapshot.lastActivityAt, now)
-        sawFreshActivity = true
-      }
-      if (options?.deliveryReported) {
-        monitor.deliveryReportedAt = now
-        monitor.lastActivityAt = Math.max(monitor.lastActivityAt, now)
-        monitor.stallNoticed = false
-        sawFreshActivity = true
-      } else if (options?.activityKind === 'activity') {
-        monitor.lastActivityAt = Math.max(
-          monitor.lastActivityAt,
-          snapshot?.lastActivityAt ?? 0,
-          now,
-        )
-        monitor.stallNoticed = false
-        sawFreshActivity = true
-      } else if (snapshot?.running && snapshot.lastActivityAt > monitor.lastActivityAt) {
-        monitor.lastActivityAt = snapshot.lastActivityAt
-        monitor.stallNoticed = false
-        sawFreshActivity = true
-      }
-      if (sawFreshActivity) monitor.activityEpoch++
-    }
-
-    const pausedByWork =
-      this.hasOpenChildWork(request) ||
-      this.hasTrackedWorkPermission(sessionId) ||
-      (snapshot !== null &&
-        (!snapshot.running || snapshot.hasActiveForegroundTool || snapshot.hasBlockingWait))
-    if (pausedByWork) {
-      monitor.paused = true
-      this.clearWorkStallTimers(monitor)
-      return
-    }
-    if (monitor.paused) {
-      monitor.paused = false
-      monitor.lastActivityAt = Math.max(monitor.lastActivityAt, now)
-      monitor.activityEpoch++
-    }
-
-    const noticeThresholdMs = this.deps.workStallNoticeMs ?? DEFAULT_WORK_STALL_NOTICE_MS
-    const hasPostWorkSignal =
-      (snapshot?.hasFinalReply ?? false) || monitor.deliveryReportedAt !== null
-    if (
-      !monitor.stallNoticed &&
-      hasPostWorkSignal &&
-      Number.isFinite(noticeThresholdMs) &&
-      noticeThresholdMs > 0
-    ) {
-      this.armWorkStallNoticeTimer(request, monitor, noticeThresholdMs, now)
-    } else if (monitor.noticeTimer !== null) {
-      clearTimeout(monitor.noticeTimer)
-      monitor.noticeTimer = null
-      monitor.noticeDueAt = 0
-      monitor.noticeThresholdMs = 0
-    }
-
-    const inactivityMinutes = bot.limits.inactivityLimitMinutes ?? null
-    if (inactivityMinutes !== null) {
-      const limitMs = inactivityMinutes * (this.deps.minuteMs ?? 60_000)
-      if (Number.isFinite(limitMs) && limitMs > 0) {
-        this.armWorkInactivityTimer(request, monitor, limitMs, now)
-      } else if (monitor.inactivityTimer !== null) {
-        clearTimeout(monitor.inactivityTimer)
-        monitor.inactivityTimer = null
-        monitor.inactivityDueAt = 0
-        monitor.inactivityLimitMs = 0
-      }
-    } else if (monitor.inactivityTimer !== null) {
-      clearTimeout(monitor.inactivityTimer)
-      monitor.inactivityTimer = null
-      monitor.inactivityDueAt = 0
-      monitor.inactivityLimitMs = 0
-    }
-  }
-
-  /**
-   * Fires when a running Bot work sub-session stays quiet past `workStallNoticeMs` after producing
-   * a final reply or `report_delivery`. Sends a single non-destructive notice to the parent Bot.
-   */
-  private async handleWorkStallNoticeTimer(
-    requestId: string,
-    monitor: WorkStallMonitor,
-    armedEpoch: number,
-    thresholdMs: number,
-  ): Promise<void> {
-    if (this.disposed || this.workStalls.get(requestId) !== monitor) return
-    const request = this.requests.get(requestId)
-    const bot = request ? this.bots.get(request.botId) : undefined
-    if (
-      !request ||
-      !bot ||
-      request.targetHostId !== null ||
-      !request.sessionId ||
-      request.sessionId !== monitor.sessionId ||
-      request.status !== 'running' ||
-      request.archivedAt !== null ||
-      request.cutAt !== undefined ||
-      this.isStoppingSession(null, request.sessionId) ||
-      this.hasOpenChildWork(request) ||
-      this.hasTrackedWorkPermission(request.sessionId) ||
-      monitor.stallNoticed
-    ) {
-      return
-    }
-
-    const snapshot = this.deps.sessions.workActivity?.(request.sessionId) ?? null
-    if (snapshot !== null) {
-      if (!snapshot.running || snapshot.hasActiveForegroundTool || snapshot.hasBlockingWait) {
-        return
-      }
-      if (snapshot.segmentEntryId !== monitor.segmentEntryId) {
-        this.syncWorkStallMonitor(request)
-        return
-      }
-      if (snapshot.lastActivityAt > monitor.lastActivityAt) {
-        monitor.lastActivityAt = snapshot.lastActivityAt
-        monitor.activityEpoch++
-      }
-    }
-
-    const hasFinalReply = snapshot?.hasFinalReply ?? false
-    const hasDelivery = monitor.deliveryReportedAt !== null
-    if (!hasFinalReply && !hasDelivery) return
-
-    const now = this.now()
-    const remaining = monitor.lastActivityAt + thresholdMs - now
-    if (monitor.activityEpoch !== armedEpoch && remaining > 0) {
-      this.armWorkStallNoticeTimer(request, monitor, thresholdMs, now, { forceDelayMs: remaining })
-      return
-    }
-
-    // Mark noticed synchronously before async I/O to prevent duplicate notices on concurrent wakes.
-    const firingEpoch = monitor.activityEpoch
-    monitor.stallNoticed = true
-    const signal: 'reply' | 'delivery' | 'reply_and_delivery' =
-      hasFinalReply && hasDelivery ? 'reply_and_delivery' : hasDelivery ? 'delivery' : 'reply'
-    const replyPreview = await this.readWorkReply(request).catch(() => null)
-    if (
-      this.disposed ||
-      this.workStalls.get(requestId) !== monitor ||
-      this.requests.get(requestId) !== request ||
-      monitor.activityEpoch !== firingEpoch ||
-      request.status !== 'running' ||
-      request.archivedAt !== null ||
-      request.cutAt !== undefined ||
-      !request.sessionId ||
-      this.isStoppingSession(null, request.sessionId)
-    ) {
-      return
-    }
-
-    const latestBot = this.bots.get(request.botId)
-    if (!latestBot) return
-    const silentMs = Math.max(this.now() - monitor.lastActivityAt, thresholdMs)
-    const delivered = await this.deliverWorkStallNotice(latestBot, request, {
-      silentMs,
-      signal,
-      replyPreview,
-      lingeringTasks: snapshot?.lingeringBackgroundTasks ?? [],
-    })
-    this.deps.log(
-      'info',
-      `Detected stalled Bot work ${request.id} (signal=${signal}, noticed=${delivered ? 'yes' : 'no'})`,
-    )
-  }
-
-  /** Delivers a non-destructive stall notice for a still-running Bot work sub-session to its parent. */
-  private async deliverWorkStallNotice(
-    bot: Bot,
-    request: BotRequest,
-    details: {
-      silentMs: number
-      signal: 'reply' | 'delivery' | 'reply_and_delivery'
-      replyPreview: string | null
-      lingeringTasks: readonly string[]
-    },
-  ): Promise<boolean> {
-    if (this.disposed) return false
-    const from: FromSession = {
-      sessionId: request.sessionId ?? request.id,
-      title: request.title,
-      ...(request.targetHostId
-        ? { hostId: request.targetHostId, hostName: request.targetHostName }
-        : {}),
-      report: false,
-      event: { kind: 'work_stall', minutes: Math.max(1, Math.round(details.silentMs / 60_000)) },
-      ...this.outsideMark(request),
-    }
-
-    if (request.parentRequestId) {
-      const parent = this.requests.get(request.parentRequestId)
-      const deliver = this.deps.sessions.deliverReport
-      if (
-        !parent ||
-        BOT_TERMINAL_STATUSES.has(parent.status) ||
-        !parent.sessionId ||
-        parent.archivedAt !== null ||
-        !deliver
-      ) {
-        return false
-      }
-      const text = workStallNoticeText(request, details)
-      try {
-        return (await deliver(parent.sessionId, text, from)) !== false
-      } catch (error: unknown) {
-        this.deps.log(
-          'warn',
-          `Could not deliver stall notice for Bot work ${request.id} to parent session ${parent.sessionId}: ${String(error)}`,
-        )
-        return false
-      }
-    }
-
-    if (request.source.kind === 'handoff') return false
-    if (request.source.kind === 'routine' && this.routineReportPolicyOf(request) === 'never') {
-      return false
-    }
-    const currentBot = this.bots.get(bot.id)
-    if (!currentBot || currentBot.paused) return false
-
-    const requestedChat = this.chatSessionOfRequest(currentBot, request)
-    if (!requestedChat) return false
-
-    const isSibling = requestedChat !== currentBot.mainSessionId
-    let targetSessionId = requestedChat
-    let redirected: RedirectedChatNote | undefined
-    if (!this.isChatSessionActive(currentBot, requestedChat)) {
-      const fallback = currentBot.mainSessionId
-      if (
-        !fallback ||
-        fallback === requestedChat ||
-        !this.isChatSessionActive(currentBot, fallback)
-      ) {
-        return false
-      }
-      const reason = this.unavailableChatReason(currentBot, requestedChat)
-      redirected = this.redirectedChatMeta(currentBot, requestedChat, reason)
-      targetSessionId = fallback
-    }
-
-    const rounds = this.unattendedRounds.get(currentBot.id) ?? 0
-    if (
-      currentBot.limits.maxUnattendedRounds !== null &&
-      rounds >= currentBot.limits.maxUnattendedRounds
-    ) {
-      this.deps.log(
-        'warn',
-        `Bot ${currentBot.id} reached unattended report limit (${currentBot.limits.maxUnattendedRounds}); skipping stall notice for ${request.id}.`,
-      )
-      return false
-    }
-
-    const resetGen = this.unattendedRoundsResetGen.get(currentBot.id) ?? 0
-    this.unattendedRounds.set(currentBot.id, rounds + 1)
-
-    const sendToTarget = async (
-      sessionId: string,
-      redirectNote?: RedirectedChatNote,
-    ): Promise<void> => {
-      const text = workStallNoticeText(request, {
-        ...details,
-        ...(redirectNote ? { redirected: redirectNote } : {}),
-      })
-      const isMain = sessionId === this.bots.get(currentBot.id)?.mainSessionId
-      const pushedOther = isMain
-        ? this.enqueueMainTurn(currentBot.id, sessionId, { kind: 'other' })
-        : false
-      if (isMain) this.mainTurnArmed.add(currentBot.id)
-      try {
-        await this.deps.sessions.sendMessage(sessionId, [{ type: 'text', text }], {
-          kettu: true,
-          from,
-        })
-      } catch (error) {
-        if (isMain) this.rollbackMainOtherTurn(currentBot.id, sessionId, pushedOther)
-        throw error
-      }
-    }
-
-    this.flushingReports.set(currentBot.id, (this.flushingReports.get(currentBot.id) ?? 0) + 1)
-    try {
-      await sendToTarget(targetSessionId, redirected)
-      return true
-    } catch (error: unknown) {
-      if (this.disposed) {
-        this.rollbackUnattendedRound(currentBot.id, resetGen)
-        return false
-      }
-      const latestBot = this.bots.get(currentBot.id)
-      const shouldFallback =
-        isSibling &&
-        redirected === undefined &&
-        latestBot !== undefined &&
-        !latestBot.paused &&
-        latestBot.mainSessionId !== null &&
-        latestBot.mainSessionId !== targetSessionId &&
-        this.isChatSessionActive(latestBot, latestBot.mainSessionId) &&
-        (!this.isChatSessionActive(latestBot, targetSessionId) ||
-          isArchivedOrMissingChatError(error))
-      if (shouldFallback && latestBot?.mainSessionId) {
-        const reason = this.unavailableChatReason(latestBot, targetSessionId, error)
-        const note = this.redirectedChatMeta(latestBot, targetSessionId, reason)
-        try {
-          await sendToTarget(latestBot.mainSessionId, note)
-          return true
-        } catch (fallbackError: unknown) {
-          this.rollbackUnattendedRound(currentBot.id, resetGen)
-          this.deps.log(
-            'warn',
-            `Failed to deliver redirected stall notice for Bot work ${request.id}: ${String(fallbackError)}`,
-          )
-          return false
-        }
-      }
-      this.rollbackUnattendedRound(currentBot.id, resetGen)
-      this.deps.log(
-        'warn',
-        `Failed to deliver stall notice for Bot work ${request.id}: ${String(error)}`,
-      )
-      return false
-    } finally {
-      const left = (this.flushingReports.get(currentBot.id) ?? 1) - 1
-      if (left <= 0) this.flushingReports.delete(currentBot.id)
-      else this.flushingReports.set(currentBot.id, left)
-      this.deps.sessions.refreshRelease?.(targetSessionId)
-      const mainId = this.bots.get(currentBot.id)?.mainSessionId
-      if (mainId && mainId !== targetSessionId) {
-        this.deps.sessions.refreshRelease?.(mainId)
-      }
-    }
-  }
-
-  /** Stops a running local Bot work session that exceeded its configured inactivity/stall timeout. */
-  private async reachInactivityLimit(
-    requestId: string,
-    monitor: WorkStallMonitor,
-    armedEpoch: number,
-    limitMs: number,
-  ): Promise<void> {
-    if (this.disposed || this.workStalls.get(requestId) !== monitor) return
-    const request = this.requests.get(requestId)
-    const bot = request ? this.bots.get(request.botId) : undefined
-    const limitMinutes = bot?.limits.inactivityLimitMinutes ?? null
-    if (
-      !request ||
-      !bot ||
-      limitMinutes === null ||
-      request.targetHostId !== null ||
-      !request.sessionId ||
-      request.sessionId !== monitor.sessionId ||
-      request.status !== 'running' ||
-      request.archivedAt !== null ||
-      request.cutAt !== undefined ||
-      this.isStoppingSession(null, request.sessionId) ||
-      this.hasOpenChildWork(request) ||
-      this.hasTrackedWorkPermission(request.sessionId)
-    ) {
-      return
-    }
-
-    const expectedLimitMs = limitMinutes * (this.deps.minuteMs ?? 60_000)
-    const snapshot = this.deps.sessions.workActivity?.(request.sessionId) ?? null
-    if (snapshot !== null) {
-      if (!snapshot.running || snapshot.hasActiveForegroundTool || snapshot.hasBlockingWait) {
-        return
-      }
-      if (snapshot.lastActivityAt > monitor.lastActivityAt) {
-        monitor.lastActivityAt = snapshot.lastActivityAt
-        monitor.activityEpoch++
-      }
-    }
-
-    const now = this.now()
-    const remaining = monitor.lastActivityAt + expectedLimitMs - now
-    if ((monitor.activityEpoch !== armedEpoch || expectedLimitMs !== limitMs) && remaining > 0) {
-      this.armWorkInactivityTimer(request, monitor, expectedLimitMs, now, {
-        forceDelayMs: remaining,
-      })
-      return
-    }
-
-    const hadPostWorkSignal =
-      (snapshot?.hasFinalReply ?? false) || monitor.deliveryReportedAt !== null
-    const prevStatus = request.status
-    request.status = 'failed'
-    request.error = hadPostWorkSignal
-      ? `Stopped after ${limitMinutes} minute${limitMinutes === 1 ? '' : 's'} of inactivity following a reply or delivery (possible lingering background task).`
-      : `Stopped after ${limitMinutes} minute${limitMinutes === 1 ? '' : 's'} of inactivity.`
-    request.endedAt = now
-    request.updatedAt = now
-    this.syncClock(request)
-    this.clearWorkStallMonitor(request.id)
-
-    if (hadPostWorkSignal) {
-      const reply = await this.readWorkReply(request).catch(() => null)
-      if (!this.disposed && reply) request.summary = reply
-    }
-
-    if (request.sessionId) {
-      try {
-        const stop = this.deps.sessions.stopSession ?? this.deps.sessions.cancelSession
-        await stop?.(request.sessionId)
-      } catch (error) {
-        this.deps.log(
-          'warn',
-          `Could not stop Bot work ${request.id} at its inactivity limit: ${String(error)}`,
-        )
-      }
-    }
-    if (this.disposed) return
-    this.deps.log(
-      'info',
-      `Bot work ${request.id} stopped at its ${limitMinutes}-minute inactivity limit`,
-    )
-    await this.finishRequest(bot, request, prevStatus)
   }
 
   /** Whether any remote Bot request is active or unarchived and still needs remote host updates. */
@@ -4596,7 +4120,7 @@ export class BotManager {
     this.syncRemoteEventsNeeded()
     for (const request of this.requests.values()) {
       this.syncClock(request)
-      this.syncWorkStallMonitor(request)
+      this.workStall.syncWorkStallMonitor(request)
       this.syncApprovalWait(request)
     }
     this.armWaitExpiry()
@@ -4697,7 +4221,7 @@ export class BotManager {
       return null
     }
     grants = this.deduplicatePlatformProjectFolders(grants)
-    this.assertSafeAuthorizedHostFolders(authorizedHostsFromGrants(grants))
+    this.targets.assertSafeAuthorizedHostFolders(authorizedHostsFromGrants(grants))
     return grants
   }
 
@@ -4706,7 +4230,9 @@ export class BotManager {
    * case-insensitive Windows paths) while keeping the project grant at the higher level.
    */
   private deduplicatePlatformProjectFolders(grants: readonly BotGrant[]): BotGrant[] {
-    const cachedById = new Map(this.remoteTargetsCache.map((target) => [target.hostId, target]))
+    const cachedById = new Map(
+      this.targets.remoteTargetsCache.map((target) => [target.hostId, target]),
+    )
     const platformOf = (hostId: string | null): Platform =>
       hostId === null ? this.deps.platform : (cachedById.get(hostId)?.platform ?? 'linux')
     return deduplicateBotGrants(grants, platformOf)
@@ -5060,7 +4586,7 @@ export class BotManager {
     // 当用户放宽或解除并发上限时，立即尝试放行排队中的待恢复与普通任务。
     if (changes.limits !== undefined) {
       for (const request of this.requests.values()) {
-        if (request.botId === botId) this.syncWorkStallMonitor(request)
+        if (request.botId === botId) this.workStall.syncWorkStallMonitor(request)
       }
       this.scheduleDrainForBots([botId])
     }
@@ -5697,59 +5223,8 @@ export class BotManager {
    * A zip of the Bot's definition, ROLE.md, chats, memory and space, for the user to keep before
    * deleting it. Refused once its files or the zip pass `limit`.
    */
-  async export(
-    botId: string,
-    limit = BOT_EXPORT_MAX_BYTES,
-  ): Promise<{ fileName: string; bytes: Uint8Array }> {
-    await this.load()
-    const bot = this.bots.get(botId)
-    if (!bot) throw notFound(`Bot ${botId} not found`)
-    let avatar: BotMoveFile | null = null
-    if (
-      (bot.avatar.kind === 'image' || bot.avatar.kind === 'pack') &&
-      isSafeMovePath(bot.avatar.file)
-    ) {
-      const bytes = await readFile(path.join(this.storage.botDir(bot.id), bot.avatar.file)).catch(
-        () => null,
-      )
-      if (bytes) avatar = { path: bot.avatar.file, data: bytes.toString('base64') }
-    }
-    const budget = { left: limit }
-    const memoryDir = this.deps.memoryDir?.(bot.id) ?? null
-    let memory: BotMoveFile[]
-    let space: BotMoveFile[]
-    try {
-      memory = memoryDir ? await collectMoveFiles(memoryDir, budget, limit) : []
-      space = await collectMoveFiles(this.storage.workspaceDir(bot.id), budget, limit)
-    } catch {
-      throw new HostError(
-        'conflict',
-        t(limit < BOT_EXPORT_MAX_BYTES ? 'bot.export.tooLargeHere' : 'bot.export.tooLarge', {
-          mb: mebibytes(limit),
-        }),
-      )
-    }
-    const chats = (await this.deps.sessions.botChatTurns?.(bot.id)) ?? []
-    const names = new Map(this.deps.agents().map((agent) => [agent.id, agent.name]))
-    const roleSnapshot = await this.refreshRole(bot.id)
-    const bytes = await botExportZip({
-      bot: this.bots.get(bot.id) ?? bot,
-      roleMarkdown: roleSnapshot.markdown,
-      avatar,
-      chats,
-      memory,
-      space,
-      agentName: (agentId) => names.get(agentId) ?? agentId,
-    })
-    if (bytes.byteLength > limit) {
-      throw new HostError(
-        'conflict',
-        t(limit < BOT_EXPORT_MAX_BYTES ? 'bot.export.tooLargeHere' : 'bot.export.tooLarge', {
-          mb: mebibytes(limit),
-        }),
-      )
-    }
-    return { fileName: botExportName(bot, this.now()), bytes }
+  export(botId: string, limit?: number): Promise<{ fileName: string; bytes: Uint8Array }> {
+    return this.moves.export(botId, limit)
   }
 
   /**
@@ -5757,127 +5232,16 @@ export class BotManager {
    * once no work of its own still runs; old main sessions are removed and work sessions stay owned
    * by the Bot with their home host updated.
    */
-  async moveHome(botId: string, hostId: string): Promise<void> {
-    await this.load()
-    const bot = this.bots.get(botId)
-    if (!bot) throw notFound(`Bot ${botId} not found`)
-    const unfinished = [...this.requests.values()].some(
-      (r) => r.botId === botId && !BOT_TERMINAL_STATUSES.has(r.status),
-    )
-    const mainRunning = this.openChatSessions(bot).some((sessionId) =>
-      this.deps.sessions.isSessionRunning(sessionId),
-    )
-    if (unfinished || mainRunning) {
-      throw new HostError(
-        'conflict',
-        `Bot "${bot.name}" still has work running or waiting. Move it once that work has finished or been cancelled.`,
-      )
-    }
-    const targets = await this.discoverAllTargets()
-    const target = targets.find((t) => t.hostId === hostId)
-    if (!target) throw notFound(`Computer ${hostId} not found`)
-    if (!target.online) throw new HostError('conflict', `${target.name} is offline.`)
-
-    const budget = { left: BOT_MOVE_MAX_BYTES }
-    let avatar: BotMoveBundle['avatar'] = null
-    if (
-      (bot.avatar.kind === 'image' || bot.avatar.kind === 'pack') &&
-      isSafeMovePath(bot.avatar.file)
-    ) {
-      const bytes = await readFile(path.join(this.storage.botDir(bot.id), bot.avatar.file)).catch(
-        () => null,
-      )
-      if (bytes) avatar = { fileName: bot.avatar.file, data: bytes.toString('base64') }
-    }
-    const memoryDir = this.deps.memoryDir?.(bot.id) ?? null
-    const roleSnapshot = await this.refreshRole(bot.id)
-    const latestBot = this.bots.get(bot.id) ?? bot
-    const bundle: BotMoveBundle = {
-      toHostId: hostId,
-      // Chat sessions stay behind on this computer, so only the main chat goes along.
-      bot: movedBot({
-        ...latestBot,
-        mainSessionId: null,
-        unread: false,
-        chats: mainChatOnly(latestBot),
-      }),
-      roleMarkdown: roleSnapshot.markdown,
-      avatar,
-      memory: memoryDir ? await collectMoveFiles(memoryDir, budget) : [],
-      workspace: await collectMoveFiles(this.storage.workspaceDir(bot.id), budget),
-      requests: [...this.requests.values()].filter((r) => r.botId === botId),
-    }
-    const res = await this.callRemote({ kind: 'move_bot', hostId, bundle })
-    if (!res.ok) throw new HostError('conflict', res.message)
-    await this.removeBotRecord(botId, { kind: 'moved', hostId })
-    if (memoryDir) await rm(memoryDir, { recursive: true, force: true })
-    this.deps.log('info', `Bot ${botId} moved to ${target.name}`)
+  moveHome(botId: string, hostId: string): Promise<void> {
+    return this.moves.moveHome(botId, hostId)
   }
 
   /**
    * Takes in a Bot another computer moved here. `fromHostId` is that computer's id here: what was
    * its own becomes that computer, and what named this one becomes this computer's own.
    */
-  async moveIn(bundle: BotMoveBundle, fromHostId: string): Promise<BotView> {
-    await this.load()
-    const parsed = parseMovedBot(bundle.bot)
-    if (!parsed) throw invalidParams('The moved Bot is not a valid Bot.')
-    if (this.bots.has(parsed.id)) {
-      throw new HostError('conflict', `Bot "${parsed.name}" already lives on this computer.`)
-    }
-    if ([...this.bots.values()].some((b) => b.handle === parsed.handle)) {
-      throw new HostError('conflict', `Another Bot here already uses @${parsed.handle}.`, {
-        reason: 'handle_taken' satisfies BotChangeFailReason,
-        handle: parsed.handle,
-      })
-    }
-    const hostOf = (hostId: string | null): string | null =>
-      hostId === bundle.toHostId ? null : hostId === null ? fromHostId : hostId
-    const grants = parsed.grants.map((grant) =>
-      grant.kind === 'ssh' || grant.kind === 'mcp_tool'
-        ? grant
-        : { ...grant, hostId: hostOf(grant.hostId) },
-    )
-    let bot: Bot = {
-      ...parsed,
-      grants,
-      mainSessionId: null,
-      chats: mainChatOnly(parsed),
-      unread: false,
-      homeClaimedAt: this.now(),
-      updatedAt: this.now(),
-    }
-    delete bot.relocatedTo
-    // Their secrets stay in the old computer's key store, so entries are made again here.
-    delete bot.webhooks
-    bot = settleBotGrantHolds(bot)
-    const requests = bundle.requests
-      .map((raw) => parseMovedRequest(raw))
-      .filter((r): r is BotRequest => r !== null && r.botId === bot.id)
-      .map((r) => ({ ...r, targetHostId: hostOf(r.targetHostId) }))
-
-    const movedRoleMarkdown = bundle.roleMarkdown.slice(0, BOT_ROLE_CHARS)
-    const movedRole: { snapshot: BotRoleSnapshot | null } = { snapshot: null }
-    await this.writeBot(bot.id, async () => {
-      await this.storage.saveBotConfig(bot)
-      movedRole.snapshot = await this.storage.saveRole(bot.id, movedRoleMarkdown)
-    })
-    await writeMoveFiles(this.storage.workspaceDir(bot.id), bundle.workspace)
-    const memoryDir = this.deps.memoryDir?.(bot.id)
-    if (memoryDir && bundle.memory.length > 0) await writeMoveFiles(memoryDir, bundle.memory)
-    if (bundle.avatar && isSafeMovePath(bundle.avatar.fileName)) {
-      await writeFile(
-        path.join(this.storage.botDir(bot.id), bundle.avatar.fileName),
-        Buffer.from(bundle.avatar.data, 'base64'),
-      )
-    }
-    this.bots.set(bot.id, bot)
-    if (movedRole.snapshot) this.roles.set(bot.id, movedRole.snapshot)
-    for (const request of requests) this.requests.set(request.id, request)
-    await this.persistRequests()
-    await this.channels.syncAll()
-    this.deps.log('info', `Bot ${bot.id} moved in from ${fromHostId}`)
-    return this.emitBotChanged(bot)
+  moveIn(bundle: BotMoveBundle, fromHostId: string): Promise<BotView> {
+    return this.moves.moveIn(bundle, fromHostId)
   }
 
   /** Detaches a single Bot work session so it becomes a regular project session (D9). */
@@ -6127,7 +5491,7 @@ export class BotManager {
 
     if (this.settledWorkPermissions.has(key)) return
     this.workPermissions.set(key, tracked)
-    this.syncWorkStallMonitor(req)
+    this.workStall.syncWorkStallMonitor(req)
 
     const rounds = this.unattendedRounds.get(bot.id) ?? 0
     if (
@@ -6529,7 +5893,7 @@ export class BotManager {
           this.emitRequest(req)
         }
       } else {
-        this.syncWorkStallMonitor(req)
+        this.workStall.syncWorkStallMonitor(req)
       }
     })().finally(() => {
       if (this.settlingWorkPermissions.get(key) === run) {
@@ -7580,203 +6944,23 @@ export class BotManager {
     }
   }
 
-  private applyRemoteTargets(
-    rawRemotes: BotHostTarget[],
-    markFresh = true,
-    options?: { skipWaitingTrigger?: boolean },
-  ): BotHostTarget[] {
-    const prevById = new Map(this.remoteTargetsCache.map((t) => [t.hostId, t]))
-    const remotes = rawRemotes.map((remote) => {
-      if (!remote.online && remote.projects.length === 0) {
-        const cached = prevById.get(remote.hostId)
-        if (cached && cached.projects.length > 0) {
-          return { ...remote, projects: cached.projects }
-        }
-      }
-      return remote
-    })
-    this.remoteTargetsCache = remotes
-    this.remoteTargetsCacheAt = markFresh ? this.now() : 0
-    if (markFresh && !options?.skipWaitingTrigger && !this.disposed) {
-      for (const remote of remotes) {
-        if (!remote.online || !remote.hostId) continue
-        if (this.hasReconcilableWaitingForHost(remote.hostId)) {
-          void this.startWaitingFor(remote.hostId).catch((error: unknown) => {
-            this.deps.log(
-              'warn',
-              `Could not reconcile waiting Bot work for ${remote.hostId}: ${String(error)}`,
-            )
-          })
-        }
-      }
-    }
-    return remotes
-  }
-
-  /**
-   * Preserves previously discovered paired hosts on bridge discovery timeout/error (marked offline
-   * with cleared load and stale cache timestamp) so callers distinguish temporarily unreachable
-   * paired hosts from unpaired hosts.
-   */
-  private degradeCachedRemoteTargets(): BotHostTarget[] {
-    const degraded = this.remoteTargetsCache.map((target) => ({
-      ...target,
-      online: false,
-      load: null,
-    }))
-    this.remoteTargetsCache = degraded
-    this.remoteTargetsCacheAt = 0
-    return degraded
-  }
-
-  /** Discovers the local Home Host and every paired remote host. */
-  private async discoverAllTargets(options?: {
-    skipRemote?: boolean
-    allowCached?: boolean
-    remoteTimeoutMs?: number
-    skipWaitingTrigger?: boolean
-  }): Promise<BotHostTarget[]> {
-    const { targets } = await this.discoverAllTargetsWithStatus(options)
-    return targets
-  }
-
-  private async discoverAllTargetsWithStatus(options?: {
-    skipRemote?: boolean
-    allowCached?: boolean
-    remoteTimeoutMs?: number
-    skipWaitingTrigger?: boolean
-  }): Promise<{ targets: BotHostTarget[]; remoteOk: boolean }> {
-    await this.load()
-    // Count all listed active sessions on this host so local and remote `load.workingSessions`
-    // share the same definition (starting, running, or awaiting_permission sessions).
-    const selfWorking = this.deps.sessions.countWorkingSessions
-      ? this.deps.sessions.countWorkingSessions()
-      : [...this.requests.values()].filter(
-          (r) => r.targetHostId === null && BOT_WORKING_STATUSES.has(r.status),
-        ).length
-    const rawLocalProjects = this.deps.projectsScanned
-      ? await this.deps.projectsScanned()
-      : this.deps.projects()
-    const selfTarget: BotHostTarget = {
-      hostId: null,
-      name: this.deps.hostName().trim() || os.hostname(),
-      platform: this.deps.platform,
-      online: true,
-      self: true,
-      projects: rawLocalProjects
-        .filter((p) => !p.missing)
-        .map((p) => toHostTargetProject(p, this.deps.platform)),
-      agents: this.deps
-        .agents()
-        .filter((a) => !a.disabled && !a.uninstalled)
-        .map((a) => ({
-          id: a.id,
-          name: a.name,
-          ready:
-            (a.state === 'ready' || a.state === 'available') &&
-            resolveToolAgentStatus(a) === 'ready',
-          mcp: a.kettuServer.runs && a.capabilities.mcpHttp !== false,
-        })),
-      load: { cpuPct: null, memPct: null, workingSessions: selfWorking },
-    }
-    if (options?.skipRemote) {
-      return { targets: [selfTarget], remoteOk: true }
-    }
-    if (
-      options?.allowCached &&
-      this.remoteTargetsCacheAt > 0 &&
-      this.now() - this.remoteTargetsCacheAt < REMOTE_TARGETS_TTL_MS
-    ) {
-      return { targets: [selfTarget, ...this.remoteTargetsCache], remoteOk: true }
-    }
-    let inFlight = this.remoteTargetsInFlight
-    if (!inFlight) {
-      const epoch = this.remoteTargetsEpoch
-      const promise = this.callRemote({ kind: 'list_targets' }).finally(() => {
-        if (this.remoteTargetsInFlight?.promise === promise) {
-          this.remoteTargetsInFlight = null
-        }
-      })
-      inFlight = { epoch, promise }
-      this.remoteTargetsInFlight = inFlight
-    }
-    const { epoch, promise: remoteCall } = inFlight
-    let remoteRes: BotRemoteAnswer | null
-    if (options?.remoteTimeoutMs && options.remoteTimeoutMs > 0) {
-      let timer: ReturnType<typeof setTimeout> | null = null
-      remoteRes = await Promise.race([
-        remoteCall,
-        new Promise<null>((resolve) => {
-          timer = setTimeout(() => resolve(null), options.remoteTimeoutMs)
-          timer.unref?.()
-        }),
-      ])
-      if (timer) clearTimeout(timer)
-      if (remoteRes === null) {
-        // Detach a timed-out probe from future callers so a hung bridge call cannot jam later
-        // probes, while existing concurrent waiters keep awaiting `remoteCall` uninterrupted.
-        if (this.remoteTargetsInFlight?.promise === remoteCall) {
-          this.remoteTargetsInFlight = null
-        }
-        // Let the slow remote probe settle in the background and refresh the cache if it succeeds
-        // and no invalidation event superseded it meanwhile.
-        void remoteCall
-          .then((late) => {
-            if (this.remoteTargetsEpoch === epoch && late.ok && Array.isArray(late.data)) {
-              this.applyRemoteTargets(late.data as BotHostTarget[], true)
-            }
-          })
-          .catch(() => {})
-        return { targets: [selfTarget, ...this.remoteTargetsCache], remoteOk: false }
-      }
-    } else {
-      remoteRes = await remoteCall
-    }
-    if (!remoteRes.ok || !Array.isArray(remoteRes.data)) {
-      const remotes =
-        this.remoteTargetsEpoch === epoch
-          ? this.degradeCachedRemoteTargets()
-          : this.remoteTargetsCache
-      return { targets: [selfTarget, ...remotes], remoteOk: false }
-    }
-    if (this.remoteTargetsEpoch !== epoch) {
-      const remotes =
-        this.remoteTargetsCache.length > 0
-          ? this.remoteTargetsCache
-          : (remoteRes.data as BotHostTarget[])
-      return { targets: [selfTarget, ...remotes], remoteOk: true }
-    }
-    const remotes = this.applyRemoteTargets(remoteRes.data as BotHostTarget[], true, {
-      skipWaitingTrigger: options?.skipWaitingTrigger,
-    })
-    return { targets: [selfTarget, ...remotes], remoteOk: true }
-  }
-
   /**
    * Lists the local Home Host and paired remote computers with registered projects, agents and load.
    * When `botId` is supplied, restricts the returned hosts and projects to those authorized for that Bot.
    */
-  async listTargets(
+  listTargets(
     botId?: string,
     sessionId?: string,
     discoverOptions?: { skipRemote?: boolean; allowCached?: boolean; remoteTimeoutMs?: number },
   ): Promise<BotHostTarget[]> {
-    const allTargets = await this.discoverAllTargets(discoverOptions)
-    if (botId === undefined) return allTargets
-    const bot = this.bots.get(botId)
-    if (!bot) throw notFound(`Bot ${botId} not found`)
-    return filterAuthorizedTargets(
-      targetPolicy(bot),
-      allTargets,
-      this.getTemporaryGrants(bot.id, sessionId),
-    )
+    return this.targets.listTargets(botId, sessionId, discoverOptions)
   }
 
   /**
    * Lists a Bot's authorized targets together with a minimal unassigned paired host index
    * (host name/id/platform/online only -- zero projects, agents or load leaked).
    */
-  async listTargetsForBot(
+  listTargetsForBot(
     botId: string,
     sessionId?: string,
     discoverOptions?: { skipRemote?: boolean; allowCached?: boolean; remoteTimeoutMs?: number },
@@ -7787,339 +6971,21 @@ export class BotManager {
     unassignedHosts: BotUnassignedHostIndex[]
     temporaryGrants: BotTemporaryGrant[]
   }> {
-    const allTargets = await this.discoverAllTargets(discoverOptions)
-    const bot = this.bots.get(botId)
-    if (!bot) throw notFound(`Bot ${botId} not found`)
-    const grants = this.getTemporaryGrants(bot.id, sessionId)
-    return {
-      bot,
-      authorized: filterAuthorizedTargets(targetPolicy(bot), allTargets, grants),
-      authorizedHosts: authorizedHostsFromGrants(bot.grants),
-      unassignedHosts: listUnassignedHosts(targetPolicy(bot), allTargets, grants),
-      temporaryGrants: grants,
-    }
+    return this.targets.listTargetsForBot(botId, sessionId, discoverOptions)
   }
 
   /** Checks dispatch authorization without side effects so BotTools can offer JIT authorization. */
-  async checkDispatchTarget(params: {
+  checkDispatchTarget(params: {
     botId: string
     sessionId?: string
     targetHostId: string | null
     projectPath: string
   }): Promise<{ bot: Bot; allTargets: BotHostTarget[]; verdict: AuthorizedBotTargetResult }> {
-    const allTargets = await this.discoverAllTargets()
-    const bot = this.bots.get(params.botId)
-    if (!bot) throw notFound(`Bot ${params.botId} not found`)
-    const grants = this.getTemporaryGrants(bot.id, params.sessionId)
-    const verdict = await this.authorizeTarget(
-      bot,
-      params.targetHostId,
-      params.projectPath,
-      allTargets,
-      grants,
-    )
-    return { bot, allTargets, verdict }
-  }
-
-  /**
-   * A path on this computer as its projects hold it, through symlinks such as macOS's `/tmp`.
-   * Walks up to the nearest existing ancestor when the leaf does not exist so symlinked parents
-   * (including symlink escapes) are still exposed. Another computer's path stays as given.
-   */
-  private async canonicalTarget(targetHostId: string | null, projectPath: string): Promise<string> {
-    const typed = projectPath.trim()
-    if (targetHostId !== null) return typed
-    // Resolve raw `..` segments through OS realpath first so a symlink followed by `..` cannot
-    // collapse lexically before symlink resolution.
-    if (/(?:^|[\\/])\.\.(?:$|[\\/])/.test(typed)) {
-      try {
-        const real = await realpath(typed)
-        return await canonicalizePath(real, this.deps.platform, async (value) => value)
-      } catch {
-        // Fall through to ancestor walk below.
-      }
-    }
-    try {
-      return await canonicalizePath(typed, this.deps.platform, realpath)
-    } catch {
-      const p = this.deps.platform === 'win32' ? path.win32 : path.posix
-      if (!isAbsoluteBotFolderPath(typed, this.deps.platform)) return typed
-      let cur = p.resolve(typed)
-      const tail: string[] = []
-      while (true) {
-        const parent = p.dirname(cur)
-        if (parent === cur) return typed
-        tail.unshift(p.basename(cur))
-        cur = parent
-        try {
-          const realParent = await canonicalizePath(cur, this.deps.platform, realpath)
-          return p.join(realParent, ...tail)
-        } catch {
-          // Keep walking up until an existing ancestor resolves.
-        }
-      }
-    }
-  }
-
-  /** The path as typed and, when it differs, as this computer resolves it. */
-  private async targetPaths(targetHostId: string | null, projectPath: string): Promise<string[]> {
-    const typed = projectPath.trim()
-    const canonical = await this.canonicalTarget(targetHostId, typed)
-    return canonical === typed ? [typed] : [canonical, typed]
-  }
-
-  /** Returns local root paths that may authorize a resolved `extra_folder` target on this host. */
-  private localExtraFolderAuthorizingRoots(
-    bot: Bot,
-    authorized: Extract<AuthorizedBotTargetResult, { ok: true }>,
-    grants?: readonly BotTemporaryGrant[],
-  ): string[] {
-    const roots: string[] = []
-    if (authorized.inheritedProjectPath) {
-      roots.push(authorized.inheritedProjectPath)
-    }
-    if (authorized.folderAccess !== undefined || !authorized.inheritedProjectPath) {
-      for (const grant of bot.grants) {
-        if (grant.kind === 'folder' && grant.hostId === null) roots.push(grant.path)
-      }
-      for (const once of grants ?? []) {
-        if (once.hostId === null && once.folderPaths?.length) {
-          roots.push(...once.folderPaths)
-        }
-      }
-    }
-    return roots
-  }
-
-  /**
-   * Returns remote grant root paths that must contain the resolved target path on the remote host
-   * via realpath verification, or `undefined` when the target itself is an exact granted folder at
-   * the full granted level (no subdirectory inheritance involved).
-   */
-  private remoteAuthorizedRootsForTarget(
-    bot: Bot,
-    targetHostId: string,
-    authorized: Extract<AuthorizedBotTargetResult, { ok: true }>,
-    grantedLevel: BotGrantLevel | null,
-    grants?: readonly BotTemporaryGrant[],
-  ): string[] | undefined {
-    if (authorized.source !== 'extra_folder') return undefined
-    const platform = authorized.host.platform
-    const targetPath = authorized.project.path
-    const targetKey = normalizeBotProjectPath(targetPath, platform)
-    const minRank = grantedLevel !== null ? grantLevelRank(grantedLevel) : 0
-    const roots: string[] = []
-    const seen = new Set<string>()
-    const addRoot = (rootPath: string): void => {
-      const trimmed = rootPath.trim()
-      const key = normalizeBotProjectPath(trimmed, platform)
-      if (!trimmed || !key || seen.has(key)) return
-      seen.add(key)
-      roots.push(trimmed)
-    }
-
-    if (authorized.inheritedProjectPath) {
-      const projLevel = grantLevelForTarget(
-        bot.grants,
-        grants ?? [],
-        { hostId: targetHostId, path: authorized.inheritedProjectPath, source: 'project' },
-        platform,
-      )
-      if (grantedLevel === null || (projLevel !== null && grantLevelRank(projLevel) >= minRank)) {
-        addRoot(authorized.inheritedProjectPath)
-      }
-    }
-
-    let exactFolderMatch = false
-    for (const grant of bot.grants) {
-      if (grant.kind !== 'folder' || grant.hostId !== targetHostId) continue
-      if (!isBotPathEqualOrInside(targetPath, grant.path, platform)) continue
-      if (grantedLevel !== null && grantLevelRank(grant.level) < minRank) continue
-      if (normalizeBotProjectPath(grant.path, platform) === targetKey) {
-        exactFolderMatch = true
-      }
-      addRoot(grant.path)
-    }
-    for (const once of grants ?? []) {
-      if (once.hostId !== targetHostId || !once.folderPaths?.length) continue
-      const onceLevel = once.level ?? 'read'
-      if (grantedLevel !== null && grantLevelRank(onceLevel) < minRank) continue
-      for (const folderPath of once.folderPaths) {
-        if (!isBotPathEqualOrInside(targetPath, folderPath, platform)) continue
-        if (normalizeBotProjectPath(folderPath, platform) === targetKey) {
-          exactFolderMatch = true
-        }
-        addRoot(folderPath)
-      }
-    }
-    if (grantedLevel === null) {
-      for (const entry of effectiveAuthorizedHosts(targetPolicy(bot))) {
-        if (entry.hostId !== targetHostId) continue
-        for (const folder of effectiveExtraFolders(entry)) {
-          if (!isBotPathEqualOrInside(targetPath, folder.path, platform)) continue
-          if (normalizeBotProjectPath(folder.path, platform) === targetKey) {
-            exactFolderMatch = true
-          }
-          addRoot(folder.path)
-        }
-      }
-    }
-
-    if (exactFolderMatch) return undefined
-    if (roots.length === 0 && authorized.inheritedProjectPath) {
-      addRoot(authorized.inheritedProjectPath)
-    }
-    return roots.length > 0 ? roots : undefined
-  }
-
-  /** Whether a canonical local target path is contained within the canonical realpath of any root. */
-  private async isCanonicalPathContainedInRoots(
-    canonicalTargetPath: string,
-    roots: readonly string[],
-    platform: Platform,
-  ): Promise<boolean> {
-    for (const root of roots) {
-      const canonicalRoot = await this.canonicalTarget(null, root)
-      if (isBotPathEqualOrInside(canonicalTargetPath, canonicalRoot, platform)) {
-        return true
-      }
-    }
-    return false
-  }
-
-  /**
-   * Checks a target through symlinks first, as registered projects are kept, then as typed, as an
-   * older grant may hold it; verifies canonical/realpath containment for local extra folders and
-   * inherited project subdirectories so symlinks cannot escape an authorized root.
-   */
-  private async authorizeTarget(
-    bot: Bot,
-    targetHostId: string | null,
-    projectPath: string,
-    allTargets: readonly BotHostTarget[],
-    grants?: readonly BotTemporaryGrant[],
-  ): Promise<AuthorizedBotTargetResult> {
-    const rawTyped = projectPath.trim()
-    const rawHasTraversal = /(?:^|[\\/])\.\.(?:$|[\\/])/.test(rawTyped)
-    const [first, ...rest] = await this.targetPaths(targetHostId, projectPath)
-    const verdict = resolveAuthorizedTarget(
-      targetPolicy(bot),
-      targetHostId,
-      first!,
-      allTargets,
-      grants,
-    )
-    if (verdict.ok) {
-      if (rawHasTraversal && verdict.source === 'extra_folder') {
-        return {
-          ok: false,
-          code: 'invalid_path',
-          reason: `Project subdirectory "${rawTyped}" must not contain ".." traversal segments.`,
-          host: verdict.host,
-        }
-      }
-      if (verdict.source === 'extra_folder' && targetHostId === null) {
-        const roots = this.localExtraFolderAuthorizingRoots(bot, verdict, grants)
-        const contained = await this.isCanonicalPathContainedInRoots(
-          first!,
-          roots,
-          verdict.host.platform,
-        )
-        if (!contained) {
-          return {
-            ok: false,
-            code: 'dangerous_path',
-            reason: `Path "${rawTyped}" resolves outside the authorized root via symlink.`,
-            host: verdict.host,
-          }
-        }
-      }
-      return verdict
-    }
-    let symlinkEscapeHost: BotHostTarget | null = null
-    for (const candidate of rest) {
-      const typed = resolveAuthorizedTarget(
-        targetPolicy(bot),
-        targetHostId,
-        candidate,
-        allTargets,
-        grants,
-      )
-      if (!typed.ok) continue
-      if (typed.source === 'extra_folder' && targetHostId === null) {
-        // Prevent symlink escapes out of a granted folder or authorized project while still
-        // allowing legitimate symlinked roots and their subdirectories.
-        const roots = this.localExtraFolderAuthorizingRoots(bot, typed, grants)
-        const contained = await this.isCanonicalPathContainedInRoots(
-          first!,
-          roots,
-          typed.host.platform,
-        )
-        if (!contained) {
-          symlinkEscapeHost = typed.host
-          continue
-        }
-      }
-      return typed
-    }
-    if (symlinkEscapeHost) {
-      return {
-        ok: false,
-        code: 'dangerous_path',
-        reason: `Path "${projectPath.trim()}" resolves outside the authorized root via symlink.`,
-        host: symlinkEscapeHost,
-      }
-    }
-    // On this computer, if an already-canonical path (e.g. /private/var/...) is checked against a
-    // local project or folder stored under a symlinked parent (/var/...), remap after verifying
-    // canonical containment so queued/retried dispatches stay authorized.
-    if (targetHostId === null) {
-      const localHost = allTargets.find((host) => host.hostId === null)
-      if (localHost) {
-        const candidateRoots = new Set<string>()
-        for (const proj of localHost.projects) candidateRoots.add(proj.path)
-        for (const grant of bot.grants) {
-          if ((grant.kind === 'project' || grant.kind === 'folder') && grant.hostId === null) {
-            candidateRoots.add(grant.path)
-          }
-        }
-        for (const once of grants ?? []) {
-          if (once.hostId !== null) continue
-          for (const p of once.projectPaths) candidateRoots.add(p)
-          for (const p of once.folderPaths ?? []) candidateRoots.add(p)
-        }
-        const platform = localHost.platform
-        const firstNorm = normalizeBotProjectPath(first!, platform)
-        for (const rawRoot of candidateRoots) {
-          const canonicalRoot = await this.canonicalTarget(null, rawRoot)
-          const canonicalRootNorm = normalizeBotProjectPath(canonicalRoot, platform)
-          const rawRootNorm = normalizeBotProjectPath(rawRoot, platform)
-          if (!canonicalRootNorm || canonicalRootNorm === rawRootNorm) continue
-          if (!isBotPathEqualOrInside(first!, canonicalRoot, platform)) continue
-          const suffix = firstNorm.slice(canonicalRootNorm.length)
-          const remapped = suffix ? `${rawRoot.replace(/[\\/]+$/, '')}${suffix}` : rawRoot
-          const remappedVerdict = resolveAuthorizedTarget(
-            targetPolicy(bot),
-            null,
-            remapped,
-            allTargets,
-            grants,
-          )
-          if (!remappedVerdict.ok) continue
-          if (remappedVerdict.source === 'extra_folder') {
-            const roots = this.localExtraFolderAuthorizingRoots(bot, remappedVerdict, grants)
-            const contained = await this.isCanonicalPathContainedInRoots(first!, roots, platform)
-            if (!contained) continue
-          }
-          return remappedVerdict
-        }
-      }
-    }
-    return verdict
+    return this.targets.checkDispatchTarget(params)
   }
 
   /** Prepares the local UI authorization card draft for an unassigned host or project request. */
-  async inspectTargetAccess(params: {
+  inspectTargetAccess(params: {
     botId: string
     sessionId: string
     hostId: string | null
@@ -8139,396 +7005,14 @@ export class BotManager {
       }
     | { kind: 'ask'; card: BotTargetAccessCardDraft }
   > {
-    const allTargets = await this.discoverAllTargets()
-    const bot = this.bots.get(params.botId)
-    if (!bot) throw notFound(`Bot ${params.botId} not found`)
-    const wanted = params.level ?? 'read'
-    const host = allTargets.find((item) => item.hostId === params.hostId)
-    if (!host) {
-      return {
-        kind: 'denied',
-        reason:
-          params.hostId === null
-            ? 'Local Home Host target is unavailable.'
-            : `Remote computer "${params.hostId}" is not a paired host.`,
-      }
-    }
-
-    const grants = this.getTemporaryGrants(bot.id, params.sessionId)
-    const enough = (level: BotGrantLevel | null) =>
-      level !== null && grantLevelRank(level) >= grantLevelRank(wanted)
-
-    if (params.folder) {
-      const auth = await this.authorizeTarget(bot, host.hostId, params.folder.path, [host], grants)
-      if (!auth.ok && auth.code === 'dangerous_path') {
-        return { kind: 'denied', reason: auth.reason }
-      }
-      const had = auth.ok
-        ? grantLevelForTarget(
-            bot.grants,
-            grants,
-            {
-              hostId: host.hostId,
-              path: auth.project.path,
-              source: auth.source,
-              ...(auth.inheritedProjectPath
-                ? { inheritedProjectPath: auth.inheritedProjectPath }
-                : {}),
-            },
-            host.platform,
-          )
-        : null
-      if (enough(had)) {
-        return { kind: 'already_authorized', host, projects: [params.folder], level: had! }
-      }
-      return {
-        kind: 'ask',
-        card: {
-          botId: bot.id,
-          botName: bot.name,
-          botHandle: bot.handle,
-          hostId: host.hostId,
-          hostName: host.name,
-          platform: host.platform,
-          online: host.online,
-          alreadyAuthorizedHost: false,
-          requestedProjectPath: params.folder.path,
-          requestedProjectName: params.folder.name,
-          requestedFolder: true,
-          availableProjects: [],
-          existingProjects: [],
-          reason: params.reason.trim().slice(0, 500),
-          level: wanted,
-        },
-      }
-    }
-    const authorizedList = filterAuthorizedTargets(targetPolicy(bot), [host], grants)
-    const existingAuthorizedHost = authorizedList[0]
-    const permanentEntry = authorizedHostsFromGrants(bot.grants).find(
-      (h) => h.hostId === host.hostId,
-    )
-    const levelFor = (projectPath: string) =>
-      grantLevelForTarget(
-        bot.grants,
-        grants,
-        { hostId: host.hostId, path: projectPath, source: 'project' },
-        host.platform,
-      )
-
-    // 计算当前主机整机授权（永久 computer 或临时 all_projects）达到的最高等级
-    let computerLevel: BotGrantLevel | null = null
-    for (const grant of bot.grants) {
-      if (grant.kind !== 'computer' || grant.hostId !== host.hostId) continue
-      if (computerLevel === null || grantLevelRank(grant.level) > grantLevelRank(computerLevel)) {
-        computerLevel = grant.level
-      }
-    }
-    for (const grant of grants) {
-      if (grant.hostId !== host.hostId || grant.projectMode !== 'all_projects') continue
-      const tempLevel = grant.level ?? 'read'
-      if (computerLevel === null || grantLevelRank(tempLevel) > grantLevelRank(computerLevel)) {
-        computerLevel = tempLevel
-      }
-    }
-    const hasAllProjects = enough(computerLevel)
-
-    const cleanReq = params.projectPath?.trim() || null
-    let matchedRequested: { path: string; name: string } | null = null
-    let matchedFolder: { path: string; name: string } | null = null
-    if (cleanReq) {
-      const wantKeys = (await this.targetPaths(host.hostId, cleanReq)).map((p) =>
-        normalizeBotProjectPath(p, host.platform),
-      )
-      matchedRequested =
-        wantKeys
-          .map((key) =>
-            host.projects.find((proj) => normalizeBotProjectPath(proj.path, host.platform) === key),
-          )
-          .find((proj) => proj !== undefined) ??
-        host.projects.find(
-          (proj) =>
-            proj.name.toLowerCase() === cleanReq.toLowerCase() ||
-            botProjectBasename(proj.path, host.platform).toLowerCase() === cleanReq.toLowerCase(),
-        ) ??
-        null
-
-      if (!matchedRequested) {
-        // 未命中注册项目时，检查是否命中已授权的普通文件夹，确保低等级文件夹可正常发起升级卡片
-        const folderCandidates: { path: string; name: string }[] = []
-        for (const grant of bot.grants) {
-          if (grant.kind !== 'folder' || grant.hostId !== host.hostId) continue
-          folderCandidates.push({
-            path: grant.path,
-            name: grant.name || botProjectBasename(grant.path, host.platform),
-          })
-        }
-        for (const grant of grants) {
-          if (grant.hostId !== host.hostId) continue
-          for (const folderPath of grant.folderPaths ?? []) {
-            folderCandidates.push({
-              path: folderPath,
-              name: botProjectBasename(folderPath, host.platform),
-            })
-          }
-        }
-        matchedFolder =
-          wantKeys
-            .map((key) =>
-              folderCandidates.find(
-                (item) => normalizeBotProjectPath(item.path, host.platform) === key,
-              ),
-            )
-            .find((item) => item !== undefined) ??
-          wantKeys
-            .map((key) =>
-              folderCandidates.find((item) =>
-                isBotPathEqualOrInside(key, item.path, host.platform),
-              ),
-            )
-            .find((item) => item !== undefined) ??
-          folderCandidates.find(
-            (item) =>
-              item.name.toLowerCase() === cleanReq.toLowerCase() ||
-              botProjectBasename(item.path, host.platform).toLowerCase() === cleanReq.toLowerCase(),
-          ) ??
-          null
-      }
-    }
-
-    if (matchedFolder) {
-      const had = grantLevelForTarget(
-        bot.grants,
-        grants,
-        { hostId: host.hostId, path: matchedFolder.path, source: 'extra_folder' },
-        host.platform,
-      )
-      if (enough(had)) {
-        return { kind: 'already_authorized', host, projects: [matchedFolder], level: had! }
-      }
-      return {
-        kind: 'ask',
-        card: {
-          botId: bot.id,
-          botName: bot.name,
-          botHandle: bot.handle,
-          hostId: host.hostId,
-          hostName: host.name,
-          platform: host.platform,
-          online: host.online,
-          alreadyAuthorizedHost: Boolean(permanentEntry || existingAuthorizedHost),
-          requestedProjectPath: matchedFolder.path,
-          requestedProjectName: matchedFolder.name,
-          requestedFolder: true,
-          availableProjects: [],
-          existingProjects: [],
-          reason: params.reason.trim().slice(0, 500),
-          level: wanted,
-        },
-      }
-    }
-
-    // 显式指定了未注册路径时，整机授权并不覆盖普通文件夹；若目标为安全存在的普通文件夹则走文件夹授权卡片
-    if (cleanReq && !matchedRequested && (host.hostId === null || host.online)) {
-      const preAuth = await this.authorizeTarget(bot, host.hostId, cleanReq, [host], grants)
-      if (!preAuth.ok && preAuth.code === 'dangerous_path') {
-        return { kind: 'denied', reason: preAuth.reason }
-      }
-      const folderCheck = await this.checkFolder({ hostId: host.hostId, path: cleanReq })
-      if (folderCheck.ok) {
-        const checkedFolder = { path: folderCheck.path, name: folderCheck.name }
-        if (
-          host.hostId !== null &&
-          preAuth.ok &&
-          preAuth.source === 'extra_folder' &&
-          normalizeBotProjectPath(checkedFolder.path, host.platform) !==
-            normalizeBotProjectPath(cleanReq, host.platform)
-        ) {
-          const rawPreGranted = grantLevelForTarget(
-            bot.grants,
-            grants,
-            {
-              hostId: host.hostId,
-              path: preAuth.project.path,
-              source: preAuth.source,
-              ...(preAuth.inheritedProjectPath
-                ? { inheritedProjectPath: preAuth.inheritedProjectPath }
-                : {}),
-            },
-            host.platform,
-          )
-          const remoteRoots = this.remoteAuthorizedRootsForTarget(
-            bot,
-            host.hostId,
-            preAuth,
-            rawPreGranted,
-            grants,
-          )
-          if (remoteRoots && remoteRoots.length > 0) {
-            let contained = remoteRoots.some((root) =>
-              isBotPathEqualOrInside(checkedFolder.path, root, host.platform),
-            )
-            if (!contained) {
-              for (const root of remoteRoots) {
-                const rootCheck = await this.checkFolder({ hostId: host.hostId, path: root })
-                if (
-                  rootCheck.ok &&
-                  isBotPathEqualOrInside(checkedFolder.path, rootCheck.path, host.platform)
-                ) {
-                  contained = true
-                  break
-                }
-              }
-            }
-            if (!contained) {
-              return {
-                kind: 'denied',
-                reason: `Path "${cleanReq}" resolves outside the authorized root via symlink.`,
-              }
-            }
-          }
-        }
-        const folderAuth = preAuth.ok
-          ? preAuth
-          : await this.authorizeTarget(bot, host.hostId, checkedFolder.path, [host], grants)
-        if (!folderAuth.ok && folderAuth.code === 'dangerous_path') {
-          return { kind: 'denied', reason: folderAuth.reason }
-        }
-        const had = folderAuth.ok
-          ? grantLevelForTarget(
-              bot.grants,
-              grants,
-              {
-                hostId: host.hostId,
-                path: folderAuth.project.path,
-                source: folderAuth.source,
-                ...(folderAuth.inheritedProjectPath
-                  ? { inheritedProjectPath: folderAuth.inheritedProjectPath }
-                  : {}),
-              },
-              host.platform,
-            )
-          : null
-        if (enough(had)) {
-          return { kind: 'already_authorized', host, projects: [checkedFolder], level: had! }
-        }
-        return {
-          kind: 'ask',
-          card: {
-            botId: bot.id,
-            botName: bot.name,
-            botHandle: bot.handle,
-            hostId: host.hostId,
-            hostName: host.name,
-            platform: host.platform,
-            online: host.online,
-            alreadyAuthorizedHost: Boolean(permanentEntry || existingAuthorizedHost),
-            requestedProjectPath: checkedFolder.path,
-            requestedProjectName: checkedFolder.name,
-            requestedFolder: true,
-            availableProjects: [],
-            existingProjects: [],
-            reason: params.reason.trim().slice(0, 500),
-            level: wanted,
-          },
-        }
-      }
-      if (hasAllProjects) {
-        return { kind: 'denied', reason: folderCheck.reason }
-      }
-    }
-
-    if (hasAllProjects) {
-      const grantedLevel = matchedRequested
-        ? (levelFor(matchedRequested.path) ?? computerLevel!)
-        : computerLevel!
-      return {
-        kind: 'already_authorized',
-        host,
-        projects: [...host.projects],
-        level: grantedLevel,
-      }
-    }
-
-    if (matchedRequested) {
-      const currentLevel = levelFor(matchedRequested.path)
-      if (enough(currentLevel)) {
-        const qualifiedProjects = existingAuthorizedHost
-          ? existingAuthorizedHost.projects.filter((p) => enough(levelFor(p.path)))
-          : [matchedRequested]
-        return {
-          kind: 'already_authorized',
-          host: existingAuthorizedHost ?? host,
-          projects: qualifiedProjects.length > 0 ? qualifiedProjects : [matchedRequested],
-          level: currentLevel!,
-        }
-      }
-    }
-
-    // 仅将当前授权等级已满足本次请求等级的项目标为已授权，
-    // 低等级项目保持可选状态，确保用户在卡片中可以勾选并升级其权限。
-    const existingProjects = existingAuthorizedHost
-      ? existingAuthorizedHost.projects.filter((p) => enough(levelFor(p.path))).map((p) => p.path)
-      : []
-    const existingFolderGrantLevel = matchedRequested
-      ? await this.exactFolderGrantLevel(bot, host, matchedRequested.path)
-      : undefined
-
-    return {
-      kind: 'ask',
-      card: {
-        botId: bot.id,
-        botName: bot.name,
-        botHandle: bot.handle,
-        hostId: host.hostId,
-        hostName: host.name,
-        platform: host.platform,
-        online: host.online,
-        alreadyAuthorizedHost: Boolean(permanentEntry || existingAuthorizedHost),
-        requestedProjectPath: matchedRequested?.path ?? null,
-        requestedProjectName: matchedRequested?.name ?? null,
-        ...(existingFolderGrantLevel ? { existingFolderGrantLevel } : {}),
-        availableProjects: host.projects.map((p) => ({ path: p.path, name: p.name })),
-        existingProjects,
-        reason: params.reason.trim().slice(0, 500),
-        level: wanted,
-      },
-    }
-  }
-
-  /**
-   * Returns the highest permanent `folder` grant level on `host` whose normalized path (or local
-   * realpath) exactly equals `projectPath`. Parent-directory grants never match.
-   */
-  private async exactFolderGrantLevel(
-    bot: Bot,
-    host: BotHostTarget,
-    projectPath: string,
-  ): Promise<BotGrantLevel | undefined> {
-    const targetKeys = new Set(
-      (await this.targetPaths(host.hostId, projectPath))
-        .map((p) => normalizeBotProjectPath(p, host.platform))
-        .filter((k) => k.length > 0),
-    )
-    if (targetKeys.size === 0) return undefined
-    let matched: BotGrantLevel | undefined
-    for (const grant of bot.grants) {
-      if (grant.kind !== 'folder' || grant.hostId !== host.hostId) continue
-      const grantKeys = (await this.targetPaths(host.hostId, grant.path))
-        .map((p) => normalizeBotProjectPath(p, host.platform))
-        .filter((k) => k.length > 0)
-      if (!grantKeys.some((k) => targetKeys.has(k))) continue
-      if (matched === undefined || grantLevelRank(grant.level) > grantLevelRank(matched)) {
-        matched = grant.level
-      }
-    }
-    return matched
+    return this.targets.inspectTargetAccess(params)
   }
 
   /**
    * Validates a local folder path for explicit user-confirmed sidebar project registration
    * (`register_project`); the tool applies it directly only in Full access and Auto.
    */
-  async inspectRegisterProject(params: {
+  inspectRegisterProject(params: {
     botId: string
     path: string
     reason: string
@@ -8538,82 +7022,7 @@ export class BotManager {
     | { kind: 'already_registered'; project: Project }
     | { kind: 'ask'; card: BotTargetAccessCardDraft }
   > {
-    await this.load()
-    const bot = this.bots.get(params.botId)
-    if (!bot) throw notFound(`Bot ${params.botId} not found`)
-    const raw = params.path.trim()
-    if (!raw || raw.includes('\0')) {
-      return { kind: 'denied', reason: 'A valid absolute local folder path is required.' }
-    }
-    if (raw.split(/[/\\]+/).some((segment) => segment === '..')) {
-      return {
-        kind: 'denied',
-        reason: 'Path traversal segments ("..") are not allowed when registering a project.',
-      }
-    }
-    const platform = this.deps.platform
-    const isAbs =
-      platform === 'win32'
-        ? /^[a-zA-Z]:[\\/]/.test(raw) || /^\\\\[^\\]+\\[^\\]+/.test(raw)
-        : raw.startsWith('/')
-    if (!isAbs && !isHomeRelativeBotFolderPath(raw, platform)) {
-      return {
-        kind: 'denied',
-        reason: 'An absolute local folder path (or ~/... path) is required to register a project.',
-      }
-    }
-
-    const folderCheck = await this.checkFolder({ hostId: null, path: raw })
-    if (!folderCheck.ok) {
-      return { kind: 'denied', reason: folderCheck.reason }
-    }
-
-    const wantKey = normalizeBotProjectPath(folderCheck.path, platform)
-    for (const proj of this.deps.projects()) {
-      if (normalizeBotProjectPath(proj.path, platform) === wantKey) {
-        await this.reconcileRegisteredProjects([proj])
-        return { kind: 'already_registered', project: proj }
-      }
-      const canonicalProj = await realpath(proj.path).catch(() => null)
-      if (canonicalProj && normalizeBotProjectPath(canonicalProj, platform) === wantKey) {
-        await this.reconcileRegisteredProjects([proj])
-        return { kind: 'already_registered', project: proj }
-      }
-    }
-
-    const localHost = (await this.discoverAllTargets({ allowCached: true })).find(
-      (target) => target.hostId === null,
-    )
-    const hostName = localHost?.name ?? (this.deps.hostName().trim() || os.hostname())
-    const computerGrant = bot.grants.find(
-      (grant): grant is Extract<BotGrant, { kind: 'computer' }> =>
-        grant.kind === 'computer' && grant.hostId === null,
-    )
-    const existingPermanent =
-      targetPolicy(bot).authorizedHosts?.some((h) => h.hostId === null) ?? false
-    const wanted = params.level ?? computerGrant?.level ?? 'read'
-
-    return {
-      kind: 'ask',
-      card: {
-        botId: bot.id,
-        botName: bot.name,
-        botHandle: bot.handle,
-        hostId: null,
-        hostName,
-        platform,
-        online: true,
-        alreadyAuthorizedHost: existingPermanent,
-        requestedProjectPath: folderCheck.path,
-        requestedProjectName: folderCheck.name,
-        requestedFolder: true,
-        registerProjectOnly: true,
-        availableProjects: [],
-        existingProjects: [],
-        reason: params.reason.trim().slice(0, 500),
-        level: wanted,
-      },
-    }
+    return this.targets.inspectRegisterProject(params)
   }
 
   /**
@@ -8621,7 +7030,7 @@ export class BotManager {
    * unregistration (`unregister_project`). Never auto-unregisters, never touches files on disk,
    * and never deletes existing session history.
    */
-  async inspectUnregisterProjects(params: {
+  inspectUnregisterProjects(params: {
     botId: string
     paths: readonly string[]
     reason: string
@@ -8631,148 +7040,7 @@ export class BotManager {
     | { kind: 'not_registered'; missingPaths: string[] }
     | { kind: 'ask'; card: BotTargetAccessCardDraft; notRegistered: string[] }
   > {
-    await this.load()
-    const bot = this.bots.get(params.botId)
-    if (!bot) throw notFound(`Bot ${params.botId} not found`)
-    if (!this.deps.removeProject) {
-      return {
-        kind: 'denied',
-        reason: 'Unregistering sidebar projects is unavailable on this host.',
-      }
-    }
-    if (params.paths.length === 0) {
-      return { kind: 'denied', reason: 'At least one local project path is required.' }
-    }
-
-    const platform = this.deps.platform
-    const homeDir = this.homeDir()
-    const candidates: Array<{ raw: string; expanded: string }> = []
-    for (const item of params.paths) {
-      const raw = item.trim()
-      if (!raw || raw.includes('\0')) {
-        return { kind: 'denied', reason: 'A valid absolute local project path is required.' }
-      }
-      if (raw.split(/[/\\]+/).some((segment) => segment === '..')) {
-        return {
-          kind: 'denied',
-          reason: 'Path traversal segments ("..") are not allowed when unregistering a project.',
-        }
-      }
-      const isAbs =
-        platform === 'win32'
-          ? /^[a-zA-Z]:[\\/]/.test(raw) || /^\\\\[^\\]+\\[^\\]+/.test(raw)
-          : raw.startsWith('/')
-      if (!isAbs && !isHomeRelativeBotFolderPath(raw, platform)) {
-        return {
-          kind: 'denied',
-          reason:
-            'An absolute local project path (or ~/... path) is required to unregister a project.',
-        }
-      }
-      const expanded = isHomeRelativeBotFolderPath(raw, platform)
-        ? `${homeDir}${raw.slice(1)}`
-        : raw
-      candidates.push({ raw, expanded })
-    }
-
-    const registeredByKey = new Map<string, Project>()
-    for (const proj of this.deps.projects()) {
-      const directKey = normalizeBotProjectPath(proj.path, platform)
-      if (directKey && !registeredByKey.has(directKey)) {
-        registeredByKey.set(directKey, proj)
-      }
-      const canonicalProj = await realpath(proj.path).catch(() => null)
-      if (canonicalProj) {
-        const canonicalKey = normalizeBotProjectPath(canonicalProj, platform)
-        if (canonicalKey && !registeredByKey.has(canonicalKey)) {
-          registeredByKey.set(canonicalKey, proj)
-        }
-      }
-    }
-
-    const staleGrantByKey = new Map<string, { path: string; name: string }>()
-    if (params.cleanupGrants !== false) {
-      for (const grant of bot.grants) {
-        if (grant.kind !== 'project' || grant.hostId !== null) continue
-        const target = {
-          path: grant.path,
-          name: grant.name?.trim() || path.basename(grant.path) || grant.path,
-        }
-        for (const candidatePath of await this.targetPaths(null, grant.path)) {
-          const key = normalizeBotProjectPath(candidatePath, platform)
-          if (key && !staleGrantByKey.has(key)) {
-            staleGrantByKey.set(key, target)
-          }
-        }
-      }
-    }
-
-    const matched: { path: string; name: string }[] = []
-    const matchedKeys = new Set<string>()
-    const notRegistered: string[] = []
-    const seenMissing = new Set<string>()
-    for (const { raw, expanded } of candidates) {
-      const directKey = normalizeBotProjectPath(expanded, platform)
-      let canonicalKey = ''
-      let found: { path: string; name: string } | undefined = directKey
-        ? registeredByKey.get(directKey)
-        : undefined
-      if (!found) {
-        const canonical = await realpath(expanded).catch(() => null)
-        if (canonical) {
-          canonicalKey = normalizeBotProjectPath(canonical, platform)
-          if (canonicalKey) found = registeredByKey.get(canonicalKey)
-        }
-      }
-      if (!found && staleGrantByKey.size > 0) {
-        found =
-          (directKey ? staleGrantByKey.get(directKey) : undefined) ??
-          (canonicalKey ? staleGrantByKey.get(canonicalKey) : undefined)
-      }
-      if (found) {
-        const key = normalizeBotProjectPath(found.path, platform)
-        if (!matchedKeys.has(key)) {
-          matchedKeys.add(key)
-          matched.push({ path: found.path, name: found.name })
-        }
-      } else if (!seenMissing.has(raw)) {
-        seenMissing.add(raw)
-        notRegistered.push(raw)
-      }
-    }
-
-    if (matched.length === 0) {
-      return { kind: 'not_registered', missingPaths: notRegistered }
-    }
-
-    const localHost = (await this.discoverAllTargets({ allowCached: true })).find(
-      (target) => target.hostId === null,
-    )
-    const hostName = localHost?.name ?? (this.deps.hostName().trim() || os.hostname())
-    const existingPermanent =
-      targetPolicy(bot).authorizedHosts?.some((h) => h.hostId === null) ?? false
-    const single = matched.length === 1 ? matched[0]! : null
-
-    return {
-      kind: 'ask',
-      card: {
-        botId: bot.id,
-        botName: bot.name,
-        botHandle: bot.handle,
-        hostId: null,
-        hostName,
-        platform,
-        online: true,
-        alreadyAuthorizedHost: existingPermanent,
-        requestedProjectPath: single ? single.path : null,
-        requestedProjectName: single ? single.name : null,
-        unregisterProjectOnly: true,
-        availableProjects: matched,
-        existingProjects: [],
-        reason: params.reason.trim().slice(0, 500),
-      },
-      notRegistered,
-    }
+    return this.targets.inspectUnregisterProjects(params)
   }
 
   /**
@@ -8780,7 +7048,7 @@ export class BotManager {
    * existing session history, and optionally removes matching standalone local `project` grants
    * on the requesting Bot (never altering `computer`, `folder`, remote, or peer Bots' grants).
    */
-  async applyUnregisterProjects(params: {
+  applyUnregisterProjects(params: {
     botId: string
     projectPaths: readonly string[]
     cleanupGrants?: boolean
@@ -8790,146 +7058,11 @@ export class BotManager {
     alreadyGone: string[]
     removedGrantCount: number
   }> {
-    await this.load()
-    const bot = this.bots.get(params.botId)
-    if (!bot) throw notFound(`Bot ${params.botId} not found`)
-    if (!this.deps.removeProject) {
-      throw new HostError(
-        'unavailable',
-        'Unregistering sidebar projects is unavailable on this host.',
-      )
-    }
-
-    const platform = this.deps.platform
-    const localHost = (await this.discoverAllTargets({ allowCached: true })).find(
-      (target) => target.hostId === null,
-    )
-    const hostName = localHost?.name ?? (this.deps.hostName().trim() || os.hostname())
-
-    const registeredByKey = new Map<string, Project>()
-    for (const proj of this.deps.projects()) {
-      const directKey = normalizeBotProjectPath(proj.path, platform)
-      if (directKey && !registeredByKey.has(directKey)) {
-        registeredByKey.set(directKey, proj)
-      }
-      const canonicalProj = await realpath(proj.path).catch(() => null)
-      if (canonicalProj) {
-        const canonicalKey = normalizeBotProjectPath(canonicalProj, platform)
-        if (canonicalKey && !registeredByKey.has(canonicalKey)) {
-          registeredByKey.set(canonicalKey, proj)
-        }
-      }
-    }
-
-    const removedProjects: { path: string; name: string }[] = []
-    const alreadyGone: string[] = []
-    const cleanupKeys = new Set<string>()
-    const handledKeys = new Set<string>()
-
-    for (const raw of params.projectPaths) {
-      const directKey = normalizeBotProjectPath(raw, platform)
-      let canonicalKey = ''
-      let found = directKey ? registeredByKey.get(directKey) : undefined
-      if (!found) {
-        const canonical = await realpath(raw).catch(() => null)
-        if (canonical) {
-          canonicalKey = normalizeBotProjectPath(canonical, platform)
-          if (canonicalKey) found = registeredByKey.get(canonicalKey)
-        }
-      }
-      if (!found) {
-        const trimmed = raw.trim()
-        const isSafeAbs =
-          trimmed.length > 0 &&
-          !trimmed.includes('\0') &&
-          !trimmed.split(/[/\\]+/).some((segment) => segment === '..') &&
-          (platform === 'win32'
-            ? /^[a-zA-Z]:[\\/]/.test(trimmed) || /^\\\\[^\\]+\\[^\\]+/.test(trimmed)
-            : trimmed.startsWith('/'))
-        const dedupeKey = canonicalKey || directKey
-        if (dedupeKey && !handledKeys.has(dedupeKey)) {
-          handledKeys.add(dedupeKey)
-          if (directKey) handledKeys.add(directKey)
-          alreadyGone.push(raw)
-          // Retry after a failed grant write still cleans up grants for confirmed paths.
-          if (isSafeAbs) {
-            if (directKey) cleanupKeys.add(directKey)
-            if (canonicalKey) cleanupKeys.add(canonicalKey)
-            for (const p of await this.targetPaths(null, trimmed)) {
-              const key = normalizeBotProjectPath(p, platform)
-              if (key) {
-                handledKeys.add(key)
-                cleanupKeys.add(key)
-              }
-            }
-          }
-        }
-        continue
-      }
-      const primaryKey = normalizeBotProjectPath(found.path, platform)
-      if (handledKeys.has(primaryKey)) continue
-      handledKeys.add(primaryKey)
-
-      const pathKeys = (await this.targetPaths(null, found.path))
-        .map((p) => normalizeBotProjectPath(p, platform))
-        .filter((k) => k.length > 0)
-      const removed = await this.deps.removeProject(found.path)
-      if (removed) {
-        removedProjects.push({ path: found.path, name: found.name })
-      } else {
-        alreadyGone.push(found.path)
-      }
-      if (primaryKey) cleanupKeys.add(primaryKey)
-      for (const k of pathKeys) cleanupKeys.add(k)
-    }
-
-    let removedGrantCount = 0
-    if (params.cleanupGrants !== false && cleanupKeys.size > 0) {
-      let nextBot: Bot | null = null
-      await this.writeBot(bot.id, async () => {
-        const current = this.bots.get(bot.id) ?? bot
-        const kept: BotGrant[] = []
-        for (const grant of current.grants) {
-          if (grant.kind === 'project' && grant.hostId === null) {
-            const grantKeys = (await this.targetPaths(null, grant.path))
-              .map((p) => normalizeBotProjectPath(p, platform))
-              .filter((k) => k.length > 0)
-            if (grantKeys.some((k) => cleanupKeys.has(k))) {
-              removedGrantCount++
-              continue
-            }
-          }
-          kept.push(grant)
-        }
-        if (removedGrantCount > 0) {
-          nextBot = {
-            ...current,
-            grants: normalizeBotGrants(kept),
-            updatedAt: this.now(),
-          }
-          await this.storage.saveBotConfig(nextBot)
-          this.bots.set(current.id, nextBot)
-        }
-      })
-      if (nextBot !== null) {
-        const changed: Bot = nextBot
-        for (const sessionId of this.openChatSessions(changed)) {
-          this.deps.sessions.markBotContextDirty?.(sessionId)
-        }
-        await this.emitBotChanged(changed)
-      }
-    }
-
-    return {
-      hostName,
-      removedProjects,
-      alreadyGone,
-      removedGrantCount,
-    }
+    return this.targets.applyUnregisterProjects(params)
   }
 
   /** Applies an approved "allow_once" (ephemeral) or "allow_permanent" (persisted) target grant. */
-  async applyTargetAccessGrant(params: {
+  applyTargetAccessGrant(params: {
     botId: string
     sessionId: string
     hostId: string | null
@@ -8951,329 +7084,7 @@ export class BotManager {
     level: BotGrantLevel
     promotedProject?: boolean
   }> {
-    // The grants this adds are kept as read or write; this run stays within the level asked.
-    const level = params.level ?? 'read'
-    const allTargets = await this.discoverAllTargets()
-    const bot = this.bots.get(params.botId)
-    if (!bot) throw notFound(`Bot ${params.botId} not found`)
-    const host = allTargets.find((item) => item.hostId === params.hostId)
-    if (!host) {
-      throw notFound(
-        params.hostId === null
-          ? 'Local Home Host target is unavailable.'
-          : `Remote computer "${params.hostId}" is not a paired host.`,
-      )
-    }
-    if (params.folder) {
-      if (params.registerProject) {
-        if (params.decision !== 'allow_permanent' || host.hostId !== null) {
-          throw invalidParams('Only an unregistered local folder can be added as a project.')
-        }
-        return this.promoteFolderToProjectAndGrant(bot, host, params.folder, level)
-      }
-      await this.applyFolderGrant(bot, host, params.folder, level, params)
-      return {
-        host,
-        projectMode: 'selected_projects',
-        unlockedProjects: [params.folder],
-        level,
-      }
-    }
-    if (params.registerProject) {
-      throw invalidParams('Only an unregistered local folder can be added as a project.')
-    }
-
-    let unlockedProjects: { path: string; name: string }[]
-    if (params.projectMode === 'all_projects') {
-      unlockedProjects = [...host.projects]
-    } else {
-      const wanted = await Promise.all(
-        params.projectPaths.map((p) => this.targetPaths(host.hostId, p)),
-      )
-      const wantKeys = new Set(
-        wanted
-          .flat()
-          .map((p) => normalizeBotProjectPath(p, host.platform))
-          .filter((k) => k.length > 0),
-      )
-      unlockedProjects = host.projects.filter((proj) =>
-        wantKeys.has(normalizeBotProjectPath(proj.path, host.platform)),
-      )
-      if (unlockedProjects.length === 0) {
-        throw invalidParams('Select at least one registered project to authorize.')
-      }
-    }
-
-    let effectiveLevel = level
-    if (params.decision === 'allow_permanent') {
-      const added: Extract<BotGrant, { kind: 'computer' | 'project' | 'folder' }>[] =
-        params.projectMode === 'all_projects'
-          ? [{ kind: 'computer', hostId: host.hostId, hostName: host.name, level }]
-          : unlockedProjects.map((p) => ({
-              kind: 'project' as const,
-              hostId: host.hostId,
-              hostName: host.name,
-              path: p.path,
-              name: p.name,
-              level,
-            }))
-      const pathKeysCache = new Map<string, Set<string>>()
-      const keysFor = async (p: string): Promise<Set<string>> => {
-        const cached = pathKeysCache.get(p)
-        if (cached) return cached
-        const candidates = await this.targetPaths(host.hostId, p)
-        const set = new Set(
-          candidates
-            .map((c) => normalizeBotProjectPath(c, host.platform))
-            .filter((k) => k.length > 0),
-        )
-        pathKeysCache.set(p, set)
-        return set
-      }
-      const setsIntersect = (a: Set<string>, b: Set<string>): boolean => {
-        for (const item of a) if (b.has(item)) return true
-        return false
-      }
-      let nextBot: Bot | null = null
-      await this.writeBot(bot.id, async () => {
-        const current = this.bots.get(bot.id) ?? bot
-        // Never lower an existing grant level, and remove duplicate same-path project/folder
-        // entries using platform-aware normalization (plus local realpath resolution).
-        const replaced = new Set<BotGrant>()
-        const extraGrants: BotGrant[] = []
-        const raised: BotGrant[] = []
-        for (const grant of added) {
-          const matchedOld: BotGrant[] = []
-          if (grant.kind === 'computer') {
-            for (const g of current.grants) {
-              if (g.kind === 'computer' && g.hostId === host.hostId) matchedOld.push(g)
-            }
-          } else if (grant.kind === 'project') {
-            const targetKeys = await keysFor(grant.path)
-            for (const g of current.grants) {
-              if ((g.kind !== 'project' && g.kind !== 'folder') || g.hostId !== host.hostId) {
-                continue
-              }
-              if (setsIntersect(targetKeys, await keysFor(g.path))) matchedOld.push(g)
-            }
-          }
-          let highest = level
-          for (const old of matchedOld) {
-            replaced.add(old)
-            if (isBotPlaceGrant(old) && grantLevelRank(old.level) > grantLevelRank(highest)) {
-              highest = old.level
-            }
-          }
-          const effective = highest !== level ? { ...grant, level: highest } : grant
-          raised.push(effective)
-
-          // When granting whole-computer project access, also clean up stale folder grants that
-          // match a registered project on that host (promoting higher-level ones to project to
-          // avoid downgrade).
-          if (effective.kind === 'computer' && host.projects.length > 0) {
-            const projectByKey = new Map<string, { path: string; name: string }>()
-            for (const proj of host.projects) {
-              for (const key of await keysFor(proj.path)) {
-                if (!projectByKey.has(key)) projectByKey.set(key, proj)
-              }
-            }
-            for (const g of current.grants) {
-              if (g.kind !== 'folder' || g.hostId !== host.hostId || replaced.has(g)) continue
-              let matchedProj: { path: string; name: string } | undefined
-              for (const key of await keysFor(g.path)) {
-                matchedProj = projectByKey.get(key)
-                if (matchedProj) break
-              }
-              if (!matchedProj) continue
-              replaced.add(g)
-              if (grantLevelRank(g.level) > grantLevelRank(effective.level)) {
-                extraGrants.push({
-                  kind: 'project',
-                  hostId: host.hostId,
-                  hostName: host.name,
-                  path: matchedProj.path,
-                  name: matchedProj.name,
-                  level: g.level,
-                })
-              }
-            }
-          }
-        }
-        if (raised.length === 1 && isBotPlaceGrant(raised[0]!)) {
-          effectiveLevel = raised[0]!.level
-        }
-        const next: Bot = {
-          ...current,
-          grants: normalizeBotGrants([
-            ...current.grants.filter((g) => !replaced.has(g)),
-            ...raised,
-            ...extraGrants,
-          ]),
-          updatedAt: this.now(),
-        }
-        await this.storage.saveBotConfig(next)
-        this.bots.set(bot.id, next)
-        nextBot = next
-      })
-      if (nextBot !== null) {
-        const changed: Bot = nextBot
-        for (const sessionId of this.openChatSessions(changed)) {
-          this.deps.sessions.markBotContextDirty?.(sessionId)
-        }
-        await this.emitBotChanged(changed)
-      }
-    } else if (!params.oneDispatch) {
-      const key = this.temporaryGrantKey(bot.id, params.sessionId)
-      const prev = this.temporaryGrants.get(key) ?? []
-      this.temporaryGrants.set(key, [
-        ...prev,
-        {
-          hostId: host.hostId,
-          projectMode: params.projectMode,
-          projectPaths:
-            params.projectMode === 'all_projects' ? [] : unlockedProjects.map((p) => p.path),
-          level,
-        },
-      ])
-      this.deps.sessions.markBotContextDirty?.(params.sessionId)
-    }
-
-    return {
-      host,
-      projectMode: params.projectMode,
-      unlockedProjects,
-      level: effectiveLevel,
-    }
-  }
-
-  /**
-   * Registers an explicitly user-confirmed local folder as a sidebar project and either inherits
-   * an existing local `computer` grant or upserts a `project` grant (never lowering an existing
-   * grant's level and removing any redundant `folder` grant for the promoted path).
-   */
-  private async promoteFolderToProjectAndGrant(
-    bot: Bot,
-    host: BotHostTarget,
-    folder: { path: string; name: string },
-    level: BotGrantLevel,
-  ): Promise<{
-    host: BotHostTarget
-    projectMode: BotHostProjectMode
-    unlockedProjects: { path: string; name: string }[]
-    level: BotGrantLevel
-    promotedProject: true
-  }> {
-    if (!this.deps.addProject) {
-      throw new HostError(
-        'unavailable',
-        'Registering sidebar projects is unavailable on this host.',
-      )
-    }
-    const checked = await this.checkFolder({ hostId: null, path: folder.path })
-    if (!checked.ok) {
-      throw invalidParams(checked.reason)
-    }
-    const project = await this.deps.addProject(checked.path)
-    const targetPaths = await Promise.all(
-      [folder.path, checked.path, project.path].map((p) => this.targetPaths(null, p)),
-    )
-    const targetKeys = new Set(
-      targetPaths
-        .flat()
-        .map((p) => normalizeBotProjectPath(p, host.platform))
-        .filter((k) => k.length > 0),
-    )
-    const matchesTarget = async (p: string): Promise<boolean> => {
-      const candidates = await this.targetPaths(null, p)
-      return candidates.some((c) => targetKeys.has(normalizeBotProjectPath(c, host.platform)))
-    }
-
-    let effectiveLevel: BotGrantLevel = level
-    let nextBot: Bot = bot
-    await this.writeBot(bot.id, async () => {
-      const current = this.bots.get(bot.id) ?? bot
-      const oldFolders: Extract<BotGrant, { kind: 'project' | 'folder' }>[] = []
-      const oldProjects: Extract<BotGrant, { kind: 'project' | 'folder' }>[] = []
-      for (const g of current.grants) {
-        if (g.kind === 'folder' && g.hostId === null && (await matchesTarget(g.path))) {
-          oldFolders.push(g)
-        } else if (g.kind === 'project' && g.hostId === null && (await matchesTarget(g.path))) {
-          oldProjects.push(g)
-        }
-      }
-      effectiveLevel = level
-      for (const old of [...oldFolders, ...oldProjects]) {
-        if (grantLevelRank(old.level) > grantLevelRank(effectiveLevel)) {
-          effectiveLevel = old.level
-        }
-      }
-      const computerGrant = current.grants.find(
-        (g): g is Extract<BotGrant, { kind: 'computer' }> =>
-          g.kind === 'computer' && g.hostId === null,
-      )
-      const inheritedByComputer =
-        computerGrant !== undefined &&
-        grantLevelRank(computerGrant.level) >= grantLevelRank(effectiveLevel)
-
-      const removed = new Set<BotGrant>([...oldFolders, ...oldProjects])
-      let nextGrants: BotGrant[]
-      let grantsChanged = false
-      if (inheritedByComputer) {
-        // Host-level computer grant already covers this newly registered project; only drop stale folder grants.
-        const onlyFolders = new Set<BotGrant>(oldFolders)
-        if (onlyFolders.size > 0) {
-          nextGrants = normalizeBotGrants(current.grants.filter((g) => !onlyFolders.has(g)))
-          grantsChanged = true
-        } else {
-          nextGrants = current.grants
-        }
-        effectiveLevel = computerGrant.level
-      } else {
-        const projectGrant: BotGrant = {
-          kind: 'project',
-          hostId: null,
-          hostName: host.name,
-          path: project.path,
-          name: project.name,
-          level: effectiveLevel,
-        }
-        nextGrants = normalizeBotGrants([
-          ...current.grants.filter((g) => !removed.has(g)),
-          projectGrant,
-        ])
-        grantsChanged = true
-      }
-
-      nextBot = current
-      if (grantsChanged) {
-        nextBot = { ...current, grants: nextGrants, updatedAt: this.now() }
-        await this.storage.saveBotConfig(nextBot)
-        this.bots.set(current.id, nextBot)
-      }
-    })
-    for (const sessionId of this.openChatSessions(nextBot)) {
-      this.deps.sessions.markBotContextDirty?.(sessionId)
-    }
-    await this.emitBotChanged(nextBot)
-    await this.reconcileRegisteredProjects([project], { excludeBotId: nextBot.id })
-
-    const updatedHost: BotHostTarget = {
-      ...host,
-      projects: host.projects.some(
-        (p) =>
-          normalizeBotProjectPath(p.path, host.platform) ===
-          normalizeBotProjectPath(project.path, host.platform),
-      )
-        ? host.projects
-        : [...host.projects, toHostTargetProject(project, host.platform)],
-    }
-    return {
-      host: updatedHost,
-      projectMode: 'selected_projects',
-      unlockedProjects: [{ path: project.path, name: project.name }],
-      level: effectiveLevel,
-      promotedProject: true,
-    }
+    return this.targets.applyTargetAccessGrant(params)
   }
 
   /**
@@ -9283,394 +7094,19 @@ export class BotManager {
    * the project. Parent-directory folder grants are never altered, and removing a project never
    * downgrades an existing `project` grant back to `folder`.
    */
-  async reconcileRegisteredProjects(
-    projects: readonly Project[] = this.deps.projects(),
+  reconcileRegisteredProjects(
+    projects?: readonly Project[],
     options?: { excludeBotId?: string; silent?: boolean },
   ): Promise<void> {
-    if (!this.loaded || this.disposed || projects.length === 0) return
-    const excludeBotId = options?.excludeBotId
-    const candidateBotIds: string[] = []
-    for (const bot of this.bots.values()) {
-      if (bot.id === excludeBotId) continue
-      if (bot.grants.some((g) => g.kind === 'folder' && g.hostId === null)) {
-        candidateBotIds.push(bot.id)
-      }
-    }
-    if (candidateBotIds.length === 0) return
-
-    const platform = this.deps.platform
-    type ProjectEntry = { id: string; project: Project }
-    const projectByKey = new Map<string, ProjectEntry>()
-    for (const project of projects) {
-      if (project.missing) continue
-      const candidates = await this.targetPaths(null, project.path)
-      const keys = candidates
-        .map((p) => normalizeBotProjectPath(p, platform))
-        .filter((k) => k.length > 0)
-      if (keys.length === 0) continue
-      const entry: ProjectEntry = { id: keys[0]!, project }
-      for (const key of keys) {
-        if (!projectByKey.has(key)) projectByKey.set(key, entry)
-      }
-    }
-    if (projectByKey.size === 0 || this.disposed) return
-
-    const fallbackHostName = this.deps.hostName().trim() || os.hostname()
-    const pathKeysCache = new Map<string, string[]>()
-    const keysFor = async (p: string): Promise<string[]> => {
-      const cached = pathKeysCache.get(p)
-      if (cached) return cached
-      const keys = (await this.targetPaths(null, p))
-        .map((c) => normalizeBotProjectPath(c, platform))
-        .filter((k) => k.length > 0)
-      pathKeysCache.set(p, keys)
-      return keys
-    }
-
-    for (const botId of candidateBotIds) {
-      if (this.disposed) return
-      let updatedBot: Bot | null = null
-      await this.writeBot(botId, async () => {
-        if (this.disposed) return
-        const current = this.bots.get(botId)
-        if (!current) return
-
-        const matchedByProject = new Map<
-          string,
-          {
-            project: Project
-            folders: Extract<BotGrant, { kind: 'project' | 'folder' }>[]
-            existingProjects: Extract<BotGrant, { kind: 'project' | 'folder' }>[]
-          }
-        >()
-        for (const grant of current.grants) {
-          if (grant.kind !== 'folder' || grant.hostId !== null) continue
-          let matched: ProjectEntry | undefined
-          for (const key of await keysFor(grant.path)) {
-            matched = projectByKey.get(key)
-            if (matched) break
-          }
-          if (!matched) continue
-          let bucket = matchedByProject.get(matched.id)
-          if (!bucket) {
-            bucket = { project: matched.project, folders: [], existingProjects: [] }
-            matchedByProject.set(matched.id, bucket)
-          }
-          bucket.folders.push(grant)
-        }
-        if (matchedByProject.size === 0) return
-
-        for (const grant of current.grants) {
-          if (grant.kind !== 'project' || grant.hostId !== null) continue
-          for (const key of await keysFor(grant.path)) {
-            const matched = projectByKey.get(key)
-            if (!matched) continue
-            const bucket = matchedByProject.get(matched.id)
-            if (bucket) {
-              bucket.existingProjects.push(grant)
-              break
-            }
-          }
-        }
-
-        const computerGrant = current.grants.find(
-          (g): g is Extract<BotGrant, { kind: 'computer' }> =>
-            g.kind === 'computer' && g.hostId === null,
-        )
-        const removed = new Set<BotGrant>()
-        const added: BotGrant[] = []
-        for (const { project, folders, existingProjects } of matchedByProject.values()) {
-          let highestLevel: BotGrantLevel = folders[0]!.level
-          for (const old of [...folders, ...existingProjects]) {
-            if (grantLevelRank(old.level) > grantLevelRank(highestLevel)) {
-              highestLevel = old.level
-            }
-          }
-          if (
-            computerGrant !== undefined &&
-            grantLevelRank(computerGrant.level) >= grantLevelRank(highestLevel)
-          ) {
-            for (const folder of folders) removed.add(folder)
-            continue
-          }
-          for (const old of [...folders, ...existingProjects]) removed.add(old)
-          const hostName =
-            existingProjects.find((g) => g.hostName?.trim())?.hostName?.trim() ??
-            folders.find((g) => g.hostName?.trim())?.hostName?.trim() ??
-            fallbackHostName
-          added.push({
-            kind: 'project',
-            hostId: null,
-            ...(hostName ? { hostName } : {}),
-            path: project.path,
-            name: project.name,
-            level: highestLevel,
-          })
-        }
-
-        const nextGrants = normalizeBotGrants([
-          ...current.grants.filter((g) => !removed.has(g)),
-          ...added,
-        ])
-        const nextBot: Bot = { ...current, grants: nextGrants, updatedAt: this.now() }
-        await this.storage.saveBotConfig(nextBot)
-        this.bots.set(botId, nextBot)
-        updatedBot = nextBot
-      })
-      if (updatedBot !== null && !this.disposed && !options?.silent) {
-        const changed: Bot = updatedBot
-        for (const sessionId of this.openChatSessions(changed)) {
-          this.deps.sessions.markBotContextDirty?.(sessionId)
-        }
-        await this.emitBotChanged(changed)
-      }
-    }
-  }
-
-  /** Adds a plain folder to the grants, or allows it for the session, never lowering a grant. */
-  private async applyFolderGrant(
-    bot: Bot,
-    host: BotHostTarget,
-    folder: { path: string; name: string },
-    level: BotGrantLevel,
-    params: {
-      sessionId: string
-      decision: 'allow_once' | 'allow_permanent'
-      oneDispatch?: boolean
-    },
-  ): Promise<void> {
-    if (params.decision === 'allow_permanent') {
-      const folderPaths = await this.targetPaths(host.hostId, folder.path)
-      const folderKeys = new Set(
-        folderPaths
-          .map((p) => normalizeBotProjectPath(p, host.platform))
-          .filter((k) => k.length > 0),
-      )
-      let savedBot: Bot | null = null
-      await this.writeBot(bot.id, async () => {
-        const current = this.bots.get(bot.id) ?? bot
-        let had: BotGrant | undefined
-        for (const g of current.grants) {
-          if (g.kind !== 'folder' || g.hostId !== host.hostId) continue
-          const candidates = await this.targetPaths(host.hostId, g.path)
-          if (candidates.some((c) => folderKeys.has(normalizeBotProjectPath(c, host.platform)))) {
-            had = g
-            break
-          }
-        }
-        const grant: BotGrant = {
-          kind: 'folder',
-          hostId: host.hostId,
-          hostName: host.name,
-          path: folder.path,
-          name: folder.name,
-          level:
-            had && isBotPlaceGrant(had) && grantLevelRank(had.level) > grantLevelRank(level)
-              ? had.level
-              : level,
-        }
-        const grants = normalizeBotGrants([...current.grants.filter((g) => g !== had), grant])
-        this.assertSafeAuthorizedHostFolders(authorizedHostsFromGrants(grants))
-        const next: Bot = { ...current, grants, updatedAt: this.now() }
-        await this.storage.saveBotConfig(next)
-        this.bots.set(current.id, next)
-        savedBot = next
-      })
-      if (savedBot) {
-        const changed: Bot = savedBot
-        for (const sessionId of this.openChatSessions(changed)) {
-          this.deps.sessions.markBotContextDirty?.(sessionId)
-        }
-        await this.emitBotChanged(this.bots.get(bot.id) ?? changed)
-      }
-      return
-    }
-    if (params.oneDispatch) return
-    const key = this.temporaryGrantKey(bot.id, params.sessionId)
-    this.temporaryGrants.set(key, [
-      ...(this.temporaryGrants.get(key) ?? []),
-      {
-        hostId: host.hostId,
-        projectMode: 'selected_projects',
-        projectPaths: [],
-        folderPaths: [folder.path],
-        level,
-      },
-    ])
-  }
-
-  private homeDir(): string {
-    return this.deps.homeDir ?? os.homedir()
-  }
-
-  /** Rejects any high-risk system, root, home, secret, or Kettu data folder before persisting Bot config. */
-  private assertSafeAuthorizedHostFolders(hosts: readonly BotAuthorizedHost[]): void {
-    const cachedById = new Map(this.remoteTargetsCache.map((t) => [t.hostId, t]))
-    for (const host of hosts) {
-      if (!host.extraFolders || host.extraFolders.length === 0) continue
-      const isLocal = host.hostId === null
-      const hostPlatform = isLocal ? this.deps.platform : cachedById.get(host.hostId)?.platform
-      for (const folder of host.extraFolders) {
-        const platform = hostPlatform ?? inferBotFolderPlatform(folder.path, 'linux')
-        const safety = checkBotExtraFolderSafety(
-          folder.path,
-          platform,
-          isLocal ? { homeDir: this.homeDir(), userDataPath: this.deps.userDataPath } : undefined,
-        )
-        if (!safety.ok) {
-          throw botChangeError('unsafe_folder', invalidParams(safety.reason))
-        }
-      }
-    }
+    return this.targets.reconcileRegisteredProjects(projects, options)
   }
 
   /**
    * Validates that a local or remote extra folder exists, is a directory, and passes all
    * high-risk system/secret/root safety rules without adding it to the sidebar project list.
    */
-  async checkFolder(params: {
-    hostId: string | null
-    path: string
-  }): Promise<BotCheckFolderResult> {
-    await this.load()
-    const trimmed = params.path.trim()
-    if (!trimmed) {
-      return { ok: false, code: 'invalid_path', reason: 'Folder path is required.' }
-    }
-
-    if (params.hostId === null) {
-      const platform = this.deps.platform
-      const homeDir = this.homeDir()
-      let candidate = trimmed
-      if (isHomeRelativeBotFolderPath(trimmed, platform)) {
-        const homeCheck = checkBotExtraFolderSafety(trimmed, platform, { allowHomePrefix: true })
-        if (!homeCheck.ok) {
-          return { ok: false, code: homeCheck.code, reason: homeCheck.reason }
-        }
-        candidate = `${homeDir}${trimmed.slice(1)}`
-      }
-      const lexicalSafety = checkBotExtraFolderSafety(candidate, platform, {
-        homeDir,
-        userDataPath: this.deps.userDataPath,
-      })
-      if (!lexicalSafety.ok) {
-        return { ok: false, code: lexicalSafety.code, reason: lexicalSafety.reason }
-      }
-
-      let info: Awaited<ReturnType<typeof stat>>
-      try {
-        info = await stat(candidate)
-      } catch (error) {
-        const errCode = (error as NodeJS.ErrnoException).code
-        if (errCode === 'ENOENT' || errCode === 'ENOTDIR') {
-          return {
-            ok: false,
-            code: 'not_found',
-            reason: `Folder "${candidate}" does not exist.`,
-          }
-        }
-        return {
-          ok: false,
-          code: 'check_failed',
-          reason: error instanceof Error ? error.message : String(error),
-        }
-      }
-      if (!info.isDirectory()) {
-        return {
-          ok: false,
-          code: 'not_directory',
-          reason: `Path "${candidate}" is not a folder.`,
-        }
-      }
-
-      let canonical: string
-      try {
-        canonical = await realpath(candidate)
-      } catch (error) {
-        const errCode = (error as NodeJS.ErrnoException).code
-        if (errCode === 'ENOENT' || errCode === 'ENOTDIR') {
-          return {
-            ok: false,
-            code: 'not_found',
-            reason: `Folder "${candidate}" does not exist.`,
-          }
-        }
-        return {
-          ok: false,
-          code: 'check_failed',
-          reason: error instanceof Error ? error.message : String(error),
-        }
-      }
-
-      const realSafety = checkBotExtraFolderSafety(canonical, platform, {
-        homeDir,
-        userDataPath: this.deps.userDataPath,
-      })
-      if (!realSafety.ok) {
-        return { ok: false, code: realSafety.code, reason: realSafety.reason }
-      }
-      return {
-        ok: true,
-        path: canonical,
-        name: botProjectBasename(canonical, platform),
-      }
-    }
-
-    const allTargets = await this.discoverAllTargets()
-    const remoteHost = allTargets.find((item) => item.hostId === params.hostId)
-    if (!remoteHost) {
-      return {
-        ok: false,
-        code: 'host_not_found',
-        reason: `Remote computer "${params.hostId}" is not a paired host.`,
-      }
-    }
-    if (!remoteHost.online) {
-      return {
-        ok: false,
-        code: 'host_offline',
-        reason: `Remote computer "${remoteHost.name}" is offline. Wait until it comes back online to verify the folder.`,
-      }
-    }
-
-    const preCheck = checkBotExtraFolderSafety(trimmed, remoteHost.platform, {
-      allowHomePrefix: true,
-    })
-    if (!preCheck.ok) {
-      return { ok: false, code: preCheck.code, reason: preCheck.reason }
-    }
-
-    const remoteRes = await this.callRemote({
-      kind: 'check_folder',
-      hostId: params.hostId,
-      path: trimmed,
-    })
-    if (!remoteRes.ok) {
-      return {
-        ok: false,
-        code: remoteRes.code === 'offline' ? 'host_offline' : 'check_failed',
-        reason: remoteRes.message,
-      }
-    }
-    const payload = remoteRes.data as BotCheckFolderResult | null | undefined
-    if (!payload || typeof payload !== 'object' || typeof payload.ok !== 'boolean') {
-      return {
-        ok: false,
-        code: 'check_failed',
-        reason: `Remote computer "${remoteHost.name}" returned an invalid folder check response.`,
-      }
-    }
-    if (!payload.ok) return payload
-
-    const finalSafety = checkBotExtraFolderSafety(payload.path, remoteHost.platform)
-    if (!finalSafety.ok) {
-      return { ok: false, code: finalSafety.code, reason: finalSafety.reason }
-    }
-    return {
-      ok: true,
-      path: payload.path,
-      name: payload.name || botProjectBasename(payload.path, remoteHost.platform),
-    }
+  checkFolder(params: { hostId: string | null; path: string }): Promise<BotCheckFolderResult> {
+    return this.targets.checkFolder(params)
   }
 
   /** Enforces symlink-safe realpath and containment checks on local extra folders right before dispatch (TOCTOU guard). */
@@ -9678,12 +7114,12 @@ export class BotManager {
     folderPath: string,
     authorizingRoots?: readonly string[],
   ): Promise<string> {
-    const check = await this.checkFolder({ hostId: null, path: folderPath })
+    const check = await this.targets.checkFolder({ hostId: null, path: folderPath })
     if (!check.ok) {
       throw new HostError('forbidden', check.reason)
     }
     if (authorizingRoots && authorizingRoots.length > 0) {
-      const contained = await this.isCanonicalPathContainedInRoots(
+      const contained = await this.targets.isCanonicalPathContainedInRoots(
         check.path,
         authorizingRoots,
         this.deps.platform,
@@ -10877,7 +8313,7 @@ export class BotManager {
     const agentTitle = chat ? chatTitleForAgent(chat) : ''
     const level = chat ? botChatLevel(bot, chat) : this.chatLevelOf(bot, chatSessionId)
     const temporary = this.getTemporaryGrants(bot.id, chatSessionId)
-    const info = await this.listTargetsForBot(bot.id, chatSessionId, {
+    const info = await this.targets.listTargetsForBot(bot.id, chatSessionId, {
       skipRemote: !botAuthorizesRemoteHost(bot, temporary),
       allowCached: true,
       remoteTimeoutMs: this.deps.preambleRemoteTimeoutMs ?? PREAMBLE_REMOTE_TARGETS_TIMEOUT_MS,
@@ -11818,7 +9254,7 @@ export class BotManager {
         throw error
       }
     }
-    const checked = await this.checkDispatchTarget({
+    const checked = await this.targets.checkDispatchTarget({
       botId: params.botId,
       sessionId,
       targetHostId: params.targetHostId,
@@ -11837,7 +9273,7 @@ export class BotManager {
       }
       let folder: { path: string; name: string } | undefined
       if (code === 'project_unregistered') {
-        const found = await this.checkFolder({
+        const found = await this.targets.checkFolder({
           hostId: params.targetHostId,
           path: params.projectPath,
         })
@@ -11950,8 +9386,8 @@ export class BotManager {
       return this.dispatchToWorkspace(bot, params, title, prompt, fromMain, retried, before, parent)
     }
     const targetHostId = params.targetHostId ?? null
-    const requestedPaths = await this.targetPaths(targetHostId, params.projectPath)
-    const allTargets = await this.discoverAllTargets()
+    const requestedPaths = await this.targets.targetPaths(targetHostId, params.projectPath)
+    const allTargets = await this.targets.discoverAllTargets()
     const freshBot = this.bots.get(bot.id) ?? bot
     const callerSessionId = source?.sessionId ?? freshBot.mainSessionId
     const temporary = [
@@ -11969,7 +9405,7 @@ export class BotManager {
           ]
         : []),
     ]
-    const authorized = await this.authorizeTarget(
+    const authorized = await this.targets.authorizeTarget(
       freshBot,
       targetHostId,
       params.projectPath,
@@ -11985,7 +9421,7 @@ export class BotManager {
     if (isExtraFolder && targetHostId === null) {
       projectPath = await this.assertLocalExtraFolderSafeAtDispatch(
         projectPath,
-        this.localExtraFolderAuthorizingRoots(freshBot, authorized, temporary),
+        this.targets.localExtraFolderAuthorizingRoots(freshBot, authorized, temporary),
       )
     }
     const projectName = authorized.project.name
@@ -12008,7 +9444,7 @@ export class BotManager {
     const granted = rawGranted ?? 'read'
     const authorizedRoots =
       isExtraFolder && targetHostId !== null
-        ? this.remoteAuthorizedRootsForTarget(
+        ? this.targets.remoteAuthorizedRootsForTarget(
             freshBot,
             targetHostId,
             authorized,
@@ -13937,12 +11373,12 @@ export class BotManager {
       }
       return this.launchRequest(bot, request)
     }
-    const { targets: allTargets, remoteOk } = await this.discoverAllTargetsWithStatus({
+    const { targets: allTargets, remoteOk } = await this.targets.discoverAllTargetsWithStatus({
       skipWaitingTrigger: true,
     })
     const freshBot = this.bots.get(bot.id) ?? bot
     const temporary = this.requestTemporaryGrants(freshBot, request)
-    const verdict = await this.authorizeTarget(
+    const verdict = await this.targets.authorizeTarget(
       freshBot,
       request.targetHostId,
       request.projectPath,
@@ -13983,7 +11419,7 @@ export class BotManager {
       authorized.source === 'extra_folder' && request.targetHostId === null
         ? await this.assertLocalExtraFolderSafeAtDispatch(
             authorized.project.path,
-            this.localExtraFolderAuthorizingRoots(freshBot, authorized, temporary),
+            this.targets.localExtraFolderAuthorizingRoots(freshBot, authorized, temporary),
           )
         : authorized.project.path
     request.projectName = authorized.project.name
@@ -13999,7 +11435,7 @@ export class BotManager {
         : (authorized.folderAccess ?? ((request.level ?? 'read') === 'read' ? 'read' : 'write'))
       const authorizedRoots =
         request.targetHostId !== null
-          ? this.remoteAuthorizedRootsForTarget(
+          ? this.targets.remoteAuthorizedRootsForTarget(
               freshBot,
               request.targetHostId,
               authorized,
@@ -14097,7 +11533,7 @@ export class BotManager {
     if (request.worktree && !request.delivery) {
       // The turn just stopped ended later than the last one seen from that computer.
       if (request.targetHostId !== null) this.lastWorkTurnEndedAt.delete(request.id)
-      void this.cleanUpUndelivered(request, 'request-cancelled')
+      void this.deliveryActions.cleanUpUndelivered(request, 'request-cancelled')
     }
     if (bot) {
       this.syncMainDispatchCard(bot, request)
@@ -15394,192 +12830,21 @@ export class BotManager {
     return deletedIds
   }
 
-  // ---------------------------------------------------------------------------
-  // Routine <-> Bot bridge (Batch 2)
-  // ---------------------------------------------------------------------------
-
-  /**
-   * Resolves effective agent, model, effort and config options for a Bot-bound Routine.
-   * Inherits the Bot's current agent/model/effort when `inheritBotAgent` is set, or fills
-   * omitted model/effort from the Bot for legacy routines on the Bot's agent while preserving
-   * explicit routine-level overrides.
-   */
-  private resolveRoutineExecution(
-    bot: Bot,
-    routine: Pick<Routine, 'agentId' | 'options' | 'inheritBotAgent'>,
-  ): {
-    agentId: AgentId
-    options: Record<string, string | boolean>
-    model: string | null
-    effort: string | null
-  } {
-    const inheritsAgent = routine.inheritBotAgent === true
-    const agentId: AgentId = inheritsAgent ? bot.agentId : routine.agentId
-    const cached = this.deps.agentOptions?.(agentId) ?? null
-    const knownOptions: ConfigOption[] = [
-      ...(cached?.config ?? []),
-      ...Object.values(cached?.levels ?? {}),
-    ]
-    const routineOpts = Array.isArray(routine.options) ? routine.options : []
-    const options: Record<string, string | boolean> = {}
-    if (!inheritsAgent) {
-      for (const opt of routineOpts) options[opt.id] = opt.value
-    }
-
-    const isModelOpt = (opt: { id: string; value: string | boolean }): boolean =>
-      opt.id === 'model' ||
-      (typeof opt.value === 'string' && decodeProviderModelChoice(opt.value) !== null) ||
-      knownOptions.some((known) => known.id === opt.id && known.category === 'model')
-
-    const isEffortOpt = (opt: { id: string; value: string | boolean }): boolean =>
-      opt.id === 'thought_level' ||
-      opt.id === 'effort' ||
-      opt.id === 'reasoning_effort' ||
-      opt.id === 'thinking' ||
-      knownOptions.some((known) => known.id === opt.id && known.category === 'thought_level')
-
-    const hasExplicitModel = !inheritsAgent && routineOpts.some(isModelOpt)
-    const hasExplicitEffort = !inheritsAgent && routineOpts.some(isEffortOpt)
-    const modelOpt = cached?.config.find((o) => o.category === 'model')
-    const modelKey = modelOpt?.id ?? 'model'
-
-    let model: string | null = null
-    if (hasExplicitModel) {
-      const explicitModel =
-        routineOpts.find((opt) => opt.id === modelKey)?.value ??
-        routineOpts.find((opt) => opt.id === 'model')?.value ??
-        routineOpts.find(isModelOpt)?.value
-      model = typeof explicitModel === 'string' ? explicitModel : null
-    } else if (agentId === bot.agentId) {
-      const botModel = cleanText(bot.model)
-      if (botModel) {
-        options[modelKey] = botModel
-        model = botModel
-      }
-    }
-
-    let effort: string | null = null
-    if (hasExplicitEffort) {
-      const explicitEffort = routineOpts.find(isEffortOpt)?.value
-      effort = typeof explicitEffort === 'string' ? explicitEffort : null
-    } else if (agentId === bot.agentId && (!hasExplicitModel || model === cleanText(bot.model))) {
-      const botEffort = cleanText(bot.effort)
-      if (botEffort) {
-        const providerChoice = model ? decodeProviderModelChoice(model) : null
-        const effortKey =
-          (providerChoice ? providerEffortOptionId(harnessOf(agentId)) : null) ??
-          (model && cached?.levels[model]?.id) ??
-          cached?.config.find((o) => o.category === 'thought_level')?.id ??
-          knownOptions.find((o) => o.category === 'thought_level')?.id ??
-          'thought_level'
-        options[effortKey] = botEffort
-        effort = botEffort
-      }
-    }
-
-    return { agentId, options, model, effort }
-  }
-
   /** Synchronously resolves effective agent and model for a Bot-bound routine (used by scheduler). */
   resolveRoutineAgent(
     botId: string,
     routine: Pick<Routine, 'agentId' | 'options' | 'inheritBotAgent'>,
   ): { agentId: AgentId; model: string | null } | null {
-    const bot = this.bots.get(botId)
-    if (!bot) return null
-    const resolved = this.resolveRoutineExecution(bot, routine)
-    return { agentId: resolved.agentId, model: resolved.model }
-  }
-
-  /** Resolves the Bot's effective grant ceiling for a Routine target without side effects. */
-  private async resolveRoutineTargetGrant(
-    bot: Bot,
-    projectPath: string | null,
-  ): Promise<
-    | { ok: true; grantLevel: BotGrantLevel; isWorkspace: boolean; isExtraFolder: boolean }
-    | { ok: false; reason: string }
-  > {
-    // Bot's own workspace grants full control over the workspace and enabled MCP library.
-    if (projectPath === null) {
-      return { ok: true, grantLevel: 'full', isWorkspace: true, isExtraFolder: false }
-    }
-    const [canonical, ...rest] = await this.targetPaths(null, projectPath)
-    const candidates = [canonical!, ...rest]
-    let level: BotGrantLevel | null = null
-    let folder: BotGrantLevel | null = null
-    const localGrantRoots: string[] = []
-    for (const grant of bot.grants) {
-      if ((grant.kind === 'folder' || grant.kind === 'project') && grant.hostId === null) {
-        localGrantRoots.push(grant.path)
-      }
-    }
-    for (let idx = 0; idx < candidates.length; idx++) {
-      const candidate = candidates[idx]!
-      const projLevel = grantLevelForTarget(
-        bot.grants,
-        [],
-        { hostId: null, path: candidate, source: 'project' },
-        this.deps.platform,
-      )
-      if (projLevel && (level === null || grantLevelRank(projLevel) > grantLevelRank(level))) {
-        level = projLevel
-      }
-      const folderLevel = grantLevelForTarget(
-        bot.grants,
-        [],
-        { hostId: null, path: candidate, source: 'extra_folder' },
-        this.deps.platform,
-      )
-      if (folderLevel) {
-        const contained =
-          idx === 0 ||
-          (await this.isCanonicalPathContainedInRoots(
-            canonical!,
-            localGrantRoots,
-            this.deps.platform,
-          ))
-        const safety = checkBotExtraFolderSafety(canonical!, this.deps.platform, {
-          homeDir: this.deps.homeDir,
-          userDataPath: this.deps.userDataPath,
-        })
-        if (
-          contained &&
-          safety.ok &&
-          (folder === null || grantLevelRank(folderLevel) > grantLevelRank(folder))
-        ) {
-          folder = folderLevel
-        }
-      }
-    }
-    const best =
-      level && folder
-        ? grantLevelRank(level) >= grantLevelRank(folder)
-          ? level
-          : folder
-        : (level ?? folder)
-    if (best === null) {
-      return {
-        ok: false,
-        reason: `Bot "${bot.name}" has no grant for ${projectPath}.`,
-      }
-    }
-    return { ok: true, grantLevel: best, isWorkspace: false, isExtraFolder: level === null }
+    return this.routineRuns.resolveRoutineAgent(botId, routine)
   }
 
   /** Resolves the Bot's effective grant ceiling for a Routine target (`'full'` for Bot workspace). */
-  async routineGrantLevel(
-    botId: string,
-    projectPath: string | null,
-  ): Promise<BotGrantLevel | null> {
-    await this.load()
-    const bot = this.bots.get(botId)
-    if (!bot) return null
-    const resolved = await this.resolveRoutineTargetGrant(bot, projectPath)
-    return resolved.ok ? resolved.grantLevel : null
+  routineGrantLevel(botId: string, projectPath: string | null): Promise<BotGrantLevel | null> {
+    return this.routineRuns.routineGrantLevel(botId, projectPath)
   }
 
   /** Prepares a Routine run assigned to a Bot: enforces pause, guardrails, inheritance & grants. */
-  async prepareRoutineRun(
+  prepareRoutineRun(
     botId: string,
     routine: Routine,
   ): Promise<
@@ -15603,142 +12868,11 @@ export class BotManager {
       }
     | { ok: false; reason: string; skipReason?: RoutineRun['reason'] }
   > {
-    await this.load()
-    const bot = this.bots.get(botId)
-    if (!bot) {
-      return {
-        ok: false,
-        reason: `Assigned Bot (${botId}) no longer exists.`,
-        skipReason: 'bot_unavailable',
-      }
-    }
-    if (bot.paused) {
-      return {
-        ok: false,
-        reason: `Assigned Bot "${bot.name}" is paused.`,
-        skipReason: 'bot_unavailable',
-      }
-    }
-
-    const now = this.now()
-    if (bot.limits.maxDaily !== null) {
-      const todayCount = this.todayCount(bot.id, now)
-      if (todayCount >= bot.limits.maxDaily) {
-        return {
-          ok: false,
-          reason: `Bot "${bot.name}" reached its daily dispatch limit (${bot.limits.maxDaily}).`,
-          skipReason: 'bot_limit',
-        }
-      }
-    }
-    const botConcurrentLimit = bot.limits.maxConcurrent
-    const globalConcurrentLimit = this.globalSettings().maxConcurrent
-    if (botConcurrentLimit !== null || globalConcurrentLimit !== null) {
-      let botRunning = 0
-      let globalRunning = 0
-      for (const req of this.requests.values()) {
-        if (req.archivedAt !== null || req.supersededBy) continue
-        if (holdsBotSlot(req)) {
-          globalRunning++
-          if (req.botId === bot.id) botRunning++
-        }
-      }
-      if (botConcurrentLimit !== null && botRunning >= botConcurrentLimit) {
-        return {
-          ok: false,
-          reason: `Bot "${bot.name}" reached its concurrent session limit (${botConcurrentLimit}).`,
-          skipReason: 'bot_limit',
-        }
-      }
-      if (globalConcurrentLimit !== null && globalRunning >= globalConcurrentLimit) {
-        return {
-          ok: false,
-          reason: `Host reached its Bot concurrent session limit (${globalConcurrentLimit}).`,
-          skipReason: 'bot_limit',
-        }
-      }
-    }
-
-    // A run with projectPath === null uses the Bot's own workspace; a project path needs a grant.
-    const target = await this.resolveRoutineTargetGrant(bot, routine.projectPath)
-    if (!target.ok) {
-      return {
-        ok: false,
-        reason: target.reason,
-        skipReason: 'bot_unavailable',
-      }
-    }
-    const { isWorkspace, isExtraFolder, grantLevel } = target
-    const workspaceDir = isWorkspace ? await this.storage.ensureWorkspace(bot.id) : undefined
-    const effectivePermissionMode = capBotRoutinePermissionMode(routine.permissionMode, grantLevel)
-    const cappedScopeLevel = minGrantLevel(
-      isWorkspace ? BOT_WORKSPACE_LEVEL : grantLevel,
-      grantLevelOfScope(routine.scope.level),
-    )
-    const effectiveLevel: BotGrantLevel =
-      effectivePermissionMode !== null
-        ? grantLevelOfWorkflowPermission(effectivePermissionMode)
-        : cappedScopeLevel
-    const scope: PermissionScope = {
-      level: scopeLevelOf(effectiveLevel === 'full' ? 'commands' : effectiveLevel),
-      web: routine.scope.web,
-    }
-    const worktree = botWorktreeForLevel(effectiveLevel, {
-      workspace: isWorkspace,
-      extraFolder: isExtraFolder,
-    })
-    const resolved = this.resolveRoutineExecution(bot, routine)
-    const routineLimit =
-      typeof routine.timeLimitMinutes === 'number' && Number.isFinite(routine.timeLimitMinutes)
-        ? routine.timeLimitMinutes
-        : DEFAULT_TIME_LIMIT
-    const botTimeLimitMinutes = bot.limits.timeLimitMinutes
-    const timeLimitMinutes =
-      botTimeLimitMinutes !== null ? Math.min(routineLimit, botTimeLimitMinutes) : routineLimit
-    const role = (await this.refreshRole(bot.id)).markdown.trim()
-    // The run's session gets the Bot's memory index with its memory, as a work session does.
-    const header = [
-      `<kettu-bot-routine bot="${bot.name}" handle="@${bot.handle}" routine="${routine.name}">`,
-      role ? `Role instructions:\n${role}` : '',
-      isWorkspace && routine.allowSubsessions === true
-        ? 'Workspace mode: This scheduled run executes in this Bot’s own workspace without a project worktree. Use `list_targets` and `start_session` to dispatch isolated project work sessions within this Bot’s grants.'
-        : '',
-      'Note: This run was triggered automatically by a scheduled Routine. Any Bot memory writes require user confirmation in Kettu.',
-      '</kettu-bot-routine>',
-    ]
-      .filter(Boolean)
-      .join('\n')
-    return {
-      ok: true,
-      scope,
-      permissionMode: effectivePermissionMode,
-      level: effectiveLevel,
-      prompt: `${header}\n\n${routine.prompt}`,
-      agentId: resolved.agentId,
-      options: resolved.options,
-      model: resolved.model,
-      effort: resolved.effort,
-      worktree,
-      workspace: isWorkspace,
-      ...(workspaceDir !== undefined ? { workspaceDir } : {}),
-      registerProject: !isWorkspace && !isExtraFolder,
-      timeLimitMinutes,
-      botTimeLimitMinutes,
-      bot: {
-        botId: bot.id,
-        role: 'work',
-        requestId: makeId('req'),
-        homeHostId: null,
-        botName: bot.name,
-        botHandle: bot.handle,
-        sourceKind: 'routine',
-        ...(isWorkspace ? { visibility: 'bot_private' as const } : {}),
-      },
-    }
+    return this.routineRuns.prepareRoutineRun(botId, routine)
   }
 
   /** Records a Routine run session inside the Bot ledger so it appears under the Bot subtree. */
-  async recordRoutineRun(params: {
+  recordRoutineRun(params: {
     botId: string
     routine: Routine
     run: RoutineRun
@@ -15755,128 +12889,12 @@ export class BotManager {
     /** The Bot reference the run's session carries; its request ID names the ledger row. */
     bot?: BotSessionRef
   }): Promise<void> {
-    await this.load()
-    const bot = this.bots.get(params.botId)
-    if (!bot) return
-    const now = this.now()
-    const isWorkspace = params.workspace ?? params.routine.projectPath === null
-    const matched = isWorkspace
-      ? undefined
-      : this.deps.projects().find((p) => p.path === params.projectPath)
-    const modelValue =
-      params.model !== undefined
-        ? params.model
-        : params.routine.options.find((opt) => opt.id === 'model')?.value
-    const request: BotRequest = {
-      id: params.bot?.requestId ?? makeId('req'),
-      botId: bot.id,
-      title: params.routine.name,
-      prompt: params.routine.prompt,
-      source: {
-        kind: 'routine',
-        routineId: params.routine.id,
-        runId: params.run.id,
-        senderLabel: params.routine.name,
-        ...(params.routine.reportPolicy &&
-        params.routine.reportPolicy !== DEFAULT_ROUTINE_REPORT_POLICY
-          ? { reportPolicy: params.routine.reportPolicy }
-          : {}),
-      },
-      targetHostId: null,
-      targetHostName: this.deps.hostName().trim() || os.hostname(),
-      targetPlatform: this.deps.platform,
-      projectPath: params.projectPath,
-      projectName: isWorkspace
-        ? bot.name
-        : (matched?.name ?? (path.basename(params.projectPath) || params.projectPath)),
-      ...(isWorkspace ? { workspace: true, visibility: 'bot_private' as const } : {}),
-      agentId: params.agentId,
-      model: typeof modelValue === 'string' ? modelValue : null,
-      ...(params.effort ? { effort: params.effort } : {}),
-      scope: params.scope,
-      level: params.level ?? grantLevelOfScope(params.scope.level),
-      worktree: params.worktree ?? false,
-      branch: params.branch ?? null,
-      sessionId: params.sessionId,
-      status: 'running',
-      summary: null,
-      error: null,
-      dedupKey: `routine:${params.run.id}`,
-      createdAt: now,
-      updatedAt: now,
-      startedAt: now,
-      endedAt: null,
-      archivedAt: null,
-    }
-    this.requests.set(request.id, request)
-    this.recordBotWork(bot.id, now)
-    await this.persistRequests()
-    this.syncMainDispatchCard(bot, request)
-    this.emitRequest(request)
-    await this.emitBotChanged(bot)
+    return this.routineRuns.recordRoutineRun(params)
   }
 
   /** Updates the Bot ledger when a bound Routine finishes and alerts the owner on failure/timeout. */
-  async notifyRoutineRunEnded(botId: string, routine: Routine, run: RoutineRun): Promise<void> {
-    await this.load()
-    const bot = this.bots.get(botId)
-    if (!bot) return
-    const req =
-      [...this.requests.values()].find(
-        (r) =>
-          r.botId === botId &&
-          r.source.kind === 'routine' &&
-          r.dedupKey === `routine:${run.id}` &&
-          !r.parentRequestId,
-      ) ??
-      [...this.requests.values()].find(
-        (r) =>
-          r.botId === botId &&
-          r.source.kind === 'routine' &&
-          r.source.runId === run.id &&
-          !r.parentRequestId,
-      )
-    if (req) {
-      const prevStatus = req.status
-      if (run.status === 'succeeded') {
-        req.status = 'delivered'
-        req.summary = run.output ?? null
-        req.error = null
-      } else if (run.status === 'cancelled') {
-        req.status = 'cancelled'
-      } else {
-        req.status = 'failed'
-        req.error = run.error?.message ?? `Routine ${run.status}`
-        req.summary = run.output ?? null
-      }
-      req.endedAt = run.endedAt ?? this.now()
-      req.updatedAt = this.now()
-      await this.persistRequests()
-      this.syncMainDispatchCard(bot, req)
-      this.emitRequest(req)
-      const latestBot = this.bots.get(bot.id)
-      if (
-        latestBot &&
-        req.status === 'delivered' &&
-        prevStatus !== 'delivered' &&
-        !this.isBotInFront(latestBot)
-      ) {
-        await this.setBotUnread(latestBot.id, true, { emit: false })
-      }
-      await this.emitBotChanged(this.bots.get(bot.id) ?? bot)
-      if (holdsBotSlot({ status: prevStatus }) && !holdsBotSlot(req)) {
-        this.scheduleDrainForBots([bot.id])
-      }
-    }
-
-    if (run.status === 'failed' || run.status === 'timed_out') {
-      const reason = run.error?.message ?? `Routine ${run.status}`
-      await this.channels.notifyOwnerAlert(
-        botId,
-        `Routine failed: ${routine.name}`,
-        `Scheduled routine "${routine.name}" ended with ${run.status}: ${reason}\n\nOpen Kettu to inspect the session.`,
-      )
-    }
+  notifyRoutineRunEnded(botId: string, routine: Routine, run: RoutineRun): Promise<void> {
+    return this.routineRuns.notifyRoutineRunEnded(botId, routine, run)
   }
 
   // ---------------------------------------------------------------------------
@@ -16337,7 +13355,7 @@ export class BotManager {
     const known =
       project.hostId === null
         ? this.deps.platform
-        : this.remoteTargetsCache.find((item) => item.hostId === project.hostId)?.platform
+        : this.targets.remoteTargetsCache.find((item) => item.hostId === project.hostId)?.platform
     // A computer not seen yet is checked as each system would compare its paths.
     const platforms: Platform[] = known ? [known] : ['linux', 'darwin', 'win32']
     for (const platform of platforms) {
@@ -16472,7 +13490,8 @@ export class BotManager {
       retire: async (request) => {
         // A change waiting for the owner's decision stays where they find it.
         if (botDeliveryWaits(request.delivery)) return
-        if (request.worktree && !request.delivery) await this.cleanUpUndelivered(request)
+        if (request.worktree && !request.delivery)
+          await this.deliveryActions.cleanUpUndelivered(request)
         await this.archiveRequest(request.id)
       },
       led: (bot, call, { outcome, requestId }) => {
@@ -17245,7 +14264,7 @@ export class BotManager {
     projectName: string
     extraFolder?: boolean
   } | null> {
-    const authorizedTargets = await this.listTargets(bot.id)
+    const authorizedTargets = await this.targets.listTargets(bot.id)
     if (authorizedTargets.length === 0) return null
     const scopeBase = message.scope ? normalizeScopeBasename(message.scope) : null
 
@@ -18016,37 +15035,37 @@ export class BotManager {
     if (event.kind === 'host_renamed') {
       const trimmed = event.hostName.trim()
       if (trimmed) {
-        this.remoteTargetsCache = this.remoteTargetsCache.map((t) =>
+        this.targets.remoteTargetsCache = this.targets.remoteTargetsCache.map((t) =>
           t.hostId === event.hostId ? { ...t, name: trimmed } : t,
         )
       }
-      this.remoteTargetsEpoch += 1
-      this.remoteTargetsInFlight = null
-      this.remoteTargetsCacheAt = 0
+      this.targets.remoteTargetsEpoch += 1
+      this.targets.remoteTargetsInFlight = null
+      this.targets.remoteTargetsCacheAt = 0
       this.hostNameChanged()
       return
     }
     if (event.kind === 'host_online') {
-      this.remoteTargetsCache = this.remoteTargetsCache.map((t) =>
+      this.targets.remoteTargetsCache = this.targets.remoteTargetsCache.map((t) =>
         t.hostId === event.hostId
           ? { ...t, online: true, name: event.hostName.trim() || t.name }
           : t,
       )
-      this.remoteTargetsEpoch += 1
-      this.remoteTargetsInFlight = null
-      this.remoteTargetsCacheAt = 0
+      this.targets.remoteTargetsEpoch += 1
+      this.targets.remoteTargetsInFlight = null
+      this.targets.remoteTargetsCacheAt = 0
       await this.settleCutWork(event.hostId)
       await this.startWaitingFor(event.hostId)
       this.webhookSessions.wakeWaiting()
       return
     }
     if (event.kind === 'host_offline') {
-      this.remoteTargetsCache = this.remoteTargetsCache.map((t) =>
+      this.targets.remoteTargetsCache = this.targets.remoteTargetsCache.map((t) =>
         t.hostId === event.hostId ? { ...t, online: false } : t,
       )
-      this.remoteTargetsEpoch += 1
-      this.remoteTargetsInFlight = null
-      this.remoteTargetsCacheAt = 0
+      this.targets.remoteTargetsEpoch += 1
+      this.targets.remoteTargetsInFlight = null
+      this.targets.remoteTargetsCacheAt = 0
       await this.markCut(event.hostId)
       return
     }
@@ -19512,23 +16531,6 @@ export class BotManager {
     return false
   }
 
-  private hasReconcilableWaitingForHost(hostId: string): boolean {
-    for (const req of this.requests.values()) {
-      if (
-        req.targetHostId !== hostId ||
-        req.status !== 'waiting_host' ||
-        req.archivedAt !== null ||
-        req.supersededBy ||
-        this.activeRequestStarts.has(req.id)
-      ) {
-        continue
-      }
-      const bot = this.bots.get(req.botId)
-      if (bot && !bot.paused) return true
-    }
-    return false
-  }
-
   /** Arms a periodic sweep while `waiting_host` requests exist so already-online hosts never stay stuck. */
   private armWaitingHostReconcile(): void {
     if (this.disposed || !this.deps.remote || !this.hasWaitingHostRequests()) {
@@ -19572,7 +16574,7 @@ export class BotManager {
       }
     }
     if (hostIds.size === 0) return
-    const { targets, remoteOk } = await this.discoverAllTargetsWithStatus({
+    const { targets, remoteOk } = await this.targets.discoverAllTargetsWithStatus({
       skipWaitingTrigger: true,
     })
     if (this.disposed || !remoteOk) return
@@ -19739,7 +16741,7 @@ export class BotManager {
     if (hostId === request.targetHostId) return request
     this.activeRequestStarts.add(request.id)
     try {
-      const targets = await this.discoverAllTargets({ skipWaitingTrigger: true })
+      const targets = await this.targets.discoverAllTargets({ skipWaitingTrigger: true })
       const host = targets.find((target) => target.hostId === hostId)
       if (!host) throw notFound(`Computer ${hostId ?? 'this computer'} not found`)
       if (!host.online) throw new HostError('conflict', `${host.name} is offline.`)
@@ -19864,10 +16866,10 @@ export class BotManager {
             request.delivery.cleanedAt === undefined &&
             request.delivery.choice !== 'discard'
           ) {
-            void this.cleanUpDelivery(request)
+            void this.deliveryActions.cleanUpDelivery(request)
           } else {
             if (request.worktree && !request.delivery) {
-              void this.cleanUpUndelivered(request, 'undelivered')
+              void this.deliveryActions.cleanUpUndelivered(request, 'undelivered')
             }
             if (request.projectPath) {
               void this.recheckProjectDeliveries(
@@ -19890,7 +16892,7 @@ export class BotManager {
         if (request.targetHostId !== null && update.lastTurnEndedAt != null) {
           this.lastWorkTurnEndedAt.set(request.id, update.lastTurnEndedAt)
         }
-        void this.cleanUpUndelivered(
+        void this.deliveryActions.cleanUpUndelivered(
           request,
           request.status === 'failed' ? 'request-failed' : 'session-cancelled',
         )
@@ -20227,7 +17229,7 @@ export class BotManager {
       await this.persistRequests()
       if (hadChildOutcomes) await this.persistHandoffs()
       if (request.worktree && !request.delivery) {
-        void this.cleanUpUndelivered(request, 'session-cancelled')
+        void this.deliveryActions.cleanUpUndelivered(request, 'session-cancelled')
       }
       this.syncMainDispatchCard(bot, request)
       this.emitRequest(request)
@@ -20279,9 +17281,9 @@ export class BotManager {
       await this.persistRequests()
       this.syncMainDispatchCard(bot, request)
       this.emitRequest(request)
-      if (request.delivery) void this.cleanUpDelivery(request)
+      if (request.delivery) void this.deliveryActions.cleanUpDelivery(request)
       else if (request.worktree) {
-        void this.cleanUpUndelivered(
+        void this.deliveryActions.cleanUpUndelivered(
           request,
           request.status === 'failed' ? 'request-failed' : 'undelivered',
         )
@@ -20328,8 +17330,8 @@ export class BotManager {
     }
     if (!scheduled) {
       const latest = this.requests.get(request.id)
-      if (latest && this.canAutoArchiveFinishedWork(latest)) {
-        await this.maybeAutoArchiveFinishedWork(latest)
+      if (latest && this.deliveryActions.canAutoArchiveFinishedWork(latest)) {
+        await this.deliveryActions.maybeAutoArchiveFinishedWork(latest)
       }
     }
   }
@@ -20491,7 +17493,7 @@ export class BotManager {
     if (delivery.base && !request.worktreeBase) request.worktreeBase = delivery.base
     request.delivery = delivery
     request.updatedAt = this.now()
-    this.syncWorkStallMonitor(request, { deliveryReported: true })
+    this.workStall.syncWorkStallMonitor(request, { deliveryReported: true })
     await this.persistRequests()
     this.syncDeliveryCard(bot, request)
     this.emitRequest(request)
@@ -20501,7 +17503,8 @@ export class BotManager {
       botDeliveryMerged(delivery) ||
       (change !== null && change.files === 0 && (change.uncommitted ?? 0) === 0)
     ) {
-      if (BOT_TERMINAL_STATUSES.has(request.status)) void this.cleanUpDelivery(request)
+      if (BOT_TERMINAL_STATUSES.has(request.status))
+        void this.deliveryActions.cleanUpDelivery(request)
       if (request.projectPath) {
         void this.recheckProjectDeliveries(request.projectPath, request.targetHostId, request.id)
       }
@@ -20647,46 +17650,6 @@ export class BotManager {
     return 'kept'
   }
 
-  /** Read-only check for whether a local worktree is cleanly merged without attempting removal. */
-  private async inspectWorkWorktreeMerged(request: BotRequest): Promise<boolean> {
-    if (!request.sessionId || request.targetHostId !== null || !this.requestHasWorktree(request)) {
-      return false
-    }
-    return (
-      (await this.deps.sessions.isBotWorktreeMerged?.(request.sessionId).catch(() => false)) ??
-      false
-    )
-  }
-
-  /** Converges a delivery card to merged or cleaned state, syncing storage and chats. */
-  private async convergeDeliveryMerged(
-    requestId: string,
-    outcome: 'removed' | 'merged_kept' | 'gone',
-  ): Promise<boolean> {
-    const latest = this.requests.get(requestId)
-    if (
-      !latest?.delivery ||
-      latest.delivery.cleanedAt !== undefined ||
-      latest.delivery.choice === 'discard'
-    ) {
-      return false
-    }
-    if (outcome === 'merged_kept') {
-      if (botDeliveryMerged(latest.delivery)) return false
-      latest.delivery = deliveryMerged(latest.delivery)
-    } else {
-      latest.delivery = deliveryCleaned(latest.delivery, this.now(), outcome === 'removed')
-    }
-    latest.updatedAt = this.now()
-    await this.persistRequests()
-    await this.syncRemoteDelivery(latest)
-    const bot = this.bots.get(latest.botId)
-    if (bot) this.syncDeliveryCard(bot, latest)
-    this.emitRequest(latest)
-    if (bot) await this.emitBotChanged(bot)
-    return true
-  }
-
   /**
    * Local recheck of other uncleaned delivered cards in the same project. It inspects each of
    * their worktrees, so work that ends meanwhile gets one more pass instead of one beside it.
@@ -20730,11 +17693,11 @@ export class BotManager {
         request.delivery.choice !== 'discard' &&
         BOT_TERMINAL_STATUSES.has(request.status) &&
         samePath(request.projectPath, projectPath, this.deps.platform) &&
-        this.canAttemptDeliveryCleanup(request.id, now),
+        this.deliveryActions.canAttemptDeliveryCleanup(request.id, now),
     )
     for (const candidate of candidates) {
       if (this.disposed) return
-      await this.cleanUpDelivery(candidate, { recheckSiblings: false })
+      await this.deliveryActions.cleanUpDelivery(candidate, { recheckSiblings: false })
     }
   }
 
@@ -20754,495 +17717,8 @@ export class BotManager {
    * The user's answer on a delivery card: hold the merge or let it go on, or, for a change its role
    * file says nothing about, discard it, push it with a pull request or merge it.
    */
-  async deliveryAction(requestId: string, action: BotDeliveryAction): Promise<BotRequest> {
-    await this.load()
-    this.deliveryCleanupFailures.delete(requestId)
-    const request = this.requests.get(requestId)
-    if (!request) throw notFound(`Bot request ${requestId} not found`)
-    const delivery = request.delivery
-    if (!delivery) throw new HostError('conflict', 'This work has no change to deliver.')
-    if (!this.requestHasWorktree(request)) {
-      throw new HostError(
-        'conflict',
-        'This work does not change code in a worktree of its own, so it has nothing to deliver.',
-      )
-    }
-    const bot = this.bots.get(request.botId)
-    if (!bot) throw notFound(`Bot ${request.botId} not found`)
-    if (action === 'discard') {
-      if (delivery.cleanedAt !== undefined) {
-        this.syncDeliveryCard(bot, request)
-        this.emitRequest(request)
-        return this.requests.get(request.id) ?? request
-      }
-      if (botDeliveryMerged(delivery)) {
-        throw new HostError('conflict', 'This change was already merged or discarded.')
-      }
-      let result: 'removed' | 'merged_kept' | 'kept' | 'gone'
-      try {
-        result = await this.removeWorkWorktree(request, 'discarded')
-      } catch (error) {
-        if (isMissingWorktreeOrRepoError(error)) {
-          this.deps.log(
-            'warn',
-            `Worktree for ${request.id} is already missing during discard; clearing delivery card state: ${error instanceof Error ? error.message : String(error)}`,
-          )
-          result = 'gone'
-        } else {
-          this.deps.log(
-            'warn',
-            `Could not remove worktree for ${request.id} during discard; clearing delivery card state with worktree kept: ${error instanceof Error ? error.message : String(error)}`,
-          )
-          result = 'kept'
-        }
-      }
-      const discarded = deliveryAfterAction(delivery, 'discard')
-      request.delivery =
-        result === 'kept' || result === 'merged_kept'
-          ? discarded
-          : { ...discarded, cleanedAt: this.now() }
-      await this.syncRemoteDelivery(request)
-    } else {
-      if (delivery.cleanedAt !== undefined || delivery.choice === 'discard') {
-        throw new HostError('conflict', 'This change was already merged or discarded.')
-      }
-      const choosing = action === 'push_pr' || action === 'merge'
-      if (choosing && !botDeliveryWaits(delivery)) {
-        throw new HostError('conflict', 'This change already has a way to be delivered.')
-      }
-      if (action === 'merge' && request.worktree && request.sessionId) {
-        const held = this.workSessionCleanupHold(request)
-        const precheck: 'removed' | 'merged_kept' | 'kept' | 'gone' =
-          held !== null
-            ? (await this.inspectWorkWorktreeMerged(request))
-              ? 'merged_kept'
-              : 'kept'
-            : await this.removeWorkWorktree(request, 'merged').catch(() => 'kept' as const)
-        if (precheck === 'removed' || precheck === 'merged_kept' || precheck === 'gone') {
-          await this.convergeDeliveryMerged(request.id, precheck)
-          if (request.projectPath) {
-            void this.recheckProjectDeliveries(
-              request.projectPath,
-              request.targetHostId,
-              request.id,
-            )
-          }
-          if (precheck === 'removed' || precheck === 'gone') {
-            const latest = this.requests.get(request.id)
-            if (latest && this.canAutoArchiveFinishedWork(latest)) {
-              await this.maybeAutoArchiveFinishedWork(latest)
-            }
-          }
-          return this.requests.get(request.id) ?? request
-        }
-      }
-      const fallbackBase = normalizeWorktreeBaseBranch(request.worktreeBase ?? request.baseBranch)
-      const effectiveBase = normalizeWorktreeBaseBranch(delivery.base) ?? fallbackBase
-      const baseAwareDelivery =
-        effectiveBase !== delivery.base ? { ...delivery, base: effectiveBase } : delivery
-      const next = deliveryAfterAction(baseAwareDelivery, action)
-      const text = deliveryActionText(action, next)
-      request.delivery = next
-      // The session there answers its next report with what the user chose here.
-      await this.syncRemoteDelivery(request)
-      if (text) {
-        try {
-          await this.sendToWorkSession(request.id, text)
-        } catch (error) {
-          if (this.requests.get(request.id) === request && request.delivery === next) {
-            request.delivery = delivery
-            await this.syncRemoteDelivery(request).catch(() => {})
-          }
-          throw error
-        }
-      }
-    }
-    request.updatedAt = this.now()
-    await this.persistRequests()
-    this.syncDeliveryCard(bot, request)
-    this.emitRequest(request)
-    await this.emitBotChanged(this.bots.get(bot.id) ?? bot)
-    if (action === 'discard' && request.delivery?.cleanedAt !== undefined) {
-      const latest = this.requests.get(request.id)
-      if (latest && this.canAutoArchiveFinishedWork(latest)) {
-        await this.maybeAutoArchiveFinishedWork(latest)
-      }
-    }
-    return this.requests.get(request.id) ?? request
-  }
-
-  /** 检查本地工作会话是否仍被后台任务、定时唤醒或活跃运行持有，持有期间禁止自动清理工作树。 */
-  private workSessionCleanupHold(request: BotRequest): string | null {
-    if (!request.sessionId || request.targetHostId !== null) return null
-    const held = this.deps.sessions.sessionHoldReason?.(request.sessionId) ?? null
-    if (held !== null) return held
-    if (this.deps.sessions.isSessionRunning(request.sessionId)) return 'running'
-    if (this.deps.sessions.isSessionWaiting?.(request.sessionId)) return 'waiting'
-    if (this.deps.sessions.workState?.(request.sessionId)?.workPending === true) {
-      return 'workPending'
-    }
-    return null
-  }
-
-  private canAttemptDeliveryCleanup(requestId: string, now: number): boolean {
-    const state = this.deliveryCleanupFailures.get(requestId)
-    if (!state) return true
-    if (state.stopped) return false
-    return now >= state.nextRetryAt
-  }
-
-  private recordDeliveryCleanupFailure(requestId: string, error: unknown): void {
-    const message = error instanceof Error ? error.message : String(error)
-    if (isPermanentDeliveryCleanupError(error)) {
-      this.deliveryCleanupFailures.set(requestId, {
-        failures: DELIVERY_CLEANUP_MAX_RETRIES,
-        nextRetryAt: Number.POSITIVE_INFINITY,
-        stopped: true,
-      })
-      this.deps.log(
-        'warn',
-        `Stopping automatic worktree cleanup retries for ${requestId} (permanent error): ${message}`,
-      )
-      return
-    }
-    const prev = this.deliveryCleanupFailures.get(requestId)
-    const failures = (prev?.failures ?? 0) + 1
-    if (failures >= DELIVERY_CLEANUP_MAX_RETRIES) {
-      this.deliveryCleanupFailures.set(requestId, {
-        failures,
-        nextRetryAt: Number.POSITIVE_INFINITY,
-        stopped: true,
-      })
-      this.deps.log(
-        'warn',
-        `Stopping automatic worktree cleanup retries for ${requestId} after ${failures} failed attempts: ${message}`,
-      )
-      return
-    }
-    const delayMs = Math.min(
-      DELIVERY_CLEANUP_MAX_BACKOFF_MS,
-      DELIVERY_SWEEP_EVERY_MS * 2 ** failures,
-    )
-    this.deliveryCleanupFailures.set(requestId, {
-      failures,
-      nextRetryAt: this.now() + delayMs,
-      stopped: false,
-    })
-    this.deps.log(
-      'warn',
-      `Could not clean up the worktree of ${requestId} (attempt ${failures}/${DELIVERY_CLEANUP_MAX_RETRIES}, next retry in ${Math.round(delayMs / 60_000)}m): ${message}`,
-    )
-  }
-
-  /**
-   * Removes the worktree of ended work whose change is merged, here or on the computer it ran on,
-   * and converges its delivery card immediately even when worktree deletion is deferred.
-   */
-  private async cleanUpDelivery(
-    request: BotRequest,
-    options?: { recheckSiblings?: boolean },
-  ): Promise<void> {
-    const delivery = request.delivery
-    if (!delivery || delivery.cleanedAt !== undefined || delivery.choice === 'discard') return
-    if (!request.sessionId || !this.requestHasWorktree(request)) return
-    if (!BOT_TERMINAL_STATUSES.has(request.status)) return
-    if (this.deliveryCleaning.has(request.id)) return
-    const held = this.workSessionCleanupHold(request)
-    if (held !== null) {
-      this.deliveryCleaning.add(request.id)
-      try {
-        if (!botDeliveryMerged(delivery) && (await this.inspectWorkWorktreeMerged(request))) {
-          const changed = await this.convergeDeliveryMerged(request.id, 'merged_kept')
-          if (changed && options?.recheckSiblings !== false && request.projectPath) {
-            void this.recheckProjectDeliveries(
-              request.projectPath,
-              request.targetHostId,
-              request.id,
-            )
-          }
-        }
-      } finally {
-        this.deliveryCleaning.delete(request.id)
-      }
-      this.deps.log(
-        'info',
-        `Skipped delivered worktree cleanup for request ${request.id} (session=${request.sessionId}, branch=${request.branch ?? 'none'}, reason=delivery-merged): held (${held})`,
-      )
-      return
-    }
-    this.deliveryCleaning.add(request.id)
-    let shouldAutoArchive = false
-    try {
-      const result = await this.removeWorkWorktree(request, 'merged')
-      this.deliveryCleanupFailures.delete(request.id)
-      if (result === 'removed') {
-        this.deps.log(
-          'info',
-          `Cleaned up delivered worktree for request ${request.id} (session=${request.sessionId}, branch=${request.branch ?? 'none'}, reason=delivery-merged)`,
-        )
-      }
-      if (result !== 'removed' && result !== 'gone' && result !== 'merged_kept') return
-      const changed = await this.convergeDeliveryMerged(request.id, result)
-      shouldAutoArchive = result === 'removed' || result === 'gone'
-      if (changed && options?.recheckSiblings !== false && request.projectPath) {
-        void this.recheckProjectDeliveries(request.projectPath, request.targetHostId, request.id)
-      }
-    } catch (error) {
-      this.recordDeliveryCleanupFailure(request.id, error)
-    } finally {
-      this.deliveryCleaning.delete(request.id)
-    }
-    if (shouldAutoArchive) {
-      const latest = this.requests.get(request.id)
-      if (latest && this.canAutoArchiveFinishedWork(latest)) {
-        await this.maybeAutoArchiveFinishedWork(latest)
-      }
-    }
-  }
-
-  /**
-   * Removes the worktree of ended work that reported no delivery once nothing in it is left to
-   * keep: no commit outside its base and no uncommitted file. One holding a change stays.
-   */
-  private async cleanUpUndelivered(request: BotRequest, reason = 'undelivered'): Promise<void> {
-    if (
-      !request.sessionId ||
-      !this.requestHasWorktree(request) ||
-      this.deliveryCleaning.has(request.id) ||
-      // Its next call goes on in the same worktree; it is cleaned up once no key leads to it.
-      this.webhookSessions.holds(request)
-    ) {
-      return
-    }
-    const held = this.workSessionCleanupHold(request)
-    if (held !== null) {
-      this.deps.log(
-        'info',
-        `Skipped undelivered worktree cleanup for request ${request.id} (session=${request.sessionId}, branch=${request.branch ?? 'none'}, reason=${reason}): held (${held})`,
-      )
-      return
-    }
-    this.deliveryCleaning.add(request.id)
-    let cleaned = false
-    const { status } = request
-    try {
-      const result = await this.removeWorkWorktree(request, 'merged', { explain: true })
-      if (result === 'removed') {
-        this.deps.log(
-          'info',
-          `Cleaned up undelivered worktree for request ${request.id} (session=${request.sessionId}, branch=${request.branch ?? 'none'}, reason=${reason})`,
-        )
-      }
-      if ((result === 'removed' || result === 'gone') && request.status === status) {
-        cleaned = true
-        this.cleanedUndeliveredWorktrees.add(request.id)
-      }
-    } catch (error) {
-      this.deps.log(
-        'warn',
-        `Could not clean up the worktree of ${request.id}: ${error instanceof Error ? error.message : String(error)}`,
-      )
-    } finally {
-      this.deliveryCleaning.delete(request.id)
-    }
-    if (cleaned) {
-      const latest = this.requests.get(request.id)
-      if (latest && this.canAutoArchiveFinishedWork(latest)) {
-        await this.maybeAutoArchiveFinishedWork(latest)
-      }
-    }
-  }
-
-  private hasPendingMainReport(request: BotRequest): boolean {
-    if ((this.reportingRequests.get(request.id) ?? 0) > 0) return true
-    const pending = this.pendingReports.get(request.botId)
-    return pending?.some((item) => item.id === request.id) === true
-  }
-
-  private isWorkSessionBlockedForAutoArchive(request: BotRequest): boolean {
-    const sessionId = request.sessionId
-    if (!sessionId) return true
-    if (this.findLatestRequestForSession(request.targetHostId, sessionId)?.id !== request.id) {
-      return true
-    }
-    if (request.targetHostId !== null) return false
-    if (this.deps.sessions.botRefOf) {
-      const ref = this.deps.sessions.botRefOf(sessionId)
-      if (!ref || ref.role !== 'work' || ref.botId !== request.botId) return true
-    }
-    if (this.deps.sessions.isSessionRunning(sessionId)) return true
-    if (this.deps.sessions.isSessionWaiting?.(sessionId) === true) return true
-    if (this.deps.sessions.isWorkSessionActive?.(sessionId) === true) return true
-    if (this.deps.sessions.hasRunningWork?.(sessionId) === true) return true
-    const held = this.deps.sessions.sessionHoldReason?.(sessionId) ?? null
-    if (held !== null && held !== 'context') return true
-    if (this.deps.sessions.workState) {
-      const state = this.deps.sessions.workState(sessionId)
-      if (
-        !state ||
-        state.archivedAt != null ||
-        state.pinnedAt != null ||
-        state.permissionCount > 0 ||
-        state.workPending === true ||
-        state.interrupted != null ||
-        state.status === 'starting' ||
-        state.status === 'running' ||
-        state.status === 'awaiting_permission'
-      ) {
-        return true
-      }
-    }
-    return false
-  }
-
-  private canAutoArchiveFinishedWork(request: BotRequest): boolean {
-    if (this.disposed || this.requests.get(request.id) !== request) return false
-    if (this.webhookSessions.holds(request)) return false
-    const hasWorktree = this.requestHasWorktree(request)
-    const worktreeCleaned =
-      !hasWorktree ||
-      this.cleanedUndeliveredWorktrees.has(request.id) ||
-      (request.targetHostId === null &&
-        request.sessionId !== null &&
-        this.deps.sessions.worktreeState?.(request.sessionId) === 'removed')
-    const lifecycleBusy =
-      this.finishingRequests.has(request.id) ||
-      this.deliveryCleaning.has(request.id) ||
-      this.autoArchivingWork.has(request.id) ||
-      this.pendingRework.has(request.id) ||
-      this.wakeBoundaries.has(request.id) ||
-      (request.sessionId !== null &&
-        this.isStoppingSession(request.targetHostId, request.sessionId))
-    return shouldAutoArchiveFinishedBotWork({
-      enabled: this.deps.settings().autoArchiveFinishedBotWork === true,
-      status: request.status,
-      sourceKind: request.source.kind,
-      archivedAt: request.archivedAt,
-      supersededBy: request.supersededBy,
-      sessionId: request.sessionId,
-      hasWorktree,
-      delivery: request.delivery,
-      worktreeCleaned,
-      reportPending: this.hasPendingMainReport(request),
-      lifecycleBusy,
-      hasOpenChildWork: this.hasOpenChildWork(request),
-      sessionBlocked: this.isWorkSessionBlockedForAutoArchive(request),
-    })
-  }
-
-  /**
-   * Auto-archives a normally finished Bot work session once reporting and any worktree cleanup
-   * are complete when `general.autoArchiveFinishedBotWork` is turned on.
-   */
-  private async maybeAutoArchiveFinishedWork(request: BotRequest): Promise<boolean> {
-    if (!this.canAutoArchiveFinishedWork(request)) return false
-    const sessionId = request.sessionId!
-    const targetHostId = request.targetHostId
-    this.autoArchivingWork.add(request.id)
-    try {
-      if (targetHostId === null) {
-        await this.deps.sessions.archiveSession(sessionId)
-      } else {
-        const res = await this.callRemote({
-          kind: 'archive_session',
-          hostId: targetHostId,
-          sessionId,
-        })
-        if (!res.ok) {
-          this.deps.log(
-            'warn',
-            `Could not auto-archive remote Bot work session ${sessionId} for request ${request.id}: ${res.message}`,
-          )
-          return false
-        }
-      }
-    } catch (error) {
-      this.deps.log(
-        'warn',
-        `Could not auto-archive Bot work session ${sessionId} for request ${request.id}: ${error instanceof Error ? error.message : String(error)}`,
-      )
-      return false
-    } finally {
-      this.autoArchivingWork.delete(request.id)
-    }
-    if (this.disposed) return true
-    const latest = this.requests.get(request.id)
-    if (
-      latest &&
-      latest.archivedAt === null &&
-      latest.status === 'delivered' &&
-      latest.sessionId === sessionId &&
-      latest.targetHostId === targetHostId
-    ) {
-      const now = this.now()
-      latest.archivedAt = now
-      latest.updatedAt = now
-      await this.persistRequests()
-      this.emitRequest(latest)
-      const bot = this.bots.get(latest.botId)
-      if (bot) await this.emitBotChanged(bot)
-      this.refreshReleaseForRequest(this.bots.get(latest.botId) ?? bot, latest)
-    }
-    return true
-  }
-
-  /**
-   * Looks again at delivered work whose change may have been merged since, after fetching each of
-   * their projects once, so a merge done on the remote is seen.
-   */
-  private async sweepDeliveries(): Promise<void> {
-    if (this.disposed || this.deliverySweepInFlight) return
-    this.deliverySweepInFlight = true
-    try {
-      const now = this.now()
-      const since = now - DELIVERY_WATCH_MS
-      // Prune failure entries for requests that were removed, cleaned, or fell out of the watch window.
-      for (const requestId of this.deliveryCleanupFailures.keys()) {
-        const req = this.requests.get(requestId)
-        if (
-          !req?.delivery ||
-          !this.requestHasWorktree(req) ||
-          req.delivery.cleanedAt !== undefined ||
-          req.delivery.choice === 'discard' ||
-          (req.endedAt ?? req.updatedAt) < since
-        ) {
-          this.deliveryCleanupFailures.delete(requestId)
-        }
-      }
-      const watched = [...this.requests.values()].filter(
-        (request) =>
-          request.delivery !== undefined &&
-          request.delivery.cleanedAt === undefined &&
-          request.delivery.choice !== 'discard' &&
-          this.requestHasWorktree(request) &&
-          BOT_TERMINAL_STATUSES.has(request.status) &&
-          (request.endedAt ?? request.updatedAt) >= since &&
-          this.canAttemptDeliveryCleanup(request.id, now),
-      )
-      const fetch = this.deps.fetchProject
-      if (fetch) {
-        const fetched = new Set<string>()
-        // Work on another computer is fetched there, when it is asked to clean up.
-        for (const request of watched) {
-          if (request.targetHostId !== null) continue
-          const key = pathKey(request.projectPath, this.deps.platform)
-          if (this.disposed || !request.projectPath || fetched.has(key)) continue
-          fetched.add(key)
-          await fetch(request.projectPath).catch((error: unknown) => {
-            this.deps.log(
-              'info',
-              `Could not fetch ${request.projectPath} before looking for merged work: ${String(error)}`,
-            )
-          })
-        }
-      }
-      for (const request of watched) {
-        if (this.disposed) return
-        await this.cleanUpDelivery(request)
-      }
-    } finally {
-      this.deliverySweepInFlight = false
-    }
+  deliveryAction(requestId: string, action: BotDeliveryAction): Promise<BotRequest> {
+    return this.deliveryActions.deliveryAction(requestId, action)
   }
 
   /**
@@ -21361,8 +17837,8 @@ export class BotManager {
     for (const item of reportedCandidates) {
       if (this.disposed) return
       const latest = this.requests.get(item.id)
-      if (latest && this.canAutoArchiveFinishedWork(latest)) {
-        await this.maybeAutoArchiveFinishedWork(latest)
+      if (latest && this.deliveryActions.canAutoArchiveFinishedWork(latest)) {
+        await this.deliveryActions.maybeAutoArchiveFinishedWork(latest)
       }
     }
   }
@@ -21789,7 +18265,7 @@ export class BotManager {
       .filter((r) => r.botId === botId && r.status === 'queued')
       .sort(compareBotQueue)
     if (queued.length === 0) return
-    const { targets: allTargets, remoteOk } = await this.discoverAllTargetsWithStatus()
+    const { targets: allTargets, remoteOk } = await this.targets.discoverAllTargetsWithStatus()
     if (this.disposed) return
     const freshBot = this.bots.get(botId) ?? bot
     for (const next of queued) {
@@ -21838,7 +18314,7 @@ export class BotManager {
         continue
       }
       const temporary = this.requestTemporaryGrants(freshBot, next)
-      const verdict = await this.authorizeTarget(
+      const verdict = await this.targets.authorizeTarget(
         freshBot,
         next.targetHostId,
         next.projectPath,
@@ -21877,7 +18353,7 @@ export class BotManager {
           try {
             next.projectPath = await this.assertLocalExtraFolderSafeAtDispatch(
               verdict.project.path,
-              this.localExtraFolderAuthorizingRoots(freshBot, verdict, temporary),
+              this.targets.localExtraFolderAuthorizingRoots(freshBot, verdict, temporary),
             )
           } catch (error) {
             if (this.disposed) return
@@ -21906,7 +18382,7 @@ export class BotManager {
           : (verdict.folderAccess ?? ((next.level ?? 'read') === 'read' ? 'read' : 'write'))
         const authorizedRoots =
           next.targetHostId !== null
-            ? this.remoteAuthorizedRootsForTarget(
+            ? this.targets.remoteAuthorizedRootsForTarget(
                 freshBot,
                 next.targetHostId,
                 verdict,
