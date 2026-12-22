@@ -19,6 +19,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { useLiveHighlight } from '@renderer/lib/use-live-highlight'
 import { cn } from '@renderer/lib/utils'
 import {
   addProjectRepository,
@@ -104,10 +105,6 @@ export function RepoSwitcher({
   const [pickingFolder, setPickingFolder] = useState(false)
   const [browsingRemote, setBrowsingRemote] = useState(false)
   const [addingPath, setAddingPath] = useState<string | null>(null)
-  const [highlightState, setHighlightState] = useState<{ key: string; index: number }>({
-    key: '',
-    index: 0,
-  })
   const searchRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const attachListRef = useCallback((el: HTMLDivElement | null) => {
@@ -144,19 +141,21 @@ export function RepoSwitcher({
     )
   }, [addableRepos, showSearch, query])
 
-  const highlightKey = `${open ? '1' : '0'}:${query}:${grouped.selectable.length}`
   const defaultIndex = useMemo(() => {
     const selectedIdx = grouped.selectable.findIndex((item) =>
       sameRepoPath(item.root, activeRepoRoot),
     )
     return selectedIdx >= 0 ? selectedIdx : 0
   }, [grouped.selectable, activeRepoRoot])
-  const activeIndex =
-    grouped.selectable.length === 0
-      ? -1
-      : highlightState.key === highlightKey
-        ? Math.min(highlightState.index, grouped.selectable.length - 1)
-        : defaultIndex
+  const {
+    active: activeIndex,
+    highlight,
+    takeLost,
+  } = useLiveHighlight({
+    list: `${open}:${query}`,
+    keys: grouped.selectable.map((item) => item.root),
+    start: defaultIndex,
+  })
 
   // Refresh summaries whenever the popover opens so counts stay accurate.
   useEffect(() => {
@@ -307,29 +306,30 @@ export function RepoSwitcher({
     if (event.key === 'ArrowDown') {
       event.preventDefault()
       const next = activeIndex < 0 ? 0 : (activeIndex + 1) % count
-      setHighlightState({ key: highlightKey, index: next })
+      highlight(next)
       return
     }
     if (event.key === 'ArrowUp') {
       event.preventDefault()
       const next = activeIndex <= 0 ? count - 1 : activeIndex - 1
-      setHighlightState({ key: highlightKey, index: next })
+      highlight(next)
       return
     }
     if (event.key === 'Home') {
       event.preventDefault()
-      setHighlightState({ key: highlightKey, index: 0 })
+      highlight(0)
       return
     }
     if (event.key === 'End') {
       event.preventDefault()
-      setHighlightState({ key: highlightKey, index: count - 1 })
+      highlight(count - 1)
       return
     }
     if (event.key === 'Enter') {
       const target = grouped.selectable[activeIndex]
       if (target) {
         event.preventDefault()
+        if (takeLost()) return
         selectItem(target)
       }
       return
@@ -349,7 +349,7 @@ export function RepoSwitcher({
         const idx = (start + offset) % count
         if (grouped.selectable[idx]!.name.toLowerCase().startsWith(letter)) {
           event.preventDefault()
-          setHighlightState({ key: highlightKey, index: idx })
+          highlight(idx)
           return
         }
       }
@@ -372,9 +372,7 @@ export function RepoSwitcher({
         highlighted={highlighted}
         showCheck
         onHighlight={() => {
-          if (idx >= 0 && idx !== activeIndex) {
-            setHighlightState({ key: highlightKey, index: idx })
-          }
+          if (idx >= 0) highlight(idx)
         }}
         onSelect={selectItem}
       />
