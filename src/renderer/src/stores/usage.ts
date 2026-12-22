@@ -32,7 +32,12 @@ import {
   type UsageTileStats,
   type WindowChoice,
 } from '@renderer/features/usage/model'
-import { addCost, mergeSummaries } from '@renderer/features/usage/merge'
+import {
+  addCost,
+  mergeSummaries,
+  type HostSummaries,
+  type UsagePlace,
+} from '@renderer/features/usage/merge'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { limitWays, type HostAgentList, type LimitWay } from '@renderer/lib/plan-readings'
@@ -99,6 +104,8 @@ export interface UsagePage {
   compare: Comparison
   /** Yesterday up to the time it was read, when today is set against it. */
   sameTime: UsageSummary | null
+  /** The answers it adds up, for narrowing it to one account's computers. */
+  byHost: HostSummaries
 }
 
 /** Days the hours of the day cover when the range is one day, whose trend is by hour already. */
@@ -138,6 +145,8 @@ export interface UsageAccountChip {
   tier: string | null
   agentId: AgentId
   hostId: string | null
+  /** Every agent and computer the account is signed in on, which its figures are kept to. */
+  places: readonly UsagePlace[]
 }
 
 /** A chosen plan window that is over, followed until the account's next one starts. */
@@ -227,23 +236,18 @@ function withoutWindow(range: RangeChoice): RangeChoice {
 }
 
 /**
- * Jumps from a plan-quota card to the usage view filtered to that account's agent(s), over one of
- * its plan windows when given.
+ * Jumps from a plan-quota card to the usage view filtered to that account's places, over one of its
+ * plan windows when given.
  */
-export function openUsageAccount(
-  chip: UsageAccountChip,
-  agentIds: readonly AgentId[],
-  window?: WindowChoice,
-): void {
-  const unique = [...new Set(agentIds)]
-  const agent: AgentFilter = unique.length === 0 ? 'all' : unique.length === 1 ? unique[0]! : unique
+export function openUsageAccount(chip: UsageAccountChip, window?: WindowChoice): void {
+  const agent = agentsOfPlaces(chip.places)
   writeJson(USAGE_VIEW_STORAGE, 'usage')
   const before = useUsageStore.getState().filters.range
   const range = window ?? withoutWindow(before)
   const read = range !== before
   useUsageStore.setState((s) => ({
     view: 'usage',
-    accountChip: unique.length > 0 ? chip : null,
+    accountChip: chip.places.length > 0 ? chip : null,
     awaitedWindow: null,
     filters: { ...s.filters, agent, range },
     generations: {
@@ -252,6 +256,25 @@ export function openUsageAccount(
     },
   }))
   if (read) void loadUsagePage()
+}
+
+function agentsOfPlaces(places: readonly UsagePlace[]): AgentFilter {
+  const unique = [...new Set(places.map((place) => place.agentId))]
+  return unique.length === 0 ? 'all' : unique.length === 1 ? unique[0]! : unique
+}
+
+/** The account shown is now signed in elsewhere, or other computers are shown: counts it there. */
+export function moveUsageAccount(places: readonly UsagePlace[]): void {
+  const { accountChip } = useUsageStore.getState()
+  if (!accountChip || places.length === 0) return
+  const key = (list: readonly UsagePlace[]) =>
+    JSON.stringify(list.map(({ hostId, agentId }) => [hostId, agentId]))
+  if (key(places) === key(accountChip.places)) return
+  useUsageStore.setState((s) => ({
+    accountChip: { ...accountChip, places },
+    filters: { ...s.filters, agent: agentsOfPlaces(places) },
+    generations: { ...s.generations, agent: s.generations.agent + 1 },
+  }))
 }
 
 /** The chosen plan window is over: shows a range of days near its length until the next starts. */
@@ -577,12 +600,6 @@ interface PageParts {
   /** The read they came from, as `request` numbers it. */
   request: number
   page: UsagePage
-  /** By host; a host that did not answer is absent. */
-  summaries: Map<string | null, UsageSummary>
-  /** The sums the trend is drawn from when they are not the days', by host. */
-  hours: Map<string | null, UsageSummary>
-  /** Yesterday up to the same time, by host, when today is set against it. */
-  sameTime: Map<string | null, UsageSummary>
 }
 
 let pageOpen = false
@@ -789,14 +806,9 @@ export async function loadUsagePage(): Promise<void> {
         clock,
         compare,
         sameTime: before ? mergeSummaries([...before.values()]) : null,
+        byHost: { summaries, hours: hours ?? new Map(), sameTime: before ?? new Map() },
       }
-      parts = {
-        request: id,
-        page: next,
-        summaries,
-        hours: hours ?? new Map(),
-        sameTime: before ?? new Map(),
-      }
+      parts = { request: id, page: next }
       keptPages.set(key, next)
       pageReadAt = startedDirty === dirtyEpoch ? Date.now() : 0
       if (isUnfilteredTilePage(next.filters)) {
@@ -898,9 +910,9 @@ async function readHostPart(hostId: string | null): Promise<void> {
   }
   // As in a whole read, a host that does not answer is left out, and fails the page only when no
   // other host answered.
-  const summaries = new Map(base.summaries)
-  const byHour = new Map(base.hours)
-  const sameTimes = new Map(base.sameTime)
+  const summaries = new Map(base.page.byHost.summaries)
+  const byHour = new Map(base.page.byHost.hours)
+  const sameTimes = new Map(base.page.byHost.sameTime)
   if (summary) summaries.set(hostId, summary)
   else summaries.delete(hostId)
   if (hours) byHour.set(hostId, hours)
@@ -915,9 +927,6 @@ async function readHostPart(hostId: string | null): Promise<void> {
   const shown = base.page
   const moved = rangeOf(shown.filters.range, shown.today, merged.first).from !== shown.range.from
   if (moved || (shown.hours && byHour.size === 0)) return readPage()
-  base.summaries = summaries
-  base.hours = byHour
-  base.sameTime = sameTimes
   const next: UsagePage = {
     ...shown,
     summary: merged,
@@ -927,6 +936,7 @@ async function readHostPart(hostId: string | null): Promise<void> {
       summary: mergeSummaries([...byHour.values()]),
     },
     sameTime: shown.sameTime && mergeSummaries([...sameTimes.values()]),
+    byHost: { summaries, hours: byHour, sameTime: sameTimes },
   }
   base.page = next
   keptPages.set(next.key, next)
