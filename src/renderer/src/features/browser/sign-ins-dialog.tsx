@@ -489,11 +489,11 @@ function ProfileMenu({
         {label}
         <HugeiconsIcon icon={ArrowDown01Icon} size={12} strokeWidth={1.9} aria-hidden />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start">
+      <DropdownMenuContent align="start" className="max-w-(--available-width)">
         <DropdownMenuRadioGroup value={profile} onValueChange={(value: string) => onProfile(value)}>
           {source.profiles.map((p) => (
-            <DropdownMenuRadioItem key={p.id} value={p.id}>
-              {profileLabel(p)}
+            <DropdownMenuRadioItem key={p.id} value={p.id} title={profileLabel(p)}>
+              <span className="truncate">{profileLabel(p)}</span>
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>

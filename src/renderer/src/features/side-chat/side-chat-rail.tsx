@@ -1057,10 +1057,10 @@ function PickAgent({
               </SelectTrigger>
               <SelectContent>
                 {(agents ?? []).map((agent) => (
-                  <SelectItem key={agent.agentId} value={agent.agentId}>
-                    <span className="flex items-center gap-1.5">
+                  <SelectItem key={agent.agentId} value={agent.agentId} title={agent.name}>
+                    <span className="flex min-w-0 items-center gap-1.5">
                       <AgentMark agent={agent.agentId} hostId={hostId} size={14} />
-                      {agent.name}
+                      <span className="truncate">{agent.name}</span>
                     </span>
                   </SelectItem>
                 ))}
