@@ -63,7 +63,7 @@ import { useSettingsAttention, useThisComputerName } from '@renderer/features/ac
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { useNarrowWindow } from '@renderer/features/shell/narrow'
 import type { ThemedPart } from '@renderer/features/theme-components/active'
-import { useThemeComponent } from '@renderer/features/theme-components/hooks'
+import { drawnKey, useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { ThemedControl } from '@renderer/features/theme-components/themed-control'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { formatShortcut, isHosted, isWeb } from '@renderer/lib/platform'
@@ -267,7 +267,7 @@ function ActivityPageButton({
 
   return (
     <ContextMenu open={menuOpen} onOpenChange={setMenuOpen}>
-      <Tooltip disabled={menuOpen || dragging}>
+      <Tooltip key={drawnKey(button)} disabled={menuOpen || dragging}>
         <TooltipTrigger delay={500} render={<ContextMenuTrigger render={button} />} />
         <TooltipContent side="right" sideOffset={barTipOffset} className="kettu-ab-tip">
           <span>{label}</span>
@@ -340,7 +340,7 @@ function ActivityNewSessionButton({ nav, tabIndex }: { nav: SidebarNavModel; tab
 
   return (
     <ContextMenu open={menuOpen} onOpenChange={setMenuOpen}>
-      <Tooltip disabled={menuOpen}>
+      <Tooltip key={drawnKey(button)} disabled={menuOpen}>
         <TooltipTrigger delay={500} render={<ContextMenuTrigger render={button} />} />
         <TooltipContent side="right" sideOffset={barTipOffset} className="kettu-ab-tip">
           <span>{title}</span>
@@ -535,7 +535,7 @@ function ActivitySessionsButton({ tabIndex }: { tabIndex: number }) {
 
   return (
     <ContextMenu open={menuOpen} onOpenChange={setMenuOpen}>
-      <Tooltip disabled={menuOpen}>
+      <Tooltip key={drawnKey(button)} disabled={menuOpen}>
         <TooltipTrigger delay={500} render={<ContextMenuTrigger render={button} />} />
         <TooltipContent side="right" sideOffset={barTipOffset} className="kettu-ab-tip">
           <span>{label}</span>
@@ -593,7 +593,7 @@ function ActivityMoreButton({
     barIcon(MoreHorizontalIcon),
   )
   return (
-    <Tooltip disabled={open}>
+    <Tooltip key={drawnKey(button)} disabled={open}>
       <HiddenPagesMenu
         row={<TooltipTrigger delay={500} render={button} />}
         pages={nav.hiddenPages}

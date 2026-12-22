@@ -50,6 +50,28 @@ export const WINDOW_COMPONENTS = {
       ],
     },
   },
+  'window.chip': {
+    about:
+      "One chip of a session's top bar: its plan, sub-agents, pull request, branches, who else has it open, its folders, its team of agents, and `+2` for those without room. What opens from it, its tooltip and its card stay as they are. Which ones fit is decided by Kettu from the size its own have.",
+    fields: {
+      id: text(
+        '`plan`, `family`, `pr`, `branches`, `viewers`, `workspace`, `swarm`, or `more` for the rest',
+      ),
+      label: text('What it says in full'),
+      text: optional(text('What Kettu writes out, such as the step of the plan')),
+      count: optional(text('Its count, short: `3`, `2/5`, `#120` or `+2`')),
+      tone: optional(
+        text(
+          '`running`, `waiting`, `error`, `background`, `needs`, `done`, `warning` or `locked`; the state of a pull request, such as `open`; or how the plan stands',
+        ),
+      ),
+      pressed: flag('Whether what it opens shows'),
+      room: text('How much room the bar has: `wide`, `mid`, `narrow` or `xs`'),
+    },
+    parts: {
+      icon: 'Its icon, with the dot of what sub-agents do; the ring of its steps for `plan`; none for `more`',
+    },
+  },
   'panel.launcher': {
     about:
       "One row of the side panel's list of what it can show: the kinds of tab, the session's artifacts and the panes of plugins. The keys that pick a row stay as they are.",

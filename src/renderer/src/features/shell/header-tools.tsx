@@ -18,6 +18,7 @@ import {
 import { GlideHighlight } from '@renderer/components/glide-highlight'
 import { useGlideRows } from '@renderer/components/glide-rows'
 import type { SessionWorkspaceModel } from '@renderer/features/session/session-header-hooks'
+import { drawnKey } from '@renderer/features/theme-components/hooks'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { summaryParts } from '@renderer/features/board/board-model'
 import { useBoardActivity, useBoardNews } from '@renderer/features/board/use-board-activity'
@@ -340,23 +341,20 @@ function BarButton({
 }) {
   const draw = useWindowAction()
   const hasNotices = !!notices && notices.length > 0
+  const { button } = draw(
+    <button
+      type="button"
+      aria-label={label}
+      aria-pressed={pressed}
+      onClick={onClick}
+      className="kp-tool"
+    />,
+    { id, place: 'page', label, pressed, mark },
+    (size = 16) => <PaneIcon icon={icon} size={size} />,
+  )
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          draw(
-            <button
-              type="button"
-              aria-label={label}
-              aria-pressed={pressed}
-              onClick={onClick}
-              className="kp-tool"
-            />,
-            { id, place: 'page', label, pressed, mark },
-            (size = 16) => <PaneIcon icon={icon} size={size} />,
-          ).button
-        }
-      >
+    <Tooltip key={drawnKey(button)}>
+      <TooltipTrigger render={button}>
         <PaneIcon icon={icon} size={16} />
         {children}
       </TooltipTrigger>
@@ -467,32 +465,24 @@ export function SessionMoreMenu({
   const { t } = useTranslation('sidebar')
   const [deleting, setDeleting] = useState(false)
   const draw = useWindowAction()
-  const button = (
+  const own = (
     <button
       type="button"
       aria-label={t('row.more')}
       className={trigger === 'title' ? 'ks-title-more' : 'kp-tool'}
     />
   )
+  const button =
+    trigger === 'title'
+      ? own
+      : draw(own, { id: 'session', place: 'page', label: t('row.more') }, (size = 16) => (
+          <PaneIcon icon={MoreHorizontalIcon} size={size} />
+        )).button
   return (
     <>
       <DropdownMenu onOpenChangeComplete={menu?.onOpenChangeComplete}>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <DropdownMenuTrigger
-                render={
-                  trigger === 'title'
-                    ? button
-                    : draw(
-                        button,
-                        { id: 'session', place: 'page', label: t('row.more') },
-                        (size = 16) => <PaneIcon icon={MoreHorizontalIcon} size={size} />,
-                      ).button
-                }
-              />
-            }
-          >
+        <Tooltip key={drawnKey(button)}>
+          <TooltipTrigger render={<DropdownMenuTrigger render={button} />}>
             {trigger === 'title' ? (
               <PaneIcon icon={ArrowDown01Icon} size={12} />
             ) : (
