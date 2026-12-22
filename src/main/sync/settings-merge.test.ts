@@ -174,13 +174,36 @@ describe('merging synced settings (#8680)', () => {
       ],
     ],
   ])('merges %s entry by entry', (key, base, local, remote, expected) => {
-    expect(mergeSettingValue(key, base, local, remote, false)).toEqual(expected)
-    expect(mergeSettingValue(key, base, remote, local, false)).toEqual(expected)
+    const result = { value: expected, conflicts: [] }
+    expect(mergeSettingValue(key, base, local, remote, false)).toEqual(result)
+    expect(mergeSettingValue(key, base, remote, local, false)).toEqual(result)
+  })
+
+  it.each([
+    ['workflow.customModelTiers', { m: 'fast' }, { m: 'strong' }, { m: 'balanced' }, ['m']],
+    ['startModes', {}, { codex: 'auto' }, { codex: 'read-only' }, ['codex']],
+    ['thread.alwaysOpenIn', {}, { 'a.com': 'browser' }, { 'a.com': 'session' }, ['a.com']],
+    [
+      'appearance.trayWidgets',
+      [{ kind: 'usage', size: '4x2' }],
+      [{ kind: 'usage', size: '2x2' }],
+      [{ kind: 'usage', size: '1x1' }],
+      ['usage', 'size'],
+    ],
+  ])('leaves an entry of %s both sides changed to the user', (key, base, local, remote, entry) => {
+    for (const later of [true, false]) {
+      const result = mergeSettingValue(key, base, local, remote, later)
+      expect(result).toEqual({ value: local, conflicts: [entry] })
+      // It stays that way while the cloud has the other value.
+      expect(mergeSettingValue(key, remote, local, remote, later).conflicts).toEqual([])
+      expect(mergeSettingValue(key, remote, local, remote, later, [entry])).toEqual(result)
+    }
   })
 
   it('stays within what the settings store takes', () => {
     const list = (name: string) => ({ codex: Array.from({ length: 80 }, (_, i) => `${name}${i}`) })
-    const merged = mergeSettingValue(MODELS, {}, list('a'), list('b'), true) as { codex: string[] }
+    const { value } = mergeSettingValue(MODELS, {}, list('a'), list('b'), true)
+    const merged = value as { codex: string[] }
     expect(merged.codex).toHaveLength(100)
     expect(merged.codex.slice(0, 80)).toEqual(list('a').codex)
   })
@@ -223,7 +246,7 @@ describe('merging synced settings (#8680)', () => {
         now: 10,
         deviceId: 'dev_a',
       })
-    expect(merge(at('theirs', 3, 'dev_b')).conflicts).toEqual([TEXT])
+    expect(merge(at('theirs', 3, 'dev_b')).conflicts).toEqual([{ key: TEXT, entry: [] }])
     expect(merge(at('theirs', 4, 'dev_b'))).toMatchObject({
       conflicts: [],
       merged: { [TEXT]: { value: 'theirs' } },

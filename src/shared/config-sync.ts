@@ -239,6 +239,8 @@ export interface SyncConflictCopy {
   id: string
   domain: ConfigSyncDomain
   itemId: string
+  /** The names that lead to the entry in conflict, when it is one entry of a setting. */
+  entry?: string[]
   detectedAt: number
   localUpdatedAt: number
   remoteUpdatedAt: number
@@ -285,6 +287,8 @@ export interface SyncBackupSnapshot {
   optionalDomains?: SyncOptionalDomains
   itemCount: number
   sizeBytes: number
+  /** Taken by a sync the user did not start. These have a limit of their own. */
+  automatic?: true
 }
 
 /** 可选同步扩展域的显式开关（模型服务商结构默认关闭）。 */
@@ -575,6 +579,8 @@ export interface ConfigSyncConflictItem {
   id: string
   domain: ConfigSyncDomain
   itemId: string
+  /** Set when one entry of a setting is in conflict, of which only one side can be kept. */
+  entry?: string[]
   title: string
   detectedAt: number
   localUpdatedAt: number

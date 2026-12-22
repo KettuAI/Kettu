@@ -1617,6 +1617,7 @@ export class ConfigSyncService {
       id: c.id,
       domain: c.domain,
       itemId: c.itemId,
+      ...(c.entry ? { entry: c.entry } : {}),
       title: conflictTitleOf(c),
       detectedAt: c.detectedAt,
       localUpdatedAt: c.localUpdatedAt,
