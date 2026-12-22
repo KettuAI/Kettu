@@ -344,6 +344,7 @@ import {
 import {
   AgentRequestError,
   type AgentConnection,
+  type CollectedTurn,
   type AgentInit,
   type AuthMethodInfo,
   type ConnectionHooks,
@@ -611,6 +612,8 @@ export interface AgentRuntime {
   readonly init: AgentInit
   /** Whether Kettu's MCP server is on for this process, from the settings as it started. */
   readonly kettu: boolean
+  /** Counts what a hidden session of Kettu's own used, for a caller that does not itself. */
+  used?(turn: CollectedTurn, sessionId: string): void
 }
 
 /** What the session layer tells the agents, and hears back. */
@@ -675,6 +678,8 @@ export interface AgentManagerDeps extends DriverOverrides {
   diagnostics: Diagnostics
   /** Keeps an ACP agent's messages by session, for the Requests pane. */
   acpMessages?: { add(agentId: AgentId, direction: 'in' | 'out', message: unknown): void }
+  /** Records what one of Kettu's own hidden sessions used, such as a commit message's. */
+  hiddenUsage?(agentId: AgentId, turn: CollectedTurn, sessionId: string): void
   launcher: AgentLauncher
   settings(): HostSettings
   /** The folder hidden sessions run in: the reports' and the one that reads the options. */
@@ -3010,6 +3015,7 @@ export class AgentManager {
             connection,
             init,
             kettu: this.kettuOn(agentId),
+            used: (turn, sessionId) => this.deps.hiddenUsage?.(agentId, turn, sessionId),
           }
           started = runtime
           slot.init = init

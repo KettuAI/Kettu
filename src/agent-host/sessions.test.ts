@@ -15191,7 +15191,8 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     expect(recordedRows).toHaveLength(1)
     expect(recordedRows[0]).toMatchObject({
       agentId: 'pi',
-      sessionId: 'pi-obs-main',
+      // The session that used it, so its own log is not counted beside this row.
+      sessionId: 'pi-obs-fork',
       input: 200,
       output: 24,
       cacheRead: 3600,

@@ -586,6 +586,7 @@ import { digestEntries } from './threads/digest'
 import type { ImageMode } from './threads/model'
 import { ThreadStore, type ThreadWorkerFactory } from './threads/store'
 import { UsageManager, type UsageTimings } from './usage/manager'
+import { recordHidden } from './usage/record'
 import type { LogReader } from './usage/model'
 import { consumeUpdateResume } from './update-resume'
 import { LimitNotices, limitNoticeText, type LimitNotice } from './limit-notices'
@@ -3250,6 +3251,8 @@ export class AgentHost {
       env: this.env,
       diagnostics: this.diagnostics,
       acpMessages: this.acpMessages,
+      hiddenUsage: (agentId, turn, sessionId) =>
+        this.usage.record(recordHidden(agentId, turn, sessionId, Date.now())),
       launcher: options.launcher ?? processLauncher(platform),
       settings: () => this.settings,
       reportsDir: path.join(options.userDataPath, 'agent-reports'),

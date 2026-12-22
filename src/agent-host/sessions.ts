@@ -43103,7 +43103,7 @@ export class SessionManager {
     this.deps.usage.record(
       recordRows({
         sessionId: live.id,
-        acpSessionId: live.record.acpSessionId,
+        acpSessionId: result.sessionId ?? live.record.acpSessionId,
         agentId: live.record.agentId,
         project: live.record.projectPath,
         turnEntryId: `suggest-${randomUUID()}`,
@@ -44172,6 +44172,7 @@ export class SessionManager {
         ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
       })
       return {
+        sessionId: result.sessionId,
         text: result.text,
         synthetic: false,
         tokens: result.tokens,
@@ -44280,7 +44281,7 @@ export class SessionManager {
     this.deps.usage.record(
       recordRows({
         sessionId: live.id,
-        acpSessionId: live.record.acpSessionId,
+        acpSessionId: result.sessionId ?? live.record.acpSessionId,
         agentId: entry.agentId,
         project: live.record.projectPath,
         turnEntryId: `side-${entry.id}`,

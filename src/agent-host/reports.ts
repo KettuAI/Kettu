@@ -6,7 +6,7 @@
 
 import type { AgentId } from '@shared/thread'
 import { parseUsageReport } from './acp/claude-reports'
-import type { AgentConnection } from './connection'
+import type { AgentConnection, CollectedTurn } from './connection'
 import { HostError } from './errors'
 import { t } from './i18n'
 import type { VendorUsage } from './vendor-usage/common'
@@ -17,6 +17,8 @@ export const REPORT_TIMEOUT_MS = 60_000
 /** The running agent a hidden session is opened in. */
 export interface HiddenRuntime {
   connection: AgentConnection
+  /** Counts what a hidden session's turn used, for a caller that does not record it itself. */
+  used?(turn: CollectedTurn, sessionId: string): void
 }
 
 export interface Report {
