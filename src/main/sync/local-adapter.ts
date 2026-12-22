@@ -848,6 +848,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       ...(secretsVault ? { secretsVault } : {}),
       hostsNetwork,
       ...(hostSnapshot?.projectMetas ? { tasksBoard: hostSnapshot.projectMetas } : {}),
+      ...(hostSnapshot?.openProjects ? { openProjects: hostSnapshot.openProjects } : {}),
       ...(unavailableScopes.length > 0 ? { unavailableScopes } : {}),
     }
   }

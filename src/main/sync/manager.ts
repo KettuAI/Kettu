@@ -59,6 +59,7 @@ import {
   withoutLaterFields,
   type CollectionItemRecord,
 } from './merge'
+import { mayBeAway, trackProjects, type ProjectTracking } from './open-projects'
 import {
   assertNoSensitiveLeak,
   assertSafeSecretsVaultItem,
@@ -554,6 +555,7 @@ interface PersistedSyncState {
   items: Record<string, PersistedItemState>
   conflicts: PersistedConflictCopy[]
   stagedExecutables: Record<string, StagedExecutableEntry>
+  projects?: ProjectTracking
 }
 
 export interface ConfigSyncManagerOptions {
@@ -3614,6 +3616,7 @@ export class ConfigSyncManager {
     const skippedSensitiveKeys = new Set<string>(
       (exported.skippedSensitiveItems ?? []).map((entry) => itemKey(entry.domain, entry.itemId)),
     )
+    state.projects = trackProjects(state.items, state.projects, exported.openProjects)
 
     for (const domain of CONFIG_SYNC_COLLECTION_DOMAINS) {
       if (!this.enabledDomains.has(domain)) continue
@@ -3627,6 +3630,7 @@ export class ConfigSyncManager {
         seenItemIds.add(itemId)
         const key = itemKey(domain, itemId)
         const existing = state.items[key]
+        delete state.projects?.away[key]
         if (existing?.conflictHold || this.hasUnresolvedConflict(domain, itemId, state)) {
           continue
         }
@@ -3759,6 +3763,7 @@ export class ConfigSyncManager {
           continue
         }
         if (!entry.record.deleted) {
+          if (mayBeAway(key, entry.record, state.projects, exported.openProjects)) continue
           state.lamport += 1
           entry.record = createTombstoneRecord({
             domain,

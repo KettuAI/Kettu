@@ -270,6 +270,13 @@ export interface HostSyncProjectMetaItem {
 }
 
 /** agent-host 返回给主进程的真实状态快照。 */
+/** A project open on this computer. Its folder is only compared here, never uploaded. */
+export interface HostSyncOpenProject {
+  /** The key its memories and metadata sync under. */
+  key: string
+  path: string
+}
+
 export interface HostSyncSnapshot {
   plugins: HostSyncInstalledPlugin[]
   customSkills: HostSyncCustomSkillInput[]
@@ -280,6 +287,8 @@ export interface HostSyncSnapshot {
   /** Memory backend routing config (`defaultBackend` + `layerOverrides`) synced under `settings`. */
   memoryProviders?: MemoryProvidersConfig
   projectMetas?: HostSyncProjectMetaItem[]
+  /** Absent when the projects could not be read, which says nothing of what they have. */
+  openProjects?: HostSyncOpenProject[]
   /** 插件自带的只读工作流 ID 列表，供主进程同步适配器排除插件工作流导出。 */
   pluginWorkflowIds?: string[]
   /** 单模块读取失败导致暂时不可用的子域列表，避免被误判为本机已删除。 */

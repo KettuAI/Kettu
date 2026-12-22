@@ -17,6 +17,7 @@ import {
   normalizePortableRepoId,
   type HostSyncInstalledPlugin,
   type HostSyncMemoryEntry,
+  type HostSyncOpenProject,
   type HostSyncProjectMetaItem,
   type SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
@@ -823,6 +824,8 @@ export interface LocalSyncInput {
   hostsNetwork?: LocalHostsNetworkInput
   /** 结构化项目元数据与看板排序输入，导出至 `tasks-board` 域。 */
   tasksBoard?: HostSyncProjectMetaItem[]
+  /** The projects open here; absent when they could not be read. */
+  openProjects?: HostSyncOpenProject[]
   /** 当前轮次未能从 agent-host 或本地密钥库成功读取的子域列表（用于阻止误删云端对象）。 */
   unavailableScopes?: readonly SyncUnavailableScope[]
   /** 本地主题目录中存在文件但解析/读取失败的主题 ID 列表（阻止下次同步误推删除墓碑）。 */
@@ -873,6 +876,8 @@ export interface ExportedSyncItems {
   failedThemeIds?: string[]
   /** Items on disk that cannot be exported (secret-like content or size) so sync never tombstones remote copies. */
   skippedSensitiveItems?: SkippedSensitiveSyncItem[]
+  /** The projects open here; absent when they could not be read. */
+  openProjects?: HostSyncOpenProject[]
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -2667,6 +2672,7 @@ export function exportPortableWorkspace(
     ...(unavailableScopes ? { unavailableScopes } : {}),
     ...(failedThemeIds && failedThemeIds.length > 0 ? { failedThemeIds } : {}),
     ...(skippedSensitiveItems.length > 0 ? { skippedSensitiveItems } : {}),
+    ...(input.openProjects ? { openProjects: input.openProjects } : {}),
   }
 
   // Second line of defense: assert zero sensitive leaks only across enabled domains.

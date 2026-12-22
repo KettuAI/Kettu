@@ -15,6 +15,7 @@ import {
   type HostSyncApplyRequest,
   type HostSyncApplyResult,
   type HostSyncMemoryEntry,
+  type HostSyncOpenProject,
   type HostSyncProjectMetaItem,
   type HostSyncSnapshot,
   type SyncUnavailableScope,
@@ -245,6 +246,7 @@ export class AgentHostSyncBridge {
 
     // 7. 读取跨机可移植项目元数据（图标、脚本、置顶顺序、分组名称，不含本机绝对路径）
     const projectMetas: HostSyncProjectMetaItem[] = []
+    let openProjects: HostSyncOpenProject[] | undefined
     try {
       const seenKeys = new Set<string>()
       const groupNameById = new Map<string, string>()
@@ -252,6 +254,9 @@ export class AgentHostSyncBridge {
         groupNameById.set(group.id, group.name)
       }
       const identities = await getProjectIdentities()
+      openProjects = identities.flatMap(({ activeKey: key, project: { path } }) =>
+        key ? [{ key, path }] : [],
+      )
       for (const identity of identities) {
         const { project } = identity
         const key = identity.activeKey
@@ -303,6 +308,7 @@ export class AgentHostSyncBridge {
       memories,
       ...(memoryProviders ? { memoryProviders } : {}),
       projectMetas,
+      ...(openProjects ? { openProjects } : {}),
       ...(pluginWorkflowIds && pluginWorkflowIds.length > 0 ? { pluginWorkflowIds } : {}),
       unavailableScopes,
       warnings,
