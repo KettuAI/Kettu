@@ -1517,6 +1517,7 @@ li[data-row-exit='dust'] > * {
     transform var(--duration-base) var(--ease-out-expo),
     width var(--duration-base) var(--ease-out-expo),
     height var(--duration-base) var(--ease-out-expo),
+    border-radius var(--duration-base) var(--ease-out-expo),
     opacity var(--duration-md) ease-out;
 }
 /* Floating affectUI popovers and menus are interactive surfaces, never Electron window drag handles. */

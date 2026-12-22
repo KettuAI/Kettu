@@ -37,13 +37,14 @@ import {
   applyProviderModelUpsert,
   applyProviderModelsBatchSet,
 } from '@shared/provider-mutation-queue'
-import type {
-  ModelProvider,
-  ProviderImportInput,
-  ProviderImportResult,
-  ProviderModel,
-  ProviderProtocol,
-  ProviderSyncModelsResult,
+import {
+  freeProviderName,
+  type ModelProvider,
+  type ProviderImportInput,
+  type ProviderImportResult,
+  type ProviderModel,
+  type ProviderProtocol,
+  type ProviderSyncModelsResult,
 } from '@shared/providers'
 import type { HarnessId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -100,6 +101,7 @@ import {
   SyncModelsDialog,
   UpdateKeyDialog,
 } from './providers/provider-detail-dialogs'
+import { attachProviderCatalogGlide } from './providers/providers-glide'
 import { ProviderStatusDot } from './providers/providers-rows'
 import { GroupLabel } from './rows'
 import {
@@ -566,7 +568,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
             {officialRow}
             <div className="kmp-agent-empty kmp-agent-empty--under">
               <p>{t('agents.modelProviders.emptyCatalogLead')}</p>
-              <div className="kmp-cat-grid">
+              <div ref={attachProviderCatalogGlide} className="kmp-cat-grid kmp-glide">
                 {quick6Presets.map((preset) => (
                   <button
                     key={preset.id}
@@ -1222,8 +1224,10 @@ export function ImportConfigProviderDialog({
   const liveHostIdRef = useRef<string | null>(hostId)
   const mountedRef = useRef(true)
   const nameId = useId()
+  const { providers } = useHostProviders(hostId)
   const defaultName =
-    entry.matchedProviderName ?? entry.matchedPresetName ?? entry.configKey ?? entry.hostLabel
+    entry.matchedProviderName ??
+    freeProviderName(entry.matchedPresetName ?? entry.configKey ?? entry.hostLabel, providers)
   const [name, setName] = useState(defaultName)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)

@@ -76,11 +76,25 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     container.toggleAttribute('data-pointing', pointing)
   }
 
+  // Its box is cleared only once it is unseen, since a left one could stretch the scroll height.
+  const fadeOut = () => {
+    fill.dataset.glide = 'false'
+    fill.style.opacity = '0'
+    void Promise.allSettled(fill.getAnimations().map((animation) => animation.finished)).then(
+      () => {
+        if (!shown) resetGlideFillBox(fill)
+      },
+    )
+  }
+
   const place = (target: Element | null, pointing: boolean, measuredRect?: DOMRect) => {
     if (!target?.isConnected) {
+      // Over a heading or empty space it fades out where it was; with its row gone it leaves at once.
+      const fades = shown && Boolean(current?.isConnected)
       mark(null, pointing, false)
-      resetGlideFillBox(fill)
       shown = false
+      if (fades) fadeOut()
+      else resetGlideFillBox(fill)
       lastPointing = pointing
       lastCovered = false
       lastTargetTop = Number.NaN
@@ -112,9 +126,15 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     dirty = false
   }
 
+  // A protected dialog renders in a shadow root, which the document sees only as its host.
+  const elementAt = (x: number, y: number): Element | null => {
+    const root = container.getRootNode()
+    return (root instanceof ShadowRoot ? root : document).elementFromPoint(x, y)
+  }
+
   const atPointer = () => {
     if (!pointer) return
-    const target = document.elementFromPoint(pointer.x, pointer.y)
+    const target = elementAt(pointer.x, pointer.y)
     if (!target || !container.contains(target)) return place(options.rest?.() ?? null, false)
     const row = options.resolve(target)
     if (row !== undefined) {
@@ -153,10 +173,7 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     pointer = { x: event.clientX, y: event.clientY }
     if (!(event.target instanceof Element)) return
     // Disabled buttons may retarget pointermove to the parent list; inspect the hit element directly.
-    const hit =
-      event.target === container
-        ? document.elementFromPoint(event.clientX, event.clientY)
-        : event.target
+    const hit = event.target === container ? elementAt(event.clientX, event.clientY) : event.target
     const target = hit && container.contains(hit) ? hit : event.target
     const row = options.resolve(target)
     if (row !== undefined) {

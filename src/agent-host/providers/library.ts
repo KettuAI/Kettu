@@ -462,6 +462,8 @@ export class ProviderLibrary implements ProviderLibraryService {
   >()
   private readonly inFlightRemovals = new Map<string, Promise<void>>()
   private readonly pendingRemovalNotify = new Set<string>()
+  /** Ids given to providers whose key is still being saved, so another create picks its own. */
+  private readonly creatingIds = new Set<string>()
   private secretKeysHydrated = false
   private keysPlainText = false
   private readonly listeners = new Set<() => void>()
@@ -939,18 +941,25 @@ export class ProviderLibrary implements ProviderLibraryService {
     return anyChanged
   }
 
+  /** Stops masking `secret` in the log, unless another provider still has the same key. */
+  private releaseLogSecret(secret: string): void {
+    for (const held of this.secretKeys.values()) if (held === secret) return
+    removeLogSecret(secret)
+  }
+
   private allocateId(preferred?: string, presetId?: string | null, name?: string): string {
+    const taken = (id: string) => this.entries.has(id) || this.creatingIds.has(id)
     if (preferred) {
-      if (this.entries.has(preferred)) {
+      if (taken(preferred)) {
         throw new HostError('invalid_params', `Provider "${preferred}" already exists.`)
       }
       return preferred
     }
     const base = slugifyProviderId(presetId || name || 'provider')
-    if (!this.entries.has(base)) return base
+    if (!taken(base)) return base
     for (let i = 2; i <= PROVIDER_MAX_COUNT + 2; i++) {
       const candidate = `${base}-${i}`
-      if (!this.entries.has(candidate)) return candidate
+      if (!taken(candidate)) return candidate
     }
     throw new HostError('invalid_params', 'Could not allocate a unique provider id.')
   }
@@ -971,7 +980,12 @@ export class ProviderLibrary implements ProviderLibraryService {
 
     if (apiKey) {
       addLogSecret(apiKey)
-      await this.deps.saveSecretKey(id, apiKey)
+      this.creatingIds.add(id)
+      try {
+        await this.deps.saveSecretKey(id, apiKey)
+      } finally {
+        this.creatingIds.delete(id)
+      }
       this.secretKeys.set(id, apiKey)
     }
 
@@ -1166,11 +1180,11 @@ export class ProviderLibrary implements ProviderLibraryService {
         }
         await this.writeEntriesSnapshot(this.withEntry(providerId, nextEntry))
         const currentSecret = this.secretKeys.get(providerId)
-        if (prevSecret && prevSecret !== trimmed) removeLogSecret(prevSecret)
-        if (currentSecret && currentSecret !== trimmed && currentSecret !== prevSecret) {
-          removeLogSecret(currentSecret)
-        }
         this.secretKeys.set(providerId, trimmed)
+        if (prevSecret && prevSecret !== trimmed) this.releaseLogSecret(prevSecret)
+        if (currentSecret && currentSecret !== trimmed && currentSecret !== prevSecret) {
+          this.releaseLogSecret(currentSecret)
+        }
         this.entries.set(providerId, nextEntry)
         this.invalidateConnectionCache(providerId)
         return nextEntry
@@ -1193,7 +1207,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         }
       } else {
         this.secretKeys.delete(providerId)
-        if (prevSecret) removeLogSecret(prevSecret)
+        if (prevSecret) this.releaseLogSecret(prevSecret)
       }
       throw error
     }
@@ -1226,8 +1240,8 @@ export class ProviderLibrary implements ProviderLibraryService {
         await this.writeEntriesSnapshot(this.withEntry(providerId, nextEntry))
         const currentSecret = this.secretKeys.get(providerId)
         this.secretKeys.delete(providerId)
-        if (prevSecret) removeLogSecret(prevSecret)
-        if (currentSecret && currentSecret !== prevSecret) removeLogSecret(currentSecret)
+        if (prevSecret) this.releaseLogSecret(prevSecret)
+        if (currentSecret && currentSecret !== prevSecret) this.releaseLogSecret(currentSecret)
         this.entries.set(providerId, nextEntry)
         this.invalidateConnectionCache(providerId)
         return nextEntry
@@ -1247,7 +1261,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         }
       } else {
         this.secretKeys.delete(providerId)
-        if (prevSecret) removeLogSecret(prevSecret)
+        if (prevSecret) this.releaseLogSecret(prevSecret)
       }
       throw error
     }
@@ -1293,7 +1307,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     await this.deps.saveSecretKey(providerId, null)
     const prevSecret = this.secretKeys.get(providerId)
     this.secretKeys.delete(providerId)
-    if (prevSecret) removeLogSecret(prevSecret)
+    if (prevSecret) this.releaseLogSecret(prevSecret)
 
     if (this.pendingRemovalNotify.delete(providerId)) {
       this.notify()
