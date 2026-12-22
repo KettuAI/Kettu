@@ -339,8 +339,10 @@
   line-height: calc(16px * var(--ui-scale));
   color: var(--shell-muted);
 }
-.kmp-bridge--progress [data-slot='progress-indicator'] {
-  background: var(--focus);
+.kmp-bridge--progress [data-slot='bar'] {
+  --bar-height: 5px;
+  --bar-track: var(--border-soft);
+  --bar-fill: var(--focus);
 }
 .kmp-adv__grid {
   display: grid;

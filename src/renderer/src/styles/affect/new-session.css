@@ -371,6 +371,11 @@
   --ui-segc-card: var(--segment-thumb);
   --ui-segc-card-shadow: var(--segment-thumb-shadow);
 }
+/* A small control in a row of other controls: their 28 px, with a little more room for the words. */
+.ui-segc.ui-segc.ui-segc--row {
+  --ui-segc-h: calc(28px * var(--ui-scale));
+  --ui-segc-px: 10px;
+}
 .ui-segc[data-variant='tray'] {
   box-shadow: inset 0 0 0 1px var(--segment-track-border);
 }

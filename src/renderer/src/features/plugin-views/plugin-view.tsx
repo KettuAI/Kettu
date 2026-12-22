@@ -126,7 +126,7 @@ function OpenView({
           >
             {view.refreshing ? (
               <svg width={15} height={15} viewBox="0 0 24 24" fill="none" aria-hidden>
-                <Turning spin="kpv-turn">
+                <Turning>
                   <HugeiconsIcon
                     icon={ArrowReloadHorizontalIcon}
                     strokeWidth={1.9}

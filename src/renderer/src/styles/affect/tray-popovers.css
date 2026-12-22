@@ -22,18 +22,11 @@
   font-weight: var(--weight-semibold);
 }
 .kettu-cache__arc {
-  width: calc(64px * var(--ui-scale));
-  height: calc(36px * var(--ui-scale));
-  margin-bottom: 4px;
-  fill: none;
-  stroke-width: 5;
-  stroke-linecap: round;
-}
-.kettu-cache__track {
-  stroke: var(--composer-chip);
-}
-.kettu-cache__fill {
-  stroke: var(--composer-ink);
+  --ring-fill: var(--composer-ink);
+  --ring-track: var(--composer-chip);
+  width: calc(57px * var(--ui-scale));
+  height: auto;
+  margin: 3px 3.5px 9px;
 }
 .kettu-cache__line {
   color: var(--composer-muted);

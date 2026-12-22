@@ -4,7 +4,7 @@
 import { Alert02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { Progress } from '@renderer/components/ui/progress'
+import { Bar } from '@renderer/components/ui/bar'
 import { ensureProtocolBridge, useProtocolBridgeStatus } from '@renderer/stores/protocol-bridge'
 import { SetButton } from './controls'
 import './providers/providers.css'
@@ -21,7 +21,7 @@ export function ProtocolBridgeRowStatus({ hostId }: { hostId: string | null }) {
     return (
       <div className="kmp-bridge kmp-bridge--progress" role="status" aria-live="polite">
         <span>{label}</span>
-        <Progress value={status.percent} aria-label={label} />
+        <Bar value={status.percent} label={label} />
       </div>
     )
   }

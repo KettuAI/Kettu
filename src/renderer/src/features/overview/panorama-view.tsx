@@ -22,7 +22,9 @@ import { isLimitExhausted } from '@shared/plan-limits'
 import { isActiveRun } from '@shared/routines'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { Bar } from '@renderer/components/ui/bar'
 import { Button } from '@renderer/components/ui/button'
+import { Ring } from '@renderer/components/ui/ring'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { artifactKind, type ArtifactKind } from '@renderer/features/artifacts/model'
@@ -576,8 +578,6 @@ export function PanoramaView({
     )
   }
 
-  const ringCircumference = 2 * Math.PI * 7
-  const ringDash = quota ? (quota.percent / 100) * ringCircumference : 0
   const hasAnyDelivery = recentDeliveries.length > 0 || recentArtifacts.length > 0
   const showBots = enabledBots.length > 0
   const showRoutines = upcomingRoutines.length > 0
@@ -680,12 +680,7 @@ export function PanoramaView({
                   <span className="k-ov-num">
                     {t('workbench.panorama.pulse.cpuLabel', { percent: hostMetrics.peakCpu })}
                   </span>
-                  <span className="k-ov-mini-bar" aria-hidden="true">
-                    <span
-                      className="k-ov-mini-bar__fill"
-                      style={{ width: `${Math.min(100, hostMetrics.peakCpu)}%` }}
-                    />
-                  </span>
+                  <Bar className="k-ov-mini-bar" value={hostMetrics.peakCpu} />
                   <span className="k-ov-num">
                     {t('workbench.panorama.pulse.memLabel', { percent: hostMetrics.peakMem })}
                   </span>
@@ -710,24 +705,12 @@ export function PanoramaView({
             <div className="k-ov-pulse-card__top">
               <span>{t('workbench.panorama.pulse.quota')}</span>
               {quota && (
-                <svg
+                <Ring
                   className="k-ov-quota-ring"
                   data-tone={quota.tone}
-                  viewBox="0 0 18 18"
-                  width="16"
-                  height="16"
-                  aria-hidden="true"
-                >
-                  <circle className="k-ov-quota-ring__track" cx="9" cy="9" r="7" />
-                  <circle
-                    className="k-ov-quota-ring__arc"
-                    cx="9"
-                    cy="9"
-                    r="7"
-                    strokeDasharray={`${ringDash.toFixed(1)} ${ringCircumference.toFixed(1)}`}
-                    transform="rotate(-90 9 9)"
-                  />
-                </svg>
+                  value={quota.percent / 100}
+                  width={1.8}
+                />
               )}
             </div>
             <div className="k-ov-pulse-card__val k-ov-num">

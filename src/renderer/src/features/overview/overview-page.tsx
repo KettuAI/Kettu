@@ -26,7 +26,6 @@ import {
   ComputerIcon,
   GitBranchIcon,
   Layers01Icon,
-  RefreshIcon,
   SidebarRightIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
@@ -75,6 +74,7 @@ import {
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { useRefresh } from '@renderer/components/refresh'
+import { RefreshIcon as RefreshMark } from '@renderer/components/refresh-icon'
 import { SegmentedControl } from '@renderer/components/segmented-control'
 import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
@@ -2154,12 +2154,7 @@ export default function OverviewPage() {
               title={t('workbench.topbar.refresh')}
               onClick={handleRefreshPanorama}
             >
-              <span
-                className={refresh.phase === 'turning' ? 'inline-flex animate-spin' : 'inline-flex'}
-                aria-hidden="true"
-              >
-                <Icon icon={refresh.phase === 'done' ? Tick02Icon : RefreshIcon} size={15} />
-              </span>
+              <RefreshMark phase={refresh.phase} className="size-[15px]" />
             </Button>
           )}
           {captioned && <CaptionSpace />}

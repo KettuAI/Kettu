@@ -11,6 +11,7 @@ import {
   isBetaVotingOpen,
 } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { Bar } from '@renderer/components/ui/bar'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -300,16 +301,11 @@ export function BetaVerificationWell() {
           : t('updates:beta.communityCount', { approves: summary.approves })}
       </span>
       {summary.minVoters > 0 && (
-        <span className="k-beta-track" aria-hidden="true">
-          <span
-            className={
-              summary.gateMet || myVote?.verdict === 'approve'
-                ? 'k-beta-fill is-done'
-                : 'k-beta-fill'
-            }
-            style={{ width: `${voterPct}%` }}
-          />
-        </span>
+        <Bar
+          className="k-beta-track"
+          data-done={summary.gateMet || myVote?.verdict === 'approve' || undefined}
+          value={voterPct}
+        />
       )}
     </>
   )
@@ -427,9 +423,7 @@ export function BetaVerificationWell() {
                         min: minActiveMinutes,
                       })}
                     </span>
-                    <span className="k-beta-track" aria-hidden="true">
-                      <span className="k-beta-fill" style={{ width: `${experiencePct}%` }} />
-                    </span>
+                    <Bar className="k-beta-track" value={experiencePct} />
                     <span aria-hidden="true">·</span>
                     {communityMeta}
                   </>

@@ -24,6 +24,7 @@ import {
 } from '@shared/command-preview'
 import type { SshExecEntry as Entry, SshExecNodeOutcome } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
+import { Bar } from '@renderer/components/ui/bar'
 import { Button } from '@renderer/components/ui/button'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { toast } from '@renderer/components/ui/toast'
@@ -399,12 +400,10 @@ function SshExecRunningCard({ entry, className }: { entry: Entry; className?: st
           <div className="flex items-center gap-2.5">{header}</div>
         )}
         {entry.phase === 'rolling' && (
-          <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-subtle">
-            <div
-              className="h-full rounded-full bg-(--thread-fox) transition-all"
-              style={{ width: `${pct}%` }}
-            />
-          </div>
+          <Bar
+            className="mt-2.5 [--bar-fill:var(--thread-fox)] [--bar-height:--spacing(1.5)]"
+            value={pct}
+          />
         )}
         {expanded && hasCommand && (
           <div className="mt-2.5">

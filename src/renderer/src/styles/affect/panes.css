@@ -1045,21 +1045,6 @@
   margin-top: 8px;
 }
 
-.kp-spin {
-  flex: none;
-  width: 12px;
-  height: 12px;
-  border: var(--border-width-strong) solid var(--border-default);
-  border-top-color: var(--text-tertiary);
-  border-radius: 50%;
-  animation: kp-spin calc(800ms * var(--motion-scale)) linear infinite;
-}
-@keyframes kp-spin {
-  to {
-    rotate: 360deg;
-  }
-}
-
 .kp-btn {
   display: inline-flex;
   flex: none;
@@ -1148,6 +1133,11 @@
   margin-bottom: 8px;
   color: var(--text-disabled);
 }
+.kp-empty__icon > [data-slot='spinner'] {
+  width: 18px;
+  height: 18px;
+  border-width: 2px;
+}
 .kp-empty b {
   font-size: var(--ui-size);
   font-weight: var(--weight-medium);
@@ -1161,11 +1151,6 @@
 }
 .kp-empty > .kp-btn {
   margin-top: 12px;
-}
-.kp-empty .kp-spin {
-  width: 18px;
-  height: 18px;
-  border-width: 2px;
 }
 
 /* A question the pane asks over itself, such as ending a running terminal. */

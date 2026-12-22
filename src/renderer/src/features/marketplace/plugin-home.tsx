@@ -43,6 +43,7 @@ import {
 } from '@shared/plugins'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { toast } from '@renderer/components/ui/toast'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { PluginView } from '@renderer/features/plugin-views/plugin-view'
@@ -662,24 +663,18 @@ function PluginDiagnosticsSection({
         {open && (
           <div className="k-plug-diag__body">
             <div className="k-plug-diag__toolbar">
-              <div
-                className="k-plug-diag__seg"
-                role="group"
+              <SegmentedControl
+                variant="tray"
+                size="sm"
+                className="ui-segc--row"
                 aria-label={t('plugin.diagnostics.filterLabel')}
-              >
-                {(['all', 'warn', 'error'] as const).map((level) => (
-                  <button
-                    key={level}
-                    type="button"
-                    className="k-plug-diag__seg-btn"
-                    data-active={filter === level}
-                    aria-pressed={filter === level}
-                    onClick={() => setFilter(level)}
-                  >
-                    {t(`plugin.diagnostics.filter.${level}`)}
-                  </button>
-                ))}
-              </div>
+                value={filter}
+                onChange={setFilter}
+                options={(['all', 'warn', 'error'] as const).map((level) => ({
+                  value: level,
+                  label: t(`plugin.diagnostics.filter.${level}`),
+                }))}
+              />
               <div className="k-plug-diag__actions">
                 <Button
                   size="sm"

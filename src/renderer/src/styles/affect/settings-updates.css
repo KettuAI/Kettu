@@ -180,20 +180,15 @@
   transform: rotate(180deg);
 }
 :is(.kettu-settings, .kettu-sd) .k-fleet-progress {
+  --bar-height: 2px;
+  --bar-track: var(--line);
+  --bar-fill: var(--accent);
   position: absolute;
   right: 0;
   bottom: 0;
   left: 0;
-  height: 2px;
-  overflow: hidden;
-  background: var(--line);
+  border-radius: 0;
   pointer-events: none;
-}
-:is(.kettu-settings, .kettu-sd) .k-fleet-progress > span {
-  display: block;
-  height: 100%;
-  background: var(--accent);
-  transition: width calc(300ms * var(--motion-scale)) ease;
 }
 :is(.kettu-settings, .kettu-sd) .k-fleet-task > .ui-sg-label > b {
   display: inline-flex;
@@ -349,23 +344,13 @@
   margin-top: 8px;
 }
 :is(.kettu-settings, .kettu-sd) .k-beta-track {
+  --bar-track: var(--border-default);
   display: inline-block;
   width: 78px;
-  height: 4px;
-  overflow: hidden;
   vertical-align: middle;
-  border-radius: 999px;
-  background: var(--border-default);
 }
-:is(.kettu-settings, .kettu-sd) .k-beta-fill {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: var(--control-on);
-  transition: width calc(250ms * var(--motion-scale)) ease;
-}
-:is(.kettu-settings, .kettu-sd) .k-beta-fill.is-done {
-  background: var(--success);
+:is(.kettu-settings, .kettu-sd) .k-beta-track[data-done] {
+  --bar-fill: var(--success);
 }
 :is(.kettu-settings, .kettu-sd) .k-beta-drawer {
   margin-top: 12px;
@@ -416,8 +401,6 @@
   .ui-ss-switch.ui-ss-switch::after,
   :is(.kettu-settings, .kettu-sd) .k-disclosure > svg,
   :is(.kettu-settings, .kettu-sd) .k-fleet-toggle .ui-buttonc__icon > svg,
-  :is(.kettu-settings, .kettu-sd) .k-fleet-progress > span,
-  :is(.kettu-settings, .kettu-sd) .k-beta-fill,
   :is(.kettu-settings, .kettu-sd) :is(.k-sound-timing, .k-sound-select, .k-sound-play),
   .kettu-sd .kettu-sd__output-toggle > svg {
     transition: none;
@@ -446,8 +429,6 @@
   .k-fleet-toggle
   .ui-buttonc__icon
   > svg,
-:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .k-fleet-progress > span,
-:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .k-beta-fill,
 :root[data-reduce-motion='always']
   :is(.kettu-settings, .kettu-sd)
   :is(.k-sound-timing, .k-sound-select, .k-sound-play),
