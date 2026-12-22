@@ -61,6 +61,18 @@ export function dayText(day: number): string {
   }).format(day)
 }
 
+/** "Dec 22, 8:14 PM", with the year when it is not this one. */
+export function momentText(at: number): string {
+  const thisYear = new Date(at).getFullYear() === new Date().getFullYear()
+  return new Intl.DateTimeFormat(currentLocale(), {
+    ...(thisYear ? {} : { year: 'numeric' }),
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(at)
+}
+
 /** An amount in the metric, compact, and in words for screen readers. */
 export function useMetricText(kind: MetricKind) {
   const { t } = useTranslation('usage')
