@@ -2633,6 +2633,244 @@ describe('ACP v2 connection end-to-end', () => {
     }
   })
 
+  describe('ending a turn on an idle state_update (#8451, #8452)', () => {
+    type Update = Record<string, unknown> & { sessionUpdate: string }
+    const RUNNING: Update = { sessionUpdate: 'state_update', state: 'running' }
+    const DONE: Update = { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' }
+    const failed = (message: string): Update => ({
+      sessionUpdate: 'state_update',
+      state: 'idle',
+      stopReason: 'error',
+      error: { code: -32000, message },
+    })
+    const tool = (toolCallId: string, status: string): Update => ({
+      sessionUpdate: 'tool_call_update',
+      toolCallId,
+      title: toolCallId,
+      status,
+    })
+    const chunk = (messageId: string): Update => ({
+      sessionUpdate: 'agent_message_chunk',
+      messageId,
+      content: { type: 'text', text: messageId },
+    })
+
+    /** Drives a scripted peer: what it sends before `session/prompt` answers, and how it answers. */
+    async function withPeer(
+      run: (peer: {
+        send(...updates: Update[]): Promise<void>
+        prompt(before: Update[], reject?: string): Promise<{ outcome: string | null }>
+        /** Lets in-flight messages arrive without letting any quiet time pass. */
+        flush(): Promise<void>
+        load(replay: Update[]): Promise<void>
+      }) => Promise<void>,
+    ): Promise<void> {
+      let client!: { notify(method: string, params: unknown): Promise<void> }
+      let script: { before: Update[]; reject?: string } = { before: [] }
+      let replay: Update[] = []
+      let count = 0
+      const send = async (...updates: Update[]): Promise<void> => {
+        for (const update of updates) {
+          await client.notify(v2Methods.client.session.update, { sessionId: 's-idle', update })
+        }
+      }
+      const app = v2Agent({ name: 'v2-idle' })
+        .onConnect((conn) => {
+          client = conn.client as unknown as typeof client
+        })
+        .onRequest(v2Methods.agent.initialize, () => ({
+          protocolVersion: 2,
+          info: { name: 'idle-agent', version: '1.0.0' },
+          capabilities: { session: {} },
+        }))
+        .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 's-idle' }))
+        .onRequest(v2Methods.agent.session.resume, async () => {
+          await send(...replay, { sessionUpdate: 'replay_complete' })
+          return {}
+        })
+        .onRequest(v2Methods.agent.session.prompt, async () => {
+          await send(...script.before)
+          if (script.reject) throw new V2RequestError(-32000, script.reject)
+          return { messageId: `u-${++count}` }
+        })
+      const flush = async (): Promise<void> => {
+        for (let i = 0; i < 20; i++) await new Promise<void>((resolve) => setImmediate(resolve))
+      }
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const conn = AcpV2Connection.connect(inProcessTransport(app), makeHooks().hooks)
+      try {
+        await conn.initialize('1.0.0')
+        const { sessionId } = await conn.newSession('/repo')
+        conn.register(sessionId, makeTarget().target)
+        await run({
+          send: async (...updates) => {
+            await send(...updates)
+            await flush()
+          },
+          prompt: async (before, reject) => {
+            script = { before, ...(reject ? { reject } : {}) }
+            const turn: { outcome: string | null } = { outcome: null }
+            void conn.prompt(sessionId, [{ type: 'text', text: 'go' }]).then(
+              (result) => (turn.outcome = result.stopReason),
+              (error: Error) => (turn.outcome = `error: ${error.message}`),
+            )
+            await flush()
+            return turn
+          },
+          flush,
+          load: async (updates) => {
+            replay = updates
+            await conn.loadSession(sessionId, '/repo')
+          },
+        })
+      } finally {
+        conn.close()
+        vi.useRealTimers()
+      }
+    }
+
+    it.each([
+      ['the end of a tool call', tool('t-1', 'completed')],
+      ['a closing chunk', chunk('m-1')],
+      [
+        'a plan',
+        { sessionUpdate: 'plan_update', plan: { type: 'items', planId: 'p', entries: [] } },
+      ],
+    ])('keeps a buffered completion when %s trails it', async (_name, trailing) => {
+      await withPeer(async ({ prompt }) => {
+        const afterRunning = await prompt([RUNNING, tool('t-1', 'in_progress'), DONE, trailing])
+        expect(afterRunning.outcome).toBe('end_turn')
+      })
+      await withPeer(async ({ prompt }) => {
+        const afterOutput = await prompt([chunk('m-1'), DONE, trailing])
+        expect(afterOutput.outcome).toBe('end_turn')
+      })
+      await withPeer(async ({ prompt }) => {
+        const withoutProgress = await prompt([DONE, trailing])
+        await vi.advanceTimersByTimeAsync(15_000)
+        expect(withoutProgress.outcome).toBe('end_turn')
+      })
+    })
+
+    it('lets the real completion win when output follows an idle sent before any', async () => {
+      await withPeer(async ({ prompt, send }) => {
+        const turn = await prompt([DONE, chunk('m-1')])
+        await vi.advanceTimersByTimeAsync(5_000)
+        expect(turn.outcome).toBeNull()
+        await send(chunk('m-2'), { ...DONE, stopReason: 'max_tokens' })
+        expect(turn.outcome).toBe('max_tokens')
+      })
+    })
+
+    it.each([
+      ['omitted', {}],
+      ['null', { background: null }],
+      ['an array', { background: [{ type: 'tool_call', toolCallId: 'bg-1' }] }],
+    ])(
+      'reads late updates of background tools as such when background is %s',
+      async (_n, extra) => {
+        await withPeer(async ({ prompt, send }) => {
+          const listed = { background: [{ type: 'tool_call', toolCallId: 'bg-1' }] }
+          const first = await prompt([RUNNING, tool('bg-1', 'in_progress'), { ...DONE, ...listed }])
+          expect(first.outcome).toBe('end_turn')
+          // Not reporting background work does not say that none is running.
+          const turn = await prompt([
+            { sessionUpdate: 'state_update', state: 'idle', ...extra },
+            tool('bg-1', 'in_progress'),
+            { ...DONE, ...extra },
+          ])
+          await vi.advanceTimersByTimeAsync(1_000)
+          expect(turn.outcome).toBeNull()
+          await send(RUNNING)
+          await vi.advanceTimersByTimeAsync(60_000)
+          expect(turn.outcome).toBeNull()
+          await send({ ...DONE, stopReason: 'max_tokens' })
+          expect(turn.outcome).toBe('max_tokens')
+        })
+      },
+    )
+
+    it("keeps this turn's background tool in the background when a state omits the list", async () => {
+      await withPeer(async ({ prompt, send }) => {
+        const listed = { background: [{ type: 'tool_call', toolCallId: 'bg-1' }] }
+        const idle = { sessionUpdate: 'state_update', state: 'idle' }
+        const turn = await prompt([
+          { ...idle, ...listed },
+          idle,
+          tool('bg-1', 'in_progress'),
+          { ...idle, background: null },
+        ])
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(turn.outcome).toBeNull()
+        await send(RUNNING, DONE)
+        expect(turn.outcome).toBe('end_turn')
+      })
+    })
+
+    it('does not take late updates of finished or replayed tools for the new turn', async () => {
+      await withPeer(async ({ prompt, send, load }) => {
+        await load([tool('old-1', 'completed')])
+        const first = await prompt([RUNNING, tool('t-1', 'completed'), DONE])
+        expect(first.outcome).toBe('end_turn')
+        const turn = await prompt([tool('old-1', 'completed'), tool('t-1', 'completed'), DONE])
+        await vi.advanceTimersByTimeAsync(1_000)
+        expect(turn.outcome).toBeNull()
+        await send(RUNNING, chunk('m-1'), { ...DONE, stopReason: 'max_tokens' })
+        expect(turn.outcome).toBe('max_tokens')
+      })
+    })
+
+    it.each(['Rate limit exceeded', 'Authentication required'])(
+      'fails each turn that repeats the same error: %s',
+      async (message) => {
+        await withPeer(async ({ prompt, send }) => {
+          expect((await prompt([RUNNING, failed(message)])).outcome).toContain(message)
+          for (const early of [true, false]) {
+            const turn = await prompt(early ? [failed(message)] : [])
+            if (!early) await send(failed(message))
+            await vi.advanceTimersByTimeAsync(2_000)
+            expect(turn.outcome).toContain(message)
+          }
+        })
+      },
+    )
+
+    it('ignores a stale repeat of a turn that ended without running', async () => {
+      await withPeer(async ({ prompt, send }) => {
+        expect((await prompt([failed('Rate limit exceeded')])).outcome).toContain('Rate limit')
+        const turn = await prompt([failed('Rate limit exceeded')])
+        await vi.advanceTimersByTimeAsync(1_000)
+        expect(turn.outcome).toBeNull()
+        await send(RUNNING)
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(turn.outcome).toBeNull()
+        await send(chunk('m-1'), DONE)
+        expect(turn.outcome).toBe('end_turn')
+      })
+    })
+
+    it('remembers the last idle when session/prompt fails', async () => {
+      await withPeer(async ({ prompt, send }) => {
+        const refused = await prompt([failed('Rate limit exceeded')], 'Not inserted')
+        expect(refused.outcome).toContain('Not inserted')
+        const turn = await prompt([failed('Rate limit exceeded')])
+        await vi.advanceTimersByTimeAsync(1_000)
+        expect(turn.outcome).toBeNull()
+        await send(RUNNING, DONE)
+        expect(turn.outcome).toBe('end_turn')
+
+        // A repeat that was still held when the prompt failed leaves nothing behind either.
+        const again = await prompt([DONE], 'Not inserted')
+        expect(again.outcome).toContain('Not inserted')
+        const next = await prompt([DONE])
+        await vi.advanceTimersByTimeAsync(1_000)
+        expect(next.outcome).toBeNull()
+        await vi.advanceTimersByTimeAsync(1_000)
+        expect(next.outcome).toBe('end_turn')
+      })
+    })
+  })
+
   it('clears fullAccessSessions when leaving full access via config_option_update or partial setConfigOption (#7770)', async () => {
     let clientCtx: {
       notify: (method: string, params: unknown) => Promise<void>
