@@ -28,6 +28,7 @@ import type { DeviceReport } from '@shared/remote/host-admin'
 import type { ReportUpload } from './account/service'
 import { copyExportFileAtomic } from './export-write'
 import { t } from './i18n'
+import { liveContents } from './live-contents'
 import { createLogger } from './log'
 
 const log = createLogger('report')
@@ -106,7 +107,8 @@ export class Reports {
    * only then so the dialog opens without waiting for it.
    */
   async capture(window: BrowserWindow): Promise<void> {
-    const image = await window.webContents.capturePage()
+    const image = await liveContents(window)?.capturePage()
+    if (!image) return
     this.shots.set(window.id, image)
     window.once('closed', () => this.shots.delete(window.id))
   }
