@@ -34,8 +34,10 @@ import type { Routine } from '@shared/routines'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { ManagedSshServer, SshCredentialSecret } from '@shared/ssh-vault'
 import { portableProjectKeyForLabel } from '../../agent-host/sync-bridge'
+import { SettingsStore } from '../settings'
 import { KettuCloudSyncBackend, SyncBackendError } from './cloud-backend'
 import { decryptSyncJson, encryptSyncJson, InMemorySyncKeyStore } from './crypto'
+import { DesktopLocalSyncAdapter } from './local-adapter'
 import {
   ConfigSyncManager,
   SyncRollbackError,
@@ -6048,6 +6050,131 @@ describe('ConfigSyncManager syncs cleared settings (#9067)', () => {
     expect((await other.manager.getStatus()).error).toBe('fetch failed')
     expect((await other.manager.getStatus()).errorCode).toBeUndefined()
     list.mockRestore()
+  })
+})
+
+describe('ConfigSyncManager syncs cleared start modes (#9189)', () => {
+  /** Devices with the app's own settings store and adapter, which apply start modes one by one. */
+  async function setup() {
+    const vault = new FakeSyncVaultServer('kettu-cloud')
+    let clock = 1_710_000_000_000
+    const makeDevice = async (deviceId: string) => {
+      const dir = await makeTempDir(`kettu-sync-9189-${deviceId}-`)
+      const settings = await SettingsStore.load(dir)
+      const statePath = join(dir, 'sync', 'state.json')
+      const start = () =>
+        new ConfigSyncManager({
+          accountId: 'acc-9189',
+          deviceId,
+          dataDir: join(dir, 'sync'),
+          keyStore,
+          backend: vault,
+          adapter: new DesktopLocalSyncAdapter({ userDataPath: dir, settings }),
+          enabledDomains: ['settings'],
+          now: () => (clock += 100),
+        })
+      const keyStore = new InMemorySyncKeyStore()
+      const device = {
+        manager: start(),
+        statePath,
+        restart: () => (device.manager = start()),
+        set: (startModes: Record<string, string | null>) => settings.update({ startModes }),
+        modes: () => settings.get().startModes,
+        sync: async () => {
+          const result = await device.manager.sync()
+          expect(result.error).toBeUndefined()
+          expect(result.status).toBe('ok')
+          return result
+        },
+      }
+      return device
+    }
+    const a = await makeDevice('dev_a')
+    const b = await makeDevice('dev_b')
+    await a.manager.initializeNewKey()
+    await b.manager.acceptKeyHandoff(await a.manager.createKeyHandoff('dev_b'))
+    return { a, b, vault }
+  }
+
+  async function syncedPair() {
+    const pair = await setup()
+    pair.a.set({ 'claude-code': 'plan', codex: 'read-only' })
+    await pair.a.sync()
+    await pair.b.sync()
+    await pair.a.sync()
+    expect(pair.b.modes()).toEqual({ 'claude-code': 'plan', codex: 'read-only' })
+    return pair
+  }
+
+  it('clears the mode on the other device, which does not send it back', async () => {
+    const { a, b } = await syncedPair()
+    b.set({ 'codex~work': 'read-only' })
+    a.set({ 'claude-code': null })
+    await a.sync()
+    await b.sync()
+    expect(b.modes()).toEqual({ codex: 'read-only', 'codex~work': 'read-only' })
+
+    expect((await b.sync()).pushed).toBe(0)
+    expect((await a.sync()).pushed).toBe(0)
+    expect(a.modes()).toEqual({ codex: 'read-only' })
+  })
+
+  it('clears a mode synced before the ids of synced items were kept', async () => {
+    const { a, b } = await syncedPair()
+    const state = JSON.parse(await readFile(b.statePath, 'utf8'))
+    for (const group of Object.values<Record<string, unknown>>(state.settingsGroups)) {
+      delete group.syncedItems
+    }
+    await writeFile(b.statePath, JSON.stringify(state))
+    b.restart()
+    a.set({ 'claude-code': null })
+    await a.sync()
+    await b.sync()
+    expect(b.modes()).toEqual({ codex: 'read-only' })
+  })
+
+  it('keeps modes that were never synced, on a first sync and later', async () => {
+    const { a, b } = await setup()
+    a.set({ codex: 'read-only' })
+    b.set({ 'claude-code': 'plan' })
+    await a.sync()
+    await b.sync()
+    expect(b.modes()).toEqual({ 'claude-code': 'plan', codex: 'read-only' })
+    await b.sync()
+    await a.sync()
+    expect(a.modes()).toEqual({ 'claude-code': 'plan', codex: 'read-only' })
+
+    // Set on B while A's later changes win over B's whole value.
+    b.set({ grok: 'plan' })
+    a.set({ codex: null })
+    await a.sync()
+    a.set({ 'claude-code': 'acceptEdits' })
+    await a.sync()
+    await b.sync()
+    expect(b.modes()).toEqual({ 'claude-code': 'acceptEdits', grok: 'plan' })
+    await b.sync()
+    await a.sync()
+    expect(a.modes()).toEqual({ 'claude-code': 'acceptEdits', grok: 'plan' })
+  })
+
+  it('clears the mode when the change is first met by an upload', async () => {
+    const { a, b, vault } = await syncedPair()
+    // A's clear lands after B listed the changes, so B's upload runs into it.
+    b.set({ codex: 'full-access' })
+    const list = vault.list.bind(vault)
+    vi.spyOn(vault, 'list').mockImplementationOnce(async (params) => {
+      const before = await list(params)
+      a.set({ 'claude-code': null })
+      await a.sync()
+      a.set({ codex: 'auto' })
+      await a.sync()
+      return before
+    })
+    await b.sync()
+    expect(b.modes()).toEqual({ codex: 'auto' })
+    await b.sync()
+    await a.sync()
+    expect(a.modes()).toEqual({ codex: 'auto' })
   })
 })
 

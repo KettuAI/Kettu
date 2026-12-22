@@ -471,6 +471,11 @@ interface PersistedSettingsGroupState {
    * unapplied local values are never mistaken for fresh user edits.
    */
   pendingApplyFields?: ScalarFieldMap
+  /**
+   * Item ids of `ITEM_MERGED_SETTINGS` last known to be in the cloud. One that a newer value leaves
+   * out was cleared there, while one that is not listed was never synced and stays.
+   */
+  syncedItems?: Record<string, string[]>
   fields: ScalarFieldMap
 }
 
@@ -801,6 +806,35 @@ function isScopeUnavailable(
     if (optKey === 'modelProviders') return unavailableScopes.has('optional.modelProviders')
   }
   return false
+}
+
+/** Settings applied item by item, where leaving an item out keeps it and only `null` removes it. */
+const ITEM_MERGED_SETTINGS: ReadonlySet<string> = new Set(['startModes'])
+
+function itemIdsOf(record: ScalarFieldRecord | undefined): string[] {
+  const value = record?.deleted ? null : record?.value
+  return typeof value === 'object' && value !== null ? Object.keys(value) : []
+}
+
+/** The ids of the items a group's fields hold, for `syncedItems`. */
+function settingItemIds(fields: ScalarFieldMap): Record<string, string[]> {
+  return Object.fromEntries(
+    Object.keys(fields)
+      .filter((key) => ITEM_MERGED_SETTINGS.has(key))
+      .map((key) => [key, itemIdsOf(fields[key])]),
+  )
+}
+
+/** A value as the local adapter takes it, with the synced items it no longer has set to `null`. */
+function settingToApply(
+  group: PersistedSettingsGroupState | undefined,
+  key: string,
+  value: unknown,
+): unknown {
+  const next: unknown = structuredClone(value)
+  if (!ITEM_MERGED_SETTINGS.has(key) || typeof next !== 'object' || next === null) return next
+  const cleared = (group?.syncedItems?.[key] ?? []).filter((id) => !Object.hasOwn(next, id))
+  return { ...next, ...Object.fromEntries(cleared.map((id) => [id, null])) }
 }
 
 /** 按功能顶级前缀把 settings 字段分组，减少跨功能区并发修改碰撞。 */
@@ -2012,6 +2046,7 @@ export class ConfigSyncManager {
       group.revision = 0
       group.remoteItemId = undefined
       delete group.pendingApplyFields
+      delete group.syncedItems
       if (Object.keys(group.fields).length > 0) group.pendingUpload = true
       else delete group.pendingUpload
     }
@@ -2373,6 +2408,7 @@ export class ConfigSyncManager {
             revision: fetched.revision,
             remoteItemId: meta.itemId,
             ...(needsPush ? { pendingUpload: true } : {}),
+            syncedItems: settingItemIds(payload.fields),
             fields: mergeRes.merged,
           }
           for (const key of mergeRes.changedKeys) {
@@ -2380,7 +2416,7 @@ export class ConfigSyncManager {
             // A setting this device never synced keeps its value when the cloud's was cleared.
             const unsyncedHere = !localGroup.fields[key] && isClearedSetting(key, rec?.value)
             if (rec && !rec.deleted && !unsyncedHere) {
-              applyBatch.settings[key] = structuredClone(rec.value)
+              applyBatch.settings[key] = settingToApply(localGroup, key, rec.value)
             }
           }
           // 若本地仍有较新字段胜过远端，保留该组为脏以便推送
@@ -3379,6 +3415,10 @@ export class ConfigSyncManager {
         revision: 0,
         fields: {},
       }
+      // A state from before the ids were tracked: what is uploaded and unchanged is in the cloud.
+      if (!stateGroup.syncedItems && stateGroup.etag !== null && !stateGroup.pendingUpload) {
+        stateGroup.syncedItems = settingItemIds(stateGroup.fields)
+      }
       let changed = false
       for (const [fieldKey, val] of Object.entries(fields)) {
         if (stateGroup.pendingApplyFields?.[fieldKey]) continue
@@ -3979,7 +4019,7 @@ export class ConfigSyncManager {
         } else if (localChecksum === appliedChecksum) {
           // Local adapter still holds the unedited applied baseline -> replay the remote winner
           // before reconciliation so it is never mistaken for a fresh local edit.
-          replaySettings[fieldKey] = structuredClone(pendingRec.value)
+          replaySettings[fieldKey] = settingToApply(group, fieldKey, pendingRec.value)
           replayTargets.push({ groupId, fieldKey, record: pendingRec })
         } else {
           // User genuinely edited the setting after the failed apply -> advance baseline and
@@ -4007,6 +4047,9 @@ export class ConfigSyncManager {
         const group = targetState.settingsGroups[item.groupId]
         if (!group) continue
         group.fields[item.fieldKey] = structuredClone(item.record)
+        if (ITEM_MERGED_SETTINGS.has(item.fieldKey)) {
+          group.syncedItems = { ...group.syncedItems, [item.fieldKey]: itemIdsOf(item.record) }
+        }
         targetState.lamport = Math.max(targetState.lamport, item.record.lamport)
         if (group.pendingApplyFields) {
           delete group.pendingApplyFields[item.fieldKey]
@@ -4042,7 +4085,7 @@ export class ConfigSyncManager {
     const settingsToApply: Record<string, unknown> = {}
     for (const [fieldKey, rec] of entries) {
       if (!rec.deleted) {
-        settingsToApply[fieldKey] = structuredClone(rec.value)
+        settingsToApply[fieldKey] = settingToApply(group, fieldKey, rec.value)
       }
     }
 
@@ -4057,6 +4100,7 @@ export class ConfigSyncManager {
     for (const [fieldKey, rec] of entries) {
       group.fields[fieldKey] = structuredClone(rec)
     }
+    group.syncedItems = settingItemIds(group.fields)
     delete group.pendingApplyFields
     await this.saveState(masterKey)
   }
@@ -4156,6 +4200,7 @@ export class ConfigSyncManager {
 
       if (putRes.ok) {
         const nextAppliedFields: ScalarFieldMap = structuredClone(group.fields)
+        const previousSyncedItems = group.syncedItems
         const pendingApplyFields: ScalarFieldMap = {}
         for (const [fieldKey, mergedRec] of Object.entries(workingGroup.fields)) {
           const appliedRec = group.fields[fieldKey]
@@ -4179,6 +4224,13 @@ export class ConfigSyncManager {
         group.revision = putRes.revision
         group.remoteItemId = wireGroupId
         delete group.pendingUpload
+        // One still to be applied keeps the ids from before, which tell what to clear then.
+        group.syncedItems = settingItemIds(nextAppliedFields)
+        for (const key of Object.keys(pendingApplyFields)) {
+          const before = previousSyncedItems?.[key]
+          if (before) group.syncedItems[key] = before
+          else delete group.syncedItems[key]
+        }
         group.fields = nextAppliedFields
         if (Object.keys(pendingApplyFields).length > 0) {
           group.pendingApplyFields = pendingApplyFields
