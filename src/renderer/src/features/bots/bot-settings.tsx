@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -135,6 +136,7 @@ import { useRoutinesStore } from '@renderer/stores/routines'
 import {
   clearBotAvatarPick,
   closeBotManage,
+  openBotManage,
   openMarketplace,
   openNewSession,
   openSession,
@@ -236,33 +238,27 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
     if (!loaded) void store.load(home)
   }, [home])
 
-  const [activePage, setActivePage] = useState<BotSettingsPageId>(() =>
-    resolveBotSettingsPage(page),
-  )
+  // The page is the view store's, so that Back and Forward go through the pages.
+  const activePage = resolveBotSettingsPage(page)
   const [entryView, setEntryView] = useState<EntryView>({ kind: 'list' })
   const [madeSecret, setMadeSecret] = useState<MadeSecret | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
 
-  // Follow `openBotManage(botId, page)` from elsewhere while the settings are open.
-  const prevPageRef = useRef(page)
-  useEffect(() => {
-    if (prevPageRef.current === page) return
-    prevPageRef.current = page
+  // Another page, from the list, Back, Forward or a link elsewhere, shows from its top.
+  const [prevPage, setPrevPage] = useState(activePage)
+  if (prevPage !== activePage) {
+    setPrevPage(activePage)
     setEntryView({ kind: 'list' })
-    setActivePage(resolveBotSettingsPage(page))
-  }, [page])
-
-  const choosePage = useCallback((id: BotSettingsPageId) => {
-    setEntryView({ kind: 'list' })
-    setActivePage(id)
+  }
+  useLayoutEffect(() => {
     scrollRef.current?.scrollTo({ top: 0 })
-  }, [])
+  }, [activePage])
 
   const backToList = useCallback(() => {
     const parent = entryParent(entryView)
     setEntryView({ kind: 'list' })
-    if (parent) setActivePage(parent)
-  }, [entryView])
+    if (parent) openBotManage(botId, parent)
+  }, [botId, entryView])
 
   // Esc steps back from a channel/webhook/routine sub-page first, then returns to chat.
   useEffect(() => {
@@ -333,7 +329,6 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
                 onBack={backToList}
                 onCreated={(next) => {
                   setEntryView({ kind: 'list' })
-                  setActivePage('webhooks')
                   setMadeSecret(next)
                 }}
               />
@@ -438,7 +433,7 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
                           type="button"
                           data-bot-settings-page={id}
                           aria-current={activePage === id ? 'page' : undefined}
-                          onClick={() => choosePage(id)}
+                          onClick={() => openBotManage(botId, id)}
                           className="ui-as-side__item"
                         >
                           <Icon icon={PAGE_ICON[id]} size={15} />
@@ -1092,11 +1087,12 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
   const canAnswerTarget = !ask.ssh && Boolean(requestedPath)
 
   const openSource = () => {
+    if (!chat && request?.sessionId) {
+      openSession(request.sessionId, onHost(request.targetHostId, request.projectPath))
+      return
+    }
     closeBotManage()
     if (chat) showChat(bot.id, chat.id)
-    else if (request?.sessionId) {
-      openSession(request.sessionId, onHost(request.targetHostId, request.projectPath))
-    }
   }
 
   const answerSsh = async (decision: BotSshAccessDecision) => {
@@ -1545,12 +1541,7 @@ function ChannelsPage({
                 title={t('manage.noChannels')}
                 hint={t('manage.noChannelsHint', { name: bot.name })}
                 action={
-                  <SetButton
-                    onClick={() => {
-                      closeBotManage()
-                      openMarketplace({ tab: 'plugins', hostId: home })
-                    }}
-                  >
+                  <SetButton onClick={() => openMarketplace({ tab: 'plugins', hostId: home })}>
                     {t('manage.browsePlugins')}
                   </SetButton>
                 }
