@@ -962,6 +962,8 @@ export interface IpcInvokeContract {
   // Takes back the session's agent the use of a tab the user opened, from the tab's menu.
   'browser:revoke-tab': { args: [sessionId: string, tabId: string]; result: void }
   'browser:bounds': { args: [sessionId: string, bounds: BrowserBounds | null]; result: void }
+  // Whether a divider that moves or resizes the page is dragged.
+  'browser:resizing': { args: [resizing: boolean]; result: void }
   // A URL the renderer normalised; only http(s) ever reaches the page.
   'browser:navigate': { args: [sessionId: string, url: string]; result: void }
   // Opens a session link: activates a matching tab without reloading, else opens a tab.
@@ -2048,6 +2050,8 @@ export interface KettuApi {
     revokeTab(sessionId: string, tabId: string): Promise<void>
     /** Where the pane's page sits, in device-independent pixels; null while it is not shown. */
     setBounds(sessionId: string, bounds: BrowserBounds | null): Promise<void>
+    /** Whether a divider that moves or resizes the page is dragged, which simplifies its light. */
+    setResizing(resizing: boolean): Promise<void>
     navigate(sessionId: string, url: string): Promise<void>
     /** Opens a link in the session's active browser (built-in or connected external), falling back to the system browser when external is offline. */
     openLink(sessionId: string, url: string): Promise<BrowserOpenLinkResult>

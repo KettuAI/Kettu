@@ -1014,6 +1014,11 @@ export class BrowserViews {
     }
   }
 
+  /** A divider drag that moves or resizes the page started or ended. */
+  setResizing(resizing: boolean): void {
+    this.overlay.setResizing(resizing)
+  }
+
   /** The user's own navigation, in the selected tab, or a new one when the browser has none. */
   navigate(sessionId: string, url: string): void {
     if (!isHttp(url)) throw new Error('A browser page opens an http or https address only')

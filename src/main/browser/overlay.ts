@@ -87,6 +87,8 @@ export class PageOverlay {
   private unbindHost: (() => void) | null = null
   /** Last resolved OS focus state of the host window sent to the overlay page. */
   private hostFocused = true
+  /** Whether the page is resized by a drag, kept while no overlay shows: a turn may start in one. */
+  private resizing = false
   /** Short settle timer absorbing transient focus handoffs between host window and child views. */
   private hostBlurTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -98,7 +100,7 @@ export class PageOverlay {
   }
 
   /** Covers `at`'s page with `state`, making the overlay's view the first time. */
-  show(at: OverlayParent, look: Omit<ControlOverlayState, 'width'>): void {
+  show(at: OverlayParent, look: Omit<ControlOverlayState, 'width' | 'resizing'>): void {
     const hostWindow = this.deps.window()
     const keepHostFocus = this.isHostRendererFocused(hostWindow)
     const view = this.view ?? this.create()
@@ -107,6 +109,7 @@ export class PageOverlay {
       ...look,
       width: this.widthOf(at),
       hostFocused: this.hostFocused,
+      resizing: this.resizing,
     }
     // A page made again sits above it, so it is added again over the new one.
     const moved = this.at?.parent !== at.parent || this.at?.contents !== at.contents
@@ -140,6 +143,15 @@ export class PageOverlay {
       this.state = { ...this.state, width }
       this.send({ type: 'state', state: this.state })
     }
+  }
+
+  /** A drag that resizes the page started or ended: its light is simple meanwhile. */
+  setResizing(resizing: boolean): void {
+    if (this.resizing === resizing) return
+    this.resizing = resizing
+    if (!this.state) return
+    this.state = { ...this.state, resizing }
+    this.send({ type: 'state', state: this.state })
   }
 
   /** Whether it covers all of `contents`' page now, so what it draws hides the page. */

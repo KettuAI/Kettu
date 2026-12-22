@@ -88,6 +88,7 @@ import { JavaScriptDialogBar } from './dialog-bar'
 import { BrowserEngineSwitcher, ExternalBrowserPanel } from './external-browser-panel'
 import { OriginBar } from './origin-bar'
 import { covers, observeOverlayGeometry } from './overlay-cover'
+import { observePageResizeDrag } from './resize-drag'
 import { BringSignInsOffer, SignInChip } from './sign-in-offer'
 
 // Vertical split slots for the page view and docked DevTools panel.
@@ -670,6 +671,15 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
       stopShellResize()
     }
   }, [sessionId, externalMode, showsPage])
+
+  // The light over the page is simple while a divider resizes it. Closing the page or its DevTools
+  // unmounts what a drag marked, so the watch starts over then.
+  useEffect(() => {
+    if (!body.current || !showsPage) return
+    return observePageResizeDrag(body.current, (resizing) => {
+      void window.kettu.browser.setResizing(resizing).catch(() => {})
+    })
+  }, [showsPage, devtoolsDocked])
 
   const frameChanged = useCallback(() => {
     syncBounds()

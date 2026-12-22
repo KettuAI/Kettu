@@ -1216,6 +1216,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       focusPage: async () => {},
       setDevTools: async () => 'closed',
       setDevToolsBounds: async () => {},
+      setResizing: async () => {},
       consoleErrors: async () => [],
       clearConsoleErrors: async () => {},
       freeze: async () => null,

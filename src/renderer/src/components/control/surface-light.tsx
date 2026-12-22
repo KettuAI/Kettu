@@ -63,6 +63,8 @@ function Rim() {
  * `paused` overrides automatic window-blur pausing for standalone overlays whose own document never
  * receives keyboard focus (pass `!hostFocused` from the browser overlay, or `false` for desktop
  * computer-use overlays). When omitted, pauses automatically with `WindowFocusTracker` blur state.
+ *
+ * `resizing` leaves only the thin rim, standing still, while a drag resizes the surface.
  */
 export function SurfaceLight({
   placement = 'inside',
@@ -71,6 +73,7 @@ export function SurfaceLight({
   radius = 12,
   paused,
   wide = false,
+  resizing = false,
 }: {
   placement?: 'inside' | 'outside'
   act?: number
@@ -79,6 +82,7 @@ export function SurfaceLight({
   paused?: boolean
   /** Wider exterior halo for real desktop windows over arbitrary wallpapers. */
   wide?: boolean
+  resizing?: boolean
 }) {
   const glow = useRef<HTMLSpanElement>(null)
   const core = useRef<HTMLSpanElement>(null)
@@ -142,6 +146,7 @@ export function SurfaceLight({
       className="ctl-light"
       data-place={placement}
       data-paused={isPaused || undefined}
+      data-resizing={resizing || undefined}
       style={style}
       initial={{ opacity: 0 }}
       animate={{ opacity: 1, transition: { duration: 0.56, ease: [0.22, 1, 0.36, 1] } }}
