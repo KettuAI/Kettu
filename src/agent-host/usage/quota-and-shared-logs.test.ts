@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Platform } from '@shared/platform'
@@ -7,9 +7,12 @@ import { antigravityTokenFile, antigravityUsageProbeHome } from '../antigravity-
 import { readAntigravityUsage, type AntigravityUsageDeps } from '../antigravity-usage'
 import { TextRing } from '../ring'
 import { tempFolder } from '../testing/temp'
+import { inUsageWorker } from '../testing/usage-worker'
 import type { FileCursor, LogReader, ScanContext, UsageRow } from './model'
+import { UsageManager } from './manager'
 import { ompReader } from './readers/omp'
 import { piReader } from './readers/pi'
+import { UsageStore } from './store'
 
 const PLATFORM = process.platform as Platform
 
@@ -105,6 +108,85 @@ describe('Pi and Oh My Pi shared log folders (#8814)', () => {
 
     expect(await sessionsRead(ompReader, context)).toEqual(['omp-1'])
     expect(await sessionsRead(piReader, context)).toEqual(['pi-1'])
+  })
+})
+
+describe('Pi and Oh My Pi logs that change owner (#9113)', () => {
+  it('moves the rows and totals with the files when a shared folder changes', async () => {
+    const home = await tempFolder('kettu-usage-owner-')
+    const shared = path.join(home, 'shared')
+    const project = path.join(shared, '--repo--')
+    await writeLogs(shared)
+    const message = (id: string): string =>
+      `${JSON.stringify({
+        type: 'message',
+        id,
+        timestamp: '2026-12-20T10:00:05Z',
+        message: { role: 'assistant', model: 'm', usage: { input: 10, output: 5 } },
+      })}\n`
+    const titled = (text: string): string => `{"type":"title","title":"Task"}\n${text}`
+    // A Pi log that carries a request of the Oh My Pi one, and one gone before the folder changes.
+    await writeFile(path.join(project, 'copied.jsonl'), message('omp-1-m1') + message('own'))
+    await writeFile(path.join(project, 'titled.jsonl'), titled(message('titled')))
+    const gone = path.join(project, 'gone.jsonl')
+    await writeFile(gone, titled(message('gone')))
+
+    const readers = [piReader, ompReader]
+    const store = new UsageStore({
+      file: path.join(home, 'state', 'usage.db'),
+      createWorker: (file) => inUsageWorker(file, readers),
+      log: () => {},
+      onChanged: () => {},
+      onProgress: () => {},
+      onStatus: () => {},
+    })
+    const manager = new UsageManager({
+      store,
+      readers,
+      fromComputer: true,
+      customLogPaths: { pi: [shared] },
+      platform: PLATFORM,
+      home,
+      env: async () => ({}),
+      isScratch: () => false,
+      log: () => {},
+      changed: () => {},
+      status: () => {},
+      timings: { enableWatcher: false },
+    })
+    const day = Date.UTC(2026, 11, 20)
+    const totals = async (): Promise<Record<string, [rows: number, input: number]>> => {
+      const summary = await store.summary([day, day + 86_400_000], day, day + 86_400_000, {
+        pi: 'log',
+        omp: 'log',
+      })
+      const input = new Map<string, number>()
+      for (const entry of summary.days) {
+        input.set(entry.agentId, (input.get(entry.agentId) ?? 0) + entry.input)
+      }
+      return Object.fromEntries(
+        (await store.stats()).map((s) => [s.agentId, [s.rows, input.get(s.agentId) ?? 0]]),
+      )
+    }
+
+    try {
+      await store.ready
+      await manager.sync()
+      expect(await totals()).toEqual({ pi: [5, 50] })
+      await rm(gone)
+
+      await manager.setLogOptions([], { pi: [shared], omp: [shared] })
+      expect(await totals()).toEqual({ pi: [4, 40], omp: [2, 20] })
+
+      await manager.setLogOptions([], { omp: [shared] })
+      expect(await totals()).toEqual({ pi: [1, 10], omp: [4, 40] })
+
+      await manager.setLogOptions([], {})
+      expect(await totals()).toEqual({ pi: [1, 10], omp: [4, 40] })
+    } finally {
+      await manager.close()
+      await store.close()
+    }
   })
 })
 

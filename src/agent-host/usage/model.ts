@@ -88,6 +88,8 @@ export interface LogReader {
   scan(context: ScanContext): Promise<boolean>
   /** Creates an independent reader bound to an added instance of this harness. */
   forAgent?(agentId: AgentId): LogReader
+  /** The keys of the rows it stores from a file, for a harness whose files can change owner. */
+  rowKeys?(file: string, signal: AbortSignal): Promise<string[]>
 }
 
 /** A row's total, counting reasoning only where it is reported apart from output. */
