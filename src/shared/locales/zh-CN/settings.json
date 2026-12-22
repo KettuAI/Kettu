@@ -580,13 +580,6 @@
       "previewModel": "Gemini 4 Neon",
       "previewModelDesc": "旗舰级推理与系统代码架构",
       "previewEffortLabel": "思考强度",
-      "previewFastMode": "快速模式",
-      "previewLevels": {
-        "low": "低",
-        "medium": "中",
-        "high": "高",
-        "extra": "极高"
-      },
       "options": {
         "morph": "悬停胶囊",
         "vernier": "游标推子",

@@ -262,6 +262,38 @@ export function modelHasNoLevels(
   return typeof model === 'string' && !!noLevels?.includes(model)
 }
 
+const NAMED_EFFORT_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+
+/** A level the interface has a name of its own for, in its language. */
+export type NamedEffortLevel = (typeof NAMED_EFFORT_LEVELS)[number]
+
+/**
+ * The level `choice` stands for when Kettu names it itself, by its value or else by the agent's
+ * name for it; null for a level only the agent can name.
+ */
+export function namedEffortLevel(choice: {
+  value: string
+  name?: string
+}): NamedEffortLevel | null {
+  for (const text of [choice.value, choice.name]) {
+    const id = text?.trim().toLowerCase()
+    const level = NAMED_EFFORT_LEVELS.find((known) => known === id)
+    if (level) return level
+  }
+  return null
+}
+
+const FAST_MODE_ID = /(?:^|[^a-z])fast(?:[_-]?mode)?$/i
+
+/** Whether an option is the agent's fast mode, and not, say, the choice of a fast model. */
+export function isFastModeOption(option: Pick<ConfigOption, 'id' | 'category'>): boolean {
+  return (
+    option.category !== 'model' &&
+    option.category !== 'thought_level' &&
+    FAST_MODE_ID.test(option.id)
+  )
+}
+
 const KNOWN_EFFORT_LABELS: Readonly<Record<string, string>> = {
   none: 'None',
   off: 'Off',

@@ -581,13 +581,6 @@
       "previewModel": "Gemini 4 Neon",
       "previewModelDesc": "Flagship reasoning and code architecture",
       "previewEffortLabel": "Thinking Level",
-      "previewFastMode": "Fast mode",
-      "previewLevels": {
-        "low": "Low",
-        "medium": "Medium",
-        "high": "High",
-        "extra": "Extra"
-      },
       "options": {
         "morph": "Hover Capsule",
         "vernier": "Vernier Fader",

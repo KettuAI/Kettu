@@ -64,8 +64,8 @@ export function dialStops(
 }
 
 /** The level the composer's button shows: none on the agent's Default. */
-export function shownLevel(effort: SelectOption, value: string | undefined): string | null {
+export function shownLevel(effort: SelectOption, value: string | undefined): DialStop | null {
   const { stops, shown } = dialStops(effort, value)
   const stop = stops.find((s) => s.value === shown)
-  return stop && !stop.isDefault ? stop.name : null
+  return stop && !stop.isDefault ? stop : null
 }
