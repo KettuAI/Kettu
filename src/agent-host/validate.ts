@@ -3900,7 +3900,12 @@ export function createValidators(platform: Platform): Validators {
     },
     'agents.setPinnedModels': (params) => {
       const o = fields(params)
-      return { agentId: agentId(o), models: modelValues(o, 'models') }
+      const reorder = optionalFlag(o, 'reorder')
+      return {
+        agentId: agentId(o),
+        models: modelValues(o, 'models'),
+        ...(reorder !== undefined ? { reorder } : {}),
+      }
     },
     'agents.lightAgents': none,
     'agents.draftReport': (params) => {

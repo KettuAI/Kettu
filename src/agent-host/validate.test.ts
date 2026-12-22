@@ -1720,6 +1720,12 @@ describe('createValidators', () => {
       agentId: 'claude-code',
       models: [],
     })
+    expect(set({ agentId: 'opencode', models: ['opus'], reorder: true })).toEqual({
+      agentId: 'opencode',
+      models: ['opus'],
+      reorder: true,
+    })
+    rejects(() => set({ agentId: 'opencode', models: ['opus'], reorder: 'yes' }))
     rejects(() => set({ agentId: 'opencode', models: ['a', 'b', 'c', 'd', 'e'] }))
     rejects(() => set({ agentId: 'opencode', models: ['opus', 'opus'] }))
     rejects(() => set({ agentId: 'opencode', models: ['opus', ''] }))
