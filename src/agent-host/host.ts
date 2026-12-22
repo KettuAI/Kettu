@@ -3775,6 +3775,7 @@ export class AgentHost {
             sessionId,
           )
         },
+        builtinsOff: (sessionId) => this.artifactService.builtinsOff(sessionId),
         memoryDisabled: () => this.artifactService.isMemoryGroupDisabled(),
         memoryTools: (sessionId) => this.artifactService.memoryAccessFor(sessionId),
         turnEnded: (sessionId) => {

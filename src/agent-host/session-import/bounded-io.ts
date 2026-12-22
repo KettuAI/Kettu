@@ -133,6 +133,7 @@ export function sanitizeSnippet(
   const cleaned = raw
     .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, ' ')
     .replace(/<kettu-guide>[\s\S]*?<\/kettu-guide>/gi, ' ')
+    .replace(/<diagram-note>[\s\S]*?<\/diagram-note>/gi, ' ')
     .replace(/<kettu-memory>[\s\S]*?<\/kettu-memory>/gi, ' ')
     .replace(/<mode_notice>[\s\S]*?<\/mode_notice>/gi, ' ')
     .replace(/<\/?user_input[^>]*>/gi, ' ')
@@ -151,6 +152,7 @@ export function sanitizePreviewText(
   const cleaned = raw
     .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, '')
     .replace(/<kettu-guide>[\s\S]*?<\/kettu-guide>/gi, '')
+    .replace(/<diagram-note>[\s\S]*?<\/diagram-note>/gi, '')
     .replace(/<kettu-memory>[\s\S]*?<\/kettu-memory>/gi, '')
     .replace(/<mode_notice>[\s\S]*?<\/mode_notice>/gi, '')
     .replace(/<\/?user_input[^>]*>/gi, '')

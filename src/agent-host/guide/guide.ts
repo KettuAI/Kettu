@@ -195,9 +195,26 @@ function joinOr(items: readonly string[]): string {
   return `${items.slice(0, -1).join(', ')} or ${items.at(-1)}`
 }
 
+/**
+ * All an agent is told while every built-in tool is off. It names neither Kettu nor a tool, since
+ * small models went looking for whatever it named.
+ */
+export const DIAGRAM_HINT =
+  'When a reply needs a diagram, write it as a fenced code block in Mermaid or SVG syntax, which ' +
+  'is shown as a picture; never draw it as ASCII art or with box-drawing characters.'
+
+/** Marks `DIAGRAM_HINT` where it goes ahead of a prompt, so the thread can leave it out again. */
+const HINT_TAG = 'diagram-note'
+
+/** What Kettu sends ahead of a prompt, in the block the thread leaves out. */
+export function guideBlock(text: string): string {
+  const tag = text.startsWith(DIAGRAM_HINT) ? HINT_TAG : 'kettu-guide'
+  return `<${tag}>\n${text}\n</${tag}>`
+}
+
 /** 引导提示词的会话级可选上下文（均默认 true 以保持直接调用兼容）。 */
 export interface GuidePromptOptions {
-  /** 当前会话通过 Kettu MCP 实际暴露了至少一个工具或托管服务器。 */
+  /** Whether the session has any built-in tool the user can turn off; without one, only `DIAGRAM_HINT` is said. */
   hasTools?: boolean
   /** 当前会话存在折叠在 `call_kettu_tool` 网关后的工具或第三方服务器。 */
   hasGatewayTools?: boolean
@@ -210,7 +227,7 @@ export interface GuidePromptOptions {
  * - 支持内置 Skill 的 Agent 按开启的 `kettu-*` 技能名引导（同步剔除被组关闭或单关的 Skill）；
  * - 不加载 Skill 的 Agent 按开启的 `read_kettu_guide` 主题引导；
  * - 关闭 `browser` 组或单关 `browser_navigate` 时自动省略末尾的网页预览验证建议句；
- * - 所有工具或网关后工具已清空时，同步省略多余的 MCP 服务器 / `call_kettu_tool` / `list_skills` 引导句。
+ * - 网关后没有工具时省略 `call_kettu_tool` 引导句；内置工具全部关闭时只返回 `DIAGRAM_HINT`。
  */
 export function guidePrompt(
   flags: GuideFlags,
@@ -218,7 +235,7 @@ export function guidePrompt(
   listing: ToolListing = 'all',
   options: GuidePromptOptions = {},
 ): string {
-  const hasTools = options.hasTools !== false
+  if (options.hasTools === false) return DIAGRAM_HINT
   const hasGatewayTools = options.hasGatewayTools !== false
   const hasSkillsTool = options.hasSkillsTool !== false
   const disabledTools = flags.disabledTools?.length ? new Set(flags.disabledTools) : null
@@ -277,10 +294,10 @@ export function guidePrompt(
       : clauses.length === 1
         ? clauses[0]!
         : `${clauses.slice(0, -1).join(', ')}, or ${clauses.at(-1)}`
-  const baseIntro = 'You are working in Kettu, a desktop app where the user watches your sessions.'
-  const intro = `${baseIntro} Kettu's own tools are on the ${SERVICE_NAME} MCP server`
+  const intro =
+    'You are working in Kettu, a desktop app where the user watches your sessions. ' +
+    `Kettu's own tools are on the ${SERVICE_NAME} MCP server`
   const check =
-    hasTools &&
     isGuideGroupEnabled('browser', flags) &&
     !flags.browserNavigateOff &&
     !disabledTools?.has('browser_navigate')
@@ -293,7 +310,7 @@ export function guidePrompt(
   const diagrams =
     'Kettu draws mermaid and svg code blocks in replies as diagrams: draw a flowchart or any other ' +
     'diagram with one of them, never as ASCII art or box-drawing characters.'
-  const tieredText = hasTools && hasGatewayTools && listing === 'tiered' ? tieredReach(flags) : ''
+  const tieredText = hasGatewayTools && listing === 'tiered' ? tieredReach(flags) : ''
   const coreReach = (): string => {
     const hasTopics = guideTopics(flags).length > 0
     const hasMemory = isGuideGroupEnabled('memory', flags)
@@ -307,19 +324,17 @@ export function guidePrompt(
             : ''
     return `Only some of Kettu's tools are in your function list: call any other${sample} with ${GATEWAY_TOOL}, its name as tool and its arguments as arguments.`
   }
-  const reach = !hasTools || !hasGatewayTools ? '' : listing === 'core' ? coreReach() : tieredText
+  const reach = !hasGatewayTools ? '' : listing === 'core' ? coreReach() : tieredText
   const skillsHint = hasSkillsTool
     ? ` ${LIST_SKILLS} lists the skills the user installed for you.`
     : ''
-  const head = !hasTools
-    ? baseIntro
-    : skills
-      ? list
-        ? `${intro}, and its kettu-* skills say when and how to use them. Load the matching skill before you ${list}.`
-        : `${intro}.`
-      : list
-        ? `${intro}, and its ${GUIDE_TOOL} tool says when and how to use them. Read the matching topic with it before you ${list}.${skillsHint}`
-        : `${intro}.${skillsHint}`
+  const head = skills
+    ? list
+      ? `${intro}, and its kettu-* skills say when and how to use them. Load the matching skill before you ${list}.`
+      : `${intro}.`
+    : list
+      ? `${intro}, and its ${GUIDE_TOOL} tool says when and how to use them. Read the matching topic with it before you ${list}.${skillsHint}`
+      : `${intro}.${skillsHint}`
   return [head, reach, check, diagrams].filter(Boolean).join(' ')
 }
 
