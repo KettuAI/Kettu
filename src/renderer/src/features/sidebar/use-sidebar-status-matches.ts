@@ -39,7 +39,8 @@ function anyNodeMatches(
  * Computes which projects and No-project groups have at least one row matching the active sidebar
  * status filters. Returns `null` when no status filters are active (incurring zero scanning cost),
  * and compares primitive path/host tokens shallowly so streaming ticks on already-matching rows
- * do not trigger container re-renders.
+ * do not trigger container re-renders. Pass `enabled: false` when the matches come from elsewhere:
+ * it then scans nothing and returns `null`.
  */
 export function useSidebarStatusMatches({
   projects,
@@ -47,15 +48,17 @@ export function useSidebarStatusMatches({
   hosts,
   away,
   shownBotIds,
+  enabled = true,
 }: {
   projects: readonly Project[]
   allProjects: readonly Project[]
   hosts: readonly (string | null)[]
   away?: readonly string[]
   shownBotIds: ReadonlySet<string> | undefined
+  enabled?: boolean
 }): SidebarStatusMatches | null {
   const filters = useViewStore((s) => s.sessionStatusFilters)
-  const active = filters.length > 0
+  const active = enabled && filters.length > 0
   const awaySet = useMemo(() => new Set(away ?? EMPTY_STRING_LIST), [away])
   const tasksById = useTasksStore((s) => (active ? s.summaries : null))
 

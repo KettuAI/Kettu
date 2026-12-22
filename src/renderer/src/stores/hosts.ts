@@ -1,4 +1,4 @@
-import { useCallback } from 'react'
+import { useCallback, useMemo } from 'react'
 import { create } from 'zustand'
 import {
   findHostWorkspace,
@@ -416,7 +416,10 @@ export function useActiveWorkspaceNewSessionScope(): ActiveWorkspaceNewSessionSc
   const filter = useViewStore((s) => s.hostFilter)
   const workspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
   const hosts = useOtherHosts()
-  return buildWorkspaceNewSessionScope(hosts, filter, workspaces)
+  return useMemo(
+    () => buildWorkspaceNewSessionScope(hosts, filter, workspaces),
+    [hosts, filter, workspaces],
+  )
 }
 
 /**

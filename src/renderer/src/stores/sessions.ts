@@ -878,15 +878,18 @@ export function projectGroupSummaries(
   const folders = projectFolders(project)
   const primaryKey = normalizeProjectPathKey(project.path)
   const owned = index.byOwner.get(primaryKey)
-  if (folders.length === 1 && (!owned || owned.length === 0)) {
-    return index.byProject.get(primaryKey) ?? EMPTY_SUMMARIES
-  }
   const ownership = allProjects ? getProjectOwnershipIndex(allProjects) : null
+  if (folders.length === 1 && (!owned || owned.length === 0)) {
+    const direct = index.byProject.get(primaryKey) ?? EMPTY_SUMMARIES
+    // A registered primary path owns every non-scratch session in it, so the cached list stands.
+    const ownsPrimary = !ownership || ownership.byPrimary.has(primaryKey)
+    if (ownsPrimary && !direct.some((s) => s.scratch)) return direct
+  }
   const seen = new Set<string>()
   const out: SessionSummary[] = []
   for (const folder of folders) {
     for (const s of index.byProject.get(normalizeProjectPathKey(folder)) ?? EMPTY_SUMMARIES) {
-      if (seen.has(s.id)) continue
+      if (seen.has(s.id) || s.scratch) continue
       if (ownership && !ownership.sessionBelongsToProject(s, project)) continue
       seen.add(s.id)
       out.push(s)
