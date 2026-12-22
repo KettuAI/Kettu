@@ -1,10 +1,10 @@
 // Where the topology's nodes sit and how its links run between them. Links keep to the ways between
 // the cards: lanes below the relays' band and gutters beside the columns, so none passes behind a
-// card. The links of one relay share a trunk and part where their ends do. Pure, so the card, the
+// card. The links of one pool share a trunk and part where their ends do. Pure, so the card, the
 // full view and the all-computers view lay out the same way, and the same input the same way twice.
 
 import type { PathKind, TopoEnd, TopoLink, Topology } from './topology'
-import type { RelayBand, RelayGrid } from './topology-relays'
+import { poolNodeOf, type RelayBand } from './topology-relays'
 
 export type GraphLayout = 'compact' | 'full' | 'fleet'
 
@@ -25,7 +25,7 @@ export interface NodeBox {
   h: number
 }
 
-export type EdgeState = 'active' | 'standby' | 'signal' | 'login' | 'failed'
+export type EdgeState = 'active' | 'standby' | 'signal' | 'failed'
 
 export interface EdgeSpec {
   key: string
@@ -64,22 +64,21 @@ export interface EdgeGeom extends EdgeSpec {
 /** Devices the card shows beside this computer before the rest fold into a chip. */
 const CARD_DEVICES = 4
 const CARD_COMPUTERS = 5
-/** Offline devices the full view lists before the rest fold into a chip. */
-const FULL_OFFLINE = 3
 /** Computers the full view lists beside this one before the rest fold into a chip. */
 const FULL_COMPUTERS = 10
 
 /**
- * What each end's links run through, as a key to sort by: the ends of one relay stand together, on
+ * What each end's links run through, as a key to sort by: the ends of one pool stand together, on
  * both sides in the same order, and the ones connected straight come after them. It names no round
  * trip or state, so a new reading moves no card unless a link changed its path.
  */
 function routeKeys(topology: Topology): Map<string, string> {
+  const nodeOf = poolNodeOf(topology)
   const routes = new Map<string, Set<string>>()
   for (const link of topology.links) {
     for (const end of [link.from, link.to]) {
       const set = routes.get(end) ?? new Set<string>()
-      set.add(link.relay ? `0${link.relay}` : `1${link.path}`)
+      set.add(link.relay ? `0${nodeOf(link.relay)}` : `1${link.path}`)
       routes.set(end, set)
     }
   }
@@ -102,6 +101,7 @@ export function columnsOf(
   topology: Topology,
   layout: GraphLayout,
   unfolded: Unfolded = FOLDED,
+  selected: string | null = null,
 ): Columns {
   const routes = routeKeys(topology)
   const linked = (end: TopoEnd): boolean => routes.has(end.id)
@@ -116,17 +116,22 @@ export function columnsOf(
   const live = devices.filter((end) => end.online || linked(end)).sort(byName)
   const offline = devices.filter((end) => !end.online && !linked(end)).sort(byName)
   const ids = (ends: TopoEnd[]): string[] => ends.map((end) => end.id)
-  const shownOffline = unfolded.left ? offline : offline.slice(0, FULL_OFFLINE)
-  const more = Math.max(0, offline.length - FULL_OFFLINE)
+  // Offline devices are no part of what is connected now, so the full views fold them all, but for
+  // the selected one: a device disconnected from the details stays where the details say it is.
+  const kept = unfolded.left ? offline : offline.filter((end) => end.id === selected)
+  const full = {
+    left: ids([...live.sort(byRoute), ...kept]),
+    more: unfolded.left ? offline.length : offline.length - kept.length,
+    moreOffline: true,
+  }
   if (layout === 'fleet') {
     const tiles = topology.ends.filter((end) => end.kind === 'computer')
     tiles.sort((a, b) => Number(Boolean(b.self)) - Number(Boolean(a.self)) || byRoute(a, b))
     return {
+      ...full,
       center: null,
-      left: ids([...live.sort(byRoute), ...shownOffline]),
       right: [],
       tiles: ids(tiles),
-      more,
       moreRight: 0,
     }
   }
@@ -141,6 +146,7 @@ export function columnsOf(
       right: ids(others.filter(linked).slice(0, CARD_COMPUTERS).sort(byRoute)),
       tiles: [],
       more: live.length - left.length + offline.length,
+      moreOffline: live.length === left.length,
       moreRight: 0,
     }
   }
@@ -151,65 +157,49 @@ export function columnsOf(
     .slice(0, unfolded.right ? others.length : FULL_COMPUTERS)
     .sort((a, b) => rank(a) - rank(b) || byRoute(a, b))
   return {
+    ...full,
     center: topology.center,
-    left: ids([...live.sort(byRoute), ...shownOffline]),
     right: ids(right),
     tiles: [],
-    more,
     moreRight: Math.max(0, others.length - FULL_COMPUTERS),
   }
 }
 
 /**
- * Which relays serve the left column alone (-1) or the right one alone (1). One that serves both
- * is left out: it is as well anywhere.
+ * Which pools' nodes serve the left column alone (-1) or the right one alone (1). One that serves
+ * both is left out: it is as well anywhere.
  */
 export function relaySides(topology: Topology, columns: Columns): Map<string, number> {
   const left = new Set(columns.left)
   const right = new Set(columns.right)
+  const nodeOf = poolNodeOf(topology)
   const sides = new Map<string, number>()
   for (const link of topology.links) {
     if (!link.relay) continue
+    const node = nodeOf(link.relay)
     for (const end of [link.from, link.to]) {
       const side = left.has(end) ? -1 : right.has(end) ? 1 : 0
       if (side === 0) continue
-      const known = sides.get(link.relay)
-      sides.set(link.relay, known === undefined || known === side ? side : 0)
+      const known = sides.get(node)
+      sides.set(node, known === undefined || known === side ? side : 0)
     }
   }
   return new Map([...sides].filter(([, side]) => side !== 0))
 }
 
-/** The relays the shown standby paths use: every link's, or those of the selected end's links. */
-export function standbyRelays(
-  topology: Topology,
-  options: { showStandby: boolean; selected: string | null },
-): Set<string> {
-  const out = new Set<string>()
-  for (const link of topology.links) {
-    if (!options.showStandby && options.selected !== link.from && options.selected !== link.to) {
-      continue
-    }
-    if (link.standby?.relay) out.add(link.standby.relay)
-    if (link.signal) out.add(link.signal)
-  }
-  return out
-}
-
-/** The relay's node, or the chip that stands for it. */
-const relayNodes = (chips: RelayBand['chips']): ((relay: string) => string) => {
-  const chipOf = new Map(chips.flatMap((chip) => chip.relays.map((r) => [r.id, chip.id])))
-  return (relay) => chipOf.get(relay) ?? relay
+/** The relays the standby paths use, which have a node only while those are shown. */
+export function standbyRelays(topology: Topology): Set<string> {
+  return new Set(
+    topology.links
+      .flatMap((link) => [link.standby?.relay, link.signal])
+      .filter((relay) => relay !== undefined),
+  )
 }
 
 /** The paths the connections take now, which are always drawn: active, or failed. */
-export function linkSpecs(
-  topology: Topology,
-  shown: ReadonlySet<string>,
-  chips: RelayBand['chips'],
-): EdgeSpec[] {
+export function linkSpecs(topology: Topology, shown: ReadonlySet<string>): EdgeSpec[] {
   const down = new Set(topology.relays.filter((r) => r.state === 'down').map((r) => r.id))
-  const nodeOf = relayNodes(chips)
+  const nodeOf = poolNodeOf(topology)
   const specs = topology.links
     .filter((link) => shown.has(link.from) && shown.has(link.to))
     .map((link): EdgeSpec => {
@@ -227,87 +217,48 @@ export function linkSpecs(
         state: failed ? 'failed' : 'active',
       }
     })
-  return specs.sort((a, b) => Number(a.state === 'active') - Number(b.state === 'active'))
+  // The first line draws the trunk a pool's links share, which works while one of its relays does.
+  return specs.sort((a, b) => Number(b.state === 'active') - Number(a.state === 'active'))
 }
 
 /**
- * The paths that carry nothing now: standby, signaling and sign-ins. They are drawn for the nodes
- * in `near`, the hovered and the selected one, and the standby ones for all with `showStandby`.
+ * The paths that carry nothing now: standby and signaling. They are drawn for the nodes in `near`,
+ * the hovered and the selected one, and for all with `showStandby`; one through a pool that has no
+ * node is not.
  */
 export function idleSpecs(
   topology: Topology,
   shown: ReadonlySet<string>,
-  chips: RelayBand['chips'],
   options: { showStandby: boolean; near: ReadonlySet<string>; compact: boolean },
 ): EdgeSpec[] {
   const { showStandby, near, compact } = options
-  if (!showStandby && near.size === 0) return []
-  const nodeOf = relayNodes(chips)
+  if (compact || (!showStandby && near.size === 0)) return []
+  const nodeOf = poolNodeOf(topology)
   const out: EdgeSpec[] = []
-  const through = (link: TopoLink, relay: string): [string, string][] => [
-    [link.from, nodeOf(relay)],
-    [nodeOf(relay), link.to],
-  ]
   for (const link of topology.links) {
-    if (compact || !shown.has(link.from) || !shown.has(link.to)) continue
-    const wanted = (relay: string): boolean =>
-      showStandby || [link.from, link.to, nodeOf(relay)].some((id) => near.has(id))
+    if (!shown.has(link.from) || !shown.has(link.to)) continue
+    const add = (relay: string, state: 'standby' | 'signal', path: PathKind): void => {
+      const node = nodeOf(relay)
+      if (!shown.has(node)) return
+      if (!showStandby && ![link.from, link.to, node].some((id) => near.has(id))) return
+      out.push({
+        key: `${link.id}:${state}`,
+        link,
+        hops: [
+          [link.from, node],
+          [node, link.to],
+        ],
+        path,
+        state,
+      })
+    }
     const { standby, signal } = link
-    if (standby?.relay && wanted(standby.relay)) {
-      out.push({
-        key: `${link.id}:standby`,
-        link,
-        hops: through(link, standby.relay),
-        path: standby.path,
-        state: 'standby',
-      })
-    }
-    if (signal && wanted(signal)) {
-      const relay = topology.relays.find((r) => r.id === signal)
-      out.push({
-        key: `${link.id}:signal`,
-        link,
-        hops: through(link, signal),
-        path: relay?.pool ?? 'community',
-        state: 'signal',
-      })
+    if (standby?.relay) add(standby.relay, 'standby', standby.path)
+    if (signal) {
+      add(signal, 'signal', topology.relays.find((r) => r.id === signal)?.pool ?? 'community')
     }
   }
-  // A computer's sign-in to a relay no link of its runs through: a keep-alive line.
-  for (const relay of topology.relays) {
-    if (!shown.has(relay.id)) continue
-    for (const computer of relay.signedIn) {
-      if (!shown.has(computer) || !(near.has(relay.id) || near.has(computer))) continue
-      const carries = topology.links.some(
-        (link) => link.relay === relay.id && (link.from === computer || link.to === computer),
-      )
-      if (carries) continue
-      out.push({
-        key: `login:${computer}:${relay.id}`,
-        hops: [[computer, relay.id]],
-        path: relay.pool,
-        state: relay.state === 'down' ? 'failed' : 'login',
-      })
-    }
-  }
-  // A chip's sign-ins are one line, from this computer when it is signed in to any of its relays.
-  for (const chip of chips) {
-    const signedIn = new Set(chip.relays.flatMap((relay) => relay.signedIn))
-    const computers = topology.ends.filter((end) => signedIn.has(end.id) && shown.has(end.id))
-    const computer =
-      computers.find((end) => end.id === topology.center) ??
-      computers.find((end) => end.self) ??
-      computers[0]
-    if (!computer || !(near.has(chip.id) || near.has(computer.id))) continue
-    out.push({
-      key: `login:${chip.id}`,
-      hops: [[computer.id, chip.id]],
-      path: chip.pool,
-      state: 'login',
-    })
-  }
-  const order: Record<EdgeState, number> = { login: 0, signal: 1, standby: 2, failed: 3, active: 4 }
-  return out.sort((a, b) => order[a.state] - order[b.state])
+  return out.sort((a, b) => Number(a.state === 'standby') - Number(b.state === 'standby'))
 }
 
 /** The room beside a column of cards that lines run up and down in, and the side its cards are. */
@@ -681,6 +632,25 @@ function track(
   const only = (bundle: Bundle, node: string): string | null =>
     node !== bundle.hub ? bundle.hub : bundle.ends.size === 1 ? [...bundle.ends.keys()][0]! : null
 
+  /**
+   * How far the ports on a card's top move together to stand one of them right under its trunk,
+   * which would otherwise take a step too short for its two turns.
+   */
+  const under = (
+    keys: readonly string[],
+    places: readonly number[],
+    from: number,
+    to: number,
+  ): number => {
+    const steps = keys.flatMap((key, i) => {
+      const { hub, relay } = bundles.get(key)!
+      return relay ? [hubs.get(hub)!.x - places[i]!] : []
+    })
+    const step = steps.toSorted((a, b) => Math.abs(a) - Math.abs(b))[0] ?? 0
+    const fits = places[0]! + step >= from && places.at(-1)! + step <= to
+    return fits && Math.abs(step) < 2 * TURN ? step : 0
+  }
+
   const lay = (orders: Orders): Tracks => {
     const tracks: Tracks = { lane: new Map(), bus: new Map(), port: new Map(), hubs }
     const lanes = orders.get('lanes')!
@@ -710,9 +680,11 @@ function track(
         continue
       }
       const gap = gutter === null ? TOP_GAP : SIDE_GAP
-      spaced(from, to, keys.length, gap).forEach((at, i) => {
+      const places = spaced(from, to, keys.length, gap)
+      const shift = gutter === null ? under(keys, places, from, to) : 0
+      places.forEach((at, i) => {
         const { hub } = bundles.get(keys[i]!)!
-        tracks.port.set(portKey(keys[i]!, node), gutter === null ? aside(at, hub) : at)
+        tracks.port.set(portKey(keys[i]!, node), gutter === null ? aside(at + shift, hub) : at)
       })
     }
     return tracks
@@ -909,7 +881,9 @@ function draw(
     let i = 0
     while (passed + lengths[i]! < skip - 0.1) passed += lengths[i++]!
     const parts = Math.abs(passed + lengths[i]! - skip) < 0.1
-    const back = parts ? radius[i + 1]! : Math.min(TURN, Math.max(0, skip - passed - radius[i]!))
+    // The trunk's turn here takes at most half of a short piece.
+    const run = skip - passed
+    const back = parts ? radius[i + 1]! : Math.min(TURN, Math.max(run / 2, run - radius[i]!))
     own = `M${at(toward(points[i]!, points[i + 1]!, skip - passed - back))} ${rest(i + 1)}`
   }
   return { d, own, line, length: total }
@@ -1025,7 +999,7 @@ export interface Placement {
   moreRight: Point | null
   /** Where each side's label goes. */
   zones: { left: Point | null; right: Point | null }
-  /** Where the columns begin. */
+  /** Where the left column begins. */
   top: number
   /** Where the lines run between the nodes. */
   ways: Ways
@@ -1040,28 +1014,18 @@ export interface Columns {
   tiles: string[]
   /** How many the left column folds into its chip, or would when it is unfolded. */
   more: number
+  /** Whether all of those are offline. */
+  moreOffline: boolean
   /** The same for the right column. */
   moreRight: number
 }
 
-/** The relays' band: its box's top and sides, and where its nodes and chips sit in it. */
+/** The relays' band: its box's top and sides, and where its nodes sit in it. */
 export const BAND = {
-  compact: { top: 10, side: 10, pad: 10, gap: 10, row: { y: 14, h: 26, bottom: 14 }, chipY: 10 },
-  full: { top: 16, side: 20, pad: 14, gap: 12, row: { y: 50, h: 50, bottom: 18 }, chipY: 32 },
+  compact: { top: 10, side: 10, pad: 10, gap: 10, row: { y: 8, h: 26, bottom: 8 } },
+  full: { top: 16, side: 20, pad: 14, gap: 12, row: { y: 14, h: 50, bottom: 14 } },
 }
 export const CHIP_H = 23
-/**
- * The full view's groups of relays, but for a cell's width, which their names decide. The half row
- * shows that a longer one scrolls.
- */
-export const GRID: Omit<RelayGrid, 'cell'> = {
-  h: 22,
-  gap: 2,
-  pad: 8,
-  head: 28,
-  rows: 9.5,
-  whole: 12,
-}
 
 /** The least the center's and the tiles' sides keep clear of the columns, for the lines there. */
 const CLEAR = { compact: 20, full: 28, fleet: 28 }
@@ -1084,7 +1048,7 @@ export function cardRoom(width: number): number | null {
   return room >= CARD_LEAST ? room : null
 }
 
-/** What the chips' own rows or the groups add to the band, which moves the rest down. */
+/** What the nodes' own rows add to a narrow band, which moves the rest down. */
 const extraOf = (relays: RelayBand, row: { y: number; h: number; bottom: number }): number =>
   relays.height - (row.y + row.h + row.bottom)
 
@@ -1205,9 +1169,8 @@ export function place(
       height: Math.max(top + rows * least, bottom) + 20,
     }
   }
-  // Tall groups of relays take from the room the lines have below them.
-  const top = cloud.y + cloud.h + (compact ? 38 : Math.max(84, 120 - extraOf(relays, row) / 3))
-  const rowStep = compact ? 48 : 90
+  const top = cloud.y + cloud.h + (compact ? 38 : 84)
+  const rowStep = compact ? 48 : 112
   const least = Math.max(compact ? 44 : 62, tallest([...columns.left, ...columns.right]) + 6)
   const fit = (count: number): number =>
     Math.max(least, Math.min(rowStep, (height - top - 30) / Math.max(1, count)))
@@ -1218,14 +1181,20 @@ export function place(
   )
   const beside =
     (width - middle.w) / 2 >= leftEnd + clear && (width + middle.w) / 2 <= rightStart - clear
+  const leftRows = columns.left.length + (columns.more > 0 ? 1 : 0)
   const rightRows = columns.right.length + (columns.moreRight > 0 ? 1 : 0)
-  const rows = Math.max(columns.left.length + (columns.more > 0 ? 1 : 0), rightRows)
-  const leftStep = beside ? fit(columns.left.length + (columns.more > 0 ? 1 : 0)) : least
+  const rows = Math.max(leftRows, rightRows)
+  const leftStep = beside ? fit(leftRows) : least
   const rightStep = beside ? fit(rightRows) : least
+  /** A few cards stand in the middle of a high stage, rather than under the band. */
+  const startOf = (count: number, step: number): number =>
+    beside && !compact ? top + Math.max(0, (height - 30 - top - count * step) / 2) : top
+  const leftTop = startOf(leftRows, leftStep)
+  const rightTop = startOf(rightRows, rightStep)
   const cy = beside
     ? compact
-      ? Math.max(top + 30, below(0.6))
-      : Math.max(top + 80, below(0.62))
+      ? Math.max(top + 30, below(0.68))
+      : Math.max(top + 80, below(0.68))
     : top + rows * least + clear + middle.h / 2
   // Below the columns it stands under the room between them, which its lines come down through.
   const cx = beside
@@ -1256,23 +1225,23 @@ export function place(
     reach.set(columns.center, drop)
   }
   columns.left.forEach((id, i) => {
-    anchors.set(id, { x: pad, y: top + i * leftStep, ax: 0, ay: 0, slot: 'left' })
+    anchors.set(id, { x: pad, y: leftTop + i * leftStep, ax: 0, ay: 0, slot: 'left' })
   })
   columns.right.forEach((id, i) => {
-    anchors.set(id, { x: width - pad, y: top + i * rightStep, ax: 1, ay: 0, slot: 'right' })
+    anchors.set(id, { x: width - pad, y: rightTop + i * rightStep, ax: 1, ay: 0, slot: 'right' })
   })
   return {
     anchors,
     cloud,
-    more: columns.more > 0 ? { x: pad, y: top + columns.left.length * leftStep + 4 } : null,
+    more: columns.more > 0 ? { x: pad, y: leftTop + columns.left.length * leftStep + 4 } : null,
     moreRight:
       columns.moreRight > 0
-        ? { x: width - pad, y: top + columns.right.length * rightStep + 4 }
+        ? { x: width - pad, y: rightTop + columns.right.length * rightStep + 4 }
         : null,
     zones: compact
       ? { left: null, right: null }
-      : { left: { x: pad, y: top - 28 }, right: { x: width - pad, y: top - 28 } },
-    top,
+      : { left: { x: pad, y: leftTop - 28 }, right: { x: width - pad, y: rightTop - 28 } },
+    top: leftTop,
     ways: {
       band: bottomOfBand,
       lanes: { from: bottomOfBand + 4, to: top - (compact ? 4 : 30) },

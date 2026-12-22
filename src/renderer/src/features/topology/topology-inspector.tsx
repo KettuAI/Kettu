@@ -1,9 +1,12 @@
-import type { CSSProperties, ReactNode, Ref } from 'react'
+import { useState, type CSSProperties, type ReactNode, type Ref } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
+  ArrowLeft01Icon,
+  ArrowRight01Icon,
   Cancel01Icon,
   CloudServerIcon,
   DashboardSpeed01Icon,
+  Search01Icon,
   ServerStack01Icon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
@@ -17,43 +20,53 @@ import {
   type TopoRelay,
   type Topology,
 } from '@shared/remote/topology'
-import { byRoundTrip, relayChipPool, type RelayChip } from '@shared/remote/topology-relays'
+import { byRoundTrip, poolNodeId, poolNodes, poolOfNode } from '@shared/remote/topology-relays'
 import { useNow } from '@renderer/lib/use-now'
 import { rowGlide } from '@renderer/lib/row-glide'
-import { Pill, SetButton } from '../settings/controls'
+import { Pill, SetButton, SettingSwitch } from '../settings/controls'
 import { DeviceIcon, HostIcon } from '../settings/remote-parts'
 import { kindLabel } from '../settings/remote-text'
 import {
   bytesText,
   directionText,
-  LEGEND_ORDER,
   otherCenter,
   pathColor,
+  poolRelaysText,
   relayName,
+  relayStateText,
   rttText,
   sinceText,
   viaName,
+  type T,
 } from './labels'
 import { DisconnectEnd, DisconnectedNote } from './topology-disconnect'
 
-const glideRelays = rowGlide('.topo-row--pick')
+const glidePicks = rowGlide('.topo-row--pick')
+
+/** The pools as the details list them, the ones with assured quality first. */
+const POOLS: readonly RelayPool[] = ['official', 'community', 'own', 'main']
+/** How many rows a list shows before the rest are asked for. */
+const LINKS_SHOWN = 8
+const RELAYS_SHOWN = 10
 
 interface InspectorProps {
   topology: Topology
   selected: string | null
-  /** The chips the graph sums relays up in. */
-  chips: RelayChip[]
   onSelect: (id: string) => void
+  /** Back to the overview. */
+  onBack: () => void
   fleet: boolean
+  showStandby: boolean
+  onShowStandby: (on: boolean) => void
   onTest: () => void
   onOpenEnd: (end: TopoEnd) => void
   onRelaySettings: () => void
 }
 
-/** The full view's right column: an overview, or the selected node's connections. */
+/** The full view's details: an overview, or the selected node's connections. */
 export function TopologyInspector(props: InspectorProps) {
   const { topology, selected } = props
-  const pool = selected ? relayChipPool(selected) : null
+  const pool = selected ? poolOfNode(selected) : null
   const relay = selected ? topology.relays.find((r) => r.id === selected) : undefined
   const end =
     selected && selected !== topology.center
@@ -103,119 +116,186 @@ function Swatch({ kind, dashed }: { kind: PathKind; dashed?: boolean }) {
   return <span className="topo-sw" style={tone(kind)} data-dash={dashed ? '' : undefined} />
 }
 
-function Overview({ topology, fleet, onRelaySettings }: InspectorProps) {
-  const { t, i18n } = useTranslation('settings')
-  const center = otherCenter(topology)
-  const links = topology.links
-  const devices = topology.ends.filter((e) => e.kind === 'device' && e.online).length
-  const computers = topology.ends.filter(
-    (e) => e.kind === 'computer' && e.online && !e.account && (fleet || e.id !== topology.center),
-  ).length
-  const counts = new Map<PathKind, number>()
-  for (const link of links) counts.set(link.path, (counts.get(link.path) ?? 0) + 1)
-  const kinds = LEGEND_ORDER.filter((kind) => counts.has(kind))
-  const relays = [...topology.relays].sort(
-    (a, b) => use(topology, b.id) - use(topology, a.id) || (a.rtt ?? 1e9) - (b.rtt ?? 1e9),
+/** Up one level: to the overview, or from a relay to its pool. */
+function Back({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button type="button" className="topo-back" onClick={onClick}>
+      <HugeiconsIcon icon={ArrowLeft01Icon} size={14} strokeWidth={1.9} aria-hidden />
+      {label}
+    </button>
   )
+}
+
+function ShowAll({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button type="button" className="topo-all" onClick={onClick}>
+      {label}
+    </button>
+  )
+}
+
+/** Every connection with its path, then the relays by pool: a row each, however many there are. */
+function Overview({
+  topology,
+  fleet,
+  onSelect,
+  showStandby,
+  onShowStandby,
+  onTest,
+  onRelaySettings,
+}: InspectorProps) {
+  const { t, i18n } = useTranslation('settings')
+  const [all, setAll] = useState(false)
+  const { links } = topology
+  const shown = all ? links : links.slice(0, LINKS_SHOWN)
+  const inUse = new Map(poolNodes(topology).map((node) => [node.pool, node.relays]))
+  const pools = POOLS.flatMap((pool) => {
+    const relays = topology.relays.filter((relay) => relay.pool === pool)
+    return relays.length > 0 ? [{ pool, relays, used: inUse.get(pool) }] : []
+  })
   return (
     <>
-      <div className="topo-stats">
-        <Stat value={devices} label={t('remote.topology.stats.devices', { count: devices })} />
-        <Stat
-          value={computers}
-          label={t('remote.topology.stats.computers', { count: computers })}
-        />
-        <Stat
-          value={links.length}
-          label={t('remote.topology.stats.links', { count: links.length })}
-        />
-      </div>
-      <Section title={t('remote.topology.inspector.byPath')}>
-        {kinds.length === 0 ? (
+      <Section
+        ref={glidePicks}
+        title={t('remote.topology.inspector.links')}
+        action={
+          <span className="topo-sec__aside">
+            {t('remote.topology.inspector.count', { count: links.length })}
+          </span>
+        }
+      >
+        {links.length === 0 && (
           <p className="topo-note">{t('remote.topology.inspector.noLinks')}</p>
-        ) : (
-          <>
-            <div className="topo-bar">
-              {kinds.map((kind) => (
-                <span key={kind} style={{ ...tone(kind), flex: counts.get(kind) }} />
-              ))}
-            </div>
-            {kinds.map((kind) => (
-              <div key={kind} className="topo-row">
-                <Swatch kind={kind} dashed={kind === 'p2p'} />
-                {t(`remote.topology.breakdown.${kind}`)}
-                <span className="topo-row__end">
-                  {t('remote.topology.inspector.count', { count: counts.get(kind) })}
-                </span>
-              </div>
-            ))}
-          </>
+        )}
+        {shown.map((link) => (
+          <LinkRow
+            key={link.id}
+            topology={topology}
+            link={link}
+            fleet={fleet}
+            onSelect={onSelect}
+          />
+        ))}
+        {shown.length < links.length && (
+          <ShowAll
+            label={t('remote.topology.inspector.allLinks', { count: links.length })}
+            onClick={() => setAll(true)}
+          />
         )}
       </Section>
       <Section
-        title={
-          fleet
-            ? t('remote.topology.inspector.relaysFleet')
-            : center === null
-              ? t('remote.topology.inspector.relays')
-              : t('remote.topology.inspector.relaysOther', { name: center })
-        }
+        ref={glidePicks}
+        title={t('remote.topology.inspector.relays')}
         action={
           <button type="button" className="topo-link" onClick={onRelaySettings}>
             {t('remote.topology.inspector.relaySettings')}
           </button>
         }
       >
-        {relays.length === 0 ? (
-          <p className="topo-note">{t('remote.topology.noRelays')}</p>
-        ) : (
-          relays.map((relay) => {
-            const count = use(topology, relay.id)
-            const ms = relay.rtt !== null ? t('remote.topology.ms', { ms: relay.rtt }) : null
-            return (
-              <div key={relay.id} className="topo-row">
-                <Swatch kind={relay.pool} />
-                {t(`remote.topology.pool.${relay.pool}`)} · {relayName(relay, i18n.language)}
-                <span className="topo-row__end" data-fail={relay.state === 'down' ? '' : undefined}>
-                  {relay.state === 'down'
-                    ? t('remote.topology.relayState.down')
-                    : [
-                        count > 0
-                          ? t('remote.topology.inspector.count', { count })
-                          : t('remote.topology.relayState.standby'),
-                        ms,
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                </span>
-              </div>
-            )
-          })
-        )}
-        {relays.length > 1 && (
-          <p className="topo-note">
-            {center === null
-              ? t('remote.topology.inspector.relayNote')
-              : t('remote.topology.inspector.relayNoteOther', { name: center })}
-          </p>
+        {pools.length === 0 && <p className="topo-note">{t('remote.topology.noRelays')}</p>}
+        {pools.map(({ pool, relays, used }) => (
+          <button
+            key={pool}
+            type="button"
+            className="topo-row topo-row--pick"
+            onClick={() => onSelect(poolNodeId(pool))}
+          >
+            <Swatch kind={pool} dashed={!used} />
+            <span className="topo-row__text">
+              {t(`remote.topology.path.${pool}`)}
+              <small>
+                {used
+                  ? t('remote.topology.inspector.nowThrough', {
+                      relays: poolRelaysText(t, used, i18n.language),
+                    })
+                  : idleText(t, relays)}
+              </small>
+            </span>
+            <span className="topo-row__end">
+              {t('remote.topology.inspector.relayCount', { count: relays.length })}
+            </span>
+            <HugeiconsIcon
+              icon={ArrowRight01Icon}
+              size={14}
+              strokeWidth={1.9}
+              className="topo-row__open"
+              aria-hidden
+            />
+          </button>
+        ))}
+        {topology.relays.length > 1 && (
+          <p className="topo-note">{t('remote.topology.inspector.relayNote')}</p>
         )}
       </Section>
-      <Section title={t('remote.topology.inspector.howTo')}>
-        <p className="topo-note">{t('remote.topology.inspector.howToText')}</p>
-      </Section>
+      <label className="topo-check">
+        <span aria-hidden>{t('remote.topology.showStandby')}</span>
+        <SettingSwitch
+          label={t('remote.topology.showStandby')}
+          checked={showStandby}
+          onChange={onShowStandby}
+        />
+      </label>
+      <div className="topo-actions">
+        <SetButton
+          icon={<HugeiconsIcon icon={DashboardSpeed01Icon} size={14} strokeWidth={1.9} />}
+          onClick={onTest}
+        >
+          {t('remote.topology.testAll')}
+        </SetButton>
+      </div>
     </>
   )
 }
 
-const use = (topology: Topology, relay: string): number =>
-  topology.links.filter((link) => link.relay === relay).length
+/** A pool no connection runs through: on standby, with the round trip of its fastest relay. */
+function idleText(t: T, relays: readonly TopoRelay[]): string {
+  if (relays.every((relay) => relay.state === 'down')) return t('remote.topology.relayState.down')
+  const ms = relays.toSorted(byRoundTrip)[0]?.rtt ?? null
+  const standby = t('remote.topology.relayState.standby')
+  if (ms === null) return standby
+  return `${standby} · ${t(relays.length > 1 ? 'remote.topology.inspector.fastest' : 'remote.topology.ms', { ms })}`
+}
 
-function Stat({ value, label }: { value: number; label: string }) {
+function LinkRow({
+  topology,
+  link,
+  fleet,
+  onSelect,
+}: {
+  topology: Topology
+  link: TopoLink
+  fleet: boolean
+  onSelect: (id: string) => void
+}) {
+  const { t, i18n } = useTranslation('settings')
+  const from = topology.ends.find((e) => e.id === link.from)
+  const to = topology.ends.find((e) => e.id === link.to)
+  const end = link.from === topology.center || (fleet && from?.self) ? to : from
+  if (!from || !to || !end) return null
+  const center = otherCenter(topology)
+  // A computer can connect both ways, so the row says which one is the way in.
+  const inbound = !fleet && end.kind === 'computer' && link.to === topology.center
+  const relay = topology.relays.find((r) => r.id === link.relay)
   return (
-    <div className="topo-stat">
-      <b>{value}</b>
-      <span>{label}</span>
-    </div>
+    <button type="button" className="topo-row topo-row--pick" onClick={() => onSelect(end.id)}>
+      <Swatch kind={link.path} />
+      <span className="topo-row__text">
+        {fleet ? `${from.name} → ${to.name}` : end.name}
+        <small>
+          {[
+            inbound &&
+              (center === null
+                ? t('remote.topology.tip.in')
+                : t('remote.topology.tip.to', { name: center })),
+            viaName(t, link.via),
+            relay && relayName(relay, i18n.language),
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        </small>
+      </span>
+      <span className="topo-row__end">{rttText(t, link)}</span>
+    </button>
   )
 }
 
@@ -234,6 +314,7 @@ function EndInspector({
   topology,
   end,
   fleet,
+  onBack,
   onTest,
   onOpenEnd,
   onRelaySettings,
@@ -248,31 +329,34 @@ function EndInspector({
     return node.self ? t('remote.topology.selfName', { name: node.name }) : node.name
   }
   const head = (
-    <div className="topo-insp__head">
-      <span className="topo-node__icon" aria-hidden>
-        {endIcon(end)}
-        <span className="topo-status" data-off={end.online ? undefined : ''} />
-      </span>
-      <div className="topo-insp__titles">
-        <div className="topo-insp__title">{end.name}</div>
-        <div className="topo-insp__sub">
-          {end.kind === 'device'
-            ? [kindLabel(t, end.type), end.system].filter(Boolean).join(' · ')
-            : end.self
-              ? t('remote.topology.thisComputer')
-              : t(end.account ? 'remote.topology.accountComputer' : 'remote.topology.computer')}
+    <>
+      <Back label={t('remote.topology.allDetails')} onClick={onBack} />
+      <div className="topo-insp__head">
+        <span className="topo-node__icon" aria-hidden>
+          {endIcon(end)}
+          <span className="topo-status" data-off={end.online ? undefined : ''} />
+        </span>
+        <div className="topo-insp__titles">
+          <div className="topo-insp__title">{end.name}</div>
+          <div className="topo-insp__sub">
+            {end.kind === 'device'
+              ? [kindLabel(t, end.type), end.system].filter(Boolean).join(' · ')
+              : end.self
+                ? t('remote.topology.thisComputer')
+                : t(end.account ? 'remote.topology.accountComputer' : 'remote.topology.computer')}
+          </div>
         </div>
+        <Pill tone={end.account === 'remote_off' ? 'warning' : end.online ? 'success' : 'neutral'}>
+          {t(
+            end.account === 'remote_off'
+              ? 'remote.topology.account.remote_off'
+              : end.online
+                ? 'remote.devices.online'
+                : 'remote.topology.offline',
+          )}
+        </Pill>
       </div>
-      <Pill tone={end.account === 'remote_off' ? 'warning' : end.online ? 'success' : 'neutral'}>
-        {t(
-          end.account === 'remote_off'
-            ? 'remote.topology.account.remote_off'
-            : end.online
-              ? 'remote.devices.online'
-              : 'remote.topology.offline',
-        )}
-      </Pill>
-    </div>
+    </>
   )
   const details = (
     <div className="topo-actions">
@@ -511,21 +595,46 @@ function howKey(link: TopoLink): Exclude<PathKind, 'direct'> | 'lan' | 'vpn' {
   return link.path
 }
 
-/** The relays a chip stands for, or the pool's when the graph has room to draw them all. */
+/** A pool's relays: the ones in use, then the fastest others, and all of them on request. */
 function PoolInspector({
   topology,
-  chips,
   pool,
+  onBack,
   onTest,
   onSelect,
   onRelaySettings,
 }: InspectorProps & { pool: RelayPool }) {
   const { t, i18n } = useTranslation('settings')
-  const relays =
-    chips.find((chip) => chip.pool === pool)?.relays ??
-    topology.relays.filter((relay) => relay.pool === pool).sort(byRoundTrip)
+  const [query, setQuery] = useState('')
+  const [all, setAll] = useState(false)
+  const relays = topology.relays.filter((relay) => relay.pool === pool).sort(byRoundTrip)
+  const inUse = new Set(topology.links.map((link) => link.relay))
+  const used = relays.filter((relay) => inUse.has(relay.id))
+  const idle = relays.filter((relay) => !inUse.has(relay.id))
+  const sought = query.trim().toLocaleLowerCase()
+  const found = relays.filter((relay) =>
+    [relayName(relay, i18n.language), relay.name, relay.origin].some((name) =>
+      name?.toLocaleLowerCase().includes(sought),
+    ),
+  )
+  const shown = all ? idle : idle.slice(0, RELAYS_SHOWN)
+  const row = (relay: TopoRelay): ReactNode => (
+    <button
+      key={relay.id}
+      type="button"
+      className="topo-row topo-row--pick"
+      onClick={() => onSelect(relay.id)}
+    >
+      <Swatch kind={pool} dashed={!inUse.has(relay.id)} />
+      <span className="topo-row__text">{relayName(relay, i18n.language)}</span>
+      <span className="topo-row__end" data-fail={relay.state === 'down' ? '' : undefined}>
+        {relayStateText(t, relay)}
+      </span>
+    </button>
+  )
   return (
     <>
+      <Back label={t('remote.topology.allDetails')} onClick={onBack} />
       <div className="topo-insp__head">
         <span className="topo-node__icon" data-relay="" style={tone(pool)} aria-hidden>
           <HugeiconsIcon
@@ -541,27 +650,58 @@ function PoolInspector({
           </div>
         </div>
       </div>
-      <Section ref={glideRelays} title={t('remote.topology.inspector.fastestFirst')}>
-        {relays.map((relay) => (
-          <button
-            key={relay.id}
-            type="button"
-            className="topo-row topo-row--pick"
-            onClick={() => onSelect(relay.id)}
-          >
-            <Swatch kind={pool} />
-            {relayName(relay, i18n.language)}
-            <span className="topo-row__end" data-fail={relay.state === 'down' ? '' : undefined}>
-              {[
-                t(`remote.topology.relayState.${relay.state}`),
-                relay.rtt !== null ? t('remote.topology.ms', { ms: relay.rtt }) : null,
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-            </span>
-          </button>
-        ))}
-      </Section>
+      <p className="topo-note">
+        {t('remote.topology.rule.ciphertext', { rule: t(`remote.topology.rule.${pool}`) })}
+      </p>
+      {relays.length > RELAYS_SHOWN && (
+        <label className="topo-find">
+          <HugeiconsIcon icon={Search01Icon} size={14} strokeWidth={1.9} aria-hidden />
+          <input
+            type="text"
+            value={query}
+            placeholder={t('remote.topology.inspector.find')}
+            aria-label={t('remote.topology.inspector.find')}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </label>
+      )}
+      {sought ? (
+        <Section
+          ref={glidePicks}
+          title={t('remote.topology.inspector.found', { count: found.length })}
+        >
+          {found.length === 0 && (
+            <p className="topo-note">{t('remote.topology.inspector.noneFound')}</p>
+          )}
+          {found.map(row)}
+        </Section>
+      ) : (
+        <>
+          {used.length > 0 && (
+            <Section ref={glidePicks} title={t('remote.topology.inspector.inUse')}>
+              {used.map(row)}
+            </Section>
+          )}
+          {idle.length > 0 && (
+            <Section
+              ref={glidePicks}
+              title={
+                shown.length < idle.length
+                  ? t('remote.topology.inspector.fastestOnes', { count: shown.length })
+                  : t('remote.topology.inspector.standby')
+              }
+            >
+              {shown.map(row)}
+              {shown.length < idle.length && (
+                <ShowAll
+                  label={t('remote.topology.inspector.allRelays', { count: idle.length })}
+                  onClick={() => setAll(true)}
+                />
+              )}
+            </Section>
+          )}
+        </>
+      )}
       <div className="topo-actions">
         <SetButton
           icon={<HugeiconsIcon icon={DashboardSpeed01Icon} size={14} strokeWidth={1.9} />}
@@ -578,6 +718,7 @@ function PoolInspector({
 function RelayInspector({
   topology,
   relay,
+  onSelect,
   onTest,
   onRelaySettings,
 }: InspectorProps & { relay: TopoRelay }) {
@@ -590,6 +731,10 @@ function RelayInspector({
   const down = relay.state === 'down'
   return (
     <>
+      <Back
+        label={t(`remote.topology.path.${relay.pool}`)}
+        onClick={() => onSelect(poolNodeId(relay.pool))}
+      />
       <div className="topo-insp__head">
         <span className="topo-node__icon" data-relay="" style={tone(relay.pool)} aria-hidden>
           <HugeiconsIcon
@@ -664,7 +809,7 @@ function RelayInspector({
       </Section>
       <Section title={t('remote.topology.inspector.rules')}>
         <p className="topo-note">
-          {t(`remote.topology.rule.${relay.pool}`)} {t('remote.topology.rule.ciphertext')}
+          {t('remote.topology.rule.ciphertext', { rule: t(`remote.topology.rule.${relay.pool}`) })}
         </p>
       </Section>
       <div className="topo-actions">
