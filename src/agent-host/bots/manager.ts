@@ -446,6 +446,7 @@ import {
   withWebhookFields,
   type RoutedWebhookCall,
   isQueueFull,
+  webhookRefusal,
   headerToken,
   queryToken,
 } from './webhook-fields'
@@ -505,6 +506,8 @@ export class BotManager {
   private readonly webhookDeliveries = new WatchedMap<string, BotWebhookDelivery[]>(() =>
     this.saveRuntimeSoon(),
   )
+  /** Dropped webhook calls that are not listed yet, by delivery id, with the work they joined. */
+  private readonly unlistedDrops = new Map<string, BotRequest>()
   /** Chat sessions other than the main one whose turn started and has not ended. */
   private readonly chatTurnArmed = new WatchedSet<string>(() => this.saveRuntimeSoon())
   /** Chat sessions whose channel was told this turn that it waits for the owner. */
@@ -14757,7 +14760,10 @@ export class BotManager {
           ...(options.from ? { from: options.from } : {}),
           ...(options.now ? { now: true } : {}),
         })
-        if (!res.ok) throw new HostError('conflict', res.message)
+        if (!res.ok) {
+          const data = res.code === 'offline' ? { reason: 'host_offline' } : undefined
+          throw new HostError('conflict', res.message, data)
+        }
         delivery = parseRemoteToolDelivery(res.data, options.now === true)
       }
     } catch (error) {
@@ -16119,16 +16125,24 @@ export class BotManager {
     const { bot, hook } = found
     const at = call.receivedAt > 0 ? call.receivedAt : this.now()
     // The list keeps a cause it can say in the user's language, not the caller's English text.
-    const record = (answer: WebhookAnswer, routed?: RoutedWebhookCall) =>
+    const record = (answer: WebhookAnswer, routed?: RoutedWebhookCall) => {
+      // Accepted for want of time, and then turned down with no work to show for it.
+      const late = answer.status === 'accepted' && routed?.cause === 'host_offline'
       this.recordDelivery(bot.id, {
         id: call.deliveryId,
         webhookId: hook.id,
         at,
         status: answer.status,
-        ...(answer.status === 'rejected' && routed?.cause ? { cause: routed.cause } : {}),
+        ...(routed?.cause && (answer.status !== 'accepted' || late) ? { cause: routed.cause } : {}),
         ...(routed?.outcome ? { outcome: routed.outcome } : {}),
         ...(routed?.requestId ? { requestId: routed.requestId } : {}),
       })
+      if (late) {
+        this.sendCallNotRun(bot, hook.id, call.deliveryId, routed.reason ?? 'It is offline.')
+      }
+      const dropped = this.unlistedDrops.get(call.deliveryId)
+      if (dropped) void this.settleDroppedCalls(dropped, [call.deliveryId])
+    }
     const answerNow = (answer: WebhookAnswer, routed?: RoutedWebhookCall): WebhookAnswer => {
       record(answer, routed)
       return answer
@@ -16188,12 +16202,18 @@ export class BotManager {
         if (isQueueFull(error)) {
           return { answer: { status: 'rejected', reason: error.message }, cause: 'queue_full' }
         }
+        const why = webhookRefusal(error)
+        if (why === 'host_offline') {
+          // Asks the caller to try again: 429 with `Retry-After`, where `rejected` would be final.
+          const reason = (error as Error).message
+          return { answer: { status: 'rate_limited' }, cause: why, reason }
+        }
         if (error instanceof HostError && error.code === 'conflict') {
-          return { answer: { status: 'rate_limited' } }
+          return { answer: { status: 'rate_limited' }, ...(why ? { cause: why } : {}) }
         }
         return {
           answer: { status: 'rejected', reason: (error as Error).message },
-          cause: 'start_failed',
+          cause: why ?? 'start_failed',
         }
       })
       .then((routed) => {
@@ -16216,6 +16236,97 @@ export class BotManager {
     // The list shows what the caller got, with the work the call led to once that is known.
     void outcome.then((routed) => record(answer, routed))
     return answer
+  }
+
+  /** Tells a call's callback address that the call, once accepted, was not run. */
+  private sendCallNotRun(
+    bot: Bot,
+    webhookId: string,
+    deliveryId: string,
+    error: string,
+    key?: string | null,
+  ): void {
+    void this.sendWebhookResult(this.bots.get(bot.id) ?? bot, {
+      id: null,
+      source: { kind: 'webhook', webhookId, deliveryId, ...(key ? { webhookKey: key } : {}) },
+      status: 'failed',
+      summary: null,
+      error,
+      endedAt: this.now(),
+    })
+  }
+
+  /**
+   * Shows calls a work session took but never ran as such, once each, and tells their callback
+   * address. A session names them for as long as it lasts, so one already settled is passed over.
+   */
+  private async settleDroppedCalls(request: BotRequest, calls: readonly string[]): Promise<void> {
+    const { webhookId } = request.source
+    const error =
+      'The session was changed since it opened, and its agent has no mode narrow enough.'
+    for (const id of calls) {
+      const listed = this.webhookDeliveries
+        .get(request.botId)
+        ?.find((item) => item.id === id && item.webhookId === webhookId)
+      if (!listed) {
+        // Its answer may still be on its way; the list settles it once it is there.
+        this.unlistedDrops.set(id, request)
+        continue
+      }
+      this.unlistedDrops.delete(id)
+      if (listed.cause) continue
+      this.changeDeliveries(request.botId, (list) =>
+        list.map((item) => {
+          if (item !== listed) return item
+          const next = { ...item, requestId: request.id, cause: 'no_mode' as const }
+          delete next.outcome
+          return next
+        }),
+      )
+      this.emitDeliveries(request.botId)
+      const bot = this.bots.get(request.botId)
+      if (!bot) return
+      if (
+        request.source.deliveryId === id &&
+        request.archivedAt === null &&
+        !BOT_TERMINAL_STATUSES.has(request.status)
+      ) {
+        // The work was waiting for this very call, so it ends here and reports that itself.
+        const before = request.status
+        request.status = 'failed'
+        request.error = error
+        request.summary = null
+        request.endedAt = this.now()
+        request.updatedAt = request.endedAt
+        await this.finishRequest(bot, request, before)
+      } else {
+        this.sendCallNotRun(bot, webhookId!, id, error, request.source.webhookKey)
+      }
+    }
+  }
+
+  /**
+   * A webhook as it is now, for use after anything was awaited; the answer that turns the call
+   * down when it was removed, turned off or its Bot takes no calls any more.
+   */
+  private webhookNow(botId: string, webhookId: string): { bot: Bot; hook: BotWebhook } {
+    const bot = this.bots.get(botId)
+    const hook = bot?.webhooks?.find((item) => item.id === webhookId)
+    if (!bot || !hook) throw invalidParams('No webhook entry has this address.')
+    if (!hook.enabled) {
+      throw new HostError('restricted', `${hook.name} is off.`, { reason: 'off' })
+    }
+    if (bot.paused) {
+      throw new HostError('restricted', t('bot.channel.reply.paused', { name: bot.name }), {
+        reason: 'paused',
+      })
+    }
+    if (isBotPrivate(bot)) {
+      throw new HostError('restricted', t('bot.channel.reply.privateOnly', { name: bot.name }), {
+        reason: 'private',
+      })
+    }
+    return { bot, hook }
   }
 
   /** The level of a webhook's project in the Bot's grants, or null; one-time grants never count. */
@@ -16296,6 +16407,7 @@ export class BotManager {
         ),
       open: async (bot, hook, call, repeatId) => {
         const role = (await this.refreshRole(bot.id)).markdown.trim()
+        ;({ bot, hook } = this.webhookNow(bot.id, hook.id))
         return this.dispatchWebhook(bot, hook, {
           title: call.title,
           prompt: webhookPrompt({
@@ -16312,6 +16424,7 @@ export class BotManager {
       },
       follow: async (bot, hook, request, call, repeatId) => {
         const { source, dedupKey, archivedAt, workedMs, startedAt } = request
+        const from = this.buildWorkFrom(bot, request, effectiveBotRequestLevel(request))
         request.source = {
           ...source,
           deliveryId: call.deliveryId,
@@ -16326,7 +16439,7 @@ export class BotManager {
         if (request.sessionId) this.clearTemporaryGrantsForSession(request.sessionId)
         try {
           await this.sendToWorkSession(request.id, webhookFollowUp(hook, call.data), {
-            from: this.buildWorkFrom(bot, request, effectiveBotRequestLevel(request)),
+            from: { ...from, webhookCall: call.deliveryId },
           })
         } catch (error) {
           request.source = source
@@ -16461,16 +16574,18 @@ export class BotManager {
 
   /** The open work of an entry that a call with this key joins. */
   private async openWebhookWork(
-    bot: Bot,
-    hook: BotWebhook,
+    botId: string,
+    webhookId: string,
     key: string,
   ): Promise<BotRequest | undefined> {
     const open = (r: BotRequest): boolean => {
-      const allowed = this.webhookAllowedLevel(this.bots.get(bot.id) ?? bot, hook)
+      // Read again each time, since both may change while a session is looked at.
+      const now = this.webhookNow(botId, webhookId)
+      const allowed = this.webhookAllowedLevel(now.bot, now.hook)
       return (
-        r.botId === bot.id &&
+        r.botId === botId &&
         r.source.kind === 'webhook' &&
-        r.source.webhookId === hook.id &&
+        r.source.webhookId === webhookId &&
         r.source.webhookKey === key &&
         !r.parentRequestId &&
         r.archivedAt === null &&
@@ -16483,13 +16598,15 @@ export class BotManager {
     for (const request of [...this.requests.values()].filter(open)) {
       if (!request.sessionId) return request
       const probe = await this.readWorkStateProbe(request)
-      if (probe.kind === 'offline') throw new HostError('unavailable', probe.message)
+      if (probe.kind === 'offline') {
+        throw new HostError('unavailable', probe.message, { reason: 'host_offline' })
+      }
       // As with a `sessionKey`: a session the owner changed, or allowed something just this once,
       // takes no more calls, and neither does one whose computer cannot tell.
       if (
         probe.kind === 'found' &&
         probe.state.outsideOnly === true &&
-        !this.hasTemporaryGrants(bot.id, request.sessionId) &&
+        !this.hasTemporaryGrants(botId, request.sessionId) &&
         open(request)
       ) {
         return request
@@ -16572,12 +16689,14 @@ export class BotManager {
     }
     let request: BotRequest
     try {
-      const open = key ? await this.openWebhookWork(bot, hook, key) : undefined
+      const open = key ? await this.openWebhookWork(bot.id, hook.id, key) : undefined
+      ;({ bot, hook } = this.webhookNow(bot.id, hook.id))
       if (open) {
         await this.joinWebhookWork(bot, open, hook, call, key, redactSecret)
         return { answer: { status: 'accepted' }, outcome: 'joined', requestId: open.id }
       }
       const role = (await this.refreshRole(bot.id)).markdown.trim()
+      ;({ bot, hook } = this.webhookNow(bot.id, hook.id))
       request = await this.dispatchWebhook(bot, hook, {
         title: webhookWorkTitle(hook.name, call),
         prompt: webhookPrompt({
@@ -16620,8 +16739,9 @@ export class BotManager {
   ): Promise<void> {
     const data = `Another call to this webhook entry arrived.\n\n${webhookData(call, key, { authHeader: hook.authHeader, redactSecret })}`
     if (request.sessionId) {
+      const from = this.buildWorkFrom(bot, request, effectiveBotRequestLevel(request))
       await this.sendToWorkSession(request.id, data, {
-        from: this.buildWorkFrom(bot, request, effectiveBotRequestLevel(request)),
+        from: { ...from, webhookCall: call.deliveryId },
       })
       return
     }
@@ -17406,6 +17526,7 @@ export class BotManager {
     lastTurnEndedAt?: number | null
     lastTurnReason?: StopReason | 'failed' | 'limit' | null
     interrupted?: SessionInterrupted | null
+    droppedCalls?: string[]
   }): Promise<void> {
     if (!this.loaded) return
     const mainBotId = this.botIdOfMainSession(update.sessionId)
@@ -17943,6 +18064,7 @@ export class BotManager {
         workPending: event.workPending === true,
         ...(event.archivedAt !== undefined ? { archivedAt: event.archivedAt } : {}),
         ...(event.interrupted !== undefined ? { interrupted: event.interrupted } : {}),
+        ...(event.droppedCalls ? { droppedCalls: event.droppedCalls } : {}),
       }
       if (event.botRequestId && this.dispatchingRemote.has(event.botRequestId)) {
         const inFlight = this.requests.get(event.botRequestId)
@@ -19654,7 +19776,7 @@ export class BotManager {
   /** Not async itself: other work is recorded without a step more, which callers would wait for. */
   private applySessionState(
     request: BotRequest,
-    update: Parameters<BotManager['recordSessionState']>[1],
+    update: Parameters<BotManager['recordSessionState']>[1] & { droppedCalls?: string[] },
   ): Promise<void> {
     return request.source.kind === 'webhook'
       ? this.recordWebhookState(request, update)
@@ -19664,10 +19786,13 @@ export class BotManager {
   /** Records webhook work so its key's next call waits until that is done. */
   private async recordWebhookState(
     request: BotRequest,
-    update: Parameters<BotManager['recordSessionState']>[1],
+    update: Parameters<BotManager['recordSessionState']>[1] & { droppedCalls?: string[] },
   ): Promise<void> {
     this.recordingState.set(request.id, (this.recordingState.get(request.id) ?? 0) + 1)
     try {
+      // From another computer, so its shape is checked.
+      if (Array.isArray(update.droppedCalls))
+        await this.settleDroppedCalls(request, update.droppedCalls)
       await this.recordSessionState(request, update)
     } finally {
       const left = (this.recordingState.get(request.id) ?? 1) - 1

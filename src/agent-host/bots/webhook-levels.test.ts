@@ -7,7 +7,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
-import type { BotGrant, BotRemoteCall, BotWebhookInput } from '@shared/bots'
+import {
+  BOT_WEBHOOK_HTTP_STATUS,
+  type BotGrant,
+  type BotRemoteCall,
+  type BotWebhookInput,
+} from '@shared/bots'
 import type { Platform } from '@shared/platform'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { AgentId, ConfigOption } from '@shared/thread'
@@ -19,7 +24,7 @@ import type { ScratchFolders } from '../scratch'
 import { SessionManager, type SessionEvents } from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
 import { BotManager, type BotManagerDeps, type BotSessionBridge } from './manager'
-import { signWebhookBody } from './webhooks'
+import { signWebhookBody, webhookAckFrame } from './webhooks'
 
 const PLATFORM = process.platform as Platform
 const MODES: Partial<Record<AgentId, string[]>> = {
@@ -52,7 +57,7 @@ interface FakeTurn {
 
 /** One run of the host on `dir`; a second one on the same folder is a restart. */
 async function startHost(agentId: AgentId = 'codex') {
-  const modes = MODES[agentId]!
+  const modes = [...MODES[agentId]!]
   const modeOf = new Map<string, string>()
   const targets = new Map<string, SessionTarget>()
   const turns: FakeTurn[] = []
@@ -118,6 +123,7 @@ async function startHost(agentId: AgentId = 'codex') {
     interrupted: summary.interrupted ?? null,
     agentId: summary.agentId,
     ...(summary.botOutsideOnly ? { outsideOnly: true as const } : {}),
+    ...(summary.botDroppedCalls ? { droppedCalls: summary.botDroppedCalls } : {}),
     ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
   })
   const events = {
@@ -178,7 +184,15 @@ async function startHost(agentId: AgentId = 'codex') {
   const secrets = new Map<string, string>()
   const remoteCalls: BotRemoteCall[] = []
   /** What the paired computer says of its sessions. */
-  const far = { outsideOnly: true, dispatched: 0 }
+  const far = {
+    outsideOnly: true,
+    dispatched: 0,
+    offline: false,
+    /** Runs while a session's state is being asked for. */
+    onProbe: null as (() => Promise<unknown>) | null,
+  }
+  /** What reached the callback address. */
+  const posts: { deliveryId: string; key: string | null; status: string; error: string }[] = []
   const bridge = {
     createMainSession: async () => ({ sessionId: 'main-1' }),
     createWorkSession: (params) => sessions.createBotWorkSession({ ...params, worktree: false }),
@@ -222,7 +236,10 @@ async function startHost(agentId: AgentId = 'codex') {
       },
       baseUrl: () => 'https://hooks.example.test/',
       changed: () => {},
-      fetch: () => Promise.reject(new Error('No network in tests')),
+      fetch: async (_url: string, init: { body: Uint8Array }) => {
+        posts.push(JSON.parse(Buffer.from(init.body).toString('utf8')))
+        return new Response(null, { status: 200 })
+      },
     },
     remote: async (call: BotRemoteCall) => {
       remoteCalls.push(call)
@@ -235,6 +252,8 @@ async function startHost(agentId: AgentId = 'codex') {
         return { ok: true, data: { sessionId: `far-${++far.dispatched}`, branch: null } }
       }
       if (call.kind === 'session_state') {
+        await far.onProbe?.()
+        if (far.offline) return { ok: false, code: 'offline', message: 'Far is offline.' }
         const state = { status: 'running', permissionCount: 0, error: null, lastTurnEndedAt: null }
         const own = far.outsideOnly || call.sessionId !== 'far-1'
         return {
@@ -294,6 +313,9 @@ async function startHost(agentId: AgentId = 'codex') {
     work,
     turns,
     targets,
+    calls: async (botId: string) => (await bots.get(botId)).webhookDeliveries ?? [],
+    modes,
+    posts,
     remoteCalls,
     far,
     stop,
@@ -634,5 +656,254 @@ describe('a call waiting for its turn', { timeout: 30_000 }, () => {
     await h.bots.updateWebhook(botId, webhookId, { maxLevel: 'read' })
     await h.bots.retryPending(id)
     await vi.waitFor(() => expect(h.modesFor(ONE)).toEqual(['agent-full-access', 'read-only']))
+  })
+})
+
+describe('a webhook that changes while the open session is looked at', { timeout: 30_000 }, () => {
+  /** A call with the key of work that is open on a paired computer, during whose look `change` runs. */
+  async function during(h: Host, change: (botId: string, webhookId: string) => Promise<unknown>) {
+    const made = await botWithHook(
+      h,
+      { project: { hostId: 'far', path: '/srv/api', name: 'api' }, maxLevel: 'full' },
+      { grants: [grant('full', 'far')] },
+    )
+    await h.call(made.webhookId, { step: 'one' }, KEY)
+    h.far.onProbe = async () => {
+      h.far.onProbe = null
+      await change(made.botId, made.webhookId)
+    }
+    const answer = await h.call(made.webhookId, { step: 'two' }, KEY)
+    expect(h.remoteCalls.some((call) => call.kind === 'send_session')).toBe(false)
+    return { ...made, answer }
+  }
+
+  it('opens a session at the level it was lowered to', async () => {
+    const h = await startHost()
+    const { botId, answer } = await during(h, (bot, hook) =>
+      h.bots.updateWebhook(bot, hook, { maxLevel: 'read' }),
+    )
+    expect(answer).toEqual({ status: 'accepted' })
+    const work = await h.work(botId)
+    expect(work.map((item) => item.level)).toEqual(['full', 'read'])
+    expect(work[1]!.prompt).toContain('level="read-only"')
+  })
+
+  it('turns the call down once it is off', async () => {
+    const h = await startHost()
+    const { botId, answer } = await during(h, (bot, hook) =>
+      h.bots.updateWebhook(bot, hook, { enabled: false }),
+    )
+    expect(answer).toMatchObject({ status: 'rejected' })
+    expect((await h.calls(botId))[0]).toMatchObject({ status: 'rejected', cause: 'off' })
+    expect(await h.work(botId)).toHaveLength(1)
+  })
+
+  it('turns the call down once it is removed', async () => {
+    const h = await startHost()
+    const { botId, answer } = await during(h, (bot, hook) => h.bots.removeWebhook(bot, hook))
+    expect(answer).toMatchObject({ status: 'rejected' })
+    expect(await h.work(botId)).toHaveLength(1)
+  })
+})
+
+describe('a call that is not run', { timeout: 30_000 }, () => {
+  const callbackUrl = 'https://ci.example.test/done'
+  const onFar = {
+    project: { hostId: 'far', path: '/srv/api', name: 'api' },
+    callbackUrl,
+  }
+  const NOT_RUN = { status: 'accepted', cause: 'no_mode' }
+
+  /** The owner changes the session, whose agent no longer has the webhook's mode. */
+  async function widenPast(h: Host, sessionId: string) {
+    h.modes.splice(0, 1)
+    await widen(h, sessionId)
+  }
+
+  it('says so in the list and at the callback address, once', async () => {
+    const h = await startHost()
+    const { botId, webhookId } = await botWithHook(h, { ...inProject(), callbackUrl })
+    await h.call(webhookId, { step: 'one' }, KEY)
+    await h.reached(ONE)
+    const sessionId = (await h.work(botId))[0]!.sessionId!
+    await h.call(webhookId, { step: 'two' }, KEY)
+    const [two, one] = await h.calls(botId)
+    expect(two).toMatchObject({ status: 'accepted', outcome: 'joined' })
+    await widenPast(h, sessionId)
+    await h.sessions.queue(sessionId, [{ type: 'text', text: 'my own message' }], 'port')
+    h.endTurn(ONE)
+    await h.reached('my own message')
+    await vi.waitFor(async () =>
+      expect((await h.calls(botId))[0]).toMatchObject({ ...NOT_RUN, callback: 'sent' }),
+    )
+    const [after, first] = await h.calls(botId)
+    expect(after).not.toHaveProperty('outcome')
+    expect(first).toMatchObject({ id: one!.id, outcome: 'opened' })
+    h.endTurn('my own message')
+    await vi.waitFor(() => expect(h.sessions.summary(sessionId).status).toBe('ready'))
+    await vi.waitFor(async () => expect((await h.work(botId))[0]!.status).toBe('delivered'))
+    expect(h.modesFor(TWO)).toEqual([])
+    await vi.waitFor(() => expect(h.posts).toHaveLength(2))
+    expect(h.posts.filter((post) => post.deliveryId === two!.id)).toEqual([
+      expect.objectContaining({
+        status: 'failed',
+        key: 'deploy-7',
+        error: expect.stringContaining('no mode narrow enough'),
+      }),
+    ])
+  })
+
+  it('ends the work that waited for that very call as failed', async () => {
+    const h = await startHost()
+    const { botId, webhookId } = await botWithHook(h, { ...inProject(), callbackUrl })
+    await h.call(webhookId, { step: 'one', sessionKey: 'k1' })
+    await h.reached(ONE)
+    h.endTurn(ONE)
+    await vi.waitFor(async () => expect((await h.work(botId))[0]!.status).toBe('delivered'))
+    await h.call(webhookId, { step: 'two', sessionKey: 'k1' })
+    await h.reached(TWO)
+    const [two, one] = await h.calls(botId)
+    const { sessionId } = (await h.work(botId))[0]!
+    await h.bots.onLocalSessionUpdate({
+      sessionId: sessionId!,
+      status: 'running',
+      permissionCount: 0,
+      workPending: true,
+      droppedCalls: [two!.id],
+    })
+    expect((await h.work(botId)).map((item) => item.status)).toEqual(['failed'])
+    await vi.waitFor(async () =>
+      expect((await h.calls(botId))[0]).toMatchObject({ ...NOT_RUN, callback: 'sent' }),
+    )
+    expect(h.posts.map((post) => [post.deliveryId, post.status])).toEqual([
+      [one!.id, 'done'],
+      [two!.id, 'failed'],
+    ])
+  })
+
+  it('says so when a paired computer tells of it', async () => {
+    const h = await startHost()
+    const { botId, webhookId } = await botWithHook(h, onFar, { grants: [grant('full', 'far')] })
+    await h.call(webhookId, { step: 'one' }, KEY)
+    await h.call(webhookId, { step: 'two' }, KEY)
+    const two = (await h.calls(botId))[0]!
+    const sent = h.remoteCalls.find((call) => call.kind === 'send_session')
+    expect(sent).toMatchObject({ from: { webhookCall: two.id, outside: true } })
+    const update = {
+      kind: 'session_update' as const,
+      hostId: 'far',
+      sessionId: 'far-1',
+      status: 'running',
+      permissionCount: 0,
+      workPending: true,
+      droppedCalls: [two.id],
+    }
+    await h.bots.onRemoteEvent(update)
+    await h.bots.onRemoteEvent(update)
+    await vi.waitFor(async () =>
+      expect((await h.calls(botId))[0]).toMatchObject({ ...NOT_RUN, callback: 'sent' }),
+    )
+    expect(h.posts.map((post) => post.deliveryId)).toEqual([two.id])
+  })
+
+  it.each(['running', 'idle'])(
+    'is named by its session, or turned down at once, when sent from a paired computer: %s',
+    async (when) => {
+      const h = await startHost()
+      const { botId, webhookId } = await botWithHook(h, inProject())
+      await h.call(webhookId, { step: 'one' }, KEY)
+      await h.reached(ONE)
+      const sessionId = (await h.work(botId))[0]!.sessionId!
+      await widenPast(h, sessionId)
+      const from = {
+        sessionId: '',
+        title: 'Ops',
+        report: false as const,
+        outside: true as const,
+        webhookCall: 'wh_far',
+        bot: { id: botId, name: 'Ops', level: 'read' as const },
+      }
+      if (when === 'running') {
+        await h.sessions.sendFromTool(sessionId, 'from afar', from, false)
+        h.endTurn(ONE)
+        await vi.waitFor(() =>
+          expect(h.sessions.summary(sessionId).botDroppedCalls).toEqual(['wh_far']),
+        )
+      } else {
+        h.endTurn(ONE)
+        await vi.waitFor(() => expect(h.sessions.summary(sessionId).status).toBe('ready'))
+        await expect(
+          h.sessions.sendFromTool(sessionId, 'from afar', from, false),
+        ).rejects.toMatchObject({ code: 'conflict', data: { reason: 'no_mode' } })
+        await expect(
+          h.sessions.queue(
+            sessionId,
+            [{ type: 'text', text: 'from afar' }],
+            undefined,
+            undefined,
+            undefined,
+            { from },
+          ),
+        ).rejects.toMatchObject({ code: 'conflict' })
+      }
+      expect(h.modesFor('from afar')).toEqual([])
+    },
+  )
+
+  it('asks the caller to try again while the computer of the open session is offline', async () => {
+    const h = await startHost()
+    const { botId, webhookId } = await botWithHook(h, onFar, { grants: [grant('full', 'far')] })
+    await h.call(webhookId, { step: 'one' }, KEY)
+    h.far.offline = true
+    const answer = await h.call(webhookId, { step: 'two' }, KEY)
+    // The connector answers this one with `Retry-After`; it takes no status it does not know.
+    expect(JSON.parse(webhookAckFrame('wh_1', answer))).toEqual({
+      type: 'webhook_ack',
+      deliveryId: 'wh_1',
+      status: 'rate_limited',
+    })
+    expect(BOT_WEBHOOK_HTTP_STATUS[answer.status]).toBe(429)
+    expect((await h.calls(botId))[0]).toMatchObject({
+      status: 'rate_limited',
+      cause: 'host_offline',
+    })
+    expect(await h.work(botId)).toHaveLength(1)
+    expect(h.posts).toEqual([])
+    h.far.offline = false
+    expect(await h.call(webhookId, { step: 'two' }, KEY)).toEqual({ status: 'accepted' })
+    expect((await h.calls(botId))[0]).toMatchObject({ outcome: 'joined' })
+  })
+
+  it('says so when that is known only after the caller had its answer', async () => {
+    const h = await startHost()
+    const { botId, webhookId } = await botWithHook(h, onFar, { grants: [grant('full', 'far')] })
+    await h.call(webhookId, { step: 'one' }, KEY)
+    let known = () => {}
+    const looked = vi.fn()
+    h.far.onProbe = () => {
+      looked()
+      return new Promise<void>((resolve) => (known = resolve))
+    }
+    h.far.offline = true
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const answer = h.call(webhookId, { step: 'two' }, KEY)
+      while (looked.mock.calls.length === 0) await new Promise((resolve) => setImmediate(resolve))
+      await vi.advanceTimersByTimeAsync(7_000)
+      expect(await answer).toEqual({ status: 'accepted' })
+    } finally {
+      vi.useRealTimers()
+    }
+    known()
+    await vi.waitFor(async () =>
+      expect((await h.calls(botId))[0]).toMatchObject({
+        status: 'accepted',
+        cause: 'host_offline',
+        callback: 'sent',
+      }),
+    )
+    expect(h.posts).toEqual([
+      expect.objectContaining({ status: 'failed', error: 'Far is offline.' }),
+    ])
   })
 })

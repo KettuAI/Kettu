@@ -786,6 +786,7 @@ function remoteSessionState(summary: SessionSummary): BotWorkSessionState {
     workPending: summary.workPending === true,
     agentId: summary.agentId,
     ...(summary.botOutsideOnly ? { outsideOnly: true as const } : {}),
+    ...(summary.botDroppedCalls ? { droppedCalls: summary.botDroppedCalls } : {}),
     ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
     ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
   }
@@ -1048,6 +1049,7 @@ export function botRemoteSessionUpdateEvent(
     ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
     ...(summary.botDeliveryAt !== undefined ? { deliveryAt: summary.botDeliveryAt } : {}),
     ...(summary.botResumedAt !== undefined ? { resumedAt: summary.botResumedAt } : {}),
+    ...(summary.botDroppedCalls ? { droppedCalls: summary.botDroppedCalls } : {}),
     ...(summary.bot?.role === 'work' && summary.bot.requestId
       ? { botId: summary.bot.botId, botRequestId: summary.bot.requestId }
       : {}),

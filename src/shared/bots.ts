@@ -664,6 +664,8 @@ export const BOT_WEBHOOK_CAUSES = [
   'start_failed',
   'queue_full',
   'bad_key',
+  'host_offline',
+  'no_mode',
 ] as const
 export type BotWebhookCause = (typeof BOT_WEBHOOK_CAUSES)[number]
 
@@ -678,7 +680,7 @@ export interface BotWebhookDelivery {
   webhookId: string
   at: number
   status: BotWebhookAnswerStatus
-  /** Why it was turned down, when it was. */
+  /** Why it was turned down, or never run although it was accepted. */
   cause?: BotWebhookCause
   /** The caller's text of why it was turned down, kept only by calls logged before `cause`. */
   reason?: string
@@ -2954,6 +2956,8 @@ export type BotRemoteEvent =
       deliveryAt?: number | null
       /** When the user last sent the work session on, by the remote host's clock. */
       resumedAt?: number
+      /** Webhook calls the work session took but never ran, by delivery id. */
+      droppedCalls?: string[]
       /** Owning Bot id when this summary belongs to a Bot work session. */
       botId?: string
       /** Owning Bot request id when this summary belongs to a Bot work session. */
@@ -2982,6 +2986,8 @@ export interface BotWorkSessionState {
   agentId?: AgentId
   /** A webhook's session whose permissions the owner never changed; absent otherwise. */
   outsideOnly?: true
+  /** Webhook calls the session took but never ran, by delivery id. */
+  droppedCalls?: string[]
 }
 
 /** Remote Bot work session matched by `(botId, requestId)` during dispatch reconciliation. */

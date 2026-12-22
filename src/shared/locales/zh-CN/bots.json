@@ -1105,6 +1105,7 @@
     "webhookCallBadSignature": "签名或密钥不对，没开会话",
     "webhookCallRateLimited": "调用太频繁，没开会话",
     "webhookCallRejected": "没开会话：{{reason}}",
+    "webhookCallNotRun": "收下了，但没执行：{{reason}}",
     "webhookCallRejectedPlain": "被拒绝，没开会话",
     "webhookCallbackSent": "已回调",
     "webhookCallbackFailed": "回调没成功",
@@ -1116,7 +1117,9 @@
       "grant_gone": "Bot 已经没有这个项目的授权",
       "start_failed": "会话没能开起来",
       "queue_full": "Bot 排满了",
-      "bad_key": "sessionKey 不符合要求"
+      "bad_key": "sessionKey 不符合要求",
+      "host_offline": "会话所在的电脑不在线",
+      "no_mode": "会话被你改过，它的智能体没有和 Webhook 一样严的权限模式"
     },
     "webhookOpenSession": "打开会话",
     "webhookAtToday": "今天 {{time}}",

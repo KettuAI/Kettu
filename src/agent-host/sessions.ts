@@ -862,6 +862,7 @@ import {
   MODELS_FRESH_MS,
   PAUSED,
   DEFAULT_UPDATE_AUTO_RESUME_CONCURRENCY,
+  DROPPED_CALLS_KEPT,
 } from './sessions/constants'
 import { sanitizedTitle, fallbackTitle, isIgnoredCodexTitle } from './sessions/titles'
 import {
@@ -2461,6 +2462,7 @@ export class SessionManager {
       ...(record.botDelivery ? { botDeliveryAt: record.botDelivery.reportedAt } : {}),
       ...(record.botResumedAt !== undefined ? { botResumedAt: record.botResumedAt } : {}),
       ...(record.botOutsideOnly ? { botOutsideOnly: true as const } : {}),
+      ...(record.botDroppedCalls ? { botDroppedCalls: [...record.botDroppedCalls] } : {}),
       ...(record.interrupted ? { interrupted: { ...record.interrupted } } : {}),
       ...(session?.swarm
         ? {
@@ -7773,6 +7775,7 @@ export class SessionManager {
       'interrupted',
       'sessionAlwaysAllow',
       'botOutsideOnly',
+      'botDroppedCalls',
       'waitingDecisions',
       'memorySentAt',
       'promptPrefixRef',
@@ -7904,6 +7907,7 @@ export class SessionManager {
       'interrupted',
       'sessionAlwaysAllow',
       'botOutsideOnly',
+      'botDroppedCalls',
       'waitingDecisions',
       'memorySentAt',
       'memorySentTo',
@@ -8202,22 +8206,42 @@ export class SessionManager {
   /**
    * Starts a webhook's call in a session the owner has changed since: the turn runs at the call's
    * own level and the owner's mode comes back after it. False when it may start like any prompt.
+   * With no mode narrow enough it never runs: `fresh`, straight from its sender, it is turned
+   * down, and one that waited in the queue is noted as dropped.
    */
-  private startCallAtItsLevel(live: Live, item: QueuedPrompt): boolean {
+  private startCallAtItsLevel(live: Live, item: QueuedPrompt, fresh = false): boolean {
     const level = item.from?.bot?.level
     if (!level || !this.isCallInChangedSession(live, item.from)) return false
     const plan = this.botTurnPlan(live, level)
     if (plan?.mode === null) return false
     if (plan === null) {
+      if (fresh) {
+        throw new HostError(
+          'conflict',
+          'The session was changed since it opened, and its agent has no mode narrow enough.',
+          { reason: 'no_mode' },
+        )
+      }
       this.deps.diagnostics.log(
         'warn',
         `Dropped a webhook's call to session ${live.id}: its agent has no mode narrow enough.`,
       )
+      this.noteDroppedCall(live, item)
       this.drainQueue(live)
       return true
     }
     void this.startBotTurn(live, item, plan)
     return true
+  }
+
+  /** Keeps which webhook call will not run, for the Bot to say so in its list of calls. */
+  private noteDroppedCall(live: Live, item: QueuedPrompt): void {
+    const call = item.from?.webhookCall
+    if (!call || live.record.bot?.sourceKind !== 'webhook') return
+    const { botDroppedCalls: before = [] } = live.record
+    live.record.botDroppedCalls = [...before, call].slice(-DROPPED_CALLS_KEPT)
+    this.persist(live)
+    this.touch(live.id)
   }
 
   /** The owner made a webhook's session go further, so no call from outside may use it again. */
@@ -27396,7 +27420,7 @@ export class SessionManager {
           ? live.pendingInterSession.length === 0 && !this.hasRunnableUserQueue(live)
           : queue.length === 0 || queuePaused)
       ) {
-        if (from && this.startCallAtItsLevel(live, this.promptFrom(content, from))) {
+        if (from && this.startCallAtItsLevel(live, this.promptFrom(content, from), true)) {
           return { itemId: null }
         }
         // At once: another prompt waiting on the same revive must see this turn running.
@@ -29171,6 +29195,7 @@ export class SessionManager {
         delete record.interrupted
         delete record.sessionAlwaysAllow
         delete record.botOutsideOnly
+        delete record.botDroppedCalls
         delete record.waitingDecisions
         delete record.memorySentAt
         delete record.promptPrefixRef
@@ -29492,6 +29517,7 @@ export class SessionManager {
       'interrupted',
       'sessionAlwaysAllow',
       'botOutsideOnly',
+      'botDroppedCalls',
       'waitingDecisions',
       'promptPrefixRef',
       'promptPrefixSnapshot',
@@ -29632,6 +29658,7 @@ export class SessionManager {
         'interrupted',
         'sessionAlwaysAllow',
         'botOutsideOnly',
+        'botDroppedCalls',
         'waitingDecisions',
         'memorySentAt',
         'memorySentTo',
@@ -42120,6 +42147,7 @@ export class SessionManager {
         'warn',
         `Dropped a Bot's message to session ${live.id}: its agent has no mode narrow enough.`,
       )
+      for (const item of batch) this.noteDroppedCall(live, item)
       const started = this.drainInterSessionSync(live)
       if (!started) this.touch(live.id)
       return started
@@ -42451,7 +42479,7 @@ export class SessionManager {
     ) {
       if (
         effectiveFrom &&
-        this.startCallAtItsLevel(live, this.promptFrom(content, effectiveFrom))
+        this.startCallAtItsLevel(live, this.promptFrom(content, effectiveFrom), true)
       ) {
         return { delivered: 'sent' }
       }
