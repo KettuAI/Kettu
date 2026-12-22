@@ -29939,6 +29939,152 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('session browser tabs stale answers (#8721)', () => {
+    it.each(['archive', 'reconnect'] as const)(
+      'ignores an answer that arrives after an %s cleared the cache',
+      async (cause) => {
+        const mod = await import('./session-browser-tabs')
+        const answers: ((result: unknown) => void)[] = []
+        hostMock.mockImplementation(() => new Promise((resolve) => answers.push(resolve)))
+        const tab = { id: 't1', url: 'https://old.example/', title: 'Old' }
+
+        const stale = mod.loadSessionBrowserTabs('s')
+        if (cause === 'archive') mod.forgetSessionBrowserTabs('s')
+        else mod.hostBrowserTabsOpened(null)
+        answers[0]!({ tabs: [tab] })
+        await stale
+        expect(mod.useSessionBrowserTabsStore.getState().bySession).toEqual({})
+
+        // The session is still unsynced, so the next read asks the host again.
+        mod.ensureSessionBrowserTabs('s')
+        expect(hostMock).toHaveBeenCalledTimes(2)
+      },
+    )
+
+    it('does not mark a reconnected host unsupported by an answer of the old connection', async () => {
+      const mod = await import('./session-browser-tabs')
+      let reject: (error: unknown) => void = () => {}
+      hostMock.mockImplementationOnce(() => new Promise((_, fail) => (reject = fail)))
+      const stale = mod.loadSessionBrowserTabs('s')
+      mod.hostBrowserTabsOpened(null)
+      reject({ code: 'unknown_method' })
+      await stale
+      hostMock.mockResolvedValue({ tabs: [] })
+      mod.ensureSessionBrowserTabs('s')
+      expect(hostMock).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  describe('saved browser pages restore (#8723, #8724, #8728)', () => {
+    const PAGES_KEY = 'browser-pages:v1'
+    const A = 'https://a.example/'
+    const B = 'https://b.example/'
+
+    /** The store over a fake main that keeps one session's tabs and reports each change. */
+    async function setup() {
+      localStorage.setItem(
+        PAGES_KEY,
+        JSON.stringify({
+          s: {
+            pages: [
+              { id: 't1', url: A },
+              { id: 't2', url: B },
+            ],
+            selected: 1,
+          },
+        }),
+      )
+      // An import an earlier test left running may load the store before the pages are saved, or
+      // mark this run as loaded: start from a fresh store that always takes this for a first load.
+      vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: () => {} })
+      vi.resetModules()
+      const tabs: { id: string; url: string }[] = []
+      let selected: string | null = null
+      let report: (state: unknown) => void = () => {}
+      const emit = (): void =>
+        report({ sessionId: 's', tabs: [...tabs], selected, agentTab: null, url: null })
+      const add = (url: string): string => {
+        const id = `t${tabs.length + 1}`
+        tabs.push({ id, url })
+        selected ??= id
+        emit()
+        return id
+      }
+      const select = (id: string): void => {
+        selected = id
+        emit()
+      }
+      const restoreTab = vi.fn(async (_id: string, url: string): Promise<string | null> => add(url))
+      const listen = (): void => {}
+      Object.assign(window, { addEventListener: listen })
+      Object.assign(window.kettu, {
+        browser: {
+          restoreTab,
+          setActiveSession: listen,
+          selectTab: vi.fn(async (_id: string, tab: string) => select(tab)),
+          setSessions: listen,
+          onState: (callback: typeof report) => (report = callback),
+          onExternalState: listen,
+          onExternalNotice: listen,
+          onAnnotated: listen,
+          onConsoleErrors: listen,
+          onOpened: listen,
+        },
+      })
+      const browser = await import('./browser')
+      const view = await import('./view')
+      browser.initBrowser()
+      return {
+        ...browser,
+        view,
+        restoreTab,
+        tabs,
+        add,
+        select,
+        selected: () => selected,
+        saved: () =>
+          (
+            JSON.parse(localStorage.getItem(PAGES_KEY) ?? '{}') as Record<
+              string,
+              { pages: { url: string }[]; selected: number }
+            >
+          ).s,
+      }
+    }
+
+    it('keeps the pages it could not open and opens only them on the next try', async () => {
+      const { restorePages, restoreTab, tabs, add, selected, saved } = await setup()
+      restoreTab.mockImplementationOnce(async (_, url) => add(url)).mockResolvedValueOnce(null)
+      await restorePages('s')
+      expect(tabs.map((tab) => tab.url)).toEqual([A])
+      expect(saved()?.pages.map((page) => page.url)).toEqual([A, B])
+      expect(saved()?.selected).toBe(1)
+
+      await restorePages('s')
+      expect(restoreTab.mock.calls.map(([, url]) => url)).toEqual([A, B, B])
+      expect(tabs.map((tab) => tab.url)).toEqual([A, B])
+      expect(selected()).toBe('t2')
+      expect(saved()).toEqual({ pages: tabs, selected: 1 })
+
+      await restorePages('s')
+      expect(restoreTab).toHaveBeenCalledTimes(3)
+    })
+
+    it('leaves the tab and the panel the user chose meanwhile', async () => {
+      const { restorePages, restoreTab, view, add, select, selected } = await setup()
+      view.toggleSidePane('s', 'files', true)
+      restoreTab.mockImplementationOnce(async (_, url) => {
+        const id = add(url)
+        select(add('https://user.example/'))
+        view.toggleSidePane('s', 'terminal', true)
+        return id
+      })
+      await restorePages('s')
+      expect(selected()).toBe('t2')
+      expect(view.useViewStore.getState().sidePane.s).toBe('terminal')
+    })
+  })
+
   describe('project group and move races across hosts (#8768, #8769, #8770)', () => {
     const REMOTE = '0123456789abcdef0123456789abcdef'
     const remotePath = (name: string): string => `kettu-host:${REMOTE}:/${name}`
