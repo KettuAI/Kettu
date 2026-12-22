@@ -34,7 +34,7 @@ import {
   REFRESH_RETRY_WINDOW_MS,
   REFRESH_TIMEOUT_MS,
   retryRefresh,
-  signedOutReason,
+  revokedReason,
   signInFailure,
   submitFailure,
   type AccountApi,
@@ -1715,17 +1715,10 @@ export class Account {
       return
     }
     if (isRevokedRefreshError(error)) {
-      if (error.code === 'account_disabled') {
-        this.options.log.warn(
-          `The account service ended the sign-in (code=${error.code}, status=${error.status}, reason=${error.reason ?? 'none'}): ${error.message}`,
-        )
-        await this.forget('disabled')
-        return
-      }
       this.options.log.warn(
         `The account service ended the sign-in (code=${error.code}, status=${error.status}, reason=${error.reason ?? 'none'}): ${error.message}`,
       )
-      await this.forget(signedOutReason(error.reason))
+      await this.forget(revokedReason(error))
       return
     }
     if (isTransientRefreshError(error) && this.stored) {
