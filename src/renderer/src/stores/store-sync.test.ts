@@ -5898,6 +5898,66 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(liveReplay).toHaveBeenCalledWith('replay:t-live')
     })
 
+    it.each(['remote-host-1', null])(
+      'keeps a terminal started while the list was on its way running (#8722, host %s)',
+      async (hostId) => {
+        const termsMod = await import('./terminals')
+        const makeInfo = (id: string, busy: boolean) => ({
+          id,
+          projectPath: '/proj',
+          sessionId: 's1',
+          shell: '/bin/zsh',
+          title: 'zsh',
+          name: null,
+          namedBy: null,
+          createdAt: 1,
+          busy,
+          exitCode: null,
+          owner: null,
+          agentAllowed: false,
+          control: { kind: 'idle' as const },
+          waiting: null,
+          localUrl: null,
+        })
+        if (hostId) for (const id of ['t-kept', 't-ended', 't-new']) terminalHosts.set(id, hostId)
+        for (const id of ['t-kept', 't-ended']) {
+          termsMod.takeTerminalEvent({ type: 'terminal.info', info: makeInfo(id, true) })
+        }
+
+        const list = deferred<unknown[]>()
+        if (hostId) {
+          terminalsAtMock.mockReturnValue(list.promise)
+          void termsMod.reattachTerminals(hostId)
+        } else {
+          terminalsMock.mockReturnValue(list.promise)
+          let connected: (state: 'connected') => void = () => {}
+          Object.assign(window.kettu, {
+            terminals: {
+              onEvent: () => {},
+              onConnection: (listener: typeof connected) => {
+                connected = listener
+              },
+            },
+          })
+          termsMod.initTerminals()
+          connected('connected')
+        }
+        const agentControl = { kind: 'agent' as const, acting: true }
+        termsMod.takeTerminalEvent({
+          type: 'terminal.info',
+          info: { ...makeInfo('t-new', true), control: agentControl },
+        })
+        list.resolve([makeInfo('t-kept', true)])
+        await flushMicrotasks()
+
+        const { byId, controls } = termsMod.useTerminalsStore.getState()
+        expect(byId['t-kept']).toMatchObject({ stale: false, busy: true })
+        expect(byId['t-ended']).toMatchObject({ stale: true, busy: false })
+        expect(byId['t-new']).toMatchObject({ stale: false, busy: true })
+        expect(controls['t-new']).toEqual(agentControl)
+      },
+    )
+
     it('clears instance.visible on disposeInstance and aborts in-flight loadWebgl without leaking WebGL2 contexts', async () => {
       let webglConstructed = 0
       const addonDisposed = vi.fn()

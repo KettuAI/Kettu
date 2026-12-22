@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MainToTerminalHost, TerminalHostToMain } from '@shared/host-control'
+import { TERMINAL_CALL_TIMEOUT_MS, type TerminalCall } from '@shared/terminal-agent'
 import type { UtilityHostConfig, UtilityHostExitReason, UtilityHostState } from './utility-host'
 
 class FakeMessagePortMain extends EventEmitter {
@@ -203,5 +204,66 @@ describe('TerminalHost remote device port idle-shutdown tracking (#8317)', () =>
     host.emit({ type: 'terminal-host:device-port-closed', devicePortId: queuedId })
     host.probeResult = []
     await expect(host.config.isIdle?.()).resolves.toBe(true)
+  })
+})
+
+describe('TerminalHost queued call timeout (#8682)', () => {
+  const call: TerminalCall = { kind: 'list', sessionId: 's1' }
+
+  beforeEach(() => {
+    instances.length = 0
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('never sends a queued call that timed out, and still sends one that did not', async () => {
+    const terminalHost = new TerminalHost({
+      settings: () => ({ shellPath: null, fontSize: 13, allowDevices: true }),
+    })
+    const host = instances[0]!
+    const sentCallIds = (): number[] =>
+      host.posted.flatMap(({ message }) =>
+        message.type === 'terminal-host:call' ? [message.callId] : [],
+      )
+
+    // Mid-idle-stop the host takes no message, so both calls queue.
+    host.state = 'stopping'
+    const expired = terminalHost.call(call)
+    await vi.advanceTimersByTimeAsync(TERMINAL_CALL_TIMEOUT_MS - 1_000)
+    const live = terminalHost.call(call)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(expired).resolves.toMatchObject({ error: { code: 'failed' } })
+
+    host.exit(true, 'idle')
+    host.state = 'starting'
+    host.becomeReady()
+    expect(sentCallIds()).toEqual([2])
+
+    // A late answer to the expired call is dropped, and the live one still settles.
+    host.emit({ type: 'terminal-host:answer', callId: 1, answer: { result: { kind: 'closed' } } })
+    host.emit({
+      type: 'terminal-host:answer',
+      callId: 2,
+      answer: { result: { kind: 'list', terminals: [] } },
+    })
+    await expect(live).resolves.toEqual({ result: { kind: 'list', terminals: [] } })
+  })
+
+  it('drops queued calls when the host exits for another reason than idling', async () => {
+    const terminalHost = new TerminalHost({
+      settings: () => ({ shellPath: null, fontSize: 13, allowDevices: true }),
+    })
+    const host = instances[0]!
+    host.state = 'stopping'
+    const dropped = terminalHost.call(call)
+    host.exit(false, 'crash')
+    await expect(dropped).resolves.toMatchObject({ error: { code: 'unavailable' } })
+
+    host.state = 'starting'
+    host.becomeReady()
+    expect(host.posted).toHaveLength(0)
   })
 })
