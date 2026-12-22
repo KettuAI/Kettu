@@ -66,6 +66,8 @@ export interface RelayBandInput {
   wanted: ReadonlySet<string>
   /** The nodes drawn before, so the ones that stay keep their places. */
   before: readonly string[]
+  /** The relays that serve the left column alone (-1) or the right one alone (1). */
+  sides?: ReadonlyMap<string, number>
   /** The band's width inside its padding. */
   width: number
   gap: number
@@ -133,9 +135,21 @@ function chipsOf(topology: Topology, nodes: readonly TopoRelay[]): RelayChip[] {
 /**
  * The nodes from left to right: one that stays keeps its place, and a new one takes a freed place.
  * With none new the last one takes it, so when links move over one by one, the relay they move to
- * ends up where the old one was and the others are where they were.
+ * ends up where the old one was and the others are where they were. Only those that serve one side
+ * alone trade places, when one for the left stands right of one for the right.
  */
-function ordered(nodes: readonly TopoRelay[], before: readonly string[]): string[] {
+function ordered(
+  nodes: readonly TopoRelay[],
+  before: readonly string[],
+  sides: ReadonlyMap<string, number> = new Map(),
+): string[] {
+  const order = kept(nodes, before)
+  const sided = order.filter((id) => sides.has(id))
+  const sorted = sided.toSorted((a, b) => sides.get(a)! - sides.get(b)!)
+  return order.map((id) => (sides.has(id) ? sorted.shift()! : id))
+}
+
+function kept(nodes: readonly TopoRelay[], before: readonly string[]): string[] {
   const ids = new Set(nodes.map((relay) => relay.id))
   const fresh = nodes
     .filter((relay) => !before.includes(relay.id))
@@ -239,7 +253,7 @@ export function relayBand(input: RelayBandInput): RelayBand {
   }
   const nodes = all.slice(0, count)
   const chips = chipsOf(topology, nodes)
-  const order = ordered(nodes, input.before)
+  const order = ordered(nodes, input.before, input.sides)
   const byId = new Map(nodes.map((relay) => [relay.id, relay]))
   const nodeWidths = order.map((id) => nodeWidth(byId.get(id)!))
   const chipW = chipWidths(chips)

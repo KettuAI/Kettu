@@ -182,7 +182,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  max-width: min(260px, calc(50% - 46px));
+  max-width: min(260px, calc(50% - 56px));
   padding: 9px 12px 9px 10px;
   border-radius: 12px;
   background: var(--bg-surface);
@@ -443,7 +443,7 @@
 
 /* The card's smaller nodes; a name that does not fit wraps, it is never cut. */
 .topo-stage[data-layout='compact'] .topo-node {
-  max-width: min(168px, calc(50% - 22px));
+  max-width: min(168px, calc(50% - 30px));
   gap: 8px;
   padding: 6px 10px 6px 6px;
   border-radius: 10px;
