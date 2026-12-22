@@ -184,6 +184,11 @@ export type StepSendDelivery = 'sent' | 'steered' | 'queued' | 'dropped'
 export interface StepSendOptions {
   /** Wake an active turn blocked only in an interruptible wait (such as clock.sleep). */
   wakeInterruptible?: boolean
+  /**
+   * Called as a queued prompt leaves the queue; the agent gets the prompt once it resolves, and
+   * not when it rejects. Called again when the prompt went back to the queue meanwhile.
+   */
+  beforeDelivery?: () => Promise<void>
   /** Called once a queued prompt is actually delivered (sent or steered) into the session. */
   onDelivered?: () => void
   /** Called if a queued prompt is dropped or removed before delivery. */
@@ -2811,7 +2816,8 @@ export class TaskEngine implements TaskSessionHooks {
       const merged = await this.mergeArrivalsForLaunch(taskId, roundId, task, round)
       if (!merged) return
       // A retried round keeps its first record, so what it changed before the retry still counts.
-      const pathBase = round.pathBase ?? (await this.recordPathBase(task, round))
+      const firstBase = round.pathBase
+      const pathBase = firstBase ?? (await this.recordPathBase(task, round))
       const localResolveAttachment = await this.resolveLocalPromptAttachments(
         taskId,
         roundId,
@@ -2966,8 +2972,48 @@ export class TaskEngine implements TaskSessionHooks {
           !round.pausedByCircuitBreaker &&
           (round.state === 'starting' || round.state === 'queued') &&
           this.roundOfSession(reusedId)?.round === round
+        // What the turns ahead of a queued prompt change is not this round's, so its files are
+        // recorded anew as the prompt leaves the queue.
+        let recording = 0
+        let queuedBase: RoundRecord['pathBase']
+        const applyBase = () => {
+          if (queuedBase && this.tasks.get(taskId) === task) round.pathBase = queuedBase
+        }
+        const beforeDelivery = async () => {
+          const own = ++recording
+          queuedBase = undefined
+          try {
+            const base = await this.recordPathBase(task, round)
+            if (own !== recording) return
+            queuedBase = base
+            if (delivered) {
+              applyBase()
+              this.save(task)
+            }
+          } catch (error) {
+            // Still in the queue: it is recorded again when the prompt leaves it.
+            if (own === recording && delivered) {
+              await this.locked(() => {
+                if (
+                  this.closed ||
+                  this.tasks.get(taskId) !== task ||
+                  task.status !== 'running' ||
+                  !(WORKING.has(round.state) || round.state === 'queued')
+                ) {
+                  return
+                }
+                delete round.pathBase
+                this.stick(round, 'start_failed', (error as Error).message)
+                this.save(task)
+                this.pump()
+              })
+            }
+            throw error
+          }
+        }
         const onDelivered = () => {
           delivered = true
+          applyBase()
           if (!this.pendingDispatch.has(round.id)) return
           const startedAt = this.now()
           this.deliveredDispatch.add(round.id)
@@ -3017,6 +3063,7 @@ export class TaskEngine implements TaskSessionHooks {
         }
         const result = await this.deps.sessions.send(reusedId, dispatchPlan.text, due, {
           wakeInterruptible: true,
+          ...(pathBase && !firstBase ? { beforeDelivery } : {}),
           onDelivered,
           onDropped,
         })
@@ -3089,6 +3136,10 @@ export class TaskEngine implements TaskSessionHooks {
           }
           this.bySession.set(createdSummary.id, { taskId, roundId })
           this.deps.events.sessionBound?.(createdSummary.id)
+        }
+        // The round has not started, so its files are recorded when it does.
+        if ((delivery === 'queued' || delivery === 'dropped') && !delivered && !firstBase) {
+          delete round.pathBase
         }
         if (delivery === 'queued' && !delivered) {
           if (dropped) {

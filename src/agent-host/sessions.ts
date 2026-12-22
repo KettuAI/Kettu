@@ -1802,6 +1802,8 @@ interface Turn {
   cancelRequested: boolean
   /** Whether `connection.prompt(...)` has been dispatched for the current attempt (or an agent turn). */
   promptDispatched?: boolean
+  /** What must finish before the agent gets the prompt; the turn fails when it does. */
+  ready?: Promise<void>
   /** 取消请求发出后的阶段耗时追踪记录，在 endTurn/failTurn 收敛时消费并输出日志。 */
   cancelTrace?: TurnCancelTrace
   fallback: ReturnType<typeof setTimeout> | null
@@ -2398,6 +2400,7 @@ interface Live {
 interface KettuQueuedMeta {
   due?: () => boolean
   wakeInterruptible?: boolean
+  beforeDelivery?: () => Promise<void>
   onDelivered?: () => void
   onDropped?: () => void
 }
@@ -21003,6 +21006,7 @@ export class SessionManager {
     const meta: KettuQueuedMeta = {
       ...(due ? { due } : {}),
       ...(options?.wakeInterruptible ? { wakeInterruptible: true } : {}),
+      ...(options?.beforeDelivery ? { beforeDelivery: options.beforeDelivery } : {}),
       ...(options?.onDelivered ? { onDelivered: options.onDelivered } : {}),
       ...(options?.onDropped ? { onDropped: options.onDropped } : {}),
     }
@@ -33936,6 +33940,10 @@ export class SessionManager {
             : null
         if (!stillQueued()) return 'cancelled'
         const liveMeta = live.kettuQueued.get(itemId)
+        if (liveMeta?.beforeDelivery && liveMeta.due?.() !== false) {
+          await liveMeta.beforeDelivery()
+          if (!stillQueued()) return 'cancelled'
+        }
         if (liveMeta?.due && !liveMeta.due()) {
           this.removeQueuedItem(live, itemId, true)
           return 'cancelled'
@@ -34284,6 +34292,12 @@ export class SessionManager {
       queuedLanguage,
       next.channel,
     )
+    if (meta?.beforeDelivery && live.turn) {
+      const ready = meta.beforeDelivery()
+      // A turn stopped before its prompt goes never waits for it.
+      ready.catch(() => {})
+      live.turn.ready = ready
+    }
   }
 
   private pauseQueue(live: Live): void {
@@ -36681,6 +36695,10 @@ export class SessionManager {
           wire = this.appendQuotedChannelBlock(wire, opening.channel)
         }
         if (cancelledBeforePrompt()) return
+        if (turn.ready) {
+          await turn.ready
+          if (cancelledBeforePrompt()) return
+        }
         const runtimeConnection = this.deps.agents.runtime(expectedAgentId)?.connection
         if (
           live.connection !== connection ||
