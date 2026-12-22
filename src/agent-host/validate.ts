@@ -4537,7 +4537,15 @@ export function createValidators(platform: Platform): Validators {
         }
         subpath = o.subpath
       }
-      return { url, ...(subpath !== undefined ? { subpath } : {}) }
+      const commit = optionalString(o, 'commit', 40)
+      if (commit !== undefined && !/^[0-9a-f]{40}$/.test(commit)) {
+        throw invalidParams('commit must be a full commit id')
+      }
+      return {
+        url,
+        ...(subpath !== undefined ? { subpath } : {}),
+        ...(commit !== undefined ? { commit } : {}),
+      }
     },
     'market.checkZipPublish': (params) => {
       const o = fields(params)

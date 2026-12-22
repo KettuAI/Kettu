@@ -120,7 +120,7 @@ const api = (
   fetcher: typeof fetch,
 ): Promise<Buffer> =>
   get(
-    `https://api.github.com/repos/${owner}/${repo}/${path}`,
+    `https://api.github.com/repos/${owner}/${repo}${path && `/${path}`}`,
     max,
     { accept, 'x-github-api-version': '2022-11-28' },
     fetcher,
@@ -141,12 +141,63 @@ export async function commitAt(
   return commit
 }
 
-function parsed(body: Buffer): { tree?: unknown; truncated?: unknown } | null {
+function parsed(body: Buffer): Record<string, unknown> | null {
   try {
-    return JSON.parse(body.toString('utf8')) as { tree?: unknown; truncated?: unknown } | null
+    const value = JSON.parse(body.toString('utf8')) as unknown
+    return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null
   } catch {
     return null
   }
+}
+
+/** What GitHub says of a repository beside its files. */
+export interface RepositoryInfo {
+  description: string | null
+  homepage: string | null
+  topics: string[]
+  /** The SPDX id of the license GitHub found; null for none or one it does not know. */
+  license: string | null
+}
+
+export interface RepositoryRelease {
+  tag: string
+  notes: string | null
+}
+
+const INFO_BYTES = 1024 * 1024
+const filled = (value: unknown): string | null =>
+  typeof value === 'string' && value.trim() !== '' ? value.trim() : null
+
+/** A repository's description, homepage, topics and license, in one request of GitHub's API. */
+export async function repositoryInfo(
+  repository: GithubRepository,
+  fetcher: typeof fetch = fetch,
+): Promise<RepositoryInfo> {
+  const answer = parsed(
+    await api(repository, '', 'application/vnd.github+json', INFO_BYTES, fetcher),
+  )
+  const spdx = filled((answer?.license as { spdx_id?: unknown } | null | undefined)?.spdx_id)
+  return {
+    description: filled(answer?.description),
+    homepage: filled(answer?.homepage),
+    topics: Array.isArray(answer?.topics)
+      ? answer.topics.filter((topic): topic is string => typeof topic === 'string')
+      : [],
+    license: spdx === 'NOASSERTION' ? null : spdx,
+  }
+}
+
+/** The release of a tag, in one request of GitHub's API; throws when the tag has none. */
+export async function releaseAt(
+  repository: GithubRepository,
+  tag: string,
+  fetcher: typeof fetch = fetch,
+): Promise<RepositoryRelease> {
+  const path = `releases/tags/${tag.split('/').map(encodeURIComponent).join('/')}`
+  const answer = parsed(
+    await api(repository, path, 'application/vnd.github+json', INFO_BYTES, fetcher),
+  )
+  return { tag, notes: filled(answer?.body) }
 }
 
 /** Every file of the repository at a commit; throws when GitHub lists only some of them. */
