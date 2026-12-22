@@ -572,12 +572,14 @@
   --traffic-lights: calc(60px / var(--zoom));
   /* 交通灯与左上角控件之间的间距；没有交通灯时为 0。 */
   --corner-gap: 0px;
+  /* Where the corner's lights and controls start, from the window's left edge. */
+  --corner-start: 20px;
   /* A top bar in the window's top left corner starts where the corner's controls do, from the
      edge of its sheet. Beside the activity bar and without lights they start before the sheet;
      --corner-overlap is by how much. */
   --corner-inset: max(
     0px,
-    calc(20px + var(--traffic-lights) + var(--corner-gap) - var(--sheet-gap))
+    calc(var(--corner-start) + var(--traffic-lights) + var(--corner-gap) - var(--sheet-gap))
   );
   --corner-overlap: 0px;
   /* Windows and Linux: the room the window's own buttons take at the row's right end. */
