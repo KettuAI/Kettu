@@ -24,6 +24,7 @@ import { createWorktreeGit } from '../worktrees/git'
 import { WorktreeManager } from '../worktrees/manager'
 import { BotManager, type BotManagerDeps, type BotSessionBridge } from './manager'
 import { BotWorkUserSends } from './user-send'
+import { signWebhookBody } from './webhooks'
 
 const PLATFORM = process.platform as Platform
 const GIT_ENV = {
@@ -138,6 +139,9 @@ async function startHost(dir: string, repo: string) {
     lastTurnReason: summary.lastTurn?.reason ?? null,
     workPending: summary.workPending === true,
     interrupted: summary.interrupted ?? null,
+    agentId: summary.agentId,
+    ...(summary.botOutsideOnly ? { outsideOnly: true as const } : {}),
+    ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
   })
   const sessions: SessionManager = new SessionManager({
     platform: PLATFORM,
@@ -177,12 +181,15 @@ async function startHost(dir: string, repo: string) {
   } as ConstructorParameters<typeof SessionManager>[0])
 
   const reports: string[] = []
+  const secrets = new Map<string, string>()
   const remoteCalls: BotRemoteCall[] = []
   const bridge = {
     createMainSession: async () => ({ sessionId: 'main-1' }),
     createWorkSession: (params) => sessions.createBotWorkSession(params),
-    sendMessage: async (_id, content) => {
-      reports.push(JSON.stringify(content))
+    sendMessage: async (id, content, options) => {
+      if (sessions.has(id)) {
+        await sessions.queue(id, content, null, undefined, undefined, { from: options?.from })
+      } else reports.push(JSON.stringify(content))
     },
     addNotice: () => {},
     readLatestReply: async () => 'Done.',
@@ -216,6 +223,14 @@ async function startHost(dir: string, repo: string) {
     emit: () => {},
     log: () => {},
     reportDebounceMs: 1,
+    webhooks: {
+      secret: (id: string) => secrets.get(id) ?? null,
+      setSecret: async (id: string, secret: string | null) => {
+        if (secret !== null) secrets.set(id, secret)
+      },
+      baseUrl: () => 'https://hooks.example.test/',
+      changed: () => {},
+    },
     remote: async (call: BotRemoteCall) => {
       remoteCalls.push(call)
       if (call.kind === 'list_targets') {
@@ -255,6 +270,23 @@ async function startHost(dir: string, repo: string) {
   const running = () => vi.waitFor(() => expect(turns.length).toBeGreaterThan(0), 10_000)
   const say = (sessionId: string, text = 'continue') =>
     sends.run(sessionId, () => sessions.queue(sessionId, [{ type: 'text', text }], 'port'))
+  let calls = 0
+  const call = (hookId: string, body: object) => {
+    const raw = Buffer.from(JSON.stringify(body))
+    const at = Math.floor(Date.now() / 1000)
+    return bots.handleWebhookCall({
+      deliveryId: `wh_${++calls}`,
+      entryId: hookId,
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-kettu-timestamp': String(at),
+        'x-kettu-signature': signWebhookBody(secrets.get(hookId)!, at, raw),
+      },
+      body: raw,
+      receivedAt: Date.now(),
+    })
+  }
   const folder = (sessionId: string): string => sessions.summary(sessionId).worktree!.path
   return {
     worktrees,
@@ -267,6 +299,7 @@ async function startHost(dir: string, repo: string) {
     request,
     running,
     say,
+    call,
     folder,
     stop,
     end: (stopReason: StopReason = 'end_turn') => turns.shift()!(stopReason),
@@ -454,6 +487,58 @@ describe('cleaning up a Bot work worktree (#9456)', { timeout: 30_000 }, () => {
     await settle()
     expect(existsSync(path.join(folder, 'new.txt'))).toBe(true)
     expect(await h.notices(work.sessionId, 'could not check')).toBe(1)
+  })
+
+  it('keeps cancelled webhook work through the next call and once its key moves on', async () => {
+    const { dir, repo } = await makeRepo()
+    const h = await startHost(dir, repo)
+    const bot = await h.bots.create({
+      name: 'Worker',
+      handle: 'worker',
+      agentId: 'codex',
+      grants: [{ kind: 'project', hostId: null, path: repo, level: 'full' }],
+    })
+    await h.bots.ensureMainSession(bot.id)
+    const { webhookId } = await h.bots.createWebhook(bot.id, {
+      name: 'Shop',
+      instruction: 'Answer.',
+      maxLevel: 'full',
+      project: { hostId: null, path: repo, name: 'app' },
+    })
+    await h.call(webhookId, { sessionKey: 'c1' })
+    await h.running()
+    const [work] = await h.bots.workOf(bot.id)
+    const sessionId = work!.sessionId!
+    const file = path.join(h.folder(sessionId), 'new.txt')
+    await writeFile(file, 'work\n')
+    await h.bots.cancelRequest(work!.id)
+    await settle()
+    expect(existsSync(file)).toBe(true)
+
+    await h.call(webhookId, { sessionKey: 'c1' })
+    await h.running()
+    expect(await h.request(bot.id, work!.id)).toMatchObject({ status: 'running', sessionId })
+    h.end()
+    await vi.waitFor(async () => {
+      expect((await h.request(bot.id, work!.id)).status).toBe('delivered')
+    }, 10_000)
+    await settle()
+    expect(existsSync(file)).toBe(true)
+
+    // A new session takes the key over, which puts the old one away.
+    const told = vi.spyOn(h.sessions, 'addBotNotice')
+    await h.call(webhookId, { sessionKey: 'c1', sessionReset: true })
+    await vi.waitFor(() => {
+      expect(h.sessions.summary(sessionId).archivedAt).not.toBeNull()
+    }, 10_000)
+    await settle()
+    expect(existsSync(file)).toBe(true)
+    // This host stores no threads, so the archived one is not read back.
+    expect(told).toHaveBeenCalledExactlyOnceWith(
+      sessionId,
+      expect.objectContaining({ description: expect.stringContaining('uncommitted') }),
+      { once: true },
+    )
   })
 
   it('stops when a turn starts while it looks, and has one that comes later wait', async () => {
