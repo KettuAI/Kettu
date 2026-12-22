@@ -30820,4 +30820,109 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(useTasksStore.getState().hosts.t1).toBe('host-a')
     })
   })
+
+  describe('tasks store list and action races (#8953)', () => {
+    const taskView = (
+      id: string,
+      title: string,
+      updatedAt: number,
+      archivedAt?: number,
+    ): TaskView =>
+      ({ id, title, updatedAt, archivedAt, steps: [], agents: [] }) as unknown as TaskView
+
+    /** Starts a list read that answers when `answer` is called. */
+    async function pendingList(hostId: string | null = null) {
+      const { useTasksStore } = await import('./tasks')
+      let answer!: (list: TaskView[]) => void
+      hostAtMock.mockReturnValueOnce(new Promise<TaskView[]>((resolve) => (answer = resolve)))
+      return { useTasksStore, load: useTasksStore.getState().load(hostId), answer }
+    }
+
+    it('keeps changes pushed while the list was read, even with the same updatedAt', async () => {
+      const { useTasksStore } = await import('./tasks')
+      useTasksStore.getState().receive(taskView('t1', 'task', 300), null)
+      const { load, answer } = await pendingList()
+      useTasksStore.getState().receive(taskView('t1', 'task', 300, 310), null)
+      useTasksStore.getState().receive(taskView('t2', 'live', 300), null)
+      useTasksStore.getState().receive(taskView('t3', 'created', 300), null)
+      answer([taskView('t1', 'task', 300), taskView('t2', 'stale', 200)])
+      await load
+
+      const { summaries, hosts } = useTasksStore.getState()
+      expect(summaries.t1?.archivedAt).toBe(310)
+      expect(summaries.t2?.title).toBe('live')
+      expect(summaries.t3?.title).toBe('created')
+      expect(hosts).toEqual({ t1: null, t2: null, t3: null })
+    })
+
+    it('takes newer list entries and drops tasks the host no longer lists', async () => {
+      const { useTasksStore } = await import('./tasks')
+      useTasksStore.getState().receive(taskView('gone', 'gone', 100), null)
+      const { load, answer } = await pendingList()
+      useTasksStore.getState().receive(taskView('t1', 'live', 300), null)
+      answer([taskView('t1', 'newer', 400)])
+      await load
+      expect(Object.keys(useTasksStore.getState().summaries)).toEqual(['t1'])
+      expect(useTasksStore.getState().summaries.t1?.title).toBe('newer')
+    })
+
+    it('does not bring back a task removed while the list was read', async () => {
+      const { useTasksStore, load, answer } = await pendingList()
+      useTasksStore.getState().removed('t1')
+      answer([taskView('t1', 'stale', 200), taskView('t2', 'kept', 200)])
+      await load
+      expect(Object.keys(useTasksStore.getState().summaries)).toEqual(['t2'])
+      expect(useTasksStore.getState().hosts).toEqual({ t2: null })
+    })
+
+    /** Starts an action on the task that answers when `answer` is called. */
+    async function pendingAction() {
+      const { useTasksStore } = await import('./tasks')
+      useTasksStore.getState().receive(taskView('t1', 'before', 100), null)
+      let answer!: (view: TaskView) => void
+      const sent = new Promise<TaskView>((resolve) => (answer = resolve))
+      return { useTasksStore, action: useTasksStore.getState().request(null, () => sent), answer }
+    }
+
+    it.each([
+      ['older', 200],
+      ['equally old', 300],
+    ])('keeps a task.changed over an %s action result', async (_name, updatedAt) => {
+      const { useTasksStore, action, answer } = await pendingAction()
+      const live = taskView('t1', 'live', 300)
+      useTasksStore.getState().receive(live, null)
+      answer(taskView('t1', 'stale', updatedAt))
+      expect(await action).toBe(live)
+      expect(useTasksStore.getState().views.t1).toBe(live)
+      expect(useTasksStore.getState().summaries.t1?.title).toBe('live')
+    })
+
+    it('stores an action result when no event came', async () => {
+      const { useTasksStore, action, answer } = await pendingAction()
+      answer(taskView('t1', 'result', 100))
+      await action
+      expect(useTasksStore.getState().views.t1?.title).toBe('result')
+    })
+
+    it('does not bring back a task removed while the action ran', async () => {
+      const { useTasksStore, action, answer } = await pendingAction()
+      useTasksStore.getState().removed('t1')
+      answer(taskView('t1', 'stale', 400))
+      await action
+      expect(useTasksStore.getState().views).toEqual({})
+      expect(useTasksStore.getState().summaries).toEqual({})
+    })
+
+    it('does not bring back a task whose host disconnected while the action ran', async () => {
+      const { tasksHostClosed, useTasksStore } = await import('./tasks')
+      useTasksStore.getState().receive(taskView('t1', 'before', 100), 'host-a')
+      let answer!: (view: TaskView) => void
+      const sent = new Promise<TaskView>((resolve) => (answer = resolve))
+      const action = useTasksStore.getState().request('host-a', () => sent)
+      tasksHostClosed('host-a')
+      answer(taskView('t1', 'stale', 400))
+      await action
+      expect(useTasksStore.getState().summaries).toEqual({})
+    })
+  })
 })

@@ -74,8 +74,7 @@ function useTaskRequest(taskId: string) {
     setBusy(true)
     setError(null)
     try {
-      const view = await request()
-      useTasksStore.getState().receive(view, useTasksStore.getState().hosts[taskId] ?? null)
+      await useTasksStore.getState().request(taskHost(taskId), request)
       return true
     } catch (reason) {
       setError(errorMessage(reason))

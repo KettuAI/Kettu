@@ -29,7 +29,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage, host, taskHost } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { openTask, useViewStore } from '@renderer/stores/view'
@@ -138,14 +138,9 @@ export function CancelTaskDialog({
     inFlightIdsRef.current.add(target.id)
     onOpenChange(false)
     try {
-      const originHostId = useTasksStore.getState().hosts[target.id] ?? null
-      const view = await host('tasks.cancel', { taskId: target.id })
-      if (view) {
-        const currentHosts = useTasksStore.getState().hosts
-        if (originHostId === null || target.id in currentHosts) {
-          useTasksStore.getState().receive(view, currentHosts[target.id] ?? originHostId)
-        }
-      }
+      await useTasksStore
+        .getState()
+        .request(taskHost(target.id), () => host('tasks.cancel', { taskId: target.id }))
       onCancelled?.(target)
     } catch (error) {
       toast(errorMessage(error))
