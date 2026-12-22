@@ -50,6 +50,8 @@ export interface PortHubDeps {
   validators: Validators
   /** A port closed: its watches and retains go with it. */
   closed(portId: string): void
+  /** Sees every event broadcast, whether or not a port is open. */
+  broadcasted?(event: HostEvent): void
   log(level: 'info' | 'warn' | 'error', message: string): void
 }
 
@@ -423,6 +425,7 @@ export class PortHub {
   }
 
   broadcast(event: HostEvent): void {
+    this.deps.broadcasted?.(event)
     const cache: OutboundEventCache = {}
     for (const [portId, channel] of this.ports) {
       if (!this.takesEvent(portId, event)) continue

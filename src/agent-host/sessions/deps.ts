@@ -645,10 +645,6 @@ export interface SessionManagerDeps {
   botWorkHasActiveRequest?(sessionId: string): boolean
   /** Whether `sessionId` is linked to any non-deletable unfinished `BotRequest`. */
   botWorkHasUnfinishedRequest?(sessionId: string): boolean
-  /** Fail-closed BotManager retention guard for a local `bot_work` session. */
-  botWorkProtectedForRetention?(sessionId: string): boolean
-  /** Notifies host/BotManager after expired archived `bot_work` sessions were pruned. */
-  onBotWorkPruned?(sessionIds: readonly string[]): Promise<void>
   /** Whether a local `bot_work` session is linked only to superseded `BotRequest` attempts. */
   botWorkSuperseded?(sessionId: string): boolean
   /** Whether BotManager already reports completion of local `workSessionId` back to `callerSessionId`. */

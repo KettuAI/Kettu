@@ -76,6 +76,7 @@ import {
   isLoadOlderAutoPaused,
   itemAtTop,
   leaveThread,
+  placeAtTop,
   nearStartAction,
   READER_SCROLL_MS,
   readingPosition,
@@ -579,6 +580,7 @@ function CatchUp({ following, behindRef }: { following: boolean; behindRef: RefO
 function ReturnTo({
   item,
   offset,
+  block,
   viewport,
   content,
   isSettling,
@@ -588,6 +590,7 @@ function ReturnTo({
 }: {
   item: string | null
   offset: number
+  block: ReadingPosition['block']
   viewport: RefObject<HTMLDivElement | null>
   content: RefObject<HTMLDivElement | null>
   isSettling: () => boolean
@@ -605,6 +608,7 @@ function ReturnTo({
       content: column,
       itemKey: item,
       offset,
+      block,
       isSettling,
       onPositioned,
       onFallbackEnd: () => {
@@ -616,6 +620,7 @@ function ReturnTo({
   }, [
     item,
     offset,
+    block,
     viewport,
     content,
     isSettling,
@@ -2143,7 +2148,7 @@ export const Thread = memo(function Thread({
     const column = content.current
     return () => {
       if (!view || !column || !latest.current.returnPositioned) return
-      const top = itemAtTop(view, column, {
+      const top = placeAtTop(view, column, {
         edgeThreshold: STICK_TO_BOTTOM_THRESHOLD,
         detached: detachedRef.current,
       })
@@ -2310,6 +2315,7 @@ export const Thread = memo(function Thread({
         <ReturnTo
           item={returnShown ? items[returnAt]!.key : null}
           offset={returnTo.offset}
+          block={returnTo.block}
           viewport={viewport}
           content={content}
           isSettling={isGapSettling}

@@ -846,11 +846,6 @@ export interface BotGlobalSettings {
    * Omitted defaults to true.
    */
   excludeArchivedWorkFromSearch?: boolean
-  /**
-   * Retention window in days before archived `bot_work` history becomes eligible for cleanup
-   * (1-365). Omitted uses `DEFAULT_BOT_ARCHIVED_WORK_RETENTION_DAYS` (14); null disables cleanup.
-   */
-  archivedWorkRetentionDays?: number | null
 }
 
 export const DEFAULT_BOT_LIMITS: Readonly<BotLimits> = {
@@ -1113,36 +1108,6 @@ export const BOT_INACTIVITY_LIMIT_MIN = 1
 export const BOT_INACTIVITY_LIMIT_MAX = 240
 export const BOT_GLOBAL_CONCURRENT_MIN = 1
 export const BOT_GLOBAL_CONCURRENT_MAX = 50
-/** Default retention window (days) before archived `bot_work` history may be pruned. */
-export const DEFAULT_BOT_ARCHIVED_WORK_RETENTION_DAYS = 14
-export const BOT_ARCHIVED_WORK_RETENTION_MIN_DAYS = 1
-export const BOT_ARCHIVED_WORK_RETENTION_MAX_DAYS = 365
-
-/** Whether `value` is a valid archived `bot_work` retention setting (null or 1-365 days). */
-export function isArchivedBotWorkRetentionDays(value: unknown): value is number | null {
-  return (
-    value === null ||
-    (typeof value === 'number' &&
-      Number.isInteger(value) &&
-      value >= BOT_ARCHIVED_WORK_RETENTION_MIN_DAYS &&
-      value <= BOT_ARCHIVED_WORK_RETENTION_MAX_DAYS)
-  )
-}
-
-/** Resolves the effective retention window in days (null disables retention pruning). */
-export function resolveArchivedBotWorkRetentionDays(
-  bots?: Pick<BotGlobalSettings, 'archivedWorkRetentionDays'> | null,
-): number | null {
-  if (bots?.archivedWorkRetentionDays === null) return null
-  if (
-    typeof bots?.archivedWorkRetentionDays === 'number' &&
-    isArchivedBotWorkRetentionDays(bots.archivedWorkRetentionDays)
-  ) {
-    return bots.archivedWorkRetentionDays
-  }
-  return DEFAULT_BOT_ARCHIVED_WORK_RETENTION_DAYS
-}
-
 /** Whether archived `bot_work` sessions are excluded from full-text search indexing (default true). */
 export function shouldExcludeArchivedBotWorkFromSearch(
   bots?: Pick<BotGlobalSettings, 'excludeArchivedWorkFromSearch'> | null,
@@ -2009,9 +1974,6 @@ export const BOT_QUEUE_MAX = 20
 
 /** How long a request waits in line before it expires without its turn. */
 export const BOT_QUEUE_EXPIRE_MS = 24 * 60 * 60_000
-
-/** How many sessions of triggered work each Bot keeps; older ones are removed, their rows kept. */
-export const BOT_KEPT_TRIGGERED_SESSIONS = 100
 
 export const BOT_WORKING_STATUSES: ReadonlySet<BotRequestStatus> = new Set([
   'received',
@@ -4822,9 +4784,7 @@ export function isBotGlobalSettings(value: unknown): value is BotGlobalSettings 
         o.maxConcurrent <= BOT_GLOBAL_CONCURRENT_MAX)) &&
     typeof o.allowAgentHandoff === 'boolean' &&
     (o.excludeArchivedWorkFromSearch === undefined ||
-      typeof o.excludeArchivedWorkFromSearch === 'boolean') &&
-    (o.archivedWorkRetentionDays === undefined ||
-      isArchivedBotWorkRetentionDays(o.archivedWorkRetentionDays))
+      typeof o.excludeArchivedWorkFromSearch === 'boolean')
   )
 }
 

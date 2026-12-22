@@ -6067,6 +6067,7 @@
       "syncedWithRelay": "Synced · {{age}} · Live push over relay · Official cloud for offline",
       "syncedCloudOnly": "Synced · {{age}} · Synced via encrypted cloud vault",
       "error": "Sync failed: {{message}}",
+      "withLastSync": "{{headline}} · Last synced {{age}}",
       "keyMismatch": "This computer’s sync key doesn’t match the data in the cloud. Replace it with the key of a computer that syncs normally.",
       "replaceKey": "Replace key",
       "quotaName": "Encrypted vault storage",
