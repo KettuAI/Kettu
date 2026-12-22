@@ -4,8 +4,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { resolveProviderRoute } from '@shared/agent-providers'
+import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
 import { redactLogText } from '@shared/log/process-log'
 import type { ProviderModel, ProviderPresetManifest } from '@shared/providers'
+import { matchExistingProvider } from './backup'
 import { detectProviderBalance, readProviderBalance } from './balance'
 import { LOCAL_MODELS_FRESH_MS, ProviderLibrary, REMOTE_MODELS_FRESH_MS } from './library'
 import {
@@ -14,6 +16,7 @@ import {
   parseProviderManifest,
   verifyProviderManifest,
 } from './manifest'
+import { createHostProviderLibraryPort } from './port'
 import {
   NON_CHAT_MODEL_RE,
   deriveProtocolEndpointsFromBaseUrl,
@@ -407,23 +410,63 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
       library.create({ ...input, name: 'OpenAI 2', apiKey: shared }),
       library.create({ ...input, name: 'OpenAI 3', apiKey: own }),
     ])
-    expect(added.map((provider) => provider.id)).toEqual(['openai', 'openai-2', 'openai-3'])
+    const [first, second, third] = added.map((provider) => provider.id) as [string, string, string]
+    expect(new Set([first, second, third]).size).toBe(3)
+    // Not the bare preset's name, which another computer's provider would get as well (#9003).
+    for (const id of [first, second, third]) expect(id).toMatch(/^openai-[a-f0-9]{8}$/)
     expect(library.list().map((provider) => provider.name)).toEqual([
       'OpenAI',
       'OpenAI 2',
       'OpenAI 3',
     ])
 
-    await library.remove('openai')
-    expect(library.getSecretKey('openai-2')).toBe(shared)
-    expect(persistedKeys.get('openai-2')).toBe(shared)
+    await library.remove(first)
+    expect(library.getSecretKey(second)).toBe(shared)
+    expect(persistedKeys.get(second)).toBe(shared)
     expect(redactLogText(`leak ${shared}`)).not.toContain(shared)
 
-    await library.setKey('openai-2', own)
-    expect(library.getSecretKey('openai-3')).toBe(own)
-    await library.clearKey('openai-3')
-    expect(library.getSecretKey('openai-2')).toBe(own)
+    await library.setKey(second, own)
+    expect(library.getSecretKey(third)).toBe(own)
+    await library.clearKey(third)
+    expect(library.getSecretKey(second)).toBe(own)
     expect(redactLogText(`leak ${own}`)).not.toContain(own)
+  })
+
+  it('moves a provider with its key to a new id, or leaves both as they were (#9136)', async () => {
+    const secret = 'sk-provider-move-5d6e'
+    const persistedKeys = new Map<string, string>()
+    let failClearing = false
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async (id, key) => {
+        if (key !== null) persistedKeys.set(id, key)
+        else if (failClearing && id === 'openai') throw new Error('keychain unavailable')
+        else persistedKeys.delete(id)
+      },
+    })
+    await library.load()
+    library.setSecretKeys({})
+    await library.create({
+      id: 'openai',
+      name: 'OpenAI',
+      endpoints: { chat: 'https://api.example.com/v1' },
+      apiKey: secret,
+    })
+
+    failClearing = true
+    await expect(library.move('openai', 'openai-moved')).rejects.toThrow('keychain unavailable')
+    expect(library.list().map((p) => p.id)).toEqual(['openai'])
+    expect(library.getSecretKey('openai')).toBe(secret)
+    expect([...persistedKeys]).toEqual([['openai', secret]])
+
+    failClearing = false
+    await library.move('openai', 'openai-moved')
+    expect(library.list().map((p) => p.id)).toEqual(['openai-moved'])
+    expect(library.get('openai-moved')?.endpoints.chat).toBe('https://api.example.com/v1')
+    expect(library.getSecretKey('openai')).toBeNull()
+    expect(library.getSecretKey('openai-moved')).toBe(secret)
+    expect([...persistedKeys]).toEqual([['openai-moved', secret]])
+    expect(redactLogText(`leak ${secret}`)).not.toContain(secret)
   })
 
   it('retains state on persist or secret-store failure in update(), setKey(), clearKey(), and syncUpsertStructure() (#7123)', async () => {
@@ -881,6 +924,189 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     const offline = await reloaded.presets()
     expect(offline.source).toBe('cached')
     expect(offline.sequence).toBe(sequence)
+  })
+})
+
+describe('a saved key and the addresses it was entered for (#9003, #9080)', () => {
+  const SECRET = 'sk-entered-for-one-address-4c1d'
+  const OLD = { chat: 'https://old.example.com/v1' }
+  const NEW = { chat: 'https://new.example.com/v1' }
+
+  /** The library over a key store that, like the app's, keeps each key with its addresses. */
+  async function open(
+    dir: string,
+    keys: Map<string, { key: string; addresses?: readonly string[] }>,
+  ) {
+    const requests: string[] = []
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      fetch: async (input) => {
+        requests.push(String(input))
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      },
+      saveSecretKey: async (id, key, addresses) => {
+        if (key === null) keys.delete(id)
+        else keys.set(id, { key, addresses: addresses ?? [] })
+      },
+    })
+    await library.load()
+    library.setSecretKeys(
+      Object.fromEntries([...keys].map(([id, { key }]) => [id, key])),
+      false,
+      Object.fromEntries(
+        [...keys].flatMap(([id, { addresses }]) => (addresses ? [[id, addresses]] : [])),
+      ),
+    )
+    return { library, requests }
+  }
+
+  const item = (
+    id: string,
+    endpoints: HostSyncModelProviderItem['endpoints'],
+    extra: Partial<HostSyncModelProviderItem> = {},
+  ): HostSyncModelProviderItem => ({
+    kind: 'model_provider',
+    id,
+    name: 'Synced',
+    icon: 'custom',
+    providerKind: extra.presetId ? 'preset' : 'custom',
+    presetId: null,
+    followPresetUpdates: true,
+    endpoints,
+    authKind: 'bearer',
+    headers: {},
+    currency: null,
+    budget: null,
+    models: [],
+    needsCredentials: true,
+    ...extra,
+  })
+
+  it('holds a key back after a sync changes the address, until it is confirmed', async () => {
+    const dir = await makeTempDir()
+    const keys = new Map<string, { key: string; addresses?: readonly string[] }>()
+    const { library, requests } = await open(dir, keys)
+    const { id } = await library.create({ name: 'Relay', endpoints: OLD, apiKey: SECRET })
+    expect(library.getSecretKey(id)).toBe(SECRET)
+
+    await library.syncUpsertStructure(item(id, NEW))
+    expect(library.getSecretKey(id)).toBeNull()
+    expect(library.get(id)?.key).toMatchObject({ set: true, unconfirmed: true })
+    await expect(library.test({ providerId: id })).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(library.syncModels(id)).rejects.toMatchObject({ code: 'unavailable' })
+    expect(requests).toEqual([])
+    expect(keys.get(id)?.key).toBe(SECRET)
+
+    // A restart does not release it either.
+    const restarted = await open(dir, keys)
+    expect(restarted.library.getSecretKey(id)).toBeNull()
+
+    // The user confirms the address they saw, not one that came in meanwhile.
+    await expect(library.confirmKey(id, OLD)).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(library.getSecretKey(id)).toBeNull()
+    const confirmed = await library.confirmKey(id, NEW)
+    expect(confirmed.key.unconfirmed).toBeUndefined()
+    expect(library.getSecretKey(id)).toBe(SECRET)
+
+    // Both addresses are the user's now, so going back does not ask again.
+    await library.syncUpsertStructure(item(id, OLD))
+    expect(library.getSecretKey(id)).toBe(SECRET)
+  })
+
+  it('takes a key entered again for the new address, and never tests another with a saved one', async () => {
+    const { library, requests } = await open(await makeTempDir(), new Map())
+    const { id } = await library.create({ name: 'Relay', endpoints: OLD, apiKey: SECRET })
+    await expect(
+      library.test({ providerId: id, endpoints: { chat: 'https://else.example.com/v1' } }),
+    ).rejects.toMatchObject({ code: 'unavailable' })
+    expect(requests).toEqual([])
+
+    await library.syncUpsertStructure(item(id, NEW))
+    const again = await library.setKey(id, 'sk-entered-again-77aa')
+    expect(again.key.unconfirmed).toBeUndefined()
+    expect(library.getSecretKey(id)).toBe('sk-entered-again-77aa')
+  })
+
+  it('keeps using keys from before addresses were kept, and holds one of unknown origin', async () => {
+    const dir = await makeTempDir()
+    const keys = new Map<string, { key: string; addresses?: readonly string[] }>()
+    const first = await open(dir, keys)
+    const { id } = await first.library.create({ name: 'Relay', endpoints: OLD, apiKey: SECRET })
+
+    keys.set(id, { key: SECRET })
+    const upgraded = await open(dir, keys)
+    expect(upgraded.library.getSecretKey(id)).toBe(SECRET)
+    expect(keys.get(id)?.addresses).toEqual(['https://old.example.com/v1'])
+    await upgraded.library.syncUpsertStructure(item(id, NEW))
+    expect(upgraded.library.getSecretKey(id)).toBeNull()
+
+    keys.set(id, { key: SECRET, addresses: [] })
+    const unknown = await open(dir, keys)
+    expect(unknown.library.getSecretKey(id)).toBeNull()
+  })
+
+  it('holds back headers that carry a key as well', async () => {
+    const { library } = await open(await makeTempDir(), new Map())
+    const port = createHostProviderLibraryPort(library)
+    const headers = { Authorization: `Bearer ${SECRET}`, 'X-Team': 'ops' }
+    const { id } = await library.create({ name: 'Relay', endpoints: OLD, headers })
+    expect((await port.getProvider(id))?.headers).toEqual(headers)
+
+    await library.syncUpsertStructure(item(id, NEW, { headers: { 'X-Team': 'ops' } }))
+    expect(library.get(id)?.key.unconfirmed).toBe(true)
+    expect((await port.getProvider(id))?.headers).toEqual({ 'X-Team': 'ops' })
+    await expect(library.test({ providerId: id })).rejects.toMatchObject({ code: 'unavailable' })
+
+    await library.confirmKey(id, NEW)
+    expect((await port.getProvider(id))?.headers).toEqual(headers)
+
+    // One entered along with another address is for that one.
+    const other = { chat: 'https://other.example.com/v1' }
+    const moved = await library.update(id, { endpoints: other })
+    expect(moved.key.unconfirmed).toBe(true)
+    const entered = { Authorization: 'Bearer sk-entered-again-88bb' }
+    const updated = await library.update(id, { endpoints: other, headers: entered })
+    expect(updated.key.unconfirmed).toBeUndefined()
+  })
+
+  it("keeps a synced address that is not the preset's, marked or from 0.1.94 and earlier", async () => {
+    const dir = await makeTempDir()
+    const { library } = await open(dir, new Map())
+    const own = { chat: 'https://proxy.example.com/v1' }
+    const preset = { presetId: 'deepseek' }
+    await library.syncUpsertStructure(item('unmarked', own, preset))
+    await library.syncUpsertStructure(item('marked', own, { ...preset, endpointsModified: true }))
+    for (const { library: each } of [{ library }, await open(dir, new Map())]) {
+      for (const id of ['unmarked', 'marked']) {
+        expect(each.get(id)).toMatchObject({ endpoints: own, endpointsModified: true })
+        expect(Object.keys(each.get(id)!.endpoints)).toEqual(['chat'])
+      }
+    }
+  })
+
+  it('takes the route of a synced provider, given or found by its address', async () => {
+    const { library } = await open(await makeTempDir(), new Map())
+    const preset = loadBundledProviderManifest().presets.find((p) => (p.routes?.length ?? 0) > 1)!
+    const [first, second] = preset.routes!
+    const presetId = preset.id
+    await library.syncUpsertStructure(
+      item('routed', first!.endpoints, {
+        presetId,
+        endpointsModified: false,
+        routeId: first!.id,
+      }),
+    )
+    expect(library.get('routed')?.routeId).toBe(first!.id)
+
+    await library.syncUpsertStructure(item('routed', second!.endpoints, { presetId }))
+    expect(library.get('routed')).toMatchObject({
+      routeId: second!.id,
+      endpoints: second!.endpoints,
+    })
+    expect(library.get('routed')?.endpointsModified).toBeUndefined()
   })
 })
 
@@ -4544,6 +4770,65 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
       chat: 'https://legacy.example.com/v1',
       responses: 'https://legacy.example.com/v1',
     })
+  })
+
+  it('tells a single provider at an address apart by its key (#9139)', async () => {
+    const only = { id: 'relay', endpoints: { chat: 'https://relay.example.com/v1' } }
+    const match = async (key: string | null, saved: string | null) =>
+      (
+        await matchExistingProvider(
+          'https://relay.example.com/v1',
+          key,
+          [only],
+          async () => saved,
+          ['relay'],
+        )
+      )?.id
+    expect(await match('fake-key-b', 'fake-key-a')).toBeUndefined()
+    expect(await match('fake-key-a', 'fake-key-a')).toBe('relay')
+    // Without a key on either side there is nothing to compare, so the address decides.
+    expect(await match('fake-key-b', null)).toBe('relay')
+    expect(await match(null, 'fake-key-a')).toBe('relay')
+  })
+
+  it('records a pick made while adding a provider or by a model sync (#9142)', async () => {
+    const dir = await makeTempDir()
+    const deps = { userDataPath: dir, saveSecretKey: async () => {} }
+    const library = new ProviderLibrary(deps)
+    await library.load()
+    const model = (id: string, enabled: boolean): ProviderModel => ({
+      id,
+      contextWindow: null,
+      price: null,
+      enabled,
+      source: 'custom',
+    })
+    const endpoints = { chat: 'http://127.0.0.1:4000/v1' }
+    const create = (name: string, models: ProviderModel[], modelsPicked?: boolean) =>
+      library.create(validateProviderCreate({ name, endpoints, models, modelsPicked }))
+
+    const cleared = await create('Cleared', [model('a', false), model('b', false)], true)
+    const untouched = await create('Untouched', [model('a', false), model('b', false)])
+    expect(untouched.modelsPicked).toBeUndefined()
+    expect(() => validateProviderCreate({ name: 'Bad', endpoints, modelsPicked: 'yes' })).toThrow()
+
+    const synced = await create('Synced', [model('a', true), model('b', true), model('c', false)])
+    const oneLeft = await library.applyModelSync({ providerId: synced.id, remove: ['a'] })
+    expect(oneLeft.modelsPicked).toBeUndefined()
+    const noneLeft = await library.applyModelSync({ providerId: synced.id, remove: ['b'] })
+    expect(noneLeft.modelsPicked).toBe(true)
+    // Nothing was ticked before, so the sync takes no choice away.
+    const stillUntouched = await library.applyModelSync({
+      providerId: untouched.id,
+      remove: ['a'],
+    })
+    expect(stillUntouched.modelsPicked).toBeUndefined()
+
+    const reloaded = new ProviderLibrary(deps)
+    await reloaded.load()
+    expect(reloaded.get(cleared.id)?.modelsPicked).toBe(true)
+    expect(reloaded.get(synced.id)?.modelsPicked).toBe(true)
+    expect(reloaded.get(untouched.id)?.modelsPicked).toBeUndefined()
   })
 
   it('remembers across restarts that the user ticked or unticked models (#6990)', async () => {

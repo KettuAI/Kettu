@@ -8,7 +8,8 @@ import {
   toggleCompleted,
   type CompletedSelection,
 } from '@shared/completed-selection'
-import { clearSelection } from './session-selection'
+import { clearSelection, useSessionSelection } from './session-selection'
+import { useViewStore } from './view'
 
 /** The rows picked in Activity's Completed section, which its bar archives together. */
 export const useCompletedSelection = create<CompletedSelection>()(() => NO_COMPLETED_SELECTION)
@@ -18,7 +19,7 @@ export function startCompletedSelection(): void {
   useCompletedSelection.setState({ active: true, picked: [], anchor: null })
 }
 
-/** Puts the checkboxes away; the section's rows stay known for the next Mod-click. */
+/** Stops selecting; the section's rows stay known for the next Mod-click. */
 export function endCompletedSelection(): void {
   useCompletedSelection.setState({ active: false, picked: [], anchor: null })
 }
@@ -44,3 +45,13 @@ export function invertCompletedRows(): void {
 export function setCompletedRows(order: readonly string[]): void {
   useCompletedSelection.setState((s) => syncCompletedOrder(s, order))
 }
+
+// The sidebar has one selection at a time: picking rows with Mod-click or Shift-click ends this one.
+useSessionSelection.subscribe((state) => {
+  if (state.ids.length > 0 && useCompletedSelection.getState().active) endCompletedSelection()
+})
+
+// The rows picked belong to the computers the sidebar showed.
+useViewStore.subscribe((state, previous) => {
+  if (state.hostFilter !== previous.hostFilter) endCompletedSelection()
+})

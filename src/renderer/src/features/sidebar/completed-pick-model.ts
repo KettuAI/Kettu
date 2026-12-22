@@ -30,7 +30,7 @@ function pickCompletedRow(key: CompletedPickKey, event: MouseEvent): boolean {
   const { active } = useCompletedSelection.getState()
   const range = event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey
   const mod = isMod(event) && !event.shiftKey && !event.altKey
-  if (key === null) return active && (range || mod)
+  if (key === null) return active
   if (range) pickCompletedRowRange(key, frontKey())
   else if (mod || active) toggleCompletedRow(key)
   else return false
@@ -38,19 +38,19 @@ function pickCompletedRow(key: CompletedPickKey, event: MouseEvent): boolean {
 }
 
 export function useCompletedPick(key: CompletedPickKey): {
-  /** Whether the row's section shows checkboxes. */
+  /** Whether the row's section is selecting. */
   selecting: boolean
-  /** Whether a click on the row checks it, instead of opening it. */
-  checkable: boolean
-  checked: boolean
+  /** Whether a click on the row picks it, instead of opening it. */
+  pickable: boolean
+  picked: boolean
   pick: (event: MouseEvent) => boolean
 } {
   const selecting = useCompletedSelection((s) => key !== undefined && s.active)
-  const checked = useCompletedSelection((s) => typeof key === 'string' && s.picked.includes(key))
+  const picked = useCompletedSelection((s) => typeof key === 'string' && s.picked.includes(key))
   return {
     selecting,
-    checkable: selecting && key !== null,
-    checked,
+    pickable: selecting && key !== null,
+    picked,
     pick: (event) => pickCompletedRow(key, event),
   }
 }

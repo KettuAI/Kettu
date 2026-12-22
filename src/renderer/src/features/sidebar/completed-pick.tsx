@@ -1,8 +1,9 @@
 import { useState } from 'react'
+import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { splitCompletedKeys } from '@shared/completed-selection'
 import { Button } from '@renderer/components/ui/button'
-import { Checkbox } from '@renderer/components/ui/checkbox'
+import { Glyph } from '@renderer/features/shell/glyph'
 import {
   endCompletedSelection,
   invertCompletedRows,
@@ -11,11 +12,11 @@ import {
 } from '@renderer/stores/completed-selection'
 import { archivePickedWithUndo } from './archive-with-undo'
 
-/** The checkbox a row starts with; the row itself is the control. Without one, its place stays. */
-export function CompletedPickBox({ checkable, checked }: { checkable: boolean; checked: boolean }) {
+/** The filled check a picked row ends with. */
+export function CompletedPickMark() {
   return (
     <span className="kettu-row-pick" aria-hidden>
-      {checkable && <Checkbox checked={checked} tabIndex={-1} className="pointer-events-none" />}
+      <Glyph icon={Tick02Icon} size={11} strokeWidth={2.5} />
     </span>
   )
 }

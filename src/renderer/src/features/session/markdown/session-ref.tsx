@@ -10,7 +10,6 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { toClientHostId } from '@shared/bot-session-mentions'
-import type { BotRequest } from '@shared/bots'
 import type { IconGapProps } from '@shared/markdown-icon-link-gap'
 import {
   findThreadRef,
@@ -29,7 +28,7 @@ import {
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
-import { openBotChat } from '@renderer/features/bots/open-bot-chat'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { hasUsableBotSession } from '@renderer/features/bots/bot-tasks'
 import { CopyButton } from '@renderer/features/git/copy-button'
 import { SessionIdContext } from '@renderer/features/session/media/grants'
@@ -51,18 +50,10 @@ import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/
 import { openBot, openSession } from '@renderer/stores/view'
 import { InsideLink } from './live'
 
-const selfHostId = (): string | null => useHostsStore.getState().status?.self.hostId ?? null
-
-/** The computer a request's work runs on, as this window names it. */
-function workHost(request: BotRequest): string | null {
-  return toClientHostId(request.targetHostId, {
-    composerHostId: botHost(request.botId),
-    selfHostId: selfHostId(),
-  })
-}
+const NONE = {}
 
 const recordHost = ({ session, request }: ThreadRefRecord): string | null =>
-  session ? hostOfSession(session) : request ? workHost(request) : null
+  session ? hostOfSession(session) : (request?.targetHostId ?? null)
 
 /** The computer the thread holding the reference runs on. */
 function useThreadHost(): string | null {
@@ -76,36 +67,27 @@ function useThreadHost(): string | null {
 
 /** The records `target` names in this window's own lists; never asks a host for them. */
 function useThreadRef(target: ThreadRefTarget, threadHost: string | null): ThreadRefRecord | null {
+  const selfHostId = useHostsStore((s) => s.status?.self.hostId ?? null)
+  // Each store is read on its own, so a change in either one updates the reference.
+  const work = useBotsStore((s) => findThreadRef(target, NONE, s.requestsById)?.request ?? null)
+  const requests = work ? { [work.id]: work } : NONE
+  const listed = useSessionsStore((s) => findThreadRef(target, s.byId, requests)?.session ?? null)
   const hosts: ThreadRefHosts | undefined =
     target.hostId === null
       ? undefined
       : {
-          expected: toClientHostId(target.hostId, {
-            composerHostId: threadHost,
-            selfHostId: selfHostId(),
-          }),
+          expected: toClientHostId(target.hostId, { composerHostId: threadHost, selfHostId }),
           ofSession: hostOfSession,
-          ofRequest: (request) => [botHost(request.botId), workHost(request)],
+          ofRequest: (request) => [botHost(request.botId), request.targetHostId],
         }
-  const session = useSessionsStore(
-    (s) =>
-      findThreadRef(target, s.byId, useBotsStore.getState().requestsById, hosts)?.session ?? null,
-  )
-  const request = useBotsStore(
-    (s) =>
-      findThreadRef(target, useSessionsStore.getState().byId, s.requestsById, hosts)?.request ??
-      null,
-  )
-  return session || request ? { session, request } : null
+  return findThreadRef(target, listed ? { [listed.id]: listed } : NONE, requests, hosts)
 }
 
 function openRecord({ session, request }: ThreadRefRecord): void {
-  if (session?.origin === 'bot_main' && session.bot?.botId) {
-    openBotChat(session.bot.botId, session.id)
-  } else if (session) {
-    openSession(session.id, session.projectPath)
+  if (session) {
+    openSessionHome(session)
   } else if (request?.sessionId && hasUsableBotSession(request)) {
-    openSession(request.sessionId, onHost(workHost(request), hostPath(request.projectPath)))
+    openSession(request.sessionId, onHost(request.targetHostId, hostPath(request.projectPath)))
   } else if (request) {
     openBot(request.botId)
     openBotTask(request.botId, 'request', request.id, { highlight: true })
@@ -189,7 +171,8 @@ export function SessionRef({
   const offline = hostId !== null && host?.connection.state !== 'online'
   const remote = hostId !== threadHost
   const mark = refMark(record)
-  const link = `kettu://${target.kind}/${target.id}`
+  const linkHost = target.hostId ?? hostId
+  const link = `kettu://${target.kind}/${linkHost === null ? '' : `${linkHost}/`}${target.id}`
   const dim = archived || offline
   return (
     <ContextMenu

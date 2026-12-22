@@ -5,7 +5,11 @@
 
 import path from 'node:path'
 import { MAX_PINNED_MODELS, MAX_RECENT_MODELS, type AgentOptions } from '@shared/agent-host'
-import { isKettuManagedModelChoice, isKettuManagedModelValue } from '@shared/agent-providers'
+import {
+  isKettuManagedModelChoice,
+  isKettuManagedModelValue,
+  moveProviderRefs,
+} from '@shared/agent-providers'
 import { harnessOf, isStartMode } from '@shared/agents'
 import { carriedLevel, modelHasNoLevels } from '@shared/effort'
 import { modeOptionIdFor } from '@shared/permission-modes'
@@ -963,6 +967,14 @@ export class AgentOptionsStore {
     }
     this.put(cleaned.entry)
     return true
+  }
+
+  /** Points remembered model choices at a provider's new id. */
+  moveProvider(fromId: string, toId: string): void {
+    for (const entry of [...this.byAgent.values()]) {
+      const next = moveProviderRefs(entry, fromId, toId)
+      if (next !== entry) this.put(next)
+    }
   }
 
   flush(): Promise<void> {

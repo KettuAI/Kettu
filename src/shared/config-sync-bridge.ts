@@ -178,6 +178,10 @@ export interface HostSyncModelProviderItem {
   providerKind: ProviderKind
   presetId: string | null
   followPresetUpdates: boolean
+  /** Whether the addresses are the user's own and not the preset's; 0.1.94 and earlier omit it. */
+  endpointsModified?: boolean
+  /** The preset's route the user chose. */
+  routeId?: string
   endpoints: ProviderEndpoints
   authKind: ProviderAuthKind
   headers: Record<string, string>
@@ -246,6 +250,8 @@ export interface HostSyncSnapshot {
 
 /** 主进程下发给 agent-host 执行的同步应用请求。 */
 export interface HostSyncApplyRequest {
+  /** Local model providers to give another id, before anything else in the request is applied. */
+  providerMoves?: Array<{ fromId: string; toId: string }>
   customSkillUpserts?: HostSyncCustomSkillItem[]
   customSkillDeletes?: string[]
   /** 是否在本次调用结束时强制刷新托管技能索引与软链。 */
@@ -296,6 +302,7 @@ export interface HostSyncApplyItemOutcome {
 
 /** Per-category apply outcomes aligned 1:1 with the corresponding `HostSyncApplyRequest` arrays. */
 export interface HostSyncApplyOutcomes {
+  providerMoves?: HostSyncApplyItemOutcome[]
   customSkillUpserts?: HostSyncApplyItemOutcome[]
   customSkillDeletes?: HostSyncApplyItemOutcome[]
   pluginUpserts?: HostSyncApplyItemOutcome[]

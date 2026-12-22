@@ -1026,16 +1026,28 @@
   outline: none;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 50%, transparent);
 }
-/* A row that is a checkbox has no tools; its section's bar archives it. */
+/* While Completed selects, a row has no tools; the section's bar archives the picked ones. */
 .ui-as.ui-as .ui-as-chat-row[data-selecting] > .ui-as-chat-row__tools {
   display: none;
+}
+/* A row that cannot be archived does not react. */
+.ui-as-chat-row[data-selecting='off'] > .ui-as-chat-row__link {
+  opacity: 0.5;
+  pointer-events: none;
+}
+.ui-as-chat-row > .ui-as-chat-row__link[data-completed-picked]:not(:focus-visible) {
+  box-shadow: var(--tile-on-ring);
 }
 .kettu-row-pick {
   display: grid;
   flex: none;
+  align-self: center;
   place-items: center;
   width: 16px;
-  height: 18px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--control-on);
+  color: var(--on-fill);
 }
 /* The bar under the list while Completed selects, in the sidebar's foot, so the list scrolls
    above it. */
@@ -4036,23 +4048,22 @@ li[data-row-exit='dust'] > * {
    occupies the slot) like a browser tab, and revealed on hover or keyboard focus for all tabs. */
 .kp-stab__x {
   position: absolute;
-  top: 50%;
+  inset-block: 0;
   right: 4px;
   z-index: 2;
   display: grid;
   place-items: center;
   width: 18px;
   height: 18px;
+  margin-block: auto;
   border-radius: calc(var(--radius) * 5 / 6);
   color: var(--text-tertiary);
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transform: translateY(-50%) scale(0.86);
   outline: none;
   transition:
     opacity var(--stab-out) var(--ease-out-quint),
-    transform var(--stab-out) var(--ease-out-quint),
     visibility 0s linear var(--stab-out),
     background-color var(--duration-xs) ease,
     color var(--duration-xs) ease;
@@ -4065,16 +4076,13 @@ li[data-row-exit='dust'] > * {
   opacity: 0.54;
   visibility: visible;
   pointer-events: auto;
-  transform: translateY(-50%);
 }
 .kp-stab:is(:hover, :has(:focus-visible)):not([data-editing], [data-dragging]) .kp-stab__x {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
-  transform: translateY(-50%);
   transition:
     opacity var(--stab-in) var(--ease-out-quint),
-    transform var(--stab-in) var(--ease-out-quint),
     visibility 0s linear 0s,
     background-color var(--duration-xs) ease,
     color var(--duration-xs) ease;
@@ -6690,11 +6698,9 @@ li[data-row-exit='dust'] > * {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transform: scale(0.82);
   outline: none;
   transition:
     opacity var(--duration-fast) var(--ease-out-quint),
-    transform var(--duration-fast) var(--ease-out-quint),
     visibility 0s linear var(--duration-fast),
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
@@ -6703,10 +6709,8 @@ li[data-row-exit='dust'] > * {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
-  transform: none;
   transition:
     opacity var(--duration-fast) var(--ease-out-quint),
-    transform var(--duration-fast) var(--ease-out-quint),
     visibility 0s linear 0s,
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
@@ -16803,6 +16807,11 @@ body[data-sidebar-sorting]
   margin-left: auto;
   padding-left: 4px;
   transition: opacity var(--duration-fast) ease;
+}
+/* The shared tools are placed for a taller session row; this one centers them at any height. */
+.kettu-pg-head-row > .kettu-pg-head__tools {
+  inset-block: 0;
+  align-items: center;
 }
 .kettu-pg-head__tools {
   opacity: 0;

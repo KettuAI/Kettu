@@ -135,6 +135,7 @@ export function hostLabelOf(rawUrl: string): string {
 /**
  * The provider a configuration with `baseUrl` and `key` stands for. Several can share an address, so
  * the key tells them apart, and `boundIds` go first among equals; a key none of them has is no match.
+ * A provider alone at its address with no saved key is matched by the address.
  */
 export async function matchExistingProvider<T extends Pick<ModelProvider, 'id' | 'endpoints'>>(
   baseUrl: string,
@@ -144,12 +145,13 @@ export async function matchExistingProvider<T extends Pick<ModelProvider, 'id' |
   boundIds: readonly string[] = [],
 ): Promise<T | undefined> {
   const atAddress = providers.filter((p) => matchesEndpointMap(baseUrl, p.endpoints))
-  if (atAddress.length < 2) return atAddress[0]
+  if (atAddress.length === 0) return undefined
   const ordered = [
     ...atAddress.filter((p) => boundIds.includes(p.id)),
     ...atAddress.filter((p) => !boundIds.includes(p.id)),
   ]
   const keys = await Promise.all(ordered.map((p) => readKey(p.id).catch(() => null)))
+  if (ordered.length === 1 && keys[0] === null) return ordered[0]
   const sameKey = ordered.find((_, i) => (keys[i] ?? null) === key)
   return sameKey ?? (key === null ? ordered[0] : undefined)
 }

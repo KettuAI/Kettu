@@ -3586,7 +3586,9 @@ button.kbs-crumb:hover {
 :root[data-reduce-motion='always'] .kbp-float-wrap {
   animation: none;
 }
+/* Below the title row, so its heads end clear of the window's own buttons already. */
 .kbp-side--float {
+  --caption-room: 0px;
   padding-left: 0;
   background: var(--bg-app);
   border-radius: var(--radius-card);
@@ -3604,9 +3606,6 @@ button.kbs-crumb:hover {
   z-index: 4;
   display: flex;
   gap: calc(6px * var(--spacing-scale));
-}
-.kbp-side--float > .kbp-tools {
-  right: 12px;
 }
 
 /* Main scroll area holding identity header, sticky switcher, and section body. */

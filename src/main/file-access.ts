@@ -13,12 +13,17 @@ import {
   type OpenDialogOptions,
   type WebContents,
 } from 'electron'
-import type { FileAccessCopiedFile, FileAccessStatus } from '@shared/file-access'
+import type {
+  FileAccessCopiedFile,
+  FileAccessStatus,
+  StartAccessRecovery,
+} from '@shared/file-access'
 import {
   copyFileToSessionAttachments,
   copyProtectedFileToDir,
 } from '../agent-host/file-access/copy'
 import { probeFullDiskAccess } from '../agent-host/file-access/probe'
+import { startAccessRecovery } from '../agent-host/file-access/start-recovery'
 import { normalizeMacAppPath } from './computer-use'
 import { t } from './i18n'
 
@@ -31,9 +36,22 @@ export async function openFullDiskAccessSettings(): Promise<void> {
   await shell.openExternal(FULL_DISK_ACCESS_PANE)
 }
 
+/** Whether a probe found Full Disk Access on earlier in this run. */
+let grantedThisRun = false
+
 /** Probes macOS Full Disk Access from a freshly spawned child process. */
-export function fullDiskAccessStatus(): Promise<FileAccessStatus> {
-  return probeFullDiskAccess()
+export async function fullDiskAccessStatus(): Promise<FileAccessStatus> {
+  const status = await probeFullDiskAccess()
+  if (status === 'granted') grantedThisRun = true
+  return status
+}
+
+/** What fixes an agent start that failed with `error`; null when macOS privacy did not block it. */
+export function recoveryForFailedStart(error: string): Promise<StartAccessRecovery | null> {
+  return startAccessRecovery(error, {
+    status: fullDiskAccessStatus,
+    grantedBefore: () => grantedThisRun,
+  })
 }
 
 /** Resolves the outermost `.app` bundle path for this running Kettu process on macOS. */

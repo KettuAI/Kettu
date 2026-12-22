@@ -5,6 +5,7 @@ import { create } from 'zustand'
 import type { AgentStatus, HostEvent } from '@shared/agent-host'
 import {
   hasUsableBoundProvider,
+  moveProviderRefs,
   resolveProviderRoute,
   routeUpstreamProtocol,
   supportsModelProviders,
@@ -172,6 +173,19 @@ function saveRecentMap(map: Record<string, string[]>): void {
 
 function recentScopeKey(hostId: string | null, agentId: AgentId): string {
   return `${hostKey(hostId)}:${agentId}`
+}
+
+/** Keeps the order of recent models when one of the host's providers gets another id. */
+function moveRecentModels(
+  hostId: string | null,
+  { fromId, toId }: { fromId: string; toId: string },
+): void {
+  const { recentByScope: before } = useAgentProvidersStore.getState()
+  const own = Object.entries(before).filter(([scope]) => scope.startsWith(`${hostKey(hostId)}:`))
+  const moved = moveProviderRefs(Object.fromEntries(own), fromId, toId)
+  const recentByScope = { ...before, ...moved }
+  useAgentProvidersStore.setState({ recentByScope })
+  saveRecentMap(recentByScope)
 }
 
 export const useAgentProvidersStore = create<AgentProvidersStore>()(() => ({
@@ -630,6 +644,7 @@ export function setAgentProviderConfig(
 export function receiveAgentProviderHostEvent(hostId: string | null, event: HostEvent): void {
   switch (event.type) {
     case 'providers.changed':
+      if (event.moved) moveRecentModels(hostId, event.moved)
       if (hostId === null || useAgentProvidersStore.getState().byHost[hostKey(hostId)]?.loaded) {
         void reloadHostProvidersList(hostId)
       }

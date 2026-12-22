@@ -13,6 +13,7 @@ import type {
 } from '@shared/agent-providers'
 import {
   decodeProviderModelChoice,
+  moveProviderRefs,
   resolveProviderRoute,
   routeModelOf,
   supportsModelProviders,
@@ -54,6 +55,7 @@ import {
 import type { ProviderUserContext } from './acp-launch'
 import { managedProviderKey, validateModelId } from './backup'
 import { geminiProviderHome } from './gemini-home'
+import { unconfirmedKeyError } from './library'
 import type { ProviderLibraryPort } from './port'
 
 export interface AgentContextResolver {
@@ -1350,6 +1352,40 @@ export class AgentProviderManager {
     return next
   }
 
+  /** Points bindings, default selections and terminal configs at a provider's new id. */
+  async handleProviderMoved(fromId: string, toId: string): Promise<void> {
+    for (const id of Object.keys(this.deps.persistence.readAll())) {
+      const agentId = id as AgentId
+      await this.runConfigMutation(agentId, async () => {
+        const current = this.getConfig(agentId)
+        const next = moveProviderRefs(current, fromId, toId)
+        if (next === current) return
+        const terminal = current.bindings.find(
+          (b) => b.providerId === fromId && b.terminal?.enabled,
+        )
+        const harnessId = this.deps.agents.harnessOf(agentId)
+        const writesTerminal = terminal && harnessId && supportsModelProviders(harnessId)
+        if (writesTerminal) {
+          await this.disableTerminalForBinding(this.terminalContext(agentId), terminal)
+        }
+        await this.saveConfig(agentId, next)
+        if (writesTerminal) {
+          await this.applyUpdateBinding(agentId, { providerId: toId, terminal: { enabled: true } })
+        }
+      }).catch((error: unknown) => {
+        this.deps.log?.(
+          'warn',
+          `Could not point ${agentId} at the new id of provider ${fromId}: ${(error as Error).message}`,
+        )
+      })
+    }
+    for (const agentId of [...this.openCodeSessionState.keys()]) {
+      await this.runOpenCodeCacheTask(agentId, async () => {
+        this.clearOpenCodeSessionProvider(agentId, fromId)
+      })
+    }
+  }
+
   /** Cleans up bindings and defaultSelection referencing a removed provider without resetting officialDisabled. */
   async handleProviderRemoved(providerId: string): Promise<void> {
     const all = this.deps.persistence.readAll()
@@ -1557,6 +1593,7 @@ export class AgentProviderManager {
     }
     const provider = await this.port.getProvider(params.providerId)
     if (!provider) throw new Error(`Provider ${params.providerId} not found`)
+    if (provider.key?.unconfirmed) throw unconfirmedKeyError(provider.name)
 
     if (!params.model && providerModelsCleared(provider)) {
       throw new Error(
@@ -2040,6 +2077,7 @@ export class AgentProviderManager {
     if (!endpoint) {
       throw new Error(`${provider.name} has no ${protocol} endpoint`)
     }
+    if (provider.key?.unconfirmed) throw unconfirmedKeyError(provider.name)
     // 始终读取真实密钥，绝不对本机反代强行清空令牌；仅远程且需要鉴权时强制要求存在密钥。
     const directKey = await this.port.readProviderKey(provider.id)
     if (!provider.isLocal && provider.authKind !== 'none' && !directKey) {

@@ -155,8 +155,8 @@ export function ActivityView() {
   }, [])
 
   const selecting = useCompletedSelection((s) => s.active)
-  // Before the page's own handlers: the Escape that ends selecting neither stops the turn in front
-  // nor leaves Activity.
+  // Before the page's own handlers: the Escape that ends selecting does nothing else, so it neither
+  // stops the turn in front, closes the composer's tray nor leaves Activity.
   useEffect(() => {
     if (!selecting) return
     const onKeyDown = (event: KeyboardEvent) => {
@@ -165,6 +165,7 @@ export function ActivityView() {
       if (view.settings.open || view.searchOpen || view.renamingIn !== null) return
       if (escapeTaken(event)) return
       event.preventDefault()
+      event.stopImmediatePropagation()
       endCompletedSelection()
     }
     window.addEventListener('keydown', onKeyDown, true)
@@ -353,6 +354,7 @@ export function ActivityView() {
               label={t('activity.completed')}
               items={completed}
               pickable={pickable}
+              selecting={selecting}
               showHost={showHost}
               rangeOrder={rangeOrder}
               onOpenSession={handleOpenCompletedSession}
@@ -421,6 +423,7 @@ const ActivitySection = memo(function ActivitySection({
   showHost,
   rangeOrder,
   pickable,
+  selecting = false,
   action,
   onOpenSession,
   onOpenTask,
@@ -434,6 +437,7 @@ const ActivitySection = memo(function ActivitySection({
   rangeOrder: () => readonly string[]
   /** The keys of the rows its selection may pick; only Completed has one. */
   pickable?: ReadonlySet<string>
+  selecting?: boolean
   action?: ReactNode
   onOpenSession?: (item: ActivitySession, opened: SessionSummary) => void
   onOpenTask?: (item: ActivityTask, opened: TaskSummary) => void
@@ -457,7 +461,14 @@ const ActivitySection = memo(function ActivitySection({
         </span>
         {action}
       </div>
-      <ul className="flex flex-col">
+      {/* A tree while selecting, for its rows' aria-selected: the page's Escape and number keys take
+          a listbox for an open popup. */}
+      <ul
+        role={selecting ? 'tree' : undefined}
+        aria-label={selecting ? label : undefined}
+        aria-multiselectable={selecting || undefined}
+        className="flex flex-col"
+      >
         <ActivityOrderContext value={rangeOrder}>
           <RenameScope value={scope}>
             <AnimatePresence initial={false}>

@@ -78,7 +78,12 @@ import {
   type ModelPickerFilterTab,
 } from './helpers'
 import { ModelFamilyPicker } from './model-family-picker'
-import { ConvertedProtocolStatus, EndpointHintTooltip, ProviderErrorAlert } from './provider-alert'
+import {
+  ConvertedProtocolStatus,
+  EndpointHintTooltip,
+  ProviderErrorAlert,
+  UnconfirmedKeyAlert,
+} from './provider-alert'
 import {
   EditEndpointsDialog,
   ModelMetaDialog,
@@ -213,7 +218,7 @@ function ProviderDetailBody({
       : null
 
   const heroStatusTone: 'ok' | 'warn' | 'bad' | 'idle' =
-    provider.status.state === 'unreachable' && provider.isLocal
+    provider.key.unconfirmed || (provider.status.state === 'unreachable' && provider.isLocal)
       ? 'warn'
       : provider.status.state === 'auth_error' ||
           provider.status.state === 'error' ||
@@ -224,6 +229,7 @@ function ProviderDetailBody({
           : 'ok'
 
   const heroStatusText = (() => {
+    if (provider.key.unconfirmed) return t('providers.list.statusKeyUnconfirmed')
     if (provider.status.state === 'unreachable' && provider.isLocal) {
       return t('providers.list.statusLocalDown')
     }
@@ -254,11 +260,11 @@ function ProviderDetailBody({
     setActionError(null)
     void testRefresh
       .run(async () => {
-        await actions.updateProvider(provider.id, {
+        const updated = await actions.updateProvider(provider.id, {
           routeId: route.id,
           endpoints: { ...route.endpoints },
         })
-        if (provider.key.set || provider.isLocal) {
+        if (!updated.key.unconfirmed && (provider.key.set || provider.isLocal)) {
           await actions.test({ providerId: provider.id })
         }
         await actions.refresh()
@@ -427,7 +433,12 @@ function ProviderDetailBody({
             <i />
             {heroStatusText}
           </span>
-          <SetButton size="sm" loading={isTesting} onClick={runConnectionTest}>
+          <SetButton
+            size="sm"
+            loading={isTesting}
+            disabled={provider.key.unconfirmed}
+            onClick={runConnectionTest}
+          >
             {t('providers.test.testBtn')}
           </SetButton>
           <DropdownMenu>
@@ -494,6 +505,24 @@ function ProviderDetailBody({
       </header>
 
       <ControlError error={actionError} wrap />
+
+      {provider.key.unconfirmed && (
+        <div className="kmp-detail-alert">
+          <UnconfirmedKeyAlert
+            endpoints={provider.endpoints}
+            onConfirm={async () => {
+              setActionError(null)
+              try {
+                await actions.confirmKey(provider)
+                if (mountedRef.current) runConnectionTest()
+              } catch (e) {
+                if (mountedRef.current) setActionError(errorMessage(e))
+              }
+            }}
+            onReplace={() => setKeyDialogOpen(true)}
+          />
+        </div>
+      )}
 
       {/* Models section */}
       <section className="kmp-sec" aria-label={t('providers.detail.models.group')}>
@@ -582,7 +611,7 @@ function ProviderDetailBody({
           </span>
         </div>
 
-        {errorKind && (
+        {errorKind && !provider.key.unconfirmed && (
           <div className="kmp-detail-alert">
             <ProviderErrorAlert
               errorKind={errorKind}

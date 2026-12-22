@@ -440,6 +440,71 @@ export function rebaseSessionMentions(
   return { text: next, refs: kept }
 }
 
+/** References taken out of a draft, with where their tokens stood in the text that was left. */
+export interface WithheldSessionMentions {
+  text: string
+  /** In the order of the text; `at` is an offset into `text`. */
+  tokens: { at: number; ref: SessionMentionRef }[]
+}
+
+/**
+ * Takes the tokens of the references `withhold` names out of `text`, leaving everything else as it
+ * was. `withheld` is null when there was none.
+ */
+export function withholdSessionMentions(
+  text: string,
+  refs: readonly SessionMentionRef[],
+  withhold: (ref: SessionMentionRef) => boolean,
+): { text: string; refs: SessionMentionRef[]; withheld: WithheldSessionMentions | null } {
+  const taken = new Map(refs.filter(withhold).map((ref) => [ref.id, ref]))
+  const matches = findSessionMentionTokens(text, (id) => taken.get(id) ?? null)
+  const kept = refs.filter((ref) => !taken.has(ref.id))
+  if (matches.length === 0) return { text, refs: kept, withheld: null }
+  const tokens: WithheldSessionMentions['tokens'] = []
+  let left = ''
+  let cursor = 0
+  for (const match of matches) {
+    left += text.slice(cursor, match.from)
+    cursor = match.to
+    tokens.push({ at: left.length, ref: match.session })
+  }
+  left += text.slice(cursor)
+  return { text: left, refs: kept, withheld: { text: left, tokens } }
+}
+
+/**
+ * Puts withheld references back into `text`, which may have been edited since: each returns to its
+ * place in the unchanged parts, or to the end of the edited part. A text the user emptied gets none.
+ */
+export function restoreWithheldSessionMentions(
+  text: string,
+  refs: readonly SessionMentionRef[],
+  withheld: WithheldSessionMentions,
+): { text: string; refs: SessionMentionRef[] } {
+  const before = withheld.text
+  if (!text.trim() && before.trim()) return { text, refs: [...refs] }
+  const shorter = Math.min(before.length, text.length)
+  let start = 0
+  while (start < shorter && before[start] === text[start]) start++
+  let end = 0
+  while (end < shorter - start && before[before.length - 1 - end] === text[text.length - 1 - end]) {
+    end++
+  }
+  let restored = ''
+  let cursor = 0
+  for (const { at, ref } of withheld.tokens) {
+    const place = at <= start ? at : text.length - Math.min(end, before.length - at)
+    restored += text.slice(cursor, place) + sessionMentionToken(ref.id)
+    cursor = place
+  }
+  const known = new Set(refs.map((ref) => ref.id))
+  const returned = new Map(withheld.tokens.map(({ ref }) => [ref.id, ref]))
+  return {
+    text: restored + text.slice(cursor),
+    refs: [...refs, ...[...returned.values()].filter((ref) => !known.has(ref.id))],
+  }
+}
+
 /** The quoted title a reference's token becomes in the sent text. */
 function sessionMentionMarker(ref: SessionMentionRef): string {
   return `"${singleLineText(ref.title) || ref.sessionId}"`

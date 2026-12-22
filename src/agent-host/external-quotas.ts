@@ -19,6 +19,7 @@ import {
 import type { ModelProvider } from '@shared/providers'
 import type { Fetch } from './proxy-fetch'
 import type { InstalledQuotaSource, PluginQuotaReadResult } from './plugin-runtime/quota-source'
+import { unconfirmedKeyError } from './providers/library'
 import { readProviderQuotas } from './providers/quota'
 
 interface CachedSourceEntry {
@@ -88,6 +89,7 @@ function providerConfigSignature(provider: ModelProvider): string {
     url: spec?.url?.trim() ?? null,
     authKind: provider.authKind,
     keySet: provider.key?.set ?? false,
+    keyUnconfirmed: provider.key?.unconfirmed ?? false,
     keyLast4: provider.key?.last4 ?? null,
     endpoints,
     headers,
@@ -308,6 +310,9 @@ export class ExternalQuotaRegistry {
   }
 
   private async readProvider(provider: ModelProvider): Promise<PluginQuotaReadResult | null> {
+    if (provider.key?.unconfirmed) {
+      return { ok: false, code: 'failed', error: unconfirmedKeyError(provider.name).message }
+    }
     const apiKey = this.deps.providerSecretKey(provider.id)
     const res = await readProviderQuotas(provider, apiKey, this.deps.fetchFn ?? fetch, this.now())
     if (!res) return null

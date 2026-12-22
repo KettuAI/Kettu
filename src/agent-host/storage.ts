@@ -646,6 +646,8 @@ export interface SessionRecord {
    * session inherit the right ceiling even after an idle release or host restart.
    */
   permissionPolicy?: TaskPermissionPolicy
+  /** The user picked the mode of an unranked session with a `permissionPolicy`, which yields to it. */
+  modeChosen?: true
   /** Persisted relative file/folder allowlist constraining auto-approved edits in a workflow step session. */
   stepAllowedPaths?: string[]
   /** Whether a routine session is allowed to spawn sub-sessions via `start_session`. */
@@ -2086,6 +2088,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(isTaskPermissionPolicy(item.permissionPolicy)
         ? { permissionPolicy: item.permissionPolicy }
         : {}),
+      ...(item.modeChosen === true ? { modeChosen: true as const } : {}),
       ...(parseStepAllowedPaths(item.stepAllowedPaths)
         ? { stepAllowedPaths: parseStepAllowedPaths(item.stepAllowedPaths)! }
         : {}),

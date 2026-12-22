@@ -29,6 +29,7 @@ import type {
 } from '@shared/config-sync-bridge'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import type { InstalledKettuPlugin } from '@shared/plugins'
+import type { ModelProvider } from '@shared/providers'
 import type { Routine } from '@shared/routines'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { ManagedSshServer, SshCredentialSecret } from '@shared/ssh-vault'
@@ -306,6 +307,8 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
   botOwner: LocalBotOwnerIdentity | undefined = undefined
   botPersonas = new Map<string, LocalBotPersonaInput>()
   routines = new Map<string, Routine>()
+  modelProviders = new Map<string, ModelProvider>()
+  failProviderMove = false
   memories = new Map<string, HostSyncMemoryEntry>()
   secretsVault: LocalSecretsVaultInput | undefined = undefined
   hostsNetwork: LocalHostsNetworkInput | undefined = undefined
@@ -330,6 +333,7 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
           ? { botPersonas: [...this.botPersonas.values()].map((b) => structuredClone(b)) }
           : {}),
         routines: [...this.routines.values()].map((r) => structuredClone(r)),
+        modelProviders: [...this.modelProviders.values()].map((p) => structuredClone(p)),
       },
       ...(this.memories.size > 0
         ? { memories: [...this.memories.values()].map((m) => structuredClone(m)) }
@@ -342,6 +346,24 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
       ...(this.unavailableScopes.length > 0
         ? { unavailableScopes: [...this.unavailableScopes] }
         : {}),
+    }
+  }
+
+  /** Like the app: the provider and its key change id together, or not at all. */
+  async moveModelProvider(fromId: string, toId: string): Promise<void> {
+    if (this.failProviderMove) throw new Error('agent host unavailable')
+    const provider = this.modelProviders.get(fromId)!
+    this.modelProviders.delete(fromId)
+    this.modelProviders.set(toId, { ...provider, id: toId })
+    const keys = this.secretsVault?.providerKeys
+    if (keys?.[fromId]) {
+      keys[toId] = keys[fromId]
+      delete keys[fromId]
+      const addresses = this.secretsVault?.providerKeyAddresses
+      if (addresses?.[fromId]) {
+        addresses[toId] = addresses[fromId]
+        delete addresses[fromId]
+      }
     }
   }
 
@@ -440,6 +462,9 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
         const val = u.value as { kind: string }
         if (val.kind === 'routine') {
           this.routines.set(u.itemId, val as unknown as Routine)
+        } else if (val.kind === 'model_provider') {
+          const provider = val as unknown as ModelProvider & { providerKind: ModelProvider['kind'] }
+          this.modelProviders.set(provider.id, { ...provider, kind: provider.providerKind })
         } else if (val.kind === 'bot_persona') {
           const persona = val as PortableBotPersonaItem
           const existing = this.botPersonas.get(u.itemId)
@@ -475,6 +500,10 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
         if (val.kind === 'provider_key') {
           this.secretsVault.providerKeys ??= {}
           this.secretsVault.providerKeys[val.providerId] = val.apiKey
+          if (val.addresses) {
+            this.secretsVault.providerKeyAddresses ??= {}
+            this.secretsVault.providerKeyAddresses[val.providerId] = [...val.addresses]
+          }
         } else if (val.kind === 'ssh_secret') {
           this.secretsVault.sshSecrets ??= {}
           this.secretsVault.sshSecrets[val.credentialId] = structuredClone(val.secret)
@@ -545,6 +574,12 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
       if (d.domain === 'optional') {
         this.routines.delete(d.itemId)
         this.botPersonas.delete(d.itemId)
+        if (d.itemId.startsWith('model-provider:')) {
+          // Like the app: removing a provider clears its key too.
+          const id = d.itemId.slice('model-provider:'.length)
+          this.modelProviders.delete(id)
+          if (this.secretsVault?.providerKeys) delete this.secretsVault.providerKeys[id]
+        }
       }
       if (d.domain === 'memory') this.memories.delete(d.itemId)
       if (d.domain === 'secrets' && this.secretsVault) {
@@ -5837,5 +5872,497 @@ describe('ConfigSyncManager untouched defaults never beat real edits (#8679)', (
     } finally {
       DEFAULT_SETTINGS.appearance.textSize = original
     }
+  })
+})
+
+describe('ConfigSyncManager never loses items that were not synced (#9136, #9137)', () => {
+  const COMMAND = 'command:deploy'
+  const PROVIDER = 'model-provider:openai'
+  const PROVIDER_KEY = 'provider-key:openai'
+
+  /** Refuses `If-Match` on a deleted item, and lets a test act just before an upload arrives. */
+  class RacingVault extends FakeSyncVaultServer {
+    beforePut: (() => Promise<void>) | null = null
+
+    override async put(params: Parameters<FakeSyncVaultServer['put']>[0]): Promise<SyncPutResult> {
+      const race = this.beforePut
+      this.beforePut = null
+      await race?.()
+      const existing = this.store.get(`${params.domain}\0${params.itemId}`)
+      if (params.ifMatch && existing?.deleted) {
+        return { ok: false, reason: 'etag_mismatch', currentEtag: existing.etag }
+      }
+      return super.put(params)
+    }
+
+    remove(domain: ConfigSyncDomain, itemId: string): Promise<SyncDeleteResult> {
+      return this.delete({
+        domain,
+        itemId: encodeSyncItemId(itemId),
+        vaultGeneration: this.vaultGeneration,
+      })
+    }
+
+    stored(domain: ConfigSyncDomain, itemId: string) {
+      return this.store.get(`${domain}\0${encodeSyncItemId(itemId)}`)
+    }
+  }
+
+  function setup() {
+    const vault = new RacingVault('kettu-cloud')
+    let clock = 1_709_000_000_000
+    let recoveryCode: string | null = null
+    const device = async (
+      deviceId: string,
+      enabledDomains: ConfigSyncDomain[] = ['commands-roles', 'optional', 'secrets'],
+    ) => {
+      const adapter = new InMemoryHostAdapter()
+      const keyStore = new InMemorySyncKeyStore()
+      const manager = new ConfigSyncManager({
+        accountId: 'acc-9136',
+        deviceId,
+        dataDir: await makeTempDir(`kettu-sync-9136-${deviceId}-`),
+        keyStore,
+        backend: vault,
+        adapter,
+        enabledDomains,
+        optionalDomains: { modelProviders: true },
+        requireExecutableGate: false,
+        now: () => (clock += 100),
+      })
+      if (recoveryCode === null) recoveryCode = (await manager.initializeNewKey()).recoveryCode
+      else await manager.importRecoveryCode(recoveryCode)
+      return {
+        adapter,
+        keyStore,
+        manager,
+        write: (content: string) =>
+          adapter.commandsRoles.set(COMMAND, {
+            id: 'deploy',
+            kind: 'command',
+            name: 'deploy',
+            content,
+          }),
+        read: () => adapter.commandsRoles.get(COMMAND)?.content,
+        addProvider: (url: string, apiKey?: string) => {
+          adapter.modelProviders.set('openai', makeProvider(url))
+          if (apiKey) adapter.secretsVault = { providerKeys: { openai: apiKey } }
+        },
+        keys: () => adapter.secretsVault?.providerKeys ?? {},
+        deletes: () => adapter.appliedBatches.flatMap((batch) => batch.deletes),
+        sync: async () => {
+          const result = await manager.sync()
+          expect(result.error).toBeUndefined()
+          expect(result.status).toBe('ok')
+          return result
+        },
+      }
+    }
+    return { vault, device }
+  }
+
+  function makeProvider(url: string): ModelProvider {
+    return {
+      id: 'openai',
+      name: 'OpenAI',
+      icon: 'openai',
+      kind: 'preset',
+      presetId: 'openai',
+      followPresetUpdates: true,
+      endpoints: { chat: url },
+      authKind: 'bearer',
+      headers: {},
+      currency: null,
+      budget: null,
+      models: [],
+    } as unknown as ModelProvider
+  }
+
+  it('keeps a local item on the first sync when the cloud holds its deletion', async () => {
+    const { vault, device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    a.write('from A')
+    await a.sync()
+    a.adapter.commandsRoles.clear()
+    await a.sync()
+    expect(vault.stored('commands-roles', COMMAND)?.deleted).toBe(true)
+
+    b.write('from B')
+    const first = await b.sync()
+    expect(b.read()).toBe('from B')
+    expect(b.deletes()).toEqual([])
+    expect(first.conflicts).toHaveLength(1)
+    expect(first.conflicts[0]).toMatchObject({
+      itemId: COMMAND,
+      localValue: { content: 'from B' },
+      remoteValue: null,
+      remoteChecksum: 'deleted',
+    })
+
+    // It waits for the user, and keeping it uploads it again.
+    await b.sync()
+    expect(b.read()).toBe('from B')
+    expect(await b.manager.listConflicts()).toHaveLength(1)
+    await b.manager.resolveConflict(first.conflicts[0]!.id, 'local')
+    await b.sync()
+    expect(vault.stored('commands-roles', COMMAND)?.deleted).toBe(false)
+    expect(b.read()).toBe('from B')
+  })
+
+  it('keeps an item created after the last sync when the cloud deleted its namesake', async () => {
+    const { device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    await a.sync()
+    await b.sync()
+    a.write('from A')
+    await a.sync()
+    a.adapter.commandsRoles.clear()
+    await a.sync()
+
+    b.write('from B')
+    const result = await b.sync()
+    expect(b.read()).toBe('from B')
+    expect(b.deletes()).toEqual([])
+    expect(result.conflicts).toHaveLength(1)
+  })
+
+  it('keeps items of a kind whose sync was turned on later', async () => {
+    const { device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b', ['themes'])
+    a.write('from A')
+    await a.sync()
+    a.adapter.commandsRoles.clear()
+    await a.sync()
+
+    b.write('from B')
+    await b.sync()
+    b.manager.updateDomainConfig(['themes', 'commands-roles'], {
+      botPersonas: false,
+      routines: false,
+      sshBookmarks: false,
+      modelProviders: false,
+    })
+    const result = await b.sync()
+    expect(b.read()).toBe('from B')
+    expect(b.deletes()).toEqual([])
+    expect(result.conflicts).toHaveLength(1)
+  })
+
+  it('leaves an item alone that is only on disk because it cannot be synced', async () => {
+    const { device } = setup()
+    const a = await device('dev_a')
+    const deleted = await device('dev_b')
+    const live = await device('dev_c')
+    const unsyncable =
+      '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQ==\n-----END PRIVATE KEY-----'
+
+    a.write('from A')
+    await a.sync()
+    live.write(unsyncable)
+    await live.sync()
+    await live.sync()
+    expect(live.read()).toBe(unsyncable)
+
+    a.adapter.commandsRoles.clear()
+    await a.sync()
+    deleted.write(unsyncable)
+    await deleted.sync()
+    await deleted.sync()
+    await live.sync()
+    expect(deleted.read()).toBe(unsyncable)
+    expect(deleted.deletes()).toEqual([])
+    expect(live.read()).toBe(unsyncable)
+    expect(live.deletes()).toEqual([])
+  })
+
+  it('keeps an unsynced model provider and its key when the cloud holds a deletion', async () => {
+    const { device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    a.addProvider('https://a.example.com/v1', 'key-a-000000000001')
+    await a.sync()
+    a.adapter.modelProviders.clear()
+    a.adapter.secretsVault = {}
+    await a.sync()
+
+    b.addProvider('https://b.example.com/v1', 'key-b-000000000001')
+    const result = await b.sync()
+    await b.sync()
+    expect([...b.adapter.modelProviders.keys()]).toEqual(['openai'])
+    expect(b.keys()).toEqual({ openai: 'key-b-000000000001' })
+    expect(b.deletes()).toEqual([])
+    expect(result.conflicts.map((c) => c.itemId).sort()).toEqual([PROVIDER, PROVIDER_KEY])
+  })
+
+  it('still deletes items that were synced and not changed', async () => {
+    const { device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    a.write('shared')
+    a.addProvider('https://a.example.com/v1', 'key-a-000000000001')
+    await a.sync()
+    await b.sync()
+    expect(b.read()).toBe('shared')
+    expect(b.keys()).toEqual({ openai: 'key-a-000000000001' })
+
+    a.adapter.commandsRoles.clear()
+    a.adapter.modelProviders.clear()
+    a.adapter.secretsVault = {}
+    await a.sync()
+    const result = await b.sync()
+    expect(result.conflicts).toEqual([])
+    expect(b.read()).toBeUndefined()
+    expect(b.adapter.modelProviders.size).toBe(0)
+    expect(b.keys()).toEqual({})
+  })
+
+  it('asks before a deleted provider takes a key along that was never synced', async () => {
+    const { device } = setup()
+    const a = await device('dev_a', ['optional'])
+    const b = await device('dev_b', ['optional'])
+    a.addProvider('https://a.example.com/v1')
+    await a.sync()
+    await b.sync()
+    b.adapter.secretsVault = { providerKeys: { openai: 'key-b-000000000001' } }
+    await b.sync()
+
+    a.adapter.modelProviders.clear()
+    await a.sync()
+    const result = await b.sync()
+    expect(b.keys()).toEqual({ openai: 'key-b-000000000001' })
+    expect(b.adapter.modelProviders.has('openai')).toBe(true)
+    expect(result.conflicts.map((c) => c.itemId)).toEqual([PROVIDER])
+  })
+
+  it('asks instead of overwriting a different local item on the first sync', async () => {
+    const { vault, device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    const same = await device('dev_c')
+    a.write('from A')
+    await a.sync()
+
+    b.write('from B')
+    const result = await b.sync()
+    expect(b.read()).toBe('from B')
+    expect(result.conflicts).toHaveLength(1)
+    expect(result.conflicts[0]).toMatchObject({
+      localValue: { content: 'from B' },
+      remoteValue: { content: 'from A' },
+    })
+
+    const revision = vault.stored('commands-roles', COMMAND)?.revision
+    same.write('from A')
+    expect((await same.sync()).conflicts).toEqual([])
+    expect(vault.stored('commands-roles', COMMAND)?.revision).toBe(revision)
+  })
+
+  it('keeps two different providers that share an id, each with its own key', async () => {
+    const { device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    a.addProvider('https://a.example.com/v1', 'key-a-000000000001')
+    await a.sync()
+
+    b.addProvider('https://b.example.com/v1', 'key-b-000000000001')
+    const result = await b.sync()
+    expect(result.conflicts).toEqual([])
+    await a.sync()
+    for (const { adapter, keys } of [a, b]) {
+      expect(adapter.modelProviders.size).toBe(2)
+      const moved = [...adapter.modelProviders.keys()].find((id) => id !== 'openai')!
+      expect(moved).toMatch(/^openai-[a-z0-9]+$/)
+      expect(adapter.modelProviders.get('openai')?.endpoints.chat).toBe('https://a.example.com/v1')
+      expect(adapter.modelProviders.get(moved)?.endpoints.chat).toBe('https://b.example.com/v1')
+      expect(keys()).toEqual({ openai: 'key-a-000000000001', [moved]: 'key-b-000000000001' })
+    }
+    const settled = await b.sync()
+    expect(settled.pushed + settled.deleted).toBe(0)
+  })
+
+  it('syncs what a provider keeps about its address, and settles with earlier versions (#9080)', async () => {
+    const { vault, device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    const url = 'https://proxy.example.com/v1'
+    const key = 'key-a-000000000001'
+    a.adapter.modelProviders.set('openai', {
+      ...makeProvider(url),
+      endpointsModified: true,
+      routeId: 'cn',
+    })
+    a.adapter.secretsVault = {
+      providerKeys: { openai: key },
+      providerKeyAddresses: { openai: [url] },
+    }
+    await a.sync()
+    await b.sync()
+    expect(b.adapter.modelProviders.get('openai')).toMatchObject({
+      endpointsModified: true,
+      routeId: 'cn',
+    })
+    expect(b.adapter.secretsVault?.providerKeyAddresses).toEqual({ openai: [url] })
+
+    // 0.1.94 and earlier send both items back without the fields they do not know.
+    const { masterKey } = (await a.keyStore.loadKey('acc-9136'))!
+    for (const [domain, logicalId, unknown] of [
+      ['optional', PROVIDER, ['endpointsModified', 'routeId']],
+      ['secrets', PROVIDER_KEY, ['addresses']],
+    ] as const) {
+      const stored = vault.stored(domain, logicalId)!
+      const { schemaVersion, itemId } = stored
+      const at = { masterKey, accountId: 'acc-9136', domain, schemaVersion, itemId }
+      const payload = decryptSyncJson<{ value: Record<string, unknown>; lamport: number }>({
+        ...at,
+        ciphertext: stored.ciphertext!,
+      })
+      for (const field of unknown) {
+        expect(payload.value).toHaveProperty(field)
+        delete payload.value[field]
+      }
+      const { vaultGeneration } = vault
+      const { ciphertext } = encryptSyncJson({
+        ...at,
+        vaultGeneration,
+        payload: { ...payload, lamport: payload.lamport + 1, deviceId: 'dev_old' },
+      })
+      const put = await vault.put({
+        domain,
+        itemId,
+        schemaVersion,
+        vaultGeneration,
+        ciphertext,
+        deviceId: 'dev_old',
+        ifMatch: stored.etag,
+      })
+      expect(put.ok).toBe(true)
+    }
+    for (const each of [a, b, a, b]) {
+      expect(await each.sync()).toMatchObject({ conflicts: [], pushed: 0 })
+      expect(each.adapter.secretsVault?.providerKeyAddresses).toEqual({ openai: [url] })
+    }
+
+    // On a first sync the same provider is not taken for another one either.
+    const c = await device('dev_c')
+    c.addProvider(url, key)
+    c.adapter.secretsVault!.providerKeyAddresses = { openai: [url] }
+    expect((await c.sync()).conflicts).toEqual([])
+    expect([...c.adapter.modelProviders.keys()]).toEqual(['openai'])
+  })
+
+  it('asks about a provider that shares an id when it cannot be moved', async () => {
+    const { device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    a.addProvider('https://a.example.com/v1', 'key-a-000000000001')
+    await a.sync()
+
+    b.addProvider('https://b.example.com/v1', 'key-b-000000000001')
+    b.adapter.failProviderMove = true
+    const result = await b.sync()
+    expect(result.conflicts.map((c) => c.itemId).sort()).toEqual([PROVIDER, PROVIDER_KEY])
+    expect(b.adapter.modelProviders.get('openai')?.endpoints.chat).toBe('https://b.example.com/v1')
+    expect(b.keys()).toEqual({ openai: 'key-b-000000000001' })
+  })
+
+  it.each(['first', 'again'])(
+    'takes an item another device created again as "%s"',
+    async (text) => {
+      const { vault, device } = setup()
+      const a = await device('dev_a')
+      const b = await device('dev_b')
+      a.write('first')
+      await a.sync()
+      await b.sync()
+      a.adapter.commandsRoles.clear()
+      await a.sync()
+      // Local edits put B's clock far ahead of A's.
+      for (let i = 0; i < 5; i++) {
+        b.adapter.commandsRoles.set('command:other', {
+          id: 'other',
+          kind: 'command',
+          name: 'other',
+          content: `edit ${i}`,
+        })
+        await b.sync()
+      }
+      a.write(text)
+      await a.sync()
+      expect((await b.sync()).conflicts).toEqual([])
+      await b.sync()
+      expect(b.read()).toBe(text)
+      expect(vault.stored('commands-roles', COMMAND)?.deleted).toBe(false)
+      await a.sync()
+      expect(a.read()).toBe(text)
+    },
+  )
+
+  it('keeps a local edit and asks when the upload finds the item deleted', async () => {
+    const { vault, device } = setup()
+    const b = await device('dev_b')
+    b.write('v1')
+    await b.sync()
+    b.write('v2')
+    vault.beforePut = async () => void (await vault.remove('commands-roles', COMMAND))
+    const result = await b.sync()
+    expect(result.conflicts).toHaveLength(1)
+    expect(result.conflicts[0]).toMatchObject({
+      localValue: { content: 'v2' },
+      remoteValue: null,
+      remoteChecksum: 'deleted',
+    })
+    expect(vault.stored('commands-roles', COMMAND)?.deleted).toBe(true)
+    expect(b.read()).toBe('v2')
+
+    await b.sync()
+    expect(await b.manager.listConflicts()).toHaveLength(1)
+    await b.manager.resolveConflict(result.conflicts[0]!.id, 'local')
+    await b.sync()
+    expect(vault.stored('commands-roles', COMMAND)?.deleted).toBe(false)
+  })
+
+  it('deletes an unchanged item when the upload finds it deleted', async () => {
+    const { vault, device } = setup()
+    const b = await device('dev_b')
+    b.write('v1')
+    await b.sync()
+    // An edit that never reached the cloud and was undone leaves an unchanged item to upload.
+    b.write('v2')
+    vault.beforePut = async () => {
+      throw new Error('offline')
+    }
+    expect((await b.manager.sync()).status).toBe('error')
+    b.write('v1')
+    vault.beforePut = async () => void (await vault.remove('commands-roles', COMMAND))
+    const result = await b.sync()
+    expect(result.conflicts).toEqual([])
+    expect(result.backupCreated).not.toBeNull()
+    expect(b.read()).toBeUndefined()
+    await b.sync()
+    expect(b.read()).toBeUndefined()
+    expect(vault.stored('commands-roles', COMMAND)?.deleted).toBe(true)
+  })
+
+  it('uploads an item created again after its deletion was applied here', async () => {
+    const { vault, device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    a.write('v1')
+    await a.sync()
+    await b.sync()
+    a.adapter.commandsRoles.clear()
+    await a.sync()
+    await b.sync()
+    expect(b.read()).toBeUndefined()
+
+    b.write('again')
+    const result = await b.sync()
+    expect(result.conflicts).toEqual([])
+    expect(result.pushed).toBe(1)
+    expect(b.read()).toBe('again')
+    expect(vault.stored('commands-roles', COMMAND)?.deleted).toBe(false)
   })
 })

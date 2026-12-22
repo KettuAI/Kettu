@@ -79,7 +79,7 @@ import {
 } from '@renderer/features/split/sidebar-reorder'
 import { openSession, openTask, useViewStore } from '@renderer/stores/view'
 import { useDraftedSelector, useHasSessionDraft } from '@renderer/features/session/composer/drafts'
-import { CompletedPickBox } from './completed-pick'
+import { CompletedPickMark } from './completed-pick'
 import { useCompletedPick, type CompletedPickKey } from './completed-pick-model'
 import { RemoteHostPill } from './host-pill'
 import { resolveRemoteHostPill } from './host-pill-model'
@@ -156,11 +156,11 @@ export const TaskRow = memo(function TaskRow({
   sortGroupKey?: string
   /** True when rendered past a collapsed group's 5-row limit (excluded from drag shifts). */
   pastLimit?: boolean
-  /** The row's key in Completed's selection, where a click checks it while selecting. */
+  /** The row's key in Completed's selection, where a click picks it while selecting. */
   pickKey?: CompletedPickKey
 }) {
   const { t } = useTranslation(['tasks', 'sidebar'])
-  const { selecting, checkable, checked, pick } = useCompletedPick(pickKey)
+  const { selecting, pickable, picked: completedPicked, pick } = useCompletedPick(pickKey)
   const hostId = hostOfPath(task.projectPath)
   const otherHost = useOtherHost(hostId)
   const away = isAway(otherHost?.connection ?? null)
@@ -187,7 +187,7 @@ export const TaskRow = memo(function TaskRow({
   const userExpanded = useViewStore((s) => s.expandedParents[task.id])
   const steps = useMemo(() => startedSteps(task), [task])
   const hasSteps = (steps.length > 0 || originId !== undefined) && !flat
-  const expanded = hasSteps && (userExpanded ?? inFront)
+  const expanded = hasSteps && !selecting && (userExpanded ?? inFront)
   const setExpanded = (value: boolean) =>
     useViewStore.setState((s) => ({ expandedParents: { ...s.expandedParents, [task.id]: value } }))
 
@@ -307,6 +307,8 @@ export const TaskRow = memo(function TaskRow({
           }
           onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => {
+            // While selecting, a click anywhere on the row picks it.
+            if (selecting) return
             event.stopPropagation()
             setExpanded(!expanded)
           }}
@@ -357,11 +359,13 @@ export const TaskRow = memo(function TaskRow({
       data-sidebar-row=""
       data-task-id={task.id}
       tabIndex={tabStop ? 0 : -1}
-      role={checkable ? 'checkbox' : undefined}
-      aria-checked={checkable ? checked : undefined}
-      data-multi-selected={checked ? '' : undefined}
+      role={selecting ? 'treeitem' : undefined}
+      aria-selected={pickable ? completedPicked : undefined}
+      aria-disabled={selecting && !pickable ? true : undefined}
+      data-completed-picked={completedPicked ? '' : undefined}
+      data-multi-selected={completedPicked ? '' : undefined}
       aria-current={current ? 'page' : undefined}
-      aria-expanded={hasSteps ? expanded : undefined}
+      aria-expanded={hasSteps && !selecting ? expanded : undefined}
       onClick={(event) => {
         if (pick(event)) return
         openTask(task.id)
@@ -375,11 +379,12 @@ export const TaskRow = memo(function TaskRow({
           return
         }
         if (event.key === 'F2') {
+          if (selecting) return
           event.preventDefault()
           rename.start()
           return
         }
-        if (!hasSteps) return
+        if (!hasSteps || selecting) return
         if (event.key === 'ArrowRight' && !expanded) {
           event.preventDefault()
           setExpanded(true)
@@ -390,7 +395,6 @@ export const TaskRow = memo(function TaskRow({
       }}
       style={{ paddingLeft: base }}
     >
-      {selecting && <CompletedPickBox checkable={checkable} checked={checked} />}
       {context ? (
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-center gap-2">
@@ -410,6 +414,7 @@ export const TaskRow = memo(function TaskRow({
           {rowBody}
         </>
       )}
+      {completedPicked && <CompletedPickMark />}
     </button>
   )
 
@@ -433,6 +438,7 @@ export const TaskRow = memo(function TaskRow({
 
   return (
     <motion.li
+      role={selecting ? 'presentation' : undefined}
       className={cn('flex flex-col', reorderGroup && 'kettu-sort-row')}
       data-sort-row-id={reorderGroup ? task.id : undefined}
       data-sort-past-limit={reorderGroup && pastLimit ? '' : undefined}
@@ -463,7 +469,7 @@ export const TaskRow = memo(function TaskRow({
         className="ui-as-chat-row"
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || undefined}
-        data-selecting={selecting ? '' : undefined}
+        data-selecting={selecting ? (pickable ? '' : 'off') : undefined}
         data-has-tools={!rename.renaming && !selecting ? (archiveTool ? '2' : '1') : undefined}
         data-has-badges={hasBadges || inlineStepsToggle ? '' : undefined}
         data-badge-open={activeBadgeOpen ? '' : undefined}

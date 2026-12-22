@@ -48,7 +48,7 @@ import type {
 import type { ControlAgent, ControlOutcome } from './control'
 import type { DebugStatus } from './debug'
 import type { ComputerPermissionKind, ComputerUseStatus } from './computer-use'
-import type { FileAccessStatus } from './file-access'
+import type { FileAccessStatus, StartAccessRecovery } from './file-access'
 import type { EditorApp, EditorList } from './editors'
 import type { AttentionNotice } from './attention'
 import type { BusySession, BusyTerminal } from './host-control'
@@ -1060,6 +1060,10 @@ export interface IpcInvokeContract {
   'computer:app-icon': { args: [path: string]; result: string | null }
   /** Read-only probe of macOS Full Disk Access from a fresh child process. */
   'file-access:status': { args: []; result: FileAccessStatus }
+  /** What fixes a local agent start that failed with this error, when macOS privacy blocked it. */
+  'file-access:start-recovery': { args: [error: string]; result: StartAccessRecovery | null }
+  /** Restarts Kettu to renew its macOS file access, asking first as quitting does. */
+  'file-access:restart': { args: []; result: void }
   /** Opens macOS System Settings › Privacy & Security › Full Disk Access. */
   'file-access:open-settings': { args: []; result: void }
   /** Starts a native drag of the running Kettu.app bundle for dropping into System Settings. */
@@ -2010,6 +2014,8 @@ export interface KettuApi {
   /** macOS Full Disk Access status, System Settings deep link, and Kettu.app drag helper. */
   fileAccess: {
     status(): Promise<FileAccessStatus>
+    startRecovery(error: string): Promise<StartAccessRecovery | null>
+    restart(): Promise<void>
     openSettings(): Promise<void>
     startAppDrag(): Promise<boolean>
   }

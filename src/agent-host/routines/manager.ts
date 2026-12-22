@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import type { PlanLimit, RoutineList, SessionSummary } from '@shared/agent-host'
-import { decodeProviderModelChoice } from '@shared/agent-providers'
+import { decodeProviderModelChoice, moveProviderRefs } from '@shared/agent-providers'
 import { isAgentId } from '@shared/agents'
 import type { BotGrantLevel, BotSessionRef } from '@shared/bots'
 import type { HostSyncRoutineItem } from '@shared/config-sync-bridge'
@@ -520,6 +520,20 @@ export class RoutinesManager {
     this.deps.events.changed(view)
     this.scheduler.refresh()
     return { status: 'created' }
+  }
+
+  /** Points the model choices of Routines at a provider's new id. */
+  async moveProvider(fromId: string, toId: string): Promise<void> {
+    if (!this.loaded) await this.load()
+    for (const routine of [...this.routines.values()]) {
+      const next = moveProviderRefs(routine, fromId, toId)
+      if (next === routine) continue
+      this.routines.set(routine.id, next)
+      this.save()
+      const view = await this.viewOf(next)
+      this.lastViews.set(routine.id, JSON.stringify(view))
+      this.deps.events.changed(view)
+    }
   }
 
   /** 安全移除远端同步删除的定时任务并刷新调度器（兼容无 threadDb 的隔离测试环境）。 */
