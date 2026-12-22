@@ -337,7 +337,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    // An import a test left loading never ends once the next test resets the modules, and the next
+    // import of the same modules then waits for it.
+    await vi.dynamicImportSettled()
     vi.clearAllTimers()
     vi.useRealTimers()
     vi.unstubAllGlobals()
