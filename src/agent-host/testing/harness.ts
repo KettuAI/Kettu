@@ -41,6 +41,7 @@ import type { SessionTimings } from '../sessions'
 import type { RoutineTimings } from '../routines/manager'
 import type { RoutineClock } from '../routines/scheduler'
 import type { LogReader } from '../usage/model'
+import { isolateEnv } from './env'
 import type { FakeAppServer } from './fake-app-server'
 import type { TestPluginHost } from './plugin-host'
 import { tempFolder } from './temp'
@@ -349,11 +350,15 @@ export interface TestHost {
   stop(): Promise<void>
 }
 
-/** A whole agent host on a temp data directory, with the fake agent and no other agent found. */
+/**
+ * A whole agent host on a temp data directory, with the fake agent and no other agent found. That
+ * directory is the home folder too, and the developer's own variables are out of the environment.
+ */
 export async function startTestHost(options: TestHostOptions = {}): Promise<TestHost> {
   const dir = options.userDataPath ?? (await tempFolder('kettu-host-'))
   const project = options.projectDir ?? path.join(dir, 'project')
   await mkdir(project, { recursive: true })
+  isolateEnv(dir)
   const module = await loadFakeAgent()
   const base = options.launcher ?? inProcessLauncher(module, options.agentEnv)
   const launcher = options.fakeAppServer ? appServerLauncher(base, options.fakeAppServer) : base
