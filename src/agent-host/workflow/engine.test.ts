@@ -290,6 +290,8 @@ async function harness(
     pickOf?: TaskEngineDeps['pickOf']
     readAgentOptions?: TaskEngineDeps['readAgentOptions']
     now?: () => number
+    /** Whether someone else's text set off a session's last turn. */
+    fromOutside?: TaskEngineDeps['fromOutside']
   } = {},
 ) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'kettu-tasks-'))
@@ -435,6 +437,7 @@ async function harness(
       },
     },
     resolveProject: async (value) => value,
+    ...(options.fromOutside ? { fromOutside: options.fromOutside } : {}),
     agents: () =>
       options.agents ?? [agent('claude-code', ['opus', 'sonnet']), agent('codex', ['gpt'])],
     ...(options.readAgentOptions ? { readAgentOptions: options.readAgentOptions } : {}),
@@ -485,7 +488,7 @@ async function harness(
   const start = async (
     workflow: string,
     values: Record<string, string> = { model: 'opus' },
-    from?: { sessionId: string },
+    from?: { sessionId: string; outside?: boolean },
     language?: string,
   ) => {
     const view = await engine.start(
@@ -2849,6 +2852,7 @@ steps:
     )
     expect(createCall).toBeDefined()
     expect(createCall!.params.permissionMode).toBe('auto')
+    expect(createCall!.params.from).toBeUndefined()
     expect(createCall!.params.options).toMatchObject({ mode: 'agent' })
 
     // 3. Updating task permission via engine.update() applies to upcoming steps.
@@ -2872,6 +2876,31 @@ steps:
     await h.settle()
     const verifyStart = h.created.find((c) => c.task.stepId === 'verify')
     expect(verifyStart?.permission).toEqual({ source: 'explicit', level: 'accept-edits' })
+
+    // 4. What a step on another computer is sent says so when the task came from outside.
+    remoteCalls.length = 0
+    const outside = await h.engine.start(
+      {
+        projectPath: '/repo',
+        workflowId: wfId,
+        text: 'Ship cross-host work',
+        pace: 'balanced',
+        agentId: 'claude-code',
+        options: { model: 'opus' },
+      },
+      { sessionId: 'chat', outside: true },
+    )
+    await h.settle()
+    await h.engine.report(h.sessionOf(outside.id, 'design'), {
+      outcome: 'Done',
+      note: 'Design ready',
+      artifactId: null,
+    })
+    await h.settle()
+    const outsideCreate = remoteCalls.find((call) => call.kind === 'create_session')
+    expect(outsideCreate).toMatchObject({
+      params: { from: { sessionId: 'chat', hostId: 'host-local', outside: true } },
+    })
   })
 })
 
@@ -11961,5 +11990,61 @@ steps:
     expect(h.engine.get(task.id).rounds.findLast((r) => r.stepId === 'work')?.state).toBe('working')
 
     h.engine.close()
+  })
+
+  it('keeps on every step whether the turn that started it came from outside', async () => {
+    const from = { sessionId: 'chat', outside: true }
+    const h = await harness({ workflows: { roles: ROLES, parallel: PARALLEL } })
+    const task = await h.start('roles', { model: 'opus' }, from)
+    await h.engine.report(h.sessionOf(task.id, 'build'), done)
+    await h.engine.pick(h.sessionOf(task.id, 'build'), [
+      { step: 'check', agent: 'codex', model: 'gpt', effort: null, reason: 'Plain work' },
+    ])
+    await h.settle()
+    expect(h.created.map((c) => [c.task.stepId, c.task.outside])).toEqual([
+      ['build', true],
+      ['check', true],
+    ])
+    expect(h.engine.fromOutside(task.id)).toBe(true)
+
+    // A step that starts, or starts again, after a restart keeps it too.
+    const stored = taskRecordOf(JSON.parse(JSON.stringify(h.store.get(task.id))))!
+    expect(stored.outside).toBe(true)
+    const again = await harness({ stored: [stored], live: ['s1', 's2'] })
+    await again.engine.retriggerStep(task.id, { stepId: 'build' })
+    await again.settle()
+    const marks = [
+      ...again.created.map((c) => c.task.outside),
+      ...again.metaUpdates.map((update) => update.patch.outside),
+    ]
+    expect(marks.length).toBeGreaterThan(0)
+    expect(marks.every((mark) => mark === true)).toBe(true)
+
+    const own = await h.start('parallel', { model: 'opus' }, { sessionId: 'chat' })
+    expect(h.created.at(-1)!.task).not.toHaveProperty('outside')
+    expect(h.engine.fromOutside(own.id)).toBe(false)
+  })
+
+  it('reads the origin of a task stored without one from the session it started from', async () => {
+    const h = await harness({ workflows: { roles: ROLES } })
+    const fromChat = await h.start('roles', { model: 'opus' }, { sessionId: 'chat' })
+    const plain = await h.start('roles')
+    const stored = [...h.store.values()].map((task) => {
+      const older = structuredClone(task)
+      delete older.outside
+      return older
+    })
+    for (const outside of [true, false]) {
+      const again = await harness({
+        stored,
+        live: ['s1', 's2'],
+        fromOutside: (id) => id === 'chat' && outside,
+      })
+      expect(again.engine.fromOutside(fromChat.id)).toBe(outside)
+      expect(again.engine.fromOutside(plain.id)).toBe(false)
+      expect(again.store.get(fromChat.id)!.outside).toBe(outside)
+      const marked = again.metaUpdates.filter((update) => update.patch.outside === true)
+      expect(marked.map((update) => update.sessionId)).toEqual(outside ? ['s1'] : [])
+    }
   })
 })

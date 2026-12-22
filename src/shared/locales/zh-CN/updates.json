@@ -558,5 +558,17 @@
     "unsupported": "{{name}} 的这种安装方式没有 Kettu 能运行的更新命令。请按你安装它的方式更新。",
     "unknown": "Kettu 认不出 {{name}} 是怎么装的，所以不会猜一条命令。请按你安装它的方式更新。",
     "copyInUse": "Kettu 正在用的是这一份：{{path}}"
+  },
+  "version": {
+    "skip": "跳过这个版本",
+    "skipOn": "在 {{hosts}} 上跳过",
+    "stopSkipping": "取消跳过",
+    "skipped": "已跳过",
+    "skippedNote": "已跳过，有更新的版本时再提醒",
+    "skippedVersion": "已跳过 {{version}}",
+    "skippedInstalls": "已跳过，但系统已准备好这个更新，退出 Kettu 时仍会安装",
+    "skippedToast": "已跳过 Kettu {{version}}",
+    "skippedToastDesc": "有更新的版本时再提醒。仍可在「设置 › 更新」里更新到它。",
+    "skipFailed": "无法更改跳过的版本"
   }
 }

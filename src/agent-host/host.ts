@@ -47,8 +47,6 @@ import {
   type HostResult,
   type LocalThemePublishCandidate,
   type McpStatus,
-  type PublishCandidate,
-  type PublishPlan,
 } from '@shared/agent-host'
 import { OWNER } from '@shared/artifact-comments'
 import { flushLog, logFolder, redactLogText, writeLog } from '@shared/log/process-log'
@@ -191,6 +189,7 @@ import type {
   FormValues,
   FromDevice,
   FromKettuEvent,
+  FromSession,
   QuestionAnswer,
   ThreadEntry,
   UserContent,
@@ -356,10 +355,10 @@ import { PublishDrafts } from './marketplace/publish-drafts'
 import { PluginConverter } from './marketplace/plugin-conversions'
 import {
   extractGithubThemeFiles,
-  inspectGithubRepo,
   inspectGithubToAdd,
   inspectLocalPath,
 } from './marketplace/inspect'
+import { GithubPublish } from './marketplace/github-publish'
 import { PublishStaging } from './marketplace/publish-staging'
 import { MarketCallError, MarketTools } from './marketplace/publish-tools'
 import { ROUTINE_WAIT_MS, RoutineTools } from './routines/tools'
@@ -1268,6 +1267,7 @@ export class AgentHost {
   private readonly publishDrafts: PublishDrafts
   /** Managed temp staging directories for GitHub snapshots and `.zip` publish flows. */
   private readonly publishStaging: PublishStaging
+  private readonly githubPublish: GithubPublish
   /** The Marketplace tools of Kettu's MCP service. */
   private readonly marketTools: MarketTools
   private readonly pluginConverter: PluginConverter
@@ -1688,6 +1688,11 @@ export class AgentHost {
     this.artifactPositions = new ArtifactPositionStore(options.userDataPath, log)
     this.publishDrafts = new PublishDrafts(options.userDataPath, log)
     this.publishStaging = new PublishStaging()
+    this.githubPublish = new GithubPublish({
+      staging: this.publishStaging,
+      appVersion: options.appVersion,
+      check: (folder, github) => this.marketTools.checkFolder(folder, null, github),
+    })
     this.pluginConverter = new PluginConverter({
       call: (call) => this.marketCall(call),
       appVersion: options.appVersion,
@@ -1853,7 +1858,9 @@ export class AgentHost {
       onForwardsChanged: (forwards) => this.hub.broadcast({ type: 'ssh.forwards', forwards }),
       botGrants: (sessionId) => {
         const ref = this.sessions.botRefOf(sessionId)
-        return ref ? this.bots.sshGrantsFor(ref, sessionId) : null
+        if (!ref) return null
+        const outside = this.sessions.turnOrigin(sessionId) === 'outside'
+        return this.bots.sshGrantsFor(ref, sessionId, outside)
       },
       askBotAccess: (sessionId, draft) => {
         const ref = this.sessions.botRefOf(sessionId)
@@ -2015,6 +2022,7 @@ export class AgentHost {
       builtinSkills: () => this.marketSkills.builtinSkills().skills,
       disabledBuiltinSkills: () => this.settings.marketplace.disabledBuiltinSkills ?? [],
       previewLocalSkill: (folder) => this.marketSkills.previewLocalSkill(folder),
+      releaseLocalSkill: (folder) => this.marketSkills.releaseLocal(folder),
       addSkill: (source) => this.marketSkills.add(source),
       putSkills: async (skills) => {
         await this.settingsCall({
@@ -2434,6 +2442,7 @@ export class AgentHost {
         return result.state === 'listed' ? result.listing.version : null
       },
       ownSkills: () => this.artifactService.guideFlags,
+      inspect: (target, keep) => inspectLocalPath(target, options.appVersion, keep),
       kettuOn: (agentId) => !this.settings.mcp.kettu.off.includes(agentId),
       fetch: net,
     })
@@ -4520,6 +4529,8 @@ export class AgentHost {
             lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
             lastTurnReason: summary.lastTurn?.reason ?? null,
             workPending: summary.workPending === true,
+            agentId: summary.agentId,
+            ...(summary.botOutsideOnly ? { outsideOnly: true as const } : {}),
             ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
             ...(summary.pinnedAt !== null ? { pinnedAt: summary.pinnedAt } : {}),
             ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
@@ -4815,6 +4826,7 @@ export class AgentHost {
         },
       },
       resolveProject: (value) => this.projects.resolveDirectory(value),
+      fromOutside: (sessionId) => this.sessions.turnOrigin(sessionId) === 'outside',
       agents: () =>
         workflowAgents({
           statuses: this.agents.statuses(),
@@ -5008,6 +5020,7 @@ export class AgentHost {
       sessions: {
         agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
         projectOf: (sessionId) => this.sessions.sessionProject(sessionId),
+        fromOutside: (sessionId) => this.sessions.turnOrigin(sessionId) === 'outside',
         optionsOf: (sessionId, agentId) => this.sessions.workflowOptions(sessionId, agentId),
         tell: (sessionId, text) => this.sessions.sendCardAnswer(sessionId, text),
       },
@@ -5742,7 +5755,10 @@ export class AgentHost {
         }),
       )
       const reportText = formatWorkflowCompletionReport(view, finalSteps)
-      const reportFrom = workflowCompletionFromSession(view, finalSteps, Date.now())
+      const reportFrom: FromSession = {
+        ...workflowCompletionFromSession(view, finalSteps, Date.now()),
+        ...(this.tasks.fromOutside(view.id) ? { outside: true as const } : {}),
+      }
       await this.sessions.deliverWorkflowReport(from.sessionId, reportText, reportFrom)
     } catch (error) {
       this.diagnostics.log(
@@ -11000,11 +11016,12 @@ export class AgentHost {
             throw error
           }
         }
-        return this.marketTools.checkFolder(folder, draftId ?? null)
+        const github = this.publishStaging.githubOf(folder)
+        return this.marketTools.checkFolder(folder, draftId ?? null, github)
       },
       'market.inspectGithub': ({ url }) => inspectGithubToAdd(url, this.options.appVersion),
-      'market.inspectLocal': ({ path: targetPath }) =>
-        inspectLocalPath(targetPath, this.options.appVersion),
+      'market.inspectLocal': ({ path: target }) => this.marketSkills.inspectLocal(target),
+      'market.releaseLocal': ({ path: folder }) => this.marketSkills.releaseLocal(folder),
       'market.installGithubTheme': async ({ url, use }) => {
         const { files, github } = await extractGithubThemeFiles(url)
         const res = await this.themeCall({
@@ -11054,88 +11071,9 @@ export class AgentHost {
           }))
         return { themes }
       },
-      'market.checkGithubPublish': async ({ url, subpath }) => {
+      'market.checkGithubPublish': async (request) => {
         await this.publishDrafts.ready
-        const { result, tarball } = await inspectGithubRepo(url, this.options.appVersion)
-        const refTag = result.commit ? result.commit.slice(0, 7) : result.ref
-        const sourceLabel = refTag
-          ? `github.com/${result.owner}/${result.repo}@${refTag}`
-          : `github.com/${result.owner}/${result.repo}`
-        const githubBase = {
-          owner: result.owner,
-          repo: result.repo,
-          ref: result.ref,
-          commit: result.commit,
-          canonicalUrl: result.canonicalUrl,
-        }
-
-        const stageAndCheck = async (targetSubpath: string): Promise<PublishPlan> => {
-          const clean = targetSubpath.replace(/^\/+|\/+$/g, '')
-          const directFile =
-            clean !== '' ? tarball.files.find((file) => file.path === clean) : undefined
-          let stagedDir: string
-          if (directFile) {
-            const lower = directFile.path.toLowerCase()
-            if (lower.endsWith('.yaml') || lower.endsWith('.yml')) {
-              stagedDir = await this.publishStaging.stageSingleFile(
-                'workflow.yaml',
-                directFile.data,
-              )
-            } else if (lower.endsWith('.json')) {
-              stagedDir = await this.publishStaging.stageSingleFile('theme.json', directFile.data)
-            } else {
-              throw new HostError('invalid_params', `Unsupported file in repository: ${clean}`)
-            }
-          } else {
-            const prefix = clean === '' ? '' : `${clean}/`
-            const isThemeFolder = tarball.files.some((file) => file.path === `${prefix}theme.json`)
-            stagedDir = await this.publishStaging.stageTarballFolder(tarball, clean, undefined, {
-              themeOnly: isThemeFolder,
-            })
-          }
-          try {
-            const plan = await this.marketTools.checkFolder(stagedDir, null)
-            const keep = Boolean(plan.ask) || Boolean(plan.convertible)
-            if (!keep) {
-              await this.publishStaging.discard(stagedDir)
-              return { ...plan, sourceLabel, github: { ...githubBase, subpath: clean } }
-            }
-            return {
-              ...plan,
-              stagedPath: stagedDir,
-              sourceLabel,
-              github: { ...githubBase, subpath: clean },
-            }
-          } catch (error) {
-            await this.publishStaging.discard(stagedDir)
-            throw error
-          }
-        }
-
-        if (subpath !== undefined) {
-          return stageAndCheck(subpath)
-        }
-        if (result.items.length > 1) {
-          const candidates: PublishCandidate[] = result.items.map((item) => ({
-            kind: item.kind,
-            name: item.name,
-            slug: item.slug ?? null,
-            version: item.version,
-            description: item.description,
-            subpath: item.subpath,
-          }))
-          return {
-            ask: null,
-            problems: [],
-            candidates,
-            sourceLabel,
-            github: { ...githubBase, subpath: result.rootPath },
-          }
-        }
-        if (result.items.length === 1) {
-          return stageAndCheck(result.items[0]!.subpath)
-        }
-        return stageAndCheck(result.rootPath)
+        return this.githubPublish.plan(request)
       },
       'market.checkZipPublish': async ({ fileName, dataBase64 }) => {
         await this.publishDrafts.ready
@@ -11181,7 +11119,7 @@ export class AgentHost {
           visibility: visibility ?? null,
           notes: notes ?? null,
           listing: listing ?? null,
-          ...(staged ? { ephemeral: true } : {}),
+          ...(staged ? { ephemeral: true, github: this.publishStaging.githubOf(folder) } : {}),
         })
         if (staged) await this.publishStaging.discard(folder)
         return result

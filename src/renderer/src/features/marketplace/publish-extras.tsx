@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Alert02Icon, Cancel01Icon, ImageUploadIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { CATEGORIES } from '@shared/market-categories'
 import {
   LICENSE_ID,
   LISTING_EXAMPLES_MAX,
@@ -18,7 +19,6 @@ import { Button } from '@renderer/components/affect/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { pageGlide } from '@renderer/lib/row-glide'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { CATEGORIES } from './publish-categories'
 import { Editable, type PublishMode } from './publish-page'
 
 const glideOptions = pageGlide('.pp-pop__r:not(:disabled)', '[data-on], :focus-visible')

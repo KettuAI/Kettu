@@ -244,6 +244,7 @@ function createHarness(
           }
         : null,
     }),
+    releaseLocalSkill: async () => {},
     addSkill: async (source) => {
       if (source.kind === 'catalog') {
         const name = source.id.split(':')[1] ?? 'pdf'

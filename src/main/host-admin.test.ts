@@ -1083,6 +1083,45 @@ describe('host-admin-remote', () => {
       expect(Object.keys(zhMain.hostAdmin).sort()).toEqual(Object.keys(enMain.hostAdmin).sort())
     })
 
+    it('skips only a later release, or none, and only where the host can', async () => {
+      const settings = await SettingsStore.load(dir)
+      const status = { current: '0.1.65', skipped: null, state: { kind: 'idle', checkedAt: null } }
+      const skip = vi.fn(() => status as never)
+      const updates = {
+        getStatus: () => status as never,
+        check: async () => status as never,
+        download: async () => {},
+        cancel: () => {},
+        restart: () => {},
+        dismiss: () => {},
+      }
+      const { admin } = createAdmin(settings, {}, { updates: { ...updates, skip } })
+      expect(
+        'result' in (await admin.answer(CALLER_ID, 'updates.skip', { version: 'v0.1.67' })),
+      ).toBe(true)
+      expect('result' in (await admin.answer(CALLER_ID, 'updates.skip', { version: null }))).toBe(
+        true,
+      )
+      expect(skip.mock.calls).toEqual([['0.1.67'], [null]])
+      for (const params of [
+        undefined,
+        {},
+        { version: 7 },
+        { version: '../x' },
+        { version: '0.1.65' },
+      ]) {
+        expect(await admin.answer(CALLER_ID, 'updates.skip', params)).toMatchObject({
+          error: { code: 'invalid_params' },
+        })
+      }
+      expect(skip).toHaveBeenCalledTimes(2)
+
+      const old = createAdmin(settings, {}, { updates })
+      expect(
+        'error' in (await old.admin.answer(CALLER_ID, 'updates.skip', { version: '0.1.67' })),
+      ).toBe(true)
+    })
+
     it('routes updates.releaseNotesRange, validates params, and falls back to single-version notes', async () => {
       const settings = await SettingsStore.load(dir)
       const releaseNotesRange = vi.fn(async () => ({

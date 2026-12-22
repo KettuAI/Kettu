@@ -179,6 +179,7 @@ function makeAppState(): AppStateStore {
     get: () => ({
       lastRunVersion: '0.1.28',
       dismissedUpdate: null,
+      skippedUpdate: null,
       updateAfterMove: null,
       updateSources: null,
       notifiedUpdate: null,

@@ -1173,6 +1173,12 @@ describe('createValidators', () => {
     })
     rejects(() => posix['market.checkGithubPublish']({ url: 'acme/repo', subpath: '../escape' }))
     rejects(() => posix['market.checkGithubPublish']({ url: 'acme/repo', subpath: '/abs' }))
+    const commit = 'a'.repeat(40)
+    expect(posix['market.checkGithubPublish']({ url: 'acme/repo', commit })).toEqual({
+      url: 'acme/repo',
+      commit,
+    })
+    rejects(() => posix['market.checkGithubPublish']({ url: 'acme/repo', commit: 'main' }))
     expect(posix['market.checkZipPublish']({ fileName: 'theme.zip', dataBase64: 'UEs=' })).toEqual({
       fileName: 'theme.zip',
       dataBase64: 'UEs=',

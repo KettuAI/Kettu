@@ -27,7 +27,8 @@ export interface PluginConverterDeps {
   folder: string
   platform?: Platform
   /** Managed temporary staging for GitHub/archive publishes; staged sources convert into staging. */
-  staging?: Pick<PublishStaging, 'isStagedPath' | 'stageFiles' | 'discard'>
+  staging?: Pick<PublishStaging, 'isStagedPath' | 'stageFiles' | 'discard'> &
+    Partial<Pick<PublishStaging, 'githubOf' | 'keepGithub'>>
 }
 
 export class PluginConverter {
@@ -60,6 +61,8 @@ export class PluginConverter {
       const converted = await convertFolder(source, this.deps.appVersion, {
         write: (files) => staging.stageFiles(files),
       })
+      const github = staging.githubOf?.(source)
+      if (github) staging.keepGithub?.(converted.path, github)
       await staging.discard(source)
       return this.remember({ ...converted, staged: true })
     }

@@ -48,7 +48,7 @@ type Tab = 'here' | 'github'
 type GithubState =
   | { kind: 'idle' }
   | { kind: 'working' }
-  | { kind: 'found'; source: string; items: PublishCandidate[] }
+  | { kind: 'found'; source: string; url: string; commit: string | null; items: PublishCandidate[] }
   | { kind: 'failed'; title: string; message: string; problems: MarketProblem[] }
 
 /** The listing of the account that a package of a repo would give a new version, if any. */
@@ -93,7 +93,7 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
   }
 
   /** Goes on to the review page with a staged copy, or says what was found. */
-  const adopt = (plan: PublishPlan): GithubState | null => {
+  const adopt = (plan: PublishPlan, address = ''): GithubState | null => {
     if (!open.current) {
       discard(plan)
       return null
@@ -105,7 +105,13 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
       return null
     }
     if (action.kind === 'github-candidates') {
-      return { kind: 'found', source: action.source, items: action.items }
+      return {
+        kind: 'found',
+        source: action.source,
+        url: address,
+        commit: plan.github?.commit ?? null,
+        items: action.items,
+      }
     }
     if (action.discardFolder) {
       void scope
@@ -121,7 +127,9 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
   }
 
   const fetchRepo = async (subpath?: string) => {
-    const address = url.trim()
+    // A pick is of the repository that was listed, whatever the field says by now.
+    const listed = subpath !== undefined && repo.kind === 'found' ? repo : null
+    const address = listed?.url ?? url.trim()
     if (!address) return
     if (subpath === undefined) setRepo({ kind: 'working' })
     else setChecking(subpath)
@@ -129,8 +137,9 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
       const plan = await scope.request('market.checkGithubPublish', {
         url: address,
         ...(subpath !== undefined ? { subpath } : {}),
+        ...(listed?.commit ? { commit: listed.commit } : {}),
       })
-      const next = adopt(plan)
+      const next = adopt(plan, address)
       if (next && open.current) setRepo(next)
       else if (open.current && subpath === undefined && next === null) setRepo({ kind: 'idle' })
     } catch (error) {

@@ -15,6 +15,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PublishPlan } from '@shared/agent-host'
+import { CATEGORIES } from '@shared/market-categories'
 import type { PublishCandidate, PublishThemeCheckSummary } from '@shared/market-inspect'
 import { pickLocalized, UNKNOWN_LANGUAGE } from '@shared/listing-locale'
 import {
@@ -94,7 +95,6 @@ import {
   type PublishFlow,
   type PublishFlowCloseReason,
 } from './publish-flow'
-import { CATEGORIES } from './publish-categories'
 import {
   CategoryPicker,
   ExamplesBlock,

@@ -40,13 +40,20 @@ import { importExternalSkillAction, installSkill, type AgentChoice } from './act
 import { AgentPicker } from './install'
 import { homeShort } from './model'
 
+/** Where each skill of a `.zip` is in it, by the folder it was unpacked to. */
+type SkillSources = ReadonlyMap<string, string | undefined>
+
+const NO_SOURCES: SkillSources = new Map()
+
 /** Pre-flight confirmation dialog for single or batch local skill folder installs. */
 export function LocalSkillPreviewDialog({
   folders,
+  sources = NO_SOURCES,
   onClose,
   onAdded,
 }: {
   folders: readonly string[]
+  sources?: SkillSources
   onClose: () => void
   onAdded?: () => void
 }) {
@@ -66,6 +73,7 @@ export function LocalSkillPreviewDialog({
           <LocalSkillPreviewBody
             key={singleFolder}
             folder={singleFolder}
+            source={sources.get(singleFolder) ?? singleFolder}
             onClose={onClose}
             onAdded={onAdded}
             onBusyChange={setBusy}
@@ -75,6 +83,7 @@ export function LocalSkillPreviewDialog({
           <LocalSkillBatchPreviewBody
             key={folders.join('\0')}
             folders={folders}
+            sources={sources}
             onClose={onClose}
             onAdded={onAdded}
             onBusyChange={setBusy}
@@ -138,11 +147,13 @@ function SkillNameField({
 
 function LocalSkillPreviewBody({
   folder,
+  source,
   onClose,
   onAdded,
   onBusyChange,
 }: {
   folder: string
+  source: string
   onClose: () => void
   onAdded?: () => void
   onBusyChange: (busy: boolean) => void
@@ -214,7 +225,7 @@ function LocalSkillPreviewBody({
   return (
     <form onSubmit={(event) => void submit(event)}>
       <SettingsDialogHeader title={t('skills.localPreview.title')}>
-        <code className="k-mkt-mono">{homeShort(folder)}</code>
+        <code className="k-mkt-mono">{homeShort(source)}</code>
       </SettingsDialogHeader>
       <SettingsDialogBody>
         {!preview && !error && (
@@ -334,11 +345,13 @@ function LocalSkillPreviewBody({
 
 function LocalSkillBatchPreviewBody({
   folders,
+  sources,
   onClose,
   onAdded,
   onBusyChange,
 }: {
   folders: readonly string[]
+  sources: SkillSources
   onClose: () => void
   onAdded?: () => void
   onBusyChange: (busy: boolean) => void
@@ -389,6 +402,10 @@ function LocalSkillBatchPreviewBody({
   }, [scope, folders])
 
   const parentDir = useMemo(() => commonParentFolder(folders), [folders])
+  const shownParent = useMemo(
+    () => commonParentFolder(folders.map((folder) => sources.get(folder) ?? folder)),
+    [folders, sources],
+  )
   const readyItems = useMemo(() => summary?.readyItems ?? [], [summary])
   const errorItems = useMemo(() => summary?.errorItems ?? [], [summary])
 
@@ -517,8 +534,8 @@ function LocalSkillBatchPreviewBody({
   return (
     <form onSubmit={(event) => void submit(event)}>
       <SettingsDialogHeader title={t('skills.localPreview.batchTitle', { count: folders.length })}>
-        {parentDir ? (
-          <code className="k-mkt-mono">{homeShort(parentDir)}</code>
+        {shownParent ? (
+          <code className="k-mkt-mono">{homeShort(shownParent)}</code>
         ) : (
           t('skills.localPreview.batchSubtitle')
         )}
