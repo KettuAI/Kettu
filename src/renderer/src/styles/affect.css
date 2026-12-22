@@ -333,11 +333,12 @@
   min-height: 0;
 }
 /* The main area holds the sheets (features/shell/sheet.ts) on the desk: its gaps are padding, so
-   the desk around them drags the window, and it draws no panel of its own. */
+   the desk around them drags the window, and it draws no panel of its own. It reaches the window's
+   top, where the sheets have their heads in the title row. */
 .kettu-frame.ui-as-app > .ui-as-main {
   min-height: 0;
   margin: 0;
-  padding: var(--frame-gap) var(--frame-gap) var(--frame-gap) 0;
+  padding: 0 var(--frame-gap) var(--frame-gap) 0;
   overflow: visible;
   border: 0;
   border-radius: 0;
@@ -396,21 +397,22 @@
 .kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__head {
   flex: none;
 }
-/* Short enough that the search sits 12px under the corner's buttons (their bottom at 49px), as
-   far as the list starts under it; App Shell's 50px left it floating halfway. When compact head
-   actions replace the search field, align them vertically with the corner controls (y: 21..49px)
-   on the right side of the sidebar head so the navigation starts directly below. */
-.kettu-frame.ui-as-app:not(.kettu-band) > .ui-as-side > .ui-as-side__head[data-chrome='mac'] {
-  height: 33px;
+/* The head is the title row's part over the sidebar, where the corner's buttons are at its left and
+   the sidebar's own at its right. */
+.kettu-frame.ui-as-app > .ui-as-side {
+  padding-top: 0;
 }
-.kettu-frame.ui-as-app:not(.kettu-band)
-  > .ui-as-side
-  > .ui-as-side__head[data-chrome='mac'][data-has-actions] {
-  height: 39px;
-  padding-top: 11px;
-  margin-bottom: 0;
+.kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__head[data-chrome='mac'] {
   align-items: center;
   justify-content: flex-end;
+  height: var(--title-row);
+  margin-bottom: 0;
+}
+.kettu-frame.ui-as-app
+  > .ui-as-side
+  > :is(.ui-as-side__search, .ui-as-side__nav, .ui-as-side__ws:has(> .kettu-host-switcher)) {
+  /* 12 px on a phone, where no row is above them. */
+  margin-top: max(4px, 12px - var(--title-row));
 }
 .kettu-side-head-actions {
   display: inline-flex;
@@ -429,12 +431,12 @@
   background: var(--hover);
   color: var(--ink);
 }
-:is(.ui-as-corner__tools, .kettu-side-head-actions, .kettu-band-actions)
+:is(.ui-as-corner__tools, .kettu-side-head-actions)
   .ui-as-icon-btn:not([data-pin-window])[aria-pressed='true'] {
   background: var(--select);
   color: var(--ink);
 }
-:is(.ui-as-corner__tools, .kettu-side-head-actions, .kettu-band-actions)
+:is(.ui-as-corner__tools, .kettu-side-head-actions)
   .ui-as-icon-btn:not([data-pin-window])[aria-pressed='true']:hover {
   background: var(--select);
   color: var(--ink);
@@ -500,24 +502,27 @@
   .kettu-frame.ui-as-app > .ui-as-side {
     background: var(--bg-sidebar);
   }
-  .kettu-frame.kettu-band.ui-as-app > :is(.ui-as-side, .ui-as-scrim) {
-    top: var(--title-bar);
-  }
   .kettu-frame.ui-as-app > .ui-as-corner {
     z-index: 51;
   }
 }
-/* While the sidebar slides, the frame cuts the sheets to its shape and draws their edge, and a
-   wing of sheet fills it where it is wider than they are (app/app.tsx). */
+/* While the sidebar slides, the frame cuts the sheets to its shape and draws their edge under the
+   title row, and a wing of sheet fills it where it is wider than they are (app/app.tsx). */
 .kettu-slide[data-sliding] {
   overflow: clip;
-  outline: 1px solid var(--border-subtle);
-  outline-offset: -1px;
+}
+.kettu-slide[data-sliding]::after {
+  content: '';
+  position: absolute;
+  inset: var(--title-row) 0 0;
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  pointer-events: none;
 }
 .kettu-slide__wing {
   display: none;
   position: absolute;
-  inset-block: 0;
+  inset-block: var(--title-row) 0;
   left: 0;
   background: var(--bg-app);
 }
@@ -566,9 +571,6 @@
 /* Out of the grid, the sidebar no longer holds the first column, so the main area keeps the second. */
 .kettu-frame.ui-as-app[data-peek] > .ui-as-main {
   grid-column: 2;
-}
-.kettu-frame.kettu-band.ui-as-app[data-peek] > .ui-as-side {
-  top: var(--title-bar);
 }
 .kettu-frame.ui-as-app[data-peek] > .ui-as-corner {
   z-index: 51;
@@ -622,7 +624,9 @@
    from Back and Forward, which go together. */
 .kettu-frame .ui-as-corner {
   position: absolute;
+  top: 0;
   gap: var(--corner-gap);
+  height: var(--title-row);
 }
 .kettu-frame .ui-as-corner__tools {
   gap: 0;
@@ -644,14 +648,12 @@
   margin-left: 2px;
 }
 /* Active Always on top uses the theme's accent tint so it stays visible while working in other apps. */
-:is(.ui-as-corner__tools, .kettu-side-head-actions, .kettu-band-actions)
-  > [data-pin-window][aria-pressed='true'] {
+:is(.ui-as-corner__tools, .kettu-side-head-actions) > [data-pin-window][aria-pressed='true'] {
   background: var(--control-on-tint);
   box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--control-on) 30%, transparent);
   color: var(--control-on);
 }
-:is(.ui-as-corner__tools, .kettu-side-head-actions, .kettu-band-actions)
-  > [data-pin-window][aria-pressed='true']:hover {
+:is(.ui-as-corner__tools, .kettu-side-head-actions) > [data-pin-window][aria-pressed='true']:hover {
   background: color-mix(in srgb, var(--control-on) 12%, transparent);
   color: var(--control-on);
 }
@@ -684,7 +686,7 @@
   top: 0;
   left: 0;
   width: var(--side-col);
-  height: 60px;
+  height: var(--title-row);
   pointer-events: none;
   -webkit-app-region: drag;
 }
@@ -694,65 +696,43 @@
 .kettu-frame > .ui-as-resizer {
   -webkit-app-region: no-drag;
 }
-/* Windows and Linux: the band across the window's top holds the corner's controls, the sidebar's
-   Search and Activity at its right edge, and the window's own, one row as the traffic lights' row
-   is on macOS; the frame starts under it. */
-.kettu-frame.kettu-band {
-  padding-top: var(--title-bar);
+/* A sheet: a card on the desk that starts under the title row, with the sheet's head on the desk
+   above it. The card is drawn behind the sheet's content; the edge is a border of the sheet too, so
+   its content stays inside. A sheet below another has its head on the card (--sheet-head: 0). */
+.kettu-sheet {
+  --sheet-line: var(--border-subtle);
+  --agent-dot-ring: var(--sheet-head-fill);
+  isolation: isolate;
+  overflow: clip;
+  overflow-clip-margin: border-box;
+  border: var(--border-width) solid transparent;
+  border-top: 0;
+  border-radius: var(--radius-card);
 }
-.kettu-frame.kettu-band::before {
-  display: none;
-}
-.kettu-frame.kettu-band .ui-as-corner {
-  top: 0;
-  height: var(--title-bar);
-  padding-left: var(--frame-gap);
-}
-.kettu-frame.kettu-band .ui-as-lights {
-  display: none;
-}
-.kettu-frame.kettu-band .ui-as-side__head[data-chrome='mac'] {
-  height: 0;
-  margin-bottom: 0;
-}
-.kettu-frame.kettu-band .ui-as-side__head[data-chrome='mac'][data-has-actions] {
-  position: relative;
-  z-index: 1;
-  height: var(--title-bar);
-  margin-top: calc(-1 * var(--title-bar));
-  margin-bottom: 0;
-  align-items: center;
-  justify-content: flex-end;
-}
-.kettu-frame.kettu-band .ui-as-side:has(> .ui-as-side__head[data-has-actions]) > .ui-as-side__nav {
-  margin-top: 4px;
-}
-.kettu-frame.kettu-band .ui-as-side__ws:has(> .kettu-host-switcher) {
-  margin-top: 4px;
-}
-.kettu-frame.kettu-band .ui-as-side {
-  padding-top: 0;
-}
-.kettu-frame.kettu-band .ui-as-side__search {
-  margin-top: 4px;
-}
-.kettu-frame.kettu-band > .ui-as-resizer {
-  top: calc(var(--title-bar) + var(--frame-gap));
-}
-/* Windows 与 Linux 标题带右侧窗口操作区：位于 AppShell 之后以确保 no-drag 点击优先级，并避让系统三钮。 */
-.kettu-band-actions {
+.kettu-sheet::after {
+  content: '';
   position: absolute;
-  top: 0;
-  right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 6px);
-  z-index: 21;
-  display: flex;
-  align-items: center;
-  gap: calc(2px * var(--spacing-scale));
-  height: var(--title-bar);
-  -webkit-app-region: no-drag;
+  z-index: -1;
+  inset: var(--sheet-head) calc(-1 * var(--border-width)) calc(-1 * var(--border-width));
+  border: var(--border-width) solid var(--sheet-line);
+  border-radius: var(--radius-card);
+  background: var(--bg-app);
+  pointer-events: none;
 }
-.kettu-band-actions .ui-as-icon-btn {
-  -webkit-app-region: no-drag;
+/* The content starts inside the card's edge. */
+.kettu-sheet-head {
+  margin-bottom: min(var(--border-width), var(--sheet-head));
+}
+/* What fills the card with a background of its own, cut to the card's rounded top. */
+.kettu-sheet-body {
+  overflow: clip;
+  border-radius: var(--sheet-inside-radius) var(--sheet-inside-radius) 0 0;
+}
+/* Sheets one above another: only the first reaches the title row. */
+.kettu-sheet-below {
+  --sheet-head: 0px;
+  --sheet-head-fill: var(--bg-app);
+  --head-height: var(--top-bar);
 }
 /* The account row's Settings button marks what needs you there with a fox dot. */
 .ui-as-user-action {
@@ -3258,7 +3238,7 @@ li[data-row-exit='dust'] > * {
 }
 .kp-glide-wing-clip {
   position: absolute;
-  top: 0;
+  top: var(--title-row);
   bottom: 0;
   left: calc(100% - var(--radius-card));
   z-index: 0;
@@ -3457,17 +3437,18 @@ li[data-row-exit='dust'] > * {
 :root[data-reduce-motion='always'] .kettu-pane-area[data-glide] .kp-glide-wing-clip {
   display: none !important;
 }
-/* Panel header: a title or a row of tabs, as tall as the session's top bar, on a hairline. */
+/* Panel header: a title or a row of tabs, as tall as the session's top bar. In the title row the
+   card's edge is under it; in a sheet below another it has a hairline of its own. */
 .kp-head {
   position: relative;
   display: flex;
   flex: none;
   align-items: center;
   gap: calc(2px * var(--spacing-scale));
-  height: var(--top-bar);
+  height: var(--head-height);
   padding: 0 12px 0 8px;
 }
-.kp-head::after {
+.kp-head--dock::after {
   content: '';
   position: absolute;
   inset: auto 0 0;
@@ -7411,8 +7392,8 @@ li[data-row-exit='dust'] > * {
   }
   :root[data-client='desktop']:not([data-platform='darwin'])
     .kettu-settings.ui-as[data-settings-dialog] {
-    top: calc(var(--title-bar) + 12px);
-    height: calc(100% - var(--title-bar) - 24px);
+    top: calc(var(--title-row) + 12px);
+    height: calc(100% - var(--title-row) - 24px);
   }
   :root[data-client='desktop'] .kettu-settings .kettu-settings__nav {
     width: 184px;
@@ -7576,7 +7557,7 @@ li[data-row-exit='dust'] > * {
   display: flex;
   flex: none;
   align-items: stretch;
-  height: 50px;
+  height: calc(var(--title-row) + 14px);
   max-width: 100%;
   overflow: hidden;
   border-radius: calc(var(--radius) * 4 / 3);
@@ -7591,6 +7572,7 @@ li[data-row-exit='dust'] > * {
   flex: none;
   align-items: center;
   justify-content: flex-end;
+  height: var(--title-row);
   padding: 0 8px 0 10px;
 }
 :is(.kettu-settings, .kettu-sd) .k-tb-preview__corner {
@@ -7601,14 +7583,6 @@ li[data-row-exit='dust'] > * {
   align-items: center;
   gap: var(--corner-gap);
   padding-left: 20px;
-}
-:is(.kettu-settings, .kettu-sd) .k-tb-preview--band .k-tb-preview__corner {
-  gap: 0;
-  padding-left: var(--frame-gap);
-}
-:is(.kettu-settings, .kettu-sd) .k-tb-preview--web .k-tb-preview__corner {
-  gap: 0;
-  padding-left: calc(20px + var(--corner-gap));
 }
 :is(.kettu-settings, .kettu-sd) .k-tb-preview__lights {
   width: var(--traffic-lights);
@@ -7626,12 +7600,13 @@ li[data-row-exit='dust'] > * {
 :is(.kettu-settings, .kettu-sd) .k-tb-preview__main {
   flex: 1;
   min-width: 0;
-  padding: 6px 6px 6px 0;
+  padding: var(--title-row) 6px 0 0;
 }
 :is(.kettu-settings, .kettu-sd) .k-tb-preview__sheet {
   height: 100%;
   border: var(--border-width) solid var(--border-subtle);
-  border-radius: var(--radius-card);
+  border-bottom: 0;
+  border-radius: var(--radius-card) var(--radius-card) 0 0;
   background: var(--bg-app);
 }
 :is(.kettu-settings, .kettu-sd) .k-tb-zone {

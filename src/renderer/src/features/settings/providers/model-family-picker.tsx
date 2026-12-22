@@ -21,7 +21,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { useProtectedContainer } from '@renderer/components/ui/protected-surface'
 import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
-import { hasBand } from '@renderer/lib/platform'
+import { hasCaptionButtons, TITLE_ROW } from '@renderer/lib/platform'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import {
   filterProviderModels,
@@ -412,7 +412,7 @@ export function ModelFamilyPicker({
             {
               width: typeof window !== 'undefined' ? window.innerWidth : 1024,
               height: typeof window !== 'undefined' ? window.innerHeight : 768,
-              topPadding: hasBand ? 40 : 8,
+              topPadding: hasCaptionButtons ? TITLE_ROW : 8,
             },
           )
         : null,
@@ -435,7 +435,7 @@ export function ModelFamilyPicker({
       {
         width: window.innerWidth,
         height: window.innerHeight,
-        topPadding: hasBand ? 40 : 8,
+        topPadding: hasCaptionButtons ? TITLE_ROW : 8,
       },
     )
     tipEl.style.top = `${pos.top}px`

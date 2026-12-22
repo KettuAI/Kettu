@@ -31,6 +31,7 @@ import {
 import { Icon, SectionHead } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
+import { PAGE_TITLE, PageHead } from '@renderer/features/shell/top-bar'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
 import { basename } from '@renderer/lib/format'
 import { errorMessage, routineHost } from '@renderer/lib/host'
@@ -251,101 +252,102 @@ export default function RoutinesPage() {
   }
 
   return (
-    <div
-      ref={scroller}
-      data-kettu-region="routines"
-      className="k-scroll"
-      onScroll={(event) => {
-        listScrollTop = event.currentTarget.scrollTop
-      }}
-    >
-      <SettingsStyles />
-      <div aria-hidden className="k-drag app-region-drag" />
-      <div className="ui-as-page k-rpage">
-        <RunAnnouncements />
-        <header className="k-rpage__head">
-          <span>
-            <h1 className="ui-as-page-title">{t('page.title')}</h1>
-            <p className="ui-as-page-sub">
-              {!namesHosts
-                ? t('page.description')
-                : hostId === undefined
-                  ? activeWorkspace
-                    ? t('page.descriptionOn', { host: activeWorkspace.name })
-                    : t(
-                        hostFilter === ONLINE_HOSTS
-                          ? 'page.descriptionOnline'
-                          : 'page.descriptionAll',
-                      )
-                  : hostId === null
-                    ? t(isMac ? 'page.descriptionThisMac' : 'page.descriptionThisComputer')
-                    : t('page.descriptionOn', { host: hostName(hostId) })}
-            </p>
-          </span>
-          {!empty && !away && (
-            <span className="k-rpage__head-actions">
-              {unreadIds.length > 0 && (
+    <div data-kettu-region="routines" className="flex h-full flex-col">
+      <PageHead page="routines" title={t('page.title')} />
+      <div
+        ref={scroller}
+        className="k-scroll"
+        onScroll={(event) => {
+          listScrollTop = event.currentTarget.scrollTop
+        }}
+      >
+        <SettingsStyles />
+        <div className="ui-as-page k-rpage">
+          <RunAnnouncements />
+          <header className="k-rpage__head">
+            <span>
+              <h1 className={PAGE_TITLE}>{t('page.title')}</h1>
+              <p className="ui-as-page-sub">
+                {!namesHosts
+                  ? t('page.description')
+                  : hostId === undefined
+                    ? activeWorkspace
+                      ? t('page.descriptionOn', { host: activeWorkspace.name })
+                      : t(
+                          hostFilter === ONLINE_HOSTS
+                            ? 'page.descriptionOnline'
+                            : 'page.descriptionAll',
+                        )
+                    : hostId === null
+                      ? t(isMac ? 'page.descriptionThisMac' : 'page.descriptionThisComputer')
+                      : t('page.descriptionOn', { host: hostName(hostId) })}
+              </p>
+            </span>
+            {!empty && !away && (
+              <span className="k-rpage__head-actions">
+                {unreadIds.length > 0 && (
+                  <Button
+                    size="md"
+                    variant="secondary"
+                    icon={<Icon icon={TickDouble02Icon} size={15} />}
+                    disabled={markingAll}
+                    onClick={markAllRead}
+                  >
+                    {t('page.markAllRead')}
+                  </Button>
+                )}
                 <Button
                   size="md"
-                  variant="secondary"
-                  icon={<Icon icon={TickDouble02Icon} size={15} />}
-                  disabled={markingAll}
-                  onClick={markAllRead}
+                  icon={<Icon icon={PlusSignIcon} size={15} />}
+                  onClick={() => {
+                    clearNewRoutineDraft(newRoutineDraftKey({ fixedHost: hostId }))
+                    openRoutine(null)
+                  }}
                 >
-                  {t('page.markAllRead')}
+                  {t('page.new')}
                 </Button>
-              )}
-              <Button
-                size="md"
-                icon={<Icon icon={PlusSignIcon} size={15} />}
-                onClick={() => {
-                  clearNewRoutineDraft(newRoutineDraftKey({ fixedHost: hostId }))
-                  openRoutine(null)
-                }}
-              >
-                {t('page.new')}
-              </Button>
-            </span>
-          )}
-        </header>
-        <WindowHostAway read={read.read} className="mt-4" />
-        {notices.length > 0 && <div className="k-rpage__notices">{notices}</div>}
-        <AwayContent away={away}>
-          {loaded && routines.length > 0 && (
-            <div className="k-rpage__filter">
-              <SegmentedControl<RoutineOwnershipFilter>
-                size="sm"
-                variant="tray"
-                aria-label={t('page.filterLabel')}
-                value={ownerFilter}
-                onChange={setOwnerFilter}
-                options={[
-                  { value: 'all', label: t('page.filterAll'), count: ownerCounts.all },
-                  {
-                    value: 'standalone',
-                    label: t('page.filterStandalone'),
-                    count: ownerCounts.standalone,
-                  },
-                  { value: 'bot', label: t('page.filterBot'), count: ownerCounts.bot },
-                ]}
-              />
-            </div>
-          )}
-          {body}
-          {loaded && routines.length > 0 && (
-            <p className="ui-sg-hint k-rpage__foot">{t('page.footnote')}</p>
-          )}
-        </AwayContent>
+              </span>
+            )}
+          </header>
+          <WindowHostAway read={read.read} className="mt-4" />
+          {notices.length > 0 && <div className="k-rpage__notices">{notices}</div>}
+          <AwayContent away={away}>
+            {loaded && routines.length > 0 && (
+              <div className="k-rpage__filter">
+                <SegmentedControl<RoutineOwnershipFilter>
+                  size="sm"
+                  variant="tray"
+                  aria-label={t('page.filterLabel')}
+                  value={ownerFilter}
+                  onChange={setOwnerFilter}
+                  options={[
+                    { value: 'all', label: t('page.filterAll'), count: ownerCounts.all },
+                    {
+                      value: 'standalone',
+                      label: t('page.filterStandalone'),
+                      count: ownerCounts.standalone,
+                    },
+                    { value: 'bot', label: t('page.filterBot'), count: ownerCounts.bot },
+                  ]}
+                />
+              </div>
+            )}
+            {body}
+            {loaded && routines.length > 0 && (
+              <p className="ui-sg-hint k-rpage__foot">{t('page.footnote')}</p>
+            )}
+          </AwayContent>
+        </div>
+        {target && (
+          <DeleteRoutineDialog
+            routine={target}
+            open
+            onOpenChange={(open) => {
+              if (!open) setDeleting(null)
+            }}
+          />
+        )}
       </div>
-      {target && (
-        <DeleteRoutineDialog
-          routine={target}
-          open
-          onOpenChange={(open) => {
-            if (!open) setDeleting(null)
-          }}
-        />
-      )}
     </div>
   )
 }

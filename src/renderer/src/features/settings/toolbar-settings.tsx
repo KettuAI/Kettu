@@ -30,7 +30,7 @@ import {
 } from '@renderer/features/sidebar/activity-sessions'
 import { SortableGroup, SortableList } from '@renderer/features/sidebar/sortable-list'
 import { useActivityCounts } from '@renderer/features/sidebar/use-activity-sessions'
-import { hasBand, isMac, isWeb } from '@renderer/lib/platform'
+import { isMac, isWeb } from '@renderer/lib/platform'
 import {
   computeToolbarFold,
   reorderToolbarLists,
@@ -424,7 +424,7 @@ function ToolbarPreview({
     <div
       ref={rootRef}
       aria-hidden
-      className={cn('k-tb-preview', hasBand && 'k-tb-preview--band', isWeb && 'k-tb-preview--web')}
+      className="k-tb-preview"
       style={{ width: `${sidebarWidth + 68}px` }}
     >
       <div className="k-tb-preview__side" style={{ width: `${sidebarWidth}px` }}>

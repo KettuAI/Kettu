@@ -7,7 +7,7 @@ import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { errorMessage, reloadAppWindow } from '@renderer/lib/host'
 import { fadeExit } from '@renderer/lib/motion'
-import { hasBand, isWeb } from '@renderer/lib/platform'
+import { hasCaptionButtons, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useConnectionStore } from '@renderer/stores/connection'
 import { openReport } from '@renderer/stores/report'
@@ -17,8 +17,8 @@ import { useHostAwaySaid } from './host-notice'
 
 /**
  * The agent host's state while it is away, and a recording of steps to reproduce: small status
- * pills centred over the top bar, or on Windows and Linux in the band above it. They float instead
- * of pushing the window down, so the macOS traffic lights never sit on them. Where a view says
+ * pills centred on the title row. They float instead of pushing the window down, so the macOS
+ * traffic lights never sit on them. Where a view says
  * itself that the host is away, as the artifact viewer does in its bar's own place, the restart is
  * not said again over that bar, and the stopped host's actions go under it.
  */
@@ -46,16 +46,10 @@ export function HostBanner() {
   return (
     <div
       className={cn(
-        'pointer-events-none fixed inset-x-0 z-[70] flex justify-center gap-2 px-4',
-        revoked
-          ? hasBand
-            ? 'top-[calc(var(--title-bar)+8px)]'
-            : 'top-[calc(var(--sheet-gap)+var(--top-bar)+8px)]'
-          : said && !hasBand
-            ? 'top-[calc(var(--sheet-gap)+var(--top-bar)+8px)]'
-            : hasBand
-              ? 'top-[calc((var(--title-bar)-26px)/2)]'
-              : 'top-[calc(var(--sheet-gap)+(var(--top-bar)-26px)/2)]',
+        'pointer-events-none fixed inset-x-0 z-[70] flex justify-center gap-2 px-4 phone:mt-2',
+        revoked || (said && !hasCaptionButtons)
+          ? 'top-[calc(var(--head-height)+8px)]'
+          : 'top-[calc((var(--head-height)-26px)/2)]',
       )}
     >
       <AnimatePresence initial={false}>

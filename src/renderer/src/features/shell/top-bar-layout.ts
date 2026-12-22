@@ -116,10 +116,16 @@ export function observeTopBarOuterContainer(
   observer.observe(bar, { box: 'border-box' })
 }
 
+/** Windows 与 Linux 上标题行右端为系统窗口按钮让出的宽度（含 flex 间距）；不在行尾时为 0。 */
+function captionSpace(bar: TopBarElementLike): number {
+  const width = bar.querySelector('[data-caption-space]')?.offsetWidth ?? 0
+  return width > 0 ? width + TOP_BAR_CHROME_GAP : 0
+}
+
 /**
  * 采集 TopBar 外层容器宽度及不受 `compactBar` 内边距影响的基准 chrome 尺寸。
  * - `cornered` 态下 `TopBar` 的左内边距恒为 `var(--corner-inset)`，读取其计算值；
- * - 非 `cornered` 态下固定扣除基准 `pl-5`（20px），右内边距始终固定扣除基准 `pr-3`（12px）。
+ * - 非 `cornered` 态下固定扣除基准 `pl-5`（20px），右内边距扣除基准 `pr-3`（12px）及系统窗口按钮的让位。
  */
 export function measureTopBarOuterMetrics(
   bar: TopBarElementLike,
@@ -140,7 +146,7 @@ export function measureTopBarOuterMetrics(
     cornered,
     cornerSpace: Number.isFinite(cornerSpace) && cornerSpace > 0 ? cornerSpace : 0,
     padLeft,
-    padRight: TOP_BAR_BASE_PAD_RIGHT,
+    padRight: TOP_BAR_BASE_PAD_RIGHT + captionSpace(bar),
     toolsWidth: Number.isFinite(toolsWidth) && toolsWidth > 0 ? toolsWidth : 0,
   }
 }
@@ -287,7 +293,7 @@ export function subscribeTopBarOuterMetrics(
           cornered,
           cornerSpace: Number.isFinite(cornerSpace) && cornerSpace > 0 ? cornerSpace : 0,
           padLeft,
-          padRight: TOP_BAR_BASE_PAD_RIGHT,
+          padRight: TOP_BAR_BASE_PAD_RIGHT + captionSpace(bar),
           toolsWidth: Number.isFinite(toolsWidth) && toolsWidth > 0 ? toolsWidth : 0,
         }
       } else {

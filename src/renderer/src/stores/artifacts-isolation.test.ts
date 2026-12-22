@@ -8,7 +8,8 @@ vi.mock('@renderer/lib/platform', () => ({
   isMod: () => false,
   isWeb: false,
   platform: 'darwin',
-  hasBand: false,
+  hasCaptionButtons: false,
+  TITLE_ROW: 44,
   formatShortcut: (shortcut: string) => shortcut,
 }))
 

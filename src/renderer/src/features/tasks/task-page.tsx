@@ -1,4 +1,12 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+} from 'react'
 import {
   Alert02Icon,
   ArrowRight01Icon,
@@ -72,6 +80,7 @@ import { TrayStyles } from '@renderer/features/session/composer/affect-styles'
 import { ThreadSkeleton } from '@renderer/features/session/session-states'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useNarrowWindow } from '@renderer/features/shell/narrow'
+import { RowEndContext } from '@renderer/features/shell/corner'
 import { SHEET, SHEET_PANEL } from '@renderer/features/shell/sheet'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { useRenaming } from '@renderer/features/sidebar/use-renaming'
@@ -134,9 +143,9 @@ function defaultStepOf(view: TaskView): string {
 
 /**
  * Plan A native dual-sheet Task workbench:
- * - Left independent SHEET: 52px top bar (TaskRing, title, workflow chip, Flowchart | Timeline
+ * - Left independent SHEET: top bar (TaskRing, title, workflow chip, Flowchart | Timeline
  *   switch, inspector toggle), top-down vertical flowchart or timeline, and bottom NotesComposer.
- * - Right independent SHEET: flush 52px TaskInspector with Step / Needs / Deliverables / Host & Pin.
+ * - Right independent SHEET: TaskInspector with Step / Needs / Deliverables / Host & Pin.
  */
 export default function TaskPage({ taskId, flow }: { taskId: string; flow: boolean }) {
   const { t } = useTranslation('tasks')
@@ -153,6 +162,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   useTaskSessions(taskId, missing, !!task && !away)
 
   const narrow = useNarrowWindow()
+  const end = useContext(RowEndContext)
   const [inspectorPref, setInspectorPref] = useState<boolean | null>(null)
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null)
   const [userTab, setUserTab] = useState<TaskInspectorTab | null>(null)
@@ -323,6 +333,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
     workbenchLayout.showInspector && view ? (
       <div className={cn(SHEET, 'flex h-full min-h-0 min-w-0 flex-1 flex-col')}>
         <TaskInspector
+          overlay={workbenchLayout.showNarrowInspector}
           view={view}
           selectedStepId={effectiveStepId}
           tab={inspectorTab}
@@ -353,7 +364,9 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
           style={SHEET_PANEL}
           className="flex min-w-0 flex-col"
         >
-          {leftSheet}
+          <RowEndContext value={end && !(workbenchLayout.showWideInspector && rightSheet)}>
+            {leftSheet}
+          </RowEndContext>
         </ResizablePanel>
         {workbenchLayout.showWideInspector && rightSheet && (
           <>
