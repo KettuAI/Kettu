@@ -40,6 +40,7 @@ import { identityOf, type Identity } from '@renderer/features/account/model'
 import { bytes, count, monthDay } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
+import { pageGlide } from '@renderer/lib/page-glide'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useAccountStore } from '@renderer/stores/account'
@@ -64,6 +65,8 @@ import { useWorkflows } from './workflow-actions'
 import { workflowName } from './workflow-model'
 import './publish-flow.css'
 import './publish-page.css'
+
+const glideRows = pageGlide('.mk4-r')
 
 function monthYear(at: string): string {
   const time = Date.parse(at)
@@ -822,7 +825,7 @@ function Listings({ published, error }: { published: ReadyMarketPublished; error
                 <span className="mk4-gh__n">{localCandidates.length}</span>
                 <span className="mk4-gh__end">{t('yourListings.notPublishedYet')}</span>
               </div>
-              <div className="mk4-card">
+              <div ref={glideRows} className="mk4-card">
                 {localCandidates.map((item) => (
                   <div key={item.key} className="mk4-r">
                     {item.tile}

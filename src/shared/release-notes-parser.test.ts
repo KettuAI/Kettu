@@ -387,7 +387,7 @@ Group local and remote computers into saved workspaces.
     expect(parsed.fixed[0]).toMatchObject({ area: '更新', areaId: 'updates' })
   })
 
-  it('maps all seven Settings area names in English and Chinese and returns null for unknown areas', () => {
+  it('maps the area names in English and Chinese and returns null for unknown areas', () => {
     expect(resolveReleaseAreaId('Model API')).toBe('model-api')
     expect(resolveReleaseAreaId('Model providers')).toBe('model-api')
     expect(resolveReleaseAreaId('模型 API')).toBe('model-api')
@@ -403,6 +403,28 @@ Group local and remote computers into saved workspaces.
     expect(resolveReleaseAreaId('Harness')).toBe('harness')
     expect(resolveReleaseAreaId('Appearance')).toBe('appearance')
     expect(resolveReleaseAreaId('外观')).toBe('appearance')
-    expect(resolveReleaseAreaId('Terminal')).toBeNull()
+    for (const [en, zh, id] of [
+      ['Sessions', '会话', 'sessions'],
+      ['Composer', '输入框', 'composer'],
+      ['Sidebar', '侧栏', 'sidebar'],
+      ['Overview', '总览', 'overview'],
+      ['Bots', 'Bot', 'bots'],
+      ['Routines', '定时任务', 'routines'],
+      ['Workflows', '工作流', 'workflows'],
+      ['Marketplace', '市场', 'marketplace'],
+      ['Artifacts', '产物', 'artifacts'],
+      ['Files', '文件', 'files'],
+      ['Browser', '浏览器', 'browser'],
+      ['Terminal', '终端', 'terminal'],
+      ['Git', 'Git', 'git'],
+      ['Import', '导入', 'import'],
+      ['Sync', '同步', 'sync'],
+      ['Usage', '用量', 'usage'],
+      ['Web client', '网页版', 'web-client'],
+    ] as const) {
+      expect(resolveReleaseAreaId(en)).toBe(id)
+      expect(resolveReleaseAreaId(zh)).toBe(id)
+    }
+    expect(resolveReleaseAreaId('Custom Area')).toBeNull()
   })
 })

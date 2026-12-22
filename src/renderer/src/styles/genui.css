@@ -1184,6 +1184,9 @@
 }
 
 .ks-genui-checks {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
   display: flex;
   flex-direction: column;
   gap: calc(6px * var(--spacing-scale));
@@ -1197,10 +1200,6 @@
   border-radius: calc(var(--radius) * 4 / 3);
   cursor: pointer;
   font-size: calc(12.5px * var(--type-scale-small));
-}
-
-.ks-genui-check:hover {
-  background: var(--bg-hover);
 }
 
 .ks-genui-check input {

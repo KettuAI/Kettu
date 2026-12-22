@@ -144,6 +144,12 @@
   border-top: 1px solid var(--border-subtle);
 }
 
+.pp-pop > [role='listbox'] {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
+}
+
 .pp-pop__r {
   display: flex;
   width: 100%;
@@ -162,10 +168,6 @@
 
 button.pp-pop__r {
   cursor: pointer;
-}
-
-button.pp-pop__r:hover {
-  background: var(--bg-hover);
 }
 
 .pp-pop__r[data-on] {

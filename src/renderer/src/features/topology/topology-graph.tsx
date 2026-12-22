@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type MouseEvent,
   type ReactNode,
 } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -13,12 +14,15 @@ import { useReducedMotionConfig } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import type { RelayPool, TopoEnd, TopoRelay, Topology } from '@shared/remote/topology'
 import { relayBand, type RelayChip } from '@shared/remote/topology-relays'
+import { GlideHighlight } from '@renderer/components/glide-highlight'
+import { useGlideRows } from '@renderer/components/glide-rows'
 import { DeviceIcon, HostIcon } from '../settings/remote-parts'
 import { kindLabel } from '../settings/remote-text'
 import {
   BAND,
   boxOf,
   CHIP_H,
+  GRID,
   edgePoint,
   edgeSpecs,
   standbyRelays,
@@ -38,6 +42,8 @@ const CARD_DEVICES = 4
 const CARD_COMPUTERS = 5
 /** Offline devices the full view lists before the rest fold into a chip. */
 const FULL_OFFLINE = 3
+/** Computers the full view lists beside this one before the rest fold into a chip. */
+const FULL_COMPUTERS = 10
 
 function columnsOf(topology: Topology, layout: GraphLayout): Columns {
   const linked = new Set<string>()
@@ -59,11 +65,13 @@ function columnsOf(topology: Topology, layout: GraphLayout): Columns {
       right: [],
       tiles: tiles.map((end) => end.id),
       more: offline.length - shownOffline.length,
+      moreRight: 0,
     }
   }
-  const computers = topology.ends
-    .filter((end) => end.kind === 'computer' && end.id !== topology.center && linked.has(end.id))
+  const others = topology.ends
+    .filter((end) => end.kind === 'computer' && end.id !== topology.center)
     .sort(byName)
+  const computers = others.filter((end) => linked.has(end.id))
   if (layout === 'compact') {
     const left = live.slice(0, CARD_DEVICES)
     const right = computers.slice(0, CARD_COMPUTERS)
@@ -73,15 +81,22 @@ function columnsOf(topology: Topology, layout: GraphLayout): Columns {
       right: right.map((end) => end.id),
       tiles: [],
       more: live.length - left.length + offline.length,
+      moreRight: 0,
     }
   }
-  const shownOffline = offline.slice(0, FULL_OFFLINE)
+  // The connected ones first, then those the account could reach, then the ones that are off.
+  const rank = (end: TopoEnd): number => (linked.has(end.id) ? 0 : end.online ? 1 : 2)
+  const right = others.toSorted((a, b) => rank(a) - rank(b)).slice(0, FULL_COMPUTERS)
+  const left = [...live, ...offline.slice(0, FULL_OFFLINE)]
+  const lastLinked = (list: TopoEnd[]): number => list.findLastIndex((end) => linked.has(end.id))
   return {
     center: topology.center,
-    left: [...live, ...shownOffline].map((end) => end.id),
-    right: computers.map((end) => end.id),
+    left: left.map((end) => end.id),
+    right: right.map((end) => end.id),
     tiles: [],
-    more: offline.length - shownOffline.length,
+    more: live.length + offline.length - left.length,
+    moreRight: others.length - right.length,
+    linked: Math.max(lastLinked(left), lastLinked(right)) + 1,
   }
 }
 
@@ -172,6 +187,9 @@ export function TopologyGraph({
         chip: { y: metrics.chipY, h: CHIP_H },
         nodeWidth: (relay) => relayWidth(relay, t, i18n.language, compact),
         chipWidth: (pool, count) => chipWidth(pool, count, t),
+        ...(compact
+          ? {}
+          : { grid: { ...GRID, cell: (relays) => cellWidth(relays, t, i18n.language) } }),
       }),
     [topology, showStandby, selected, order, bandWidth, metrics, compact, t, i18n.language],
   )
@@ -249,14 +267,23 @@ export function TopologyGraph({
     () => edgeSpecs(topology, shown, band.chips, { showStandby, selected, compact }),
     [topology, shown, band, showStandby, selected, compact],
   )
-  const edges = useMemo(
-    () => (measured ? layoutEdges(specs, boxes, compact) : []),
-    [measured, specs, boxes, compact],
-  )
-  const focus = useMemo<Focus>(
-    () => hover ?? (selected ? { node: chipOf.get(selected) ?? selected } : null),
-    [hover, selected, chipOf],
-  )
+  const edges = useMemo(() => {
+    if (!measured) return []
+    // A group's lines leave the band at its lower edge, so they cross no other group or relay.
+    const { cloud } = placement
+    const from = new Map(boxes)
+    for (const slot of band.slots) {
+      const box = boxes.get(slot.id)
+      if (box && slot.columns) from.set(slot.id, { ...box, h: cloud.y + cloud.h - box.y })
+    }
+    return layoutEdges(specs, from, compact)
+  }, [measured, specs, boxes, compact, placement, band])
+  // What was under the pointer or picked can leave the graph, and nothing then tells it so.
+  const focus = useMemo<Focus>(() => {
+    if (hover && ('edge' in hover || boxes.has(hover.node))) return hover
+    const node = selected ? (chipOf.get(selected) ?? selected) : null
+    return node && boxes.has(node) ? { node } : null
+  }, [hover, selected, chipOf, boxes])
   const hot = useMemo(() => hotFor(focus, edges, columns.center), [focus, edges, columns.center])
 
   const pick = (id: string | null): void => onPick?.(id)
@@ -278,7 +305,7 @@ export function TopologyGraph({
   const meta = useMemo(() => {
     const devices = topology.ends.filter((end) => end.kind === 'device' && end.online).length
     const computers = topology.ends.filter(
-      (end) => end.kind === 'computer' && end.id !== topology.center && end.online,
+      (end) => end.kind === 'computer' && end.id !== topology.center && end.online && !end.account,
     ).length
     return { devices, computers, relays: topology.relays.length }
   }, [topology])
@@ -358,6 +385,23 @@ export function TopologyGraph({
             else nodeRefs.current.delete(id)
           }
           const chip = chips.get(id)
+          const slot = slots.get(id)
+          if (chip && slot?.columns) {
+            return (
+              <RelayGroup
+                key={id}
+                ref={measure}
+                chip={chip}
+                columns={slot.columns}
+                t={t}
+                language={i18n.language}
+                selected={selected}
+                hot={hot?.nodes.has(id) ?? false}
+                style={{ ...place, width: slot.w, height: slot.h }}
+                onPick={pick}
+              />
+            )
+          }
           if (chip) {
             const count = chip.relays.length
             return (
@@ -366,10 +410,7 @@ export function TopologyGraph({
                 ref={measure}
                 type="button"
                 className="topo-more topo-more--relays"
-                aria-label={t('remote.topology.relayChipLabel', {
-                  pool: poolName(chip.pool, t),
-                  count,
-                })}
+                aria-label={chipLabel(chip, t)}
                 data-selected={
                   selected !== null && (chipOf.get(selected) ?? selected) === id ? '' : undefined
                 }
@@ -382,7 +423,7 @@ export function TopologyGraph({
                   pick(id)
                 }}
               >
-                {chipText(chip.pool, count, t)}
+                {chipText(chip.pool, count, t, chip.whole)}
               </button>
             )
           }
@@ -413,6 +454,7 @@ export function TopologyGraph({
               className="topo-node"
               data-kind={kind}
               data-tile={layout === 'fleet' && end?.kind === 'computer' ? '' : undefined}
+              data-account={end?.account}
               data-state={
                 relay?.state === 'down'
                   ? 'down'
@@ -472,6 +514,19 @@ export function TopologyGraph({
             }}
           >
             {t('remote.topology.more', { count: columns.more })}
+          </button>
+        )}
+        {placement.moreRight && (
+          <button
+            type="button"
+            className="topo-more"
+            style={{ right: width - placement.moreRight.x, top: placement.moreRight.y }}
+            onClick={(event) => {
+              event.stopPropagation()
+              pick(null)
+            }}
+          >
+            {t('remote.topology.more', { count: columns.moreRight })}
           </button>
         )}
         {!compact && measured && (
@@ -776,8 +831,18 @@ function relayStateText(relay: TopoRelay, t: T): string {
 
 const poolName = (pool: RelayPool, t: T): string => t(`remote.topology.legend.${pool}`)
 
-const chipText = (pool: RelayPool, count: number, t: T): string =>
-  t('remote.topology.relayChip', { pool: poolName(pool, t), count })
+/** "More" only beside a node of the same pool; else the number is all there are. */
+const chipText = (pool: RelayPool, count: number, t: T, whole = false): string =>
+  t(whole ? 'remote.topology.relayChipAll' : 'remote.topology.relayChip', {
+    pool: poolName(pool, t),
+    count,
+  })
+
+const chipLabel = (chip: RelayChip, t: T): string =>
+  t(chip.whole ? 'remote.topology.relayChipAllLabel' : 'remote.topology.relayChipLabel', {
+    pool: poolName(chip.pool, t),
+    count: chip.relays.length,
+  })
 
 /** About the room a line of `size` pixels takes, a little generous, before it is drawn. */
 function lineWidth(text: string, size: number): number {
@@ -803,6 +868,94 @@ function relayWidth(relay: TopoRelay, t: T, language: string, compact: boolean):
 /** A chip's width, the same for one and two digits so that it stays put as relays come and go. */
 const chipWidth = (pool: RelayPool, count: number, t: T): number =>
   lineWidth(chipText(pool, Math.max(10, count), t), 11) + 19
+
+/** The width a relay takes in a group, the same for all so that they stand in columns. */
+function cellWidth(relays: readonly TopoRelay[], t: T, language: string): number {
+  const widest = relays.reduce(
+    (most, relay) =>
+      Math.max(
+        most,
+        lineWidth(relayName(relay, language), 11.5) + lineWidth(relayStateText(relay, t), 10.5),
+      ),
+    0,
+  )
+  return Math.max(84, Math.min(150, widest + 26))
+}
+
+/** A pool's relays that carry no connection, each with its name and round trip. */
+function RelayGroup({
+  ref,
+  chip,
+  columns,
+  t,
+  language,
+  selected,
+  hot,
+  style,
+  onPick,
+}: {
+  ref: (element: HTMLElement | null) => void
+  chip: RelayChip
+  columns: number
+  t: T
+  language: string
+  selected: string | null
+  hot: boolean
+  style: CSSProperties
+  onPick: (id: string) => void
+}) {
+  const list = useRef<HTMLDivElement>(null)
+  useGlideRows(list, '.topo-cell')
+  const pick = (id: string) => (event: MouseEvent) => {
+    event.stopPropagation()
+    onPick(id)
+  }
+  return (
+    <div
+      ref={ref}
+      role="group"
+      aria-label={poolName(chip.pool, t)}
+      className="topo-group"
+      data-hot={hot ? '' : undefined}
+      data-selected={selected === chip.id ? '' : undefined}
+      style={{ ...style, ['--c' as string]: pathColor(chip.pool) }}
+    >
+      <button
+        type="button"
+        className="topo-group__head"
+        aria-label={chipLabel(chip, t)}
+        onClick={pick(chip.id)}
+      >
+        <span className="topo-rdot" aria-hidden />
+        {chipText(chip.pool, chip.relays.length, t, chip.whole)}
+      </button>
+      <div
+        ref={list}
+        className="topo-group__list"
+        style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+      >
+        <GlideHighlight className="topo-group__glide" />
+        {chip.relays.map((relay) => {
+          const name = relayName(relay, language)
+          return (
+            <button
+              key={relay.id}
+              type="button"
+              className="topo-cell"
+              title={name}
+              data-down={relay.state === 'down' ? '' : undefined}
+              data-selected={selected === relay.id ? '' : undefined}
+              onClick={pick(relay.id)}
+            >
+              <span className="topo-cell__name">{name}</span>
+              <span className="topo-cell__state">{relayStateText(relay, t)}</span>
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
 
 function RelayNode({
   relay,
@@ -876,11 +1029,13 @@ function EndNode({
       ? [kindLabel(t, end.type), end.system].filter(Boolean).join(' · ')
       : center
         ? t(remoteOn ? 'remote.topology.tip.hostOn' : 'remote.topology.tip.hostOff')
-        : end.report === 'old'
-          ? t('remote.topology.oldHost')
-          : !end.online
-            ? t('remote.topology.offline')
-            : ''
+        : end.account
+          ? t(`remote.topology.account.${end.account}`)
+          : end.report === 'old'
+            ? t('remote.topology.oldHost')
+            : !end.online
+              ? t('remote.topology.offline')
+              : ''
   return (
     <>
       <span className="topo-node__icon" aria-hidden>

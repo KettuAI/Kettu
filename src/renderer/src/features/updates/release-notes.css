@@ -196,7 +196,7 @@
 
 .rn-rows li {
   display: grid;
-  grid-template-columns: 92px 1fr;
+  grid-template-columns: 104px 1fr;
   gap: 12px;
   align-items: baseline;
   padding: 8px 0;
@@ -204,7 +204,7 @@
 }
 
 .rn-rows--en li {
-  grid-template-columns: 104px 1fr;
+  grid-template-columns: 124px 1fr;
 }
 
 .rn-rows--no-area li {
@@ -215,9 +215,11 @@
   border-top: 0;
 }
 
+/* The icon's column stays when an area has no icon, and only the label sets the row's baseline. */
 .rn-area {
-  display: inline-flex;
-  align-items: center;
+  display: inline-grid;
+  grid-template-columns: 15px minmax(0, 1fr);
+  align-items: baseline;
   gap: 6px;
   min-width: 0;
   font-size: 13px;
@@ -228,12 +230,13 @@
 }
 
 .rn-area > span {
+  grid-column: 2;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .rn-area svg {
-  flex: none;
+  align-self: center;
   color: var(--text-tertiary);
 }
 
@@ -344,13 +347,13 @@
 
 .rn-sk-row {
   display: grid;
-  grid-template-columns: 92px 1fr;
+  grid-template-columns: 104px 1fr;
   gap: 12px;
   padding: 10px 0;
 }
 
 .rn-sk--en .rn-sk-row {
-  grid-template-columns: 104px 1fr;
+  grid-template-columns: 124px 1fr;
 }
 
 .rn-sk-row > i {

@@ -16,6 +16,7 @@ import { HoverCard, HoverCardContent } from '@renderer/components/ui/hover-card'
 import { useHostHas } from '@renderer/lib/host-features'
 import { setViewerState, useViewerState, type PagesFilter } from '@renderer/stores/artifact-viewer'
 import { FrameThumb } from './canvas-present'
+import { useTreeGlide } from './tree-glide'
 import { ViewerSlot } from './viewer-shell'
 import { useShell } from './viewer-shell-context'
 import { pageRowLabel } from './page-names'
@@ -220,7 +221,7 @@ export function PagesCard({
 
   // A frame's picture beside its row while the pointer rests on it.
   const [hover, setHover] = useState<{ id: string; el: HTMLElement } | null>(null)
-  const treeRef = useRef<HTMLDivElement>(null)
+  const [treeRef, attachTree] = useTreeGlide()
   const hoverTimer = useRef(0)
   useEffect(() => () => clearTimeout(hoverTimer.current), [])
   const hovered = hover ? doc.pages.find((p) => p.id === hover.id) : undefined
@@ -301,7 +302,7 @@ export function PagesCard({
           />
         </div>
         <div
-          ref={treeRef}
+          ref={attachTree}
           className="k-pages__tree"
           onDoubleClick={(event) => {
             const id = rowOf(event.target)?.dataset.id

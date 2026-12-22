@@ -37,13 +37,16 @@ import {
   applyProviderModelUpsert,
   applyProviderModelsBatchSet,
 } from '@shared/provider-mutation-queue'
-import type {
-  ModelProvider,
-  ProviderImportInput,
-  ProviderImportResult,
-  ProviderModel,
-  ProviderProtocol,
-  ProviderSyncModelsResult,
+import {
+  freeProviderName,
+  offeredProviderModels,
+  providerModelsCleared,
+  type ModelProvider,
+  type ProviderImportInput,
+  type ProviderImportResult,
+  type ProviderModel,
+  type ProviderProtocol,
+  type ProviderSyncModelsResult,
 } from '@shared/providers'
 import type { HarnessId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -100,6 +103,7 @@ import {
   SyncModelsDialog,
   UpdateKeyDialog,
 } from './providers/provider-detail-dialogs'
+import { attachProviderCatalogGlide } from './providers/providers-glide'
 import { ProviderStatusDot } from './providers/providers-rows'
 import { GroupLabel } from './rows'
 import {
@@ -110,6 +114,7 @@ import {
   SettingsDialogHeader,
   SettingsField,
 } from './settings-dialog'
+import { attachAgentProvidersGlide } from './settings-glide'
 
 const FOLLOW_SESSION = '__follow_session__'
 const CONTEXT_AUTO = '__context_auto__'
@@ -143,10 +148,7 @@ function terminalCommandName(harnessId: HarnessId): string {
 }
 
 function selectableModelsFor(provider: ModelProvider, currentModel?: string | null): string[] {
-  const available = provider.models.filter((m) => !m.missingUpstream)
-  const enabled = available.filter((m) => m.enabled).map((m) => m.id)
-  const base = enabled.length > 0 ? enabled : available.map((m) => m.id)
-  const list = [...base]
+  const list = offeredProviderModels(provider).map((m) => m.id)
   if (currentModel && !list.includes(currentModel)) {
     list.unshift(currentModel)
   }
@@ -562,11 +564,11 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
         )}
 
         {providers.length === 0 ? (
-          <div className="kmp-card">
+          <div ref={attachAgentProvidersGlide} className="kmp-card kmp-glide">
             {officialRow}
             <div className="kmp-agent-empty kmp-agent-empty--under">
               <p>{t('agents.modelProviders.emptyCatalogLead')}</p>
-              <div className="kmp-cat-grid">
+              <div ref={attachProviderCatalogGlide} className="kmp-cat-grid kmp-glide">
                 {quick6Presets.map((preset) => (
                   <button
                     key={preset.id}
@@ -607,7 +609,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
           </div>
         ) : (
           <>
-            <div className="kmp-card">
+            <div ref={attachAgentProvidersGlide} className="kmp-card kmp-glide">
               {officialRow}
               {providers.map((provider) => {
                 const binding = bindingById.get(provider.id) ?? null
@@ -630,7 +632,9 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
                 const modelsSummary =
                   totalCount === 0
                     ? t('agents.modelProviders.noModelsHint')
-                    : `${t('agents.modelProviders.modelCount', { count: enabledCount })} · ${previewModels.join(', ')}${enabledCount > previewModels.length ? '…' : ''}`
+                    : providerModelsCleared(provider)
+                      ? t('agents.modelProviders.noneTicked')
+                      : `${t('agents.modelProviders.modelCount', { count: enabledCount })} · ${previewModels.join(', ')}${enabledCount > previewModels.length ? '…' : ''}`
                 const balance = provider.isLocal
                   ? null
                   : formatProviderBalance(provider.balance, t('providers.detail.balance.unlimited'))
@@ -1222,8 +1226,10 @@ export function ImportConfigProviderDialog({
   const liveHostIdRef = useRef<string | null>(hostId)
   const mountedRef = useRef(true)
   const nameId = useId()
+  const { providers } = useHostProviders(hostId)
   const defaultName =
-    entry.matchedProviderName ?? entry.matchedPresetName ?? entry.configKey ?? entry.hostLabel
+    entry.matchedProviderName ??
+    freeProviderName(entry.matchedPresetName ?? entry.configKey ?? entry.hostLabel, providers)
   const [name, setName] = useState(defaultName)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)

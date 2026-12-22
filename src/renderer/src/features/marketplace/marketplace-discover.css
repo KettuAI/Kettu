@@ -46,6 +46,11 @@
   color: var(--thread-muted);
 }
 
+.mx-menu > [role='menu'] {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
+}
 .mx-mi {
   display: flex;
   align-items: center;
@@ -67,9 +72,11 @@
 }
 .mx-mi:hover,
 .mx-mi:focus-visible {
-  background: var(--bg-hover);
   color: var(--fill-ink);
   outline: none;
+}
+.mx-mi:focus-visible {
+  background: var(--bg-hover);
 }
 .mx-mi[data-selected] {
   background: var(--primary-from);
@@ -464,6 +471,11 @@
 }
 
 /* ── Borderless 2-column uniform-height rows ─────────────────────── */
+.mx-rows-glide {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
+}
 .mx-rows {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -484,7 +496,6 @@
   margin: 0 -10px;
   border-radius: 11px;
   cursor: pointer;
-  transition: background-color var(--duration-xs) ease;
 }
 .mx-drow::before {
   content: '';
@@ -499,9 +510,6 @@
 .mx-drow[data-first='true']::before,
 .mx-rows > .mx-drow:nth-child(-n + 2)::before {
   display: none;
-}
-.mx-drow:hover {
-  background: var(--bg-hover);
 }
 .mx-drow:hover::before,
 .mx-rows > .mx-drow:hover + .mx-drow + .mx-drow::before,

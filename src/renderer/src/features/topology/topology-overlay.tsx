@@ -18,10 +18,11 @@ import type { RelayChip } from '@shared/remote/topology-relays'
 import { Dialog, DialogContent, DialogTitle } from '@renderer/components/ui/dialog'
 import { isWeb } from '@renderer/lib/platform'
 import { scopeOfHost } from '@renderer/stores/host-scope'
-import { useOtherHosts } from '@renderer/stores/hosts'
+import { connectTo, useOtherHosts } from '@renderer/stores/hosts'
 import { closeTopology, useTopologyStore, type TopologyScope } from '@renderer/stores/topology'
-import { openSettingsItem, openSettingsRow } from '@renderer/stores/view'
+import { openSettings, openSettingsItem, openSettingsRow } from '@renderer/stores/view'
 import { Segmented, SetButton, SettingSwitch } from '../settings/controls'
+import { useDiscoveredHosts, useRereadDiscovered } from '../settings/use-discovered'
 import { pathColor, relayName, viaName, type T } from './labels'
 import { TopologyGraph, TopologyLegend } from './topology-graph'
 import { TopologyInspector } from './topology-inspector'
@@ -61,8 +62,10 @@ function Sheet() {
   const showStandby = useTopologyStore((s) => s.showStandby)
   const others = useOtherHosts()
   const fleet = scope === 'fleet'
-  const local = useLocalTopology(hostId)
-  const all = useFleetTopology(fleet)
+  const account = useDiscoveredHosts()
+  useRereadDiscovered()
+  const local = useLocalTopology(hostId, account)
+  const all = useFleetTopology(fleet, account)
   const topology = fleet ? all : local
   const remoteOn = scopeOfHost(hostId).useRemoteStore((s) => s.status?.state === 'on')
   const [zoom, setZoom] = useState(1)
@@ -80,7 +83,12 @@ function Sheet() {
   }
   const openEnd = (end: TopoEnd): void => {
     closeTopology()
-    if (end.kind === 'device' && end.deviceId) openSettingsItem('remote', end.deviceId)
+    if (end.account) {
+      openSettings('hosts')
+      const host =
+        account?.state === 'ok' && account.hosts.find((entry) => entry.relayId === end.relayId)
+      if (host) connectTo(host)
+    } else if (end.kind === 'device' && end.deviceId) openSettingsItem('remote', end.deviceId)
     else if (end.hostId) openSettingsItem('hosts', end.hostId)
   }
   const relaySettings = (): void => {
@@ -94,7 +102,7 @@ function Sheet() {
   const summary = fleet
     ? [
         t('remote.topology.summary.computers', {
-          count: topology.ends.filter((e) => e.kind === 'computer').length,
+          count: topology.ends.filter((e) => e.kind === 'computer' && !e.account).length,
         }),
         t('remote.topology.summary.devices', {
           count: topology.ends.filter((e) => e.kind === 'device' && e.online).length,

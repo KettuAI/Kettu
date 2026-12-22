@@ -16864,7 +16864,13 @@ export class SessionManager {
     if (decodedFromOption) {
       return { provider: decodedFromOption, explicitOfficial: false, options: cleanOptions }
     }
-    const def = cfg?.defaultSelection
+    // A provider whose models the user unticked is no default: only an explicit choice names it.
+    const cleared = (providerId: string): boolean =>
+      this.deps.agentProviders?.isProviderClearedSync?.(providerId) === true
+    const def =
+      cfg?.defaultSelection?.kind === 'provider' && cleared(cfg.defaultSelection.providerId)
+        ? undefined
+        : cfg?.defaultSelection
     if (def?.kind === 'provider') {
       const binding = cfg?.bindings.find((b) => b.providerId === def.providerId)
       const model = def.model?.trim() || binding?.mainModel?.trim() || ''
@@ -16889,10 +16895,13 @@ export class SessionManager {
       const picked =
         this.deps.agentProviders?.pickUsableBindingSync(agentId) ??
         (() => {
-          const binding = cfg.bindings.find((b) => Boolean(b.mainModel?.trim())) ?? cfg.bindings[0]
-          return binding
-            ? { providerId: binding.providerId, model: binding.mainModel?.trim() || '' }
-            : null
+          const offering = cfg.bindings.filter((b) => !cleared(b.providerId))
+          const binding = offering.find((b) => Boolean(b.mainModel?.trim())) ?? offering[0]
+          if (binding) {
+            return { providerId: binding.providerId, model: binding.mainModel?.trim() || '' }
+          }
+          // Naming no model makes the start fail with the reason instead of using an unticked one.
+          return { providerId: cfg.bindings[0]!.providerId, model: '' }
         })()
       if (picked) {
         const matched = bareModelFromOption
@@ -16924,8 +16933,8 @@ export class SessionManager {
         const picked =
           this.deps.agentProviders?.pickUsableBindingSync(agentId) ??
           (() => {
-            const binding =
-              cfg.bindings.find((b) => Boolean(b.mainModel?.trim())) ?? cfg.bindings[0]
+            const offering = cfg.bindings.filter((b) => !cleared(b.providerId))
+            const binding = offering.find((b) => Boolean(b.mainModel?.trim())) ?? offering[0]
             return binding
               ? { providerId: binding.providerId, model: binding.mainModel?.trim() || '' }
               : null

@@ -1,5 +1,6 @@
-// Which relays the topology draws as nodes and which it sums up in a chip for each pool, and where
-// they go in the relays' band. Pure: the caller tells how wide a node or a chip is.
+// Which relays the topology draws as nodes and which it gathers by pool, and where they go in the
+// relays' band. The card sums a pool up in a chip; the full view lists every relay in a group. Pure:
+// the caller tells how wide a node, a chip or a group's cell is.
 
 import type { RelayPool, Topology, TopoRelay } from './topology'
 
@@ -21,6 +22,9 @@ export interface RelaySlot {
   x: number
   y: number
   w: number
+  /** A group's height, and how many of its relays stand side by side. */
+  h?: number
+  columns?: number
 }
 
 export interface RelayChip {
@@ -28,6 +32,23 @@ export interface RelayChip {
   pool: RelayPool
   /** The relays it stands for, fastest first. */
   relays: TopoRelay[]
+  /** No relay of the pool is a node, so these are all there are. */
+  whole: boolean
+}
+
+/** How a group lists its relays: in cells of one size, `gap` apart, under a heading. */
+export interface RelayGrid {
+  /** The least width the cells of a group with these relays take. */
+  cell: (relays: readonly TopoRelay[]) => number
+  h: number
+  gap: number
+  /** The group's padding at the sides and the bottom, and its heading's height. */
+  pad: number
+  head: number
+  /** The rows a group that scrolls shows. */
+  rows: number
+  /** The most rows a group shows whole; one with more scrolls. */
+  whole: number
 }
 
 export interface RelayBand {
@@ -53,6 +74,8 @@ export interface RelayBandInput {
   chip: { y: number; h: number }
   nodeWidth: (relay: TopoRelay) => number
   chipWidth: (pool: RelayPool, count: number) => number
+  /** Lists the relays that are no nodes in groups instead of summing them up in chips. */
+  grid?: RelayGrid
 }
 
 const roundTrip = (relay: TopoRelay): number => relay.rtt ?? Number.POSITIVE_INFINITY
@@ -101,9 +124,9 @@ function chipsOf(topology: Topology, nodes: readonly TopoRelay[]): RelayChip[] {
   const drawn = new Set(nodes.map((relay) => relay.id))
   return POOL_ORDER.flatMap((pool) => {
     const relays = topology.relays.filter((relay) => relay.pool === pool && !drawn.has(relay.id))
-    return relays.length > 0
-      ? [{ id: relayChipId(pool), pool, relays: relays.sort(byRoundTrip) }]
-      : []
+    if (relays.length === 0) return []
+    const whole = !nodes.some((relay) => relay.pool === pool)
+    return [{ id: relayChipId(pool), pool, relays: relays.sort(byRoundTrip), whole }]
   })
 }
 
@@ -147,8 +170,53 @@ function spread(widths: readonly number[], from: number, width: number, gap: num
 const packed = (widths: readonly number[], gap: number): number =>
   widths.reduce((sum, w) => sum + w, 0) + gap * Math.max(0, widths.length - 1)
 
+/**
+ * The groups' places in `width`: side by side, with as few rows of relays as fit, their cells
+ * sharing what room is left. Too narrow for all of them, they go below each other.
+ */
+function groupSlots(
+  chips: readonly RelayChip[],
+  grid: RelayGrid,
+  top: number,
+  width: number,
+  gap: number,
+): { slots: RelaySlot[]; bottom: number } {
+  const sides = 2 * grid.pad - grid.gap
+  const cells = chips.map((chip) => grid.cell(chip.relays) + grid.gap)
+  const height = (chip: RelayChip, columns: number): number => {
+    const all = Math.ceil(chip.relays.length / columns)
+    const rows = all > grid.whole ? grid.rows : all
+    return grid.head + rows * (grid.h + grid.gap) - grid.gap + grid.pad
+  }
+  const room = width - (chips.length - 1) * gap - chips.length * sides
+  if (cells.reduce((sum, cell) => sum + cell, 0) > room) {
+    let y = top
+    const slots = chips.map((chip, i) => {
+      const columns = Math.max(1, Math.floor((width - sides) / cells[i]!))
+      const slot = { id: chip.id, x: width / 2, y, w: width, h: height(chip, columns), columns }
+      y += slot.h + gap
+      return slot
+    })
+    return { slots, bottom: y - gap }
+  }
+  let rows = 1
+  const columnsOf = (chip: RelayChip): number => Math.ceil(chip.relays.length / rows)
+  const taken = (): number => chips.reduce((sum, chip, i) => sum + columnsOf(chip) * cells[i]!, 0)
+  while (taken() > room) rows++
+  const spare = (room - taken()) / chips.reduce((sum, chip) => sum + columnsOf(chip), 0)
+  let x = 0
+  const slots = chips.map((chip, i) => {
+    const columns = columnsOf(chip)
+    const w = sides + columns * (cells[i]! + spare)
+    const slot = { id: chip.id, x: x + w / 2, y: top, w, h: height(chip, columns), columns }
+    x += w + gap
+    return slot
+  })
+  return { slots, bottom: Math.max(...slots.map((slot) => slot.y + slot.h)) }
+}
+
 export function relayBand(input: RelayBandInput): RelayBand {
-  const { topology, width, gap, row, chip } = input
+  const { topology, width, gap, row, chip, grid } = input
   const { used, rest } = candidates(topology, input.wanted)
   const nodeWidth = (relay: TopoRelay): number => Math.min(width, input.nodeWidth(relay))
   const chipWidths = (chips: readonly RelayChip[]): number[] =>
@@ -159,7 +227,7 @@ export function relayBand(input: RelayBandInput): RelayBand {
 
   // One row when the relays in use fit beside the chips; otherwise the chips get rows of their own
   // above, where they do not take a relay's room.
-  const inline = together(used) <= width
+  const inline = !grid && together(used) <= width
   const all = [...used, ...rest]
   const least = inline ? used.length : 0
   let count = all.length
@@ -189,6 +257,19 @@ export function relayBand(input: RelayBandInput): RelayBand {
       slots.push({ id: chips[i]!.id, x, y, w: chipW[i]! })
     })
     return { nodes: order, chips, slots, height: row.y + row.h + row.bottom }
+  }
+
+  if (grid && chips.length > 0) {
+    const groups = groupSlots(chips, grid, chip.y, width, gap)
+    if (nodes.length === 0) {
+      return { nodes: order, chips, slots: groups.slots, height: groups.bottom + row.bottom }
+    }
+    const y = groups.bottom + row.bottom
+    spread(nodeWidths, 0, width, gap).forEach((x, i) => {
+      slots.push({ id: order[i]!, x, y, w: nodeWidths[i]! })
+    })
+    slots.push(...groups.slots)
+    return { nodes: order, chips, slots, height: y + row.h + row.bottom }
   }
 
   const lines: number[][] = []

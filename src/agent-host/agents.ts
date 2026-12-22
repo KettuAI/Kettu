@@ -115,6 +115,7 @@ import {
 import {
   antigravityAuthFailureKind,
   antigravityLimitsErrorAction,
+  AntigravityRegionError,
   DEFAULT_AGY_USAGE_RETRY_DELAYS_MS,
   readAntigravityUsage,
   type AntigravityUsageResult,
@@ -1124,10 +1125,18 @@ class Slot {
   agyIdentityKey: string | null = null
   /** Fingerprint captured on sign-out or before sign-in so pre-logout logs are not resurrected. */
   agyClearedIdentityKey: string | null = null
+  /**
+   * The Google account the user knows the default Antigravity agent runs on: the first one seen,
+   * then each one they signed in to through Kettu or accepted. Null until one is seen.
+   */
+  agyAcceptedEmail: string | null = null
   /** True after an Antigravity account switch or sign-in until the new plan tier is probed. */
   agyPlanNeedsRefresh = false
-  /** True when Antigravity `/usage` reported only an administrator-managed Workspace summary without numeric quota. */
-  agyAdminManagedLimits = false
+  /**
+   * Why Antigravity's `/usage` has no numbers for this account: only an administrator-managed
+   * Workspace summary, or a refusal for its region. Background reads stop until it is cleared.
+   */
+  agyLimitsReason: 'administrator-managed' | 'region-unavailable' | null = null
   /** Monotonic epoch incremented on account transitions to drop stale in-flight log/token reads. */
   agyStateEpoch = 0
   /** It refused its account as one of its `movedAccounts`, until a sign-in or session succeeds. */
@@ -1184,7 +1193,14 @@ function rememberedEntry(
   const balances = officialDisabled ? [] : slot.balances
   const init = slot.initRecord
   const signIn = slot.answeredSignIn
-  return account || limits.length > 0 || balances.length > 0 || init || slot.apiKey || signIn
+  const acceptedEmail = slot.agyAcceptedEmail
+  return account ||
+    limits.length > 0 ||
+    balances.length > 0 ||
+    init ||
+    slot.apiKey ||
+    signIn ||
+    acceptedEmail
     ? {
         account,
         limits,
@@ -1192,6 +1208,7 @@ function rememberedEntry(
         ...(init ? { init } : {}),
         ...(slot.apiKey ? { apiKey: true } : {}),
         ...(signIn ? { signIn } : {}),
+        ...(acceptedEmail ? { acceptedEmail } : {}),
       }
     : null
 }
@@ -1277,6 +1294,10 @@ function sameOpenCodeProviders(
     const next = after[index]!
     return prev.id === next.id && sameOpenCodeAccounts(prev.accounts, next.accounts)
   })
+}
+
+function sameEmail(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase()
 }
 
 function accountSnapshot(slot: Slot): AccountSnapshot {
@@ -6295,7 +6316,7 @@ export class AgentManager {
         slot.signInAnswered = true
         const decided = this.decideSignIn(slot)
         if (antigravityLimitsRead(decided) === 'read') {
-          if (slot.limitsUnsupported && !slot.agyAdminManagedLimits) {
+          if (slot.limitsUnsupported && slot.agyLimitsReason === null) {
             slot.limitsUnsupported = false
             slot.limitsReadAt = 0
           }
@@ -6307,7 +6328,7 @@ export class AgentManager {
         if (
           !this.hasLimits(slot.id) ||
           antigravityLimitsRead(decided) !== 'read' ||
-          slot.agyAdminManagedLimits ||
+          slot.agyLimitsReason !== null ||
           slot.limits.size > 0 ||
           slot.balances.length > 0
         ) {
@@ -6397,7 +6418,7 @@ export class AgentManager {
               slot.limitsFailures = 0
               slot.limitsNextReadAt = 0
               slot.limitsFailedAt = 0
-              slot.agyAdminManagedLimits = true
+              slot.agyLimitsReason = 'administrator-managed'
               slot.limitsUnsupported = true
               this.applyVendorUsage(slot, { limits: [], balances: [] }, now, {
                 skipOptionsRefresh: true,
@@ -6445,7 +6466,7 @@ export class AgentManager {
     if (agyPlanChanged) {
       slot.agyStateEpoch++
       slot.agyEmail = null
-      slot.agyAdminManagedLimits = false
+      slot.agyLimitsReason = null
       slot.limitsUnsupported = false
       slot.limits.clear()
       slot.limitsReadAt = 0
@@ -7260,7 +7281,7 @@ export class AgentManager {
     slot.limitsNextReadAt = 0
     slot.limitsFailedAt = 0
     slot.limitsUnsupported = false
-    slot.agyAdminManagedLimits = false
+    slot.agyLimitsReason = null
   }
 
   private noteLimitsFailure(slot: Slot, error: unknown): void {
@@ -8168,7 +8189,7 @@ export class AgentManager {
             this.applyVendorUsage(slot, { limits: liveLimits, balances: slot.balances }, Date.now())
             return
           }
-          if (!force || slot.agyAdminManagedLimits) {
+          if (!force || slot.agyLimitsReason === 'administrator-managed') {
             this.noteAntigravityEmptyLiveLimits(slot)
             return
           }
@@ -8280,6 +8301,19 @@ export class AgentManager {
       usage = await reading
     } catch (error) {
       if (abort.signal.aborted) return
+      // Numbers read before stay with the error beside them, and the backoff reads again.
+      if (
+        error instanceof AntigravityRegionError &&
+        slot.limits.size === 0 &&
+        slot.balances.length === 0
+      ) {
+        slot.limitsReadAt = now
+        slot.agyLimitsReason = 'region-unavailable'
+        slot.limitsUnsupported = true
+        this.limitsReadEnded(slot, error.message)
+        this.emit(slot)
+        return
+      }
       throw await this.antigravityLimitsError(slot, error, { force, ownHome })
     }
     if (abort.signal.aborted) return
@@ -8296,10 +8330,10 @@ export class AgentManager {
       slot.limitsFailures = 0
       slot.limitsNextReadAt = 0
       slot.limitsFailedAt = 0
-      slot.agyAdminManagedLimits = true
+      slot.agyLimitsReason = 'administrator-managed'
       slot.limitsUnsupported = true
     } else if (usage.limits.length > 0 || usage.balances.length > 0) {
-      slot.agyAdminManagedLimits = false
+      slot.agyLimitsReason = null
       slot.limitsUnsupported = false
     }
     // 拿到最新配额后先立即推送给前端，避免被后续的套餐探测或空闲进程重启阻塞展示。
@@ -8341,11 +8375,11 @@ export class AgentManager {
         !throughGateway(slot) &&
         (slot.agyStateEpoch !== epochBeforeProbe ||
           (adminManaged
-            ? !slot.agyAdminManagedLimits || slot.limits.size > 0
+            ? slot.agyLimitsReason !== 'administrator-managed' || slot.limits.size > 0
             : slot.limits.size === 0 && slot.balances.length === 0))
       ) {
         if (adminManaged) {
-          slot.agyAdminManagedLimits = true
+          slot.agyLimitsReason = 'administrator-managed'
           slot.limitsUnsupported = true
         }
         this.applyVendorUsage(slot, usage, now, {
@@ -8844,6 +8878,56 @@ export class AgentManager {
     }
   }
 
+  /** The default Antigravity agent, whose sign-in is the one the Antigravity app and `agy` use. */
+  private sharesAntigravitySignIn(slot: Slot): boolean {
+    return slot.def.id === 'antigravity' && !this.ownHome(slot)
+  }
+
+  /** The Google account the default Antigravity agent runs on; null when none is known. */
+  private sharedAntigravityEmail(slot: Slot): string | null {
+    if (!this.sharesAntigravitySignIn(slot) || slot.signIn === 'required') return null
+    if (slot.account ? slot.account.kind !== 'account' : slot.signInMethod === 'gemini-api-key') {
+      return null
+    }
+    return slot.account?.email ?? slot.agyEmail
+  }
+
+  /** The user signed in through Kettu, so the account there now needs no confirmation. */
+  private acceptSharedAccount(slot: Slot): void {
+    if (!this.sharesAntigravitySignIn(slot)) return
+    slot.agyAcceptedEmail = this.sharedAntigravityEmail(slot)
+  }
+
+  /**
+   * The account the default Antigravity agent's shared sign-in was changed to outside Kettu, until
+   * the user accepts it with `accept`; null when it is the one they know. An agent with a sign-in
+   * of its own never has one. Clients ask before they send a message.
+   */
+  async checkSharedAccount(agentId: AgentId, accept?: string): Promise<string | null> {
+    const slot = this.registeredSlot(agentId)
+    if (!this.sharesAntigravitySignIn(slot) || this.isDisabled(agentId)) return null
+    const connection = slot.runtime?.connection
+    if (connection && !connection.isClosed && slot.runtime?.init.capabilities.authStatus) {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      // A message waits for this, so a slow or failed answer leaves the account last known.
+      await Promise.race([
+        connection.readAuthStatus?.().catch(() => {}),
+        new Promise<void>((resolve) => (timer = setTimeout(resolve, SHARED_ACCOUNT_READ_MS))),
+      ])
+      clearTimeout(timer)
+    }
+    const { accountSwitched } = await this.syncAntigravityIdentity(slot)
+    if (accountSwitched) await this.releaseAfterAntigravitySwitch(slot)
+    const email = this.sharedAntigravityEmail(slot)
+    // Only the account the user was shown is accepted: it may have changed again since.
+    if (email !== null && accept !== undefined && sameEmail(accept, email)) {
+      slot.agyAcceptedEmail = email
+    }
+    this.emit(slot)
+    const known = slot.agyAcceptedEmail
+    return email !== null && known !== null && !sameEmail(known, email) ? email : null
+  }
+
   /**
    * The method a `sharesSignIn` agent is signed in with, its own files read again; it may have
    * changed outside Kettu, in its terminal sign-in or its app.
@@ -8990,6 +9074,8 @@ export class AgentManager {
         const stalePreLogout =
           observed.sourceKey !== null && observed.sourceKey === slot.agyClearedIdentityKey
         if (!stalePreLogout && observed.email) {
+          // The first identity seen after Kettu itself signed in or out is the user's own doing.
+          if (slot.agyClearedIdentityKey !== null) slot.agyAcceptedEmail = observed.email
           slot.agyClearedIdentityKey = null
           slot.agyIdentityKey = observed.sourceKey
           if (slot.agyEmail !== observed.email) {
@@ -9484,7 +9570,7 @@ export class AgentManager {
       slot.balances = usage.balances
     }
     if (usage.limits.length > 0 || usage.balances.length > 0) {
-      slot.agyAdminManagedLimits = false
+      slot.agyLimitsReason = null
     }
     const gateway = throughGateway(slot)
     if (usage.account && !gateway) {
@@ -11416,6 +11502,9 @@ export class AgentManager {
       slot.initRecord = entry.init ?? null
       slot.apiKey = entry.apiKey === true
       slot.answeredSignIn = entry.signIn ?? null
+      if (this.sharesAntigravitySignIn(slot)) {
+        slot.agyAcceptedEmail = entry.acceptedEmail ?? entry.account?.email ?? null
+      }
       slot.remembered = rememberedJson(slot, officialDisabled)
       if (slot.def.id === 'antigravity') this.decideSignIn(slot)
       this.emit(slot)
@@ -11442,6 +11531,10 @@ export class AgentManager {
     } catch (error) {
       failed = error
       hasError = true
+    }
+    if (afterSignIn) {
+      this.acceptSharedAccount(slot)
+      this.emit(slot)
     }
     if (afterSignIn || accountIdentityChanged(before, accountSnapshot(slot))) {
       await this.hooks.accountChanged(slot.id)
@@ -12475,6 +12568,7 @@ export class AgentManager {
         },
       )
     }
+    this.acceptSharedAccount(slot)
     if (slot.def.id === 'codebuddy' && !signsInWithKeyOnly(agentId)) {
       await this.readCodebuddySignIn(slot, runtime.connection).catch((error: unknown) => {
         this.deps.diagnostics.log(
@@ -12603,7 +12697,7 @@ export class AgentManager {
       slot.agyTokenPresent = false
       slot.agyEmail = null
       slot.agyPlanNeedsRefresh = false
-      slot.agyAdminManagedLimits = false
+      slot.agyLimitsReason = null
       slot.limitsUnsupported = false
       slot.agyOptionsAllowShrink = false
       slot.agyStaleCatalogProbedSignature = null
@@ -12648,8 +12742,9 @@ export class AgentManager {
       slot.agyStateEpoch++
       slot.agyUsesFileStorage = false
       slot.agyEmail = null
+      slot.agyAcceptedEmail = null
       slot.agyPlanNeedsRefresh = false
-      slot.agyAdminManagedLimits = false
+      slot.agyLimitsReason = null
       slot.limitsUnsupported = false
       slot.agyOptionsAllowShrink = false
       slot.agyStaleCatalogProbedSignature = null
@@ -12835,6 +12930,7 @@ export class AgentManager {
     if (slot.agyPlanNeedsRefresh || !slot.account?.label || !slot.account?.email) {
       await this.probeAntigravityPlan(slot, { allowShrink: true })
     }
+    this.acceptSharedAccount(slot)
     this.emit(slot)
     this.hooks.signedIn(agentId)
     if (this.hasLimits(agentId)) {
@@ -13551,16 +13647,14 @@ export class AgentManager {
       slot.def.id === 'antigravity' &&
       slot.signInMethod !== null &&
       !ANTIGRAVITY_PLAN_SIGN_INS.includes(slot.signInMethod)
-    const adminManagedLimits =
-      slot.def.id === 'antigravity' &&
-      slot.agyAdminManagedLimits &&
-      slot.limits.size === 0 &&
-      slot.balances.length === 0
+    const agyLimitsReason =
+      slot.def.id === 'antigravity' && slot.limits.size === 0 && slot.balances.length === 0
+        ? slot.agyLimitsReason
+        : null
+    const adminManagedLimits = agyLimitsReason === 'administrator-managed'
     const limitsReason = consoleSignIn
       ? 'console-managed'
-      : adminManagedLimits
-        ? 'administrator-managed'
-        : slot.def.limitsReason
+      : (agyLimitsReason ?? slot.def.limitsReason)
     const platform = this.deps.platform
     const display = this.display(slot)
     const init = slot.init
@@ -14193,16 +14287,14 @@ export class AgentManager {
         slot.def.id === 'antigravity' &&
         slot.signInMethod !== null &&
         !ANTIGRAVITY_PLAN_SIGN_INS.includes(slot.signInMethod)
-      const adminManagedLimits =
-        slot.def.id === 'antigravity' &&
-        slot.agyAdminManagedLimits &&
-        slot.limits.size === 0 &&
-        slot.balances.length === 0
+      const agyLimitsReason =
+        slot.def.id === 'antigravity' && slot.limits.size === 0 && slot.balances.length === 0
+          ? slot.agyLimitsReason
+          : null
+      const adminManagedLimits = agyLimitsReason === 'administrator-managed'
       const limitsReason = consoleSignIn
         ? 'console-managed'
-        : adminManagedLimits
-          ? 'administrator-managed'
-          : (slot.def.limitsReason ?? null)
+        : (agyLimitsReason ?? slot.def.limitsReason ?? null)
       return {
         agentId: slot.id,
         harnessId: slot.def.id,
@@ -14403,6 +14495,7 @@ export class AgentManager {
    */
   private emit(slot: Slot): void {
     const { h } = slot
+    slot.agyAcceptedEmail ??= this.sharedAntigravityEmail(slot)
     if (h.task?.state === 'failed' && this.taskSettled(h)) h.task = null
     void this.refreshCliCommand(h)
     for (const agent of this.agentsOf(h)) {
@@ -14516,6 +14609,8 @@ export class AgentManager {
 const REMOVAL_WAIT_MS = 1_000
 /** How long signing agy in again with the Google sign-in it holds may take. */
 const SIGN_IN_CHECK_MS = 30_000
+/** How long a message waits for the running agy to say which account it is on. */
+const SHARED_ACCOUNT_READ_MS = 2_000
 /** The reset credits are not asked for twice within this, however a read was started. */
 const RESETS_GAP_MS = 5_000
 /** How soon a read that fell short of the credits' expiries is tried again. */

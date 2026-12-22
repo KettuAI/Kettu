@@ -77,6 +77,7 @@ import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
 import { cleanItemCopy } from '@shared/marketplace-item'
 import { PluginToolAgentsDialog } from './dialogs'
 import { useAgentName, useBusy } from './hooks'
+import { glideListRows } from './list-glide'
 import { homeShort, itemKey, keptItemKey } from './model'
 import {
   applyAvailablePluginUpdate,
@@ -938,7 +939,7 @@ function PluginCommandsAndRolesSection({
         {t('v2.installedTabs.commands')}
         <span className="k-plug-sec__count">{totalCount}</span>
       </h3>
-      <div className="mx-list">
+      <div ref={glideListRows} className="mx-list">
         {scannedCount > 0 ? (
           <>
             {commands.map((cmd) => (

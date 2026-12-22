@@ -2085,4 +2085,78 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     expect(manager.getConfig('claude-code').officialDisabled).toBe(true)
     manager.dispose()
   })
+
+  it('never resolves to a model of a provider whose models were all unticked (#6990)', async () => {
+    const root = await makeTempDir()
+    const key = randomBytes(32)
+    const unticked = makeProvider().models.map((m) => ({ ...m, enabled: false }))
+    const cleared = makeProvider({ id: 'cleared', models: unticked, modelsPicked: true })
+    const untouched = makeProvider({ id: 'untouched', models: unticked })
+    const byId = new Map([cleared, untouched].map((p) => [p.id, p]))
+    const model = 'claude-sonnet-4-5'
+    let config: AgentProvidersConfig = {
+      bindings: [{ providerId: 'cleared', mainModel: model }],
+      defaultSelection: { kind: 'provider', providerId: 'cleared', model },
+      officialDisabled: true,
+    }
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'claude-code' ? 'claude-code' : null),
+        nameOf: () => 'Claude Code',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['claude-code'],
+      },
+      persistence: {
+        read: () => config,
+        write: async (_id, next) => {
+          config = next
+        },
+        readAll: () => ({ 'claude-code': config }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => [...byId.values()],
+        getProvider: async (id) => byId.get(id) ?? null,
+        getProviderSync: (id) => byId.get(id) ?? null,
+        listPresets: async () => [],
+        readProviderKey: async () => 'local-key',
+        importProvider: async () => cleared,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+    })
+    const lightTask = () =>
+      manager.prepareLightTaskLaunch({
+        agentId: 'claude-code',
+        model: { pinned: false, model: null, small: true },
+      })
+
+    expect(manager.isProviderClearedSync('cleared')).toBe(true)
+    expect(manager.hasUsableBoundProviderSync('claude-code')).toBe(false)
+    expect(manager.resolveBoundProviderForModelSync('claude-code', model, 'cleared')).toBeNull()
+    await expect(lightTask()).rejects.toThrow(/no usable model provider/)
+    await expect(
+      manager.prepareSessionLaunch({ agentId: 'claude-code', providerId: 'cleared', model: '' }),
+    ).rejects.toThrow(/no models are ticked/i)
+    // A session that already runs on one of its models keeps it.
+    await expect(
+      manager.prepareSessionLaunch({ agentId: 'claude-code', providerId: 'cleared', model }),
+    ).resolves.toMatchObject({ model })
+
+    // The unticked models of a provider nobody picked from stay usable.
+    config = { ...config, bindings: [...config.bindings, { providerId: 'untouched' }] }
+    expect(manager.pickUsableBindingSync('claude-code')).toEqual({ providerId: 'untouched', model })
+    expect(manager.resolveBoundProviderForModelSync('claude-code', model, 'cleared')).toEqual({
+      providerId: 'untouched',
+      model,
+    })
+    expect((await lightTask())?.claudeFlagEnv).toMatchObject({ ANTHROPIC_MODEL: model })
+    manager.dispose()
+  })
 })

@@ -33,6 +33,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { toast } from '@renderer/components/ui/toast'
 import { recordAction } from '@renderer/lib/action-log'
+import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
 import { errorLogSummary, errorMessage, hostAt } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -469,6 +470,15 @@ function size(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
+const FILES_GLIDE: GlideFillOptions = {
+  resolve: (target) => target.closest('li > button'),
+  ownsFill: (row) => row.matches('[aria-current="true"]'),
+}
+
+function attachFilesGlide(el: HTMLUListElement | null): (() => void) | undefined {
+  return el && supportsFineHover() ? attachGlideFill(el, FILES_GLIDE) : undefined
+}
+
 /** Every file of the bundle, each opened as it will be handed over. */
 function Contents({ report, onBack }: { report: PreparedReport; onBack: () => void }) {
   const { t } = useTranslation('report')
@@ -503,7 +513,8 @@ function Contents({ report, onBack }: { report: PreparedReport; onBack: () => vo
       </DialogHeader>
       <div className="-mx-6 -mb-5 grid h-100 grid-cols-[minmax(0,13rem)_minmax(0,1fr)] overflow-hidden rounded-b-dialog border-t border-subtle">
         <ul
-          className="overflow-y-auto border-r border-subtle py-1.5"
+          ref={attachFilesGlide}
+          className="relative isolate overflow-y-auto border-r border-subtle py-1.5 [--glide-fill-bg:var(--bg-subtle)]"
           aria-label={t('viewContents')}
         >
           {report.files.map((file) => (
@@ -513,7 +524,7 @@ function Contents({ report, onBack }: { report: PreparedReport; onBack: () => vo
                 aria-current={file.path === shown}
                 onClick={() => setShown(file.path)}
                 className={cn(
-                  'flex w-full items-baseline gap-2 px-3 py-1 text-left text-control hover:bg-subtle',
+                  'flex w-full items-baseline gap-2 px-3 py-1 text-left text-control',
                   file.path === shown && 'bg-selected',
                 )}
               >

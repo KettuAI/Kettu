@@ -920,6 +920,42 @@ describe('computeSessionRevealPlan', () => {
     expect(matchingDeep.ok).toBe(true)
     expect(matchingDeep.ok && matchingDeep.showAllRowsKey).toBeNull()
   })
+
+  it('answers status filters the same from a child lookup, without scanning every session (#8468)', () => {
+    const projects = [makeProject({ path: '/workspace/alpha' })]
+    const sessions = [
+      makeSession({ id: 'idle' }),
+      makeSession({ id: 'idle-old', parentId: 'idle', status: 'running', archivedAt: 5 }),
+      makeSession({ id: 'root' }),
+      makeSession({ id: 'agent', parentId: 'root', origin: 'subagent' }),
+      makeSession({ id: 'nested', parentId: 'agent', status: 'running' }),
+      makeSession({ id: 'asks' }),
+      makeSession({ id: 'asks-agent', parentId: 'asks', origin: 'subagent', permissionCount: 1 }),
+    ]
+    const sessionsById = Object.fromEntries(sessions.map((s) => [s.id, s]))
+    const unscannable = new Proxy(sessionsById, {
+      ownKeys: () => {
+        throw new Error('scanned every session')
+      },
+    })
+    const childrenOf = (parentId: string) => sessions.filter((s) => s.parentId === parentId)
+
+    const check = (sessionId: string, filter: 'running' | 'waiting', indexed: boolean) =>
+      checkSessionRevealAvailability({
+        sessionId,
+        sessionsById: indexed ? unscannable : sessionsById,
+        ...(indexed ? { childrenOf } : {}),
+        projects,
+        sessionStatusFilters: [filter],
+      })
+    for (const indexed of [false, true]) {
+      expect(check('idle', 'running', indexed)).toBe('status-filtered')
+      expect(check('root', 'running', indexed)).toBe('ok')
+      expect(check('nested', 'running', indexed)).toBe('ok')
+      expect(check('asks', 'waiting', indexed)).toBe('ok')
+      expect(check('root', 'waiting', indexed)).toBe('status-filtered')
+    }
+  })
 })
 
 describe('pickPreferredRevealRowIndex', () => {

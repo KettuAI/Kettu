@@ -16,7 +16,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { PublishPlan } from '@shared/agent-host'
 import type { PublishCandidate, PublishThemeCheckSummary } from '@shared/market-inspect'
-import { pickLocalized } from '@shared/listing-locale'
+import { pickLocalized, UNKNOWN_LANGUAGE } from '@shared/listing-locale'
 import {
   hasText,
   languageState,
@@ -507,7 +507,9 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
     ownExtras.examples ??
     stored?.examples ??
     listing?.examples ??
-    (text ? planText?.examples?.[text.original] : undefined) ??
+    (text
+      ? planText?.examples?.[text.original === UNKNOWN_LANGUAGE ? 'en' : text.original]
+      : undefined) ??
     []
   const extra = (key: 'homepage' | 'license'): string | null =>
     key in ownExtras
@@ -870,7 +872,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
       about: about.trim(),
       ...(category ? { category } : {}),
       ...(textApi && categories.length > 0 ? { categories } : {}),
-      ...(text ? { language: text.original } : {}),
+      ...(text && text.original !== UNKNOWN_LANGUAGE ? { language: text.original } : {}),
       locales,
       ...(textApi && examples.length > 0 ? { examples } : {}),
       ...(textApi && homepage ? { homepage } : {}),

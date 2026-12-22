@@ -2744,6 +2744,7 @@ export const PinnedGroup = memo(function PinnedGroup({
     hosts: pinnedHostScope,
     away,
     shownBotIds,
+    enabled: statusMatches === undefined,
   })
   const activeStatusMatches = statusMatches !== undefined ? statusMatches : localStatusMatches
   const scratchHosts = useSessionsStore(

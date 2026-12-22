@@ -174,6 +174,42 @@ describe('relayBand', () => {
     expect(at(['r000', 'r030', 'r020'], moved.nodes)).toEqual(moved)
   })
 
+  it.each([0, 1, 5, 40, 100])('lists %i relays in groups without overlap', (count) => {
+    const grid = { cell: () => 104, h: 22, gap: 2, pad: 8, head: 28, rows: 9.5, whole: 12 }
+    const relays = many(count)
+    for (const width of [240, 380, 560, 850, 1400]) {
+      for (const used of [0, 2, 5]) {
+        const links = relays.slice(0, used).map((entry, i) => link(`d${i}`, entry.id))
+        const result = band(topology(relays, links), { width, grid })
+        expect(result.nodes.length + chipped(result).length).toBe(count)
+        for (const chip of result.chips) {
+          const slot = result.slots.find((entry) => entry.id === chip.id)!
+          const nodes = result.nodes.map((id) => relays.find((entry) => entry.id === id)!)
+          expect(chip.whole).toBe(!nodes.some((entry) => entry.pool === chip.pool))
+          // Every cell keeps its least width, and every row up to the limit shows.
+          expect((slot.w - 2 * grid.pad + grid.gap) / slot.columns!).toBeGreaterThanOrEqual(
+            Math.min(grid.cell(), width - 2 * grid.pad),
+          )
+          const all = Math.ceil(chip.relays.length / slot.columns!)
+          const rows = all > grid.whole ? grid.rows : all
+          expect(slot.h).toBe(grid.head + rows * (grid.h + grid.gap) - grid.gap + grid.pad)
+        }
+        result.slots.forEach((slot, i) => {
+          expect(slot.x - slot.w / 2).toBeGreaterThanOrEqual(-0.01)
+          expect(slot.x + slot.w / 2).toBeLessThanOrEqual(width + 0.01)
+          expect(slot.y + (slot.h ?? 26)).toBeLessThanOrEqual(result.height)
+          for (const other of result.slots.slice(i + 1)) {
+            const apart =
+              Math.abs(slot.x - other.x) >= (slot.w + other.w) / 2 - 0.01 ||
+              slot.y + (slot.h ?? 26) <= other.y ||
+              other.y + (other.h ?? 26) <= slot.y
+            expect(apart).toBe(true)
+          }
+        })
+      }
+    }
+  })
+
   it.each([0, 1, 5, 40, 100])('places %i relays without overlap, inside the band', (count) => {
     const relays = many(count)
     for (const width of [110, 126, 240, 380, 560, 900, 1400]) {

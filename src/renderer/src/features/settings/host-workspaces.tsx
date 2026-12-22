@@ -52,6 +52,7 @@ import {
   SettingsDialogHeader,
   SettingsField,
 } from './settings-dialog'
+import { attachWorkspaceHostsGlide } from './settings-glide'
 
 const updateHostWorkspaces = createHostWorkspacesUpdater(
   () => useSettingsStore.getState().settings.hostWorkspaces,
@@ -226,6 +227,7 @@ function CreateWorkspaceForm({
             }
           >
             <div
+              ref={attachWorkspaceHostsGlide}
               className="k-ws-checklist"
               role="group"
               aria-label={t('hosts.workspaces.membersLabel')}
@@ -425,6 +427,7 @@ function WorkspaceRow({
       </div>
       {expanded && (
         <div
+          ref={attachWorkspaceHostsGlide}
           className="k-ws-members"
           role="group"
           aria-label={t('hosts.workspaces.membersGroupLabel', { name: workspace.name })}

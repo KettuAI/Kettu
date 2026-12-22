@@ -45,9 +45,12 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useWebHostStore } from '@renderer/stores/web-host'
+import { rowGlide } from '../row-glide'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
 import '@renderer/styles/file-access.css'
+
+const glideOptions = rowGlide('.fa-opt', '[data-picked="true"]')
 
 type ChoiceOption = 'fda' | 'single'
 type SetupPhase = 'choice' | 'step1' | 'step2'
@@ -723,7 +726,7 @@ export const FileAccessEntry = memo(function FileAccessEntry({
             <span>{t('fileAccess.away', { host: hostLabel })}</span>
           </div>
         )}
-        <div className="fa-opts" role="radiogroup">
+        <div ref={glideOptions} className="fa-opts" role="radiogroup">
           <button
             type="button"
             role="radio"

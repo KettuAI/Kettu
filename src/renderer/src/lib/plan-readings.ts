@@ -297,11 +297,14 @@ export interface LimitWay {
 /**
  * What a refresh reads, by card key: an account once, through its computers in turn, an agent
  * that runs before one only installed; an OpenCode agent's providers and any other agent with
- * limits on their own computer. `reachable` says which computers answer now.
+ * limits on their own computer. `reachable` says which computers answer now. `force`, for a
+ * refresh the user asked for, also reads accounts whose administrator manages their usage, since
+ * one may have opened its numbers since.
  */
 export function limitWays(
   hosts: readonly HostAgentList[],
   reachable: (hostId: string | null) => boolean,
+  options?: { force?: boolean },
 ): Map<string, LimitWay[]> {
   const ways = new Map<string, (LimitWay & { running: boolean })[]>()
   for (const { hostId, agents } of hosts) {
@@ -317,7 +320,8 @@ export function limitWays(
       }
       // One that is not started is read too, or its card would keep an old reading.
       if (!running && agent.state !== 'available') continue
-      if (agent.limits.length === 0 && !agent.capabilities.reports) continue
+      const asked = options?.force === true && agent.limitsReason === 'administrator-managed'
+      if (agent.limits.length === 0 && !agent.capabilities.reports && !asked) continue
       if (account === null) {
         ways.set(ownKey(hostId, agent.id), [{ hostId, agentId: agent.id, running }])
         continue

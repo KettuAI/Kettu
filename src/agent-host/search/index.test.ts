@@ -463,8 +463,8 @@ describe('reading the search index from another connection', () => {
   })
 
   it('removes obsolete index format files without touching the current index file', () => {
-    expect(INDEX_FORMAT).toBe(4)
-    expect(INDEX_FILE).toBe('search-4.db')
+    expect(INDEX_FORMAT).toBe(5)
+    expect(INDEX_FILE).toBe('search-5.db')
 
     const file = tempFile()
     const dir = path.dirname(file)

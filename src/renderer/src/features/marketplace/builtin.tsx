@@ -59,6 +59,7 @@ import { SettingSwitch } from '@renderer/features/settings/controls'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { tokens } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { pageGlide } from '@renderer/lib/page-glide'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace } from '@renderer/stores/view'
 import {
@@ -71,6 +72,9 @@ import { ExternalMcpSection } from './external-mcp'
 import { useKettuSwitches } from './hooks'
 import { builtinSkillItemKey } from './model'
 import { SkeletonRows } from './rows'
+
+const glideGroups = pageGlide('.mx-bi-row', '[data-focused] > *')
+const glideMenu = pageGlide('.mx-mi', '[data-selected], :focus-visible')
 
 const GROUP_ICONS: Record<McpToolGroup, IconSvgElement> = {
   sessions: Message01Icon,
@@ -261,7 +265,7 @@ export function BuiltinToolsTab() {
                     <Icon icon={ArrowDown01Icon} size={13} />
                   </PopoverTrigger>
                   <PopoverContent align="end" sideOffset={6} className="mx-menu">
-                    <div role="menu" aria-label={t('builtinPage.presetLabel')}>
+                    <div ref={glideMenu} role="menu" aria-label={t('builtinPage.presetLabel')}>
                       {(['full', 'coding', 'minimal'] as BuiltinMcpPresetId[]).map((presetId) => (
                         <button
                           key={presetId}
@@ -284,7 +288,7 @@ export function BuiltinToolsTab() {
               </span>
             </div>
 
-            <div className="mx-bi-card">
+            <div ref={glideGroups} className="mx-bi-card">
               {visibleGroups.map((id) => {
                 const rows = groupBuckets.get(id) ?? []
                 return (

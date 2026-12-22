@@ -21,6 +21,7 @@ import { useBackLayer } from '@renderer/stores/back-layers'
 import type { StashedPrompt } from '@renderer/stores/prompt-stash'
 import { StashTraySection } from './composer/prompt-stash-tray'
 import { InterSessionQueueStack } from './inter-session-queue'
+import { glideTrayRows } from './tray-glide'
 import { SessionLiveDock } from './session-live-dock'
 import { SshForwardsBar } from './ssh-forwards-bar'
 import { TrayStateContext } from './tray-state-context'
@@ -149,6 +150,8 @@ export function ComposerTray(props: TrayProps) {
   )
 
   useBackLayer(open !== null, close)
+  const alone = props.alone === true
+  useLayoutEffect(() => glideTrayRows(stack.current), [alone])
 
   // Handle targeted Alt+Shift+S / cancel-restore stash tray events for this session & pane only.
   const stashSessionId = props.alone ? null : props.session.id

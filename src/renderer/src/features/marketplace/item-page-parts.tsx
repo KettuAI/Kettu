@@ -23,11 +23,14 @@ import { stepName, type Workflow } from '@shared/workflow'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { currentLocale } from '@renderer/lib/i18n'
+import { pageGlide } from '@renderer/lib/page-glide'
 import { useChoosableAgents } from './hooks'
 import type { NeedItem } from './item-page-model'
 import { VerifiedBadge } from './market-card'
 import { flowGroups, waitsForYou } from './workflow-model'
 import { FlowChart } from './workflow-flow'
+
+const glideMore = pageGlide('.mx-drow:not(.mx-drow--skeleton)')
 
 export interface FactItem {
   label: string
@@ -381,7 +384,7 @@ export function SingleColumnMoreSection({
   children: ReactNode
 }) {
   return (
-    <section>
+    <section ref={glideMore} className="mx-more-sec">
       <h2>{heading}</h2>
       <div className="mx-more-list">{children}</div>
     </section>

@@ -5,7 +5,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { resolveProviderRoute } from '@shared/agent-providers'
 import { redactLogText } from '@shared/log/process-log'
-import type { ProviderPresetManifest } from '@shared/providers'
+import type { ProviderModel, ProviderPresetManifest } from '@shared/providers'
 import { detectProviderBalance, readProviderBalance } from './balance'
 import { LOCAL_MODELS_FRESH_MS, ProviderLibrary, REMOTE_MODELS_FRESH_MS } from './library'
 import {
@@ -384,6 +384,46 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     expect(library.getSecretKey(second.id)).toBeNull()
     expect(persistedKeys.has(second.id)).toBe(false)
     expect(changeEvents).toBe(1)
+  })
+
+  it('keeps providers of one preset apart: own ids, keys and log masks (#8988)', async () => {
+    const dir = await makeTempDir()
+    const persistedKeys = new Map<string, string>()
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async (id, key) => {
+        await Promise.resolve()
+        if (key) persistedKeys.set(id, key)
+        else persistedKeys.delete(id)
+      },
+    })
+    await library.load()
+    const shared = 'sk-shared-by-two-9f3e'
+    const own = 'sk-only-the-third-71bd'
+    const input = { presetId: 'openai', endpoints: { chat: 'https://api.openai.com/v1' } }
+    // Created at once, so the second picks its id while the first one's key is still being saved.
+    const added = await Promise.all([
+      library.create({ ...input, name: 'OpenAI', apiKey: shared }),
+      library.create({ ...input, name: 'OpenAI 2', apiKey: shared }),
+      library.create({ ...input, name: 'OpenAI 3', apiKey: own }),
+    ])
+    expect(added.map((provider) => provider.id)).toEqual(['openai', 'openai-2', 'openai-3'])
+    expect(library.list().map((provider) => provider.name)).toEqual([
+      'OpenAI',
+      'OpenAI 2',
+      'OpenAI 3',
+    ])
+
+    await library.remove('openai')
+    expect(library.getSecretKey('openai-2')).toBe(shared)
+    expect(persistedKeys.get('openai-2')).toBe(shared)
+    expect(redactLogText(`leak ${shared}`)).not.toContain(shared)
+
+    await library.setKey('openai-2', own)
+    expect(library.getSecretKey('openai-3')).toBe(own)
+    await library.clearKey('openai-3')
+    expect(library.getSecretKey('openai-2')).toBe(own)
+    expect(redactLogText(`leak ${own}`)).not.toContain(own)
   })
 
   it('retains state on persist or secret-store failure in update(), setKey(), clearKey(), and syncUpsertStructure() (#7123)', async () => {
@@ -4504,5 +4544,53 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
       chat: 'https://legacy.example.com/v1',
       responses: 'https://legacy.example.com/v1',
     })
+  })
+
+  it('remembers across restarts that the user ticked or unticked models (#6990)', async () => {
+    const dir = await makeTempDir()
+    const deps = {
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async () =>
+        new Response(JSON.stringify({ data: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] }), {
+          status: 200,
+        }),
+    }
+    const library = new ProviderLibrary(deps)
+    await library.load()
+    const model = (id: string, enabled: boolean): ProviderModel => ({
+      id,
+      contextWindow: null,
+      price: null,
+      enabled,
+      source: 'custom',
+    })
+    const created = await library.create({
+      name: 'Local',
+      endpoints: { chat: 'http://127.0.0.1:4000/v1' },
+      models: [model('a', true), model('b', true)],
+    })
+    expect(created.modelsPicked).toBeUndefined()
+    const renamed = await library.update(created.id, {
+      models: [{ ...model('a', true), name: 'A' }, model('b', true)],
+    })
+    expect(renamed.modelsPicked).toBeUndefined()
+
+    const cleared = await library.update(created.id, {
+      models: [model('a', false), model('b', false)],
+    })
+    expect(cleared.modelsPicked).toBe(true)
+
+    const reloaded = new ProviderLibrary(deps)
+    await reloaded.load()
+    expect(reloaded.get(created.id)?.modelsPicked).toBe(true)
+
+    // A model the gateway adds later does not undo the choice of none.
+    await reloaded.refreshModels({ providerIds: [created.id], force: true })
+    expect(reloaded.get(created.id)?.models.map((m) => [m.id, m.enabled])).toEqual([
+      ['a', false],
+      ['b', false],
+      ['c', false],
+    ])
   })
 })

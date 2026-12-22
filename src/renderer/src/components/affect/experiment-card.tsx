@@ -1,7 +1,7 @@
 // affectUI Pro - licensed under https://www.affectui.com/license, not under this project's open-source license. Don't copy it out of this project.
 "use client";
 
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef, type KeyboardEvent, type PointerEvent, type ReactNode, type Ref } from "react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@renderer/components/ui/tooltip";
 import { eventTargetsContainer } from "../../lib/affect-popover";
 
@@ -102,6 +102,8 @@ export type ExperimentCardProps = {
   labels?: Partial<ExperimentLabels>;
   /** Custom body rendered in place of the default variant rows (e.g. a question review step) */
   children?: ReactNode;
+  /** The element that holds the default variant rows */
+  rowsRef?: Ref<HTMLDivElement>;
   /** Disable interactions while an action is being submitted */
   disabled?: boolean;
   className?: string;
@@ -337,6 +339,7 @@ export function ExperimentCard({
   switchLabel = "Metric",
   labels,
   children,
+  rowsRef,
   disabled = false,
   className,
 }: ExperimentCardProps) {
@@ -733,7 +736,7 @@ export function ExperimentCard({
               {children !== undefined ? (
                 children
               ) : (
-                <div className="ui-xcc__rows" role={multiple ? "group" : "radiogroup"} aria-label={choice ? title : "Winner"} onPointerLeave={() => setHot(null)}>
+                <div ref={rowsRef} className="ui-xcc__rows" role={multiple ? "group" : "radiogroup"} aria-label={choice ? title : "Winner"} onPointerLeave={() => setHot(null)}>
                   {variants.map((v) => {
                     const lift = liftOf(v);
                     const change = changeOf(v);

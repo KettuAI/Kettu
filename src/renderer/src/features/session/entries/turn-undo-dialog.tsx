@@ -43,7 +43,10 @@ import { findProjectForRepoPath, sameRepoPath } from '@renderer/stores/project-r
 import { useProjectsStore } from '@renderer/stores/projects'
 import { Clamp } from '../clamp'
 import { Diff } from '../markdown'
+import { rowGlide } from '../row-glide'
 import { PANEL } from './helpers'
+
+const glideFiles = rowGlide('.ks-undo__file-head')
 
 export interface TurnUndoDialogProps {
   open: boolean
@@ -255,7 +258,7 @@ function TurnUndoDialogBody({
         <DialogDescription>{t('session:undoTurn.description')}</DialogDescription>
       </DialogHeader>
 
-      <div className="ks-undo__body">
+      <div ref={glideFiles} className="ks-undo__body">
         {stalePaths && stalePaths.length > 0 && (
           <div role="status" data-undo-stale="" className="ks-undo__banner ks-undo__banner--warn">
             <span className="mt-0.5 shrink-0">

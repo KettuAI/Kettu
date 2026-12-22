@@ -33,6 +33,7 @@ import {
 import type { AgentId } from '@shared/thread'
 import { limitShortScope } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { accountCardKey, accountKey, ownKey } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
 import { usePlanReadings } from '@renderer/stores/agents'
 import {
@@ -229,10 +230,13 @@ export function usePlanQuota(
   const reads = scopeState.hostKey === hostKey ? scopeState.reads : EMPTY_READS
   const readErrors = scopeState.hostKey === hostKey ? scopeState.readErrors : EMPTY_READ_ERRORS
 
-  const onlineWays = useCallback(() => {
-    const online = new Set(onlineHosts ? onlineHosts.split('\0') : [])
-    return planLimitWays((hostId) => hostId === null || online.has(hostId))
-  }, [onlineHosts])
+  const onlineWays = useCallback(
+    (options?: { force?: boolean }) => {
+      const online = new Set(onlineHosts ? onlineHosts.split('\0') : [])
+      return planLimitWays((hostId) => hostId === null || online.has(hostId), options)
+    },
+    [onlineHosts],
+  )
 
   const nextReads = away
     ? EMPTY_LIMIT_WAYS
@@ -449,13 +453,25 @@ export function usePlanQuota(
 
   const refreshAll = useCallback(() => {
     if (away) return
-    const waysByKey = onlineWays()
+    const waysByKey = onlineWays({ force: true })
     const visibleKeys = new Set(rawCards.map((c) => c.key))
+    // Administrator-managed accounts have no card, so the button is their only way back to one.
+    const managedKeys = new Set(
+      shownHosts.flatMap(({ hostId, agents }) =>
+        agents
+          .filter((agent) => agent.limitsReason === 'administrator-managed')
+          .map((agent) => {
+            const account = accountKey(agent)
+            return account === null ? ownKey(hostId, agent.id) : accountCardKey(account)
+          }),
+      ),
+    )
     const entries = [...waysByKey].filter(
       ([wayKey, ways]) =>
         ways.length > 0 &&
         (visibleKeys.size === 0 ||
           visibleKeys.has(wayKey) ||
+          managedKeys.has(wayKey) ||
           [...visibleKeys].some((cardKey) => cardKey.startsWith(`${wayKey}:`))),
     )
     const online = new Set(onlineHosts ? onlineHosts.split('\0') : [])
@@ -496,7 +512,7 @@ export function usePlanQuota(
       if (!mountedRef.current) return
       setScopeState((prev) => (prev.hostKey === hostKey ? { ...prev, refreshing: false } : prev))
     })
-  }, [away, hostKey, onlineHosts, onlineWays, rawCards, shownHostIds])
+  }, [away, hostKey, onlineHosts, onlineWays, rawCards, shownHostIds, shownHosts])
 
   const reconciled = useMemo(() => {
     const nativeInputs: NativeDedupCardInput[] = rawCards.map((card) => ({

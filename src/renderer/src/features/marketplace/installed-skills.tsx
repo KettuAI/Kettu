@@ -22,6 +22,7 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace } from '@renderer/stores/view'
 import { useHostAway } from '@renderer/stores/window-host'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { pageGlide } from '@renderer/lib/page-glide'
 import {
   importExternalSkillAction,
   setSkillOn,
@@ -49,6 +50,9 @@ import { keptItemKey, matchesText } from './model'
 import { usePluginItemOff } from './plugin-hooks'
 import { skillSubject } from './tile-art'
 import { ItemTile } from './tiles'
+
+// A group's own row folds it, so the fill covers it as well as the skills under it.
+const glideGroup = pageGlide('.mk4-grp__h, .mk5-row')
 
 interface SkillGroupBucket {
   id: string
@@ -645,7 +649,12 @@ export function InstalledSkillsTab({
                       ? t('installedView.skillsTab.groupStatus.allOn')
                       : ''
             return (
-              <div key={group.id} className="mk4-grp" data-open={open ? '' : undefined}>
+              <div
+                key={group.id}
+                ref={glideGroup}
+                className="mk4-grp"
+                data-open={open ? '' : undefined}
+              >
                 <button
                   type="button"
                   className="mk4-grp__h"

@@ -29,6 +29,7 @@ import { bytes, count, monthDay } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace } from '@renderer/stores/view'
+import { glideListRows } from './list-glide'
 import { ListingDialogs, type ListingDialog } from './publish-dialogs'
 import { openPublishFolder } from './publish-flow'
 import {
@@ -285,7 +286,7 @@ function ListingDetail({
 
           <section>
             <h2>{t('published.listing.versions')}</h2>
-            <div className="mx-list">
+            <div ref={glideListRows} className="mx-list">
               {refused && (
                 <div className="mx-row" data-plain="">
                   <div className="mx-row__text">

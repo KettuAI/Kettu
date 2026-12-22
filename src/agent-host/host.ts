@@ -10534,6 +10534,9 @@ export class AgentHost {
       'agents.probeAgyFolder': ({ folder }) => agents.probeAntigravityFolder(folder),
       'agents.logout': ({ agentId }) => agents.logout(agentId),
       'agents.clearCredentials': ({ agentId }) => agents.clearCredentials(agentId),
+      'agents.checkSharedAccount': async ({ agentId, accept }) => ({
+        account: await agents.checkSharedAccount(agentId, accept),
+      }),
       'agents.providerAction': (input) => agents.providerAction(input),
       'agents.retry': ({ agentId }) => agents.retry(agentId),
       'agents.reinstall': ({ agentId }) => agents.reinstall(agentId),

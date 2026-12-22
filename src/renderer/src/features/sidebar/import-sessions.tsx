@@ -34,6 +34,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { useCacheLeft } from '@renderer/features/prompt-cache/cache-phase'
 import { SettingsDialogContent } from '@renderer/features/settings/settings-dialog'
 import { SETTINGS_CORE_STYLES } from '@renderer/features/settings/settings-styles'
+import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
 import { usePersistentStyles } from '@renderer/lib/persistent-styles'
 import { isMac, isMod } from '@renderer/lib/platform'
 import { closeSessionImportDialog, useSessionImportStore } from '@renderer/stores/session-import'
@@ -57,6 +58,26 @@ export interface ImportSessionsDialogProps {
   initialProjectPath?: string | null
   hostId?: string | null
   requestId?: number
+}
+
+const SESSIONS_GLIDE: GlideFillOptions = {
+  // The gap between two rows keeps the fill; a project's heading and the space around hide it.
+  resolve: (target) =>
+    target.closest('.kettu-imp__row') ??
+    (target.closest('.kettu-imp__group-rows') ? undefined : null),
+  ownsFill: (row) => row.matches('[data-active], [data-picked]'),
+}
+
+const BATCH_GLIDE: GlideFillOptions = {
+  resolve: (target) => target.closest('.kettu-imp__batch-row[data-clickable]'),
+}
+
+function attachSessionsGlide(el: HTMLDivElement | null): (() => void) | undefined {
+  return el && supportsFineHover() ? attachGlideFill(el, SESSIONS_GLIDE) : undefined
+}
+
+function attachBatchGlide(el: HTMLDivElement | null): (() => void) | undefined {
+  return el && supportsFineHover() ? attachGlideFill(el, BATCH_GLIDE) : undefined
 }
 
 /**
@@ -383,6 +404,7 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
         ) : (
           <div className="kettu-imp__split">
             <div
+              ref={attachSessionsGlide}
               className="kettu-imp__list-col"
               role="listbox"
               aria-label={t('import.sessionListLabel')}
@@ -574,7 +596,7 @@ function SessionCandidateRow({
     <div
       role="option"
       aria-selected={picked}
-      data-focused={focused ? 'true' : undefined}
+      data-active={focused ? 'true' : undefined}
       data-picked={picked ? 'true' : undefined}
       data-pickable={pickable ? 'true' : undefined}
       data-busy={busy ? 'true' : undefined}
@@ -1008,7 +1030,7 @@ function BatchImportBody({
   const { t } = useTranslation(['sidebar', 'common'])
   return (
     <div className="kettu-imp__batch-body">
-      <div className="kettu-imp__batch-list" role="list">
+      <div ref={attachBatchGlide} className="kettu-imp__batch-list" role="list">
         {items.map((item) => {
           const title = item.session.title ?? t('common:untitledSession')
           const clickable = item.status === 'imported' && Boolean(item.importedSessionId)

@@ -87,6 +87,32 @@ describe('placeWindow', () => {
       maximized: false,
     })
   })
+
+  it.each([
+    ['left', { x: -1600, y: 40, width: 2000, height: 750 }, { x: 0, y: 40 }],
+    ['lower', { x: 40, y: 790, width: 1200, height: 1000 }, { x: 40, y: 25 }],
+  ])(
+    'moves a shrunk window fully onto the remaining display after the %s one is disconnected',
+    (_side, bounds, position) => {
+      const primary: Rect = { x: 0, y: 25, width: 1280, height: 800 }
+      const placed = placeWindow(
+        { bounds, maximized: false },
+        [primary],
+        primary,
+        DEFAULT_WINDOW_SIZE,
+        MIN_WINDOW_SIZE,
+      )
+      expect(placed.bounds).toEqual({
+        ...position,
+        width: Math.min(bounds.width, primary.width),
+        height: Math.min(bounds.height, primary.height),
+      })
+      const rect = placed.bounds as Rect
+      expect(matchingWorkArea(rect, [primary])).toBe(primary)
+      expect(rect.x + rect.width).toBeLessThanOrEqual(primary.x + primary.width)
+      expect(rect.y + rect.height).toBeLessThanOrEqual(primary.y + primary.height)
+    },
+  )
 })
 
 describe('captureWindowState', () => {

@@ -595,9 +595,13 @@ function SshAddDialogBody({
           onDeleteSavedLogin={onDeleteSavedLogin}
           onBack={() => setDraft({ pasteMode: false })}
           onCancel={onClose}
-          onAdded={(added) => {
-            clearAddDraft(scope.hostId)
-            onClose()
+          onAdded={(added, remaining) => {
+            if (remaining) {
+              setDraft({ pasteText: remaining })
+            } else {
+              clearAddDraft(scope.hostId)
+              onClose()
+            }
             onAdded(added)
           }}
         />

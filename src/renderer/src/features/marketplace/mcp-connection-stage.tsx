@@ -28,6 +28,7 @@ import {
 } from './actions'
 import { useSignOut } from './sign-out'
 import { useConnectFlow, useConnection } from './hooks'
+import { glideListRows } from './list-glide'
 import { oauthFlow } from './model'
 import { onSignInRequest, signInRequested, takeSignInRequest } from './sign-in-request'
 
@@ -355,7 +356,13 @@ export function McpConnectionStage({
         </div>
       </div>
     )
-    return compactConnected ? row : <div className="mx-list">{row}</div>
+    return compactConnected ? (
+      row
+    ) : (
+      <div ref={glideListRows} className="mx-list">
+        {row}
+      </div>
+    )
   }
 
   // 4. Failed / Needs reconnect / Error

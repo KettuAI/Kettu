@@ -667,6 +667,11 @@
 }
 
 /* ── Single-column "More for ..." rows in main column ─────────────── */
+.mx-more-sec {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
+}
 .mx-more-list {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

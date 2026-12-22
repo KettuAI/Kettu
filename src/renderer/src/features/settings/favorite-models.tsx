@@ -19,6 +19,7 @@ import {
 } from '@shared/agent-providers'
 import { canonicalClaudeModel, isSyntheticClaudeGatewayAlias } from '@shared/agents'
 import { takesAutoCompact, type CompactSpec } from '@shared/auto-compact'
+import { offeredProviderModels, providerModelsCleared } from '@shared/providers'
 import { LIGHT_MODEL_CHARS } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import { CUSTOM_MODEL_TIERS, type CustomModelTier } from '@shared/workflow'
@@ -30,6 +31,7 @@ import {
   validateCustomModelInput,
 } from '@shared/workflow-custom-models'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { ChooseModelsRows } from '@renderer/components/providers/choose-models'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import {
   modelLists,
@@ -47,7 +49,7 @@ import {
   readHostAgentOptions,
   useAgentOptionsStore,
 } from '@renderer/stores/agent-options'
-import { useAgentProviderConfig } from '@renderer/stores/agent-providers'
+import { clearedBoundProvidersFor, useAgentProviderConfig } from '@renderer/stores/agent-providers'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { ValuePicker } from './auto-compact-rows'
 import { useAutoCompactState } from './use-auto-compact'
@@ -101,6 +103,8 @@ export const FavoriteModelsGroup = memo(
     const loaded = useAgentOptionsStore((s) => optionsLoaded(s, hostId))
     const { providers, config: providerConfig } = useAgentProviderConfig(hostId, status.id)
 
+    const cleared = clearedBoundProvidersFor(status.harnessId, providerConfig, providers)
+
     const customModels = useSettingsStore(
       (s) => s.settings.workflow.customModels ?? EMPTY_CUSTOM_MODELS,
     )
@@ -145,7 +149,7 @@ export const FavoriteModelsGroup = memo(
               const provider = providers.find((p) => p.id === binding.providerId)
               if (!provider) return null
               const route = resolveProviderRoute(status.harnessId, provider, binding)
-              if (route.kind === 'unavailable') return null
+              if (route.kind === 'unavailable' || providerModelsCleared(provider)) return null
               return { provider, binding }
             })
             .filter((item): item is NonNullable<typeof item> => item !== null)
@@ -178,8 +182,7 @@ export const FavoriteModelsGroup = memo(
       }
 
       for (const { provider, binding } of enabledProviders) {
-        const enabled = provider.models.filter((m) => m.enabled)
-        const candidates = enabled.length > 0 ? [...enabled] : [...provider.models]
+        const candidates = offeredProviderModels(provider)
         if (candidates.length === 0 && binding.mainModel?.trim()) {
           candidates.push({
             id: binding.mainModel.trim(),
@@ -593,6 +596,12 @@ export const FavoriteModelsGroup = memo(
               </RowShell>
             )
           })}
+
+          {cleared.length > 0 && (
+            <RowShell id="cleared-providers">
+              <ChooseModelsRows providers={cleared} hostId={hostId} className="py-1.5" />
+            </RowShell>
+          )}
 
           {showCustomIds && (
             <RowShell id="workflow-custom-models">

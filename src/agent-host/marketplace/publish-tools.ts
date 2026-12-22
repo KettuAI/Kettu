@@ -1421,7 +1421,8 @@ export class MarketTools {
   private listingText(plan: Plan, text: PublishListingText): Partial<PublishManifest> {
     const about = text.about === undefined ? plan.check.about : text.about.trim()
     const categories = text.categories ?? (text.category ? [text.category] : undefined)
-    const language = text.language ?? plan.check.language ?? null
+    // Examples with no language stated go under `en`, as `.kettu/listing.json` reads them.
+    const language = text.language ?? plan.check.language ?? 'en'
     return {
       name: text.name ?? plan.check.name!,
       description: text.description ?? plan.check.description ?? '',
@@ -1429,7 +1430,7 @@ export class MarketTools {
       ...(categories && categories.length > 0 ? { category: categories[0], categories } : {}),
       ...(text.locales !== undefined ? { locales: text.locales } : {}),
       ...(text.language ? { language: text.language } : {}),
-      ...(text.examples && language
+      ...(text.examples
         ? { examples: { ...plan.check.listing?.examples, [language]: text.examples } }
         : {}),
       ...(text.homepage ? { homepage: text.homepage } : {}),

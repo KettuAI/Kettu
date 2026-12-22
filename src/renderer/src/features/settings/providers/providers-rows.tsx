@@ -20,6 +20,7 @@ import {
   presetDescription,
   presetDisplayName,
 } from './helpers'
+import { attachProviderCatalogGlide, attachProviderTableGlide } from './providers-glide'
 
 export function ProviderStatusDot({ provider }: { provider: ModelProvider }) {
   const { t } = useTranslation('settings')
@@ -117,7 +118,12 @@ export function ProviderListTable({
   const { t } = useTranslation('settings')
 
   return (
-    <div className="kmp-table" role="table" aria-label={t('sections.providers')}>
+    <div
+      ref={attachProviderTableGlide}
+      className="kmp-table kmp-glide"
+      role="table"
+      aria-label={t('sections.providers')}
+    >
       <div className="kmp-tr kmp-th" role="row">
         <span role="columnheader">{t('providers.list.colProvider')}</span>
         <span role="columnheader">{t('providers.list.colStatus')}</span>
@@ -236,7 +242,7 @@ export function EmptyProvidersCatalog({
   const common = presets.filter((p) => catalogGroupOf(p) === 'common')
 
   return (
-    <div className="kmp-empty-page">
+    <div ref={attachProviderCatalogGlide} className="kmp-empty-page kmp-glide">
       {partners.length > 0 && (
         <section className="kmp-cat-grp">
           <h3>

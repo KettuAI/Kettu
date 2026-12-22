@@ -8,7 +8,12 @@ import path from 'node:path'
 import { parse as parseToml } from '@decimalturn/toml-patch'
 import type { AgentProviderBinding, AgentProvidersConfig } from '@shared/agent-providers'
 import type { Platform } from '@shared/platform'
-import type { ProviderAuthKind, ProviderEndpoints, ProviderProtocol } from '@shared/providers'
+import {
+  freeProviderName,
+  type ProviderAuthKind,
+  type ProviderEndpoints,
+  type ProviderProtocol,
+} from '@shared/providers'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { resolveCodexHome } from '../codex/originator'
 import { getEnv, type Env } from '../find-command'
@@ -16,7 +21,7 @@ import { isObject, readSettings } from '../settings-file'
 import {
   hostLabelOf,
   matchPresetByEndpoint,
-  matchesEndpointMap,
+  matchExistingProvider,
   parseAnthropicCustomHeaders,
 } from './backup'
 import type { ProviderLibraryPort, ProviderPresetHint } from './port'
@@ -195,6 +200,7 @@ export async function migrateLegacyAgentApiKeys(params: {
     port.listProviders().catch(() => []),
   ])
   const knownProviders = [...existingProviders]
+  const readKey = (providerId: string) => port.readProviderKey(providerId)
 
   for (const agent of candidates) {
     try {
@@ -232,12 +238,12 @@ export async function migrateLegacyAgentApiKeys(params: {
           positiveInt(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW)
 
         const endpoints: ProviderEndpoints = { anthropic: baseUrl }
-        const existing = knownProviders.find((item) => matchesEndpointMap(baseUrl, item.endpoints))
+        const existing = await matchExistingProvider(baseUrl, rawKey, knownProviders, readKey)
         const guessed = guessProviderName(baseUrl, 'Anthropic API', presets)
         const provider =
           existing ??
           (await port.importProvider({
-            name: guessed.name,
+            name: freeProviderName(guessed.name, knownProviders),
             ...(guessed.presetId ? { presetId: guessed.presetId } : {}),
             endpoints,
             key: rawKey,
@@ -299,12 +305,12 @@ export async function migrateLegacyAgentApiKeys(params: {
         const model = tomlInfo.model ?? DEFAULT_CODEX_MODEL
         const authKind: ProviderAuthKind = tomlInfo.authKind ?? 'bearer'
         const endpoints: ProviderEndpoints = { [protocol]: baseUrl }
-        const existing = knownProviders.find((item) => matchesEndpointMap(baseUrl, item.endpoints))
+        const existing = await matchExistingProvider(baseUrl, rawKey, knownProviders, readKey)
         const guessed = guessProviderName(baseUrl, 'OpenAI', presets)
         const provider =
           existing ??
           (await port.importProvider({
-            name: guessed.name,
+            name: freeProviderName(guessed.name, knownProviders),
             ...(guessed.presetId ? { presetId: guessed.presetId } : {}),
             endpoints,
             key: rawKey,

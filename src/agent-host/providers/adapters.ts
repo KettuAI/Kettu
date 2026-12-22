@@ -53,7 +53,7 @@ import {
   hostLabelOf,
   managedProviderKey,
   matchPresetByEndpoint,
-  matchesEndpointMap,
+  matchExistingProvider,
   parseAnthropicCustomHeaders,
   redactKeyLast4,
   sanitizeCustomHeaders,
@@ -250,6 +250,10 @@ export interface TerminalClearParams extends TerminalConfigContext {
 export interface DiscoverContext extends TerminalConfigContext {
   presets: readonly ProviderPresetHint[]
   existingProviders: readonly ModelProvider[]
+  /** Reads a provider's key, to tell those sharing an address apart. */
+  readProviderKey?: (providerId: string) => Promise<string | null>
+  /** The providers the agent already uses. */
+  boundProviderIds?: readonly string[]
 }
 
 export interface DiscoveredSecret {
@@ -1721,14 +1725,23 @@ function isOfficialAnthropicUrl(rawUrl: string): boolean {
   }
 }
 
-function enrichMatch(
+async function enrichMatch(
   baseUrl: string,
+  key: string | null,
   ctx: DiscoverContext,
-): Pick<
-  DiscoveredConfigProvider,
-  'matchedPresetId' | 'matchedPresetName' | 'matchedProviderId' | 'matchedProviderName'
+): Promise<
+  Pick<
+    DiscoveredConfigProvider,
+    'matchedPresetId' | 'matchedPresetName' | 'matchedProviderId' | 'matchedProviderName'
+  >
 > {
-  const existing = ctx.existingProviders.find((p) => matchesEndpointMap(baseUrl, p.endpoints))
+  const existing = await matchExistingProvider(
+    baseUrl,
+    key,
+    ctx.existingProviders,
+    ctx.readProviderKey ?? (async () => null),
+    ctx.boundProviderIds,
+  )
   const preset = matchPresetByEndpoint(baseUrl, ctx.presets)
   return {
     ...(preset ? { matchedPresetId: preset.id, matchedPresetName: preset.name } : {}),
@@ -1803,7 +1816,7 @@ export async function scanDiscoveredProvidersWithSecrets(
             fastModel,
             subagentModel,
             contextWindow,
-            ...enrichMatch(baseUrl, ctx),
+            ...(await enrichMatch(baseUrl, rawKey, ctx)),
           },
           key: rawKey,
         })
@@ -1877,7 +1890,7 @@ export async function scanDiscoveredProvidersWithSecrets(
             modelField: model ? 'model' : null,
             contextWindow: activeProvider === key ? contextWindow : null,
             configKey: key,
-            ...enrichMatch(baseUrl, ctx),
+            ...(await enrichMatch(baseUrl, rawKey, ctx)),
           },
           key: rawKey,
         })
@@ -1947,7 +1960,7 @@ export async function scanDiscoveredProvidersWithSecrets(
               model: models[0] ?? null,
               modelField: models[0] ? `provider.${key}.models` : null,
               configKey: key,
-              ...enrichMatch(baseUrl, ctx),
+              ...(await enrichMatch(baseUrl, rawKey, ctx)),
             },
             key: rawKey,
           })
@@ -2013,7 +2026,7 @@ export async function scanDiscoveredProvidersWithSecrets(
             model: firstModel,
             modelField: firstModel ? `providers.${key}.models` : null,
             configKey: key,
-            ...enrichMatch(baseUrl, ctx),
+            ...(await enrichMatch(baseUrl, rawKey, ctx)),
           },
           key: rawKey,
         })

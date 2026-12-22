@@ -36,7 +36,10 @@ import { Button } from '@renderer/components/affect/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { currentLocale } from '@renderer/lib/i18n'
+import { pageGlide } from '@renderer/lib/page-glide'
 import { languageName } from './publish-language'
+
+const glideOptions = pageGlide('.pp-pop__r:not(:disabled)', '[data-on], :focus-visible')
 
 export type PublishMode = 'edit' | 'preview'
 
@@ -218,7 +221,7 @@ export function LanguageMenu({
       />
       <PopoverContent align="end" sideOffset={6} className="pp-pop pp-pop--lang">
         <div className="pp-pop__h">{t('publishPage.lang.title')}</div>
-        <div role="listbox" aria-label={t('publishPage.lang.label')}>
+        <div ref={glideOptions} role="listbox" aria-label={t('publishPage.lang.label')}>
           {languages.map((code) => (
             <button
               key={code}

@@ -81,6 +81,13 @@ import { DiffBlock } from './diff-block'
 import { PANEL } from './helpers'
 import { TurnUndoDialog } from './turn-undo-dialog'
 import { cachedStats, diffsSettled, useDiffStats } from './use-diff-stats'
+import { rowGlide } from '../row-glide'
+
+// A file with a Preview button is one row with it.
+const glideFiles = rowGlide(
+  '.ks-file-row, .ks-file:not(.ks-file-row > *)',
+  '[data-panel-open], [data-popup-open], :has(> .ks-file[data-panel-open])',
+)
 
 /** Files listed before the rest are folded away. */
 const SHOWN = 3
@@ -385,6 +392,7 @@ export const ChangesCard = memo(function ChangesCard({
         aria-label={t('changes.label')}
         data-changes-grouped=""
         data-changes-collapsed={cardOpen ? undefined : ''}
+        ref={glideFiles}
         className={cn('ks-changes ks-changes--grouped', className)}
       >
         <div className="ks-changes__head">
@@ -504,6 +512,7 @@ export const ChangesCard = memo(function ChangesCard({
     <section
       aria-label={t('changes.label')}
       data-changes-collapsed={cardOpen ? undefined : ''}
+      ref={glideFiles}
       className={cn('ks-changes', className)}
     >
       {/* In a narrow column the buttons keep only their icons. */}
