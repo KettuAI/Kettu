@@ -323,8 +323,19 @@ describe('readAntigravityUsage region refusals (#8021)', () => {
   const usageJson = (groups: unknown[]) =>
     JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups } } })
 
-  async function read(reply: { stdout?: string; stderr?: string; log?: string; code?: number }) {
+  async function read(reply: {
+    stdout?: string
+    stderr?: string
+    log?: string
+    priorLog?: string
+    code?: number
+  }) {
     const home = await tempFolder('kettu-agy-usage-ineligible-')
+    const logDir = path.join(home, '.gemini', 'antigravity-cli', 'log')
+    if (reply.priorLog) {
+      await mkdir(logDir, { recursive: true })
+      await writeFile(path.join(logDir, 'cli-20261222_095959.log'), reply.priorLog)
+    }
     let calls = 0
     const result = await readAntigravityUsage(
       {
@@ -339,7 +350,6 @@ describe('readAntigravityUsage region refusals (#8021)', () => {
         run: async () => {
           calls++
           if (reply.log) {
-            const logDir = path.join(home, '.gemini', 'antigravity-cli', 'log')
             await mkdir(logDir, { recursive: true })
             await writeFile(path.join(logDir, 'cli-20261222_100000.log'), reply.log)
           }
@@ -369,6 +379,18 @@ describe('readAntigravityUsage region refusals (#8021)', () => {
       expect(result, JSON.stringify(refusal)).toBeInstanceOf(AntigravityRegionError)
       expect(calls).toBe(1)
     }
+  })
+
+  it('ignores a region warning another account just logged in the same folder (#9121)', async () => {
+    const signIn = await read({
+      priorLog: WARNING,
+      stderr: 'Error: Please sign in to view account usage.\n',
+    })
+    expect(signIn.result).toMatchObject({ kind: 'auth_required' })
+    const empty = await read({ priorLog: WARNING, stdout: usageJson([]), code: 0 })
+    expect(empty.result).not.toBeInstanceOf(AntigravityRegionError)
+    const own = await read({ priorLog: 'I1222 10:00:00.000000 1 started\n', log: WARNING })
+    expect(own.result).toBeInstanceOf(AntigravityRegionError)
   })
 
   it('keeps the numbers agy reports despite the warning, and other refusals as they were', async () => {
