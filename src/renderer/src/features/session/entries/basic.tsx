@@ -227,6 +227,7 @@ export const UserEntry = memo(function UserEntry({
         at={entry.at}
         device={entry.device}
         steered={entry.steered}
+        notice={runNotice !== null || genuiNotice !== null}
         end={end}
       />
     </div>

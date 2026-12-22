@@ -1080,6 +1080,7 @@
     "copyMessage": "Copy message",
     "label": "Message actions",
     "edit": "Edit from here",
+    "editSteered": "Can't edit a steered message. Edit the one that started this turn.",
     "editShort": "Edit"
   },
   "editFrom": {
