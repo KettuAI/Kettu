@@ -928,3 +928,29 @@ describe('start option normalization, wanted deduplication, and pre-start valida
     expect(store.get('kimi')?.config).toEqual([own])
   })
 })
+
+describe('AgentOptionsStore.reorderPinned (#9499)', () => {
+  it('orders only the pins it has, dropping and adding none', async () => {
+    const root = await tempFolder('kettu-agent-options-pins-')
+    const open = () =>
+      new AgentOptionsStore({ file: agentOptionsFile(root, () => {}), changed: () => {} })
+    const store = open()
+    store.reorderPinned('antigravity', ['a'])
+    expect(store.get('antigravity')).toBeNull()
+
+    store.setPinned('antigravity', ['a', 'hidden', 'b', 'c'])
+    store.reorderPinned('antigravity', ['b', 'c', 'a'])
+    expect(store.get('antigravity')?.pinned).toEqual(['b', 'hidden', 'c', 'a'])
+
+    // Another window unpinned `c` before an order that still names it arrived.
+    store.pin('antigravity', 'c', false)
+    store.reorderPinned('antigravity', ['a', 'c', 'b'])
+    expect(store.get('antigravity')?.pinned).toEqual(['a', 'hidden', 'b'])
+    store.reorderPinned('antigravity', [])
+    await store.flush()
+
+    const reloaded = open()
+    await reloaded.load()
+    expect(reloaded.get('antigravity')?.pinned).toEqual(['a', 'hidden', 'b'])
+  })
+})
