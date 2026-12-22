@@ -304,6 +304,8 @@ import {
   displayCommand,
   EXTENSIONS_FOLDER,
   folderEnvOf,
+  hasBuild,
+  noVersion,
   programRange,
   type AgentDefinition,
   type AgentProtocol,
@@ -1891,17 +1893,20 @@ export class AgentManager {
       brewCask: null,
       externallyManaged: false,
     }
+    const installable = hasBuild(h.def, platform) ? h.def.installs : undefined
     if (uninstalled) {
       // Never probe or execute binaries for an uninstalled harness, even if a stale binaryPath
       // remains in settings.json; only compute filesystem-only install plans.
       // 展示层与状态详情统一按普通“未安装”表述，不区分曾经是否卸载过。
-      effective = {
-        state: 'not-installed',
-        detail: t('agent.notInstalled', { agent: h.def.name }),
-        reason: { kind: 'not-installed' },
-      }
-      plans = h.def.installs
-        ? await installPlans(h.def.installs, {
+      effective = installable
+        ? {
+            state: 'not-installed',
+            detail: t('agent.notInstalled', { agent: h.def.name }),
+            reason: { kind: 'not-installed' },
+          }
+        : noVersion(h.def)
+      plans = installable
+        ? await installPlans(installable, {
             platform,
             archive: this.archiveToInstall(h),
             env,
@@ -1933,8 +1938,8 @@ export class AgentManager {
         this.deps.diagnostics.log(level, message)
       ;[installedCli, plans, route] = await Promise.all([
         running ? readCliVersion(h.def.id, running.dir, log) : null,
-        h.def.installs
-          ? installPlans(h.def.installs, {
+        installable
+          ? installPlans(installable, {
               platform,
               archive: this.archiveToInstall(h),
               env,
@@ -13574,6 +13579,7 @@ export class AgentManager {
     const delegates = declared.some((method) => method.id === DELEGATED_SIGN_IN)
     const shown = declared.filter(
       (method) =>
+        !slot.def.terminalLogins?.some((login) => login.replaces?.includes(method.id)) &&
         (!delegates || method.id !== 'browser-auth') &&
         !(slot.def.id === 'grok' && method.id === GROK_CACHED_SIGN_IN) &&
         // glm-acp-agent's `z-ai-api-key` authenticate() is a no-op and `z_ai_api_key` is handled

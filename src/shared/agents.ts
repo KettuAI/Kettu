@@ -55,6 +55,7 @@ export type HarnessId =
   | 'zcode'
   | 'kiro'
   | 'trae'
+  | 'deveco'
   | 'fake-agent'
 
 export const HARNESS_IDS: readonly HarnessId[] = [
@@ -109,6 +110,7 @@ export const HARNESS_IDS: readonly HarnessId[] = [
   'zcode',
   'kiro',
   'trae',
+  'deveco',
   'fake-agent',
 ]
 

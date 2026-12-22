@@ -376,6 +376,7 @@ import { OmpBackgroundWait } from './omp-background-wait'
 import { ownTitles } from './own-titles'
 import { applyOpenedProviderModel } from './provider-model'
 import { formatRpcErrorMessage } from './rpc-error'
+import { devecoSignedOut } from './deveco'
 import { DELEGATED_SIGN_IN, delegatedSignInStart, requestUrlElicitation } from './sign-in'
 
 /** A message-level stream to an agent, from a process's stdio or an in-process agent. */
@@ -3682,6 +3683,13 @@ export class AcpConnection implements AgentConnection {
       this.hooks.log('warn', `agy did not start with full access: ${(error as Error).message}`)
       full = false
       response = await open(false)
+    }
+    if (
+      this.hooks.agentId &&
+      harnessOf(this.hooks.agentId) === 'deveco' &&
+      devecoSignedOut(response.configOptions)
+    ) {
+      throw new AgentRequestError('auth_required', t('deveco.auth.required'), AUTH_REQUIRED)
     }
     this.readPlan(response._meta)
     this.recordSessionProcess(response.sessionId, response._meta)

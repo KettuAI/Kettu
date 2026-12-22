@@ -57,6 +57,17 @@ export function mcpConfigPaths(
         }
         break
       }
+      case 'deveco': {
+        const config = p.join(configured('XDG_CONFIG_HOME') ?? p.join(home, '.config'), 'deveco')
+        const moved = configured('DEVECO_CONFIG_DIR')
+        const file = configured('DEVECO_CONFIG')
+        for (const dir of [config, ...(moved ? [moved] : [])]) {
+          add(p.join(dir, 'deveco.json'), 'opencode')
+          add(p.join(dir, 'deveco.jsonc'), 'opencode')
+        }
+        if (file) add(file, 'opencode')
+        break
+      }
       case 'gemini':
         add(p.join(under('.gemini', 'GEMINI_CLI_HOME'), 'settings.json'))
         break
@@ -154,6 +165,13 @@ export function mcpConfigPaths(
   return files
 }
 
+const DEVECO_PROJECT_FILES = [
+  'deveco.json',
+  'deveco.jsonc',
+  '.deveco/deveco.json',
+  '.deveco/deveco.jsonc',
+]
+
 const PROJECT_FILES: [string, McpConfigFile['layout'], string?][] = [
   ['.mcp.json', 'standard'],
   ['.codex/config.toml', 'codex'],
@@ -162,6 +180,7 @@ const PROJECT_FILES: [string, McpConfigFile['layout'], string?][] = [
   ['opencode.jsonc', 'opencode'],
   ['kilo.json', 'opencode'],
   ['kilo.jsonc', 'opencode'],
+  ...DEVECO_PROJECT_FILES.map((file): [string, 'opencode'] => [file, 'opencode']),
   ['.gemini/settings.json', 'standard'],
   ['.agents/mcp_config.json', 'standard'],
   ['.pi/mcp.json', 'standard'],
@@ -253,6 +272,8 @@ export function harnessProjectMcpPaths(
       return ['kilo.json', 'kilo.jsonc', 'opencode.json', 'opencode.jsonc'].map((file) =>
         own(file, 'opencode'),
       )
+    case 'deveco':
+      return DEVECO_PROJECT_FILES.map((file) => own(file, 'opencode'))
     case 'kiro':
       return [own('.kiro/settings/mcp.json', 'standard')]
     default:

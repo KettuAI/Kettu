@@ -715,6 +715,7 @@ export const AGENT_NAMES: Record<HarnessId, string> = {
   zcode: 'ZCode',
   kiro: 'Kiro CLI',
   trae: 'TRAE CLI',
+  deveco: 'DevEco Code',
   'fake-agent': 'Fake agent',
 }
 

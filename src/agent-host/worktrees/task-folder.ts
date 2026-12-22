@@ -757,6 +757,7 @@ export const LIGHTWEIGHT_AGENT_CONFIG_DIRS: ReadonlySet<string> = new Set([
   '.codex',
   '.gemini',
   '.kilo',
+  '.deveco',
   '.cursor',
   '.qwen',
   '.pi',
