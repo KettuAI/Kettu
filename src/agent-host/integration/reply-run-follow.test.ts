@@ -45,16 +45,15 @@ function withKettu(kettu: Partial<KettuSettings>): HostSettings {
 }
 
 const SWITCHED_OFF: [string, Partial<KettuSettings>][] = [
-  ["Kettu's server is off for the agent", { off: ['fake-agent'] }],
   ['the terminal group is off', { disabledGroups: ['terminal'] }],
   ['terminal_wait is off', { disabledTools: ['terminal_wait'] }],
   ['terminal_read is off', { disabledTools: ['terminal_read'] }],
 ]
 
-async function replyRuns() {
+async function replyRuns(settings = SETTINGS) {
   const calls: TerminalCall[] = []
   const host = await startTestHost({
-    settings: SETTINGS,
+    settings,
     onTerminalCall: (call): TerminalCallAnswer => {
       calls.push(call)
       return {
@@ -110,4 +109,22 @@ it('tells an agent that can follow, whatever unrelated tools are off', async () 
   expect(await run()).toEqual({ terminalId: 't1', notified: true })
   await settled()
   expect(notices()).toBe(1)
+})
+
+it('follows what the running process started with, not the setting for its next start', async () => {
+  const without = withKettu({ off: ['fake-agent'] })
+
+  const started = await replyRuns()
+  await started.host.host.updateSettings(without)
+  expect(await started.follows()).toBe(true)
+  expect(await started.run()).toEqual({ terminalId: 't1', notified: true })
+  await started.settled()
+  expect(started.notices()).toBe(1)
+
+  const bare = await replyRuns(without)
+  expect(await bare.follows()).toBe(false)
+  await bare.host.host.updateSettings(SETTINGS)
+  expect(await bare.follows()).toBe(false)
+  expect(await bare.run()).toEqual({ terminalId: 't1', notified: false })
+  expect(bare.notices()).toBe(0)
 })
