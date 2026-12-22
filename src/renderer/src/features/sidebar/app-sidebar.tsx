@@ -51,12 +51,7 @@ import {
 } from '@shared/sidebar-collapsed'
 import { countDraftedRows, draftedIdsKeyForRows, prioritizeDraftRows } from '@shared/sidebar-drafts'
 import { resetSidebarScrollForHostFilter } from '@shared/sidebar-glide'
-import {
-  filterSidebarRowsByStatus,
-  orderSidebarRowsActiveFirst,
-  shouldBypassSidebarRowLimit,
-  type ActiveSessionOrderSnapshot,
-} from '@shared/sidebar-view'
+import { filterSidebarRowsByStatus, shouldBypassSidebarRowLimit } from '@shared/sidebar-view'
 import { computeManualProjectMove } from '@shared/sidebar-sortable'
 import { allTaskStepSessionIds } from '@shared/workflow-step-rows'
 import { newSession } from '@renderer/app/actions'
@@ -243,6 +238,7 @@ import {
   ProjectsHeadingTools,
 } from './projects-heading'
 import { useSidebarStatusMatches, type SidebarStatusMatches } from './use-sidebar-status-matches'
+import { useStableActiveRows } from './use-stable-active-rows'
 import { SortableGroup, SortableList } from './sortable-list'
 import { TaskRow } from './task-row'
 import { RowHostName } from './row-host-name'
@@ -2594,65 +2590,6 @@ function useKeptNodes(next: SessionNode[]): SessionNode[] {
   const nodes = keepSameNodes(kept.nodes, next)
   setKept({ from: next, nodes })
   return nodes
-}
-
-/**
- * Applies `"Show active sessions first"` stably across streaming/progress updates: active rows
- * preserve their relative order within the same tier and only move when their status tier changes
- * (or when the project's sort mode or custom order changes).
- */
-function useStableActiveRows(
-  rows: SidebarRow[],
-  enabled: boolean,
-  sortMode: SessionSortMode,
-  customOrder: readonly string[] | undefined,
-  away: boolean,
-): SidebarRow[] {
-  const [state, setState] = useState<{
-    rows: SidebarRow[]
-    enabled: boolean
-    sortMode: SessionSortMode
-    customOrder: readonly string[] | undefined
-    away: boolean
-    result: SidebarRow[]
-    snapshot: ActiveSessionOrderSnapshot | null
-  }>(() => {
-    const initial = orderSidebarRowsActiveFirst(rows, { enabled, away })
-    return {
-      rows,
-      enabled,
-      sortMode,
-      customOrder,
-      away,
-      result: initial.rows,
-      snapshot: initial.snapshot,
-    }
-  })
-  if (
-    state.rows === rows &&
-    state.enabled === enabled &&
-    state.sortMode === sortMode &&
-    state.customOrder === customOrder &&
-    state.away === away
-  ) {
-    return state.result
-  }
-  const reset = !enabled || state.sortMode !== sortMode || state.customOrder !== customOrder
-  const next = orderSidebarRowsActiveFirst(rows, {
-    enabled,
-    away,
-    previous: reset ? null : state.snapshot,
-  })
-  setState({
-    rows,
-    enabled,
-    sortMode,
-    customOrder,
-    away,
-    result: next.rows,
-    snapshot: next.snapshot,
-  })
-  return next.rows
 }
 
 /**
