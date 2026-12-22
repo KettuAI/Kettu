@@ -224,6 +224,7 @@ import type {
   BotCheckFolderResult,
   BotDraft,
   BotGrantLevel,
+  BotGrantRef,
   BotHostProjectMode,
   BotHostTarget,
   BotList,
@@ -3139,6 +3140,11 @@ export interface HostContract {
     params: { botId: string; channelKey: string; binding: BotChannelBindingPatch }
     result: BotView
   }
+  /** The user confirms an authorization an update raised, which then takes effect as it is. */
+  'bots.grantConfirm': {
+    params: { botId: string; grant: BotGrantRef }
+    result: BotView
+  }
   /** Joins, or declines, a group the Bot's own bot was mentioned in; joining takes that mention. */
   'bots.channelGroupAnswer': {
     params: { botId: string; channelKey: string; chatId: string; join: boolean }
@@ -5450,6 +5456,7 @@ export const HOST_METHODS = [
   'bots.channelsList',
   'bots.channelConfigure',
   'bots.channelBind',
+  'bots.grantConfirm',
   'bots.channelTest',
   'bots.channelPairStart',
   'bots.channelConnect',

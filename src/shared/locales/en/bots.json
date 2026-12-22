@@ -1219,6 +1219,22 @@
     "reading": "Reading {{agent}}'s models…",
     "readFailed": "Couldn't read {{agent}}'s models"
   },
+  "held": {
+    "title": "Paused until you confirm",
+    "short": "Paused",
+    "ssh": "{{name}} could only read on this server. An update made every SSH grant full access, so it can't use the server until you confirm.",
+    "sshUnknown": "An update made every SSH grant full access, and what this one allowed before was not kept. {{name}} can't use the server until you confirm.",
+    "entry": "This entry had a lower limit. An update raised it to everything {{name}} is granted, so it only reads until you confirm.",
+    "entryUnknown": "An update raised lower limits to everything {{name}} is granted, and this entry's earlier limit was not kept. It only reads until you confirm.",
+    "allowSsh": "Allow full access",
+    "allowEntry": "Allow changes",
+    "remove": "Remove",
+    "keepRead": "Keep read-only",
+    "bannerTitle": "Some of {{name}}'s access is paused",
+    "bannerBody_one": "An update raised its level, so it waits for you to confirm it once.",
+    "bannerBody_other": "An update raised the level of {{count}} grants, so they wait for you to confirm them once.",
+    "review": "Review"
+  },
   "state": {
     "pausedTitle": "{{name}} is paused",
     "pausedBody": "It takes no new work until you resume it.",

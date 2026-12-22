@@ -11940,6 +11940,7 @@ export class AgentHost {
       'bots.channelsList': () => this.bots.listChannels(),
       'bots.channelConfigure': ({ channelKey, config }) =>
         this.bots.configureChannel(channelKey, config),
+      'bots.grantConfirm': ({ botId, grant }) => this.bots.confirmGrant(botId, grant),
       'bots.channelBind': ({ botId, channelKey, binding }) =>
         this.bots.bindChannel(botId, channelKey, binding),
       'bots.channelTest': ({ channelKey, botId }) => this.bots.testChannel(channelKey, botId),

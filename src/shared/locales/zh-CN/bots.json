@@ -1181,6 +1181,21 @@
     "reading": "正在读取 {{agent}} 的模型…",
     "readFailed": "没能读取 {{agent}} 的模型"
   },
+  "held": {
+    "title": "已暂停，等你确认",
+    "short": "已暂停",
+    "ssh": "{{name}} 以前在这台服务器上只能读。升级后 SSH 授权都变成了完全访问，你确认之前它用不了这台服务器。",
+    "sshUnknown": "升级后 SSH 授权都变成了完全访问，这一条以前是什么级别没有留下记录。你确认之前 {{name}} 用不了这台服务器。",
+    "entry": "这个入口以前的上限更低。升级后调高到了 {{name}} 的全部授权，你确认之前它只读。",
+    "entryUnknown": "升级时较低的上限都调高到了 {{name}} 的全部授权，这个入口以前是什么上限没有留下记录。你确认之前它只读。",
+    "allowSsh": "允许完全访问",
+    "allowEntry": "允许改东西",
+    "remove": "移除",
+    "keepRead": "保持只读",
+    "bannerTitle": "{{name}} 有授权暂停了",
+    "bannerBody_other": "升级调高了 {{count}} 项授权的级别，要你确认一次才生效。",
+    "review": "去确认"
+  },
   "state": {
     "pausedTitle": "{{name}} 暂停了",
     "pausedBody": "不再收新活，继续以后才能交代。",

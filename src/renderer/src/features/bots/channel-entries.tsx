@@ -19,6 +19,8 @@ import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import {
   botAccessOfLevel,
+  botChannelCeiling,
+  botGrantHold,
   botChannelConnection,
   botChats,
   channelModeOf,
@@ -390,7 +392,7 @@ export function ChannelEntryRows({
               trouble(conn, t) ?? chatsLine(channel, t),
             ]
           : [formatChannelHowToAsk(channel.howToAsk, bot.handle), t('channel.perThing')]
-        const canChange = botAccessOfLevel(binding?.maxLevel ?? 'read') === 'write'
+        const canChange = botAccessOfLevel(botChannelCeiling(bot, channel.channelKey)) === 'write'
         const controls = (
           <span className="kbm-pair">
             <Fact>{canChange ? t('channel.canChangeShort') : t('channel.readOnlyShort')}</Fact>
@@ -1263,6 +1265,7 @@ const REPLY_HINTS = {
 function ChannelChatSections({ bot, channel }: { bot: BotView; channel: BotChannelView }) {
   const { t, title } = useWords()
   const bindChannel = useBotsStore((s) => s.bindChannel)
+  const confirmGrant = useBotsStore((s) => s.confirmGrant)
   const home = useBotsStore((s) => s.homes[bot.id] ?? null)
   const binding = bot.channels?.[channel.channelKey]
   const name = title(channel)
@@ -1372,8 +1375,12 @@ function ChannelChatSections({ bot, channel }: { bot: BotView; channel: BotChann
             <PlainRow name={t('channel.canChange')} line={t('channel.canChangeHint')}>
               <SettingSwitch
                 label={t('channel.canChange')}
-                checked={botAccessOfLevel(binding?.maxLevel ?? 'read') === 'write'}
-                onChange={(on) => bind({ maxLevel: on ? 'full' : 'read' })}
+                checked={botAccessOfLevel(botChannelCeiling(bot, channel.channelKey)) === 'write'}
+                onChange={(on) => {
+                  const ref = { kind: 'channel', channelKey: channel.channelKey } as const
+                  if (on && botGrantHold(bot, ref)) void confirmGrant(bot.id, ref).catch(warn)
+                  else bind({ maxLevel: on ? 'full' : 'read' })
+                }}
               />
             </PlainRow>
           </Section>
