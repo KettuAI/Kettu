@@ -236,6 +236,8 @@ export interface AgentHostDeps {
   providerKey?: (providerId: unknown, value: unknown, addresses: unknown) => Promise<string | null>
   /** The host's first start found the programs of these harnesses; main adds their agents. */
   onFirstStart?(harnesses: unknown): void
+  /** The user started a session with this agent, or switched one to it. */
+  onAgentUsed?(agentId: unknown): void
   /** The themes plugins bring changed, so main reads them again. */
   onPluginThemes?(): void
   /** 已启用插件的同步后端列表或动态权限快照变化时通知主进程。 */
@@ -1821,6 +1823,9 @@ export class AgentHost {
         break
       case 'host:first-start':
         this.deps.onFirstStart?.(message.harnesses)
+        break
+      case 'host:agent-used':
+        this.deps.onAgentUsed?.(message.agentId)
         break
       case 'host:artifacts-changed':
         this.contents.clear()

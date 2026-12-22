@@ -1174,6 +1174,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           (error: unknown) => (error as Error).message,
         ),
       firstStart: (harnesses) => settings.firstStart(harnesses),
+      agentUsed: (agentId) => settings.agentUsed(agentId),
       pluginThemes: () => admin?.refreshThemes(),
       privateKey: identity.privateKey,
       deviceKey: deviceKey?.privateKey ?? null,

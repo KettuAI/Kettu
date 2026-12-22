@@ -154,6 +154,7 @@ describe('SettingsTools change_settings runtime value validation (#5289)', () =>
     expect(readFile().general.sessionTitles).toBe(false)
     expect(readFile().general.sendKey).toBe('mod-enter')
     expect(readFile().general.defaultAgent).toBeNull()
+    expect(readFile().general.defaultAgentUnset).toBe('ask')
     expect(readFile().startedSessions.working).toBe(5)
   })
 

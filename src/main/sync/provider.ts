@@ -108,6 +108,7 @@ export const THEME_TWEAK_SYNC_PREFIX = 'tweak:'
 export const PORTABLE_SETTINGS_KEYS = [
   'general.language',
   'general.defaultAgent',
+  'general.defaultAgentUnset',
   'general.sendKey',
   'general.runningSend',
   'general.restoreLastSession',
@@ -645,6 +646,7 @@ export type PortableOptionalItem =
 export const CLIENT_PREFS_KEYS = [
   'general.language',
   'general.defaultAgent',
+  'general.defaultAgentUnset',
   'general.sendKey',
   'appearance.theme',
   'appearance.colorTheme',

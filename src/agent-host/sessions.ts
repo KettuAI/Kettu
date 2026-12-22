@@ -13310,6 +13310,24 @@ export class SessionManager {
   }
 
   /**
+   * Whether the session is the user's own, whose agent, model and level the next one starts with:
+   * never a Bot's, a routine's or a workflow's, nor a sub-session.
+   */
+  isOwnSession(sessionId: string): boolean {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    return record !== undefined && this.isOwnRecord(record)
+  }
+
+  private isOwnRecord(record: SessionRecord): boolean {
+    return (
+      record.origin === 'user' &&
+      record.parentId == null &&
+      record.startedBy == null &&
+      record.remoteStartedBy == null
+    )
+  }
+
+  /**
    * Whether `sessionId` is a personal owner-direct `bot_main` chat (never `bot_work`, external
    * channel groups/DMs, webhooks, routines, Kettu internal turns, or inter-session turns).
    */
@@ -23950,7 +23968,9 @@ export class SessionManager {
     } = {},
   ): Promise<ConfigOption[]> {
     const { agentId } = live.record
-    const canRemember = (id: string): boolean => !restore && remember && !skipRemember?.has(id)
+    const own = this.isOwnRecord(live.record)
+    const canRemember = (id: string, option: ConfigOption): boolean =>
+      !restore && remember && !skipRemember?.has(id) && (own || option.category === 'mode')
     let held = from
     const current = (): ConfigOption[] => held ?? live.thread.session.config
     for (const id of startOrder(current(), Object.keys(options))) {
@@ -24004,7 +24024,7 @@ export class SessionManager {
         if (
           value !== undefined &&
           option &&
-          canRemember(id) &&
+          canRemember(id, option) &&
           !mapped &&
           !alreadyOnProviderModel &&
           value === asked &&
@@ -24093,7 +24113,7 @@ export class SessionManager {
             this.touch(live.id)
           }
         }
-        if (canRemember(id) && !mapped && value === asked) {
+        if (canRemember(id, option) && !mapped && value === asked) {
           this.deps.options?.chose(agentId, option, value, this.configForOptionRemember(live, next))
         } else if (!restore && !live.record.provider) this.deps.options?.seen(agentId, next)
       } catch (error) {
@@ -26104,13 +26124,46 @@ export class SessionManager {
   /** Whether a manual `setConfigOption` on `live` should persist to `AgentOptionsStore.remembered`. */
   private shouldRememberOption(live: Live, option: ConfigOption): boolean {
     if (live.record.provider !== undefined && option.category === 'model') return false
-    if (option.category !== 'mode') return true
+    if (option.category !== 'mode') return this.isOwnRecord(live.record)
     return (
       live.routineScope === null &&
       live.routineMode === null &&
       live.record.origin !== 'task' &&
       live.record.origin !== 'bot_work'
     )
+  }
+
+  /** Records a value the user set, which the next session starts with when this one is their own. */
+  private rememberOption(
+    live: Live,
+    option: ConfigOption,
+    value: string | boolean,
+    config: readonly ConfigOption[],
+  ): void {
+    const { agentId } = live.record
+    if (this.shouldRememberOption(live, option)) {
+      this.deps.options?.chose(agentId, option, value, this.configForOptionRemember(live, config))
+    } else if (live.record.provider === undefined) {
+      this.deps.options?.seen(agentId, config)
+    }
+  }
+
+  /**
+   * Remembers the model and level a takeover the user asked for started with, as a new session's
+   * are, so the next one goes on with them too.
+   */
+  private rememberTakeover(live: Live, carry: PendingCarry): void {
+    const { record } = live
+    if (!live.userTurn || record.provider !== undefined || carry.maxRank !== undefined) return
+    if (!this.isOwnRecord(record)) return
+    const { config } = live.thread.session
+    const asked = { ...carry.fallbackValues, ...carry.values }
+    for (const id of startOrder(config, Object.keys(asked))) {
+      const option = resolveStartOption(config, id, asked[id]!)?.option
+      if (!option || option.category === 'mode' || option.category === 'other') continue
+      if (this.deps.options?.rememberedOf(record.agentId)[option.id] === option.value) continue
+      this.deps.options?.chose(record.agentId, option, option.value, config)
+    }
   }
 
   /** Strips provider-session model entries when recording non-model remembered choices. */
@@ -32127,14 +32180,8 @@ export class SessionManager {
             })
             if (live.saved) this.persist(live)
             this.touch(live.id)
-            if (pendingModel.remember && this.shouldRememberOption(live, option)) {
-              this.deps.options?.chose(
-                live.record.agentId,
-                option,
-                pendingModel.value,
-                this.configForOptionRemember(live, nextConfig),
-              )
-            }
+            if (pendingModel.remember)
+              this.rememberOption(live, option, pendingModel.value, nextConfig)
           }
         }
       } catch (error) {
@@ -33039,6 +33086,7 @@ export class SessionManager {
         ])
       }
     }
+    this.rememberTakeover(live, carry)
     delete record.carry
     // An edit from this message gives the conversation to the agent again with the next one.
     if (entryId) record.carried = { entryId, carry }
@@ -46696,14 +46744,7 @@ export class SessionManager {
         }
         if (live.saved) this.persist(live)
         this.touch(live.id)
-        if (opts.remember && this.shouldRememberOption(live, option)) {
-          this.deps.options?.chose(
-            live.record.agentId,
-            option,
-            value,
-            this.configForOptionRemember(live, next),
-          )
-        }
+        if (opts.remember) this.rememberOption(live, option, value, next)
         return
       }
       // 未附着的 OMP 历史会话使用 Kettu 托管权限模式时，发消息前切换模式仅在本地更新并落盘，不提前触发 attachClosed。
@@ -46745,14 +46786,7 @@ export class SessionManager {
         }
         if (live.saved) await this.flushed(live)
         this.touch(live.id)
-        if (opts.remember && this.shouldRememberOption(live, option)) {
-          this.deps.options?.chose(
-            live.record.agentId,
-            option,
-            value,
-            this.configForOptionRemember(live, next),
-          )
-        }
+        if (opts.remember) this.rememberOption(live, option, value, next)
         return
       }
       try {
@@ -46858,14 +46892,7 @@ export class SessionManager {
           }
           this.update(live, { config: this.withPendingModel(live, next) })
           if (live.saved) this.persist(live)
-          if (opts.remember && this.shouldRememberOption(live, option)) {
-            this.deps.options?.chose(
-              live.record.agentId,
-              option,
-              value,
-              this.configForOptionRemember(live, next),
-            )
-          }
+          if (opts.remember) this.rememberOption(live, option, value, next)
         } else {
           const previousConfig = live.thread.session.config
           const liveOption = previousConfig.find((o) => o.id === optionId)
@@ -47013,14 +47040,7 @@ export class SessionManager {
             }
             if (live.saved) this.save(live)
           }
-          if (opts.remember && this.shouldRememberOption(live, appliedOption)) {
-            this.deps.options?.chose(
-              live.record.agentId,
-              appliedOption,
-              rememberedValue,
-              this.configForOptionRemember(live, next),
-            )
-          }
+          if (opts.remember) this.rememberOption(live, appliedOption, rememberedValue, next)
         }
         // Keep persisted permissionPolicy synchronized when the user switches mode directly on a
         // workflow step or an enforced Pi delegated user sub-session.

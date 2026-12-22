@@ -1,3 +1,4 @@
+import { startingAgent } from '@shared/agent-availability'
 import { join } from 'node:path'
 import {
   isKettuBuiltinGroup,
@@ -131,6 +132,7 @@ import {
   USER_FONT_KEYS,
   ZOOM_PERCENT_MAX,
   ZOOM_PERCENT_MIN,
+  DEFAULT_AGENT_UNSET,
 } from '@shared/settings'
 import { isComputerApp, isStopShortcut } from '@shared/computer-use'
 import { REMOTE_DESKTOP_QUALITIES } from '@shared/remote-desktop'
@@ -846,6 +848,8 @@ const SECTION_FIELDS = {
   general: {
     language: oneOf(...LANGUAGE_SETTINGS),
     defaultAgent: isAgentChoice,
+    defaultAgentUnset: oneOf(...DEFAULT_AGENT_UNSET),
+    lastUsedAgent: isAgentChoice,
     sendKey: oneOf('enter', 'mod-enter'),
     runningSend: oneOf(...RUNNING_SENDS),
     restoreLastSession: isBoolean,
@@ -3122,8 +3126,8 @@ export function withAgentSharedConfig(
  * Adds the default agents of the harnesses whose own program a host's first start found, in
  * catalog order, which starts with Claude Code, Codex, OpenCode and Pi, and records the first
  * start as done; it does nothing once it is. A harness that was added or removed before is left as
- * it is. The first one added becomes the default agent when none is chosen, so New session can
- * start at once.
+ * it is. With no default agent chosen, the first one added stands in as the last used one, so New
+ * session can start at once.
  */
 export function withFirstStart(current: SettingsFile, found: unknown): SettingsFile {
   if (current.initialSetup.done) return current
@@ -3137,9 +3141,17 @@ export function withFirstStart(current: SettingsFile, found: unknown): SettingsF
       next.agents[id]?.enabled === undefined,
   )
   for (const id of added) next.agents[id] = { ...next.agents[id], enabled: true }
-  if (added.length > 0 && next.general.defaultAgent === null) next.general.defaultAgent = added[0]!
+  if (added.length > 0 && startingAgent(next.general) === null) {
+    next.general.lastUsedAgent = added[0]!
+  }
   next.initialSetup = { done: true }
   return next
+}
+
+/** Records the agent the user last started or switched a session to, from the agent host's word. */
+export function withUsedAgent(current: SettingsFile, agentId: unknown): SettingsFile {
+  if (!isAgentId(agentId) || current.general.lastUsedAgent === agentId) return current
+  return { ...current, general: { ...current.general, lastUsedAgent: agentId } }
 }
 
 /** 重命名智能体：同时支持默认智能体（写入 agents[harnessId].name）与新增智能体（写入 addedAgents）。 */
@@ -4015,7 +4027,7 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     scratchRoot: settings.general.scratchRoot,
     scratchSessionSubdirs: settings.general.scratchSessionSubdirs,
     terminalShellPath: settings.terminal.shellPath ?? null,
-    defaultAgent: settings.general.defaultAgent,
+    defaultAgent: startingAgent(settings.general),
     computerUse: structuredClone(settings.computerUse),
     downloadService: settings.cloud.enabled && settings.updates.source === 'auto',
     marketplaceCatalog: marketplaceCatalogEnabled(settings.cloud),

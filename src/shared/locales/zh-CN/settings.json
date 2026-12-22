@@ -69,6 +69,7 @@
     "defaultAgent": {
       "name": "默认智能体",
       "description": "新建会话时默认使用的智能体。",
+      "lastUsed": "上次使用的",
       "askEachTime": "每次询问",
       "disabledFallback": "默认智能体已停用，新建会话暂用 {{fallback}}；重新启用后自动恢复。",
       "disabledNoFallback": "默认智能体已停用，当前没有其他可用智能体；重新启用后自动恢复。"

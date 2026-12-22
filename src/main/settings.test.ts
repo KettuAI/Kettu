@@ -1,3 +1,4 @@
+import { defaultAgentPatch, startingAgent } from '@shared/agent-availability'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -171,6 +172,54 @@ describe('the onboarding and the cloud switch on load', () => {
   })
 })
 
+describe('the last used agent', () => {
+  it('starts new sessions while no default agent was ever set, and never replaces a chosen one', async () => {
+    await save({ version: 1, general: { defaultAgent: null } })
+    const unset = await SettingsStore.load(dir)
+    expect(startingAgent(unset.get().general)).toBeNull()
+    unset.agentUsed('codex~work')
+    expect(hostSettings(unset.get(), 'en').defaultAgent).toBe('codex~work')
+    await unset.flush()
+    expect((await SettingsStore.load(dir)).get().general.lastUsedAgent).toBe('codex~work')
+
+    await save({ version: 1, general: { defaultAgent: 'claude-code' } })
+    const chosen = await SettingsStore.load(dir)
+    const { general } = chosen.agentUsed('codex')
+    expect(general.defaultAgent).toBe('claude-code')
+    expect(startingAgent(general)).toBe('claude-code')
+    await chosen.flush()
+  })
+
+  it('asks each time once the user chose that, and takes nothing but an agent id', async () => {
+    const store = await SettingsStore.load(dir)
+    store.agentUsed('codex')
+    store.agentUsed({ id: 'claude-code' })
+    store.agentUsed('not an agent')
+    expect(store.get().general.lastUsedAgent).toBe('codex')
+    store.update({ general: defaultAgentPatch('ask', store.get().general) })
+    expect(startingAgent(store.get().general)).toBeNull()
+    store.update({ general: defaultAgentPatch('last', store.get().general) })
+    expect(startingAgent(store.get().general)).toBe('codex')
+    expect(() => validateSettingsPatch({ general: { defaultAgentUnset: 'other' } })).toThrow()
+    await store.flush()
+  })
+
+  it('is kept by each computer for itself, and an older one goes on asking', () => {
+    const here = mergeSettings(DEFAULT_SETTINGS, { general: { lastUsedAgent: 'codex' } })
+    const there = mergeSettings(DEFAULT_SETTINGS, { general: { lastUsedAgent: 'pi' } })
+    const shown = withHostSettings(here, hostSettingsPart(there))
+    expect(startingAgent(shown.general)).toBe('pi')
+    expect(startingAgent(here.general)).toBe('codex')
+
+    const older = hostSettingsPart(there)
+    delete older.general.defaultAgentUnset
+    delete older.general.lastUsedAgent
+    const { general } = withHostSettings(here, older)
+    expect(startingAgent(general)).toBeNull()
+    expect(defaultAgentPatch('ask', general)).toEqual({ defaultAgent: null })
+  })
+})
+
 describe('adding the agents the first start found', () => {
   it('adds the default agents in the list order and records them once', async () => {
     const store = await SettingsStore.load(dir)
@@ -182,9 +231,12 @@ describe('adding the agents the first start found', () => {
     await store.flush()
   })
 
-  it('makes the first agent added the default when none is chosen', async () => {
+  it('starts with the first agent added until the user uses another, when none is chosen', async () => {
     const store = await SettingsStore.load(dir)
-    expect(store.firstStart(['codex', 'claude-code']).general.defaultAgent).toBe('claude-code')
+    const { general } = store.firstStart(['codex', 'claude-code'])
+    expect(general.defaultAgent).toBeNull()
+    expect(startingAgent(general)).toBe('claude-code')
+    expect(startingAgent(store.agentUsed('codex').general)).toBe('codex')
     await store.flush()
   })
 
@@ -211,7 +263,7 @@ describe('adding the agents the first start found', () => {
     expect(next.agents.deepseek).toEqual({ enabled: true })
     expect(next.agents.gemini).toEqual({ enabled: true })
     expect(next.agents.opencode).toEqual({ enabled: true })
-    expect(next.general.defaultAgent).toBe('opencode')
+    expect(startingAgent(next.general)).toBe('opencode')
     await store.flush()
   })
 
@@ -225,7 +277,7 @@ describe('adding the agents the first start found', () => {
     const store = await SettingsStore.load(dir)
     const next = store.firstStart(['antigravity', 'codex'])
     expect(next.agents.antigravity).toEqual({ enabled: true })
-    expect(next.general.defaultAgent).toBe('codex')
+    expect(startingAgent(next.general)).toBe('codex')
     await store.flush()
   })
 
@@ -5826,7 +5878,7 @@ describe('notifications.botWork setting (#5503)', () => {
     const first = withFirstStart(DEFAULT_SETTINGS, ['harn', 'codex'])
     expect(first.agents.harn).toBeUndefined()
     expect(first.agents.codex).toEqual({ enabled: true })
-    expect(first.general.defaultAgent).toBe('codex')
+    expect(startingAgent(first.general)).toBe('codex')
   })
 
   it('scopes bots settings and autoArchiveFinishedBotWork to the remote host (#6429)', () => {
