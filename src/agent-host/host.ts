@@ -413,7 +413,10 @@ import { PluginViews } from './plugin-runtime/views'
 import { PluginFiles } from './plugin-runtime/files'
 import { PluginProjectAddService } from './plugin-runtime/projects-api'
 import { agentLimitWindows } from './plugin-runtime/usage-api'
-import { createPluginApi, type ColorMode, type PLUGIN_EVENTS } from './plugin-runtime/functions'
+import { createPluginApi, type ColorMode } from './plugin-runtime/functions'
+import type { PLUGIN_EVENTS } from '@shared/plugin-events'
+import { PluginActivity } from './plugin-runtime/activity'
+import { createPluginDomains, type PluginHostParts } from './host/plugin-domains'
 import {
   createBinaryHttpsTransport,
   createCustomBinaryTransport,
@@ -1062,8 +1065,12 @@ export class AgentHost {
   private readonly webPreviews: WebPreviewService
   /** Host-managed WebSockets opened by plugins via `network.ws.*`. */
   private readonly pluginWebSockets: PluginWebSockets
+  /** What each plugin did, as its calls report it. */
+  private readonly pluginActivity = new PluginActivity()
+  /** The parts of Kettu plugins may use, each with what it cleans up when a plugin stops. */
+  private readonly pluginDomains = createPluginDomains(() => this.pluginParts())
   /** The plugin host, which runs the scripts of the installed plugins that are on. */
-  private readonly pluginHost = new PluginHostClient({
+  private readonly pluginHost: PluginHostClient = new PluginHostClient({
     want: (run) => this.options.send({ type: 'host:plugin-host', run }),
     functions: createPluginApi({
       locale: () => this.settings.locale,
@@ -1150,7 +1157,9 @@ export class AgentHost {
         onInvalidate: (pluginId) => this.externalQuotas.invalidatePlugin(pluginId),
       },
       projects: this.pluginProjectAdds,
+      domains: this.pluginDomains.calls,
     }),
+    activity: { record: (pluginId, fact) => this.pluginActivity.record(pluginId, fact) },
     onStatus: (statuses, dropped = []) => {
       const active = new Set<string>()
       for (const st of statuses) {
@@ -1160,6 +1169,7 @@ export class AgentHost {
           this.pluginWebSockets.closeAll(st.id)
           this.pluginFiles.clear(st.id)
           this.pluginProjectAdds.pluginStopped(st.id)
+          this.pluginDomains.stopped(st.id)
         }
       }
       for (const id of dropped) {
@@ -1167,6 +1177,7 @@ export class AgentHost {
         this.pluginWebSockets.closeAll(id)
         this.pluginFiles.clear(id)
         this.pluginProjectAdds.pluginStopped(id)
+        this.pluginDomains.stopped(id)
       }
       // Wait for an in-flight script reload pass to finish before broadcasting so windows never
       // read during the unregister -> register window.
@@ -1381,16 +1392,7 @@ export class AgentHost {
       log: (level, message) => writeLog(level, 'host', message),
     })
     this.pluginWebSockets = new PluginWebSockets({
-      deliver: (pluginId, event, payload) => {
-        if (this.pluginHost.status().find((p) => p.id === pluginId)?.state !== 'active') return
-        this.pluginHost.deliverEvent(pluginId, event, payload).catch((error: unknown) => {
-          writeLog(
-            'warn',
-            'plugins',
-            `Could not deliver ${event} to ${pluginId}: ${(error as Error).message}`,
-          )
-        })
-      },
+      deliver: (pluginId, event, payload) => this.tellPlugin(pluginId, event, payload),
       customOrigins: (pluginId) => this.pluginNetworkOrigins(pluginId),
       env: () => this.env.agentEnv(),
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
@@ -8055,6 +8057,52 @@ export class AgentHost {
     }
   }
 
+  /** What the parts of the plugin API reach of the host. */
+  private pluginParts(): PluginHostParts {
+    return {
+      platform: this.options.platform,
+      userDataPath: this.options.userDataPath,
+      settings: this.settings,
+      updateSettings: (next) => this.updateSettings(next),
+      agents: this.agents,
+      artifacts: this.artifacts,
+      artifactService: this.artifactService,
+      bots: this.bots,
+      files: this.files,
+      git: this.git,
+      hostFs: this.hostFs,
+      hub: this.hub,
+      memory: this.memory,
+      pluginHost: this.pluginHost,
+      plugins: this.plugins,
+      projects: this.projects,
+      providers: this.providerLibrary,
+      routines: this.routines,
+      sessions: this.sessions,
+      tasks: this.tasks,
+      usage: this.usage,
+      workflows: this.workflowLibrary,
+      activity: this.pluginActivity,
+      trash: (paths) => this.trash(paths),
+      tell: (pluginId, event, payload) => this.tellPlugin(pluginId, event, payload),
+      send: (message) => this.options.send(message),
+      agentEnv: () => this.env.agentEnv(),
+      log: (level, message) => writeLog(level, 'plugins', message),
+    }
+  }
+
+  /** Delivers an event to a plugin whose script is loaded, and drops it for one that is not. */
+  private tellPlugin(pluginId: string, event: string, payload: unknown): void {
+    if (this.pluginHost.status().find((p) => p.id === pluginId)?.state !== 'active') return
+    this.pluginHost.deliverEvent(pluginId, event, payload).catch((error: unknown) => {
+      writeLog(
+        'warn',
+        'plugins',
+        `Could not deliver ${event} to ${pluginId}: ${(error as Error).message}`,
+      )
+    })
+  }
+
   /** A secret a plugin's script reads; null while it is not set. */
   private pluginSecret(pluginId: string, key: string): string | null {
     if (!this.plugins.declaresSecret(pluginId, key)) {
@@ -10283,6 +10331,7 @@ export class AgentHost {
       this.idleRelease.stop()
       this.plugins.stop()
       this.pluginHost.stop()
+      this.pluginDomains.dispose()
       this.load.stop()
       this.usage.stop()
       this.artifacts.stop()

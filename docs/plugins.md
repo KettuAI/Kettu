@@ -84,7 +84,7 @@ my-plugin/
 | `permissions`   | No                | —                 | Explicit allowlist of permissions requested by the script                                                                               |
 | `events`        | No                | Per event         | Hook/event names that wake the script (see `PLUGIN_HOOK_EVENTS`)                                                                        |
 | `settings`      | No                | None              | Declarative settings (`boolean`, `string`, `select`, `secret`, `url`); supports localized `title`, `description`, and `options[].title` |
-| `tools`         | Yes               | `tools`           | Up to 16 MCP tools exposed to agents as `<plugin>__<tool>`                                                                              |
+| `tools`         | Yes               | `tools`           | MCP tools exposed to agents as `<plugin>__<tool>`                                                                                       |
 | `views`         | Yes               | None              | Declarative UI views (`list`, `detail`, `form`, `actions`), optionally `pane: true` or `page: true`                                     |
 | `actions`       | Yes               | None              | Search / command palette actions (`action.run`)                                                                                         |
 | `mentions`      | Yes               | `prompt.attach`   | Composer `@` mention sources (`mention.search`, `mention.content`)                                                                      |
@@ -135,7 +135,9 @@ Secrets never accept a `default`, live exclusively in the host key store (max 8,
 
 A plugin script may only invoke APIs covered by permissions declared in `extensions["sh.kettu"].permissions` and approved by the user at install or update time.
 
-### Complete Permission Table (17 Permissions)
+### Complete Permission Table
+
+The same table, with every call and event and the texts the user sees, is in [`packages/plugin-api/capabilities.json`](../packages/plugin-api/capabilities.json).
 
 | Permission                          | Risk    | Grants                                                                                                                                                                                                             |
 | ----------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -186,7 +188,7 @@ Every Tier 2 script runs in an isolated QuickJS WebAssembly runtime inside the d
 | Pending timers & in-flight host calls | 256 each per plugin                                                                                                                                                                                           |
 | Console log line length               | 8 KiB (truncated)                                                                                                                                                                                             |
 | Crash circuit breaker                 | 3 deadline/memory crashes within 60 seconds disables the script; re-enabling (`plugins.setEnabled`) or reloading (`plugins.reload`) resets the breaker                                                        |
-| Plugin storage (`storage.*`)          | 256 KiB total JSON, 1,000 keys, 128 chars/key                                                                                                                                                                 |
+| Plugin storage (`storage.*`)          | No total limit; 1 MiB of JSON per value, 128 characters per key                                                                                                                                               |
 | Status line (`status.set`)            | 120 characters, single line                                                                                                                                                                                   |
 | Random bytes (`random.bytes`)         | 1..256 bytes per call (returned as lowercase hex)                                                                                                                                                             |
 | Crypto & Base64 primitives            | 1 MiB raw byte ceiling per call                                                                                                                                                                               |

@@ -2,7 +2,7 @@
 // the line it says about itself. No permission is needed for any of it, since it reaches nothing
 // but the plugin's own data.
 
-import { PLUGIN_STORAGE_LIMITS, type PluginSettingValue } from '@shared/plugins'
+import { PLUGIN_STORAGE_KEY_CHARS, type PluginSettingValue } from '@shared/plugins'
 import type { PluginApiCall } from './call'
 import type { PluginStorage } from './storage'
 
@@ -21,12 +21,8 @@ export interface PluginOwnDeps {
 
 function key(args: unknown[], what: string): string {
   const [value] = args
-  if (
-    typeof value !== 'string' ||
-    value.length === 0 ||
-    value.length > PLUGIN_STORAGE_LIMITS.keyChars
-  ) {
-    throw new Error(`${what} must be a key of 1 to ${PLUGIN_STORAGE_LIMITS.keyChars} characters`)
+  if (typeof value !== 'string' || value.length === 0 || value.length > PLUGIN_STORAGE_KEY_CHARS) {
+    throw new Error(`${what} must be a key of 1 to ${PLUGIN_STORAGE_KEY_CHARS} characters`)
   }
   return value
 }
