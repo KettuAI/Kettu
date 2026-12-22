@@ -37,6 +37,7 @@ import type {
   DiskSessionReader,
   DiskSessionRecord,
 } from './reader-types'
+import { isSessionPathSegment, realFileInside } from './session-path'
 import { sqliteTableColumns, sqliteTables, sqlText, withReadOnlySqlite } from './sqlite-readonly'
 
 const FILE_CONCURRENCY = 8
@@ -394,12 +395,28 @@ export const geminiDiskReader: DiskSessionReader = {
 // 8. GitHub Copilot CLI (`<configDir>/session-state/*/events.jsonl`)
 // ============================================================================
 
+function copilotStateDir(configDir: string, platform: Platform): string {
+  return pathApi(platform).join(configDir, 'session-state')
+}
+
+/** The events file of a session, or null when the id or the file leads out of `session-state`. */
+async function copilotEventsFile(
+  ctx: DiskReaderContext,
+  sessionId: string,
+  hintFile?: string,
+): Promise<string | null> {
+  if (!isSessionPathSegment(sessionId)) return null
+  const stateDir = copilotStateDir(ctx.configDir, ctx.platform)
+  const file = hintFile ?? pathApi(ctx.platform).join(stateDir, sessionId, 'events.jsonl')
+  return realFileInside(stateDir, file, ctx.platform)
+}
+
 async function listCopilotFiles(
   configDir: string,
   platform: Platform,
 ): Promise<{ sessionId: string; file: string }[]> {
   const p = pathApi(platform)
-  const stateDir = p.join(configDir, 'session-state')
+  const stateDir = copilotStateDir(configDir, platform)
   let entries: Dirent[]
   try {
     entries = await readdir(stateDir, { withFileTypes: true })
@@ -412,7 +429,8 @@ async function listCopilotFiles(
     if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
     const eventsFile = p.join(stateDir, entry.name, 'events.jsonl')
     try {
-      if ((await stat(eventsFile)).isFile()) {
+      const real = await realFileInside(stateDir, eventsFile, platform)
+      if (real && (await stat(real)).isFile()) {
         out.push({ sessionId: entry.name, file: eventsFile })
       }
     } catch {
@@ -515,8 +533,8 @@ export const copilotDiskReader: DiskSessionReader = {
   },
 
   async preview(ctx, nativeSessionId, hintFile): Promise<DiskPreviewData | null> {
-    const p = pathApi(ctx.platform)
-    const file = hintFile ?? p.join(ctx.configDir, 'session-state', nativeSessionId, 'events.jsonl')
+    const file = await copilotEventsFile(ctx, nativeSessionId, hintFile)
+    if (!file) return null
     const slice = await readBoundedHeadTail(file, PREVIEW_SLICE_BYTES, PREVIEW_SLICE_BYTES)
     if (!slice) return null
     const turns: DiskReplicaTurn[] = []
@@ -554,8 +572,8 @@ export const copilotDiskReader: DiskSessionReader = {
   },
 
   async extractTurns(ctx, nativeSessionId, hintFile): Promise<DiskReplicaTurn[]> {
-    const p = pathApi(ctx.platform)
-    const file = hintFile ?? p.join(ctx.configDir, 'session-state', nativeSessionId, 'events.jsonl')
+    const file = await copilotEventsFile(ctx, nativeSessionId, hintFile)
+    if (!file) return []
     const content = await readTextBounded(file)
     if (!content) return []
     const turns: DiskReplicaTurn[] = []

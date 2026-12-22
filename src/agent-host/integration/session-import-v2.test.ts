@@ -1,4 +1,14 @@
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -764,5 +774,72 @@ describe('Session Import 2.0 host engine (#8559 + #8300)', () => {
     expect([native.id, replica.id]).not.toContain(other.id)
     await second.stop()
     await rm(userDataPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  })
+
+  it('refuses to register a config directory discovery does not find (#8692)', async () => {
+    const testHost = await startTestHost({ fakeAs: ['claude-code'] })
+    hosts.push(testHost)
+    const port = testHost.connect()
+    const home = await realpath(testHost.dir)
+
+    // Laid out as a config directory, but nowhere discovery looks.
+    const undiscovered = path.join(home, 'documents', 'notes')
+    await seedClaudeSession(undiscovered, 'slug', 'other-1', testHost.project, 'Hi', 'Hello')
+    const link = path.join(home, 'documents', '.claude-link')
+    await symlink(undiscovered, link, 'junction')
+    // Where discovery looks, but without any sessions.
+    const empty = path.join(home, '.claude-empty')
+    await mkdir(empty, { recursive: true })
+
+    for (const configDir of [undiscovered, link, empty, home]) {
+      await expect(
+        port.request('sessions.registerImportConfigDir', { harnessId: 'claude-code', configDir }),
+      ).rejects.toMatchObject({ code: 'restricted' })
+    }
+    const calls = testHost.sent.filter(
+      (message) => message.type === 'host:settings-call' && message.call.kind === 'addAgent',
+    )
+    expect(calls).toEqual([])
+
+    // Nor does an import read one, while a preview finds nothing there.
+    const source = {
+      agentId: 'claude-code' as const,
+      acpSessionId: 'other-1',
+      projectPath: testHost.project,
+      continueWithAgentId: 'fake-agent' as const,
+    }
+    await expect(
+      port.request('sessions.import', { ...source, configDir: undiscovered }),
+    ).rejects.toMatchObject({ code: 'restricted' })
+    await expect(
+      port.request('sessions.previewImportable', {
+        harnessId: 'claude-code',
+        configDir: undiscovered,
+        nativeSessionId: 'other-1',
+      }),
+    ).rejects.toMatchObject({ code: 'not_found' })
+  })
+
+  it("imports from the default agent's directory without naming it", async () => {
+    const testHost = await startTestHost({ fakeAs: ['claude-code'] })
+    hosts.push(testHost)
+    const port = testHost.connect()
+    const main = path.join(await realpath(testHost.dir), '.claude')
+    await seedClaudeSession(main, 'slug', 'default-1', testHost.project, 'Hi', 'Hello')
+    const source = {
+      agentId: 'claude-code' as const,
+      acpSessionId: 'default-1',
+      projectPath: testHost.project,
+    }
+
+    const native = await port.request('sessions.import', source)
+    expect(native).toMatchObject({ agentId: 'claude-code', acpSessionId: 'default-1' })
+    const replica = await port.request('sessions.import', {
+      ...source,
+      continueWithAgentId: 'fake-agent',
+    })
+    expect(replica.importInfo).toMatchObject({ tier: 'replica', sourceConfigDir: main })
+    const entries = (await port.open(replica.id)).entries
+    expect(entries.some((entry) => entry.kind === 'user')).toBe(true)
   })
 })

@@ -1,7 +1,8 @@
-import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Platform } from '@shared/platform'
 import type { AgentConnection, AgentInit, ListedSession } from '../connection'
 import {
   SessionImportDiscoveryService,
@@ -236,5 +237,115 @@ describe('SessionImportDiscoveryService', () => {
       tier: 'native',
     })
     expect(preview?.recentTurns).toHaveLength(2)
+  })
+
+  it('reads and offers to register only config directories the host knows (#8692)', async () => {
+    const home = await realpath(root)
+    const seed = async (configDir: string, id: string): Promise<void> => {
+      const dir = path.join(configDir, 'projects', 'slug')
+      await mkdir(dir, { recursive: true })
+      await writeFile(
+        path.join(dir, `${id}.jsonl`),
+        `${JSON.stringify({
+          type: 'user',
+          sessionId: id,
+          cwd: home,
+          timestamp: '2026-10-05T10:00:00.000Z',
+          message: { role: 'user', content: `Prompt of ${id}` },
+        })}\n`,
+        'utf8',
+      )
+    }
+    const isolated = path.join(home, '.claude-work')
+    const added = path.join(home, 'elsewhere', 'added')
+    const unknown = path.join(home, 'elsewhere', 'unknown')
+    const link = path.join(home, 'elsewhere', 'link')
+    await seed(isolated, 'isolated-1')
+    await seed(added, 'added-1')
+    await seed(unknown, 'unknown-1')
+    await symlink(isolated, link, 'junction')
+
+    const agent = (id: DiscoveryAgentInfo['id'], configDir: string | null): DiscoveryAgentInfo => ({
+      id,
+      harnessId: 'claude-code',
+      disabled: false,
+      configDir,
+      protocolListSessions: true,
+      protocolListAllSessions: false,
+      protocolLoadSession: true,
+      protocolResumeSession: true,
+    })
+    const service = new SessionImportDiscoveryService({
+      platform: process.platform as Platform,
+      home,
+      env: async () => ({}),
+      settings: () => ({
+        agents: {},
+        addedAgents: [{ id: 'claude-code~added', name: 'Added', configDir: added, created: false }],
+      }),
+      listAgents: () => [agent('claude-code', null), agent('claude-code~added', added)],
+      runningRuntime: () => null,
+      isProjectRegistered: () => false,
+      findImported: () => null,
+    })
+    const read = async (configDir: string, nativeSessionId: string): Promise<unknown[]> => {
+      const lookup = { harnessId: 'claude-code' as const, configDir, nativeSessionId }
+      const preview = await service.preview(lookup)
+      const candidate = await service.resolveCandidate(lookup)
+      return [preview?.firstPrompt, candidate?.session.acpSessionId]
+    }
+
+    expect(await read(isolated, 'isolated-1')).toEqual(['Prompt of isolated-1', 'isolated-1'])
+    expect(await read(link, 'isolated-1')).toEqual(['Prompt of isolated-1', 'isolated-1'])
+    expect(await read(added, 'added-1')).toEqual(['Prompt of added-1', 'added-1'])
+    expect(await read(unknown, 'unknown-1')).toEqual([undefined, undefined])
+
+    const turns = (configDir: string, nativeSessionId: string): Promise<unknown[]> =>
+      service.extractTurns({ harnessId: 'claude-code', configDir, nativeSessionId })
+    expect(await turns(isolated, 'isolated-1')).toHaveLength(1)
+    await expect(turns(unknown, 'unknown-1')).rejects.toMatchObject({ code: 'restricted' })
+
+    expect(await service.findRegistrable('claude-code', isolated)).toMatchObject({
+      configDir: isolated,
+    })
+    expect(await service.findRegistrable('claude-code', link)).toMatchObject({
+      configDir: isolated,
+    })
+    // An agent has it already, discovery does not find it, or it is another harness's.
+    expect(await service.findRegistrable('claude-code', added)).toBeNull()
+    expect(await service.findRegistrable('claude-code', unknown)).toBeNull()
+    expect(await service.findRegistrable('codex', isolated)).toBeNull()
+  })
+
+  it('knows default directories that do not exist and ZCode homes named by their .zcode', async () => {
+    const home = await realpath(root)
+    const zcodeHome = path.join(home, 'elsewhere', 'zcode-work')
+    await mkdir(path.join(zcodeHome, '.zcode'), { recursive: true })
+    const service = new SessionImportDiscoveryService({
+      platform: process.platform as Platform,
+      home,
+      env: async () => ({}),
+      settings: () => ({
+        agents: {},
+        addedAgents: [{ id: 'zcode~work', name: 'Work', configDir: zcodeHome, created: false }],
+      }),
+      // The host may have no agent running or listed for the harness yet.
+      listAgents: () => [],
+      runningRuntime: () => null,
+      isProjectRegistered: () => false,
+      findImported: () => null,
+    })
+    const turns = (harnessId: 'claude-code' | 'zcode', configDir: string | null) =>
+      service.extractTurns({ harnessId, configDir, nativeSessionId: 'none' })
+
+    const { configDir } = await service.resolveSource({ harnessId: 'claude-code' })
+    expect(configDir).toBe(path.join(home, '.claude'))
+    for (const dir of [null, configDir]) expect(await turns('claude-code', dir)).toEqual([])
+    for (const dir of [zcodeHome, path.join(zcodeHome, '.zcode')]) {
+      expect(await turns('zcode', dir)).toEqual([])
+    }
+    await expect(turns('zcode', path.join(home, 'elsewhere', '.zcode'))).rejects.toMatchObject({
+      code: 'restricted',
+    })
   })
 })

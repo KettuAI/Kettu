@@ -6709,6 +6709,8 @@ export class AgentHost {
   /**
    * Registers an isolated CLI config directory on disk as an independent Kettu Agent without
    * reading, decrypting, or copying any credentials. Idempotent if the directory is already owned.
+   * Main and the daemon take the folder on this host's word, and a paired device may call this, so
+   * only a directory discovery finds by itself passes; any other is added in Settings.
    */
   private async registerImportConfigDir(
     params: RegisterImportConfigDirParams,
@@ -6758,6 +6760,13 @@ export class AgentHost {
           alreadyRegistered: true,
         }
       }
+    }
+
+    if (!(await this.importDiscovery.findRegistrable(harnessId, resolvedDir))) {
+      throw new HostError(
+        'restricted',
+        `Not an isolated ${harnessId} configuration directory found on this host: ${params.configDir}`,
+      )
     }
 
     const chosenName =
