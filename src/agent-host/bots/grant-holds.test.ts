@@ -360,10 +360,8 @@ describe('authorizations an update raised', () => {
     expect(sessions.created[1]?.prompt).toContain('level="read-only"')
   })
 
-  it('goes along when the Bot moves to another computer', async () => {
-    await write({ grants: [ssh('a', 'read'), ssh('b', 'read')] })
-    await open()
-    await manager.confirmGrant(BOT_ID, { kind: 'ssh', serverId: 'a' })
+  /** Moves the Bot out of this computer and returns what goes along, with a new computer open. */
+  async function moveOut(): Promise<BotMoveBundle> {
     let bundle: BotMoveBundle | null = null
     const inner = manager as unknown as {
       callRemote: (call: { bundle: BotMoveBundle }) => Promise<{ ok: true }>
@@ -390,8 +388,39 @@ describe('authorizations an update raised', () => {
       emit: () => {},
       log: () => {},
     })
-    const moved = await manager.moveIn(bundle!, 'first')
+    return bundle!
+  }
+
+  it('goes along when the Bot moves to another computer', async () => {
+    await write({ grants: [ssh('a', 'read'), ssh('b', 'read')] })
+    await open()
+    await manager.confirmGrant(BOT_ID, { kind: 'ssh', serverId: 'a' })
+    const moved = await manager.moveIn(await moveOut(), 'first')
     expect(moved.grantHolds).toEqual([{ kind: 'ssh', serverId: 'b', was: 'read' }])
     expect(moved.grants).toHaveLength(2)
+  })
+
+  it('keeps the limits of a Bot that moves to another computer (#9259)', async () => {
+    const limits = {
+      maxConcurrent: 2,
+      maxDaily: 5,
+      timeLimitMinutes: 60,
+      maxUnattendedRounds: 3,
+    }
+    await write({ limits })
+    expect((await open()).limits).toMatchObject(limits)
+    const bundle = await moveOut()
+    const moved = await manager.moveIn(bundle, 'first')
+    expect(moved.limits).toMatchObject(limits)
+    expect(await stored()).toMatchObject({ limitsVersion: 2, limits })
+  })
+
+  it('lifts the limits of a moved Bot whose bundle does not mark them (#9259)', async () => {
+    await write({ limits: { maxConcurrent: 2, maxDaily: 5 } })
+    await open()
+    const bundle = await moveOut()
+    delete (bundle.bot as BotMoveBundle['bot'] & { limitsVersion?: number }).limitsVersion
+    const moved = await manager.moveIn(bundle, 'first')
+    expect(moved.limits).toMatchObject({ maxConcurrent: null, maxDaily: null })
   })
 })

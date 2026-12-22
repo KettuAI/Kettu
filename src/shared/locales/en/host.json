@@ -10,6 +10,7 @@
       "closed": "closed"
     },
     "busy": "The session is {{status}}",
+    "closing": "The session is being closed",
     "startedModeFailed": "{{agent}} would not take a mode within the permissions of the session that started it",
     "openFirst": "Open the session first",
     "removedWhileStarting": "The session was removed before it started",

@@ -1374,7 +1374,7 @@ const LEGACY_BOT_KEYS = [
 
 /** A Bot as written to bot.json, without the fields grants replaced, its main chat in step. */
 function storedBot(bot: Bot): Bot & { limitsVersion: number; grantsVersion: number } {
-  const copy = { ...movedBot(bot), limitsVersion: BOT_LIMITS_VERSION } as Bot & {
+  const copy = movedBot(bot) as Bot & {
     limitsVersion: number
     grantsVersion: number
   } & Partial<Record<(typeof LEGACY_BOT_KEYS)[number], unknown>>
@@ -1525,9 +1525,9 @@ function parseRequest(raw: unknown): BotRequest | null {
   }
 }
 
-/** A Bot as it goes to another computer, marked so that only its real holds wait there. */
-export function movedBot(bot: Bot): Bot & { grantsVersion: number } {
-  return { ...bot, grantsVersion: BOT_GRANTS_VERSION }
+/** A Bot as it goes to another computer, marked so that its limits and only its real holds stay. */
+export function movedBot(bot: Bot): Bot & { limitsVersion: number; grantsVersion: number } {
+  return { ...bot, limitsVersion: BOT_LIMITS_VERSION, grantsVersion: BOT_GRANTS_VERSION }
 }
 
 /** A stored Bot definition read from untrusted input, or null when it is not one. */

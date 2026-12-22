@@ -654,7 +654,7 @@ import { holdsNothing, mayBeEmpty } from './empty-sessions'
 import type { McpTransports } from './marketplace/servers'
 import type { SessionSkill } from './marketplace/skill-tools'
 import { questionsResult } from './question-answers'
-import { HostError, invalidParams, isHostError, notFound } from './errors'
+import { HostError, invalidParams, isHostError, notFound, SESSION_CLOSING } from './errors'
 import { listOf, t, type HostKey } from './i18n'
 import type { CommandNeeds } from './commands/format'
 import type { CommandExpansion } from './commands/service'
@@ -4069,6 +4069,8 @@ export class SessionManager {
   private readonly teardownPending = new Map<string, number>()
   /** Called once no archive, close or delete of the session is under way any more. */
   private readonly teardownWaiters = new Map<string, (() => void)[]>()
+  /** Sessions being archived without their sub-sessions, which stay in the list. */
+  private readonly leavingSubSessions = new Set<string>()
   /** Serializes host-side archived `bot_work` retention pruning passes. */
   private botWorkPruneQueue: Promise<void> = Promise.resolve()
   /** A look at the idle limit is due once the current work is done. */
@@ -21137,28 +21139,25 @@ export class SessionManager {
     options?: StepSendOptions,
   ): Promise<StepSendDelivery> {
     const content: UserContent[] = [{ type: 'text', text }]
+    this.refuseIfClosing(sessionId)
     const live = await this.revive(sessionId)
+    this.refuseIfClosing(sessionId)
     const { status, queue, queuePaused } = live.thread.session
     if (
       (canSend(status) || status === 'auth_required' || status === 'failed') &&
       !this.hasActiveTransition(live) &&
-      !this.isTeardownPending(sessionId) &&
       !this.waitsForWorktree(live) &&
       (queue.length === 0 || queuePaused)
     ) {
       if (due && !due()) return 'dropped'
       await this.tryPreSendAutoSwitch(live)
+      this.refuseIfClosing(sessionId)
       if (!this.isLiveCurrent(sessionId, live) || live.closing || live.removing) {
         throw busyError(live.thread.session.status)
       }
       if (due && !due()) return 'dropped'
       const nextStatus = live.thread.session.status
-      if (
-        canSend(nextStatus) &&
-        !this.hasActiveTransition(live) &&
-        !this.isTeardownPending(sessionId) &&
-        !this.waitsForWorktree(live)
-      ) {
+      if (canSend(nextStatus) && !this.hasActiveTransition(live) && !this.waitsForWorktree(live)) {
         this.deps.agents.assertEnabled(live.record.agentId)
         this.sendPrompt(live, content, undefined, undefined, undefined, undefined, true)
         return 'sent'
@@ -30999,7 +30998,8 @@ export class SessionManager {
       if (this.live.get(target.id) === target) this.refreshRelease(target)
     }
     try {
-      if (this.hasActiveTransition(revived) || this.isTeardownPending(sessionId)) {
+      this.refuseIfClosing(sessionId)
+      if (this.hasActiveTransition(revived)) {
         throw busyError(revived.thread.session.status)
       }
       if (
@@ -31036,7 +31036,7 @@ export class SessionManager {
         !canSend(live.thread.session.status) ||
         this.waitsForWorktree(live) ||
         this.hasActiveTransition(live) ||
-        this.isTeardownPending(sessionId)
+        this.teardownOver(sessionId) !== null
       ) {
         throw busyError(
           live.thread.session.status,
@@ -31946,11 +31946,27 @@ export class SessionManager {
     const seen = new Set<string>()
     let id: string | null = sessionId
     while (id !== null && !seen.has(id)) {
-      if (this.isTeardownPending(id)) return id
+      if (this.isTeardownPending(id) && !this.staysBehind(id, seen)) return id
       seen.add(id)
       id = (this.live.get(id)?.record ?? this.records.get(id))?.parentId ?? null
     }
     return null
+  }
+
+  /** Whether the only teardown of `ancestorId` leaves the sub-session among `path` in the list. */
+  private staysBehind(ancestorId: string, path: ReadonlySet<string>): boolean {
+    return (
+      this.leavingSubSessions.has(ancestorId) &&
+      this.teardownPending.get(ancestorId) === 1 &&
+      this.listedSubSessions(ancestorId).some((child) => path.has(child.id))
+    )
+  }
+
+  /** Refuses a message to a session on its way out, which would be lost with it. */
+  private refuseIfClosing(sessionId: string): void {
+    if (this.teardownOver(sessionId) === null) return
+    const status = this.live.get(sessionId)?.thread.session.status ?? 'closed'
+    throw new HostError('busy', t('session.closing'), { status, reason: SESSION_CLOSING })
   }
 
   private teardownEnd(sessionId: string): Promise<void> {
@@ -32116,7 +32132,7 @@ export class SessionManager {
       live.opening ||
       live.turn ||
       this.hasActiveTransition(live) ||
-      this.isTeardownPending(sessionId) ||
+      this.teardownOver(sessionId) !== null ||
       this.blockingWaitingCount(live) > 0
     ) {
       throw busyError(status)
@@ -33405,6 +33421,7 @@ export class SessionManager {
       // 收到新的用户人工输入时取消本轮结束保持已读的预约，确保后续回复正常提醒用户。
       if (active?.turn && !active.turn.ended) active.turn.markReadOnEnd = false
     }
+    this.refuseIfClosing(sessionId)
     const revived = await this.reviveForSend(sessionId)
     if (
       revived.record.origin === 'subagent' &&
@@ -33422,9 +33439,7 @@ export class SessionManager {
       if (this.live.get(target.id) === target) this.refreshRelease(target)
     }
     try {
-      if (this.isTeardownPending(sessionId)) {
-        throw busyError(revived.thread.session.status)
-      }
+      this.refuseIfClosing(sessionId)
       if (revived.applyingPendingSwitch) {
         await revived.applyingPendingSwitch.catch(() => {})
       }
@@ -33435,7 +33450,7 @@ export class SessionManager {
           preState.status === 'auth_required' ||
           preState.status === 'failed') &&
         !this.hasActiveTransition(revived) &&
-        !this.isTeardownPending(sessionId) &&
+        this.teardownOver(sessionId) === null &&
         !this.waitsForWorktree(revived) &&
         (isAutoReportPre
           ? revived.pendingInterSession.length === 0 && !this.hasRunnableUserQueue(revived)
@@ -33481,7 +33496,7 @@ export class SessionManager {
       const isAutoReport = kettu === true && from?.ended !== undefined
       const { status, queue, queuePaused } = live.thread.session
       // A prompt queued in a session being archived, closed or deleted would be lost with it.
-      if (this.isTeardownPending(sessionId)) throw busyError(status)
+      this.refuseIfClosing(sessionId)
       if (
         canSend(status) &&
         !this.hasActiveTransition(live) &&
@@ -33592,7 +33607,8 @@ export class SessionManager {
   ): Promise<{ itemId: string | null }> {
     const queueAtFront = (tryDrain = true): { itemId: string | null } => {
       // Archived or deleted while the message was being steered: it is refused, not lost.
-      if (this.isTeardownPending(live.id) || !this.has(live.id) || this.isArchived(live.record)) {
+      this.refuseIfClosing(live.id)
+      if (!this.has(live.id) || this.isArchived(live.record)) {
         throw busyError(live.thread.session.status)
       }
       if (portId !== undefined) live.queuedBy.set(item.id, portId)
@@ -47486,6 +47502,7 @@ export class SessionManager {
     }
     if (record.archivedAt !== undefined) return
     const leaveTeardown = this.enterTeardown(sessionId)
+    if (!subSessions) this.leavingSubSessions.add(sessionId)
     try {
       await this.settled(sessionId)
       if (!this.has(sessionId) || record.archivedAt !== undefined) return
@@ -47558,6 +47575,7 @@ export class SessionManager {
       }
       this.deps.events.ended(all.map((item) => item.id))
     } finally {
+      if (!subSessions) this.leavingSubSessions.delete(sessionId)
       leaveTeardown()
     }
     if (record.origin === 'bot_main' && this.deps.onBotChatArchived) {

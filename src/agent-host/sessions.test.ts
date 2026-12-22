@@ -48215,6 +48215,119 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
     },
   )
 
+  it.each([
+    { action: 'delete', target: 'self' },
+    { action: 'delete', target: 'child' },
+    { action: 'delete', target: 'grandchild' },
+    { action: 'archive', target: 'self' },
+    { action: 'archive', target: 'child' },
+    { action: 'archive', target: 'grandchild' },
+  ] as const)(
+    'refuses messages to $target during $action, whoever sends them (#9258)',
+    async ({ action, target }) => {
+      const gate = deferred()
+      let entered = false
+      const hold = async (): Promise<void> => {
+        entered = true
+        await gate.promise
+      }
+      const harness = makeFakeLifecycleHarness(
+        action === 'delete' ? { deleteSessionImpl: hold } : { archiveSessionImpl: hold },
+      )
+      const { sessions } = manager({}, { agents: harness.agents })
+      await sessions.load()
+      const parent = await sessions.create({ agentId: 'pi', projectPath: dir })
+      const child = await sessions.create({
+        agentId: 'pi',
+        projectPath: dir,
+        parentId: parent.id,
+      })
+      const grandchild = await sessions.create({ agentId: 'pi', projectPath: dir })
+      // Sub-sessions deeper than one level come from subagents and steps, not from create().
+      const inner = sessions as unknown as {
+        live: Map<string, { record: SessionRecord }>
+        indexRecordLinks: (record: SessionRecord) => void
+      }
+      const { record } = inner.live.get(grandchild.id)!
+      record.parentId = child.id
+      inner.indexRecordLinks(record)
+      const id = { self: parent.id, child: child.id, grandchild: grandchild.id }[target]
+      const teardown = sessions[action](parent.id)
+      try {
+        await vi.waitFor(() => expect(entered).toBe(true))
+        const closing = { code: 'busy', data: { reason: 'closing' } }
+        await expect(sessions.sendFromKettu(id, 'Late step')).rejects.toMatchObject(closing)
+        const late = [{ type: 'text' as const, text: 'Late' }]
+        await expect(sessions.queue(id, late)).rejects.toMatchObject(closing)
+        await expect(sessions.prompt(id, late)).rejects.toMatchObject({ code: 'busy' })
+      } finally {
+        gate.resolve()
+        await teardown
+      }
+      expect(harness.prompts).toEqual([])
+      if (action === 'delete') expect(sessions.has(id)).toBe(false)
+      else expect((await sessions.snapshot(id)).session.queue).toEqual([])
+      await sessions.shutdown()
+    },
+  )
+
+  it('takes messages again after an archive the agent refused (#9258)', async () => {
+    const gate = deferred()
+    let entered = false
+    const harness = makeFakeLifecycleHarness({
+      archiveSessionImpl: async () => {
+        entered = true
+        await gate.promise
+        throw new Error('The agent refused')
+      },
+    })
+    const { sessions } = manager({}, { agents: harness.agents })
+    await sessions.load()
+    const parent = await sessions.create({ agentId: 'pi', projectPath: dir })
+    const child = await sessions.create({ agentId: 'pi', projectPath: dir, parentId: parent.id })
+    const archiving = sessions.archive(parent.id)
+    const refused = expect(archiving).rejects.toThrow()
+    await vi.waitFor(() => expect(entered).toBe(true))
+    await expect(sessions.sendFromKettu(child.id, 'Late')).rejects.toMatchObject({ code: 'busy' })
+    gate.resolve()
+    await refused
+
+    expect(await sessions.sendFromKettu(parent.id, 'To the parent')).toBe('sent')
+    await sessions.queue(child.id, [{ type: 'text', text: 'To the child' }])
+    await vi.waitFor(() =>
+      expect(harness.prompts.toSorted()).toEqual(['To the child', 'To the parent']),
+    )
+    await sessions.shutdown()
+  })
+
+  it('still takes messages for a sub-session the archive leaves in the list (#9258)', async () => {
+    const gate = deferred()
+    let entered = false
+    const harness = makeFakeLifecycleHarness({
+      archiveSessionImpl: async () => {
+        entered = true
+        await gate.promise
+      },
+    })
+    const { sessions } = manager({}, { agents: harness.agents })
+    await sessions.load()
+    const parent = await sessions.create({ agentId: 'pi', projectPath: dir })
+    const child = await sessions.create({ agentId: 'pi', projectPath: dir, parentId: parent.id })
+    const archiving = sessions.archive(parent.id, false)
+    try {
+      await vi.waitFor(() => expect(entered).toBe(true))
+      await expect(sessions.sendFromKettu(parent.id, 'Late')).rejects.toMatchObject({
+        code: 'busy',
+      })
+      expect(await sessions.sendFromKettu(child.id, 'Go on')).toBe('sent')
+      await vi.waitFor(() => expect(harness.prompts).toEqual(['Go on']))
+    } finally {
+      gate.resolve()
+      await archiving
+    }
+    await sessions.shutdown()
+  })
+
   it('serializes archive/delete with undoTurn via settled and skips post-teardown checkpoint on obsolete live (#6333)', async () => {
     const repo = path.join(dir, 'repo-undo-teardown')
     await mkdir(repo, { recursive: true })
