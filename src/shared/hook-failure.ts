@@ -5,6 +5,7 @@
 import {
   cutToolOutput,
   fenceToolOutput,
+  isToolContentDigest,
   toolContentItems,
   type AnyToolContent,
   type ToolEntry,
@@ -37,6 +38,14 @@ const KNOWN_HOOK_EVENTS = new Set([
   'ConfigChange',
 ])
 const INLINE_EVENT_PREFIX_RE = /^([A-Za-z][A-Za-z0-9_-]{1,47}):(?![\\/])([\s\S]+)$/
+/** Events whose matcher is a name people choose, which may hold spaces or slashes as a command does. */
+const NAMED_MATCHER_EVENTS = new Set([
+  'SubagentStart',
+  'SubagentStop',
+  'FileChanged',
+  'Elicitation',
+  'ElicitationResult',
+])
 const PASCAL_EVENT_RE = /^[A-Z][a-zA-Z0-9]+$/
 const EXIT_CODE_PATTERNS: readonly RegExp[] = [
   /\bexit(?:\s+code|_code)\s*[:=]\s*(-?\d+)\b/i,
@@ -45,6 +54,8 @@ const EXIT_CODE_PATTERNS: readonly RegExp[] = [
 ]
 const OCCURRENCES_RE = /^Occurrences:\s*(\d+)\b/im
 const HOOK_META_RE = /^Hook:\s*([^\r\n]+)$/im
+const COMMAND_META_RE = /^Command:[ \t]*(\S[^\r\n]*)$/im
+const EVENT_WITH_MATCHER_RE = /^([A-Za-z][A-Za-z0-9_.-]*)(?:\s+\((.+)\)|:\s*(.+))$/
 
 const POWERSHELL_EXE_RE = /^(?:pwsh(?:-preview)?|powershell)(?:\.exe)?$/i
 const CMD_EXE_RE = /^cmd(?:\.exe)?$/i
@@ -91,8 +102,17 @@ const POSIX_SKIP_FLAGS = new Set(['-l', '-i', '-e', '-u', '-x', '--noprofile', '
 const METADATA_LINE_RE =
   /^(?:Hook|Source|Exit code|Outcome|Occurrences|Command|Error|stderr|stdout|Output)\s*:/i
 
+/** What ran a hook, each part null when the agent did not say it. */
+export interface HookIdentity {
+  hookEvent: string | null
+  /** What the event matched, such as `startup` for SessionStart or a tool's name for PreToolUse. */
+  hookMatcher: string | null
+  command: string | null
+}
+
 export interface HookFailurePayload {
   hookEvent?: string | null
+  hookMatcher?: string | null
   hookName?: string | null
   command?: string | null
   source?: string | null
@@ -109,12 +129,14 @@ export interface HookFailurePayload {
 
 export interface ParsedHookFailureTitle {
   hookEvent: string | null
+  hookMatcher?: string
   command: string | null
   repeatCount: number | null
 }
 
 export interface ParsedHookFailure {
   hookEvent: string | null
+  hookMatcher: string | null
   /** Full untruncated hook command or target text, when known. */
   command: string | null
   /** Concise single-line command label for the timeline row header. */
@@ -122,8 +144,6 @@ export interface ParsedHookFailure {
   exitCode: number | null
   repeatCount: number | null
   errorPreview: string | null
-  /** Concise single-line summary for the timeline header beside the "Hook failed" label. */
-  summary: string
   hasExpandableDetail: boolean
 }
 
@@ -148,6 +168,46 @@ function nonEmptyString(value: unknown): string | null {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Whether text after an event reads as a command line, not as the matcher agents put there. */
+function looksLikeHookCommand(hookEvent: string, text: string): boolean {
+  return !NAMED_MATCHER_EVENTS.has(hookEvent) && /[\s\\/]/.test(text)
+}
+
+/**
+ * Tells a hook's event, matcher and command apart. Claude Code names a hook `Event:matcher`, or
+ * only `Event` without a matcher, and sends no command; other agents may put the command there.
+ */
+export function describeHook(input: {
+  hookEvent?: string | null
+  hookName?: string | null
+  hookMatcher?: string | null
+  command?: string | null
+}): HookIdentity {
+  let hookEvent = nonEmptyString(input.hookEvent)
+  let hookMatcher = nonEmptyString(input.hookMatcher)
+  let command = nonEmptyString(input.command)
+  const hookName = nonEmptyString(input.hookName)
+  if (hookName) {
+    const colon = hookName.indexOf(':')
+    const prefix = colon === -1 ? hookName : hookName.slice(0, colon)
+    if (!hookEvent && KNOWN_HOOK_EVENTS.has(prefix)) hookEvent = prefix
+    if (hookEvent && prefix === hookEvent) {
+      const detail = colon === -1 ? null : nonEmptyString(hookName.slice(colon + 1))
+      if (detail && looksLikeHookCommand(hookEvent, detail)) command ??= detail
+      else if (detail !== command) hookMatcher ??= detail
+    } else if (/[\s\\/]/.test(hookName)) {
+      command ??= hookName
+    }
+  }
+  return { hookEvent, hookMatcher: hookEvent ? hookMatcher : null, command }
+}
+
+function splitEventMatcher(text: string): { hookEvent: string; hookMatcher: string | null } {
+  const match = EVENT_WITH_MATCHER_RE.exec(text)
+  if (!match) return { hookEvent: text, hookMatcher: null }
+  return { hookEvent: match[1]!, hookMatcher: nonEmptyString(match[2] ?? match[3]) }
 }
 
 function pathBaseName(filePath: string): string {
@@ -375,7 +435,7 @@ export function summarizeHookCommand(command: string): string {
 
 /**
  * Parses a hook failure title such as `Hook failed: powershell.exe ...`,
- * `Hook failed (PreToolUse): ...`, or `PreToolUse hook failed: ...`.
+ * `Hook failed (PreToolUse: Bash): ...`, or `PreToolUse hook failed: ...`.
  */
 export function parseHookFailureTitle(title: string): ParsedHookFailureTitle | null {
   const trimmed = title.trim()
@@ -393,11 +453,15 @@ export function parseHookFailureTitle(title: string): ParsedHookFailureTitle | n
   }
 
   let hookEvent: string | null
+  let hookMatcher: string | null = null
   let remainder: string | null
 
   const direct = HOOK_FAILED_PREFIX_RE.exec(withoutRepeat)
   if (direct) {
-    hookEvent = nonEmptyString(direct[1])
+    const named = nonEmptyString(direct[1])
+    const split = named ? splitEventMatcher(named) : null
+    hookEvent = split?.hookEvent ?? null
+    hookMatcher = split?.hookMatcher ?? null
     remainder = nonEmptyString(direct[2])
   } else {
     const prefixed = EVENT_HOOK_FAILED_RE.exec(withoutRepeat)
@@ -416,26 +480,40 @@ export function parseHookFailureTitle(title: string): ParsedHookFailureTitle | n
       const candidateRest = rawAfterColon.trim()
       if ((isKnown || isTightPascal) && candidateRest) {
         hookEvent = candidateEvent
-        remainder = candidateRest
+        if (isKnown && !looksLikeHookCommand(candidateEvent, candidateRest)) {
+          hookMatcher = candidateRest
+          remainder = null
+        } else {
+          remainder = candidateRest
+        }
       }
     }
   }
 
   return {
     hookEvent,
+    ...(hookMatcher ? { hookMatcher } : {}),
     command: remainder,
     repeatCount,
   }
 }
 
+function matcherField(raw: Record<string, unknown>): string | null {
+  return (
+    nonEmptyString(raw.hookMatcher) ??
+    nonEmptyString(raw.hook_matcher) ??
+    nonEmptyString(raw.matcher)
+  )
+}
+
 /** Extracts structured fields from a tool entry's `rawInput` string (plain command or JSON). */
-function parseHookRawInput(rawInput: string | undefined): {
-  command: string | null
-  hookEvent: string | null
-} {
-  if (!rawInput) return { command: null, hookEvent: null }
+function parseHookRawInput(
+  rawInput: string | undefined,
+): HookIdentity & { /** The input names its command as one. */ explicit: boolean } {
+  const none = { command: null, hookEvent: null, hookMatcher: null, explicit: false }
+  if (!rawInput) return none
   const trimmed = rawInput.trim()
-  if (!trimmed) return { command: null, hookEvent: null }
+  if (!trimmed) return none
   if (trimmed.startsWith('{')) {
     try {
       const parsed = JSON.parse(trimmed) as unknown
@@ -447,22 +525,26 @@ function parseHookRawInput(rawInput: string | undefined): {
             ? nonEmptyString(parsed.command.join(' '))
             : null) ??
           nonEmptyString(parsed.hook_command) ??
-          nonEmptyString(parsed.hookCommand) ??
-          nonEmptyString(parsed.hook_name) ??
-          nonEmptyString(parsed.hookName)
+          nonEmptyString(parsed.hookCommand)
         const hookEvent =
           nonEmptyString(parsed.hook_event) ??
           nonEmptyString(parsed.hookEvent) ??
           nonEmptyString(parsed.hook_event_name) ??
           nonEmptyString(parsed.hookEventName) ??
           nonEmptyString(parsed.event)
-        return { command, hookEvent }
+        const hook = describeHook({
+          hookEvent,
+          hookName: nonEmptyString(parsed.hook_name) ?? nonEmptyString(parsed.hookName),
+          hookMatcher: matcherField(parsed),
+          command,
+        })
+        return { ...hook, explicit: hook.command !== null }
       }
     } catch {
       // Treat non-JSON rawInput as a plain command string.
     }
   }
-  return { command: trimmed, hookEvent: null }
+  return { ...none, command: trimmed }
 }
 
 /** Extracts an exit code from a title or tool content items, when present. */
@@ -561,15 +643,26 @@ export function extractHookErrorPreview(content: readonly AnyToolContent[]): str
 
 function extractContentHookMeta(content: readonly AnyToolContent[]): {
   hookEvent: string | null
+  hookMatcher: string | null
+  /** A command `formatHookFailureMarkdown` wrote out because it could pass for a matcher. */
+  command: string | null
   repeatCount: number | null
 } {
   let hookEvent: string | null = null
+  let hookMatcher: string | null = null
+  let command: string | null = null
   let repeatCount: number | null = null
   for (const item of content) {
     if (item.type !== 'markdown') continue
     if (!hookEvent) {
       const match = HOOK_META_RE.exec(item.markdown)
-      if (match) hookEvent = match[1]!.trim()
+      if (match) {
+        const split = splitEventMatcher(match[1]!.trim())
+        hookEvent = split.hookEvent
+        hookMatcher = split.hookMatcher
+        const head = item.markdown.trimStart().split(/\r?\n\r?\n/, 1)[0]!
+        command = nonEmptyString(COMMAND_META_RE.exec(head)?.[1])
+      }
     }
     if (repeatCount === null) {
       const occ = OCCURRENCES_RE.exec(item.markdown)
@@ -579,7 +672,7 @@ function extractContentHookMeta(content: readonly AnyToolContent[]): {
       }
     }
   }
-  return { hookEvent, repeatCount }
+  return { hookEvent, hookMatcher, command, repeatCount }
 }
 
 /**
@@ -598,6 +691,7 @@ export function parseHookFailureEntry(
   const fromContent = extractContentHookMeta(content)
 
   const hookEvent = parsedTitle.hookEvent ?? fromRaw.hookEvent ?? fromContent.hookEvent
+  let hookMatcher = parsedTitle.hookMatcher ?? fromRaw.hookMatcher ?? fromContent.hookMatcher
   const repeatCount = parsedTitle.repeatCount ?? fromContent.repeatCount
 
   // Prefer the untruncated command from rawInput whenever title was truncated or shorter.
@@ -613,20 +707,21 @@ export function parseHookFailureEntry(
     if (stripped) command = stripped
   }
 
+  // Threads saved before the matcher was kept apart hold it, or the event alone, as the command.
+  const mayHoldMatcher =
+    !parsedTitle.hookMatcher &&
+    !fromRaw.explicit &&
+    !fromContent.command &&
+    (fromContent.hookEvent !== null || content.some(isToolContentDigest))
+  if (command && hookEvent && mayHoldMatcher && !looksLikeHookCommand(hookEvent, command)) {
+    if (command !== hookEvent) hookMatcher ??= command
+    command = null
+  }
+
   const commandSummary = command ? summarizeHookCommand(command) : null
   const exitCode = extractHookExitCode(entry.title, content)
   const errorPreview = extractHookErrorPreview(content)
 
-  const parts: string[] = []
-  if (hookEvent) parts.push(hookEvent)
-  if (commandSummary) parts.push(commandSummary)
-  if (exitCode !== null) parts.push(`exit ${exitCode}`)
-  if (repeatCount !== null && repeatCount > 1) parts.push(`×${repeatCount}`)
-  if (errorPreview && errorPreview !== commandSummary && errorPreview !== command) {
-    parts.push(errorPreview)
-  }
-
-  const summary = parts.join(' · ')
   const hasExpandableDetail = Boolean(
     command ||
     (entry.rawInput && entry.rawInput.trim() !== '') ||
@@ -636,14 +731,31 @@ export function parseHookFailureEntry(
 
   return {
     hookEvent,
+    hookMatcher,
     command,
     commandSummary,
     exitCode,
     repeatCount,
     errorPreview,
-    summary,
     hasExpandableDetail,
   }
+}
+
+/**
+ * Concise single-line summary for the timeline header beside the "Hook failed" label, starting with
+ * `name`: the event and matcher in the reader's language, or null when the agent named no event.
+ */
+export function hookFailureSummary(hook: ParsedHookFailure, name: string | null): string {
+  const { command, commandSummary, exitCode, repeatCount, errorPreview } = hook
+  const parts: string[] = []
+  if (name) parts.push(name)
+  if (commandSummary) parts.push(commandSummary)
+  if (exitCode !== null) parts.push(`exit ${exitCode}`)
+  if (repeatCount !== null && repeatCount > 1) parts.push(`×${repeatCount}`)
+  if (errorPreview && errorPreview !== commandSummary && errorPreview !== command) {
+    parts.push(errorPreview)
+  }
+  return parts.join(' · ')
 }
 
 /**
@@ -670,9 +782,10 @@ export function failedToolFallbackDetails(
   const hook = parseHookFailureEntry(entry)
   const rawInput = typeof entry.rawInput === 'string' ? entry.rawInput.trim() : ''
   if (hook) {
-    const command = hook.command ?? (entry.title.trim() || null)
-    const rawInputDetail =
-      rawInput && rawInput !== command && rawInput !== entry.title.trim() ? rawInput : null
+    const { command } = hook
+    // Plain input is the command, or in older threads the matcher the header already names.
+    const shown = rawInput === command || (command === null && !rawInput.startsWith('{'))
+    const rawInputDetail = rawInput && !shown && rawInput !== entry.title.trim() ? rawInput : null
     return { command, titleDetail: null, rawInputDetail }
   }
   if (entry.status !== 'failed') {
@@ -694,16 +807,16 @@ export function failedToolFallbackDetails(
  */
 export function formatHookFailureTitle(input: {
   hookEvent?: string | null
-  hookName?: string | null
+  hookMatcher?: string | null
   command?: string | null
   repeatCount?: number | null
 }): string {
   const event = nonEmptyString(input.hookEvent)
-  let detail = nonEmptyString(input.command) ?? nonEmptyString(input.hookName)
-  if (detail && event && detail.startsWith(`${event}:`)) {
-    detail = nonEmptyString(detail.slice(event.length + 1)) ?? detail
-  }
-  const prefix = event ? `Hook failed (${event})` : 'Hook failed'
+  const matcher = nonEmptyString(input.hookMatcher)
+  const detail = nonEmptyString(input.command)
+  // A matcher the title's parentheses cannot hold stays in the body's `Hook:` line.
+  const named = matcher && !/[()\r\n]/.test(matcher) ? `${event}: ${matcher}` : event
+  const prefix = event ? `Hook failed (${named})` : 'Hook failed'
   const repeat =
     typeof input.repeatCount === 'number' &&
     Number.isInteger(input.repeatCount) &&
@@ -726,19 +839,28 @@ export function formatHookFailureMarkdown(payload: HookFailurePayload): string {
   const meta: string[] = []
 
   const hookEvent = nonEmptyString(payload.hookEvent)
-  const rawHookName = nonEmptyString(payload.hookName)
   const command = nonEmptyString(payload.command)
-  let hookName = rawHookName
-  if (hookName && hookEvent && hookName.startsWith(`${hookEvent}:`)) {
-    hookName = nonEmptyString(hookName.slice(hookEvent.length + 1))
-  }
+  const hookMatcher = nonEmptyString(payload.hookMatcher)
+  let hookName = nonEmptyString(payload.hookName)
+  if (hookName && hookEvent && `${hookName}:`.startsWith(`${hookEvent}:`)) hookName = null
   if (hookName && command && hookName === command) {
     hookName = null
   }
 
-  if (hookEvent && hookName) meta.push(`Hook: ${hookEvent} (${hookName})`)
+  if (hookEvent && hookMatcher) meta.push(`Hook: ${hookEvent} (${hookMatcher})`)
+  else if (hookEvent && hookName) meta.push(`Hook: ${hookEvent} (${hookName})`)
   else if (hookEvent) meta.push(`Hook: ${hookEvent}`)
   else if (hookName) meta.push(`Hook: ${hookName}`)
+
+  // A one-word command could pass for a matcher when the entry is read back, so name it as one.
+  if (
+    command &&
+    hookEvent &&
+    !payload.includeCommand &&
+    !looksLikeHookCommand(hookEvent, command)
+  ) {
+    meta.push(`Command: ${command}`)
+  }
 
   const source = nonEmptyString(payload.source)
   if (source) meta.push(`Source: ${source}`)
@@ -882,14 +1004,19 @@ export function formatRawToolFailureOutput(
     nonEmptyString(rawOutput.detail) ??
     nonEmptyString(rawOutput.details)
   const exitCode = numericExitCode(rawOutput)
-  const hookEvent =
+  const namedEvent =
     nonEmptyString(rawOutput.hookEvent) ??
     nonEmptyString(rawOutput.hook_event) ??
     nonEmptyString(rawOutput.hookEventName) ??
     nonEmptyString(rawOutput.hook_event_name) ??
     nonEmptyString(rawOutput.event)
   const hookName = nonEmptyString(rawOutput.hookName) ?? nonEmptyString(rawOutput.hook_name)
-  const command = rawOutputHookCommand(rawOutput)
+  const { hookEvent, hookMatcher, command } = describeHook({
+    hookEvent: namedEvent,
+    hookName,
+    hookMatcher: matcherField(rawOutput),
+    command: rawOutputHookCommand(rawOutput),
+  })
   const source =
     nonEmptyString(rawOutput.source) ??
     nonEmptyString(rawOutput.hookSource) ??
@@ -925,6 +1052,7 @@ export function formatRawToolFailureOutput(
     }
     const formatted = formatHookFailureMarkdown({
       hookEvent,
+      hookMatcher,
       hookName,
       command,
       source,
