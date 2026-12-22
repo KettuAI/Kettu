@@ -55,6 +55,11 @@ import { TaskCard } from '@renderer/features/tasks/task-card'
 import { badgeInUse } from './row-badges'
 import { RowToolTooltip } from './row-tool-tooltip'
 import { hasSessionIndicator, joinBackground, rowStatus, type RowStatus } from './row-status'
+import { opens } from '@renderer/features/theme-components/active'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
+import { MenuPress, ThemedControl } from '@renderer/features/theme-components/themed-control'
+import { ThemedRowMenu } from './themed-row-menu'
+import { statusFields } from './themed-rows'
 import { archiveTask } from '@renderer/features/tasks/actions'
 import {
   CancelTaskDialog,
@@ -254,6 +259,9 @@ export const TaskRow = memo(function TaskRow({
   // 无项目文件夹缩进的顶层任务行（paddingLeft 仅 6px，如置顶分组与活动视图）左伸的折角箭头会被侧栏滚动盒裁切，
   // 与 SessionRow 保持一致，改为标题右侧的轻折叠标。
   const inlineStepsToggle = !indent && hasSteps
+  const themed = useThemeComponent('sidebar.task')
+  const { t: tr } = useTranslation('sidebar')
+  const moreRef = useRef<HTMLElement>(null)
   const caret = hasSteps && !inlineStepsToggle && (
     <span
       role="button"
@@ -278,6 +286,16 @@ export const TaskRow = memo(function TaskRow({
     </span>
   )
 
+  const pullsMark = hasBadges && (
+    <PullRequestsBadge
+      prs={prs}
+      sessionIdOf={(pr) => sessionByUrl.get(pr.url) ?? null}
+      hostId={hostId}
+      onOpen={() => setCardOpen(false)}
+      onPopupOpenChange={setBadgeOpen}
+    />
+  )
+
   const rowBody = (
     <RowBody>
       {mark}
@@ -285,15 +303,7 @@ export const TaskRow = memo(function TaskRow({
         {task.title}
       </span>
       <RowHostName hostId={hostId} />
-      {hasBadges && (
-        <PullRequestsBadge
-          prs={prs}
-          sessionIdOf={(pr) => sessionByUrl.get(pr.url) ?? null}
-          hostId={hostId}
-          onOpen={() => setCardOpen(false)}
-          onPopupOpenChange={setBadgeOpen}
-        />
-      )}
+      {pullsMark}
       {inlineStepsToggle ? (
         <span
           role="button"
@@ -449,6 +459,61 @@ export const TaskRow = memo(function TaskRow({
       </>
     ) : null
 
+  const drawn = themed && (
+    <ThemedControl
+      of={themed}
+      control={button}
+      holds
+      roving
+      data={{
+        id: task.id,
+        title: task.title,
+        workflow: task.workflowName,
+        state: task.status,
+        ...statusFields(tr, away ? null : status),
+        current,
+        away,
+        host: remoteHostPill?.name,
+        selected: Boolean(completedPicked),
+        selecting,
+        unread: status.unread,
+        draft: hasDraft,
+        canArchive: archiveTool,
+        steps: stepCount,
+        expanded: hasSteps && expanded,
+        gutter: Boolean(indent),
+        step: progress ?? undefined,
+        branch: task.branch ?? undefined,
+        context,
+        labels: {
+          more: tr('row.moreFor', { title: task.title }),
+          archive: tr('row.archive'),
+          toggle: expanded ? tr('row.collapse') : tr('row.expand'),
+          draft: tr('row.draft'),
+        },
+      }}
+      actions={{
+        more: selecting
+          ? null
+          : opens((trigger) => (
+              <MenuPress trigger={trigger} open={moreOpen} onPress={setMoreOpen} ref={moreRef} />
+            )),
+        archive: archiveTool
+          ? () => {
+              setCardOpen(false)
+              archiveTask(task)
+            }
+          : null,
+        toggle: hasSteps && !selecting ? () => setExpanded(!expanded) : null,
+      }}
+      parts={{
+        ring: mark,
+        pulls: pullsMark,
+        status: !away && <SessionIndicator status={status} expiring={null} collapseEmpty />,
+      }}
+    />
+  )
+
   const layoutActive =
     Boolean(reorderGroup) &&
     (sortState.groupSorting || sortState.groupSettling) &&
@@ -533,7 +598,7 @@ export const TaskRow = memo(function TaskRow({
                 <HoverCardTrigger
                   delay={600}
                   closeDelay={0}
-                  render={<ContextMenuTrigger render={button} />}
+                  render={<ContextMenuTrigger render={drawn ?? button} />}
                 />
                 {cardMounted && (
                   <HoverCardContent
@@ -553,52 +618,68 @@ export const TaskRow = memo(function TaskRow({
                 </ContextMenuContent>
               )}
             </ContextMenu>
-            <span className="ui-as-chat-row__tools">
-              <DropdownMenu
+            {drawn ? (
+              <ThemedRowMenu
                 open={moreOpen}
                 onOpenChange={setMoreOpen}
-                onOpenChangeComplete={(open) => {
-                  if (!open) setMoreMounted(false)
-                  rename.menu.onOpenChangeComplete(open)
+                onClosed={() => {
+                  setMoreMounted(false)
+                  rename.menu.onOpenChangeComplete(false)
                 }}
+                at={moreRef}
+                row={row}
+                finalFocus={rename.menu.finalFocus}
               >
-                <RowToolTooltip label={t('sidebar:row.more')}>
-                  <DropdownMenuTrigger
-                    render={
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        aria-label={t('sidebar:row.moreFor', { title: task.title })}
-                        className="ui-as-chat-row__tool"
-                      />
-                    }
-                  >
-                    <Glyph icon={MoreHorizontalIcon} size={15} />
-                  </DropdownMenuTrigger>
-                </RowToolTooltip>
-                {moreMounted && (
-                  <DropdownMenuContent align="start" finalFocus={rename.menu.finalFocus}>
-                    {menuItems}
-                  </DropdownMenuContent>
+                {moreMounted && menuItems}
+              </ThemedRowMenu>
+            ) : (
+              <span className="ui-as-chat-row__tools">
+                <DropdownMenu
+                  open={moreOpen}
+                  onOpenChange={setMoreOpen}
+                  onOpenChangeComplete={(open) => {
+                    if (!open) setMoreMounted(false)
+                    rename.menu.onOpenChangeComplete(open)
+                  }}
+                >
+                  <RowToolTooltip label={t('sidebar:row.more')}>
+                    <DropdownMenuTrigger
+                      render={
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          aria-label={t('sidebar:row.moreFor', { title: task.title })}
+                          className="ui-as-chat-row__tool"
+                        />
+                      }
+                    >
+                      <Glyph icon={MoreHorizontalIcon} size={15} />
+                    </DropdownMenuTrigger>
+                  </RowToolTooltip>
+                  {moreMounted && (
+                    <DropdownMenuContent align="start" finalFocus={rename.menu.finalFocus}>
+                      {menuItems}
+                    </DropdownMenuContent>
+                  )}
+                </DropdownMenu>
+                {archiveTool && (
+                  <RowToolTooltip label={t('sidebar:row.archive')}>
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      aria-label={t('sidebar:row.archive')}
+                      onClick={() => {
+                        setCardOpen(false)
+                        archiveTask(task)
+                      }}
+                      className="ui-as-chat-row__tool ui-as-chat-row__archive"
+                    >
+                      <Glyph icon={Archive01Icon} size={14} />
+                    </button>
+                  </RowToolTooltip>
                 )}
-              </DropdownMenu>
-              {archiveTool && (
-                <RowToolTooltip label={t('sidebar:row.archive')}>
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    aria-label={t('sidebar:row.archive')}
-                    onClick={() => {
-                      setCardOpen(false)
-                      archiveTask(task)
-                    }}
-                    className="ui-as-chat-row__tool ui-as-chat-row__archive"
-                  >
-                    <Glyph icon={Archive01Icon} size={14} />
-                  </button>
-                </RowToolTooltip>
-              )}
-            </span>
+              </span>
+            )}
           </>
         )}
       </div>

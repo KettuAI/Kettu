@@ -1,7 +1,7 @@
 // The parts of the window a theme can redraw: its bars and the side panel. Each is one button, row
 // or tab, which keeps what it does, its tooltip and its menu.
 
-import { flag, optional, text, type ComponentSpec } from '../schema'
+import { flag, list, number, optional, text, texts, type ComponentSpec } from '../schema'
 
 export const WINDOW_COMPONENTS = {
   'window.activity': {
@@ -104,5 +104,51 @@ export const WINDOW_COMPONENTS = {
     },
     actions: { close: 'Closes it' },
     parts: { icon: 'Its icon, or moving dots while an agent uses it' },
+  },
+  'search.result': {
+    about:
+      'One row of the search over everything. A press or Enter opens it, and the arrow keys move from row to row. The field, the scopes and the names of the groups are drawn by Kettu.',
+    fields: {
+      kind: text(
+        '`session`, `conversation` found by what was said, `bot`, `task`, `workflow`, `project`, `artifact`, `routine`, `section` of Settings, `action`, `pluginAction`, or `more` for the row that shows all',
+      ),
+      title: text('Its name'),
+      about: optional(text('More about it, such as its project')),
+      snippet: optional(text('The passage what was typed was found in')),
+      when: optional(text('When it last changed, or what it is set to')),
+      keys: texts('The keys of its shortcut'),
+      selected: flag('Whether Enter opens it'),
+      disabled: flag('Whether it is still being searched again, and does nothing'),
+    },
+    parts: {
+      icon: 'Its mark',
+      title: 'Its name, with what was typed marked in it',
+      about: 'The same of `about`',
+      snippet: 'The same of `snippet`',
+    },
+  },
+  'window.toast': {
+    about:
+      'A message that shows for a moment, such as what was archived. How several stand behind each other, swiping one away, its keys and its time stay as they are. Its buttons do what they do when `k-action` names their `id`. Over an approval or a sign-in Kettu draws it.',
+    fields: {
+      tone: text('`success`, `warning`, `error`, `info`, `loading` or `plain`'),
+      title: text('What it says'),
+      description: optional(text('More about it')),
+      buttons: list('What it offers, such as Undo', {
+        id: text('For `k-action`, and for the `name` of a `k-part` that places its icon'),
+        label: text('Its name'),
+      }),
+      behind: flag('Whether it stands behind the newest one, when only its edge shows'),
+      seconds: optional(number('How long it stays; missing while it stays until it is closed')),
+      closeLabel: text('What `close` is called'),
+    },
+    actions: { close: 'Closes it' },
+    parts: {
+      icon: 'Its mark, such as a check, an archive box or a spinner',
+      timer: 'A thin line that runs down with its time and stops with it',
+    },
+    layout: {
+      at: ['top', 'top-left', 'top-right', 'bottom', 'bottom-left', 'bottom-right'],
+    },
   },
 } as const satisfies Record<string, ComponentSpec>

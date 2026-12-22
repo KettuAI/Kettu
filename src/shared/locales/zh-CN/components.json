@@ -27,7 +27,15 @@
     "thread-tool": "工具调用",
     "thread-thought": "思考",
     "thread-subagent": "子智能体",
-    "thread-changes": "改动的文件"
+    "thread-changes": "改动的文件",
+    "sidebar-session": "会话行",
+    "sidebar-task": "任务行",
+    "sidebar-bot": "Bot 行",
+    "sidebar-project": "项目行",
+    "sidebar-host": "电脑标题行",
+    "sidebar-account": "账号行",
+    "window-toast": "通知",
+    "search-result": "搜索结果"
   },
   "choose": {
     "title": "组件",

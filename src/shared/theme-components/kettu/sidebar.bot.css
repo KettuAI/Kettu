@@ -1,0 +1,113 @@
+:scope {
+  position: relative;
+  display: flex;
+  flex: 1;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 6px;
+  border-radius: var(--sidebar-item-radius);
+  color: var(--sidebar-item-fg);
+  font-size: var(--text-ui);
+  text-align: left;
+}
+:scope:hover,
+:scope[data-popup-open] {
+  background: var(--sidebar-item-hover-bg);
+  color: var(--sidebar-item-hover-fg);
+}
+:scope[data-current] {
+  background: var(--sidebar-item-active-bg);
+  color: var(--sidebar-item-active-fg);
+}
+:scope[data-away] {
+  color: var(--faint);
+}
+:scope:focus-visible {
+  outline: var(--border-width-focus) solid var(--ring);
+  outline-offset: -2px;
+}
+.avatar,
+.agent {
+  flex: none;
+}
+.text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.first {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: calc(19px * var(--ui-scale));
+}
+.name {
+  overflow: hidden;
+  min-width: 0;
+  color: var(--ink);
+  font-size: calc(13.5px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.line {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
+}
+.fold {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding: 0 4px;
+  border-radius: 4px;
+  color: var(--faint);
+  font-size: var(--text-hint);
+}
+.end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  align-self: flex-start;
+  height: calc(20px * var(--ui-scale));
+  gap: 6px;
+  color: var(--faint);
+  font-size: var(--text-hint);
+}
+.tools {
+  position: absolute;
+  right: 4px;
+  top: 5px;
+  display: flex;
+  opacity: 0;
+  pointer-events: none;
+}
+.tools button {
+  display: grid;
+  place-items: center;
+  width: calc(24px * var(--ui-scale));
+  height: calc(24px * var(--ui-scale));
+  border-radius: 6px;
+  color: var(--muted);
+}
+.tools button:hover,
+.fold:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+:scope:is(:hover, :focus-visible, :has([data-popup-open])) .end {
+  visibility: hidden;
+}
+:scope:is(:hover, :focus-visible, :has([data-popup-open])) .tools {
+  opacity: 1;
+  pointer-events: auto;
+}
+.needs {
+  display: inline-flex;
+  align-items: center;
+}

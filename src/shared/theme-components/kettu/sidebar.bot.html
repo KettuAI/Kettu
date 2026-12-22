@@ -1,0 +1,36 @@
+<k-part name="avatar" class="avatar" />
+<span class="text">
+  <span class="first">
+    <span class="name">{name}</span>
+    <span class="agent" title="{model}"><k-part name="agent" size="12" /></span>
+    <k-icon k-if="private" name="SquareLock01" size="12" />
+    <button class="fold" k-if="chats > 1" k-action="toggle" aria-label="{labels.toggle}">
+      {labels.chats}
+      <k-icon k-if="expanded" name="ArrowDown01" size="11" />
+      <k-icon k-if="!expanded" name="ArrowRight01" size="11" />
+    </button>
+  </span>
+  <k-part name="line" class="line" />
+</span>
+<span class="end">
+  <span k-if="host">{host}</span>
+  <k-part k-if="showsTime" name="time" />
+  <button
+    class="needs"
+    k-if="waiting"
+    k-action="needs"
+    title="{labels.needs}"
+    aria-label="{labels.needs}"
+  >
+    <k-part name="status" />
+  </button>
+  <k-part k-if="!waiting" name="status" />
+</span>
+<span class="tools">
+  <button k-action="more" title="{labels.more}" aria-label="{labels.more}">
+    <k-icon name="MoreHorizontal" size="15" />
+  </button>
+  <button k-if="!away" k-action="new" title="{labels.new}" aria-label="{labels.new}">
+    <k-icon name="Add01" size="14" />
+  </button>
+</span>
