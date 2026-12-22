@@ -665,6 +665,13 @@ export function findActiveToolEntryId(ctx: MapperContext, toolCallId: string): s
   return null
 }
 
+/** Whether the row a tool call's update changes already has content. */
+export function hasToolContent(ctx: MapperContext, toolCallId: string): boolean {
+  const id = findActiveToolEntryId(ctx, toolCallId)
+  const entry = id === null ? undefined : ctx.thread.byId[id]
+  return entry?.kind === 'tool' && entry.content.length > 0
+}
+
 /** Finds the bound or newest tool entry matching `toolCallId`, including terminal entries. */
 export function findToolEntryId(ctx: MapperContext, toolCallId: string): string | null {
   if (typeof toolCallId !== 'string' || toolCallId === '') return null

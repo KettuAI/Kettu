@@ -10,7 +10,10 @@ interface End<T> {
   close(): void
 }
 
-/** Two connected ends; each message arrives on a later task, copied as a real channel would. */
+/**
+ * Two connected ends; each message arrives on a later task, copied as a real channel would. After
+ * 1 ms, which is what Node.js makes of 0: a fake clock may run a later 0 before an earlier one.
+ */
 function pair<T>(copy: (message: T) => T): [End<T>, End<T>] {
   const listeners: (((message: T) => void) | null)[] = [null, null]
   const waiting: T[][] = [[], []]
@@ -22,7 +25,7 @@ function pair<T>(copy: (message: T) => T): [End<T>, End<T>] {
     // After the messages already on their way.
     setTimeout(() => {
       for (const side of closeListeners) for (const notify of side.splice(0)) notify()
-    }, 0)
+    }, 1)
   }
   const end = (self: 0 | 1): End<T> => {
     const other = self === 0 ? 1 : 0
@@ -34,14 +37,14 @@ function pair<T>(copy: (message: T) => T): [End<T>, End<T>] {
           const listener = listeners[other]
           if (listener) listener(copied)
           else waiting[other]!.push(copied)
-        }, 0)
+        }, 1)
       },
       onMessage: (listener) => {
         listeners[self] = listener
         for (const message of waiting[self]!.splice(0)) listener(message)
       },
       onClose: (listener) => {
-        if (closed) setTimeout(listener, 0)
+        if (closed) setTimeout(listener, 1)
         else closeListeners[self]!.push(listener)
       },
       close,

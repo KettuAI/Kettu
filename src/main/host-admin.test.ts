@@ -6,8 +6,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { HostAdminEvent, HostSettingsPart } from '@shared/remote/host-admin'
 import { PortRequestError } from '@shared/port-rpc'
+import { MAX_MESSAGE } from '@shared/remote/channel'
 import {
   HostAdmin,
+  PRINT_PDF_MAX_BYTES,
   runnableProgram,
   type AdminRemote,
   type AdminStorage,
@@ -2101,6 +2103,27 @@ describe('host-admin-remote', () => {
       await expect(
         admin.answer(OTHER_ID, 'artifacts.printPdf', { id: 'art_html', version: 1 }),
       ).resolves.toEqual({ result: pdf.toString('base64') })
+
+      const largest = Buffer.alloc(PRINT_PDF_MAX_BYTES)
+      const tooLarge = Buffer.alloc(PRINT_PDF_MAX_BYTES + 1)
+      const encode = vi.spyOn(tooLarge, 'toString')
+      const sized = createAdmin(
+        settings,
+        {},
+        { printPdf: async (id) => (id === 'art_largest' ? largest : tooLarge) },
+      )
+      const fits = await sized.admin.answer(OTHER_ID, 'artifacts.printPdf', {
+        id: 'art_largest',
+        version: 1,
+      })
+      expect(JSON.stringify(fits).length).toBeLessThan(MAX_MESSAGE)
+      expect(fits).toHaveProperty('result')
+      await expect(
+        sized.admin.answer(OTHER_ID, 'artifacts.printPdf', { id: 'art_huge', version: 1 }),
+      ).resolves.toMatchObject({
+        error: { code: 'unsupported', message: enMain.hostAdmin.pdfTooLarge },
+      })
+      expect(encode).not.toHaveBeenCalled()
 
       await expect(
         admin.answer(OTHER_ID, 'artifacts.printPdf', { id: 'art_canvas', version: 1 }),

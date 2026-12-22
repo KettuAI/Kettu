@@ -15,6 +15,10 @@ import {
 import type { Platform } from './platform'
 import type { AgentId } from './agents'
 import type { SessionSummary } from './agent-host'
+import {
+  resolveDelegatedTargetHostId,
+  resolveRemoteDispatchTargetHostId,
+} from './cross-host-delegation'
 
 /** Maximum number of distinct sessions referenced in a single message. */
 export const SESSION_MENTION_LIMIT = 12
@@ -375,6 +379,72 @@ export function splitSessionMentionsPrompt(text: string): ParsedSessionMentionsP
   return { text: body, sessions }
 }
 
+/** The two host ids needed to translate between this window's and a composer host's perspective. */
+export interface ComposerHostPerspective {
+  /** Client-perspective id of the host the composer's session or Bot lives on (null for this computer). */
+  composerHostId: string | null
+  /** This computer's host id as paired hosts know it, or null while it is unknown. */
+  selfHostId: string | null
+}
+
+/**
+ * Translates a client-perspective host id into the composer host's own perspective, where `null`
+ * means that host itself. Returns `undefined` when this computer's identity there is unknown, in
+ * which case the session must not be referenced.
+ */
+export function toComposerHostId(
+  clientHostId: string | null,
+  { composerHostId, selfHostId }: ComposerHostPerspective,
+): string | null | undefined {
+  return resolveRemoteDispatchTargetHostId({
+    originHostId: composerHostId,
+    targetHostId: clientHostId,
+    selfHostId,
+  })
+}
+
+/** Inverse of `toComposerHostId`: a host id written on the composer's host, as this window names it. */
+export function toClientHostId(
+  hostId: string | null,
+  { composerHostId, selfHostId }: ComposerHostPerspective,
+): string | null {
+  return resolveDelegatedTargetHostId({
+    originHostId: composerHostId,
+    recordedTargetHostId: hostId,
+    selfHostId,
+  })
+}
+
+/**
+ * Re-expresses a draft's references for a composer on another host. A reference that host cannot
+ * address turns into its plain quoted title instead of naming the wrong computer.
+ */
+export function rebaseSessionMentions(
+  text: string,
+  refs: readonly SessionMentionRef[],
+  from: ComposerHostPerspective,
+  to: ComposerHostPerspective,
+): { text: string; refs: SessionMentionRef[] } {
+  const kept: SessionMentionRef[] = []
+  let next = text
+  for (const ref of refs) {
+    const clientHostId =
+      ref.clientHostId !== undefined ? ref.clientHostId : toClientHostId(ref.hostId, from)
+    const hostId = toComposerHostId(clientHostId, to)
+    if (hostId === undefined) {
+      next = next.replaceAll(sessionMentionToken(ref.id), () => sessionMentionMarker(ref))
+    } else {
+      kept.push({ ...ref, hostId, clientHostId })
+    }
+  }
+  return { text: next, refs: kept }
+}
+
+/** The quoted title a reference's token becomes in the sent text. */
+function sessionMentionMarker(ref: SessionMentionRef): string {
+  return `"${singleLineText(ref.title) || ref.sessionId}"`
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
@@ -382,17 +452,21 @@ function escapeRegExp(value: string): string {
 export interface RestoredSessionMentions {
   text: string
   refs: SessionMentionRef[]
-  unplaced: ParsedSessionMention[]
+  /** The items of `refs` whose title was not found in the text, so no token stands for them. */
+  unplaced: SessionMentionRef[]
 }
 
 /**
  * Restores inline `[[session:<id>]]` tokens in `text` from a parsed `splitSessionMentionsPrompt`
  * result by matching each referenced session's quoted inline title (`"Title"`), longest first,
  * so sent threads render inline chips and edit-and-resend / queue-edit restore editable chips.
+ * Each session takes one occurrence of its title, in order, so sessions with equal titles all keep
+ * their own chip and further occurrences stay text. `perspective` is that of the message's session.
  */
 export function restoreSessionMentionTokens(
   text: string,
   sessions: readonly ParsedSessionMention[],
+  perspective: ComposerHostPerspective,
   idPrefix = 'rs',
 ): RestoredSessionMentions {
   if (sessions.length === 0) return { text, refs: [], unplaced: [] }
@@ -401,7 +475,7 @@ export function restoreSessionMentionTokens(
     id: `${idPrefix}${index}`,
     sessionId: item.sessionId,
     hostId: item.hostId,
-    clientHostId: item.hostId,
+    clientHostId: toClientHostId(item.hostId, perspective),
     ...(item.hostName ? { hostName: item.hostName } : {}),
     projectPath: item.projectPath === 'none' ? '' : item.projectPath,
     projectName: item.projectPath === 'none' ? '' : item.projectName,
@@ -410,56 +484,35 @@ export function restoreSessionMentionTokens(
   }))
 
   if (!text) {
-    return { text, refs, unplaced: [...sessions] }
+    return { text, refs, unplaced: [...refs] }
   }
 
-  const placedIds = new Set<string>()
-  const entries = refs
-    .map((ref, index) => ({
-      marker: `"${singleLineText(ref.title) || ref.sessionId}"`,
-      ref,
-      parsed: sessions[index]!,
-    }))
-    .sort((a, b) => b.marker.length - a.marker.length)
-
-  const byMarker = new Map<string, SessionMentionRef>()
-  const patterns: string[] = []
-  for (const entry of entries) {
-    if (byMarker.has(entry.marker)) continue
-    byMarker.set(entry.marker, entry.ref)
-    patterns.push(escapeRegExp(entry.marker))
+  const waiting = new Map<string, SessionMentionRef[]>()
+  for (const ref of refs) {
+    const marker = sessionMentionMarker(ref)
+    const sameTitle = waiting.get(marker)
+    if (sameTitle) sameTitle.push(ref)
+    else waiting.set(marker, [ref])
   }
+  const patterns = [...waiting.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp)
 
-  const re = new RegExp(patterns.join('|'), 'g')
-  const restored = text.replace(re, (hit) => {
-    const ref = byMarker.get(hit)
-    if (!ref) return hit
-    placedIds.add(ref.sessionId)
-    return sessionMentionToken(ref.id)
+  const restored = text.replace(new RegExp(patterns.join('|'), 'g'), (hit) => {
+    const ref = waiting.get(hit)?.shift()
+    return ref ? sessionMentionToken(ref.id) : hit
   })
 
-  const unplaced = sessions.filter((item) => !placedIds.has(item.sessionId))
-  return { text: restored, refs, unplaced }
+  const unplaced = new Set([...waiting.values()].flat())
+  return { text: restored, refs, unplaced: refs.filter((ref) => unplaced.has(ref)) }
 }
 
-/**
- * Translates a session's client-perspective host id into the Bot's own host perspective so grant
- * checks match how the Bot host stores `bot.grants` (`null` means the Bot's own home machine).
- * Returns `undefined` when the mapping cannot be resolved (e.g. a remote Bot checking a local
- * session before `selfHostId` is known).
- */
-export function toBotPerspectiveHostId(
-  clientHostId: string | null,
-  botHomeHostId: string | null,
-  selfHostId?: string | null,
-): string | null | undefined {
-  if (botHomeHostId === null) return clientHostId
-  if (clientHostId === botHomeHostId) return null
-  if (clientHostId === null) {
-    const trimmedSelf = selfHostId?.trim()
-    return trimmedSelf ? trimmedSelf : undefined
-  }
-  return clientHostId
+/** Puts references without a place in the text after it, so an editable draft keeps them all. */
+export function appendSessionMentionTokens(
+  text: string,
+  refs: readonly SessionMentionRef[],
+): string {
+  if (refs.length === 0) return text
+  const tokens = refs.map((ref) => sessionMentionToken(ref.id)).join(' ')
+  return text.trim() ? `${text}\n\n${tokens}` : tokens
 }
 
 function highestGrantForSession(
@@ -564,6 +617,8 @@ export interface FilterMentionableSessionsOptions {
   excludeSessionId?: string | null
   /** Host id of the active composer (null for this computer). */
   currentHostId?: string | null
+  /** This computer's host id as paired hosts know it; without it a remote composer lists no local session. */
+  selfHostId?: string | null
   /** Raw host path of the active composer's project, or null for New session with no project. */
   currentProjectPath?: string | null
   /** Platform of `currentHostId` for path normalization. */
@@ -599,6 +654,7 @@ export function filterMentionableSessions(
   const {
     excludeSessionId = null,
     currentHostId = null,
+    selfHostId = null,
     currentProjectPath = null,
     currentProjectPlatform = 'linux',
     includeArchived = false,
@@ -613,6 +669,11 @@ export function filterMentionableSessions(
 
   for (const candidate of candidates) {
     if (!isMentionableRegularCandidate(candidate, { excludeSessionId, includeArchived })) continue
+    const hostId = toComposerHostId(candidate.clientHostId, {
+      composerHostId: currentHostId,
+      selfHostId,
+    })
+    if (hostId === undefined) continue
 
     const rawPath = candidate.projectPath.trim()
     const title = singleLineText(candidate.title ?? '') || untitledLabel
@@ -642,7 +703,7 @@ export function filterMentionableSessions(
     const row: MentionableSessionRow = {
       sessionId: candidate.sessionId,
       title,
-      hostId: candidate.clientHostId,
+      hostId,
       clientHostId: candidate.clientHostId,
       hostName,
       projectPath: candidate.scratch ? '' : rawPath,
@@ -685,7 +746,10 @@ export function botGrantForSessionCandidate(
   if (candidate.scratch || candidate.prepared || candidate.missing) return null
   const rawPath = candidate.projectPath.trim()
   if (!rawPath) return null
-  const botHostId = toBotPerspectiveHostId(candidate.clientHostId, botHomeHostId, selfHostId)
+  const botHostId = toComposerHostId(candidate.clientHostId, {
+    composerHostId: botHomeHostId,
+    selfHostId,
+  })
   if (botHostId === undefined) return null
   const grantLevel = highestGrantForSession(grants, temporaryGrants, botHostId, {
     projectPath: rawPath,
@@ -727,7 +791,10 @@ export function filterGrantedBotSessions(
     const rawPath = candidate.projectPath.trim()
     if (!rawPath) continue
 
-    const botHostId = toBotPerspectiveHostId(candidate.clientHostId, botHomeHostId, selfHostId)
+    const botHostId = toComposerHostId(candidate.clientHostId, {
+      composerHostId: botHomeHostId,
+      selfHostId,
+    })
     if (botHostId === undefined) continue
 
     const grantLevel = highestGrantForSession(grants, temporaryGrants, botHostId, {

@@ -2559,6 +2559,8 @@ describe('Claude Code provider default effort and resolveSideChatEffort (#7481)'
     expect(isKettuManagedModelValue('custom:kettu:gemini-4-hydrogen')).toBe(true)
     expect(isKettuManagedModelValue('custom:kettu')).toBe(true)
     expect(isKettuManagedModelValue('custom:kettu-a1b2c3d4')).toBe(true)
+    expect(isKettuManagedModelValue('kettu-model')).toBe(true)
+    expect(isKettuManagedModelValue('kimi-code/k3.1-pro')).toBe(false)
     expect(isKettuManagedModelValue('custom:my-gateway:claude-opus-4-6')).toBe(false)
     expect(isKettuManagedModelChoice({ value: 'gemini-4-hydrogen', group: 'kettu' })).toBe(true)
     expect(isKettuManagedModelChoice({ value: 'gemini-4-hydrogen', group: 'OpenRouter' })).toBe(

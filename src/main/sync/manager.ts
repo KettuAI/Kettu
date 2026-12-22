@@ -29,6 +29,8 @@ import {
   type SyncStatusSummary,
   type SyncStorageBackend,
 } from '@shared/config-sync'
+import { normalizeMemoryProvidersConfig } from '@shared/plugin-memory'
+import { DEFAULT_SETTINGS } from '@shared/settings'
 import { readJsonFile, writeFileAtomic } from '../json-file'
 import { SyncBackendError } from './cloud-backend'
 import {
@@ -59,6 +61,7 @@ import {
   assertNoSensitiveLeak,
   assertSafeSecretsVaultItem,
   exportPortableWorkspace,
+  extractPortableSettings,
   prepareBotPersonaForApply,
   prepareRoutineForApply,
   sanitizeOwnRelay,
@@ -777,6 +780,17 @@ function settingsGroupOf(fieldKey: string): string {
   const dot = fieldKey.indexOf('.')
   if (dot < 0) return 'agent-defaults'
   return fieldKey.slice(0, dot)
+}
+
+/** Checksums of the factory defaults, keyed like the exported portable settings. */
+function defaultSettingChecksums(): Map<string, string> {
+  const defaults: Record<string, unknown> = {
+    ...extractPortableSettings(DEFAULT_SETTINGS),
+    'memory.providers': normalizeMemoryProvidersConfig(undefined),
+  }
+  return new Map(
+    Object.entries(defaults).map(([key, value]) => [key, computeSyncChecksum(value)] as const),
+  )
 }
 
 function emptyPersistedState(): PersistedSyncState {
@@ -3152,6 +3166,7 @@ export class ConfigSyncManager {
   ): Set<string> {
     const dirtyGroups = new Set<string>()
     if (!this.enabledDomains.has('settings')) return dirtyGroups
+    const defaultChecksums = defaultSettingChecksums()
     const grouped: Record<string, Record<string, unknown>> = {}
     for (const [key, value] of Object.entries(localSettings)) {
       const groupId = settingsGroupOf(key)
@@ -3173,11 +3188,16 @@ export class ConfigSyncManager {
         const prevChecksum =
           existing && !existing.deleted ? computeSyncChecksum(existing.value) : null
         if (nextChecksum !== prevChecksum) {
-          state.lamport += 1
+          // A default that no edit was ever recorded for, such as a setting an upgrade added, is
+          // not a user edit: lamport 0 lets any real edit win. A later default still replaces an
+          // earlier one through updatedAt.
+          const untouchedDefault =
+            (!existing || existing.lamport === 0) && nextChecksum === defaultChecksums.get(fieldKey)
+          if (!untouchedDefault) state.lamport += 1
           stateGroup.fields[fieldKey] = {
             value: structuredClone(val),
-            lamport: state.lamport,
-            updatedAt: now,
+            lamport: untouchedDefault ? 0 : state.lamport,
+            updatedAt: untouchedDefault && !existing ? 0 : now,
             deviceId: this.options.deviceId,
           }
           changed = true

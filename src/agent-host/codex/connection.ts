@@ -339,6 +339,17 @@ function addUsage(sum: TokenUsageBreakdown | null, next: TokenUsageBreakdown): T
   }
 }
 
+function sameUsage(a: TokenUsageBreakdown, b: TokenUsageBreakdown): boolean {
+  return (
+    a.totalTokens === b.totalTokens &&
+    a.inputTokens === b.inputTokens &&
+    a.cachedInputTokens === b.cachedInputTokens &&
+    a.cacheWriteInputTokens === b.cacheWriteInputTokens &&
+    a.outputTokens === b.outputTokens &&
+    a.reasoningOutputTokens === b.reasoningOutputTokens
+  )
+}
+
 /** `[@name](uri)`, as codex-acp sent a file link, which a replay reads back as an attachment. */
 function fileLink(name: string | null, uri: string): string {
   if (name) return `[@${name}](${uri})`
@@ -4027,12 +4038,15 @@ export class CodexConnection implements AgentConnection {
   private countTokens(threadId: string, params: Record<string, unknown>): void {
     const record = this.threads.get(threadId)
     const usage = params.tokenUsage as ThreadTokenUsage | undefined
+    const counted = record?.usage?.total
     if (record && usage?.total) record.usage = usage
     const running = record?.running
     const last = usage?.last
     if (!running || !last || (params.turnId && params.turnId !== running.id)) return
     // Codex reports a compaction with a total but no input or output, and leaves it out of its own.
     if (last.inputTokens === 0 && last.outputTokens === 0) return
+    // Codex may report a request again; the thread's total only moves with a new one.
+    if (counted && usage.total && sameUsage(counted, usage.total)) return
     running.usage = addUsage(running.usage, last)
   }
 

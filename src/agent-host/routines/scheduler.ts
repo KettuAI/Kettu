@@ -166,6 +166,8 @@ export class RoutineScheduler {
       const now = this.deps.clock.now()
       const limit = holdingWindow(this.deps.limits(agentId, current.model), now, current.since)
       if (!limit) {
+        // After a sleep the report may come before the timer; what came due meanwhile is skipped.
+        if (this.started) this.skipPausedTimes(current, Math.min(now, current.until - 1))
         this.pauses.delete(key)
         this.deps.paused(agentId, current.model, null, 'lifted')
         this.refresh()
@@ -210,31 +212,26 @@ export class RoutineScheduler {
   /** Accounts for every time the routines a pause held had while it ended before `now`. */
   private skipPausedSpans(now: number): void {
     for (const pause of [...this.pauses.values()]) {
-      if (pause.until > now) continue
-      for (const routine of this.deps.routines()) {
-        if (
-          !routine.enabled ||
-          routine.agentId !== pause.agentId ||
-          routine.model !== pause.model
-        ) {
-          continue
-        }
-        // The time at the reset itself is the first that may run.
-        const span = occurrencesBetween(
-          routine.schedule,
-          routine.checkedThrough,
-          pause.until - 1,
-          this.timeZone(),
-        )
-        if (!span) continue
-        this.deps.accounted(routine.id, span.last.at)
-        this.deps.due(
-          routine.id,
-          span.first.at,
-          span.count > 1 ? 'catch-up' : 'schedule',
-          span.count,
-        )
+      // The time at the reset itself is the first that may run.
+      if (pause.until <= now) this.skipPausedTimes(pause, pause.until - 1)
+    }
+  }
+
+  /** Accounts for every time up to `through` of the routines `pause`, still in place, holds. */
+  private skipPausedTimes(pause: LimitPause, through: number): void {
+    for (const routine of this.deps.routines()) {
+      if (!routine.enabled || routine.agentId !== pause.agentId || routine.model !== pause.model) {
+        continue
       }
+      const span = occurrencesBetween(
+        routine.schedule,
+        routine.checkedThrough,
+        through,
+        this.timeZone(),
+      )
+      if (!span) continue
+      this.deps.accounted(routine.id, span.last.at)
+      this.deps.due(routine.id, span.first.at, span.count > 1 ? 'catch-up' : 'schedule', span.count)
     }
   }
 
@@ -268,6 +265,11 @@ export class RoutineScheduler {
     let next: number | null = null
     for (const routine of this.deps.routines()) {
       if (!routine.enabled) continue
+      // A time already due whose timer this replaces is evaluated at once, not put off.
+      if (occurrencesBetween(routine.schedule, routine.checkedThrough, now, this.timeZone())) {
+        next = now
+        break
+      }
       // A paused routine's times still come due, so they are skipped and accounted for.
       const after = Math.max(routine.checkedThrough, now)
       const run = nextRuns(routine.schedule, after, { count: 1, timeZone: this.timeZone() })[0]

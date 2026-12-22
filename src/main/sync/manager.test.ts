@@ -30,6 +30,7 @@ import type {
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import type { InstalledKettuPlugin } from '@shared/plugins'
 import type { Routine } from '@shared/routines'
+import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { ManagedSshServer, SshCredentialSecret } from '@shared/ssh-vault'
 import { portableProjectKeyForLabel } from '../../agent-host/sync-bridge'
 import { KettuCloudSyncBackend, SyncBackendError } from './cloud-backend'
@@ -5708,5 +5709,133 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     const secondBackup = initialBackups[0]!
     await managerB.rollback(secondBackup.id)
     expect(adapterB.commandsRoles.get('command:deploy')?.content).toBe('v1')
+  })
+})
+
+describe('ConfigSyncManager untouched defaults never beat real edits (#8679)', () => {
+  type Appearance = Record<string, unknown>
+
+  /** Two devices synced on a build without sidebarStyle, then upgraded to one that has it. */
+  async function upgradedPair() {
+    const vault = new FakeSyncVaultServer('kettu-cloud')
+    let clock = 1_708_000_000_000
+    const makeDevice = async (deviceId: string) => {
+      const adapter = new InMemoryHostAdapter()
+      adapter.settings = { appearance: { theme: 'dark' } }
+      const manager = new ConfigSyncManager({
+        accountId: 'acc-8679',
+        deviceId,
+        dataDir: await makeTempDir(`kettu-sync-8679-${deviceId}-`),
+        keyStore: new InMemorySyncKeyStore(),
+        backend: vault,
+        adapter,
+        enabledDomains: ['settings'],
+        now: () => (clock += 100),
+      })
+      const appearance = (): Appearance => adapter.settings.appearance as Appearance
+      const sync = async () => {
+        const result = await manager.sync()
+        expect(result.status).toBe('ok')
+        return result
+      }
+      return { adapter, manager, appearance, sync }
+    }
+    const a = await makeDevice('dev_a')
+    const b = await makeDevice('dev_b')
+    await a.manager.initializeNewKey()
+    await a.sync()
+    await b.manager.acceptKeyHandoff(await a.manager.createKeyHandoff('dev_b'))
+    await b.sync()
+    await a.sync()
+    a.appearance().sidebarStyle = DEFAULT_SETTINGS.appearance.sidebarStyle
+    b.appearance().sidebarStyle = DEFAULT_SETTINGS.appearance.sidebarStyle
+    return { a, b }
+  }
+
+  it('keeps a remote edit when this device only holds the new default', async () => {
+    const { a, b } = await upgradedPair()
+    // Unrelated edits put B's clock ahead of A's, so only the default's own clock can save A's edit.
+    b.appearance().zoom = 1.25
+    await b.sync()
+    delete b.appearance().sidebarStyle
+    b.appearance().zoom = 1.5
+    await b.sync()
+    b.appearance().sidebarStyle = DEFAULT_SETTINGS.appearance.sidebarStyle
+
+    a.appearance().sidebarStyle = 'activity'
+    await a.sync()
+    await b.sync()
+    await a.sync()
+    expect(a.appearance().sidebarStyle).toBe('activity')
+    expect(b.appearance().sidebarStyle).toBe('activity')
+
+    // Going back to the default by hand is a real edit and reaches the other device.
+    b.appearance().sidebarStyle = 'classic'
+    await b.sync()
+    await a.sync()
+    expect(a.appearance().sidebarStyle).toBe('classic')
+  })
+
+  it('keeps a local edit when the other device uploaded the new default first', async () => {
+    const { a, b } = await upgradedPair()
+    a.appearance().sidebarStyle = 'activity'
+    b.appearance().zoom = 1.25
+    b.appearance().codeBlockWrap = true
+    await b.sync()
+    await a.sync()
+    await b.sync()
+    expect(a.appearance().sidebarStyle).toBe('activity')
+    expect(b.appearance().sidebarStyle).toBe('activity')
+  })
+
+  it('converges untouched values on a later default without outranking a real edit', async () => {
+    const { a, b } = await upgradedPair()
+    await a.sync()
+    await b.sync()
+    await a.sync()
+    expect((await a.sync()).pushed).toBe(0)
+    expect((await b.sync()).pushed).toBe(0)
+
+    const original = DEFAULT_SETTINGS.appearance.sidebarStyle
+    try {
+      // A later version changes the default, and both devices still follow it.
+      DEFAULT_SETTINGS.appearance.sidebarStyle = 'activity'
+      a.appearance().sidebarStyle = 'activity'
+      await a.sync()
+      await b.sync()
+      expect(b.appearance().sidebarStyle).toBe('activity')
+
+      b.appearance().sidebarStyle = 'classic'
+      await b.sync()
+      await a.sync()
+      expect(a.appearance().sidebarStyle).toBe('classic')
+    } finally {
+      DEFAULT_SETTINGS.appearance.sidebarStyle = original
+    }
+  })
+
+  it('does not let a changed default overwrite an edit it has not pulled yet', async () => {
+    const { a, b } = await upgradedPair()
+    a.appearance().textSize = 15
+    b.appearance().textSize = 15
+    const original = DEFAULT_SETTINGS.appearance.textSize
+    try {
+      DEFAULT_SETTINGS.appearance.textSize = 15
+      await a.sync()
+      await b.sync()
+      await a.sync()
+
+      a.appearance().textSize = 18
+      await a.sync()
+      // B's next version moves the default before B has seen A's edit.
+      DEFAULT_SETTINGS.appearance.textSize = 16
+      b.appearance().textSize = 16
+      await b.sync()
+      await a.sync()
+      expect(a.appearance().textSize).toBe(18)
+      expect(b.appearance().textSize).toBe(18)
+    } finally {
+      DEFAULT_SETTINGS.appearance.textSize = original
+    }
   })
 })

@@ -82,8 +82,8 @@ const INSTALL_FLUSH_MS = 150
 const DEFAULT_CONFIRMATION_TIMEOUT_MS = 10 * 60 * 1000
 /** Grace window after the initiating device disconnects before clearing `awaiting_confirmation`. */
 const DEFAULT_INITIATOR_OFFLINE_GRACE_MS = 60_000
-const CONTAINER_ENV_VALUES = new Set(['docker', 'podman', 'oci', 'lxc', 'kubepods', 'containerd'])
-const CONTAINER_CGROUP_RE = /(?:^|[/._-])(?:docker|containerd|kubepods|libpod)(?:[/._-]|$)/i
+/** Set by tools/daemon/Dockerfile: only Kettu's own image is updated by replacing the image. */
+export const DOCKER_IMAGE_ENV = 'KETTU_DOCKER_IMAGE'
 /**
  * 重启阶段超时兜底时长：略短于桌面端 90s `FLEET_RESTART_TIMEOUT_MS`，
  * 确保远端安装脚本异常卡死时由守护进程主动收敛到可重试的 `failed` 状态，避免状态机死锁。
@@ -195,7 +195,7 @@ export interface DaemonUpdaterDeps {
   bundleDir: string
   /** True when the daemon runs under launchd/systemd so install.sh restarts the service cleanly. */
   service: boolean
-  /** True when running inside a Linux container (Docker/Podman/OCI), updated by image replacement. */
+  /** True when running from Kettu's own Docker image, which is updated by replacing the image. */
   container?: boolean
   env: NodeJS.ProcessEnv
   platform?: NodeJS.Platform
@@ -642,35 +642,12 @@ function hasWaitableWork(summary: UpdateBusySummary): boolean {
   return summary.waitableSessions > 0 || foregroundTerminals > 0
 }
 
-/** Detects whether the daemon runs inside a Linux container (Docker/Podman/OCI/Kubernetes). */
-export async function detectContainerEnvironment(options?: {
-  platform?: NodeJS.Platform
-  env?: NodeJS.ProcessEnv
-  checkFile?: (filePath: string) => Promise<boolean>
-  readCgroup?: () => Promise<string | null>
-}): Promise<boolean> {
-  const platform = options?.platform ?? process.platform
-  if (platform !== 'linux') return false
-  const env = options?.env ?? process.env
-  const containerVar = env.container?.trim().toLowerCase()
-  if (containerVar && CONTAINER_ENV_VALUES.has(containerVar)) return true
-  if (env.KUBERNETES_SERVICE_HOST?.trim()) return true
-  const checkFile =
-    options?.checkFile ??
-    (async (filePath: string) =>
-      access(filePath).then(
-        () => true,
-        () => false,
-      ))
-  const [hasDockerEnv, hasContainerEnv] = await Promise.all([
-    checkFile('/.dockerenv'),
-    checkFile('/run/.containerenv'),
-  ])
-  if (hasDockerEnv || hasContainerEnv) return true
-  const readCgroup =
-    options?.readCgroup ?? (() => readFile('/proc/1/cgroup', 'utf8').catch(() => null))
-  const cgroup = await readCgroup()
-  return typeof cgroup === 'string' && CONTAINER_CGROUP_RE.test(cgroup)
+/**
+ * Whether the daemon runs from Kettu's own Docker image. Being in some container is not enough: an
+ * install.sh install in a development container updates itself as on any other machine.
+ */
+export function runsFromDockerImage(env: NodeJS.ProcessEnv): boolean {
+  return env[DOCKER_IMAGE_ENV] === '1'
 }
 
 function sameBusySummary(a: UpdateBusySummary, b: UpdateBusySummary): boolean {

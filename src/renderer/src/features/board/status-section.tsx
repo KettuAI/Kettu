@@ -33,9 +33,9 @@ const LONG_PRESS_MOVE_PX = 8
 const DESKTOP_DRAG_PX = 6
 
 function formatRefNumber(entry: BoardStatusEntry): string {
-  return entry.reference.kind === 'stack'
-    ? `Stack #${entry.reference.number}`
-    : `#${entry.reference.number}`
+  if (entry.reference.kind === 'stack') return `Stack #${entry.reference.number}`
+  // A transferred issue has another number where it lives now.
+  return `#${entry.issue?.number ?? entry.reference.number}`
 }
 
 /**

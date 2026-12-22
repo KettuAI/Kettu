@@ -5,8 +5,7 @@
 // - BotTools exposure and validation for answer_work_request / escalate_work_request
 // - Shared BotWorkRequestEntry and isBotWorkSession helpers
 
-import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, realpath, symlink } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -54,8 +53,10 @@ import type { ScratchFolders } from '../scratch'
 import { SessionManager, type BotWorkPermissionSnapshot, type SessionEvents } from '../sessions'
 import { SessionTools, type SessionToolsDeps } from '../session-tools'
 import { projectsFile, returnedFile, sessionsFile } from '../storage'
+import { QuietBotManager } from '../testing/bot-manager'
+import { tempFolder } from '../testing/temp'
 import { createValidators } from '../validate'
-import { BotManager, type BotSessionBridge } from './manager'
+import type { BotManager, BotSessionBridge } from './manager'
 import {
   ANSWER_WORK_REQUEST,
   BotTools,
@@ -225,7 +226,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
   const managers: SessionManager[] = []
 
   beforeEach(async () => {
-    tmpDir = await mkdtemp(path.join(tmpdir(), 'kettu-bot-work-ro-'))
+    tmpDir = await tempFolder('kettu-bot-work-ro-')
     workspaceDir = path.join(tmpDir, 'bots', 'bot-dev-3901', 'workspace')
     projectDir = path.join(tmpDir, 'project-app')
     await mkdir(workspaceDir, { recursive: true })
@@ -237,7 +238,6 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       m.shutdown()
       await m.flush()
     }
-    await rm(tmpDir, { recursive: true, force: true })
   })
 
   function createSessionHarness(options?: {
@@ -682,7 +682,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     const h = createSessionHarness()
     await h.sessions.load()
 
-    const botManager = new BotManager({
+    const botManager = new QuietBotManager({
       userDataPath: tmpDir,
       platform: 'darwin',
       homeDir: tmpDir,
@@ -824,7 +824,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     })
     await h.sessions.load()
 
-    const botManager = new BotManager({
+    const botManager = new QuietBotManager({
       userDataPath: tmpDir,
       platform: 'darwin',
       homeDir: tmpDir,
@@ -1002,7 +1002,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     })
     await h.sessions.load()
 
-    const botManager = new BotManager({
+    const botManager = new QuietBotManager({
       userDataPath: tmpDir,
       platform: 'darwin',
       homeDir: tmpDir,
@@ -1333,7 +1333,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       ) => h.sessions.respondFromBot(sid, rid, answer, device),
     )
 
-    const botManager = new BotManager({
+    const botManager = new QuietBotManager({
       userDataPath: tmpDir,
       platform: 'darwin',
       homeDir: tmpDir,
@@ -1535,7 +1535,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
   })
 
   it('auto-archives finished real bot_work sessions in SessionManager when autoArchiveFinishedBotWork is enabled (#7038)', async () => {
-    const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-bot-work-7038-'))
+    const tmp = await tempFolder('kettu-bot-work-7038-')
     const proj = path.join(tmp, 'repo')
     await mkdir(proj, { recursive: true })
     const sentToMain: string[] = []
@@ -1563,7 +1563,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     })
     await h.sessions.load()
 
-    const botManager = new BotManager({
+    const botManager = new QuietBotManager({
       userDataPath: tmp,
       platform: 'darwin',
       homeDir: tmp,
@@ -1658,7 +1658,6 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       await botManager.dispose()
       h.sessions.shutdown()
       await h.sessions.flush()
-      await rm(tmp, { recursive: true, force: true })
     }
   })
 
@@ -1666,7 +1665,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     const h = createSessionHarness()
     await h.sessions.load()
 
-    const botManager = new BotManager({
+    const botManager = new QuietBotManager({
       userDataPath: tmpDir,
       platform: 'darwin',
       homeDir: tmpDir,
@@ -1904,12 +1903,11 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
   const managers: BotManager[] = []
 
   beforeEach(async () => {
-    tmpDir = await mkdtemp(path.join(tmpdir(), 'kettu-bot-mgr-3901-'))
+    tmpDir = await tempFolder('kettu-bot-mgr-3901-')
   })
 
   afterEach(async () => {
     for (const m of managers.splice(0)) await m.dispose()
-    await rm(tmpDir, { recursive: true, force: true })
   })
 
   function createManagerHarness(bridgeOverrides: Partial<BotSessionBridge> = {}) {
@@ -2024,7 +2022,7 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
       ...bridgeOverrides,
     }
 
-    const manager = new BotManager({
+    const manager = new QuietBotManager({
       userDataPath: tmpDir,
       platform: 'darwin',
       hostName: () => 'MacBook Pro',
@@ -2578,7 +2576,7 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
     expect(failedRunning?.status).toBe('failed')
 
     // 7. Deletion persists across reload from disk.
-    const reloaded = new BotManager({
+    const reloaded = new QuietBotManager({
       userDataPath: tmpDir,
       platform: 'darwin',
       hostName: () => 'MacBook Pro',
@@ -3266,361 +3264,357 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
   })
 
   it('narrows BotRequest.level, receipts, writesFiles, workspace, and deferred retries for explicit modes (#7424)', async () => {
-    const extraDir = await mkdtemp(path.join(tmpdir(), 'kettu-7424-extra-'))
-    try {
-      let remoteOnline = true
-      let seq = 1
-      let clock = 1_766_000_000_000
-      const receipts: Array<{
-        sessionId: string
-        botId: string
-        job: { requestId: string; level?: string }
-      }> = []
-      const createdWork: Array<{ level: string; mode?: string; worktree: boolean; title: string }> =
-        []
-      const remoteDispatches: Array<{
-        title: string
-        permissionMode?: string | null
-        mode?: string | null
-        scope: { level: string; web: boolean }
-        worktree?: boolean
-      }> = []
+    const extraDir = await tempFolder('kettu-7424-extra-')
+    let remoteOnline = true
+    let seq = 1
+    let clock = 1_766_000_000_000
+    const receipts: Array<{
+      sessionId: string
+      botId: string
+      job: { requestId: string; level?: string }
+    }> = []
+    const createdWork: Array<{ level: string; mode?: string; worktree: boolean; title: string }> =
+      []
+    const remoteDispatches: Array<{
+      title: string
+      permissionMode?: string | null
+      mode?: string | null
+      scope: { level: string; web: boolean }
+      worktree?: boolean
+    }> = []
 
-      const bridge: BotSessionBridge = {
-        createMainSession: vi.fn(async () => ({ sessionId: `main-${seq++}` })),
-        createWorkSession: vi.fn(async (params) => {
-          createdWork.push({
-            level: params.level,
-            mode: params.mode,
-            worktree: params.worktree,
-            title: params.title,
+    const bridge: BotSessionBridge = {
+      createMainSession: vi.fn(async () => ({ sessionId: `main-${seq++}` })),
+      createWorkSession: vi.fn(async (params) => {
+        createdWork.push({
+          level: params.level,
+          mode: params.mode,
+          worktree: params.worktree,
+          title: params.title,
+        })
+        return {
+          sessionId: `work-${seq++}`,
+          branch: params.worktree ? `feat/work-${seq}` : null,
+          worktree: params.worktree,
+        }
+      }),
+      sendMessage: vi.fn(async () => {}),
+      readLatestReply: vi.fn(async () => 'Done'),
+      archiveSession: vi.fn(async () => {}),
+      deleteSession: vi.fn(async () => {}),
+      deleteBotWorkSession: vi.fn(async () => {}),
+      isWorkSessionActive: () => false,
+      stopSession: vi.fn(async () => {}),
+      countBotWorkSessions: () => 0,
+      countBotMainSessions: () => 1,
+      isBotMainNonEmpty: () => true,
+      isSessionRunning: () => false,
+      isSessionInFront: () => false,
+      markRead: vi.fn(),
+      upsertReceiptJob: vi.fn((sessionId, botId, job) => {
+        receipts.push({ sessionId, botId, job: { requestId: job.requestId, level: job.level } })
+      }),
+      addHandoffEntry: vi.fn(() => `handoff-${seq++}`),
+      updateHandoffEntry: vi.fn(),
+      starterRank: () => 4,
+    }
+
+    const manager = new QuietBotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => makeSettings(),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [
+        fakeAgent('antigravity', 'Antigravity'),
+        fakeAgent('claude-code', 'Claude Code'),
+        fakeAgent('codex', 'Codex'),
+      ],
+      sessions: bridge,
+      emit: () => {},
+      remote: async (call) => {
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'host-linux',
+                name: 'Linux',
+                platform: 'linux',
+                online: remoteOnline,
+                self: false,
+                projects: [{ path: '/srv/app', name: 'app' }],
+                agents: [
+                  { id: 'antigravity', name: 'Antigravity', ready: true, mcp: true },
+                  { id: 'claude-code', name: 'Claude Code', ready: true, mcp: true },
+                  { id: 'codex', name: 'Codex', ready: true, mcp: true },
+                ],
+              },
+            ],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          if (!remoteOnline) return { ok: false, code: 'offline', message: 'offline' }
+          remoteDispatches.push({
+            title: call.title,
+            permissionMode: call.permissionMode,
+            mode: call.mode,
+            scope: call.scope,
+            worktree: call.worktree,
           })
           return {
-            sessionId: `work-${seq++}`,
-            branch: params.worktree ? `feat/work-${seq}` : null,
-            worktree: params.worktree,
-          }
-        }),
-        sendMessage: vi.fn(async () => {}),
-        readLatestReply: vi.fn(async () => 'Done'),
-        archiveSession: vi.fn(async () => {}),
-        deleteSession: vi.fn(async () => {}),
-        deleteBotWorkSession: vi.fn(async () => {}),
-        isWorkSessionActive: () => false,
-        stopSession: vi.fn(async () => {}),
-        countBotWorkSessions: () => 0,
-        countBotMainSessions: () => 1,
-        isBotMainNonEmpty: () => true,
-        isSessionRunning: () => false,
-        isSessionInFront: () => false,
-        markRead: vi.fn(),
-        upsertReceiptJob: vi.fn((sessionId, botId, job) => {
-          receipts.push({ sessionId, botId, job: { requestId: job.requestId, level: job.level } })
-        }),
-        addHandoffEntry: vi.fn(() => `handoff-${seq++}`),
-        updateHandoffEntry: vi.fn(),
-        starterRank: () => 4,
-      }
-
-      const manager = new BotManager({
-        userDataPath: tmpDir,
-        platform: 'darwin',
-        hostName: () => 'MacBook Pro',
-        settings: () => makeSettings(),
-        projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
-        agents: () => [
-          fakeAgent('antigravity', 'Antigravity'),
-          fakeAgent('claude-code', 'Claude Code'),
-          fakeAgent('codex', 'Codex'),
-        ],
-        sessions: bridge,
-        emit: () => {},
-        remote: async (call) => {
-          if (call.kind === 'list_targets') {
-            return {
-              ok: true,
-              data: [
-                {
-                  hostId: 'host-linux',
-                  name: 'Linux',
-                  platform: 'linux',
-                  online: remoteOnline,
-                  self: false,
-                  projects: [{ path: '/srv/app', name: 'app' }],
-                  agents: [
-                    { id: 'antigravity', name: 'Antigravity', ready: true, mcp: true },
-                    { id: 'claude-code', name: 'Claude Code', ready: true, mcp: true },
-                    { id: 'codex', name: 'Codex', ready: true, mcp: true },
-                  ],
-                },
-              ],
-            }
-          }
-          if (call.kind === 'dispatch_session') {
-            if (!remoteOnline) return { ok: false, code: 'offline', message: 'offline' }
-            remoteDispatches.push({
-              title: call.title,
-              permissionMode: call.permissionMode,
-              mode: call.mode,
-              scope: call.scope,
+            ok: true,
+            data: {
+              sessionId: `remote-${seq++}`,
+              branch: call.worktree ? `feat/remote-${seq}` : null,
               worktree: call.worktree,
-            })
-            return {
-              ok: true,
-              data: {
-                sessionId: `remote-${seq++}`,
-                branch: call.worktree ? `feat/remote-${seq}` : null,
-                worktree: call.worktree,
-              },
-            }
+            },
           }
-          return { ok: true, data: null }
-        },
-        now: () => ++clock,
-        reportDebounceMs: 10,
-        log: () => {},
-      })
-      managers.push(manager)
-      await manager.load()
+        }
+        return { ok: true, data: null }
+      },
+      now: () => ++clock,
+      reportDebounceMs: 10,
+      log: () => {},
+    })
+    managers.push(manager)
+    await manager.load()
 
-      const bot = await manager.create({
-        name: 'NarrowBot',
-        handle: 'narrowbot-7424',
+    const bot = await manager.create({
+      name: 'NarrowBot',
+      handle: 'narrowbot-7424',
+      agentId: 'antigravity',
+      limits: { maxConcurrent: 20, maxDaily: null },
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'full' },
+        { kind: 'folder', hostId: null, path: extraDir, level: 'full' },
+        { kind: 'project', hostId: 'host-linux', path: '/srv/app', level: 'full' },
+      ],
+    })
+    const mainId = await manager.ensureMainSession(bot.id)
+    const latestReceiptLevel = (requestId: string) =>
+      receipts.filter((r) => r.job.requestId === requestId).at(-1)?.job.level
+
+    // 1. Project dispatches with explicit narrowed modes across Antigravity, Claude Code, and Codex.
+    const matrix: Array<{
+      agentId: 'antigravity' | 'claude-code' | 'codex'
+      mode?: string
+      expectedLevel: 'read' | 'write' | 'commands' | 'full'
+      expectedScope: 'read' | 'edit' | 'commands'
+      expectedWorktree: boolean
+    }> = [
+      {
         agentId: 'antigravity',
-        limits: { maxConcurrent: 20, maxDaily: null },
-        grants: [
-          { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'full' },
-          { kind: 'folder', hostId: null, path: extraDir, level: 'full' },
-          { kind: 'project', hostId: 'host-linux', path: '/srv/app', level: 'full' },
-        ],
-      })
-      const mainId = await manager.ensureMainSession(bot.id)
-      const latestReceiptLevel = (requestId: string) =>
-        receipts.filter((r) => r.job.requestId === requestId).at(-1)?.job.level
-
-      // 1. Project dispatches with explicit narrowed modes across Antigravity, Claude Code, and Codex.
-      const matrix: Array<{
-        agentId: 'antigravity' | 'claude-code' | 'codex'
-        mode?: string
-        expectedLevel: 'read' | 'write' | 'commands' | 'full'
-        expectedScope: 'read' | 'edit' | 'commands'
-        expectedWorktree: boolean
-      }> = [
-        {
-          agentId: 'antigravity',
-          mode: 'auto',
-          expectedLevel: 'commands',
-          expectedScope: 'commands',
-          expectedWorktree: true,
-        },
-        {
-          agentId: 'claude-code',
-          mode: 'accept-edits',
-          expectedLevel: 'write',
-          expectedScope: 'edit',
-          expectedWorktree: true,
-        },
-        {
-          agentId: 'codex',
-          mode: 'workspace-write',
-          expectedLevel: 'write',
-          expectedScope: 'edit',
-          expectedWorktree: true,
-        },
-        {
-          agentId: 'antigravity',
-          mode: 'default',
-          expectedLevel: 'read',
-          expectedScope: 'read',
-          expectedWorktree: false,
-        },
-        {
-          agentId: 'claude-code',
-          mode: 'plan',
-          expectedLevel: 'read',
-          expectedScope: 'read',
-          expectedWorktree: false,
-        },
-        {
-          agentId: 'codex',
-          mode: 'read-only',
-          expectedLevel: 'read',
-          expectedScope: 'read',
-          expectedWorktree: false,
-        },
-        {
-          agentId: 'antigravity',
-          mode: undefined,
-          expectedLevel: 'full',
-          expectedScope: 'commands',
-          expectedWorktree: true,
-        },
-        {
-          agentId: 'antigravity',
-          mode: 'full-access',
-          expectedLevel: 'full',
-          expectedScope: 'commands',
-          expectedWorktree: true,
-        },
-      ]
-
-      for (const item of matrix) {
-        const title = `${item.agentId}:${item.mode ?? 'omitted'}`
-        const req = await manager.dispatch({
-          botId: bot.id,
-          targetHostId: null,
-          projectPath: '/Users/dev/app',
-          agentId: item.agentId,
-          title,
-          prompt: `Run ${title}`,
-          ...(item.mode ? { mode: item.mode } : {}),
-          source: { kind: 'main', sessionId: mainId },
-        })
-        expect(req.level, title).toBe(item.expectedLevel)
-        expect(req.scope, title).toEqual({ level: item.expectedScope, web: true })
-        expect(req.worktree, title).toBe(item.expectedWorktree)
-        expect(latestReceiptLevel(req.id), title).toBe(item.expectedLevel)
-        expect(createdWork.at(-1), title).toMatchObject({
-          title,
-          level: item.expectedLevel,
-          worktree: item.expectedWorktree,
-          ...(item.mode ? { mode: item.mode } : {}),
-        })
-        await manager.cancelRequest(req.id)
-      }
-
-      // 2. Workspace dispatch also narrows BotRequest.level for explicit modes.
-      const wsAuto = await manager.dispatch({
-        botId: bot.id,
-        targetHostId: null,
-        projectPath: '',
-        workspace: true,
-        agentId: 'antigravity',
-        title: 'Workspace auto',
-        prompt: 'Check workspace',
         mode: 'auto',
-        source: { kind: 'main', sessionId: mainId },
-      })
-      expect(wsAuto.level).toBe('commands')
-      expect(latestReceiptLevel(wsAuto.id)).toBe('commands')
-      await manager.cancelRequest(wsAuto.id)
-
-      const wsPlan = await manager.dispatch({
-        botId: bot.id,
-        targetHostId: null,
-        projectPath: '',
-        workspace: true,
+        expectedLevel: 'commands',
+        expectedScope: 'commands',
+        expectedWorktree: true,
+      },
+      {
         agentId: 'claude-code',
-        title: 'Workspace plan',
-        prompt: 'Plan workspace task',
-        mode: 'plan',
-        source: { kind: 'main', sessionId: mainId },
-      })
-      expect(wsPlan.level).toBe('read')
-      expect(latestReceiptLevel(wsPlan.id)).toBe('read')
-      await manager.cancelRequest(wsPlan.id)
-
-      // 3. Extra folder: active in-place writer does NOT block mode="plan" or mode="default",
-      //    while mode="accept-edits" / mode="auto" still serialize as writers.
-      const activeWriter = await manager.dispatch({
-        botId: bot.id,
-        targetHostId: null,
-        projectPath: extraDir,
-        title: 'Active extra writer',
-        prompt: 'Modify extra folder',
-        source: { kind: 'main', sessionId: mainId },
-      })
-      expect(activeWriter.status).toBe('running')
-      expect(activeWriter.inPlace).toBe(true)
-
-      for (const mode of ['plan', 'default'] as const) {
-        const roExtra = await manager.dispatch({
-          botId: bot.id,
-          targetHostId: null,
-          projectPath: extraDir,
-          title: `Extra ${mode}`,
-          prompt: `Inspect in ${mode}`,
-          mode,
-          source: { kind: 'main', sessionId: mainId },
-        })
-        expect(roExtra.status, mode).toBe('running')
-        expect(roExtra.level, mode).toBe('read')
-        expect(roExtra.inPlace, mode).toBeUndefined()
-        expect(roExtra.waitsFor, mode).toBeUndefined()
-      }
-
-      const writeExtra = await manager.dispatch({
-        botId: bot.id,
-        targetHostId: null,
-        projectPath: extraDir,
-        title: 'Extra accept-edits',
-        prompt: 'Edit extra folder',
         mode: 'accept-edits',
-        source: { kind: 'main', sessionId: mainId },
-      })
-      expect(writeExtra.level).toBe('write')
-      expect(writeExtra.status).toBe('queued')
-      expect(writeExtra.waitsFor).toBe(activeWriter.id)
-
-      // 4. Held offline remote request + legacy persisted level='full' are narrowed across retryPending.
-      remoteOnline = false
-      const heldAuto = await manager.dispatch({
-        botId: bot.id,
-        targetHostId: 'host-linux',
-        projectPath: '/srv/app',
+        expectedLevel: 'write',
+        expectedScope: 'edit',
+        expectedWorktree: true,
+      },
+      {
+        agentId: 'codex',
+        mode: 'workspace-write',
+        expectedLevel: 'write',
+        expectedScope: 'edit',
+        expectedWorktree: true,
+      },
+      {
         agentId: 'antigravity',
-        title: 'Held remote auto',
-        prompt: 'Run remotely in auto',
-        mode: 'auto',
-        source: { kind: 'main', sessionId: mainId },
-      })
-      expect(heldAuto.status).toBe('waiting_host')
-      expect(heldAuto.level).toBe('commands')
-      // Simulate a legacy v0.1.84 persisted request that had level='full' with requestedMode='auto'.
-      heldAuto.level = 'full'
-      remoteOnline = true
-      const retriedAuto = await manager.retryPending(heldAuto.id)
-      expect(retriedAuto.level).toBe('commands')
-      expect(retriedAuto.scope).toEqual({ level: 'commands', web: true })
-      expect(latestReceiptLevel(retriedAuto.id)).toBe('commands')
-      expect(remoteDispatches.at(-1)).toMatchObject({
-        title: 'Held remote auto',
-        permissionMode: 'auto',
-        mode: 'auto',
-        scope: { level: 'commands', web: true },
-        worktree: true,
-      })
-
-      // Legacy held request with requestedMode='plan' narrows to read and skips remote worktree.
-      remoteOnline = false
-      const heldPlan = await manager.dispatch({
-        botId: bot.id,
-        targetHostId: 'host-linux',
-        projectPath: '/srv/app',
+        mode: 'default',
+        expectedLevel: 'read',
+        expectedScope: 'read',
+        expectedWorktree: false,
+      },
+      {
         agentId: 'claude-code',
-        title: 'Held remote plan',
-        prompt: 'Plan remotely',
         mode: 'plan',
+        expectedLevel: 'read',
+        expectedScope: 'read',
+        expectedWorktree: false,
+      },
+      {
+        agentId: 'codex',
+        mode: 'read-only',
+        expectedLevel: 'read',
+        expectedScope: 'read',
+        expectedWorktree: false,
+      },
+      {
+        agentId: 'antigravity',
+        mode: undefined,
+        expectedLevel: 'full',
+        expectedScope: 'commands',
+        expectedWorktree: true,
+      },
+      {
+        agentId: 'antigravity',
+        mode: 'full-access',
+        expectedLevel: 'full',
+        expectedScope: 'commands',
+        expectedWorktree: true,
+      },
+    ]
+
+    for (const item of matrix) {
+      const title = `${item.agentId}:${item.mode ?? 'omitted'}`
+      const req = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        agentId: item.agentId,
+        title,
+        prompt: `Run ${title}`,
+        ...(item.mode ? { mode: item.mode } : {}),
         source: { kind: 'main', sessionId: mainId },
       })
-      heldPlan.level = 'full'
-      heldPlan.inPlace = true
-      remoteOnline = true
-      const retriedPlan = await manager.retryPending(heldPlan.id)
-      expect(retriedPlan.level).toBe('read')
-      expect(retriedPlan.worktree).toBe(false)
-      expect(retriedPlan.inPlace).toBeUndefined()
-      expect(latestReceiptLevel(retriedPlan.id)).toBe('read')
-      expect(remoteDispatches.at(-1)).toMatchObject({
-        title: 'Held remote plan',
-        mode: 'plan',
-        scope: { level: 'read', web: true },
-        worktree: false,
+      expect(req.level, title).toBe(item.expectedLevel)
+      expect(req.scope, title).toEqual({ level: item.expectedScope, web: true })
+      expect(req.worktree, title).toBe(item.expectedWorktree)
+      expect(latestReceiptLevel(req.id), title).toBe(item.expectedLevel)
+      expect(createdWork.at(-1), title).toMatchObject({
+        title,
+        level: item.expectedLevel,
+        worktree: item.expectedWorktree,
+        ...(item.mode ? { mode: item.mode } : {}),
       })
-      expect(remoteDispatches.at(-1)?.permissionMode).toBeUndefined()
-    } finally {
-      await rm(extraDir, { recursive: true, force: true })
+      await manager.cancelRequest(req.id)
     }
+
+    // 2. Workspace dispatch also narrows BotRequest.level for explicit modes.
+    const wsAuto = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+      agentId: 'antigravity',
+      title: 'Workspace auto',
+      prompt: 'Check workspace',
+      mode: 'auto',
+      source: { kind: 'main', sessionId: mainId },
+    })
+    expect(wsAuto.level).toBe('commands')
+    expect(latestReceiptLevel(wsAuto.id)).toBe('commands')
+    await manager.cancelRequest(wsAuto.id)
+
+    const wsPlan = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+      agentId: 'claude-code',
+      title: 'Workspace plan',
+      prompt: 'Plan workspace task',
+      mode: 'plan',
+      source: { kind: 'main', sessionId: mainId },
+    })
+    expect(wsPlan.level).toBe('read')
+    expect(latestReceiptLevel(wsPlan.id)).toBe('read')
+    await manager.cancelRequest(wsPlan.id)
+
+    // 3. Extra folder: active in-place writer does NOT block mode="plan" or mode="default",
+    //    while mode="accept-edits" / mode="auto" still serialize as writers.
+    const activeWriter = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: extraDir,
+      title: 'Active extra writer',
+      prompt: 'Modify extra folder',
+      source: { kind: 'main', sessionId: mainId },
+    })
+    expect(activeWriter.status).toBe('running')
+    expect(activeWriter.inPlace).toBe(true)
+
+    for (const mode of ['plan', 'default'] as const) {
+      const roExtra = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: extraDir,
+        title: `Extra ${mode}`,
+        prompt: `Inspect in ${mode}`,
+        mode,
+        source: { kind: 'main', sessionId: mainId },
+      })
+      expect(roExtra.status, mode).toBe('running')
+      expect(roExtra.level, mode).toBe('read')
+      expect(roExtra.inPlace, mode).toBeUndefined()
+      expect(roExtra.waitsFor, mode).toBeUndefined()
+    }
+
+    const writeExtra = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: extraDir,
+      title: 'Extra accept-edits',
+      prompt: 'Edit extra folder',
+      mode: 'accept-edits',
+      source: { kind: 'main', sessionId: mainId },
+    })
+    expect(writeExtra.level).toBe('write')
+    expect(writeExtra.status).toBe('queued')
+    expect(writeExtra.waitsFor).toBe(activeWriter.id)
+
+    // 4. Held offline remote request + legacy persisted level='full' are narrowed across retryPending.
+    remoteOnline = false
+    const heldAuto = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'host-linux',
+      projectPath: '/srv/app',
+      agentId: 'antigravity',
+      title: 'Held remote auto',
+      prompt: 'Run remotely in auto',
+      mode: 'auto',
+      source: { kind: 'main', sessionId: mainId },
+    })
+    expect(heldAuto.status).toBe('waiting_host')
+    expect(heldAuto.level).toBe('commands')
+    // Simulate a legacy v0.1.84 persisted request that had level='full' with requestedMode='auto'.
+    heldAuto.level = 'full'
+    remoteOnline = true
+    const retriedAuto = await manager.retryPending(heldAuto.id)
+    expect(retriedAuto.level).toBe('commands')
+    expect(retriedAuto.scope).toEqual({ level: 'commands', web: true })
+    expect(latestReceiptLevel(retriedAuto.id)).toBe('commands')
+    expect(remoteDispatches.at(-1)).toMatchObject({
+      title: 'Held remote auto',
+      permissionMode: 'auto',
+      mode: 'auto',
+      scope: { level: 'commands', web: true },
+      worktree: true,
+    })
+
+    // Legacy held request with requestedMode='plan' narrows to read and skips remote worktree.
+    remoteOnline = false
+    const heldPlan = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'host-linux',
+      projectPath: '/srv/app',
+      agentId: 'claude-code',
+      title: 'Held remote plan',
+      prompt: 'Plan remotely',
+      mode: 'plan',
+      source: { kind: 'main', sessionId: mainId },
+    })
+    heldPlan.level = 'full'
+    heldPlan.inPlace = true
+    remoteOnline = true
+    const retriedPlan = await manager.retryPending(heldPlan.id)
+    expect(retriedPlan.level).toBe('read')
+    expect(retriedPlan.worktree).toBe(false)
+    expect(retriedPlan.inPlace).toBeUndefined()
+    expect(latestReceiptLevel(retriedPlan.id)).toBe('read')
+    expect(remoteDispatches.at(-1)).toMatchObject({
+      title: 'Held remote plan',
+      mode: 'plan',
+      scope: { level: 'read', web: true },
+      worktree: false,
+    })
+    expect(remoteDispatches.at(-1)?.permissionMode).toBeUndefined()
   })
 })
 
@@ -3891,7 +3885,7 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
   })
 
   it('toggles bot_work visibility in-place between bot_private (read-only/hidden) and project (collaborative/searchable) (Module 1)', async () => {
-    const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-bot-vis-'))
+    const tmp = await tempFolder('kettu-bot-vis-')
     const ws = path.join(tmp, 'bots', 'bot-vis', 'workspace')
     const proj = path.join(tmp, 'proj-a')
     await mkdir(ws, { recursive: true })
@@ -4074,12 +4068,11 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
     } finally {
       sessions.shutdown()
       await sessions.flush()
-      await rm(tmp, { recursive: true, force: true })
     }
   })
 
   it('escalates local bot_work computer_app and computer_setup requests into bot_main and settles both entries when answered (Module 4)', async () => {
-    const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-bot-cu-'))
+    const tmp = await tempFolder('kettu-bot-cu-')
     const ws = path.join(tmp, 'bots', 'bot-cu', 'workspace')
     const proj = path.join(tmp, 'proj-cu')
     await mkdir(ws, { recursive: true })
@@ -4308,12 +4301,11 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
     } finally {
       sessions.shutdown()
       await sessions.flush()
-      await rm(tmp, { recursive: true, force: true })
     }
   })
 
   it('resolves botWorkFrom with level, isolates remote homeHostId from local bots, and stamps hostId fallback', async () => {
-    const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-bot-work-from-'))
+    const tmp = await tempFolder('kettu-bot-work-from-')
     const proj = path.join(tmp, 'proj')
     await mkdir(proj, { recursive: true })
     const botWorkFromCalls: Array<{ botId: string; requestId?: string; level?: string }> = []
@@ -4558,12 +4550,11 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
     } finally {
       sessions.shutdown()
       await sessions.flush()
-      await rm(tmp, { recursive: true, force: true })
     }
   })
 
   it('routes cross-bot handoff completion strictly to caller without leaking reportTurn into target Bot main or promoted sibling chat, while preserving owner bot_work reporting (#7976)', async () => {
-    const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-handoff-7976-'))
+    const tmp = await tempFolder('kettu-handoff-7976-')
     const proj = path.join(tmp, 'proj')
     await mkdir(proj, { recursive: true })
 
@@ -4723,7 +4714,7 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
     })
 
     const repliesBySession = new Map<string, string>()
-    const botManager = new BotManager({
+    const botManager = new QuietBotManager({
       userDataPath: tmp,
       platform: process.platform,
       homeDir: tmp,
@@ -4945,12 +4936,11 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
       await botManager.dispose()
       sessions.shutdown()
       await sessions.flush()
-      await rm(tmp, { recursive: true, force: true })
     }
   })
 
   it('enforces realpath authorizedRoots containment on remote SessionManager.create and end-to-end Bot dispatch (#8109)', async () => {
-    const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-8109-remote-'))
+    const tmp = await tempFolder('kettu-8109-remote-')
     const base = await realpath(tmp)
     const remoteUserData = path.join(base, 'remote-user-data')
     const homeUserData = path.join(base, 'home-user-data')
@@ -5206,7 +5196,7 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
         throw new HostError('unknown_method', `Unexpected method ${method}`)
       })
 
-      const homeMgr = new BotManager({
+      const homeMgr = new QuietBotManager({
         userDataPath: homeUserData,
         platform,
         hostName: () => 'Home Mac',
@@ -5332,7 +5322,6 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
     } finally {
       remoteSessions.shutdown()
       await remoteSessions.flush()
-      await rm(tmp, { recursive: true, force: true })
     }
   })
 })

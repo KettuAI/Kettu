@@ -146,7 +146,7 @@ import { keyPath, logFolderPath } from './paths'
 import { clearRuntimeDaemonRecord, writeRuntimeDaemonRecord } from './runtime'
 import { clearReports, daemonReport, reportsFolder, submitBundle } from './problem-report'
 import { RESUME_CACHE_DIR_NAME } from './package-download'
-import { DaemonUpdater, detectContainerEnvironment } from './remote-updater'
+import { DaemonUpdater, runsFromDockerImage } from './remote-updater'
 import { readSshPort, writeSshPort } from './ssh-port'
 import { installedVersions } from './update'
 import { createStorageCleanupService, type StorageCleanupOptions } from '../main/storage-cleanup'
@@ -1588,12 +1588,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     void configSync.start().catch((error: unknown) => {
       configSyncLog.warn(`Daemon config sync init failed: ${String(error)}`)
     })
-    const inContainer = await detectContainerEnvironment({ env: options.env })
     const updater = new DaemonUpdater({
       version: options.version,
       bundleDir: options.bundleDir,
       service: options.env[SERVICE_ENV] === '1',
-      container: inContainer,
+      container: runsFromDockerImage(options.env),
       env: options.env,
       proxy: () => settings.get().proxy,
       ownRelayUrl: () => ownRelayBypassUrls(settings.get()),

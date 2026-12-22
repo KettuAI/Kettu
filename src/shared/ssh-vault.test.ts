@@ -7,6 +7,7 @@ import {
   applySshLoginChange,
   buildSshRevokeLeaseParams,
   findDuplicateSshServer,
+  findSshServerBySelector,
   findSshServerNameConflict,
   generateSshServerAlias,
   MAX_SSH_SERVER_NAME_CHARS,
@@ -721,6 +722,21 @@ describe('adding servers by address and sharing logins', () => {
     expect(resolveSshTargets(servers, ['nowhere']).missing).toEqual(['nowhere'])
     expect(sshServerDisplayName(tokyo)).toBe('东京 VPS')
     expect(sshServerDisplayName(sg)).toBe('sg')
+  })
+
+  it('matches no server by a name that is empty once cleaned', () => {
+    const servers = [sg, tokyo]
+    expect(sg.name ?? '').toBe('')
+    for (const sel of ['', '  ', '\u200B', '\u0007', '\u202E\uFEFF', '\u200B \u0007']) {
+      expect(findSshServerBySelector(servers, sel)).toBeUndefined()
+      expect(resolveSshTargets(servers, [sel]).matched).toEqual([])
+    }
+    expect(resolveSshTargets(servers, ['\u200B', 'sg'])).toMatchObject({
+      matched: [{ id: 's2' }],
+      missing: ['\u200B'],
+    })
+    expect(findSshServerBySelector(servers, '\u200B\u4E1C\u4EAC VPS')?.id).toBe('s1')
+    expect(findSshServerNameConflict(servers, '\u200B')).toBeUndefined()
   })
 
   it('normalizes names and reports conflicts with names and aliases', () => {

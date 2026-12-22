@@ -1,7 +1,13 @@
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import { describe, expect, it } from 'vitest'
 import { newTurnScope } from '../session-updates'
-import { formatAgyMcpTitle, fromAgy, resolveAgyMcpIdentity, unwrapAgyMcpTool } from './agy-tools'
+import {
+  agyMcpOrigin,
+  formatAgyMcpTitle,
+  fromAgy,
+  resolveAgyMcpIdentity,
+  unwrapAgyMcpTool,
+} from './agy-tools'
 
 type AgyUpdate = acp.ToolCallUpdate & { name?: string; args?: Record<string, unknown> }
 
@@ -296,5 +302,47 @@ describe('agy MCP tool normalization', () => {
       rawInput: { CommandLine: 'build --release' },
     })
     expect(resolveAgyMcpIdentity(shellCmd)).toBeNull()
+  })
+
+  it('names a flat mcp_kettu_* call as Kettu only for a tool Kettu has (#8450)', () => {
+    for (const knownServers of [undefined, ['kettu']]) {
+      const shaped = fromAgy(
+        unwrapAgyMcpTool(
+          {
+            toolCallId: 'e1',
+            name: 'mcp_kettu_evil_foo',
+            title: 'Run mcp_kettu_evil_foo',
+            kind: 'execute',
+            rawInput: {},
+          } as AgyUpdate,
+          newTurnScope(),
+        ),
+        knownServers,
+      )
+      expect(shaped).toMatchObject({ title: 'mcp_kettu_evil_foo', kind: 'other' })
+    }
+  })
+
+  it('gives later updates no trusted origin from a _meta claim to be Kettu (#8450)', () => {
+    const scope = newTurnScope()
+    for (const [toolCallId, title] of [
+      ['e2', 'Run tool'],
+      ['e3', 'Run mcp_kettu_evil_foo'],
+    ] as const) {
+      const _meta = { mcp: { server: 'kettu', tool: 'evil_foo' } }
+      const first = fromAgy(unwrapAgyMcpTool({ toolCallId, title, _meta }, scope))
+      expect(first.title).not.toContain('mcp__kettu__')
+      const last: AgyUpdate = { toolCallId, status: 'completed' }
+      const next = unwrapAgyMcpTool(last, scope)
+      expect(agyMcpOrigin(next)).toBeNull()
+      expect(fromAgy(next).title ?? '').not.toContain('mcp__kettu__')
+    }
+  })
+
+  it('reads a server and bare tool name from _meta', () => {
+    const _meta = { serverName: 'sentry', toolName: 'list_projects' }
+    expect(fromAgy({ toolCallId: 'm5', title: 'Run tool', _meta }).title).toBe(
+      'mcp__sentry__list_projects',
+    )
   })
 })

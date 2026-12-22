@@ -160,6 +160,15 @@ export function communityAbout(
   return resolveCommunityAbout(item, locale)?.text ?? null
 }
 
+/** Whether any language has text of its own; example requests alone do not count. */
+export function hasCommunityLocaleText(
+  locales: Record<string, MarketLocaleText> | undefined,
+): boolean {
+  return Object.values(locales ?? {}).some(
+    (entry) => entry.name || entry.title || entry.description || entry.about || entry.readme,
+  )
+}
+
 /**
  * 将本地补充的多语言文本（如已安装工作流/插件包自带的 locales）合入社区条目的 locales，
  * 仅补齐缺失或空白字段，不覆盖云端已返回的本地化 title / description / about。
@@ -193,6 +202,7 @@ export function mergeCommunityLocales<T extends { locales?: Record<string, Marke
         ...(title !== undefined ? { title } : {}),
         ...(description !== undefined ? { description } : {}),
         ...(about !== undefined ? { about } : {}),
+        ...(existing?.examples ? { examples: existing.examples } : {}),
       }
       changed = true
     }

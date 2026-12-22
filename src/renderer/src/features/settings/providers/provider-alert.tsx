@@ -206,7 +206,7 @@ export function ProviderErrorAlert({
           <SetButton
             size="sm"
             variant="ghost"
-            onClick={() => openSettingsRow('browser', null, 'proxy')}
+            onClick={() => openSettingsRow('advanced', null, 'proxy')}
           >
             {t('providers.errors.actionProxySettings')}
           </SetButton>

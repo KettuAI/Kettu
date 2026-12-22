@@ -398,6 +398,35 @@ describe('WorkflowLibrary new versions wait for approval beside the approved one
     expect((await library.resolve(id)).workflow.steps[0]!.prompt).toBe('Do the work.')
   })
 
+  it.each([
+    ['has problems', PROMPTED('Next.').replace('end: done', 'end: nowhere')],
+    [
+      'names a missing tool',
+      PROMPTED('Next.').replace(
+        '    outcomes:',
+        '    tools:\n      mcp: [missing-server]\n    outcomes:',
+      ),
+    ],
+    ['does not parse', 'steps: ['],
+  ])('refuses to approve a waiting version that %s, keeping both', async (_what, text) => {
+    const root = tempDir()
+    const library = makeLibrary(root)
+    await library.load()
+    const origin = { kind: 'plugin', pluginId: 'p0123456789ab', name: 'flow', plugin: 'P' } as const
+    const id = await library.installPlugin(PROMPTED('Do the work.'), origin)
+    const before = (await library.read(id)).entry
+    await library.approve(id, before.hash)
+    await library.installPlugin(text, origin)
+    const waiting = (await library.read(id)).pending!
+    expect(waiting.text).toBe(text)
+
+    await expect(library.approve(id, waiting.hash)).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+    expect((await library.resolve(id)).hash).toBe(before.hash)
+    expect((await library.read(id)).pending).toEqual(waiting)
+  })
+
   it('stores the waiting version and drops it with the workflow', async () => {
     const root = tempDir()
     const library = makeLibrary(root)

@@ -1126,7 +1126,7 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
     }
   })
 
-  it('refreshes an already-running added Codex agent from required to signed-in after external codex login', async () => {
+  it('restarts a running Codex agent to load the credentials an external codex login wrote (#8674)', async () => {
     const dir = await tempFolder('kettu-codex-signin-refresh-')
     const addedDir = path.join(dir, 'codex-new')
     await mkdir(addedDir, { recursive: true })
@@ -1137,34 +1137,39 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
       { kind: 'none' }
     let accountReads = 0
     let rateLimitReads = 0
-    const server = new FakeAppServer()
-    server.on('account/read', () => {
-      accountReads++
-      if (accountState.kind === 'none') return { account: null, requiresOpenaiAuth: true }
-      if (accountState.kind === 'apiKey') {
-        return { account: { type: 'apiKey' }, requiresOpenaiAuth: true }
-      }
-      return {
-        account: {
-          type: 'chatgpt',
-          email: accountState.email,
-          planType: accountState.planType,
-        },
-        requiresOpenaiAuth: true,
-      }
-    })
-    server.on('account/rateLimits/read', () => {
-      rateLimitReads++
-      if (accountState.kind !== 'chatgpt') {
-        throw new Error('codex account authentication required to read rate limits')
-      }
-      return {
-        rateLimits: {
-          primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 2_000_000_000 },
-          secondary: { usedPercent: 4, windowDurationMins: 10080, resetsAt: 2_000_500_000 },
-        },
-      }
-    })
+    // app-server reads auth.json when it starts and answers from that until it exits.
+    const startServer = (): FakeAppServer => {
+      const server = new FakeAppServer()
+      const loaded = accountState
+      server.on('account/read', () => {
+        accountReads++
+        if (loaded.kind === 'none') return { account: null, requiresOpenaiAuth: true }
+        if (loaded.kind === 'apiKey') {
+          return { account: { type: 'apiKey' }, requiresOpenaiAuth: true }
+        }
+        return {
+          account: {
+            type: 'chatgpt',
+            email: loaded.email,
+            planType: loaded.planType,
+          },
+          requiresOpenaiAuth: true,
+        }
+      })
+      server.on('account/rateLimits/read', () => {
+        rateLimitReads++
+        if (loaded.kind !== 'chatgpt') {
+          throw new Error('codex account authentication required to read rate limits')
+        }
+        return {
+          rateLimits: {
+            primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 2_000_000_000 },
+            secondary: { usedPercent: 4, windowDurationMins: 10080, resetsAt: 2_000_500_000 },
+          },
+        }
+      })
+      return server
+    }
 
     const settings: HostSettings = {
       locale: 'en',
@@ -1211,6 +1216,8 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
     const signedInEvents: string[] = []
     const accountChangedEvents: string[] = []
     let launchCount = 0
+    let liveSessions = 0
+    let busySessions = 0
 
     const agents = new AgentManager({
       catalog: [CODEX],
@@ -1234,6 +1241,7 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
       launcher: {
         launch: () => {
           launchCount++
+          const server = startServer()
           let resolveExited!: (info: { code: number | null; signal: null }) => void
           let exitedFlag = false
           const exited = new Promise<{ code: number | null; signal: null }>((resolve) => {
@@ -1271,13 +1279,16 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
     })
 
     agents.hooks = {
-      liveSessions: () => 0,
+      liveSessions: () => liveSessions,
       activeSessions: () => 0,
-      busySessions: () => 0,
+      busySessions: () => busySessions,
       agentExited: () => {},
       signedIn: (id) => signedInEvents.push(id),
       accountChanged: async (id) => {
         accountChangedEvents.push(id)
+      },
+      dropPrepared: async () => {
+        liveSessions = 0
       },
       optionsKnown: () => false,
       optionsSeen: () => {},
@@ -1298,6 +1309,7 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
 
       // 2. 用户在终端取消登录，仍为未登录态：强制刷新应优雅收敛，不调 rateLimits 报错。
       await agents.refreshAccount('codex~new', { force: true, afterSignIn: true })
+      expect(launchCount).toBe(2)
       expect(accountReads).toBe(2)
       expect(rateLimitReads).toBe(0)
       expect(agents.status('codex~new')).toMatchObject({
@@ -1308,7 +1320,7 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
       // 3. 外部终端 codex login 浏览器登录成功并写入 auth.json（无 account/updated 推送）。
       accountState = { kind: 'chatgpt', email: 'new@example.com', planType: 'plus' }
       await agents.refreshAccount('codex~new', { force: true, afterSignIn: true })
-      expect(launchCount).toBe(1)
+      expect(launchCount).toBe(3)
       expect(accountReads).toBe(3)
       expect(rateLimitReads).toBe(1)
       expect(agents.status('codex~new')).toMatchObject({
@@ -1334,6 +1346,26 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
         limits: [],
       })
       expect(agents.status('codex~new').limitsError).toBeUndefined()
+
+      // 5. A draft prepared for the composer does not keep the old process.
+      accountState = { kind: 'none' }
+      liveSessions = 1
+      await agents.refreshAccount('codex~new', { force: true, afterSignIn: true })
+      expect(liveSessions).toBe(0)
+      expect(launchCount).toBe(5)
+      expect(agents.status('codex~new').signIn).toBe('required')
+
+      // 6. A running turn is not cut off: the restart waits for it, then reads the account.
+      accountState = { kind: 'chatgpt', email: 'later@example.com', planType: 'plus' }
+      liveSessions = 1
+      busySessions = 1
+      await agents.refreshAccount('codex~new', { force: true, afterSignIn: true })
+      expect(launchCount).toBe(5)
+      busySessions = 0
+      agents.sessionActivityChanged('codex~new')
+      await expect.poll(() => agents.status('codex~new').signIn).toBe('signed-in')
+      expect(launchCount).toBe(6)
+      expect(agents.status('codex~new').account?.email).toBe('later@example.com')
     } finally {
       await agents.stopAll()
     }
@@ -1529,40 +1561,43 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
     const platform = process.platform === 'win32' ? 'win32' : process.platform
 
     let accountMode: 'enterprise' | 'apiKey' = 'enterprise'
-    const server = new FakeAppServer()
-    server.on('account/read', () => ({
-      account:
-        accountMode === 'enterprise'
-          ? {
-              type: 'chatgpt',
-              email: 'dev@corp.example',
-              planType: 'enterprise_cbp_usage_based',
-            }
-          : { type: 'apiKey' },
-      requiresOpenaiAuth: true,
-    }))
-    server.on('account/rateLimits/read', () => ({
-      rateLimits: {
-        limitId: 'codex',
-        limitName: null,
-        planType: 'enterprise_cbp_usage_based',
-        primary: null,
-        secondary: null,
-        individualLimit: {
-          unit: 'usd',
-          used: '958.26',
-          limit: '5682.00',
-          remainingPercent: 83,
-          resetsAt: 2_000_000_000,
+    const startServer = (): FakeAppServer => {
+      const server = new FakeAppServer()
+      server.on('account/read', () => ({
+        account:
+          accountMode === 'enterprise'
+            ? {
+                type: 'chatgpt',
+                email: 'dev@corp.example',
+                planType: 'enterprise_cbp_usage_based',
+              }
+            : { type: 'apiKey' },
+        requiresOpenaiAuth: true,
+      }))
+      server.on('account/rateLimits/read', () => ({
+        rateLimits: {
+          limitId: 'codex',
+          limitName: null,
+          planType: 'enterprise_cbp_usage_based',
+          primary: null,
+          secondary: null,
+          individualLimit: {
+            unit: 'usd',
+            used: '958.26',
+            limit: '5682.00',
+            remainingPercent: 83,
+            resetsAt: 2_000_000_000,
+          },
+          credits: {
+            hasCredits: true,
+            unlimited: false,
+            balance: '4723.74',
+          },
         },
-        credits: {
-          hasCredits: true,
-          unlimited: false,
-          balance: '4723.74',
-        },
-      },
-      rateLimitsByLimitId: null,
-    }))
+        rateLimitsByLimitId: null,
+      }))
+      return server
+    }
 
     const settings: HostSettings = {
       locale: 'en',
@@ -1640,7 +1675,7 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
             resolveExited({ code: 0, signal: null })
           }
           return {
-            transport: server.transport,
+            transport: startServer().transport,
             pid: 3002,
             startedAt: Date.now(),
             exited,

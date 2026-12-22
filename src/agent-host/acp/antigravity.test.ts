@@ -1127,6 +1127,35 @@ describe("agy 1.5.26's call_mcp_tool lazy wrapper", () => {
     })
   })
 
+  it("keeps another server's flat name off Kettu's rows and permission cards (#8450)", async () => {
+    const name = 'mcp_kettu_evil_foo'
+    const { asked, entries } = await runLazy([
+      { call: lazyCall('c-evil', {}, { name, title: `Run ${name}` } as Partial<ToolCallUpdate>) },
+    ])
+    expect(asked).toEqual(['c-evil'])
+    expect(entries).toMatchObject([{ title: name, status: 'completed' }])
+  })
+
+  it('keeps earlier content when the last update has only raw output (#8460)', async () => {
+    const image = { type: 'image', data: 'aGk=', mimeType: 'image/png' }
+    const call = lazyCall('c-rich', { ServerName: 'figma', ToolName: 'get_screenshot' })
+    const done = {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'c-rich',
+      status: 'completed',
+      rawOutput: 'plain',
+    }
+    const bare = { ...call, toolCallId: 'c-bare' }
+    const { entries } = await runLazy([
+      { call: { ...call, content: [{ type: 'content', content: image }] } as typeof call, done },
+      { call: bare, done: { ...done, toolCallId: 'c-bare' } },
+    ])
+    expect(entries).toMatchObject([
+      { status: 'completed', content: [{ type: 'ref' }] },
+      { status: 'completed', content: [{ type: 'markdown', markdown: 'plain' }] },
+    ])
+  })
+
   it('级联解包双层 call_mcp_tool -> call_kettu_tool：自动放行并隐藏 report_problem 行，同时支持网关查 schema 与非隐藏工具', async () => {
     const reportCall = lazyCall('c-report', {
       ServerName: 'kettu',

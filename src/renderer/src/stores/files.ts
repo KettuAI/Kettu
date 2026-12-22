@@ -1426,6 +1426,10 @@ export async function closeFileTabsBatch(
   const immediate: string[] = []
   const pendingSave: string[] = []
   const conflicted: string[] = []
+  // A buffer follows its file through moves, so while saves run a path may come to name another file.
+  const asked = new Map(uniquePaths.map((path) => [path, getBuffer(projectPath, path)]))
+  const stillAsked = (path: string): boolean =>
+    hasFileTabInPanel(panel, path) && getBuffer(projectPath, path) === asked.get(path)
 
   for (const path of uniquePaths) {
     if (!hasFileTabInPanel(panel, path)) continue
@@ -1452,12 +1456,8 @@ export async function closeFileTabsBatch(
   if (pendingSave.length > 0) {
     await Promise.all(
       pendingSave.map(async (path) => {
-        const saved = await autoSaveFile(projectPath, path)
-        if (!hasFileTabInPanel(panel, path)) return
-        if (saved) {
-          if (closeOneFileTab(panel, projectPath, path)) closed.push(path)
-          return
-        }
+        await autoSaveFile(projectPath, path)
+        if (!stillAsked(path)) return
         const latest = findFile(projectPath, path)
         if (!latest?.dirty || heldElsewhere(projectPath, `file:${path}`, panel)) {
           if (closeOneFileTab(panel, projectPath, path)) closed.push(path)
@@ -1473,7 +1473,7 @@ export async function closeFileTabsBatch(
   }
 
   for (const path of conflicted) {
-    if (!hasFileTabInPanel(panel, path)) continue
+    if (!stillAsked(path)) continue
     const latest = findFile(projectPath, path)
     if (!latest?.dirty) continue
     if (heldElsewhere(projectPath, `file:${path}`, panel)) {
@@ -1490,7 +1490,7 @@ export async function closeFileTabsBatch(
   const blocked: BatchCloseBlockedTab[] = []
   for (const path of uniquePaths) {
     const item = blockedByPath.get(path)
-    if (item) blocked.push(item)
+    if (item && stillAsked(path)) blocked.push(item)
   }
 
   if (blocked.length === 0) {
@@ -2623,21 +2623,14 @@ export async function saveEditsAsCopy(projectPath: string, path: string): Promis
     if (created === null) {
       throw new Error(i18n.t('files:preview.saveCopyTooMany'))
     }
-    try {
-      await host('files.write', {
-        projectPath: targetProject,
-        path: created,
-        text,
-        version: EMPTY_FILE_VERSION,
-      })
-    } catch (error) {
-      void host('files.delete', {
-        projectPath: targetProject,
-        paths: [created],
-        permanently: true,
-      }).catch(() => {})
-      throw error
-    }
+    // A failed write leaves the new file: by then it may hold another writer's text, or this one's
+    // when only the answer was lost, and a delete cannot check for that.
+    await host('files.write', {
+      projectPath: targetProject,
+      path: created,
+      text,
+      version: EMPTY_FILE_VERSION,
+    })
     invalidateMediaForProject(targetProject)
     invalidateFilePreviewCache({ projectPath: targetProject })
     void loadFiles(targetProject, { queue: true })

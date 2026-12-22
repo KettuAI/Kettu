@@ -4,9 +4,10 @@
 // Memory, Routines, and ProjectScripts — without ever mutating external tool directories or
 // executing repo init scripts.
 
+import { randomUUID } from 'node:crypto'
 import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
-import { isHarnessId, type AgentId, type HarnessId } from '@shared/agents'
+import { HARNESS_IDS, isHarnessId, type AgentId, type HarnessId } from '@shared/agents'
 import {
   normalizeBotAvatar,
   slugifyBotHandle,
@@ -19,6 +20,7 @@ import type { MemoryDraft, MemoryScope, MemorySource } from '@shared/memory'
 import {
   MIGRATION_SOURCE_LABELS,
   validateMigrationPlanV1,
+  type MigrationApplyOptions,
   type MigrationApplyParams,
   type MigrationApplyResult,
   type MigrationCacheStatus,
@@ -40,18 +42,30 @@ import {
   type ProjectScript,
 } from '@shared/project-scripts'
 import type { RoutineDraft, RoutineView } from '@shared/routines'
-import {
-  canonicalConfigDirKey,
-  type ImportReplicaTurn,
-  type SessionImportParams,
-  type SessionImportTier,
+import type {
+  ImportReplicaTurn,
+  SessionImportParams,
+  SessionImportTier,
 } from '@shared/session-import'
 import type { Project, SessionSummary } from '@shared/agent-host'
+import { configLocations } from '../agent-details'
+import { notFound } from '../errors'
+import { getEnv } from '../find-command'
+import { t } from '../i18n'
 import { pathKey } from '../paths'
+import { canonicalizeConfigDir, primaryConfigDirFor } from '../session-import/config-dirs'
 import { detectExternalWorkbenches } from './detect'
 import { MigratorRunner } from './migrator-runner'
-import { extractBotWorkspaceFilesFromTarget, inspectOfflineMigrationTarget } from './offline-import'
+import {
+  extractBotWorkspaceFilesFromTarget,
+  inspectOfflineMigrationTarget,
+  type OfflineBotSource,
+} from './offline-import'
 import { sanitizeMigrationPlanSecrets, scanMigrationTextForSecrets } from './secret-scan'
+
+/** How long a chosen package may wait in a dialog before it has to be chosen again. */
+export const OFFLINE_HANDLE_TTL_MS = 30 * 60_000
+const MAX_OFFLINE_HANDLES = 32
 
 export interface MigrationServiceAgentInfo {
   id: AgentId
@@ -78,6 +92,12 @@ export interface MigrationServiceDeps {
     remoteSessionId?: string | null
   }) => { sessionId: string; projectPath: string } | null
   importSession: (params: SessionImportParams) => Promise<SessionSummary>
+  /** Reads a session's turns, read-only, from the files its harness keeps in `configDir`. */
+  readSessionTurns?: (source: {
+    harnessId: HarnessId
+    configDir: string | null
+    nativeSessionId: string
+  }) => Promise<ImportReplicaTurn[]>
   listBots: () => Promise<BotView[]>
   createBot: (draft: BotDraft) => Promise<BotView>
   writeBotWorkspaceFiles?: (botId: string, files: readonly BotMoveFile[]) => Promise<void>
@@ -89,6 +109,7 @@ export interface MigrationServiceDeps {
   ) => Promise<unknown>
   createRoutine: (draft: RoutineDraft) => Promise<RoutineView>
   onProgress?: (event: MigrationProgressEvent) => void
+  now?: () => number
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
 }
 
@@ -158,8 +179,88 @@ function memoryDraftFromFile(filename: string, content: string): MemoryDraft {
   }
 }
 
+/** Whether a Bot has `space/` files that only the package it was read from can give back. */
+function needsOfflinePackage(bot: MigratedBot): boolean {
+  return (
+    (bot.origin === 'kettu-zip' || bot.origin === 'folder') && (bot.workspaceFileCount ?? 0) > 0
+  )
+}
+
+/** Takes back the workspace files a plan claims for Bots the host read no package of. */
+function withoutUnreadWorkspaces(
+  plan: MigrationPlanV1,
+  source: OfflineBotSource | null,
+): MigrationPlanV1 {
+  const unread = plan.bots.filter((bot) => needsOfflinePackage(bot) && bot.id !== source?.botId)
+  if (unread.length === 0) return plan
+  return {
+    ...plan,
+    bots: plan.bots.map((bot) =>
+      unread.includes(bot) ? { ...bot, workspaceFileCount: 0, workspaceMarkdownCount: 0 } : bot,
+    ),
+    warnings: [
+      ...plan.warnings,
+      ...unread.map((bot) => ({
+        source: bot.source,
+        code: 'bot_workspace_unavailable',
+        message: `Workspace files of ${bot.name} are not part of this package; import its own folder or .zip to bring them`,
+      })),
+    ],
+  }
+}
+
+interface OfflineHandle extends OfflineBotSource {
+  expiresAt: number
+}
+
+interface SessionTarget {
+  agentId: AgentId | null
+  sourceHarness: HarnessId | null
+  /** The source harness when Kettu knows it, and not just the harness standing in for it. */
+  knownHarness: HarnessId | null
+  forceReplica: boolean
+  /** The agent whose own folder the session is in, disabled ones included; null when none is. */
+  ownerId: AgentId | null
+  /** The canonical key of the session's folder, which an import keeps and a later run looks up. */
+  sourceDir: string
+  /** The folder to import from; null for the agent's own default one, which the import resolves. */
+  configDir: string | null
+  /** The harness has agents, but none of them uses the session's folder. */
+  isolated: boolean
+  /** The ID kept with the imported session, which a later run finds it by. */
+  importId: string
+}
+
+type SessionTargetResolver = (session: MigratedSession) => Promise<SessionTarget>
+
 export class MigrationService {
+  private readonly offlineHandles = new Map<string, OfflineHandle>()
+
   constructor(private readonly deps: MigrationServiceDeps) {}
+
+  private now(): number {
+    return this.deps.now?.() ?? Date.now()
+  }
+
+  private rememberOfflineSource(source: OfflineBotSource): string {
+    const now = this.now()
+    for (const [handle, kept] of this.offlineHandles) {
+      if (kept.expiresAt <= now || this.offlineHandles.size >= MAX_OFFLINE_HANDLES) {
+        this.offlineHandles.delete(handle)
+      }
+    }
+    const handle = randomUUID()
+    this.offlineHandles.set(handle, { ...source, expiresAt: now + OFFLINE_HANDLE_TTL_MS })
+    return handle
+  }
+
+  /** Takes the package out, so that no second apply can use it; null when it is not there. */
+  private takeOfflineSource(handle: string | undefined): OfflineHandle | null {
+    const kept = handle === undefined ? undefined : this.offlineHandles.get(handle)
+    if (handle === undefined || !kept) return null
+    this.offlineHandles.delete(handle)
+    return kept.expiresAt > this.now() ? kept : null
+  }
 
   /** Millisecond-level directory existence check + cache status. Zero SQLite or child processes. */
   async detect(): Promise<MigrationDetectResult> {
@@ -203,9 +304,10 @@ export class MigrationService {
       onProgress: (event) => this.deps.onProgress?.(event),
     })
 
-    const summary = await this.buildSummary(result.plan)
+    const plan = withoutUnreadWorkspaces(result.plan, null)
+    const summary = await this.buildSummary(plan)
     return {
-      plan: result.plan,
+      plan,
       migrator: {
         version: result.manifest.version,
         sizeBytes: result.manifest.bundle.sizeBytes,
@@ -228,7 +330,11 @@ export class MigrationService {
     })
     try {
       const inspected = await inspectOfflineMigrationTarget(params.targetPath)
-      const summary = await this.buildSummary(inspected.plan)
+      const source = inspected.botSource
+      const plan = withoutUnreadWorkspaces(inspected.plan, source)
+      const summary = await this.buildSummary(plan)
+      const offlineHandle =
+        source && plan.bots.some(needsOfflinePackage) ? this.rememberOfflineSource(source) : null
       this.deps.onProgress?.({
         scanId: params.scanId,
         source: 'offline',
@@ -236,11 +342,12 @@ export class MigrationService {
         percent: 100,
       })
       return {
-        plan: inspected.plan,
+        plan,
         migrator: null,
         sourceKind: 'offline',
         sourceLabel: inspected.sourceLabel,
         summary,
+        ...(offlineHandle ? { offlineHandle } : {}),
       }
     } catch (error) {
       this.deps.onProgress?.({
@@ -254,52 +361,140 @@ export class MigrationService {
     }
   }
 
-  private resolveTargetAgentForSession(session: MigratedSession): {
-    agentId: AgentId | null
-    sourceHarness: HarnessId | null
-    forceReplica: boolean
-  } {
-    const agents = this.deps.listAgents().filter((a) => !a.disabled)
-    const sourceHarness = resolveHarnessId(session.harnessId)
-    if (sourceHarness) {
-      const targetConfigKey = canonicalConfigDirKey(session.canonicalConfigDir, this.deps.platform)
-      const matching = agents.filter((a) => a.harnessId === sourceHarness)
-      if (matching.length > 0) {
-        const exact =
-          matching.find(
-            (a) => canonicalConfigDirKey(a.configDir, this.deps.platform) === targetConfigKey,
-          ) ?? matching[0]!
+  /**
+   * Matches sessions to agents by the folder each works in, reading the agents and resolving every
+   * folder once for a whole plan. A session whose folder no agent uses only ever becomes a
+   * replica: resuming it natively would open it under another account.
+   */
+  private sessionTargets(): SessionTargetResolver {
+    const { homeDir, platform } = this.deps
+    const env = this.deps.env()
+    const allAgents = this.deps.listAgents()
+    const agents = allAgents.filter((a) => !a.disabled)
+    const preferredDefault = this.deps.defaultAgentId()
+    const fallback = agents.find((a) => a.id === preferredDefault) ?? agents[0] ?? null
+
+    const canonical = new Map<string, Promise<string>>()
+    const canonicalKey = (named: string, harnessId?: HarnessId): Promise<string> => {
+      // ZCode's folder is written with and without its trailing `.zcode`.
+      const dir =
+        harnessId === 'zcode'
+          ? primaryConfigDirFor(harnessId, env, homeDir, platform, named)
+          : named
+      const known = canonical.get(dir)
+      if (known) return known
+      const key = canonicalizeConfigDir(dir, homeDir, platform)
+      canonical.set(dir, key)
+      return key
+    }
+
+    /** Named as a harness's folder is by default; only a key, since nothing reads it. */
+    const unknownHarnessDir = (raw: string): string => {
+      const p = platform === 'win32' ? path.win32 : path.posix
+      const name = raw.toLowerCase().replace(/[^a-z0-9_-]+/g, '-')
+      return p.join(homeDir, `.${name}`)
+    }
+
+    interface HarnessFolders {
+      /** The folder the harness keeps its sessions in unless told otherwise. */
+      primary: string
+      defaults: Set<string>
+      agents: { id: AgentId; disabled: boolean; keys: Set<string> }[]
+    }
+    const byHarness = new Map<HarnessId, Promise<HarnessFolders>>()
+    const readFolders = async (harnessId: HarnessId): Promise<HarnessFolders> => {
+      // A harness may keep its sessions beside its settings folder, so both name its default.
+      const settingsFolder = configLocations(
+        harnessId,
+        (name) => getEnv(env, name, platform),
+        homeDir,
+        platform,
+      ).find((location) => location.id === 'folder')?.candidates[0]
+      const primary = await canonicalKey(primaryConfigDirFor(harnessId, env, homeDir, platform))
+      const defaults = new Set([
+        primary,
+        ...(settingsFolder ? [await canonicalKey(settingsFolder, harnessId)] : []),
+      ])
+      const matching = await Promise.all(
+        allAgents
+          .filter((a) => a.harnessId === harnessId)
+          .map(async (a) => {
+            const key = a.configDir ? await canonicalKey(a.configDir, harnessId) : null
+            return {
+              id: a.id,
+              disabled: a.disabled,
+              keys: key === null || defaults.has(key) ? defaults : new Set([key]),
+            }
+          }),
+      )
+      return { primary, defaults, agents: matching }
+    }
+    const foldersOf = (harnessId: HarnessId): Promise<HarnessFolders> => {
+      const known = byHarness.get(harnessId)
+      if (known) return known
+      const folders = readFolders(harnessId)
+      byHarness.set(harnessId, folders)
+      return folders
+    }
+
+    return async (session) => {
+      const knownHarness = resolveHarnessId(session.harnessId)
+      const named = session.canonicalConfigDir?.trim()
+        ? await canonicalKey(session.canonicalConfigDir, knownHarness ?? undefined)
+        : null
+      const nativeId = session.nativeSessionId?.trim() || null
+      if (!knownHarness) {
+        // Without a folder of its own the import would keep that of today's default agent, and its
+        // own ID could be one the stand-in harness uses too. Neither would find it again.
+        const sourceDir = named ?? (await canonicalKey(unknownHarnessDir(session.harnessId)))
         return {
-          agentId: exact.id,
-          sourceHarness,
-          forceReplica: !session.nativeSessionId,
+          agentId: fallback?.id ?? null,
+          sourceHarness: fallback?.harnessId ?? null,
+          knownHarness,
+          forceReplica: true,
+          ownerId: null,
+          sourceDir,
+          configDir: sourceDir,
+          isolated: false,
+          importId: session.dedupeKey,
         }
       }
-    }
-    const preferredDefault = this.deps.defaultAgentId()
-    const fallback =
-      (preferredDefault ? agents.find((a) => a.id === preferredDefault) : undefined) ??
-      agents[0] ??
-      null
-    return {
-      agentId: fallback?.id ?? null,
-      sourceHarness: sourceHarness ?? (fallback ? fallback.harnessId : null),
-      forceReplica: true,
+
+      const folders = await foldersOf(knownHarness)
+      const inDefault = named === null || folders.defaults.has(named)
+      const owners = folders.agents.filter((agent) =>
+        inDefault ? agent.keys === folders.defaults : agent.keys.has(named),
+      )
+      const enabled = folders.agents.filter((agent) => !agent.disabled)
+      const exact = owners.find((agent) => !agent.disabled)
+      const sourceDir = inDefault ? folders.primary : named
+      return {
+        agentId: exact?.id ?? enabled[0]?.id ?? fallback?.id ?? null,
+        sourceHarness: knownHarness,
+        knownHarness,
+        forceReplica: !exact || nativeId === null,
+        ownerId: exact?.id ?? owners[0]?.id ?? null,
+        sourceDir,
+        configDir: exact && inDefault ? null : sourceDir,
+        isolated: !exact && enabled.length > 0,
+        importId: nativeId ?? session.dedupeKey,
+      }
     }
   }
 
-  private isSessionAlreadyImported(session: MigratedSession): boolean {
-    const sourceHarness = resolveHarnessId(session.harnessId)
-    if (!sourceHarness) return false
-    const nativeId = session.nativeSessionId?.trim() || session.dedupeKey
-    const matchedAgent = this.resolveTargetAgentForSession(session).agentId
-    const found = this.deps.findImportedSession({
-      harnessId: sourceHarness,
-      agentId: matchedAgent,
-      canonicalConfigDir: session.canonicalConfigDir ?? '',
-      nativeSessionId: nativeId,
-    })
-    return found !== null
+  private isSessionAlreadyImported(target: SessionTarget): boolean {
+    // The harness stored for an unknown one is the default agent's of that run, which may have
+    // changed since; the key names the session whichever it was.
+    const harnesses = target.knownHarness ? [target.knownHarness] : HARNESS_IDS
+    return harnesses.some(
+      (harnessId) =>
+        this.deps.findImportedSession({
+          harnessId,
+          agentId: target.ownerId,
+          canonicalConfigDir: target.sourceDir,
+          nativeSessionId: target.importId,
+        }) !== null,
+    )
   }
 
   /** Computes deduplicated review summary counts against current Kettu projects and sessions. */
@@ -332,12 +527,13 @@ export class MigrationService {
     let sessionsAlreadyImported = 0
     let sessionsNativeCount = 0
     let sessionsReplicaCount = 0
+    const targetOf = this.sessionTargets()
     for (const session of plan.sessions) {
-      if (this.isSessionAlreadyImported(session)) {
+      const target = await targetOf(session)
+      if (this.isSessionAlreadyImported(target)) {
         sessionsAlreadyImported += 1
         continue
       }
-      const target = this.resolveTargetAgentForSession(session)
       const effectiveTier = target.forceReplica ? 'replica' : mapTier(session.tier)
       if (effectiveTier === 'replica') sessionsReplicaCount += 1
       else sessionsNativeCount += 1
@@ -385,8 +581,39 @@ export class MigrationService {
       throw new Error(`Invalid migration plan: ${validated.error}`)
     }
     const plan = sanitizeMigrationPlanSecrets(validated.plan)
-    const options = params.options
+    const { options } = params
 
+    // Refused before anything is written, so the user can choose the package again and retry.
+    const chosenIds = options.botOverrides?.length
+      ? new Set(options.botOverrides.map((entry) => entry.botId))
+      : null
+    const waiting = options.importBots
+      ? plan.bots.filter((bot) => needsOfflinePackage(bot) && (chosenIds?.has(bot.id) ?? true))
+      : []
+    if (waiting.length === 0) return this.applyPlan(plan, options, null)
+    const source = this.takeOfflineSource(params.offlineHandle)
+    if (!source || waiting.some((bot) => bot.id !== source.botId)) {
+      throw notFound(t('migration.packageGone'))
+    }
+    let restored = false
+    try {
+      return await this.applyPlan(plan, options, {
+        path: source.path,
+        onRestored: () => {
+          restored = true
+        },
+      })
+    } finally {
+      // The Bot was not made, so the same choice may be tried again.
+      if (!restored) this.offlineHandles.set(params.offlineHandle!, source)
+    }
+  }
+
+  private async applyPlan(
+    plan: MigrationPlanV1,
+    options: MigrationApplyOptions,
+    offlinePackage: { path: string; onRestored: () => void } | null,
+  ): Promise<MigrationApplyResult> {
     let projectsAdded = 0
     let projectsSkipped = 0
     let sessionsImported = 0
@@ -444,15 +671,16 @@ export class MigrationService {
     // 2. Sessions (reuses Session Import 2.0 deduplication, Tier A/B/C & externalWorktree: true)
     if (options.importSessions) {
       const seenBatchKeys = new Set<string>()
+      const targetOf = this.sessionTargets()
       for (const session of plan.sessions) {
         const batchDedupeKey = session.dedupeKey
-        if (seenBatchKeys.has(batchDedupeKey) || this.isSessionAlreadyImported(session)) {
+        const target = await targetOf(session)
+        if (seenBatchKeys.has(batchDedupeKey) || this.isSessionAlreadyImported(target)) {
           sessionsSkipped += 1
           continue
         }
         seenBatchKeys.add(batchDedupeKey)
 
-        const target = this.resolveTargetAgentForSession(session)
         if (!target.agentId) {
           sessionsFailed += 1
           errors.push(
@@ -465,7 +693,7 @@ export class MigrationService {
           ? 'replica'
           : mapTier(session.tier)
 
-        const turns: ImportReplicaTurn[] = (session.transcript ?? []).map((turn) => {
+        let turns: ImportReplicaTurn[] = (session.transcript ?? []).map((turn) => {
           const parsedTs = turn.timestamp ? Date.parse(turn.timestamp) : NaN
           return {
             role: turn.role,
@@ -490,13 +718,39 @@ export class MigrationService {
           continue
         }
 
+        // Only sessions with no native history come with a transcript; the others' is on disk.
+        if (target.isolated && turns.length === 0) {
+          const nativeSessionId = session.nativeSessionId?.trim()
+          const stored =
+            nativeSessionId && target.knownHarness
+              ? await this.deps
+                  .readSessionTurns?.({
+                    harnessId: target.knownHarness,
+                    configDir: target.configDir,
+                    nativeSessionId,
+                  })
+                  .catch(() => [])
+              : undefined
+          turns = (stored ?? []).filter((turn) => !scanMigrationTextForSecrets(turn.text))
+          if (turns.length === 0) {
+            // An empty copy would only keep a later run from bringing the real session.
+            sessionsFailed += 1
+            errors.push(
+              `"${session.title || session.dedupeKey}": ${t('migration.isolatedHistoryMissing', {
+                path: target.sourceDir,
+              })}`,
+            )
+            continue
+          }
+        }
+
         const importParams: SessionImportParams = {
           agentId: target.agentId,
-          acpSessionId: session.nativeSessionId?.trim() || session.dedupeKey,
+          acpSessionId: target.importId,
           projectPath: rootExists ? session.projectRoot : session.cwd,
           overrideCwd: cwdExists ? session.cwd : session.projectRoot,
           ...(target.sourceHarness ? { sourceHarnessId: target.sourceHarness } : {}),
-          ...(session.canonicalConfigDir ? { configDir: session.canonicalConfigDir } : {}),
+          ...(target.configDir !== null ? { configDir: target.configDir } : {}),
           tier: effectiveTier,
           autoAddProject: options.importProjects,
           ...(session.externalWorktree ? { externalWorktree: true } : {}),
@@ -617,6 +871,16 @@ export class MigrationService {
                 : MIGRATION_SOURCE_LABELS[bot.source]
           const roleMarkdown = buildRoleWithSkills(bot)
           try {
+            // Read first, so a package that is gone by now leaves no half-imported Bot.
+            const workspace =
+              offlinePackage && needsOfflinePackage(bot)
+                ? await extractBotWorkspaceFilesFromTarget(offlinePackage.path, chosenName).catch(
+                    (error: unknown) => {
+                      this.deps.log?.('warn', `Could not read a Bot package: ${String(error)}`)
+                      throw notFound(t('migration.packageGone'))
+                    },
+                  )
+                : null
             const created = await this.deps.createBot({
               name: chosenName,
               handle,
@@ -628,22 +892,14 @@ export class MigrationService {
             })
             botsCreated += 1
             createdBotIds.push(created.id)
+            if (workspace) {
+              offlinePackage?.onRestored()
+              skippedItems.push(...workspace.skipped)
+            }
 
-            // Restore safe non-credential `space/` files for offline Bot `.zip` or folder imports.
-            if (
-              this.deps.writeBotWorkspaceFiles &&
-              (bot.origin === 'kettu-zip' || bot.origin === 'folder') &&
-              (bot.workspaceFileCount ?? 0) > 0
-            ) {
+            if (workspace && workspace.files.length > 0) {
               try {
-                const extracted = await extractBotWorkspaceFilesFromTarget(
-                  bot.sourcePath,
-                  chosenName,
-                )
-                for (const s of extracted.skipped) skippedItems.push(s)
-                if (extracted.files.length > 0) {
-                  await this.deps.writeBotWorkspaceFiles(created.id, extracted.files)
-                }
+                await this.deps.writeBotWorkspaceFiles?.(created.id, workspace.files)
               } catch (spaceError) {
                 warnings.push({
                   source: bot.source,

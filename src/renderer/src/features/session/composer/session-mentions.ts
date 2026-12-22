@@ -14,11 +14,16 @@ import {
   filterMentionableSessions,
   findSessionMentionTokens,
   isMentionableRegularCandidate,
+  restoreSessionMentionTokens,
   SESSION_MENTION_LIMIT,
   sessionMentionToken,
+  toComposerHostId,
   type BotSessionMentionCandidate,
   type FilteredMentionableSessions,
+  type ComposerHostPerspective,
   type GrantedBotSessionRow,
+  type ParsedSessionMention,
+  type RestoredSessionMentions,
   type SessionMentionRef,
 } from '@shared/bot-session-mentions'
 import { botWorkVisibility, isBotPlaceGrant, type BotView } from '@shared/bots'
@@ -36,6 +41,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { filterDelegateAgents, isDelegatableAgentStatus } from './delegation'
 import { readDraftSessionMentions, writeDraftSessionMentions } from './drafts'
+import { addStoredRefs } from './stored-refs'
 
 interface SessionMentionsStore {
   /** By draft: a Bot main session id or `bot:<botId>` draft key. */
@@ -87,6 +93,28 @@ export function restoreDraftSessionMentions(
   setDraftSessionMentions(draft, [...items.filter((item) => !existing.has(item.id)), ...now])
 }
 
+/** How references are named in a composer whose session or Bot lives on `composerHostId`. */
+export function composerHostPerspective(composerHostId: string | null): ComposerHostPerspective {
+  return { composerHostId, selfHostId: useHostsStore.getState().status?.self.hostId ?? null }
+}
+
+/**
+ * Restores a sent message's references as editable chips for a session on `hostId`. Token ids are
+ * new on each call, so a message put above a draft restored earlier never takes over its chips.
+ */
+export function restoreEditableSessionMentions(
+  text: string,
+  sessions: readonly ParsedSessionMention[],
+  hostId: string | null,
+): RestoredSessionMentions {
+  return restoreSessionMentionTokens(
+    text,
+    sessions,
+    composerHostPerspective(hostId),
+    `${nextSessionTokenId(new Set())}_`,
+  )
+}
+
 function nextSessionTokenId(used: ReadonlySet<string>): string {
   for (let attempt = 0; attempt < 8; attempt++) {
     const random =
@@ -99,17 +127,6 @@ function nextSessionTokenId(used: ReadonlySet<string>): string {
   let n = 1
   while (used.has(`s${n}`)) n++
   return `s${n}`
-}
-
-function pruneOverflow(items: readonly SessionMentionRef[], text: string): SessionMentionRef[] {
-  if (items.length <= MAX_STORED_SESSION_MENTIONS) return [...items]
-  const referenced = new Set<string>()
-  TOKEN_RE.lastIndex = 0
-  for (const match of text.matchAll(TOKEN_RE)) referenced.add(match[1]!)
-  const kept = items.filter((item) => referenced.has(item.id))
-  const unreferenced = items.filter((item) => !referenced.has(item.id))
-  const budget = Math.max(0, MAX_STORED_SESSION_MENTIONS - kept.length)
-  return [...unreferenced.slice(-budget), ...kept]
 }
 
 export type AddSessionMentionInput = Omit<SessionMentionRef, 'kind' | 'id'>
@@ -181,7 +198,10 @@ export function addDraftSessionMention(
   for (const id of activeIds) used.add(id)
   const id = nextSessionTokenId(used)
   const created: SessionMentionRef = { kind: 'session', id, ...input }
-  setDraftSessionMentions(draft, pruneOverflow([...current, created], currentText))
+  setDraftSessionMentions(
+    draft,
+    addStoredRefs(current, [created], currentText, TOKEN_RE, MAX_STORED_SESSION_MENTIONS),
+  )
   return sessionMentionToken(id)
 }
 
@@ -307,6 +327,8 @@ export function checkComposerSessionEligibility(
   summary: SessionSummary,
   target: {
     botId: string | null
+    /** Host the composer's session is or will be on, null for this computer. */
+    hostId: string | null
     currentSessionId: string | null
     draft: string
     currentText?: string
@@ -339,22 +361,13 @@ export function checkComposerSessionEligibility(
       hostPath(summary.projectPath).split(/[\\/]/).filter(Boolean).pop() ||
       translate('composer:place.noProject')
 
-  let botHostId: string | null = candidate.clientHostId
+  const selfHostId = maps.hostsStatus?.self.hostId ?? null
+  let refHostId: string | null | undefined
   if (target.botId) {
     const botsState = useBotsStore.getState()
     const bot = botsState.byId[target.botId] ?? null
     const botHomeHostId = bot ? (botsState.homes?.[bot.id] ?? botHost(bot.id)) : null
     const grants = bot && Array.isArray(bot.grants) ? bot.grants : []
-    const knownRemoteIds = new Set((maps.hostsStatus?.hosts ?? []).map((entry) => entry.id))
-    let selfHostId: string | null = null
-    if (botHomeHostId !== null && maps.hostsStatus?.hosts) {
-      for (const grant of grants) {
-        if (isBotPlaceGrant(grant) && grant.hostId !== null && !knownRemoteIds.has(grant.hostId)) {
-          selfHostId = grant.hostId
-          break
-        }
-      }
-    }
     const granted = botGrantForSessionCandidate(candidate, {
       grants,
       botHomeHostId,
@@ -371,8 +384,14 @@ export function checkComposerSessionEligibility(
         }),
       }
     }
-    botHostId = granted.hostId
-  } else if (!isMentionableRegularCandidate(candidate, { includeArchived: true })) {
+    refHostId = granted.hostId
+  } else if (isMentionableRegularCandidate(candidate, { includeArchived: true })) {
+    refHostId = toComposerHostId(candidate.clientHostId, {
+      composerHostId: target.hostId,
+      selfHostId,
+    })
+  }
+  if (refHostId === undefined) {
     return {
       ok: false,
       reason: 'unsupported',
@@ -395,7 +414,7 @@ export function checkComposerSessionEligibility(
     ok: true,
     ref: {
       sessionId: summary.id,
-      hostId: botHostId,
+      hostId: refHostId,
       clientHostId: candidate.clientHostId,
       ...(candidate.hostName ? { hostName: candidate.hostName } : {}),
       projectPath: candidate.scratch ? '' : candidate.projectPath,
@@ -480,12 +499,15 @@ export function useRegularMentionableSessions({
   enabled,
   query,
   excludeSessionId,
+  hostId: currentHostId,
   projectPath,
   includeArchived,
 }: {
   enabled: boolean
   query: string | null
   excludeSessionId: string | null
+  /** Host the composer's session is or will be on, null for this computer. */
+  hostId: string | null
   projectPath: string | null
   includeArchived: boolean
 }): FilteredMentionableSessions & { totalUnfiltered: number; totalThisProjectUnfiltered: number } {
@@ -513,7 +535,7 @@ export function useRegularMentionableSessions({
       if (isAway(entry.connection)) offlineHosts.add(entry.id)
     }
 
-    const currentHostId = projectPath ? hostOfPath(projectPath) : null
+    const selfHostId = hostsStatus?.self.hostId ?? null
     const currentRawPath = projectPath ? hostPath(projectPath) : null
     const currentProjectPlatform = currentRawPath
       ? inferPlatform(currentHostId, currentRawPath, hostPlatforms)
@@ -534,6 +556,7 @@ export function useRegularMentionableSessions({
     const unfiltered = filterMentionableSessions(candidates, {
       excludeSessionId,
       currentHostId,
+      selfHostId,
       currentProjectPath: currentRawPath,
       currentProjectPlatform,
       includeArchived,
@@ -547,6 +570,7 @@ export function useRegularMentionableSessions({
         : filterMentionableSessions(candidates, {
             excludeSessionId,
             currentHostId,
+            selfHostId,
             currentProjectPath: currentRawPath,
             currentProjectPlatform,
             includeArchived,
@@ -568,6 +592,7 @@ export function useRegularMentionableSessions({
     botsById,
     lazyArchived,
     excludeSessionId,
+    currentHostId,
     projectPath,
     includeArchived,
     query,
@@ -611,16 +636,7 @@ export function useBotGrantedSessions(
     if (grants.length === 0) return EMPTY_BOT_GRANTED
 
     const botHomeHostId = botHome ?? botHost(bot.id)
-    const knownRemoteIds = new Set((hostsStatus?.hosts ?? []).map((entry) => entry.id))
-    let selfHostId: string | null = null
-    if (botHomeHostId !== null && hostsStatus?.hosts) {
-      for (const grant of grants) {
-        if (isBotPlaceGrant(grant) && grant.hostId !== null && !knownRemoteIds.has(grant.hostId)) {
-          selfHostId = grant.hostId
-          break
-        }
-      }
-    }
+    const selfHostId = hostsStatus?.self.hostId ?? null
 
     const hostNames = new Map<string, string>()
     const hostPlatforms = new Map<string, Platform>()

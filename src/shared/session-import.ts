@@ -29,7 +29,9 @@ export interface SessionImportInfo {
   sourceHarness?: HarnessId
   /** Original native session ID (preserved on fork, Tier B remote ID, or Tier C replica). */
   sourceSessionId?: string
-  /** Canonical config dir key of the source session when different from default. */
+  /** True for a copy made of the source session, which leaves the source itself to be imported. */
+  forked?: true
+  /** Canonical config dir key of the source session; absent means the harness's default one. */
   sourceConfigDir?: string
   /**
    * True for Tier B resumable placeholders (for example ZCode via `--resume`) where earlier

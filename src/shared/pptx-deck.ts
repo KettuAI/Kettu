@@ -366,16 +366,26 @@ function chartRows(
       xlabels?: Record<string, string>
     }[]
   ).slice(0, LIMITS.tableColumns - 1)
-  const first = series[0]
-  if (!first || first.values.length === 0) return null
+  // A series leaves out the points it has no value for, so they are matched by their category's
+  // place, and a category no series has a value for keeps its row.
+  const points = series.map((s) => new Map(s.values.map((value) => [value.x, value.y])))
+  if (points.every((ys) => ys.size === 0)) return null
+  const places = [
+    ...new Set([
+      ...points.flatMap((ys) => [...ys.keys()]),
+      ...series.flatMap((s) => Object.keys(s.xlabels ?? {})),
+      ...Object.keys(labels ?? {}),
+    ]),
+  ].sort((a, b) => Number(a) - Number(b))
   const rows = [['', ...series.map((s) => clip(String(s.key ?? ''), LIMITS.cell))]]
-  first.values.slice(0, LIMITS.tableRows - 1).forEach((value, i) => {
+  for (const x of places.slice(0, LIMITS.tableRows - 1)) {
+    // A category is named by the series' labels, its value only being its place.
+    const named = series.find((s) => s.xlabels?.[x] !== undefined)?.xlabels?.[x]
     rows.push([
-      // A category is named by the series' labels, its value only being its place.
-      clip(String(first.xlabels?.[value.x] ?? labels?.[value.x] ?? value.x ?? ''), LIMITS.cell),
-      ...series.map((s) => (s.values[i] === undefined ? '' : String(s.values[i]!.y))),
+      clip(String(named ?? labels?.[x] ?? x ?? ''), LIMITS.cell),
+      ...points.map((ys) => String(ys.get(x) ?? '')),
     ])
-  })
+  }
   return rows
 }
 

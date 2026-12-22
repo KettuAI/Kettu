@@ -13,6 +13,7 @@ import type {
   MarketAvatarPackSummary,
 } from '@shared/avatar-packs'
 import {
+  hasCommunityLocaleText,
   mergeCommunityLocales,
   workflowLocalesToMarket,
   type BundleRef,
@@ -578,7 +579,7 @@ export class MarketCommunityService {
       const item = enriched[i]!
       if (
         item.kind === 'workflow' &&
-        (!item.locales || Object.keys(item.locales).length === 0) &&
+        !hasCommunityLocaleText(item.locales) &&
         item.version !== null &&
         VERSION.test(item.version)
       ) {
@@ -780,7 +781,7 @@ export class MarketCommunityService {
     let { listing } = found
     if (
       listing.kind === 'workflow' &&
-      (!listing.locales || Object.keys(listing.locales).length === 0) &&
+      !hasCommunityLocaleText(listing.locales) &&
       VERSION.test(listing.version)
     ) {
       const cached = this.workflowSummaries.get(listing.id)

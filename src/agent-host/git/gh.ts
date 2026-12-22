@@ -4,6 +4,7 @@ import type { AutoFixContext, AutoFixFailedCheckLog } from '@shared/autofix'
 import {
   classifyReferenceErrorMessage,
   GENUINE_GH_AUTH_FAILURE,
+  GITHUB_ISSUE_URL,
   TRANSIENT_GH_NETWORK_ERROR,
   type GitTools,
   type Issue,
@@ -32,6 +33,7 @@ import {
   classifyCheckFailure,
   extractRunIdFromUrl,
   issueArgs,
+  issueLocationArgs,
   LIST_ARGS,
   logFailedArgs,
   mapAvatarUrl,
@@ -247,16 +249,39 @@ export async function viewPullRequestByUrl(
   return parsed
 }
 
+type IssueOutcome = GhReferenceOutcome<Issue | { pullRequestUrl: string }>
+
 /**
  * The issue at `url`, which the caller has matched against GITHUB_ISSUE_URL, or the `/pull/` URL
- * when GitHub says it is a pull request.
+ * when GitHub says it is a pull request. An issue transferred to another repository comes back as
+ * it is there, with its new URL, repository and number.
  */
 export async function viewIssueByUrl(
   exec: Exec,
   url: string,
   cwd: string,
   options?: ReferenceQueryOptions,
-): Promise<GhReferenceOutcome<Issue | { pullRequestUrl: string }>> {
+): Promise<IssueOutcome> {
+  const outcome = await queryIssue(exec, url, cwd, options)
+  if (outcome.ok || outcome.kind !== 'not-found') return outcome
+  // GraphQL does not follow a transfer, but REST redirects the old address to the new one.
+  const location = await execReferenceWithRetry(exec, issueLocationArgs(url), cwd, options)
+  if (location.failure !== null || location.code !== 0) {
+    // Unreachable is not the same as missing, and is tried again sooner.
+    const failed = referenceFailure(location)
+    return !failed.ok && failed.kind === 'network' ? failed : outcome
+  }
+  const movedTo = location.stdout.trim()
+  if (movedTo === url || !GITHUB_ISSUE_URL.test(movedTo)) return outcome
+  return queryIssue(exec, movedTo, cwd, options)
+}
+
+async function queryIssue(
+  exec: Exec,
+  url: string,
+  cwd: string,
+  options?: ReferenceQueryOptions,
+): Promise<IssueOutcome> {
   const result = await execReferenceWithRetry(exec, issueArgs(url), cwd, options)
   if (result.failure !== null || result.code !== 0) return referenceFailure(result)
   const json = parseJson(result.stdout)

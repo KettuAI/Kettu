@@ -21,11 +21,11 @@ import type { CustomShortcutOverrides } from '@shared/shortcuts'
 import { sendEvent } from '../events'
 import { writeExportFileAtomic } from '../export-write'
 import { locale, t } from '../i18n'
-import { ArtifactFiles, assertPdfPrintable, parseVersion } from './files'
+import { ArtifactFiles, parseVersion } from './files'
 import { filterArtifactRequests, guardArtifactFrames } from './guards'
 import { ARTIFACT_SCHEME, ArtifactOrigins, originId } from './origins'
 import { WINDOW_PROXY } from './policy'
-import { isStored, serveArtifacts, type ArtifactSource } from './protocol'
+import { serveArtifacts, type ArtifactSource } from './protocol'
 import { parseLayout, parsePage, parseSize, THUMBNAIL_PARTITION, Thumbnails } from './thumbnails'
 import { ViewerFiles } from './viewers'
 import { SHEET_LIMITS } from '@shared/artifact-sheet'
@@ -335,8 +335,6 @@ export class Artifacts {
   /** A version's PDF, for a paired device to save: typed PDF-capable versions and HTML pages. */
   async printPdf(id: unknown, version: unknown): Promise<Buffer> {
     const wanted = parseVersion(id, version)
-    const found = await this.deps.content(wanted.id, wanted.version)
-    assertPdfPrintable(found, (file) => isStored(this.source, wanted.id, file))
     return this.thumbnails.print(wanted.id, wanted.version)
   }
 

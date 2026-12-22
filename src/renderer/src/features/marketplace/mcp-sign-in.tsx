@@ -1,7 +1,7 @@
 // The sign-in button of a remote MCP server: connects through OAuth when the server has it, and
 // otherwise first asks the server whether it signs in that way.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { MarketServer } from '@shared/marketplace'
 import { Button } from '@renderer/components/affect/button'
@@ -26,38 +26,48 @@ export function McpSignIn({
   const remote = server.spec.type === 'http'
   const oauth = server.spec.type === 'http' && server.spec.oauth !== undefined
   const url = server.spec.type === 'http' ? server.spec.url : ''
-  const findOAuth = async (): Promise<boolean> => {
+  // The detection under way, if any: one at a time, and one no longer held here has lost its
+  // server, host or button, so its answer is dropped.
+  const probe = useRef<object | null>(null)
+  const detect = async () => {
+    if (probe.current) return
+    const own = {}
+    probe.current = own
+    setBusy(true)
+    let found = false
     try {
       const { oauth } = await scope.request('market.detectSignIn', { url, headers: [] })
-      if (!oauth) {
-        toast(t('mcp.agentSignIn'), undefined, { tone: 'warning' })
-        return false
-      }
-      return (
-        await changeServer(scope, server.id, (current) =>
+      if (probe.current !== own) return
+      if (oauth) {
+        const change = await changeServer(scope, server.id, (current) =>
           current.spec.type === 'http' ? { ...current, spec: { ...current.spec, oauth } } : current,
         )
-      ).ok
+        found = change.ok
+      } else {
+        toast(t('mcp.agentSignIn'), undefined, { tone: 'warning' })
+      }
     } catch {
+      if (probe.current !== own) return
       toast(t('mcp.signInFailed'), undefined, { tone: 'warning' })
-      return false
     }
-  }
-  const detect = async () => {
-    setBusy(true)
-    await findOAuth()
+    if (probe.current !== own) return
+    probe.current = null
     setBusy(false)
+    // Once found, the Connect button that replaces this one takes the request.
+    if (!found) takeSignInRequest(scope.hostId, server.id)
   }
   useEffect(() => {
     if (!remote || oauth) return
-    const run = () =>
-      void findOAuth().then((found) => {
-        if (!found) takeSignInRequest(scope.hostId, server.id)
-      })
+    const run = () => void detect()
     if (signInRequested(scope.hostId, server.id)) run()
-    return onSignInRequest(scope.hostId, server.id, run)
+    const off = onSignInRequest(scope.hostId, server.id, run)
+    return () => {
+      off()
+      probe.current = null
+      setBusy(false)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [remote, oauth, scope.hostId, server.id])
+  }, [remote, oauth, url, scope.hostId, server.id])
   if (!remote) return null
   if (oauth) {
     return (

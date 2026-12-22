@@ -278,6 +278,11 @@ export interface MigrationPlanPreview {
   sourceKind: MigrationSourceId | 'offline'
   sourceLabel: string
   summary: MigrationPreviewSummary
+  /**
+   * Names the offline package on the host for one `migration.apply`, which restores its `space/`
+   * files; present only when it has some. Short-lived and gone when the host restarts.
+   */
+  offlineHandle?: string
 }
 
 /** Per-Bot user choices supplied by the Unified Import Bot dialog (#6809). */
@@ -304,6 +309,8 @@ export interface MigrationApplyOptions {
 
 export interface MigrationApplyParams {
   plan: MigrationPlanV1
+  /** The preview's `offlineHandle`; the host reads no path the plan itself names. */
+  offlineHandle?: string
   options: MigrationApplyOptions
 }
 

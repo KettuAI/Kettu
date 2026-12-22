@@ -2431,8 +2431,8 @@ const ENTRIES = {
     on: (ctx) => ctx.desktop && ctx.platform === 'darwin',
   },
   'computer-use.allowed-apps': {
-    section: 'computer-use',
-    row: 'no-allowed-apps',
+    section: 'permissions',
+    row: 'always-allow-apps',
     group: 'computer.groups.allowedApps',
     name: 'computer.groups.allowedApps',
     description: 'computer.allowedApps.description',
@@ -2830,6 +2830,8 @@ const ENTRIES = {
     keywords: 'agents.workflow.keywords',
     part: 'host',
     kind: 'info',
+    item: 'agent',
+    on: isAgent,
   },
   'agents.bots-manage': {
     section: 'workflows',
@@ -3303,7 +3305,7 @@ const ENTRIES = {
   },
   'artifacts.page-permissions': {
     section: 'permissions',
-    row: 'page-permissions',
+    row: 'always-allow-artifacts',
     group: 'artifacts.group',
     name: 'sections.artifacts',
     description: 'pages.artifacts',

@@ -446,13 +446,43 @@ function parseTags(value: unknown): { tags?: string[] } {
   return tags.length > 0 ? { tags } : {}
 }
 
+/** How far a text's origin is trusted: the author's first, an unreviewed translation last. */
+function originRank(entry: MarketLocaleText): number {
+  if (entry.origin === 'author') return 0
+  if (entry.origin === undefined) return 1
+  return entry.reviewed ? 2 : 3
+}
+
+interface ReadLocale {
+  /** Whether the service wrote the key in its canonical case. */
+  canonical: boolean
+  entry: MarketLocaleText
+}
+
+/**
+ * One entry from two spellings of the same language. `origin` speaks for a whole entry, so the
+ * more trusted one is taken alone; only entries of the same origin fill each other's gaps, the
+ * canonical spelling first.
+ */
+function mergeLocale(held: ReadLocale, next: ReadLocale): ReadLocale {
+  const rank = originRank(next.entry) - originRank(held.entry)
+  if (rank !== 0) return rank < 0 ? next : held
+  const [first, second] = next.canonical && !held.canonical ? [next, held] : [held, next]
+  return { canonical: first.canonical, entry: { ...second.entry, ...first.entry } }
+}
+
+/**
+ * A listing's text by language, each under its canonical tag (`zh-CN`) once, so no reader has to
+ * match spellings. A key that is no language tag, `__proto__` included, is left out.
+ */
 function parseLocales(value: unknown): { locales?: Record<string, MarketLocaleText> } {
   const fields = record(value)
   if (!fields) return {}
-  const locales: Record<string, MarketLocaleText> = {}
+  const locales = new Map<string, ReadLocale>()
   for (const [lang, raw] of Object.entries(fields)) {
+    const tag = languageTag(lang)
     const entry = record(raw)
-    if (!entry) continue
+    if (!tag || !entry) continue
     // The service sends `name` and the same as `title` for older clients; older services `title`.
     const name = filled(entry.title) ?? filled(entry.name)
     const description = filled(entry.description)
@@ -461,8 +491,8 @@ function parseLocales(value: unknown): { locales?: Record<string, MarketLocaleTe
     const examples = parseExamples(entry.examples)
     const origin =
       entry.origin === 'author' || entry.origin === 'machine' ? entry.origin : undefined
-    if (name === undefined && description === undefined && about === undefined && !readme) continue
-    locales[lang] = {
+    if (!name && !description && !about && !readme && !examples) continue
+    const found: MarketLocaleText = {
       ...(name !== undefined ? { name, title: name } : {}),
       ...(description !== undefined ? { description } : {}),
       ...(about !== undefined ? { about } : {}),
@@ -471,8 +501,12 @@ function parseLocales(value: unknown): { locales?: Record<string, MarketLocaleTe
       ...(origin ? { origin } : {}),
       ...(entry.reviewed === true ? { reviewed: true as const } : {}),
     }
+    const next = { canonical: lang === tag, entry: found }
+    const held = locales.get(tag)
+    locales.set(tag, held ? mergeLocale(held, next) : next)
   }
-  return Object.keys(locales).length > 0 ? { locales } : {}
+  if (locales.size === 0) return {}
+  return { locales: Object.fromEntries([...locales].map(([tag, { entry }]) => [tag, entry])) }
 }
 
 /** A string with something besides spaces in it; undefined for anything else. */
