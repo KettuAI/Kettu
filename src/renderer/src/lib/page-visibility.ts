@@ -101,7 +101,8 @@ export function setBackgroundMotion(on: boolean): void {
 function syncWindowBlurred(unfocused: boolean, keepMotion: boolean): void {
   if (typeof document === 'undefined' || !document.documentElement) return
   const paused = unfocused && !keepMotion
-  const changed = unfocused !== windowUnfocused || paused !== isWindowBlurred()
+  const wasPaused = windowUnfocused && !backgroundMotion
+  const changed = unfocused !== windowUnfocused || paused !== wasPaused
   windowUnfocused = unfocused
   backgroundMotion = keepMotion
   if (!changed) return
