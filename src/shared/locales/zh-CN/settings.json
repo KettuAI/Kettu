@@ -4404,6 +4404,7 @@
       },
       "zoneDevices": "设备",
       "more_other": "另有 {{count}} 台",
+      "fold": "收起",
       "relayChip_other": "{{pool}} · 另有 {{count}} 个",
       "relayChipAll_other": "{{pool}} · {{count}} 个",
       "relayChipAllLabel_other": "{{pool}}：{{count}} 个中继，点按查看列表",
@@ -4507,7 +4508,7 @@
       },
       "tip": {
         "in": "连到本机",
-        "out": "本机连过去",
+        "to": "连到 {{name}}",
         "both": "互相连着",
         "e2e": "端到端加密",
         "relayLinks_other": "经它的连接 {{count}} 条",

@@ -4470,6 +4470,7 @@
       "zoneDevices": "Devices",
       "more_one": "{{count}} more",
       "more_other": "{{count}} more",
+      "fold": "Show less",
       "relayChip_one": "{{pool}} · {{count}} more",
       "relayChip_other": "{{pool}} · {{count}} more",
       "relayChipAll_one": "{{pool}} · {{count}}",
@@ -4588,7 +4589,7 @@
       },
       "tip": {
         "in": "Connects to this computer",
-        "out": "This computer connects to it",
+        "to": "Connects to {{name}}",
         "both": "Connected both ways",
         "e2e": "End-to-end encrypted",
         "relayLinks_one": "{{count}} connection through it",
