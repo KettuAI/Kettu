@@ -72,6 +72,7 @@ import {
   projectSessionSort,
   useProjectsStore,
 } from './projects'
+import { useRoutinesStore } from './routines'
 import { listedTasks, needingTasks, pinnedTasks, taskExpanded } from './tasks'
 import { NO_PROJECT_GROUP, PINNED_GROUP, THIS_COMPUTER, type MainView } from './view'
 
@@ -4437,7 +4438,9 @@ export function sidebarTabStop(
   return firstStopKey ? { kind: 'group', key: firstStopKey } : null
 }
 
-export function sessionTitle(summary: Pick<SessionSummary, 'title' | 'task'>): string {
+export function sessionTitle(
+  summary: Pick<SessionSummary, 'title' | 'task'> & Partial<Pick<SessionSummary, 'routine'>>,
+): string {
   if (summary.task && (summary.task.stepPrefix || summary.task.stepId)) {
     const resolved = resolveStepTitleParts({
       density: 'flat',
@@ -4448,5 +4451,8 @@ export function sessionTitle(summary: Pick<SessionSummary, 'title' | 'task'>): s
     })
     if (resolved.full) return resolved.full
   }
-  return summary.title?.trim() || i18n.t('app:newSession')
+  const title = summary.title?.trim()
+  if (title) return title
+  const routine = summary.routine && useRoutinesStore.getState().byId[summary.routine.routineId]
+  return routine?.name.trim() || i18n.t('app:newSession')
 }

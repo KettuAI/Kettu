@@ -278,6 +278,7 @@ export class RoutinesManager {
     waiting: (sessionId, waiting, title) => this.setWaiting(sessionId, waiting, title),
     turnEnded: (sessionId, result) => this.turnEnded(sessionId, result),
     sessionGone: (sessionId) => this.sessionGone(sessionId),
+    routineName: (routineId) => this.routines.get(routineId)?.name ?? null,
   }
 
   load(): Promise<void> {
@@ -1504,6 +1505,8 @@ export class RoutinesManager {
           ...(botRef
             ? {
                 bot: botRef,
+                // The prompt starts with a block for the agent, which no title may come from.
+                title: routine.name,
                 worktree: botWorktree,
                 worktreeText: routine.name,
               }

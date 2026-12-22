@@ -44,6 +44,7 @@ import {
   reconcileThoughtLevelForModelSwitch,
 } from '@shared/effort'
 import { isSpeedOption, modelHasNoSpeeds } from '@shared/speed-option'
+import { isBotRoutineTitle, stripPromptHeaders } from '@shared/prompt-headers'
 import { decideForkSuggestion, FORK_SUGGESTION_CONTEXT_LIMIT } from '@shared/prompt-suggestions'
 import {
   autoArchiveRefusalMessage,
@@ -2977,7 +2978,8 @@ async function isFolder(value: string): Promise<boolean> {
 export function fallbackTitle(content: readonly UserContent[]): string | null {
   for (const item of content) {
     if (item.type !== 'text') continue
-    const line = stripLegacyBotContext(item.text).trim().split('\n')[0]?.trim() ?? ''
+    const text = stripPromptHeaders(stripLegacyBotContext(item.text))
+    const line = text.trim().split('\n')[0]?.trim() ?? ''
     if (line === '') continue
     const chars = Array.from(line)
     return chars.length > TITLE_LENGTH ? chars.slice(0, TITLE_LENGTH).join('').trimEnd() : line
@@ -2990,26 +2992,6 @@ function sanitizedTitle(title: string | null): string | null {
   if (title === null) return null
   const cleaned = titleWithoutAhead(title)
   return cleaned === '' ? null : cleaned
-}
-
-/**
- * Resolves a session's stored or live title while protecting workflow step sessions from ever
- * exposing raw internal system prompt text or an empty title when a task/step fallback exists.
- */
-function effectiveRecordTitle(
-  record: Pick<SessionRecord, 'origin' | 'task' | 'title'>,
-  rawTitle: string | null = record.title,
-): string | null {
-  const cleaned = sanitizedTitle(rawTitle)
-  if (
-    record.origin === 'task' &&
-    record.task &&
-    !record.task.titleLocked &&
-    (cleaned === null || isWorkflowStepSystemPromptTitle(cleaned))
-  ) {
-    return record.task.generatedTitle?.trim() || workflowStepFallbackTitle(record.task)
-  }
-  return cleaned
 }
 
 /** Whether `title` is Codex's internal `/root` multi-agent node name and must never title a session. */
@@ -4376,6 +4358,46 @@ export class SessionManager {
     return titles
   }
 
+  /**
+   * Resolves a session's stored or live title while protecting workflow step sessions from ever
+   * exposing raw internal system prompt text or an empty title when a task/step fallback exists.
+   * A Bot Routine run whose title earlier versions cut from the prompt reads as its Routine's
+   * name; a title the user gave is `customTitle` and never comes here.
+   */
+  private effectiveRecordTitle(
+    record: Pick<SessionRecord, 'origin' | 'task' | 'title' | 'routine'>,
+    rawTitle: string | null = record.title,
+  ): string | null {
+    if (record.origin === 'routine' && record.routine && isBotRoutineTitle(rawTitle)) {
+      const name = this.deps.routine?.current?.routineName?.(record.routine.routineId)?.trim()
+      if (name) return name
+    }
+    const cleaned = sanitizedTitle(rawTitle)
+    if (
+      record.origin === 'task' &&
+      record.task &&
+      !record.task.titleLocked &&
+      (cleaned === null || isWorkflowStepSystemPromptTitle(cleaned))
+    ) {
+      return record.task.generatedTitle?.trim() || workflowStepFallbackTitle(record.task)
+    }
+    return cleaned
+  }
+
+  /** Sends the runs again whose title is read from their Routine, after it was renamed or deleted. */
+  refreshRoutineTitles(routineId: string): void {
+    for (const record of this.records.values()) {
+      if (
+        record.origin === 'routine' &&
+        record.routine?.routineId === routineId &&
+        record.customTitle === undefined &&
+        isBotRoutineTitle(record.title)
+      ) {
+        this.touch(record.id)
+      }
+    }
+  }
+
   /** The session's title, null for one without a title yet, undefined for one not in the index. */
   title(sessionId: string): string | null | undefined {
     const live = this.live.get(sessionId)
@@ -4383,7 +4405,7 @@ export class SessionManager {
     if (!record) return undefined
     return (
       record.customTitle ??
-      effectiveRecordTitle(record, live ? live.thread.session.title : record.title)
+      this.effectiveRecordTitle(record, live ? live.thread.session.title : record.title)
     )
   }
 
@@ -4789,7 +4811,8 @@ export class SessionManager {
       ...(record.folders && record.folders.length > 1 ? { folders: [...record.folders] } : {}),
       scratch: this.isScratchRecord(record),
       title:
-        record.customTitle ?? effectiveRecordTitle(record, session ? session.title : record.title),
+        record.customTitle ??
+        this.effectiveRecordTitle(record, session ? session.title : record.title),
       status,
       ...(formatSessionError(session?.error) ? { error: formatSessionError(session?.error)! } : {}),
       attention,
@@ -5132,7 +5155,7 @@ export class SessionManager {
         const parentLive = this.live.get(parentRecord.id)
         const rawTitle =
           parentRecord.customTitle ??
-          effectiveRecordTitle(
+          this.effectiveRecordTitle(
             parentRecord,
             parentLive ? parentLive.thread.session.title : parentRecord.title,
           )
@@ -5158,7 +5181,7 @@ export class SessionManager {
       const live = this.live.get(record.id)
       const title =
         record.customTitle ??
-        effectiveRecordTitle(record, live ? live.thread.session.title : record.title) ??
+        this.effectiveRecordTitle(record, live ? live.thread.session.title : record.title) ??
         ''
       const botText = record.bot
         ? `${record.bot.botName ?? ''}\n${record.bot.botHandle ? `@${record.bot.botHandle}` : ''}`
@@ -8283,9 +8306,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
     if (!record) return null
-    const taskTitle = live
-      ? this.titleOf(live)
-      : (record.customTitle ?? record.title ?? t('session.untitled'))
+    const taskTitle = live ? this.titleOf(live) : (this.title(record.id) ?? t('session.untitled'))
     const turnId = live?.turn && !live.turn.ended ? live.turn.turnId : undefined
     return {
       sessionId: record.id,
@@ -13109,7 +13130,8 @@ export class SessionManager {
 
   /** Display title of a session if recorded, or null. */
   sessionTitle(sessionId: string): string | null {
-    const title = this.records.get(sessionId)?.title?.trim()
+    const record = this.records.get(sessionId)
+    const title = record && this.effectiveRecordTitle(record)?.trim()
     return title ? title : null
   }
 
@@ -14646,8 +14668,7 @@ export class SessionManager {
       const fallback = this.diskFullFallbackRecord(sessionId)
       if (fallback) {
         this.diskFullAttentionAt = now
-        const label =
-          fallback.customTitle ?? fallback.title ?? this.deps.agents.name(fallback.agentId)
+        const label = this.title(fallback.id) ?? this.deps.agents.name(fallback.agentId)
         this.deps.events.attention(fallback.id, 'error', label, title)
       }
     }
@@ -15925,7 +15946,7 @@ export class SessionManager {
       projectPath: record.projectPath,
       acpSessionId: record.acpSessionId || null,
       status: 'closed',
-      title: effectiveRecordTitle(record),
+      title: this.effectiveRecordTitle(record),
       role: record.role ? { name: record.role.name, title: record.role.title } : null,
       provider: record.provider ? { ...record.provider } : null,
       config: [],
@@ -21237,6 +21258,7 @@ export class SessionManager {
       }
     }
     const now = this.now()
+    const givenTitle = params.title?.trim().replace(/\s+/g, ' ') || null
     const projectOwner =
       params.registerProject === false ? undefined : this.projectOwnerOf(projectPath)
     const resolvedProvider = this.resolveInitialProvider(
@@ -21251,7 +21273,8 @@ export class SessionManager {
       projectPath,
       ...(projectOwner ? { projectOwner } : {}),
       ...(worktree ? { worktree } : {}),
-      title: null,
+      title: givenTitle,
+      ...(givenTitle === null ? {} : { titleSource: 'written' as const }),
       createdAt: now,
       updatedAt: now,
       lastViewedAt: now,
@@ -27641,7 +27664,7 @@ export class SessionManager {
       agentId: live.record.agentId,
       title:
         live.record.customTitle ??
-        effectiveRecordTitle(live.record, live.thread.session.title ?? live.record.title),
+        this.effectiveRecordTitle(live.record, live.thread.session.title ?? live.record.title),
       turn,
       waiting,
       commands: background?.commands ?? [],
@@ -35399,7 +35422,7 @@ export class SessionManager {
     }
     const fallbackTitle =
       record.customTitle ??
-      effectiveRecordTitle(record, live ? live.thread.session.title : record.title)
+      this.effectiveRecordTitle(record, live ? live.thread.session.title : record.title)
     const context = titleConversationContext(entries, {
       title: fallbackTitle,
       description: record.description,
@@ -47420,7 +47443,10 @@ export class SessionManager {
     if (value !== null) {
       this.syncUpstreamTitle(sessionId, value)
     } else if (hadCustomTitle || (record.origin === 'task' && record.title !== previousTaskTitle)) {
-      const restored = effectiveRecordTitle(record, live ? live.thread.session.title : record.title)
+      const restored = this.effectiveRecordTitle(
+        record,
+        live ? live.thread.session.title : record.title,
+      )
       if (restored) this.syncUpstreamTitle(sessionId, restored)
     }
   }
@@ -47664,7 +47690,7 @@ export class SessionManager {
       ...(record.acpSessionId ? { acpSessionId: record.acpSessionId } : {}),
       title:
         record.customTitle ??
-        effectiveRecordTitle(record, live?.thread.session.title ?? record.title),
+        this.effectiveRecordTitle(record, live?.thread.session.title ?? record.title),
       agentId: record.agentId,
       status: live?.thread.session.status ?? 'closed',
       ...(live?.thread.session.status === 'running' &&
@@ -48426,7 +48452,7 @@ export class SessionManager {
     if (!record) return t('session.untitled')
     return (
       record.customTitle ??
-      effectiveRecordTitle(
+      this.effectiveRecordTitle(
         record,
         this.live.get(sessionId)?.thread.session.title ?? record.title,
       ) ??
@@ -50771,7 +50797,7 @@ export class SessionManager {
             id: childLive.id,
             title:
               childLive.record.customTitle ??
-              effectiveRecordTitle(
+              this.effectiveRecordTitle(
                 childLive.record,
                 childLive.thread.session.title ?? childLive.record.title,
               ) ??
@@ -51863,11 +51889,7 @@ export class SessionManager {
       throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
     }
     const text =
-      (hintText && hintText.trim() !== '' ? hintText : null) ??
-      record.customTitle ??
-      live.thread.session.title ??
-      record.title ??
-      ''
+      (hintText && hintText.trim() !== '' ? hintText : null) ?? this.title(record.id) ?? ''
     const isTaskFolder = Boolean(previous.repositories && previous.repositories.length > 0)
     // 省略 base，让 Git 层为单仓或多仓中的每个子仓解析各自的最新默认分支基线。
     const request: Parameters<WorktreeManager['create']>[1] = isTaskFolder
@@ -51969,7 +51991,7 @@ export class SessionManager {
             ...(source.projectOwner ? { projectRoot: source.projectOwner } : {}),
           }
         : { singleRepository: true }),
-      text: source.customTitle ?? source.title ?? '',
+      text: source.customTitle ?? this.effectiveRecordTitle(source) ?? '',
     })
   }
 
@@ -53080,7 +53102,7 @@ export class SessionManager {
       record.titleSource === 'given' ||
       (options?.includeAgent === true && record.titleSource === 'agent')
     if (!hasOwnedTitle) return null
-    return effectiveRecordTitle(record, live ? live.thread.session.title : record.title)
+    return this.effectiveRecordTitle(record, live ? live.thread.session.title : record.title)
   }
 
   private syncInitialUpstreamTitle(live: Live, options?: { includeAgent?: boolean }): void {
