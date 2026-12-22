@@ -35,10 +35,10 @@ export const RestartBanner = memo(function RestartBanner({
     )
   const message = t(state ? `restart.${state}` : 'restart.hint')
   return (
-    <div className="px-8 pt-2.5">
+    <div className="ks-project-config-banner px-8 pt-2.5">
       <div
         data-thread-column=""
-        className="ks-restart-banner mx-auto flex w-full max-w-(--thread-column) items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs"
+        className="ks-project-config-banner__card ks-restart-banner mx-auto flex w-full max-w-(--thread-column) items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs"
         role="status"
       >
         {state === 'running' ? (

@@ -38963,7 +38963,9 @@ export class SessionManager {
     if (live.turn === turn) live.turn = null
     // After the caller queued or paused what comes next.
     this.restartSoon(live)
-    this.fillRestartLine(live)
+    // A server lists its tools once the agent uses it: kept for when it leaves the library.
+    if (live.restartLine) this.fillRestartLine(live)
+    else this.deps.mcp?.toolNames?.(live.id)
     this.releaseUpdateAutoResumeSlot(live.id)
     live.sendNext = false
     live.sendNextInterSession = false

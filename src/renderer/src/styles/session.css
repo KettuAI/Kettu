@@ -7045,7 +7045,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ks-restart-banner {
+.ks-project-config-banner__card.ks-restart-banner {
   /* The banner's buttons take their ink from the warning they are drawn for. */
   --warning: var(--info);
   background: var(--info-tint);

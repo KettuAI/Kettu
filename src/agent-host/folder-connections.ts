@@ -519,7 +519,7 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
 
   closeSession(sessionId: string, options?: { waitExit?: boolean }): Promise<void> {
     return this.finishSession(sessionId, (connection) =>
-      connection.closeSession(sessionId, options),
+      options ? connection.closeSession(sessionId, options) : connection.closeSession(sessionId),
     )
   }
 
