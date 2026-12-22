@@ -893,6 +893,7 @@ export function AppShell({
               return item.wrap ? <Fragment key={`${i}-${item.label}`}>{item.wrap(row)}</Fragment> : row;
             })}
           </div>
+          <div className="ui-as-side__list">
           {list ? list : groups ? (
             groups.map((group, gi) => (
               <div key={`${gi}-${group.label}`} className="ui-as-side__group">
@@ -951,6 +952,7 @@ export function AppShell({
               folderIcon={folderIcon}
             />
           )}
+          </div>
         </nav>
 
         <div className="ui-as-side__foot">
@@ -2434,11 +2436,12 @@ function ChatList({
     const nav = side.current?.querySelector(".ui-as-side__nav");
     document.addEventListener("pointerdown", away);
     window.addEventListener("keydown", key, true);
-    nav?.addEventListener("scroll", scroll);
+    // Captured, as the list inside the nav is what scrolls, or the nav itself in a short window
+    nav?.addEventListener("scroll", scroll, true);
     return () => {
       document.removeEventListener("pointerdown", away);
       window.removeEventListener("keydown", key, true);
-      nav?.removeEventListener("scroll", scroll);
+      nav?.removeEventListener("scroll", scroll, true);
     };
   }, [menu, side]);
 
@@ -3289,19 +3292,30 @@ export const css = /* css */ `
 
 .ui-as-side__nav {
   display: flex;
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   flex-direction: column;
   min-height: 0;
   margin-top: 12px;
-  /* A long list scrolls under the head, the cards at the bottom stay */
+  contain: layout style;
+}
+/* A long list scrolls under the menu, the menu and the cards at the bottom stay */
+.ui-as-side__list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  contain: layout style;
   scrollbar-width: none;
 }
-.ui-as-side__nav::-webkit-scrollbar { display: none; }
+/* A short window has no room for a fixed menu: it scrolls with the list */
+@media (max-height: 560px) {
+  .ui-as-side__nav { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
+  .ui-as-side__list { flex: none; overflow: visible; }
+}
+:is(.ui-as-side__nav, .ui-as-side__list)::-webkit-scrollbar { display: none; }
 /* Rows keep their height – the list scrolls instead of squeezing them */
-.ui-as-side__nav > *, .ui-as-side__nav .ui-as-side__group > * { flex-shrink: 0; }
+.ui-as-side__nav > .ui-as-side__group, .ui-as-side__list > *, .ui-as-side__nav .ui-as-side__group > * { flex-shrink: 0; }
 .ui-as-side__foot { flex: none; }
 
 /* Chats: no icon – loose ones start at the rows' left edge, the ones in a folder line up with its name;

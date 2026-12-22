@@ -26,6 +26,7 @@ import {
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { PINNED_GROUP, useViewStore } from '@renderer/stores/view'
+import { sidebarScroller } from './sidebar-glide'
 
 export type RevealSessionSource = 'manual' | 'auto'
 
@@ -97,7 +98,7 @@ function findSidebarSessionRow(sessionId: string): HTMLElement | null {
 }
 
 function scrollRowIntoSidebar(row: HTMLElement, reducedMotion: boolean): boolean {
-  const container = row.closest<HTMLElement>('.kettu-ab-view__body, .ui-as-side__nav')
+  const container = sidebarScroller(row)
   if (!container || container.clientHeight <= 0) return false
   const containerRect = container.getBoundingClientRect()
   const rowRect = row.getBoundingClientRect()
