@@ -2,13 +2,7 @@
 // 彻底剥离密钥/凭据/本机路径/记忆/会话等红线数据，并在远端条目应用到本地前执行校验与安全降级。
 
 import { basename } from 'node:path'
-import {
-  harnessOf,
-  isDefaultAgent,
-  isHarnessId,
-  type AgentId,
-  type HarnessId,
-} from '@shared/agents'
+import { harnessOf, isHarnessId, type AgentId, type HarnessId } from '@shared/agents'
 import {
   botSyncMode,
   isBotSyncMode,
@@ -18,6 +12,7 @@ import {
 } from '@shared/bots'
 import {
   disambiguatedPortableProjectKey,
+  isPortableAgent,
   normalizePortableProjectLabel,
   normalizePortableRepoId,
   type HostSyncInstalledPlugin,
@@ -876,14 +871,33 @@ function defaultProjectNormalizer(absolutePath: string): PortableProjectRef | nu
 }
 
 function filterPortableAgents(agents: 'all' | AgentId[]): 'all' | HarnessId[] {
-  if (agents === 'all') return 'all'
-  const out: HarnessId[] = []
-  for (const id of agents) {
-    if (isDefaultAgent(id) && isHarnessId(id) && !out.includes(id)) {
-      out.push(id)
-    }
-  }
-  return out
+  return agents === 'all' ? 'all' : [...new Set(agents.filter(isPortableAgent))]
+}
+
+function agentOfModelKey(key: string): string {
+  const colon = key.indexOf(':')
+  return colon < 0 ? key : key.slice(0, colon)
+}
+
+/** The settings kept as one item per agent, with how an item's key names its agent. */
+const AGENT_KEYED_SETTINGS: ReadonlyMap<string, (itemKey: string) => string> = new Map<
+  PortableSettingKey,
+  (itemKey: string) => string
+>([
+  ['startModes', (itemKey) => itemKey],
+  ['workflow.customModels', (itemKey) => itemKey],
+  ['workflow.customModelTiers', agentOfModelKey],
+])
+
+/** The items of an agent-keyed setting that sync (`portable`), or those that stay on this device. */
+function agentItems(
+  value: Record<string, unknown>,
+  agentOf: (itemKey: string) => string,
+  portable: boolean,
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(value).filter(([itemKey]) => isPortableAgent(agentOf(itemKey)) === portable),
+  )
 }
 
 function sanitizePinnedAgentObject(value: unknown): unknown {
@@ -964,25 +978,9 @@ export function extractPortableSettings(
       continue
     }
 
-    if (key === 'workflow.customModels' || key === 'startModes') {
-      if (!isRecord(raw)) continue
-      const filtered: Record<string, unknown> = {}
-      for (const [agentKey, val] of Object.entries(raw)) {
-        if (isHarnessId(agentKey)) filtered[agentKey] = cloneJson(val)
-      }
-      out[key] = filtered
-      continue
-    }
-
-    if (key === 'workflow.customModelTiers') {
-      if (!isRecord(raw)) continue
-      const filtered: Record<string, unknown> = {}
-      for (const [compoundKey, val] of Object.entries(raw)) {
-        const colon = compoundKey.indexOf(':')
-        const agentKey = colon >= 0 ? compoundKey.slice(0, colon) : compoundKey
-        if (isHarnessId(agentKey)) filtered[compoundKey] = cloneJson(val)
-      }
-      out[key] = filtered
+    const agentOf = AGENT_KEYED_SETTINGS.get(key)
+    if (agentOf) {
+      if (isRecord(raw)) out[key] = cloneJson(agentItems(raw, agentOf, true))
       continue
     }
 
@@ -1008,6 +1006,15 @@ export function applyPortableSettings<T extends Record<string, unknown>>(
   const next = cloneJson(currentSettings)
   for (const [key, value] of Object.entries(portable)) {
     if (!PORTABLE_SETTINGS_SET.has(key) || value === undefined) continue
+    const agentOf = AGENT_KEYED_SETTINGS.get(key)
+    if (agentOf && isRecord(value)) {
+      const current = getNestedValue(next, key)
+      setNestedValue(next, key, {
+        ...agentItems(value, agentOf, true),
+        ...(isRecord(current) ? agentItems(current, agentOf, false) : {}),
+      })
+      continue
+    }
     setNestedValue(next, key, value)
   }
   return next
@@ -2172,9 +2179,7 @@ export function exportPortableWorkspace(
       const builtin = input.mcp.kettuBuiltin
       const candidate: PortableMcpItem = {
         kind: 'kettu_builtin',
-        off: (builtin.off ?? []).filter(
-          (id): id is HarnessId => isDefaultAgent(id) && isHarnessId(id),
-        ),
+        off: (builtin.off ?? []).filter(isPortableAgent),
         disabledGroups: [...new Set(builtin.disabledGroups ?? [])],
         disabledTools: [...new Set(builtin.disabledTools ?? [])],
       }

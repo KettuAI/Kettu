@@ -10,7 +10,11 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { lstat, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { isAgentId, type AgentId } from '@shared/agents'
-import type { HostSyncInstalledPlugin, HostSyncPluginItem } from '@shared/config-sync-bridge'
+import {
+  withLocalAgents,
+  type HostSyncInstalledPlugin,
+  type HostSyncPluginItem,
+} from '@shared/config-sync-bridge'
 import type { CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import { serverName, type MarketServer, type MarketSkill } from '@shared/marketplace'
@@ -1589,7 +1593,10 @@ export class PluginsService {
       const nextAgents: 'all' | AgentId[] =
         item.toolAgents === 'all'
           ? 'all'
-          : [...new Set(item.toolAgents.filter((id) => isAgentId(id)))]
+          : withLocalAgents(
+              [...new Set(item.toolAgents.filter((id) => isAgentId(id)))],
+              record.toolAgents,
+            )
       if (JSON.stringify(nextAgents) !== JSON.stringify(record.toolAgents)) {
         record.toolAgents = nextAgents
         metaChanged = true
