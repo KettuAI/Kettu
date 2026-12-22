@@ -244,6 +244,7 @@ describe('merging a pull request on GitHub', () => {
     ['read access only', { permission: 'READ' }, 'permission'],
     ['a merge queue', { queue: true }, 'queue'],
     ['a place in the merge queue', { queue: true, inQueue: true }, 'queued'],
+    ['a queued one to a reader', { queue: true, inQueue: true, permission: 'READ' }, 'queued'],
     ['no allowed method', { allowed: { squash: false, merge: false, rebase: false } }, 'methods'],
   ]
   it.each(blocked)('names %s and does not merge past it', async (_name, change, blocker) => {
@@ -330,7 +331,11 @@ describe('merging a pull request on GitHub', () => {
 function gitlab(
   remote: string,
   origin: string,
-  change: { mr?: Record<string, unknown>; project?: Record<string, unknown> } = {},
+  change: {
+    mr?: Record<string, unknown>
+    project?: Record<string, unknown>
+    train?: ExecResult
+  } = {},
 ) {
   const url = `${origin}/acme/sub/app/-/merge_requests/5`
   const mr: Record<string, unknown> = {
@@ -365,6 +370,9 @@ function gitlab(
     if (args.includes('PUT')) {
       merges.push(args)
       return answer.merge()
+    }
+    if (args.at(-1)!.includes('/merge_trains/')) {
+      return change.train ?? http(404, '404 Not found')
     }
     return result(0, JSON.stringify(args.at(-1)!.includes('merge_requests') ? mr : project))
   })
@@ -440,6 +448,20 @@ describe('merging a merge request on GitLab', () => {
     const { git, url, merges, merge } = gitlab(...COM, {
       mr: { detailed_merge_status: status, ...change },
       project,
+    })
+    expect(await git.mergeOptions(ROOT, url)).toMatchObject({ blocker })
+    await expect(merge()).rejects.toMatchObject({ data: { reason: 'blocked', blocker } })
+    expect(merges).toEqual([])
+  })
+
+  it.each([
+    ['on the merge train', result(0, JSON.stringify({ id: 1, status: 'fresh' })), 'queued'],
+    ['that left the merge train', result(0, JSON.stringify({ id: 1, status: 'merged' })), 'queue'],
+    ['whose merge train cannot be read', http(403, '403 Forbidden'), 'queue'],
+  ])('does not merge one %s', async (_name, train, blocker) => {
+    const { git, url, merges, merge } = gitlab(...COM, {
+      project: { merge_trains_enabled: true },
+      train,
     })
     expect(await git.mergeOptions(ROOT, url)).toMatchObject({ blocker })
     await expect(merge()).rejects.toMatchObject({ data: { reason: 'blocked', blocker } })
