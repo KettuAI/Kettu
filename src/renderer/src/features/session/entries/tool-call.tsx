@@ -271,7 +271,7 @@ export function StepCard({
         openOnError={openOnError}
         name={t('kettuTool.ssh_exec')}
         summary={
-          <span className="flex min-w-0" title={ssh.command}>
+          <span className="flex min-w-0 items-baseline" title={ssh.command}>
             <span className="ks-tool-target min-w-0 truncate" data-search-body="">
               {singleLineCommandPreview(ssh.command)}
             </span>
