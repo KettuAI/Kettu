@@ -6,7 +6,7 @@ Thanks for helping shape Kettu.
 
 ## How to contribute
 
-Starting with v0.2, Kettu welcomes community pull requests alongside bug reports and feature ideas. Every pull request is reviewed and approved by the maintainer (`@Amigoer`) before merge.
+Bug reports and feature ideas are welcome now, and accepted ones are credited in the release notes. This repository does not take outside pull requests yet: GitHub lets only collaborators open them. If you already have a fix, open an issue that says what is wrong and how to see it. What follows about pull requests applies once they open, planned for v0.2; every one will be reviewed and approved by the maintainer (`@Amigoer`) before merge.
 
 - **Bugs and ideas**: open an issue through the [issue forms](https://github.com/KettuAI/Kettu/issues/new/choose), in any language. A screenshot helps.
 - **Security problems**: follow [SECURITY.md](./SECURITY.md); never post them in a public issue or pull request.
