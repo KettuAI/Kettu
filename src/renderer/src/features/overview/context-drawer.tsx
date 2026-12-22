@@ -2,7 +2,7 @@
 // Lets the user inspect Changes Diff, Artifact Preview, and Recent Thread / Task Steps in place
 // without leaving the review stage.
 
-import { lazy, Suspense, useEffect, useMemo } from 'react'
+import { useEffect, useMemo } from 'react'
 import {
   ArrowUpRight01Icon,
   Cancel01Icon,
@@ -13,6 +13,8 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import type { AgentInboxArtifact } from '@shared/agent-inbox'
 import { latestPlanInThread } from '@shared/plan-subagents'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -37,7 +39,7 @@ import {
 } from './use-context-drawer'
 import type { ContextDrawerTab } from './use-overview'
 
-const ArtifactViewer = lazy(() => import('@renderer/features/artifacts/artifact-viewer'))
+const ArtifactViewer = lazyPart(() => import('@renderer/features/artifacts/artifact-viewer'))
 
 /** Clickable context chips rendered at the bottom of the review stage body. */
 export function ReviewContextChips({
@@ -391,7 +393,7 @@ export function ContextDrawer({
                   </Button>
                 </div>
                 <div className="k-ov-drawer__viewer">
-                  <Suspense
+                  <PartBoundary
                     fallback={
                       <div className="flex flex-col gap-2.5 p-3">
                         <Skeleton className="h-4 w-36" />
@@ -407,7 +409,7 @@ export function ContextDrawer({
                       projectPath={subject.projectPath || null}
                       maximized={false}
                     />
-                  </Suspense>
+                  </PartBoundary>
                 </div>
               </div>
             ) : (

@@ -1,7 +1,9 @@
-import { lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { BubbleChatIcon, File01Icon, Link01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { readTextThumb } from '@shared/attachments'
 import { ATTACHMENT_IMAGE_TILE_LAYOUT } from '@shared/attachment-tile-layout'
 import {
@@ -93,7 +95,7 @@ import { SessionIdContext } from '../media/grants'
 import { attachmentKey } from '../media/viewer-items'
 import { SentText } from './sent-text'
 
-const SentMarkdown = lazy(() => import('./sent-markdown'))
+const SentMarkdown = lazyPart(() => import('./sent-markdown'))
 
 const EMPTY_PLUGINS: readonly PluginMentionRef[] = []
 const NOOP_RESOLVER = (): MentionTarget | null => null
@@ -851,9 +853,9 @@ function ChipText({
     <div className="min-w-0" data-selectable="">
       <SessionIdContext value={sessionId ?? null}>
         {markdown ? (
-          <Suspense fallback={<div className="whitespace-pre-wrap">{text}</div>}>
+          <PartBoundary fallback={<div className="whitespace-pre-wrap">{text}</div>}>
             <SentMarkdown text={text} context={context} renderChip={renderChip} />
-          </Suspense>
+          </PartBoundary>
         ) : (
           <SentText text={text} context={context} renderChip={renderChip} />
         )}
