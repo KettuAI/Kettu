@@ -682,6 +682,8 @@ const api: KettuApi = {
   },
   fileAccess: {
     status: () => invoke('file-access:status'),
+    startRecovery: (error) => invoke('file-access:start-recovery', error),
+    restart: () => invoke('file-access:restart'),
     openSettings: () => invoke('file-access:open-settings'),
     startAppDrag: () => invoke('file-access:start-app-drag'),
   },

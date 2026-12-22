@@ -1186,6 +1186,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     },
     fileAccess: {
       status: async () => (await admin('computer.status')).fullDiskAccess ?? 'unknown',
+      startRecovery: async () => null,
+      restart: () => unsupported('restart Kettu'),
       openSettings: () => unsupported('open System Settings'),
       startAppDrag: async () => false,
     },

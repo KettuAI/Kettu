@@ -44,6 +44,9 @@ export function isFileAccessOutcome(value: unknown): value is FileAccessOutcome 
 
 export type FileAccessStatus = 'granted' | 'denied' | 'unknown'
 
+/** What fixes an agent start macOS blocked: restarting Kettu, or granting it access. */
+export type StartAccessRecovery = 'restart' | 'settings'
+
 export type SystemPermissionKind = 'full-disk-access' | 'accessibility' | 'screen-recording'
 
 export function isSystemPermissionKind(value: unknown): value is SystemPermissionKind {
@@ -505,6 +508,21 @@ function extractEpermOutputPaths(output: string): string[] {
     paths.push(...extractPathCandidates(line))
   }
   return paths
+}
+
+// Go's `open <path>: operation not permitted`, whose unquoted path may contain spaces.
+const EPERM_AFTER_PATH_RE = /((?:~\/|\/)[^"'\r\n:]+):\s*operation not permitted/i
+
+/** The paths an error's EPERM lines name, at most `FILE_ACCESS_MAX_PATHS`. */
+export function extractEpermPaths(error: string): string[] {
+  const paths = new Set<string>()
+  for (const line of error.split(/\r?\n/)) {
+    if (!isEpermText(line)) continue
+    const spaced = EPERM_AFTER_PATH_RE.exec(line)?.[1]
+    if (spaced) paths.add(spaced)
+    for (const found of extractPathCandidates(line)) paths.add(found)
+  }
+  return [...paths].slice(0, FILE_ACCESS_MAX_PATHS)
 }
 
 /**

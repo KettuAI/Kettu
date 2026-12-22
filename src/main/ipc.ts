@@ -129,7 +129,7 @@ import { offerUrl, signInChoice, signInRequest, signInSite } from './browser/sig
 import { flushAppIconSync, getMacBundleIconStatus } from './app-icon'
 import { defaultBrowser } from './default-browser'
 import { readMacDockIconStatus } from './mac-dock-status'
-import { debugStatus, prepareRelaunch } from './debug-mode'
+import { debugStatus, isDebugRun, prepareRelaunch } from './debug-mode'
 import { Editors } from './editors'
 import { sendEvent } from './events'
 import {
@@ -185,7 +185,12 @@ import type {
 import type { ToggleWindowShortcutStatus } from '@shared/shortcuts'
 import type { MarketKeys } from './market-keys'
 import { computerAppIcon, computerUseStatus, requestComputerPermission } from './computer-use'
-import { fullDiskAccessStatus, openFullDiskAccessSettings, startKettuAppDrag } from './file-access'
+import {
+  fullDiskAccessStatus,
+  openFullDiskAccessSettings,
+  recoveryForFailedStart,
+  startKettuAppDrag,
+} from './file-access'
 import { framesSettled, isRevoked } from './subframes'
 import { systemNameForRun } from './system-name'
 import type { TerminalHost } from './terminal-host'
@@ -365,6 +370,9 @@ export function whenSettled<T>(
   const settling = framesSettled(event.sender)
   return settling ? settling.then<T>(() => run(isTrusted(event))) : run(isTrusted(event))
 }
+
+/** The most of a failed start's error that is searched for blocked paths. */
+const START_ERROR_LIMIT = 16_384
 
 // What the menu bar panel's page may call: the reads it shares with the window, its host port and
 // its own calls. Its preload exposes no other, and main refuses the rest from it all the same.
@@ -2335,6 +2343,13 @@ export function registerIpcHandlers({
   })
   handle('computer:app-icon', 1, (_, path) => computerAppIcon(absolutePath(path)))
   handle('file-access:status', 0, () => fullDiskAccessStatus())
+  handle('file-access:start-recovery', 1, (_, error) => {
+    if (typeof error !== 'string') throw new Error('The error must be a string')
+    return recoveryForFailedStart(error.slice(0, START_ERROR_LIMIT))
+  })
+  handle('file-access:restart', 0, () => {
+    quit.restart(() => prepareRelaunch(isDebugRun()))
+  })
   handle('file-access:open-settings', 0, () => openFullDiskAccessSettings())
   handle('file-access:start-app-drag', 0, (caller) => startKettuAppDrag(caller.event.sender))
   handle('browser:allowed-sites', 0, () => browserViews.allowedSites())

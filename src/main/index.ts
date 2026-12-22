@@ -134,6 +134,7 @@ import {
 } from './deep-link'
 import { findKettuDeepLinkInArgv } from '@shared/provider-links'
 import { broadcast, sendCommand } from './events'
+import { fullDiskAccessStatus } from './file-access'
 import { GlobalToggleShortcut, toggleMainWindow } from './global-shortcut'
 import { HostAdmin } from './host-admin'
 import { HostMedia } from './host-media'
@@ -3768,6 +3769,8 @@ async function start(): Promise<void> {
     updater.start()
     browserExtensionUpdater.start()
     betaVerification.start()
+    // Remembers access that works now, so that a later refusal reads as stale.
+    void fullDiskAccessStatus()
     scheduleShortcutSync()
   }
   if (start === 'hidden') {

@@ -1301,7 +1301,11 @@
   "failed": {
     "reportProblem": "Report a problem",
     "install": "Install…",
-    "installing": "Installing…"
+    "installing": "Installing…",
+    "accessStale": "macOS file access for Kettu went stale. Restart Kettu to restore it.",
+    "restartKettu": "Restart Kettu",
+    "accessMissing": "macOS blocked this location. Turn on Full Disk Access for Kettu, then retry.",
+    "openPrivacySettings": "Open Privacy Settings"
   },
   "pending": {
     "back": "Back",
