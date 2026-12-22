@@ -44,6 +44,7 @@
   },
   "older": "Earlier turns load as you scroll up",
   "loadingOlder": "Loading earlier turns…",
+  "olderFailed": "Couldn't load earlier turns",
   "start": "The session starts here",
   "turn": "Turn {{index}}",
   "turnEarlier": "Earlier turn",
