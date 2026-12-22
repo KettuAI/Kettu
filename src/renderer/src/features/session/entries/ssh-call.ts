@@ -32,9 +32,11 @@ export function sshNote(
 ): string | undefined {
   const outcome = exec.outcome
   if (!outcome) return undefined
-  if (outcome.kind === 'denied') return t('ssh.exec.settledDenied')
-  if (outcome.kind === 'expired') return t('ssh.exec.settledTimeout')
-  if (outcome.kind === 'ended') return t('ssh.exec.settledCancelled')
+  if (!('nodes' in outcome)) {
+    if (outcome.kind === 'denied') return t('ssh.exec.settledDenied')
+    if (outcome.kind === 'expired') return t('ssh.exec.settledTimeout')
+    return t('ssh.exec.settledCancelled')
+  }
   const notes: string[] = []
   if (outcome.nodes.length > 1) {
     const count = (...statuses: string[]): number =>
