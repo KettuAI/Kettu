@@ -9,12 +9,16 @@ import {
 import { SshExecAbortedError } from './client-pool'
 import {
   SSH_EXEC,
+  SSH_FORWARD_PORT,
+  SSH_LIST_PORTS,
   SSH_LIST_SERVERS,
+  SSH_READ_FILE,
   SSH_REQUEST_ACCESS,
   SSH_TOOLS,
   SshTools,
   type SshAccessAnswer,
   type SshExecAnswer,
+  type SshToolsDeps,
 } from './tools'
 
 const STANDARD_SERVER: ManagedSshServer = {
@@ -50,7 +54,7 @@ const VAULT: SshVaultSnapshot = {
   plainTextSecrets: false,
 }
 
-function createHarness(options: { waitMs?: number } = {}) {
+function createHarness(options: { waitMs?: number; deps?: Partial<SshToolsDeps> } = {}) {
   let execResolve: ((answer: SshExecAnswer) => void) | null = null
   let accessResolve: ((answer: SshAccessAnswer) => void) | null = null
   const execAsks: string[] = []
@@ -105,6 +109,7 @@ function createHarness(options: { waitMs?: number } = {}) {
       told.push({ sessionId, text })
     },
     waitMs: options.waitMs ?? 50,
+    ...options.deps,
   })
 
   const execSpy = vi.spyOn(tools.pool, 'exec').mockResolvedValue({
@@ -830,6 +835,139 @@ describe('SshTools after the master switch goes off', () => {
     })
     expect(h.execSpy).not.toHaveBeenCalled()
     expect(h.tools.leases.listActive()).toEqual([])
+  })
+
+  const AUTO = { mode: 'auto', tier: 'auto', unattended: false, agentName: 'agy' } as const
+  const ASK = { mode: 'ask', tier: 'ask', unattended: false, agentName: 'agy' } as const
+
+  it.each([
+    ['ssh_request_access in Auto', AUTO, SSH_REQUEST_ACCESS],
+    ['ssh_request_access in Ask', ASK, SSH_REQUEST_ACCESS],
+    ['ssh_read_file in Auto', AUTO, SSH_READ_FILE],
+    ['ssh_exec in Auto', AUTO, SSH_EXEC],
+    ['ssh_exec needing a card in Auto', AUTO, SSH_EXEC, 'prod-web-01'],
+    ['ssh_list_ports in Auto', AUTO, SSH_LIST_PORTS],
+    ['ssh_forward_port in Auto', AUTO, SSH_FORWARD_PORT],
+    ['a Bot asking in Auto', AUTO, SSH_REQUEST_ACCESS, 'stage-web-01', true],
+    ['a Bot asking in Ask', ASK, SSH_REQUEST_ACCESS, 'stage-web-01', true],
+  ])(
+    'stops %s when it goes off during the host trust check',
+    async (_label, info, tool, alias = 'stage-web-01', bot = false) => {
+      const grantBotAccess = vi.fn(() => Promise.resolve())
+      const askBotAccess = vi.fn(() => null)
+      const recordExecDirect = vi.fn(() => 'direct-1')
+      const h = createHarness({
+        deps: {
+          sessionMode: () => info,
+          recordExecDirect,
+          ...(bot
+            ? {
+                botGrants: () => ({ botName: 'Ops', canExec: true, servers: [] }),
+                grantBotAccess,
+                askBotAccess,
+              }
+            : {}),
+        },
+      })
+      const readSpy = vi.spyOn(h.tools.pool, 'readFile').mockRejectedValue(new Error('reached'))
+      const forwardSpy = vi
+        .spyOn(h.tools.portForwards, 'start')
+        .mockRejectedValue(new Error('reached'))
+      let trust!: (trusted: boolean) => void
+      const trustSpy = vi.spyOn(h.tools.pool, 'isServerHostTrusted').mockReturnValue(
+        new Promise((resolve) => {
+          trust = resolve
+        }),
+      )
+      const call = h.tools.call(
+        tool,
+        {
+          server: alias,
+          servers: [alias],
+          level: 'read',
+          reason: 'Look at the logs',
+          path: '/var/log/syslog',
+          command: 'uptime',
+          remotePort: 3000,
+        },
+        { sessionId: 's-race' } as never,
+      )
+      expect(trustSpy).toHaveBeenCalledTimes(1)
+
+      h.tools.disconnectAll()
+      trust(true)
+
+      const result = await call
+      expect(result.isError).toBe(true)
+      expect((result.content[0] as { text: string }).text).toContain('currently disabled')
+      expect(h.leaseSnapshots).toEqual([])
+      expect(h.execAsks).toEqual([])
+      expect(h.accessAsks).toEqual([])
+      expect(h.audits).toEqual([])
+      for (const spy of [
+        h.execSpy,
+        readSpy,
+        forwardSpy,
+        recordExecDirect,
+        grantBotAccess,
+        askBotAccess,
+      ]) {
+        expect(spy).not.toHaveBeenCalled()
+      }
+    },
+  )
+})
+
+describe('SshTools exec leases in Auto', () => {
+  const caller = { sessionId: 's-auto' } as never
+  const deps: Partial<SshToolsDeps> = {
+    sessionMode: () => ({ mode: 'auto', tier: 'auto', unattended: false, agentName: 'agy' }),
+  }
+
+  it.each([
+    ['production', 'prod-web-01', 'uptime'],
+    ['high-risk', 'stage-web-01', 'rm -rf /var/lib/app'],
+  ])('grants no lease for a %s command that waits for a card', async (_label, alias, command) => {
+    for (const answer of [
+      { decision: 'deny' },
+      { decision: 'expired' },
+      { decision: 'run', canary: false },
+    ] as SshExecAnswer[]) {
+      const h = createHarness({ waitMs: 5_000, deps })
+      const call = h.tools.call(SSH_EXEC, { servers: [alias], command }, caller)
+      await vi.waitFor(() => expect(h.execAsks).toHaveLength(1))
+      expect(h.tools.leases.listActive()).toEqual([])
+      h.answerExec(answer)
+      await call
+      expect(h.execSpy).toHaveBeenCalledTimes(answer.decision === 'run' ? 1 : 0)
+      expect(h.leaseSnapshots).toEqual([])
+      h.tools.disconnectAll()
+    }
+  })
+
+  it('grants no lease when the session cannot show the card', async () => {
+    const h = createHarness({ deps: { ...deps, askExec: () => null } })
+    const result = await h.tools.call(
+      SSH_EXEC,
+      { servers: ['prod-web-01'], command: 'uptime' },
+      caller,
+    )
+    expect(result.isError).toBe(true)
+    expect(h.leaseSnapshots).toEqual([])
+  })
+
+  it('still runs an ordinary command without a card and grants its lease', async () => {
+    const h = createHarness({ deps })
+    const result = await h.tools.call(
+      SSH_EXEC,
+      { servers: ['stage-web-01'], command: 'uptime' },
+      caller,
+    )
+    expect(result.isError).toBeUndefined()
+    expect(h.execAsks).toEqual([])
+    expect(h.execSpy).toHaveBeenCalledTimes(1)
+    expect(h.tools.leases.hasAccess('s-auto', [STANDARD_SERVER.id], 'exec')).toBe(true)
+    h.tools.disconnectAll()
   })
 })
 

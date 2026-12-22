@@ -663,6 +663,10 @@ function failed(message: string, data?: Record<string, unknown>): CallToolResult
   }
 }
 
+function turnedOff(): CallToolResult {
+  return failed('Managed SSH servers are currently disabled on this host.')
+}
+
 function formatEndpoint(server: ManagedSshServer): string {
   return `${server.username}@${server.host}:${server.port}`
 }
@@ -943,7 +947,7 @@ export class SshTools {
   async call(name: string, rawArgs: unknown, caller: Caller): Promise<CallToolResult> {
     const vault = this.deps.vault()
     if (!vault.enabled) {
-      return failed('Managed SSH servers are currently disabled on this host.')
+      return turnedOff()
     }
     const args =
       typeof rawArgs === 'object' && rawArgs !== null && !Array.isArray(rawArgs)
@@ -1056,7 +1060,10 @@ export class SshTools {
     if (!server || matched.length > 1) {
       return failed('A Bot asks for one server at a time; name a single server alias.')
     }
-    if (!(await this.pool.isServerHostTrusted(server))) {
+    const generation = this.disconnects
+    const trusted = await this.pool.isServerHostTrusted(server)
+    if (generation !== this.disconnects) return turnedOff()
+    if (!trusted) {
       this.deps.recordAlert(caller.sessionId, {
         alertKind: 'unverified_host',
         serverId: server.id,
@@ -1222,9 +1229,11 @@ export class SshTools {
     if (matched.length === 0) return failed('No matching servers found.')
 
     // Pre-trust policy: refuse servers without a verified host key.
+    const generation = this.disconnects
     const trustChecks = await Promise.all(
       matched.map(async (s) => ({ server: s, trusted: await this.pool.isServerHostTrusted(s) })),
     )
+    if (generation !== this.disconnects) return turnedOff()
     const unverified = trustChecks.filter((c) => !c.trusted).map((c) => c.server)
     if (unverified.length > 0) {
       for (const server of unverified.slice(0, 3)) {
@@ -1372,7 +1381,10 @@ export class SshTools {
     }
     if (!bot && !this.leases.hasAccess(caller.sessionId, [server.id], 'read')) {
       if (directAccess(sessionInfo.tier)) {
-        if (!(await this.pool.isServerHostTrusted(server))) {
+        const generation = this.disconnects
+        const trusted = await this.pool.isServerHostTrusted(server)
+        if (generation !== this.disconnects) return turnedOff()
+        if (!trusted) {
           this.deps.recordAlert(caller.sessionId, {
             alertKind: 'unverified_host',
             serverId: server.id,
@@ -1522,9 +1534,11 @@ export class SshTools {
       )
     }
 
+    const generation = this.disconnects
     const execTrustChecks = await Promise.all(
       matched.map(async (s) => ({ server: s, trusted: await this.pool.isServerHostTrusted(s) })),
     )
+    if (generation !== this.disconnects) return turnedOff()
     const unverified = execTrustChecks.filter((c) => !c.trusted).map((c) => c.server)
     if (unverified.length > 0) {
       for (const s of unverified.slice(0, 3)) {
@@ -1538,17 +1552,6 @@ export class SshTools {
       return failed(
         `Cannot execute on unverified server(s): ${unverified.map((s) => s.alias).join(', ')}. Verify fingerprints in Settings first.`,
       )
-    }
-
-    if (needsExecLease && directAccess(sessionInfo.tier)) {
-      this.grantFullAccessLease({
-        sessionId: caller.sessionId,
-        agentName: sessionInfo.agentName,
-        tier: sessionInfo.tier,
-        servers: matched,
-        level: 'exec',
-        durationMinutes: 0,
-      })
     }
 
     const draft: SshExecAskDraft = {
@@ -1566,6 +1569,17 @@ export class SshTools {
     }
 
     if (policy.decision === 'allow') {
+      // A card approves one command, so only a run without a card takes a session lease.
+      if (needsExecLease && directAccess(sessionInfo.tier)) {
+        this.grantFullAccessLease({
+          sessionId: caller.sessionId,
+          agentName: sessionInfo.agentName,
+          tier: sessionInfo.tier,
+          servers: matched,
+          level: 'exec',
+          durationMinutes: 0,
+        })
+      }
       const entryId = this.deps.recordExecDirect(caller.sessionId, draft)
       return this.executeTargets({
         sessionId: caller.sessionId,
@@ -2432,7 +2446,10 @@ export class SshTools {
         `No active SSH access lease for "${server.alias}". Call ssh_request_access first.`,
       )
     }
-    if (!(await this.pool.isServerHostTrusted(server))) {
+    const generation = this.disconnects
+    const trusted = await this.pool.isServerHostTrusted(server)
+    if (generation !== this.disconnects) return turnedOff()
+    if (!trusted) {
       this.deps.recordAlert(caller.sessionId, {
         alertKind: 'unverified_host',
         serverId: server.id,
@@ -2574,7 +2591,10 @@ export class SshTools {
       return failed(localPortError, { code: 'invalid_port' })
     }
 
-    if (!(await this.pool.isServerHostTrusted(server))) {
+    const generation = this.disconnects
+    const trusted = await this.pool.isServerHostTrusted(server)
+    if (generation !== this.disconnects) return turnedOff()
+    if (!trusted) {
       this.deps.recordAlert(caller.sessionId, {
         alertKind: 'unverified_host',
         serverId: server.id,
