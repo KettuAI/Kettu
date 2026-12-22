@@ -5,6 +5,14 @@ import {
   THOUGHT_TRANSLATE_MAX_CHARS,
 } from '@shared/agent-host'
 import { buildSshRevokeLeaseParams } from '@shared/ssh-vault'
+import { AcpMessages, acpModelRequests } from './model-requests/acp-messages'
+import { antigravityModelRequests, parseAgyTranscript } from './model-requests/antigravity'
+import { parseClaudeTranscript } from './model-requests/claude-transcript'
+import { clineTurns } from './model-requests/cline'
+import { parseCodexRollout } from './model-requests/codex-rollout'
+import { parseOpenCodeMessages } from './model-requests/opencode'
+import { parsePiTranscript } from './model-requests/pi'
+import { tempFolder } from './testing/temp'
 import { createValidators, promptContent } from './validate'
 
 const posix = createValidators('darwin')
@@ -156,6 +164,93 @@ describe('createValidators', () => {
       subSessions: false,
     })
     rejects(() => archive({ sessionId: 's', subSessions: 'false' }))
+  })
+
+  it('takes the raw handle each request reader gives, unchanged', async () => {
+    const lines = (...records: Record<string, unknown>[]) =>
+      records.map((record, i) => ({ record, start: i * 100, end: i * 100 + 99 }))
+    const user = { role: 'user', content: 'Hi' }
+    const assistant = { role: 'assistant', content: [{ type: 'text', text: 'Hello' }] }
+    const store = new AcpMessages(() => 1_000)
+    store.add('antigravity', 'out', {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'session/prompt',
+      params: { sessionId: 's', prompt: [{ type: 'text', text: 'Hi' }] },
+    })
+    store.add('antigravity', 'in', { jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn' } })
+    const acp = acpModelRequests(store)
+    const target = {
+      agentId: 'antigravity',
+      cwd: '/p',
+      acpSessionId: 's',
+      configDir: null,
+      parentAcpSessionId: null,
+    }
+    // Without a transcript file, Antigravity's reader falls back to the ACP messages.
+    const home = await tempFolder('kettu-raw-handles-')
+    const fallback = await antigravityModelRequests({ home, fallback: acp }).page(target, null)
+
+    const readers = {
+      claude: parseClaudeTranscript(
+        lines(
+          { type: 'user', uuid: 'u', message: user },
+          { type: 'assistant', message: { ...assistant, id: 'a' } },
+        ),
+      ).turns,
+      codex: parseCodexRollout(
+        lines(
+          { type: 'response_item', payload: { type: 'message', ...user } },
+          { type: 'response_item', payload: { type: 'message', ...assistant } },
+        ),
+      ).turns,
+      pi: parsePiTranscript(
+        lines({ type: 'message', message: user }, { type: 'message', message: assistant }),
+      ),
+      cline: clineTurns([user, assistant]),
+      opencode: parseOpenCodeMessages([
+        { id: 'msg_01aB', type: 'user', text: 'Hi' },
+        { id: 'msg_02cD', type: 'assistant' },
+      ]),
+      acp: (await acp.page(target, null))!.turns,
+      antigravity: parseAgyTranscript(
+        lines(
+          { type: 'USER_INPUT', step_index: 0, content: 'Hi' },
+          { type: 'PLANNER_RESPONSE', step_index: 1, content: 'Hello' },
+        ),
+      ),
+      antigravityFallback: fallback!.turns,
+    }
+    const handles = Object.fromEntries(
+      Object.entries(readers).map(([name, turns]) => [name, turns[0]?.requests[0]?.raw]),
+    )
+    expect(handles.antigravity).toMatch(/^tr:/)
+    expect(handles.antigravityFallback).toMatch(/^acp:/)
+
+    const validate = posix['sessions.modelRequestRaw']
+    for (const [name, raw] of Object.entries({ ...handles, system: 'system' })) {
+      expect(validate({ sessionId: 's', raw }), name).toEqual({ sessionId: 's', raw })
+    }
+  })
+
+  it.each([
+    '',
+    'tr:',
+    'acp:',
+    'tr:0-1,',
+    'tr:0-1\n',
+    'tr:tr:0-1',
+    'acp:tr:0-1',
+    '0-1,tr:2-3',
+    'TR:0-1',
+    ' tr:0-1',
+    'file:0-1',
+    'tr:../../etc/passwd',
+    'acp:/etc/passwd',
+    'tr:0-1/../2-3',
+    'acp:msg_a/../b',
+  ])('rejects the raw handle %j', (raw) => {
+    rejects(() => posix['sessions.modelRequestRaw']({ sessionId: 's', raw }))
   })
 
   it('validates canonical GitHub references for sessions.dismissReference', () => {
