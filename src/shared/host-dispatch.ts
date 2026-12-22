@@ -511,9 +511,13 @@ export interface RemoteSessionPermission {
   requestedMode?: string | null
 }
 
+/** A paired computer's session; `pinnedAt` is absent when its older version does not say. */
+export type RemoteSessionSummary = Omit<SessionSummary, 'pinnedAt'> &
+  Partial<Pick<SessionSummary, 'pinnedAt'>>
+
 /** One session's details and full latest reply, from `sessions.toolInspect`. */
 export interface RemoteSessionInspect {
-  summary: SessionSummary
+  summary: RemoteSessionSummary
   lastReply: string | null
   mode: RemoteToolOption | null
   /** Effective Bot work permission ceiling when enforced by Kettu; omitted/null otherwise. */
