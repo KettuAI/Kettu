@@ -135,10 +135,16 @@ type ArchivedLazyBridge = {
 
 let openSessionIdsReader: OpenSessionIdsReader | null = null
 let archivedLazyBridge: ArchivedLazyBridge | null = null
+let routineNameReader: ((routineId: string) => string | undefined) | null = null
 
 /** Registers a reader returning session IDs currently open in the window layout. */
 export function registerOpenSessionIdsReader(reader: OpenSessionIdsReader): void {
   openSessionIdsReader = reader
+}
+
+/** Registers a reader of Routines' names, which title the runs that have no title of their own. */
+export function registerRoutineNameReader(reader: (routineId: string) => string | undefined): void {
+  routineNameReader = reader
 }
 
 /** Registers the lazy archived-sessions bridge without introducing circular store imports. */
@@ -4437,7 +4443,9 @@ export function sidebarTabStop(
   return firstStopKey ? { kind: 'group', key: firstStopKey } : null
 }
 
-export function sessionTitle(summary: Pick<SessionSummary, 'title' | 'task'>): string {
+export function sessionTitle(
+  summary: Pick<SessionSummary, 'title' | 'task'> & Partial<Pick<SessionSummary, 'routine'>>,
+): string {
   if (summary.task && (summary.task.stepPrefix || summary.task.stepId)) {
     const resolved = resolveStepTitleParts({
       density: 'flat',
@@ -4448,5 +4456,8 @@ export function sessionTitle(summary: Pick<SessionSummary, 'title' | 'task'>): s
     })
     if (resolved.full) return resolved.full
   }
-  return summary.title?.trim() || i18n.t('app:newSession')
+  const title = summary.title?.trim()
+  if (title) return title
+  const routine = summary.routine && routineNameReader?.(summary.routine.routineId)
+  return routine?.trim() || i18n.t('app:newSession')
 }
