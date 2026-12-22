@@ -186,6 +186,18 @@
   background: var(--select);
   color: var(--ink);
 }
+/* What a theme's layout shows only while the pointer or the keyboard is on its row. */
+@media (hover: hover) {
+  [data-theme-hover]:not(
+    :hover,
+    :focus-visible,
+    [data-popup-open],
+    :is(:hover, :focus-within) > *,
+    .kettu-ab-bar:is(:hover, :focus-within) *
+  ) {
+    opacity: 0;
+  }
+}
 /* The frame's column widths change on every sidebar toggle and drag. An inherited custom property
    set on the frame restyles every element in the window (about 40 ms with a long thread open), so
    these are registered as not inherited, and only the parts that read them take them over. */

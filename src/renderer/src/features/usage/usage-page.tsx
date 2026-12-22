@@ -31,7 +31,6 @@ import {
   GridTableIcon,
   InformationCircleIcon,
   Layers01Icon,
-  RefreshIcon,
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
@@ -46,7 +45,9 @@ import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
 import { useRefresh } from '@renderer/components/refresh'
+import { RefreshIcon as RefreshMark } from '@renderer/components/refresh-icon'
 import { Trans } from '@renderer/components/trans'
+import { Bar } from '@renderer/components/ui/bar'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { chosenHost } from '@renderer/features/account/model'
@@ -723,13 +724,12 @@ function QuotaRefreshControl({ quota, away }: { quota: PlanQuotaState; away: boo
               className="k-u-ibtn k-u__sync"
               aria-label={state ? `${t('quota.refresh')}: ${state}` : t('quota.refresh')}
               aria-busy={quota.reading || undefined}
-              data-turning={quota.reading || undefined}
               disabled={quota.reading || away}
               onClick={() => void quota.refreshAll()}
             />
           }
         >
-          <Icon icon={RefreshIcon} size={15} />
+          <RefreshMark phase={quota.reading ? 'turning' : 'idle'} className="size-[15px]" />
         </TooltipTrigger>
         <TooltipContent className="max-w-80 flex-col items-start">
           <b>{t('quota.refresh')}</b>
@@ -852,7 +852,6 @@ function UsageSyncControl({ away }: { away: boolean }) {
               className="k-u-ibtn k-u__sync"
               aria-label={state ? `${t('page.sync')}: ${state}` : t('page.sync')}
               aria-busy={scanning || undefined}
-              data-turning={scanning || undefined}
               data-failed={(failed && !scanning) || undefined}
               disabled={scanning || away}
               onClick={() => {
@@ -875,7 +874,7 @@ function UsageSyncControl({ away }: { away: boolean }) {
             />
           }
         >
-          <Icon icon={RefreshIcon} size={15} />
+          <RefreshMark phase={scanning ? 'turning' : 'idle'} className="size-[15px]" />
         </TooltipTrigger>
         <TooltipContent className="max-w-80 flex-col items-start">
           <b>{t('page.sync')}</b>
@@ -1684,16 +1683,7 @@ function ImportProgress({ alone }: { alone: boolean }) {
       <b className="k-num">
         {t('page.importing', { done: bytes(scanning.doneBytes), total: bytes(scanning.bytes) })}
       </b>
-      <span
-        className="k-u-import__bar"
-        role="progressbar"
-        aria-label={t('page.syncing')}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Math.round(share * 100)}
-      >
-        <i style={{ transform: `scaleX(${share})` }} />
-      </span>
+      <Bar className="k-u-import__bar" value={share * 100} label={t('page.syncing')} />
       {alone && (
         <p>
           {agents === null

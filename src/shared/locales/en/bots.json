@@ -1135,7 +1135,7 @@
     "webhookDoneFoot": "A webhook never posts a reply anywhere. While {{home}} is offline, a call gets an error at once and nothing is queued; the caller retries.",
     "webhookDeliveries": "Recent calls",
     "webhookDeliveriesEmptyHint": "Each call is listed here with the status the caller got.",
-    "webhookDeliveriesFoot": "The latest {{count}} are kept. Calls made while {{home}} is offline never reach it, so they are not listed.",
+    "webhookDeliveriesFoot": "Calls made while {{home}} is offline never reach it, so they are not listed.",
     "webhookCallOpened": "Opened the session “{{title}}”",
     "webhookCallOpenedPlain": "Opened a session",
     "webhookCallJoined": "Went on in the same session",

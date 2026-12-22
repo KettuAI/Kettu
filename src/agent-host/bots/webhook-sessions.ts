@@ -227,14 +227,6 @@ export class WebhookSessions {
     return this.sessionOf(request) !== undefined
   }
 
-  waitingCount(botId: string): number {
-    let count = 0
-    for (const session of this.bots.get(botId)?.sessions ?? []) {
-      for (const call of session.waiting) if (!this.starting.has(call)) count++
-    }
-    return count
-  }
-
   /** Calls of today that no work of their own stands for: gone on in a session, or waiting. */
   todayCount(botId: string): number {
     const state = this.bots.get(botId)

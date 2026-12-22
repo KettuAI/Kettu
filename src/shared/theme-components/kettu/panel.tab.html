@@ -1,0 +1,14 @@
+<k-part name="icon" class="icon" size="14" />
+<span class="name">{name}<small k-if="note"> {note}</small></span>
+<span class="code" k-if="code" data-failed="{failed}">{code}</span>
+<span class="needs" k-if="needs">{needs}</span>
+<i class="mark" k-if="tone" data-tone="{tone}" role="img" aria-label="{mark}"></i>
+<button
+  class="close"
+  k-if="canClose"
+  k-action="close"
+  title="{closeLabel}"
+  aria-label="{closeLabel}"
+>
+  <k-icon name="Cancel01" size="11" />
+</button>

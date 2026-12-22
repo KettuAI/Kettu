@@ -11,7 +11,6 @@ import { mkdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
   BOT_CHAT_TITLE_CHARS,
-  BOT_MAX_CHATS,
   DEFAULT_BOT_CHANNEL_CONFIG,
   isBotPrivate,
   normalizeBotChannelConfig,
@@ -40,6 +39,7 @@ import {
   type PluginBotChannelConnectionDecl,
 } from '@shared/plugin-bot-channels'
 import { pluginText, settingTitle, type PluginSetting } from '@shared/plugins'
+import { BOT_VIEW_CHANNEL_GROUPS, type BotPageCursor } from '@shared/bot-paging'
 import { t } from '../../i18n'
 import { replyQuoteId } from '../channel-chats'
 import type { OutboundFiles } from '../../plugin-runtime/outbound-files'
@@ -51,6 +51,13 @@ import {
   parseAuditedFiles,
   type ChannelMessageFiles,
 } from './outbound'
+import {
+  ChannelPlaces,
+  groupPage,
+  NO_CHANNEL_LISTS,
+  shownGroups,
+  type ChannelLists,
+} from './places'
 import {
   CHANNEL_INBOUND_FILE_MAX_BYTES,
   CHANNEL_INBOUND_MAX_FILES,
@@ -72,8 +79,6 @@ export const PAIRING_TTL_MS = 5 * 60_000
 /** Wrong codes a pairing code takes before it stops working. */
 export const PAIRING_TRIES = 5
 const DEDUP_TTL_MS = 24 * 60 * 60_000
-/** The most groups one connection keeps; the oldest declined or asking ones go first. */
-export const MAX_CHANNEL_GROUPS = 200
 /** Character caps for proactive outbound `botChannel.send` messages. */
 export const BOT_CHANNEL_SEND_MAX_BODY_CHARS = 4_000
 export const BOT_CHANNEL_SEND_MAX_TITLE_CHARS = 200
@@ -140,14 +145,16 @@ export interface StoredConnection {
 }
 
 /** Who a private chat is with. */
-interface DmPeer {
+export interface DmPeer {
   chatId: string
   id: string
   label: string
+  /** When it last wrote; absent when recorded before that was kept. */
+  at?: number
 }
 
 /** The latest private chat with an owner, and who each private chat of the connection is with. */
-interface OwnerDmChat {
+export interface OwnerDmChat {
   channelKey: string
   chatId: string
   peers?: DmPeer[]
@@ -227,6 +234,8 @@ export interface BotChannelManagerDeps {
   botById: (botId: string) => Bot | undefined
   plugins: BotChannelPluginTransport
   credentials: BotChannelCredentials
+  /** Where groups and private chats are saved one by one; the file has them all when absent. */
+  lists?: ChannelLists
   legacy?: LegacyChannelSettings
   /**
    * Turns a channel on for a Bot, for the Bot a shared credential moved to. It must not resync the
@@ -450,18 +459,36 @@ function parseAsk(raw: unknown): InboundFields | null {
   }
 }
 
+function parseDmPeer(raw: unknown): DmPeer | null {
+  if (!isRecord(raw)) return null
+  const chatId = shortString(raw.chatId, 200)
+  const id = shortString(raw.id, 200)
+  const label = shortString(raw.label, 120)
+  if (!chatId || !id || !label) return null
+  return { chatId, id, label, ...(typeof raw.at === 'number' ? { at: raw.at } : {}) }
+}
+
 function parseDmPeers(raw: unknown): DmPeer[] {
-  if (!Array.isArray(raw)) return []
-  return raw.slice(-BOT_MAX_CHATS).flatMap((item) => {
-    if (!isRecord(item)) return []
-    const chatId = shortString(item.chatId, 200)
-    const id = shortString(item.id, 200)
-    const label = shortString(item.label, 120)
-    return chatId && id && label ? [{ chatId, id, label }] : []
-  })
+  return Array.isArray(raw) ? raw.flatMap((item) => parseDmPeer(item) ?? []) : []
 }
 
 const GROUP_STATES = new Set<BotChannelGroupState>(['joined', 'declined', 'asking'])
+
+function parseGroup(raw: unknown, chatId: string): StoredGroup | null {
+  if (!isRecord(raw) || !chatId || chatId.length > 200) return null
+  const state = raw.state as BotChannelGroupState
+  if (!GROUP_STATES.has(state)) return null
+  const ask = state === 'asking' ? parseAsk(raw.ask) : null
+  // An ask whose mention is lost has nothing to take: the next mention asks again.
+  if (state === 'asking' && !ask) return null
+  return {
+    title: shortString(raw.title, 200) ?? chatId,
+    state,
+    at: typeof raw.at === 'number' ? raw.at : 0,
+    lastAt: typeof raw.lastAt === 'number' ? raw.lastAt : null,
+    ask,
+  }
+}
 
 function parseGroups(
   raw: unknown,
@@ -470,25 +497,14 @@ function parseGroups(
 ): Record<string, StoredGroup> {
   const out: Record<string, StoredGroup> = {}
   if (isRecord(raw)) {
-    for (const [chatId, item] of Object.entries(raw).slice(0, MAX_CHANNEL_GROUPS)) {
-      if (!isRecord(item) || !chatId || chatId.length > 200) continue
-      const state = item.state as BotChannelGroupState
-      if (!GROUP_STATES.has(state)) continue
-      const ask = state === 'asking' ? parseAsk(item.ask) : null
-      // An ask whose mention is lost has nothing to take: the next mention asks again.
-      if (state === 'asking' && !ask) continue
-      out[chatId] = {
-        title: shortString(item.title, 200) ?? chatId,
-        state,
-        at: typeof item.at === 'number' ? item.at : 0,
-        lastAt: typeof item.lastAt === 'number' ? item.lastAt : null,
-        ask,
-      }
+    for (const [chatId, item] of Object.entries(raw)) {
+      const group = parseGroup(item, chatId)
+      if (group) out[chatId] = group
     }
     return out
   }
   // Before groups were asked about one by one, an allowlist named the groups a bot took.
-  for (const chatId of parseStringList(legacyAllowed, MAX_CHANNEL_GROUPS)) {
+  for (const chatId of parseStringList(legacyAllowed, Infinity)) {
     out[chatId] = { title: chatId, state: 'joined', at, lastAt: null, ask: null }
   }
   return out
@@ -568,15 +584,17 @@ function parseConnection(id: string, raw: unknown): StoredConnection | null {
   }
 }
 
-/** Keeps at most `MAX_CHANNEL_GROUPS`, dropping declined, then asking, then joined, oldest first. */
-function capGroups(groups: Record<string, StoredGroup>): Record<string, StoredGroup> {
-  const entries = Object.entries(groups)
-  if (entries.length <= MAX_CHANNEL_GROUPS) return groups
-  const order: Record<BotChannelGroupState, number> = { declined: 0, asking: 1, joined: 2 }
-  const keep = entries
-    .sort(([, a], [, b]) => order[b.state] - order[a.state] || b.at - a.at)
-    .slice(0, MAX_CHANNEL_GROUPS)
-  return Object.fromEntries(keep)
+function groupView([chatId, group]: [string, StoredGroup]): BotChannelGroupView {
+  return {
+    chatId,
+    title: group.title,
+    state: group.state,
+    at: group.at,
+    lastAt: group.lastAt,
+    ask: group.ask
+      ? { senderLabel: group.ask.senderLabel, text: group.ask.text, at: group.at }
+      : null,
+  }
 }
 
 function upsertOwner(
@@ -605,6 +623,8 @@ function declaredValues(
 
 export class BotChannelManager {
   private readonly metaFile: string
+  private readonly places: ChannelPlaces
+  private loaded = false
   private readonly configs = new Map<string, BotChannelConfig>()
   private readonly connections = new Map<string, StoredConnection>()
   private readonly platformOwners = new Map<string, BotChannelOwner[]>()
@@ -651,6 +671,7 @@ export class BotChannelManager {
     this.now = deps.now ?? (() => Date.now())
     this.outbox = new ChannelOutbox(deps.plugins)
     this.metaFile = path.join(deps.userDataPath, 'state', 'bots-channels.json')
+    this.places = new ChannelPlaces(deps.lists ?? NO_CHANNEL_LISTS, parseGroup, parseDmPeer)
   }
 
   async load(): Promise<void> {
@@ -722,6 +743,9 @@ export class BotChannelManager {
         this.deps.log('warn', `Could not read bot channel config: ${(error as Error).message}`)
       }
     }
+    await this.places.restore(this.connections, this.ownerDmChats)
+    await this.places.save(this.connections, this.ownerDmChats)
+    this.loaded = true
     await this.syncAll()
   }
 
@@ -744,6 +768,7 @@ export class BotChannelManager {
       if (item) await this.deliverStop(item, id)
     }
     if (this.persistLoop) await this.persistLoop
+    if (this.loaded && this.connections.size > 0) await this.writeStateFile(true)
   }
 
   /** Lists all installed Bot channel plugins together with their connections and live status. */
@@ -2808,7 +2833,7 @@ export class BotChannelManager {
     else delete groups[chatId]
     this.connections.set(connectionId, {
       ...conn,
-      groups: capGroups(groups),
+      groups,
       updatedAt: this.now(),
     })
   }
@@ -3268,11 +3293,16 @@ export class BotChannelManager {
 
   private recordOwnerDm(connectionId: string, channelKey: string, m: InboundFields): void {
     const known = this.ownerDmChats.get(connectionId)?.peers ?? []
-    const peer: DmPeer = { chatId: m.chatId, id: m.senderId, label: m.senderLabel }
+    const peer: DmPeer = {
+      chatId: m.chatId,
+      id: m.senderId,
+      label: m.senderLabel,
+      at: this.now(),
+    }
     this.ownerDmChats.set(connectionId, {
       channelKey,
       chatId: m.chatId,
-      peers: [...known.filter((item) => item.chatId !== m.chatId), peer].slice(-BOT_MAX_CHATS),
+      peers: [...known.filter((item) => item.chatId !== m.chatId), peer],
     })
   }
 
@@ -3556,17 +3586,22 @@ export class BotChannelManager {
       connectedAt: rt?.connectedAt ?? null,
       owners: this.ownersOf(conn, spec),
       pairingCode: this.publicPairing(conn.id),
-      groups: Object.entries(conn.groups).map(([chatId, group]): BotChannelGroupView => ({
-        chatId,
-        title: group.title,
-        state: group.state,
-        at: group.at,
-        lastAt: group.lastAt,
-        ask: group.ask
-          ? { senderLabel: group.ask.senderLabel, text: group.ask.text, at: group.at }
-          : null,
-      })),
+      groups: shownGroups(conn.groups, BOT_VIEW_CHANNEL_GROUPS).map(groupView),
     }
+  }
+
+  /** A page of the groups of a Bot's own connection to a channel, the last mentioned first. */
+  groupsPage(
+    botId: string,
+    channelKey: string,
+    before: BotPageCursor | null,
+    limit: number,
+  ): { groups: BotChannelGroupView[]; before: BotPageCursor | null } {
+    const conn = [...this.connections.values()].find(
+      (item) => item.botId === botId && item.channelKey === channelKey,
+    )
+    const page = groupPage(conn?.groups ?? {}, before, limit)
+    return { groups: page.groups.map(groupView), before: page.before }
   }
 
   private buildView(item: InstalledBotChannel): BotChannelView {
@@ -3672,17 +3707,18 @@ export class BotChannelManager {
     return this.persistLoop
   }
 
-  private async writeStateFile(): Promise<void> {
+  private async writeStateFile(forOlder = false): Promise<void> {
     try {
       await mkdir(path.dirname(this.metaFile), { recursive: true })
+      const held = await this.places.save(this.connections, this.ownerDmChats, forOlder)
       const payload: PersistedChannelStore = {
         version: 3,
         configs: Object.fromEntries(this.configs.entries()),
-        connections: Object.fromEntries(this.connections.entries()),
+        connections: held.connections,
         platformOwners: Object.fromEntries(this.platformOwners.entries()),
         migrated: Object.fromEntries(this.migrated.entries()),
         dedup: Object.fromEntries(this.dedup.entries()),
-        ownerDmChats: Object.fromEntries(this.ownerDmChats.entries()),
+        ownerDmChats: held.dms,
         ...(this.outboundAudit.length > 0 ? { outboundAudit: this.outboundAudit } : {}),
       }
       await writeFileAtomic(this.metaFile, JSON.stringify(payload, null, 2))

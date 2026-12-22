@@ -150,20 +150,8 @@
 
 /* Stage 1 progress bar & 3-line status card */
 
-.k-mig-progress-track {
-  position: relative;
-  height: 4px;
-  width: 100%;
-  overflow: hidden;
-  border-radius: var(--radius-pill);
-  background: var(--chip);
-}
-
-.k-mig-progress-fill {
-  height: 100%;
-  border-radius: var(--radius-pill);
-  background: var(--control-on);
-  transition: width 220ms ease;
+.k-mig-progress {
+  --bar-track: var(--chip);
 }
 
 .k-mig-steps {

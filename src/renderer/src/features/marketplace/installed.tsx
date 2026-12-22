@@ -11,7 +11,6 @@ import {
   ArrowUp02Icon,
   ComputerTerminal01Icon,
   PaintBoardIcon,
-  RefreshIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { listingIdOf } from '@shared/market-community'
@@ -33,6 +32,7 @@ import { settledVersion } from '@shared/marketplace-updates'
 import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { RefreshIcon as RefreshMark } from '@renderer/components/refresh-icon'
 import { toast } from '@renderer/components/ui/toast'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { useReason } from '@renderer/features/settings/theme-reason'
@@ -998,9 +998,7 @@ function HostInstalledView({
           aria-label={t('marketplace:installedView.checkNow')}
           onClick={onCheckAllUpdates}
         >
-          <span className={checkingUpdates ? 'mx-spin inline-flex' : 'inline-flex'}>
-            <Icon icon={RefreshIcon} size={16} />
-          </span>
+          <RefreshMark phase={checkingUpdates ? 'turning' : 'idle'} className="size-4" />
         </button>
       )}
       {hasMultipleComputers && (

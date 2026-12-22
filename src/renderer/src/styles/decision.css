@@ -164,35 +164,6 @@
   flex-wrap: wrap;
 }
 
-.ks-dec__seg {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: calc(var(--radius) * 4 / 3);
-  background: var(--segment-track);
-  box-shadow: inset 0 0 0 0.5px var(--segment-track-border);
-}
-
-.ks-dec__seg button {
-  height: calc(24px * var(--ui-scale));
-  padding: 0 10px;
-  border-radius: var(--radius);
-  font-size: var(--text-small);
-  color: var(--segment-text);
-  cursor: pointer;
-  transition: color var(--duration-xs) ease;
-}
-
-.ks-dec__seg button:hover {
-  color: var(--segment-text-hover);
-}
-
-.ks-dec__seg button[aria-pressed='true'] {
-  background: var(--segment-thumb);
-  box-shadow: var(--segment-thumb-shadow);
-  font-weight: 550;
-  color: var(--segment-text-active);
-}
-
 .ks-dec__pair-wrap {
   position: relative;
 }
@@ -767,7 +738,6 @@
 .ks-dec__icon-btn:focus-visible,
 .ks-dec__pair:focus-visible,
 .ks-dec__version-btn:focus-visible,
-.ks-dec__seg button:focus-visible,
 .ks-dec__flip-tabs button:focus-visible,
 .ks-dec-thread__thumb-card:focus-visible,
 .ks-dec-settled__toggle:focus-visible,

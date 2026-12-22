@@ -8531,6 +8531,12 @@ export class SessionManager {
     return false
   }
 
+  /** Whether the user marked a session unread and has not opened it since. */
+  isMarkedUnread(sessionId: string): boolean {
+    const record = this.records.get(sessionId)
+    return record !== undefined && this.markedUnread(record)
+  }
+
   /** Returns whether a local session currently has an active turn running. */
   isSessionWorking(sessionId: string): boolean {
     const live = this.live.get(sessionId)

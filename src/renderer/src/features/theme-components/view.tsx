@@ -42,6 +42,7 @@ interface Drawing {
   partOf: ThemedViewProps['partOf']
   /** In an approval or a sign-in, where every word is Kettu's: the template's own are left out. */
   trust: boolean
+  roving: boolean
 }
 
 const NO_ACTIONS = {}
@@ -97,11 +98,17 @@ const isOwn = (event: MouseEvent | KeyboardEvent): boolean =>
   event.target instanceof Element &&
   event.target.closest('[data-kc-action]') === event.currentTarget
 
-function withAction(element: ReactElement, name: string, action: ThemedAction): ReactNode {
+function withAction(
+  element: ReactElement,
+  name: string,
+  action: ThemedAction,
+  roving: boolean,
+): ReactNode {
   const native = element.type === 'button'
   const marked = cloneElement(element as ReactElement<Record<string, unknown>>, {
     'data-kc-action': name,
     ...(native ? { type: 'button' } : {}),
+    ...(roving ? { tabIndex: -1 } : {}),
   })
   if (typeof action !== 'function') {
     return <Fragment key={element.key}>{action.trigger({ element: marked, native })}</Fragment>
@@ -114,7 +121,7 @@ function withAction(element: ReactElement, name: string, action: ThemedAction): 
       ? {}
       : {
           role: (element.props as { role?: string }).role ?? 'button',
-          tabIndex: 0,
+          tabIndex: roving ? -1 : 0,
           onKeyDown: (event: KeyboardEvent) => {
             if ((event.key !== 'Enter' && event.key !== ' ') || !isOwn(event)) return
             event.preventDefault()
@@ -161,7 +168,7 @@ function draw(nodes: readonly TemplateNode[], scope: TemplateScope, drawing: Dra
     const action = Object.hasOwn(drawing.actions, name)
       ? drawing.actions[name]
       : drawing.actionOf?.(name)
-    return action ? withAction(element, name, action) : element
+    return action ? withAction(element, name, action, drawing.roving) : element
   })
 }
 
@@ -237,6 +244,7 @@ function Tree({
   actionOf,
   parts = NO_PARTS,
   partOf,
+  roving = false,
 }: ThemedViewProps) {
   const { i18n } = useTranslation()
   const mode = useDark() ? 'dark' : 'light'
@@ -245,7 +253,7 @@ function Tree({
   return draw(
     of.template.children,
     { ...data, lang: i18n.language, mode },
-    { of, id, actions, actionOf, parts, partOf, trust },
+    { of, id, actions, actionOf, parts, partOf, trust, roving },
   )
 }
 

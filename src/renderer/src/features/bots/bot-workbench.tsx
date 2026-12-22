@@ -34,6 +34,7 @@ import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { highestGrantLevel } from '@shared/bot-grants'
+import { botChatCount, botHasMoreChats } from '@shared/bot-paging'
 import { resolveBotHomeHostId } from '@shared/bot-memory-access'
 import { shouldAnchorBotToastToChatColumn } from '@shared/bot-open-targets'
 import {
@@ -90,6 +91,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { toast, useToastArea } from '@renderer/components/ui/toast'
 import { BotChatDeleteDialog, BotChatRenameDialog } from './bot-chat-dialogs'
+import { LoadOlder } from './load-older'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { DropOverlay } from '@renderer/features/session/attachments/drop-overlay'
 import { useFileDrop } from '@renderer/features/session/attachments/use-file-drop'
@@ -189,6 +191,11 @@ import {
   type BotEmptyComposerStart,
 } from '@renderer/stores/bots'
 import {
+  loadAllBotChats,
+  loadOlderBotChats,
+  useShownBotChatLoaded,
+} from '@renderer/stores/bot-pages'
+import {
   isAway,
   useHostsStore,
   useLocalHostLabel,
@@ -285,6 +292,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const chats = useMemo(() => (bot ? botChats(bot) : []), [bot])
   const openChats = useMemo(() => chats.filter((chat) => !chat.archived), [chats])
   const chat = openChats.find((item) => item.id === shownChatId) ?? openChats[0] ?? null
+  useShownBotChatLoaded(botId, shownChatId)
   const chatSessionId = chat?.sessionId ?? null
   const mainSessionId = bot?.mainSessionId ?? null
   const hasChatSummary = useSessionsStore((s) =>
@@ -688,10 +696,9 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     )
   }
 
-  const archivedCount = chats.length - openChats.length
   const showHistoryOnTopBar =
     openChats.length < 2 &&
-    archivedCount > 0 &&
+    botChatCount(bot, 'archived') > 0 &&
     settingsPage === null &&
     memoryDoc === null &&
     !recordShown
@@ -1560,10 +1567,13 @@ function ChatStripRow({
   }
 
   const handleArchiveOthers = async (keep: BotChat) => {
-    const targets = chats.filter((item) => item.id !== keep.id && isIdleChat(states[item.id]))
-    if (targets.length === 0) return
     let archivedCount = 0
     try {
+      await loadAllBotChats(bot.id, 'open')
+      const all = botChats(useBotsStore.getState().byId[bot.id] ?? bot)
+      const targets = all.filter(
+        (item) => !item.archived && item.id !== keep.id && isIdleChat(states[item.id]),
+      )
       for (const item of targets) {
         await archiveChat(bot.id, item.id)
         archivedCount++
@@ -1641,9 +1651,10 @@ function ChatStripRow({
       >
         <div className="kbw-chats__tabs" role="tablist" aria-label={t('chats.strip')}>
           {stripPlan.visible.map(({ chat }) => {
-            const otherIdleCount = chats.filter(
-              (item) => item.id !== chat.id && isIdleChat(states[item.id]),
-            ).length
+            // The chats not loaded are idle: a view carries every one that is not.
+            const otherIdleCount =
+              chats.filter((item) => item.id !== chat.id && isIdleChat(states[item.id])).length +
+              (botChatCount(bot, 'open') - chats.length)
             return (
               <ChatChip
                 key={chat.id}
@@ -1673,7 +1684,7 @@ function ChatStripRow({
           shown={shown}
           states={states}
           defaultChatId={defaultChatId}
-          hiddenCount={stripPlan.hiddenCount}
+          hiddenCount={stripPlan.hiddenCount + botChatCount(bot, 'open') - chats.length}
           onArchive={(target) => void handleArchive(target)}
           onRequestDelete={(target) => setDeleteTarget(target)}
         />
@@ -1924,6 +1935,9 @@ function AllChatsMenu({
         .sort((a, b) => b.updatedAt - a.updatedAt),
     [bot],
   )
+  const loadOpen = useCallback(() => loadOlderBotChats(bot.id, 'open'), [bot.id])
+  const loadArchived = useCallback(() => loadOlderBotChats(bot.id, 'archived'), [bot.id])
+  const openCount = botChatCount(bot, 'open')
   const now = useNow()
   const lead = chats.find((chat) => chat.id === defaultChatId) ?? chats[0]!
   const others = chats.filter((chat) => chat.id !== lead.id)
@@ -1960,9 +1974,9 @@ function AllChatsMenu({
   }
   const shownCanDismiss = shown.sessionId !== null || chats.length > 1
   const hasOverflow = hiddenCount > 0
-  const allLabel = t('chats.all', { count: chats.length })
+  const allLabel = t('chats.all', { count: openCount })
   const overflowLabel = hasOverflow
-    ? t('chats.allOverflowLabel', { hidden: hiddenCount, total: chats.length })
+    ? t('chats.allOverflowLabel', { hidden: hiddenCount, total: openCount })
     : allLabel
 
   return (
@@ -2020,63 +2034,72 @@ function AllChatsMenu({
             <span>{t('chats.menuTitle', { name: bot.name })}</span>
             <span className="ml-auto font-normal">{t('chats.sharedMemory')}</span>
           </DropdownMenuLabel>
-          {ordered.map((chat) => {
-            const isEmpty = chat.sessionId === null
-            const canDismiss = !isEmpty || chats.length > 1
-            const rowActionLabel = isEmpty ? t('chats.closeEmpty') : t('chats.archiveThis')
-            return (
-              <DropdownMenuItem
-                key={chat.id}
-                className={cn('group/chat-row', chat.id === shown.id && 'bg-(--bg-selected)')}
-                onClick={() => {
-                  closeBotManage()
-                  showChat(bot.id, chat.id)
-                }}
-              >
-                <span className="grid w-4 shrink-0 place-items-center text-tertiary">
-                  {chat.channel ? (
-                    <ChannelChatMark botId={bot.id} channelKey={chat.channel.channelKey} />
-                  ) : (
-                    <ChatLead
-                      chat={chat}
-                      isDefault={chat.id === defaultChatId}
-                      selected={chat.id === shown.id}
-                      state={states[chat.id]}
-                    />
-                  )}
-                </span>
-                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <ChatMenuTitle chat={chat} />
-                  <span className="truncate text-caption text-tertiary">{describe(chat)}</span>
-                </div>
-                <span
-                  className={cn(
-                    'shrink-0 text-caption text-tertiary tabular-nums',
-                    canDismiss && 'group-hover/chat-row:hidden group-focus-within/chat-row:hidden',
-                  )}
-                  title={fullTime(states[chat.id]?.at ?? chat.updatedAt)}
+          <div
+            data-chat-list=""
+            className="max-h-[min(calc(440px*var(--ui-scale)),60vh)] overflow-y-auto"
+          >
+            {ordered.map((chat) => {
+              const isEmpty = chat.sessionId === null
+              const canDismiss = !isEmpty || chats.length > 1
+              const rowActionLabel = isEmpty ? t('chats.closeEmpty') : t('chats.archiveThis')
+              return (
+                <DropdownMenuItem
+                  key={chat.id}
+                  className={cn('group/chat-row', chat.id === shown.id && 'bg-(--bg-selected)')}
+                  onClick={() => {
+                    closeBotManage()
+                    showChat(bot.id, chat.id)
+                  }}
                 >
-                  {mediumAgo(states[chat.id]?.at ?? chat.updatedAt, now)}
-                </span>
-                {canDismiss && (
-                  <button
-                    type="button"
-                    aria-label={rowActionLabel}
-                    title={rowActionLabel}
-                    className="hidden size-6 shrink-0 place-items-center rounded-md text-tertiary transition-colors hover:bg-(--bg-hover) hover:text-primary group-hover/chat-row:grid group-focus-within/chat-row:grid"
-                    onPointerDown={(event) => event.stopPropagation()}
-                    onClick={(event) => {
-                      event.preventDefault()
-                      event.stopPropagation()
-                      onArchive(chat)
-                    }}
+                  <span className="grid w-4 shrink-0 place-items-center text-tertiary">
+                    {chat.channel ? (
+                      <ChannelChatMark botId={bot.id} channelKey={chat.channel.channelKey} />
+                    ) : (
+                      <ChatLead
+                        chat={chat}
+                        isDefault={chat.id === defaultChatId}
+                        selected={chat.id === shown.id}
+                        state={states[chat.id]}
+                      />
+                    )}
+                  </span>
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <ChatMenuTitle chat={chat} />
+                    <span className="truncate text-caption text-tertiary">{describe(chat)}</span>
+                  </div>
+                  <span
+                    className={cn(
+                      'shrink-0 text-caption text-tertiary tabular-nums',
+                      canDismiss &&
+                        'group-hover/chat-row:hidden group-focus-within/chat-row:hidden',
+                    )}
+                    title={fullTime(states[chat.id]?.at ?? chat.updatedAt)}
                   >
-                    <Glyph icon={isEmpty ? Cancel01Icon : Archive01Icon} size={13} />
-                  </button>
-                )}
-              </DropdownMenuItem>
-            )
-          })}
+                    {mediumAgo(states[chat.id]?.at ?? chat.updatedAt, now)}
+                  </span>
+                  {canDismiss && (
+                    <button
+                      type="button"
+                      aria-label={rowActionLabel}
+                      title={rowActionLabel}
+                      className="hidden size-6 shrink-0 place-items-center rounded-md text-tertiary transition-colors hover:bg-(--bg-hover) hover:text-primary group-hover/chat-row:grid group-focus-within/chat-row:grid"
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        onArchive(chat)
+                      }}
+                    >
+                      <Glyph icon={isEmpty ? Cancel01Icon : Archive01Icon} size={13} />
+                    </button>
+                  )}
+                </DropdownMenuItem>
+              )
+            })}
+            {botHasMoreChats(bot, 'open') && (
+              <LoadOlder load={loadOpen} scroller="[data-chat-list]" />
+            )}
+          </div>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         {shownCanDismiss && (
@@ -2097,7 +2120,9 @@ function AllChatsMenu({
           <DropdownMenuSubTrigger disabled={archived.length === 0}>
             <MenuGlyph icon={Archive01Icon} />
             <span className="min-w-0 flex-1 truncate">{t('chats.archived')}</span>
-            <span className="text-caption text-tertiary tabular-nums">{archived.length}</span>
+            <span className="text-caption text-tertiary tabular-nums">
+              {botChatCount(bot, 'archived')}
+            </span>
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent className="min-w-[calc(240px*var(--ui-scale))] max-w-[min(320px*var(--ui-scale),calc(100vw-16px))]">
             {archived.map((chat) => (
@@ -2135,6 +2160,9 @@ function AllChatsMenu({
                 </button>
               </DropdownMenuItem>
             ))}
+            {botHasMoreChats(bot, 'archived') && (
+              <LoadOlder load={loadArchived} scroller='[data-slot="dropdown-menu-sub-content"]' />
+            )}
           </DropdownMenuSubContent>
         </DropdownMenuSub>
         <p className="px-2 pt-1.5 pb-1 text-caption leading-4 text-tertiary">

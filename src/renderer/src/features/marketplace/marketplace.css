@@ -508,9 +508,6 @@
   line-height: calc(18px * var(--ui-scale));
   color: var(--text);
 }
-.k-mkt-connect__wait > .ui-as-spinner {
-  flex: none;
-}
 .k-mkt-connect__code {
   padding: 10px 12px;
   border-radius: calc(var(--radius) * 5 / 3);
@@ -2910,43 +2907,6 @@
     padding-top: 14px;
     padding-bottom: 10px;
   }
-}
-
-.k-v2-seg {
-  display: inline-flex;
-  align-items: center;
-  gap: calc(2px * var(--spacing-scale));
-  padding: 3px;
-  border-radius: calc(var(--radius) * 5 / 3);
-  background: var(--frame);
-  box-shadow: inset 0 0 0 1px var(--line);
-}
-
-.k-v2-seg__btn {
-  display: inline-flex;
-  align-items: center;
-  gap: calc(6px * var(--spacing-scale));
-  height: calc(28px * var(--ui-scale));
-  padding: 0 12px;
-  border-radius: 7.5px;
-  font-size: var(--ui-size);
-  font-weight: var(--weight-medium);
-  color: var(--muted);
-  cursor: pointer;
-  transition:
-    background var(--duration-xs) ease,
-    color var(--duration-xs) ease,
-    box-shadow var(--duration-xs) ease;
-}
-
-.k-v2-seg__btn:hover {
-  color: var(--ink);
-}
-
-.k-v2-seg__btn[data-active] {
-  background: var(--card);
-  color: var(--ink);
-  box-shadow: var(--card-shadow);
 }
 
 .k-v2-badge {

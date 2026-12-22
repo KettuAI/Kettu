@@ -8,12 +8,8 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import { entryCeiling } from '@shared/bot-grants'
-import {
-  BOT_QUEUE_MAX,
-  BOT_WEBHOOK_DELIVERIES_KEPT,
-  normalizeBotWebhookDeliveries,
-  normalizeBotWebhooks,
-} from '@shared/bots'
+import type { BotPageCursor, BotWebhookCallsResult } from '@shared/bot-paging'
+import { normalizeBotWebhookDeliveries, normalizeBotWebhooks } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromSession } from '@shared/thread'
 import { BotManager } from './manager'
@@ -623,7 +619,7 @@ describe('Bot webhook entries', () => {
     expect(view.webhookDeliveries?.[0]).toMatchObject({ id: call.deliveryId, cause: 'grant_gone' })
   })
 
-  it("turns a call away with the Bot's words once its line is full, and lists why", async () => {
+  it('takes every call however many wait in line, and as many webhooks as are made', async () => {
     const bot = await manager.create({
       name: 'Dev',
       handle: 'dev',
@@ -631,43 +627,54 @@ describe('Bot webhook entries', () => {
       grants: [{ kind: 'computer', hostId: null, level: 'full' }],
       limits: { maxConcurrent: 1 },
     })
+    for (let n = 0; n < 25; n++) {
+      await manager.createWebhook(bot.id, { name: `Entry ${n}`, instruction: 'Look at it.' })
+    }
     const { webhookId, secret } = await manager.createWebhook(bot.id, {
       name: 'CI failures',
       instruction: 'Look at the failed run.',
     })
-    for (let run = 0; run <= BOT_QUEUE_MAX; run++) {
-      expect(await manager.handleWebhookCall(signedCall(webhookId, secret, { run }))).toEqual({
-        status: 'accepted',
-      })
+    const calls = Array.from({ length: 30 }, (_, run) => signedCall(webhookId, secret, { run }))
+    for (const call of calls) {
+      expect(await manager.handleWebhookCall(call)).toEqual({ status: 'accepted' })
     }
     expect(sessions.created).toHaveLength(1)
+    const work = await manager.workOf(bot.id)
+    expect(work.filter((r) => r.status === 'queued')).toHaveLength(29)
 
-    const call = signedCall(webhookId, secret, { run: 'full' })
-    expect(await manager.handleWebhookCall(call)).toEqual({
-      status: 'rejected',
-      reason: `Dev’s line is full (${BOT_QUEUE_MAX} waiting), so this was not taken. Try again later.`,
-    })
-    await vi.waitFor(async () => {
-      const view = (await manager.list()).bots.find((b) => b.id === bot.id)!
-      expect(view.webhookDeliveries?.[0]).toMatchObject({
-        id: call.deliveryId,
-        status: 'rejected',
-        cause: 'queue_full',
+    // The view shows the newest calls; every one of them is kept and read a page at a time.
+    const all = new Set<string>()
+    let before: BotPageCursor | null = null
+    do {
+      const page: BotWebhookCallsResult = await manager.pages.webhookCalls({
+        botId: bot.id,
+        webhookId,
+        before,
+        limit: 12,
       })
-    })
-    expect(await manager.workOf(bot.id)).toHaveLength(BOT_QUEUE_MAX + 1)
+      for (const item of page.calls) all.add(item.id)
+      expect(page.requests.map((r) => r.id).sort()).toEqual(
+        page.calls.map((item) => item.requestId).sort(),
+      )
+      before = page.before
+    } while (before)
+    expect([...all].sort()).toEqual(calls.map((call) => call.deliveryId).sort())
+
+    await manager.dispose()
+    manager = makeManager()
+    const view = await manager.get(bot.id)
+    expect(view.webhooks).toHaveLength(26)
+    expect(view.webhookDeliveries).toHaveLength(20)
+    expect((await manager.pages.webhookCalls({ botId: bot.id, webhookId })).calls).toHaveLength(30)
   })
 
   it('reads a stored cause, and the text of calls listed before causes were kept', () => {
     const entry = 'A'.repeat(24)
-    const kept = normalizeBotWebhookDeliveries(
-      [
-        { id: 'wh_1', webhookId: entry, at: 2, status: 'rejected', cause: 'grant_gone' },
-        { id: 'wh_2', webhookId: entry, at: 1, status: 'rejected', reason: 'Dev is paused.' },
-        { id: 'wh_3', webhookId: entry, at: 0, status: 'rejected', cause: 'teapot' },
-      ],
-      new Set([entry]),
-    )
+    const kept = normalizeBotWebhookDeliveries([
+      { id: 'wh_1', webhookId: entry, at: 2, status: 'rejected', cause: 'grant_gone' },
+      { id: 'wh_2', webhookId: entry, at: 1, status: 'rejected', reason: 'Dev is paused.' },
+      { id: 'wh_3', webhookId: entry, at: 0, status: 'rejected', cause: 'teapot' },
+    ])
     expect(kept.map((d) => [d.cause, d.reason])).toEqual([
       ['grant_gone', undefined],
       [undefined, 'Dev is paused.'],
@@ -690,29 +697,25 @@ describe('Bot webhook entries', () => {
     expect(sessions.created[1]?.projectPath).not.toBe('/Users/dev/app')
   })
 
-  it('reads stored calls of untrusted shape, keeping the newest few of each entry', () => {
+  it('reads stored calls of untrusted shape', () => {
     const entry = 'A'.repeat(24)
     const other = 'B'.repeat(24)
-    const calls = Array.from({ length: BOT_WEBHOOK_DELIVERIES_KEPT + 5 }, (_, i) => ({
+    const calls = Array.from({ length: 25 }, (_, i) => ({
       id: `wh_${i}`,
       webhookId: entry,
       at: i,
       status: 'accepted',
       outcome: 'opened',
     }))
-    const kept = normalizeBotWebhookDeliveries(
-      [
-        ...calls,
-        { id: 'wh_x', webhookId: other, at: 3, status: 'rejected', reason: ' paused ' },
-        { id: 'wh_bad', webhookId: entry, at: 1, status: 'teapot' },
-        { id: 'wh_0', webhookId: entry, at: 0, status: 'accepted' },
-        { id: 'wh_gone', webhookId: 'C'.repeat(24), at: 9, status: 'accepted' },
-        'nonsense',
-      ],
-      new Set([entry, other]),
-    )
-    expect(kept.filter((d) => d.webhookId === entry)).toHaveLength(BOT_WEBHOOK_DELIVERIES_KEPT)
-    expect(kept[0]).toMatchObject({ id: `wh_${BOT_WEBHOOK_DELIVERIES_KEPT + 4}` })
+    const kept = normalizeBotWebhookDeliveries([
+      ...calls,
+      { id: 'wh_x', webhookId: other, at: 3, status: 'rejected', reason: ' paused ' },
+      { id: 'wh_bad', webhookId: entry, at: 1, status: 'teapot' },
+      { id: 'wh_0', webhookId: entry, at: 0, status: 'accepted' },
+      'nonsense',
+    ])
+    expect(kept.filter((d) => d.webhookId === entry)).toHaveLength(25)
+    expect(kept[0]).toMatchObject({ id: 'wh_24' })
     expect(kept.find((d) => d.webhookId === other)).toEqual({
       id: 'wh_x',
       webhookId: other,
@@ -720,7 +723,7 @@ describe('Bot webhook entries', () => {
       status: 'rejected',
       reason: 'paused',
     })
-    expect(kept.some((d) => d.id === 'wh_bad' || d.id === 'wh_gone')).toBe(false)
+    expect(kept.some((d) => d.id === 'wh_bad')).toBe(false)
   })
 
   it('reads an entry saved before it could be turned off, given a project or authMode as on, in the folder, signature', () => {

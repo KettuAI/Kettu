@@ -55,6 +55,7 @@ import type {
 } from './channels/manager'
 import type { ChatTurnOrigin } from './channel-chats'
 import type { BotWorkChange } from './delivery'
+import type { BotRecordStore } from './records/calls'
 
 /** Narrow interface over local SessionManager for clean unit testing. */
 export interface BotSessionBridge {
@@ -350,6 +351,8 @@ export interface BotSessionBridge {
   hasActiveMainSession?(sessionId: string, botId: string): boolean
   /** Returns whether a local session currently has an active turn. */
   isSessionRunning(sessionId: string): boolean
+  /** Whether the user marked a local session unread and has not opened it since. */
+  isMarkedUnread?(sessionId: string): boolean
   /** Inspects live turn activity for a local `bot_work` session for stall/inactivity guardrails. */
   workActivity?(sessionId: string): BotWorkActivitySnapshot | null
   /** 返回本地会话当前阻止释放或工作树自动清理的持有原因（如 background/scheduled）；无持有时返回 null。 */
@@ -447,6 +450,8 @@ export interface BotWebhookDeps {
 
 export interface BotManagerDeps {
   userDataPath: string
+  /** The Bots' database in the thread worker; one in this process when absent. */
+  records?: BotRecordStore
   platform: Platform
   /** Optional home directory override for extra-folder safety checks (defaults to os.homedir()). */
   homeDir?: string

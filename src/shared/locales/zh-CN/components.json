@@ -1,5 +1,10 @@
 {
   "names": {
-    "composer-foot": "输入框下方那一行"
+    "composer-foot": "输入框下方那一行",
+    "sidebar-pages": "页面行",
+    "window-activity": "活动栏按钮",
+    "window-actions": "顶栏按钮",
+    "panel-launcher": "侧边面板列表行",
+    "panel-tab": "侧边面板标签"
   }
 }

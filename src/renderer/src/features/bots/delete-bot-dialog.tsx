@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { Trans } from '@renderer/components/trans'
+import type { BotKeptWork } from '@shared/bot-paging'
 import { botChannelConnection, channelModeOf, type BotView } from '@shared/bots'
 import { pluginText } from '@shared/plugins'
 import {
@@ -29,6 +30,7 @@ import {
   refreshArchivedStats,
   useArchivedStatsStore,
 } from '@renderer/stores/archived-sessions'
+import { readBotKeptWork } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
@@ -104,6 +106,8 @@ export function DeleteBotDialog({
   )
   const channels = useBotChannels(bot.id)
   const [spaceBytes, setSpaceBytes] = useState<number | null>(null)
+  // The host counts every request; this window may have loaded only the newest.
+  const [keptWork, setKeptWork] = useState<BotKeptWork | null>(null)
   const [exportFirst, setExportFirst] = useState(true)
   const [busy, setBusy] = useState(false)
   const [lastShown, setLastShown] = useState<{
@@ -133,6 +137,11 @@ export function DeleteBotDialog({
     if (!open) return
     let live = true
     void refreshArchivedStats(botHome)
+    readBotKeptWork(bot.id)
+      .then((work) => {
+        if (live) setKeptWork(work)
+      })
+      .catch(() => {})
     listWorkspace(bot.id)
       .then((list) => {
         if (live) setSpaceBytes(list.totalBytes)
@@ -145,8 +154,8 @@ export function DeleteBotDialog({
 
   const chats = liveChats ?? lastShown.chats
   const kept = {
-    count: keptCount ?? lastShown.keptCount,
-    projects: open ? keptProjects : lastShown.keptProjects,
+    count: keptWork?.sessions ?? keptCount ?? lastShown.keptCount,
+    projects: keptWork?.projects ?? (open ? keptProjects : lastShown.keptProjects),
   }
   const shownRoutines = open ? routineNames : lastShown.routineNames
 

@@ -1,5 +1,10 @@
 {
   "names": {
-    "composer-foot": "Row under the composer"
+    "composer-foot": "Row under the composer",
+    "sidebar-pages": "Page row",
+    "window-activity": "Activity bar button",
+    "window-actions": "Title bar button",
+    "panel-launcher": "Side panel list row",
+    "panel-tab": "Side panel tab"
   }
 }

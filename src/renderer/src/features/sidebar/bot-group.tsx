@@ -15,6 +15,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import type { SessionSummary } from '@shared/agent-host'
+import { botChatCount } from '@shared/bot-paging'
 import { hostOfScopedBotId } from '@shared/bot-sidebar-dedupe'
 import {
   collectBotWorkflowTasks,
@@ -67,6 +68,7 @@ import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { openBotColumn } from '@renderer/stores/bot-panel'
+import { botIdOfSession } from '@renderer/stores/bot-pages'
 import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import {
   isHostOnline,
@@ -623,7 +625,7 @@ const BotRow = memo(function BotRow({
   )
   const hasPendingSend = pendingMain || Object.keys(pendingChat).length > 0
   const workflowTasks = useTasksStore(
-    useShallow((s) => collectBotWorkflowTasks(bot, requests, s.summaries)),
+    useShallow((s) => collectBotWorkflowTasks(bot, requests, s.summaries, botIdOfSession)),
   )
   const channels = useBotChannels(bot.id)
 
@@ -699,6 +701,7 @@ const BotRow = memo(function BotRow({
   const [deleteOpen, setDeleteOpen] = useState(false)
 
   const newChatLabel = t('bots:sidebar.newChatIn', { name: bot.name })
+  const chatCount = botChatCount(bot, 'open')
   const hasMultipleChats = openChats.length > 1
   const showExpandPill = hasMultipleChats
   const showSubchats = hasMultipleChats && expanded
@@ -874,7 +877,7 @@ const BotRow = memo(function BotRow({
         data-has-tools=""
         data-menu={moreOpen || menuOpen || undefined}
         data-away={away || undefined}
-        data-expandable={showExpandPill ? '' : undefined}
+        data-expandable={showExpandPill ? (chatCount > 999 ? 'wide' : '') : undefined}
       >
         <ContextMenu
           onOpenChange={(next) => {
@@ -896,11 +899,11 @@ const BotRow = memo(function BotRow({
             aria-expanded={expanded}
             aria-label={t('bots:sidebar.toggleChats', {
               name: bot.name,
-              count: openChats.length,
+              count: chatCount,
             })}
             title={t('bots:sidebar.toggleChats', {
               name: bot.name,
-              count: openChats.length,
+              count: chatCount,
             })}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => {
@@ -909,7 +912,7 @@ const BotRow = memo(function BotRow({
             }}
             className="kettu-bot-row__expand"
           >
-            <span>{t('bots:sidebar.chatCount', { count: openChats.length })}</span>
+            <span>{t('bots:sidebar.chatCount', { count: chatCount })}</span>
             <Glyph icon={ArrowRight01Icon} size={11} />
           </button>
         )}
@@ -1202,7 +1205,7 @@ function BotSubChats({
 
   const defaultChat = botDefaultChat(bot)
   const visible = ordered.slice(0, MAX_EXPANDED_CHATS)
-  const hiddenCount = ordered.length - visible.length
+  const hiddenCount = Math.max(ordered.length, botChatCount(bot, 'open')) - visible.length
 
   const titleOf = (chat: BotChat) => {
     const summary = chat.sessionId ? chatSummaries[chat.sessionId] : undefined

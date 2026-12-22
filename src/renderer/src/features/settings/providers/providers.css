@@ -1154,33 +1154,7 @@
   color: var(--shell-faint);
 }
 .kmp-m3-tabs {
-  display: inline-flex;
   flex: none;
-  gap: calc(2px * var(--spacing-scale));
-  padding: 2px;
-  border-radius: calc(var(--radius) * 7 / 6);
-  background: var(--bg-subtle);
-}
-.kmp-m3-tabs button {
-  height: calc(24px * var(--ui-scale));
-  padding: 0 9px;
-  border: 0;
-  border-radius: calc(var(--radius) * 5 / 6);
-  background: none;
-  font-size: var(--text-small);
-  color: var(--shell-muted);
-  white-space: nowrap;
-  cursor: pointer;
-}
-.kmp-m3-tabs button small {
-  font-size: var(--text-caption);
-  color: var(--shell-faint);
-  font-variant-numeric: tabular-nums;
-}
-.kmp-m3-tabs button[aria-selected='true'] {
-  background: var(--shell-card);
-  box-shadow: var(--shell-card-shadow);
-  color: var(--shell-ink);
 }
 
 /* Preset multi-route switcher (e.g. China Accelerated vs CF Accelerated) */

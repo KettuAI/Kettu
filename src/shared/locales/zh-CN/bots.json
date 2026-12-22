@@ -1096,7 +1096,7 @@
     "webhookDoneFoot": "Webhook 不回帖。{{home}} 不在线时调用直接返回错误，不排队，由发送方重试。",
     "webhookDeliveries": "最近收到",
     "webhookDeliveriesEmptyHint": "每次调用都列在这里，带着对方拿到的状态码。",
-    "webhookDeliveriesFoot": "只留最近 {{count}} 次。{{home}} 不在线时的调用到不了它，不会列在这里。",
+    "webhookDeliveriesFoot": "{{home}} 不在线时的调用到不了它，不会列在这里。",
     "webhookCallOpened": "开了会话「{{title}}」",
     "webhookCallOpenedPlain": "开了一段会话",
     "webhookCallJoined": "接着同一段会话",

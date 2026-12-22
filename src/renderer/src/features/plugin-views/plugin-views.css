@@ -42,15 +42,6 @@
   margin: 0 8px;
   content: '·';
 }
-.kpv-refresh[data-busy] .kpv-turn {
-  animation: kpv-turn calc(0.9s * var(--motion-scale)) linear infinite;
-}
-@keyframes kpv-turn {
-  to {
-    rotate: 360deg;
-  }
-}
-
 .kpv-scroll {
   flex: 1;
   min-height: 0;
