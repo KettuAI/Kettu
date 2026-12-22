@@ -9,7 +9,7 @@ const MAX_NOTICE_ITEMS = 5
 
 /**
  * A non-expandable row in the Files tree representing a symlinked folder that points outside the
- * workspace root. Hovering explains the security boundary; clicking opens the footer notice.
+ * workspace root. Hovering explains the security boundary; clicking says where it leads, or opens the footer notice.
  */
 export function ExternalSymlinkRow({
   path,
@@ -39,7 +39,6 @@ export function ExternalSymlinkRow({
             role="treeitem"
             data-kettu-slot="file-tree-row"
             aria-level={depth + 1}
-            aria-disabled="true"
             title={title}
             data-external-symlink={path}
             data-ignored={ignored || undefined}

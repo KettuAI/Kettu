@@ -371,10 +371,10 @@
     "truncatedHint": "Filtering and @ mentions cover only loaded files. Expand truncated folders to load them on demand, or exclude build outputs, dependencies, or datasets in .gitignore.",
     "truncatedRoots": "Truncated in: {{roots}}",
     "externalSymlinkBadge": "External",
-    "externalSymlinkTooltip": "Symlinked folder outside this workspace. Not expanded for security — open it as a separate project or add it as an extra folder in project settings.",
+    "externalSymlinkTooltip": "Linked folder outside this workspace. Open it to see where it leads and add that folder to the project.",
     "externalSymlinkCount_one": "1 external symlink folder not expanded",
     "externalSymlinkCount_other": "{{count, number}} external symlink folders not expanded",
-    "externalSymlinkHint": "Symlinked folders pointing outside this workspace are not expanded for security. Open them as a separate project or add them as extra folders in project settings.",
+    "externalSymlinkHint": "Linked folders outside this workspace are not expanded for security. Open one to see where it leads and add that folder to the project, or open it as a separate project.",
     "externalSymlinkMore_one": "+1 more",
     "externalSymlinkMore_other": "+{{count, number}} more",
     "trash": {

@@ -359,9 +359,9 @@
     "truncatedHint": "筛选和 @ 提及仅覆盖已加载文件。展开被截断的文件夹可按需加载，也建议检查 .gitignore 排除构建产物、依赖或数据集目录。",
     "truncatedRoots": "已截断目录：{{roots}}",
     "externalSymlinkBadge": "外链",
-    "externalSymlinkTooltip": "指向工作区外的符号链接目录，按安全策略不展开。可将其作为独立项目打开，或在项目设置中添加为附加目录。",
+    "externalSymlinkTooltip": "指向工作区外的链接目录。点开可查看它指向哪里，并把那个文件夹添加到项目。",
     "externalSymlinkCount_other": "{{count, number}} 个外部链接目录未展开",
-    "externalSymlinkHint": "指向工作区外的符号链接目录按安全策略不展开。可将其作为独立项目打开，或在项目设置中添加为附加目录。",
+    "externalSymlinkHint": "指向工作区外的链接目录按安全策略不展开。点开可查看它指向哪里并添加到项目，也可将其作为独立项目打开。",
     "externalSymlinkMore_other": "另有 {{count, number}} 项",
     "trash": {
       "mac": "废纸篓",
