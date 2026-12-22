@@ -18,7 +18,10 @@ function skippableOn(hostId: string | null): string | null {
 }
 
 function failed(error: unknown): void {
-  toast(i18n.t('updates:version.skipFailed'), errorMessage(error), { tone: 'warning' })
+  toast(i18n.t('updates:version.skipFailed'), undefined, {
+    description: errorMessage(error),
+    tone: 'warning',
+  })
 }
 
 /** Skips what each of these computers offers now, and says so with Undo. */
