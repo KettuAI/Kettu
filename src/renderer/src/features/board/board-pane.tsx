@@ -613,7 +613,7 @@ export function BoardContent({
                   <PaneIcon
                     icon={RefreshIcon}
                     size={13}
-                    spin={fetching ? 'kb-icon-spin' : undefined}
+                    spin={fetching ? 'animate-spin' : undefined}
                   />
                 </button>
               )}
@@ -768,7 +768,7 @@ export function BoardContent({
                   <PaneIcon
                     icon={RefreshIcon}
                     size={11}
-                    spin={refreshingAllRepos ? 'kb-icon-spin' : undefined}
+                    spin={refreshingAllRepos ? 'animate-spin' : undefined}
                   />
                   <span>{refreshingAllRepos ? t('git.refreshingAll') : t('git.refreshAll')}</span>
                 </button>

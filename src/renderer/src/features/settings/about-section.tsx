@@ -21,6 +21,7 @@ import {
 import { Icon } from '@renderer/components/affect/app-shell'
 import { BrandIcon } from '@renderer/components/brand'
 import { useRefresh } from '@renderer/components/refresh'
+import { Bar } from '@renderer/components/ui/bar'
 import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
@@ -250,16 +251,11 @@ export function UpdateRow({
       title = t('about.updates.downloading', { version: state.version })
       detail = (
         <span className="k-meter">
-          <span
-            role="progressbar"
-            aria-label={t('about.updates.downloadProgress')}
-            aria-valuenow={Math.round(state.percent)}
-            aria-valuemin={0}
-            aria-valuemax={100}
+          <Bar
             className="k-meter__bar k-meter__bar--long"
-          >
-            <span style={{ width: `${state.percent}%` }} />
-          </span>
+            value={state.percent}
+            label={t('about.updates.downloadProgress')}
+          />
           <span className="k-num">{Math.round(state.percent)}%</span>
         </span>
       )

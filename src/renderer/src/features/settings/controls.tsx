@@ -23,10 +23,11 @@ import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button, css as buttonCss, type ButtonProps } from '@renderer/components/affect/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { css as securityCss } from '@renderer/components/affect/settings-security'
+import { Bar } from '@renderer/components/ui/bar'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { errorMessage, reloadAppWindow } from '@renderer/lib/host'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
-import { LIMIT_FILL, LIMIT_TEXT, type LimitLevel } from '@renderer/lib/plan-limit'
+import { LIMIT_TEXT, type LimitLevel } from '@renderer/lib/plan-limit'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -271,17 +272,12 @@ export function Meter({
 }) {
   return (
     <span className="k-meter">
-      <span
-        role="progressbar"
-        data-kettu-slot="progress"
-        aria-label={label}
-        aria-valuenow={Math.round(value)}
-        aria-valuemin={0}
-        aria-valuemax={100}
+      <Bar
         className={cn('k-meter__bar', long && 'k-meter__bar--long')}
-      >
-        <span className={LIMIT_FILL[level]} style={{ width: `${Math.min(100, value)}%` }} />
-      </span>
+        value={value}
+        level={level === 'ok' ? undefined : level}
+        label={label}
+      />
       <span className={cn('k-num k-meter__value', level !== 'ok' && LIMIT_TEXT[level])}>
         {text ?? `${Math.round(value)}%`}
       </span>

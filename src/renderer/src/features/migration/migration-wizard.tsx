@@ -21,6 +21,7 @@ import {
   type SkippedItem,
 } from '@shared/migration-contract'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { Bar } from '@renderer/components/ui/bar'
 import { Dialog } from '@renderer/components/ui/dialog'
 import { RingSpinner } from '@renderer/components/ui/spinner'
 import { SetButton, SettingSwitch } from '@renderer/features/settings/controls'
@@ -298,15 +299,11 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
               {t('settings:migration.wizard.preparingSubtitle')}
             </SettingsDialogHeader>
             <SettingsDialogBody>
-              <div
-                className="k-mig-progress-track"
-                role="progressbar"
-                aria-valuenow={stepStates.percent}
-                aria-valuemin={0}
-                aria-valuemax={100}
-              >
-                <div className="k-mig-progress-fill" style={{ width: `${stepStates.percent}%` }} />
-              </div>
+              <Bar
+                className="k-mig-progress"
+                value={stepStates.percent}
+                label={t('settings:migration.wizard.preparingTitle', { tool: toolLabel })}
+              />
 
               <RowGroup>
                 <div className="k-mig-steps">

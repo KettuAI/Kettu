@@ -654,15 +654,6 @@
 .mx-get[data-state='update']:hover {
   background: var(--primary-hover-from);
 }
-.mx-get__spin {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  border: 1.6px solid currentColor;
-  border-right-color: transparent;
-  display: inline-block;
-  animation: ui-as-spin 700ms linear infinite;
-}
 
 /* ── Kind page header & Skills scenario chips ────────────────────── */
 .mx-pagehead {

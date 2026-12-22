@@ -1,6 +1,7 @@
 import type { ComponentProps, ReactNode } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import { Kbd } from '@renderer/components/ui/kbd'
+import { RingSpinner } from '@renderer/components/ui/spinner'
 import { FILL, Turning } from '@renderer/components/ui/turning'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { cn } from '@renderer/lib/utils'
@@ -164,5 +165,10 @@ export function PaneEmpty({
 
 /** The spinner a pane shows while something starts. */
 export function PaneSpinner({ className }: { className?: string }) {
-  return <span aria-hidden className={cn('kp-spin', className)} />
+  return (
+    <RingSpinner
+      aria-hidden
+      className={cn('border-(--border-default) border-t-(--text-tertiary)', className)}
+    />
+  )
 }

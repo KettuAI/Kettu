@@ -43,6 +43,7 @@ import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Skeleton } from '@renderer/components/ui/skeleton'
+import { RingSpinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { ThemePreview } from '@renderer/features/settings/theme-preview'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
@@ -202,7 +203,7 @@ export function GetPill({
         onClick()
       }}
     >
-      {state === 'busy' && <span className="mx-get__spin" aria-hidden="true" />}
+      {state === 'busy' && <RingSpinner aria-hidden className="border-[1.6px] border-t-current" />}
       {state === 'done' && <Icon icon={Tick02Icon} size={13} />}
       <span>{label}</span>
     </button>

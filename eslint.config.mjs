@@ -153,6 +153,20 @@ export default defineConfig([
     rules: { 'kettu/no-unguarded-window-contents': 'error' },
   },
   {
+    // Where the shared parts themselves are drawn, and affectUI's own. A sheet's charts are the file's.
+    files: ['src/renderer/src/**/*.tsx'],
+    ignores: [
+      '**/*.test.tsx',
+      'src/renderer/src/components/affect/**',
+      'src/renderer/src/components/ui/**',
+      'src/renderer/src/components/plan-rings.tsx',
+      'src/renderer/src/features/theme-components/**',
+      'src/renderer/src/viewers/**',
+    ],
+    plugins: { kettu },
+    rules: { 'kettu/shared-parts': 'error' },
+  },
+  {
     // shadcn/ui components export their variant helpers next to the component.
     files: ['src/renderer/src/components/ui/**/*.tsx'],
     rules: { 'react-refresh/only-export-components': 'off' },

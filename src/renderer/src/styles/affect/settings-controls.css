@@ -266,23 +266,9 @@
   min-width: 34px;
 }
 :is(.kettu-settings, .kettu-sd) .k-meter__bar {
+  --bar-track: var(--chip);
+  --bar-fill: var(--usage-green);
   width: 72px;
-  height: 4px;
-  overflow: hidden;
-  border-radius: var(--radius-xs);
-  background: var(--chip);
-}
-:is(.kettu-settings, .kettu-sd) .k-meter__bar > span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--k-level, var(--usage-green));
-}
-:is(.kettu-settings, .kettu-sd) .k-meter__bar > .bg-limit-warn {
-  --k-level: var(--limit-warn);
-}
-:is(.kettu-settings, .kettu-sd) .k-meter__bar > .bg-limit-bad {
-  --k-level: var(--limit-bad);
 }
 
 /* An item's own page: the way back, then its mark, title and state */

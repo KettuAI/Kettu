@@ -69,6 +69,7 @@ import {
 } from '@shared/themes'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -1010,25 +1011,18 @@ function ThemeHomeInner({
       <span>{t(`marketplace:themes.modeOnly.${pinnedMode}`)}</span>
     </span>
   ) : (
-    <div
-      className="mx-tweak-seg"
-      role="radiogroup"
+    <SegmentedControl
+      variant="tray"
+      size="sm"
+      className="ui-segc--row"
       aria-label={t('marketplace:themes.tweaks.editModeLabel')}
-    >
-      {(['light', 'dark'] as const).map((mode) => (
-        <button
-          key={mode}
-          type="button"
-          role="radio"
-          aria-checked={editMode === mode}
-          className="mx-tweak-seg__btn"
-          data-active={editMode === mode || undefined}
-          onClick={() => setSelectedMode(mode)}
-        >
-          {t(`settings:appearance.colorMode.${mode}`)}
-        </button>
-      ))}
-    </div>
+      value={editMode}
+      onChange={setSelectedMode}
+      options={(['light', 'dark'] as const).map((mode) => ({
+        value: mode,
+        label: t(`settings:appearance.colorMode.${mode}`),
+      }))}
+    />
   )
 
   const declaredOptions = baseTheme?.options ?? []

@@ -20,6 +20,7 @@ import type { AgentId, PromptCache } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { RefreshIcon } from '@renderer/components/refresh-icon'
 import { SegmentedControl } from '@renderer/components/segmented-control'
+import { Bar } from '@renderer/components/ui/bar'
 import { Button } from '@renderer/components/ui/button'
 import { Dialog, DialogClose, DialogDescription, DialogTitle } from '@renderer/components/ui/dialog'
 import {
@@ -207,18 +208,14 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
         </div>
 
         {state.batchActive && (
-          <div
-            className="kettu-imp__progress-track"
-            role="progressbar"
-            aria-valuemin={0}
-            aria-valuemax={state.batchItems.length}
-            aria-valuenow={completedBatchCount}
-          >
-            <div
-              className="kettu-imp__progress-fill"
-              style={{ transform: `scaleX(${Math.max(0.04, Math.min(1, batchProgress))})` }}
-            />
-          </div>
+          <Bar
+            className="kettu-imp__progress"
+            value={batchProgress * 100}
+            least={4}
+            label={t('import.dialogTitle')}
+            now={completedBatchCount}
+            max={state.batchItems.length}
+          />
         )}
 
         {showToolbar && (

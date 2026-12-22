@@ -312,3 +312,30 @@ tester.run('no-raw-error-text', rules['no-raw-error-text'], {
     rawError('run().catch(function (reason) { toast(String(reason)) })'),
   ],
 })
+
+/** @param {string} code @param {string} messageId */
+const handMade = (code, messageId) => ({ code, errors: [{ messageId }] })
+
+tester.run('shared-parts', rules['shared-parts'], {
+  valid: [
+    '<Ring value={share} className="meter" />',
+    '<circle cx="8" cy="8" r="6" strokeDasharray="4 4" />',
+    // A donut chart, one of its parts.
+    '<circle r={r} strokeDasharray={`${part} ${length}`} strokeDashoffset={-start} />',
+    '<path d={line} strokeDasharray={dashed ? "4 3" : undefined} />',
+    '<Glyph icon={RefreshIcon} spin={busy ? "animate-spin" : undefined} />',
+    '<div role="radiogroup" className="theme-cards">{cards}</div>',
+    '<span className="limit-segments">{parts}</span>',
+  ],
+  invalid: [
+    handMade('<circle r={r} strokeDasharray={`${share * c} ${c}`} />', 'ring'),
+    handMade(
+      '<div role="progressbar" aria-valuenow={percent}><i style={{ width }} /></div>',
+      'bar',
+    ),
+    handMade('<span className="size-3 animate-spin rounded-full border" />', 'spinner'),
+    handMade("<span className={cn('inline-flex', busy && 'animate-spin')} />", 'spinner'),
+    handMade('<div className="diag__seg" role="group">{levels}</div>', 'segmented'),
+    handMade('<div role="tablist" className="logs-segmented">{tabs}</div>', 'segmented'),
+  ],
+})

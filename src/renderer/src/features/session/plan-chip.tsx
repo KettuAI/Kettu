@@ -16,6 +16,7 @@ import {
 } from '@renderer/components/affect/agent-trail'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
+import { StepRing } from '@renderer/components/ui/ring'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { useNoHover } from '@renderer/hooks/use-no-hover'
 import { shortDuration } from '@renderer/lib/format'
@@ -509,28 +510,13 @@ export function PlanPopoverBody({
   )
 }
 
-/** A segment per step, clockwise from the top; past twelve steps they join into one ring. */
+const PLAN_STROKE: Record<PlanItem['status'], string> = {
+  completed: 'stroke-(--thread-trail)',
+  in_progress: 'stroke-[color-mix(in_srgb,var(--thread-trail)_45%,transparent)]',
+  pending: 'stroke-(--shell-line-strong)',
+}
+
+/** A plan's steps as a ring, a piece for each. */
 export function PlanRing({ items }: { items: PlanItem[] }) {
-  const count = items.length
-  const gap = count > 12 ? 0 : 0.18
-  return (
-    <svg aria-hidden viewBox="0 0 16 16" width="14" height="14" className="ks-plan-ring">
-      {items.map((item, i) => {
-        if (count === 1) {
-          return <circle key={i} cx="8" cy="8" r="6" data-status={item.status} />
-        }
-        const a0 = (i / count) * 2 * Math.PI - Math.PI / 2 + gap
-        const a1 = ((i + 1) / count) * 2 * Math.PI - Math.PI / 2 - gap
-        const p = (a: number) =>
-          `${(8 + 6 * Math.cos(a)).toFixed(2)} ${(8 + 6 * Math.sin(a)).toFixed(2)}`
-        return (
-          <path
-            key={i}
-            d={`M${p(a0)} A6 6 0 ${a1 - a0 > Math.PI ? 1 : 0} 1 ${p(a1)}`}
-            data-status={item.status}
-          />
-        )
-      })}
-    </svg>
-  )
+  return <StepRing steps={items.map((item) => PLAN_STROKE[item.status])} />
 }

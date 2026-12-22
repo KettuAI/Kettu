@@ -18,6 +18,7 @@ import {
   type FloatingTooltipRect,
 } from '@shared/provider-model-display'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { useProtectedContainer } from '@renderer/components/ui/protected-surface'
 import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
@@ -489,43 +490,24 @@ export function ModelFamilyPicker({
               }}
             />
           </label>
-          <div className="kmp-m3-tabs" role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={effectiveTab === 'all'}
-              onClick={() => {
-                setHovered(null)
-                setTab('all')
-              }}
-            >
-              {t('providers.models.tabAll')}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={effectiveTab === 'sel'}
-              onClick={() => {
-                setHovered(null)
-                setTab('sel')
-              }}
-            >
-              {t('providers.models.tabSelected')} <small>{selectedCount}</small>
-            </button>
-            {newCount > 0 && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={effectiveTab === 'new'}
-                onClick={() => {
-                  setHovered(null)
-                  setTab('new')
-                }}
-              >
-                {t('providers.models.tabNew')} <small>{newCount}</small>
-              </button>
-            )}
-          </div>
+          <SegmentedControl
+            kind="tabs"
+            variant="tray"
+            size="sm"
+            className="kmp-m3-tabs ui-segc--row"
+            value={effectiveTab}
+            onChange={(next) => {
+              setHovered(null)
+              setTab(next)
+            }}
+            options={[
+              { value: 'all', label: t('providers.models.tabAll') },
+              { value: 'sel', label: t('providers.models.tabSelected'), count: selectedCount },
+              ...(newCount > 0
+                ? [{ value: 'new' as const, label: t('providers.models.tabNew'), count: newCount }]
+                : []),
+            ]}
+          />
         </div>
       )}
 

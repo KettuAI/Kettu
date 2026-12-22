@@ -35,6 +35,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { Bar } from '@renderer/components/ui/bar'
 import { Button } from '@renderer/components/ui/button'
 import {
   Dialog,
@@ -391,16 +392,12 @@ export function FleetUpdateCard() {
               )}
             </div>
             {view.state === 'updating' && (
-              <div
+              <Bar
                 className="k-fleet-progress"
-                role="progressbar"
-                aria-valuenow={view.progressPercent}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-label={view.title}
-              >
-                <span style={{ width: `${Math.max(6, view.progressPercent)}%` }} />
-              </div>
+                value={view.progressPercent}
+                least={6}
+                label={view.title}
+              />
             )}
           </div>
         </div>
@@ -493,19 +490,15 @@ export function FleetUpdateCard() {
                         </b>
                         {node.phase === 'downloading' ? (
                           <span className="k-meter">
-                            <span
-                              role="progressbar"
-                              aria-label={t('fleet.nodeDownloading', {
+                            <Bar
+                              className="k-meter__bar k-meter__bar--long"
+                              value={node.progress ?? 0}
+                              least={4}
+                              label={t('fleet.nodeDownloading', {
                                 version: node.targetVersion ?? '',
                                 percent: node.progress ?? 0,
                               })}
-                              aria-valuenow={node.progress ?? 0}
-                              aria-valuemin={0}
-                              aria-valuemax={100}
-                              className="k-meter__bar k-meter__bar--long"
-                            >
-                              <span style={{ width: `${Math.max(4, node.progress ?? 0)}%` }} />
-                            </span>
+                            />
                             <span className="k-num">{node.progress ?? 0}%</span>
                           </span>
                         ) : (

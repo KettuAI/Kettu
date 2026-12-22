@@ -18,7 +18,6 @@ import {
   Cancel01Icon,
   InformationCircleIcon,
   MinusSignIcon,
-  RefreshIcon,
   Search01Icon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
@@ -39,6 +38,7 @@ import {
 } from '@shared/marketplace-computers'
 import { platformName } from '@shared/platform'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { RefreshIcon as RefreshMark } from '@renderer/components/refresh-icon'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
@@ -182,9 +182,7 @@ function CompareCell({
         onClick={onAdd}
       >
         {busy ? (
-          <span className="mx-spin inline-flex">
-            <Icon icon={RefreshIcon} size={14} />
-          </span>
+          <RefreshMark phase="turning" className="size-3.5" />
         ) : (
           <Icon icon={Add01Icon} size={15} />
         )}
