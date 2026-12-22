@@ -115,14 +115,8 @@ export function SshSelect<T extends string>({
       <SelectContent align={align} className={cn('max-w-88', contentClassName)}>
         <SelectGroup>
           {encodedOptions.map((item) => (
-            <SelectItem
-              key={item.encodedValue}
-              value={item.encodedValue}
-              disabled={item.disabled}
-              title={item.label}
-              className="[&>span:first-child]:min-w-0 [&>span:first-child]:shrink"
-            >
-              <span className="truncate">{item.label}</span>
+            <SelectItem key={item.encodedValue} value={item.encodedValue} disabled={item.disabled}>
+              {item.label}
             </SelectItem>
           ))}
         </SelectGroup>

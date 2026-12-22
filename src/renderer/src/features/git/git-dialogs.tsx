@@ -695,7 +695,7 @@ export function PublishBranchForm({ status, onClose }: { status: GitStatus; onCl
             <SelectContent>
               <SelectGroup>
                 {(remotes ?? []).map((r) => (
-                  <SelectItem key={r.name} value={r.name}>
+                  <SelectItem key={r.name} value={r.name} title={`${r.name} · ${remoteWhere(r)}`}>
                     <RemoteLabel remote={r} />
                   </SelectItem>
                 ))}
