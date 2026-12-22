@@ -1,0 +1,81 @@
+:scope {
+  min-width: 0;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: calc(44px * var(--ui-scale));
+  padding: 0 12px 0 14px;
+  border: 0;
+  border-radius: var(--subagent-radius);
+  background: var(--subagent-bg);
+  box-shadow: var(--subagent-shadow);
+  color: var(--thread-ink);
+  font: inherit;
+  font-size: var(--ui-size);
+  text-align: left;
+  white-space: nowrap;
+}
+.row:hover {
+  background: var(--thread-hover);
+}
+.row[data-state='waiting'] {
+  box-shadow: var(--attention-ring-shadow);
+}
+.agent,
+.chevron {
+  flex: none;
+  color: var(--thread-faint);
+}
+.name {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+}
+.about {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--thread-muted);
+  text-overflow: ellipsis;
+}
+.meta {
+  flex: none;
+  color: var(--thread-muted);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
+.waiting {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--thread-fox);
+  box-shadow: 0 0 0 3px var(--thread-fox-halo);
+}
+.failed {
+  flex: none;
+  color: var(--subagent-failed);
+}
+.done {
+  flex: none;
+  color: var(--subagent-done);
+}
+.running {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid var(--thread-faint);
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: turn 0.8s linear infinite;
+}
+@keyframes turn {
+  to {
+    rotate: 1turn;
+  }
+}

@@ -15,7 +15,19 @@
     "overview-card": "Cards at the top of the overview",
     "overview-row": "Rows of the overview",
     "market-card": "Marketplace items",
-    "plugins-item": "Installed items"
+    "plugins-item": "Installed items",
+    "thread-user": "Your message",
+    "thread-reply": "Reply",
+    "thread-footer": "Row under a reply",
+    "thread-working": "Working line",
+    "thread-latest": "Jump to the latest",
+    "thread-compaction": "Compaction line",
+    "thread-code": "Code block header",
+    "thread-empty": "New session heading",
+    "thread-tool": "Tool call",
+    "thread-thought": "Thought",
+    "thread-subagent": "Sub-agent",
+    "thread-changes": "Changed files"
   },
   "choose": {
     "title": "Components",

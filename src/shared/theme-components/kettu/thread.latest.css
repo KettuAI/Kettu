@@ -1,0 +1,26 @@
+.face {
+  display: grid;
+  place-items: center;
+  width: calc(34px * var(--ui-scale));
+  height: calc(34px * var(--ui-scale));
+  border-radius: 50%;
+  background: var(--thread-card);
+  box-shadow: var(--thread-float-shadow);
+  color: var(--thread-ink);
+}
+:scope:hover .face {
+  background: var(--bg-app);
+}
+.face[data-mark='ended'] {
+  color: var(--thread-fox);
+}
+.face[data-mark='failed'] {
+  color: var(--danger);
+}
+.attention {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--thread-fox);
+  box-shadow: 0 0 0 3px var(--thread-fox-halo);
+}

@@ -119,6 +119,7 @@ import { isMod } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
+import { Themed } from '@renderer/features/theme-components/themed'
 import { cn } from '@renderer/lib/utils'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { useAccountStore } from '@renderer/stores/account'
@@ -593,6 +594,7 @@ export function NewSessionView({
 
 function WelcomeHeading() {
   const { t } = useTranslation('session')
+  const themed = useThemeComponent('thread.empty')
   const cloudOff = useCloudOff()
   const account = useAccountStore((s) =>
     s.status?.state === 'signed-in' ? s.status.account.name?.trim() || null : null,
@@ -627,7 +629,17 @@ function WelcomeHeading() {
         : shortLines
   const index = useMemo(() => pickLine(key, lines.length), [key, lines.length])
   useEffect(() => lineShown(key, index), [key, index])
-  return <h1 className="ui-as-start__title">{lines[index]}</h1>
+  const line = lines[index] ?? greeting
+  const drawn = <h1 className="ui-as-start__title">{lines[index]}</h1>
+  if (!themed) return drawn
+  return (
+    <Themed
+      of={themed}
+      data={{ line, period, moment, ...(name ? { name } : {}) }}
+      root={{ render: <h1 /> }}
+      fallback={drawn}
+    />
+  )
 }
 
 const NO_COMMANDS: SlashCommand[] = []

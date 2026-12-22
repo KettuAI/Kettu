@@ -1,0 +1,5 @@
+<span class="face" data-mark="{mark}">
+  <k-part k-if="mark == 'running'" name="dots" />
+  <i class="attention" k-if="mark == 'waiting'"></i>
+  <k-icon k-if="mark != 'running' && mark != 'waiting'" name="ArrowDown02" size="16" />
+</span>

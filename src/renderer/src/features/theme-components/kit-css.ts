@@ -17,6 +17,7 @@ export const KIT_CSS = `
   outline-offset: 1px;
 }
 :where(.k-part) { display: inline-flex; min-width: 0; }
+:where(.k-part:has(> [data-kc-part] > .k-block)) { display: block; }
 :where(.k-space) { flex: 1 1 0; min-width: 0; }
 :where(.k-icon) { flex: none; width: calc(var(--k-size) * 1px * var(--ui-scale)); height: calc(var(--k-size) * 1px * var(--ui-scale)); }
 :where(.k-ring, .k-arc) { flex: none; width: calc(var(--k-size) * 1px * var(--ui-scale)); fill: none; stroke-linecap: round; }

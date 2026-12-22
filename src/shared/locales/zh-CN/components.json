@@ -15,7 +15,19 @@
     "overview-card": "总览顶部的卡片",
     "overview-row": "总览里的每一行",
     "market-card": "市场里的条目",
-    "plugins-item": "已安装的条目"
+    "plugins-item": "已安装的条目",
+    "thread-user": "你的消息",
+    "thread-reply": "回复",
+    "thread-footer": "回复下方的一行",
+    "thread-working": "运行状态行",
+    "thread-latest": "跳到最新",
+    "thread-compaction": "压缩记录行",
+    "thread-code": "代码块标题栏",
+    "thread-empty": "新建会话标题",
+    "thread-tool": "工具调用",
+    "thread-thought": "思考",
+    "thread-subagent": "子智能体",
+    "thread-changes": "改动的文件"
   },
   "choose": {
     "title": "组件",

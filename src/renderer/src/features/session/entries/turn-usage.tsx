@@ -3,41 +3,13 @@
 import { InformationCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentId, TurnModelUsage, TurnUsage } from '@shared/thread'
-import {
-  isSubscriptionAccount,
-  summarizeTurnUsage,
-  turnModelCacheHitRate,
-  turnModelTotalTokens,
-} from '@shared/turn-usage'
+import { summarizeTurnUsage, turnModelCacheHitRate, turnModelTotalTokens } from '@shared/turn-usage'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
-import { exactCount, exactTurnCost, percent, tokens, turnCost } from '@renderer/lib/format'
-import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
-
-function formatDisplayedCost(amount: number, estimated: boolean, exact = false): string {
-  const formatted = exact ? exactTurnCost(amount) : turnCost(amount)
-  return estimated ? `~${formatted}` : formatted
-}
-
-/**
- * Resolves whether a turn's cost is an API-price estimate on a subscription account.
- * Prefers the flag recorded when the turn finished, falling back to the agent's current account
- * for legacy turns hydrated from the usage database.
- */
-function useTurnSubscription(
-  usage: TurnUsage,
-  agentId: AgentId | null,
-  hostId: string | null,
-): boolean {
-  const inferred = useAgentsStore((state) => {
-    if (usage.subscription !== undefined || !agentId) return undefined
-    const status = agentsOn(state, hostId).byId[agentId]
-    if (!status) return undefined
-    return isSubscriptionAccount(agentId, status.account, status.limits)
-  })
-  return usage.subscription ?? inferred ?? false
-}
+import { exactCount, percent, tokens } from '@renderer/lib/format'
+import type { ThemedTrigger } from '@renderer/features/theme-components/active'
+import { formatDisplayedCost, useTurnCost, useTurnSubscription } from './turn-cost'
 
 /** Compact cost or token trigger beside a reply's timestamp, opening the per-model breakdown. */
 export function TurnUsageTrigger({
@@ -46,42 +18,37 @@ export function TurnUsageTrigger({
   hostId,
   open,
   onOpenChange,
+  trigger,
 }: {
   usage: TurnUsage
   agentId: AgentId | null
   hostId: string | null
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** A theme's own element to open it from. */
+  trigger?: ThemedTrigger
 }) {
   const { t } = useTranslation('session')
-  const tokenUnit = useTokenUnit()
   const subscription = useTurnSubscription(usage, agentId, hostId)
-  const totals = summarizeTurnUsage(usage)
-  if (usage.models.length === 0 || totals.totalTokens <= 0) return null
-
-  const hasCost = usage.costUsd !== null
-  const triggerText = hasCost
-    ? formatDisplayedCost(usage.costUsd!, subscription)
-    : t('turnUsage.tokensShort', { tokens: tokens(totals.totalTokens, tokenUnit) })
-  const triggerTitle = hasCost
-    ? subscription
-      ? `${formatDisplayedCost(usage.costUsd!, true, true)} · ${t('turnUsage.subscriptionNote')}`
-      : formatDisplayedCost(usage.costUsd!, false, true)
-    : `${exactCount(totals.totalTokens)} · ${t('turnUsage.noPrice')}`
+  const cost = useTurnCost(usage, agentId, hostId)
+  if (!cost) return null
 
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger
+        nativeButton={trigger?.native ?? true}
+        aria-label={t('turnUsage.triggerLabel', { summary: cost.text })}
+        title={cost.title}
         render={
-          <button
-            type="button"
-            className="ks-reply-foot__cost tabular"
-            data-open={open ? '' : undefined}
-            aria-label={t('turnUsage.triggerLabel', { summary: triggerText })}
-            title={triggerTitle}
-          >
-            {triggerText}
-          </button>
+          trigger?.element ?? (
+            <button
+              type="button"
+              className="ks-reply-foot__cost tabular"
+              data-open={open ? '' : undefined}
+            >
+              {cost.text}
+            </button>
+          )
         }
       />
       <PopoverContent
