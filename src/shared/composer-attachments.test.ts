@@ -5,9 +5,11 @@ import enSession from './locales/en/session.json'
 import zhComposer from './locales/zh-CN/composer.json'
 import zhSession from './locales/zh-CN/session.json'
 import {
+  backspaceAttachmentStep,
   filterAddSectionsForAttachmentPolicy,
   isAttachmentAddAction,
   lastVisibleComposerAttachment,
+  putBackAt,
   queuedAttachmentOverflow,
   resolveComposerPasteAction,
   resolveEmptyBackspaceAttachment,
@@ -65,13 +67,68 @@ describe('lastVisibleComposerAttachment', () => {
   })
 })
 
+describe('backspaceAttachmentStep (#5575)', () => {
+  const images: TestAttachment[] = [
+    { key: 'a1', name: 'Image 1' },
+    { key: 'a2', name: 'Image 2' },
+  ]
+  const press = (
+    selected: string | null,
+    overrides: Partial<BackspaceAttachmentKey> = {},
+    rest: { text?: string; attachments?: TestAttachment[] } = {},
+  ) =>
+    backspaceAttachmentStep({
+      event: backspace(overrides),
+      text: '',
+      selection: null,
+      popoverOpen: false,
+      attachments: images,
+      selected,
+      ...rest,
+    })
+
+  it('selects the last attachment first and removes it only on a second press', () => {
+    expect(press(null)).toEqual({ kind: 'select', attachment: images[1] })
+    expect(press('a2')).toEqual({ kind: 'remove', attachment: images[1] })
+    // The next one is selected again, never removed by the press after.
+    expect(press(null, {}, { attachments: images.slice(0, 1) })).toEqual({
+      kind: 'select',
+      attachment: images[0],
+    })
+  })
+
+  it('selects anew when the selected attachment is no longer the last', () => {
+    expect(press('a1')).toEqual({ kind: 'select', attachment: images[1] })
+  })
+
+  it('never removes or selects while the key is held', () => {
+    expect(press('a2', { repeat: true })).toEqual({ kind: 'hold' })
+    expect(press(null, { repeat: true })).toEqual({ kind: 'clear' })
+  })
+
+  it('drops the selection on any other key and once there is text', () => {
+    expect(press('a2', { key: 'a', keyCode: 65 })).toEqual({ kind: 'clear' })
+    expect(press('a2', { metaKey: true })).toEqual({ kind: 'clear' })
+    expect(press('a2', {}, { text: 'hi' })).toEqual({ kind: 'clear' })
+  })
+})
+
+describe('putBackAt (#5575)', () => {
+  it('restores a removed attachment at its place without doubling it', () => {
+    const [a, b, c] = ['a', 'b', 'c'].map((key) => ({ key }))
+    expect(putBackAt([a!, c!], b!, 1)).toEqual([a, b, c])
+    expect(putBackAt([a!], c!, 2)).toEqual([a, c])
+    expect(putBackAt([a!, b!], b!, 0)).toEqual([a, b])
+  })
+})
+
 describe('resolveEmptyBackspaceAttachment', () => {
   const images: TestAttachment[] = [
     { key: 'a1', name: 'Image 1' },
     { key: 'a2', name: 'Image 2' },
   ]
 
-  it('removes visible attachments from back to front on empty-box Backspace', () => {
+  it('picks visible attachments from back to front on empty-box Backspace', () => {
     const first = resolveEmptyBackspaceAttachment({
       event: backspace(),
       text: '',

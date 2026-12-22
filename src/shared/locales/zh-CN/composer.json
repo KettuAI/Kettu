@@ -389,6 +389,8 @@
     "tooLarge": "这些附件合计超过 20 MB，移除一些后才能发送。",
     "announceAdded": "已添加 {{name}}",
     "announceRemoved": "已移除 {{name}}",
+    "announceSelected": "已选中 {{name}}，再按一次退格键移除。",
+    "announceRemovedUndo": "已移除 {{name}}，按 {{keys}} 撤销。",
     "add": "添加文件、照片或文件夹",
     "addTextOnly": "添加到输入",
     "addFiles": "添加文件或照片…",

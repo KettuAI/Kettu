@@ -116,6 +116,7 @@ export const LocalMedia = memo(function LocalMedia({
     }
     return (
       <LocalImage
+        path={path}
         name={name}
         alt={alt}
         grant={grant}
