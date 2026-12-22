@@ -1,4 +1,16 @@
 {
+  "signIn": {
+    "title": "{{server}} 要求你登录",
+    "jumpHost": "它是连接 {{target}} 途中的跳板机。",
+    "forSession": "“{{title}}”里的命令需要这个连接。",
+    "fromServer": "以下文字来自服务器，不是 Kettu 写的",
+    "answer": "回答",
+    "once": "你填的内容只发给这台服务器一次，Kettu 不保存，也不会给智能体看。",
+    "submit": "登录",
+    "waiting": "正在等服务器回应",
+    "rejected": "{{server}} 没有接受这次登录",
+    "timedOut": "登录 {{server}} 超时"
+  },
   "probeError": {
     "rawToggle": "查看原始错误",
     "copyRawError": "复制原始错误",
@@ -38,7 +50,9 @@
       "connectionClosed": "握手阶段 {{alias}} 关闭了连接，请检查服务器访问限制或 SSH 日志。",
       "sshConfigMissing": "无法从 ~/.ssh/config 解析 {{alias}}，请确认对应的 Host 条目仍存在。",
       "sshClientMissing": "当前主机未安装 OpenSSH 客户端（ssh）。",
-      "unknown": "无法连接到 {{alias}}，可展开下方原始错误查看排查详情。"
+      "unknown": "无法连接到 {{alias}}，可展开下方原始错误查看排查详情。",
+      "signInNeeded": "{{alias}} 需要你本人填写登录内容（例如动态口令），这次登录没有完成。请重新检测并登录。",
+      "signInRejected": "{{alias}} 没有接受你填写的内容。请重新检测，用新的口令登录。"
     }
   },
   "keyFile": {

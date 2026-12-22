@@ -248,6 +248,7 @@ import {
   restoreOrder,
   withAgyModes,
 } from './agy-access'
+import { AgyAskPolicies, askRulesWin, mustAsk } from './agy-ask-rules'
 import { readWindowsEnv, shellKindForPath } from '@shared/windows-shell'
 import {
   AgySessionGrants,
@@ -1109,6 +1110,7 @@ export class AcpConnection implements AgentConnection {
   private readonly agySessionGrants = new Map<string, AgySessionGrants>()
   /** agy 用户 settings.json 中 permissions.ask 规则缓存（按文件 mtime 自动刷新）。 */
   private readonly agyUserAskRules = new AgyUserAskRules()
+  private readonly agyAskPolicies = new AgyAskPolicies()
   /** The prompts of each agy turn running, for an agy that takes a message into one. */
   private readonly chains = new Map<string, PromptChain>()
   /** agy's commands, by session: the turn's, and those that outlived theirs. */
@@ -1293,6 +1295,8 @@ export class AcpConnection implements AgentConnection {
         let agyDecision: ReturnType<typeof evaluateAgyPermission> | null = null
         let agyGrants: AgySessionGrants | undefined
         let agyMcp: AgyMcpIdentity | null | undefined
+        // What the user's own agy settings want asked, which nothing saved in Kettu may answer.
+        let agyAsks = { ask: false, rule: false }
 
         if (this.agy) {
           await this.readAgyConfigServers()
@@ -1318,13 +1322,20 @@ export class AcpConnection implements AgentConnection {
                 ? 'posix'
                 : 'powershell'
               : 'posix'
+          if (!fullAccess && askRulesWin(this.version)) {
+            agyAsks = mustAsk(asked, await this.agyAskPolicies.read(this.hooks.home), {
+              cwd,
+              platform: evalPlatform,
+              mcp: agyMcp,
+            })
+          }
           agyDecision = fullAccess
             ? { action: 'allow', source: 'always' }
             : evaluateAgyPermission(asked, {
                 cwd,
                 autoMode,
                 allowed: this.autoAllowed.get(ctx.params.sessionId),
-                sessionGrants: agyGrants,
+                sessionGrants: agyAsks.ask ? undefined : agyGrants,
                 mcp: agyMcp,
                 userAskRules,
                 platform: evalPlatform,
@@ -1368,6 +1379,15 @@ export class AcpConnection implements AgentConnection {
               risk: agyDecision.risk === 'safe' ? 'risky' : agyDecision.risk,
               ...(redundantUserRule ? { reason: undefined } : {}),
               ...(forbidsAutoReviewSessionGrant(autoReview) ? { sessionGrant: null } : {}),
+            }
+          }
+          if (agyAsks.ask && agyDecision.action === 'ask') {
+            agyDecision = {
+              ...agyDecision,
+              ...(agyAsks.rule && !agyDecision.reason
+                ? { reason: t('antigravity.auto.reason.userRule') }
+                : {}),
+              sessionGrant: null,
             }
           }
           if (agyDecision.action === 'allow' && allowOnceId !== null) {
@@ -1524,6 +1544,7 @@ export class AcpConnection implements AgentConnection {
                   }
                 : {}),
               ...(autoReview ? { autoReview } : {}),
+              ...(agyAsks.ask ? { mustAsk: true as const } : {}),
             },
             ctx.signal,
           )
@@ -1565,7 +1586,7 @@ export class AcpConnection implements AgentConnection {
           this.agyWait?.onCardStart(sessionId)
           try {
             const answer = await this.openAsks.run(ctx.params, ctx.signal, (signal) =>
-              askInCard(ctx.params, asked, signal, (message) =>
+              askInCard(ctx.params, asked, signal, this.version, (message) =>
                 hooks.log('info', message, { sessionId }),
               ),
             )

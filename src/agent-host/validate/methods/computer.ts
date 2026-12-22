@@ -23,6 +23,7 @@ import {
   type RemoteComputerCaller,
   type RemoteComputerControlAction,
 } from '@shared/computer-use'
+import { isSignInAnswer, MAX_SIGN_IN_PROMPTS } from '@shared/ssh-sign-in'
 import { sshDraftProbeParams, SSH_REQUEST_ID_CHARS, sshAgentProvider, sshPathField } from '../ssh'
 import type { ValidatorsOf } from './types'
 
@@ -221,12 +222,35 @@ export function computerValidators(): ValidatorsOf<
         }
         ids.push(item)
       }
-      return { serverIds: ids }
+      if (o.signIn !== undefined && typeof o.signIn !== 'boolean') {
+        throw invalidParams('signIn must be a boolean')
+      }
+      return { serverIds: ids, ...(o.signIn === undefined ? {} : { signIn: o.signIn }) }
     },
     'ssh.probeDraft': sshDraftProbeParams,
     'ssh.cancelDraftProbe': (params) => ({
       requestId: string(fields(params), 'requestId', SSH_REQUEST_ID_CHARS),
     }),
+    'ssh.claimSignIn': (params) => ({ askId: string(fields(params), 'askId', ID_CHARS) }),
+    // Its errors never tell what an answer holds.
+    'ssh.answerSignIn': (params) => {
+      const o = fields(params)
+      const askId = string(o, 'askId', ID_CHARS)
+      const { round, answers } = o
+      if (typeof round !== 'number' || !Number.isSafeInteger(round) || round < 1) {
+        throw invalidParams('round must be a positive integer')
+      }
+      if (answers === null) return { askId, round, answers }
+      if (
+        !Array.isArray(answers) ||
+        answers.length === 0 ||
+        answers.length > MAX_SIGN_IN_PROMPTS ||
+        !answers.every(isSignInAnswer)
+      ) {
+        throw invalidParams('answers must be null or a list of short single-line strings')
+      }
+      return { askId, round, answers }
+    },
     'ssh.listKeyFiles': none,
     'ssh.listAgentKeys': (params) => {
       const o = fields(params)

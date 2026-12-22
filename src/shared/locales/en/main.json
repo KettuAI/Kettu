@@ -271,7 +271,8 @@
   "remoteHost": {
     "notOn": "Remote access is not on",
     "resetFailed": "The remote host did not reset",
-    "noAdmin": "This host takes no such calls"
+    "noAdmin": "This host takes no such calls",
+    "messageNeedsUpdate": "Nothing was sent: Kettu on {{name}} is too old to keep who a message comes from and what it may do. Update Kettu on {{name}} to {{version}} or later, then try again."
   },
   "island": {
     "notWaiting": "Not a request that waits",

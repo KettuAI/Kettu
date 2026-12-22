@@ -552,6 +552,142 @@
         "name": "请求添加项目",
         "description": "通过确认卡片请求将本地文件夹添加为 Kettu 项目；未经你确认不会添加任何文件夹。"
       },
+      "sessionsControl": {
+        "name": "控制任何会话",
+        "description": "给你的任何会话发消息，停止、归档、改名，换智能体、模型和权限模式。它发的消息会写明来自这个插件。"
+      },
+      "promptRewrite": {
+        "name": "改写要发出的消息",
+        "description": "改写或拦下你要发出的消息。消息上看得到改了什么，也能换回你写的原文。"
+      },
+      "routingChoose": {
+        "name": "选择账号和模型",
+        "description": "为一条消息建议或决定用你的哪个账号和模型。你自己选过的优先。"
+      },
+      "requestsDecide": {
+        "name": "按规则替你批准",
+        "description": "按你在插件里定的规则批准或拒绝智能体的请求。你在插件主页打开后才生效，每次都写明是它批的。"
+      },
+      "filesRead": {
+        "name": "读取项目文件",
+        "description": "读取、搜索和监听你项目里的所有文件。"
+      },
+      "filesWrite": {
+        "name": "修改项目文件",
+        "description": "新建、修改、移动和删除你项目里的文件。删掉的进废纸篓。"
+      },
+      "filesAnywhere": {
+        "name": "这台电脑上的任何文件",
+        "description": "项目之外的文件也能碰，只要你的账号能打开。"
+      },
+      "processRun": {
+        "name": "运行程序",
+        "description": "在这台电脑上运行任何程序和命令。你能做的它都能做，包括读取存着登录信息的文件；Kettu 只看得到它启动了什么。"
+      },
+      "terminal": {
+        "name": "使用终端",
+        "description": "在 Kettu 里打开终端，输入内容，读取显示的结果。"
+      },
+      "gitRead": {
+        "name": "查看 Git",
+        "description": "查看你项目的分支、改动、历史和 Pull Request。"
+      },
+      "gitWrite": {
+        "name": "操作 Git",
+        "description": "以你的身份提交、推送、拉取、切换分支，创建和合并 Pull Request。"
+      },
+      "systemNotify": {
+        "name": "发送通知",
+        "description": "以它的名字显示系统通知。"
+      },
+      "systemOpen": {
+        "name": "打开链接和文件",
+        "description": "在浏览器里打开网页，用你常用的应用打开文件。"
+      },
+      "systemClipboard": {
+        "name": "使用剪贴板",
+        "description": "读取你复制的内容，也能往剪贴板里放东西。"
+      },
+      "systemShortcuts": {
+        "name": "全局快捷键",
+        "description": "别的应用在前面时，也能响应快捷键。"
+      },
+      "background": {
+        "name": "在后台运行",
+        "description": "随 Kettu 启动，或定时醒来。"
+      },
+      "networkAny": {
+        "name": "连接任何网站",
+        "description": "连接互联网上的任何地址，不限于它列出的。"
+      },
+      "networkListen": {
+        "name": "接收请求",
+        "description": "在这台电脑上开一个地址，别的程序可以向它发请求。你在插件主页允许后，局域网才能访问。"
+      },
+      "modelsAsk": {
+        "name": "调用模型",
+        "description": "用你的额度向模型提问，用了多少在用量页看得到。"
+      },
+      "providersRegister": {
+        "name": "添加模型服务商",
+        "description": "添加和修改智能体能用的模型服务商。你选用之后，智能体发出的内容会交给它。"
+      },
+      "agentsRegister": {
+        "name": "添加智能体",
+        "description": "添加一个由 Kettu 在这台电脑上启动、开会话时能选的智能体。"
+      },
+      "extensionsRegister": {
+        "name": "添加扩展",
+        "description": "给你的智能体添加 MCP 服务器、技能和斜杠命令。卸载插件时一起移除。"
+      },
+      "pluginsCall": {
+        "name": "调用其他插件",
+        "description": "调用其他插件公开的功能。"
+      },
+      "workspaceRead": {
+        "name": "查看 Kettu 里有什么",
+        "description": "查看项目、任务、Workflow、定时任务、产物、智能体和扩展的清单，不含里面的内容。"
+      },
+      "projectsPaths": {
+        "name": "查看项目位置",
+        "description": "查看你的项目在这台电脑上的文件夹路径。"
+      },
+      "artifacts": {
+        "name": "使用产物",
+        "description": "读取、创建和修改产物，以及产物里保存的数据。"
+      },
+      "memory": {
+        "name": "使用 Kettu 的记忆",
+        "description": "读取和修改 Kettu 为智能体记住的内容。"
+      },
+      "automation": {
+        "name": "自动执行任务",
+        "description": "创建、修改和运行定时任务、Workflow 和任务。"
+      },
+      "botsManage": {
+        "name": "管理 Bot",
+        "description": "创建、修改你的 Bot，给它们派活。"
+      },
+      "settingsWrite": {
+        "name": "修改 Kettu 的设置",
+        "description": "读取和修改 Kettu 的设置、智能体和项目。"
+      },
+      "browserControl": {
+        "name": "使用内置浏览器",
+        "description": "打开和读取网页，点击、输入，包括你已登录的网站。"
+      },
+      "devicesControl": {
+        "name": "使用模拟器和手机",
+        "description": "查看和控制连接在这台电脑上的模拟器和手机。"
+      },
+      "computerControl": {
+        "name": "操控桌面",
+        "description": "查看屏幕，在这台电脑的应用里点击和输入。"
+      },
+      "ssh": {
+        "name": "使用 SSH 服务器",
+        "description": "在你添加的服务器上运行命令、读取文件。"
+      },
       "network": {
         "name": "网络",
         "description": "通过 https 连接 {{domain}}。"

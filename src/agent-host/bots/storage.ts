@@ -1415,6 +1415,13 @@ function storedBot(bot: Bot): Bot & { limitsVersion: number; grantsVersion: numb
   return copy
 }
 
+function parseErrorCause(raw: unknown): Pick<BotRequest, 'errorCause'> {
+  if (typeof raw !== 'object' || raw === null) return {}
+  const { cause, error } = raw as Record<string, unknown>
+  if (cause !== 'host_outdated' && cause !== 'host_offline' && cause !== 'grant_gone') return {}
+  return typeof error === 'string' ? { errorCause: { cause, error } } : {}
+}
+
 function parseRequest(raw: unknown): BotRequest | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
   const o = raw as Record<string, unknown>
@@ -1475,6 +1482,7 @@ function parseRequest(raw: unknown): BotRequest | null {
       ? { parentRequestId: o.parentRequestId }
       : {}),
     ...(o.handedOff === true ? { handedOff: true as const } : {}),
+    ...(o.fromChannel === true ? { fromChannel: true as const } : {}),
     ...(Array.isArray(o.handoffChain) && o.handoffChain.length > 0
       ? { handoffChain: parseChain(o.handoffChain, null, o.botId) }
       : {}),
@@ -1513,6 +1521,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     status: o.status as BotRequest['status'],
     summary: typeof o.summary === 'string' ? o.summary : null,
     error: typeof o.error === 'string' ? o.error : null,
+    ...parseErrorCause(o.errorCause),
     dedupKey: typeof o.dedupKey === 'string' ? o.dedupKey : null,
     createdAt: typeof o.createdAt === 'number' ? o.createdAt : 0,
     updatedAt: typeof o.updatedAt === 'number' ? o.updatedAt : 0,

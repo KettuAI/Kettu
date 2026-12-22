@@ -262,6 +262,18 @@ export function appWindows(): BrowserWindow[] {
   })
 }
 
+let lastFocused: BrowserWindow | null = null
+
+/**
+ * Whether `window` is the one of the app's windows the user looks at: the one that had the focus
+ * last, of those they can see.
+ */
+export function isFrontWindow(window: BrowserWindow): boolean {
+  const seen = appWindows().filter((other) => other.isVisible() && !other.isMinimized())
+  const front = lastFocused && seen.includes(lastFocused) ? lastFocused : seen[0]
+  return front === window
+}
+
 export type WindowColorMode = 'light' | 'dark'
 
 /** Windows 主题翻转同步兜底超时（毫秒）：避免页面异常或未回调时窗口控制图标停留在旧色调。 */
@@ -713,6 +725,7 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
     focusTracker.onWindowRestore(window)
   })
   window.on('focus', () => {
+    lastFocused = window
     visibilityTracker.onWindowFocus(window)
     focusTracker.onWindowFocus(window)
   })

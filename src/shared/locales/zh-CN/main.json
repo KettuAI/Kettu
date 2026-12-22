@@ -263,7 +263,8 @@
   "remoteHost": {
     "notOn": "远程访问没有打开",
     "resetFailed": "远程访问没能重置",
-    "noAdmin": "这台电脑不接受这类调用"
+    "noAdmin": "这台电脑不接受这类调用",
+    "messageNeedsUpdate": "消息没有发出：{{name}} 上的 Kettu 版本太旧，无法保留消息的来源和权限级别。请把 {{name}} 上的 Kettu 更新到 {{version}} 或更高版本后再试。"
   },
   "island": {
     "notWaiting": "这个请求已经不在等待了",

@@ -1,8 +1,12 @@
 // The tools' answers as text and as data.
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
-import type { RunningWork, SessionSummary, TurnWaitState } from '@shared/agent-host'
-import type { AgentLimitWindow, HostTargetProject } from '@shared/host-dispatch'
+import type { RunningWork, TurnWaitState } from '@shared/agent-host'
+import type {
+  AgentLimitWindow,
+  HostTargetProject,
+  RemoteSessionSummary,
+} from '@shared/host-dispatch'
 import { WORKTREE_DEFAULT_REPO_LIMIT } from '@shared/git'
 import { isReadOnlyModeValue } from '@shared/permission-modes'
 import type { SessionUsage } from '@shared/thread'
@@ -342,6 +346,7 @@ export function sessionLine(
     ...(session.id === callerId && !extra?.hostName ? ['you'] : []),
     ...(session.startedBy === callerId ? ['started by you'] : []),
     ...(session.parentId ? [`parent: ${session.parentId}`] : []),
+    ...(session.pinned ? ['pinned'] : []),
     ...(session.archived ? ['archived'] : []),
     `updated: ${iso(session.updatedAt)}`,
   ]
@@ -370,6 +375,11 @@ export function modelWaitHeaderText(wait: TurnWaitState, now: number): string {
     parts.push(wait.error)
   }
   return `, waiting for model response (${parts.join(', ')})`
+}
+
+/** What list_sessions and get_session add of the pin: nothing when the host did not say. */
+export function pinnedInfo(session: ToolSession): { pinned?: boolean } {
+  return session.pinned === undefined ? {} : { pinned: session.pinned }
 }
 
 export function infoOf(
@@ -428,7 +438,7 @@ export function infoOf(
 }
 
 export function summaryToToolSession(
-  summary: SessionSummary,
+  summary: RemoteSessionSummary,
   startedByCaller: boolean,
   callerId: string,
 ): ToolSession {
@@ -465,6 +475,7 @@ export function summaryToToolSession(
     parentId: summary.parentId,
     startedBy: startedByCaller ? callerId : null,
     archived: summary.archivedAt !== null && summary.archivedAt !== undefined,
+    ...(summary.pinnedAt !== undefined ? { pinned: summary.pinnedAt !== null } : {}),
     projectPath: summary.projectPath,
     ...(summary.projectOwner ? { projectOwner: summary.projectOwner } : {}),
     ...(summary.scratch ? { scratch: true } : {}),

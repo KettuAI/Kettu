@@ -146,6 +146,7 @@ import {
   limitText,
   sessionActiveWork,
   infoOf,
+  pinnedInfo,
   count,
   sessionLine,
   contextUsageOf,
@@ -1545,8 +1546,8 @@ export class SessionTools {
         sessionActiveWork(session, remoteMeta ? undefined : this.localWork(session.id)),
       ]),
     )
-    const sessions = listed.map((session) =>
-      infoOf(
+    const sessions = listed.map((session) => ({
+      ...infoOf(
         session,
         ownerId,
         undefined,
@@ -1557,7 +1558,8 @@ export class SessionTools {
         undefined,
         activeWorkById.get(session.id),
       ),
-    )
+      ...pinnedInfo(session),
+    }))
     const scopeSuffix = remoteMeta
       ? ` on "${remoteMeta.hostName}"`
       : showProject
@@ -1688,7 +1690,7 @@ export class SessionTools {
         : ''
     const header =
       `${titleOf(session)} (id: ${session.id}, agent: ${session.agentId}${hostSuffix}), ` +
-      `${toolStatus(session.status)}${waitSuffix}${session.archived ? ', archived' : ''}` +
+      `${toolStatus(session.status)}${waitSuffix}${session.pinned ? ', pinned' : ''}${session.archived ? ', archived' : ''}` +
       `${resolvedMode.text}${choicesText(choices)}${worktreeText(session)}${contextSuffix}, updated ${iso(session.updatedAt)}.` +
       `${activeWorkSuffix}${errorSuffix}${worktreeSuffix}`
     let text = header
@@ -1724,6 +1726,7 @@ export class SessionTools {
         resolvedMode,
         activeWork,
       ),
+      ...pinnedInfo(session),
       ...(selfContextUsage !== undefined ? { context_usage: selfContextUsage } : {}),
       ...(slice !== null
         ? {
