@@ -350,13 +350,14 @@ export class Account {
     refused: (error: unknown) => boolean,
   ): Promise<T> {
     if (!this.stored || !this.options.cloud()) throw new NotSignedIn()
-    const token = await this.serviceToken(null)
+    const generation = this.generation
+    const token = await this.serviceToken(null, generation)
     try {
       return await call(token)
     } catch (error) {
       if (!refused(error)) throw error
     }
-    const fresh = await this.serviceToken(token)
+    const fresh = await this.serviceToken(token, generation)
     try {
       return await call(fresh)
     } catch (error) {
@@ -367,12 +368,12 @@ export class Account {
   }
 
   /** An access token for `withAccessToken`, signing out here when the service ended the sign-in. */
-  private async serviceToken(refused: string | null): Promise<string> {
+  private async serviceToken(refused: string | null, generation: number): Promise<string> {
     try {
       return await this.accessToken(refused)
     } catch (error) {
       if (isTransientRefreshError(error)) throw error
-      await this.failed(error)
+      await this.failed(error, generation)
       throw this.stored ? error : new NotSignedIn()
     }
   }
@@ -453,7 +454,7 @@ export class Account {
       if (generation === this.generation) {
         this.lastCheckFailed = true
       }
-      await this.failed(error)
+      await this.failed(error, generation)
     }
     this.loadAvatar(forceAvatar)
     return this.status()
@@ -642,7 +643,10 @@ export class Account {
         )
       }
     }
-    if (this.stored === stored && this.generation === generation) await this.forget(null)
+    // By id, not by object: a profile refresh meanwhile replaces `this.stored` for the same account.
+    if (this.generation === generation && this.stored?.profile.id === stored.profile.id) {
+      await this.forget(null)
+    }
     return this.status()
   }
 
@@ -656,12 +660,13 @@ export class Account {
     refused?: string | null,
   ): Promise<{ token: string; expiresAt: number } | null> {
     if (!this.stored || this.signingIn || !this.options.cloud()) return null
+    const generation = this.generation
     try {
       const token = await this.accessToken(refused ?? null)
       const access = this.access
       return access?.token === token ? { token, expiresAt: access.expiresAt } : null
     } catch (error) {
-      await this.failed(error)
+      await this.failed(error, generation)
       return null
     }
   }
@@ -1158,6 +1163,7 @@ export class Account {
     upload: ReportUpload,
   ): Promise<{ ok: true; id: string } | { ok: false; reason: ReportSubmitFailure }> {
     if (!this.stored || !this.options.cloud()) return { ok: false, reason: 'signed_out' }
+    const generation = this.generation
     const submit = (token: string): Promise<string> => this.options.api.submitReport(token, upload)
     try {
       const token = await this.accessToken(null)
@@ -1171,7 +1177,7 @@ export class Account {
     } catch (error) {
       if (error instanceof SignedOut) return { ok: false, reason: 'signed_out' }
       if (error instanceof TokenUnreadable || isRevokedRefreshError(error)) {
-        await this.failed(error)
+        await this.failed(error, generation)
       } else {
         this.options.log.warn(`Could not submit a problem report: ${(error as Error).message}`)
       }
@@ -1376,7 +1382,9 @@ export class Account {
           },
         )
       } catch (error) {
-        if (isTransientRefreshError(error) && generation === this.generation && this.stored) {
+        // An account signed in meanwhile may have joined this refresh; its error is not theirs.
+        if (generation !== this.generation) throw new SignedOut()
+        if (isTransientRefreshError(error) && this.stored) {
           this.recordTransientRefreshFailure(error)
         }
         throw error
@@ -1675,7 +1683,9 @@ export class Account {
     }
   }
 
-  private async failed(error: unknown): Promise<void> {
+  /** Acts on the error of a request sent in sign-in `generation`; a sign-in since is left alone. */
+  private async failed(error: unknown, generation: number): Promise<void> {
+    if (generation !== this.generation) return
     if (error instanceof SignedOut || error instanceof AccountStopped) return
     if (error instanceof TokenUnreadable) {
       // Keep the stored sign-in intact: OS keychain / DPAPI decryption can fail transiently after
