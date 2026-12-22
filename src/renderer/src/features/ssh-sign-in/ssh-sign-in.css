@@ -1,0 +1,45 @@
+/* The dialog for what an SSH server asks the user at sign-in. */
+[data-slot='dialog-description'] > .ssi-address {
+  font-family: var(--font-mono);
+}
+
+[data-slot='dialog-description'] > .ssi-address,
+[data-slot='dialog-description'] > .ssi-address ~ span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.ssi-server {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 14px 14px;
+  border: 1px solid var(--shell-line-strong);
+  border-radius: 10px;
+}
+
+.ssi-server p,
+.ssi-server__title,
+.ssi-question > span {
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  color: var(--shell-ink);
+}
+
+.ssi-server__title {
+  font-weight: 600;
+}
+
+.ssi-server__from,
+.ssi-note {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--shell-muted);
+}
+
+.ssi-question {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}

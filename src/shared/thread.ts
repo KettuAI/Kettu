@@ -25,6 +25,7 @@ import {
   type BotTargetAccessOutcome,
 } from './bots'
 import { parseBotDelivery, type BotDelivery } from './bot-delivery'
+import { isBotReplyFile, type BotReplyFile } from './bot-reply-files'
 import type { Platform } from './platform'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { LastRequest } from './model-requests'
@@ -2624,6 +2625,8 @@ export interface BotChannelReplyEntry {
   ask: { senderLabel: string | null; text: string } | null
   /** What goes, or went, back. */
   body: string
+  /** The files that go, or went, with it, and those that cannot. */
+  files?: BotReplyFile[]
   state: 'waiting' | 'sent' | 'kept' | 'failed'
   /** Set when a report of work the chat handed out woke the turn. */
   report?: true
@@ -3081,6 +3084,10 @@ export interface PendingPermission {
   // An ask's questions, answered together. `options` then holds the first question's choices and
   // Something else, for a client that does not know `questions`.
   questions?: PendingQuestion[]
+  // The card shows all the questions at once, instead of one at a time
+  questionsTogether?: true
+  // The user's own rules want this asked: no saved allow answers it
+  mustAsk?: true
   // A plan to approve: the agent's plan, and the one it revises when the user sent that back.
   plan?: { markdown: string; previous: string | null }
   // An MCP server's request: a form to fill in, or a page to open.
@@ -4883,6 +4890,8 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
             typeof value.ask.text === 'string' &&
             (value.ask.senderLabel === null || typeof value.ask.senderLabel === 'string'))) &&
         typeof value.body === 'string' &&
+        (value.files === undefined ||
+          (Array.isArray(value.files) && value.files.every(isBotReplyFile))) &&
         (value.state === 'waiting' ||
           value.state === 'sent' ||
           value.state === 'kept' ||

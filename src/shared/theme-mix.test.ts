@@ -18,7 +18,17 @@ describe('theme-mix', () => {
       code: 'theme',
       appIcon: true,
       trayIcon: false,
+      components: {},
     })
+  })
+
+  it('takes a part from another theme, and only from one that is installed', () => {
+    const mix = readThemeMix({
+      themeComponents: { 'composer.foot': 'gauges', 'thread.plan': '../escape', other: 7 },
+    })
+    expect(mix.components).toEqual({ 'composer.foot': 'gauges' })
+    expect(collectAllowedThemeIds('plain', mix, ['plain', 'gauges']).has('gauges')).toBe(true)
+    expect(collectAllowedThemeIds('plain', mix, ['plain']).has('gauges')).toBe(false)
   })
 
   it('resolves mix theme ids cleanly and falls back when a mixed theme is uninstalled', () => {

@@ -336,6 +336,9 @@
       "title": "子会话的回报已暂停",
       "description": "自你上一条消息以来，回报已唤醒这个会话 {{count}} 次。发一条消息即可恢复。"
     },
+    "channelMessageNotSent": {
+      "title": "有一条渠道消息没有送达"
+    },
     "botReportsPaused": {
       "title": "自动工作回报已暂停",
       "description": "自你上一条消息以来，工作回报已连续自动唤醒这个 Bot {{count}} 次。发一条消息即可恢复自动回报。"
@@ -2130,6 +2133,7 @@
       "timeoutDirect": "直连 {{host}} 超时（未检测到可用代理）。如需代理访问，请开启系统代理或在「设置 › 高级」中配置代理。",
       "timeoutProxy": "通过代理 {{proxy}} 连接 {{host}} 超时，请检查代理是否运行正常或在「设置 › 高级」中调整代理配置。",
       "proxyFailed": "代理 {{proxy}} 无法连接 {{host}}（{{detail}}），请检查代理运行状态或在「设置 › 高级」中调整代理配置。",
+      "tooManySockets_other": "这个插件已经开着 {{count}} 条连接，到上限了。把它关掉再打开；还这样就告诉它的作者。",
       "unreachable": "无法连接 {{host}}（{{detail}}），请检查网络连接或在「设置 › 高级」中配置代理。"
     },
     "updateChanged": "这个更新要的比上次显示的更多了，请重新看一下它多要了什么。",
@@ -2782,12 +2786,17 @@
         "paused": "{{name}} 停着",
         "privateOnly": "{{name}} 只接私聊",
         "unreachable": "现在叫不到 {{name}}，到 Kettu 里看看。",
+        "hostOutdated": "对方电脑上的 Kettu 版本太旧，消息没有送达",
+        "hostOffline": "对方电脑不在线",
+        "grantGone": "这项工作不能再在原来的地方继续了",
         "waitingOwner": "在等主人在 Kettu 里决定",
         "more": "放不下的部分在 Kettu 里看全文。",
         "failed": "没做完，到 Kettu 里看看。",
         "done": "做完了。",
         "notSent": "没发出去。",
         "answered": "这条回帖已经处理过了。",
+        "filesUnsent_other": "有 {{count}} 个文件没能发出去。",
+        "filesChanged": "{{names}} 找不到了或改过了。再点一次「发出」，就不带它发。",
         "waitingTitle": "回帖等你发出 · {{chat}}",
         "statusTitle": "{{name}} 的状态",
         "stopped": "{{name}} 停下了这段对话正在做的事",

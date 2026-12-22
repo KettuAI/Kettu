@@ -103,6 +103,7 @@ export type ThreadRequest =
   | { id: number; op: 'window'; sessionId: string; linkless: boolean }
   | { id: number; op: 'write'; sessionId: string; change: ThreadWrite }
   | { id: number; op: 'remove'; sessionIds: string[] }
+  | { id: number; op: 'sentRefs'; after: string | null }
   | { id: number; op: 'blob'; sessionId: string; hash: string }
   | { id: number; op: 'mentions'; sessionId: string; text: string }
   | { id: number; op: 'outline'; sessionId: string }

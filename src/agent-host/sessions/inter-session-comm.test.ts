@@ -203,7 +203,10 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  for (const mgr of managers.splice(0)) mgr.shutdown()
+  // Stopping leaves the last writes to `flush`, as the host's own shutdown does.
+  const created = managers.splice(0)
+  for (const mgr of created) mgr.shutdown()
+  await Promise.all(created.map((mgr) => mgr.flush()))
   await rm(dir, { recursive: true, force: true })
 })
 
@@ -2193,6 +2196,7 @@ describe('running sub-session follow-up and steering stall guards (#7651)', () =
     })
     const { sessions, fake } = setup(true, undefined, {
       attachments: {
+        sent: { use: () => {}, sessionsRemoved: async () => {} },
         get: (id: string) => attachmentRecord(id),
         view: (id: string) => attachmentRecord(id),
         bytes: async () => attachGate.promise,

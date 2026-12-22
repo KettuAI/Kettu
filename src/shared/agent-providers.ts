@@ -48,6 +48,8 @@ export interface AgentProviderBinding {
   terminal?: AgentProviderTerminalConfig
   /** Whether Kettu converts protocols locally when agent and provider differ; defaults to true when absent. */
   convert?: boolean
+  /** Turned on with the provider rather than by the user, so nothing automatic picks from it. */
+  auto?: boolean
 }
 
 /** 智能体设置页中配置的新建会话默认来源（官方账号或某个已绑定服务商）。 */

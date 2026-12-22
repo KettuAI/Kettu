@@ -445,6 +445,7 @@
         "not-theme": "it isn’t a Kettu theme",
         "not-package": "it is not a valid theme package",
         "newer-format": "it needs a newer version of Kettu",
+        "newer-kettu": "it needs Kettu {{version}} or later",
         "reserved-name": "its name is the built-in theme’s",
         "missing-variant": "it has no {{variant}} variant",
         "invalid-field": "{{path}} isn’t valid",
@@ -1783,7 +1784,8 @@
       "description": "The models you choose lead the model menu’s first page in this order; the rest are under More models.",
       "keywords": "favorite models model menu first page more models order reorder pin customize automatic",
       "reset": "Reset to automatic",
-      "full": "Up to {{count}} favorite models. Turn one off to choose another.",
+      "full": "Up to {{count}}. Turn one off to choose another.",
+      "fullOldHost": "Up to {{count}}. Turn one off to choose another. This computer runs an older Kettu; update it to choose up to {{max}}.",
       "move": "Move {{name}}"
     },
     "piPermissionModes": {
@@ -6067,6 +6069,7 @@
       "syncedWithRelay": "Synced · {{age}} · Live push over relay · Official cloud for offline",
       "syncedCloudOnly": "Synced · {{age}} · Synced via encrypted cloud vault",
       "error": "Sync failed: {{message}}",
+      "withLastSync": "{{headline}} · Last synced {{age}}",
       "keyMismatch": "This computer’s sync key doesn’t match the data in the cloud. Replace it with the key of a computer that syncs normally.",
       "replaceKey": "Replace key",
       "quotaName": "Encrypted vault storage",

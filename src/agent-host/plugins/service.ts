@@ -226,6 +226,8 @@ export interface PluginsDeps {
   changed(): void
   /** What a plugin's script is doing in the plugin host. */
   scriptState?(pluginId: string): 'idle' | 'active' | 'disabled'
+  /** Why Kettu refuses a plugin's script something now, in the user's words. */
+  heldBack?(pluginId: string): string | null
   /** The keys of a plugin's secrets that are set, from the key store; never their values. */
   secretsSet?(pluginId: string): string[]
   /**
@@ -2258,6 +2260,7 @@ export class PluginsService {
           ? (this.deps.scriptState?.(record.id) ?? 'idle')
           : null,
       status: record.status,
+      heldBack: this.deps.heldBack?.(record.id) ?? null,
       toolAgents: record.toolAgents === 'all' ? 'all' : [...record.toolAgents],
       secretsSet: (this.deps.secretsSet?.(record.id) ?? []).filter((key) =>
         record.contents.settings.some((item) => item.key === key && item.type === 'secret'),

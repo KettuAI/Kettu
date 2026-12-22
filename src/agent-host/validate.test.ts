@@ -1728,7 +1728,7 @@ describe('createValidators', () => {
     rejects(() => pin({ agentId: 'unknown-agent', model: 'opus', pinned: false }))
   })
 
-  it('takes an agent’s pins only as a list of up to four model values, each once', () => {
+  it('takes an agent’s pins only as a list of up to eight model values, each once', () => {
     const set = posix['agents.setPinnedModels']
     expect(set({ agentId: 'opencode', models: ['deepseek/deepseek-v4-pro', 'opus'] })).toEqual({
       agentId: 'opencode',
@@ -1744,7 +1744,12 @@ describe('createValidators', () => {
       reorder: true,
     })
     rejects(() => set({ agentId: 'opencode', models: ['opus'], reorder: 'yes' }))
-    rejects(() => set({ agentId: 'opencode', models: ['a', 'b', 'c', 'd', 'e'] }))
+    const eight = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
+    expect(set({ agentId: 'opencode', models: eight })).toEqual({
+      agentId: 'opencode',
+      models: eight,
+    })
+    rejects(() => set({ agentId: 'opencode', models: [...eight, 'i'] }))
     rejects(() => set({ agentId: 'opencode', models: ['opus', 'opus'] }))
     rejects(() => set({ agentId: 'opencode', models: ['opus', ''] }))
     rejects(() => set({ agentId: 'opencode', models: ['x'.repeat(4097)] }))
@@ -6917,6 +6922,34 @@ describe('static model provider requests', () => {
     rejects(() => revoke({ all: true, leaseId: 'lease-1' }))
     rejects(() => revoke(undefined))
     rejects(() => revoke(null))
+  })
+
+  it('takes answers to an SSH server only as short single lines, and never repeats one', () => {
+    const answer = posix['ssh.answerSignIn']
+    const base = { askId: 'ask-1', round: 1 }
+    expect(answer({ ...base, answers: ['123456', ''] })).toEqual({
+      ...base,
+      answers: ['123456', ''],
+    })
+    expect(answer({ ...base, answers: null })).toEqual({ ...base, answers: null })
+    for (const answers of [
+      undefined,
+      'canary',
+      [],
+      ['canary\n'],
+      [`canary${'x'.repeat(2000)}`],
+      Array(11).fill('canary'),
+      [{ canary: 1 }],
+    ]) {
+      expect(() => answer({ ...base, answers })).toThrow(/^(?!.*canary)/)
+    }
+    rejects(() => answer({ ...base, round: 0, answers: ['1'] }))
+    rejects(() => posix['ssh.claimSignIn']({}))
+    rejects(() => posix['ssh.probeServers']({ serverIds: ['a'], signIn: 'yes' }))
+    expect(posix['ssh.probeServers']({ serverIds: ['a'], signIn: true })).toEqual({
+      serverIds: ['a'],
+      signIn: true,
+    })
   })
 
   it('validates ssh.probeDraft logins, addresses, trusted keys and secret sizes', () => {

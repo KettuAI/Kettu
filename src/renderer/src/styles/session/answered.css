@@ -455,6 +455,31 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.ks-bot-reply__files {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ks-bot-reply__file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-secondary);
+}
+.ks-bot-reply__size {
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+}
+.ks-bot-reply__problem {
+  flex-shrink: 0;
+  color: var(--warning);
+}
 .ks-bot-reply__note {
   font-size: var(--text-caption);
   color: var(--text-tertiary);

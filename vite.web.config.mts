@@ -16,6 +16,7 @@ import { sandboxShim } from './tools/build/sandbox-shim'
 import { webSandbox } from './tools/build/web-sandbox'
 import { integrity } from './tools/build/integrity'
 import { pdfjsData } from './tools/build/pdfjs-data'
+import { iconSet } from './tools/build/icon-set'
 import { themeIcons } from './tools/build/theme-icons'
 import { agentMarkNotice, standaloneThirdPartyNotices } from './tools/build/third-party-notices'
 import { artifactFileType } from './src/shared/artifact-files'
@@ -101,6 +102,7 @@ export default defineConfig(({ mode }) => {
     plugins: [
       devSourceLinks(),
       themeIcons(source('.')),
+      iconSet(source('.')),
       react(),
       tailwindcss(),
       cn({ full: true, out: 'src/lib/cn-tables.ts', cwd: source('src/renderer') }),

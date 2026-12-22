@@ -41,6 +41,15 @@ export function isQueueFull(error: unknown): error is HostError {
   )
 }
 
+/** The error for a computer whose Kettu is too old to take a message with its origin and level. */
+export function hostOutdated(message: string): HostError {
+  return new HostError('unavailable', message, { reason: 'host_outdated' })
+}
+
+export function isHostOutdated(error: unknown): boolean {
+  return webhookRefusal(error) === 'host_outdated'
+}
+
 /** Why a call was turned down, when the error says so. */
 export function webhookRefusal(error: unknown): BotWebhookCause | undefined {
   if (!(error instanceof HostError) || typeof error.data !== 'object') return undefined
@@ -67,8 +76,10 @@ export interface RoutedWebhookCall {
   requestId?: string
   /** Why the call was turned down, kept in the list in place of the answer's text. */
   cause?: BotWebhookCause
-  /** The text of a cause whose answer carries none. */
+  /** The text of a cause whose answer carries none, as the callback address gets it. */
   reason?: string
+  /** What only the list in Kettu says of the cause. */
+  detail?: string
 }
 
 /** A webhook entry's fields with `input` applied over `current`, checked. */

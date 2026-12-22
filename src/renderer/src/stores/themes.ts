@@ -3,6 +3,7 @@ import { pluginOfTheme } from '@shared/plugin-themes'
 import { collectAllowedThemeIds, readThemeMix } from '@shared/theme-mix'
 import { hasThemeTweaks, resolveEffectiveTheme } from '@shared/theme-tweaks'
 import { BUILTIN_THEME_ID, type Theme, type ThemesState } from '@shared/themes'
+import { componentSources, syncThemeComponents } from '@renderer/features/theme-components/sync'
 import { hostAt } from '@renderer/lib/host'
 import { pruneThemeAssetCache, resolveThemeAssetUrl } from '@renderer/lib/theme-assets'
 import {
@@ -44,6 +45,9 @@ export const useThemesStore = create<ThemesStore>()(() => ({
   codeThemes: DEFAULT_CODE_THEMES,
 }))
 
+/** The longest the first render waits for the parts a theme draws itself. */
+const COMPONENTS_WAIT_MS = 600
+
 /** Short freshness window (ms) so rapid navigation reuses an already-validated local theme list. */
 export const LOCAL_THEMES_FRESH_MS = 30_000
 
@@ -57,6 +61,7 @@ let themesPushVersion = 0
 let localThemesInFlight: { promise: Promise<ThemesState>; force: boolean } | null = null
 let localThemesPendingForce: Promise<ThemesState> | null = null
 
+let componentsReady: Promise<void> | null = null
 let cssParser: Promise<typeof import('@shared/theme-css')> | null = null
 
 /** Reads the parser of themes' own CSS, once, for the first theme that has some. */
@@ -135,7 +140,13 @@ async function syncActivePackageRuntime(
     () => {},
   )
 
-  await Promise.all([cssPromise, fontsPromise, codePromise])
+  componentsReady = syncThemeComponents(
+    componentSources(state, shownId, mix.components),
+    revision,
+    () => generation === syncGeneration,
+  )
+
+  await Promise.all([cssPromise, fontsPromise, codePromise, componentsReady])
   if (generation === syncGeneration) {
     pruneThemeAssetCache(allowed, revision, safeMode ? [] : state.installed)
   }
@@ -164,6 +175,7 @@ export function receiveThemes(
     ? JSON.stringify({
         id: activeInstalled.id,
         hasCss: activeInstalled.hasCss === true,
+        components: activeInstalled.components ?? null,
         assets: activeInstalled.assets ?? null,
         marketVersion: activeInstalled.marketplace?.version ?? null,
         githubCommit: activeInstalled.github?.commit ?? null,
@@ -357,6 +369,11 @@ export async function initThemes(): Promise<void> {
   await loadLocalThemes({ force: false })
   // Read while the first render runs, it would let the theme's CSS show only after that.
   await cssParser?.catch(() => {})
+  // Likewise for the parts it draws itself; a slow host is not waited for.
+  await Promise.race([
+    componentsReady,
+    new Promise((resolve) => setTimeout(resolve, COMPONENTS_WAIT_MS)),
+  ])
 }
 
 /**

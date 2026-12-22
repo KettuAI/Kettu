@@ -182,8 +182,16 @@ export interface RoutinesDeps {
 }
 
 /** A run in flight: its record, the clock of its time limit, and how it is being stopped. */
+/** Who asked for a routine or a run of one, when a session's agent did. */
+export interface RoutineCaller {
+  /** That session came through a channel. */
+  outside: boolean
+}
+
 interface LiveRun {
   run: RoutineRun
+  /** A session that came through a channel asked for this run. */
+  startedOutside?: boolean
   /** Snapshot of the schedule that spawned this run, for one-off completion matching. */
   schedule?: Schedule
   /** Routine schedule generation when this run launched. */
@@ -564,7 +572,8 @@ export class RoutinesManager {
     return true
   }
 
-  async create(draft: RoutineDraft): Promise<RoutineView> {
+  /** `by.outside` when a session that came through a channel makes it, which its runs keep. */
+  async create(draft: RoutineDraft, by?: RoutineCaller): Promise<RoutineView> {
     if (!this.loaded) await this.load()
     this.assertValidSchedule(draft.trigger.schedule, this.now())
     const {
@@ -600,6 +609,7 @@ export class RoutinesManager {
       name: routineName(draft.name, draft.prompt),
       projectPath,
       enabled: draftEnabled !== false,
+      ...(by?.outside ? { startedOutside: true as const } : {}),
       createdAt: now,
       updatedAt: now,
       checkedThrough: now,
@@ -613,7 +623,11 @@ export class RoutinesManager {
     return view
   }
 
-  async update(routineId: string, changes: RoutineChanges): Promise<RoutineView> {
+  async update(
+    routineId: string,
+    changes: RoutineChanges,
+    by?: RoutineCaller,
+  ): Promise<RoutineView> {
     if (!this.loaded) await this.load()
     this.presentOf(routineId)
     if (changes.trigger !== undefined) {
@@ -632,7 +646,7 @@ export class RoutinesManager {
     // Read again after the wait, so a routine deleted meanwhile is not saved back.
     const routine = this.presentOf(routineId)
     const now = this.now()
-    const next: Routine = { ...routine }
+    const next: Routine = { ...routine, ...(by?.outside ? { startedOutside: true as const } : {}) }
     if (changes.name !== undefined) {
       next.name = routineName(changes.name, changes.prompt ?? routine.prompt)
     }
@@ -837,12 +851,12 @@ export class RoutinesManager {
     )
   }
 
-  async runNow(routineId: string): Promise<RoutineRun> {
+  async runNow(routineId: string, by?: RoutineCaller): Promise<RoutineRun> {
     if (!this.loaded) await this.load()
     const routine = this.presentOf(routineId)
     if (this.activeOf(routineId)) throw new HostError('busy', t('routines.busy'))
     if (this.stopped) throw new HostError('busy', t('routines.stopping'))
-    const run = this.launch(routine, 'manual', null, 1)
+    const run = this.launch(routine, 'manual', null, 1, by?.outside)
     this.deps.log('info', `Run ${run.id} of ${routine.name}: ${run.status}`)
     return { ...run }
   }
@@ -1149,6 +1163,7 @@ export class RoutinesManager {
     trigger: RoutineRun['trigger'],
     scheduledFor: number | null,
     count: number,
+    startedOutside = false,
   ): RoutineRun {
     const working = this.workingCount()
     const run: RoutineRun = {
@@ -1172,6 +1187,7 @@ export class RoutinesManager {
     }
     const live: LiveRun = {
       run,
+      startedOutside,
       schedule: structuredClone(routine.trigger.schedule),
       scheduleGeneration: this.scheduleGenerationOf(routine.id),
       abort: new AbortController(),
@@ -1502,6 +1518,7 @@ export class RoutinesManager {
             trigger: live.run.trigger,
             scheduledFor: live.run.scheduledFor,
           },
+          ...(live.startedOutside || routine.startedOutside ? { startedOutside: true } : {}),
           scope: effectiveScope,
           ...(effectiveReadRoots.length > 0 ? { readRoots: effectiveReadRoots } : {}),
           mode: askingModeForScope(effectiveAgent, effectiveScope.level),

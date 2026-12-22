@@ -9,6 +9,7 @@ import { sshProblem, type SshProgram } from '../../remote-host/ssh'
 import { sshKnownHostsFile, upsertKettuKnownHost } from '../../main/ssh-known-hosts'
 import { formatHostKeyFingerprint } from '../../main/ssh-secrets'
 import { SshPortForwardManager } from './port-forward'
+import type { SshSignIn } from './sign-in'
 import { buildRemoteReadFileCommand, SystemSshTransport } from './system-transport'
 import {
   classifyAuthFailureReason,
@@ -317,6 +318,37 @@ describe('SystemSshTransport and SSH problem classification', () => {
     expect(
       parseRemoteOsOutput('', "'sh' is not recognized as an internal or external command"),
     ).toEqual({ osFamily: 'windows', osLabel: 'Windows' })
+  })
+
+  it('never asks the user over the ssh of Windows, which would ask for every command', async () => {
+    const script = path.join(dir, 'refusing-ssh.mjs')
+    await writeFile(
+      script,
+      "console.error('deploy@10.0.1.11: Permission denied (publickey,keyboard-interactive).')\n" +
+        'process.exit(255)\n',
+    )
+    const server = makeServer()
+    const transport = new SystemSshTransport({
+      dataPath: dir,
+      controlDir: path.join(dir, 'ctl'),
+      program: { command: process.execPath, args: [script] },
+      resolve: makeResolver(path.join(dir, 'user_kh')),
+      home: dir,
+      platform: 'win32',
+    })
+    const signIn = vi.fn<SshSignIn>()
+    await expect(
+      transport.exec({
+        sessionId: 'sess-1',
+        server,
+        allServers: [server],
+        credentials: [],
+        secrets: { byId: {}, plainText: false },
+        command: 'uptime',
+        signIn,
+      }),
+    ).rejects.toMatchObject({ name: 'SshSignInError', reason: 'unsupported' })
+    expect(signIn).not.toHaveBeenCalled()
   })
 
   it('reuses a short ControlMaster path on POSIX, tears it down via -O exit, and disables ControlMaster on Windows', async () => {

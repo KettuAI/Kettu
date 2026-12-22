@@ -115,6 +115,7 @@ async function createUndoHarness() {
     } as unknown as Projects,
     scratch: { contains: () => false, create: async () => dir } as unknown as ScratchFolders,
     attachments: {
+      sent: { use: () => {}, sessionsRemoved: async () => {} },
       view: (id: string) => ({
         id,
         name: 'note.txt',

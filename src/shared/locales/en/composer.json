@@ -43,6 +43,7 @@
     "moreModels": "More models",
     "defaultTag": "Default",
     "currentTag": "Current",
+    "recentModels": "Recently used",
     "defaultUses": "Uses {{model}}",
     "searchModels": "Search models",
     "cyclesModes": "cycles modes",
