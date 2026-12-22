@@ -117,11 +117,20 @@ export function ActivityView() {
     activeIdsRef.current = activeIds
   }, [activeIds])
 
+  // Leaving Activity is the last thing an Escape does, after an open menu or dialog, the selection
+  // and a running turn. What is open is read before any handler closes it, and the press is taken
+  // after every other handler on the window, whichever was added first.
   useEffect(() => {
+    const leave = (event: KeyboardEvent) => {
+      if (!event.defaultPrevented) setSidebarView('projects')
+    }
     const onKeyDown = (event: KeyboardEvent) => {
+      // A press stopped on its way never reached the listener it added.
+      window.removeEventListener('keydown', leave)
       if (
         event.key !== 'Escape' ||
         event.defaultPrevented ||
+        event.repeat ||
         event.isComposing ||
         event.metaKey ||
         event.ctrlKey ||
@@ -141,17 +150,14 @@ export function ActivityView() {
         return
       }
       if (Object.keys(useOverlayStore.getState().holding).length > 0) return
-      if (isEditableOrInteractiveTarget(eventOriginTarget(event) ?? deepActiveElement())) return
-      if (
-        document.querySelector(OPEN_POPUP_SELECTOR) !== null ||
-        queryProtectedOverlayLayers(OPEN_POPUP_SELECTOR).length > 0
-      ) {
-        return
-      }
-      setSidebarView('projects')
+      if (escapeTaken(event)) return
+      window.addEventListener('keydown', leave, { once: true })
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('keydown', leave)
+    }
   }, [])
 
   const selecting = useCompletedSelection((s) => s.active)

@@ -42,6 +42,29 @@ export interface SortableSidebarRow {
   title: string
 }
 
+/**
+ * When a session or anything under it was last active, at any depth: the newest `updatedAt` of the
+ * session, its sub-sessions and its sub-agents. An archived one is left out with all under it. The
+ * function returned walks each session once, however many it is asked for, and ends on a cycle.
+ */
+export function latestActivityOf<
+  T extends { id: string; updatedAt: number; archivedAt?: number | null },
+>(childrenOf: (id: string) => readonly T[] | undefined): (session: T) => number {
+  const known = new Map<string, number>()
+  const latest = (session: T): number => {
+    const seen = known.get(session.id)
+    if (seen !== undefined) return seen
+    let at = session.updatedAt
+    known.set(session.id, at)
+    for (const child of childrenOf(session.id) ?? []) {
+      if (!child.archivedAt) at = Math.max(at, latest(child))
+    }
+    known.set(session.id, at)
+    return at
+  }
+  return latest
+}
+
 const nameCollators = new Map<string, Intl.Collator>()
 
 function nameCollatorFor(locale: string | undefined): Intl.Collator {
