@@ -865,6 +865,7 @@
       "keywords": "gh github pull request",
       "install": "Install the GitHub CLI",
       "signedOut": "Not signed in",
+      "invalidToken": "{{variable}} is invalid",
       "copyCommand": "Copy command",
       "signedInAs": "Signed in as {{account}}",
       "signedIn": "Signed in",

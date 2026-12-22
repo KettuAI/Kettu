@@ -19,6 +19,8 @@ import {
   mergeLoopbackNoProxy,
   resolveShellEnvironment,
   stripProxyEnv,
+  type RegistryEnvironment,
+  type RegistryValue,
 } from './shell-env'
 
 function createEnvService(options: { platform: Platform; baseEnv: Env }): EnvironmentService {
@@ -493,5 +495,119 @@ describe('EnvironmentService added agents with folder-made variables', () => {
     expect(env.TRAE_HOME).toBe('D:\\trae~work')
     expect(env.TRAECLI_HOME).toBe('D:\\trae~work\\cli')
     expect(env.traecli_home).toBeUndefined()
+  })
+})
+
+describe('Windows registry environment on reload (#9270)', () => {
+  const value = (name: string, text: string, expand = false): RegistryValue => ({
+    name,
+    value: text,
+    expand,
+  })
+  const SYSTEM = [
+    value('Path', '%SystemRoot%\\System32', true),
+    value('USERNAME', 'SYSTEM'),
+    value('ComSpec', '%SystemRoot%\\System32\\cmd.exe', true),
+  ]
+  const BASE: Env = {
+    Path: 'C:\\Windows\\System32;C:\\parent\\bin',
+    SystemRoot: 'C:\\Windows',
+    ComSpec: 'C:\\Windows\\System32\\cmd.exe',
+    USERNAME: 'alice',
+    GitHub_Token: 'stale-value',
+    TOOL_HOME: 'C:\\Users\\alice\\tool',
+    PARENT_ONLY: 'set by the parent',
+    OVERRIDDEN: 'from the parent',
+    KETTU_OWN: '1',
+  }
+  const AT_START: RegistryEnvironment = {
+    system: SYSTEM,
+    user: [
+      value('GITHUB_TOKEN', 'stale-value'),
+      value('TOOL_HOME', 'C:\\Users\\%USERNAME%\\tool', true),
+      value('OVERRIDDEN', 'from the registry'),
+    ],
+  }
+
+  function windowsService(reads: (RegistryEnvironment | Error)[], baseEnv = BASE) {
+    const toolchainFs = {
+      isDir: async () => false,
+      isFile: async () => false,
+      readDir: async () => [],
+    }
+    const gitBashFs = {
+      isFile: async () => false,
+      isDir: async () => false,
+      readFile: async () => null,
+    }
+    return new EnvironmentService({
+      platform: 'win32',
+      nodeRuntime: { command: process.execPath, env: {} },
+      baseEnv,
+      gitBashFs,
+      readRegistry: async () => {
+        const next = reads.shift()
+        if (!next) throw new Error('unexpected registry read')
+        if (next instanceof Error) throw next
+        return next
+      },
+      resolve: (options) => resolveShellEnvironment({ ...options, toolchainFs }),
+      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+    })
+  }
+
+  it('drops a removed variable in any case and keeps what the registry never gave', async () => {
+    const after = {
+      system: SYSTEM,
+      user: [
+        value('TOOL_HOME', 'D:\\%USERNAME%\\tool', true),
+        value('ADDED', '%TOOL_HOME%\\x;%GITHUB_TOKEN%', true),
+        value('ELECTRON_RUN_AS_NODE', '1'),
+      ],
+    }
+    const service = windowsService([AT_START, after])
+    await service.ready()
+    expect(service.get('GITHUB_TOKEN')).toBe('stale-value')
+
+    await service.reload()
+    const env = service.agentEnv()
+    expect(Object.keys(env).filter((key) => key.toUpperCase() === 'GITHUB_TOKEN')).toEqual([])
+    expect(JSON.stringify(env)).not.toContain('stale-value')
+    expect(env).toMatchObject({
+      Path: 'C:\\Windows\\System32;C:\\parent\\bin',
+      ComSpec: 'C:\\Windows\\System32\\cmd.exe',
+      USERNAME: 'alice',
+      TOOL_HOME: 'D:\\alice\\tool',
+      ADDED: 'D:\\alice\\tool\\x;%GITHUB_TOKEN%',
+      PARENT_ONLY: 'set by the parent',
+      OVERRIDDEN: 'from the parent',
+      KETTU_OWN: '1',
+    })
+    expect(env.ELECTRON_RUN_AS_NODE).toBeUndefined()
+  })
+
+  it('keeps the environment as it was, with a warning, when a later read fails', async () => {
+    const after = { system: SYSTEM, user: [] }
+    const service = windowsService([AT_START, after, new Error('access denied')])
+    await service.ready()
+    await service.reload()
+    const reloaded = service.agentEnv()
+    expect(reloaded.GitHub_Token).toBeUndefined()
+
+    await service.reload()
+    expect(service.agentEnv()).toEqual(reloaded)
+    expect(service.info().warning).toContain('access denied')
+
+    // Settling the shell again reads no registry, and must not bring the variable back.
+    await service.setTerminalShellPath('C:\\Program Files\\Git\\bin\\bash.exe')
+    expect(service.agentEnv().GitHub_Token).toBeUndefined()
+  })
+
+  it('removes nothing when the registry at the start is unknown', async () => {
+    const after = { system: SYSTEM, user: [value('NEW', 'yes')] }
+    const service = windowsService([new Error('timed out'), after])
+    await service.ready()
+    await service.reload()
+    expect(service.agentEnv()).toMatchObject({ GitHub_Token: 'stale-value', NEW: 'yes' })
   })
 })

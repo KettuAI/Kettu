@@ -270,6 +270,7 @@
   "prPart": {
     "installGh": "安装 <cli>GitHub CLI</cli> 后即可查看和创建 PR。",
     "signInGh": "登录 GitHub CLI 后即可查看 PR：",
+    "invalidToken": "GitHub CLI 里有可用的账号，但它优先使用了环境变量 {{variable}} 里已失效的令牌。请从系统环境变量或 Shell 启动文件中移除 {{variable}}，再到「设置 › Harness」点「重新加载环境」。",
     "copyCommand": "复制命令",
     "create": "创建 PR…",
     "blocked": {

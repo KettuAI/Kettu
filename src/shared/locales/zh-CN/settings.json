@@ -864,6 +864,7 @@
       "keywords": "命令行 gh github pull request pr",
       "install": "安装 GitHub CLI",
       "signedOut": "未登录",
+      "invalidToken": "{{variable}} 已失效",
       "copyCommand": "复制命令",
       "signedInAs": "已登录为 {{account}}",
       "signedIn": "已登录",
