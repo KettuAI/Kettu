@@ -751,7 +751,7 @@ const PROJECT_TARGET: Schema = {
 const WORKTREE: Schema = {
   type: 'boolean',
   description:
-    'Create git worktree (default false; Bot project work that writes always gets one, unless false where list_targets allows it).',
+    'Create git worktree. Bot project writes always get one, unless false where list_targets allows.',
 }
 const REPOSITORIES: Schema = {
   type: 'array',
