@@ -455,6 +455,173 @@ describe('useRequestRaw regressions (#7094)', () => {
   })
 })
 
+describe('useRequestRaw copy (#9369)', () => {
+  const writeText = vi.fn<(text: string) => Promise<void>>()
+  const wholeText = JSON.stringify(FULL_RESULT.records, null, 2)
+  /** Serves the folded preview, and each whole read from `whole` in order. */
+  function serve(...whole: Promise<ModelRequestRaw>[]): () => number {
+    let reads = 0
+    hostMock.mockImplementation((_method: string, params: { full?: boolean }) =>
+      params.full ? whole[reads++] : Promise.resolve(FOLDED_PREVIEW),
+    )
+    return () => reads
+  }
+  async function open() {
+    const hook = mountHook(() => useRequestRaw('s-1', 'req-1'))
+    await flushMicrotasks()
+    return hook
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    hostMock.mockReset()
+    writeText.mockReset().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('reports a failed read, and copies once retried', async () => {
+    const failed = deferred<ModelRequestRaw>()
+    const reads = serve(failed.promise, Promise.resolve(FULL_RESULT))
+    const hook = await open()
+    hook.current.copy()
+    hook.current.copy()
+    expect(hook.current).toMatchObject({ copying: true, copied: false })
+    failed.reject(new Error('Host stream timeout'))
+    await flushMicrotasks()
+    expect(reads()).toBe(1)
+    expect(writeText).not.toHaveBeenCalled()
+    expect(hook.current).toMatchObject({
+      copying: false,
+      copied: false,
+      copyError: { kind: 'read', error: 'Host stream timeout' },
+      fullError: null,
+      value: FOLDED_PREVIEW,
+    })
+
+    hook.current.copy()
+    expect(hook.current).toMatchObject({ copying: true, copyError: null })
+    await flushMicrotasks()
+    expect(writeText.mock.calls).toEqual([[wholeText]])
+    expect(hook.current).toMatchObject({ copying: false, copied: true, value: FOLDED_PREVIEW })
+    vi.advanceTimersByTime(1500)
+    expect(hook.current.copied).toBe(false)
+    hook.unmount()
+  })
+
+  it('reports a failed clipboard write apart, and retries it without reading again', async () => {
+    const reads = serve(Promise.resolve(FULL_RESULT))
+    writeText.mockRejectedValueOnce(new Error('Document is not focused'))
+    const hook = await open()
+    hook.current.copy()
+    await flushMicrotasks()
+    expect(hook.current).toMatchObject({ copied: false, copyError: { kind: 'write' } })
+
+    hook.current.copy()
+    await flushMicrotasks()
+    expect(reads()).toBe(1)
+    expect(hook.current).toMatchObject({ copied: true, copyError: null })
+    hook.unmount()
+  })
+
+  it('shares one read with showing the full text', async () => {
+    const slow = deferred<ModelRequestRaw>()
+    const reads = serve(slow.promise)
+    const hook = await open()
+    hook.current.copy()
+    hook.current.showFull()
+    expect(hook.current).toMatchObject({ copying: true, loadingFull: true })
+    slow.resolve(FULL_RESULT)
+    await flushMicrotasks()
+    expect(reads()).toBe(1)
+    expect(hook.current).toMatchObject({ copied: true, loadingFull: false, value: FULL_RESULT })
+    hook.unmount()
+  })
+
+  it('copies nothing once the card has closed', async () => {
+    const slow = deferred<ModelRequestRaw>()
+    serve(slow.promise)
+    const hook = await open()
+    hook.current.copy()
+    hook.unmount()
+    slow.resolve(FULL_RESULT)
+    await flushMicrotasks()
+    expect(writeText).not.toHaveBeenCalled()
+  })
+})
+
+describe('useModelRequests whole answers (#9364)', () => {
+  const answer = (ids: string[], more: Partial<ModelRequestsPage> = {}): ModelRequestsPage => ({
+    source: 'acp',
+    turns: ids.map((id) => ({ id, index: null, prompt: id, startedAt: null, requests: [] })),
+    before: null,
+    ...more,
+  })
+  function serve(...answers: (ModelRequestsPage | Promise<ModelRequestsPage>)[]): void {
+    hostMock.mockImplementation((method: string) =>
+      Promise.resolve(method === 'sessions.modelRequests' ? answers.shift() : null),
+    )
+  }
+  const ids = (state: { turns: RequestTurn[] }) => state.turns.map((t) => t.id)
+
+  beforeEach(() => {
+    hostMock.mockReset()
+  })
+
+  it('replaces the turns with what the source still holds', async () => {
+    serve(answer(['t1', 't2'], { whole: true }), answer(['t2', 't3'], { whole: true }))
+    const hook = mountHook(() => useModelRequests('s-1'))
+    await flushMicrotasks()
+    hook.current.retry()
+    await flushMicrotasks()
+    expect(ids(hook.current)).toEqual(['t2', 't3'])
+    hook.unmount()
+  })
+
+  it('merges answers that do not say they are whole, as from an older host', async () => {
+    serve(answer(['t1', 't2']), answer(['t2', 't3']))
+    const hook = mountHook(() => useModelRequests('s-1'))
+    await flushMicrotasks()
+    hook.current.retry()
+    await flushMicrotasks()
+    expect(ids(hook.current)).toEqual(['t1', 't2', 't3'])
+    hook.unmount()
+  })
+
+  it('keeps the latest answer when an earlier one arrives after it', async () => {
+    const slow = deferred<ModelRequestsPage>()
+    serve(slow.promise, answer(['t2'], { whole: true }))
+    const hook = mountHook(() => useModelRequests('s-1'))
+    hook.current.retry()
+    await flushMicrotasks()
+    slow.resolve(answer(['t1'], { whole: true }))
+    await flushMicrotasks()
+    expect(ids(hook.current)).toEqual(['t2'])
+    hook.unmount()
+  })
+
+  it('takes the pages of a source that follows a whole answer', async () => {
+    serve(
+      answer(['turn-1'], { whole: true }),
+      answer(['step-1'], { source: 'antigravity', before: 'c1' }),
+      answer(['step-0'], { source: 'antigravity' }),
+    )
+    const hook = mountHook(() => useModelRequests('s-1'))
+    await flushMicrotasks()
+    hook.current.retry()
+    await flushMicrotasks()
+    expect(ids(hook.current)).toEqual(['step-1'])
+    expect(hook.current.more).toBe(true)
+    hook.current.loadOlder()
+    await flushMicrotasks()
+    expect(ids(hook.current)).toEqual(['step-0', 'step-1'])
+    hook.unmount()
+  })
+})
+
 describe('useModelRequests paging (#6668)', () => {
   const turn = (id: string): RequestTurn => ({
     id,
