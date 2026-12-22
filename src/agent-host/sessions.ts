@@ -1010,6 +1010,7 @@ import {
 import { removedWhileStarting, routineStartCancelled } from './sessions/start-cancelled'
 import { isExternalBotSource, botMemoryOnFinish } from './sessions/bot-sessions'
 import { toolChange } from './sessions/tool-names'
+import { sessionSentRefs } from './sessions/sent-refs'
 import { SideQuestions } from './sessions/side-questions'
 import { BotLevels } from './sessions/bot-levels'
 import { SessionImports } from './sessions/imports'
@@ -1769,6 +1770,22 @@ export class SessionManager {
       applyRewind: (live, options) => this.applyRewind(live, options),
       lightAgents: () => this.lightAgents(),
       markUnread: (sessionId, unread, byUser) => this.markUnread(sessionId, unread, byUser),
+    })
+    deps.attachments?.sent.use({
+      threads: deps.threads ?? null,
+      sessions: () =>
+        sessionSentRefs({
+          statuses: [deps.file.status, deps.returned.status],
+          records: this.records,
+          live: this.live,
+          kept: [
+            ...this.returned,
+            ...[...this.unqueuedUndo.values()].map((held) => held.item),
+            ...[...this.unqueuedEdits.values()].flatMap((edits) =>
+              [...edits.values()].map((held) => held.item),
+            ),
+          ],
+        }),
     })
     deps.agents.hooks = {
       liveSessions: (agentId) => this.connectedCount(agentId),
@@ -27145,6 +27162,7 @@ export class SessionManager {
       const fileAccess = this.deps.fileAccess
       const usedPromptBytes = wire.reduce((sum, block) => sum + blockBytes(block), 0)
       const sent = await sendAttachment(store, record, prompt, {
+        sessionId: live.id,
         remainingPromptBytes: Math.max(0, PROMPT_BYTES - usedPromptBytes),
         ...(this.deps.platform === 'darwin' && fileAccess?.isDesktopApp
           ? {
@@ -45412,12 +45430,15 @@ export class SessionManager {
   private removeThreads(sessionIds: string[]): void {
     if (sessionIds.length === 0) return
     for (const sessionId of sessionIds) this.deps.onThreadHistoryChanged?.(sessionId)
-    this.deps.threads?.remove(sessionIds).catch((error: unknown) => {
-      this.deps.diagnostics.log(
-        'warn',
-        `Could not remove stored threads: ${(error as Error).message}`,
-      )
-    })
+    this.deps.threads
+      ?.remove(sessionIds)
+      .then((sent) => this.deps.attachments?.sent.sessionsRemoved(sessionIds, sent ?? []))
+      .catch((error: unknown) => {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not remove stored threads: ${(error as Error).message}`,
+        )
+      })
   }
 
   /** Forgets a deleted session, with the live one a read or a send brought back meanwhile. */
