@@ -2,7 +2,14 @@ import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { completePath, createDirectory, DRIVE_WAIT_MS, listDrives } from './path-completion'
+import {
+  completePath,
+  createDirectory,
+  DRIVE_WAIT_MS,
+  FOLDER_WAIT_MS,
+  listDrives,
+  onePerPath,
+} from './path-completion'
 
 const folder = { isDirectory: () => true }
 const file = { isDirectory: () => false }
@@ -237,5 +244,76 @@ describe('completePath', () => {
       expect(result.entries).toEqual([])
       expect(result.error).toBe(expected)
     }
+  })
+
+  it('tells a missing path, a file and a folder apart, with spaces, CJK and a last slash', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'kettu-complete-kinds-'))
+    dirs.push(home)
+    await mkdir(path.join(home, 'my 项目', 'src'), { recursive: true })
+    await writeFile(path.join(home, 'my 项目', 'a.txt'), 'hi')
+    const ask = (typed: string) => completePath(typed, process.platform, home)
+
+    for (const typed of ['~/my 项目/', `${home}/my 项目/`]) {
+      const result = await ask(typed)
+      expect(result.folder).toBe(path.join(home, 'my 项目'))
+      expect(result.exact?.kind).toBe('folder')
+    }
+    expect((await ask('~/my')).entries.map((entry) => entry.name)).toEqual(['my 项目'])
+    expect((await ask('~/my 项目/a.txt/')).exact?.kind).toBe('file')
+    const missing = await ask('~/gone/')
+    expect(missing).toMatchObject({ exact: null, error: 'missing' })
+  })
+
+  it('resolves drives, slashes and ~ of a Windows host', async () => {
+    const asked: string[] = []
+    const deps = {
+      readdir: async (folder: string) => {
+        asked.push(folder)
+        return []
+      },
+      stat: async () => ({ isDirectory: () => true, isFile: () => false }),
+    }
+    for (const typed of ['D:\\', 'D:/code/', '~\\my app\\', '\\\\nas\\team\\']) {
+      await completePath(typed, 'win32', 'C:\\Users\\me', deps)
+    }
+    expect(asked).toEqual(['D:\\', 'D:\\code', 'C:\\Users\\me\\my app', '\\\\nas\\team\\'])
+  })
+
+  it('gives up on a folder and on marks that do not answer', async () => {
+    vi.useFakeTimers()
+    try {
+      const never = () => new Promise<never>(() => {})
+      const lost = completePath('/mnt/nas/', 'linux', '/home/me', { readdir: never, stat: never })
+      await vi.advanceTimersByTimeAsync(FOLDER_WAIT_MS)
+      await expect(lost).resolves.toMatchObject({ entries: [], exact: null, error: 'unreadable' })
+
+      const nas = {
+        name: 'nas',
+        isDirectory: () => true,
+        isFile: () => false,
+        isSymbolicLink: () => false,
+      }
+      const listed = completePath('/mnt/', 'linux', '/home/me', {
+        readdir: async () => [nas],
+        stat: (target) =>
+          target === '/mnt'
+            ? Promise.resolve({ isDirectory: () => true, isFile: () => false })
+            : never(),
+      })
+      await vi.advanceTimersByTimeAsync(DRIVE_WAIT_MS)
+      const { entries } = await listed
+      expect(entries).toEqual([{ name: 'nas', kind: 'folder', executable: false, repo: false }])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('asks a path that has not answered only once', async () => {
+    const ask = vi.fn<(target: string) => Promise<number>>(() => Promise.resolve(1))
+    const once = onePerPath(ask)
+    await Promise.all([once('/a'), once('/a'), once('/b')])
+    expect(ask).toHaveBeenCalledTimes(2)
+    await once('/a')
+    expect(ask).toHaveBeenCalledTimes(3)
   })
 })

@@ -1301,6 +1301,8 @@ describe('createValidators', () => {
     expect(windows['paths.drives']({})).toBeUndefined()
     rejects(() => windows['paths.drives']({ path: 'C:\\' }))
     rejects(() => windows['paths.drives']({ letters: ['C', 'D'] }))
+    expect(posix['paths.places'](undefined)).toBeUndefined()
+    rejects(() => posix['paths.places']({ path: '/mnt/data' }))
   })
 
   it('validates paths.mkdir parent path and single folder name on POSIX and Windows', () => {

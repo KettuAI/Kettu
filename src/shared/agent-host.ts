@@ -465,7 +465,7 @@ import type {
   WorktreeInspection,
 } from './git'
 import type { PortConnectionState } from './port-rpc'
-import type { PathCompletion } from './remote/host-admin'
+import type { PathCompletion, PathPlaces } from './remote/host-admin'
 import type { ReportOrigin } from './report'
 import type {
   PermissionScope,
@@ -2917,6 +2917,9 @@ export interface HostContract {
   // A Windows host's drives that answer now, by their roots (`C:\`), to go up past a drive's root;
   // other systems list none. Older hosts lack it, as their info's `drives` says.
   'paths.drives': { params: void; result: string[] }
+  // The home folder and the mounted data disks, for a folder picker to start from. Older hosts
+  // lack it, as their info's `places` says.
+  'paths.places': { params: void; result: PathPlaces }
   // Creates a single new folder named `name` directly inside `parent` on the host. Older hosts
   // lack it, as their info's `mkdir` says.
   'paths.mkdir': { params: { parent: string; name: string }; result: { path: string } }
@@ -5459,6 +5462,7 @@ export const HOST_METHODS = [
   'projects.mcp',
   'paths.complete',
   'paths.drives',
+  'paths.places',
   'paths.mkdir',
   'sessions.list',
   'sessions.listArchived',
