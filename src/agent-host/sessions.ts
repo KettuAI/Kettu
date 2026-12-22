@@ -33261,6 +33261,9 @@ export class SessionManager {
       if (this.live.get(target.id) === target) this.refreshRelease(target)
     }
     try {
+      if (this.isTeardownPending(sessionId)) {
+        throw busyError(revived.thread.session.status)
+      }
       if (revived.applyingPendingSwitch) {
         await revived.applyingPendingSwitch.catch(() => {})
       }
@@ -33316,10 +33319,11 @@ export class SessionManager {
       }
       const isAutoReport = kettu === true && from?.ended !== undefined
       const { status, queue, queuePaused } = live.thread.session
+      // A prompt queued in a session being archived, closed or deleted would be lost with it.
+      if (this.isTeardownPending(sessionId)) throw busyError(status)
       if (
         canSend(status) &&
         !this.hasActiveTransition(live) &&
-        !this.isTeardownPending(sessionId) &&
         !this.waitsForWorktree(live) &&
         (isAutoReport
           ? live.pendingInterSession.length === 0 && !this.hasRunnableUserQueue(live)
@@ -33426,6 +33430,10 @@ export class SessionManager {
     language?: string,
   ): Promise<{ itemId: string | null }> {
     const queueAtFront = (tryDrain = true): { itemId: string | null } => {
+      // Archived or deleted while the message was being steered: it is refused, not lost.
+      if (this.isTeardownPending(live.id) || !this.has(live.id) || this.isArchived(live.record)) {
+        throw busyError(live.thread.session.status)
+      }
       if (portId !== undefined) live.queuedBy.set(item.id, portId)
       if (language !== undefined) live.queuedLanguages.set(item.id, language)
       this.update(live, { queue: [item, ...live.thread.session.queue] })
@@ -53101,7 +53109,7 @@ export class SessionManager {
             void this.deps.attachments?.release(queuedAttachments(removable))
             for (const done of removable) {
               void this.deps.fileAccess?.removeSessionCopies(done.id)
-              this.forget(done.id)
+              this.forgetDeleted(done.id)
             }
             this.saveIndex([])
             this.deps.agentInbox?.removeForSessions(removedIds)
@@ -53116,7 +53124,7 @@ export class SessionManager {
       void this.deps.attachments?.release(queuedAttachments(all))
       for (const item of all) {
         void this.deps.fileAccess?.removeSessionCopies(item.id)
-        this.forget(item.id)
+        this.forgetDeleted(item.id)
       }
       this.saveIndex([])
       this.deps.agentInbox?.removeForSessions(deletedIds)
@@ -53269,7 +53277,7 @@ export class SessionManager {
         this.deps.events.ended(groupIds)
         void this.deps.attachments?.release(queuedAttachments(verifiedGroup))
         for (const item of verifiedGroup) {
-          this.forget(item.id)
+          this.forgetDeleted(item.id)
         }
         this.deps.agentInbox?.removeForSessions(groupIds)
         prunedSessionIds.push(verified.id)
@@ -53312,6 +53320,13 @@ export class SessionManager {
       prunedThreadCount,
       reclaimedPages,
     }
+  }
+
+  /** Forgets a deleted session, with the live one a read or a send brought back meanwhile. */
+  private forgetDeleted(sessionId: string): void {
+    const live = this.live.get(sessionId)
+    if (live) this.dropLive(live)
+    this.forget(sessionId)
   }
 
   private forget(sessionId: string, portIds?: readonly string[]): void {
@@ -53517,9 +53532,7 @@ export class SessionManager {
       const removedIds = orderedRemoved.map((record) => record.id)
       this.deps.events.ended(removedIds)
       for (const record of orderedRemoved) {
-        const live = this.live.get(record.id)
-        if (live) this.dropLive(live)
-        this.forget(record.id)
+        this.forgetDeleted(record.id)
       }
       this.saveIndex([])
       this.deps.agentInbox?.removeForSessions(removedIds)
