@@ -5,9 +5,11 @@ import {
   clampConfigThoughtLevel,
   effectiveEffortOf,
   formatEffortLabel,
+  isFastModeOption,
   loweredEffort,
   loweredLevel,
   lowestEffort,
+  namedEffortLevel,
   reconcileThoughtLevelForModelSwitch,
   resolveSessionEffectiveEffortLabel,
 } from './effort'
@@ -26,6 +28,36 @@ function effortOption(
     choices: values.map((choice) => ({ value: choice, name: choice })),
   }
 }
+
+describe('names Kettu gives agent options', () => {
+  it('names the known levels whatever the agent calls them', () => {
+    for (const level of ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']) {
+      expect(namedEffortLevel({ value: level, name: `Agent ${level}` })).toBe(level)
+    }
+    expect(namedEffortLevel({ value: 'XHigh', name: 'Extra High' })).toBe('xhigh')
+    expect(namedEffortLevel({ value: 'reasoning-1', name: 'High' })).toBe('high')
+  })
+
+  it('leaves the levels only the agent knows to the agent', () => {
+    for (const value of ['none', 'ultra', 'default', 'on', 'high-thinking', '']) {
+      expect(namedEffortLevel({ value, name: value })).toBeNull()
+    }
+  })
+
+  it('tells fast mode from other options', () => {
+    const option = (id: string, category: ConfigOption['category'] = 'model_config') => ({
+      id,
+      category,
+    })
+    expect(isFastModeOption(option('fast'))).toBe(true)
+    expect(isFastModeOption(option('fast-mode'))).toBe(true)
+    expect(isFastModeOption(option('agent.fast_mode', 'other'))).toBe(true)
+    expect(isFastModeOption(option('ultracode', 'other'))).toBe(false)
+    expect(isFastModeOption(option('service-tier'))).toBe(false)
+    expect(isFastModeOption(option('fast_model'))).toBe(false)
+    expect(isFastModeOption(option('fast', 'model'))).toBe(false)
+  })
+})
 
 describe('effort selection helpers', () => {
   it('picks the lowest ranked effort offered across Codex, Pi and OpenCode conventions', () => {

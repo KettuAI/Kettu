@@ -167,6 +167,7 @@ function StyleThumbnail({ style }: { style: EffortStyle }) {
 
 export function EffortStyleSection() {
   const { t } = useTranslation('settings')
+  const { t: tc } = useTranslation('composer')
   const scope = useHostScope()
   const storedStyle = scope.useSettingsStore((s) => s.settings.appearance.effortStyle)
   const effortGlow = scope.useSettingsStore((s) => s.settings.appearance.effortGlow)
@@ -177,12 +178,12 @@ export function EffortStyleSection() {
 
   const previewLevels = useMemo<EffortItem[]>(
     () => [
-      { id: 'low', label: t('appearance.effortStyle.previewLevels.low') },
-      { id: 'medium', label: t('appearance.effortStyle.previewLevels.medium') },
-      { id: 'high', label: t('appearance.effortStyle.previewLevels.high') },
-      { id: 'extra', label: t('appearance.effortStyle.previewLevels.extra') },
+      { id: 'low', label: tc('controls.effortLevels.low') },
+      { id: 'medium', label: tc('controls.effortLevels.medium') },
+      { id: 'high', label: tc('controls.effortLevels.high') },
+      { id: 'extra', label: tc('controls.effortLevels.xhigh') },
     ],
-    [t],
+    [tc],
   )
 
   const [previewEffort, setPreviewEffort] = useState('extra')
@@ -252,9 +253,7 @@ export function EffortStyleSection() {
                   <span className="k-ef-set__toggle-icon" aria-hidden="true">
                     <Glyph icon={FlashIcon} size={15} />
                   </span>
-                  <span className="k-ef-set__toggle-label">
-                    {t('appearance.effortStyle.previewFastMode')}
-                  </span>
+                  <span className="k-ef-set__toggle-label">{tc('controls.fastMode')}</span>
                   <span className="ui-mdpc__switch" aria-hidden="true" />
                 </button>
               </div>
