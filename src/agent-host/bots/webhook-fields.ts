@@ -1,6 +1,7 @@
 // The fields a webhook's caller may set, and its token.
 
 import {
+  BOT_WEBHOOK_CAUSES,
   BOT_WEBHOOK_INSTRUCTION_CHARS,
   BOT_WEBHOOK_NAME_CHARS,
   isBotGrantLevel,
@@ -40,6 +41,13 @@ export function isQueueFull(error: unknown): error is HostError {
   )
 }
 
+/** Why a call was turned down, when the error says so. */
+export function webhookRefusal(error: unknown): BotWebhookCause | undefined {
+  if (!(error instanceof HostError) || typeof error.data !== 'object') return undefined
+  const { reason } = (error.data ?? {}) as { reason?: unknown }
+  return BOT_WEBHOOK_CAUSES.find((cause) => cause === reason)
+}
+
 /** What decides whether work changes files in a folder without a worktree. */
 export type WriterProbe = Pick<
   BotRequest,
@@ -59,6 +67,8 @@ export interface RoutedWebhookCall {
   requestId?: string
   /** Why the call was turned down, kept in the list in place of the answer's text. */
   cause?: BotWebhookCause
+  /** The text of a cause whose answer carries none. */
+  reason?: string
 }
 
 /** A webhook entry's fields with `input` applied over `current`, checked. */

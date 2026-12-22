@@ -122,6 +122,17 @@ function sessionBridge() {
     archiveSession: vi.fn(async () => {}),
     deleteSession: vi.fn(async () => {}),
     countBotWorkSessions: () => created.length,
+    workState: (sessionId) =>
+      created.some((item) => item.sessionId === sessionId)
+        ? {
+            status: 'running',
+            permissionCount: 0,
+            error: null,
+            lastTurnEndedAt: null,
+            workPending: true,
+            outsideOnly: true,
+          }
+        : null,
     isSessionRunning: () => false,
     upsertReceiptJob: vi.fn(),
     addHandoffEntry: vi.fn(() => `handoff-${seq++}`),
