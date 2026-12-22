@@ -13,7 +13,7 @@ export function hostSupportsWorktreeSettings(version: string | null | undefined)
 }
 
 /** First host version that takes a null project, No project, for an import. */
-export const NO_PROJECT_IMPORT_SINCE = '0.1.94'
+export const NO_PROJECT_IMPORT_SINCE = '0.1.95'
 
 /** Whether a host reporting `version` imports sessions into No project. */
 export function hostImportsToNoProject(version: string | null | undefined): boolean {
