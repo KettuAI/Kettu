@@ -19,7 +19,6 @@ import {
   type ThemeAssetKind,
 } from './theme-paths'
 import { THEME_VALUE_TOKENS, type ThemeTokenSpec } from './theme-tokens'
-import { compareReleaseVersions } from './updates'
 import {
   parseColor,
   parseThemeFile,
@@ -846,6 +845,14 @@ function validateAssetContent(
   return validateCodeThemeAsset(file, data)
 }
 
+/** Whether `version`, such as `0.1.97` or `0.2.0-beta.1`, comes before `wanted`. */
+function isOlder(version: string, wanted: string): boolean {
+  const has = version.split(/[.-]/).slice(0, 3).map(Number)
+  const needs = wanted.split('.').map(Number)
+  const at = needs.findIndex((part, index) => part !== has[index])
+  return at >= 0 && has[at]! < needs[at]!
+}
+
 /**
  * Checks a complete theme package before anything is written to disk. Reports the first failure
  * with its file and 1-based line number.
@@ -961,7 +968,7 @@ export function validateThemePackage(
   }
 
   const wanted = parsed.theme.minKettuVersion
-  if (wanted && options.appVersion && compareReleaseVersions(options.appVersion, wanted) < 0) {
+  if (wanted && options.appVersion && isOlder(options.appVersion, wanted)) {
     return {
       ok: false,
       error: { code: 'newer-kettu', version: wanted, file: 'theme.json', line: 1 },

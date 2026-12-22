@@ -21,7 +21,16 @@ export const COMPOSER_COMPONENTS = {
     fields: {
       project: optional(text('Name of the project; missing in a session without one')),
       host: optional(text('Name of the computer when it is another one')),
-      branch: optional(text('Branch the session works on')),
+      branch: optional(
+        group('Branch the session works on, and what changed on it', {
+          name: text('Its name'),
+          changed: number('Files changed and not committed'),
+          added: number('Lines added in them'),
+          removed: number('Lines removed in them'),
+          ahead: number('Commits not pushed'),
+          behind: number('Commits not pulled'),
+        }),
+      ),
       error: optional(text('What went wrong with the last message')),
       running: flag('Whether the agent is working'),
       speed: optional(

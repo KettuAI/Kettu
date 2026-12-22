@@ -20,7 +20,7 @@ This reference documents the tokens and stable DOM selectors exposed by the Kett
 
 ## Package Files
 
-A format 2 theme package holds `theme.json`, an optional `theme.css`, `assets/`, and `components/` with the templates of the parts of the interface the theme draws itself.
+A format 2 theme package holds `theme.json`, an optional `theme.css`, `assets/`, and `components/` with the templates of the parts of the interface the theme draws itself ([reference](./theme-components.md)).
 
 - **Files Kettu does not know are left out**: a package may carry files a newer Kettu reads. An older one installs the theme without them and names them after installing. Unknown types inside `assets/`, unsafe paths, and files over their size limit still refuse the package.
 - **`minKettuVersion`** in `theme.json`, such as `"0.2.0"`, is the oldest Kettu the theme works with. An older one refuses the theme and says which version it needs.

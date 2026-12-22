@@ -9,6 +9,7 @@ import { pageRuntime } from './tools/build/page-runtime'
 import { pdfjsData } from './tools/build/pdfjs-data'
 import { ssh2PureJs } from './tools/build/ssh2-pure-js'
 import { startupGroup } from './tools/build/startup-groups'
+import { iconSet } from './tools/build/icon-set'
 import { themeIcons } from './tools/build/theme-icons'
 import { thirdPartyNotices } from './tools/build/third-party-notices'
 
@@ -63,6 +64,9 @@ function isMainVendorIcon(id: string): boolean {
   const name = path.slice(idx + marker.length, -3)
   return !LIGHTWEIGHT_ENTRY_ICONS.has(name)
 }
+
+// Only a theme with templates uses these; every page reads the theme format, which names them.
+const PURE_MODULES = [{ test: /[\\/]src[\\/]shared[\\/]theme-components[\\/]/, sideEffects: false }]
 
 const PAGES = {
   index: resolve('src/renderer/index.html'),
@@ -120,6 +124,7 @@ export default defineConfig({
     // Full tables depend only on the theme, so tests can use the committed file as is.
     plugins: [
       themeIcons(resolve('.')),
+      iconSet(resolve('.')),
       react(),
       tailwindcss(),
       cn({ full: true, out: 'src/lib/cn-tables.ts' }),
@@ -143,6 +148,7 @@ export default defineConfig({
       },
       rolldownOptions: {
         input: { ...PAGES, storage: resolve('src/renderer/storage.html') },
+        treeshake: { moduleSideEffects: PURE_MODULES },
         output: {
           codeSplitting: {
             groups: [
@@ -161,17 +167,17 @@ export default defineConfig({
                 test: /node_modules[\\/](?:i18next|react-i18next|html-parse-stringify)[\\/]/,
                 priority: 40,
               },
-              // Loaded for a theme with its own CSS. theme-shared takes its modules' imports along,
+              // Loaded for a theme with its own CSS or templates. theme-shared takes its modules' imports along,
               // which would bring the parser into every window's launch.
               {
                 name: 'theme-css',
-                test: /[\\/](?:src[\\/]shared[\\/]theme-css\.ts|node_modules[\\/](?:css-tree|mdn-data|source-map-js)[\\/].*)$/,
+                test: /[\\/](?:src[\\/]shared[\\/](?:theme-css|theme-components[\\/](?!layout).*)\.ts|node_modules[\\/](?:css-tree|mdn-data|source-map-js)[\\/].*)$/,
                 includeDependenciesRecursively: false,
                 priority: 41,
               },
               {
                 name: 'theme-shared',
-                test: /[\\/]src[\\/](?:renderer[\\/]src[\\/]lib[\\/](?:color-mode|theme-style|user-fonts)\.ts|shared[\\/](?:themes|theme-tokens|theme-paths|font-stack|user-fonts|notification-sounds)\.ts|shared[\\/]contrast-pairs\.json)$/,
+                test: /[\\/]src[\\/](?:renderer[\\/]src[\\/]lib[\\/](?:color-mode|theme-style|user-fonts)\.ts|shared[\\/](?:themes|theme-components[\\/]layout|theme-tokens|theme-paths|font-stack|user-fonts|notification-sounds)\.ts|shared[\\/]contrast-pairs\.json)$/,
                 priority: 39,
               },
               {
