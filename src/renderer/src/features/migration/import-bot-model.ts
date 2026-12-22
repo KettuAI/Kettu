@@ -23,6 +23,7 @@ export interface ImportBotCandidate {
   origin: MigrationBotOrigin
   bot: MigratedBot
   plan: MigrationPlanV1
+  offlineHandle?: string
   /** Filename or folder basename for compact display. */
   packageLabel: string
   /** Optional byte size for verified `.zip` archives. */

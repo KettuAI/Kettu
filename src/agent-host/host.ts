@@ -4684,6 +4684,7 @@ export class AgentHost {
       defaultAgentId: () => this.settings.defaultAgent,
       findImportedSession: (lookup) => this.sessions.findImportedSession(lookup),
       importSession: (params) => this.sessions.importSession(params),
+      readSessionTurns: (source) => this.importDiscovery.extractTurns(source),
       listBots: async () => (await this.bots.list()).bots,
       createBot: (draft) => this.bots.create(draft),
       writeBotWorkspaceFiles: (botId, files) => this.bots.importWorkspaceFiles(botId, files),

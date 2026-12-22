@@ -252,6 +252,7 @@ export function ImportBotDialog({
       origin: 'kettu-zip',
       bot,
       plan: zipPackage.preview.plan,
+      offlineHandle: zipPackage.preview.offlineHandle,
       packageLabel: pathBasename(zipPackage.targetPath),
       archiveSizeBytes: bot.archiveSizeBytes,
     }
@@ -266,6 +267,7 @@ export function ImportBotDialog({
       origin: 'folder',
       bot,
       plan: folderPackage.preview.plan,
+      offlineHandle: folderPackage.preview.offlineHandle,
       packageLabel: pathBasename(folderPackage.targetPath),
     }
   }, [folderPackage])
@@ -355,6 +357,7 @@ export function ImportBotDialog({
       const avatar = resolvePreviewBotAvatar(activeCandidate.bot)
       const result = await hostAt(hostId, 'migration.apply', {
         plan: activeCandidate.plan,
+        ...(activeCandidate.offlineHandle ? { offlineHandle: activeCandidate.offlineHandle } : {}),
         options: {
           importProjects: false,
           importSessions: false,
