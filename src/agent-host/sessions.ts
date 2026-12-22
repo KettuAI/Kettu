@@ -37537,7 +37537,7 @@ export class SessionManager {
     // across open/new sessions and agent switches. Elicitations, opaque code-exec, and destructive
     // requests are never auto-approved.
     const botMcpTool =
-      isBotSession && isPlainToolGate
+      isBotSession && isPlainToolGate && !request.mustAsk
         ? resolveBotMcpToolTarget({
             ...(request.mcpTool !== undefined ? { mcpTool: request.mcpTool } : {}),
             ...(gateEntry?.kind === 'tool'
@@ -37595,6 +37595,7 @@ export class SessionManager {
     if (
       !blockedByStepPaths &&
       live.sessionAlwaysAllow &&
+      !request.mustAsk &&
       live.routineScope === null &&
       (live.record.origin === 'task' ||
         live.record.origin === 'bot_work' ||
@@ -37670,23 +37671,24 @@ export class SessionManager {
       !elicitation &&
       !request.nonBlocking &&
       !(asked?.kind === 'tool' && asked.question !== undefined)
-    const sessionAllowAction = blockedByStepPaths
-      ? null
-      : resolveSessionAlwaysAllowAction({
-          agentId: live.record.agentId,
-          origin: live.record.origin,
-          config: live.thread.session.config,
-          hasRoutineScope: scopeActive,
-          routineTurnEnded: live.routineTurnEnded && !this.routineRunActive(live),
-          isAutoFix: this.autoFixSessions.has(live.id),
-          isPlainToolRequest,
-          toolKind: asked?.kind === 'tool' ? asked.toolKind : undefined,
-          risk: computedRisk,
-          heuristicRisky,
-          options: request.options,
-          allowFullAccess: this.allowsAgentFullAccess(live.record.agentId),
-          ...(isEnforcedPiUserSubsession ? { hasEnforcedGate: true } : {}),
-        })
+    const sessionAllowAction =
+      blockedByStepPaths || request.mustAsk
+        ? null
+        : resolveSessionAlwaysAllowAction({
+            agentId: live.record.agentId,
+            origin: live.record.origin,
+            config: live.thread.session.config,
+            hasRoutineScope: scopeActive,
+            routineTurnEnded: live.routineTurnEnded && !this.routineRunActive(live),
+            isAutoFix: this.autoFixSessions.has(live.id),
+            isPlainToolRequest,
+            toolKind: asked?.kind === 'tool' ? asked.toolKind : undefined,
+            risk: computedRisk,
+            heuristicRisky,
+            options: request.options,
+            allowFullAccess: this.allowsAgentFullAccess(live.record.agentId),
+            ...(isEnforcedPiUserSubsession ? { hasEnforcedGate: true } : {}),
+          })
     const allowOnceForSession = sessionAllowAction
       ? (request.options.find((option) => option.kind === 'allow_once') ?? null)
       : null
@@ -37797,6 +37799,8 @@ export class SessionManager {
               requestId,
               options,
               ...(request.questions ? { questions: request.questions } : {}),
+              ...(request.questionsTogether ? { questionsTogether: true as const } : {}),
+              ...(request.mustAsk ? { mustAsk: true as const } : {}),
               ...(plan ? { plan: { markdown: request.plan!, previous: plan.previous } } : {}),
               ...(elicitation ? { elicitation } : {}),
               risky,

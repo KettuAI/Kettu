@@ -953,7 +953,7 @@ export class AcpV2Connection implements AgentConnection {
           let answer
           try {
             answer = await this.openAsks.run(ctx.params, ctx.signal, (signal) =>
-              askInCard(ctx.params, asked, signal, (message) =>
+              askInCard(ctx.params, asked, signal, this.version, (message) =>
                 hooks.log('info', message, { sessionId }),
               ),
             )
