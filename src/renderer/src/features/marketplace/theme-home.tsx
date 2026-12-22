@@ -23,7 +23,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { bundledThemesInfo } from 'shiki/themes'
 import { validateThemeCss, type ThemeAssetKind } from '@shared/theme-css'
-import { readThemeMix } from '@shared/theme-mix'
+import { isComponentPack, packInUse, readThemeMix } from '@shared/theme-mix'
 import { classifyThemeAsset } from '@shared/theme-package'
 import { CoalescedSaveQueue } from '@shared/theme-tweak-queue'
 import {
@@ -102,6 +102,7 @@ import { isPackageCodeThemeAsset } from '@renderer/lib/theme-code-registry'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
+  chooseTheme,
   loadLocalThemes,
   localThemesPushVersion,
   receiveThemes,
@@ -119,6 +120,7 @@ import { openPluginPage } from './plugin-landing'
 import { openPublishSource, type PublishSource } from './publish-flow'
 import { askAgent } from './published-model'
 import { SaveThemeDialog } from './save-theme-dialog'
+import { ThemeComponentsSection } from './theme-components'
 import { uninstallMarketplaceTheme } from './theme-hooks'
 import { ThemeTweakPreview } from './theme-tweak-preview'
 
@@ -261,7 +263,11 @@ function ThemeHomeInner({
   const pinnedMode = useMemo(() => themePinnedMode(baseTheme), [baseTheme])
   const storedRecord = themesState.tweaks?.[id] ?? null
   const isTweaked = hasThemeTweaks(themesState, id)
-  const isActive = themesState.chosen === id && !themesState.failed
+  // A pack of components alone has no look of its own to preview or adjust.
+  const isPack = baseInstalled !== null && isComponentPack(baseInstalled)
+  const isActive = isPack
+    ? packInUse(baseInstalled, appearance.themeComponents)
+    : themesState.chosen === id && !themesState.failed
   const safeModeActive = themesState.safeMode?.active === true
 
   const storedTweak = useMemo(() => storedRecord?.tweak ?? emptyThemeTweak(), [storedRecord])
@@ -555,7 +561,7 @@ function ThemeHomeInner({
 
   const applyTheme = async () => {
     try {
-      await useSettingsStore.getState().update({ appearance: { colorTheme: id } })
+      await chooseTheme(id)
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
     }
@@ -1156,20 +1162,22 @@ function ThemeHomeInner({
         </div>
       )}
 
-      <ThemeTweakPreview
-        themeId={id}
-        effectiveTheme={effectiveTheme}
-        editMode={editMode}
-        revision={revision}
-        contrastIssues={modeContrastIssues}
-        otherMode={otherMode}
-        otherModeIssueCount={otherModeContrastCount}
-        darkenFixes={darkenFixes}
-        onDarkenOverlay={() => applyDarkenOverlay()}
-        headerExtra={modeSwitcher}
-        quietOk
-        className="mx-theme-home__preview"
-      />
+      {!isPack && (
+        <ThemeTweakPreview
+          themeId={id}
+          effectiveTheme={effectiveTheme}
+          editMode={editMode}
+          revision={revision}
+          contrastIssues={modeContrastIssues}
+          otherMode={otherMode}
+          otherModeIssueCount={otherModeContrastCount}
+          darkenFixes={darkenFixes}
+          onDarkenOverlay={() => applyDarkenOverlay()}
+          headerExtra={modeSwitcher}
+          quietOk
+          className="mx-theme-home__preview"
+        />
+      )}
 
       {declaredOptions.length > 0 && (
         <section className="mx-group">
@@ -1304,7 +1312,9 @@ function ThemeHomeInner({
         </section>
       )}
 
-      <section className="mx-group">
+      {baseInstalled && <ThemeComponentsSection item={baseInstalled} />}
+
+      <section className="mx-group" hidden={isPack}>
         <div className="mx-themes-head">
           <h3>{t('marketplace:themes.home.overridesTitle')}</h3>
         </div>
@@ -1696,7 +1706,7 @@ function ThemeHomeInner({
         </div>
       </section>
 
-      <section className="mx-group">
+      <section className="mx-group" hidden={isPack}>
         <div className="mx-themes-head">
           <h3>{t('marketplace:themes.home.customizeTitle')}</h3>
         </div>

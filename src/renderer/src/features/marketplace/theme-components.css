@@ -1,0 +1,62 @@
+/* The parts of the interface a theme draws, each shown as it draws it. */
+
+.kc-choose__about {
+  margin: -4px 0 10px;
+  color: var(--faint);
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
+}
+.kc-choose__head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+.kc-choose__problem {
+  color: var(--warning);
+  overflow-wrap: anywhere;
+}
+.kc-preview {
+  display: grid;
+  max-height: calc(220px * var(--ui-scale));
+  overflow: hidden;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-app);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+}
+.kc-preview:not(:has([data-kc])) {
+  min-height: calc(56px * var(--ui-scale));
+}
+.kc-preview--card {
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  max-height: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+.kc-preview__part {
+  min-width: 0;
+  max-width: 100%;
+  justify-self: center;
+}
+.kc-preview__part:not([style]) {
+  justify-self: stretch;
+}
+/* A part as wide as the conversation, made small enough for a card. */
+.kc-preview--card .kc-preview__part:not([style]) {
+  width: 640px;
+  max-width: none;
+  justify-self: center;
+  zoom: 0.54;
+}
+/* Stands for what Kettu puts there. */
+.kc-preview__place {
+  padding: 1px 7px;
+  border-radius: 99px;
+  background: var(--bg-hover);
+  color: var(--faint);
+  font-size: calc(11px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
+  white-space: nowrap;
+}

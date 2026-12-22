@@ -3494,6 +3494,8 @@ export class ThemeStore {
     } else if (choose && id !== this.chosen) {
       // Through the setting, unless the theme is the chosen one already.
       select(id)
+      // A component pack changes no theme, so nothing came back to say it is there.
+      if (id !== this.chosen) this.publish()
     } else this.publish()
     return { status: 'installed', id, ignored }
   }

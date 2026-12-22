@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { pluginOfTheme } from '@shared/plugin-themes'
-import { collectAllowedThemeIds, readThemeMix } from '@shared/theme-mix'
+import { collectAllowedThemeIds, readThemeMix, themeChoice } from '@shared/theme-mix'
 import { hasThemeTweaks, resolveEffectiveTheme } from '@shared/theme-tweaks'
 import { BUILTIN_THEME_ID, type Theme, type ThemesState } from '@shared/themes'
 import { componentSources, syncThemeComponents } from '@renderer/features/theme-components/sync'
@@ -276,6 +276,13 @@ export async function leaveUninstalledPluginTheme(): Promise<void> {
     .getState()
     .update({ appearance: { colorTheme: BUILTIN_THEME_ID } })
     .catch((error: unknown) => console.error("Could not leave a plugin's theme", error))
+}
+
+/** Puts a theme on; a component pack only takes over the parts it draws. */
+export function chooseTheme(id: string): Promise<void> {
+  const { settings, update } = useSettingsStore.getState()
+  const { installed } = useThemesStore.getState().state
+  return update({ appearance: themeChoice(id, installed, settings.appearance.themeComponents) })
 }
 
 /** The main window's part: every new list is checked for a plugin's theme left behind. */

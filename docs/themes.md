@@ -23,6 +23,7 @@ This reference documents the tokens and stable DOM selectors exposed by the Kett
 A format 2 theme package holds `theme.json`, an optional `theme.css`, `assets/`, and `components/` with the templates of the parts of the interface the theme draws itself ([reference](./theme-components.md)).
 
 - **Files Kettu does not know are left out**: a package may carry files a newer Kettu reads. An older one installs the theme without them and names them after installing. Unknown types inside `assets/`, unsafe paths, and files over their size limit still refuse the package.
+- **A package of components alone** has no `light`, `dark`, `fonts`, `tokens`, `backgrounds`, `window`, `icons`, `sounds` or `theme.css`. Using it changes only the parts it draws and leaves the user's theme as it is (from 0.1.98). The user can also take one component of any theme, under **Components** on its page or among the installed themes.
 - **`minKettuVersion`** in `theme.json`, such as `"0.2.0"`, is the oldest Kettu the theme works with. An older one refuses the theme and says which version it needs.
 - **`layout`** in `theme.json` arranges groups of the interface by their public name: `at` places a group, `show` leaves it out, `order` and `hide` take ids of its entries, and `hover` shows entries only while their row is pointed at. It is a default: an arrangement the user made wins.
 
