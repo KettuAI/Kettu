@@ -182,7 +182,6 @@
     "missing": "未找到",
     "newSessionIn": "在 {{name}} 中新建会话",
     "noProject": "无项目",
-    "noProjectTooltip": "每个会话都在各自的临时文件夹中运行",
     "newSessionNoProject": "新建无项目会话",
     "importSessions": "导入会话…",
     "menu": {
@@ -383,10 +382,7 @@
       "bodyNoSessions": "它会从侧边栏移除；随时可以再打开。"
     },
     "repos": {
-      "headerCount_other": "{{count}} 个仓库",
-      "headerWithChanges": "{{repos}} 个仓库 · {{changes}} 处更改",
-      "moreClean_other": "+{{count}} 个无改动仓库",
-      "clickToOpenGit": "点击仓库在 Git 面板打开"
+      "moreClean_other": "+{{count}} 个无改动仓库"
     }
   },
   "projectGroup": {

@@ -10,6 +10,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import {
   activityOf,
   useHostActivity,
+  waitingElsewhere,
   type HostActivity,
 } from '@renderer/features/sidebar/host-activity'
 import { useThisDeviceText } from '@renderer/features/sidebar/this-device'
@@ -66,12 +67,8 @@ function FootBar({ hosts }: { hosts: OtherHost[] }) {
   const aggregate =
     state.isAllSelected || state.isOnlineSelected || state.selectedWorkspace !== null
   const shownId = aggregate ? undefined : state.selectedRemote ? state.selectedRemote.id : null
-  // While one computer is shown, another one's waiting work still gets a dot on the arrows.
-  const nudge =
-    shownId !== undefined &&
-    [null, ...hosts.map((host) => host.id)].some(
-      (id) => id !== shownId && activityOf(activity, id).waiting > 0,
-    )
+  // While one computer is shown, another online one's waiting work still gets a dot on the arrows.
+  const nudge = shownId !== undefined && waitingElsewhere(activity, hosts, shownId)
 
   const status = state.selectedWorkspace
     ? t('hostBar.count', { count: state.workspaceMemberNames.length })

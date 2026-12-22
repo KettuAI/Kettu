@@ -1,22 +1,14 @@
 import { useMemo } from 'react'
-import { Copy01Icon, Layers01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { Project } from '@shared/agent-host'
-import { projectPrimaryHostPath } from '@shared/project-menu'
 import { openProjectRepoInGitPane } from '@renderer/features/git/pane/open-pane'
 import { RepoRow } from '@renderer/features/git/pane/repo-row'
-import { Glyph } from '@renderer/features/shell/glyph'
-import { ProjectMark } from '@renderer/features/shell/project-icon'
-import { copyWithToast } from '@renderer/lib/clipboard'
 import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
 import { cn } from '@renderer/lib/utils'
 import { useGitStore } from '@renderer/stores/git'
 import {
-  compactDisplayPath,
-  isProjectRepository,
   mergeRepositoryItems,
   selectHoverCardRepositories,
-  summarizeProjectRepositories,
   type MergedRepositoryItem,
 } from '@renderer/stores/project-repos'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -38,24 +30,11 @@ function attachRepoCardGlide(el: HTMLDivElement | null): (() => void) | void {
 }
 
 /**
- * Sidebar HoverCard content for multi-repository projects: lists repositories grouped by
+ * The repositories in the hover card of a multi-repository project, grouped by
  * "In this project" and "Added folders", prioritizing dirty/ahead/behind repositories when more
  * than 8 exist. Clicking any repository opens the Git pane directly on that repository.
  */
-export function ProjectReposCard({
-  project,
-  open,
-  folderLabel,
-  bare = false,
-  onClose,
-}: {
-  project: Project
-  open: boolean
-  folderLabel?: string
-  /** Only the repositories, for a card that already names the project above them. */
-  bare?: boolean
-  onClose: () => void
-}) {
+export function ProjectReposCard({ project, onClose }: { project: Project; onClose: () => void }) {
   const { t } = useTranslation(['sidebar', 'git'])
   const summaries = useGitStore((s) => s.repositories[project.path])
   const statusMap = useGitStore((s) => s.status)
@@ -69,7 +48,6 @@ export function ProjectReposCard({
     () => mergeRepositoryItems(project, summaries, statusMap, activeSessionFolder),
     [project, summaries, statusMap, activeSessionFolder],
   )
-  const summary = useMemo(() => summarizeProjectRepositories(items), [items])
   const { shown, hiddenCleanCount } = useMemo(() => selectHoverCardRepositories(items), [items])
   const hasAddedGroup = useMemo(() => shown.some((item) => item.source === 'added'), [shown])
   const inProject = useMemo(
@@ -83,50 +61,8 @@ export function ProjectReposCard({
     openProjectRepoInGitPane(project, item.root)
   }
 
-  const rawProjectPath = projectPrimaryHostPath(project)
-
   return (
     <div data-project-repos-card={project.path} className="flex flex-col">
-      {!bare && (
-        <div className="mb-1 border-b border-subtle px-2 pt-1.5 pb-2">
-          <div className="flex items-center gap-1.75 text-row font-semibold text-primary">
-            <ProjectMark
-              icon={project.icon}
-              open={open}
-              repo={isProjectRepository(project)}
-              folderSize={18}
-            />
-            <span className="min-w-0 truncate">{project.name}</span>
-          </div>
-          <button
-            type="button"
-            data-project-repos-copy-path=""
-            title={rawProjectPath}
-            aria-label={`${t('sidebar:project.menu.copyPath')}: ${rawProjectPath}`}
-            onClick={() => copyWithToast(rawProjectPath, t('sidebar:project.copiedPath'))}
-            className="group/path -mx-1 mt-0.5 flex w-[calc(100%+0.5rem)] cursor-pointer items-center justify-between gap-1.5 rounded-lg px-1 py-0.75 text-left font-mono text-hint text-tertiary transition-colors duration-(--duration-fast) outline-none hover:bg-hover focus-visible:bg-hover"
-          >
-            <span className="min-w-0 flex-1 truncate">{compactDisplayPath(project.path)}</span>
-            <Glyph
-              icon={Copy01Icon}
-              size={13}
-              className="shrink-0 opacity-0 transition-opacity duration-(--duration-fast) group-hover/path:opacity-100 group-focus-visible/path:opacity-100 no-hover:opacity-100"
-            />
-          </button>
-          <div className="mt-1.25 flex items-center gap-1.5 text-small text-secondary tabular">
-            <Glyph icon={Layers01Icon} size={12} className="shrink-0 text-tertiary" />
-            <span>
-              {summary.totalChanges > 0
-                ? t('sidebar:project.repos.headerWithChanges', {
-                    repos: summary.repoCount,
-                    changes: summary.totalChanges,
-                  })
-                : t('sidebar:project.repos.headerCount', { count: summary.repoCount })}
-            </span>
-          </div>
-        </div>
-      )}
-
       <div
         ref={attachRepoCardGlide}
         className="relative isolate max-h-74 overflow-x-hidden overflow-y-auto overscroll-contain [--glide-fill-bg:var(--bg-selected)]"
@@ -170,13 +106,6 @@ export function ProjectReposCard({
           </div>
         )}
       </div>
-
-      {!bare && (
-        <div className="mx-1 mt-1 flex items-center justify-between gap-2 border-t border-subtle px-1 pt-1.5 pb-0.5 text-hint text-tertiary">
-          <span className="min-w-0 truncate">{folderLabel ?? ''}</span>
-          <span className="shrink-0">{t('sidebar:project.repos.clickToOpenGit')}</span>
-        </div>
-      )}
     </div>
   )
 }
