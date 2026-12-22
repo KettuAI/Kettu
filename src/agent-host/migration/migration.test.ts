@@ -5,7 +5,7 @@ import JSZip from 'jszip'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Project, SessionSummary } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
-import type { BotDraft, BotMoveFile, BotView } from '@shared/bots'
+import type { Bot, BotDraft, BotMoveFile, BotView } from '@shared/bots'
 import type { MemoryDraft, MemoryScope } from '@shared/memory'
 import type {
   MigratedSession,
@@ -16,7 +16,9 @@ import type {
 import type { ProjectScript } from '@shared/project-scripts'
 import type { RoutineDraft, RoutineView } from '@shared/routines'
 import type { SessionImportParams } from '@shared/session-import'
+import { botExportZip } from '../bots/export'
 import { HostError } from '../errors'
+import { BuiltinMarkdownDriver } from '../memory/builtin-driver'
 import { tempFolder } from '../testing/temp'
 import { detectExternalWorkbenches } from './detect'
 import { MigratorCancelledError, MigratorIntegrityError, MigratorRunner } from './migrator-runner'
@@ -1416,5 +1418,150 @@ describe('migrated session accounts (#8739)', () => {
     const second = await service.apply({ plan, options: SESSIONS_ONLY })
     expect(second).toMatchObject({ sessionsImported: 0, sessionsSkipped: 1 })
     expect(imported).toHaveLength(1)
+  })
+})
+
+describe('memories of a Bot export (#8872)', () => {
+  it('brings each memory back once, as it was, from the .zip and from its unpacked folder', async () => {
+    const dir = await realpath(await makeTempDir())
+    const memory = new BuiltinMarkdownDriver({
+      root: path.join(dir, 'memory'),
+      log: () => {},
+      projects: () => [],
+      now: Date.now,
+    })
+    const scopeOf = (id: string) => ({ layer: 'bot' as const, bot: { id, name: id } })
+    const by = { agentId: 'claude-code' as const, sessionId: null }
+    const drafts: MemoryDraft[] = [
+      { title: 'Merge: "dev" first', description: 'Where changes land', body: '# Why\n\nCI runs.' },
+      { title: '\u6d4b\u8bd5', description: '', body: 'Run one file.' },
+    ]
+    for (const draft of drafts) await memory.create(scopeOf('old'), draft, by)
+
+    const from = path.join(dir, 'memory', 'bots', 'old')
+    const files: BotMoveFile[] = await Promise.all(
+      (await readdir(from)).map(async (name) => ({
+        path: name,
+        data: (await readFile(path.join(from, name))).toString('base64'),
+      })),
+    )
+    expect(files.map((file) => file.path)).toContain('MEMORY.md')
+    const zipPath = path.join(dir, 'helper.zip')
+    await writeFile(
+      zipPath,
+      await botExportZip({
+        bot: { name: 'Helper', handle: 'helper' } as Bot,
+        roleMarkdown: '# Helper',
+        avatar: null,
+        chats: [],
+        memory: files,
+        space: [],
+        agentName: (id) => id,
+      }),
+    )
+    const folder = await botFolder(dir, 'unpacked', {})
+    await mkdir(path.join(folder, 'memory'))
+    for (const file of files) {
+      await writeFile(path.join(folder, 'memory', file.path), Buffer.from(file.data, 'base64'))
+    }
+
+    for (const [id, targetPath] of [
+      ['from-zip', zipPath],
+      ['from-folder', folder],
+    ] as const) {
+      const { service } = testService(dir, {
+        saveBotMemory: (_scope, _id, draft, source) => memory.create(scopeOf(id), draft, source),
+      })
+      const preview = await service.inspectOffline({ scanId: id, targetPath })
+      expect(preview.summary.botMemoriesCount).toBe(2)
+      const receipt = await service.apply({ plan: preview.plan, options: BOTS_ONLY })
+      expect(receipt.warnings).toEqual([])
+      const saved = (await memory.list(scopeOf(id))).items.map(({ title, description, body }) => ({
+        title,
+        description,
+        body,
+      }))
+      expect(saved).toHaveLength(2)
+      expect(saved).toEqual(expect.arrayContaining(drafts))
+    }
+  })
+
+  it('keeps a MEMORY.md someone wrote, reading it once', async () => {
+    const dir = await makeTempDir()
+    const zip = new JSZip()
+    zip.file('ROLE.md', '# Helper')
+    zip.file('memory/MEMORY.md', 'Tag releases after CI passes.')
+    const zipPath = path.join(dir, 'helper.zip')
+    await writeFile(zipPath, await zip.generateAsync({ type: 'nodebuffer' }))
+    const { plan } = await inspectOfflineMigrationTarget(zipPath)
+    expect(plan.bots[0]?.memories).toEqual([
+      { filename: 'memory/MEMORY.md', content: 'Tag releases after CI passes.' },
+    ])
+  })
+})
+
+describe('what a migration could not import (#8873)', () => {
+  it('counts and names every project and session left out, with the reason', async () => {
+    const dir = await realpath(await makeTempDir())
+    const gone = path.join(dir, 'gone')
+    const { service } = testService(dir, {
+      listProjects: () => [{ name: 'here', path: dir } as Project],
+      addProject: async () => {
+        throw new Error('not allowed')
+      },
+      importSession: async () => {
+        throw new Error('no history')
+      },
+    })
+    const refused = path.join(dir, 'refused')
+    await mkdir(refused)
+    const project = (name: string, at: string) => ({
+      id: name,
+      source: 'orca' as const,
+      name,
+      path: at,
+      worktreePaths: [],
+    })
+    const session = (title: string, cwd: string): MigratedSession => ({
+      dedupeKey: title,
+      source: 'orca',
+      harnessId: 'claude-code',
+      canonicalConfigDir: null,
+      nativeSessionId: title,
+      title,
+      cwd,
+      projectRoot: cwd,
+      externalWorktree: false,
+      tier: 'A',
+    })
+    const plan: MigrationPlanV1 = {
+      schemaVersion: 1,
+      migratorVersion: '0.1.0',
+      generatedAt: '2026-12-21T00:00:00.000Z',
+      sources: [],
+      projects: [project('here', dir), project('gone', gone), project('refused', refused)],
+      sessions: [session('Lost', gone), session('Broken', dir)],
+      bots: [],
+      repoInitScripts: [],
+      skipped: [],
+      warnings: [],
+    }
+    const receipt = await service.apply({
+      plan,
+      options: { ...SESSIONS_ONLY, importProjects: true },
+    })
+    expect(receipt).toMatchObject({
+      projectsAdded: 0,
+      projectsSkipped: 1,
+      projectsFailed: 2,
+      sessionsImported: 0,
+      sessionsFailed: 2,
+    })
+    expect(receipt.warnings.map((w) => [w.label, w.message])).toEqual([
+      ['gone', expect.stringContaining(gone)],
+      ['refused', 'not allowed'],
+      ['Lost', expect.stringContaining(gone)],
+      ['Broken', 'no history'],
+    ])
   })
 })

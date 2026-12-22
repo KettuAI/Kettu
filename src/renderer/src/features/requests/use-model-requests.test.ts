@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { RAW_FOLDED, resolveRequestRawView, type ModelRequestRaw } from '@shared/model-requests'
+import {
+  RAW_FOLDED,
+  resolveRequestRawView,
+  type ModelRequestRaw,
+  type ModelRequestsPage,
+  type RequestTurn,
+} from '@shared/model-requests'
 
 interface EffectSlot {
   deps: readonly unknown[] | undefined
@@ -188,7 +194,7 @@ vi.mock('@renderer/lib/host', () => ({
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }))
 
-import { useRequestRaw } from './use-model-requests'
+import { useModelRequests, useRequestRaw } from './use-model-requests'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -446,5 +452,91 @@ describe('useRequestRaw regressions (#7094)', () => {
     slowFull.reject(new Error('cancelled after unmount'))
     await flushMicrotasks()
     expect(hook.current.fullError).toBeNull()
+  })
+})
+
+describe('useModelRequests paging (#6668)', () => {
+  const turn = (id: string): RequestTurn => ({
+    id,
+    index: null,
+    prompt: id,
+    startedAt: null,
+    requests: [],
+  })
+  const page = (id: string, before: string | null): ModelRequestsPage => ({
+    source: 'pi',
+    turns: [turn(id)],
+    before,
+  })
+  /** Answers the newest reads and the older ones from their own queues, in order. */
+  function serve(newest: unknown[], older: unknown[]): string[] {
+    const asked: string[] = []
+    hostMock.mockImplementation((method: string, params: { before?: string }) => {
+      if (method !== 'sessions.modelRequests') return Promise.resolve(null)
+      if (params.before !== undefined) asked.push(params.before)
+      const next = (params.before === undefined ? newest : older).shift()
+      return next instanceof Error ? Promise.reject(next) : Promise.resolve(next)
+    })
+    return asked
+  }
+
+  beforeEach(() => {
+    hostMock.mockReset()
+  })
+
+  it('takes the cursor from the first real page, and keeps it on later reads', async () => {
+    const asked = serve(
+      [null, page('t3', 'c3'), null, page('t4', 'c4')],
+      [page('t2', 'c2'), page('t1', null)],
+    )
+    const hook = mountHook(() => useModelRequests('s-1'))
+    await flushMicrotasks()
+    expect(hook.current.available).toBe(false)
+
+    hook.current.retry()
+    await flushMicrotasks()
+    expect(hook.current.more).toBe(true)
+    hook.current.loadOlder()
+    await flushMicrotasks()
+
+    hook.current.retry()
+    await flushMicrotasks()
+    hook.current.retry()
+    await flushMicrotasks()
+    hook.current.loadOlder()
+    await flushMicrotasks()
+    expect(asked).toEqual(['c3', 'c2'])
+    expect(hook.current.turns.map((t) => t.id)).toEqual(['t1', 't2', 't3', 't4'])
+    expect(hook.current.more).toBe(false)
+    hook.unmount()
+  })
+
+  it('keeps the rows and the cursor when an older page fails, apart from the newest error', async () => {
+    const asked = serve(
+      [page('t2', 'c2'), page('t2', 'c2'), new Error('newest')],
+      [new Error('older'), page('t1', null)],
+    )
+    const hook = mountHook(() => useModelRequests('s-1'))
+    await flushMicrotasks()
+    hook.current.loadOlder()
+    await flushMicrotasks()
+    expect(hook.current).toMatchObject({ olderFailed: true, error: null, more: true })
+    expect(hook.current.turns.map((t) => t.id)).toEqual(['t2'])
+
+    // Reading the newest page again, well or not, leaves the older page's failure alone.
+    hook.current.retry()
+    await flushMicrotasks()
+    expect(hook.current).toMatchObject({ olderFailed: true, error: null })
+    hook.current.retry()
+    await flushMicrotasks()
+    expect(hook.current).toMatchObject({ olderFailed: true, error: 'newest' })
+
+    hook.current.loadOlder()
+    expect(hook.current).toMatchObject({ olderFailed: false, loadingOlder: true })
+    await flushMicrotasks()
+    expect(asked).toEqual(['c2', 'c2'])
+    expect(hook.current).toMatchObject({ olderFailed: false, error: 'newest', more: false })
+    expect(hook.current.turns.map((t) => t.id)).toEqual(['t1', 't2'])
+    hook.unmount()
   })
 })

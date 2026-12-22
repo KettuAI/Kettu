@@ -83,20 +83,23 @@ import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { DecisionFullCard } from '@renderer/features/session/decision/decision-card'
 import { answeredBy, respondToPermission } from '@renderer/features/session/entries/helpers'
-import { useCornered } from '@renderer/features/shell/corner'
-import { CornerControlsSpace } from '@renderer/features/shell/top-bar'
+import { useCaptioned, useCornered } from '@renderer/features/shell/corner'
+import { SHEET_HEAD } from '@renderer/features/shell/sheet'
+import { CaptionSpace, CornerControlsSpace } from '@renderer/features/shell/top-bar'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { eventOriginTarget } from '@renderer/lib/affect-popover'
 import { basename, longAgo, shortAgo } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
-import { pageGlide } from '@renderer/lib/page-glide'
+import { pageGlide } from '@renderer/lib/row-glide'
 import { isMod, isWeb } from '@renderer/lib/platform'
 import {
   queryProtectedEntryControl,
   queryProtectedOverlayLayers,
 } from '@renderer/lib/protected-surface'
 import { useNow } from '@renderer/lib/use-now'
+import { PAGE_ICON } from '@renderer/features/sidebar/sidebar-pages'
+import { cn } from '@renderer/lib/utils'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { agentName } from '@renderer/stores/agents'
 import { refreshHostArtifacts } from '@renderer/stores/artifacts'
@@ -237,6 +240,7 @@ export default function OverviewPage() {
   const namesHosts = useNamesHosts()
   const hostName = useHostName()
   const cornered = useCornered()
+  const captioned = useCaptioned()
   const remotes = useHostsStore(otherHosts)
 
   const sessionsLoaded = useSessionsStore((s) => s.loaded)
@@ -2066,14 +2070,17 @@ export default function OverviewPage() {
       className="k-ov"
       data-narrow={narrow || undefined}
     >
-      {/* ---------- 1. Unified 44px 3-Column Native TopBar ---------- */}
+      {/* ---------- 1. 3-Column Head in the Title Row ---------- */}
       <header
         data-kettu-region="topbar"
-        className="k-ov-topbar app-region-drag"
+        className={cn('k-ov-topbar app-region-drag', SHEET_HEAD)}
         data-cornered={cornered || undefined}
       >
         <div className="k-ov-topbar__left">
           {cornered && <CornerControlsSpace />}
+          <span className="k-ov-topbar__icon">
+            <Icon icon={PAGE_ICON.overview} size={16} />
+          </span>
           <h1 className="k-ov-topbar__title">{t('title')}</h1>
           {namesHosts && !isWeb && hostMenuItems.length > 0 && (
             <div className="app-region-no-drag">
@@ -2154,6 +2161,7 @@ export default function OverviewPage() {
               </span>
             </Button>
           )}
+          {captioned && <CaptionSpace />}
         </div>
       </header>
 

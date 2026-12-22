@@ -574,7 +574,7 @@ export function RepoSwitcher({
                       disabled={addingPath !== null}
                       aria-label={t('repos.addToWorktree', { name: repo.name })}
                       onClick={() => void handleAddRepo(repo.path)}
-                      className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-control text-secondary transition-colors duration-(--duration-fast) outline-none select-none hover:bg-selected hover:text-primary focus-visible:bg-selected disabled:cursor-not-allowed disabled:opacity-50"
+                      className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-control text-secondary transition-colors duration-(--duration-fast) outline-none select-none hover:text-primary focus-visible:bg-selected disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <span className="grid size-3.5 shrink-0 place-items-center text-tertiary">
                         {busy ? (

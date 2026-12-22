@@ -38,7 +38,13 @@ import {
   type ExistingWorktreeSelection,
   type WorktreeBranchResolution,
 } from '@shared/existing-worktree'
-import type { BranchInfo, BranchList, GitStatus, ProjectWorktreeSettings } from '@shared/git'
+import {
+  changedFileCount,
+  type BranchInfo,
+  type BranchList,
+  type GitStatus,
+  type ProjectWorktreeSettings,
+} from '@shared/git'
 import { createImeCompositionGuard } from '@shared/ime-guard'
 import type { WorkspaceWhere } from '@shared/worktree-workspace'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
@@ -63,7 +69,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { basename, shortAgo } from '@renderer/lib/format'
-import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
+import { glideRef } from '@renderer/lib/row-glide'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, hostPath, onHost } from '@renderer/lib/host-paths'
 import { glide } from '@renderer/lib/motion'
@@ -710,12 +716,7 @@ function Home({
   const slug = useWorktreeChoice((s) => s.slug)
   const branch = useWorktreeChoice((s) => namedBranch(s, projectPath))
   const template = useWorktreeChoice((s) => s.template[projectPath])
-  const uncommitted = status
-    ? status.changes.staged +
-      status.changes.unstaged +
-      status.changes.untracked +
-      status.changes.conflicted
-    : 0
+  const uncommitted = status ? changedFileCount(status.changes) : 0
   const kind = hasBaseTarget ? baseKind(base, baseCurrent, baseDetached, loaded) : 'branch'
   const oid = hasBaseTarget ? baseOid(base, baseStatus, loaded) : null
   const frame = template === undefined ? null : slugFrame(template)
@@ -978,12 +979,12 @@ function TruncatedTooltipText({
   )
 }
 
-const WORKTREE_REPO_LIST_GLIDE: GlideFillOptions = {
+const attachWorktreeRepoListGlide = glideRef({
   resolve: (target) => target.closest('[data-slot="worktree-repo-row"]') ?? undefined,
   followFocus: true,
-}
+})
 
-const WORKTREE_ROWS_GLIDE: GlideFillOptions = {
+const attachWorktreeRowsGlide = glideRef({
   resolve: (target) => {
     const row = target.closest(
       '[data-slot="local-branch-row"], [data-slot="worktree-base-row"], [data-slot="worktree-name-row"]',
@@ -992,29 +993,14 @@ const WORKTREE_ROWS_GLIDE: GlideFillOptions = {
     return undefined
   },
   followFocus: true,
-}
+})
 
-const WORKTREE_ACTIONS_GLIDE: GlideFillOptions = {
+const attachWorktreeActionsGlide = glideRef({
   resolve: (target) =>
     target.closest('[data-slot="worktree-action-open"], [data-slot="worktree-action-new"]') ??
     undefined,
   followFocus: true,
-}
-
-function attachWorktreeActionsGlide(el: HTMLDivElement | null): (() => void) | void {
-  if (!el || !supportsFineHover()) return
-  return attachGlideFill(el, WORKTREE_ACTIONS_GLIDE)
-}
-
-function attachWorktreeRepoListGlide(el: HTMLDivElement | null): (() => void) | void {
-  if (!el || !supportsFineHover()) return
-  return attachGlideFill(el, WORKTREE_REPO_LIST_GLIDE)
-}
-
-function attachWorktreeRowsGlide(el: HTMLDivElement | null): (() => void) | void {
-  if (!el || !supportsFineHover()) return
-  return attachGlideFill(el, WORKTREE_ROWS_GLIDE)
-}
+})
 
 /** Shared multi-repository checklist used by WorktreeMenu and workflow suggestion cards. */
 export function WorktreeRepoChecklist({

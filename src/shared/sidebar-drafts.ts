@@ -110,7 +110,7 @@ const NEW_SESSION_BOT_PREFIX = `${NEW_SESSION_DRAFT_PREFIX}bot:`
 
 /**
  * Whether `id` is a trackable New session draft key (`new`, `new:project:<path>`,
- * `new:scratch:<host|local>`, `new:sub:<parentId>`, or `new:bot:<botId>`).
+ * `new:scratch:<host|local>[:<folder>]`, `new:sub:<parentId>`, or `new:bot:<botId>`).
  */
 export function isTrackableNewSessionDraftId(id: string): boolean {
   if (id === NEW_SESSION_DRAFT) return true
@@ -136,7 +136,7 @@ export function isTrackableSessionDraftId(id: string): boolean {
 
 /**
  * Whether `id` is tracked in the live reactive sidebar draft set: real sessions plus scoped or
- * fallback New session drafts (`new`, `new:project:<path>`, `new:scratch:<host|local>`,
+ * fallback New session drafts (`new`, `new:project:<path>`, `new:scratch:<host|local>[:<folder>]`,
  * `new:sub:<parentId>`), excluding `bot:` and empty or malformed keys.
  */
 export function isTrackableDraftId(id: string): boolean {

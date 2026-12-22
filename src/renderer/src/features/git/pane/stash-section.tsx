@@ -36,7 +36,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { shortAgo } from '@renderer/lib/format'
-import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
+import { glideRef } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { openGitDialog, useGitStore } from '@renderer/stores/git'
@@ -45,15 +45,11 @@ import { runStep } from '../steps'
 import { lastLine } from '../sync'
 import { useStashes } from '../use-git-data'
 
-const STASHES_GLIDE: GlideFillOptions = {
+const attachStashesGlide = glideRef({
   // Only gaps lie between the entries, so the fill waits there.
   resolve: (target) => target.closest('[data-stash-row]') ?? undefined,
   ownsFill: (row) => row.matches('[data-popup-open]'),
-}
-
-function attachStashesGlide(el: HTMLDivElement | null): (() => void) | undefined {
-  return el && supportsFineHover() ? attachGlideFill(el, STASHES_GLIDE) : undefined
-}
+})
 
 /**
  * Compact collapsible Stash section inside the Git pane's Changes tab.

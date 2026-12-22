@@ -16,7 +16,14 @@ import {
   type BotMoveFile,
   type BotView,
 } from '@shared/bots'
-import type { MemoryDraft, MemoryScope, MemorySource } from '@shared/memory'
+import {
+  MEMORY_BODY_CHARS,
+  MEMORY_DESCRIPTION_CHARS,
+  MEMORY_TITLE_CHARS,
+  type MemoryDraft,
+  type MemoryScope,
+  type MemorySource,
+} from '@shared/memory'
 import {
   MIGRATION_SOURCE_LABELS,
   validateMigrationPlanV1,
@@ -31,6 +38,7 @@ import {
   type MigrationPreviewSummary,
   type MigrationProgressEvent,
   type MigrationScanParams,
+  type MigrationWarning,
   type MigratedBot,
   type MigratedSession,
   type SkippedItem,
@@ -52,6 +60,7 @@ import { configLocations } from '../agent-details'
 import { notFound } from '../errors'
 import { getEnv } from '../find-command'
 import { t } from '../i18n'
+import { cut, hasEntryHeader, parseEntry } from '../memory/entry-file'
 import { pathKey } from '../paths'
 import { canonicalizeConfigDir, primaryConfigDirFor } from '../session-import/config-dirs'
 import { detectExternalWorkbenches } from './detect'
@@ -113,6 +122,10 @@ export interface MigrationServiceDeps {
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
 }
 
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
 async function dirExists(folderPath: string): Promise<boolean> {
   try {
     return (await stat(folderPath)).isDirectory()
@@ -165,6 +178,14 @@ function buildRoleWithSkills(bot: MigratedBot): string {
 
 function memoryDraftFromFile(filename: string, content: string): MemoryDraft {
   const base = path.basename(filename, path.extname(filename)) || 'Memory'
+  if (hasEntryHeader(content)) {
+    const { title, description, body } = parseEntry(base, content).entry
+    return {
+      title: cut(title, MEMORY_TITLE_CHARS),
+      description: cut(description, MEMORY_DESCRIPTION_CHARS),
+      body: cut(body, MEMORY_BODY_CHARS),
+    }
+  }
   const headingMatch = /^#\s+(.+)$/m.exec(content)
   const title = (headingMatch?.[1]?.trim() || base).slice(0, 120)
   const firstLine =
@@ -203,7 +224,8 @@ function withoutUnreadWorkspaces(
       ...unread.map((bot) => ({
         source: bot.source,
         code: 'bot_workspace_unavailable',
-        message: `Workspace files of ${bot.name} are not part of this package; import its own folder or .zip to bring them`,
+        label: bot.name,
+        message: t('migration.workspaceNotInPackage'),
       })),
     ],
   }
@@ -616,6 +638,7 @@ export class MigrationService {
   ): Promise<MigrationApplyResult> {
     let projectsAdded = 0
     let projectsSkipped = 0
+    let projectsFailed = 0
     let sessionsImported = 0
     let sessionsNativeImported = 0
     let sessionsReplicaImported = 0
@@ -629,6 +652,10 @@ export class MigrationService {
     const skippedItems: SkippedItem[] = [...plan.skipped]
     const warnings = [...plan.warnings]
     const errors: string[] = []
+    const fail = (warning: MigrationWarning & { label: string }): void => {
+      warnings.push(warning)
+      errors.push(`"${warning.label}": ${warning.message}`)
+    }
 
     // 1. Projects (deduplicated against existing Kettu projects, honoring symlink realpaths)
     const registeredKeys = new Set<string>()
@@ -648,10 +675,11 @@ export class MigrationService {
           warnings.push({
             source: project.source,
             code: 'project_dir_missing',
-            message: `Skipped missing project directory: ${project.path}`,
+            label: project.name,
+            message: t('migration.folderMissing', { path: project.path }),
             path: project.path,
           })
-          projectsSkipped += 1
+          projectsFailed += 1
           continue
         }
         try {
@@ -661,9 +689,14 @@ export class MigrationService {
           registeredKeys.add(realKey)
           projectsAdded += 1
         } catch (error) {
-          errors.push(
-            `Project "${project.name}": ${error instanceof Error ? error.message : String(error)}`,
-          )
+          projectsFailed += 1
+          fail({
+            source: project.source,
+            code: 'project_add_failed',
+            label: project.name,
+            message: errorText(error),
+            path: project.path,
+          })
         }
       }
     }
@@ -681,11 +714,20 @@ export class MigrationService {
         }
         seenBatchKeys.add(batchDedupeKey)
 
-        if (!target.agentId) {
+        const label = session.title || session.dedupeKey
+        const failSession = (message: string): void => {
           sessionsFailed += 1
-          errors.push(
-            `Session "${session.title || session.dedupeKey}": no enabled Kettu agent available`,
-          )
+          fail({
+            source: session.source,
+            code: 'session_import_failed',
+            label,
+            message,
+            path: session.cwd,
+          })
+        }
+
+        if (!target.agentId) {
+          failSession(t('migration.noAgent'))
           continue
         }
 
@@ -711,7 +753,8 @@ export class MigrationService {
           warnings.push({
             source: session.source,
             code: 'session_cwd_missing',
-            message: `Skipped session "${session.title || session.dedupeKey}" because directory is missing: ${session.cwd}`,
+            label,
+            message: t('migration.folderMissing', { path: session.cwd }),
             path: session.cwd,
           })
           sessionsFailed += 1
@@ -734,12 +777,7 @@ export class MigrationService {
           turns = (stored ?? []).filter((turn) => !scanMigrationTextForSecrets(turn.text))
           if (turns.length === 0) {
             // An empty copy would only keep a later run from bringing the real session.
-            sessionsFailed += 1
-            errors.push(
-              `"${session.title || session.dedupeKey}": ${t('migration.isolatedHistoryMissing', {
-                path: target.sourceDir,
-              })}`,
-            )
+            failSession(t('migration.isolatedHistoryMissing', { path: target.sourceDir }))
             continue
           }
         }
@@ -792,21 +830,11 @@ export class MigrationService {
               sessionsReplicaImported += 1
               continue
             } catch (fallbackError) {
-              errors.push(
-                `Session "${session.title || session.dedupeKey}": ${
-                  fallbackError instanceof Error ? fallbackError.message : String(fallbackError)
-                }`,
-              )
-              sessionsFailed += 1
+              failSession(errorText(fallbackError))
               continue
             }
           }
-          errors.push(
-            `Session "${session.title || session.dedupeKey}": ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          )
-          sessionsFailed += 1
+          failSession(errorText(error))
         }
       }
     }
@@ -821,7 +849,17 @@ export class MigrationService {
         null
 
       if (!botAgentId) {
-        errors.push('Skipped Bot import: no enabled Kettu agent is available')
+        const chosen = options.botOverrides?.length
+          ? plan.bots.filter((bot) => options.botOverrides!.some((o) => o.botId === bot.id))
+          : plan.bots
+        for (const bot of chosen) {
+          fail({
+            source: bot.source,
+            code: 'bot_import_failed',
+            label: bot.name,
+            message: t('migration.noAgent'),
+          })
+        }
       } else {
         const existingBots = await this.deps.listBots()
         const usedHandles = new Set(existingBots.map((b) => b.handle.toLowerCase()))
@@ -904,9 +942,8 @@ export class MigrationService {
                 warnings.push({
                   source: bot.source,
                   code: 'bot_workspace_partial',
-                  message: `Could not restore workspace files for ${chosenName}: ${
-                    spaceError instanceof Error ? spaceError.message : String(spaceError)
-                  }`,
+                  label: chosenName,
+                  message: t('migration.workspaceNotRestored', { reason: errorText(spaceError) }),
                 })
               }
             }
@@ -937,9 +974,8 @@ export class MigrationService {
                 warnings.push({
                   source: bot.source,
                   code: 'bot_memory_skipped',
-                  message: `Could not import memory ${mem.filename} for ${bot.name}: ${
-                    memError instanceof Error ? memError.message : String(memError)
-                  }`,
+                  label: `${bot.name}/${mem.filename}`,
+                  message: errorText(memError),
                 })
               }
             }
@@ -950,7 +986,8 @@ export class MigrationService {
                 warnings.push({
                   source: bot.source,
                   code: 'routine_schedule_unsupported',
-                  message: `Skipped routine "${routine.name}" with unsupported cron expression: ${routine.schedule}`,
+                  label: `${bot.name}/${routine.name}`,
+                  message: t('migration.scheduleUnsupported', { schedule: routine.schedule }),
                 })
                 continue
               }
@@ -977,16 +1014,18 @@ export class MigrationService {
                 warnings.push({
                   source: bot.source,
                   code: 'routine_import_failed',
-                  message: `Could not import routine "${routine.name}": ${
-                    routineError instanceof Error ? routineError.message : String(routineError)
-                  }`,
+                  label: `${bot.name}/${routine.name}`,
+                  message: errorText(routineError),
                 })
               }
             }
           } catch (botError) {
-            errors.push(
-              `Bot "${bot.name}": ${botError instanceof Error ? botError.message : String(botError)}`,
-            )
+            fail({
+              source: bot.source,
+              code: 'bot_import_failed',
+              label: bot.name,
+              message: errorText(botError),
+            })
           }
         }
       }
@@ -1007,7 +1046,8 @@ export class MigrationService {
           warnings.push({
             source: script.source,
             code: 'init_script_project_unregistered',
-            message: `Skipped init script "${script.filename}" because project is not added in Kettu`,
+            label: script.filename,
+            message: t('migration.scriptProjectMissing', { path: script.projectPath }),
             path: script.filePath,
           })
           continue
@@ -1034,7 +1074,8 @@ export class MigrationService {
           warnings.push({
             source: script.source,
             code: 'init_script_invalid',
-            message: `Skipped init script "${script.filename}": ${check.reason}`,
+            label: script.filename,
+            message: t('migration.scriptInvalid', { reason: check.reason }),
             path: script.filePath,
           })
           continue
@@ -1051,9 +1092,8 @@ export class MigrationService {
           warnings.push({
             source: script.source,
             code: 'init_script_save_failed',
-            message: `Could not save init script "${script.filename}": ${
-              scriptError instanceof Error ? scriptError.message : String(scriptError)
-            }`,
+            label: script.filename,
+            message: errorText(scriptError),
             path: script.filePath,
           })
         }
@@ -1074,6 +1114,7 @@ export class MigrationService {
     return {
       projectsAdded,
       projectsSkipped,
+      projectsFailed,
       sessionsImported,
       sessionsNativeImported,
       sessionsReplicaImported,

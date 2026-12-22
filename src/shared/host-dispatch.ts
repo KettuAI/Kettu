@@ -552,6 +552,7 @@ export function summarizeReportPendingWork(
       commands += still.commands
       subagents += still.subagents
       monitors += still.monitors ?? 0
+      tasks += still.workflows ?? 0
       scheduled += still.scheduled ?? 0
       if (still.unnamed) unnamed = true
     }

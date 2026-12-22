@@ -6,15 +6,13 @@ import type { SectionDef } from './model'
  * The built-in browser runs in the desktop app, so only how links from agents open is left of
  * it; a page neither holds the app open nor starts at login, has no badge on a Dock or taskbar,
  * and the browser zooms it itself. Of the web clients, only the hosted one signs in to a Kettu
- * account.
+ * account; the others keep the account row, which says to sign in on the host.
  */
 const LEFT_OUT: Partial<Record<SectionDef['id'], readonly string[] | 'all'>> = {
   browser: ['open-links-in', 'clear-data'],
   // Kettu's cloud is switched on the computer itself.
   account: [
-    ...(isHosted
-      ? []
-      : ['account', 'plan', 'devices', 'storage', 'points', 'subscription', 'account-footer']),
+    ...(isHosted ? [] : ['plan', 'devices', 'storage', 'points', 'subscription', 'account-footer']),
     'cloud',
     'marketplace-catalog',
     'other-connections',

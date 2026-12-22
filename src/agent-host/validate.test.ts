@@ -140,6 +140,14 @@ describe('createValidators', () => {
     expect(posix['sessions.import']({ ...base, fork: 'yes' })).toEqual(base)
   })
 
+  it('takes a null project for an import, but no folder with it', () => {
+    const base = { agentId: 'codex', projectPath: null, acpSessionId: 'id' }
+    expect(posix['sessions.import'](base)).toEqual(base)
+    expect(posix['sessions.importBatch']({ items: [base] })).toEqual({ items: [base] })
+    rejects(() => posix['sessions.import']({ ...base, overrideCwd: '/p' }))
+    rejects(() => posix['sessions.importBatch']({ items: [{ ...base, overrideCwd: '/p' }] }))
+  })
+
   it('archives a whole tree unless asked, as a boolean, to leave the sub-sessions', () => {
     const archive = posix['sessions.archive']
     expect(archive({ sessionId: 's' })).toEqual({ sessionId: 's' })

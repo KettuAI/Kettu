@@ -170,6 +170,13 @@
   font-size: var(--text-small);
   color: var(--text-tertiary);
 }
+.kr-older__error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--danger);
+}
 
 /* A turn: its head, the column names and a row per request. */
 .kr-turn {

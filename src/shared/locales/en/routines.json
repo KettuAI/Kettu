@@ -423,7 +423,10 @@
     "duration": "Worked for {{duration}}",
     "working": "Working for {{duration}}",
     "waitingFor": "Waiting {{duration}}",
-    "announce": "{{name}}: {{status}}"
+    "announce": "{{name}}: {{status}}",
+    "scheduledFor": "Scheduled for",
+    "againWith": "Runs again with",
+    "againHint": "Starts a new run now with the current settings. “Today” in the prompt means the day it runs."
   },
   "card": {
     "today": "Today",

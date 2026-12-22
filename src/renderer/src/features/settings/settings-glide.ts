@@ -1,5 +1,6 @@
 import { useEffect, type RefObject } from 'react'
 import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
+import { glideRef } from '@renderer/lib/row-glide'
 
 /** The rows of a Settings section list, which Bot settings' page list shares. */
 export const SETTINGS_NAV_GLIDE: GlideFillOptions = {
@@ -13,13 +14,6 @@ export const SETTINGS_NAV_GLIDE: GlideFillOptions = {
   },
   // Only the active row paints its own fill; focused rows draw an outline with no background.
   ownsFill: (row) => row.matches('[aria-current="page"]'),
-}
-
-/** Ref callback for a list whose rows share one gliding hover fill; none on touch layouts. */
-function glideRef(options: GlideFillOptions): (list: HTMLElement | null) => (() => void) | void {
-  return (list) => {
-    if (list && supportsFineHover()) return attachGlideFill(list, options)
-  }
 }
 
 /** Ref of a card of rows: the fill covers the rows that open something, over their `.k-hit`. */
@@ -68,7 +62,7 @@ export const attachAgentProvidersGlide = glideRef({
 export function useSettingsNavGlide(list: RefObject<HTMLElement | null>, enabled = true): void {
   useEffect(() => {
     const scroller = list.current
-    if (!enabled || !scroller || !window.matchMedia('(hover: hover) and (pointer: fine)').matches) {
+    if (!enabled || !scroller || !supportsFineHover()) {
       return
     }
     return attachGlideFill(scroller, SETTINGS_NAV_GLIDE)

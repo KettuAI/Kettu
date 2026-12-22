@@ -320,6 +320,7 @@ function targetFromNewSessionView(
   const draftKey = newSessionDraftId({
     projectPath: startPath,
     noProject: view.noProject,
+    scratchFolder: view.scratchFolder,
     hostId,
     parentId: null,
   })
@@ -349,7 +350,10 @@ export function predictNextNewSessionTarget(
     ...pane.view,
     ...change,
   }
-  if (!change.botId) delete nextView.botId
+  if (!change.botId) {
+    delete nextView.botId
+    delete nextView.scratchFolder
+  }
   const focused = pane.id === state.layout.focus
   const nextSelected =
     focused && sessionsShown(state.main) && state.main.kind === 'new'

@@ -72,10 +72,8 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Button } from '@renderer/components/ui/button'
-import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { HostSwitchBar } from '@renderer/features/account/host-switch'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
@@ -88,14 +86,13 @@ import { NoticeCard } from '@renderer/features/updates/update-notice'
 import { useUpdates } from '@renderer/features/updates/use-updates'
 import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
 import { errorMessage, hostAt } from '@renderer/lib/host'
-import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useSameList } from '@renderer/lib/use-same-list'
 import { useFleetSidebarSummary } from '@renderer/stores/fleet-updates'
 import { useUpdatesStore } from '@renderer/stores/updates'
-import { loadProjectRepositories } from '@renderer/stores/git'
-import { isMultiRepoProject, isProjectRepository } from '@renderer/stores/project-repos'
+import { isProjectRepository } from '@renderer/stores/project-repos'
 import {
   flatHostOrder,
   isAway,
@@ -121,7 +118,6 @@ import {
   pinnedFolderKey,
   pinnedFolders,
   pinnedProjectOrder,
-  projectFolders,
   projectSessionSort,
   reorderPinnedProjectOrder,
   useProjectsStore,
@@ -186,6 +182,7 @@ import { HostEmpty, HostHeading, HostStateText } from './host-groups'
 import { HostHover } from './host-hover'
 import { HostHoverContext } from './host-hover-context'
 import { useFlatCollapsibleScope } from './flat-scope'
+import { useHeadingSortScope } from './heading-sort-scope'
 import { OnlyHostBar } from './only-host-bar'
 import { useHostLabel } from './host-label'
 import { RemoteHostPill } from './host-pill'
@@ -203,7 +200,6 @@ import { NoProjectMenuItems, PinnedSortMenuItems, ProjectMenuItems } from './pro
 import { useSettingsStore } from '@renderer/stores/settings'
 import { CreateProjectGroupDialog } from './project-group-dialog'
 import { ActivityGroupedProjectList, GroupedProjectList } from './project-group-list'
-import { ProjectReposCard } from './project-repos-card'
 import {
   moveHost,
   moveRowFocus,
@@ -1183,7 +1179,7 @@ const SingleHostProjects = memo(function SingleHostProjects({
   const flatScope = useFlatCollapsibleScope(flatHosts, projects, statusMatches)
   const { scope: groupScope, anyOpen } = flat ? flatScope : hostScope
   const showState = !flat && remoteHost !== null && remoteHost.connection.state !== 'online'
-  // The computers Open project… and Sort › reach: every online one in Flat, else this one.
+  // The computers Open project… reaches: every online one in Flat, else this one.
   const openHosts = useMemo(
     () =>
       flat
@@ -1193,14 +1189,12 @@ const SingleHostProjects = memo(function SingleHostProjects({
           : [hostId],
     [flat, pinsHosts, awayHosts, away, hostId],
   )
-  const sortScope = useMemo(
-    () => ({
-      projects: own,
-      noProjectHosts: flat ? openHosts : scratch ? [hostId] : [],
-      pinned: canSortPinned && hasPinnedRows,
-    }),
-    [own, flat, openHosts, scratch, hostId, canSortPinned, hasPinnedRows],
-  )
+  const sortScope = useHeadingSortScope({
+    hosts: pinsHosts,
+    projects: own,
+    statusMatches,
+    pinned: canSortPinned && hasPinnedRows,
+  })
   const headingMenu = () => (
     <ProjectsHeadingMenuItems
       sort={sortScope}
@@ -1445,6 +1439,13 @@ export const HostSection = memo(function HostSection({
     includePinnedHeader: false,
     includePinnedFolders: true,
   })
+  const sortHosts = useMemo(() => [hostId], [hostId])
+  const sortScope = useHeadingSortScope({
+    hosts: sortHosts,
+    projects: own,
+    statusMatches,
+    pinned: canSortPinned && hasPinnedRows,
+  })
   const startSession = () => {
     // As New session's host picker does: the host's first project, or No project without one.
     const first = own.find((project) => !project.missing)
@@ -1454,11 +1455,7 @@ export const HostSection = memo(function HostSection({
   const menu = () => (
     <>
       <HeadingViewMenuItems
-        sort={{
-          projects: own,
-          noProjectHosts: scratch ? [hostId] : [],
-          pinned: canSortPinned && hasPinnedRows,
-        }}
+        sort={sortScope}
         collapse={{ keys: hostGroupScope.allKeys, anyOpen: anyHostGroupOpen }}
         onNewGroup={canCreateGroup ? () => onCreateGroup(hostId) : undefined}
         separateCollapse={false}
@@ -1642,6 +1639,7 @@ type FoldedHostStatusTuple = readonly [
   bgCommands: number,
   bgSubagents: number,
   bgMonitors: number,
+  bgWorkflows: number,
   bgScheduled: number,
   bgUnnamed: boolean,
 ]
@@ -1661,6 +1659,7 @@ const EMPTY_FOLDED_HOST_TUPLE: FoldedHostStatusTuple = [
   false,
   false,
   -1,
+  0,
   0,
   0,
   0,
@@ -1718,6 +1717,7 @@ export const FoldedHostStatus = memo(function FoldedHostStatus({
     bgCommands,
     bgSubagents,
     bgMonitors,
+    bgWorkflows,
     bgScheduled,
     bgUnnamed,
   ] = useSessionsStore(
@@ -1751,6 +1751,7 @@ export const FoldedHostStatus = memo(function FoldedHostStatus({
         bg ? bg.commands : -1,
         bg ? bg.subagents : 0,
         bg?.monitors ?? 0,
+        bg?.workflows ?? 0,
         bg?.scheduled ?? 0,
         Boolean(bg?.unnamed),
       ]
@@ -1764,6 +1765,7 @@ export const FoldedHostStatus = memo(function FoldedHostStatus({
             commands: bgCommands,
             subagents: bgSubagents,
             ...(bgMonitors > 0 ? { monitors: bgMonitors } : {}),
+            ...(bgWorkflows > 0 ? { workflows: bgWorkflows } : {}),
             ...(bgScheduled > 0 ? { scheduled: bgScheduled } : {}),
             ...(bgUnnamed ? { unnamed: true } : {}),
           }
@@ -1801,6 +1803,7 @@ export const FoldedHostStatus = memo(function FoldedHostStatus({
     bgCommands,
     bgSubagents,
     bgMonitors,
+    bgWorkflows,
     bgScheduled,
     bgUnnamed,
   ])
@@ -1897,10 +1900,6 @@ const ProjectGroup = memo(function ProjectGroup({
   const [menuOpen, setMenuOpen] = useState(false)
   const [menuMounted, setMenuMounted] = useState(false)
   if (menuOpen && !menuMounted) setMenuMounted(true)
-  const [reposCardOpen, setReposCardOpen] = useState(false)
-  const [reposCardMounted, setReposCardMounted] = useState(false)
-  if (reposCardOpen && !reposCardMounted) setReposCardMounted(true)
-  const multiRepo = !!project && isMultiRepoProject(project)
   const noProject = useProjectsStore((s) =>
     project ? undefined : s.noProjects[noProjectKey(hostId)],
   )
@@ -1911,7 +1910,6 @@ const ProjectGroup = memo(function ProjectGroup({
   const canSort =
     !away && (project ? canSortProjectSessions(project) : canSortNoProjectSessions(noProject))
   const projectPath = project?.path ?? null
-  const folders = useMemo(() => (project ? projectFolders(project) : []), [project])
   const ownedFolders = useMemo(
     () => (project ? ownedProjectFolders(project, allProjects) : []),
     [project, allProjects],
@@ -2304,35 +2302,6 @@ const ProjectGroup = memo(function ProjectGroup({
       </RowEnd>
     </button>
   )
-  const tooltip = project ? (
-    <TooltipContent side="right" className="max-w-sm">
-      <span className="flex flex-col gap-1">
-        <span className="font-mono break-all">
-          {folders.length > 1 ? (
-            <span className="flex flex-col gap-0.5">
-              {folders.map((folder) => (
-                <span key={folder}>{hostPath(folder)}</span>
-              ))}
-            </span>
-          ) : (
-            hostPath(project.path)
-          )}
-        </span>
-        {folderLabel && <span>{folderLabel}</span>}
-      </span>
-    </TooltipContent>
-  ) : (
-    <TooltipContent side="right">
-      {folderLabel ? (
-        <span className="flex flex-col gap-1">
-          <span>{t('project.noProjectTooltip')}</span>
-          <span>{folderLabel}</span>
-        </span>
-      ) : (
-        t('project.noProjectTooltip')
-      )}
-    </TooltipContent>
-  )
   const pin = async (pinned: boolean) => {
     try {
       await hostAt(hostId, 'projects.pin', { path: projectPath, pinned })
@@ -2420,47 +2389,7 @@ const ProjectGroup = memo(function ProjectGroup({
             if (!next) setMenuMounted(false)
           }}
         >
-          {/* Multi-repo projects replace the path tooltip with an interactive repositories card;
-              in the sidebar's lists the hover card shows both. */}
-          {hover ? (
-            <ContextMenuTrigger render={row} />
-          ) : multiRepo && project ? (
-            <HoverCard
-              open={reposCardOpen && !menuOpen && !moreOpen}
-              onOpenChange={setReposCardOpen}
-              onOpenChangeComplete={(next) => {
-                if (!next) setReposCardMounted(false)
-              }}
-            >
-              <HoverCardTrigger
-                delay={400}
-                closeDelay={150}
-                onPointerEnter={() => void loadProjectRepositories(project.path).catch(() => {})}
-                render={<ContextMenuTrigger render={row} />}
-              />
-              {reposCardMounted && (
-                <HoverCardContent
-                  side="right"
-                  align="start"
-                  sideOffset={10}
-                  alignOffset={-4}
-                  className="w-[320px] p-1.25"
-                >
-                  <ProjectReposCard
-                    project={project}
-                    open={open}
-                    folderLabel={folderLabel}
-                    onClose={() => setReposCardOpen(false)}
-                  />
-                </HoverCardContent>
-              )}
-            </HoverCard>
-          ) : (
-            <Tooltip>
-              <TooltipTrigger render={<ContextMenuTrigger render={row} />} delay={700} />
-              {tooltip}
-            </Tooltip>
-          )}
+          <ContextMenuTrigger render={row} />
           {menuMounted && <ContextMenuContent>{menuItems}</ContextMenuContent>}
         </ContextMenu>
         <span className="ui-as-chat-row__tools">

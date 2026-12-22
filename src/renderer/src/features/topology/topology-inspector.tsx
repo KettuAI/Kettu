@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from 'react'
+import type { CSSProperties, ReactNode, Ref } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
   Cancel01Icon,
@@ -19,6 +19,7 @@ import {
 } from '@shared/remote/topology'
 import { byRoundTrip, relayChipPool, type RelayChip } from '@shared/remote/topology-relays'
 import { useNow } from '@renderer/lib/use-now'
+import { rowGlide } from '@renderer/lib/row-glide'
 import { Pill, SetButton } from '../settings/controls'
 import { DeviceIcon, HostIcon } from '../settings/remote-parts'
 import { kindLabel } from '../settings/remote-text'
@@ -31,6 +32,8 @@ import {
   sinceText,
   viaName,
 } from './labels'
+
+const glideRelays = rowGlide('.topo-row--pick')
 
 interface InspectorProps {
   topology: Topology
@@ -74,14 +77,16 @@ const tone = (kind: PathKind | 'fail'): CSSProperties =>
 function Section({
   title,
   action,
+  ref,
   children,
 }: {
   title: string
   action?: ReactNode
+  ref?: Ref<HTMLElement>
   children: ReactNode
 }) {
   return (
-    <section className="topo-sec">
+    <section ref={ref} className="topo-sec">
       <h3>
         {title}
         {action}
@@ -530,7 +535,7 @@ function PoolInspector({
           </div>
         </div>
       </div>
-      <Section title={t('remote.topology.inspector.fastestFirst')}>
+      <Section ref={glideRelays} title={t('remote.topology.inspector.fastestFirst')}>
         {relays.map((relay) => (
           <button
             key={relay.id}

@@ -2,28 +2,17 @@
 
 .k-arts-shell {
   position: relative;
+  display: flex;
+  flex-direction: column;
   height: 100%;
 }
 .k-arts-scroll {
   position: relative;
-  height: 100%;
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   scrollbar-gutter: stable;
   container: k-arts / inline-size;
-}
-.k-arts-drag {
-  position: absolute;
-  inset: 0 0 auto;
-  height: 40px;
-}
-.k-arts-corner {
-  position: absolute;
-  top: 0;
-  left: 0;
-  display: flex;
-  align-items: center;
-  height: 52px;
-  padding-left: var(--corner-inset, 12px);
 }
 .k-arts {
   max-width: 1120px;

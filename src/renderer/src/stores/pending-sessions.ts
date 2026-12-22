@@ -23,6 +23,8 @@ export interface SubmittedNewSessionDraft {
   draft: string
   /** 提交时的纯文本内容（已包含产出品前缀，供失败回填比对）。 */
   text: string
+  /** The existing scratch folder a No project session starts in, in place of a new one. */
+  scratchFolder?: string
 }
 
 /** 正在创建中的会话：在后端 `sessions.create` 返回前展示在对应 pane，切走后转入后台继续完成。 */

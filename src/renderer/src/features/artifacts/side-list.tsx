@@ -30,7 +30,7 @@ import { artifactHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac } from '@renderer/lib/platform'
 import { shortAgo } from '@renderer/lib/format'
-import { pageGlide } from '@renderer/lib/page-glide'
+import { pageGlide } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { endArtifactPick, useArtifactPickStore } from '@renderer/stores/artifact-pick'
 import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
@@ -530,6 +530,9 @@ function ArtifactRow({
                 versions: artifact.version,
                 files: artifact.files,
                 sessionId: artifact.sessionId,
+                kind: artifactKind(artifact),
+                project: artifact.project,
+                scratch: artifact.scratch,
                 deletedAt: artifact.deletedAt,
                 type: artifact.type,
               }}

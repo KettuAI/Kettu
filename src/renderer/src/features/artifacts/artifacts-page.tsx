@@ -72,6 +72,7 @@ import { useHostContext } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { artifactHost } from '@renderer/lib/host'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
+import { PAGE_TITLE, PageHead } from '@renderer/features/shell/top-bar'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
 import {
   useActiveHostWorkspace,
@@ -1114,14 +1115,14 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
 
   return (
     <div data-kettu-region="artifacts" className="k-arts-shell">
+      <PageHead page="artifacts" title={t('page.title')} />
       <div ref={scroller} onScroll={handleScroll} className="k-arts-scroll">
-        <div aria-hidden className="k-arts-drag app-region-drag" />
         <div
           ref={pageContent}
           className="ui-as-page k-arts"
           data-bulk-bar={showBulkBar || undefined}
         >
-          <h1 className="ui-as-page-title">{t('page.title')}</h1>
+          <h1 className={PAGE_TITLE}>{t('page.title')}</h1>
           <p className="ui-as-page-sub">
             {!namesHosts
               ? t('page.description')

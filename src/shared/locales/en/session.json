@@ -78,13 +78,26 @@
     "commands_other": "{{count}} commands",
     "monitors_one": "{{count}} monitor",
     "monitors_other": "{{count}} monitors",
+    "workflows_one": "{{count}} workflow",
+    "workflows_other": "{{count}} workflows",
     "scheduled_one": "{{count}} scheduled task",
     "scheduled_other": "{{count}} scheduled tasks",
     "timerLeft": "timer ({{left}} left)",
     "cronExpr": "scheduled ({{cron}})",
     "listSeparator": ", ",
     "both": "{{subagents}} and {{commands}}",
-    "openBoard": "Open board"
+    "openBoard": "Open board",
+    "openInBoard": "Show {{title}} on the board",
+    "longest": "longest",
+    "longRunning": "Running for a while",
+    "kind": {
+      "subagent": "Sub-agent",
+      "command": "Command",
+      "workflow": "Workflow",
+      "monitor": "Monitor",
+      "timer": "Timer",
+      "cron": "Scheduled"
+    }
   },
   "tool": {
     "verb": {

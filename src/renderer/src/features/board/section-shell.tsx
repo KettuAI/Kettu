@@ -11,19 +11,16 @@ import { ArrowDown01Icon, ArrowRight01Icon, DragDropVerticalIcon } from '@hugeic
 import { useTranslation } from 'react-i18next'
 import type { BoardSectionId } from '@shared/board'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
-import { paneGlide } from '@renderer/features/shell/pane-glide'
+import { rowGlide } from '@renderer/lib/row-glide'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { SortableGroup } from '@renderer/features/sidebar/sortable-list'
 import { cn } from '@renderer/lib/utils'
 import { Fold } from './row-parts'
 
 // Every row of a section, live or ended, and the bar that unfolds the ended ones.
-const ROWS_GLIDE = paneGlide(
+const ROWS_GLIDE = rowGlide(
   '.kb-status-row, .kb-end-row, .kb-ended > .kb-end, .kb-art, .kb-git-repo-row, .kb-sec-more',
-  {
-    own: '.kb-git-repo-row[data-selected]',
-    gaps: '.kb-sec-body, .kb-sec-body-content, .kb-item, .kb-ended, .kb-end-item, .kb-git-multi, .kb-git-repo-item, .kb-more-block, .kb-more-drawer',
-  },
+  '.kb-git-repo-row[data-selected]',
 )
 
 export interface BoardSectionProps {

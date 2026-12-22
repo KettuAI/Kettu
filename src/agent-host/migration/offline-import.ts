@@ -23,6 +23,8 @@ import {
   type MigrationPlanV1,
   type SkippedItem,
 } from '@shared/migration-contract'
+import { t } from '../i18n'
+import { isGeneratedMemoryIndex } from '../memory/entry-file'
 import {
   isMigrationCredentialPath,
   sanitizeMigrationPlanSecrets,
@@ -35,7 +37,6 @@ const MAX_BOT_FILE_BYTES = 512 * 1024
 const MAX_SPACE_FILE_BYTES = BOT_ZIP_LIMITS.entryBytes
 const MAX_SPACE_FILES = 200
 const MAX_SPACE_TOTAL_BYTES = 8 * 1024 * 1024
-const SPACE_FULL_REASON = 'Workspace files past the 8 MB total limit were not imported'
 const UNIX_FILE_TYPE_MASK = 0o170000
 const UNIX_SYMLINK_MODE = 0o120000
 
@@ -304,7 +305,8 @@ async function inspectBotFolder(folderPath: string): Promise<OfflineImportInspec
       }
       if (!entry.name.toLowerCase().endsWith('.md')) continue
       const content = await readSafeTextFile(folderPath, fullPath)
-      if (content !== null && content.trim().length > 0) {
+      if (content === null || isGeneratedMemoryIndex(entry.name, content)) continue
+      if (content.trim().length > 0) {
         memories.push({
           filename: `memory/${entry.name}`,
           content: content.slice(0, MIGRATION_MAX_TEXT_CHARS),
@@ -485,20 +487,26 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
   const handle = meta.handle ?? slugifyBotHandle(name)
 
   const memories: MigratedBotMemory[] = []
-  const rootMemory = findFirst('MEMORY.md')
-  if (rootMemory && rootMemory.trim().length > 0) {
-    memories.push({ filename: 'MEMORY.md', content: rootMemory.slice(0, MIGRATION_MAX_TEXT_CHARS) })
-  }
+  let rootMemory: string | null = null
   for (const [entryName, content] of textEntries) {
     const lower = entryName.toLowerCase()
+    const base = path.posix.basename(entryName)
     if ((lower.startsWith('memory/') || lower.includes('/memory/')) && lower.endsWith('.md')) {
-      if (content.trim().length > 0) {
+      if (content.trim().length > 0 && !isGeneratedMemoryIndex(base, content)) {
         memories.push({
-          filename: `memory/${path.basename(entryName)}`,
+          filename: `memory/${base}`,
           content: content.slice(0, MIGRATION_MAX_TEXT_CHARS),
         })
       }
+    } else if (base.toLowerCase() === 'memory.md') {
+      rootMemory ??= content
     }
+  }
+  if (rootMemory && rootMemory.trim().length > 0) {
+    memories.unshift({
+      filename: 'MEMORY.md',
+      content: rootMemory.slice(0, MIGRATION_MAX_TEXT_CHARS),
+    })
   }
 
   const bot: MigratedBot = {
@@ -566,6 +574,8 @@ export async function extractBotWorkspaceFilesFromTarget(
       path: rel,
     })
   }
+  const fileTooLarge = (): string =>
+    t('migration.fileTooLarge', { mb: MAX_SPACE_FILE_BYTES / 1024 / 1024 })
   const add = (rel: string, data: Buffer): void => {
     const secret = scanMigrationFileForSecrets(data)
     if (secret) {
@@ -623,12 +633,15 @@ export async function extractBotWorkspaceFilesFromTarget(
         data = await read(entry)
       } catch (error) {
         if (!(error instanceof ZipLimitError)) throw error
-        skipOversized(rel, error.message)
-        if (error.limit === 'entry') continue
+        if (error.limit === 'entry') {
+          skipOversized(rel, fileTooLarge())
+          continue
+        }
+        skipOversized(rel, t('migration.workspaceFull'))
         break
       }
       if (totalBytes + data.byteLength > MAX_SPACE_TOTAL_BYTES) {
-        skipOversized(rel, SPACE_FULL_REASON)
+        skipOversized(rel, t('migration.workspaceFull'))
         break
       }
       totalBytes += data.byteLength
@@ -674,11 +687,11 @@ export async function extractBotWorkspaceFilesFromTarget(
           await walk(full, rel)
         } else if (entryStat.isFile()) {
           if (entryStat.size > MAX_SPACE_FILE_BYTES) {
-            skipOversized(rel, 'Workspace file exceeds the 2 MB size limit')
+            skipOversized(rel, fileTooLarge())
             continue
           }
           if (totalBytes + entryStat.size > MAX_SPACE_TOTAL_BYTES) {
-            skipOversized(rel, SPACE_FULL_REASON)
+            skipOversized(rel, t('migration.workspaceFull'))
             spaceFull = true
             return
           }

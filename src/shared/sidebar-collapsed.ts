@@ -14,7 +14,7 @@ import { buildWorkflowStepRows } from './workflow-step-rows'
 /** Minimal background activity shape aggregated across sessions inside a folder. */
 export type CollapsedFolderBackground = Pick<
   StillRunning,
-  'commands' | 'subagents' | 'monitors' | 'scheduled' | 'unnamed'
+  'commands' | 'subagents' | 'monitors' | 'workflows' | 'scheduled' | 'unnamed'
 >
 
 /** Minimal session summary fields needed by collapsed folder status and visible-order helpers. */
@@ -88,6 +88,7 @@ function hasActiveStillRunning(still: CollapsedFolderBackground | null | undefin
     still.commands > 0 ||
     still.subagents > 0 ||
     (still.monitors ?? 0) > 0 ||
+    (still.workflows ?? 0) > 0 ||
     (still.scheduled ?? 0) > 0 ||
     still.unnamed === true
   )
@@ -127,20 +128,23 @@ export function joinCollapsedBackground(
   let commands = 0
   let subagents = 0
   let monitors = 0
+  let workflows = 0
   let scheduled = 0
   let unnamed = forceUnnamed
   for (const item of items) {
     commands += item?.commands ?? 0
     subagents += item?.subagents ?? 0
     monitors += item?.monitors ?? 0
+    workflows += item?.workflows ?? 0
     scheduled += item?.scheduled ?? 0
     if (item?.unnamed) unnamed = true
   }
-  if (commands + subagents + monitors + scheduled > 0) {
+  if (commands + subagents + monitors + workflows + scheduled > 0) {
     return {
       commands,
       subagents,
       ...(monitors > 0 ? { monitors } : {}),
+      ...(workflows > 0 ? { workflows } : {}),
       ...(scheduled > 0 ? { scheduled } : {}),
     }
   }

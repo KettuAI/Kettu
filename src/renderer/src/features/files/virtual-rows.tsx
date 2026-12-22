@@ -15,7 +15,7 @@ import {
   resolveVirtualRowHeight,
   shouldTriggerVirtualReveal,
 } from '@shared/virtual-rows'
-import { paneGlide, VIRTUAL_GAPS } from '@renderer/features/shell/pane-glide'
+import { rowGlide, virtualGaps } from '@renderer/lib/row-glide'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { cn } from '@renderer/lib/utils'
 
@@ -26,10 +26,11 @@ import { cn } from '@renderer/lib/utils'
 export type RowKey = (index: number, event: KeyboardEvent) => number | null
 
 /** The hover fill the file rows of a list share. */
-const FILE_ROWS_GLIDE = paneGlide('.kp-node:not(.kp-node--edit)', {
-  own: '[aria-current], [data-chosen], [data-drop]',
-  gaps: VIRTUAL_GAPS,
-})
+const FILE_ROWS_GLIDE = rowGlide(
+  '.kp-node:not(.kp-node--edit)',
+  '[aria-current], [data-chosen], [data-drop]',
+  virtualGaps,
+)
 
 /** Scrolls the list just enough to show the row. */
 function revealRow(el: HTMLElement, index: number, rowHeight: number, count: number): void {
@@ -83,7 +84,7 @@ export function VirtualRows({
   role?: 'tree'
   label?: string
   /** Attaches the rows' hover fill, when they are not file rows; it must keep its identity. */
-  glide?: ReturnType<typeof paneGlide>
+  glide?: ReturnType<typeof rowGlide>
   children: (index: number, tabIndex: number | undefined) => ReactNode
 }) {
   const effectiveRowHeight = resolveVirtualRowHeight(rowHeight)

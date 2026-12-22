@@ -17,6 +17,7 @@ import {
   VERSION,
   nextPatch,
   reviewVersions,
+  isSpentDraft,
   suggestHandle,
   type ListingChange,
   type ListingTextWrite,
@@ -675,12 +676,21 @@ export class MarketTools {
   /** Marketplace › Published: what the account published, the drafts and where each came from. */
   async published(): Promise<MarketPublished> {
     const account = this.deps.account()
-    const drafts = this.deps.drafts.list()
+    const all = this.deps.drafts.list()
+    const waiting = (mine: MarketMine | null) => all.filter((draft) => !isSpentDraft(draft, mine))
+    const drafts = waiting(null)
     const origins = this.deps.drafts.origins()
     if (!account) return { account: null, mine: null, error: null, drafts, origins }
     try {
       const mine = await this.deps.call({ kind: 'mine' })
-      return { account, mine, error: null, drafts, origins, icons: await this.iconsOf(mine) }
+      return {
+        account,
+        mine,
+        error: null,
+        drafts: waiting(mine),
+        origins,
+        icons: await this.iconsOf(mine),
+      }
     } catch (error) {
       if (!(error instanceof MarketCallError)) throw error
       return { account, mine: null, error: userText(error.failure), drafts, origins }
@@ -1556,7 +1566,7 @@ export class MarketTools {
 
   private async mine(): Promise<CallToolResult> {
     const mine = await this.deps.call({ kind: 'mine' })
-    const drafts = this.deps.drafts.list()
+    const drafts = this.deps.drafts.list().filter((draft) => !isSpentDraft(draft, mine))
     const listings = mine.listings.map((listing) => ({
       id: listing.id,
       listing: listingName(listing),

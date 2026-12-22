@@ -32,7 +32,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { basename } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
-import { pageGlide } from '@renderer/lib/page-glide'
+import { pageGlide } from '@renderer/lib/row-glide'
 import { isWeb } from '@renderer/lib/platform'
 import { Row, Toggle } from './kit'
 

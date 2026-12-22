@@ -12,6 +12,7 @@ import {
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentConnection, SessionOptions } from '../connection'
 import type { HostedDriver } from '../driver'
@@ -849,5 +850,110 @@ describe('Session Import 2.0 host engine (#8559 + #8300)', () => {
     expect(replica.importInfo).toMatchObject({ tier: 'replica', sourceConfigDir: main })
     const entries = (await port.open(replica.id)).entries
     expect(entries.some((entry) => entry.kind === 'user')).toBe(true)
+  })
+
+  it('imports into No project, each session in a scratch folder of its own (#8907)', async () => {
+    const testHost = await startTestHost({ fakeAs: ['claude-code', 'codex'] })
+    hosts.push(testHost)
+    const port = testHost.connect()
+    const home = await realpath(testHost.dir)
+    const { mainRepo, worktree } = await makeLinkedExternalWorktree(home)
+    const claudeDir = path.join(home, '.claude')
+    await seedClaudeSession(claudeDir, 'slug', 'in-worktree', worktree, 'Fix it', 'Fixed.')
+    await seedClaudeSession(claudeDir, 'slug', 'in-project', mainRepo, 'Ask', 'Answer.')
+    const rollouts = path.join(home, '.codex', 'sessions', '2026', '12', '20')
+    const threadId = '019b0000-0000-7000-8000-000000000001'
+    await mkdir(rollouts, { recursive: true })
+    await writeFile(
+      path.join(rollouts, `rollout-2026-12-20T10-00-00-${threadId}.jsonl`),
+      [
+        { type: 'session_meta', payload: { id: threadId, cwd: mainRepo } },
+        { type: 'event_msg', payload: { type: 'user_message', message: 'Hi Codex' } },
+      ]
+        .map((line) => JSON.stringify({ timestamp: '2026-12-20T10:00:00Z', ...line }))
+        .join('\n'),
+      'utf8',
+    )
+    const inProject = await port.request('sessions.import', {
+      agentId: 'claude-code',
+      acpSessionId: 'in-project',
+      projectPath: mainRepo,
+    })
+    const projects = await port.request('projects.list', undefined)
+
+    const batch = await port.request('sessions.importBatch', {
+      items: [
+        { agentId: 'claude-code', acpSessionId: 'in-worktree', projectPath: null, tier: 'native' },
+        { agentId: 'codex', acpSessionId: threadId, projectPath: null, tier: 'native' },
+        { agentId: 'claude-code', acpSessionId: 'in-project', projectPath: null },
+      ],
+      autoAddProject: true,
+    })
+    expect(batch).toMatchObject({ importedCount: 3, failedCount: 0, addedProjects: [] })
+    const [fromWorktree, fromCodex, known] = batch.results.map((result) => result.session!)
+
+    // Claude Code finds a session only from its own folder, so its history is copied instead.
+    expect(fromWorktree).toMatchObject({ scratch: true, importInfo: { tier: 'replica' } })
+    expect(fromWorktree!.worktree ?? null).toBeNull()
+    expect((await port.open(fromWorktree!.id)).entries.some((e) => e.kind === 'user')).toBe(true)
+    expect(fromCodex).toMatchObject({
+      scratch: true,
+      acpSessionId: threadId,
+      importInfo: { tier: 'native' },
+    })
+    expect(fromCodex!.projectPath).not.toBe(fromWorktree!.projectPath)
+
+    // One that is in Kettu already stays where it is, and no empty scratch folder is left behind.
+    expect(known).toMatchObject({ id: inProject.id, projectPath: mainRepo, scratch: false })
+    const folders = await readdir(path.dirname(fromCodex!.projectPath))
+    expect(folders.sort()).toEqual(
+      [fromWorktree!, fromCodex!].map((s) => path.basename(s.projectPath)).sort(),
+    )
+    expect(await port.request('projects.list', undefined)).toEqual(projects)
+  })
+
+  it('takes the folder of an Antigravity session from its index, else No project (#8908)', async () => {
+    const testHost = await startTestHost({ fakeAs: ['antigravity'] })
+    hosts.push(testHost)
+    const port = testHost.connect()
+    const home = await realpath(testHost.dir)
+    const project = path.join(home, '我的 项目 100%')
+    await mkdir(project)
+    const store = path.join(home, '.gemini', 'antigravity')
+    const listed = '11111111-1111-4111-8111-111111111111'
+    const loose = '22222222-2222-4222-8222-222222222222'
+    for (const id of [listed, loose]) {
+      const logs = path.join(store, 'brain', id, '.system_generated', 'logs')
+      await mkdir(logs, { recursive: true })
+      await writeFile(
+        path.join(logs, 'transcript.jsonl'),
+        JSON.stringify({ role: 'user', content: 'Hello', timestamp: '2026-12-20T10:00:00Z' }),
+        'utf8',
+      )
+    }
+    const db = new DatabaseSync(path.join(store, 'conversation_summaries.db'))
+    db.exec(
+      'CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, workspace_uris TEXT)',
+    )
+    const insert = db.prepare('INSERT INTO conversation_summaries VALUES (?, ?)')
+    insert.run(listed, JSON.stringify([pathToFileURL(project).href]))
+    insert.run(loose, '[]')
+    db.close()
+
+    const found = await port.request('sessions.discoverImportable', {
+      harnessIds: ['antigravity'],
+      includeProtocol: false,
+    })
+    const folderOf = (id: string): string | null | undefined =>
+      found.sessions.find((session) => session.acpSessionId === id)?.attributedProjectPath
+    expect(folderOf(listed)).toBe(project)
+    expect(folderOf(loose)).toBeNull()
+    expect(found.projects.map((item) => item.path)).toEqual([project])
+
+    const imported = await port.request('sessions.import', {
+      agentId: 'antigravity',
+      acpSessionId: loose,
+    })
+    expect(imported).toMatchObject({ scratch: true, importInfo: { tier: 'native' } })
   })
 })

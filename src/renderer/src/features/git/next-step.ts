@@ -2,6 +2,7 @@
 // step to take next. Pure, so the order of the steps is tested on its own.
 
 import {
+  changedFileCount,
   isMergeRequest,
   isPullRequestReadyToMerge,
   type GitStatus,
@@ -148,8 +149,7 @@ export function compareUrl(status: GitStatus): string | null {
 
 /** Files with changes in the working tree, conflicts included. */
 export function changeCount(status: GitStatus): number {
-  const { staged, unstaged, untracked, conflicted } = status.changes
-  return staged + unstaged + untracked + conflicted
+  return changedFileCount(status.changes)
 }
 
 /** The commits only this computer has: those past the upstream, or all of an unpublished branch. */

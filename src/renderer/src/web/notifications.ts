@@ -3,7 +3,12 @@
 // them only on https and localhost. A page in the background that the host reaches by Web Push
 // leaves them to the push (push.ts), which also reaches it closed.
 
-import { ATTENTION_SETTING, attentionTarget, attentionText } from '@shared/attention'
+import {
+  ATTENTION_SETTING,
+  attentionBackgroundTasks,
+  attentionTarget,
+  attentionText,
+} from '@shared/attention'
 import {
   resolveTestNotificationSoundTarget,
   type NotificationSoundScenario,
@@ -27,6 +32,8 @@ export interface WebNotifyDeps {
   open(command: AppCommand): void
   /** Whether the host pushes this one to this browser instead. */
   pushed?(attention: HostAttention): boolean
+  /** Adds to a finished turn's text that background tasks still run. */
+  stillRunning?(count: number, body: string): string
   /** Plays an active theme/mix audio override for a scenario when configured. */
   playThemeSound?(scenario: NotificationSoundScenario): Promise<boolean>
 }
@@ -53,9 +60,10 @@ export function notifyAttention(attention: HostAttention, deps: WebNotifyDeps): 
   if (!settings.notifications[ATTENTION_SETTING[attention.kind]]) return false
   if (deps.inFront() || deps.pushed?.(attention)) return false
   const { title, body } = attentionText(attention)
+  const background = attentionBackgroundTasks(attention)
   // The tag makes a newer notice for the same session replace the older one.
   const shown = new notifications(title, {
-    body,
+    body: background > 0 ? (deps.stillRunning?.(background, body) ?? body) : body,
     tag: target.key,
     silent: true,
   })

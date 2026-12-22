@@ -22,7 +22,7 @@ import { errorMessage, host } from '@renderer/lib/host'
 import {
   fileManagerName,
   formatShortcut,
-  hasBand,
+  hasCaptionButtons,
   hostPlatform,
   isMod,
   isWeb,
@@ -806,7 +806,9 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
       >
         {/* The band stays empty under the window controls, so their close is never beside the
             viewer's own. */}
-        {hasBand && <div aria-hidden className="h-(--title-bar) shrink-0 app-region-drag" />}
+        {hasCaptionButtons && (
+          <div aria-hidden className="h-(--title-row) shrink-0 app-region-drag" />
+        )}
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: closing ? 0 : 1 }}
@@ -815,7 +817,9 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
           // sheets, as the sidebar header's do. Elsewhere it is a row of its own under the band.
           className={cn(
             'flex shrink-0 items-center gap-3 pr-2.5 pl-5 app-region-drag',
-            hasBand ? 'h-(--title-bar)' : 'h-top-bar pl-[calc(36px+var(--traffic-lights))]',
+            hasCaptionButtons
+              ? 'h-(--title-row)'
+              : 'h-top-bar pl-[calc(36px+var(--traffic-lights))]',
           )}
         >
           {/* The name gives way first and keeps its extension; the facts leave a narrow bar and

@@ -16,7 +16,7 @@ import {
   useReplyComments,
   type ReplyComment,
 } from '@renderer/stores/reply-comments'
-import { rowGlide } from '../row-glide'
+import { rowGlide } from '@renderer/lib/row-glide'
 
 const glideComments = rowGlide('.ks-comments__row')
 

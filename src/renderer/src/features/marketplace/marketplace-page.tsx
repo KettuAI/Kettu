@@ -14,11 +14,15 @@ import {
 } from 'react'
 import { isPublishedReadyForAccount, reviewVersions } from '@shared/market-publish'
 import { css as integrationsCss } from '@renderer/components/affect/integrations'
+import { useTranslation } from 'react-i18next'
 import { css as generalCss } from '@renderer/components/affect/settings-general'
 import { css as securityCss } from '@renderer/components/affect/settings-security'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
+import { SHEET_BODY } from '@renderer/features/shell/sheet'
+import { PageHead } from '@renderer/features/shell/top-bar'
 import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
+import { cn } from '@renderer/lib/utils'
 import { useAccountStore } from '@renderer/stores/account'
 import {
   HostScopeContext,
@@ -44,7 +48,7 @@ import { SkillSheetHost } from './skill-sheet'
 import { BotAvatarChooserHost } from './bot-avatar-chooser'
 import { QuickAgentsHost } from './install-dialogs'
 import { useMarketAddController } from './market-add-host'
-import { MarketRail, MarketRailOverlay } from './market-rail'
+import { MarketRail, MarketRailOverlay, RailAddButton } from './market-rail'
 import {
   MarketRailContext,
   useMarketRailMode,
@@ -144,6 +148,7 @@ function MarketplaceShell({
   hostId?: string | null
   from?: SessionView
 }) {
+  const { t } = useTranslation('marketplace')
   const scroller = useRef<HTMLDivElement>(null)
   const pendingRestore = useRef<{ key: string; top: number } | null>(null)
   const scope = useHostScope()
@@ -425,69 +430,73 @@ function MarketplaceShell({
 
   return (
     <MarketRailContext.Provider value={railContextValue}>
-      <div data-kettu-region="marketplace" className="k-mkt-shell" data-rail-mode={railMode}>
-        <div aria-hidden className="k-mkt-drag app-region-drag" />
-        <MarketRail {...railProps} />
-        <MarketRailOverlay open={effectiveDrawerOpen} onClose={closeDrawer}>
-          <MarketRail
-            {...railProps}
-            overlay
-            onCloseOverlay={closeDrawer}
-            focusSearchOnMount={focusSearchOnMount}
-          />
-        </MarketRailOverlay>
-        <div
-          ref={scroller}
-          aria-busy={reading || undefined}
-          className="k-mkt-scroll"
-          onScroll={(event) => {
-            const key = scrollKey()
-            const top = event.currentTarget.scrollTop
-            const pending = pendingRestore.current
-            if (pending && pending.key === key && top < pending.top - 2) return
-            rememberScroll(key, top)
-          }}
-        >
-          <div className="k-mkt-page" data-width={isListWidth ? 'list' : 'wide'}>
-            {item ? (
-              <Suspense fallback={null}>
-                <ListingPage
-                  key={`${scope.hostId ?? 'local'}|${item}`}
-                  item={item}
+      <div data-kettu-region="marketplace" className="flex h-full flex-col">
+        <PageHead page="marketplace" title={t('page.title')}>
+          <RailAddButton disabled={chosenOffline} onAdd={addController.openAdd} />
+        </PageHead>
+        <div className={cn('k-mkt-shell', SHEET_BODY)} data-rail-mode={railMode}>
+          <MarketRail {...railProps} />
+          <MarketRailOverlay open={effectiveDrawerOpen} onClose={closeDrawer}>
+            <MarketRail
+              {...railProps}
+              overlay
+              onCloseOverlay={closeDrawer}
+              focusSearchOnMount={focusSearchOnMount}
+            />
+          </MarketRailOverlay>
+          <div
+            ref={scroller}
+            aria-busy={reading || undefined}
+            className="k-mkt-scroll"
+            onScroll={(event) => {
+              const key = scrollKey()
+              const top = event.currentTarget.scrollTop
+              const pending = pendingRestore.current
+              if (pending && pending.key === key && top < pending.top - 2) return
+              rememberScroll(key, top)
+            }}
+          >
+            <div className="k-mkt-page" data-width={isListWidth ? 'list' : 'wide'}>
+              {item ? (
+                <Suspense fallback={null}>
+                  <ListingPage
+                    key={`${scope.hostId ?? 'local'}|${item}`}
+                    item={item}
+                    tab={tab}
+                    subtab={subtab}
+                    hostId={hostId}
+                    from={from}
+                  />
+                </Suspense>
+              ) : searching ? (
+                <Directory
+                  key="search"
                   tab={tab}
-                  subtab={subtab}
-                  hostId={hostId}
-                  from={from}
+                  subtab={subtab ?? lastInstalledTab}
+                  forceSearch
+                  onOpenAddGithub={addController.openAddGithub}
                 />
-              </Suspense>
-            ) : searching ? (
-              <Directory
-                key="search"
-                tab={tab}
-                subtab={subtab ?? lastInstalledTab}
-                forceSearch
-                onOpenAddGithub={addController.openAddGithub}
-              />
-            ) : tab === 'published' && !cloudOff ? (
-              <Suspense fallback={null}>
-                <YourListingsPage key={scope.hostId ?? 'local'} />
-              </Suspense>
-            ) : (
-              <Directory
-                key={scope.hostId ?? 'local'}
-                tab={tab}
-                subtab={subtab ?? lastInstalledTab}
-                onOpenAddGithub={addController.openAddGithub}
-                onOpenImport={addController.openImportAgents}
-              />
-            )}
+              ) : tab === 'published' && !cloudOff ? (
+                <Suspense fallback={null}>
+                  <YourListingsPage key={scope.hostId ?? 'local'} />
+                </Suspense>
+              ) : (
+                <Directory
+                  key={scope.hostId ?? 'local'}
+                  tab={tab}
+                  subtab={subtab ?? lastInstalledTab}
+                  onOpenAddGithub={addController.openAddGithub}
+                  onOpenImport={addController.openImportAgents}
+                />
+              )}
+            </div>
+            <QuickAgentsHost />
+            <PublishSheetHost />
+            <PluginInstallHost />
+            <SkillSheetHost />
+            <BotAvatarChooserHost />
+            {addController.dialogs}
           </div>
-          <QuickAgentsHost />
-          <PublishSheetHost />
-          <PluginInstallHost />
-          <SkillSheetHost />
-          <BotAvatarChooserHost />
-          {addController.dialogs}
         </div>
       </div>
     </MarketRailContext.Provider>

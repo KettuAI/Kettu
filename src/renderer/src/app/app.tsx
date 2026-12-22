@@ -34,8 +34,6 @@ import {
   CornerDragHole,
   DrawerDragHole,
   PeekDragHole,
-  TitleBand,
-  TitleBandActions,
 } from '@renderer/features/shell/top-bar'
 import { NARROW_WINDOW_MAX_WIDTH, usePhoneWindow } from '@renderer/features/shell/narrow'
 import { SIDEBAR_WIDTH_STORAGE_KEY, useToolbarStore } from '@renderer/features/shell/toolbar-model'
@@ -61,7 +59,7 @@ import { useWorktreeSettings } from '@renderer/features/worktrees/worktree-setti
 import { DiscoveryRequestDialog } from '@renderer/features/settings/discovery-request'
 import { useMarketInboxMonitor } from '@renderer/features/marketplace/needs-inbox-data'
 import { useReportNotices } from '@renderer/features/report/report-notices'
-import { hasBand, isWeb } from '@renderer/lib/platform'
+import { isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import {
   SIDEBAR_WIDTH_DEFAULT,
@@ -558,7 +556,7 @@ export function App() {
         <Toaster />
         <QuitHint />
         {/* Mounted after Workbench and LaunchCover so Electron's document-order drag regions
-            (TitleBand, TopBar, LaunchCover) never override the banner's no-drag hit area. */}
+            (TopBar, LaunchCover) never override the banner's no-drag hit area. */}
         <HostBanner />
       </div>
     </TooltipProvider>
@@ -672,13 +670,8 @@ function WorkbenchFrame({
       }
   return (
     <div ref={frame} data-kettu-region="workbench" className="relative h-full">
-      <TitleBand />
       <AppShell
-        className={cn(
-          'kettu-frame',
-          hasBand && 'kettu-band',
-          peek === 'closing' && 'kettu-peek-out',
-        )}
+        className={cn('kettu-frame', peek === 'closing' && 'kettu-peek-out')}
         chrome="mac"
         lights={false}
         workspacePlacement="none"
@@ -728,7 +721,6 @@ function WorkbenchFrame({
         {MAIN_FRAME}
       </AppShell>
       <CornerDragHole />
-      <TitleBandActions />
       {!isWeb && drawer && <DrawerDragHole />}
       {peek && <PeekDragHole />}
     </div>

@@ -649,6 +649,8 @@ export type HostToMain =
       agentId?: AgentId
       /** 回合完成时改动的文件总数，供移动端通知副标题精炼呈现。 */
       changedFiles?: number
+      /** Tasks and sub-agents still running after the turn ended, which a notification adds. */
+      backgroundTasks?: number
       /** Optional sound scenario override (for example, Bot or subtask turn completion). */
       soundScenario?: NotificationSoundScenario
       title: string

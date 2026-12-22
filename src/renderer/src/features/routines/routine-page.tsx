@@ -72,8 +72,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { isEditable } from '@renderer/features/artifacts/keys'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
 import { ProjectMenu } from '@renderer/features/session/new-session/project-menu'
-import { useCornered } from '@renderer/features/shell/corner'
-import { CornerControlsSpace } from '@renderer/features/shell/top-bar'
+import { TopBar } from '@renderer/features/shell/top-bar'
 import {
   readHostDefaultAgent,
   resolveHostDefaultAgent,
@@ -1142,8 +1141,6 @@ function RoutineShell({
   currentView?: RoutinesSectionView
 }) {
   const { t } = useTranslation('routines')
-  // The corner's controls sit where Back would.
-  const cornered = useCornered()
   const scroller = useRef<HTMLDivElement>(null)
 
   useLayoutEffect(() => {
@@ -1156,29 +1153,25 @@ function RoutineShell({
   }, [scrollKey])
 
   return (
-    <div
-      ref={scroller}
-      data-kettu-region="routines"
-      className="k-scroll"
-      onScroll={(event) => {
-        if (scrollKey) rememberRoutineScroll(scrollKey, event.currentTarget.scrollTop)
-      }}
-    >
+    <div data-kettu-region="routines" className="flex h-full flex-col">
       <SettingsStyles />
-      <div className="k-routine">
-        <header
-          data-kettu-region="topbar"
-          className="k-routine__bar app-region-drag"
-          data-cornered={cornered || undefined}
-        >
-          {cornered && <CornerControlsSpace />}
-          <button type="button" className="k-back" onClick={leaveRoutine}>
-            <Icon icon={ArrowLeft01Icon} size={15} />
-            {t('routine.back')}
-          </button>
-          {bar}
-        </header>
-        <div className="k-routine__body">{children}</div>
+      <TopBar className="k-routine__bar">
+        <button type="button" className="k-back" onClick={leaveRoutine}>
+          <Icon icon={ArrowLeft01Icon} size={15} />
+          {t('routine.back')}
+        </button>
+        {bar}
+      </TopBar>
+      <div
+        ref={scroller}
+        className="k-scroll"
+        onScroll={(event) => {
+          if (scrollKey) rememberRoutineScroll(scrollKey, event.currentTarget.scrollTop)
+        }}
+      >
+        <div className="k-routine">
+          <div className="k-routine__body">{children}</div>
+        </div>
       </div>
     </div>
   )

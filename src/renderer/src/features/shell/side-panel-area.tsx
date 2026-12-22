@@ -65,6 +65,7 @@ import { artifactKind, type ArtifactKind } from '@renderer/features/artifacts/mo
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useNarrowWindow, usePhoneWindow } from './narrow'
 import { OverlayBoundaryContext } from './overlay-boundary'
+import { RowEndContext } from './corner'
 import { SHEET, SHEET_PANEL } from './sheet'
 import { beginShellResize, createShellResizeDeferrer } from './shell-resize'
 import {
@@ -836,7 +837,9 @@ export function SidePanelArea({
         >
           {/* 右侧面板展开且主列可见时，向主列内的悬停预览提供边界约束，避免越过中缝覆盖浏览器原生视图。 */}
           <OverlayBoundaryContext value={held && !maximized && !folded ? mainCol : null}>
-            <div className="kp-main-col__body">{children}</div>
+            <RowEndContext value={!held}>
+              <div className="kp-main-col__body">{children}</div>
+            </RowEndContext>
           </OverlayBoundaryContext>
           {bottomOpen && dockPanel && dockProjectPath && (
             <Suspense fallback={null}>

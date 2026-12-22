@@ -802,7 +802,8 @@
     "avatarRetryFailed": "Still couldn’t upload {{name}}’s avatar",
     "retryingAvatar": "Uploading avatar for {{name}}…",
     "avatarRetryDone": "Uploaded avatar for {{name}}",
-    "retryAvatar": "Retry upload"
+    "retryAvatar": "Retry upload",
+    "grantsDropped": "Resource access was cleared because it belongs to the previous computer"
   },
   "manage": {
     "title": "{{name}}'s settings",

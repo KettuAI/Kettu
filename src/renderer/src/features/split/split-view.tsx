@@ -1,12 +1,23 @@
-import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  Fragment,
+  memo,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   ResizableHandle,
   ResizablePanel,
   ResizablePanelGroup,
 } from '@renderer/components/ui/resizable'
-import { SHEET_PANEL } from '@renderer/features/shell/sheet'
+import { RowEndContext } from '@renderer/features/shell/corner'
+import { SHEET_BELOW, SHEET_PANEL } from '@renderer/features/shell/sheet'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
+import { cn } from '@renderer/lib/utils'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { setSplitShares, setVisiblePanes, useViewStore } from '@renderer/stores/view'
 import {
@@ -149,6 +160,7 @@ function Part({
   /** The pane at the top left, which leaves room for the traffic lights. */
   corner: string
 }) {
+  const end = useContext(RowEndContext)
   if (node.kind === 'pane') {
     return (
       <Frame
@@ -186,9 +198,11 @@ function Part({
             id={child.slot}
             minSize={`${shownMinLength(child, node.direction)}px`}
             style={SHEET_PANEL}
-            className="min-w-0"
+            className={cn('min-w-0', !row && index > 0 && SHEET_BELOW)}
           >
-            <Part node={child} focus={focus} split={split} corner={corner} />
+            <RowEndContext value={end && (row ? index === node.children.length - 1 : index === 0)}>
+              <Part node={child} focus={focus} split={split} corner={corner} />
+            </RowEndContext>
           </ResizablePanel>
         </Fragment>
       ))}

@@ -33,7 +33,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { toast } from '@renderer/components/ui/toast'
 import { recordAction } from '@renderer/lib/action-log'
-import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
+import { glideRef } from '@renderer/lib/row-glide'
 import { errorLogSummary, errorMessage, hostAt } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -470,14 +470,10 @@ function size(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
-const FILES_GLIDE: GlideFillOptions = {
+const attachFilesGlide = glideRef({
   resolve: (target) => target.closest('li > button'),
   ownsFill: (row) => row.matches('[aria-current="true"]'),
-}
-
-function attachFilesGlide(el: HTMLUListElement | null): (() => void) | undefined {
-  return el && supportsFineHover() ? attachGlideFill(el, FILES_GLIDE) : undefined
-}
+})
 
 /** Every file of the bundle, each opened as it will be handed over. */
 function Contents({ report, onBack }: { report: PreparedReport; onBack: () => void }) {

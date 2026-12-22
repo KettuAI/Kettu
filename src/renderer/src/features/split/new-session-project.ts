@@ -49,7 +49,13 @@ export function newSessionPaneDraft(
 ): string {
   if (view.parentId) return newSessionDraftId({ parentId: view.parentId })
   if (view.botId) return newSessionDraftId({ botId: view.botId })
-  if (view.noProject) return newSessionDraftId({ noProject: true, hostId: view.hostId ?? null })
+  if (view.noProject) {
+    return newSessionDraftId({
+      noProject: true,
+      scratchFolder: view.scratchFolder,
+      hostId: view.hostId ?? null,
+    })
+  }
   const project = newSessionProject(view, selected, projects)
   const folder = newSessionFolder(view, selected, project)
   // 若目标主机上尚无项目，避免回退到其他主机的 `selected` 路径，保持与 NewSessionView 一致。

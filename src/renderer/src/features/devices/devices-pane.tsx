@@ -87,9 +87,9 @@ import { DeviceScreen } from './device-screen'
 import { rowOf, useAddable } from './device-marks'
 import { DeviceRow } from './device-row'
 import { DeviceSetup, HostSetup } from './device-setup'
-import { paneGlide } from '@renderer/features/shell/pane-glide'
+import { rowGlide } from '@renderer/lib/row-glide'
 
-const DEVICES_GLIDE = paneGlide('.kp-devrow', { own: ':focus-visible' })
+const DEVICES_GLIDE = rowGlide('.kp-devrow', ':focus-visible')
 
 // The hardware buttons in groups: navigation, volume, then turning the device.
 const BUTTONS: {

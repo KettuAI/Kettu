@@ -23,6 +23,9 @@ export interface ModelRequestsState {
   /** Whether turns before these remain to be read. */
   more: boolean
   loadingOlder: boolean
+  /** The page before these could not be read; the rows and its cursor stay, for a retry. */
+  olderFailed: boolean
+  /** Why the newest page could not be read. */
   error: string | null
 }
 
@@ -75,10 +78,13 @@ export function useModelRequests(sessionId: string): ModelRequestsState & {
     overview: null,
     more: false,
     loadingOlder: false,
+    olderFailed: false,
     error: null,
   })
   // Where the oldest page read starts, for the page before it.
   const before = useRef<string | null>(null)
+  // Whether a page has arrived: an agent may have no record yet when the pane opens.
+  const started = useRef(false)
   const olderInFlight = useRef(false)
   const [attempt, setAttempt] = useState(0)
 
@@ -89,18 +95,18 @@ export function useModelRequests(sessionId: string): ModelRequestsState & {
         setState((s) => ({ ...s, available: false, error: null }))
         return
       }
-      setState((s) => {
-        // The first read sets where older pages start; later reads only refresh the newest.
-        if (s.available === null) before.current = page.before
-        return {
-          ...s,
-          available: true,
-          source: page.source,
-          turns: s.available === null ? page.turns : mergeTurns(s.turns, page.turns),
-          more: s.available === null ? page.before !== null : s.more,
-          error: null,
-        }
-      })
+      // The first page sets where older pages start; later reads only refresh the newest.
+      const initial = !started.current
+      started.current = true
+      if (initial) before.current = page.before
+      setState((s) => ({
+        ...s,
+        available: true,
+        source: page.source,
+        turns: initial ? page.turns : mergeTurns(s.turns, page.turns),
+        more: initial ? page.before !== null : s.more,
+        error: null,
+      }))
     } catch (error) {
       setState((s) => ({ ...s, error: errorMessage(error) }))
     }
@@ -151,7 +157,7 @@ export function useModelRequests(sessionId: string): ModelRequestsState & {
     const from = before.current
     if (from === null || olderInFlight.current) return
     olderInFlight.current = true
-    setState((s) => ({ ...s, loadingOlder: true }))
+    setState((s) => ({ ...s, loadingOlder: true, olderFailed: false }))
     host('sessions.modelRequests', { sessionId, before: from })
       .then((page) => {
         before.current = page?.before ?? null
@@ -162,9 +168,7 @@ export function useModelRequests(sessionId: string): ModelRequestsState & {
           loadingOlder: false,
         }))
       })
-      .catch((error: unknown) =>
-        setState((s) => ({ ...s, loadingOlder: false, error: errorMessage(error) })),
-      )
+      .catch(() => setState((s) => ({ ...s, loadingOlder: false, olderFailed: true })))
       .finally(() => {
         olderInFlight.current = false
       })

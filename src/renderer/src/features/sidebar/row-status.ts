@@ -3,10 +3,10 @@ import type { StillRunning } from '@shared/agent-host'
 import type { KnownExpiry } from '@shared/prompt-cache'
 import type { SessionNode } from '@renderer/stores/sessions'
 
-/** What runs on after a turn: background commands, monitors, schedules, sub-agents, or unnamed tasks. */
+/** What runs on after a turn: background commands, monitors, workflows, schedules, sub-agents, or unnamed tasks. */
 export type Background = Pick<
   StillRunning,
-  'commands' | 'subagents' | 'monitors' | 'scheduled' | 'unnamed'
+  'commands' | 'subagents' | 'monitors' | 'workflows' | 'scheduled' | 'unnamed'
 >
 
 /** Whether `background` has named commands, monitors, schedules, or sub-agents to enumerate. */
@@ -15,6 +15,7 @@ export function hasNamedBackground(background: Background): boolean {
     background.commands +
       background.subagents +
       (background.monitors ?? 0) +
+      (background.workflows ?? 0) +
       (background.scheduled ?? 0) >
     0
   )
@@ -46,20 +47,23 @@ export function joinBackground(
   let commands = 0
   let subagents = 0
   let monitors = 0
+  let workflows = 0
   let scheduled = 0
   let unnamed = false
   for (const item of items) {
     commands += item?.commands ?? 0
     subagents += item?.subagents ?? 0
     monitors += item?.monitors ?? 0
+    workflows += item?.workflows ?? 0
     scheduled += item?.scheduled ?? 0
     if (item?.unnamed) unnamed = true
   }
-  if (commands + subagents + monitors + scheduled > 0) {
+  if (commands + subagents + monitors + workflows + scheduled > 0) {
     return {
       commands,
       subagents,
       ...(monitors > 0 ? { monitors } : {}),
+      ...(workflows > 0 ? { workflows } : {}),
       ...(scheduled > 0 ? { scheduled } : {}),
     }
   }
@@ -112,9 +116,9 @@ export function hasSessionIndicator(status: RowStatus, expiring: KnownExpiry | n
 /** What runs on, in words: "2 sub-agents, 1 command". */
 export function backgroundText(
   t: TFunction<'sidebar'>,
-  { commands, subagents, monitors = 0, scheduled = 0 }: Background,
+  { commands, subagents, monitors = 0, workflows = 0, scheduled = 0 }: Background,
 ) {
-  if (monitors === 0 && scheduled === 0) {
+  if (monitors === 0 && workflows === 0 && scheduled === 0) {
     const agents = t('stillRunning.subagents', { count: subagents })
     const shell = t('stillRunning.commands', { count: commands })
     if (commands === 0) return agents
@@ -124,6 +128,7 @@ export function backgroundText(
   const parts: string[] = []
   if (subagents > 0) parts.push(t('stillRunning.subagents', { count: subagents }))
   if (commands > 0) parts.push(t('stillRunning.commands', { count: commands }))
+  if (workflows > 0) parts.push(t('stillRunning.workflows', { count: workflows }))
   if (monitors > 0) parts.push(t('stillRunning.monitors', { count: monitors }))
   if (scheduled > 0) parts.push(t('stillRunning.scheduled', { count: scheduled }))
   return parts.join(t('stillRunning.listSeparator'))

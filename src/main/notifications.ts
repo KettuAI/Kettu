@@ -3,6 +3,7 @@ import type { HostToMain } from '@shared/host-control'
 import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
 import {
   ATTENTION_SETTING,
+  attentionBackgroundTasks,
   attentionNotice,
   attentionSoundScenario,
   attentionTarget,
@@ -160,9 +161,16 @@ export function notifyAttention(
   // Agent ids repeat across hosts, so a pause on one never replaces another's.
   const key = host ? `${host.id}:${target.key}` : target.key
   const answer = message.kind === 'permission' ? validAnswer(message.allowOnce) : null
+  const text = attentionText({ ...message, title })
+  const background = attentionBackgroundTasks(message)
   shown.get(key)?.close()
   const notification = new Notification({
-    ...attentionText({ ...message, title }),
+    title: text.title,
+    // First, since the system cuts a long body at its end.
+    body:
+      background > 0
+        ? t('notifications.stillRunning', { count: background, body: text.body })
+        : text.body,
     // Custom per-scenario audio plays through notificationSoundPlayer; keep OS chime silent.
     silent: true,
     ...(answer

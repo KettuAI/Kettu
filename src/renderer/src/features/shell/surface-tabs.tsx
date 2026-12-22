@@ -174,7 +174,7 @@ import {
   type DocTab,
 } from '@renderer/stores/view'
 import { currentComposerTarget } from '@renderer/features/files/mention-lines'
-import { useCornered } from './corner'
+import { useCaptioned, useCornered } from './corner'
 import { useNarrowWindow, usePhoneWindow } from './narrow'
 import { moveTerminalPlacement } from './open-surfaces'
 import { SurfaceList, SurfaceMenuItems } from './surface-list'
@@ -192,7 +192,8 @@ import {
 import { PaneBody, PaneEmpty, PaneIcon, PaneSpinner, PanelButton } from './panel-button'
 import { TabMark } from './tab-mark'
 import { useTabRowFit } from './tab-row-fit'
-import { CornerControlsSpace } from './top-bar'
+import { SHEET_HEAD } from './sheet'
+import { CaptionSpace, CornerControlsSpace } from './top-bar'
 
 // The row of tabs at the top of a session's side panel: every terminal, page, device and pane the
 // session has open there.
@@ -799,7 +800,7 @@ function endsRun(item: SurfaceItem): boolean {
 /**
  * The side panel's head: the row of every tab the session has open, then **+**, and at its right
  * end the count that lists them all while only icons fit, Maximize and the side panel's button.
- * It is as tall as the session's top bar and continues its line.
+ * It lies in the title row beside the session's top bar.
  */
 export function SurfaceTabs({
   panel,
@@ -818,6 +819,7 @@ export function SurfaceTabs({
   const phone = usePhoneWindow()
   const sidePanelShortcut = useFormattedShortcut('toggleSidePanel')
   const corneredArea = useCornered()
+  const captioned = useCaptioned()
   const terminalPlacement = useViewStore((s) => s.terminalPlacement)
   const terminalInBottom = terminalPlacement === 'bottom' && !phone
   const isBotMain = useSessionsStore((s) =>
@@ -1124,7 +1126,13 @@ export function SurfaceTabs({
 
   const asked = closing[0] ?? null
   return (
-    <div className={cn('kp-head kp-head--tabs app-region-drag', cornered && 'kp-head--cornered')}>
+    <div
+      className={cn(
+        'kp-head kp-head--tabs app-region-drag',
+        SHEET_HEAD,
+        cornered && 'kp-head--cornered',
+      )}
+    >
       {cornered && <CornerControlsSpace className="mr-1" />}
       <div className="kp-head__main">
         <DragDropProvider sensors={tabSensors} onDragEnd={dragEnded}>
@@ -1228,6 +1236,7 @@ export function SurfaceTabs({
           <PaneIcon icon={SidebarRightIcon} size={16} />
         </PanelButton>
       </div>
+      {captioned && <CaptionSpace />}
       <UnsavedPrompt
         panel={panel}
         onClose={(path) => {

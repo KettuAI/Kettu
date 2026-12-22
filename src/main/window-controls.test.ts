@@ -1,60 +1,22 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildTitleBarOverlay,
-  syncTrafficLightPositions,
   titleBarHeight,
   trafficLightPosition,
   WIN32_TITLE_BAR_OVERLAY_COLOR,
-  type TrafficLightPosition,
 } from './window-controls'
 
 describe('window-controls', () => {
-  it('computes macOS traffic-light positions for classic and activity bar styles across zoom levels', () => {
-    const cases = [
-      { zoom: 0.9, classicX: 18, activityX: 58, y: 26 },
-      { zoom: 1.0, classicX: 20, activityX: 64, y: 29 },
-      { zoom: 1.1, classicX: 22, activityX: 70, y: 33 },
-      { zoom: 1.25, classicX: 25, activityX: 80, y: 38 },
-    ] as const
-
-    for (const { zoom, classicX, activityX, y } of cases) {
-      expect(trafficLightPosition(zoom)).toEqual({ x: classicX, y })
-      expect(trafficLightPosition(zoom, 'classic')).toEqual({ x: classicX, y })
-      expect(trafficLightPosition(zoom, 'activity')).toEqual({ x: activityX, y })
-      expect(trafficLightPosition(zoom, 'activity').y).toBe(trafficLightPosition(zoom, 'classic').y)
-    }
-  })
-
-  it('calls setWindowButtonPosition immediately on darwin when style or zoom changes and skips non-darwin', () => {
-    const callsA: (TrafficLightPosition | null)[] = []
-    const callsB: (TrafficLightPosition | null)[] = []
-    const windows = [
-      { setWindowButtonPosition: (pos: TrafficLightPosition | null) => callsA.push(pos) },
-      { setWindowButtonPosition: (pos: TrafficLightPosition | null) => callsB.push(pos) },
-    ]
-
-    expect(syncTrafficLightPositions(windows, 1, 'activity', 'darwin')).toEqual({ x: 64, y: 29 })
-    expect(callsA).toEqual([{ x: 64, y: 29 }])
-    expect(callsB).toEqual([{ x: 64, y: 29 }])
-
-    expect(syncTrafficLightPositions(windows, 1.25, 'activity', 'darwin')).toEqual({ x: 80, y: 38 })
-    expect(syncTrafficLightPositions(windows, 1.25, 'classic', 'darwin')).toEqual({ x: 25, y: 38 })
-    expect(callsA).toEqual([
-      { x: 64, y: 29 },
-      { x: 80, y: 38 },
-      { x: 25, y: 38 },
-    ])
-    expect(callsB).toEqual(callsA)
-
-    expect(syncTrafficLightPositions(windows, 1, 'activity', 'win32')).toBeNull()
-    expect(syncTrafficLightPositions(windows, 1, 'activity', 'linux')).toBeNull()
-    expect(callsA).toHaveLength(3)
-    expect(callsB).toHaveLength(3)
+  it('centers the macOS traffic lights on the title row at every zoom', () => {
+    expect(trafficLightPosition(0.9)).toEqual({ x: 18, y: 14 })
+    expect(trafficLightPosition(1)).toEqual({ x: 20, y: 16 })
+    expect(trafficLightPosition(1.1)).toEqual({ x: 22, y: 18 })
+    expect(trafficLightPosition(1.25)).toEqual({ x: 25, y: 22 })
   })
 
   it('scales Windows and Linux title bar overlay height with zoom', () => {
-    expect(titleBarHeight(1)).toBe(40)
-    expect(titleBarHeight(1.25)).toBe(50)
+    expect(titleBarHeight(1)).toBe(44)
+    expect(titleBarHeight(1.25)).toBe(55)
     expect(
       buildTitleBarOverlay({
         platform: 'win32',
@@ -65,7 +27,7 @@ describe('window-controls', () => {
     ).toEqual({
       color: WIN32_TITLE_BAR_OVERLAY_COLOR,
       symbolColor: '#10161e',
-      height: 40,
+      height: 44,
     })
     expect(
       buildTitleBarOverlay({
@@ -77,7 +39,7 @@ describe('window-controls', () => {
     ).toEqual({
       color: '#0e0e10',
       symbolColor: '#e8ecf1',
-      height: 44,
+      height: 48,
     })
   })
 })

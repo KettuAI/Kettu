@@ -33,7 +33,7 @@ import { openArtifact } from '@renderer/stores/view'
 import { openOverviewDecision } from '@renderer/features/overview/use-overview'
 import { useAnswering } from '../entries/use-answering'
 import { Markdown } from '../markdown'
-import { rowGlide } from '../row-glide'
+import { rowGlide } from '@renderer/lib/row-glide'
 import { DecisionCompareStage, DecisionPreviewMedia } from './decision-preview'
 import { optionShortTag } from './helpers'
 

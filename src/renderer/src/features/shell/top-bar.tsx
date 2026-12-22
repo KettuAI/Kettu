@@ -8,6 +8,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from 'react'
+import type { SidebarPage } from '@shared/settings'
 import { PinIcon, SidebarLeftIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { toggleAlwaysOnTop } from '@renderer/app/always-on-top'
@@ -20,14 +21,16 @@ import { TITLE_BUTTON } from '@renderer/features/shell/title-button'
 import { ToolbarButtonShell, ToolbarItemButton } from '@renderer/features/shell/toolbar-buttons'
 import { useToolbarStore, visibleToolbarItems } from '@renderer/features/shell/toolbar-model'
 import { useNotices } from '@renderer/features/sidebar/notices'
-import { hasBand, isWeb } from '@renderer/lib/platform'
+import { hasCaptionButtons, isWeb } from '@renderer/lib/platform'
 import { useAriaShortcut, useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { cn } from '@renderer/lib/utils'
 import { useWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { toggleSidebar, useViewStore } from '@renderer/stores/view'
-import { useCornered } from './corner'
-import { useNarrowWindow } from './narrow'
+import { PAGE_ICON } from '@renderer/features/sidebar/sidebar-pages'
+import { useCaptioned, useCornered } from './corner'
+import { useNarrowWindow, usePhoneWindow } from './narrow'
+import { SHEET_HEAD } from './sheet'
 import { leaveToggle, pointAtToggle } from './sidebar-peek'
 
 const HistoryDialog = lazy(() =>
@@ -35,8 +38,9 @@ const HistoryDialog = lazy(() =>
 )
 
 /**
- * A sheet's head, as App Shell's chat bar: 52 px, the window's drag region. In the window's top
- * left corner, with the sidebar hidden, it starts after the toggle, Back and Forward.
+ * A sheet's head, as App Shell's chat bar: the title row's part over the sheet, which drags the
+ * window. In the window's top left corner, with the sidebar hidden, it starts after the toggle,
+ * Back and Forward; at the row's right end on Windows and Linux it ends before the window's buttons.
  */
 export function TopBar({
   children,
@@ -50,38 +54,53 @@ export function TopBar({
 }) {
   const corner = useCornered()
   const cornered = (given ?? true) && corner
+  const captioned = useCaptioned()
   return (
     <header
       data-kettu-region="topbar"
       className={cn(
-        '@container/top-bar app-region-drag flex h-top-bar shrink-0 items-center gap-2.5 bg-app pr-3 pl-5 [--agent-dot-ring:var(--bg-app)]',
+        '@container/top-bar app-region-drag flex h-top-bar shrink-0 items-center gap-2.5 pr-3 pl-5',
+        SHEET_HEAD,
         className,
         cornered && 'pl-(--corner-inset)',
       )}
     >
       {cornered && <CornerControlsSpace />}
       {children}
+      {captioned && <CaptionSpace />}
     </header>
   )
 }
 
-/** The drag region beside the window controls on Windows and Linux. */
-export function TitleBand() {
-  if (!hasBand) return null
-  return <div className="app-region-drag absolute inset-x-0 top-0 h-(--title-bar)" />
-}
-
-/** Windows/Linux 标题带右侧窗口级操作区，位于 AppShell 之后以确保点击不被拖拽区拦截并精准避让系统按钮。 */
-export function TitleBandActions() {
-  if (!hasBand) return null
+/**
+ * The title row over a page without tools of its own there: the page's icon and name, and what the
+ * page adds after them. A phone has no such row, and its page starts with its title.
+ */
+export function PageHead({
+  page,
+  title,
+  children,
+}: {
+  page: SidebarPage
+  title: string
+  children?: ReactNode
+}) {
+  if (usePhoneWindow()) return null
   return (
-    <div className="kettu-band-actions">
-      <WindowPinButton />
-    </div>
+    <TopBar>
+      <span className="flex min-w-0 items-center gap-2 text-label font-medium text-primary">
+        <Icon icon={PAGE_ICON[page]} size={16} />
+        <h1 className="truncate">{title}</h1>
+      </span>
+      {children}
+    </TopBar>
   )
 }
 
-/** 桌面端主窗口置顶一键切换按钮（macOS 位于左上角控件组，Windows/Linux 位于标题带右侧系统按钮旁）。 */
+/** A page's title in the page itself, which only a phone shows: elsewhere PageHead has it. */
+export const PAGE_TITLE = 'ui-as-page-title hidden phone:block'
+
+/** 桌面端主窗口置顶一键切换按钮，位于左上角控件组。 */
 export function WindowPinButton({ className }: { className?: string }) {
   const { t } = useTranslation('shell')
   const pinned = useSettingsStore((s) => s.settings.appearance.alwaysOnTop)
@@ -225,7 +244,7 @@ export function DrawerDragHole() {
       data-overlay-layer=""
       className={cn(
         'app-region-no-drag pointer-events-none fixed inset-0',
-        hasBand && 'top-(--title-bar)',
+        hasCaptionButtons && 'top-(--title-row)',
       )}
     />
   )
@@ -237,13 +256,18 @@ export function CornerControlsSpace({ className }: { className?: string; divided
   return (
     <div aria-hidden data-corner-space="" className={cn('flex shrink-0 items-center', className)}>
       <span
-        className="h-7 w-(--corner-controls) shrink-0"
+        className="h-7 w-[max(0px,calc(var(--corner-controls)-var(--corner-overlap)))] shrink-0"
         style={
           measured != null ? ({ '--corner-controls': `${measured}px` } as CSSProperties) : undefined
         }
       />
     </div>
   )
+}
+
+/** Keeps a head clear of the window's own buttons at the title row's right end. */
+export function CaptionSpace() {
+  return <span aria-hidden data-caption-space="" className="w-(--caption-room) shrink-0" />
 }
 
 /** Something clickable inside the drag region. */

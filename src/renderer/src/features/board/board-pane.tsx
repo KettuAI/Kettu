@@ -24,6 +24,7 @@ import {
   STATUS_PRIORITY_TIER,
   type BoardSectionId,
 } from '@shared/board'
+import { changedFileCount } from '@shared/git'
 import type { BackgroundTaskView, ThreadEntry, ToolEntry } from '@shared/thread'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { toast } from '@renderer/components/ui/toast'
@@ -318,15 +319,7 @@ export function BoardContent({
   const refreshingAllRepos = useGitStore((s) =>
     gitSummaryKey ? !!s.refreshingAllRepos[gitSummaryKey] : false,
   )
-  const branchPr =
-    boardGit.mode === 'single'
-      ? boardGit.branchPr
-      : boardGit.mode === 'multi'
-        ? ((boardGit.activeRepoRoot ? gitCurrentPrMap[boardGit.activeRepoRoot] : null) ??
-          (workFolder ? gitCurrentPrMap[workFolder] : null) ??
-          (summary?.projectPath ? gitCurrentPrMap[summary.projectPath] : null) ??
-          null)
-        : null
+  const branchPr = boardGit.mode === 'none' ? null : boardGit.branchPr
   // 仅订阅当前会话所属主机的 Git 缓存，避免其他主机状态变动带动当前看板重渲染。
   const hostGit = useGitStore((s) => hostGitOf(s, hostId))
 
@@ -349,7 +342,12 @@ export function BoardContent({
   useEffect(() => {
     if (!focusRequest || focusRequest.sessionId !== sessionId) return
     const target = sectionRefs.current[focusRequest.section]
-    if (target) {
+    const item = focusRequest.itemId
+      ? target?.querySelector(`[data-board-item="${CSS.escape(focusRequest.itemId)}"]`)
+      : null
+    if (item) {
+      item.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    } else if (target) {
       target.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
     }
     clearBoardFocusRequest(focusRequest.seq)
@@ -564,11 +562,7 @@ export function BoardContent({
     if (id === 'git' && boardGit.mode === 'single') {
       const gitStatus = boardGit.status
       const gitRunning = gitRunningMap[gitStatus.projectPath] ?? null
-      const dirtyCount =
-        gitStatus.changes.staged +
-        gitStatus.changes.unstaged +
-        gitStatus.changes.untracked +
-        gitStatus.changes.conflicted
+      const dirtyCount = changedFileCount(gitStatus.changes)
       const ahead = gitStatus.upstream?.ahead ?? gitStatus.base?.ahead ?? 0
       const behind = gitStatus.upstream?.behind ?? gitStatus.base?.behind ?? 0
       const unpublished = !gitStatus.upstream && !gitStatus.head.detached && !!gitStatus.head.oid
