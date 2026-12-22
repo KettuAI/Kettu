@@ -304,6 +304,30 @@ describe('Dynamic Island limit notices for Antigravity model pools', () => {
     expect(revoked[0]?.level).toBe('reached')
   })
 
+  it('announces a window rounded to 100% before its reset as reached (#9154)', () => {
+    const tracker = new LimitNotices()
+    const observe = (usedPercent: number, now = NOW) =>
+      tracker.observe(
+        makeAgent({
+          id: 'antigravity',
+          harnessId: 'antigravity',
+          name: 'Google Antigravity',
+          limits: [
+            makeLimit({
+              window: 'five_hour_gemini_models',
+              label: '5-hour · Gemini Models',
+              usedPercent,
+            }),
+          ],
+        }),
+        now,
+      )
+    expect(observe(80)).toEqual([])
+    expect(observe(99.4).map((notice) => notice.level)).toEqual(['near'])
+    expect(observe(99.79509334079921).map((notice) => notice.level)).toEqual(['reached'])
+    expect(observe(99.9)).toEqual([])
+  })
+
   it('keeps LimitNotices isolated across distinct unidentified email-less agents (#8060)', () => {
     const tracker = new LimitNotices()
     const makeTokenAgent = (id: 'claude-code~a' | 'claude-code~b', usedPercent: number) =>
