@@ -67,6 +67,7 @@ import type { PromptPrefixStore } from '../prompt-prefix-store'
 import type { ModelRequestsReader } from '../model-requests/reader'
 import type { IdleRelease } from '../idle-release'
 import type { RoutineSessionHooksRef } from '../routines/hooks'
+import type { SessionStart } from '../turn-origin'
 import type { TaskSessionHooksRef } from '../workflow/engine'
 import type { StepPathsGit } from '../workflow/step-paths'
 import type { PluginAttachment, PluginDenial, RequestFacts } from '../plugin-runtime/hooks'
@@ -435,6 +436,8 @@ export interface SessionManagerDeps {
   /** Kettu application data directory, blocked from Bot extra-folder and subdirectory sessions. */
   userDataPath?: string
   agents: AgentManager
+  /** What the Bots and the workflow tasks know of where a session was started. */
+  sessionStart?: (sessionId: string) => SessionStart
   projects: Projects
   scratch: ScratchFolders
   /** Makes and prepares sessions' worktrees; without it no session gets one. */
@@ -592,6 +595,11 @@ export interface SessionManagerDeps {
   botChatLevel?(botId: string, sessionId: string): BotGrantLevel | null
   /** 返回 Bot 对话的入口权限上限，用于群聊对话原生模式切换的安全校验。 */
   botChatCeiling?(botId: string, sessionId: string): BotGrantLevel
+  /**
+   * How far a Bot's local work from a channel may go now, and with `webhooks` also a webhook's;
+   * null for the user's own.
+   */
+  botWorkCeiling?(sessionId: string, options?: { webhooks?: boolean }): BotGrantLevel | null
   /** The name the chat strip gives one of a Bot's chats; null for a work session. */
   botChatName?(
     botId: string,
@@ -640,10 +648,6 @@ export interface SessionManagerDeps {
   botWorkHasActiveRequest?(sessionId: string): boolean
   /** Whether `sessionId` is linked to any non-deletable unfinished `BotRequest`. */
   botWorkHasUnfinishedRequest?(sessionId: string): boolean
-  /** Fail-closed BotManager retention guard for a local `bot_work` session. */
-  botWorkProtectedForRetention?(sessionId: string): boolean
-  /** Notifies host/BotManager after expired archived `bot_work` sessions were pruned. */
-  onBotWorkPruned?(sessionIds: readonly string[]): Promise<void>
   /** Whether a local `bot_work` session is linked only to superseded `BotRequest` attempts. */
   botWorkSuperseded?(sessionId: string): boolean
   /** Whether BotManager already reports completion of local `workSessionId` back to `callerSessionId`. */
@@ -654,6 +658,8 @@ export interface SessionManagerDeps {
   terminalsOpen?(sessionId: string): Promise<boolean>
   /** Whether an SSH card of the session has an outcome that has not reached it yet. */
   sshOutcomeOwed?(sessionId: string): boolean
+  /** The user, or what acts for them, stopped the session's running turn. */
+  turnStopped?(sessionId: string): void
   /** 该本地会话是否正处于运行中的工作流步骤（阻止 idle in view 误释放引发失步）。 */
   workflowStepActive?(sessionId: string): boolean
   /** Resolves Bot `FromSession` metadata for attributing prompts inside its work sessions. */

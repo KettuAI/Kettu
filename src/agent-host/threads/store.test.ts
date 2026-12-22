@@ -940,13 +940,6 @@ describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
     expect((await store.search(['shared-keep-token'])).candidates.map((c) => c.sessionId)).toEqual([
       's-user',
     ])
-
-    // Removing a large thread and calling reclaimSpace incrementally reclaims SQLite freelist pages.
-    const bigPayload = Array.from({ length: 40 }, (_, i) => `big-${i}-${'Q'.repeat(500)}`)
-    await store.write('s-big', change(...bigPayload))
-    await store.remove(['s-big'])
-    const reclaimed = await store.reclaimSpace()
-    expect(reclaimed.reclaimedPages).toBeGreaterThanOrEqual(0)
   })
 
   it('persists and search-indexes entries whose id was null through the thread service (#8539)', async () => {

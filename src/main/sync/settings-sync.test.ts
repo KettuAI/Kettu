@@ -9,7 +9,13 @@ import type {
   SyncStorageBackend,
 } from '@shared/config-sync'
 import { decryptSyncJson, encryptSyncJson, InMemorySyncKeyStore } from './crypto'
-import { ConfigSyncManager, type LocalSyncAdapter, type SyncApplyBatch } from './manager'
+import {
+  ConfigSyncManager,
+  type LocalSyncAdapter,
+  type SyncApplyBatch,
+  type SyncRunOptions,
+} from './manager'
+import { compareLwwClock } from './merge'
 import { applyPortableSettings, type ExportedSyncItems } from './provider'
 import type { SettingFields } from './settings-merge'
 
@@ -20,9 +26,11 @@ afterEach(async () => {
   for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true })
 })
 
-type Stored = Extract<SyncRemoteGetResult, { deleted: false }>
+type Stored = Omit<Extract<SyncRemoteGetResult, { deleted: false }>, 'deleted'> & {
+  deleted: boolean
+}
 
-/** A vault that holds settings only and lets a test act just before an upload arrives. */
+/** A vault that lets a test act just before an upload arrives or an item is read. */
 class FakeVault implements SyncStorageBackend {
   readonly id = 'fake'
   readonly store = new Map<string, Stored>()
@@ -30,6 +38,7 @@ class FakeVault implements SyncStorageBackend {
   revision = 0
   puts = 0
   beforePut: (() => Promise<void>) | null = null
+  beforeGet: (() => void) | null = null
 
   async status() {
     return {
@@ -49,7 +58,10 @@ class FakeVault implements SyncStorageBackend {
   }
 
   async get(_: string, itemId: string): Promise<SyncRemoteGetResult> {
-    return this.store.get(itemId) ?? null
+    const act = this.beforeGet
+    this.beforeGet = null
+    act?.()
+    return (this.store.get(itemId) as SyncRemoteGetResult | undefined) ?? null
   }
 
   async put(params: Parameters<SyncStorageBackend['put']>[0]): Promise<SyncPutResult> {
@@ -77,8 +89,20 @@ class FakeVault implements SyncStorageBackend {
     return { ...stored, ok: true }
   }
 
-  async delete() {
-    return { ok: false as const, reason: 'not_found' as const }
+  async delete(
+    params: Parameters<SyncStorageBackend['delete']>[0],
+  ): ReturnType<SyncStorageBackend['delete']> {
+    const existing = this.store.get(params.itemId)
+    if (!existing) return { ok: false, reason: 'not_found' }
+    if (params.ifMatch && existing.etag !== params.ifMatch) {
+      return { ok: false, reason: 'etag_mismatch', currentEtag: existing.etag }
+    }
+    this.revision += 1
+    const { domain, itemId } = params
+    const updatedAt = 1_720_000_000_000 + this.revision
+    const gone = { etag: `"${this.revision}"`, revision: this.revision, updatedAt }
+    this.store.set(itemId, { ...existing, ...gone, domain, itemId, deleted: true })
+    return { ok: true, ...gone, vaultGeneration: this.generation }
   }
 
   async reset() {
@@ -91,11 +115,20 @@ class FakeVault implements SyncStorageBackend {
 
 class SettingsAdapter implements LocalSyncAdapter {
   failApplies = 0
+  readonly commands = new Map<string, string>()
 
   constructor(public settings: Record<string, unknown>) {}
 
   async readLocalInput() {
-    return { settings: structuredClone(this.settings) }
+    return {
+      settings: structuredClone(this.settings),
+      commandsRoles: [...this.commands].map(([id, content]) => ({
+        id,
+        kind: 'command' as const,
+        name: id,
+        content,
+      })),
+    }
   }
 
   async applyRemoteChanges(batch: SyncApplyBatch) {
@@ -104,10 +137,18 @@ class SettingsAdapter implements LocalSyncAdapter {
       throw new Error('disk full')
     }
     this.settings = applyPortableSettings(this.settings, batch.settings)
+    for (const { value } of batch.upserts) {
+      const { id, content } = value as { id: string; content: string }
+      this.commands.set(id, content)
+    }
+    for (const { itemId } of batch.deletes) this.commands.delete(itemId.replace('command:', ''))
   }
 
   async restoreBackupState(state: ExportedSyncItems) {
     this.settings = applyPortableSettings(this.settings, state.settings)
+    for (const { id, content } of Object.values(state['commands-roles'])) {
+      this.commands.set(id, content)
+    }
   }
 }
 
@@ -129,7 +170,7 @@ function setup() {
       keyStore,
       backend: vault,
       adapter,
-      enabledDomains: ['settings'],
+      enabledDomains: ['settings', 'commands-roles'],
       now: () => (clock += 100),
     })
     if (recoveryCode === null) recoveryCode = (await manager.initializeNewKey()).recoveryCode
@@ -148,8 +189,8 @@ function setup() {
           [section]: { ...(adapter.settings as Settings)[section], [field]: value },
         }
       },
-      sync: async () => {
-        const result = await manager.sync()
+      sync: async (options?: SyncRunOptions) => {
+        const result = await manager.sync(options)
         expect(result.error).toBeUndefined()
         expect(result.status).toBe('ok')
         return result
@@ -205,13 +246,13 @@ function startSettings(): Settings {
 }
 
 async function pair(offsetB = 0) {
-  const { vault, device } = setup()
+  const { vault, device, cloud } = setup()
   const a = await device('dev_a', startSettings())
   await a.sync()
   const b = await device('dev_b', startSettings(), offsetB)
   await b.sync()
   await a.sync()
-  return { vault, device, a, b }
+  return { vault, device, cloud, a, b }
 }
 
 type Device = Awaited<ReturnType<typeof pair>>['a']
@@ -293,7 +334,6 @@ describe('settings sync between devices (#8680)', () => {
 
   it('really deletes what one device removed, and keeps an entry the other changed', async () => {
     const { vault, a, b } = await pair()
-    const TIERS = 'workflow.customModelTiers'
     a.set(MODELS, { codex: ['base', 'x'], pi: ['p'] })
     a.set(TIERS, { 'codex:x': 'fast', 'codex:base': 'fast' })
     await settle(vault, [a, b])
@@ -464,6 +504,265 @@ describe('settings sync between devices (#8680)', () => {
   )
 })
 
+const TIERS = 'workflow.customModelTiers'
+
+describe('entries changed on both devices (#8680)', () => {
+  async function conflicted(race = false) {
+    const { vault, a, b } = await pair()
+    a.set(TIERS, { 'codex:x': 'fast', 'codex:y': 'fast' })
+    await settle(vault, [a, b])
+    a.set(TIERS, { 'codex:x': 'strong', 'codex:y': 'fast', 'codex:a': 'fast' })
+    b.set(TIERS, { 'codex:x': 'balanced', 'codex:y': 'fast', 'codex:b': 'fast' })
+    if (race) vault.beforePut = async () => void (await b.sync())
+    else await b.sync()
+    const { conflicts } = await a.sync()
+    expect(conflicts).toMatchObject([
+      { itemId: TIERS, entry: ['codex:x'], localValue: 'strong', remoteValue: 'balanced' },
+    ])
+    return { vault, a, b, id: conflicts[0]!.id }
+  }
+
+  it.each([false, true])('keeps both and still merges the other entries: %s', async (race) => {
+    const { vault, a, b } = await conflicted(race)
+    await b.sync()
+    const rest = { 'codex:y': 'fast', 'codex:a': 'fast', 'codex:b': 'fast' }
+    expect(a.get(TIERS)).toEqual({ 'codex:x': 'strong', ...rest })
+    expect(b.get(TIERS)).toEqual({ 'codex:x': 'balanced', ...rest })
+    const puts = vault.puts
+    for (const each of [a, b, a, b]) expect((await each.sync()).conflicts).toEqual([])
+    expect(vault.puts).toBe(puts)
+
+    a.set(TIERS, { 'codex:x': 'fast', ...rest })
+    await a.sync()
+    expect(vault.puts).toBe(puts)
+    expect(await a.manager.listConflicts()).toMatchObject([{ localValue: 'fast' }])
+    a.set(TIERS, { 'codex:x': 'fast', ...rest, 'codex:late': 'fast' })
+    await a.sync()
+    await b.sync()
+    expect(b.get(TIERS)).toEqual({ 'codex:x': 'balanced', ...rest, 'codex:late': 'fast' })
+    expect(await a.manager.listConflicts()).toHaveLength(1)
+    expect(await b.manager.listConflicts()).toEqual([])
+  })
+
+  it.each([
+    ['local', 'strong'],
+    ['remote', 'balanced'],
+  ] as const)('settles on the side the user chooses: %s', async (choice, expected) => {
+    const { vault, a, b, id } = await conflicted()
+    await expect(a.manager.resolveConflict(id, 'both')).rejects.toThrow('one of them')
+    await a.manager.resolveConflict(id, choice)
+    await settle(vault, [a, b])
+    expect(b.get(TIERS)).toEqual({
+      'codex:x': expected,
+      'codex:y': 'fast',
+      'codex:a': 'fast',
+      'codex:b': 'fast',
+    })
+    expect(await a.manager.listConflicts()).toEqual([])
+  })
+
+  it('is settled once both sides agree or one removes the entry', async () => {
+    const { vault, a, b } = await conflicted()
+    b.set(TIERS, { 'codex:y': 'fast' })
+    await b.sync()
+    await settle(vault, [a, b])
+    expect(b.get(TIERS)).toMatchObject({ 'codex:x': 'strong' })
+    expect(await a.manager.listConflicts()).toEqual([])
+  })
+
+  it('lets the later one win where every entry is a single choice', async () => {
+    const { vault, a, b } = await pair()
+    const SOUNDS = 'notifications.sounds'
+    a.set(SOUNDS, { finished: 'chime' })
+    b.set(SOUNDS, { finished: 'bell' })
+    await a.sync()
+    await b.sync()
+    await settle(vault, [a, b])
+    expect(a.get(SOUNDS)).toEqual({ finished: 'bell' })
+    expect(await b.manager.listConflicts()).toEqual([])
+  })
+})
+
+describe('edits made while a sync runs (#8680)', () => {
+  it('keeps a setting changed after the pull began', async () => {
+    const { vault, a, b } = await pair()
+    a.set(THEME, 'dark')
+    a.set(MODELS, { codex: ['base', 'from-a'] })
+    a.set(TITLES, 'from a')
+    await a.sync()
+    let gets = 0
+    const edit = () => {
+      // The last of the groups is read last, when the local settings were read long ago.
+      if (++gets < 3) vault.beforeGet = edit
+      else {
+        b.set(THEME, 'light')
+        b.set(MODELS, { codex: ['base', 'from-b'] })
+        b.set(TITLES, 'from b')
+      }
+    }
+    vault.beforeGet = edit
+    await b.sync()
+    expect(b.get(THEME)).toBe('light')
+    expect(b.get(TITLES)).toBe('from b')
+    await b.sync()
+    expect(await b.manager.listConflicts()).toMatchObject([
+      { itemId: TITLES, localValue: 'from b', remoteValue: 'from a' },
+    ])
+    await b.manager.resolveConflict((await b.manager.listConflicts())[0]!.id, 'local')
+    await settle(vault, [a, b])
+    expect(a.get(THEME)).toBe('light')
+    expect((a.get(MODELS) as { codex: string[] }).codex.toSorted()).toEqual([
+      'base',
+      'from-a',
+      'from-b',
+    ])
+  })
+
+  it('keeps an item changed after the pull began, and one the cloud deleted', async () => {
+    const { vault, a, b } = await pair()
+    a.adapter.commands.set('one', 'v1')
+    a.adapter.commands.set('two', 'v1')
+    await settle(vault, [a, b])
+    a.adapter.commands.set('one', 'from a')
+    a.adapter.commands.delete('two')
+    await a.sync()
+    vault.beforeGet = () => {
+      b.adapter.commands.set('one', 'from b')
+      b.adapter.commands.set('two', 'from b')
+    }
+    await b.sync()
+    expect([...b.adapter.commands.values()]).toEqual(['from b', 'from b'])
+    await b.sync()
+    expect([...b.adapter.commands.values()]).toEqual(['from b', 'from b'])
+    expect(await b.manager.listConflicts()).toMatchObject([
+      { itemId: 'command:one', localValue: { content: 'from b' } },
+      { itemId: 'command:two', localValue: { content: 'from b' }, remoteValue: null },
+    ])
+  })
+
+  it.each([
+    ['changed', 'v3', { content: 'v3' }],
+    ['deleted', null, null],
+  ])('keeps an item changed while its upload found it %s', async (_, theirs, remoteValue) => {
+    const { vault, a, b } = await pair()
+    const { commands } = a.adapter
+    commands.set('one', 'v1')
+    await settle(vault, [a, b])
+    // Changed and changed back, so it is sent again without a change to defend.
+    commands.set('one', 'v2')
+    vault.beforePut = () => Promise.reject(new Error('offline'))
+    expect((await a.manager.sync()).status).toBe('error')
+    commands.set('one', 'v1')
+    vault.beforePut = async () => {
+      if (theirs) b.adapter.commands.set('one', theirs)
+      else b.adapter.commands.delete('one')
+      await b.sync()
+      vault.beforeGet = () => void commands.set('one', 'v4')
+    }
+    await a.sync()
+    expect(commands.get('one')).toBe('v4')
+    await a.sync()
+    expect(commands.get('one')).toBe('v4')
+    expect(await a.manager.listConflicts()).toMatchObject([
+      { itemId: 'command:one', localValue: { content: 'v4' }, remoteValue },
+    ])
+  })
+})
+
+describe('snapshots (#8680)', () => {
+  it('takes one only when an item is replaced or deleted', async () => {
+    const { a, b } = await pair()
+    a.adapter.commands.set('one', 'v1')
+    a.adapter.commands.set('two', 'v1')
+    await a.sync()
+    const before = (await b.manager.listBackups()).length
+    expect((await b.sync()).backupCreated).toBeNull()
+    expect(b.adapter.commands.size).toBe(2)
+    a.adapter.commands.set('one', 'v2')
+    await a.sync()
+    const { backupCreated } = await b.sync()
+    a.adapter.commands.delete('two')
+    await a.sync()
+    expect((await b.sync()).backupCreated).not.toBeNull()
+    expect(await b.manager.listBackups()).toHaveLength(before + 2)
+    await b.manager.rollback(backupCreated!.id)
+    expect(Object.fromEntries(b.adapter.commands)).toEqual({ one: 'v1', two: 'v1' })
+  })
+
+  it('counts those of automatic syncs apart from the others', async () => {
+    const { a, b } = await pair()
+    a.set(THEME, 'dark')
+    await a.sync()
+    const manual = (await b.sync()).backupCreated!
+    expect(manual.automatic).toBeUndefined()
+    for (let round = 0; round < 12; round++) {
+      a.set(THEME, round % 2 === 0 ? 'light' : 'dark')
+      await a.sync()
+      expect((await b.sync({ automatic: true })).backupCreated).toMatchObject({ automatic: true })
+    }
+    const backups = await b.manager.listBackups()
+    expect(backups.filter((snapshot) => snapshot.automatic)).toHaveLength(10)
+    expect(backups.map(({ id }) => id)).toContain(manual.id)
+  }, 30_000)
+
+  it('does not take the same one again while a change cannot be applied', async () => {
+    const { a, b } = await pair()
+    a.set(THEME, 'dark')
+    await a.sync()
+    const before = (await b.manager.listBackups()).length
+    b.adapter.failApplies = 5
+    for (let round = 0; round < 5; round++) {
+      expect((await b.manager.sync({ automatic: true })).status).toBe('error')
+    }
+    expect(await b.manager.listBackups()).toHaveLength(before + 1)
+  })
+})
+
+describe('taking turns with a device on 0.1.96 (#8680)', () => {
+  it('loses nothing whichever changes and syncs first', async () => {
+    const { vault, cloud, a, b } = await pair()
+    // The rules of 0.1.96: the later record by its clocks replaces the other whole.
+    let old = await cloud('workflow')
+    let lamport = 0
+    let time = 1_720_000_000_000
+    const oldSync = () =>
+      cloud('workflow', (remote) => {
+        for (const [key, theirs] of Object.entries(remote)) {
+          if (!old[key] || compareLwwClock(theirs, old[key]) > 0) old[key] = theirs
+          lamport = Math.max(lamport, theirs.lamport)
+        }
+        return (old = structuredClone(old))
+      })
+    const oldEdit = (key: string, value: unknown) => {
+      time += 60_000
+      old[key] = { value, lamport: ++lamport, updatedAt: time, deviceId: 'dev_old' }
+    }
+    const models = (value: unknown) => (value as { codex: string[] }).codex
+    const added = ['base']
+    for (let turn = 0; turn < 6; turn++) {
+      const mine = `a${turn}`
+      const theirs = `old${turn}`
+      added.push(mine, theirs)
+      a.set(MODELS, { codex: [...models(a.get(MODELS)), mine] })
+      a.set(TIERS, { ...(a.get(TIERS) as object), [`codex:${mine}`]: 'fast' })
+      await a.sync()
+      // Every other turn it changes the settings without having seen the last upload.
+      if (turn % 2 === 0) await oldSync()
+      oldEdit(MODELS, { codex: [...models(old[MODELS]!.value), theirs] })
+      oldEdit(TIERS, { ...(old[TIERS]!.value as object), [`codex:${theirs}`]: 'strong' })
+      await oldSync()
+      await a.sync()
+      await b.sync()
+    }
+    await oldSync()
+    await settle(vault, [a, b])
+    expect(models(a.get(MODELS)).toSorted()).toEqual(added.toSorted())
+    expect(Object.keys(a.get(TIERS) as object)).toHaveLength(12)
+    expect(models(old[MODELS]!.value).toSorted()).toEqual(added.toSorted())
+    expect(await a.manager.listConflicts()).toEqual([])
+  })
+})
+
 describe('settings newer than 0.1.96 (#9593)', () => {
   const IDLE = { release: 'auto', outOfView: 5, inView: 30, limit: null }
   const start = (compact: boolean, indicators: string[]): Settings => ({
@@ -556,6 +855,28 @@ describe('settings newer than 0.1.96 (#9593)', () => {
       expect((await cloud('usage'))['usage.indicators']?.value).toEqual(['context'])
     },
   )
+})
+
+describe('the days 0.1.96 deletes archived Bot work after (#9615)', () => {
+  const BOTS = { maxConcurrent: null, allowAgentHandoff: true }
+  const defaults = (): Settings => ({ bots: { ...BOTS } })
+
+  it.each([90, null])('leaves %s days as another device has them', async (days) => {
+    const { vault, device, cloud } = setup()
+    const a = await device('dev_a', { bots: { ...BOTS, archivedWorkRetentionDays: days } })
+    await a.sync()
+    const b = await device('dev_b', defaults())
+    await b.sync()
+    b.set('bots.maxConcurrent', 4)
+    await settle(vault, [b, a])
+    const expected = { ...BOTS, maxConcurrent: 4, archivedWorkRetentionDays: days }
+    expect((await cloud('agent-defaults')).bots?.value).toEqual(expected)
+    expect(a.adapter.settings).toEqual({ bots: expected })
+    expect(b.adapter.settings).toEqual({ bots: expected })
+    const { puts } = vault
+    await settle(vault, [a, b])
+    expect(vault.puts).toBe(puts)
+  })
 })
 
 /** Mulberry32, so that a failing run can be repeated. */

@@ -95,10 +95,6 @@ import {
   type BotRemoteEvent,
 } from '@shared/bots'
 import type {
-  ArchivedBotWorkPruneOptions,
-  ArchivedBotWorkPruneSummary,
-} from '@shared/storage-cleanup'
-import type {
   HostBridgeAnswer,
   HostBridgeCall,
   HostBridgeEvent,
@@ -248,6 +244,7 @@ import { probeFullDiskAccess } from './file-access/probe'
 import { consumeFileAccessReopen, saveFileAccessReopen } from './file-access/reopen'
 import { FileAccessTools } from './file-access/service'
 import { SshTools } from './ssh/tools'
+import { SshSignIns } from './ssh/sign-in'
 import { probeSshDraft } from './ssh/draft-probe'
 import { listLocalSshKeyFiles, listSshAgentKeys } from './ssh/local-keys'
 import type { SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
@@ -741,8 +738,6 @@ export class AgentHost {
   private readonly sessionFiles: SessionFiles
   /** Grants for the media a thread names and the Files pane opens, which main serves. */
   private readonly media: MediaService
-  private botWorkRetentionStartTimer: ReturnType<typeof setTimeout> | null = null
-  private botWorkRetentionInterval: ReturnType<typeof setInterval> | null = null
   /** Archives the sessions left without activity for as long as the user chose. */
   private readonly idleArchiver = new IdleArchiver({
     now: () => Date.now(),
@@ -1005,6 +1000,7 @@ export class AgentHost {
   private readonly fileAccessTools: FileAccessTools
   /** Managed SSH Servers tool group, pool, and lease manager. */
   private readonly sshTools: SshTools
+  private readonly sshSignIns: SshSignIns
   /** 本机静态模型服务商库（不含自建运行时网关）。 */
   readonly providers: ProviderLibraryService
   private readonly providerLibrary: ProviderLibrary
@@ -1644,14 +1640,32 @@ export class AgentHost {
           log('warn', `Could not tell a session about its SSH card: ${(error as Error).message}`)
         }),
       outcomeSettled: (sessionId) => this.sessions.sshOutcomeSettled(sessionId),
+      signIn: (sessionId) => this.sshSignIns.forSession(sessionId),
       systemTransport: { dataPath: options.userDataPath },
+    })
+    this.sshSignIns = new SshSignIns({
+      send: (portIds, event) => this.hub.send(portIds, event),
+      attended: (sessionId) => this.sessions.turnOrigin(sessionId) === 'owner',
+      ports: (sessionId) => {
+        // Windows of this computer, and the desktop app of paired ones; a phone shows no dialog.
+        const able = this.hub.interactivePorts().filter((id) => {
+          const device = this.hub.deviceOf(id)
+          return this.hub.isUserPort(id) && (device === null || device.browser === true)
+        })
+        const showing = new Set(this.sessions.showing(sessionId))
+        return {
+          first: able.filter((id) => showing.has(id)),
+          others: able.filter((id) => !showing.has(id)),
+        }
+      },
     })
     this.routineTools = new RoutineTools({
       list: () => this.routines.list(),
-      create: (draft) => this.routines.create(draft),
-      update: (routineId, changes) => this.routines.update(routineId, changes),
+      create: (draft, by) => this.routines.create(draft, by),
+      update: (routineId, changes, by) => this.routines.update(routineId, changes, by),
       delete: (routineId) => this.routines.delete(routineId),
-      runNow: (routineId) => this.routines.runNow(routineId),
+      runNow: (routineId, by) => this.routines.runNow(routineId, by),
+      cameThroughChannel: (sessionId) => this.sessions.cameThroughChannel(sessionId),
       agents: () => this.agents.statuses(),
       agentOptions: (agentId) => this.toolAgentOptions(agentId),
       hasRawOptions: (agentId) => this.agentOptions.withConfig(agentId) !== null,
@@ -2842,8 +2856,7 @@ export class AgentHost {
         agentLabel: (agentId) => this.agents.name(agentId),
         agents: () => this.agents.statuses(),
         planLimits: (agentId) => agentLimitWindows(this.agents.cachedUsageLimits(agentId)),
-        cameThroughChannel: (sessionId) =>
-          this.sessions.cameThroughChannel(sessionId, (id) => this.sessionStart(id)),
+        cameThroughChannel: (sessionId) => this.sessions.cameThroughChannel(sessionId),
         defaultAgent: () => this.settings.defaultAgent,
         roles: () => this.roles.list(),
         role: (ref) => this.roles.get(ref),
@@ -3229,6 +3242,7 @@ export class AgentHost {
       appVersion: options.appVersion,
       userDataPath: options.userDataPath,
       agents: this.agents,
+      sessionStart: (sessionId) => this.sessionStart(sessionId),
       importDiscovery: this.importDiscovery,
       computerUseEnabled: () => this.settings.computerUse.enabled,
       agentProviders: this.agentProviders,
@@ -3744,6 +3758,7 @@ export class AgentHost {
         this.bots?.mainSessionScope(botId, agentId, sessionId) ?? null,
       botChatLevel: (botId, sessionId) => this.bots?.chatLevel(botId, sessionId) ?? null,
       botChatCeiling: (botId, sessionId) => this.bots?.chatCeiling(botId, sessionId) ?? 'full',
+      botWorkCeiling: (sessionId, options) => this.bots?.workCeiling(sessionId, options) ?? null,
       botChatName: (botId, sessionId) => this.bots?.chatName(botId, sessionId) ?? null,
       botChatAutoTitleEligible: (sessionId, botId) =>
         this.bots?.canAutoTitleChatSession(sessionId, botId) ?? false,
@@ -3774,6 +3789,7 @@ export class AgentHost {
       botMentionTargets: (sessionId, handles) =>
         this.bots?.mentionTargetsForSession(sessionId, handles) ?? Promise.resolve([]),
       sshOutcomeOwed: (sessionId) => this.sshTools.owesOutcome(sessionId),
+      turnStopped: (sessionId) => this.sshTools.turnStopped(sessionId),
       botMainHasActiveWork: (sessionId) =>
         this.bots?.hasActiveWorkForMainSession(sessionId) ?? false,
       botMainServingHandoff: (sessionId) => this.bots?.isMainServingHandoff(sessionId) ?? false,
@@ -3784,21 +3800,6 @@ export class AgentHost {
         this.bots?.hasActiveRequestForWorkSession(sessionId) ?? false,
       botWorkHasUnfinishedRequest: (sessionId) =>
         this.bots?.hasUnfinishedRequestForWorkSession(sessionId) ?? false,
-      botWorkProtectedForRetention: (sessionId) =>
-        this.bots ? this.bots.isWorkSessionProtectedForRetention(sessionId) : true,
-      onBotWorkPruned: async (sessionIds) => {
-        for (const sessionId of sessionIds) {
-          await this.bots
-            ?.removeEndedRequestsForSession(null, sessionId)
-            .catch((error: unknown) => {
-              log(
-                'warn',
-                `Could not remove ended Bot requests for pruned work session ${sessionId}: ${String(error)}`,
-              )
-            })
-          this.options.send({ type: 'host:media-revoke', sessionId })
-        }
-      },
       botWorkSuperseded: (sessionId) => this.bots?.isWorkSessionSuperseded(sessionId) ?? false,
       botWorkReportsTo: (workSessionId, callerSessionId) =>
         this.bots?.reportsWorkSessionTo(null, workSessionId, callerSessionId) ?? false,
@@ -4158,6 +4159,8 @@ export class AgentHost {
         chatSessionState: (sessionId, botId) => this.sessions.botChatState(sessionId, botId),
         restoreBotChat: (sessionId) => this.sessions.restoreBotChat(sessionId),
         setBotChatLevel: (sessionId, level) => this.sessions.setBotChatLevel(sessionId, level),
+        capBotChat: (sessionId) => this.sessions.capBotChat(sessionId),
+        lowerBotWork: (sessionId, level) => this.sessions.lowerBotWork(sessionId, level),
         sessionTitle: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.summary(sessionId).title : null,
         renameSession: (sessionId, title) => this.sessions.rename(sessionId, title),
@@ -4249,6 +4252,7 @@ export class AgentHost {
         },
         botChatTurns: (botId) => this.sessions.botChatTurns(botId),
         detachSession: (sessionId) => this.sessions.detachSession(sessionId),
+        cameThroughChannel: (sessionId) => this.sessions.cameThroughChannel(sessionId),
         copyBotWorkSession: (sessionId) => this.sessions.copyBotWorkSession(sessionId),
         addBotWorkRequestEntry: (mainSessionId, entry) =>
           this.sessions.addBotWorkRequestEntry(mainSessionId, entry),
@@ -4808,6 +4812,7 @@ export class AgentHost {
         agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
         projectOf: (sessionId) => this.sessions.sessionProject(sessionId),
         fromOutside: (sessionId) => this.sessions.turnOrigin(sessionId) === 'outside',
+        cameThroughChannel: (sessionId) => this.sessions.cameThroughChannel(sessionId),
         optionsOf: (sessionId, agentId) => this.sessions.workflowOptions(sessionId, agentId),
         tell: (sessionId, text) => this.sessions.sendCardAnswer(sessionId, text),
       },
@@ -5196,7 +5201,6 @@ export class AgentHost {
     if (pendingUpdateResume && interruptedIds.length > 0) {
       host.scheduleUpdateAutoResume(interruptedIds, worktreesChecked, agentsDetected)
     }
-    host.startBotWorkRetentionMaintenance(worktreesChecked)
     void worktreesChecked.catch(() => {}).then(() => host.idleArchiver.start())
     return host
   }
@@ -5654,6 +5658,7 @@ export class AgentHost {
     this.consents.portClosed(portId)
     this.pluginProjectAdds.portClosed()
     this.deviceBrowser.portClosed(portId)
+    this.sshSignIns.portClosed(portId)
     this.browserTurns.portClosed(portId)
     for (const { sessionId, tabs } of this.browserTabs.clearSource(portId, (id) =>
       this.browserTabSource(id),
@@ -8261,10 +8266,10 @@ export class AgentHost {
     const start = this.bots.sessionStart(sessionId)
     const step = this.sessions.sessionTask(sessionId)
     if (!step) return start
-    const starter = this.tasks.startedFrom(step.taskId)
+    const task = this.tasks.startOf(step.taskId)
     // A step whose task is gone no longer tells which session started it.
-    if (starter === undefined) return { ...start, channel: true }
-    return starter === null ? start : { ...start, from: [...start.from, starter] }
+    if (!task) return { ...start, channel: true }
+    return { channel: start.channel || task.channel, from: [...start.from, ...task.from] }
   }
 
   /** `bot-channel-secret-result`: main's or the daemon's answer to a credentials change. */
@@ -8426,77 +8431,6 @@ export class AgentHost {
         ok: false,
         error: message,
       })
-    }
-  }
-
-  /**
-   * `host:storage-prune-bot-work-request`: prunes expired archived `bot_work` history beyond the
-   * configured retention window while strictly protecting user sessions, Bot main/sibling chats,
-   * active/unarchived sessions, pending deliveries, and active worktrees.
-   */
-  async pruneArchivedBotWork(
-    requestId: number,
-    options?: ArchivedBotWorkPruneOptions,
-  ): Promise<void> {
-    try {
-      const summary: ArchivedBotWorkPruneSummary = await this.sessions.pruneArchivedBotWork(options)
-      this.options.send({ type: 'host:storage-prune-bot-work', requestId, ok: true, summary })
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      this.diagnostics.log('warn', `Failed to prune archived bot_work history: ${message}`)
-      this.options.send({
-        type: 'host:storage-prune-bot-work',
-        requestId,
-        ok: false,
-        error: message,
-      })
-    }
-  }
-
-  private startBotWorkRetentionMaintenance(worktreesChecked: Promise<void>): void {
-    const startDelayMs = this.options.botWorkRetentionStartupDelayMs ?? 60_000
-    const intervalMs = this.options.botWorkRetentionIntervalMs ?? 24 * 60 * 60 * 1000
-    const runPass = async (): Promise<void> => {
-      if (this.stopping) return
-      try {
-        const result = await this.sessions.pruneArchivedBotWork()
-        if (result.prunedSessionIds.length > 0) {
-          this.diagnostics.log(
-            'info',
-            `Pruned ${result.prunedSessionIds.length} archived bot_work session(s) (${result.prunedThreadCount} thread(s), ${result.reclaimedPages} page(s) reclaimed; retention=${String(result.retentionDays)}d)`,
-          )
-        }
-      } catch (error) {
-        this.diagnostics.log(
-          'warn',
-          `Archived bot_work retention maintenance failed: ${String(error)}`,
-        )
-      }
-    }
-    const schedule = (): void => {
-      if (this.stopping) return
-      this.botWorkRetentionStartTimer = setTimeout(() => {
-        this.botWorkRetentionStartTimer = null
-        if (this.stopping) return
-        void runPass()
-        this.botWorkRetentionInterval = setInterval(() => {
-          void runPass()
-        }, intervalMs)
-        this.botWorkRetentionInterval.unref?.()
-      }, startDelayMs)
-      this.botWorkRetentionStartTimer.unref?.()
-    }
-    void worktreesChecked.catch(() => {}).then(schedule)
-  }
-
-  private stopBotWorkRetentionMaintenance(): void {
-    if (this.botWorkRetentionStartTimer) {
-      clearTimeout(this.botWorkRetentionStartTimer)
-      this.botWorkRetentionStartTimer = null
-    }
-    if (this.botWorkRetentionInterval) {
-      clearInterval(this.botWorkRetentionInterval)
-      this.botWorkRetentionInterval = null
     }
   }
 
@@ -10339,7 +10273,6 @@ export class AgentHost {
       this.pluginProjectAdds.dispose()
       const reopenItems = this.fileAccessTools.pendingReopenItems()
       this.fileAccessTools.shutdown()
-      this.stopBotWorkRetentionMaintenance()
       this.idleArchiver.stop()
       // Stores every thread as it stands; from here on what the agents send changes none.
       this.sessions.shutdown()
@@ -12992,7 +12925,7 @@ export class AgentHost {
       'ssh.stopForward': ({ id, sessionId, all }) => ({
         stopped: this.sshTools.stopForwardsFromUi({ id, sessionId, all }),
       }),
-      'ssh.probeServers': async ({ serverIds }) => {
+      'ssh.probeServers': async ({ serverIds, signIn }, ctx) => {
         const snap = this.sshVault
         const targets = serverIds
           .map((id) => snap.servers.find((s) => s.id === id))
@@ -13002,13 +12935,14 @@ export class AgentHost {
           snap.servers,
           snap.credentials,
           this.sshSecrets,
+          signIn ? this.sshSignIns.forPort(ctx.portId) : undefined,
         )
         if (results.length > 0) {
           this.options.send({ type: 'host:ssh-probe-results', results })
         }
         return results
       },
-      'ssh.probeDraft': async (params) => {
+      'ssh.probeDraft': async (params, ctx) => {
         this.sshDraftProbes.get(params.requestId)?.abort()
         const controller = new AbortController()
         this.sshDraftProbes.set(params.requestId, controller)
@@ -13019,6 +12953,7 @@ export class AgentHost {
             credentials: snap.credentials,
             secrets: this.sshSecrets,
             signal: controller.signal,
+            signIn: params.signIn ? this.sshSignIns.forPort(ctx.portId) : undefined,
             dataPath: this.options.userDataPath,
           })
         } finally {
@@ -13031,6 +12966,12 @@ export class AgentHost {
         this.sshDraftProbes.get(requestId)?.abort()
         this.sshDraftProbes.delete(requestId)
       },
+      'ssh.claimSignIn': ({ askId }, { portId }) => ({
+        taken: this.hub.isUserPort(portId) && this.sshSignIns.claim(portId, askId),
+      }),
+      'ssh.answerSignIn': ({ askId, round, answers }, { portId }) => ({
+        accepted: this.sshSignIns.answer(portId, askId, round, answers),
+      }),
       'ssh.listKeyFiles': () => listLocalSshKeyFiles(),
       'ssh.listAgentKeys': (params) => listSshAgentKeys(params),
       'memory.overview': () => memoryCall(() => memory.overview()),

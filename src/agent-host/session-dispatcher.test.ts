@@ -315,6 +315,30 @@ describe('SessionDispatcher remote follow-up tracking (#5985)', () => {
     expect(env.eventsNeededTransitions).toEqual([true, false])
   })
 
+  it('tells the sender why another computer did not take its message', async () => {
+    const message = 'Update Kettu on Far to 0.1.43 or later, then try again.'
+    const env = await createDispatcher({
+      bridge: async (call) =>
+        call.kind === 'inspect_session'
+          ? { ok: true, data: { summary: makeSummary('ready', 100), lastReply: '' } }
+          : { ok: false, code: 'failed', message },
+    })
+    for (const ownBotWork of [false, true]) {
+      await expect(
+        env.dispatcher.sendRemoteFromTool({
+          originSessionId: 'origin',
+          targetHost: REMOTE_TARGET,
+          targetSessionId: 'child',
+          text: 'Follow up',
+          now: false,
+          report: true,
+          ownBotWork,
+        }),
+      ).rejects.toThrow(message)
+    }
+    expect(env.watching).toBe(false)
+  })
+
   it('propagates permissionMode alongside remoteStartedBy on create_session bridge calls (#6374, #6375)', async () => {
     const createCalls: Extract<HostBridgeCall, { kind: 'create_session' }>[] = []
     const env = await createDispatcher({

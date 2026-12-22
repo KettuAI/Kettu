@@ -131,6 +131,8 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'ssh.revokeLease',
   'ssh.stopForward',
   'ssh.cancelDraftProbe',
+  'ssh.claimSignIn',
+  'ssh.answerSignIn',
 ])
 
 /** Reads that tell the host something of the port, which each request must reach. */

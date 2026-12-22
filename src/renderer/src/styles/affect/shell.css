@@ -372,6 +372,7 @@
   top: 0;
   gap: var(--corner-gap);
   height: var(--title-row);
+  padding-left: var(--corner-start);
 }
 .kettu-frame .ui-as-corner__tools {
   gap: 0;
