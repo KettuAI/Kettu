@@ -64,7 +64,7 @@ function refuse(target: string): Error | null {
   // Starts at the code that asked, not here.
   error.stack = error.stack
     ?.split('\n')
-    .filter((line) => !line.includes('network-guard.ts'))
+    .filter((line) => !line.includes('network-guard.mts'))
     .join('\n')
   if (scope && !scope.ended) scope.refused.push(error)
   else guard.strays.push(error)
