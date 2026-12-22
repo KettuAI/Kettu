@@ -720,11 +720,17 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
                       <div className="ks-gate-card__head">
                         <span className="ks-gate-card__title">
                           <Icon icon={File02Icon} size={14} />
-                          <span>{conflict.title}</span>
+                          <span>
+                            {conflict.itemId === 'general.sessionTitleConstraints'
+                              ? t('general.sessionTitleConstraints.name')
+                              : conflict.title}
+                          </span>
                           <Pill className="ks-badge-warn">
                             {conflict.domain === 'workflows'
                               ? t('sync.dialogs.conflict.badgeWorkflow')
-                              : t('sync.dialogs.conflict.badgeCommand')}
+                              : conflict.domain === 'settings'
+                                ? t('sync.dialogs.conflict.badgeSetting')
+                                : t('sync.dialogs.conflict.badgeCommand')}
                           </Pill>
                         </span>
                         {ageText && (

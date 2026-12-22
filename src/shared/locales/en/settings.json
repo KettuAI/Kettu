@@ -6331,6 +6331,7 @@
         "description": "Concurrent edits to text items keep both copies and never overwrite silently. An automatic local snapshot is created before applying remote updates.",
         "noConflicts": "No concurrent text conflicts need attention.",
         "badgeCommand": "Slash command conflict",
+        "badgeSetting": "Setting conflict",
         "badgeWorkflow": "Workflow conflict",
         "occurredAt": "Detected {{age}}",
         "localVersion": "This computer ({{device}})",
