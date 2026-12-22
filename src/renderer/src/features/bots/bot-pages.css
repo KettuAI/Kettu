@@ -3863,6 +3863,7 @@ button.kbs-crumb:hover {
   white-space: nowrap;
 }
 .kbp-it__d {
+  overflow-wrap: anywhere;
   font-size: var(--ui-size);
   line-height: 19px;
   color: var(--text-secondary);
