@@ -13,6 +13,7 @@ import {
   type ToolOptions,
   type TreeRoot,
 } from './process-tree'
+import { QUIT_TREES_WAIT_MS } from './quit'
 import type { AgentProcessesFile, JsonFile, LogFn } from './storage'
 
 export interface AgentTreesOptions {
@@ -27,9 +28,6 @@ export interface AgentTreesOptions {
   log: LogFn
 }
 
-// Main kills the host 6 s after `host:shutdown`, and the stops before `close` can take a listing,
-// the 2 s EOF wait and a taskkill: the longest quit adds up to 5.25 s.
-const CLOSE_WAIT_MS = 1_250
 const POSIX_NOTE_MS = 10_000
 const WIN32_NOTE_BASE_MS = 30_000
 const WIN32_NOTE_MAX_MS = 240_000
@@ -310,7 +308,7 @@ export class AgentTrees {
    * grace, or was still being listed, stays recorded for the next host.
    */
   async close(): Promise<void> {
-    const waitMs = this.options.closeWaitMs ?? CLOSE_WAIT_MS
+    const waitMs = this.options.closeWaitMs ?? QUIT_TREES_WAIT_MS
     let timer: ReturnType<typeof setTimeout> | undefined
     const late = new Promise<boolean>(
       (resolve) => (timer = setTimeout(() => resolve(true), waitMs)),

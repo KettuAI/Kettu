@@ -438,6 +438,7 @@ import {
   type RegistryAgents,
   type RegistryFetchOptions,
 } from './registry'
+import { QUIT_AGENT_STOP_MS } from './quit'
 import { hasContextReport, limitsReport, runReport, type LimitsReport } from './reports'
 import { TextRing } from './ring'
 import {
@@ -567,8 +568,8 @@ export interface AgentTimings {
   /** How often the ACP Registry's listing is read while the host runs. */
   registryIntervalMs: number
   /**
-   * How long a quit waits for the agents to stop before it kills what still runs and writes its
-   * state: main kills the host 6 s after `host:shutdown`, and the longest quit adds up to 5.25 s.
+   * How long a quit waits for the agents to stop before it kills what still runs, within the
+   * limit of its stage in `QUIT_LIMITS`.
    */
   quitStopMs: number
   /** Bounded backoff delays (ms) when retrying transient `spawn EBUSY`/`ETXTBSY` startup errors. */
@@ -597,7 +598,7 @@ export const AGENT_TIMINGS: AgentTimings = {
   updateDelayMs: 60_000,
   updateIntervalMs: 24 * 60 * 60_000,
   registryIntervalMs: 6 * 60 * 60_000,
-  quitStopMs: 3_500,
+  quitStopMs: QUIT_AGENT_STOP_MS,
   spawnRetryDelaysMs: DEFAULT_SPAWN_BUSY_RETRY_DELAYS_MS,
   antigravityUsageRetryDelaysMs: DEFAULT_AGY_USAGE_RETRY_DELAYS_MS,
 }
@@ -6309,8 +6310,8 @@ export class AgentManager {
 
   /**
    * Stops every agent in parallel, with the documented sequence, and every task and check, for a
-   * quit. After `quitStopMs` it kills what still runs instead, so that the host still writes its
-   * state before main kills it; what that misses stays in the process record for the next host.
+   * quit. After `quitStopMs` it kills what still runs instead, so that the host still writes the
+   * process record before main kills it; what that misses stays in the process record for the next host.
    */
   async stopAll(): Promise<void> {
     this.stopped = true
