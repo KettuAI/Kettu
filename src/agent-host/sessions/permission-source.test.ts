@@ -28,6 +28,9 @@ describe('permissionSource', () => {
     expect(permissionSource(source({ record: { origin: 'task' } }))).toBeUndefined()
     expect(permissionSource(source({ record: { origin: 'routine' }, scope: READ }))).toBeUndefined()
     expect(
+      permissionSource(source({ record: { origin: 'bot_work' }, scope: READ, passing: true })),
+    ).toBeUndefined()
+    expect(
       permissionSource(source({ record: { origin: 'bot_work', sessionAlwaysAllow: true } })),
     ).toBeUndefined()
     expect(permissionSource(source({ record: started, ranked: false }))).toBeUndefined()

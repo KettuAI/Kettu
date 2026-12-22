@@ -448,7 +448,7 @@ export function routineEffect(input: {
 }
 
 /** First host version whose permission rules these explanations are written for. */
-export const PERMISSION_EFFECTS_SINCE = '0.1.97'
+export const PERMISSION_EFFECTS_SINCE = '0.1.98'
 
 /** Whether a remote host's permissions can be explained: only at a known, recent enough version. */
 export function hostPermissionsKnown(version: string | null | undefined): boolean {
