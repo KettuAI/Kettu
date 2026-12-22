@@ -548,7 +548,7 @@ export const FavoriteModelsGroup = memo(
               <RowShell key={`custom:${modelId}`}>
                 <div
                   className="k-models-row"
-                  data-pin={showPinColumn || undefined}
+                  data-pin="true"
                   data-compact={showCompactCol || undefined}
                 >
                   <div className="k-models-row__main">
@@ -558,16 +558,14 @@ export const FavoriteModelsGroup = memo(
                       <b className="k-mono">{modelId}</b>
                     </span>
                   </div>
-                  {showPinColumn && (
-                    <span className="k-models-row__pin">
-                      <SettingSelect<CustomModelTier | ''>
-                        label={t('agents.workflow.customModels.tierLabel', { model: modelId })}
-                        value={tier ?? ''}
-                        options={tierOptions}
-                        onChange={(next) => updateCustomTier(modelId, next === '' ? null : next)}
-                      />
-                    </span>
-                  )}
+                  <span className="k-models-row__pin">
+                    <SettingSelect<CustomModelTier | ''>
+                      label={t('agents.workflow.customModels.tierLabel', { model: modelId })}
+                      value={tier ?? ''}
+                      options={tierOptions}
+                      onChange={(next) => updateCustomTier(modelId, next === '' ? null : next)}
+                    />
+                  </span>
                   <span className="k-models-row__compact k-models-row__custom-end">
                     {showCompactCol &&
                       (canCompactCustom && compact.spec ? (
