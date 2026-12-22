@@ -34,6 +34,9 @@
   font-family: var(--code-face, ui-monospace, monospace);
   font-size: var(--text-small);
 }
+.mx-pub + .mx-mono {
+  overflow-wrap: anywhere;
+}
 
 /* Page header: title on the left, account chip on the right. */
 .mx-head {

@@ -55,7 +55,7 @@ import { isPluginItem, pluginTitle } from './plugin-model'
 import { ListingDialogs, type ListingDialog } from './publish-dialogs'
 import { openPublishFolder, openPublishReview, openPublishSheet } from './publish-flow'
 import { usePublishedIcon, usePublishedStore } from './published-hooks'
-import { KETTU_ITEM, publishedItem } from './published-keys'
+import { publishedItem } from './published-keys'
 import { askAgent, folderShown, harnessName, isHarness, listingSubject } from './published-model'
 import { PublishedSignedOut, PublishedSkeleton, ReadFailed } from './published'
 import { kettuPluginSubject, skillSubject, workflowSubject } from './tile-art'
@@ -1157,7 +1157,7 @@ function Listings({ published, error }: { published: ReadyMarketPublished; error
           <button
             type="button"
             className="pf-link"
-            onClick={() => openMarketplace({ item: KETTU_ITEM, tab: 'published' })}
+            onClick={() => openMarketplace({ tab: 'installed', subtab: 'builtin' })}
           >
             {t('published.seeTools')}
             <Icon icon={ArrowUpRight01Icon} size={13} />

@@ -3755,21 +3755,6 @@
     }
   },
   "builtinPage": {
-    "title": "Kettu tools",
-    "updatesWithKettu": "Updates with Kettu",
-    "summary": "Lets your agents work with Kettu itself: start and read sessions, make artifacts, and use the browser, terminals and phones.",
-    "onForAllAgents": "On for all agents",
-    "onForSomeAgents": "On for {{on}} of {{total}} agents",
-    "offForAllAgents": "Off for all agents",
-    "facts": {
-      "turnedOn": "Turned on",
-      "groupsOfTotal": "{{on}} of {{total}} groups",
-      "upFront": "Up front",
-      "aboutTokens": "About {{tokens}} tokens",
-      "insideKettu": "Inside Kettu",
-      "insideKettuOn": "Inside Kettu on {{host}}",
-      "kettuVersion": "Kettu {{version}}"
-    },
     "whatAgentsCanDo": "What agents can do",
     "presetLabel": "Preset",
     "presets": {
@@ -3795,7 +3780,6 @@
     "letOtherAppsDesc": "Claude Desktop, Cursor and other MCP clients could then drive your sessions and artifacts.",
     "connectionDetails": "Connection details",
     "connectionDetailsTitle": "Other apps on this computer",
-    "turnAllOn": "Turn all groups on",
     "openGuide": "View guide",
     "groupNames": {
       "sessions": "Sessions",
@@ -4863,15 +4847,17 @@
       },
       "tabs": {
         "themes": "Themes",
-        "avatars": "Avatar packs"
+        "avatars": "Avatar packs",
+        "builtin": "Built into Kettu"
       },
       "intro": {
         "plugins": "What adds to Kettu itself: Bot channels, notifications, menu bar tools.",
-        "mcp": "Outside tools your agents can call. Kettu's own come first and can't be uninstalled.",
+        "mcp": "Outside tools your agents can call.",
         "skills": "Ways of working your agents read when they need them; you can give one to some agents only.",
         "workflows": "The flows you can pick when you start a request.",
         "themes": "The colors, fonts and background of the whole app.",
-        "avatars": "Avatars for your Bots. You change a Bot's avatar in its settings; here you only install and uninstall."
+        "avatars": "Avatars for your Bots. You change a Bot's avatar in its settings; here you only install and uninstall.",
+        "builtin": "What your agents can do with Kettu itself. It comes with the app and can't be uninstalled."
       },
       "needsYou": {
         "title": "Needs you",
@@ -4887,12 +4873,6 @@
         "status": "Status"
       },
       "allAgents": "All agents",
-      "kettuTools": {
-        "name": "Kettu tools",
-        "author": "Built into Kettu · can't be uninstalled",
-        "toolsOn_one": "{{count}} tool on",
-        "toolsOn_other": "{{count}} tools on"
-      },
       "updateTo": "{{version}} is out",
       "updateAvailable": "Update ready",
       "ok": "Working",

@@ -579,12 +579,6 @@
 }
 
 /* ── Built into Kettu page (plain-words tool groups, preset menu, context card) ── */
-.k-mkt-listing .mx-hero .k-mkt-kettu-tile {
-  width: 64px;
-  height: 64px;
-  border-radius: 16px;
-}
-
 .mx-bi-drop {
   display: inline-flex;
   align-items: center;
@@ -1031,6 +1025,7 @@
 }
 
 .mk5-ktabs {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   column-gap: 24px;
@@ -1072,7 +1067,47 @@
 .mk5-ktab[aria-selected='true'] {
   color: var(--fill-ink);
   font-weight: var(--weight-semibold);
-  box-shadow: inset 0 -2px 0 var(--fill-ink);
+}
+
+/* The hidden copy reserves the selected weight's width, so selecting a tab moves no other. */
+.mk5-ktab__label {
+  display: inline-grid;
+  justify-items: start;
+}
+
+.mk5-ktab__label::after {
+  content: attr(data-label);
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  font-weight: var(--weight-semibold);
+}
+
+/* One pixel wide and scaled to its tab, so it slides and resizes without layout. */
+.mk5-ktabs__line {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 2px;
+  background: var(--fill-ink);
+  transform-origin: 0 0;
+  pointer-events: none;
+  transition: transform var(--duration-md) var(--ease-out-quint);
+}
+
+.mk5-ktabs__line[data-instant] {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mk5-ktabs__line {
+    transition: none;
+  }
+}
+
+:root[data-reduce-motion='always'] .mk5-ktabs__line {
+  transition: none;
 }
 
 .mk5-ktab[aria-selected='true'] .mk5-ktab__n {
@@ -1333,8 +1368,21 @@
 }
 
 .mk5-inuse__preview {
+  display: grid;
   min-width: 0;
   border-right: 0.5px solid var(--border-subtle);
+}
+
+/* Fills the card's height, which the text beside it decides. */
+.mk5-inuse__preview > .mk4-tc__pv {
+  height: auto;
+  min-height: 150px;
+}
+
+/* Out of flow, so a tall cover is cropped rather than setting the card's height. */
+.mk5-inuse__preview .mk4-tc__img {
+  position: absolute;
+  inset: 0;
 }
 
 .mk5-inuse__body {

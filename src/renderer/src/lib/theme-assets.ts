@@ -1,15 +1,36 @@
 // Unified theme package asset URL resolution across desktop (kettu-theme:) and web (host RPC).
 
 import { useEffect, useState } from 'react'
-import { themeAssetUrl } from '@shared/theme-protocol'
+import { isThemePreviewAsset, themeAssetUrl } from '@shared/theme-protocol'
+import type { InstalledTheme } from '@shared/themes'
 import { isWeb } from './platform'
 
 interface CachedWebAsset {
   themeId: string
+  asset: string
   revision: number
   blobUrl: string
   mime: string
   bytes: Uint8Array
+}
+
+const previewRevisions = new WeakMap<InstalledTheme, number>()
+
+/**
+ * The cache-buster of an installed theme's preview images. It follows that theme's own package, not
+ * the theme in use, so an update changes the cover and switching themes reloads none.
+ */
+export function themePreviewRevision(item: InstalledTheme): number {
+  let revision = previewRevisions.get(item)
+  if (revision === undefined) {
+    const { theme, marketplace, github, assets } = item
+    const text = JSON.stringify([theme, marketplace?.version, github?.commit, assets])
+    let hash = 0
+    for (let i = 0; i < text.length; i++) hash = (Math.imul(hash, 31) + text.charCodeAt(i)) | 0
+    revision = hash >>> 0 || 1
+    previewRevisions.set(item, revision)
+  }
+  return revision
 }
 
 const webAssets = new Map<string, CachedWebAsset>()
@@ -44,7 +65,14 @@ async function fetchWebAsset(
       const bytes = decodeBase64(payload.dataBase64)
       const blob = new Blob([bytes.buffer as ArrayBuffer], { type: payload.mimeType })
       const blobUrl = URL.createObjectURL(blob)
-      const entry: CachedWebAsset = { themeId, revision, blobUrl, mime: payload.mimeType, bytes }
+      const entry: CachedWebAsset = {
+        themeId,
+        asset,
+        revision,
+        blobUrl,
+        mime: payload.mimeType,
+        bytes,
+      }
       webAssets.set(key, entry)
       return entry
     } catch {
@@ -92,12 +120,23 @@ export async function readThemeAssetBytes(
   return loaded ? { bytes: loaded.bytes, mime: loaded.mime } : null
 }
 
-// Revokes cached Blob URLs for themes that are no longer active or from older revisions.
+// Revokes cached Blob URLs for themes that are no longer active or from older revisions, keeping
+// the covers of `previewThemes`, the installed themes whose previews may still show.
 export function pruneThemeAssetCache(
   allowedThemeIds: ReadonlySet<string>,
   currentRevision: number,
+  previewThemes: readonly InstalledTheme[],
 ): void {
+  const byId = new Map(previewThemes.map((item) => [item.id, item]))
   for (const [key, entry] of webAssets) {
+    const item = byId.get(entry.themeId)
+    if (
+      item &&
+      entry.revision === themePreviewRevision(item) &&
+      isThemePreviewAsset(item.theme, entry.asset)
+    ) {
+      continue
+    }
     if (!allowedThemeIds.has(entry.themeId) || entry.revision !== currentRevision) {
       URL.revokeObjectURL(entry.blobUrl)
       webAssets.delete(key)

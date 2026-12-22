@@ -61,7 +61,7 @@ import { GetPill } from './discover-views'
 import { PublisherField } from './market-card'
 import { itemKey, matchesText, updateFor } from './model'
 import { ThemeGalleryPreview } from './theme-gallery'
-import { useThemePreviewImage } from './theme-preview-image'
+import { useListingCover, useThemePreviewImages } from './theme-preview-image'
 
 type InstallError = ThemeFileError | ThemeMarketplaceInstallError | { code: 'unreadable' }
 
@@ -416,6 +416,7 @@ export function InstalledThemesSection({
             {inUse && (
               <ThemeInUseCard
                 themeId={inUse.id === BUILTIN_THEME_ID ? null : inUse.id}
+                listingId={inUse.item?.marketplace?.listingId ?? null}
                 name={inUse.name}
                 theme={inUse.theme}
                 publisherName={inUse.publisherName}
@@ -440,6 +441,7 @@ export function InstalledThemesSection({
                   <ThemeCard
                     key={card.id}
                     themeId={card.id === BUILTIN_THEME_ID ? null : card.id}
+                    listingId={card.item?.marketplace?.listingId}
                     name={card.name}
                     theme={card.theme}
                     publisherName={card.publisherName}
@@ -475,6 +477,7 @@ export function InstalledThemesSection({
 /** The theme in use, as a full-width card: its preview beside its name, facts and actions. */
 function ThemeInUseCard({
   themeId,
+  listingId,
   name,
   theme,
   publisherName,
@@ -487,6 +490,7 @@ function ThemeInUseCard({
   onUpdate,
 }: {
   themeId: string | null
+  listingId: string | null
   name: string
   theme: Theme | null
   publisherName: string
@@ -499,7 +503,7 @@ function ThemeInUseCard({
   onUpdate?: () => void
 }) {
   const { t } = useTranslation('marketplace')
-  const previewImage = useThemePreviewImage(themeId, theme)
+  const previewImages = useThemePreviewImages(themeId, theme, useListingCover(listingId))
   const modes = useMemo<readonly ('light' | 'dark')[]>(() => {
     if (!theme) return ['light', 'dark']
     const list: ('light' | 'dark')[] = []
@@ -523,7 +527,7 @@ function ThemeInUseCard({
       }}
     >
       <div className="mk5-inuse__preview">
-        <ThemeGalleryPreview image={previewImage} modes={modes} fullTheme={theme} />
+        <ThemeGalleryPreview images={previewImages} modes={modes} fullTheme={theme} />
       </div>
       <div className="mk5-inuse__body">
         <span className="mk5-inuse__tag">{t('themes.inUse')}</span>
@@ -575,7 +579,7 @@ function FindAnotherThemeCard() {
 /** Single 3-up Theme gallery card: promo image when supplied or 150px diagonal light/dark preview, blue ring when active. */
 export function ThemeCard({
   themeId = null,
-  image = null,
+  listingId = null,
   name,
   theme,
   publisherName,
@@ -590,7 +594,8 @@ export function ThemeCard({
 }: {
   /** Local installed theme id so `theme.preview` resolves via the theme asset protocol. */
   themeId?: string | null
-  image?: string | null
+  /** The Marketplace listing it came from, whose cover stands in for a missing image. */
+  listingId?: string | null
   name: string
   theme: Theme | null
   publisherName: string
@@ -604,8 +609,7 @@ export function ThemeCard({
   onUpdate?: () => void
 }) {
   const { t } = useTranslation(['marketplace', 'settings'])
-  const assetPreviewImage = useThemePreviewImage(themeId, theme)
-  const previewImage = image ?? assetPreviewImage
+  const previewImages = useThemePreviewImages(themeId, theme, useListingCover(listingId))
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.target !== event.currentTarget) return
     if (event.key === 'Enter' || event.key === ' ') {
@@ -631,7 +635,7 @@ export function ThemeCard({
       onClick={onOpen}
       onKeyDown={onKeyDown}
     >
-      <ThemeGalleryPreview image={previewImage} modes={modes} fullTheme={theme} />
+      <ThemeGalleryPreview images={previewImages} modes={modes} fullTheme={theme} />
       <div className="mk4-tc__b">
         <div className="mk4-tc__id">
           <div className="mk4-tc__n" title={name}>

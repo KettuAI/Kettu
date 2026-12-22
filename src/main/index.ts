@@ -2793,6 +2793,7 @@ async function start(): Promise<void> {
     session.defaultSession,
     {
       allowedThemeIds,
+      isPreviewAsset: (id, asset) => themes.isPreviewAsset(id, asset),
       resolveAssetPath: (id, asset) => themes.resolvePackageAssetPath(id, asset),
     },
     (url) => rendererPage(url) === 'index',

@@ -27,11 +27,15 @@ const RAIL: MarketplaceTabLink[] = [
 ]
 
 // Links older versions and other pages still open: each must land in its new home.
-const LEGACY: { tab: MarketplaceTabLink; subtab?: MarketplaceInstalledTabLink }[] = [
+const LEGACY: {
+  tab: MarketplaceTabLink
+  subtab?: MarketplaceInstalledTabLink
+  item?: string
+}[] = [
   { tab: 'updates' },
   { tab: 'builtin' },
   { tab: 'installed', subtab: 'overview' },
-  { tab: 'installed', subtab: 'builtin' },
+  { tab: 'installed', subtab: 'mcp', item: 'builtin:kettu' },
   { tab: 'installed', subtab: 'commands' },
 ]
 

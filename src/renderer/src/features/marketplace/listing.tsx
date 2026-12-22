@@ -70,7 +70,6 @@ import {
   type Listing,
 } from './model'
 import { ListingFrame, ListingSkeleton, Missing } from './parts'
-import { BuiltinServerPage } from './builtin'
 import { NativePluginHome } from './native-plugin-home'
 import { parseNativePluginItemKey } from './native-plugin-hooks'
 import { FromPlugin } from './plugin-ui'
@@ -80,13 +79,7 @@ import { isPluginItem } from './plugin-model'
 import { PublishReviewPage } from './publish-review'
 import { PublishedListingPage } from './published-listing'
 import { PublisherPage } from './publisher-page'
-import {
-  KETTU_ITEM,
-  previewIdOf,
-  publishIdOf,
-  publishedIdOf,
-  publisherHandleOf,
-} from './published-keys'
+import { previewIdOf, publishIdOf, publishedIdOf, publisherHandleOf } from './published-keys'
 import { SkillListing } from './skills'
 import { ThemeHome } from './theme-home'
 import { useListingWorkflow } from './workflow-actions'
@@ -141,7 +134,6 @@ export function ListingPage({
   const { t } = useTranslation('marketplace')
   const ref = parseItem(item)
   const back = () => leave(tab, subtab)
-  if (item === KETTU_ITEM) return <BuiltinServerPage tab={tab} back={back} />
   const publishedId = publishedIdOf(item)
   if (publishedId) return <PublishedListingPage id={publishedId} back={back} />
   const publishId = publishIdOf(item)

@@ -11,6 +11,7 @@ import type {
 } from '@shared/remote/host-admin'
 import type { SettingsFile, SettingsPatch } from '@shared/settings'
 import { collectAllowedThemeIds, readThemeMix } from '@shared/theme-mix'
+import { isThemePreviewAsset } from '@shared/theme-protocol'
 import {
   allowedKindsForTweakAssetCategory,
   extensionsForTweakAssetCategory,
@@ -329,7 +330,10 @@ export function webThemes(deps: WebThemesDeps): KettuApi['themes'] {
       }
     },
     readAsset: async (id, asset) => {
-      if (!allowedIds().has(id)) return null
+      const preview =
+        safeMode?.active !== true &&
+        isThemePreviewAsset(host.installed.find((item) => item.id === id)?.theme, asset)
+      if (!preview && !allowedIds().has(id)) return null
       return deps.admin('themes.asset', { id, asset })
     },
     enterSafeMode: async () => {
