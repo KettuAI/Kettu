@@ -183,7 +183,6 @@ import { HostHover } from './host-hover'
 import { HostHoverContext } from './host-hover-context'
 import { useFlatCollapsibleScope } from './flat-scope'
 import { useHeadingSortScope } from './heading-sort-scope'
-import { OnlyHostBar } from './only-host-bar'
 import { useHostLabel } from './host-label'
 import { RemoteHostPill } from './host-pill'
 import { resolveRemoteHostPill } from './host-pill-model'
@@ -562,7 +561,6 @@ export function SidebarList() {
         ) : (
           // One computer, or only one shown: no computer layer, just Bot and Projects.
           <HostHover>
-            {hosts && <OnlyHostBar hostId={hosts[0] ?? null} />}
             <BotsGroup
               hostId={hosts?.[0] ?? null}
               away={hosts?.[0] != null && away.includes(hosts[0])}

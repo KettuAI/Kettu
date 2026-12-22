@@ -107,7 +107,6 @@ import { HostEmpty, HostStateText } from './host-groups'
 import { HostHover } from './host-hover'
 import { openSessionImportDialog } from '@renderer/stores/session-import'
 import { CreateProjectGroupDialog } from './project-group-dialog'
-import { OnlyHostBar } from './only-host-bar'
 import { RemoveProjectDialog } from './remove-project'
 import {
   readRememberedSidebarScrollTop,
@@ -858,9 +857,6 @@ export function ActivityPanel() {
         </div>
       )}
       <HostSwitchBar />
-      {loaded && sidebarView !== 'activity' && hosts?.length === 1 && (
-        <OnlyHostBar hostId={hosts[0] ?? null} />
-      )}
 
       {!loaded && (loadError || sessionsError) ? (
         <div className="ui-as-side__empty mt-4 flex flex-col items-start gap-2">

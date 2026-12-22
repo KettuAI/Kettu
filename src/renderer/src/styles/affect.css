@@ -21849,63 +21849,13 @@ button.kettu-wf-node.is-selected {
   margin: 0 -4px;
 }
 
-/* "Only Studio · LAN · Show all" above the list when one computer of several is shown. */
-.kettu-only-host {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  margin: 0 0 6px;
-  padding: 0 4px 0 8px;
-  border-radius: var(--radius-card);
-  font-size: var(--text-small);
-  color: var(--muted);
-  background: var(--bg-subtle);
-}
-.kettu-only-host > svg {
-  flex: none;
-  width: 13px;
-  height: 13px;
-}
-.kettu-only-host__text {
-  display: flex;
-  flex: 1 1 auto;
-  gap: 4px;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-}
-.kettu-only-host__text > b {
-  font-weight: var(--weight-medium);
-  color: var(--ink);
-}
-.kettu-only-host__route {
-  overflow: hidden;
-  color: var(--faint);
-  text-overflow: ellipsis;
-}
-.kettu-only-host__all {
-  flex: none;
-  height: 20px;
-  padding: 0 6px;
-  border-radius: calc(var(--radius-card) * 0.75);
-  font-size: var(--text-small);
-  color: var(--accent);
-  transition: background-color var(--duration-fast) ease;
-}
-.kettu-only-host__all:hover {
-  background: var(--shell-hover);
-}
-.kettu-only-host__all:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
-}
-
 /* The computer bar: the switcher at the panel's foot, its menu opening upward. */
+/* What follows, the account row or the panel's end, is 8 px away; the bar sits 2 px from it. */
 .kettu-host-foot {
+  position: relative;
   flex: none;
-  padding: 5px 0 4px;
+  margin-bottom: -6px;
+  padding: 5px 0 0;
   border-top: var(--hairline) solid var(--border-subtle);
 }
 .kettu-host-bar {
@@ -21956,6 +21906,57 @@ button.kettu-wf-node.is-selected {
   font-size: var(--text-small);
   color: var(--faint);
   white-space: nowrap;
+}
+.kettu-host-bar__route {
+  display: inherit;
+  align-items: center;
+  min-width: 0;
+}
+/* Beside Show all the route takes only what the name leaves. When it does not fit, it wraps after
+   the empty box to a second line, which is cut off, so it is shown whole or not at all. */
+.kettu-host-bar[data-only-one] .kettu-host-bar__state {
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  justify-content: flex-end;
+  gap: 0;
+  height: 1lh;
+}
+.kettu-host-bar[data-only-one] .kettu-host-bar__state::before {
+  content: '';
+  height: 100%;
+}
+.kettu-host-bar[data-only-one] .kettu-host-bar__route {
+  flex: none;
+}
+.kettu-host-bar__all {
+  display: grid;
+  flex: none;
+  place-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: calc(var(--radius-card) * 0.75);
+  font-size: var(--text-small);
+  color: var(--accent);
+  white-space: nowrap;
+}
+.kettu-host-bar > .kettu-host-bar__all {
+  visibility: hidden;
+}
+/* The button over the place the bar keeps for it: past the bar's padding, arrows and gap, and
+   centered on its 30 px under the foot's own 5. */
+.kettu-host-foot > .kettu-host-bar__all {
+  position: absolute;
+  top: 10px;
+  right: 27px;
+  transition: background-color var(--duration-fast) ease;
+}
+.kettu-host-foot > .kettu-host-bar__all:hover {
+  background: var(--shell-hover);
+}
+.kettu-host-foot > .kettu-host-bar__all:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 .kettu-host-bar__chev {
   position: relative;

@@ -1167,7 +1167,6 @@
     "waiting_other": "Waiting {{count}}",
     "running_one": "Running {{count}}",
     "running_other": "Running {{count}}",
-    "only": "Only",
     "showAll": "Show all",
     "thisMac": "This Mac",
     "thisPc": "This PC",
