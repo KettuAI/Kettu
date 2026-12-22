@@ -3737,7 +3737,8 @@
       },
       "confirm": {
         "name": "Ask before receiving files",
-        "description": "Show the file name, size and sending device before writing incoming files to disk."
+        "description": "Show the file name, size and sending device before writing incoming files to disk.",
+        "noApp": "This computer runs Kettu without the app, so nobody can answer: while this is on, it declines every file."
       },
       "minFree": {
         "name": "Minimum free disk space guard",

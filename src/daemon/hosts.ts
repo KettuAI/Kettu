@@ -1455,6 +1455,7 @@ export class Hosts {
       isCustomDir: customDir !== null,
       freeBytes,
       requireConfirm: inbox.requireConfirm,
+      canAsk: false,
       minFreeBytes: inbox.minFreeBytes,
       activeTransfers: 0,
       recent: [...this.recentInboxItems],

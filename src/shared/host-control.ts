@@ -67,7 +67,7 @@ import type {
 } from './plugin-sync'
 import type { ClientForwardTunnel, RemoteTransferItem } from './remote/transfers'
 import type { ActiveUserForwardTunnel, DiscoveredLoopbackPort } from './remote/user-forwards'
-import type { InboxRecentItem } from './remote/inbox'
+import type { InboxAsk, InboxRecentItem } from './remote/inbox'
 import type { DaemonDelegationMode } from './account-api'
 import type { PairingState } from './remote/pairing'
 import type { DirectAddress, WelcomeDaemonClientInfo } from './remote/protocol'
@@ -1131,6 +1131,8 @@ export type MainToRemoteHost =
   | { type: 'remote-host:list-ports'; requestId: number }
   // 主机更新内置流式文件收件箱配置。
   | { type: 'remote-host:inbox'; inbox: RemoteInboxSettings }
+  // The user's answer to a remote-host:inbox-ask.
+  | { type: 'remote-host:inbox-answer'; askId: string; receive: boolean }
   // 主进程向在线配对主机广播配置同步热推通知。
   | { type: 'remote-host:sync-notify'; notification: RemoteSyncPeerNotificationWire }
   // 主进程请求经 Noise 数据面向在线源主机拉取同步主密钥交接信封；由 remote-host:sync-handoff-result 应答。
@@ -1674,6 +1676,10 @@ export type RemoteHostToMain =
     }
   // 收件箱成功校验并原子落盘一个新文件后上报给主进程。
   | { type: 'remote-host:inbox-received'; item: InboxRecentItem }
+  // An offer waits for the user, in the desktop app alone; answered by remote-host:inbox-answer.
+  | { type: 'remote-host:inbox-ask'; ask: InboxAsk }
+  // It needs no answer any more: the sender cancelled, or its time ran out.
+  | { type: 'remote-host:inbox-ask-closed'; askId: string }
   // 收到同账号其他在线配对主机推送的配置同步变更通知。
   | { type: 'remote-host:sync-peer-notify'; notification: RemoteSyncPeerNotificationWire }
   // 源主机收到新设备的 Noise 密钥交接请求，等待主进程主人确认 6 位安全码。

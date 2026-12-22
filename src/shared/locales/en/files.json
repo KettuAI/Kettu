@@ -541,6 +541,14 @@
     "dismiss": "Dismiss",
     "reveal": "Show in folder"
   },
+  "inboxAsk": {
+    "title": "<b>{{device}}</b> wants to send you a file",
+    "file": "File",
+    "waiting_one": "{{count}} more file is waiting for your answer.",
+    "waiting_other": "{{count}} more files are waiting for your answer.",
+    "receive": "Receive",
+    "decline": "Decline"
+  },
   "hostBrowser": {
     "title": "Files on {{host}}",
     "roots": "Quick locations",
