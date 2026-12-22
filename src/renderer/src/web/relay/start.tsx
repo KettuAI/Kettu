@@ -110,13 +110,14 @@ function dialHere(relay: HostRelay, signal?: AbortSignal): Dial {
 export async function startRelayPage(base: RelayPageBase): Promise<void> {
   stripRefreshQueryParam()
   installStaleChunkReload()
-  const payload = readPairingLink(location)
   const [device, hosts] = await Promise.all([
     loadDevice().catch(() => null),
     loadHosts(recordKey()).catch((): AccountHosts => ({ hosts: [], current: null })),
   ])
   const host = currentHost(hosts)
-  if (payload || !host || !device) return showPairing(base, device, hosts)
+  if (!host || !device || location.pathname === BROWSER_PAIRING_PATH) {
+    return showPairing(base, device, hosts)
+  }
   return showApp(base, device, hosts, host, null)
 }
 
@@ -166,7 +167,8 @@ async function showPairing(
       name: paired.welcome.host.name,
       deviceName: paired.welcome.device.name,
     }
-    const next = withHost(hosts, added)
+    // Another tab may have paired a computer since this page read the list.
+    const next = withHost(await loadHosts(recordKey()).catch(() => hosts), added)
     const kept: WebDevice = { key, host: null }
     await saveDevice(kept)
     await saveHosts(recordKey(), next)
@@ -210,18 +212,9 @@ async function showPairing(
   }
 
   let activeAccessKey: string | null = readSessionKey()
-  const existingHost = currentHost(hosts)
+  const canGoBack = device !== null && currentHost(hosts) !== null
   const ownRelay: OwnRelayPairing | undefined = supportsHosts
     ? {
-        onBack:
-          existingHost && device
-            ? () => {
-                history.replaceState(null, '', '/')
-                stopTeardown()
-                page.unmount()
-                void showApp(base, device, hosts, existingHost, null)
-              }
-            : null,
         hasKey: activeAccessKey !== null,
         onSubmitKey: (raw) => {
           const parsed = extractOwnRelayKey(raw, pageOrigin())
@@ -294,6 +287,8 @@ async function showPairing(
       notice={takeNotice()}
       deviceName={name}
       ownRelay={ownRelay}
+      // Replacing the address takes a code in it out of the history too.
+      onBack={canGoBack ? () => location.replace('/') : null}
       onPair={onPair}
     />,
   )
