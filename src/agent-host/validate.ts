@@ -7608,6 +7608,13 @@ export function createValidators(platform: Platform): Validators {
         ...(sid === undefined ? {} : { sessionId: sid }),
       }
     },
+    'files.statOutside': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: hostFsPath(o, 'path', platform),
+      }
+    },
     'files.linkTarget': (params) => {
       const o = fields(params)
       return {

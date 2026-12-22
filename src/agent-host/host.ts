@@ -314,6 +314,7 @@ import { isDiskFullError } from './disk-full'
 import { HostError, invalidParams, notFound } from './errors'
 import { setLocale, t, tSettings, tSettingsEnglish } from './i18n'
 import { FilesService } from './files'
+import { statOutsidePath } from './outside-path'
 import { FilesWatches } from './files-watch'
 import { HostFsService } from './host-fs'
 import { HtmlPreviews } from './html-preview'
@@ -12562,6 +12563,8 @@ export class AgentHost {
         }),
       'files.stat': ({ projectPath, path, sessionId }) =>
         this.filesReadCall(projectPath, sessionId, (root) => this.files.stat(root, path)),
+      'files.statOutside': ({ projectPath, path }) =>
+        this.filesCall(projectPath, () => statOutsidePath(path, this.options.platform)),
       'files.linkTarget': ({ projectPath, path }) => this.linkTarget(projectPath, path),
       'files.read': ({ projectPath, path, asText, sessionId }, { device }) =>
         this.filesReadCall(projectPath, sessionId, async (root) => {

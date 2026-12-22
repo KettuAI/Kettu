@@ -8,7 +8,9 @@ import {
   classifyReplyProjectRef,
   collectReplyFileCandidates,
   insideProjectRoot,
+  isPathInRoot,
   lookupReplyPathCheck,
+  parseOutsideFileRef,
   parseReplyFileRef,
   resolveBotGrantedFileRoots,
   safeDecodePercent,
@@ -19,6 +21,7 @@ import {
 } from '@shared/reply-file-link'
 import { hostOfBotKey } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { ReplyContext } from '@renderer/features/session/markdown/live'
 import { SessionIdContext } from '@renderer/features/session/media/grants'
 import { useBotsStore } from '@renderer/stores/bots'
 import {
@@ -31,6 +34,11 @@ import {
   type ProjectFiles,
 } from '@renderer/stores/files'
 import { hostPlatformById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
+import {
+  ensureOutsideFile,
+  outsideFileKey,
+  useOutsideFilesStore,
+} from '@renderer/stores/outside-files'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 
@@ -450,4 +458,53 @@ export function useAgentFileRef(text: string | null): AgentFileRef | null {
   const platform = hostId === null ? localHostPlatform() : remotePlatform
   const ref = agentFileRef(text, folder, platform)
   return ref && { ...ref, projectPath, sessionId, agentId }
+}
+
+/** An existing file or folder outside the session's folders: it can be located, never opened. */
+export interface OutsideFile {
+  /** Absolute on the session's host, as that host writes it. */
+  path: string
+  line: number | null
+  endLine: number | null
+  folder: boolean
+  /** Whether the session runs on another computer, whose files this one cannot show. */
+  remote: boolean
+}
+
+/**
+ * The reference when an agent's reply in a regular session names a file or folder that exists
+ * outside the session's folders, else null. A Bot's sessions keep to the folders it was granted.
+ */
+export function useOutsideFile(text: string | null, link = false): OutsideFile | null {
+  const projectPath = useContext(ProjectPathContext)
+  const workspaceFolders = useContext(WorkspaceFoldersContext)
+  const replySession = useContext(ReplyContext)
+  const regular = useSessionsStore((s) => {
+    const summary = replySession ? s.byId[replySession] : undefined
+    return summary !== undefined && !summary.bot
+  })
+  const hostId = projectPath ? hostOfPath(projectPath) : null
+  const remotePlatform = useHostPlatformsStore((s) => hostPlatformById(s, hostId))
+  const platform = hostId === null ? localHostPlatform() : remotePlatform
+  const roots = projectPath ? [projectPath, ...(workspaceFolders ?? [])] : []
+  const ref =
+    text !== null && projectPath && regular
+      ? parseOutsideFileRef(text, roots, link, platform)
+      : null
+  const path = ref?.path ?? null
+  const found = useOutsideFilesStore((s) =>
+    path === null ? undefined : s.found[outsideFileKey(hostId, path)],
+  )
+  useEffect(() => {
+    if (path !== null && projectPath) return ensureOutsideFile(projectPath, path)
+  }, [projectPath, path])
+  if (!ref || !found || roots.some((root) => isPathInRoot(found.path, root, platform))) return null
+  const folder = found.kind === 'folder'
+  return {
+    path: found.path,
+    line: folder ? null : ref.line,
+    endLine: folder ? null : ref.endLine,
+    folder,
+    remote: hostId !== null || window.kettu.client === 'web',
+  }
 }
