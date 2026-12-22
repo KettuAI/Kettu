@@ -40336,6 +40336,7 @@ export class SessionManager {
       parentId: record.parentId,
       startedBy: record.startedBy ?? remoteStarter,
       archived: this.isArchived(record),
+      pinned: record.pinnedAt !== undefined,
       projectPath: record.projectPath,
       ...(record.projectOwner ? { projectOwner: record.projectOwner } : {}),
       ...(this.isScratchRecord(record) ? { scratch: true } : {}),
