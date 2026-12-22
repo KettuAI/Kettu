@@ -2269,6 +2269,9 @@
       "status": "GitHub answered {{status}}",
       "tooLarge": "The repository is larger than {{mb}} MB",
       "unpackedTooLarge": "The repository is larger than {{mb}} MB unpacked",
+      "limited": "GitHub’s hourly limit of requests from this network is used up. It resets within the hour.",
+      "treeTooLarge": "The repository holds more files than GitHub lists at once",
+      "unexpected": "GitHub sent something other than what was asked for: {{url}}",
       "notTarball": "The download is not a tarball: {{reason}}",
       "unsafePath": "The archive holds an unsafe path: {{path}}"
     }

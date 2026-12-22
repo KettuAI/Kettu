@@ -2255,6 +2255,9 @@
       "status": "GitHub 返回了 {{status}}",
       "tooLarge": "仓库超过了 {{mb}} MB",
       "unpackedTooLarge": "仓库解压后超过了 {{mb}} MB",
+      "limited": "这个网络每小时能向 GitHub 发出的请求已经用完，一小时内会恢复。",
+      "treeTooLarge": "仓库的文件太多，GitHub 无法一次列全",
+      "unexpected": "GitHub 返回的内容与请求的不符：{{url}}",
       "notTarball": "下载的内容不是 tar 压缩包：{{reason}}",
       "unsafePath": "压缩包里有不安全的路径：{{path}}"
     }
