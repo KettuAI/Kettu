@@ -8,6 +8,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { useBotsStore } from '@renderer/stores/bots'
 import { openBot } from '@renderer/stores/view'
 import { BotAvatar } from './bot-avatar'
+import { TaskPart } from './bot-task-part'
 
 /** A job handed to another Bot, listed in the Tasks section; opens the receiving Bot. */
 export function HandoffTaskRow({ bot, handoff }: { bot: BotView; handoff: BotHandoffView }) {
@@ -50,49 +51,66 @@ export function HandoffTaskRow({ bot, handoff }: { bot: BotView; handoff: BotHan
     <Glyph icon={Cancel01Icon} size={16} />
   )
 
+  const outcome = running
+    ? t('profile.workingTime', { time: took })
+    : handoff.status === 'completed'
+      ? t('handoff.back')
+      : t('handoff.backFailed')
+
   return (
-    <div
-      role="button"
-      tabIndex={0}
-      className="kbp-it"
-      data-clickable=""
-      onClick={open}
-      onKeyDown={(event) => {
-        if (event.target !== event.currentTarget) return
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault()
-          open()
-        }
-      }}
+    <TaskPart
+      kind="handoff"
+      state={running ? 'running' : handoff.status === 'completed' ? 'done' : 'ended'}
+      title={handoff.title}
+      detail={desc}
+      status={outcome}
+      working={running}
+      time={running ? null : timeText}
+      mark={tile}
+      actions={null}
+      onOpen={open}
     >
-      <span
-        className="kbp-it__tile"
-        data-tone={!running && handoff.status === 'completed' ? 'done' : undefined}
+      <div
+        role="button"
+        tabIndex={0}
+        className="kbp-it"
+        data-clickable=""
+        onClick={open}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            open()
+          }
+        }}
       >
-        {tile}
-      </span>
-      <span className="kbp-it__main">
-        <span className="kbp-it__t" title={handoff.title}>
-          {handoff.title}
+        <span
+          className="kbp-it__tile"
+          data-tone={!running && handoff.status === 'completed' ? 'done' : undefined}
+        >
+          {tile}
         </span>
-        <span className="kbp-it__d">{desc}</span>
-        <span className="kbp-it__m">
-          {running ? (
-            <>
-              <TurnDots phase="working" className="text-(--thread-fox)" />
-              <span>{t('profile.workingTime', { time: took })}</span>
-            </>
-          ) : (
-            <>
-              <span>
-                {handoff.status === 'completed' ? t('handoff.back') : t('handoff.backFailed')}
-              </span>
-              <span className="kbp-sep-dot">·</span>
-              <span>{timeText}</span>
-            </>
-          )}
+        <span className="kbp-it__main">
+          <span className="kbp-it__t" title={handoff.title}>
+            {handoff.title}
+          </span>
+          <span className="kbp-it__d">{desc}</span>
+          <span className="kbp-it__m">
+            {running ? (
+              <>
+                <TurnDots phase="working" className="text-(--thread-fox)" />
+                <span>{outcome}</span>
+              </>
+            ) : (
+              <>
+                <span>{outcome}</span>
+                <span className="kbp-sep-dot">·</span>
+                <span>{timeText}</span>
+              </>
+            )}
+          </span>
         </span>
-      </span>
-    </div>
+      </div>
+    </TaskPart>
   )
 }

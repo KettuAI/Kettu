@@ -417,6 +417,27 @@ export const PAGES_COMPONENTS = {
       agent: 'Mark of its agent',
     },
   },
+  'bots.task': {
+    about:
+      'A task of a Bot, in its own column: one that waits for you, one that runs, waits its turn or is done. A press on it opens it.',
+    fields: {
+      kind: text('`session`, `workflow` or `handoff`: how it is done'),
+      state: text('`needs_you`, `running`, `queued`, `waiting_host`, `done` or `ended`'),
+      title: text('What it is about'),
+      detail: optional(text('What it waits for, or what came out')),
+      status: optional(text('How it stands, in a word')),
+      working: flag('Whether the Bot works on it now'),
+      waiting: flag('Whether it waits for you'),
+      full: flag('Whether Kettu shows it as a card with everything in view, not as a row'),
+      time: optional(text('When, or for how long')),
+      project: optional(text('Name of the project')),
+      branch: optional(text('Its branch')),
+    },
+    parts: {
+      mark: 'Mark of the agent, the ring of a workflow, or how it ended',
+      actions: 'What it offers, such as Handle in chat, Stop or Details, with what each asks',
+    },
+  },
   'plugins.item': {
     about:
       'Something installed: a row of the Installed lists, and the top of its own page. Plugins, skills, MCP servers and workflows share it. A press on a row opens its page.',
