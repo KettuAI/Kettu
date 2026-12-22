@@ -13,15 +13,18 @@ import { useTranslation } from 'react-i18next'
 import { RELEASES_URL, resolveUpdateStatusReleaseNotesTarget } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ProfileMenu, type ProfileMenuItem } from '@renderer/components/affect/profile-menu'
+import { connectionText } from '@renderer/features/settings/host-text'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { formatShortcut, isHosted, isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useAppInfo } from '@renderer/lib/use-app-info'
+import { useClock } from '@renderer/lib/use-now'
 import { cancelSignIn, signIn, signOut, useAccountStore } from '@renderer/stores/account'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openReleaseNotes, useUpdatesStore } from '@renderer/stores/updates'
 import { openSettings, showShortcuts } from '@renderer/stores/view'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import { triggerWebLock, useWebLockStore } from '@renderer/stores/web-lock'
 import { systemName, type Identity } from './model'
 import { useMenuClose } from './menu-close'
@@ -42,11 +45,16 @@ function openPage(url: string): void {
  */
 export function AccountMenu({ identity, close }: { identity: Identity; close: () => void }) {
   const { t } = useTranslation('sidebar')
+  const { t: ts } = useTranslation('settings')
   const status = useAccountStore((s) => s.status)
   const webLockEnabled = useWebLockStore((s) => s.enabled)
   const hidden = useSettingsStore((s) => s.settings.privacy.hideAccount)
   const cloudOff = useCloudOff()
   const selfName = useThisComputerName()
+  // The served web client signs in to no account: the card names the host it shows, as the row does.
+  const plain = isWeb && !isHosted
+  const webHost = useWebHostStore((s) => s.host)
+  const connection = useClock((now) => (webHost ? connectionText(ts, webHost, now) : ''))
   const info = useAppInfo()
   const help = useHelpItems(close)
   useOverlayPresence(true, { dismissible: true })
@@ -61,7 +69,7 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
   const editProfile =
     manageUrl && !cloudOff && !hidden ? then(() => openPage(manageUrl)) : undefined
   const account: ProfileMenuItem[] =
-    (isWeb && !isHosted) || cloudOff || !status
+    plain || cloudOff || !status
       ? []
       : status.state === 'signed-in'
         ? [
@@ -137,7 +145,7 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
       <ProfileMenu
         className="kettu-account__card"
         name={
-          cloudOff
+          plain || cloudOff
             ? selfName
             : !identity.name
               ? t('account.signedOut')
@@ -145,7 +153,7 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
                 ? '•'.repeat(8)
                 : identity.name
         }
-        email={cloudOff ? selfHosted : email}
+        email={plain ? connection : cloudOff ? selfHosted : email}
         avatar={<Avatar identity={identity} hidden={hidden} />}
         items={items}
         labels={{ menu: t('account.menuLabel') }}
