@@ -39,6 +39,7 @@
   },
   "older": "往上滚动加载更早的轮",
   "loadingOlder": "正在加载更早的轮…",
+  "olderFailed": "没能加载更早的轮",
   "start": "会话从这里开始",
   "turn": "第 {{index}} 轮",
   "turnEarlier": "更早的一轮",
