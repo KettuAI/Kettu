@@ -14,7 +14,8 @@ import { SESSION_MENTION_LIMIT, type SessionMentionRef } from '@shared/bot-sessi
 import type { BrowserElementAnnotation } from '@shared/browser'
 import type { ModelMentionRef } from '@shared/model-mentions'
 import type { PluginMentionRef } from '@shared/plugin-refs'
-import { mentionedSkills } from '@shared/slash'
+import { applySlashChoice, leadingCommands, leadingNames, mentionedSkills } from '@shared/slash'
+import { isSkillCommand, isStackableCommand } from '@shared/thread'
 import { putBackDraft } from '@renderer/app/actions'
 import { onAppEvent, type AppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
@@ -24,6 +25,7 @@ import { isWeb } from '@renderer/lib/platform'
 import { startArtifactPick } from '@renderer/stores/artifact-pick'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { isHostOnline, otherHosts, useHostsStore } from '@renderer/stores/hosts'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { hasSessionSidePanel, openSingleTab } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import {
@@ -613,15 +615,30 @@ export function usePromptBox({
           next = `${current}${sep}${command} `
         }
       } else {
+        const listed =
+          (sessionId && useThreadsStore.getState().replicas[sessionId]?.state?.session.commands) ||
+          []
+        const chosen = listed.find((c) => !isSkillCommand(c) && c.name === name)
+        const { names, stackable } = leadingNames(listed)
+        const stacks = leadingCommands(current, names, stackable).some((c) =>
+          stackable.includes(c.name),
+        )
         const has = current.startsWith(command) && /^(\s|$)/.test(current.slice(command.length))
-        next = has ? current : `${command} ${current.trimStart()}`
+        if (stacks || (chosen && isStackableCommand(chosen))) {
+          // As if picked from the list at the end of the text.
+          const text = current === '' || /\s$/.test(current) ? current : `${current} `
+          const entry = chosen ?? { name, description: '' }
+          next = applySlashChoice(text, { start: text.length, query: '' }, entry, listed).text
+        } else {
+          next = has ? current : `${command} ${current.trimStart()}`
+        }
       }
       source.set(next, null)
       writeDraft(draft, next)
       editor.current?.setText(next)
       requestAnimationFrame(() => editor.current?.focus())
     },
-    [draft, source],
+    [draft, sessionId, source],
   )
 
   useEffect(

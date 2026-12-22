@@ -1278,6 +1278,11 @@ export interface SlashCommand {
   inputHint?: string
   /** Defaults to `'command'` when omitted. */
   kind?: SlashCommandKind
+  /**
+   * Set on an agent's command that only adds instructions to the prompt, which the agent takes
+   * together with others at the start of one message. Any other command stands alone.
+   */
+  stackable?: boolean
   /** Set on Kettu's own commands; an agent's carry none. */
   source?: CommandSource
 }
@@ -1285,6 +1290,11 @@ export interface SlashCommand {
 /** Whether a slash entry is a stackable skill rather than an exclusive command. */
 export function isSkillCommand(command: Pick<SlashCommand, 'kind'>): boolean {
   return command.kind === 'skill'
+}
+
+/** Whether a slash entry is a leading command that stacks with others like it. */
+export function isStackableCommand(command: Pick<SlashCommand, 'kind' | 'stackable'>): boolean {
+  return command.stackable === true && !isSkillCommand(command)
 }
 
 /**
