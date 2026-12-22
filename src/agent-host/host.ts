@@ -331,7 +331,7 @@ import { createPublicFetch } from './marketplace/mcp-fetch'
 import { logText } from './localized-error'
 import { parseSignIns } from './marketplace/oauth'
 import { createHash } from 'node:crypto'
-import { Answers, answersFile } from './mcp-router/answers'
+import { Answers, answersFile, specDigest } from './mcp-router/answers'
 import { McpRouter } from './mcp-router/router'
 import { McpCalls } from './mcp-router/calls'
 import {
@@ -548,7 +548,7 @@ import { ComputerDriver, probePermissions } from './computer/driver'
 import { ComputerToolsRouter } from './computer/remote-router'
 import { ComputerUse } from './computer/service'
 import { SessionFiles } from './session-files'
-import { SessionManager, type SessionTimings } from './sessions'
+import { SessionManager, type SessionMcp, type SessionTimings } from './sessions'
 import {
   canonicalizeConfigDir,
   primaryConfigDirFor,
@@ -723,6 +723,13 @@ function connectorUrl(): string {
   return (
     process.env.KETTU_CONNECTORS_URL?.trim().replace(/\/+$/, '') || 'https://connectors.kettu.sh'
   )
+}
+
+/** The tools a library server gave a session, as last read. */
+interface SessionToolNames {
+  /** Of the server's command or address the names belong to. */
+  digest: string
+  names: string[] | null
 }
 
 /** How a session's agent reached a library server it was handed. */
@@ -1170,6 +1177,8 @@ export class AgentHost {
   private readonly mcpCalls: McpCalls
   /** The library servers each session's agent was handed at its last attach, by server id. */
   private readonly sessionMcp = new Map<string, Map<string, McpHanded>>()
+  /** The tools those servers gave it as last known, by server id. */
+  private readonly sessionToolNames = new Map<string, Map<string, SessionToolNames>>()
   /** The bridge program, once it is found where main said; null without one. */
   private mcpBridge: string | null = null
   /** The daemon's `kettu`, which its entries in agents' files run in place of the bridge. */
@@ -3735,6 +3744,7 @@ export class AgentHost {
         library: async (sessionId, record, connection, transports, taken, project = []) => {
           const handed = new Map<string, McpHanded>()
           this.sessionMcp.set(sessionId, handed)
+          this.sessionToolNames.delete(sessionId)
           const folder =
             record.worktree && record.worktree.removed !== 'branch'
               ? (record.worktree.cwd ?? record.worktree.path)
@@ -3811,6 +3821,8 @@ export class AgentHost {
               ),
           })
         },
+        extensionPrint: (record) => this.extensionPrint(record),
+        toolNames: (sessionId) => this.toolNamesOf(sessionId),
         libraryPrint: (record) => {
           const also = [
             ...(record.task ? (this.tasks.toolsOf(record.task)?.mcp ?? []) : []),
@@ -5980,6 +5992,10 @@ export class AgentHost {
   async updateSettings(next: HostSettings): Promise<void> {
     const previous = this.settings
     const previousHostName = this.localHostName()
+    if (JSON.stringify(previous.marketplace.mcp) !== JSON.stringify(next.marketplace.mcp)) {
+      // What a server gave can no longer be read once it leaves the library.
+      for (const sessionId of this.sessionMcp.keys()) this.toolNamesOf(sessionId)
+    }
     this.settings = next
     if (this.localHostName() !== previousHostName) {
       this.bots.hostNameChanged()
@@ -8048,6 +8064,61 @@ export class AgentHost {
     const changes = server ? this.mcpToolChanges.changes(serverId, toolGuard(server)) : null
     this.hub.broadcast({ type: 'market.mcpToolsChanged', serverId, changes })
     if (server && toolGuard(server) === 'hold') this.mcpRouter.heldChanged(serverId)
+  }
+
+  /**
+   * What decides the servers and skills an agent of the record is handed as it starts. Kettu's own
+   * tools are not in it: a running agent hears of those by itself.
+   */
+  private extensionPrint(record: Parameters<SessionMcp['library']>[1]): string {
+    const { mcp, skills, disabledBuiltinSkills } = this.settings.marketplace
+    const { agentId, projectPath } = record
+    return createHash('sha256')
+      .update(
+        JSON.stringify([
+          mcp
+            .filter(
+              (server) =>
+                serverFor(server, agentId) && servedInProject(server.projects, projectPath),
+            )
+            .map((server) => [server.id, server.name, server.spec, runOf(server).mode === 'agent']),
+          this.marketSkills.loadsSkills(agentId)
+            ? [
+                skills
+                  .filter((skill) => skillFor(skill, agentId))
+                  .map((skill) => [skill.id, skill.name, skill.version]),
+                disabledBuiltinSkills ?? [],
+              ]
+            : [],
+        ]),
+      )
+      .digest('hex')
+  }
+
+  /**
+   * The tools each server handed to the session gives it, null while they are not known. They are
+   * remembered per session, as those of a server that is removed or changed can no longer be read.
+   */
+  private toolNamesOf(sessionId: string): ReadonlyMap<string, readonly string[] | null> {
+    const kept = this.sessionToolNames.get(sessionId) ?? new Map<string, SessionToolNames>()
+    this.sessionToolNames.set(sessionId, kept)
+    const servers = this.routedServers()
+    const out = new Map<string, readonly string[] | null>()
+    for (const id of this.sessionMcp.get(sessionId)?.keys() ?? []) {
+      const before = kept.get(id)
+      const server = servers.find((item) => item.id === id)
+      const digest = server ? specDigest(server.spec) : null
+      if (server && digest && (!before || before.digest === digest)) {
+        const changes = this.mcpToolChanges.changes(id, toolGuard(server))
+        const tools = this.mcpToolInfos(server, this.mcpRouter.knownTools(server), changes)
+        const names = tools
+          ? tools.filter((tool) => !tool.off && !tool.held).map((tool) => tool.name)
+          : null
+        kept.set(id, { digest, names: names ?? before?.names ?? null })
+      }
+      out.set(id, kept.get(id)?.names ?? null)
+    }
+    return out
   }
 
   /** The library servers a session's agent was handed at its last attach. */
@@ -12055,6 +12126,18 @@ export class AgentHost {
       'sessions.applyMcp': ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.applyLibrary(sessionId)
+      },
+      'sessions.restart': ({ sessionId, when }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.restart(sessionId, when)
+      },
+      'sessions.cancelRestart': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.cancelRestart(sessionId)
+      },
+      'sessions.dismissRestartHint': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.dismissRestartHint(sessionId)
       },
       'sessions.mcpServers': ({ sessionId }) => this.sessionMcpServers(sessionId),
       'sessions.mcpServer': ({ sessionId, serverId, action }) => {

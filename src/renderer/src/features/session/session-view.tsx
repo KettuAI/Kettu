@@ -36,6 +36,7 @@ import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { usePane } from '@renderer/features/split/pane-context'
 import { StepSentBack } from '@renderer/features/tasks/step-crumb'
 import { ProjectConfigSkippedBanner } from './project-config-banner'
+import { RestartBanner } from './restart-banner'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -628,6 +629,9 @@ function SessionBody({
                         sessionId={sessionId}
                         skipped={session?.projectConfigSkipped}
                       />
+                    )}
+                    {!archived && !away && !sessionIsArchived && !archivedProject && (
+                      <RestartBanner summary={summary} session={session} />
                     )}
                     {body}
                     <DropOverlay

@@ -431,10 +431,10 @@ export function FloatingBoardStage({
         ':scope > .ks-sent-back > .ks-sent-back__card',
       )
       if (sentBackCardEl) contentTargets.push(sentBackCardEl)
-      const projectConfigBannerCardEl = nodes.bodyEl?.querySelector<HTMLElement>(
+      const bannerCardEls = nodes.bodyEl?.querySelectorAll<HTMLElement>(
         ':scope > .ks-project-config-banner > .ks-project-config-banner__card',
       )
-      if (projectConfigBannerCardEl) contentTargets.push(projectConfigBannerCardEl)
+      if (bannerCardEls) contentTargets.push(...bannerCardEls)
       if (nodes.composerColEl) contentTargets.push(nodes.composerColEl)
       if (nodes.columnScrollerEl) {
         for (const child of nodes.columnScrollerEl.children) {

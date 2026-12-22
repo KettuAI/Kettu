@@ -4418,6 +4418,12 @@
       "oldHost": "旧版本",
       "cloud": "云端 · 中继",
       "noRelays": "没有登录任何中继",
+      "allDirect": "现在都是直连，没有走中继",
+      "noneRelayed": "现在没有连接经过中继",
+      "moreRelays_other": "另有 {{count}} 个中继",
+      "idleRelays_other": "{{count}} 个中继待命",
+      "twoRelays": "{{first}}、{{second}}",
+      "relaysAndMore_other": "{{name}} 和另外 {{count}} 个",
       "zoneIn": "连到本机的设备",
       "zoneInOther": "连到 <name>{{name}}</name> 的设备",
       "zoneOut": "你的其他电脑",
@@ -4429,11 +4435,8 @@
       },
       "zoneDevices": "设备",
       "more_other": "另有 {{count}} 台",
+      "offlineCount_other": "{{count}} 台离线",
       "fold": "收起",
-      "relayChip_other": "{{pool}} · 另有 {{count}} 个",
-      "relayChipAll_other": "{{pool}} · {{count}} 个",
-      "relayChipAllLabel_other": "{{pool}}：{{count}} 个中继，点按查看列表",
-      "relayChipLabel_other": "{{pool}}：另有 {{count}} 个中继，点按查看列表",
       "empty": "现在没有设备连进来。",
       "remoteOff": "远程访问关着，没有设备能连进来；只画这台电脑连出去的连接。",
       "remoteOffOther": "{{name}} 的远程访问关着，没有设备能连到它；只画本机到它的连接。",
@@ -4442,6 +4445,10 @@
       "standby": "待命",
       "failed": "无响应",
       "close": "关闭",
+      "details": "详情",
+      "viewDetails": "查看详情",
+      "hideDetails": "收起详情",
+      "allDetails": "全部详情",
       "showStandby": "显示待命的路",
       "testAll": "全部测速",
       "zoom": "缩放",
@@ -4456,18 +4463,10 @@
         "devicesIn_other": "{{count}} 台设备连进来",
         "computersOut_other": "连着 {{count}} 台电脑",
         "computers_other": "{{count}} 台电脑",
-        "devices_other": "{{count}} 台设备在线",
-        "links_other": "{{count}} 条连接"
+        "devices_other": "{{count}} 台设备在线"
       },
       "meta": {
-        "devices_other": "{{count}} 台设备在线",
-        "computers_other": "{{count}} 台电脑",
         "relays_other": "{{count}} 个中继"
-      },
-      "stats": {
-        "devices_other": "台设备在线",
-        "computers_other": "台电脑在线",
-        "links_other": "条连接"
       },
       "path": {
         "lan": "局域网直连",
@@ -4491,12 +4490,6 @@
         "community": "赞助池",
         "main": "主中继"
       },
-      "pool": {
-        "own": "自建",
-        "official": "优质池",
-        "community": "赞助池",
-        "main": "保底"
-      },
       "legend": {
         "direct": "直连",
         "p2p": "P2P",
@@ -4506,15 +4499,6 @@
         "community": "赞助池",
         "main": "主中继",
         "standby": "待命"
-      },
-      "breakdown": {
-        "direct": "直连（局域网 / VPN）",
-        "p2p": "P2P 打洞",
-        "ssh": "SSH",
-        "own": "自建中继",
-        "official": "优质中继池",
-        "community": "赞助中继池",
-        "main": "保底主中继"
       },
       "how": {
         "lan": "同一个网络里直接连，不经过任何中继。",
@@ -4538,7 +4522,6 @@
         "both": "互相连着",
         "e2e": "端到端加密",
         "relayLinks_other": "经它的连接 {{count}} 条",
-        "relayIdle": "已登录，待命中",
         "hostOn": "远程访问已打开",
         "hostOff": "远程访问已关闭"
       },
@@ -4553,7 +4536,7 @@
         "community": "免费、不保证品质；不承载远程桌面画面。",
         "main": "别的都连不上时兜底的保底中继；不承载远程桌面画面。",
         "own": "你自己的服务器，用访问密钥登录，不需要 Kettu 账号；远程桌面和大流量都能走。",
-        "ciphertext": "中继只转发端到端加密后的密文。"
+        "ciphertext": "{{rule}}中继只转发端到端加密后的密文。"
       },
       "signIn": {
         "official": "Kettu 账号",
@@ -4567,17 +4550,22 @@
           "available": "它登录了同一个账号，但还没和这台电脑连上。连接后，就能在这里打开它的项目和会话。",
           "remote_off": "它开着机，但没打开远程访问，或对账号隐藏了。在那台电脑上打开后就能连接。"
         },
-        "byPath": "这些连接怎么走",
+        "links": "连接",
         "noLinks": "现在没有连接。",
         "count_other": "{{count}} 条",
-        "relays": "本机登录着的中继",
-        "relaysOther": "{{name}} 登录着的中继",
-        "relaysFleet": "中继",
+        "allLinks_other": "显示全部 {{count}} 条",
+        "relays": "中继",
+        "relayCount_other": "{{count}} 个",
+        "nowThrough": "正在走{{relays}}",
+        "fastest": "最快 {{ms}} ms",
+        "relayNote": "正在走的中继连不上时，会自动换到待命的下一个。",
+        "find": "按名字找中继",
+        "found_other": "找到 {{count}} 个",
+        "noneFound": "没有叫这个名字的中继。",
+        "inUse": "正在走",
+        "fastestOnes_other": "待命，最快的 {{count}} 个",
+        "allRelays_other": "显示全部 {{count}} 个",
         "relaySettings": "中继设置",
-        "relayNote": "本机同时登录着这些中继热备：一个连不上，设备马上换下一个，不用等重连。",
-        "relayNoteOther": "{{name}} 同时登录着这些中继热备：一个连不上，设备马上换下一个，不用等重连。",
-        "howTo": "怎么看",
-        "howToText": "往上经过「云端」的线走了中继；留在下面的线是直连、P2P 或 SSH，不经过任何中继。流动的点是正在传的数据，虚线是待命的路。点任意节点看它怎么走。",
         "how": "这条连接怎么走",
         "ciphertext": "只转发密文，看不到内容",
         "natPunched": "NAT 已打通 · 点对点",
@@ -4616,7 +4604,6 @@
         "relayIdle": "现在没有连接经过它。本机登录着它热备，主路断了马上能用。",
         "relayIdleOther": "现在没有连接经过它。{{name}} 登录着它热备，主路断了马上能用。",
         "signalOf": "{{name}} 的 P2P 信令",
-        "fastestFirst": "按往返时间，最快的在前",
         "openRelay": "在中继设置里查看",
         "rules": "规则",
         "report": {

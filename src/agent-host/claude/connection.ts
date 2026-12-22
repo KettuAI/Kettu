@@ -1482,12 +1482,12 @@ export class ClaudeConnection implements AgentConnection {
     }
   }
 
-  async closeSession(sessionId: string): Promise<void> {
+  async closeSession(sessionId: string, options?: { waitExit?: boolean }): Promise<void> {
     this.dropReadying(sessionId)
     const session = this.sessions.get(sessionId)
     if (!session) return
     this.sessions.delete(sessionId)
-    await this.stop(session)
+    await this.stop(session, options?.waitExit === true)
   }
 
   async deleteSession(sessionId: string): Promise<void> {
@@ -2254,9 +2254,10 @@ export class ClaudeConnection implements AgentConnection {
 
   /**
    * Stops a session's query; its turn ends as the query's end ends it. Settles once its Claude
-   * Code has exited, which writes the session's last state to its history as it goes.
+   * Code has exited, which writes the session's last state to its history as it goes. One that
+   * takes too long is no longer waited for or, with `waitExit`, killed.
    */
-  private stop(session: Session): Promise<void> {
+  private stop(session: Session, waitExit = false): Promise<void> {
     this.clearWakeupHandoff(session)
     if (session.turn) this.clearTurnTimers(session.turn)
     session.stoppedTasks.clear()
@@ -2273,7 +2274,10 @@ export class ClaudeConnection implements AgentConnection {
     for (const [task, root] of this.children) if (root === session.id) this.children.delete(task)
     if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
     return new Promise((resolve) => {
-      const timer = setTimeout(resolve, EXIT_WAIT_MS)
+      const timer = setTimeout(() => {
+        if (waitExit) child.kill('SIGKILL')
+        else resolve()
+      }, EXIT_WAIT_MS)
       child.once('exit', () => {
         clearTimeout(timer)
         resolve()

@@ -139,6 +139,7 @@ import {
   toggleTerminal,
   useViewStore,
 } from '@renderer/stores/view'
+import { askRestart, cancelRestart, continueInNewSession, useRestartOption } from './restart-model'
 import {
   ACCELERATORS,
   canArchiveSession,
@@ -285,6 +286,7 @@ export function SessionMenuItems({
     (s) => !!agentsOn(s, hostId).byId[summary.agentId]?.capabilities?.forkSession,
   )
   const inFront = useInFront(summary.id)
+  const restart = useRestartOption(summary)
   const frontComposer = place === 'row' ? findFrontComposer() : null
   const isCurrentForReference =
     frontComposer?.sessionId === summary.id || (frontComposer === null && inFront)
@@ -399,6 +401,50 @@ export function SessionMenuItems({
             {t('row.retry')}
             {shortcut}
           </DropdownMenuItem>
+        )
+      case 'restart':
+        if (!restart) return null
+        return (
+          <Fragment key={name}>
+            <DropdownMenuItem
+              {...props}
+              data-reason={restart.state === 'refused' ? '' : undefined}
+              disabled={restart.state === 'refused' || restart.state === 'running'}
+              title={restart.state === 'refused' ? restart.reason : undefined}
+              className={cn(restart.state === 'refused' && 'h-auto items-start py-1.5')}
+              onClick={() =>
+                restart.state === 'waiting' ? cancelRestart(id) : void askRestart(summary)
+              }
+            >
+              <Glyph
+                icon={RefreshIcon}
+                size={15}
+                className={cn('shrink-0 text-icon', restart.state === 'refused' && 'mt-0.5')}
+              />
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate">
+                  {t(
+                    restart.state === 'waiting'
+                      ? 'restart.cancelLong'
+                      : restart.state === 'running'
+                        ? 'restart.running'
+                        : 'restart.menu',
+                  )}
+                </span>
+                {restart.state === 'refused' && (
+                  <span className="mt-0.5 text-caption leading-snug text-tertiary">
+                    {restart.reason}
+                  </span>
+                )}
+              </span>
+            </DropdownMenuItem>
+            {restart.state === 'refused' && restart.by === 'agent' && (
+              <DropdownMenuItem onClick={() => continueInNewSession(summary)}>
+                <MenuGlyph icon={MessageAdd01Icon} />
+                {t('restart.continueInNew')}
+              </DropdownMenuItem>
+            )}
+          </Fragment>
         )
       case 'open':
         return (
@@ -990,6 +1036,7 @@ export function SessionMenuItems({
     botWorkActive,
     botWorkVisibility,
     canToggleBotWorkVisibility,
+    restart: restart !== null,
     scripts: place === 'more' && scripts !== undefined,
   }
   const worktreeItems = rowWorktreeItems({

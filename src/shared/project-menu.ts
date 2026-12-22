@@ -34,7 +34,8 @@ export function hostChangesProjectFolder(version: string | null | undefined): bo
   return hostIsSince(version, PROJECT_FOLDER_CHANGE_SINCE)
 }
 
-function hostIsSince(version: string | null | undefined, since: string): boolean {
+/** Whether a host reporting `version` is at `since` or later; an unknown version counts as new. */
+export function hostIsSince(version: string | null | undefined, since: string): boolean {
   if (!version) return true
   if (version === '0.0.0' || version.startsWith('0.0.0-')) return true
   if (!VERSION.test(version)) return true

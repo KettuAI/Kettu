@@ -114,6 +114,7 @@
     },
     "action": {
       "newSession": "New session",
+      "restartSession": "Restart session",
       "newBot": "New Bot",
       "newWorkflow": "New workflow",
       "manageRoles": "Manage roles",
@@ -1310,5 +1311,42 @@
     "clearFilter": "Clear filter",
     "showMore": "Show {{count}} more",
     "showLess": "Collapse"
+  },
+  "restart": {
+    "menu": "Restart session",
+    "action": "Restart",
+    "cancel": "Cancel",
+    "cancelLong": "Cancel restart",
+    "dismiss": "Dismiss",
+    "hint": "Extensions changed since this session started. Restart it to use them.",
+    "waiting": "The session restarts once this turn ends",
+    "running": "Restarting the session…",
+    "oldHost": "Update Kettu on that computer to 0.1.97 or later to restart its sessions.",
+    "unsupported": "{{agent}} cannot resume a session, so it cannot be restarted.",
+    "continueInNew": "Continue in a new session",
+    "refusedTitle": "Cannot restart “{{title}}”",
+    "refusedBody": "A new session starts with the current extensions and can read this one.",
+    "title": "Restart “{{title}}”?",
+    "body": "The agent stops and opens this session again with the current plugins, skills and MCP tools. The conversation stays as it is.",
+    "bodyTurn": "The session is working. Stop it and restart now, or restart once this turn ends? Requests waiting for you are dismissed if you stop it. Queued messages are sent after the restart.",
+    "afterTurn": "After this turn",
+    "stopNow": "Stop and restart",
+    "now": "Restart",
+    "stops": "Restarting stops {{what}}.",
+    "unknown": "Kettu could not check what else is running in this session. Restarting stops it.",
+    "terminals_one": "{{count}} open terminal is not affected and keeps running.",
+    "terminals_other": "{{count}} open terminals are not affected and keep running.",
+    "count": {
+      "command_one": "{{count}} background command",
+      "command_other": "{{count}} background commands",
+      "task_one": "{{count}} background task",
+      "task_other": "{{count}} background tasks",
+      "subagent_one": "{{count}} sub-agent",
+      "subagent_other": "{{count}} sub-agents",
+      "scheduled_one": "{{count}} scheduled job",
+      "scheduled_other": "{{count}} scheduled jobs",
+      "background": "other background work",
+      "backgroundOnly": "background work"
+    }
   }
 }

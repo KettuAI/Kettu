@@ -55,6 +55,7 @@ import { GroupFolderDialog } from '@renderer/features/sidebar/group-folder-dialo
 import { SidebarHeadActions } from '@renderer/features/sidebar/sidebar-head-actions'
 import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
 import { useArchiveQuestion } from '@renderer/features/sidebar/archive-confirm-model'
+import { useRestartQuestion } from '@renderer/features/sidebar/restart-model'
 import { useCloseAllTerminalsQuestion } from '@renderer/features/terminal/close-all-terminals-model'
 import { useWorktreeRemoval } from '@renderer/features/worktrees/remove-worktree-model'
 import { useWorktreeSettings } from '@renderer/features/worktrees/worktree-settings-model'
@@ -191,6 +192,9 @@ const ArchiveConfirmDialog = lazy(() =>
     default: m.ArchiveConfirmDialog,
   })),
 )
+const RestartDialog = lazy(() =>
+  import('@renderer/features/sidebar/restart-dialog').then((m) => ({ default: m.RestartDialog })),
+)
 const CloseAllTerminalsDialog = lazy(() =>
   import('@renderer/features/terminal/close-all-terminals').then((m) => ({
     default: m.CloseAllTerminalsDialog,
@@ -298,6 +302,7 @@ export function App() {
   const searchMounted = useMountedOnce(useViewStore((s) => s.searchOpen))
   const sessionImportMounted = useMountedOnce(useSessionImportStore((s) => s.open))
   const archiveConfirmMounted = useMountedOnce(useArchiveQuestion((s) => s.question !== null))
+  const restartMounted = useMountedOnce(useRestartQuestion((s) => s.question !== null))
   const closeTerminalsMounted = useMountedOnce(
     useCloseAllTerminalsQuestion((s) => s.question !== null),
   )
@@ -491,6 +496,11 @@ export function App() {
         {archiveConfirmMounted && (
           <Suspense fallback={null}>
             <ArchiveConfirmDialog />
+          </Suspense>
+        )}
+        {restartMounted && (
+          <Suspense fallback={null}>
+            <RestartDialog />
           </Suspense>
         )}
         {closeTerminalsMounted && (
