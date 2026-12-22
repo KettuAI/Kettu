@@ -17,7 +17,7 @@ export interface PermissionSource {
   >
   /** The scope Kettu answers in now; for a Bot's chat that is not open, the one it opens with. */
   scope: PermissionScope | null
-  /** Whether the scope holds only for the turn of a message that may do less than the session. */
+  /** Whether mode and scope hold only for the turn of a message that may do less than the session. */
   passing?: boolean
   /** The mode in effect, if known. */
   mode: string | undefined
@@ -35,10 +35,11 @@ export function permissionSource(source: PermissionSource): SessionSummary['perm
   const { record, scope } = source
   if (record.origin === 'task' || record.origin === 'subagent') return undefined
   if (isFullAccessMode(source.mode)) return { scope: null }
+  // What holds for a single turn is not the session's level: the user's own mode comes back after it.
+  if (source.passing) return undefined
   if (scope !== null) {
-    // A routine's scope answers only while its run goes on; its page says what that may do. One of a
-    // single turn is not the session's level, and the user's own mode comes back after it.
-    return record.origin === 'routine' || source.passing ? undefined : { scope: { ...scope } }
+    // A routine's scope answers only while its run goes on; its page says what that may do.
+    return record.origin === 'routine' ? undefined : { scope: { ...scope } }
   }
   if (record.sessionAlwaysAllow) return undefined
   const started = record.startedBy !== undefined || record.remoteStartedBy !== undefined
