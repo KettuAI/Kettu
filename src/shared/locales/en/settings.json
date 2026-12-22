@@ -70,6 +70,7 @@
     "defaultAgent": {
       "name": "Default agent",
       "description": "Which agent New session starts with.",
+      "lastUsed": "Last used",
       "askEachTime": "Ask each time",
       "disabledFallback": "Default agent is turned off. New sessions currently use {{fallback}}, and it will restore automatically once turned back on.",
       "disabledNoFallback": "Default agent is turned off and no other agent is available. It will restore automatically once turned back on."
@@ -3175,6 +3176,7 @@
       "connecting": "Connecting…",
       "offline": "Offline",
       "offlineSince": "Offline · {{ago}}",
+      "disconnected": "Disconnected",
       "removed": "Removed",
       "update_client": "Update Kettu here",
       "update_host": "Update Kettu on it",
@@ -4713,6 +4715,22 @@
         "failing": "{{relay}} is not responding: looking for the next path in the failover order",
         "failedOver": "{{name}} failed over to {{path}}",
         "failBack": "It moves back to {{relay}} about a minute after that relay is stable again."
+      },
+      "disconnect": {
+        "button": "Disconnect…",
+        "confirm": "Disconnect",
+        "reconnect": "Reconnect",
+        "deviceTitle": "Disconnect “{{name}}”?",
+        "deviceBody": "All of its connections to this computer end now. It stays paired, so it can connect again after about 30 seconds, and an open app does so on its own. To keep it out for good, remove it in Settings › Remote control.",
+        "computerTitle": "Disconnect from {{name}}?",
+        "computerBody": "This computer stays disconnected from {{name}} until you reconnect it here or restart Kettu. Work already running on {{name}} goes on. To remove it for good, go to Settings › Computers.",
+        "computerAlso": "Its own connection to this computer ends too, and can come back after about 30 seconds. To keep it out for good, remove it in Settings › Remote control.",
+        "self": "You are using this one now, so it cannot be disconnected here.",
+        "elsewhere": "Only {{name}} itself can disconnect this device.",
+        "old": "Only {{name}} itself can disconnect this device, once Kettu there is updated to {{version}} or later.",
+        "failed": "It could not be disconnected. Try again in a moment.",
+        "deviceDone": "You disconnected it. It can connect again after about 30 seconds, and an open app does so on its own.",
+        "computerDone": "You disconnected it. This computer connects to it again once you reconnect it or restart Kettu."
       }
     }
   },

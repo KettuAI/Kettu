@@ -1532,9 +1532,8 @@ export const PromptBox = memo(function PromptBox({
     else if (slash) {
       const current = editor.current?.text() ?? source.text
       const next = applySlashChoice(current, slash, item, commands)
-      const insertedStart = isSkillCommand(item) ? slash.start : 0
-      setCompletedSlash({ start: insertedStart, name: item.name })
-      setSlashDismissed(insertedStart)
+      setCompletedSlash({ start: next.start, name: item.name })
+      setSlashDismissed(next.start)
       slashTracker.reset(draft, next.text, next.caret)
       update(next.text, next.caret)
     }

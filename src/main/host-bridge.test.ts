@@ -116,6 +116,21 @@ describe('main host-bridge', () => {
     expect(callHost).not.toHaveBeenCalled()
   })
 
+  it('lists a host’s roles, and tells a host too old to answer from one without any (#8623)', async () => {
+    const ask = (callHost: () => Promise<unknown>) =>
+      handleHostBridgeCall({
+        call: { kind: 'list_roles', hostId: 'mini' },
+        hosts: [makeHost({ id: 'mini', name: 'Mini' })],
+        openHostIds: new Set(['mini']),
+        callHost,
+      })
+    expect(await ask(async () => ({ roles: [] }))).toEqual({ ok: true, data: [] })
+    const old = await ask(async () => {
+      throw new PortRequestError({ code: 'unknown_method', message: 'Unknown method' })
+    })
+    expect(old).toEqual({ ok: true, data: null })
+  })
+
   it('degrades gracefully when calling an older target host that lacks the new tool RPCs', async () => {
     const hosts: HostStatus[] = [makeHost({ id: 'old-host', name: 'Legacy Host' })]
     const openHostIds = new Set(['old-host'])

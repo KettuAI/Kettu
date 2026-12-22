@@ -1809,6 +1809,9 @@ export function registerIpcHandlers({
   handle('remote:remove-device', 1, async (_, id) =>
     (await remoteHost.removeDevice(deviceIdArg(id))) ? null : 'not_removed',
   )
+  handle('remote:disconnect-device', 1, (_, id) =>
+    remoteHost.disconnectDevice(deviceIdArg(id)) ? null : 'not_disconnected',
+  )
   handle('remote:activity', 1, (_, id) => remoteHost.activity(deviceIdArg(id)))
   handle('remote:reset', 0, () => remoteHost.reset())
   handle('remote:retry-direct', 0, () => remoteHost.retryDirect())
@@ -2152,6 +2155,9 @@ export function registerIpcHandlers({
   )
   handle('hosts:remove', 1, (_, id) =>
     remoteHost.removeHost(hostIdArg(id)) ? null : 'unknown_host',
+  )
+  handle('hosts:disconnect', 1, (_, id) =>
+    remoteHost.disconnectHost(hostIdArg(id)) ? null : 'unknown_host',
   )
   handle('hosts:retry', 0, () => remoteHost.resume())
   handle('hosts:measure-relays', 0, () => remoteHost.measureClientRelays())

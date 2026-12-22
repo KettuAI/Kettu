@@ -69,6 +69,7 @@
     "defaultAgent": {
       "name": "默认智能体",
       "description": "新建会话时默认使用的智能体。",
+      "lastUsed": "上次使用的",
       "askEachTime": "每次询问",
       "disabledFallback": "默认智能体已停用，新建会话暂用 {{fallback}}；重新启用后自动恢复。",
       "disabledNoFallback": "默认智能体已停用，当前没有其他可用智能体；重新启用后自动恢复。"
@@ -3141,6 +3142,7 @@
       "connecting": "正在连接…",
       "offline": "离线",
       "offlineSince": "离线 · {{ago}}",
+      "disconnected": "已手动断开",
       "removed": "已被移除",
       "update_client": "要更新这台电脑的 Kettu",
       "update_host": "要更新它上面的 Kettu",
@@ -4628,6 +4630,22 @@
         "failing": "{{relay}} 无响应，正在按故障切换顺序找下一条路",
         "failedOver": "{{name}} 已切到 {{path}}",
         "failBack": "{{relay}} 恢复稳定约 60 秒后自动切回。"
+      },
+      "disconnect": {
+        "button": "断开…",
+        "confirm": "断开",
+        "reconnect": "重新连接",
+        "deviceTitle": "断开「{{name}}」？",
+        "deviceBody": "它和这台电脑的所有连接会马上断开。配对还在，大约 30 秒后可以再连上，开着的 App 会自己连回来。要彻底不让它连，请在 设置 › 远程控制 里移除它。",
+        "computerTitle": "断开和 {{name}} 的连接？",
+        "computerBody": "这台电脑会一直和 {{name}} 断开，直到你在这里重新连接，或重启 Kettu。{{name}} 上已经在跑的工作会继续。要彻底移除，请到 设置 › 电脑。",
+        "computerAlso": "它连到这台电脑的连接也会断开，大约 30 秒后可以再连上。要彻底不让它连，请在 设置 › 远程控制 里移除它。",
+        "self": "你正在用这一台，不能在这里断开。",
+        "elsewhere": "只有在 {{name}} 上才能断开这台设备。",
+        "old": "只有在 {{name}} 上才能断开这台设备，而且那边的 Kettu 要先更新到 {{version}} 或更高版本。",
+        "failed": "没能断开，请稍后再试。",
+        "deviceDone": "你断开了它。大约 30 秒后可以再连上，开着的 App 会自己连回来。",
+        "computerDone": "你断开了它。重新连接或重启 Kettu 后，这台电脑才会再连它。"
       }
     }
   },

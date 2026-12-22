@@ -460,6 +460,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'tasks.list': HOST_MS,
   'tasks.get': HOST_MS,
   'tasks.sessions': HOST_MS,
+  'tasks.checkRoles': AGENT_MS,
   'tasks.start': AGENT_MS,
   'tasks.review': AGENT_MS,
   'tasks.answer': AGENT_MS,

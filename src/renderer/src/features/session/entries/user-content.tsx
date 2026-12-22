@@ -18,6 +18,7 @@ import {
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import {
   isSkillCommand,
+  isStackableCommand,
   stripLegacyBotContext,
   type Attachment,
   type ContentRef,
@@ -648,6 +649,7 @@ function ChipText({
         ...(commands?.filter((c) => !isSkillCommand(c)).map((c) => c.name) ?? []),
         ...(command === null ? [] : [command]),
       ],
+      stackable: commands?.filter(isStackableCommand).map((c) => c.name) ?? [],
       skills: commands?.filter(isSkillCommand).map((c) => c.name) ?? [],
       resolve,
       ...(resolveModel ? { resolveModel } : {}),

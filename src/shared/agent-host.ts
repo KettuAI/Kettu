@@ -501,6 +501,7 @@ import type {
   ApprovedWorkflow,
   ApprovedWorkflowEntry,
   PendingWorkflowRead,
+  RoleCheck,
   SessionTaskRef,
   WorkflowAddSource,
   WorkflowPlanParams,
@@ -1818,6 +1819,9 @@ export interface SessionSummary {
   // When a Bot's work session for another computer last reported its change ready to deliver,
   // which that computer then reads; absent otherwise and from older hosts
   botDeliveryAt?: number
+  // When the user last sent a Bot's work session for another computer on, by that computer's clock,
+  // so the Bot counts its work as running again; absent otherwise and from older hosts
+  botResumedAt?: number
   // Set when an actively running turn was interrupted by a restart, update, or crash; absent when
   // cleared or on older hosts
   interrupted?: SessionInterrupted | null
@@ -3545,6 +3549,13 @@ export interface HostContract {
   'tasks.get': { params: { taskId: string }; result: TaskView }
   // The summaries of its steps' sessions still there, which the session list leaves out.
   'tasks.sessions': { params: { taskId: string }; result: SessionSummary[] }
+  // Which roles its steps name are missing on the computers they run on, for a library workflow
+  // or the text of one not saved yet, with the choices the start would be given.
+  'tasks.checkRoles': {
+    params: Pick<TaskStart, 'pins' | 'stepOverrides' | 'stepRoles'> &
+      ({ workflowId: string } | { text: string })
+    result: RoleCheck
+  }
   // `from` is the session whose agent suggested it.
   'tasks.start': { params: TaskStart & { from?: { sessionId: string } }; result: TaskView }
   // Approves what a step handed in, or sends it back to the same step with a note.
@@ -5672,6 +5683,7 @@ export const HOST_METHODS = [
   'tasks.list',
   'tasks.get',
   'tasks.sessions',
+  'tasks.checkRoles',
   'tasks.start',
   'tasks.review',
   'tasks.answer',

@@ -2,7 +2,7 @@
 // else estimated from the shortest retention the agent's provider documents for its model.
 
 import type { AgentAccount } from './agent-host'
-import type { LastRequest } from './model-requests'
+import { cacheHitShare, type LastRequest } from './model-requests'
 import {
   harnessOf,
   type AgentId,
@@ -270,6 +270,19 @@ export function cacheHitOf(lastRequest: LastRequest | null | undefined): CacheHi
     totalInput,
     share: lastRequest.cacheRead / totalInput,
   }
+}
+
+/**
+ * The latest request's cache hit as the composer tray shows it, or null to show none. A request
+ * still running may not have its input counted yet, so the share shown before it stays until then
+ * instead of blinking out at the start of every request.
+ */
+export function shownCacheHitShare(
+  lastRequest: LastRequest | null | undefined,
+  shownBefore: number | null,
+): number | null {
+  if (!lastRequest) return null
+  return cacheHitShare(lastRequest) ?? (lastRequest.output === null ? shownBefore : null)
 }
 
 /**

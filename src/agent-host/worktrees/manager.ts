@@ -15,8 +15,8 @@ import type { WorktreeRecord } from '../storage'
 import type {
   LinkedWorktreeResolution,
   RecreateWorktreeOptions,
+  RemoveWorktreeOptions,
   RemoveWorktreeResult,
-  WorktreeBranchRemoval,
   WorktreeGit,
   WorktreeInspection,
 } from './api'
@@ -300,7 +300,7 @@ export class WorktreeManager {
   async remove(
     projectPath: string,
     record: WorktreeRecord,
-    options: { branch: WorktreeBranchRemoval; expected: WorktreeInspection },
+    options: RemoveWorktreeOptions,
   ): Promise<RemoveWorktreeResult> {
     if (record.externalWorktree === true) {
       throw new HostError('restricted', t('session.externalWorktreeProtected'))

@@ -9,6 +9,7 @@
 export const INTEGRATION_TESTS = [
   'src/agent-host/integration/**/*.test.ts',
   'src/agent-host/sessions.test.ts',
+  'src/agent-host/bots/resumed-work.test.ts',
   'src/agent-host/git/nested-repo-rebind.test.ts',
   'src/agent-host/git/operations.test.ts',
   'src/agent-host/git/push-tags.test.ts',
@@ -21,6 +22,7 @@ export const INTEGRATION_TESTS = [
   'src/agent-host/worktrees/copy.test.ts',
   'src/agent-host/worktrees/git.test.ts',
   'src/agent-host/worktrees/task-folder.test.ts',
+  'src/agent-host/worktrees/turns.test.ts',
   'src/agent-host/plugin-runtime/client.test.ts',
   'src/agent-host/plugin-runtime/files.test.ts',
   'src/agent-host/plugin-runtime/hooks.test.ts',

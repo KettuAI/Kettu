@@ -10,7 +10,7 @@ import {
 import { Popover } from '@base-ui/react/popover'
 import { useTranslation } from 'react-i18next'
 import type { ModelMentionRef } from '@shared/model-mentions'
-import { isSkillCommand, type SlashCommand } from '@shared/thread'
+import { isSkillCommand, isStackableCommand, type SlashCommand } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
 import { foldersOf } from '@renderer/features/session/composer/mentions'
@@ -255,6 +255,10 @@ export function usePromptChips({
     () => commands.filter((c) => !isSkillCommand(c)).map((c) => c.name),
     [commands],
   )
+  const stackableNames = useMemo(
+    () => commands.filter(isStackableCommand).map((c) => c.name),
+    [commands],
+  )
   const skillNames = useMemo(() => commands.filter(isSkillCommand).map((c) => c.name), [commands])
 
   // The preview belongs to the text it was opened on: an edit can take its chip away.
@@ -403,6 +407,7 @@ export function usePromptChips({
   const chipContext = useMemo<ChipHooks>(
     () => ({
       commands: exclusiveNames,
+      stackable: stackableNames,
       skills: skillNames,
       resolve,
       resolveQuote,
@@ -421,6 +426,7 @@ export function usePromptChips({
     }),
     [
       exclusiveNames,
+      stackableNames,
       skillNames,
       resolve,
       resolveQuote,
@@ -441,33 +447,24 @@ export function usePromptChips({
     return true
   }
 
-  // Track the leading exclusive command for the passive command strip. Stackable skills render
+  // Track the leading commands, one row each, for the passive command strip. Stackable skills render
   // directly as inline chips with hover previews (like file mentions), so selecting a skill does
   // not keep a persistent floating box open above the composer.
-  const commandName = useBoxText(
-    { source },
-    (text) => activeSlashItems(text, commands).command?.name ?? '',
+  const leadingKey = useBoxText({ source }, (text) =>
+    activeSlashItems(text, commands)
+      .commands.map((command) => command.name)
+      .join(' '),
   )
-  const activeCommand = useMemo(
+  const activeCommands = useMemo(
     () =>
-      commandName
-        ? (commands.find((c) => !isSkillCommand(c) && c.name === commandName) ?? null)
-        : null,
-    [commandName, commands],
+      leadingKey
+        ? leadingKey
+            .split(' ')
+            .flatMap((name) => commands.find((c) => !isSkillCommand(c) && c.name === name) ?? [])
+        : [],
+    [leadingKey, commands],
   )
-  const commandChip = useMemo<Chip | null>(
-    () =>
-      activeCommand
-        ? {
-            kind: 'command',
-            from: 0,
-            to: activeCommand.name.length + 1,
-            name: activeCommand.name,
-          }
-        : null,
-    [activeCommand],
-  )
-  const strip = activeCommand !== null && focused && !popoverOpen && !hover && !pasted
+  const strip = activeCommands.length > 0 && focused && !popoverOpen && !hover && !pasted
 
   // Passive previews and status strips can overlap the native browser view, but do not dismiss on
   // outside clicks and must not suspend window drag regions.
@@ -609,23 +606,27 @@ export function usePromptChips({
                 finalFocus={false}
                 className={cn(
                   POPUP,
-                  'pointer-events-none flex items-center gap-2 rounded-code px-2.5 py-1.75 text-hint text-secondary',
+                  'pointer-events-none flex flex-col gap-1.5 rounded-code px-2.5 py-1.75 text-hint text-secondary',
                 )}
               >
-                {activeCommand && commandChip && (
-                  <>
-                    <ChipView chip={commandChip} />
-                    <span className="min-w-0 flex-1 truncate">{activeCommand.description}</span>
+                {activeCommands.map((command) => (
+                  <div key={command.name} className="flex items-center gap-2">
+                    <ChipView
+                      chip={{
+                        kind: 'command',
+                        from: 0,
+                        to: command.name.length + 1,
+                        name: command.name,
+                      }}
+                    />
+                    <span className="min-w-0 flex-1 truncate">{command.description}</span>
                     <span className="shrink-0 text-tertiary">
-                      {[
-                        commandSourceName(activeCommand.source, t) ?? agentName,
-                        activeCommand.inputHint,
-                      ]
+                      {[commandSourceName(command.source, t) ?? agentName, command.inputHint]
                         .filter(Boolean)
                         .join(' · ')}
                     </span>
-                  </>
-                )}
+                  </div>
+                ))}
               </Popover.Popup>
             </Popover.Positioner>
           </HostPopoverTopLayer>

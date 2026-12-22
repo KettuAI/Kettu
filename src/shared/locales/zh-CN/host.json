@@ -248,6 +248,13 @@
     }
   },
   "notice": {
+    "worktreeKept": {
+      "title": "工作树已保留",
+      "uncommitted": "{{path}} 里有未提交的改动，Kettu 没有清理它。",
+      "unpushed": "{{path}} 里有既没推送也没合并的提交，Kettu 没有清理它。",
+      "unknown": "Kettu 无法确认 {{path}} 里是否还有未保存的工作，没有清理它。",
+      "turn": "这项工作结束后会话又继续了，Kettu 没有清理 {{path}}。"
+    },
     "historyUnavailable": {
       "title": "更早的历史记录不可用",
       "description": "{{agent}} 无法回放会话，这个会话将在没有历史记录的情况下继续。"
@@ -1892,6 +1899,9 @@
     "notFound": "没有这个需求",
     "noStep": "这个需求里没有这一步",
     "cannotStep": "{{agent}} 不能做 工作流 的步骤",
+    "missingRole": "{{role}}（{{steps}}）",
+    "missingRoleStepOn": "{{host}} 上的 {{step}}",
+    "missingRoles": "没有启动，缺少这些角色：{{roles}}。请先添加角色，或修改用到它们的步骤。",
     "notReviewing": "这一步没有在等你审阅",
     "notPerson": "这一步没有在等你回答",
     "notCollab": "这一步当前不支持手动完成推进",

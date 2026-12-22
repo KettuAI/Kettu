@@ -1,7 +1,7 @@
 // Electron 主进程通用跨机调度桥：将 AgentHost 发起的跨主机发现、新建、追发/插话、
 // 分页历史、停止、归档与重命名调用经 HostSessions 路由到已配对远端主机，并对旧版目标机自动降级。
 
-import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
+import type { AgentStatus, KettuRole, Project, SessionSummary } from '@shared/agent-host'
 import { countHostWorkingSessions } from '@shared/bots'
 import {
   resolveRemoteHostTargetProjects,
@@ -421,6 +421,18 @@ export async function handleHostBridgeCall(params: {
               ]
             })
           return { ok: true, data: { agents, roles: [] } satisfies RemoteAgentCatalog }
+        }
+      }
+      case 'list_roles': {
+        try {
+          const { roles } = (await callHost(call.hostId, 'roles.list', undefined)) as {
+            roles: KettuRole[]
+          }
+          return { ok: true, data: roles }
+        } catch (error) {
+          // Null tells an older host, which cannot answer, from one that has no roles.
+          if (!isPortError(error) || error.code !== 'unknown_method') throw error
+          return { ok: true, data: null }
         }
       }
       case 'list_sessions': {

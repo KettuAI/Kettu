@@ -1,6 +1,7 @@
 // Consolidated HostAdmin exposure and remote trust boundary tests.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { HOST_METHODS } from '@shared/agent-host'
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -729,6 +730,33 @@ describe('host-admin-remote', () => {
       expect(await admin.answer(CALLER_ID, 'remote.removeDevice', { id: CALLER_ID })).toEqual({
         result: 'not_removed',
       })
+    })
+
+    it('refuses every caller but the host itself to disconnect a device', async () => {
+      const settings = await SettingsStore.load(dir)
+      settings.update({ remote: { webRemoteAdmin: true } })
+      const refused = {
+        error: { code: 'forbidden', message: enMain.hostAdmin.disconnectHostOnly },
+      }
+      const guest = '00000000000000000000000000000000'
+      // A Bot or an agent of another computer calls as that computer's paired app or daemon does.
+      const callers = [CALLER_ID, OTHER_ID, ANDROID_ID, HARMONY_ID, DESKTOP_ID, DAEMON_ID, guest]
+      for (const options of [{}, { remotePair: true, allowWebRemoteAdmin: true }]) {
+        const { admin } = createAdmin(settings, {}, options)
+        for (const caller of callers) {
+          for (const id of [caller, caller === OTHER_ID ? CALLER_ID : OTHER_ID]) {
+            expect(
+              await admin.answer(caller, 'remote.disconnectDevice', { id }),
+              `${caller} asks for ${id}`,
+            ).toEqual(refused)
+          }
+        }
+        expect(await admin.answer(null, 'remote.disconnectDevice', { id: OTHER_ID })).toMatchObject(
+          { error: { code: 'invalid_params' } },
+        )
+      }
+      // The agent host, which this computer's agents, Bots and plugins call, knows no such method.
+      expect(HOST_METHODS.filter((method) => /disconnectDevice/i.test(method))).toEqual([])
     })
 
     it('delivers discovery requests to online native mobile and desktop clients while excluding web and daemon clients', async () => {

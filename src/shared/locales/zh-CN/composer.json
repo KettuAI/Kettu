@@ -335,7 +335,8 @@
     },
     "lastRequest": {
       "title": "上次请求",
-      "running": "进行中"
+      "running": "进行中",
+      "cacheHit": "上次请求缓存命中 {{percent}}"
     },
     "everyRequest": "每次请求",
     "mcp": {
@@ -687,6 +688,7 @@
     "clickToJump": "点击跳转原段",
     "removeQuote": "移除引用",
     "removeSession": "移除会话引用",
+    "removeCommand": "移除 /{{name}}",
     "sessionLabel": "引用的会话",
     "sessionId": "会话 ID",
     "sessionProject": "项目",

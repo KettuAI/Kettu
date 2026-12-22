@@ -108,6 +108,8 @@ import type { DiscoveredLoopbackPort, UserForwardsStatus } from './user-forwards
 export const HOST_SETTING_KEYS = {
   general: [
     'defaultAgent',
+    'defaultAgentUnset',
+    'lastUsedAgent',
     'sessionTitles',
     'promptSuggestions',
     'continueAfterLimit',
@@ -210,6 +212,10 @@ export interface HostSettingsPart {
     documentProjectFiles?: SettingsFile['general']['documentProjectFiles']
     /** Default agent for new sessions on this host; absent from older hosts, which ask each time. */
     defaultAgent?: SettingsFile['general']['defaultAgent']
+    /** What new sessions start with while no default agent is chosen; absent from older hosts, which ask. */
+    defaultAgentUnset?: SettingsFile['general']['defaultAgentUnset']
+    /** The agent the user last used on this host; absent from older hosts. */
+    lastUsedAgent?: SettingsFile['general']['lastUsedAgent']
     /** Whether to localize upstream English titles for non-English UI; absent from older hosts. */
     localizeUpstreamTitles?: SettingsFile['general']['localizeUpstreamTitles']
     /** Optional custom naming constraints appended to session title prompts; absent from older hosts. */
@@ -1096,6 +1102,8 @@ export interface HostAdminContract {
   'remote.renameDevice': { params: { id: string; name: string }; result: 'not_renamed' | null }
   /** A paired device may only remove itself (`id === calling deviceId`); other ids are forbidden. */
   'remote.removeDevice': { params: { id: string }; result: 'not_removed' | null }
+  /** Host-only: forbidden for every paired device over host-admin RPC, itself included. */
+  'remote.disconnectDevice': { params: { id: string }; result: 'not_disconnected' | null }
   'remote.activity': { params: { id: string }; result: DeviceActivity[] }
   /** Host-only: forbidden for paired devices over host-admin RPC. */
   'remote.reset': { params: undefined; result: null }
@@ -1358,6 +1366,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'remote.addReverseHost': true,
   'remote.renameDevice': true,
   'remote.removeDevice': true,
+  'remote.disconnectDevice': true,
   'remote.activity': true,
   'remote.reset': true,
   'remote.retryDirect': true,

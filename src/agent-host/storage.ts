@@ -673,6 +673,8 @@ export interface SessionRecord {
   botContext?: string
   /** That session's change as last reported, with the user's answers its home sent back. */
   botDelivery?: BotDelivery
+  /** When the user last sent that session on, which its home counts as the work starting again. */
+  botResumedAt?: number
   description: string | null
   branch: string | null
   queue?: QueuedPrompt[] // prompts that were waiting when it was saved
@@ -2125,6 +2127,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(parseBotDelivery(item.botDelivery)
         ? { botDelivery: parseBotDelivery(item.botDelivery)! }
         : {}),
+      ...(isTime(item.botResumedAt) ? { botResumedAt: item.botResumedAt } : {}),
       description: item.description,
       branch: item.branch,
       ...queueOf(item.queue),

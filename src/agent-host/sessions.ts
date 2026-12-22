@@ -161,6 +161,7 @@ import {
   type TaskPermissionPolicy,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
+import { botDeliveryOver } from '@shared/bot-delivery'
 import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
 import { LOCALES } from '@shared/locale'
@@ -209,7 +210,7 @@ import {
 } from '@shared/plan-limits'
 import { reachedLimit } from '@shared/session-groups'
 import { foldBulk, longEnough, queryWords } from '@shared/search-fold'
-import { findSkillTokens, mentionedSkills } from '@shared/slash'
+import { findSkillTokens, leadingCommands, mentionedSkills } from '@shared/slash'
 import { originLabel, type BrowserOriginAnswer, type BrowserOriginDecision } from '@shared/browser'
 import {
   MAX_OUTSIDE_LISTED,
@@ -362,6 +363,7 @@ import {
   harnessOf,
   hasTrailingRetryableNotice,
   isSkillCommand,
+  isStackableCommand,
   isValidEntryId,
   lastVisibleEntry,
   retryableTurn,
@@ -818,7 +820,13 @@ import {
 } from './routines/scope'
 import { CONTEXT_REPORT, runReport, type HiddenRuntime } from './reports'
 import type { ScratchFolders } from './scratch'
-import type { WorktreeBranchRemoval, WorktreeInspection } from './worktrees/api'
+import {
+  worktreeUnsettled,
+  type RemoveWorktreeResult,
+  type WorktreeBranchRemoval,
+  type WorktreeInspection,
+  type WorktreeUnsettled,
+} from './worktrees/api'
 import type { PrepareState, SetupLog, WorktreeManager } from './worktrees/manager'
 import { BranchNaming } from './worktrees/naming'
 import {
@@ -1187,6 +1195,9 @@ const MAX_CONCURRENCY_LIMIT_RETRIES = 1
 
 /** Bot 汇报/唤醒回合命中静默超时后允许自动执行的最多安全唤醒重试次数。 */
 const MAX_BOT_REPORT_SILENT_STALL_RETRIES = 1
+
+/** A worktree's cleanup stopped because its session went on meanwhile. */
+class WorktreeWentOnError extends Error {}
 
 /** Bot 主会话收到工作汇报后静默超时、且自动唤醒重试仍无有效响应时抛出的显式失败错误。 */
 class BotReportStallError extends HostError {
@@ -3962,6 +3973,12 @@ export class SessionManager {
   private readonly preparing = new Map<string, Exclude<PrepareState, { state: 'ready' }>>()
   /** Worktrees whose folder was found gone, by path key, until they are made again. */
   private readonly missingWorktrees = new Set<string>()
+  /** Worktrees being deleted, by path key: a turn that needs one waits until it is settled. */
+  private readonly worktreeRemovals = new Map<string, Promise<void>>()
+  /** Worktrees an automatic removal passed the check of and could not delete whole. */
+  private readonly partlyRemovedWorktrees = new Set<string>()
+  /** What each session was already told about a worktree kept, by path and reason. */
+  private readonly keptWorktreesTold = new Map<string, Set<string>>()
   /** Repositories kept behind after a partial task-folder removal, by container path key. */
   private readonly keptWorktrees = new Map<string, WorktreeKeptRepository[]>()
   /**
@@ -4932,6 +4949,7 @@ export class SessionManager {
       ...(session?.restart ? { restart: session.restart } : {}),
       ...(this.workPending(record, status) ? { workPending: true as const } : {}),
       ...(record.botDelivery ? { botDeliveryAt: record.botDelivery.reportedAt } : {}),
+      ...(record.botResumedAt !== undefined ? { botResumedAt: record.botResumedAt } : {}),
       ...(record.botOutsideOnly ? { botOutsideOnly: true as const } : {}),
       ...(record.interrupted ? { interrupted: { ...record.interrupted } } : {}),
       ...(session?.swarm
@@ -11427,6 +11445,8 @@ export class SessionManager {
       description?: string
       cause?: 'reports_paused'
     },
+    /** `once`: not again when the thread has it, and without marking the session unread. */
+    options: { once?: true } = {},
   ): Promise<void> {
     const record = this.records.get(sessionId)
     if (!record || record.archivedAt !== undefined) return
@@ -11437,6 +11457,17 @@ export class SessionManager {
       } catch {
         return
       }
+    }
+    if (
+      options.once &&
+      threadEntries(live.thread).some(
+        (entry) =>
+          entry.kind === 'notice' &&
+          entry.title === notice.title &&
+          entry.description === notice.description,
+      )
+    ) {
+      return
     }
     this.emit(live, [
       {
@@ -11452,7 +11483,7 @@ export class SessionManager {
         },
       },
     ])
-    if (!this.inFrontForUnread(live.id, live.sender)) {
+    if (!options.once && !this.inFrontForUnread(live.id, live.sender)) {
       live.unread = true
       this.updateBadge()
     }
@@ -11697,11 +11728,6 @@ export class SessionManager {
     }
   }
 
-  /**
-   * Removes a Bot work session's worktree once its change is merged, or when the user discarded
-   * it. A merge is checked first: a worktree whose change is not in its base, or that still holds
-   * uncommitted files, stays. The branch goes only when git finds it merged.
-   */
   /** Whether the session is Bot work another computer sent, whose home keeps the Bot. */
   isRemoteBotWork(sessionId: string): boolean {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
@@ -11783,7 +11809,10 @@ export class SessionManager {
         .git()
         ?.fetch(record.projectPath)
         .catch(() => {})
-    const outcome = await this.removeBotWorktree(sessionId, op.why)
+    const outcome = await this.removeBotWorktree(sessionId, op.why, {
+      ...(op.turnEndedAt !== undefined ? { turnEndedAt: op.turnEndedAt } : {}),
+      ...(op.explain ? { explain: true } : {}),
+    })
     return outcome === 'merged_kept' ? { result: 'kept', merged: true } : { result: outcome }
   }
 
@@ -11854,7 +11883,7 @@ export class SessionManager {
     if (!worktree || worktree.path === '' || !this.deps.worktrees) return false
     if (worktree.removed !== undefined) return false
     const state = await this.inspectWorktree(sessionId)
-    return state.branchExists && state.merged && state.uncommitted === 0
+    return worktreeUnsettled(state) === null
   }
 
   private markBotWorktreeGone(worktreePath: string): void {
@@ -11868,19 +11897,96 @@ export class SessionManager {
     })
   }
 
+  /** The session's latest turn, running or ended, to tell later whether another one started. */
+  turnMark(sessionId: string): string | number | null {
+    const live = this.live.get(sessionId)
+    if (live?.turn && !live.turn.ended) return live.turn.turnId
+    return (live?.record ?? this.records.get(sessionId))?.lastTurn?.endedAt ?? null
+  }
+
+  /** Whether the session works, or will by itself, on something sent since `mark`. */
+  wentOnSince(sessionId: string, mark: string | number | null): boolean {
+    if (this.turnMark(sessionId) !== mark) return true
+    const live = this.live.get(sessionId)
+    if (!live) return false
+    const { status, queue, queuePaused } = live.thread.session
+    return (
+      live.turn !== null ||
+      live.heldFirst !== null ||
+      isWorkingSessionStatus(status) ||
+      (queue.length > 0 && !queuePaused)
+    )
+  }
+
+  /** The user sent on a Bot's work session of another computer, whose home reads it from here. */
+  noteUserResumed(sessionId: string, at: number): void {
+    if (!this.isRemoteBotWork(sessionId)) return
+    const record = this.recordOf(sessionId)
+    record.botResumedAt = Math.max(at, (record.botResumedAt ?? 0) + 1)
+    // A change already merged or thrown away is not the one the work goes on to make.
+    if (record.botDelivery && botDeliveryOver(record.botDelivery)) delete record.botDelivery
+    this.saveRecord(sessionId)
+  }
+
+  /**
+   * Says once in the session why its worktree was not cleaned up. The thread is asked too, since a
+   * restart forgets what was said.
+   */
+  private async tellWorktreeKept(
+    sessionId: string,
+    worktreePath: string,
+    reason: WorktreeUnsettled | 'turn',
+  ): Promise<void> {
+    const key = `${pathKey(worktreePath, this.deps.platform)}\0${reason}`
+    const told = this.keptWorktreesTold.get(sessionId) ?? new Set<string>()
+    if (told.has(key)) return
+    told.add(key)
+    this.keptWorktreesTold.set(sessionId, told)
+    const title = t('notice.worktreeKept.title')
+    const description = t(`notice.worktreeKept.${reason}`, { path: worktreePath })
+    await this.addBotNotice(sessionId, { severity: 'info', title, description }, { once: true })
+  }
+
+  /**
+   * Removes a Bot work session's worktree once its change is merged, or when the user discarded
+   * it. Unless the user discarded it, it stays while it holds anything not kept elsewhere, when
+   * that cannot be told, and when the session went on after the turn it is cleaned up after.
+   */
   async removeBotWorktree(
     sessionId: string,
     why: 'merged' | 'discarded',
+    options: {
+      /** Whether the work is still as it was when its cleanup was asked for. */
+      stillWanted?: () => boolean
+      /** When the turn to clean up after ended. */
+      turnEndedAt?: number
+      /** The work ended by then, so a turn started later is not the one to clean up after. */
+      workEndedAt?: number
+      /** Says in the session why its worktree stays, also when the change is just not merged yet. */
+      explain?: boolean
+    } = {},
   ): Promise<'removed' | 'merged_kept' | 'kept' | 'gone'> {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     const worktree = record?.worktree
     if (!worktree || worktree.path === '' || !this.deps.worktrees) return 'gone'
     if (record.externalWorktree === true || worktree.externalWorktree === true) return 'kept'
     if (worktree.removed !== undefined) return 'gone'
+    const key = pathKey(worktree.path, this.deps.platform)
+    const keep = async (reason: WorktreeUnsettled | 'turn'): Promise<'kept'> => {
+      this.deps.diagnostics.log(
+        'info',
+        `Kept worktree of session ${sessionId} (branch=${worktree.branch}, reason=${reason})`,
+      )
+      await this.tellWorktreeKept(sessionId, worktree.path, reason).catch(() => {})
+      return 'kept'
+    }
+    const mark = this.turnMark(sessionId)
+    if (why === 'merged' && this.turnIsLater(sessionId, options)) return keep('turn')
     let state: WorktreeInspection & { others: string[] }
     try {
       state = await this.inspectWorktree(sessionId)
     } catch (error) {
+      if (why === 'merged') await keep('unknown')
       if (why === 'discarded' && isMissingWorktreeOrRepoError(error)) {
         this.deps.diagnostics.log(
           'warn',
@@ -11891,12 +11997,17 @@ export class SessionManager {
       }
       throw error
     }
-    if (!state.exists && !state.branchExists) {
+    if (!state.exists && !state.branchExists && !(why === 'merged' && state.unlisted)) {
       this.markBotWorktreeGone(worktree.path)
       return 'gone'
     }
     if (why === 'merged') {
-      if (!state.merged || state.uncommitted > 0) return 'kept'
+      const unsettled = worktreeUnsettled(state, this.partlyRemovedWorktrees.has(key))
+      if (unsettled !== null) {
+        // A delivered change that waits for its merge is where it should be; nothing to say.
+        if (options.explain || (state.merged && unsettled !== 'unpushed')) return keep(unsettled)
+        return 'kept'
+      }
       const held = this.worktreeActiveHold(worktree.path, sessionId)
       if (held !== null) {
         this.deps.diagnostics.log(
@@ -11916,10 +12027,25 @@ export class SessionManager {
         why === 'discarded' ? 'discard' : 'delete',
         state,
         `bot-${why}`,
+        why === 'discarded'
+          ? undefined
+          : () =>
+              this.turnMark(sessionId) === mark &&
+              options.stillWanted?.() !== false &&
+              this.worktreeActiveHold(worktree.path, sessionId) === null,
       )
       return 'removed'
     } catch (error) {
-      if (why !== 'discarded') throw error
+      if (error instanceof WorktreeWentOnError) return keep('turn')
+      if (why !== 'discarded') {
+        if (!isHostError(error) || error.code !== 'conflict') throw error
+        // Something in it changed after it was looked at.
+        const now = await this.inspectWorktree(sessionId).catch(() => null)
+        if (!now) return keep('unknown')
+        if (!now.exists && !now.branchExists && !now.unlisted) return 'gone'
+        const reason = worktreeUnsettled(now)
+        return reason === null ? 'kept' : keep(reason)
+      }
       if (isMissingWorktreeOrRepoError(error)) {
         this.markBotWorktreeGone(worktree.path)
         return 'gone'
@@ -11955,6 +12081,19 @@ export class SessionManager {
       }
       throw error
     }
+  }
+
+  /** Whether the session's latest turn is another than the one its worktree is cleaned up after. */
+  private turnIsLater(
+    sessionId: string,
+    after: { turnEndedAt?: number; workEndedAt?: number },
+  ): boolean {
+    const live = this.live.get(sessionId)
+    const last = (live?.record ?? this.records.get(sessionId))?.lastTurn
+    if (after.turnEndedAt !== undefined && last && last.endedAt !== after.turnEndedAt) return true
+    if (after.workEndedAt === undefined || !last) return false
+    // Work is ended before its session is stopped, so what counts is when the turn started.
+    return last.endedAt - (last.workedMs ?? 0) > after.workEndedAt
   }
 
   /**
@@ -12675,6 +12814,7 @@ export class SessionManager {
     for (const key of [
       'bot',
       'botDelivery',
+      'botResumedAt',
       'startedBy',
       'remoteStartedBy',
       'turnOrigin',
@@ -12797,6 +12937,7 @@ export class SessionManager {
     for (const key of [
       'bot',
       'botDelivery',
+      'botResumedAt',
       'startedBy',
       'remoteStartedBy',
       'turnOrigin',
@@ -13023,6 +13164,7 @@ export class SessionManager {
     record.origin = 'user'
     delete record.bot
     delete record.botDelivery
+    delete record.botResumedAt
     delete record.startedBy
     delete record.remoteStartedBy
     this.indexRecordLinks(record)
@@ -13032,6 +13174,7 @@ export class SessionManager {
         live.record.origin = 'user'
         delete live.record.bot
         delete live.record.botDelivery
+        delete live.record.botResumedAt
         delete live.record.startedBy
         delete live.record.remoteStartedBy
       }
@@ -13203,6 +13346,24 @@ export class SessionManager {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     if (!record) return false
     return record.parentId != null || record.startedBy != null || record.remoteStartedBy != null
+  }
+
+  /**
+   * Whether the session is the user's own, whose agent, model and level the next one starts with:
+   * never a Bot's, a routine's or a workflow's, nor a sub-session.
+   */
+  isOwnSession(sessionId: string): boolean {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    return record !== undefined && this.isOwnRecord(record)
+  }
+
+  private isOwnRecord(record: SessionRecord): boolean {
+    return (
+      record.origin === 'user' &&
+      record.parentId == null &&
+      record.startedBy == null &&
+      record.remoteStartedBy == null
+    )
   }
 
   /**
@@ -16367,6 +16528,7 @@ export class SessionManager {
             command.description !== current[index]!.description ||
             command.inputHint !== current[index]!.inputHint ||
             command.kind !== current[index]!.kind ||
+            command.stackable !== current[index]!.stackable ||
             command.source?.kind !== current[index]!.source?.kind,
         )
       ) {
@@ -23852,7 +24014,9 @@ export class SessionManager {
     } = {},
   ): Promise<ConfigOption[]> {
     const { agentId } = live.record
-    const canRemember = (id: string): boolean => !restore && remember && !skipRemember?.has(id)
+    const own = this.isOwnRecord(live.record)
+    const canRemember = (id: string, option: ConfigOption): boolean =>
+      !restore && remember && !skipRemember?.has(id) && (own || option.category === 'mode')
     let held = from
     const current = (): ConfigOption[] => held ?? live.thread.session.config
     for (const id of startOrder(current(), Object.keys(options))) {
@@ -23906,7 +24070,7 @@ export class SessionManager {
         if (
           value !== undefined &&
           option &&
-          canRemember(id) &&
+          canRemember(id, option) &&
           !mapped &&
           !alreadyOnProviderModel &&
           value === asked &&
@@ -23995,7 +24159,7 @@ export class SessionManager {
             this.touch(live.id)
           }
         }
-        if (canRemember(id) && !mapped && value === asked) {
+        if (canRemember(id, option) && !mapped && value === asked) {
           this.deps.options?.chose(agentId, option, value, this.configForOptionRemember(live, next))
         } else if (!restore && !live.record.provider) this.deps.options?.seen(agentId, next)
       } catch (error) {
@@ -26326,13 +26490,46 @@ export class SessionManager {
   /** Whether a manual `setConfigOption` on `live` should persist to `AgentOptionsStore.remembered`. */
   private shouldRememberOption(live: Live, option: ConfigOption): boolean {
     if (live.record.provider !== undefined && option.category === 'model') return false
-    if (option.category !== 'mode') return true
+    if (option.category !== 'mode') return this.isOwnRecord(live.record)
     return (
       live.routineScope === null &&
       live.routineMode === null &&
       live.record.origin !== 'task' &&
       live.record.origin !== 'bot_work'
     )
+  }
+
+  /** Records a value the user set, which the next session starts with when this one is their own. */
+  private rememberOption(
+    live: Live,
+    option: ConfigOption,
+    value: string | boolean,
+    config: readonly ConfigOption[],
+  ): void {
+    const { agentId } = live.record
+    if (this.shouldRememberOption(live, option)) {
+      this.deps.options?.chose(agentId, option, value, this.configForOptionRemember(live, config))
+    } else if (live.record.provider === undefined) {
+      this.deps.options?.seen(agentId, config)
+    }
+  }
+
+  /**
+   * Remembers the model and level a takeover the user asked for started with, as a new session's
+   * are, so the next one goes on with them too.
+   */
+  private rememberTakeover(live: Live, carry: PendingCarry): void {
+    const { record } = live
+    if (!live.userTurn || record.provider !== undefined || carry.maxRank !== undefined) return
+    if (!this.isOwnRecord(record)) return
+    const { config } = live.thread.session
+    const asked = { ...carry.fallbackValues, ...carry.values }
+    for (const id of startOrder(config, Object.keys(asked))) {
+      const option = resolveStartOption(config, id, asked[id]!)?.option
+      if (!option || option.category === 'mode' || option.category === 'other') continue
+      if (this.deps.options?.rememberedOf(record.agentId)[option.id] === option.value) continue
+      this.deps.options?.chose(record.agentId, option, option.value, config)
+    }
   }
 
   /** Strips provider-session model entries when recording non-model remembered choices. */
@@ -28772,6 +28969,9 @@ export class SessionManager {
    */
   private async runRevive(sessionId: string): Promise<Live> {
     const rootRecord = this.recordOf(sessionId)
+    // One whose worktree is being deleted comes back to what that left, not to an attach that fails.
+    const folder = rootRecord.worktree?.path
+    if (folder) await this.worktreeRemovals.get(pathKey(folder, this.deps.platform))
     // 全 harness 历史子代理统一改为按需单条恢复/只读分页，恢复父会话时不再一次性将全部子代理读进宿主内存。
     const tree = [rootRecord]
     const threads = await Promise.all(
@@ -32357,14 +32557,8 @@ export class SessionManager {
             })
             if (live.saved) this.persist(live)
             this.touch(live.id)
-            if (pendingModel.remember && this.shouldRememberOption(live, option)) {
-              this.deps.options?.chose(
-                live.record.agentId,
-                option,
-                pendingModel.value,
-                this.configForOptionRemember(live, nextConfig),
-              )
-            }
+            if (pendingModel.remember)
+              this.rememberOption(live, option, pendingModel.value, nextConfig)
           }
         }
       } catch (error) {
@@ -33273,6 +33467,7 @@ export class SessionManager {
         ])
       }
     }
+    this.rememberTakeover(live, carry)
     delete record.carry
     // An edit from this message gives the conversation to the agent again with the next one.
     if (entryId) record.carried = { entryId, carry }
@@ -36337,6 +36532,7 @@ export class SessionManager {
         // A queued prompt, the attachments it holds, and the source's pin or archive stay with it.
         delete record.bot
         delete record.botDelivery
+        delete record.botResumedAt
         delete record.startedBy
         delete record.remoteStartedBy
         delete record.turnOrigin
@@ -36492,6 +36688,7 @@ export class SessionManager {
     if (own) delete forkRecord.folders
     delete forkRecord.bot
     delete forkRecord.botDelivery
+    delete forkRecord.botResumedAt
     delete forkRecord.startedBy
     delete forkRecord.remoteStartedBy
     delete forkRecord.turnOrigin
@@ -36652,6 +36849,7 @@ export class SessionManager {
     for (const key of [
       'bot',
       'botDelivery',
+      'botResumedAt',
       'startedBy',
       'remoteStartedBy',
       'turnOrigin',
@@ -36782,6 +36980,7 @@ export class SessionManager {
       for (const key of [
         'bot',
         'botDelivery',
+        'botResumedAt',
         'startedBy',
         'remoteStartedBy',
         'turnOrigin',
@@ -46942,14 +47141,7 @@ export class SessionManager {
         }
         if (live.saved) this.persist(live)
         this.touch(live.id)
-        if (opts.remember && this.shouldRememberOption(live, option)) {
-          this.deps.options?.chose(
-            live.record.agentId,
-            option,
-            value,
-            this.configForOptionRemember(live, next),
-          )
-        }
+        if (opts.remember) this.rememberOption(live, option, value, next)
         return
       }
       // 未附着的 OMP 历史会话使用 Kettu 托管权限模式时，发消息前切换模式仅在本地更新并落盘，不提前触发 attachClosed。
@@ -46991,14 +47183,7 @@ export class SessionManager {
         }
         if (live.saved) await this.flushed(live)
         this.touch(live.id)
-        if (opts.remember && this.shouldRememberOption(live, option)) {
-          this.deps.options?.chose(
-            live.record.agentId,
-            option,
-            value,
-            this.configForOptionRemember(live, next),
-          )
-        }
+        if (opts.remember) this.rememberOption(live, option, value, next)
         return
       }
       try {
@@ -47104,14 +47289,7 @@ export class SessionManager {
           }
           this.update(live, { config: this.withPendingModel(live, next) })
           if (live.saved) this.persist(live)
-          if (opts.remember && this.shouldRememberOption(live, option)) {
-            this.deps.options?.chose(
-              live.record.agentId,
-              option,
-              value,
-              this.configForOptionRemember(live, next),
-            )
-          }
+          if (opts.remember) this.rememberOption(live, option, value, next)
         } else {
           const previousConfig = live.thread.session.config
           const liveOption = previousConfig.find((o) => o.id === optionId)
@@ -47259,14 +47437,7 @@ export class SessionManager {
             }
             if (live.saved) this.save(live)
           }
-          if (opts.remember && this.shouldRememberOption(live, appliedOption)) {
-            this.deps.options?.chose(
-              live.record.agentId,
-              appliedOption,
-              rememberedValue,
-              this.configForOptionRemember(live, next),
-            )
-          }
+          if (opts.remember) this.rememberOption(live, appliedOption, rememberedValue, next)
         }
         // Keep persisted permissionPolicy synchronized when the user switches mode directly on a
         // workflow step or an enforced Pi delegated user sub-session.
@@ -52392,6 +52563,9 @@ export class SessionManager {
       }
       return live.record.projectPath
     }
+    const removing = pathKey(worktree.path, this.deps.platform)
+    await this.worktreeRemovals.get(removing)
+    this.partlyRemovedWorktrees.delete(removing)
     if (worktree.removed === 'branch') {
       if (options?.recoverGone === true && !isWorktreeUnreadable(worktree)) {
         const fresh = await this.recoverGoneWorktree(live, options.hintText)
@@ -52989,13 +53163,16 @@ export class SessionManager {
 
   /**
    * Removes the session's worktree, and its branch when asked and safe, once its sessions' agents
-   * have stopped. `expected` is what the user was shown: anything changed since stops it.
+   * have stopped. `expected` is what the user was shown: anything changed since stops it. With
+   * `settled`, for a cleanup nobody was asked about, it goes only while that holds and git finds
+   * nothing in it that would be lost, both asked again as the last thing before deleting.
    */
   async removeWorktree(
     sessionId: string,
     branch: WorktreeBranchRemoval,
     expected: WorktreeInspection,
     reason = 'manual',
+    settled?: () => boolean,
   ): Promise<SessionSummary> {
     const record = this.recordOf(sessionId)
     if (isExternalWorktreeRecord(record)) {
@@ -53020,17 +53197,66 @@ export class SessionManager {
       else liveUsers.push(user)
     }
     await Promise.all(preparedUsers.map((live) => this.dropPrepared(live)))
+    if (settled && !settled()) throw new WorktreeWentOnError()
     await this.closeAll(liveUsers, true)
     // 先前已关闭的会话（或此前 closeSession 失败的会话）仍可能在共享后台进程持有工作树目录句柄；
     // 定向补发 closeSession 释放资源，绝不停止共享后台进程或影响其他项目会话。
     await this.releaseClosedWorktreeSessions(closedUsers)
-    manager.stop(worktree.path)
-    this.dropBranchName(worktree.path)
-    const result = await manager.remove(record.projectPath, worktree, { branch, expected })
+    const key = pathKey(worktree.path, this.deps.platform)
+    let result: RemoveWorktreeResult
+    let release!: () => void
+    const removal = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const earlier = this.worktreeRemovals.get(key)
+    if (earlier) throw new HostError('conflict', t('worktree.changedSinceInspected'))
+    // From here a turn that needs the folder waits in `cwdOf`; one that got past it shows in the
+    // check that follows, with nothing awaited between the two.
+    this.worktreeRemovals.set(key, removal)
+    try {
+      if (settled && !settled()) throw new WorktreeWentOnError()
+      manager.stop(worktree.path)
+      this.dropBranchName(worktree.path)
+      const finishLeftover = this.partlyRemovedWorktrees.has(key)
+      if (settled) this.partlyRemovedWorktrees.add(key)
+      let wentOn = false
+      try {
+        result = await manager.remove(record.projectPath, worktree, {
+          branch,
+          expected,
+          ...(settled ? { onlySettled: true as const } : {}),
+          ...(settled && finishLeftover ? { finishLeftover: true as const } : {}),
+          ...(settled
+            ? {
+                stillWanted: () => {
+                  wentOn = !settled()
+                  return !wentOn
+                },
+              }
+            : {}),
+        })
+        this.partlyRemovedWorktrees.delete(key)
+      } catch (error) {
+        if (isHostError(error) && error.code === 'conflict' && !finishLeftover) {
+          this.partlyRemovedWorktrees.delete(key)
+        }
+        if (wentOn) throw new WorktreeWentOnError()
+        throw error
+      }
+      this.settleRemovedWorktree(worktree, result)
+    } finally {
+      this.worktreeRemovals.delete(key)
+      release()
+    }
     this.deps.diagnostics.log(
       'info',
       `Removed worktree for session ${sessionId} (branch=${worktree.branch}, path=${worktree.path}, mode=${branch}, branchDeleted=${result.branchDeleted}, reason=${reason})`,
     )
+    return this.summary(sessionId)
+  }
+
+  /** Marks what a removal took, before a turn that waited for it looks at the worktree again. */
+  private settleRemovedWorktree(worktree: WorktreeRecord, result: RemoveWorktreeResult): void {
     const key = pathKey(worktree.path, this.deps.platform)
     this.preparing.delete(key)
     this.missingWorktrees.delete(key)
@@ -53052,7 +53278,6 @@ export class SessionManager {
         delete item.pending
       })
     }
-    return this.summary(sessionId)
   }
 
   /**
@@ -56848,6 +57073,12 @@ export function opensWithCommand(
   const hasTrailingContent = wire
     .slice(1)
     .some((block) => block.type !== 'text' || block.text.trim().length > 0)
+  // Only commands stacked on each other carry no task, like one alone.
+  const stackable = commands.filter(isStackableCommand).map((command) => command.name)
+  const stacked = leadingCommands(trimmed, stackable, stackable)
+  if (stacked.length > 1) {
+    return !hasTrailingContent && trimmed.slice(stacked.at(-1)!.to).trim() === ''
+  }
   const restText = match[2]!.trim()
   if ((lower === 'plan' || lower === '\u8ba1\u5212') && !hasTrailingContent) {
     const restLower = restText.toLowerCase()

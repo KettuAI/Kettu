@@ -7,6 +7,7 @@ import type { RemoteStatus } from './status'
 import {
   computerNodeId,
   deviceNodeId,
+  disconnectPlan,
   fleetTopology,
   linkDirection,
   localTopology,
@@ -512,6 +513,46 @@ describe('paired desktops that share a name', () => {
       view.ends.find((end) => end.id === deviceNodeId(id))?.pairedWith
     expect(pairedWith('p')).toEqual([null, 'h1'])
     expect(pairedWith('t')).toEqual(['h1'])
+  })
+
+  describe('disconnecting an end', () => {
+    const plans = (topology: Topology) =>
+      Object.fromEntries(topology.ends.map((end) => [end.id, disconnectPlan(topology, end)]))
+
+    it('drops here only what this computer serves or connected to itself', () => {
+      const view = fleetTopology({
+        computers: [
+          self({
+            status: reporting([device('p', 'Phone'), device('d1', 'Studio', 'desktop')]),
+          }),
+          other('h1', 'Studio', {
+            status: reporting([device('me', 'Mac', 'desktop'), device('t', 'Tablet')]),
+          }),
+        ],
+        selfDeviceId: 'me',
+      })
+      expect(plans(view)).toEqual({
+        [computerNodeId(null)]: { kind: 'self' },
+        [computerNodeId('h1')]: { kind: 'drop', device: 'd1', hostId: 'h1' },
+        [deviceNodeId('p')]: { kind: 'drop', device: 'p' },
+        [deviceNodeId('t')]: { kind: 'elsewhere', at: computerNodeId('h1') },
+      })
+    })
+
+    it('has nothing to drop once a computer is disconnected, and says it is', () => {
+      const view = localTopology({
+        computers: [
+          self({ status: reporting([]) }),
+          other('h1', 'Studio', {
+            online: false,
+            connection: { state: 'offline', disconnected: true },
+          }),
+        ],
+      })
+      const end = view.ends.find((entry) => entry.id === computerNodeId('h1'))!
+      expect(end.disconnected).toBe(true)
+      expect(disconnectPlan(view, end)).toBeNull()
+    })
   })
 })
 

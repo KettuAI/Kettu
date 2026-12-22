@@ -1,4 +1,12 @@
 import '@shared/url-parse-polyfill'
+// The styles apply in the order they are first imported. These parts' come before the app's own,
+// which wins where the two tie.
+import './features/plugin-views/plugin-views.css'
+import './features/artifacts/artifact-card.css'
+import './features/bots/bot-figure.css'
+import './styles/file-access.css'
+import './features/marketplace/mcp-tool-changes.css'
+import './features/session/entries/bot-cards.css'
 import './styles/globals.css'
 
 import { bootstrap } from './app/bootstrap'

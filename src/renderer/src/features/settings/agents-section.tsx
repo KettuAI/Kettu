@@ -61,7 +61,7 @@ import {
   takesStartMode,
   type CodebuddySite,
 } from '@shared/agents'
-import { sortAgentsForSettingsList } from '@shared/agent-availability'
+import { sortAgentsForSettingsList, startingAgent } from '@shared/agent-availability'
 import { summarizeAgentPlanLimits } from '@shared/plan-limits'
 import { providerModelsCleared } from '@shared/providers'
 import {
@@ -2596,7 +2596,7 @@ function EnableGroup({ status }: { status: AgentStatus }) {
     apply({ disabledAgents: disabled ? [...others, status.id] : others })
     if (
       hostId !== null &&
-      useSettingsStore.getState().settings.general.defaultAgent === status.id
+      startingAgent(useSettingsStore.getState().settings.general) === status.id
     ) {
       resetNewSessionDefaultAgent(hostId)
     }

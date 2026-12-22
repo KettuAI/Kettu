@@ -561,10 +561,11 @@
     "indicators": {
       "name": "Composer usage indicators",
       "description": "Choose which live indicators appear on the session composer bar.",
-      "keywords": "usage indicators composer bar context window model quota reset time status bar",
+      "keywords": "usage indicators composer bar context window model quota reset time cache hit rate status bar",
       "context": "Context window",
       "quota": "Model quota",
-      "reset": "Quota reset"
+      "reset": "Quota reset",
+      "cacheHit": "Cache hit rate"
     },
     "tokenUnit": {
       "name": "Token unit",

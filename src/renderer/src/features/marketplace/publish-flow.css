@@ -1554,7 +1554,7 @@
   margin-bottom: 0;
 }
 .pf-follow p {
-  font-size: var(--ui-size-sm);
+  font-size: var(--ui-size);
   color: var(--muted);
 }
 .pf-access {
@@ -1565,7 +1565,7 @@
   padding: 10px 12px;
   border-radius: var(--radius-card);
   background: var(--bg-subtle);
-  font-size: var(--ui-size-sm);
+  font-size: var(--ui-size);
 }
 .pf-access[data-tone='warn'] {
   background: var(--warning-tint);

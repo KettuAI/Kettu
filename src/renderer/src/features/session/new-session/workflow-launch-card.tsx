@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import {
   Add01Icon,
   ArrowRight01Icon,
@@ -12,7 +12,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/thread'
-import type { StepPick, Workflow } from '@shared/workflow'
+import { withStepRoles, type StepPick, type Workflow } from '@shared/workflow'
 import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
 import { itemKey } from '@renderer/features/marketplace/model'
@@ -22,7 +22,7 @@ import { errorMessage, hostAt } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { openMarketplace, openWorkflowEditor } from '@renderer/stores/view'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
-import { WorkflowBlueprint } from './workflow-blueprint'
+import { WorkflowBlueprint, type WorkflowBlueprintHandle } from './workflow-blueprint'
 import {
   chooseWorkflowSelection,
   getWorkflowDraftOverrides,
@@ -37,6 +37,7 @@ import {
   workflowDraftScopeKey,
 } from './workflow-choice'
 import { stepChain, WORKFLOW_ICON, workflowBlocked, workflowName } from './workflow-picks'
+import { WorkflowRolePanel } from './workflow-role-panel'
 import { WorkflowSwitcher } from './workflow-switcher'
 
 const CARD_TONES = [
@@ -44,6 +45,17 @@ const CARD_TONES = [
   'bg-[color-mix(in_srgb,var(--thread-done)_12%,transparent)] text-(--thread-done)',
   'bg-[color-mix(in_srgb,var(--agent-teal)_12%,transparent)] text-(--agent-teal)',
 ] as const
+
+/** The workflow as the blueprint draws it, with the roles chosen for this launch. */
+function useDrawnWorkflow(
+  workflow: Workflow | null,
+  stepRoles: Record<string, string | null>,
+): Workflow | null {
+  return useMemo(
+    () => (workflow ? withStepRoles(workflow, stepRoles) : null),
+    [workflow, stepRoles],
+  )
+}
 
 /**
  * 新建会话页 Workflow 模式下的主承载区（A+B 组合）：
@@ -89,6 +101,10 @@ export function WorkflowLaunchCard({
   const draftStepPins = useWorkflowChoice(
     (s) => getWorkflowDraftOverrides(s.draftOverrides, draftScopeKey).stepPins,
   )
+  const draftStepRoles = useWorkflowChoice(
+    (s) => getWorkflowDraftOverrides(s.draftOverrides, draftScopeKey).stepRoles,
+  )
+  const blueprint = useRef<WorkflowBlueprintHandle>(null)
   const sortedLibrary = useMemo(
     () => sortLibraryWorkflows(workflows.entries, recentIds),
     [workflows.entries, recentIds],
@@ -100,6 +116,9 @@ export function WorkflowLaunchCard({
       : null
   const activeWorkflow: Workflow | null =
     selection?.kind === 'library' ? (libraryEntry?.workflow ?? null) : null
+
+  const plannedWorkflow = selection?.kind === 'ai' ? (aiDraft?.workflow ?? null) : activeWorkflow
+  const drawnWorkflow = useDrawnWorkflow(plannedWorkflow, draftStepRoles)
 
   const blocked = libraryEntry ? workflowBlocked(libraryEntry) : null
 
@@ -381,8 +400,18 @@ export function WorkflowLaunchCard({
             {planError && <p className="text-small text-danger">{planError}</p>}
           </div>
 
-          <WorkflowBlueprint
+          <WorkflowRolePanel
             workflow={aiDraft.workflow}
+            workflowId={null}
+            hostId={hostId}
+            draftScopeKey={draftScopeKey}
+            workflowPins={{}}
+            onShowStep={(stepId) => blueprint.current?.showStep(stepId)}
+          />
+
+          <WorkflowBlueprint
+            ref={blueprint}
+            workflow={drawnWorkflow ?? aiDraft.workflow}
             workflowId={null}
             workflowLabel={aiDraft.workflow.name}
             hostId={hostId}
@@ -503,8 +532,18 @@ export function WorkflowLaunchCard({
         </div>
       )}
 
-      <WorkflowBlueprint
+      <WorkflowRolePanel
         workflow={activeWorkflow}
+        workflowId={libraryEntry?.id ?? null}
+        hostId={hostId}
+        draftScopeKey={draftScopeKey}
+        workflowPins={libraryEntry?.pins ?? {}}
+        onShowStep={(stepId) => blueprint.current?.showStep(stepId)}
+      />
+
+      <WorkflowBlueprint
+        ref={blueprint}
+        workflow={drawnWorkflow ?? activeWorkflow}
         workflowId={selection.kind === 'library' ? selection.workflowId : null}
         workflowLabel={workflowLabel}
         hostId={hostId}

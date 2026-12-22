@@ -1642,6 +1642,7 @@ export function startRemoteHost(
       client: { kind: device.kind ?? 'desktop', version: appVersion, platform: device.platform },
       ...(device.browser !== undefined ? { browser: device.browser } : {}),
       name: () => hostName,
+      disconnected: Array.isArray(init!.disconnectedHosts) ? init!.disconnectedHosts : [],
       account: () => account,
       ownKey,
       openMainPort: deps.openMainPort,
@@ -1972,6 +1973,12 @@ export function startRemoteHost(
         if (typeof message.id === 'string') {
           userForwards.closeDevice(message.id)
           withServing(({ server }) => server.removeDevice(message.id))
+        }
+        break
+      case 'remote-host:disconnect-device':
+        if (typeof message.id === 'string') {
+          userForwards.closeDevice(message.id)
+          withServing(({ server }) => server.disconnectDevice(message.id))
         }
         break
       case 'remote-host:direct':
@@ -2894,6 +2901,9 @@ export function startRemoteHost(
         break
       case 'remote-host:remove-host':
         if (typeof message.id === 'string') withClient((c) => c.remove(message.id))
+        break
+      case 'remote-host:disconnect-host':
+        if (typeof message.id === 'string') withClient((c) => c.disconnect(message.id))
         break
       case 'remote-host:manage-ssh': {
         const { requestId, id } = message

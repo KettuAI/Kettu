@@ -13,6 +13,7 @@ function actionFor(connection: HostConnection, cloudOn: boolean, isWsl: boolean)
   if (connection.state === 'stopped') return connection.reason === 'update_client' ? 'update' : null
   if (connection.state !== 'offline') return null
   if (isWsl) return 'wakeWsl'
+  if (connection.disconnected) return 'reconnect'
   if (cloudOn && connection.relay === 'signed_out') return 'signIn'
   if (cloudOn && connection.relay === 'wrong_account') return 'account'
   return 'reconnect'
@@ -67,7 +68,15 @@ export function HostAwayAction({
       )
     case 'reconnect':
       return (
-        <Button {...props} onClick={() => void window.kettu.hosts.retry()}>
+        <Button
+          {...props}
+          onClick={() =>
+            // Only asking for this host ends the user's own disconnect.
+            void (hostId && connection.state === 'offline' && connection.disconnected
+              ? window.kettu.hosts.reconnect(hostId)
+              : window.kettu.hosts.retry())
+          }
+        >
           {t('hosts.away.reconnect')}
         </Button>
       )
