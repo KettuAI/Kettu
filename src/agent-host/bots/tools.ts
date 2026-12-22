@@ -3087,6 +3087,7 @@ export class BotTools {
         `kind=${kind}`,
         ...(t.threadId ? [`threadId=${t.threadId}`] : []),
         ...(t.chatTitle ? [`title=${t.chatTitle}`] : []),
+        ...(t.peerId ? [`peerId=${t.peerId}`] : []),
         ...(t.sendAs ? [`sendAs=${t.sendAs}`] : []),
         `active=${t.active}`,
         ...(t.proactiveSend !== null ? [`proactiveSend=${t.proactiveSend}`] : []),
