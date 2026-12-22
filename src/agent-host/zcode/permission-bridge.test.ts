@@ -727,7 +727,7 @@ describe('startZCodePermissionBridge', () => {
 
       const winSpec = await bridge.installHook({
         nodeRuntime: {
-          command: 'C:\\Program Files\\Kettu\\Kettu.exe',
+          command: 'C:\\Program Files\\100% Kettu\\Kettu.exe',
           env: { ELECTRON_RUN_AS_NODE: '1' },
         },
         platform: 'win32',
@@ -742,7 +742,7 @@ describe('startZCodePermissionBridge', () => {
       expect(winSpec.args?.slice(0, 2)).toEqual(['/d', '/c'])
       const cmdContent = await readFile(winSpec.args![2]!, 'utf8')
       expect(cmdContent).toContain('set "ELECTRON_RUN_AS_NODE=1"')
-      expect(cmdContent).toContain('"C:\\Program Files\\Kettu\\Kettu.exe"')
+      expect(cmdContent).toContain('"C:\\Program Files\\100%% Kettu\\Kettu.exe"')
     } finally {
       await bridge.close()
     }

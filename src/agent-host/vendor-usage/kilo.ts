@@ -93,7 +93,7 @@ export async function readKiloProfile(
   const {
     file,
     args: spawnArgs,
-    shell,
+    windowsVerbatimArguments,
   } = vendorSpawnSpec(
     command,
     [
@@ -112,7 +112,7 @@ export async function readKiloProfile(
       env,
       stdio: 'ignore',
       windowsHide: true,
-      ...(shell ? { shell: true } : {}),
+      windowsVerbatimArguments,
     })
   } catch (error) {
     throw error instanceof Error ? error : new Error(String(error))
