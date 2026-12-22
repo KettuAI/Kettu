@@ -5,6 +5,7 @@ import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { askingModeForScope, type PermissionScope } from '@shared/routines'
 import type { PermissionKind, ToolKind } from '@shared/thread'
+import { matchesStepAllowedPath } from '@shared/workflow'
 import { isAbsolutePath, normalizeLocalPath, pathKey } from '../paths'
 
 export { askingModeForScope }
@@ -247,10 +248,7 @@ export function isOutsideStepAllowedPaths(
     const rel = p.relative(prepared.projectPath, resolved)
     if (!rel || rel === '..' || rel.startsWith(`..${p.sep}`) || p.isAbsolute(rel)) return true
     const target = fold(rel.replace(/\\/g, '/'))
-    return !allowedPaths.some((pattern) => {
-      const clean = fold(pattern.replace(/\/+$/, ''))
-      return target === clean || target.startsWith(`${clean}/`)
-    })
+    return !allowedPaths.some((entry) => matchesStepAllowedPath(fold(entry), target))
   })
 }
 

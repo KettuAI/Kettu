@@ -7,6 +7,7 @@ import {
   migrateWorkflowsV1ToV2,
   parseWorkflowsFile,
   WorkflowLibrary,
+  workflowSlug,
   workflowsFile,
   WORKFLOWS_VERSION,
 } from './library'
@@ -487,5 +488,47 @@ describe('WorkflowLibrary new versions wait for approval beside the approved one
     expect(file.entries.a?.pending).toBeUndefined()
     expect(file.entries.b?.pending).toBeUndefined()
     expect(file.entries.c?.pending).toBeUndefined()
+  })
+})
+
+describe('workflow file names for names without Latin letters (#8285)', () => {
+  it('gives each such name its own stable code and keeps the Latin part of a mixed name', () => {
+    const delivery = workflowSlug('标准交付流水线')
+    expect(delivery).toMatch(/^workflow-[0-9a-f]{8}$/)
+    expect(workflowSlug('标准交付流水线')).toBe(delivery)
+    expect(workflowSlug('前端视觉验收流')).not.toBe(delivery)
+    expect(workflowSlug('2026 计划')).toMatch(/^workflow-[0-9a-f]{8}$/)
+    expect(workflowSlug('前端 QA 流程')).toBe('qa')
+    expect(workflowSlug('Ship it')).toBe('ship-it')
+  })
+
+  it('leaves a file saved under the old name as it is', async () => {
+    const wfDir = path.join(tempDir(), 'workflows')
+    mkdirSync(wfDir, { recursive: true })
+    const old = path.join(wfDir, 'workflow.yaml')
+    writeFileSync(old, VALID_WORKFLOW('标准交付流水线'), 'utf8')
+    const data = emptyWorkflowsFile()
+    const library = new WorkflowLibrary({
+      dir: wfDir,
+      file: { load: async () => data, save: () => {}, flush: async () => {} },
+      knownTools: () => ({ mcp: new Set(), skills: new Set() }),
+      log: () => {},
+    })
+    await library.load()
+
+    const added = await library.saveUserWorkflow({
+      text: VALID_WORKFLOW('前端视觉验收流'),
+      approve: true,
+    })
+    expect(added.entry.id).toBe(workflowSlug('前端视觉验收流'))
+    const updated = await library.saveUserWorkflow({
+      workflowId: 'workflow',
+      text: VALID_WORKFLOW('标准交付流水线二'),
+      approve: true,
+    })
+    expect(updated.entry.file).toBe(old)
+    expect((await library.list()).map((entry) => entry.id).sort()).toEqual(
+      ['workflow', added.entry.id].sort(),
+    )
   })
 })
