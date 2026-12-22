@@ -6,7 +6,9 @@ import {
   classifyReplyProjectRef,
   collectReplyFileCandidates,
   isBareFileWithLine,
+  isPlainLocalPath,
   lookupReplyPathCheck,
+  parseOutsideFileRef,
   parseReplyFileRef,
   resolveBotGrantedFileRoots,
   safeDecodePercent,
@@ -988,5 +990,121 @@ describe('resolveBotGrantedFileRoots & collectReplyFileCandidates (#7893)', () =
     // Regular (non-Bot) session with no grantedRoots remains strictly restricted to workspace.
     expect(collect(`file://${PROJECT_A}/outputs/结果.xlsx`, true, [])).toEqual([])
     expect(collect(`${REPORTS_DIR}/汇报.pptx`, true, [])).toEqual([])
+  })
+})
+
+describe('parseOutsideFileRef (#9048)', () => {
+  const DEMO = '/Users/alice/projects/demo'
+  const mac = (text: string, link = false) => parseOutsideFileRef(text, [DEMO], link, 'darwin')
+  const win = (text: string, link = false) => parseOutsideFileRef(text, [WIN_ROOT], link, 'win32')
+  const at = (path: string, line: number | null = null, endLine: number | null = null) => ({
+    path,
+    line,
+    endLine,
+  })
+
+  it('names outside files in inline code and links, and leaves the project its own', () => {
+    expect(mac(`${DEMO}/docs/月度报表.html`)).toBeNull()
+    expect(mac('/Users/alice/Downloads/月度报表.html')).toEqual(
+      at('/Users/alice/Downloads/月度报表.html'),
+    )
+    expect(mac('/Users/alice/Downloads/report.html')).toEqual(
+      at('/Users/alice/Downloads/report.html'),
+    )
+    expect(mac('~/Downloads/report.html')).toEqual(at('~/Downloads/report.html'))
+    expect(mac('/Users/alice/Downloads/月度报表.html', true)).toEqual(
+      at('/Users/alice/Downloads/月度报表.html'),
+    )
+    expect(mac('file:///Users/alice/Downloads/report.html', true)).toEqual(
+      at('/Users/alice/Downloads/report.html'),
+    )
+
+    for (const inside of [DEMO, `${DEMO}/`, `${DEMO}/a b.md`, '~/projects/demo/a b.md']) {
+      expect(mac(inside)).toBeNull()
+      expect(mac(inside, true)).toBeNull()
+    }
+    // The project's own parser still refuses them all.
+    expect(parseReplyFileRef('/Users/alice/Downloads/report.html', DEMO, true, 'darwin')).toBeNull()
+  })
+
+  it('reads spaces, parentheses, percent escapes and line suffixes', () => {
+    expect(mac('/Users/alice/My Files/报表 (1).html:12')).toEqual(
+      at('/Users/alice/My Files/报表 (1).html', 12),
+    )
+    expect(mac('/Users/alice/My%20Files/%E6%8A%A5%E8%A1%A8.html#L3-L9', true)).toEqual(
+      at('/Users/alice/My Files/报表.html', 3, 9),
+    )
+    expect(mac('file:///Users/alice/a%23b%3F.txt', true)).toEqual(at('/Users/alice/a#b?.txt'))
+    expect(mac('/Users/alice/100%.txt')).toEqual(at('/Users/alice/100%.txt'))
+    expect(win('D:\\Out put\\报表.xlsx:7')).toEqual(at('D:\\Out put\\报表.xlsx', 7))
+    expect(win('file:///D:/Out%20put/a.txt', true)).toEqual(at('D:/Out put/a.txt'))
+  })
+
+  it('never names a network share, another host, a device or a climbing path', () => {
+    for (const link of [false, true]) {
+      for (const text of [
+        '\\\\server\\share\\a.txt',
+        '//server/share/a.txt',
+        '/\\server\\share\\a.txt',
+        '\\\\?\\C:\\a.txt',
+        '\\\\?\\UNC\\server\\share\\a.txt',
+        '\\\\.\\PhysicalDrive0',
+        '\\??\\C:\\a.txt',
+        '\\Windows\\a.txt',
+        'file://server/share/a.txt',
+        'file:////server/share/a.txt',
+        'file:\\\\server\\share\\a.txt',
+        'https://example.com/a.txt',
+        '../a.txt',
+        'a.txt',
+        '~',
+        '~bob/a.txt',
+      ]) {
+        expect(mac(text, link)).toBeNull()
+        expect(win(text, link)).toBeNull()
+      }
+      for (const text of [
+        '/net/server/a.txt',
+        '/Network/Servers/a.txt',
+        '/System/Volumes/Data/net/server/a.txt',
+        '/System/Volumes/Data/home/bob/a.txt',
+        '/dev/disk0',
+        '/dev/fd/3',
+        `${DEMO}/../secret.txt`,
+        '~/../bob/a.txt',
+      ]) {
+        expect(mac(text, link)).toBeNull()
+      }
+      for (const text of [
+        'C:\\out\\NUL',
+        'C:\\out\\com1.txt',
+        'C:\\out\\a.txt:stream',
+        'C:\\out\\..\\a.txt',
+        'C:\\out\\a.txt.',
+        'C:\\',
+        '/Users/alice/a.txt',
+      ]) {
+        expect(win(text, link)).toBeNull()
+      }
+    }
+    // Encoded separators stay the plain characters of a local name.
+    expect(mac('file:///%5C%5Cserver/share/a.txt', true)).toEqual(at('/%5C%5Cserver/share/a.txt'))
+    expect(mac('/compact')).toBeNull()
+  })
+
+  it('takes the rules of a remote session from its host, or its folder until that is known', () => {
+    expect(parseOutsideFileRef('/srv/out/a.txt', [REMOTE_MAC_ROOT], false, 'darwin')).toEqual(
+      at('/srv/out/a.txt'),
+    )
+    const remoteWin = `kettu-host:${REMOTE_HOST_ID}:${WIN_ROOT}`
+    expect(parseOutsideFileRef('D:\\out\\a.txt', [remoteWin], false)).toEqual(at('D:\\out\\a.txt'))
+    expect(parseOutsideFileRef('/srv/out/a.txt', [remoteWin], false)).toBeNull()
+  })
+
+  it('checks a plain path the same way for the host', () => {
+    expect(isPlainLocalPath('/home/bob/a.txt', 'linux')).toBe(true)
+    expect(isPlainLocalPath('/home/bob/a.txt', 'darwin')).toBe(false)
+    expect(isPlainLocalPath('/tmp/a\nb', 'linux')).toBe(false)
+    expect(isPlainLocalPath('~/a.txt', 'linux')).toBe(false)
   })
 })

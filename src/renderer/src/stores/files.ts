@@ -50,6 +50,7 @@ import { useGitStore } from './git'
 import { hostPlatformById, useHostPlatformsStore } from './host-platforms'
 import { explainFolderLink } from './folder-link'
 import { isPathWithinRepo, sameRepoPath } from './project-repos'
+import { forgetOutsideFiles } from './outside-files'
 import { useProjectsStore } from './projects'
 import { useSessionsStore } from './sessions'
 import { useWebHostStore } from './web-host'
@@ -1200,6 +1201,7 @@ export function watchFiles(projectPath: string): () => void {
  */
 export function rewatchFiles(hostId: string | null = null): void {
   unsupportedStatHosts.delete(hostId)
+  forgetOutsideFiles(hostId)
   invalidateAllMedia()
   invalidateFilePreviewCache()
   const refreshed = new Set<string>()

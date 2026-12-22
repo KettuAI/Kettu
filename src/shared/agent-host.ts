@@ -269,6 +269,7 @@ import type {
   HostFsStatResult,
   ProjectFolderLink,
   ProjectLinkTarget,
+  OutsidePathStat,
   ProjectPathStat,
 } from './files'
 import type { ArtifactContentFile, BackgroundWork } from './host-control'
@@ -4320,6 +4321,12 @@ export interface HostContract {
     params: { projectPath: string; path: string; sessionId?: string }
     result: ProjectPathStat | null
   }
+  // Whether an absolute or `~/` path a reply names outside the project exists, and nothing else of it.
+  // Null too for network and device paths, which are never looked up.
+  'files.statOutside': {
+    params: { projectPath: string; path: string }
+    result: OutsidePathStat | null
+  }
   // Where a link the user opened leads, when that is a folder outside the project.
   'files.linkTarget': {
     params: { projectPath: string; path: string }
@@ -5640,6 +5647,7 @@ export const HOST_METHODS = [
   'files.unwatch',
   'files.listFolder',
   'files.stat',
+  'files.statOutside',
   'files.linkTarget',
   'files.read',
   'files.search',

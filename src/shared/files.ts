@@ -76,6 +76,12 @@ export interface ProjectPathStat {
   path: string
 }
 
+/** A file or folder outside the project that exists, by its absolute path in the host's own form. */
+export interface OutsidePathStat {
+  kind: 'file' | 'folder'
+  path: string
+}
+
 export type FileContent =
   // `version` is the SHA-256 of the bytes; `editable` is false when they are not valid UTF-8, or
   // the file is one an agent keeps for itself.

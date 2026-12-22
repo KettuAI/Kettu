@@ -298,6 +298,7 @@
     "openFailed": "没能用 {{editor}} 打开：{{reason}}"
   },
   "shell": {
+    "gone": "“{{name}}”已不在原处，可能已被移动或删除。",
     "notFound": "无法打开“{{name}}”：文件已不存在",
     "notFile": "无法打开“{{name}}”：只能用默认应用打开普通文件",
     "executable": "无法打开“{{name}}”：不能直接打开可执行文件或脚本",

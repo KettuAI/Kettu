@@ -567,6 +567,7 @@ export interface IpcInvokeContract {
   'report:dismiss-crash-notice': { args: []; result: void }
   'shell:show-data-folder': { args: []; result: void }
   'shell:show-item': { args: [path: string, withinRoot?: string]; result: void }
+  'shell:locate-item': { args: [path: string]; result: void }
   'shell:open-file': { args: [path: string, withinRoot?: string]; result: void }
   'editors:list': { args: []; result: EditorList }
   // `editorId`: one `editors:list` gave; `path`: an existing file or folder, absolute.
@@ -1927,6 +1928,11 @@ export interface KettuApi {
     showDataFolder(): Promise<void>
     /** Shows a file or folder in the system file manager; optional `withinRoot` enforces canonical containment. */
     showItem(path: string, withinRoot?: string): Promise<void>
+    /**
+     * Selects a file or folder a reply names outside the project in the system file manager, after
+     * checking that it still exists. Never opens it.
+     */
+    locateItem(path: string): Promise<void>
     /** Opens an existing local regular file in the system's default app; optional `withinRoot` enforces canonical containment. */
     openFile(path: string, withinRoot?: string): Promise<void>
   }

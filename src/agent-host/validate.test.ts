@@ -1896,6 +1896,15 @@ describe('createValidators', () => {
       path: 'docs/报告.md',
     })
 
+    const outside = posix['files.statOutside']
+    expect(outside({ projectPath: '/p', path: '~/a b.md', extra: 1 })).toEqual({
+      projectPath: '/p',
+      path: '~/a b.md',
+    })
+    rejects(() => outside({ projectPath: '/p', path: 'docs/a.md' }))
+    rejects(() => outside({ projectPath: '/p', path: '/a\0b' }))
+    rejects(() => outside({ path: '/tmp/a.md' }))
+
     const read = posix['files.read']
     expect(read({ projectPath: '/p', path: 'src/a.ts', extra: 1 })).toEqual({
       projectPath: '/p',
