@@ -24,6 +24,7 @@ import {
 } from '@shared/plugin-host'
 import { hasSyncBackendActivation } from '@shared/plugin-sync'
 import type { PortChannel } from '@shared/port-channel'
+import type { PluginActivitySink } from './activity'
 import { missingPermission, type PluginApiCall } from './call'
 
 export interface PluginHostClientTimings {
@@ -40,6 +41,8 @@ export interface PluginHostClientOptions {
    * answered only to a plugin that has the permission the entry names.
    */
   functions: Readonly<Record<string, PluginApiCall>>
+  /** Where what a plugin's calls reached is kept. */
+  activity?: PluginActivitySink
   log(level: 'info' | 'warn', message: string): void
   /**
    * Called with every plugin's status whenever one changes, plus plugin ids that just dropped out
@@ -586,7 +589,15 @@ export class PluginHostClient {
     const waitMs = pluginCallWaitMs(name, args)
     Promise.race([
       Promise.resolve().then(() =>
-        call.run({ pluginId, permissions, ...(syncBackend ? { syncBackend: true } : {}) }, args),
+        call.run(
+          {
+            pluginId,
+            permissions,
+            ...(syncBackend ? { syncBackend: true } : {}),
+            record: (fact) => this.options.activity?.record(pluginId, fact),
+          },
+          args,
+        ),
       ),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(`timed out after ${waitMs}ms`)), waitMs)

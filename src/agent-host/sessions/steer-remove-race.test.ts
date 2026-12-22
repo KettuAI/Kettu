@@ -163,6 +163,7 @@ async function createRaceHarness(options?: { deferSteer?: boolean }) {
     } as unknown as Projects,
     scratch: { contains: () => false, create: async () => dir } as unknown as ScratchFolders,
     attachments: {
+      sent: { use: () => {}, sessionsRemoved: async () => {} },
       get: (id: string) => attachmentRecord(id),
       view: (id: string) => attachmentRecord(id),
       bytes: async (record: { id: string }) => {

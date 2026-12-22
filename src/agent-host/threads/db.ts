@@ -101,6 +101,7 @@ import {
 import { originOf, type MessageOrigin, type StoredOrigin } from './origins'
 import type { HostMessage } from '../i18n'
 import type { EncodedThreadLoad, ThreadDbStatus, ThreadErrorCode } from './protocol'
+import { sentRefsOf, sentRefsPage, type SentRefsPage } from './sent-refs'
 import { TRANSFER_THRESHOLD_BYTES } from './transfer'
 import {
   declarationAt,
@@ -2734,11 +2735,21 @@ export class ThreadDb {
     }, false)
   }
 
-  /** Drops the threads of these sessions, with their images, and returns the space. */
-  remove(sessionIds: readonly string[]): void {
+  /** The sent copies of attachments the sessions after `after` refer to. */
+  sentRefs(after: string | null): SentRefsPage {
+    return this.must((_sql, db) => sentRefsPage(db, after))
+  }
+
+  /**
+   * Drops the threads of these sessions, with their images, and returns the space. Answers the
+   * sent copies of attachments they referred to.
+   */
+  remove(sessionIds: readonly string[]): string[] {
     for (const sessionId of sessionIds) this.outputsRefCache.delete(sessionId)
-    this.guard((sql, db) => {
+    return this.guard((sql, db) => {
+      let sent: string[] = []
       this.transaction(db, () => {
+        sent = sentRefsOf(db, sessionIds)
         for (const sessionId of sessionIds) {
           sql.deleteThread.run(sessionId)
           sql.deleteOrigins.run(sessionId)
@@ -2746,7 +2757,8 @@ export class ThreadDb {
       })
       // 限制单次增量回收页数，防止批量删除会话时全库搬页阻塞 writer worker。
       db.exec('PRAGMA incremental_vacuum(200)')
-    }, undefined)
+      return sent
+    }, [])
   }
 
   // Artifacts.

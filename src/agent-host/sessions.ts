@@ -1010,6 +1010,7 @@ import {
 import { removedWhileStarting, routineStartCancelled } from './sessions/start-cancelled'
 import { isExternalBotSource, botMemoryOnFinish } from './sessions/bot-sessions'
 import { toolChange } from './sessions/tool-names'
+import { sessionSentRefs } from './sessions/sent-refs'
 import { SideQuestions } from './sessions/side-questions'
 import { BotLevels } from './sessions/bot-levels'
 import { SessionImports } from './sessions/imports'
@@ -1769,6 +1770,22 @@ export class SessionManager {
       applyRewind: (live, options) => this.applyRewind(live, options),
       lightAgents: () => this.lightAgents(),
       markUnread: (sessionId, unread, byUser) => this.markUnread(sessionId, unread, byUser),
+    })
+    deps.attachments?.sent.use({
+      threads: deps.threads ?? null,
+      sessions: () =>
+        sessionSentRefs({
+          statuses: [deps.file.status, deps.returned.status],
+          records: this.records,
+          live: this.live,
+          kept: [
+            ...this.returned,
+            ...[...this.unqueuedUndo.values()].map((held) => held.item),
+            ...[...this.unqueuedEdits.values()].flatMap((edits) =>
+              [...edits.values()].map((held) => held.item),
+            ),
+          ],
+        }),
     })
     deps.agents.hooks = {
       liveSessions: (agentId) => this.connectedCount(agentId),
@@ -6514,7 +6531,7 @@ export class SessionManager {
     sessionId: string,
     entryId: string,
     changes: Partial<
-      Pick<BotChannelReplyEntry, 'state' | 'body' | 'by' | 'at' | 'edited' | 'error'>
+      Pick<BotChannelReplyEntry, 'state' | 'body' | 'files' | 'by' | 'at' | 'edited' | 'error'>
     >,
   ): Promise<void> {
     const record = this.records.get(sessionId)
@@ -8341,6 +8358,18 @@ export class SessionManager {
   /** The Bot a session belongs to, with its role and where its work came from. */
   botRefOf(sessionId: string): BotSessionRef | null {
     return (this.live.get(sessionId)?.record ?? this.records.get(sessionId))?.bot ?? null
+  }
+
+  /** The Bot chat a session was opened for, known before the chat names the session. */
+  botChatIdOf(sessionId: string): string | null {
+    return this.live.get(sessionId)?.botChatId ?? null
+  }
+
+  /** The folder a session works in: its worktree's, else its project's; null once it is gone. */
+  folderOf(sessionId: string): string | null {
+    const info = this.sessionInfo(sessionId)
+    if (!info || info.worktreeGone) return null
+    return info.worktreePath ?? info.projectPath
   }
 
   /**
@@ -27133,6 +27162,7 @@ export class SessionManager {
       const fileAccess = this.deps.fileAccess
       const usedPromptBytes = wire.reduce((sum, block) => sum + blockBytes(block), 0)
       const sent = await sendAttachment(store, record, prompt, {
+        sessionId: live.id,
         remainingPromptBytes: Math.max(0, PROMPT_BYTES - usedPromptBytes),
         ...(this.deps.platform === 'darwin' && fileAccess?.isDesktopApp
           ? {
@@ -37588,7 +37618,7 @@ export class SessionManager {
     // across open/new sessions and agent switches. Elicitations, opaque code-exec, and destructive
     // requests are never auto-approved.
     const botMcpTool =
-      isBotSession && isPlainToolGate
+      isBotSession && isPlainToolGate && !request.mustAsk
         ? resolveBotMcpToolTarget({
             ...(request.mcpTool !== undefined ? { mcpTool: request.mcpTool } : {}),
             ...(gateEntry?.kind === 'tool'
@@ -37646,6 +37676,7 @@ export class SessionManager {
     if (
       !blockedByStepPaths &&
       live.sessionAlwaysAllow &&
+      !request.mustAsk &&
       live.routineScope === null &&
       (live.record.origin === 'task' ||
         live.record.origin === 'bot_work' ||
@@ -37721,23 +37752,24 @@ export class SessionManager {
       !elicitation &&
       !request.nonBlocking &&
       !(asked?.kind === 'tool' && asked.question !== undefined)
-    const sessionAllowAction = blockedByStepPaths
-      ? null
-      : resolveSessionAlwaysAllowAction({
-          agentId: live.record.agentId,
-          origin: live.record.origin,
-          config: live.thread.session.config,
-          hasRoutineScope: scopeActive,
-          routineTurnEnded: live.routineTurnEnded && !this.routineRunActive(live),
-          isAutoFix: this.autoFixSessions.has(live.id),
-          isPlainToolRequest,
-          toolKind: asked?.kind === 'tool' ? asked.toolKind : undefined,
-          risk: computedRisk,
-          heuristicRisky,
-          options: request.options,
-          allowFullAccess: this.allowsAgentFullAccess(live.record.agentId),
-          ...(isEnforcedPiUserSubsession ? { hasEnforcedGate: true } : {}),
-        })
+    const sessionAllowAction =
+      blockedByStepPaths || request.mustAsk
+        ? null
+        : resolveSessionAlwaysAllowAction({
+            agentId: live.record.agentId,
+            origin: live.record.origin,
+            config: live.thread.session.config,
+            hasRoutineScope: scopeActive,
+            routineTurnEnded: live.routineTurnEnded && !this.routineRunActive(live),
+            isAutoFix: this.autoFixSessions.has(live.id),
+            isPlainToolRequest,
+            toolKind: asked?.kind === 'tool' ? asked.toolKind : undefined,
+            risk: computedRisk,
+            heuristicRisky,
+            options: request.options,
+            allowFullAccess: this.allowsAgentFullAccess(live.record.agentId),
+            ...(isEnforcedPiUserSubsession ? { hasEnforcedGate: true } : {}),
+          })
     const allowOnceForSession = sessionAllowAction
       ? (request.options.find((option) => option.kind === 'allow_once') ?? null)
       : null
@@ -37848,6 +37880,8 @@ export class SessionManager {
               requestId,
               options,
               ...(request.questions ? { questions: request.questions } : {}),
+              ...(request.questionsTogether ? { questionsTogether: true as const } : {}),
+              ...(request.mustAsk ? { mustAsk: true as const } : {}),
               ...(plan ? { plan: { markdown: request.plan!, previous: plan.previous } } : {}),
               ...(elicitation ? { elicitation } : {}),
               risky,
@@ -40336,6 +40370,7 @@ export class SessionManager {
       parentId: record.parentId,
       startedBy: record.startedBy ?? remoteStarter,
       archived: this.isArchived(record),
+      pinned: record.pinnedAt !== undefined,
       projectPath: record.projectPath,
       ...(record.projectOwner ? { projectOwner: record.projectOwner } : {}),
       ...(this.isScratchRecord(record) ? { scratch: true } : {}),
@@ -45395,12 +45430,15 @@ export class SessionManager {
   private removeThreads(sessionIds: string[]): void {
     if (sessionIds.length === 0) return
     for (const sessionId of sessionIds) this.deps.onThreadHistoryChanged?.(sessionId)
-    this.deps.threads?.remove(sessionIds).catch((error: unknown) => {
-      this.deps.diagnostics.log(
-        'warn',
-        `Could not remove stored threads: ${(error as Error).message}`,
-      )
-    })
+    this.deps.threads
+      ?.remove(sessionIds)
+      .then((sent) => this.deps.attachments?.sent.sessionsRemoved(sessionIds, sent ?? []))
+      .catch((error: unknown) => {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not remove stored threads: ${(error as Error).message}`,
+        )
+      })
   }
 
   /** Forgets a deleted session, with the live one a read or a send brought back meanwhile. */

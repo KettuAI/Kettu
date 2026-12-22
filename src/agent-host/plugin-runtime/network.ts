@@ -1,4 +1,5 @@
-// `network.fetch` and `network.download`: how a plugin's script reaches the network over http.
+// `network.fetch` and `network.download`: how a plugin's script reaches the network over http, and
+// the checks and transports `network.upload` shares with them.
 // They reach only the domains its `network:<domain>` permissions name, over https on the default
 // port, with no redirect followed and no address on this computer or a private network, so what
 // the plugin was granted is all it can reach. Direct connections filter resolved addresses
@@ -80,7 +81,7 @@ export interface HttpRequest {
   url: URL
   method: string
   headers: Record<string, string>
-  body: string | null
+  body: string | Uint8Array | null
   /** Optional response body cap in bytes; defaults to `FETCH_RESPONSE_BYTES`. */
   maxResponseBytes?: number
   signal: AbortSignal
@@ -834,7 +835,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function sentHeaders(value: unknown): Record<string, string> {
+export function sentHeaders(value: unknown): Record<string, string> {
   const out: Record<string, string> = {}
   if (value === undefined) return out
   if (!isRecord(value) || Object.keys(value).length > MAX_HEADERS) {
@@ -852,7 +853,7 @@ function sentHeaders(value: unknown): Record<string, string> {
   return out
 }
 
-function readTimeout(value: unknown, fallback: number): number {
+export function readTimeout(value: unknown, fallback: number): number {
   if (value === undefined) return fallback
   if (
     typeof value !== 'number' ||
@@ -866,7 +867,7 @@ function readTimeout(value: unknown, fallback: number): number {
 }
 
 /** The checked address of a plugin's request, and whether it is one of its custom origins. */
-function pluginTarget(
+export function pluginTarget(
   target: unknown,
   pluginId: string,
   permissions: readonly string[],

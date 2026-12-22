@@ -15,6 +15,8 @@ export interface ThemeMixSettings {
   code: ThemeMixChoice
   appIcon: boolean
   trayIcon: boolean
+  /** The theme each part of the interface takes its drawing from, when not the chosen one. */
+  components: Readonly<Record<string, string>>
 }
 
 export const DEFAULT_THEME_MIX: ThemeMixSettings = {
@@ -24,6 +26,7 @@ export const DEFAULT_THEME_MIX: ThemeMixSettings = {
   code: 'theme',
   appIcon: false,
   trayIcon: false,
+  components: {},
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -60,7 +63,18 @@ export function readThemeMix(appearance: unknown): ThemeMixSettings {
     code: normalizeMixChoice(rawMix?.['code']),
     appIcon: appIconOptIn,
     trayIcon: trayIconOptIn,
+    components: readComponentPicks(appearance['themeComponents']),
   }
+}
+
+/** The picked theme by component id; what does not read follows the chosen theme. */
+export function readComponentPicks(value: unknown): Readonly<Record<string, string>> {
+  if (!isRecord(value)) return {}
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      (entry): entry is [string, string] => typeof entry[1] === 'string' && THEME_ID.test(entry[1]),
+    ),
+  )
 }
 
 function toIdSet(installedIds: ReadonlySet<string> | readonly string[]): ReadonlySet<string> {
@@ -136,5 +150,6 @@ export function collectAllowedThemeIds(
   addOwner(resolveMixOwner(chosenId, mix.fileIcons, installed))
   addOwner(resolveMixOwner(chosenId, mix.sounds, installed))
   addOwner(resolveMixOwner(chosenId, mix.code, installed))
+  for (const id of Object.values(mix.components)) if (installed.has(id)) allowed.add(id)
   return allowed
 }

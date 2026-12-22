@@ -15,6 +15,18 @@ import type { PluginMemoryBackendDecl } from './plugin-memory'
 import type { PluginQuotaSourceDecl } from './external-quotas'
 import type { PluginSyncBackendDecl } from './plugin-sync'
 import type { PluginActionDecl, PluginViewDecl } from './plugin-views'
+import type { FixedPermission } from './plugin-permissions'
+export {
+  PERMISSION_TABLE,
+  PLUGIN_PERMISSIONS,
+  describePermission,
+  domainCovers,
+  isPluginPermission,
+  networkDomain,
+  permissionRisk,
+  type PermissionRisk,
+  type PluginPermissionInfo,
+} from './plugin-permissions'
 export {
   PLUGIN_LOG_BUFFER_LIMIT,
   type PluginLogEntry,
@@ -43,15 +55,14 @@ export const PLUGIN_TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 export const PLUGIN_TOOL_NAME = /^[a-z][a-z0-9_]{0,23}$/
 /** A tool as Kettu's MCP service lists it: the plugin's short name, `__`, then the tool's name. */
 const PLUGIN_TOOL_LISTED = /^[a-z0-9_]{1,24}__[a-z][a-z0-9_]{0,23}$/
+/** How long a tool's texts may be. How many tools and arguments there are is up to the plugin. */
 export const PLUGIN_TOOL_LIMITS = {
-  tools: 16,
-  arguments: 16,
-  description: 1_000,
-  enumValues: 64,
+  description: 4_000,
+  enumValues: 256,
   enumChars: 200,
 } as const
-/** What a plugin's own storage may hold: the JSON of its values in all, the keys and each key. */
-export const PLUGIN_STORAGE_LIMITS = { bytes: 256 * 1024, keys: 1_000, keyChars: 128 } as const
+/** The most characters in a key of a plugin's own storage; what it holds has no limit. */
+export const PLUGIN_STORAGE_KEY_CHARS = 128
 /** Bounds for manifest catalog metadata (`tags` and `locales`/`i18n`), matching the Marketplace API. */
 export const PLUGIN_METADATA_LIMITS = LISTING_METADATA_LIMITS
 /** A text setting's length at most, and a secret's size in bytes. */
@@ -127,50 +138,6 @@ export function pluginItem(id: string): { pluginId: string; name: string } | nul
   return PLUGIN_ID.test(pluginId) && PLUGIN_ITEM_NAME.test(name) ? { pluginId, name } : null
 }
 
-/** What a script may ask for besides its own settings and storage. */
-export const PLUGIN_PERMISSIONS = [
-  'sessions.summary',
-  'tools',
-  'prompt.attach',
-  'requests.check',
-  'sessions.content',
-  'requests.answer',
-  'sessions.start',
-  'bots.bridge',
-  'network.custom',
-  'kettu.connector',
-  'remote.hosts',
-  'remote.stream',
-  'remote.forward',
-  'desktop.control',
-  'usage.read',
-  'providers.read',
-  'projects.add',
-] as const
-type FixedPermission = (typeof PLUGIN_PERMISSIONS)[number]
-const NETWORK_PREFIX = 'network:'
-// A host name, or one with a leading `*.` for its subdomains.
-const NETWORK_DOMAIN = /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/
-
-/** Whether `text` is a permission a plugin may declare: one of the list, or `network:<domain>`. */
-export function isPluginPermission(text: string): boolean {
-  if ((PLUGIN_PERMISSIONS as readonly string[]).includes(text)) return true
-  return text.startsWith(NETWORK_PREFIX) && NETWORK_DOMAIN.test(text.slice(NETWORK_PREFIX.length))
-}
-
-/** The domain a `network:<domain>` permission names, `*.` included; null for any other. */
-export function networkDomain(permission: string): string | null {
-  if (!permission.startsWith(NETWORK_PREFIX)) return null
-  const domain = permission.slice(NETWORK_PREFIX.length)
-  return NETWORK_DOMAIN.test(domain) ? domain : null
-}
-
-/** Whether a host name is one a granted domain covers: it, or under it for a `*.` domain. */
-export function domainCovers(domain: string, host: string): boolean {
-  if (!domain.startsWith('*.')) return host === domain
-  return host.endsWith(domain.slice(1)) && host.length > domain.length - 1
-}
-
 /**
  * Kettu's own events a manifest may name under `events`, each with the permission a plugin needs
  * to receive it. `session.beforeSend` and `session.permissionRequested` are hooks that may act;
@@ -193,95 +160,6 @@ export type PluginHookEvent = keyof typeof PLUGIN_HOOK_EVENTS
 
 export function isPluginHookEvent(name: string): name is PluginHookEvent {
   return Object.hasOwn(PLUGIN_HOOK_EVENTS, name)
-}
-
-/** How much a permission lets a script do; the high ones show in red on the consent. */
-export type PermissionRisk = 'normal' | 'caution' | 'high'
-
-const PERMISSION_RISK: Readonly<Record<FixedPermission, PermissionRisk>> = {
-  'sessions.summary': 'normal',
-  tools: 'normal',
-  'prompt.attach': 'caution',
-  'requests.check': 'caution',
-  'sessions.content': 'high',
-  'requests.answer': 'high',
-  'sessions.start': 'high',
-  'bots.bridge': 'high',
-  'network.custom': 'high',
-  'kettu.connector': 'high',
-  'remote.hosts': 'normal',
-  'remote.stream': 'high',
-  'remote.forward': 'high',
-  'desktop.control': 'high',
-  'usage.read': 'normal',
-  'providers.read': 'normal',
-  'projects.add': 'caution',
-}
-
-export function permissionRisk(permission: string): PermissionRisk {
-  return Object.hasOwn(PERMISSION_RISK, permission)
-    ? PERMISSION_RISK[permission as FixedPermission]
-    : 'normal'
-}
-
-// The catalog's names for each permission, under `plugin.permission` in the `marketplace` texts.
-const PERMISSION_TEXT = {
-  'sessions.summary': 'sessionsSummary',
-  tools: 'tools',
-  'prompt.attach': 'promptAttach',
-  'requests.check': 'requestsCheck',
-  'sessions.content': 'sessionsContent',
-  'requests.answer': 'requestsAnswer',
-  'sessions.start': 'sessionsStart',
-  'bots.bridge': 'botsBridge',
-  'network.custom': 'networkCustom',
-  'kettu.connector': 'kettuConnector',
-  'remote.hosts': 'remoteHosts',
-  'remote.stream': 'remoteStream',
-  'remote.forward': 'remoteForward',
-  'desktop.control': 'desktopControl',
-  'usage.read': 'usageRead',
-  'providers.read': 'providersRead',
-  'projects.add': 'projectsAdd',
-} as const satisfies Record<FixedPermission, string>
-
-type PermissionText = (typeof PERMISSION_TEXT)[FixedPermission] | 'network' | 'networkSubdomains'
-
-/** A permission as the consent card lists it: its risk and the keys of its texts. */
-export interface PluginPermissionInfo {
-  permission: string
-  risk: PermissionRisk
-  /** Keys in the `marketplace` texts, in English and Chinese alike. */
-  nameKey: `plugin.permission.${PermissionText}.name`
-  descriptionKey: `plugin.permission.${PermissionText}.description`
-  /** What the texts fill in: a network permission's domain as declared, a `*.` one with its `*.`. */
-  params: { domain?: string }
-}
-
-/** Describes a permission for the consent card; null for one a plugin may not declare. */
-export function describePermission(permission: string): PluginPermissionInfo | null {
-  if (!isPluginPermission(permission)) return null
-  const risk = permissionRisk(permission)
-  const domain = networkDomain(permission)
-  if (domain === null) {
-    const text = PERMISSION_TEXT[permission as FixedPermission]
-    return {
-      permission,
-      risk,
-      nameKey: `plugin.permission.${text}.name`,
-      descriptionKey: `plugin.permission.${text}.description`,
-      params: {},
-    }
-  }
-  const wildcard = domain.startsWith('*.')
-  const text = wildcard ? 'networkSubdomains' : 'network'
-  return {
-    permission,
-    risk,
-    nameKey: `plugin.permission.${text}.name`,
-    descriptionKey: `plugin.permission.${text}.description`,
-    params: { domain },
-  }
 }
 
 /** Where a plugin comes from. */
@@ -722,6 +600,8 @@ export interface InstalledKettuPlugin {
   scriptState?: 'idle' | 'active' | 'disabled' | null
   /** The line of plain text its script last set about itself; absent from older hosts. */
   status?: string | null
+  /** A limit its script has run into, in the user's words, while it lasts; absent from older hosts. */
+  heldBack?: string | null
   /** The agents its tools go to; absent from older hosts, which give them to every agent. */
   toolAgents?: 'all' | AgentId[]
   /** Memory layers currently routed to this plugin's `memoryBackend` (for uninstall impact previews). */

@@ -37,6 +37,7 @@ import type {
   ThreadWrite,
 } from './model'
 import type { StoredOrigin } from './origins'
+import type { SentRefsPage } from './sent-refs'
 import type {
   EncodedThreadLoad,
   ThreadDbStatus,
@@ -655,11 +656,17 @@ export class ThreadStore {
     return this.sessionWrite({ op: 'write', sessionId, change }, [sessionId])
   }
 
-  remove(sessionIds: readonly string[]): Promise<void> {
+  /** Drops the sessions' threads; answers the sent copies of attachments they referred to. */
+  remove(sessionIds: readonly string[]): Promise<string[] | void> {
     if (this.searchExcluded) {
       for (const sessionId of sessionIds) this.searchExcluded.delete(sessionId)
     }
     return this.sessionWrite({ op: 'remove', sessionIds: [...sessionIds] }, sessionIds)
+  }
+
+  /** The sent copies of attachments the sessions after `after` refer to, a page at a time. */
+  sentRefs(after: string | null): Promise<SentRefsPage> {
+    return this.readAll({ op: 'sentRefs', after })
   }
 
   /** The bytes a session keeps under this hash; null when it keeps none. */

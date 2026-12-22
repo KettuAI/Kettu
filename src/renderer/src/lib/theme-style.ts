@@ -57,6 +57,7 @@ const THEME_GUARD_CSS = `
 let tokenElement: HTMLStyleElement | null = null
 let fontElement: HTMLStyleElement | null = null
 let customElement: HTMLStyleElement | null = null
+let componentElement: HTMLStyleElement | null = null
 let guardElement: HTMLStyleElement | null = null
 const styleListeners = new Set<() => void>()
 
@@ -168,5 +169,19 @@ export function applyCustomThemeStyle(css: string): void {
     if (customElement.textContent === css) return
     customElement.textContent = css
   }
+  notifyStyleChange()
+}
+
+/** Writes the style sheets of the parts the theme draws itself, each kept to its own part. */
+export function applyComponentStyle(css: string): void {
+  ensureStyleOrder()
+  if (!componentElement) {
+    if (!css) return
+    componentElement = document.createElement('style')
+    componentElement.setAttribute('data-kettu-theme-style', 'components')
+    customElement?.after(componentElement)
+  }
+  if (componentElement.textContent === css) return
+  componentElement.textContent = css
   notifyStyleChange()
 }

@@ -12,6 +12,7 @@ import {
 } from '@shared/output-speed'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import type { ThemedTrigger } from '@renderer/features/theme-components/active'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { exactCount, measure } from '@renderer/lib/format'
 
@@ -21,7 +22,13 @@ import { exactCount, measure } from '@renderer/lib/format'
  * remaining visible after the turn ends and across session switches. Clicking opens its speed
  * popover.
  */
-export function SpeedButton({ speed }: { speed: OutputSpeed | undefined }) {
+export function SpeedButton({
+  speed,
+  trigger,
+}: {
+  speed: OutputSpeed | undefined
+  trigger?: ThemedTrigger
+}) {
   const { t } = useTranslation('composer')
   if (!speed) return null
   const shown = displaySpeed(speed)
@@ -30,20 +37,27 @@ export function SpeedButton({ speed }: { speed: OutputSpeed | undefined }) {
   return (
     <Popover>
       <PopoverTrigger
+        nativeButton={trigger?.native ?? true}
         render={
-          <button
-            type="button"
-            aria-label={t(approx ? 'usage.speed.buttonApprox' : 'usage.speed.button', { rate })}
-            className="ui-as-tray-link kettu-tray-link--meter kettu-tray-link--speed"
-          />
+          trigger?.element ?? (
+            <button
+              type="button"
+              aria-label={t(approx ? 'usage.speed.buttonApprox' : 'usage.speed.button', { rate })}
+              className="ui-as-tray-link kettu-tray-link--meter kettu-tray-link--speed"
+            />
+          )
         }
       >
-        <Glyph icon={DashboardSpeed02Icon} size={13} className="kettu-tray-speed__icon" />
-        <span className="tabular kettu-tray-speed__value">
-          {approx && <span className="kettu-tray-speed__approx">~</span>}
-          <span>{rate}</span>
-          <span className="kettu-tray-speed__unit">{t('usage.speed.unit')}</span>
-        </span>
+        {!trigger && (
+          <>
+            <Glyph icon={DashboardSpeed02Icon} size={13} className="kettu-tray-speed__icon" />
+            <span className="tabular kettu-tray-speed__value">
+              {approx && <span className="kettu-tray-speed__approx">~</span>}
+              <span>{rate}</span>
+              <span className="kettu-tray-speed__unit">{t('usage.speed.unit')}</span>
+            </span>
+          </>
+        )}
       </PopoverTrigger>
       <PopoverContent side="top" align="end" sideOffset={8} className="kettu-pop w-72">
         <SpeedPart speed={speed} />

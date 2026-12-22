@@ -18,6 +18,14 @@ This reference documents the tokens and stable DOM selectors exposed by the Kett
 - **Component slots fall back to the theme palette**: Every component-slot and area color token defaults to the semantic palette token it derives from, so themes that only define base palette tokens stay cohesive automatically.
 - **Mobile client compatibility**: Mobile clients ignore desktop/web-specific color tokens they do not consume (such as menu bar tray panel, embedded renderer, onboarding, or desktop pane tokens) and fall back to each platform's built-in colors.
 
+## Package Files
+
+A format 2 theme package holds `theme.json`, an optional `theme.css`, `assets/`, and `components/` with the templates of the parts of the interface the theme draws itself ([reference](./theme-components.md)).
+
+- **Files Kettu does not know are left out**: a package may carry files a newer Kettu reads. An older one installs the theme without them and names them after installing. Unknown types inside `assets/`, unsafe paths, and files over their size limit still refuse the package.
+- **`minKettuVersion`** in `theme.json`, such as `"0.2.0"`, is the oldest Kettu the theme works with. An older one refuses the theme and says which version it needs.
+- **`layout`** in `theme.json` arranges groups of the interface by their public name: `at` places a group, `show` leaves it out, `order` and `hide` take ids of its entries, and `hover` shows entries only while their row is pointed at. It is a default: an arrangement the user made wins.
+
 ## Non-Color Value Tokens
 
 Each key `<name>` in `THEME_VALUE_TOKENS` (`src/shared/theme-tokens.ts`) maps to the CSS custom property `--<name>`. Length values are in pixels (`px`); numeric letter-spacing values are unitless `em` multipliers (CSS applies `calc(var(--letter-spacing-*) * 1em)`).

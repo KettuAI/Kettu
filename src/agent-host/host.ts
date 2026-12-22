@@ -411,9 +411,13 @@ import { InstalledScripts } from './plugin-runtime/installed'
 import { PluginRefs } from './plugin-runtime/refs'
 import { PluginViews } from './plugin-runtime/views'
 import { PluginFiles } from './plugin-runtime/files'
+import { OutboundFiles } from './plugin-runtime/outbound-files'
 import { PluginProjectAddService } from './plugin-runtime/projects-api'
 import { agentLimitWindows } from './plugin-runtime/usage-api'
-import { createPluginApi, type ColorMode, type PLUGIN_EVENTS } from './plugin-runtime/functions'
+import { createPluginApi, type ColorMode } from './plugin-runtime/functions'
+import type { PLUGIN_EVENTS } from '@shared/plugin-events'
+import { PluginActivity } from './plugin-runtime/activity'
+import { createPluginDomains, type PluginHostParts } from './host/plugin-domains'
 import {
   createBinaryHttpsTransport,
   createCustomBinaryTransport,
@@ -428,6 +432,7 @@ import { PluginQuotaSourceDispatcher } from './plugin-runtime/quota-source'
 import { ExternalQuotaRegistry } from './external-quotas'
 import { PluginSyncBackendDispatcher } from './plugin-runtime/sync-backend'
 import { AgentHostSyncBridge } from './sync-bridge'
+import { watchSyncedChanges } from './sync-changes'
 import { PluginTools } from './plugin-runtime/tools'
 import { PluginWebSockets } from './plugin-runtime/ws'
 import { WebPreviewService } from './web-preview'
@@ -538,8 +543,10 @@ import {
   type ProtocolBridgeAnswer,
 } from './bridge'
 import type { SessionProviderLaunchSpec } from './providers/adapters'
+import { ProviderAutoBind } from './providers/auto-bind'
 import { AgentProviderManager } from './providers/manager'
 import { migrateLegacyAgentApiKeys, type LegacyApiKeyAgent } from './providers/migration'
+import { ProviderModelWatch } from './providers/model-watch'
 import { createHostProviderLibraryPort } from './providers/port'
 import { stopLeftoverGateways } from './providers/hermes-gateway'
 import { privateRunsFolder, sweepPrivateRuns } from './providers/private-run'
@@ -1009,6 +1016,8 @@ export class AgentHost {
   private agentProvidersData: AgentProvidersFile = { version: 1, legacyMigrated: false, agents: {} }
   /** 协调智能体服务商绑定、加密终端直写、只读发现与 OpenCode 进程级配置注入。 */
   readonly agentProviders: AgentProviderManager
+  private readonly providerAutoBind: ProviderAutoBind
+  private readonly providerModelWatch: ProviderModelWatch
   readonly protocolBridge: ProtocolBridgeSupervisor
   private sshVault: SshVaultSnapshot = {
     enabled: false,
@@ -1043,6 +1052,8 @@ export class AgentHost {
   private readonly pluginCustomBinaryTransport: BinaryHttpTransport
   /** What plugins downloaded with `network.download`, until they hand it to Kettu. */
   private readonly pluginFiles = new PluginFiles()
+  /** The files of the messages plugins are sending now, which `network.upload` reads. */
+  private readonly outboundFiles = new OutboundFiles()
   /** User-confirmed project additions requested by plugins via `projects.add`. */
   private readonly pluginProjectAdds = new PluginProjectAddService({
     platform: () => this.options.platform,
@@ -1062,8 +1073,12 @@ export class AgentHost {
   private readonly webPreviews: WebPreviewService
   /** Host-managed WebSockets opened by plugins via `network.ws.*`. */
   private readonly pluginWebSockets: PluginWebSockets
+  /** What each plugin did, as its calls report it. */
+  private readonly pluginActivity = new PluginActivity()
+  /** The parts of Kettu plugins may use, each with what it cleans up when a plugin stops. */
+  private readonly pluginDomains = createPluginDomains(() => this.pluginParts())
   /** The plugin host, which runs the scripts of the installed plugins that are on. */
-  private readonly pluginHost = new PluginHostClient({
+  private readonly pluginHost: PluginHostClient = new PluginHostClient({
     want: (run) => this.options.send({ type: 'host:plugin-host', run }),
     functions: createPluginApi({
       locale: () => this.settings.locale,
@@ -1105,6 +1120,7 @@ export class AgentHost {
       customTransport: (request) => this.pluginCustomTransport(request),
       isSyncBackend: (pluginId) => this.plugins.syncBackendOf(pluginId) !== null,
       files: this.pluginFiles,
+      outboundFiles: this.outboundFiles,
       binaryTransport: (request) => this.pluginBinaryTransport(request),
       customBinaryTransport: (request) => this.pluginCustomBinaryTransport(request),
       ws: new Proxy({} as PluginWebSockets, {
@@ -1150,7 +1166,9 @@ export class AgentHost {
         onInvalidate: (pluginId) => this.externalQuotas.invalidatePlugin(pluginId),
       },
       projects: this.pluginProjectAdds,
+      domains: this.pluginDomains.calls,
     }),
+    activity: { record: (pluginId, fact) => this.pluginActivity.record(pluginId, fact) },
     onStatus: (statuses, dropped = []) => {
       const active = new Set<string>()
       for (const st of statuses) {
@@ -1160,6 +1178,7 @@ export class AgentHost {
           this.pluginWebSockets.closeAll(st.id)
           this.pluginFiles.clear(st.id)
           this.pluginProjectAdds.pluginStopped(st.id)
+          this.pluginDomains.stopped(st.id)
         }
       }
       for (const id of dropped) {
@@ -1167,6 +1186,7 @@ export class AgentHost {
         this.pluginWebSockets.closeAll(id)
         this.pluginFiles.clear(id)
         this.pluginProjectAdds.pluginStopped(id)
+        this.pluginDomains.stopped(id)
       }
       // Wait for an in-flight script reload pass to finish before broadcasting so windows never
       // read during the unregister -> register window.
@@ -1381,17 +1401,10 @@ export class AgentHost {
       log: (level, message) => writeLog(level, 'host', message),
     })
     this.pluginWebSockets = new PluginWebSockets({
-      deliver: (pluginId, event, payload) => {
-        if (this.pluginHost.status().find((p) => p.id === pluginId)?.state !== 'active') return
-        this.pluginHost.deliverEvent(pluginId, event, payload).catch((error: unknown) => {
-          writeLog(
-            'warn',
-            'plugins',
-            `Could not deliver ${event} to ${pluginId}: ${(error as Error).message}`,
-          )
-        })
-      },
+      deliver: (pluginId, event, payload) => this.tellPlugin(pluginId, event, payload),
       customOrigins: (pluginId) => this.pluginNetworkOrigins(pluginId),
+      connections: (pluginId) => this.bots.channels.runningConnectionCount(pluginId),
+      refusalChanged: () => this.hub.broadcast({ type: 'plugins.changed' }),
       env: () => this.env.agentEnv(),
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
       platform,
@@ -1907,6 +1920,8 @@ export class AgentHost {
         this.bots.canSendProactiveChannelMessage(sessionId),
       listBotChannelTargets: (botId) => this.bots.listPairedChannelTargets(botId),
       sendBotChannelMessage: (params) => this.bots.sendProactiveChannelMessage(params),
+      answersChannel: (sessionId) => this.bots.answersChannel(sessionId),
+      attachReplyFiles: (sessionId, paths) => this.bots.attachReplyFiles(sessionId, paths),
       createProposer: (sessionId, grants) =>
         this.bots.enrichCreateProposal({
           sessionId,
@@ -1997,7 +2012,10 @@ export class AgentHost {
       this.agents?.refreshProviderStates()
       this.externalQuotas?.reconcileSources()
       this.hub.broadcast({ type: 'providers.changed' })
+      void this.providerAutoBind?.reconcile()
     })
+    this.providerLibrary.onModelsChecked(() => this.hub.broadcast({ type: 'providers.changed' }))
+    this.providerModelWatch = new ProviderModelWatch(this.providerLibrary)
     this.star = new GitHubStar({
       file: gitHubStarFile(options.userDataPath, log),
       git: () => this.git,
@@ -2445,6 +2463,7 @@ export class AgentHost {
       count: (id, version, reason) => void this.marketCommunity.count(id, version, reason),
       scriptState: (pluginId) =>
         this.pluginHost.status().find((plugin) => plugin.id === pluginId)?.state ?? 'idle',
+      heldBack: (pluginId) => this.pluginWebSockets.refusal(pluginId),
       secretsSet: (pluginId) => Object.keys(this.pluginSecrets[pluginId] ?? {}),
       removed: (pluginId, options) => this.pluginRemoved(pluginId, options?.keepSecrets === true),
       purged: (pluginId) => {
@@ -3209,6 +3228,22 @@ export class AgentHost {
       onOpenCodeEnvChanged: (agentId) => this.agents.agentEnvChanged(agentId).catch(() => {}),
       onTerminalConfigChanged: (agentId, cleared) =>
         this.agents.terminalConfigChanged(agentId, cleared).catch(() => {}),
+    })
+    this.providerAutoBind = new ProviderAutoBind({
+      agentIds: () => this.agents.ids(),
+      harnessOf: (agentId) => (this.agents.has(agentId) ? harnessOf(agentId) : null),
+      keysLoaded: () => this.providerLibrary.keysLoaded,
+      providers: () => this.providerLibrary.list(),
+      boundTo: (agentId) =>
+        this.agentProviders.getConfig(agentId).bindings.map((binding) => binding.providerId),
+      bind: (agentId, providerIds) => this.agentProviders.bindByDefault(agentId, providerIds),
+      decided: () => this.agentProvidersData.decided ?? null,
+      saveDecided: (decided) => {
+        this.agentProvidersData = { ...this.agentProvidersData, decided }
+        this.agentProvidersStore.save(this.agentProvidersData)
+      },
+      turnedOn: (providerIds) => this.providerLibrary.markTurnedOn(providerIds),
+      log: (message) => this.diagnostics.log('warn', message),
     })
     const claudeTranscriptCache = createClaudeTranscriptPathCache()
     this.importDiscovery = new SessionImportDiscoveryService({
@@ -4196,6 +4231,8 @@ export class AgentHost {
           this.sessions.addBotChannelReplyEntry(sessionId, draft),
         updateChannelReplyEntry: (sessionId, entryId, changes) =>
           this.sessions.updateBotChannelReplyEntry(sessionId, entryId, changes),
+        botChatIdOf: (sessionId) => this.sessions.botChatIdOf(sessionId),
+        folderOf: (sessionId) => this.sessions.folderOf(sessionId),
         archiveSession: (sessionId) => this.sessions.archive(sessionId, true),
         resolveWorkAutoInbox: (sessionIds, options) => {
           this.agentInbox.resolveOpenForSessions(sessionIds, {
@@ -4355,10 +4392,11 @@ export class AgentHost {
           await this.readyPluginHost.activate(pluginId, trigger)
           return this.pluginHost.hook(pluginId, event, payload, 'call')
         },
-        hookReply: async (pluginId, trigger, event, payload) => {
+        hookReply: async (pluginId, trigger, event, payload, deadline = 'call') => {
           await this.readyPluginHost.activate(pluginId, trigger)
-          return this.pluginHost.hookReply(pluginId, event, payload, 'call')
+          return this.pluginHost.hookReply(pluginId, event, payload, deadline)
         },
+        lendFiles: (pluginId, files, use) => this.outboundFiles.lend(pluginId, files, use),
       },
       remote: (call) => this.botRemoteCall(call),
       onRemoteEventsNeeded: (needed) =>
@@ -4857,6 +4895,7 @@ export class AgentHost {
       handlers: this.handlers(),
       validators: createValidators(platform),
       closed: (portId) => this.portClosed(portId),
+      broadcasted: watchSyncedChanges(() => options.send({ type: 'host:sync-local-changed' })),
       log,
     })
     this.projects.setActivityLookup(() => {
@@ -4941,6 +4980,7 @@ export class AgentHost {
         await this.providerLibrary.move(fromId, toId)
         // The provider and its key are safe now; a reference that fails is logged, not undone.
         const steps: Array<() => Promise<void> | void> = [
+          () => this.providerAutoBind.moved(fromId, toId),
           () => this.agentProviders.handleProviderMoved(fromId, toId),
           () => this.sessions.moveProvider(fromId, toId),
           () => this.agentOptions.moveProvider(fromId, toId),
@@ -4961,7 +5001,7 @@ export class AgentHost {
           }
         }
       },
-      onProviderRemoved: (providerId) => this.agentProviders.handleProviderRemoved(providerId),
+      onProviderRemoved: (providerId) => this.providerRemoved(providerId),
       onCustomSkillsChanged: async () => {
         await this.skillTerminal.sync()
         this.hub.broadcast({ type: 'market.skillTerminalChanged' })
@@ -5115,6 +5155,7 @@ export class AgentHost {
     await host.migrateLegacyApiKeys(remembered).catch((error: unknown) => {
       writeLog('warn', 'providers', `旧版 API Key 迁移失败: ${(error as Error).message}`)
     })
+    await host.providerAutoBind.start()
     host.agents.refreshProviderStates()
     await host.agentProviders.refreshOpenCodeCache(false).catch((error: unknown) => {
       writeLog(
@@ -5184,6 +5225,7 @@ export class AgentHost {
     void host.mcpTerminal.sync()
     void host.skillTerminal.sync()
     void host.trees.stopLeftovers()
+    host.attachments.sent.start()
     host.agents.startLimitReads()
     void host.agents.removeAntigravityUsageServer()
     const agentsDetected = host.agents.detectAll()
@@ -5195,6 +5237,7 @@ export class AgentHost {
       host.agents.scheduleUpdateChecks()
       host.agents.scheduleRegistryReads()
       host.providerLibrary.scheduleManifestRefresh()
+      host.providerModelWatch.start()
       host.agents.startOpenCodeConfigWatch()
       host.firstStart()
     })
@@ -5203,6 +5246,11 @@ export class AgentHost {
     }
     void worktreesChecked.catch(() => {}).then(() => host.idleArchiver.start())
     return host
+  }
+
+  private async providerRemoved(providerId: string): Promise<void> {
+    this.providerAutoBind.removed(providerId)
+    await this.agentProviders.handleProviderRemoved(providerId)
   }
 
   /** 将曾使用旧版 API Key 表单的 Claude Code / Codex 平滑迁移至统一静态模型服务商库。 */
@@ -5888,6 +5936,7 @@ export class AgentHost {
       })
     }
     const removed = await this.agents.settingsChanged(previous, next)
+    void this.providerAutoBind.reconcile()
     if (addedChanged || foldersChanged) {
       void this.agentProviders.refreshAddedCodexConfigs().catch(() => {})
     }
@@ -7488,6 +7537,7 @@ export class AgentHost {
     } else {
       this.providerLibrary.setSecretKeys({}, false)
     }
+    void this.providerAutoBind.reconcile()
     void this.agentProviders.refreshOpenCodeCache(true).catch(() => {})
     void this.agentProviders.refreshAddedCodexConfigs().catch(() => {})
     // Left out when there are none.
@@ -8053,6 +8103,52 @@ export class AgentHost {
         )
       })
     }
+  }
+
+  /** What the parts of the plugin API reach of the host. */
+  private pluginParts(): PluginHostParts {
+    return {
+      platform: this.options.platform,
+      userDataPath: this.options.userDataPath,
+      settings: this.settings,
+      updateSettings: (next) => this.updateSettings(next),
+      agents: this.agents,
+      artifacts: this.artifacts,
+      artifactService: this.artifactService,
+      bots: this.bots,
+      files: this.files,
+      git: this.git,
+      hostFs: this.hostFs,
+      hub: this.hub,
+      memory: this.memory,
+      pluginHost: this.pluginHost,
+      plugins: this.plugins,
+      projects: this.projects,
+      providers: this.providerLibrary,
+      routines: this.routines,
+      sessions: this.sessions,
+      tasks: this.tasks,
+      usage: this.usage,
+      workflows: this.workflowLibrary,
+      activity: this.pluginActivity,
+      trash: (paths) => this.trash(paths),
+      tell: (pluginId, event, payload) => this.tellPlugin(pluginId, event, payload),
+      send: (message) => this.options.send(message),
+      agentEnv: () => this.env.agentEnv(),
+      log: (level, message) => writeLog(level, 'plugins', message),
+    }
+  }
+
+  /** Delivers an event to a plugin whose script is loaded, and drops it for one that is not. */
+  private tellPlugin(pluginId: string, event: string, payload: unknown): void {
+    if (this.pluginHost.status().find((p) => p.id === pluginId)?.state !== 'active') return
+    this.pluginHost.deliverEvent(pluginId, event, payload).catch((error: unknown) => {
+      writeLog(
+        'warn',
+        'plugins',
+        `Could not deliver ${event} to ${pluginId}: ${(error as Error).message}`,
+      )
+    })
   }
 
   /** A secret a plugin's script reads; null while it is not set. */
@@ -10274,15 +10370,18 @@ export class AgentHost {
       const reopenItems = this.fileAccessTools.pendingReopenItems()
       this.fileAccessTools.shutdown()
       this.idleArchiver.stop()
+      this.attachments.sent.stop()
       // Stores every thread as it stands; from here on what the agents send changes none.
       this.sessions.shutdown()
       this.sshTools.disconnectAll()
       this.externalQuotas.dispose()
       this.providerLibrary.stop()
+      this.providerModelWatch.stop()
       this.agentProviders.dispose()
       this.idleRelease.stop()
       this.plugins.stop()
       this.pluginHost.stop()
+      this.pluginDomains.dispose()
       this.load.stop()
       this.usage.stop()
       this.artifacts.stop()
@@ -13203,7 +13302,12 @@ export class AgentHost {
       'providers.list': () => this.providers.list(),
       'providers.get': ({ providerId }) => this.providers.get(providerId),
       'providers.presets': (params) => this.providers.presets(params ?? undefined),
-      'providers.create': (input) => this.providers.create(input),
+      'providers.create': async (input) => {
+        const provider = await this.providers.create(input)
+        // The agents have it by the time the client says it was added.
+        await this.providerAutoBind.reconcile()
+        return provider
+      },
       'providers.update': ({ providerId, patch }) => this.providers.update(providerId, patch),
       'providers.setKey': ({ providerId, apiKey }) => this.providers.setKey(providerId, apiKey),
       'providers.confirmKey': ({ providerId, endpoints }) =>
@@ -13211,7 +13315,7 @@ export class AgentHost {
       'providers.clearKey': ({ providerId }) => this.providers.clearKey(providerId),
       'providers.remove': async ({ providerId }) => {
         await this.providers.remove(providerId)
-        await this.agentProviders.handleProviderRemoved(providerId)
+        await this.providerRemoved(providerId)
       },
       'providers.test': (input) => this.providers.test(input),
       'providers.refreshBalance': ({ providerId }) => this.providers.refreshBalance(providerId),
@@ -13233,8 +13337,10 @@ export class AgentHost {
       },
       'agentProviders.listAll': () => ({ ...this.agentProvidersData.agents }),
       'agentProviders.get': ({ agentId }) => this.agentProviders.getConfig(agentId),
-      'agentProviders.setSelected': ({ agentId, selections }) =>
-        this.agentProviders.setSelectedProviders(agentId, selections),
+      'agentProviders.setSelected': async ({ agentId, selections }) => {
+        await this.providerAutoBind.decide(agentId)
+        return this.agentProviders.setSelectedProviders(agentId, selections)
+      },
       'agentProviders.updateBinding': ({ agentId, binding }) =>
         this.agentProviders.updateBinding(agentId, binding),
       'protocolBridge.ensure': () =>
@@ -13242,8 +13348,10 @@ export class AgentHost {
           () => this.protocolBridgeStatus,
           () => this.protocolBridgeStatus,
         ),
-      'agentProviders.disconnect': ({ agentId, providerId }) =>
-        this.agentProviders.disconnectProvider(agentId, providerId),
+      'agentProviders.disconnect': async ({ agentId, providerId }) => {
+        await this.providerAutoBind.decide(agentId)
+        return this.agentProviders.disconnectProvider(agentId, providerId)
+      },
       'agentProviders.setDefault': ({ agentId, choice }) =>
         this.agentProviders.setDefaultSelection(agentId, choice),
       'agentProviders.setOfficialDisabled': ({ agentId, disabled }) =>

@@ -122,6 +122,7 @@ describe('Per-Bot channel connections', () => {
   let onAuthorizedImpl: (
     msg: ChannelInboundMessage,
   ) => Promise<{ accepted: boolean; reply?: string; reason?: string }>
+  let onStart: (() => void) | null
   let onDeliverReplyImpl: ((payload: Record<string, unknown>) => Promise<void>) | null
   let onProactiveSendImpl:
     ((pluginId: string, payload: Record<string, unknown>) => Promise<PluginHookReply>) | null
@@ -161,6 +162,7 @@ describe('Per-Bot channel connections', () => {
           if (event === PLUGIN_BOT_CHANNEL_EVENTS.reply && onDeliverReplyImpl) {
             await onDeliverReplyImpl(rec)
           }
+          if (event === PLUGIN_BOT_CHANNEL_EVENTS.start) onStart?.()
           delivered.push({ pluginId, event, payload: rec })
         },
         hook: async (pluginId, _trigger, event, payload) => {
@@ -265,6 +267,7 @@ describe('Per-Bot channel connections', () => {
     cleared = []
     keysLoaded = true
     logs = []
+    onStart = null
     onDeliverReplyImpl = null
     onProactiveSendImpl = null
     onTestHookImpl = null
@@ -308,6 +311,21 @@ describe('Per-Bot channel connections', () => {
       text: `/pair ${code}`,
     })
   }
+
+  it("counts a plugin's connections, which each may hold a socket, from before they start", async () => {
+    const ids = Array.from({ length: 10 }, (_, i) => `bot-${i}`)
+    bots = ids.map((id) => makeBot(id, id, { channels: { [TG_KEY]: on } }))
+    const counts: number[] = []
+    onStart = () => counts.push(manager.runningConnectionCount(TG))
+    for (const [i, id] of ids.entries()) {
+      await manager.connect(id, TG_KEY, { botToken: `${i + 1}:aaa` })
+    }
+    expect(counts).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+    expect(manager.runningConnectionCount(FS)).toBe(0)
+    bots = bots.map((bot) => (bot.id === 'bot-0' ? { ...bot, channels: {} } : bot))
+    await manager.syncAll()
+    expect(manager.runningConnectionCount(TG)).toBe(9)
+  })
 
   it('starts one connection per Bot and routes a message to the Bot whose bot received it', async () => {
     const devId = await manager.connect('bot-dev', TG_KEY, { botToken: '111:aaa' })

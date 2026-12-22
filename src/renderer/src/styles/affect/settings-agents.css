@@ -116,6 +116,15 @@
 :is(.kettu-settings, .kettu-sd) .k-models-head > span:not(:first-child) {
   text-align: right;
 }
+:is(.kettu-settings, .kettu-sd) .k-models-full {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-models-full:not(:empty) {
+  padding-bottom: var(--space-2);
+}
 :is(.kettu-settings, .kettu-sd) .k-models-row__main {
   display: flex;
   min-width: 0;

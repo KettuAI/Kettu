@@ -47,7 +47,7 @@ import { isUsableExistingWorktree, runningSessionsInWorktree } from '@shared/exi
 import { visibleRewoundTurns } from '@shared/rewound-header'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { SwarmMemberInfo } from '@shared/swarm'
-import type { AgentAccount, KettuRole, SessionSummary } from '@shared/agent-host'
+import type { AgentAccount, KettuRole } from '@shared/agent-host'
 import type { BotView } from '@shared/bots'
 import type { ModelProvider } from '@shared/providers'
 import type { PaneSelection } from '@renderer/stores/artifacts'
@@ -67,7 +67,6 @@ import { ThemeRegionBackground } from '@renderer/components/theme-region-backgro
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useCachePhase } from '@renderer/features/prompt-cache/cache-phase'
-import { BranchTrayLink } from '@renderer/features/git/git-status'
 import { limitPhrase, resetTime } from '@renderer/lib/format'
 import { retrySession } from '@renderer/app/actions'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
@@ -97,7 +96,6 @@ import {
 } from '@renderer/stores/sessions'
 import { taskFrom, useTasksStore } from '@renderer/stores/tasks'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
-import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
 import {
   AgentModelPicker,
   type ProviderModelSelection,
@@ -132,8 +130,6 @@ import {
   type QueueError,
 } from '../queue-stack-state'
 import { useSessionView } from '../use-thread'
-import { WORKTREE_ICON } from '../worktree/worktree-icon'
-import { WorktreeTrayTag } from '../worktree/worktree-tag'
 import { askSide, openSideChat, sideOverride, sideQuestionOf } from '@renderer/stores/side-chat'
 import {
   commentsOf,
@@ -144,7 +140,6 @@ import {
 import { commentsMessage } from '../entries/reply-quote'
 import { CommentList } from './comment-list'
 import { awaitsAnswer, endedOnRejection } from '../turn-phase'
-import { TrayStyles } from './affect-styles'
 import { formatAttachedArtifactsPrompt } from './artifact-attachments'
 import {
   attachmentContent,
@@ -208,13 +203,10 @@ import {
   ProviderSwitchNotice,
 } from './cache-notice'
 import { ContinueButton, QueueButton, SendButton, StopButton } from './send-button'
-import { SessionPlace } from './session-place'
-import { useTrayFold } from './tray-fold'
 import { SwitchConfirm } from './switch-confirm'
 import { SwitchStrip } from './switch-strip'
 import { WorkflowEditStrip } from './workflow-edit-strip'
-import { SpeedButton } from './speed'
-import { CacheButton, ContextButton } from './usage'
+import { ComposerFoot } from './composer-foot'
 import { useOutOfCredit } from './use-out-of-credit'
 import { useSharedAccount } from './use-shared-account'
 import { pickScopeKey, type Select } from './use-pick'
@@ -224,7 +216,7 @@ import { useBoxText, usePromptBox, type Taken } from './use-prompt-box'
 import { useSessionFolder } from '@renderer/lib/session-folder'
 import { firstWaiting, pressWaitingCard } from '../waiting-card'
 import { inFlightQueuedSend, resolveEmptyComposerQueueSend, runQueuedSendNow } from '../queue-send'
-import { holdingLimit, limitsForModel, modelOptionForValue } from '@shared/plan-limits'
+import { holdingLimit, modelOptionForValue } from '@shared/plan-limits'
 import { useClock } from '@renderer/lib/use-now'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
@@ -777,243 +769,6 @@ const PromptBoxTop = memo(function PromptBoxTop({
         </div>
       )}
     </>
-  )
-})
-
-const ComposerMeters = memo(function ComposerMeters({
-  sessionId,
-  agentId,
-  limitAgentId,
-  agentName,
-  hostId,
-  config,
-  agentAccount,
-  limitAgentAccount,
-  activeRunning,
-  starting,
-  closed,
-  reports,
-  direct,
-  live,
-  estimates,
-  limitModel,
-  activeProviderId,
-  providerLimitModel,
-  model,
-  subagent,
-}: {
-  sessionId: string
-  agentId: AgentId
-  limitAgentId: AgentId | null
-  agentName: string
-  hostId: string | null
-  config: readonly ConfigOption[]
-  agentAccount: AgentAccount | null
-  limitAgentAccount: AgentAccount | null
-  activeRunning: boolean
-  starting: boolean
-  closed: boolean
-  reports: boolean
-  direct: boolean
-  live: boolean
-  estimates: boolean | undefined
-  limitModel: ConfigOption | undefined
-  activeProviderId: string | null
-  providerLimitModel: ConfigOption | undefined
-  model: string | null
-  subagent: boolean
-}) {
-  // Per-request usage/speed/cache updates land only in this leaf, never in Composer or PromptBox.
-  const meters = useThreadsStore(
-    useShallow((s) => {
-      const sess = s.replicas[sessionId]?.state?.session
-      return {
-        speed: sess?.speed,
-        lastRequest: sess?.lastRequest,
-        turnCache: sess?.turnCache,
-        usage: sess?.usage ?? null,
-        context: sess?.context,
-      }
-    }),
-  )
-  const nativeLimits = useAgentNewestLimits(hostId, activeProviderId ? null : limitAgentId)
-  const externalMatch = useComposerProviderLimits(hostId, activeProviderId, providerLimitModel)
-  const limits = activeProviderId ? externalMatch?.limits : nativeLimits
-  const effectiveLimitModel = activeProviderId ? providerLimitModel : limitModel
-  const modelLimits = useMemo(
-    () => limitsForModel(limits ?? [], effectiveLimitModel),
-    [limits, effectiveLimitModel],
-  )
-  const effectiveLimitAccount: AgentAccount | null = activeProviderId
-    ? externalMatch
-      ? {
-          kind: 'external',
-          label: externalMatch.sourceTitle,
-          email: null,
-          ...(externalMatch.tier ? { tier: externalMatch.tier } : {}),
-        }
-      : null
-    : limitAgentAccount
-  const cache = cacheExpiry({ agentId, config: [...config], usage: meters.usage }, agentAccount)
-  const timed = cache?.expiresAt != null ? cache : null
-
-  return (
-    <span className="kettu-tray__group kettu-tray__group--end">
-      <SpeedButton speed={meters.speed} />
-      <CacheButton
-        cache={timed}
-        lastRequest={meters.lastRequest}
-        turnCache={meters.turnCache}
-        running={activeRunning}
-        used={meters.usage?.used ?? 0}
-      />
-      <AgentMarkHost.Provider value={hostId}>
-        <ContextButton
-          sessionId={sessionId}
-          agentId={agentId}
-          limitAgentId={activeProviderId ? null : limitAgentId}
-          externalSourceKey={activeProviderId ? (externalMatch?.sourceKey ?? null) : null}
-          agentName={agentName}
-          idle={!activeRunning && !starting}
-          closed={closed}
-          reports={reports}
-          direct={direct}
-          live={live}
-          estimates={estimates}
-          usage={meters.usage}
-          lastRequest={meters.lastRequest}
-          context={meters.context}
-          limits={limits ?? []}
-          holding={modelLimits}
-          account={effectiveLimitAccount}
-          model={model}
-          subagent={subagent}
-        />
-      </AgentMarkHost.Provider>
-    </span>
-  )
-})
-
-const ComposerFoot = memo(function ComposerFoot({
-  sessionId,
-  projectPath,
-  folder,
-  isBotMain,
-  swarmWorker,
-  agentWorktree,
-  shownError,
-  agentId,
-  limitAgentId,
-  agentName,
-  hostId,
-  config,
-  agentAccount,
-  limitAgentAccount,
-  activeRunning,
-  starting,
-  closed,
-  reports,
-  direct,
-  live,
-  estimates,
-  limitModel,
-  activeProviderId,
-  providerLimitModel,
-  model,
-  subagent,
-}: {
-  sessionId: string
-  projectPath: string
-  folder: string
-  isBotMain: boolean
-  swarmWorker?: SwarmMemberInfo
-  agentWorktree: NonNullable<SessionSummary['agentWorktree']> | null
-  shownError: string | null
-  agentId: AgentId
-  limitAgentId: AgentId | null
-  agentName: string
-  hostId: string | null
-  config: readonly ConfigOption[]
-  agentAccount: AgentAccount | null
-  limitAgentAccount: AgentAccount | null
-  activeRunning: boolean
-  starting: boolean
-  closed: boolean
-  reports: boolean
-  direct: boolean
-  live: boolean
-  estimates: boolean | undefined
-  limitModel: ConfigOption | undefined
-  activeProviderId: string | null
-  providerLimitModel: ConfigOption | undefined
-  model: string | null
-  subagent: boolean
-}) {
-  const { t: tSession } = useTranslation('session')
-  const trayRef = useTrayFold()
-  return (
-    <div ref={trayRef} className="ui-as-composer__tray kettu-tray kettu-tray--fold">
-      <TrayStyles />
-      <span className="kettu-tray__group">
-        <SessionPlace sessionId={sessionId} projectPath={projectPath} />
-        {swarmWorker ? (
-          agentWorktree?.branch ? (
-            <WorktreeTrayTag
-              worktree={{ path: agentWorktree.path, branch: agentWorktree.branch }}
-            />
-          ) : swarmWorker.workspaceMode !== 'inherit' ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={<span className="ui-as-tray-link kettu-tray-link--branch" data-static="" />}
-              >
-                <Glyph icon={WORKTREE_ICON} size={13} />
-                <span className="kettu-tray-link__text">
-                  {tSession(`swarm.workspace.${swarmWorker.workspaceMode}`)}
-                </span>
-              </TooltipTrigger>
-              <TooltipContent>
-                {agentWorktree ? (
-                  <span className="font-mono break-all">{hostPath(agentWorktree.path)}</span>
-                ) : (
-                  tSession(`swarm.workspace.${swarmWorker.workspaceMode}`)
-                )}
-              </TooltipContent>
-            </Tooltip>
-          ) : (
-            <BranchTrayLink projectPath={folder} sessionId={sessionId} />
-          )
-        ) : (
-          !isBotMain && <BranchTrayLink projectPath={folder} sessionId={sessionId} />
-        )}
-      </span>
-      {shownError && (
-        <p className="kettu-tray__error" role="alert" title={shownError}>
-          {shownError}
-        </p>
-      )}
-      <ComposerMeters
-        sessionId={sessionId}
-        agentId={agentId}
-        limitAgentId={limitAgentId}
-        agentName={agentName}
-        hostId={hostId}
-        config={config}
-        agentAccount={agentAccount}
-        limitAgentAccount={limitAgentAccount}
-        activeRunning={activeRunning}
-        starting={starting}
-        closed={closed}
-        reports={reports}
-        direct={direct}
-        live={live}
-        estimates={estimates}
-        limitModel={limitModel}
-        activeProviderId={activeProviderId}
-        providerLimitModel={providerLimitModel}
-        model={model}
-        subagent={subagent}
-      />
-    </div>
   )
 })
 

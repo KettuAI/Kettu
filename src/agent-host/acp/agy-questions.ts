@@ -18,6 +18,9 @@ import { mapPermissionToolCall } from './mapper'
 
 export const AGY_QUESTIONS_VERSION = '1.5.15'
 
+/** The first agy whose `/grill-me` asks a round of related questions together. */
+export const AGY_ROUNDS_VERSION = '1.6.2'
+
 /** What agy is told it may ask: forms, beside the pages of a sign-in. */
 export const AGY_ELICITATION = { form: {}, url: {} }
 
@@ -207,6 +210,7 @@ export async function askInCard(
   params: unknown,
   target: SessionTarget,
   signal: AbortSignal,
+  version: string | null,
   log?: (message: string) => void,
 ): Promise<CreateElicitationResponse | null> {
   const { mode, toolCallId, requestedSchema } = record(params) ?? {}
@@ -225,6 +229,9 @@ export async function askInCard(
         output,
         options: askOptions(ask),
         questions: ask.questions,
+        ...(version !== null && compareVersions(version, AGY_ROUNDS_VERSION) >= 0
+          ? { questionsTogether: true as const }
+          : {}),
       },
       signal,
     )

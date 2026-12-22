@@ -167,3 +167,52 @@ test('loadPluginFromSource enforces sandbox isolation, permissions, crypto, prov
   const third = await plugin.call('quota.invalidate')
   assert.deepEqual(third, { accepted: true })
 })
+
+test('files of a Bot message reach a channel plugin as handles that end with the listener', async () => {
+  const manifest = {
+    name: 'chat',
+    extensions: {
+      'sh.kettu': {
+        permissions: ['network:api.example.com', 'bots.bridge'],
+        botChannels: [{ id: 'chat', title: 'Chat', capabilities: { outboundFiles: true } }],
+      },
+    },
+  }
+  const source = `
+    module.exports.handles = []
+    const send = (url, handle) => kettu.call('network.upload', {
+      url, file: { handle, field: 'document' }, fields: { chat_id: '42' },
+    })
+    module.exports.send = send
+    kettu.on('botChannel.reply', async ({ payload }) => {
+      for (const file of payload.files ?? []) {
+        module.exports.handles.push(file.handle)
+        await send('https://api.example.com/upload', file.handle)
+      }
+      return payload.files ?? null
+    })
+  `
+  const plugin = loadPluginFromSource({ manifest, source }, { fetch: () => ({ status: 200 }) })
+  const event = {
+    channel: 'chat',
+    payload: { body: 'Here', files: [{ name: 'a.png', mimeType: 'image/png', bytes: 'png' }] },
+  }
+  const [files] = /** @type {any} */ (await plugin.emit('botChannel.reply', event))
+  assert.equal(files[0].size, 3)
+  assert.equal(files[0].bytes, undefined)
+  assert.deepEqual(plugin.requests[0]?.upload, {
+    field: 'document',
+    name: 'a.png',
+    contentType: 'image/png',
+    fields: { chat_id: '42' },
+    bytes: Buffer.from('png'),
+  })
+  const { handles, send } = /** @type {any} */ (plugin.exports)
+  await assert.rejects(send('https://api.example.com/upload', handles[0]), /already done/)
+  await assert.rejects(send('https://evil.example.org/upload', handles[0]), /not among the domains/)
+
+  const plain = structuredClone(manifest)
+  plain.extensions['sh.kettu'].botChannels[0].capabilities.outboundFiles = false
+  const old = loadPluginFromSource({ manifest: plain, source })
+  assert.deepEqual(await old.emit('botChannel.reply', event), [null])
+})

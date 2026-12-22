@@ -69,6 +69,7 @@ import {
   normalizeBotGrants,
   scopeOfLevel,
 } from '@shared/bot-grants'
+import type { BotReplyFile } from '@shared/bot-reply-files'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import { isTimeLimit, TIME_LIMITS } from '@shared/routines'
 import type { BotChangeEntry, BotTargetAccessEntry, QuestionAnswer } from '@shared/thread'
@@ -83,6 +84,15 @@ import {
 } from './channels/manager'
 import type { ChannelPairedTarget, ChannelSendResult } from './channels/types'
 import { parseDeliveryReport, REPORT_DELIVERY, type BotDeliveryReport } from './delivery'
+import {
+  ATTACH_REPLY_FILES,
+  ATTACH_REPLY_FILES_TOOL,
+  attachedText,
+  FILE_PATHS_SCHEMA,
+  parseFilePaths,
+  sentFilesText,
+} from './reply-file-tools'
+import type { AttachedFiles } from './reply-files'
 
 export const LIST_BOTS = 'list_bots'
 export const GET_BOT = 'get_bot'
@@ -120,6 +130,7 @@ export const BOT_TOOL_NAMES = [
   OPEN_BOT_CHAT,
   LIST_BOT_CHANNEL_TARGETS,
   SEND_BOT_CHANNEL_MESSAGE,
+  ATTACH_REPLY_FILES,
   CREATE_BOT,
   UPDATE_BOT,
   DELETE_BOT,
@@ -173,6 +184,7 @@ const BOT_MAIN_BOT_TOOLS: ReadonlySet<string> = new Set([
   OPEN_BOT_CHAT,
   LIST_BOT_CHANNEL_TARGETS,
   SEND_BOT_CHANNEL_MESSAGE,
+  ATTACH_REPLY_FILES,
   ANSWER_WORK_REQUEST,
   ESCALATE_WORK_REQUEST,
   REQUEST_BOT_TARGET_ACCESS,
@@ -192,6 +204,7 @@ const BOT_WORK_BOT_TOOLS: ReadonlySet<string> = new Set([
   REGISTER_PROJECT,
   UNREGISTER_PROJECT,
   REPORT_DELIVERY,
+  ATTACH_REPLY_FILES,
 ])
 
 /** A request's place in its task, when it redoes earlier work or was redone, or waits for other work. */
@@ -213,8 +226,10 @@ export function botToolsForRole(params: {
   isDerived: boolean
   isSubsession?: boolean
   hasWorktree?: boolean
+  /** Whether the session's reply goes back to a channel. */
+  answersChannel?: boolean
 }): Tool[] {
-  const { origin, isDerived, isSubsession, hasWorktree } = params
+  const { origin, isDerived, isSubsession, hasWorktree, answersChannel } = params
   if (origin === null) {
     // Without a session, as on the Marketplace's tool list: the public tools.
     return BOT_TOOLS.filter(
@@ -222,13 +237,18 @@ export function botToolsForRole(params: {
     )
   }
   if (origin === 'bot_main') {
-    return BOT_TOOLS.filter((tool) => BOT_MAIN_BOT_TOOLS.has(tool.name))
+    return BOT_TOOLS.filter(
+      (tool) =>
+        BOT_MAIN_BOT_TOOLS.has(tool.name) &&
+        (tool.name !== ATTACH_REPLY_FILES || answersChannel === true),
+    )
   }
   if (origin === 'bot_work') {
     return BOT_TOOLS.filter(
       (tool) =>
         BOT_WORK_BOT_TOOLS.has(tool.name) &&
-        (tool.name !== REPORT_DELIVERY || hasWorktree !== false),
+        (tool.name !== REPORT_DELIVERY || hasWorktree !== false) &&
+        (tool.name !== ATTACH_REPLY_FILES || answersChannel === true),
     )
   }
   if (origin === 'subagent' || origin === 'routine' || origin === 'task') {
@@ -248,6 +268,7 @@ export function isBotToolAllowedForRole(
     isDerived: boolean
     isSubsession?: boolean
     hasWorktree?: boolean
+    answersChannel?: boolean
   },
 ): boolean {
   if (!NAMES.has(name)) return false
@@ -841,6 +862,7 @@ export const BOT_TOOLS: Tool[] = [
           maxLength: BOT_CHANNEL_SEND_MAX_META_CHARS,
           description: `Optional short footer or metadata line (up to ${BOT_CHANNEL_SEND_MAX_META_CHARS} characters).`,
         },
+        files: FILE_PATHS_SCHEMA,
         recordInChannelChat: {
           type: 'boolean',
           description:
@@ -852,6 +874,7 @@ export const BOT_TOOLS: Tool[] = [
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   },
+  ATTACH_REPLY_FILES_TOOL,
   {
     name: CREATE_BOT,
     title: 'Create a Bot',
@@ -1182,10 +1205,19 @@ export interface BotToolsDeps {
     title?: string
     body: string
     meta?: string
+    files?: readonly string[]
     recordInChannelChat?: boolean
   }): Promise<
-    ChannelSendResult & { recordedInChannelChat: boolean; channelChatSessionId: string | null }
+    ChannelSendResult & {
+      recordedInChannelChat: boolean
+      channelChatSessionId: string | null
+      files?: BotReplyFile[]
+    }
   >
+  /** Whether a session's reply goes back to a channel, so files may be attached to it. */
+  answersChannel?(sessionId: string): boolean
+  /** Attaches files to the reply of a session's running turn, or takes them back with no paths. */
+  attachReplyFiles?(sessionId: string, paths: readonly string[]): Promise<AttachedFiles>
   /**
    * Enriches proposed grants with display names, marks grants the proposing Bot does not itself
    * hold, and captures provenance (`createdBy`) for the create card and created Bot.
@@ -1785,6 +1817,8 @@ export class BotTools {
           return await this.listBotChannelTargets(caller, o)
         case SEND_BOT_CHANNEL_MESSAGE:
           return await this.sendBotChannelMessage(caller, o)
+        case ATTACH_REPLY_FILES:
+          return await this.attachReplyFiles(caller, o)
         case CREATE_BOT:
           return await this.proposeCreate(caller, o)
         case UPDATE_BOT:
@@ -3092,10 +3126,29 @@ export class BotTools {
         ...(t.sendAs ? [`sendAs=${t.sendAs}`] : []),
         `active=${t.active}`,
         ...(t.proactiveSend !== null ? [`proactiveSend=${t.proactiveSend}`] : []),
+        ...(t.outboundFiles !== undefined ? [`files=${t.outboundFiles}`] : []),
       ]
       return `- ${t.channelTitle} (${fields.join(', ')})`
     })
     return okResult(lines.join('\n'), { targets })
+  }
+
+  /** Whether a session's reply goes back to a channel, which `attach_reply_files` is listed for. */
+  answersChannel(sessionId: string): boolean {
+    return this.deps.answersChannel?.(sessionId) === true
+  }
+
+  private async attachReplyFiles(
+    caller: Caller,
+    o: Record<string, unknown>,
+  ): Promise<CallToolResult> {
+    if (!this.deps.attachReplyFiles) {
+      throw new Refusal('Attaching files to a reply is unavailable in this session.')
+    }
+    const paths = parseFilePaths(o.paths)
+    if (!paths) throw new Refusal('paths must be a list of file paths.')
+    const attached = await this.deps.attachReplyFiles(caller.sessionId, paths)
+    return okResult(attachedText(attached), { ...attached })
   }
 
   private async sendBotChannelMessage(
@@ -3184,6 +3237,8 @@ export class BotTools {
       throw new Refusal('recordInChannelChat must be a boolean.')
     }
     const recordInChannelChat = o.recordInChannelChat !== false
+    const files = o.files === undefined ? [] : parseFilePaths(o.files)
+    if (!files) throw new Refusal('files must be a list of file paths.')
 
     const used = this.channelSendTurnCounts.get(caller.sessionId) ?? 0
     if (used >= MAX_BOT_CHANNEL_SENDS_PER_TURN) {
@@ -3202,10 +3257,7 @@ export class BotTools {
       else this.channelSendTurnCounts.set(caller.sessionId, current - 1)
     }
 
-    let res: ChannelSendResult & {
-      recordedInChannelChat: boolean
-      channelChatSessionId: string | null
-    }
+    let res: Awaited<ReturnType<NonNullable<BotToolsDeps['sendBotChannelMessage']>>>
     try {
       res = await this.deps.sendBotChannelMessage({
         callerSessionId: caller.sessionId,
@@ -3216,6 +3268,7 @@ export class BotTools {
         ...(title !== undefined ? { title } : {}),
         body,
         ...(meta !== undefined ? { meta } : {}),
+        ...(files.length > 0 ? { files } : {}),
         recordInChannelChat,
       })
     } catch (error) {
@@ -3249,6 +3302,7 @@ export class BotTools {
       `Sent proactive message to ${where}.`,
       ...(res.messageId ? [`Platform messageId=${res.messageId}.`] : []),
       ...(res.recordedInChannelChat ? ['Recorded in the channel chat transcript.'] : []),
+      ...sentFilesText(res.files ?? []),
     ]
     return okResult(parts.join(' '), {
       ok: true,
@@ -3260,6 +3314,7 @@ export class BotTools {
       messageId: res.messageId,
       auditId: res.auditId ?? null,
       recordedInChannelChat: res.recordedInChannelChat,
+      ...(res.files ? { files: res.files } : {}),
       ...(res.channelChatSessionId ? { channelChatSessionId: res.channelChatSessionId } : {}),
     })
   }

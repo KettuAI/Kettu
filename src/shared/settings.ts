@@ -352,6 +352,8 @@ export interface SettingsFile {
     theme: 'system' | 'light' | 'dark' // the color mode, which picks a theme's variant
     colorTheme: string // an installed theme's id, or BUILTIN_THEME_ID
     themeMix: ThemeMix // replaced whole; absent part follows the chosen theme
+    // By part of the interface: the installed theme it is drawn by, or BUILTIN_THEME_ID. Replaced whole.
+    themeComponents: Record<string, string>
     appIcon: AppIcon // the app's icon in the Dock, taskbar, windows and in-app brand marks
     /** macOS opt-in: also write custom app icon metadata to the signed .app bundle (off by default). */
     macSyncAppBundleIcon: boolean
@@ -1350,6 +1352,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     theme: 'system',
     colorTheme: BUILTIN_THEME_ID,
     themeMix: {},
+    themeComponents: {},
     appIcon: 'kettu',
     macSyncAppBundleIcon: false,
     trayIconStyle: null,

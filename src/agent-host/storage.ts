@@ -2896,6 +2896,8 @@ export interface AgentProvidersFile {
   version: 1
   legacyMigrated: boolean
   agents: Partial<Record<AgentId, AgentProvidersConfig>>
+  /** The providers each agent was given by default; absent in a file from an earlier version. */
+  decided?: Partial<Record<AgentId, readonly string[]>>
 }
 
 const AGENT_PROVIDERS_VERSION = 1
@@ -2933,6 +2935,7 @@ function parseAgentProvidersConfig(value: unknown): AgentProvidersConfig | null 
         : {}),
       ...(terminal ? { terminal } : {}),
       ...(typeof item.convert === 'boolean' ? { convert: item.convert } : {}),
+      ...(item.auto === true ? { auto: true } : {}),
     })
   }
   let defaultSelection: AgentDefaultProviderChoice | null | undefined
@@ -2975,10 +2978,18 @@ function parseAgentProvidersFile(data: Record<string, unknown>): AgentProvidersF
     const parsed = parseAgentProvidersConfig(raw)
     if (parsed) agents[id] = parsed
   }
+  let decided: AgentProvidersFile['decided']
+  if (isRecord(data.decided)) {
+    decided = {}
+    for (const [id, ids] of Object.entries(data.decided)) {
+      if (isAgentId(id) && Array.isArray(ids)) decided[id] = ids.filter(isString)
+    }
+  }
   return {
     version: 1,
     legacyMigrated: data.legacyMigrated === true,
     agents,
+    ...(decided ? { decided } : {}),
   }
 }
 

@@ -3,7 +3,7 @@
 // then from what GitHub says of it. Each field keeps where it came from.
 
 import path from 'node:path'
-import { markdownBlocks } from '@shared/artifact-document'
+import { markdownCode } from '@shared/artifact-document'
 import { guessLanguage, guessListingLanguage, listingTextIssues } from '@shared/listing-locale'
 import { LISTING_FILE, parseListingManifest, readmeLanguage } from '@shared/listing-manifest'
 import type { ListingManifest } from '@shared/listing-manifest'
@@ -409,19 +409,33 @@ export function githubNotes(
   }
 }
 
+/** The Markdown with its code blocks, and its code spans when `inline`, as `replace` gives them. */
+function replaceCode(
+  markdown: string,
+  replace: (code: string) => string,
+  { inline = false } = {},
+): string {
+  let text = ''
+  let end = 0
+  for (const { kind, from, to } of markdownCode(markdown)) {
+    if (kind === 'InlineCode' && !inline) continue
+    text += markdown.slice(end, from) + replace(markdown.slice(from, to))
+    end = to
+  }
+  return text + markdown.slice(end)
+}
+
+/** The Markdown with its code blocks blanked in place, so that the rest keeps its offsets. */
+const blankCode = (markdown: string): string =>
+  replaceCode(markdown, (code) => ' '.repeat(code.length))
+
 /**
  * The part of a changelog under the heading that names `version`; null when none does. A heading
- * inside a fenced code block is text.
+ * inside a code block is text.
  */
 export function changelogOf(text: string, version: string): string | null {
   const source = text.replace(/\r\n/g, '\n')
-  // Fences are blanked in place, so what is found around them keeps its offsets.
-  let bare = ''
-  for (const { kind, from, to } of markdownBlocks(source)) {
-    if (kind === 'FencedCode') bare += source.slice(bare.length, from) + ' '.repeat(to - from)
-  }
-  bare += source.slice(bare.length)
-  const headings = [...bare.matchAll(/^(#{1,4})[^\S\n]+(.*)$/gm)].map(
+  const headings = [...blankCode(source).matchAll(/^(#{1,4})[^\S\n]+(.*)$/gm)].map(
     ({ index, 0: line, 1: marks = '', 2: title = '' }) => {
       return { from: index, to: index + line.length, level: marks.length, title }
     },
@@ -481,14 +495,10 @@ export function licenseOfText(text: string): string | null {
 
 /** A README's lines of prose: no headings, badges, quotes, lists, tables, HTML or code. */
 function* proseLines(markdown: string): Generator<string> {
-  let fenced = false
-  for (const raw of markdown.replace(/^---\n[\s\S]*?\n---\n/, '').split(/\r?\n/)) {
+  const body = markdown.replace(/^---\n[\s\S]*?\n---\n/, '')
+  for (const raw of blankCode(body).split(/\r?\n/)) {
     const line = raw.trim()
-    if (/^(?:```|~~~)/.test(line)) {
-      fenced = !fenced
-      continue
-    }
-    if (fenced || line === '' || /^(?:#|<|>|\||[-*+] |\d+\. |---|===|\[[^\]]+\]:)/.test(line)) {
+    if (line === '' || /^(?:#|<|>|\||[-*+] |\d+\. |---|===|\[[^\]]+\]:)/.test(line)) {
       continue
     }
     const text = line
@@ -507,7 +517,6 @@ export function readmeLead(markdown: string): string | null {
   return proseLines(markdown).next().value ?? null
 }
 
-const CODE = /(^|\n)[ \t]*(```|~~~)[\s\S]*?(?:\n[ \t]*\2[^\n]*|$)|`[^`\n]+`/g
 const LINK =
   /(!?)\[((?:[^[\]]|\[[^\]\n]{0,500}\])*)\]\(\s*(<[^>\n]*>|[^()\s]+(?:\([^()\s]*\)[^()\s]*)?)(\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/g
 const DEFINITION = /^( {0,3}\[([^\]\n]+)\]:[ \t]*)(<[^>\n]*>|\S+)/gm
@@ -558,7 +567,7 @@ export function pinLinks(
       return `${bang}[${links(label)}](${pin(target, bang === '!')}${title})`
     })
   const code: string[] = []
-  const masked = markdown.replace(CODE, (found) => `\0${code.push(found) - 1}\0`)
+  const masked = replaceCode(markdown, (found) => `\0${code.push(found) - 1}\0`, { inline: true })
   const shown = new Set(
     [...masked.matchAll(IMAGE_REFERENCE)].map(([, alt = '', label]) => labelKey(label || alt)),
   )
