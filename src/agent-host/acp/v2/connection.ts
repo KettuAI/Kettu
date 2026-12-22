@@ -1410,6 +1410,10 @@ export class AcpV2Connection implements AgentConnection {
     if (!state) return
     const messageId = state.messageId
     const text = state.stripper.finish(mode)
+    const removed = state.stripper.takeRemovedTurns()
+    if (removed > 0) {
+      this.hooks.log('info', 'agy made-up user turns removed', { sessionId, count: removed })
+    }
     state.messageId = null
     if (text !== '' && target) this.emitStrippedAgyText(sessionId, target, text, messageId)
   }
@@ -1471,6 +1475,9 @@ export class AcpV2Connection implements AgentConnection {
               }
             } else {
               hasNonText = true
+              // Held text belongs before this block, not at the end of the message.
+              const held = state.stripper.flushBoundary()
+              if (held !== '') blocks.push({ type: 'text', text: held })
               blocks.push(block)
             }
           }
