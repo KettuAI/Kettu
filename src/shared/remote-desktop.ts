@@ -97,12 +97,39 @@ export type RemoteDesktopCursorShape = (typeof REMOTE_DESKTOP_CURSOR_SHAPES)[num
 
 export const REMOTE_DESKTOP_NOTICE_CODES = [
   'uipi_blocked',
+  'uipi_cleared',
   'permission_lost',
   'encoder_fallback',
   'display_asleep',
   'no_active_display',
+  'screen_saver_view_only',
+  'screen_saver_protected',
+  'screen_saver_active',
+  'screen_saver_cleared',
 ] as const
 export type RemoteDesktopNoticeCode = (typeof REMOTE_DESKTOP_NOTICE_CODES)[number]
+
+/** The notices that only end earlier ones, and which ones they end. */
+const REMOTE_DESKTOP_NOTICE_ENDS: Partial<
+  Record<RemoteDesktopNoticeCode, readonly RemoteDesktopNoticeCode[]>
+> = {
+  uipi_cleared: ['uipi_blocked'],
+  screen_saver_cleared: ['screen_saver_view_only', 'screen_saver_protected', 'screen_saver_active'],
+}
+
+/**
+ * The notice a viewer shows after `next` arrives. A code this version does not know, from a newer
+ * plugin or host, leaves the shown one alone.
+ */
+export function remoteDesktopNoticeAfter<T extends { code: RemoteDesktopNoticeCode }>(
+  shown: T | null,
+  next: T,
+): T | null {
+  if (!isRemoteDesktopNoticeCode(next.code)) return shown
+  const ends = REMOTE_DESKTOP_NOTICE_ENDS[next.code]
+  if (!ends) return next
+  return shown && ends.includes(shown.code) ? null : shown
+}
 
 export const REMOTE_DESKTOP_CLOSE_REASONS = [
   'host_disconnected',
