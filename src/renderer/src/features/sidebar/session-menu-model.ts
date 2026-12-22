@@ -24,6 +24,7 @@ export {
 export type SessionMenuItem =
   | 'stop'
   | 'retry'
+  | 'restart'
   | 'open'
   | 'pin'
   | 'pinProject'
@@ -152,6 +153,8 @@ export interface SessionMenuContext {
   botWorkVisibility?: BotWorkVisibility | null
   /** True when this Bot work session belongs to a registered project and can toggle visibility. */
   canToggleBotWorkVisibility?: boolean
+  /** Its agent can be restarted, or the menu says why not. */
+  restart?: boolean
   /** The More menu lists the project's scripts. */
   scripts?: boolean
 }
@@ -188,10 +191,12 @@ export function sessionMenuGroups(
     botWorkActive = false,
     botWorkVisibility = null,
     canToggleBotWorkVisibility = false,
+    restart = false,
     scripts = false,
   }: SessionMenuContext,
 ): SessionMenuItem[][] {
   const running = isRunning(summary)
+  const restartItem: SessionMenuItem[] = restart ? ['restart'] : []
   // Its parent archives and deletes a subagent, so its menu opens it, finds it, or stops it.
   // Keep destructive Stop out of the leading slot so touch long-press / More taps cannot hit it.
   if (summary.origin === 'subagent') {
@@ -230,13 +235,13 @@ export function sessionMenuGroups(
     const groups: SessionMenuItem[][] =
       place === 'more'
         ? [
-            [...editItems, ...visibilityItem],
+            [...editItems, ...visibilityItem, ...restartItem],
             ['openInEditor', 'showInFolder'],
             ['copySessionId', 'exportConversation'],
             ending,
           ]
         : [
-            [...unreadItem, ...editItems, ...visibilityItem],
+            [...unreadItem, ...editItems, ...visibilityItem, ...restartItem],
             [
               ...(projectVisible && !current ? (['referenceInConversation'] as const) : []),
               ...(shown ? [] : (['openInSplit'] as const)),
@@ -263,7 +268,7 @@ export function sessionMenuGroups(
     const groups: SessionMenuItem[][] = [
       recovery,
       ['unread'],
-      ['copySessionId', 'exportConversation'],
+      ['copySessionId', 'exportConversation', ...restartItem],
       running ? ['stop'] : [],
     ]
     return groups.filter((group) => group.length > 0)
@@ -312,6 +317,7 @@ export function sessionMenuGroups(
         ...(worktreeItems.length > 0 ? (['worktreeMenu'] as const) : []),
         'copyMenu',
         'exportConversation',
+        ...restartItem,
       ],
       ['closeTerminals', ...(canArchive ? (['archive'] as const) : []), 'delete'],
     ]
@@ -336,7 +342,7 @@ export function sessionMenuGroups(
             ...(scripts ? (['projectScripts'] as const) : []),
             'closeTerminals',
           ],
-          ['copyResume', 'copySessionId', 'exportConversation'],
+          ['copyResume', 'copySessionId', 'exportConversation', ...restartItem],
           ending,
         ]
       : [
@@ -360,6 +366,7 @@ export function sessionMenuGroups(
             'copySessionId',
             'showInFolder',
             'exportConversation',
+            ...restartItem,
           ],
           ending,
         ]

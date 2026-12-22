@@ -198,7 +198,8 @@ export function SortableList({
   children,
 }: {
   className?: string
-  onMove: (from: number, to: number) => void
+  /** `id` is the group that moved, which `from` misses once the list changed during the drag. */
+  onMove: (from: number, to: number, id: string) => void
   /** A press held long enough to pick a group up and let go where it began, as a click. */
   onPress?: (id: string) => void
   /** Live drag position while dragging over the list; cleared on drag end. */
@@ -230,7 +231,7 @@ function SortableListInner({
   children,
 }: {
   className?: string
-  onMove: (from: number, to: number) => void
+  onMove: (from: number, to: number, id: string) => void
   onPress?: (id: string) => void
   onPreview?: (preview: { from: number; to: number } | null) => void
   onReset: () => void
@@ -273,7 +274,7 @@ function SortableListInner({
       onReset()
       return
     }
-    onMove(source.initialIndex, source.index)
+    onMove(source.initialIndex, source.index, String(source.id))
   }
   return (
     <>

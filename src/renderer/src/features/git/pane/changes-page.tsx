@@ -30,6 +30,7 @@ import {
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { ChangeBadge } from '@renderer/features/files/change-badge'
+import { EncodingSubmenu } from '@renderer/features/files/encoding-menu'
 import { VirtualRows } from '@renderer/features/files/virtual-rows'
 import { Diff } from '@renderer/features/session/markdown'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -47,7 +48,7 @@ import { openChangeDiff, repoFileInProject } from '../open-change-diff'
 import { ErrorRow, LineBar, LineCounts, PartHead, Count } from '../rows'
 import { lastLine, projectRelative } from '../sync'
 import { sameRepoPath } from '@renderer/stores/project-repos'
-import { type Loaded, useFileDiff } from '../use-git-data'
+import { type Loaded, peekFileDiff, useFileDiff } from '../use-git-data'
 import {
   committable,
   isFileLeftOut,
@@ -542,6 +543,9 @@ const FileEntry = memo(function FileEntry({
     if (!actionsMounted) setActionsMounted(true)
   }
 
+  // Known once the change was read, as when the row was expanded.
+  const encoding = menuMounted ? peekFileDiff(status.projectPath, file)?.encoding : undefined
+
   return (
     <div
       data-kettu-slot="git-change-row"
@@ -678,6 +682,12 @@ const FileEntry = memo(function FileEntry({
                 <Glyph icon={File01Icon} size={14} />
                 {t('pane.changes.openInFiles')}
               </DropdownMenuItem>
+            )}
+            {encoding && (
+              <EncodingSubmenu
+                target={{ projectPath: status.projectPath, path: file.path, repository: true }}
+                shown={encoding}
+              />
             )}
             {!conflicted && (
               <>

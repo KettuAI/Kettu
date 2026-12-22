@@ -14,11 +14,13 @@ import type { PermissionRequest, PromptBlock, SessionTarget } from '../connectio
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import { SESSION_TIMINGS, SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
+import { SESSION_TIMINGS, type SessionEvents } from '../sessions/deps'
 import { returnedFile, sessionsFile } from '../storage'
 import { QuietBotManager } from '../testing/bot-manager'
 import { tempFolder } from '../testing/temp'
-import type { BotManager, BotManagerDeps, BotSessionBridge } from './manager'
+import type { BotManager } from './manager'
+import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import {
   BotTools,
   REGISTER_PROJECT,

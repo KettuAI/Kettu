@@ -15,7 +15,7 @@ patchedDependencies:
     hash: d90a228e5be2e3557e0678be807b0a4b5fe9169f8374f9ef440853c23612f343
     path: patches/@expo__serve-sim@0.15.2.patch
   '@shadcn/react@0.3.1':
-    hash: 357e082d47855401dee63b4ca2a544d81dd8e2fa71cf281657380dff0faa3b30
+    hash: 3d45d03ded2ed21c8933906b1827be2f31d5abdebc924ced79ffb37d85a31d3d
     path: patches/@shadcn__react@0.3.1.patch
   '@xterm/addon-webgl@0.19.0':
     hash: 6fea0f7d0df3faeff6baa557d4d369dbe7a45cce70629e4bbefe986e2617d1e2
@@ -139,7 +139,7 @@ importers:
         version: 1.7.3(@shikijs/themes@4.6.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@shadcn/react':
         specifier: ^0.3.1
-        version: 0.3.1(patch_hash=357e082d47855401dee63b4ca2a544d81dd8e2fa71cf281657380dff0faa3b30)(@types/react@19.3.0)(react@19.3.1)
+        version: 0.3.1(patch_hash=3d45d03ded2ed21c8933906b1827be2f31d5abdebc924ced79ffb37d85a31d3d)(@types/react@19.3.0)(react@19.3.1)
       '@streamdown/cjk':
         specifier: 1.0.7
         version: 1.0.7(@types/mdast@4.0.4)(mdast-util-to-markdown@2.2.0)(micromark-util-types@2.0.3)(micromark@4.0.3)(react@19.3.1)(unified@11.0.5)
@@ -8407,7 +8407,7 @@ snapshots:
 
   '@sec-ant/readable-stream@0.4.1': {}
 
-  '@shadcn/react@0.3.1(patch_hash=357e082d47855401dee63b4ca2a544d81dd8e2fa71cf281657380dff0faa3b30)(@types/react@19.3.0)(react@19.3.1)':
+  '@shadcn/react@0.3.1(patch_hash=3d45d03ded2ed21c8933906b1827be2f31d5abdebc924ced79ffb37d85a31d3d)(@types/react@19.3.0)(react@19.3.1)':
     optionalDependencies:
       '@types/react': 19.3.0
       react: 19.3.1

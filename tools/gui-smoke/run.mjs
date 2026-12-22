@@ -452,7 +452,7 @@ async function findMainWindow() {
   while (Date.now() < until) {
     for (const context of browser.contexts()) {
       for (const candidate of context.pages()) {
-        if (/\/renderer\/index\.html/.test(candidate.url())) return candidate
+        if (/(?:\/renderer|^kettu-app:\/\/app)\/index\.html/.test(candidate.url())) return candidate
       }
     }
     if (appExit) break

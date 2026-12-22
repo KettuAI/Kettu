@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
+import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { HostAwayAction } from '@renderer/features/shell/host-away-action'
 import { mediumAgo } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
@@ -120,11 +121,11 @@ export function ListingFrame({
   )
 }
 
-/** A link shown by its address without the scheme; main opens it in the system browser. */
+/** A link shown by its address without the scheme, which opens as links elsewhere do. */
 export function ExternalLink({ href }: { href: string }) {
   const shown = href.replace(/^https?:\/\//, '').replace(/\/$/, '')
   return (
-    <a className="k-mkt-link" href={href} target="_blank" rel="noreferrer" title={href}>
+    <a className="k-mkt-link" {...sessionLinkProps(href, null)} title={href}>
       <span>{shown}</span>
       <Icon icon={LinkSquare02Icon} size={12} />
     </a>

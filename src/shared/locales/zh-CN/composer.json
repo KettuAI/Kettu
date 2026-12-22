@@ -484,6 +484,18 @@
     "btw": "侧聊：问一句，不打断这一轮，也不进对话",
     "sideNoAttachments": "侧聊不带附件"
   },
+  "areaCapture": {
+    "attached": "截图已附加到输入框",
+    "attach": "附加",
+    "discard": "丢弃",
+    "kept": "截图先保留在这里，附加或丢弃后才会消失。",
+    "noComposer": "没有打开的输入框可以放截图",
+    "unavailable": "输入框现在不能添加附件",
+    "failed": "无法截图",
+    "permissionTitle": "截取区域需要屏幕录制权限",
+    "permissionBody": "在“隐私与安全性 › 录屏与系统录音”里打开 Kettu，然后重新打开 Kettu。",
+    "openSettings": "打开系统设置"
+  },
   "history": {
     "label": "历史"
   },

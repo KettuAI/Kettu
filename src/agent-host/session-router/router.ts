@@ -1210,6 +1210,12 @@ export class SessionRouter {
       if (waitExit) {
         // 等待子进程彻底退出，避免后续外部清理撞上活跃会话锁或未落盘状态。
         await this.endChildAndWait(child, REPLACE_KILL_MS)
+        if (!child.exited) {
+          return this.sendError(
+            id,
+            failureOf(new RouterError('The agent did not exit', { reason: 'still_running' })),
+          )
+        }
       } else {
         // Its stdin closes, so the child exits; a child that does not is killed after the limit.
         this.retireChild(child)

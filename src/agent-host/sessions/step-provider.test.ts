@@ -20,7 +20,8 @@ import type { Projects } from '../projects'
 import { AgentProviderManager } from '../providers/manager'
 import type { ScratchFolders } from '../scratch'
 import { SYNTHETIC_MODE_ID } from '../session-updates'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
+import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile } from '../storage'
 
 const tempDirs: string[] = []

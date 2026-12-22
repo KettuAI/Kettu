@@ -20,12 +20,13 @@ import {
   type SshAddress,
 } from '@shared/remote/hosts'
 import { normalizeShortPairingCode, parsePairingLink } from '@shared/remote/pairing'
+import { parseListenWords, type DirectListen } from '@shared/remote/listen'
 import type { DirectAddress } from '@shared/remote/protocol'
 import { isRelayHostId, isRelayRoutingMode, type RelayRoutingMode } from '@shared/remote/relay'
 import type { ReportExtra, ReportRangeName } from '@shared/report'
 import { checkCustomProxyUrl, type ProxySettings } from '@shared/settings'
 import type { UpdateChannel } from '@shared/updates'
-import { ADDRESS_PROBLEM, PORT_PROBLEM } from './control'
+import { ADDRESS_PROBLEM, LISTEN_PROBLEM, PORT_PROBLEM } from './control'
 import { LOG_LEVELS } from './logs'
 
 export type Command =
@@ -51,15 +52,17 @@ export type Command =
   | { kind: 'requests-add'; name: string | null }
   | { kind: 'requests-reject' }
   /**
-   * `noQr`：省略终端二维码，仅输出短码与配对链接（`--link` / `--no-qr`）；
+   * `noQr`：省略终端二维码，仅输出配对链接（`--link` / `--no-qr`）；
+   * `code`: also make an 8-character code, which hands the link to the account service (`--code`);
    * `yes`：跳过本次配对确认与命名提示，自动使用设备默认名称确认添加（`-y` / `--yes`）。
    */
-  | { kind: 'pair'; noQr: boolean; yes: boolean }
+  | { kind: 'pair'; noQr: boolean; code: boolean; yes: boolean }
   | { kind: 'direct' }
   /** `yes`: change it without asking. */
   | { kind: 'direct-port'; port: number; yes: boolean }
   | { kind: 'direct-add'; address: DirectAddress }
   | { kind: 'direct-remove'; address: DirectAddress }
+  | { kind: 'direct-listen'; listen: DirectListen }
   | { kind: 'direct-web'; enabled: boolean }
   | { kind: 'web-admin' }
   | { kind: 'web-admin-set'; enabled: boolean }
@@ -155,7 +158,9 @@ Commands:
   hosts pair <relay-id>        Pair with a discovered host of your Kettu account
   hosts ssh <user@host[:port]> Add a remote machine over SSH
   hosts remove <id>            Remove a paired remote host and disconnect it
-  pair [--link] [--yes]        Add a device: QR code, 8-character code, link, or live account approval
+  pair [--link] [--code] [--yes]
+                               Add a device: QR code, link, or live account approval, and an
+                               8-character code with --code
   requests [--watch]           Show or interactively watch account pairing requests
   requests add [<name>]        Add it, under another name if given, once the codes match
   requests reject              Turn it down
@@ -163,6 +168,9 @@ Commands:
   direct port <port>           Listen on another port, from 1024 to 65535
   direct add <host>:<port>     Add an address of your own, such as a forwarded port
   direct remove <host>:<port>  Remove an address of your own
+  direct listen all|<name>...  Listen on every address, or only on the interfaces and IP
+                               addresses named, such as tailscale0, eth0/ipv4 or 100.64.0.1;
+                               one that is not there is waited for, never replaced by all
   direct web on|off            Serve the web client over cleartext HTTP on the direct port
                                (off by default; trusted private network or VPN only)
   web-admin [status]           Say whether paired web clients may manage relays and pairing
@@ -232,7 +240,9 @@ Options:
                                terminals or Linux kettu.service cgroup background processes run
   --beta                       kettu update: update from the beta channel (shorthand for --channel beta)
   --channel <stable|beta>      kettu update: release channel to check (stable or beta)
-  --link                       kettu pair: omit the terminal QR code (print short code and link only)
+  --link                       kettu pair: omit the terminal QR code (print the link only)
+  --code                       kettu pair: also make an 8-character code to type on the device,
+                               which hands the link to the Kettu account service for a while
   --no-qr                      kettu pair / kettu login: omit the terminal QR code
   -w, --watch                  kettu requests: stay open and approve incoming requests interactively
   --reverse                    kettu hosts pair: also let the remote host connect back here
@@ -264,6 +274,8 @@ Environment:
   KETTU_ACCOUNT_URL            The account service to sign in to instead of https://www.kettu.sh
   KETTU_DIRECT_PORT            The port for direct connections, applied at every start; without
                                it the first start picks one at random and keeps it
+  KETTU_DIRECT_LISTEN          Where direct connections listen, applied at every start: all, or
+                               interfaces and IP addresses separated by commas
   KETTU_RELAY_LINK             The link your own relay printed, checked and used at every start
   KETTU_RELAY_LINKS            Comma- or newline-separated self-hosted relay links applied at start
   KETTU_RELAY_MODE             Host relay routing mode (priority or auto), applied at start
@@ -313,6 +325,7 @@ const OPTIONS = {
   beta: { type: 'boolean' },
   channel: { type: 'string' },
   link: { type: 'boolean' },
+  code: { type: 'boolean' },
   'no-qr': { type: 'boolean' },
   watch: { type: 'boolean', short: 'w' },
   reverse: { type: 'boolean' },
@@ -343,6 +356,7 @@ const OPTION_COMMAND: Partial<Record<OptionName, Command['kind']>> = {
   beta: 'update',
   channel: 'update',
   link: 'pair',
+  code: 'pair',
   watch: 'requests',
   reverse: 'hosts-pair',
   port: 'hosts-ssh',
@@ -467,7 +481,9 @@ export function parseCommand(argv: readonly string[]): Command {
     }
   }
   const noQr = given.has('no-qr')
-  if (command.kind === 'pair') return { ...command, noQr: noQr || given.has('link'), yes }
+  if (command.kind === 'pair') {
+    return { ...command, noQr: noQr || given.has('link'), code: given.has('code'), yes }
+  }
   if (command.kind === 'login') return { ...command, noQr }
   if (noQr) return { kind: 'usage', message: "'--no-qr' is only for kettu pair and kettu login" }
   if (command.kind === 'requests') return { ...command, watch: given.has('watch') }
@@ -608,7 +624,7 @@ function parseWords(words: string[], yes: boolean): Command {
     case 'logout':
       return extra(0) ?? { kind: 'logout' }
     case 'pair':
-      return extra(0) ?? { kind: 'pair', noQr: false, yes }
+      return extra(0) ?? { kind: 'pair', noQr: false, code: false, yes }
     case 'ssh-setup':
       return extra(1) ?? { kind: 'ssh-setup', request: rest[0] ?? null }
 
@@ -1008,6 +1024,12 @@ function parseSync(rest: string[], yes: boolean): Command {
 function parseDirect(rest: string[], yes: boolean): Command {
   const [action, value, extra] = rest
   if (action === undefined) return { kind: 'direct' }
+  if (action === 'listen') {
+    const parsed = parseListenWords(rest.slice(1))
+    return parsed
+      ? { kind: 'direct-listen', listen: parsed.listen }
+      : { kind: 'usage', message: LISTEN_PROBLEM }
+  }
   if (action !== 'port' && action !== 'add' && action !== 'remove' && action !== 'web') {
     return { kind: 'usage', message: `Unknown direct command ${quote(action)}` }
   }

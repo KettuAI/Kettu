@@ -17,8 +17,10 @@ import {
   ArrowRight01Icon,
   ArrowUp02Icon,
   Cancel01Icon,
+  ComputerIcon,
   FolderAddIcon,
   HardDriveIcon,
+  Home01Icon,
   InformationCircleIcon,
   PencilEdit02Icon,
   ReloadIcon,
@@ -27,9 +29,10 @@ import {
 import { useTranslation } from 'react-i18next'
 import { normalizeFolderName, validateFolderName } from '@shared/folder-name'
 import type { Platform } from '@shared/platform'
-import type { PathCompletion } from '@shared/remote/host-admin'
+import type { PathCompletion, PathPlaces } from '@shared/remote/host-admin'
 import { onAppEvent } from '@renderer/app/events'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
+import { GlideList } from '@renderer/components/glide-list'
 import { Button } from '@renderer/components/ui/button'
 import {
   Dialog,
@@ -66,7 +69,24 @@ import { HostScopeContext, hostScope, LOCAL_SCOPE } from '@renderer/stores/host-
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { noProjectKey, useProjectsStore } from '@renderer/stores/projects'
 import { useWebHostStore } from '@renderer/stores/web-host'
-import { homeStart, separator, typedFolder } from '@renderer/web/host-path'
+import {
+  askPlaces,
+  completing,
+  createCompleter,
+  placeAt,
+  placesOf,
+  suggestionsOf,
+  typedProblem,
+  type Place,
+} from '@renderer/web/host-folder-path'
+import {
+  homeStart,
+  lastPart,
+  pathEntries,
+  separator,
+  tabComplete,
+  typedFolder,
+} from '@renderer/web/host-path'
 import {
   crumbs,
   DRIVES,
@@ -97,6 +117,8 @@ const FOLDER_ERRORS = {
 function isComposing(event: KeyboardEvent): boolean {
   return event.nativeEvent.isComposing || event.keyCode === 229
 }
+
+const PLACE_ICONS = { home: Home01Icon, root: ComputerIcon, disk: HardDriveIcon } as const
 
 // The widths of the placeholder rows while a folder is read.
 const SKELETON_WIDTHS = ['w-2/5', 'w-3/5', 'w-1/3', 'w-2/3', 'w-1/2', 'w-2/5', 'w-7/12']
@@ -199,6 +221,8 @@ function Browser({
   const hasFolderAttachments = useHostHas('folderAttachments')
   const supportsMkdir = !attaching && hasMkdir !== false
   const supportsFolderAttachments = !attaching || hasFolderAttachments !== false
+  // An older host names no places, so the folders keep the whole width, as before.
+  const hasPlaces = useHostHas('places') === true
   const listId = useId()
   // The home folder, as `~` until the host's answer says where it is.
   const [folder, setFolder] = useState(() => initialFolder || homeStart(platform))
@@ -218,6 +242,13 @@ function Browser({
   // Counts what is asked of the host for the typed path, so an answer to an older one is dropped.
   const check = useRef(0)
   const pathInput = useRef<HTMLInputElement>(null)
+  // What the host offers for the typed path, and the one of them the arrows are on.
+  const [offered, setOffered] = useState<{
+    typed: string
+    completion: PathCompletion | null
+  } | null>(null)
+  const [marked, setMarked] = useState<string | null>(null)
+  const [known, setKnown] = useState<PathPlaces | null>(null)
   const pendingScrollPath = useRef<string | null>(null)
   const trail = useRef<HTMLElement>(null)
   const newFolderInput = useRef<HTMLInputElement>(null)
@@ -244,6 +275,18 @@ function Browser({
       live = false
     }
   }, [hostId, folder, platform, attempt, open, hostOffline])
+
+  // The disks may change while the dialog is closed, and a host that cannot tell keeps the rest.
+  useEffect(() => {
+    if (!open || hostOffline) return
+    let live = true
+    void askPlaces(hasPlaces, () => hostAt(hostId, 'paths.places', undefined)).then(
+      (places) => live && places && setKnown(places),
+    )
+    return () => {
+      live = false
+    }
+  }, [hostId, open, hasPlaces, hostOffline, attempt])
 
   const current = read && read.folder === folder ? read : null
   const completion = current && 'completion' in current ? current.completion : null
@@ -273,6 +316,19 @@ function Browser({
   const typing = typed !== null
   // This PC is no path, so typing starts from nothing there.
   const shownPath = atDrives ? '' : shownFolder
+  // The folder shown stays listed until the path in the field is another one.
+  const query = typed !== null && typed !== shownPath ? completing(typed, platform) : null
+  // The last answer stays while the next is asked for, so typing does not flash; until the first,
+  // and when the host has none, the folder shown stays.
+  const offer = query !== null && offered?.completion ? offered.completion : null
+  const suggestions = useMemo(
+    () => (query !== null && offer ? suggestionsOf(query, offer, platform) : []),
+    [query, offer, platform],
+  )
+  const markedAt = suggestions.findIndex((f) => f.path === marked)
+
+  const places = hasPlaces && !hostOffline ? placesOf(known, platform) : []
+  const place = atDrives ? null : placeAt(places, shownFolder, platform)
 
   // A deep path keeps its end, the folder shown, in view.
   useEffect(() => {
@@ -296,8 +352,20 @@ function Browser({
     pendingScrollPath.current = null
   }, [folders, listId])
 
+  useEffect(() => {
+    if (query === null) return
+    const completer = createCompleter(
+      (path) => hostAt(hostId, 'paths.complete', { path }),
+      (path, found) => setOffered({ typed: path, completion: found }),
+    )
+    completer.type(query)
+    return completer.stop
+  }, [hostId, query])
+
   const endTyping = () => {
     check.current++
+    setOffered(null)
+    setMarked(null)
     setTyped(null)
     setTypedError(null)
     setChecking(false)
@@ -330,6 +398,14 @@ function Browser({
     setTyped(shownPath)
   }
 
+  const type = (next: string) => {
+    check.current++
+    setChecking(false)
+    setTypedError(null)
+    setMarked(null)
+    setTyped(next)
+  }
+
   const cancelTyping = () => {
     endTyping()
     list.current?.focus()
@@ -351,16 +427,13 @@ function Browser({
     try {
       const found = await hostAt(hostId, 'paths.complete', { path: listing(target, platform) })
       if (asked !== check.current) return
-      // An older host names no error, and only leaves out what the path is.
-      if (found.exact?.kind === 'folder' && !found.error) {
+      const why = typedProblem(found)
+      if (why === null) {
         setRead({ folder: found.folder, completion: found })
         go(found.folder)
         return
       }
-      problem =
-        found.exact?.kind === 'file'
-          ? t('web:path.notFolder')
-          : t(FOLDER_ERRORS[found.error ?? 'missing'])
+      problem = why === 'notFolder' ? t('web:path.notFolder') : t(FOLDER_ERRORS[why])
     } catch (error) {
       if (asked !== check.current) return
       problem = errorMessage(error)
@@ -368,6 +441,35 @@ function Browser({
     setChecking(false)
     setTypedError(problem)
     pathInput.current?.focus()
+  }
+
+  const onPathKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (isComposing(event)) return
+    if (event.key === 'Enter' && !isMod(event)) {
+      event.preventDefault()
+      if (markedAt >= 0) go(suggestions[markedAt]!.path)
+      else void goToTyped()
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (suggestions.length === 0) return
+      event.preventDefault()
+      const step = event.key === 'ArrowDown' ? 1 : -1
+      const next =
+        markedAt < 0 && step < 0
+          ? suggestions.length - 1
+          : Math.min(suggestions.length - 1, Math.max(0, markedAt + step))
+      setMarked(suggestions[next]!.path)
+      document.getElementById(`${listId}-${next}`)?.scrollIntoView({ block: 'nearest' })
+    } else if (event.key === 'Tab' && !event.shiftKey) {
+      // Only the answer to this very text completes it.
+      if (query === null || !offer || offered?.typed !== query) return
+      const next =
+        markedAt >= 0
+          ? listing(suggestions[markedAt]!.path, platform)
+          : tabComplete(query, pathEntries(query, offer, 'folder', platform), offer, platform)
+      if (next === null || next === typed) return
+      event.preventDefault()
+      type(next)
+    }
   }
 
   const onEditPath = useEffectEvent(startTyping)
@@ -494,6 +596,8 @@ function Browser({
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // The matches of a typed path take their keys in its field.
+    if (offer) return
     const at = folders.findIndex((f) => f.path === selected)
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
@@ -587,22 +691,18 @@ function Browser({
               aria-invalid={typedError !== null || undefined}
               aria-describedby={typedError !== null ? `${listId}-path-error` : undefined}
               aria-busy={checking}
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={suggestions.length > 0}
+              aria-controls={listId}
+              aria-activedescendant={markedAt >= 0 ? `${listId}-${markedAt}` : undefined}
               autoComplete="off"
               autoCapitalize="off"
               autoCorrect="off"
               spellCheck={false}
               placeholder={platform === 'win32' ? 'C:\\\u2026' : '/\u2026'}
-              onChange={(event) => {
-                check.current++
-                setChecking(false)
-                setTypedError(null)
-                setTyped(event.target.value)
-              }}
-              onKeyDown={(event) => {
-                if (event.key !== 'Enter' || isMod(event) || isComposing(event)) return
-                event.preventDefault()
-                void goToTyped()
-              }}
+              onChange={(event) => type(event.target.value)}
+              onKeyDown={onPathKeyDown}
               className="h-full min-w-0 flex-1 bg-transparent px-1.5 font-mono text-xs text-primary outline-none placeholder:text-tertiary"
             />
           ) : (
@@ -701,9 +801,14 @@ function Browser({
             </p>
           ) : (
             <span className="inline-flex items-center gap-1.5">
-              {atDrives ? t('newSession.hostFolders.drives') : t('newSession.hostFolders.folders')}
-              {!hostOffline && current && !('error' in current) && !completionError && (
-                <span className="tabular-nums">{folders.length}</span>
+              {offer
+                ? t('newSession.hostFolders.matches')
+                : atDrives
+                  ? t('newSession.hostFolders.drives')
+                  : t('newSession.hostFolders.folders')}
+              {(offer ||
+                (!hostOffline && current && !('error' in current) && !completionError)) && (
+                <span className="tabular-nums">{(offer ? suggestions : folders).length}</span>
               )}
               <Tooltip>
                 <TooltipTrigger
@@ -721,6 +826,18 @@ function Browser({
               </Tooltip>
             </span>
           )}
+          {suggestions.length > 0 && typedError === null && (
+            <span className="hidden items-center gap-3.5 @md:inline-flex">
+              <span className="inline-flex items-center gap-1.5">
+                <Kbd>Tab</Kbd>
+                {t('newSession.hostFolders.complete')}
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <Kbd>↵</Kbd>
+                {t('newSession.hostFolders.goIn')}
+              </span>
+            </span>
+          )}
           {folders.length > 0 && !typing && (
             <span className="hidden items-center gap-3.5 @md:inline-flex">
               <span className="inline-flex items-center gap-1.5">
@@ -735,202 +852,248 @@ function Browser({
           )}
         </div>
       </div>
-      <div
-        ref={list}
-        role="listbox"
-        tabIndex={0}
-        aria-label={
-          atDrives
-            ? t('newSession.hostFolders.drives')
-            : t('newSession.hostFolders.list', {
-                folder: trailCrumbs.at(-1)?.name ?? shownFolder,
-              })
-        }
-        aria-activedescendant={activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
-        aria-busy={!current || opening}
-        onKeyDown={onKeyDown}
-        className={cn(
-          'relative isolate h-68 overflow-y-auto overscroll-contain rounded-xl bg-(--tray) p-1 shadow-sunk outline-none [--glide-fill-bg:var(--bg-hover)] [--tray:var(--bg-subtle)] focus-ring dark:[--tray:var(--bg-app)]',
-          opening && 'pointer-events-none opacity-60',
+      <div className="flex min-w-0 flex-col gap-2 @lg:flex-row">
+        {places.length > 0 && (
+          <PlaceList
+            places={places}
+            current={place}
+            disabled={opening || creating}
+            onGo={(next) => go(next.path)}
+          />
         )}
-      >
-        {hostOffline ? (
-          <Empty className="h-full border-0 p-6">
-            <EmptyHeader>
-              <EmptyMedia variant="icon" className="text-danger">
-                <Glyph icon={AlertCircleIcon} />
-              </EmptyMedia>
-              <EmptyTitle className="text-control">
-                {name
-                  ? t('newSession.hostFolders.hostOfflineTitle', { host: name })
-                  : t('newSession.hostFolders.hostOfflineTitleUnnamed')}
-              </EmptyTitle>
-              <EmptyDescription>{t('newSession.hostFolders.hostOfflineHint')}</EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        ) : !current ? (
-          SKELETON_WIDTHS.map((width, i) => (
-            <div key={i} className="flex h-9 items-center gap-2.5 px-2.5">
-              <Skeleton className="size-6.5 rounded-md bg-selected" />
-              <Skeleton className={cn('h-2.5 rounded-full bg-selected', width)} />
-            </div>
-          ))
-        ) : 'error' in current ? (
-          <Empty className="h-full border-0 p-6">
-            <EmptyHeader>
-              <EmptyMedia variant="icon" className="text-danger">
-                <Glyph icon={AlertCircleIcon} />
-              </EmptyMedia>
-              <EmptyTitle className="text-control">{current.error}</EmptyTitle>
-              {!atDrives && (
-                <EmptyDescription>{t('newSession.hostFolders.errorHint')}</EmptyDescription>
-              )}
-            </EmptyHeader>
-            <EmptyContent>
-              <div className="flex items-center gap-2">
-                {parent && (
-                  <Button variant="outline" size="md" onClick={() => go(parent)}>
-                    <Glyph icon={ArrowUp02Icon} data-icon="inline-start" />
-                    {t('newSession.hostFolders.goUp')}
-                  </Button>
-                )}
-                <Button variant="outline" size="md" onClick={retry}>
-                  <Glyph icon={ReloadIcon} data-icon="inline-start" />
-                  {t('newSession.hostFolders.retry')}
-                </Button>
+        <div
+          ref={list}
+          id={listId}
+          role="listbox"
+          tabIndex={0}
+          aria-label={
+            offer
+              ? t('newSession.hostFolders.matches')
+              : atDrives
+                ? t('newSession.hostFolders.drives')
+                : t('newSession.hostFolders.list', {
+                    folder: trailCrumbs.at(-1)?.name ?? shownFolder,
+                  })
+          }
+          aria-activedescendant={activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
+          aria-busy={!current || opening}
+          onKeyDown={onKeyDown}
+          // The path's field keeps the keyboard while its matches are pointed at.
+          onMouseDown={(event) => offer && event.preventDefault()}
+          className={cn(
+            'relative isolate h-68 min-w-0 shrink-0 overflow-y-auto @lg:flex-1 overscroll-contain rounded-xl bg-(--tray) p-1 shadow-sunk outline-none [--glide-fill-bg:var(--bg-hover)] [--tray:var(--bg-subtle)] focus-ring dark:[--tray:var(--bg-app)]',
+            opening && 'pointer-events-none opacity-60',
+          )}
+        >
+          {hostOffline ? (
+            <Empty className="h-full border-0 p-6">
+              <EmptyHeader>
+                <EmptyMedia variant="icon" className="text-danger">
+                  <Glyph icon={AlertCircleIcon} />
+                </EmptyMedia>
+                <EmptyTitle className="text-control">
+                  {name
+                    ? t('newSession.hostFolders.hostOfflineTitle', { host: name })
+                    : t('newSession.hostFolders.hostOfflineTitleUnnamed')}
+                </EmptyTitle>
+                <EmptyDescription>{t('newSession.hostFolders.hostOfflineHint')}</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          ) : offer && suggestions.length > 0 ? (
+            <>
+              <GlideHighlight className="bg-raised shadow-raised" />
+              {suggestions.map((entry, i) => (
+                <FolderRow
+                  key={entry.path}
+                  id={`${listId}-${i}`}
+                  entry={entry}
+                  drive={false}
+                  selected={entry.path === marked}
+                  onSelect={() => setMarked(entry.path)}
+                  onEnter={() => go(entry.path)}
+                />
+              ))}
+            </>
+          ) : offer && query !== null ? (
+            <Empty className="h-full border-0 p-6">
+              <EmptyHeader>
+                <EmptyTitle className="text-control">
+                  {offer.error
+                    ? t(FOLDER_ERRORS[offer.error])
+                    : lastPart(query, platform) === ''
+                      ? t('newSession.hostFolders.empty')
+                      : t('web:path.noMatch', { name: lastPart(query, platform) })}
+                </EmptyTitle>
+              </EmptyHeader>
+            </Empty>
+          ) : !current ? (
+            SKELETON_WIDTHS.map((width, i) => (
+              <div key={i} className="flex h-9 items-center gap-2.5 px-2.5">
+                <Skeleton className="size-6.5 rounded-md bg-selected" />
+                <Skeleton className={cn('h-2.5 rounded-full bg-selected', width)} />
               </div>
-            </EmptyContent>
-          </Empty>
-        ) : completionError ? (
-          <Empty className="h-full border-0 p-6">
-            <EmptyHeader>
-              <EmptyMedia variant="icon" className="text-danger">
-                <Glyph icon={AlertCircleIcon} />
-              </EmptyMedia>
-              <EmptyTitle className="text-control">{t(FOLDER_ERRORS[completionError])}</EmptyTitle>
-              <EmptyDescription>
-                {completionError === 'denied'
-                  ? t('newSession.hostFolders.permissionDeniedHint')
-                  : t('newSession.hostFolders.errorHint')}
-              </EmptyDescription>
-            </EmptyHeader>
-            <EmptyContent>
-              <div className="flex items-center gap-2">
-                {parent && (
-                  <Button variant="outline" size="md" onClick={() => go(parent)}>
-                    <Glyph icon={ArrowUp02Icon} data-icon="inline-start" />
-                    {t('newSession.hostFolders.goUp')}
-                  </Button>
+            ))
+          ) : 'error' in current ? (
+            <Empty className="h-full border-0 p-6">
+              <EmptyHeader>
+                <EmptyMedia variant="icon" className="text-danger">
+                  <Glyph icon={AlertCircleIcon} />
+                </EmptyMedia>
+                <EmptyTitle className="text-control">{current.error}</EmptyTitle>
+                {!atDrives && (
+                  <EmptyDescription>{t('newSession.hostFolders.errorHint')}</EmptyDescription>
                 )}
-                <Button variant="outline" size="md" onClick={retry}>
-                  <Glyph icon={ReloadIcon} data-icon="inline-start" />
-                  {t('newSession.hostFolders.retry')}
-                </Button>
-              </div>
-            </EmptyContent>
-          </Empty>
-        ) : folders.length === 0 && atDrives ? (
-          <Empty className="h-full border-0 p-6">
-            <EmptyHeader>
-              <EmptyTitle className="text-control">
-                {t('newSession.hostFolders.noDrives')}
-              </EmptyTitle>
-            </EmptyHeader>
-          </Empty>
-        ) : folders.length === 0 && !creatingFolder ? (
-          <Empty className="h-full border-0 p-6">
-            <EmptyHeader>
-              <EmptyMedia className="size-14 [&_svg]:size-full!">
-                <ProjectFolderMark size={56} />
-              </EmptyMedia>
-              <EmptyTitle className="text-control">{t('newSession.hostFolders.empty')}</EmptyTitle>
-              <EmptyDescription>
-                {attaching
-                  ? t('newSession.hostFolders.attachEmptyHint')
-                  : t('newSession.hostFolders.emptyHint')}
-              </EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        ) : (
-          <>
-            {creatingFolder && completion && !atDrives && (
-              <div className="mb-1 rounded-lg bg-raised px-2.5 py-1.5 shadow-raised">
+              </EmptyHeader>
+              <EmptyContent>
                 <div className="flex items-center gap-2">
-                  <span className="size-6.5 shrink-0 [&_svg]:size-full!">
-                    <ProjectFolderMark size={26} />
-                  </span>
-                  <input
-                    ref={newFolderInput}
-                    type="text"
-                    value={newFolderName}
-                    disabled={creating}
-                    placeholder={t('newSession.hostFolders.newFolderPlaceholder')}
-                    aria-label={t('newSession.hostFolders.newFolderLabel')}
-                    aria-invalid={createError !== null || undefined}
-                    autoComplete="off"
-                    autoCapitalize="off"
-                    spellCheck={false}
-                    onChange={(event) => {
-                      setNewFolderName(event.target.value)
-                      if (createError) setCreateError(null)
-                    }}
-                    onKeyDown={(event) => {
-                      event.stopPropagation()
-                      if (event.key === 'Escape') {
-                        event.preventDefault()
-                        cancelCreatingFolder()
-                      } else if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                        event.preventDefault()
-                        void submitCreateFolder()
-                      }
-                    }}
-                    className="h-7 min-w-0 flex-1 rounded-md bg-card px-2 text-ui text-primary shadow-outline outline-none placeholder:text-tertiary focus-ring disabled:opacity-60"
-                  />
-                  <Button
-                    type="button"
-                    size="icon-sm"
-                    disabled={creating}
-                    aria-label={t('newSession.hostFolders.createFolder')}
-                    onClick={() => void submitCreateFolder()}
-                  >
-                    {creating ? <Spinner /> : <Glyph icon={Tick02Icon} size={14} />}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    disabled={creating}
-                    aria-label={t('newSession.hostFolders.cancelNewFolder')}
-                    onClick={cancelCreatingFolder}
-                  >
-                    <Glyph icon={Cancel01Icon} size={14} />
+                  {parent && (
+                    <Button variant="outline" size="md" onClick={() => go(parent)}>
+                      <Glyph icon={ArrowUp02Icon} data-icon="inline-start" />
+                      {t('newSession.hostFolders.goUp')}
+                    </Button>
+                  )}
+                  <Button variant="outline" size="md" onClick={retry}>
+                    <Glyph icon={ReloadIcon} data-icon="inline-start" />
+                    {t('newSession.hostFolders.retry')}
                   </Button>
                 </div>
-                {createError && (
-                  <p
-                    role="alert"
-                    className="mt-1.5 flex items-center gap-1.5 pl-8.5 text-xs text-danger"
-                  >
-                    <Glyph icon={AlertCircleIcon} size={13} className="shrink-0" />
-                    <span className="min-w-0 break-words">{createError}</span>
-                  </p>
-                )}
-              </div>
-            )}
-            {folders.length > 0 && <GlideHighlight className="bg-raised shadow-raised" />}
-            {folders.map((entry, i) => (
-              <FolderRow
-                key={entry.path}
-                id={`${listId}-${i}`}
-                entry={entry}
-                drive={atDrives}
-                selected={entry.path === selected}
-                onSelect={() => setSelected(entry.path)}
-                onEnter={() => go(entry.path)}
-              />
-            ))}
-          </>
-        )}
+              </EmptyContent>
+            </Empty>
+          ) : completionError ? (
+            <Empty className="h-full border-0 p-6">
+              <EmptyHeader>
+                <EmptyMedia variant="icon" className="text-danger">
+                  <Glyph icon={AlertCircleIcon} />
+                </EmptyMedia>
+                <EmptyTitle className="text-control">
+                  {t(FOLDER_ERRORS[completionError])}
+                </EmptyTitle>
+                <EmptyDescription>
+                  {completionError === 'denied'
+                    ? t('newSession.hostFolders.permissionDeniedHint')
+                    : t('newSession.hostFolders.errorHint')}
+                </EmptyDescription>
+              </EmptyHeader>
+              <EmptyContent>
+                <div className="flex items-center gap-2">
+                  {parent && (
+                    <Button variant="outline" size="md" onClick={() => go(parent)}>
+                      <Glyph icon={ArrowUp02Icon} data-icon="inline-start" />
+                      {t('newSession.hostFolders.goUp')}
+                    </Button>
+                  )}
+                  <Button variant="outline" size="md" onClick={retry}>
+                    <Glyph icon={ReloadIcon} data-icon="inline-start" />
+                    {t('newSession.hostFolders.retry')}
+                  </Button>
+                </div>
+              </EmptyContent>
+            </Empty>
+          ) : folders.length === 0 && atDrives ? (
+            <Empty className="h-full border-0 p-6">
+              <EmptyHeader>
+                <EmptyTitle className="text-control">
+                  {t('newSession.hostFolders.noDrives')}
+                </EmptyTitle>
+              </EmptyHeader>
+            </Empty>
+          ) : folders.length === 0 && !creatingFolder ? (
+            <Empty className="h-full border-0 p-6">
+              <EmptyHeader>
+                <EmptyMedia className="size-14 [&_svg]:size-full!">
+                  <ProjectFolderMark size={56} />
+                </EmptyMedia>
+                <EmptyTitle className="text-control">
+                  {t('newSession.hostFolders.empty')}
+                </EmptyTitle>
+                <EmptyDescription>
+                  {attaching
+                    ? t('newSession.hostFolders.attachEmptyHint')
+                    : t('newSession.hostFolders.emptyHint')}
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          ) : (
+            <>
+              {creatingFolder && completion && !atDrives && (
+                <div className="mb-1 rounded-lg bg-raised px-2.5 py-1.5 shadow-raised">
+                  <div className="flex items-center gap-2">
+                    <span className="size-6.5 shrink-0 [&_svg]:size-full!">
+                      <ProjectFolderMark size={26} />
+                    </span>
+                    <input
+                      ref={newFolderInput}
+                      type="text"
+                      value={newFolderName}
+                      disabled={creating}
+                      placeholder={t('newSession.hostFolders.newFolderPlaceholder')}
+                      aria-label={t('newSession.hostFolders.newFolderLabel')}
+                      aria-invalid={createError !== null || undefined}
+                      autoComplete="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                      onChange={(event) => {
+                        setNewFolderName(event.target.value)
+                        if (createError) setCreateError(null)
+                      }}
+                      onKeyDown={(event) => {
+                        event.stopPropagation()
+                        if (event.key === 'Escape') {
+                          event.preventDefault()
+                          cancelCreatingFolder()
+                        } else if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                          event.preventDefault()
+                          void submitCreateFolder()
+                        }
+                      }}
+                      className="h-7 min-w-0 flex-1 rounded-md bg-card px-2 text-ui text-primary shadow-outline outline-none placeholder:text-tertiary focus-ring disabled:opacity-60"
+                    />
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      disabled={creating}
+                      aria-label={t('newSession.hostFolders.createFolder')}
+                      onClick={() => void submitCreateFolder()}
+                    >
+                      {creating ? <Spinner /> : <Glyph icon={Tick02Icon} size={14} />}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      disabled={creating}
+                      aria-label={t('newSession.hostFolders.cancelNewFolder')}
+                      onClick={cancelCreatingFolder}
+                    >
+                      <Glyph icon={Cancel01Icon} size={14} />
+                    </Button>
+                  </div>
+                  {createError && (
+                    <p
+                      role="alert"
+                      className="mt-1.5 flex items-center gap-1.5 pl-8.5 text-xs text-danger"
+                    >
+                      <Glyph icon={AlertCircleIcon} size={13} className="shrink-0" />
+                      <span className="min-w-0 break-words">{createError}</span>
+                    </p>
+                  )}
+                </div>
+              )}
+              {folders.length > 0 && <GlideHighlight className="bg-raised shadow-raised" />}
+              {folders.map((entry, i) => (
+                <FolderRow
+                  key={entry.path}
+                  id={`${listId}-${i}`}
+                  entry={entry}
+                  drive={atDrives}
+                  selected={entry.path === selected}
+                  onSelect={() => setSelected(entry.path)}
+                  onEnter={() => go(entry.path)}
+                />
+              ))}
+            </>
+          )}
+        </div>
       </div>
       {onNoProject && !pickOnly && (
         <button
@@ -1046,6 +1209,54 @@ function Target({
         </span>
       </code>
     </div>
+  )
+}
+
+/** The places to start from beside the folders; above them where the dialog is narrow. */
+function PlaceList({
+  places,
+  current,
+  disabled,
+  onGo,
+}: {
+  places: readonly Place[]
+  current: Place | null
+  disabled: boolean
+  onGo: (place: Place) => void
+}) {
+  const { t } = useTranslation('session')
+  return (
+    <nav
+      aria-label={t('newSession.hostFolders.places')}
+      // The padding leaves room for a focus ring, which the scrolling would cut.
+      className="no-scrollbar -m-1 shrink-0 overflow-x-auto overscroll-contain p-1 @lg:h-70 @lg:w-42 @lg:overflow-x-hidden @lg:overflow-y-auto"
+    >
+      <GlideList
+        rows="button"
+        className="isolate flex w-max gap-0.5 @lg:w-auto @lg:flex-col"
+        glideClassName="rounded-lg"
+      >
+        {places.map((place) => (
+          <button
+            key={`${place.kind}:${place.path}`}
+            type="button"
+            title={place.path}
+            disabled={disabled}
+            aria-current={place === current ? 'location' : undefined}
+            onClick={() => onGo(place)}
+            className={cn(
+              'relative flex h-8 max-w-40 shrink-0 items-center gap-2 rounded-lg px-2.5 text-left text-ui text-secondary outline-none focus-ring disabled:opacity-50 @lg:w-full @lg:max-w-none',
+              place === current && 'bg-selected text-primary',
+            )}
+          >
+            <Glyph icon={PLACE_ICONS[place.kind]} size={15} className="shrink-0 text-icon" />
+            <span className="min-w-0 truncate">
+              {place.kind === 'disk' ? place.name : t(`newSession.hostFolders.${place.kind}`)}
+            </span>
+          </button>
+        ))}
+      </GlideList>
+    </nav>
   )
 }
 

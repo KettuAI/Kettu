@@ -24,6 +24,7 @@ import type {
   StashEntry,
 } from '@shared/git'
 import type { GitEntry, ToolEntry, ToolKind } from '@shared/thread'
+import type { EncodingChoice } from '../text-encoding/decode'
 import type { CommitContext } from './commit-context'
 import type { PullRequestContext, PullRequestContextOptions } from './pull-request-context'
 import type { RepositoryTarget } from './repositories'
@@ -144,7 +145,11 @@ export interface GitServiceApi {
     path: string,
     oldPath: string | null,
     ref: string | null,
+    /** The encoding the user chose for a file, by its absolute path. */
+    choiceOf?: (file: string) => Promise<EncodingChoice>,
   ): Promise<FileDiff>
+  /** The root of the repository `projectPath` is in, or null outside one. */
+  repositoryRoot(projectPath: string): Promise<string | null>
   /** The local branches and the remotes; rejects outside a repository. */
   branches(projectPath: string): Promise<BranchList>
   /** Read-only paginated commit history graph across branches, tags, and HEAD. */

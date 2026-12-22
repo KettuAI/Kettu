@@ -37,7 +37,8 @@ import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import type { HostRelayRoute } from '@shared/remote/hosts'
 import { applyListEdit, DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { BUILTIN_THEME_ID, parseThemeFile, THEME_FORMAT, type Theme } from '@shared/themes'
-import { BotManager, type BotSessionBridge } from '../../agent-host/bots/manager'
+import { BotManager } from '../../agent-host/bots/manager'
+import type { BotSessionBridge } from '../../agent-host/bots/manager-deps'
 import { CommandsService, USER_COMMANDS_DIR } from '../../agent-host/commands/service'
 import {
   MarketSkillsService,

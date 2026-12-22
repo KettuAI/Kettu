@@ -5,68 +5,104 @@ import { defaultStopShortcut } from '@shared/computer-use'
 import {
   CUSTOMIZABLE_SHORTCUTS,
   findAllShortcutConflicts,
+  findCaptureAreaConflict,
   findToggleWindowConflict,
   isCustomizedShortcut,
   resetAllShortcuts,
   type CustomizableShortcutId,
-  type ToggleWindowShortcutStatus,
+  type GlobalShortcutId,
+  type GlobalShortcutStatus,
 } from '@shared/shortcuts'
 import { errorMessage } from '@renderer/lib/host'
-import { isWeb, platform } from '@renderer/lib/platform'
+import { isMac, isWeb, platform } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useViewStore } from '@renderer/stores/view'
-import { ControlError, SetButton } from './controls'
+import { ControlError, SetButton, SettingSwitch } from './controls'
 import type { GroupDef, RowDef, SectionDef } from './model'
 import { GroupNote } from './rows'
-import {
-  GlobalToggleShortcutControl,
-  ShortcutsCheatSheet,
-  ShortcutsFilterInput,
-} from './shortcuts-rows'
+import { GlobalShortcutControl, ShortcutsCheatSheet, ShortcutsFilterInput } from './shortcuts-rows'
 
-type RecordingTarget = CustomizableShortcutId | 'toggleWindow' | null
+type RecordingTarget = CustomizableShortcutId | GlobalShortcutId | null
+
+const NO_STATUS: Record<GlobalShortcutId, GlobalShortcutStatus | null> = {
+  toggleWindow: null,
+  captureArea: null,
+}
 
 /**
- * Settings › Shortcuts: Global toggle-window shortcut on top, followed by a single two-column
- * searchable cheat sheet of all in-app shortcuts (editable first, fixed muted after).
+ * Settings › Shortcuts: the global toggle-window shortcut on top and, on macOS, the area capture
+ * shortcut under it, followed by a single two-column searchable cheat sheet of all in-app shortcuts (editable first, fixed muted after).
  */
 export function useShortcutsSection(): SectionDef {
   const { t } = useTranslation('settings')
   const overrides = useSettingsStore((s) => s.settings.shortcuts?.overrides)
   const toggleWindow = useSettingsStore((s) => s.settings.shortcuts?.toggleWindow ?? '')
+  const captureArea = useSettingsStore((s) => s.settings.shortcuts?.captureArea ?? '')
+  const captureAreaGlobal = useSettingsStore(
+    (s) => s.settings.shortcuts?.captureAreaGlobal ?? false,
+  )
   const rawStopShortcut = useSettingsStore((s) => s.settings.computerUse.stopShortcut)
   const shown = useViewStore((s) => s.settings.open && s.settings.section === 'shortcuts')
   const [recordingId, setRecordingId] = useState<RecordingTarget>(null)
   const [filter, setFilter] = useState('')
   const [resetError, setResetError] = useState<string | null>(null)
   const [resetting, setResetting] = useState(false)
-  const [globalStatus, setGlobalStatus] = useState<ToggleWindowShortcutStatus | null>(null)
+  const [switchError, setSwitchError] = useState<string | null>(null)
+  const [statuses, setStatuses] = useState(NO_STATUS)
+  const globalStatus = statuses.toggleWindow
 
   const desktop = !isWeb
   const stopShortcut = desktop ? rawStopShortcut || defaultStopShortcut(platform) : undefined
   const activeToggleWindow = desktop && toggleWindow ? toggleWindow : undefined
+  const capturesArea = desktop && isMac
+  const activeCaptureArea = capturesArea && captureArea ? captureArea : undefined
 
-  const retryGlobal = useCallback(() => {
-    if (!desktop) return
-    void window.kettu.shortcuts.retryGlobal().then(setGlobalStatus, () => {})
-  }, [desktop])
+  const setStatus = useCallback(
+    (id: GlobalShortcutId, status: GlobalShortcutStatus) =>
+      setStatuses((current) => ({ ...current, [id]: status })),
+    [],
+  )
+  const retryGlobal = useCallback(
+    (id: GlobalShortcutId) => {
+      if (!desktop) return
+      void window.kettu.shortcuts.retryGlobal(id).then(
+        (status) => setStatus(id, status),
+        () => {},
+      )
+    },
+    [desktop, setStatus],
+  )
 
   useEffect(() => {
     if (!desktop) return
-    const stop = window.kettu.shortcuts.onGlobalStatusChanged(setGlobalStatus)
+    const stop = window.kettu.shortcuts.onGlobalStatusChanged(({ id, status }) =>
+      setStatus(id, status),
+    )
     if (shown) {
-      void window.kettu.shortcuts.globalStatus().then(setGlobalStatus, () => {})
+      for (const id of ['toggleWindow', 'captureArea'] as const) {
+        void window.kettu.shortcuts.globalStatus(id).then(
+          (status) => setStatus(id, status),
+          () => {},
+        )
+      }
     }
     return stop
-  }, [desktop, shown])
+  }, [desktop, shown, setStatus])
+
+  const failed = (['toggleWindow', 'captureArea'] as const)
+    .filter((id) => statuses[id]?.state === 'conflict' || statuses[id]?.state === 'error')
+    .join(' ')
 
   useEffect(() => {
     if (!desktop || !shown) return
-    if (globalStatus?.state !== 'conflict' && globalStatus?.state !== 'error') return
+    if (!failed) return
     // Re-try registration when returning from another app or System Settings after freeing the key.
-    window.addEventListener('focus', retryGlobal)
-    return () => window.removeEventListener('focus', retryGlobal)
-  }, [desktop, shown, globalStatus?.state, retryGlobal])
+    const retry = () => {
+      for (const id of failed.split(' ') as GlobalShortcutId[]) retryGlobal(id)
+    }
+    window.addEventListener('focus', retry)
+    return () => window.removeEventListener('focus', retry)
+  }, [desktop, shown, failed, retryGlobal])
 
   const visibleDefs = useMemo(
     () => CUSTOMIZABLE_SHORTCUTS.filter((def) => desktop || !def.desktopOnly),
@@ -84,20 +120,22 @@ export function useShortcutsSection(): SectionDef {
         desktop,
         stopShortcut,
         toggleWindowShortcut: activeToggleWindow,
+        captureAreaShortcut: activeCaptureArea,
       }),
-    [overrides, desktop, stopShortcut, activeToggleWindow],
+    [overrides, desktop, stopShortcut, activeToggleWindow, activeCaptureArea],
   )
 
-  const toggleWindowConflict = useMemo(
-    () =>
-      activeToggleWindow
-        ? findToggleWindowConflict(activeToggleWindow, overrides, platform, {
-            desktop,
-            stopShortcut,
-          })
-        : null,
-    [activeToggleWindow, overrides, desktop, stopShortcut],
-  )
+  const toggleWindowConflictOf = (candidate: string) =>
+    findToggleWindowConflict(candidate, overrides, platform, {
+      desktop,
+      stopShortcut,
+      captureAreaShortcut: activeCaptureArea,
+    })
+  const captureAreaConflictOf = (candidate: string) =>
+    findCaptureAreaConflict(candidate, overrides, platform, {
+      stopShortcut,
+      toggleWindowShortcut: activeToggleWindow,
+    })
 
   const resetAll = () => {
     setRecordingId(null)
@@ -108,6 +146,19 @@ export function useShortcutsSection(): SectionDef {
       .update({ shortcuts: { overrides: resetAllShortcuts() } })
       .catch((error: unknown) => setResetError(errorMessage(error)))
       .finally(() => setResetting(false))
+  }
+
+  const setCaptureAreaGlobal = (next: boolean) => {
+    setSwitchError(null)
+    useSettingsStore
+      .getState()
+      .update({ shortcuts: { captureAreaGlobal: next } })
+      .catch((error: unknown) => setSwitchError(errorMessage(error)))
+  }
+
+  const captureGroup: GroupDef = {
+    id: 'capture-area',
+    label: t('shortcuts.groups.captureArea'),
   }
 
   const globalGroup: GroupDef = {
@@ -139,10 +190,13 @@ export function useShortcutsSection(): SectionDef {
     card: () => (
       <ShortcutsCheatSheet
         filter={filter}
-        recordingId={recordingId === 'toggleWindow' ? null : recordingId}
+        recordingId={
+          recordingId === 'toggleWindow' || recordingId === 'captureArea' ? null : recordingId
+        }
         persistedConflicts={persistedConflicts}
         stopShortcut={stopShortcut}
         toggleWindowShortcut={activeToggleWindow}
+        captureAreaShortcut={activeCaptureArea}
         onRecordingChange={(next) => setRecordingId(next)}
       />
     ),
@@ -156,14 +210,57 @@ export function useShortcutsSection(): SectionDef {
             setting: 'shortcuts.toggleWindow',
             group: globalGroup,
             render: () => (
-              <GlobalToggleShortcutControl
+              <GlobalShortcutControl
+                id="toggleWindow"
+                clearTitle={t('shortcuts.global.clearTitle')}
                 recording={recordingId === 'toggleWindow'}
-                persistedConflict={toggleWindowConflict ?? undefined}
-                stopShortcut={stopShortcut}
+                persistedConflict={
+                  (activeToggleWindow && toggleWindowConflictOf(activeToggleWindow)) || undefined
+                }
+                findConflict={toggleWindowConflictOf}
                 status={globalStatus}
                 onRecordingChange={(active) => setRecordingId(active ? 'toggleWindow' : null)}
-                onRetry={retryGlobal}
+                onRetry={() => retryGlobal('toggleWindow')}
               />
+            ),
+          },
+        ] satisfies RowDef[])
+      : []),
+    ...(capturesArea
+      ? ([
+          {
+            id: 'shortcut-captureArea',
+            setting: 'shortcuts.captureArea',
+            group: captureGroup,
+            render: () => (
+              <GlobalShortcutControl
+                id="captureArea"
+                clearTitle={t('shortcuts.captureArea.clearTitle')}
+                recording={recordingId === 'captureArea'}
+                persistedConflict={
+                  (activeCaptureArea && captureAreaConflictOf(activeCaptureArea)) || undefined
+                }
+                findConflict={captureAreaConflictOf}
+                status={statuses.captureArea}
+                onRecordingChange={(active) => setRecordingId(active ? 'captureArea' : null)}
+                onRetry={() => retryGlobal('captureArea')}
+              />
+            ),
+          },
+          {
+            id: 'shortcut-captureAreaGlobal',
+            setting: 'shortcuts.captureAreaGlobal',
+            group: captureGroup,
+            render: () => (
+              <>
+                <ControlError error={switchError} />
+                <SettingSwitch
+                  label={t('shortcuts.items.captureAreaGlobal.name')}
+                  checked={captureAreaGlobal}
+                  disabled={!captureArea}
+                  onChange={setCaptureAreaGlobal}
+                />
+              </>
             ),
           },
         ] satisfies RowDef[])

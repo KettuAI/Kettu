@@ -54,7 +54,13 @@ import { checkCommunityListingUpdate } from './detail-update-check'
 import { formatPublisherLabel } from './discover-model'
 import type { NeedItem } from './item-page-model'
 import { ItemFactsStrip, ItemHero, type FactItem } from './item-page-parts'
-import { listingFacts, listingTextLanguages, listingReadme } from './item-page-facts'
+import {
+  linkFacts,
+  listingFacts,
+  listingLinks,
+  listingReadme,
+  listingTextLanguages,
+} from './item-page-facts'
 import { ListingReadme, ScreenshotsSection, WhatHappensSection } from './item-page-sections'
 import { publisherItem } from './published-keys'
 import { ReportDialog } from './report-dialog'
@@ -197,15 +203,18 @@ export function ThemeListingPage({
             .map((part) => t(`marketplace:themes.parts.${part}`))
             .join(' · '),
         },
-        homepage: {
-          label: t('marketplace:itemPage.facts.fonts'),
-          value: hasCustomFonts
-            ? t('marketplace:itemPage.theme.fontsCustom')
-            : t('marketplace:itemPage.theme.fontsKeepsYours'),
-        },
       },
     },
     t,
+  )
+  facts.push(
+    {
+      label: t('marketplace:itemPage.facts.fonts'),
+      value: hasCustomFonts
+        ? t('marketplace:itemPage.theme.fontsCustom')
+        : t('marketplace:itemPage.theme.fontsKeepsYours'),
+    },
+    ...linkFacts(listingLinks(listing), t),
   )
   const readme = listingReadme(listing)
   const previewImages = useThemePreviewImages(

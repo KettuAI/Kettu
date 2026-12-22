@@ -722,6 +722,8 @@ describe('isThreadEntry', () => {
       after: 'm:1',
     },
     { kind: 'compaction', id: 'c:1', status: 'completed', summary: '' },
+    { kind: 'compaction', id: 'c:2', status: 'completed', summary: '', trigger: 'idle' },
+    { kind: 'compaction', id: 'c:3', status: 'completed', summary: '', trigger: 'user' },
     { kind: 'turn_end', id: 'e:4', stopReason: 'end_turn', durationMs: 5 },
     { kind: 'turn_end', id: 'e:8', stopReason: 'cancelled', durationMs: 5, after: 't:1' },
     { kind: 'git', id: 'g:1', event: 'commit', commits: [{ oid: 'a', subject: 'b' }], more: 0 },

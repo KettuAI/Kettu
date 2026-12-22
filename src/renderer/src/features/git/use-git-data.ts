@@ -6,6 +6,7 @@ import { hostOfPath, onHost } from '@renderer/lib/host-paths'
 import { diffId, diffKey, useFilesStore } from '@renderer/stores/files'
 import { useGitStore } from '@renderer/stores/git'
 import { normalizeRepoPathKey } from '@renderer/stores/project-repos'
+import { useEncodingChoices } from '@renderer/stores/text-encodings'
 
 export interface Loaded<T> {
   data: T | null
@@ -54,7 +55,8 @@ function fileDiffRevision(
   updatedAt: number,
   file: Pick<ChangedFile, 'status' | 'insertions' | 'deletions'>,
 ): string {
-  return `${updatedAt}\0${file.status}\0${file.insertions ?? ''}\0${file.deletions ?? ''}`
+  const choices = useEncodingChoices.getState().count
+  return `${updatedAt}\0${file.status}\0${file.insertions ?? ''}\0${file.deletions ?? ''}\0${choices}`
 }
 
 function rememberFileDiff(key: string, entry: CachedFileDiff): void {
@@ -123,6 +125,8 @@ export function useFileDiff(
   enabled: boolean,
 ): FileDiffState {
   const updatedAt = useGitStore((s) => s.status[projectPath]?.updatedAt ?? 0)
+  // Part of the revision below: a chosen encoding reads the diff again.
+  useEncodingChoices((s) => s.count)
   const storeKey = diffKey(projectPath, diffId({ path: file.path, ref: null }))
   const storeDiff = useFilesStore((s) => s.diffs[storeKey]?.result ?? null)
   const key = fileDiffCacheKey(projectPath, file)
@@ -316,6 +320,8 @@ const details = new BoundedMap<string, Promise<CommitDetails>>(64)
 
 // Immutable commit file diffs, bounded so inspecting large histories stays light.
 interface CachedCommitFileDiff {
+  /** How many encodings had been chosen when it was read. */
+  choices: number
   load: Promise<FileDiff>
   value?: FileDiff
 }
@@ -348,7 +354,8 @@ export function loadCommitFileDiff(
 ): Promise<FileDiff> {
   const key = commitFileDiffKey(projectPath, oid, file)
   const cached = commitFileDiffCache.get(key)
-  if (!force && cached) {
+  const choices = useEncodingChoices.getState().count
+  if (!force && cached?.choices === choices) {
     rememberCommitFileDiff(key, cached)
     return cached.load
   }
@@ -358,7 +365,7 @@ export function loadCommitFileDiff(
     oldPath: file.oldPath,
     ref: oid,
   })
-  const entry: CachedCommitFileDiff = { load }
+  const entry: CachedCommitFileDiff = { choices, load }
   rememberCommitFileDiff(key, entry)
   load.then(
     (value) => {
@@ -385,6 +392,7 @@ export function useCommitFileDiff(
   enabled: boolean,
 ): FileDiffState {
   const key = commitFileDiffKey(projectPath, oid, file)
+  const choices = useEncodingChoices((s) => s.count)
   const [attempt, setAttempt] = useState(0)
   const forceNext = useRef(false)
   const [state, setState] = useState<Loaded<FileDiff> & { key: string }>(() => ({
@@ -413,7 +421,7 @@ export function useCommitFileDiff(
     }
     // `file` fields are captured in `key`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, key, attempt])
+  }, [enabled, key, attempt, choices])
 
   const retry = useCallback(() => {
     forceNext.current = true

@@ -20,12 +20,7 @@ import {
 } from '@shared/device-agent'
 import { projectScriptCommandProblem } from '@shared/project-scripts'
 import type { ProtocolBridgeStatus } from '@shared/protocol-bridge'
-import {
-  replyRunNotice,
-  type TerminalCall,
-  type TerminalCallAnswer,
-  type TerminalCallErrorCode,
-} from '@shared/terminal-agent'
+import { replyRunNotice, type TerminalCall, type TerminalCallAnswer } from '@shared/terminal-agent'
 import { DeviceAccessStore } from './devices/access'
 import { ArtifactPositionStore, LOCAL_DEVICE } from './artifacts/positions'
 import { ArtifactProjectFiles, csvShapeOf } from './artifacts/project-files'
@@ -35,7 +30,7 @@ import type nodeNet from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import type tls from 'node:tls'
-import { cp, mkdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
+import { mkdir, readFile, realpath, stat } from 'node:fs/promises'
 import WebSocket from 'ws'
 import {
   hasActiveBackgroundWork,
@@ -50,7 +45,6 @@ import {
 } from '@shared/agent-host'
 import { OWNER } from '@shared/artifact-comments'
 import { flushLog, logFolder, redactLogText, writeLog } from '@shared/log/process-log'
-import type { PinnedMigrator } from '@shared/migration-contract'
 import {
   carryOf,
   servedInProject,
@@ -135,7 +129,6 @@ import type {
   HostThemeSummary,
   HostToMain,
   MainToHost,
-  NodeRuntime,
   ReportBuildResult,
   SettingFacts,
   SettingsCall,
@@ -145,6 +138,7 @@ import type {
   ThemeCallAnswer,
   ThemeCallResult,
 } from '@shared/host-control'
+import { effectiveIdleArchiveDays } from '@shared/idle-archive'
 import { CONTENT_ENTRIES, CURRENT_FORMATS, type ArtifactExportFormat } from '@shared/artifact-types'
 import {
   isComputerScreenToolName,
@@ -153,13 +147,12 @@ import {
   type RemoteComputerCallResult,
   type RemoteComputerHoldSnapshot,
 } from '@shared/computer-use'
-import type { Platform } from '@shared/platform'
 import { isNonLimitTurnError, limitsForModel } from '@shared/plan-limits'
 import { sessionModel } from '@shared/session-groups'
 import type { PortChannel } from '@shared/port-channel'
-import type { FromPort, PortErrorCode } from '@shared/port-rpc'
+import type { FromPort } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
-import type { MemoryBackendId, MemorySource } from '@shared/memory'
+import type { MemoryBackendId } from '@shared/memory'
 import type { MemoryProvidersConfig } from '@shared/plugin-memory'
 import { DEFAULT_SETTINGS, piPermissionModesEnabled, type HostSettings } from '@shared/settings'
 import {
@@ -182,16 +175,13 @@ import {
   type MarketCallAnswer,
   type MarketResults,
 } from '@shared/market-publish'
-import { HARNESSES_FOLDER, KETTU_HOME_FOLDER } from '@shared/storage'
 import type {
   AgentId,
-  DigestedThreadEntry,
   FormValues,
   FromDevice,
   FromKettuEvent,
   FromSession,
   QuestionAnswer,
-  ThreadEntry,
   UserContent,
 } from '@shared/thread'
 import { TranslationRuns } from '@shared/thought-auto-translate'
@@ -207,7 +197,7 @@ import { agentOptionsFile, AgentOptionsStore, startModeIn } from './agent-option
 import { shouldSuppressBotWorkAttention } from './attention'
 import { formatHistoryTurn } from './carried-context'
 import { SessionDispatcher } from './session-dispatcher'
-import { toolAgentStatus } from './session-tools'
+import { toolAgentStatus } from './session-tools/status'
 import { FULL_ACCESS_RANK, isRanked, unrankedModeAllowed, type ModeRank } from './started-mode'
 import { workflowPermissionRank } from '@shared/permission-modes'
 import {
@@ -266,13 +256,8 @@ import { registerContentCapability } from './artifacts/types/capability'
 import { ExportError, exportVersion } from './artifacts/types/export'
 import { ArtifactTypes } from './artifacts/types/registry'
 import { upgradeContent } from './artifacts/types/writes'
-import {
-  AgentManager,
-  processLauncher,
-  type AgentLauncher,
-  type AgentManagerDeps,
-  type AgentTimings,
-} from './agents'
+import { AgentManager } from './agents'
+import { processLauncher } from './agent-manager/deps'
 import { buildCatalog, configFolders, type AgentDefinition } from './catalog'
 import { MAIN_BROWSER_SOURCE, SessionBrowserTabs } from './browser-tabs'
 import {
@@ -319,7 +304,6 @@ import { HostFsService } from './host-fs'
 import { HtmlPreviews } from './html-preview'
 import { buildHostActivitySnapshot } from './live-activity'
 import { MediaService } from './media'
-import { MemoryError, type MemoryErrorCode } from './memory/errors'
 import { MemoryService } from './memory/service'
 import { isMemoryToolName } from './memory/tools'
 import { catalogFile, MarketCatalogService } from './marketplace/catalog'
@@ -330,8 +314,8 @@ import { MarketConnectionsService } from './marketplace/connections'
 import { createPublicFetch } from './marketplace/mcp-fetch'
 import { logText } from './localized-error'
 import { parseSignIns } from './marketplace/oauth'
-import { createHash } from 'node:crypto'
-import { Answers, answersFile } from './mcp-router/answers'
+import { createHash, randomBytes } from 'node:crypto'
+import { Answers, answersFile, specDigest } from './mcp-router/answers'
 import { McpRouter } from './mcp-router/router'
 import { McpCalls } from './mcp-router/calls'
 import {
@@ -406,12 +390,15 @@ import {
 import { parseMcpPaste } from './marketplace/mcp-paste'
 import { importedServer, type ConfiguredMcp, type McpConfigFile } from './marketplace/mcp-config'
 import { findCommand, isExecutableFile, type Env } from './find-command'
-import type { GitServiceApi, GitServiceDeps } from './git/api'
+import type { GitServiceApi } from './git/api'
 import { createExec, type ExecRunner } from './git/exec'
 import { GitRetains } from './git/retains'
 import type { SkillsListResponse } from './codex/protocol'
 import { completePath, createDirectory, listDrives } from './path-completion'
+import { listPlaces } from './host-places'
 import { folderName, pathKey, samePath } from './paths'
+import { NO_CHOICE, type EncodingChoice } from './text-encoding/decode'
+import { FileEncodingStore } from './text-encoding/store'
 import { isInRepository } from './project-repositories'
 import { PluginChannels } from './plugin-runtime/channels'
 import { CardImageProxy } from './plugin-runtime/card-images'
@@ -442,7 +429,7 @@ import { PluginTools } from './plugin-runtime/tools'
 import { PluginWebSockets } from './plugin-runtime/ws'
 import { WebPreviewService } from './web-preview'
 import { PreparedRecords, preparedFile, settingsTargets } from './prepared'
-import { processControl, type ProcessControl } from './process-tree'
+import { processControl } from './process-tree'
 import { ProjectHooksAnswers } from './project-hooks'
 import {
   codexDiscovery,
@@ -463,12 +450,8 @@ import {
 import { ProjectMcpAnswers } from './project-mcp'
 import { Projects } from './projects'
 import { stopAgyWorker } from './acp/agy-worker-client'
-import { claudeOutside, type OutsideReader } from './outside-sessions'
-import {
-  claudeCacheTtl,
-  createClaudeTranscriptPathCache,
-  type CacheTtlReader,
-} from './prompt-cache'
+import { claudeOutside } from './outside-sessions'
+import { claudeCacheTtl, createClaudeTranscriptPathCache } from './prompt-cache'
 import { proxyFetch } from './proxy-fetch'
 import { ProxyHealthMonitor } from './proxy-health'
 import { QUIT_LIMITS, runQuitStage, type QuitStep } from './quit'
@@ -482,16 +465,17 @@ import { piModelRequests } from './model-requests/pi'
 import { byHarness } from './model-requests/reader'
 import { AcpMessages, acpModelRequests } from './model-requests/acp-messages'
 import { IdleRelease } from './idle-release'
+import { IDLE_DAY_MS, IdleArchiver } from './sessions/idle-archive'
 import { LoadMonitor } from './load/monitor'
 import { SystemReader } from './load/system'
-import { PortHub, type Handlers, type RequestContext } from './rpc'
+import { PortHub, type Handlers } from './rpc'
 import {
   Attachments,
   materializeStepAttachment,
   readMaterializedAttachmentText,
   toArrayBuffer,
 } from './attachments'
-import { RoutinesManager, type RoutineTimings } from './routines/manager'
+import { RoutinesManager } from './routines/manager'
 import { AutoFixService } from './autofix/service'
 import { TaskEngine, type TaskSessionHooksRef, type WrittenDocument } from './workflow/engine'
 import {
@@ -519,7 +503,6 @@ import {
 } from './workflow/completion-report'
 import { deliveryOf } from './workflow/views'
 import type { RoutineSessionHooksRef } from './routines/hooks'
-import type { RoutineClock } from './routines/scheduler'
 import { ScratchFolders } from './scratch'
 import { createWorktreeGit } from './worktrees/git'
 import { WorktreeManager } from './worktrees/manager'
@@ -527,7 +510,8 @@ import { ComputerDriver, probePermissions } from './computer/driver'
 import { ComputerToolsRouter } from './computer/remote-router'
 import { ComputerUse } from './computer/service'
 import { SessionFiles } from './session-files'
-import { SessionManager, type SessionTimings } from './sessions'
+import { SessionManager } from './sessions'
+import type { SessionMcp } from './sessions/deps'
 import {
   canonicalizeConfigDir,
   primaryConfigDirFor,
@@ -540,7 +524,7 @@ import type {
   RegisterImportConfigDirParams,
   RegisterImportConfigDirResult,
 } from '@shared/agent-host'
-import { EnvironmentService, type EnvironmentServiceDeps } from './shell-env'
+import { EnvironmentService } from './shell-env'
 import { hasUsableBoundProvider, type AgentProvidersConfig } from '@shared/agent-providers'
 import { ProviderLibrary, type ProviderLibraryService } from './providers'
 import { mergeProviderToolOptions } from './providers/tool-options'
@@ -549,7 +533,6 @@ import {
   ProtocolBridgeSupervisor,
   protocolBridgeReason,
   type ProtocolBridgeAnswer,
-  type SpawnBridgeHelper,
 } from './bridge'
 import type { SessionProviderLaunchSpec } from './providers/adapters'
 import { AgentProviderManager } from './providers/manager'
@@ -582,18 +565,15 @@ import {
   type LogFn,
 } from './storage'
 import { GitHubStar, gitHubStarFile } from './github-star'
-import { digestEntries } from './threads/digest'
-import type { ImageMode } from './threads/model'
-import { ThreadStore, type ThreadWorkerFactory } from './threads/store'
-import { UsageManager, type UsageTimings } from './usage/manager'
+import { ThreadStore } from './threads/store'
+import { UsageManager } from './usage/manager'
 import { recordHidden } from './usage/record'
-import type { LogReader } from './usage/model'
 import type { SessionStart } from './turn-origin'
 import { consumeUpdateResume } from './update-resume'
 import { LimitNotices, limitNoticeText, type LimitNotice } from './limit-notices'
 import { LOG_READERS } from './usage/readers'
 import { AGY_EXTRA_HOMES_ENV } from './usage/readers/antigravity'
-import { UsageStore, type UsageWorkerFactory } from './usage/store'
+import { UsageStore } from './usage/store'
 import { createValidators } from './validate'
 import { backupKey, providerTerminalBackupsFile, SealedConfigBackups } from './config-backup'
 import {
@@ -629,284 +609,35 @@ import {
   type McpTerminalApp,
   type McpTerminalTarget,
 } from '@shared/mcp-terminal'
-
-// The agent menu reads a running agent's options again once they are older than this.
-const OPTIONS_FRESH_MS = 5 * 60_000
-/** How long a used-up window's notice waits for the turn it stopped to fail. */
-const LIMIT_MERGE_MS = 2_000
-/** A turn that failed this long before its window was used up counts as stopped by it. */
-const LIMIT_FAILED_WITHIN_MS = 15_000
-/** The harnesses whose connection answers a page's question in a session with no tools at all. */
-const QUESTION_HARNESSES: ReadonlySet<HarnessId> = new Set(['claude-code'])
-
-/** Refuses a port that is not a desktop app's: only one runs browser calls for the host. */
-function browserApp(ctx: RequestContext): void {
-  if (!ctx.device?.browser) {
-    throw new HostError('forbidden', 'Only a paired desktop app answers browser calls')
-  }
-}
-
-/** A window, and a device that said so, read stored images by hash; other devices get bytes. */
-function imagesFor(device: PortDevice | null): ImageMode {
-  return device && !device.imageRefs ? 'inline' : 'refs'
-}
-
-/**
- * A desktop window, and a paired device that negotiated `TOOL_DIGESTS_FEATURE`, read long folded
- * tool outputs and inputs as digests and fetch the full entry on demand via `sessions.entry`.
- */
-function digestsFor<T extends { entries: ThreadEntry[] }>(
-  device: PortDevice | null,
-  page: T,
-): T | (Omit<T, 'entries'> & { entries: DigestedThreadEntry[] }) {
-  return !device || device.toolDigests ? digestEntries(page) : page
-}
-
-/** What a message or answer from a paired device's port keeps of it; none from a window. */
-function fromDevice(device: PortDevice | null): FromDevice | undefined {
-  return device ? { id: device.id, name: device.name } : undefined
-}
-
-/** The user's own writes to Kettu's memory, from Settings, name no agent or session. */
-const BY_USER: MemorySource = { agentId: null, sessionId: null }
-
-const MEMORY_ERRORS: Record<MemoryErrorCode, PortErrorCode> = {
-  invalid: 'invalid_params',
-  secret: 'invalid_params',
-  full: 'conflict',
-  not_found: 'not_found',
-  conflict: 'conflict',
-  off: 'unavailable',
-  unavailable: 'unavailable',
-  read_only: 'forbidden',
-}
-
-/** How long a server checked after a failed call goes before another failure checks it again. */
-const FAILURE_CHECK_MS = 60_000
-/** Within the limit of a quit's save: how long the last artifact edits may hold up the close. */
-const LAST_EDITS_MS = 200
-/** Timeout for remote bridge discovery/context calls (`list_targets`, `account_context`). */
-const HOST_BRIDGE_DISCOVERY_TIMEOUT_MS = 10_000
-/** Timeout for remote bridge RPC calls forwarded to another host. */
-const HOST_BRIDGE_CALL_TIMEOUT_MS = 45_000
-/** Timeout for slow remote Bot dispatch/migration calls (`sessions.create` / `bots.moveIn`). */
-const HOST_BRIDGE_DISPATCH_TIMEOUT_MS = 120_000
-/** Retention window (ms) for adopting late `dispatch_session` responses that arrive after timeout. */
-const LATE_REMOTE_DISPATCH_TTL_MS = 10 * 60_000
-/** 插件常规远程数据原语调用超时（毫秒）。 */
-const PLUGIN_REMOTE_TIMEOUT_MS = 30_000
-/** 插件流式文件发送（`remote.inbox.send`）调用超时（毫秒）。 */
-const PLUGIN_REMOTE_INBOX_SEND_TIMEOUT_MS = 120_000
-
-/** The address of Kettu's connector service, which development may point elsewhere. */
-function connectorUrl(): string {
-  return (
-    process.env.KETTU_CONNECTORS_URL?.trim().replace(/\/+$/, '') || 'https://connectors.kettu.sh'
-  )
-}
-
-/** How a session's agent reached a library server it was handed. */
-interface McpHanded {
-  name: string
-  how: 'router' | 'agent' | 'gateway'
-}
-
-/** Runs a memory request, its refusals crossing the port with `memory_<code>` as `data.reason`. */
-async function memoryCall<T>(run: () => Promise<T>): Promise<T> {
-  try {
-    return await run()
-  } catch (error) {
-    if (!(error instanceof MemoryError)) throw error
-    throw new HostError(MEMORY_ERRORS[error.code], error.message, {
-      reason: `memory_${error.code}`,
-    })
-  }
-}
-
-/** The harnesses whose sessions hold a folder's own servers and settings for the user. */
-const FOLDER_HELD_HARNESSES: ReadonlySet<HarnessId> = new Set([
-  'claude-code',
-  'codex',
-  'opencode',
-  'kilo',
-  'qwen',
-  'kiro',
-  'deveco',
-])
-
-export interface HostOptions {
-  userDataPath: string
-  appVersion: string
-  platform: Platform
-  nodeRuntime: NodeRuntime
-  fakeAgentPath: string | null
-  /** The session router's bundle, which a per-session agent's process runs under. */
-  sessionRouterPath?: string | null
-  /** The bundle of the process that runs Cline's SDK; without it Cline runs over ACP. */
-  clineHostPath?: string | null
-  /**
-   * The MCP bridge, which stdio-only agents reach the library's servers by; without it they get
-   * commands.
-   */
-  mcpBridgePath?: string | null
-  /**
-   * The installed protocol converter's binary, downloaded first when missing; without it main or
-   * the daemon is asked through host:protocol-bridge.
-   */
-  ensureProtocolBridge?: (onProgress: (percent: number) => void) => Promise<string>
-  /** Optional protocol conversion sidecar spawner override for tests. */
-  spawnProtocolBridge?: SpawnBridgeHelper
-  /**
-   * What the daemon's own entries in agents' files run, its `kettu` command; the desktop app's
-   * run the bridge itself.
-   */
-  mcpCommandPath?: string | null
-  /** The AppImage the desktop app runs from; null elsewhere. */
-  appImagePath?: string | null
-  settings: HostSettings
-  baseEnv: Env
-  send(message: HostToMain): void
-  /** The git service, or how to make one with the host's log; without it every `git.*` fails. */
-  git?: GitServiceApi | ((deps: GitServiceDeps) => GitServiceApi) | null
-  launcher?: AgentLauncher
-  resolveEnv?: EnvironmentServiceDeps['resolve']
-  probeNode?: EnvironmentServiceDeps['probe']
-  detect?: AgentManagerDeps['detect']
-  /** Each agent's protocol over the catalog's, as a test runs the fake ACP agent under its id. */
-  protocols?: AgentManagerDeps['protocols']
-  /** Drivers over the built-in ones, as a test's own. */
-  drivers?: AgentManagerDeps['drivers']
-  agentTimings?: Partial<AgentTimings>
-  sessionTimings?: Partial<SessionTimings>
-  /** How long a minute of a run's time limit lasts, shortened by tests. */
-  routineTimings?: Partial<RoutineTimings>
-  /** The scheduler's clock and timer; the system's by default, or a test's. */
-  routineClock?: RoutineClock
-  /** How long after an agent's traffic its process tree is listed again. */
-  treeNoteMs?: number
-  /** How long a reached limit notice waits for a failed turn to merge with it. */
-  limitMergeMs?: number
-  /** Lists and stops the agents' process trees; the system's tools by default. */
-  processControl?: ProcessControl
-  mirrorTraffic?: boolean
-  /** Starts the worker that owns the thread database; without it no thread is stored. */
-  threadWorker?: ThreadWorkerFactory
-  /** Starts the worker that owns the usage database; without it no usage is kept. */
-  usageWorker?: UsageWorkerFactory
-  /** 可选跨机调度桥覆盖（测试可直接直连另一台 TestHost，无需经过 Electron 主进程）。 */
-  hostBridge?: (call: HostBridgeCall) => Promise<HostBridgeAnswer>
-  /** 可选插件远程数据原语调用覆盖（便于单元测试直连模拟端，无需经主进程转发）。 */
-  pluginRemote?: (pluginId: string, call: PluginRemoteCall) => Promise<PluginRemoteAnswer>
-  usageTimings?: Partial<UsageTimings>
-  /** The agents' log readers, for the manager; the worker has its own. */
-  usageReaders?: readonly LogReader[]
-  /** Where the agents' logs are looked for; the user's home by default. */
-  homeDir?: string
-  /** Optional override for `KettuAI/migrate` download base URL (for tests / offline mirrors). */
-  migratorReleaseBaseUrl?: string
-  /** The `kettu-migrate.mjs` to run instead of the pinned one (for tests). */
-  migratorPinned?: PinnedMigrator
-  /** Optional injectable fetch for `MigratorRunner` (for deterministic tests). */
-  migratorFetch?: typeof globalThis.fetch
-  /** Where harness packages are installed; `~/.kettu/harnesses` by default, which apps share. */
-  harnessesDir?: string
-  /** Reads a session's prompt cache lifetime; Claude Code's transcripts by default. */
-  cacheTtl?: CacheTtlReader
-  /** Reads Claude Code sessions run outside Kettu; tests pass their own. */
-  outside?: OutsideReader
-  /** The desktop app's computer use; the daemon has none. */
-  computer?: ComputerHostOptions | null
-  /** 可选：测试或宿主注入的本地文件管理器定位回调；默认经 `host:reveal-path` 发往主进程。 */
-  revealPath?: (targetPath: string, isDirectory: boolean) => Promise<boolean>
-  /** Optional: opens an http(s) URL in the host browser; defaults to sending `host:open-browser`. */
-  openBrowser?: (url: string) => Promise<boolean>
-  /** Optional: brings the desktop window to the foreground; defaults to sending `host:focus-window`. */
-  focusWindow?: () => void
-  /** What the host's requests to Kettu's download service say they are: the app or the daemon. */
-  userAgent?: string
-  /** Initial active Kettu account id for artifact ownership and isolation; null when signed out. */
-  accountId?: string | null
-  /** Whether the parent process answers `host:resolve-proxy` for OS system proxy lookups. */
-  canResolveSystemProxy?: boolean
-  /** Optional injected OS system proxy resolver (primarily for tests); defaults to `host:resolve-proxy`. */
-  resolveSystemProxy?: SystemProxyResolver
-  /** 当前宿主主进程是否自带内置浏览器（桌面端为 true，无头 daemon 为 false）。 */
-  hasMainBrowser?: boolean
-  /** True when hosted by the Electron desktop app; false/absent under the headless daemon. */
-  isDesktopApp?: boolean
-  /** Whether a consumer reads `host:live-activity` snapshots; defaults to true when omitted. */
-  liveActivityEnabled?: boolean
-  /** Startup delay (ms) before the first archived bot_work retention maintenance pass. */
-  botWorkRetentionStartupDelayMs?: number
-  /** Interval (ms) between periodic archived bot_work retention maintenance passes. */
-  botWorkRetentionIntervalMs?: number
-  /** Invoked as soon as the host instance is constructed, so IPC replies never deadlock startup. */
-  onCreated?: (host: AgentHost) => void
-}
-
-/** What the desktop app gives the host for computer use. */
-export interface ComputerHostOptions {
-  /** The `cua-driver` program in the app's resources, which may be missing in a checkout. */
-  driverPath: string
-  /** Kettu's own process and app ids, which computer use never touches. */
-  selfPid: number
-  selfIds: string[]
-}
-
-/** Whether a path is a directory, without raising when it is not there. */
-async function isDirectory(folder: string): Promise<boolean> {
-  return (await stat(folder).catch(() => null))?.isDirectory() ?? false
-}
-
-/**
- * Kettu used to install harness packages beside its own data, where uninstalling the app could
- * take them along. Moves that folder to the user's home once; a folder on another volume is
- * copied instead.
- */
-async function moveHarnessInstalls(
-  legacy: string,
-  target: string,
-  log: (message: string) => void,
-): Promise<void> {
-  if (!(await isDirectory(legacy)) || (await isDirectory(target))) return
-  await mkdir(path.dirname(target), { recursive: true })
-  try {
-    await rename(legacy, target)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EXDEV') {
-      log(`Could not move ${legacy} to ${target}: ${(error as Error).message}`)
-      return
-    }
-    try {
-      await cp(legacy, target, { recursive: true })
-      await rm(legacy, { recursive: true, force: true })
-    } catch (copyError) {
-      log(`Could not move ${legacy} to ${target}: ${(copyError as Error).message}`)
-    }
-  }
-}
-
-function harnessesFolder(options: HostOptions): string {
-  return (
-    options.harnessesDir ??
-    path.join(options.homeDir ?? os.homedir(), KETTU_HOME_FOLDER, HARNESSES_FOLDER)
-  )
-}
-
-const REPLY_RUN_ERRORS: Record<TerminalCallErrorCode, PortErrorCode> = {
-  not_found: 'not_found',
-  restricted: 'restricted',
-  not_allowed: 'terminal_not_allowed',
-  stopped: 'busy',
-  unavailable: 'unavailable',
-  failed: 'conflict',
-}
-
-/** Whether the user referenced a surface in a message to `sessionId`, or to New session's. */
-function sharedWith(shared: Map<string, string | null>, id: string, sessionId: string): boolean {
-  const to = shared.get(id)
-  return to !== undefined && (to === null || to === sessionId)
-}
+import {
+  type McpHanded,
+  type SessionToolNames,
+  connectorUrl,
+  sharedWith,
+  FOLDER_HELD_HARNESSES,
+  QUESTION_HARNESSES,
+  REPLY_RUN_ERRORS,
+  fromDevice,
+  imagesFor,
+  digestsFor,
+  memoryCall,
+  browserApp,
+  BY_USER,
+} from './host/helpers'
+import { type HostOptions, harnessesFolder, moveHarnessInstalls } from './host/options'
+import {
+  LIMIT_MERGE_MS,
+  LIMIT_FAILED_WITHIN_MS,
+  FAILURE_CHECK_MS,
+  HOST_BRIDGE_DISCOVERY_TIMEOUT_MS,
+  HOST_BRIDGE_DISPATCH_TIMEOUT_MS,
+  HOST_BRIDGE_CALL_TIMEOUT_MS,
+  LATE_REMOTE_DISPATCH_TTL_MS,
+  PLUGIN_REMOTE_INBOX_SEND_TIMEOUT_MS,
+  PLUGIN_REMOTE_TIMEOUT_MS,
+  LAST_EDITS_MS,
+  OPTIONS_FRESH_MS,
+} from './host/timings'
 
 export class AgentHost {
   readonly diagnostics: Diagnostics
@@ -990,6 +721,8 @@ export class AgentHost {
   /** Validated artifact templates provided by enabled plugins. */
   private readonly pluginTemplates: PluginTemplates
   readonly hub: PortHub
+  /** This start of the host, told with what counts from it: the sessions' snapshots and patches. */
+  private readonly epoch = randomBytes(6).toString('base64url')
   private settings: HostSettings
   private readonly git: GitServiceApi | null
   /** Runs git for the project's files, with the agent environment. */
@@ -1004,6 +737,20 @@ export class AgentHost {
   private readonly media: MediaService
   private botWorkRetentionStartTimer: ReturnType<typeof setTimeout> | null = null
   private botWorkRetentionInterval: ReturnType<typeof setInterval> | null = null
+  /** Archives the sessions left without activity for as long as the user chose. */
+  private readonly idleArchiver = new IdleArchiver({
+    now: () => Date.now(),
+    days: () =>
+      effectiveIdleArchiveDays(
+        this.settings.archiveInactiveDays,
+        this.settings.archiveInactiveConfirmedDays,
+      ),
+    connected: () => this.hub.interactivePorts().length > 0,
+    candidates: (idleMs) => this.sessions.inactiveSessions(idleMs),
+    archive: (sessionId, idleMs, wanted) =>
+      this.sessions.archiveInactive(sessionId, idleMs, wanted),
+    log: (level, message) => this.diagnostics.log(level, message),
+  })
   private readonly htmlPreviews: HtmlPreviews
   private gitUnsubscribe: (() => void)[] = []
   /** Ports keeping a project's git status live, by path key. */
@@ -1046,6 +793,7 @@ export class AgentHost {
   private readonly deviceAccess: DeviceAccessStore
   /** Where each of the owner's devices last left each artifact. */
   private readonly artifactPositions: ArtifactPositionStore
+  private readonly fileEncodings: FileEncodingStore
   private readonly artifactProjectFiles: ArtifactProjectFiles
   /** Browser calls sent to the desktop apps that sent their turns. */
   private readonly deviceBrowser: DeviceBrowserCalls
@@ -1146,6 +894,8 @@ export class AgentHost {
   private readonly mcpCalls: McpCalls
   /** The library servers each session's agent was handed at its last attach, by server id. */
   private readonly sessionMcp = new Map<string, Map<string, McpHanded>>()
+  /** The tools those servers gave it as last known, by server id. */
+  private readonly sessionToolNames = new Map<string, Map<string, SessionToolNames>>()
   /** The bridge program, once it is found where main said; null without one. */
   private mcpBridge: string | null = null
   /** The daemon's `kettu`, which its entries in agents' files run in place of the bridge. */
@@ -1690,6 +1440,7 @@ export class AgentHost {
     })
     this.deviceAccess = new DeviceAccessStore(options.userDataPath, log)
     this.artifactPositions = new ArtifactPositionStore(options.userDataPath, log)
+    this.fileEncodings = new FileEncodingStore(options.userDataPath, log)
     this.publishDrafts = new PublishDrafts(options.userDataPath, log)
     this.publishStaging = new PublishStaging()
     this.githubPublish = new GithubPublish({
@@ -3695,6 +3446,7 @@ export class AgentHost {
         library: async (sessionId, record, connection, transports, taken, project = []) => {
           const handed = new Map<string, McpHanded>()
           this.sessionMcp.set(sessionId, handed)
+          this.sessionToolNames.delete(sessionId)
           const folder =
             record.worktree && record.worktree.removed !== 'branch'
               ? (record.worktree.cwd ?? record.worktree.path)
@@ -3771,6 +3523,8 @@ export class AgentHost {
               ),
           })
         },
+        extensionPrint: (record) => this.extensionPrint(record),
+        toolNames: (sessionId) => this.toolNamesOf(sessionId),
         libraryPrint: (record) => {
           const also = [
             ...(record.task ? (this.tasks.toolsOf(record.task)?.mcp ?? []) : []),
@@ -4040,6 +3794,12 @@ export class AgentHost {
       botWorkFrom: (bot, level) => this.bots?.workFrom(bot, level) ?? null,
       botWorkPermission: (sessionId) =>
         this.bots?.workPermissionForSession(null, sessionId) ?? null,
+      sessionInUse: (sessionId) =>
+        this.agentInbox.hasOpenFor(sessionId) ||
+        this.dispatcher.hasOpenDispatchFrom(sessionId) ||
+        this.tasks.hasOpenTaskOf(sessionId) ||
+        this.bots.hasOpenWorkFrom(sessionId),
+      terminalsOpen: (sessionId) => this.terminalsOpen(sessionId),
       workflowStepActive: (sessionId) => this.tasks?.isActiveStepSession(sessionId) ?? false,
       botWorkPermissionRequested: (snapshot) => {
         void this.bots?.onWorkPermissionRequested(snapshot).catch((error: unknown) => {
@@ -4107,7 +3867,8 @@ export class AgentHost {
         },
       },
       events: {
-        patches: (batch, portIds, legacy) => {
+        patches: (counted, portIds, legacy) => {
+          const batch = { ...counted, epoch: this.epoch }
           if (!legacy) {
             this.hub.send(portIds, { type: 'session.patches', batch })
             return
@@ -4122,7 +3883,10 @@ export class AgentHost {
             else older.push(portId)
           }
           if (modern.length > 0) this.hub.send(modern, { type: 'session.patches', batch })
-          if (older.length > 0) this.hub.send(older, { type: 'session.patches', batch: legacy() })
+          if (older.length > 0) {
+            const downgraded = { ...legacy(), epoch: this.epoch }
+            this.hub.send(older, { type: 'session.patches', batch: downgraded })
+          }
         },
         summary: (summary, portIds, rev) => {
           const event: HostEvent =
@@ -5420,6 +5184,7 @@ export class AgentHost {
       host.scheduleUpdateAutoResume(interruptedIds, worktreesChecked, agentsDetected)
     }
     host.startBotWorkRetentionMaintenance(worktreesChecked)
+    void worktreesChecked.catch(() => {}).then(() => host.idleArchiver.start())
     return host
   }
 
@@ -5899,6 +5664,10 @@ export class AgentHost {
   async updateSettings(next: HostSettings): Promise<void> {
     const previous = this.settings
     const previousHostName = this.localHostName()
+    if (JSON.stringify(previous.marketplace.mcp) !== JSON.stringify(next.marketplace.mcp)) {
+      // What a server gave can no longer be read once it leaves the library.
+      for (const sessionId of this.sessionMcp.keys()) this.toolNamesOf(sessionId)
+    }
     this.settings = next
     if (this.localHostName() !== previousHostName) {
       this.bots.hostNameChanged()
@@ -6816,6 +6585,7 @@ export class AgentHost {
     this.settingsCall({
       kind: 'change',
       patch: { marketplace: { skillsEdit: { put: [skill] } } },
+      copies: true,
     })
 
   /**
@@ -7969,6 +7739,61 @@ export class AgentHost {
     if (server && toolGuard(server) === 'hold') this.mcpRouter.heldChanged(serverId)
   }
 
+  /**
+   * What decides the servers and skills an agent of the record is handed as it starts. Kettu's own
+   * tools are not in it: a running agent hears of those by itself.
+   */
+  private extensionPrint(record: Parameters<SessionMcp['library']>[1]): string {
+    const { mcp, skills, disabledBuiltinSkills } = this.settings.marketplace
+    const { agentId, projectPath } = record
+    return createHash('sha256')
+      .update(
+        JSON.stringify([
+          mcp
+            .filter(
+              (server) =>
+                serverFor(server, agentId) && servedInProject(server.projects, projectPath),
+            )
+            .map((server) => [server.id, server.name, server.spec, runOf(server).mode === 'agent']),
+          this.marketSkills.loadsSkills(agentId)
+            ? [
+                skills
+                  .filter((skill) => skillFor(skill, agentId))
+                  .map((skill) => [skill.id, skill.name, skill.version]),
+                disabledBuiltinSkills ?? [],
+              ]
+            : [],
+        ]),
+      )
+      .digest('hex')
+  }
+
+  /**
+   * The tools each server handed to the session gives it, null while they are not known. They are
+   * remembered per session, as those of a server that is removed or changed can no longer be read.
+   */
+  private toolNamesOf(sessionId: string): ReadonlyMap<string, readonly string[] | null> {
+    const kept = this.sessionToolNames.get(sessionId) ?? new Map<string, SessionToolNames>()
+    this.sessionToolNames.set(sessionId, kept)
+    const servers = this.routedServers()
+    const out = new Map<string, readonly string[] | null>()
+    for (const id of this.sessionMcp.get(sessionId)?.keys() ?? []) {
+      const before = kept.get(id)
+      const server = servers.find((item) => item.id === id)
+      const digest = server ? specDigest(server.spec) : null
+      if (server && digest && (!before || before.digest === digest)) {
+        const changes = this.mcpToolChanges.changes(id, toolGuard(server))
+        const tools = this.mcpToolInfos(server, this.mcpRouter.knownTools(server), changes)
+        const names = tools
+          ? tools.filter((tool) => !tool.off && !tool.held).map((tool) => tool.name)
+          : null
+        kept.set(id, { digest, names: names ?? before?.names ?? null })
+      }
+      out.set(id, kept.get(id)?.names ?? null)
+    }
+    return out
+  }
+
   /** The library servers a session's agent was handed at its last attach. */
   private sessionMcpServers(sessionId: string): SessionMcpServer[] {
     const handed = this.sessionMcp.get(sessionId)
@@ -8085,7 +7910,9 @@ export class AgentHost {
     this.hub.broadcast({ type: 'market.skillTerminalChanged' })
     const now = this.settings.marketplace.skills
     const of = (skills: typeof now, agentId: AgentId): string =>
-      JSON.stringify(skills.filter((skill) => skillFor(skill, agentId)).map((s) => [s.id, s.name]))
+      JSON.stringify(
+        skills.filter((skill) => skillFor(skill, agentId)).map((s) => [s.id, s.name, s.copy]),
+      )
     this.sessions.libraryChanged((agentId) => of(before, agentId) !== of(now, agentId))
     await this.agents.openCodeSkillsChanged()
   }
@@ -10055,6 +9882,20 @@ export class AgentHost {
     })
   }
 
+  /**
+   * Whether ending the session's terminals would take something: one that runs a command, waits for
+   * a password, or that the user opened. A host that cannot tell counts as holding one.
+   */
+  private async terminalsOpen(sessionId: string): Promise<boolean> {
+    const answer = await this.terminalCall({ kind: 'list', sessionId })
+    // Without a terminal host no terminal is open.
+    if ('error' in answer) return answer.error.code !== 'unavailable'
+    if (answer.result.kind !== 'list') return true
+    return answer.result.terminals.some(
+      (item) => item.exitCode === null && (item.busy || item.password || item.opener === 'user'),
+    )
+  }
+
   /** `terminal-result`: the terminal host's answer to a call this host forwarded. */
   terminalResult(callId: number, answer: TerminalCallAnswer): void {
     const resolve = this.terminalCalls.get(callId)
@@ -10433,6 +10274,7 @@ export class AgentHost {
       ['writing workflow suggestions', () => this.workflowSuggestions.flush()],
       ['writing the agent inbox', () => this.agentInbox.flush()],
       ['writing artifact positions', () => this.artifactPositions.flush()],
+      ['writing file encodings', () => this.fileEncodings.flush()],
       ['writing artifact files', () => this.artifactProjectFiles.flush()],
     ]
   }
@@ -10465,6 +10307,7 @@ export class AgentHost {
       const reopenItems = this.fileAccessTools.pendingReopenItems()
       this.fileAccessTools.shutdown()
       this.stopBotWorkRetentionMaintenance()
+      this.idleArchiver.stop()
       // Stores every thread as it stands; from here on what the agents send changes none.
       this.sessions.shutdown()
       this.sshTools.disconnectAll()
@@ -10685,6 +10528,49 @@ export class AgentHost {
     return run(canonical)
   }
 
+  /**
+   * Where the encoding chosen for `file` is kept: its project, and its path from there. A session's
+   * worktree counts as its project, so a choice holds in both.
+   */
+  private async encodingPlace(root: string, file: string): Promise<[string, string]> {
+    const { platform } = this.options
+    const paths = platform === 'win32' ? path.win32 : path.posix
+    const source = this.sessions.worktreeProject(root)
+    const project =
+      source ??
+      (await this.projects.matchOpen(root).then(
+        (record) => record.path,
+        () => root,
+      ))
+    const relative = paths.relative(source === null ? project : root, file)
+    const name = relative.split(paths.sep).join('/')
+    return [pathKey(project, platform), platform === 'win32' ? name.toLowerCase() : name]
+  }
+
+  private async encodingChoice(root: string, file: string): Promise<EncodingChoice> {
+    if (await this.fileEncodings.isEmpty()) return NO_CHOICE
+    return this.fileEncodings.get(...(await this.encodingPlace(root, file)))
+  }
+
+  private async setFileEncoding({
+    projectPath,
+    path: named,
+    encoding,
+    repository,
+    sessionId,
+  }: HostParams<'files.setEncoding'>): Promise<void> {
+    await this.filesReadCall(projectPath, sessionId, async (root) => {
+      const top = repository
+        ? await this.gitProjectCall(projectPath, (g, p) => g.repositoryRoot(p))
+        : root
+      if (top === null) throw new HostError('git_error', t('git.notRepository'))
+      const place = await this.encodingPlace(root, path.join(top, named))
+      await this.fileEncodings.set(...place, encoding)
+      // Nothing changed on disk, but every window that shows the folder reads its files again.
+      this.fileWatches.notify(root)
+    })
+  }
+
   /** Where a link in an open folder leads, and whether that folder can join the link's project. */
   private linkTarget(projectPath: string, relativePath: string): Promise<ProjectLinkTarget> {
     return this.filesCall(projectPath, async (root) => {
@@ -10834,8 +10720,10 @@ export class AgentHost {
       },
       'agents.pinModel': ({ agentId, model, pinned }) =>
         this.agentOptions.pin(agentId, model, pinned),
-      'agents.setPinnedModels': ({ agentId, models }) =>
-        this.agentOptions.setPinned(agentId, models),
+      'agents.setPinnedModels': ({ agentId, models, reorder }) =>
+        reorder
+          ? this.agentOptions.reorderPinned(agentId, models)
+          : this.agentOptions.setPinned(agentId, models),
       'agents.lightAgents': () => ({ agents: this.sessions.lightAgents() }),
       'agents.draftReport': (params) => this.draftReport(params),
       'mcp.status': () => this.mcpStatus(),
@@ -10925,6 +10813,10 @@ export class AgentHost {
       'market.addSkill': ({ source }) => this.marketSkills.add(source, this.saveSkill),
       'market.skillFiles': (params) => this.marketSkills.skillFiles(params),
       'market.reloadSkill': ({ id }) => this.marketSkills.reloadSkill(id, this.saveSkill),
+      'market.localSkillSources': ({ ids }) => this.marketSkills.localSources(ids),
+      'market.syncLocalSkills': async ({ items }) => ({
+        results: await this.marketSkills.syncLocalSkills(items, this.saveSkill),
+      }),
       'market.previewLocalSkill': ({ path: folder }) => this.marketSkills.previewLocalSkill(folder),
       'market.importExternalSkill': (params) =>
         this.marketSkills.importExternalSkill(params, this.saveSkill),
@@ -11300,6 +11192,7 @@ export class AgentHost {
       'paths.complete': ({ path }) =>
         completePath(path, this.options.platform, this.options.homeDir ?? os.homedir()),
       'paths.drives': () => listDrives(this.options.platform),
+      'paths.places': () => listPlaces(this.options.platform, this.options.homeDir ?? os.homedir()),
       'paths.mkdir': ({ parent, name }) =>
         createDirectory(parent, name, this.options.platform, this.options.homeDir ?? os.homedir()),
       'sessions.list': ({ projectPath, since, excludeArchived }) => {
@@ -11389,14 +11282,13 @@ export class AgentHost {
       'sessions.registerImportConfigDir': (params) => this.registerImportConfigDir(params),
       'sessions.open': async ({ sessionId }, { device }) => {
         const wantsDigest = !device || device.toolDigests
-        return digestsFor(device, await sessions.open(sessionId, imagesFor(device), wantsDigest))
+        const snapshot = await sessions.open(sessionId, imagesFor(device), wantsDigest)
+        return { ...digestsFor(device, snapshot), epoch: this.epoch }
       },
       'sessions.snapshot': async ({ sessionId, from }, { device }) => {
         const wantsDigest = !device || device.toolDigests
-        return digestsFor(
-          device,
-          await sessions.snapshot(sessionId, from, imagesFor(device), wantsDigest),
-        )
+        const snapshot = await sessions.snapshot(sessionId, from, imagesFor(device), wantsDigest)
+        return { ...digestsFor(device, snapshot), epoch: this.epoch }
       },
       'sessions.page': async ({ sessionId, before, from }, { device }) => {
         const wantsDigest = !device || device.toolDigests
@@ -11872,6 +11764,18 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.applyLibrary(sessionId)
       },
+      'sessions.restart': ({ sessionId, when }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.restart(sessionId, when)
+      },
+      'sessions.cancelRestart': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.cancelRestart(sessionId)
+      },
+      'sessions.dismissRestartHint': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.dismissRestartHint(sessionId)
+      },
       'sessions.mcpServers': ({ sessionId }) => this.sessionMcpServers(sessionId),
       'sessions.mcpServer': ({ sessionId, serverId, action }) => {
         sessions.assertUserWritable(sessionId)
@@ -11920,6 +11824,11 @@ export class AgentHost {
         await this.bots.removeEndedRequestsForSession(null, sessionId)
         this.options.send({ type: 'host:media-revoke', sessionId })
       },
+      'sessions.reportDrafts': ({ sessionIds }, { device }) =>
+        sessions.noteDrafts(sessionIds, device?.id ?? null),
+      'sessions.countInactive': async ({ days }) => ({
+        count: await sessions.countInactive(days * IDLE_DAY_MS),
+      }),
       'sessions.removeEmpty': ({ keep }) => sessions.removeEmptyOnce(keep),
       'sessions.takeReturned': ({ sessionId }, { portId }) =>
         sessions.takeReturned(sessionId, portId),
@@ -12466,7 +12375,9 @@ export class AgentHost {
       'git.incoming': ({ projectPath, from }) =>
         this.gitProjectCall(projectPath, (g, p) => g.incoming(p, from)),
       'git.fileDiff': ({ projectPath, path, oldPath, ref }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.fileDiff(p, path, oldPath, ref)),
+        this.gitProjectCall(projectPath, (g, p) =>
+          g.fileDiff(p, path, oldPath, ref, (file) => this.encodingChoice(p, file)),
+        ),
       'git.branches': ({ projectPath }) =>
         this.gitProjectCall(projectPath, (g, p) => g.branches(p)),
       'git.graph': ({ projectPath, limit, skip }) =>
@@ -12624,10 +12535,13 @@ export class AgentHost {
       'files.read': ({ projectPath, path, asText, sessionId }, { device }) =>
         this.filesReadCall(projectPath, sessionId, async (root) => {
           // A device's media is read through its remote host, never main's media scheme.
-          const content = await this.files.read(root, path, asText, device !== null)
+          const content = await this.files.read(root, path, asText, device !== null, (file) =>
+            this.encodingChoice(root, file),
+          )
           this.fileWatches.opened(root, path)
           return content
         }),
+      'files.setEncoding': (params) => this.setFileEncoding(params),
       'files.search': ({ projectPath, query }) =>
         this.filesCall(projectPath, (root) => this.files.search(root, query)),
       'files.agentFolder': ({ sessionId }) => this.agentFiles.folder(sessionId),

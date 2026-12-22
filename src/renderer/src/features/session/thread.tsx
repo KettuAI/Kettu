@@ -11,8 +11,10 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
+  type TouchEvent as ReactTouchEvent,
   type WheelEvent as ReactWheelEvent,
 } from 'react'
+import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import type { ToastId } from '@renderer/components/affect/toaster'
 import {
@@ -69,16 +71,21 @@ import {
   attachReturnAnchor,
   attachScaleHold,
   distanceFromEnd,
+  END_KEY_MS,
+  END_SEEN_MS,
   isLoadOlderAutoPaused,
   itemAtTop,
   leaveThread,
   nearStartAction,
+  READER_SCROLL_MS,
   readingPosition,
   SCROLL_INTENT_KEYS,
   STICK_TO_BOTTOM_THRESHOLD,
   syncViewportScrollFollow,
+  turnsThreadUp,
   type ReadingPosition,
   type ScaleHold,
+  type ScrollbarHold,
   type ViewportScrollFollowState,
 } from './reading-position'
 import { playEntrance } from './thread-entrance'
@@ -146,6 +153,9 @@ type PendingScrollAnchor =
 const isWebClient = (): boolean =>
   typeof window !== 'undefined' &&
   (window as { kettu?: { client?: string } }).kettu?.client === 'web'
+
+/** What ends a hold of the scrollbar. */
+const RELEASES = ['pointerup', 'pointercancel', 'pointermove', 'pointerdown'] as const
 
 const MAX_STYLE_CACHE = 4096
 const estimateStyleCache = new Map<number, CSSProperties>()
@@ -548,6 +558,20 @@ function ScrollOnSend({ sent, onSend }: { sent: string | null; onSend: () => voi
 }
 
 /**
+ * Scrolls to the end as the thread returns to following it, when `behindRef` says it is not there:
+ * MessageScroller follows again only from near the end, which a fast reply outgrows in a frame.
+ */
+function CatchUp({ following, behindRef }: { following: boolean; behindRef: RefObject<boolean> }) {
+  const { scrollToEnd } = useMessageScroller()
+  useLayoutEffect(() => {
+    if (!following || !behindRef.current) return
+    behindRef.current = false
+    scrollToEnd({ behavior: 'auto' })
+  }, [following, behindRef, scrollToEnd])
+  return null
+}
+
+/**
  * Restores a returning thread to the item it was read at synchronously before the first paint,
  * then holds that item in place against asynchronous height changes or snapshot refreshes until
  * layout quiets down or the reader takes over. Falls back to the end when the item is gone.
@@ -860,6 +884,12 @@ export const Thread = memo(function Thread({
   const [followBottom, setFollowBottom] = useState(() => returning === null)
   const detachedRef = useRef(returning !== null)
   const userScrolledRef = useRef(false)
+  const readerDownUntilRef = useRef(0)
+  const lastTopRef = useRef(0)
+  const endSeenRef = useRef({ top: 0, until: 0 })
+  const behindRef = useRef(false)
+  const heldRef = useRef<ScrollbarHold | null>(null)
+  const touchYRef = useRef<number | null>(null)
   const returnAt = useMemo(() => (returnTo ? itemOf(items, returnTo) : -1), [items, returnTo])
   const defaultBottomStart = useMemo(() => {
     const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId
@@ -947,6 +977,7 @@ export const Thread = memo(function Thread({
           detachedRef.current = true
           // A scroll the reader made before the jump must not reattach to the end where it lands.
           userScrolledRef.current = false
+          readerDownUntilRef.current = 0
           followBottomRef.current = false
           returnToRef.current = null
           dismissReturnFailure()
@@ -1054,6 +1085,7 @@ export const Thread = memo(function Thread({
     collapseHistoryGap(sessionId)
     detachedRef.current = false
     userScrolledRef.current = false
+    readerDownUntilRef.current = 0
     returnToRef.current = null
     followBottomRef.current = true
     dismissReturnFailure()
@@ -1062,6 +1094,12 @@ export const Thread = memo(function Thread({
     setReturnPositioned(true)
     setFollowBottom(true)
   }, [sessionId, dismissReturnFailure])
+  // Before the button scrolls, since MessageScroller follows only from a scroll made while it may.
+  const jumpToEnd = useCallback(() => flushSync(resumeFollowBottom), [resumeFollowBottom])
+  const sendResumes = useCallback(() => {
+    behindRef.current = !followBottomRef.current
+    resumeFollowBottom()
+  }, [resumeFollowBottom])
   const viewport = useRef<HTMLDivElement | null>(null)
   const content = useRef<HTMLDivElement | null>(null)
   const selected = useSelectedText(viewport)
@@ -1874,6 +1912,71 @@ export const Thread = memo(function Thread({
     lastGapAutoLoadRef.current = null
   }, [])
 
+  /**
+   * The reader turns up: the thread stops following its end at once, before the next streamed
+   * update could scroll it back, and only their own scroll down to the end follows it again.
+   */
+  const leaveEnd = useCallback((target: EventTarget | null) => {
+    readerDownUntilRef.current = 0
+    endSeenRef.current.until = 0
+    behindRef.current = false
+    const view = viewport.current
+    if (!followBottomRef.current || !view || !turnsThreadUp(target, view)) return
+    lastTopRef.current = view.scrollTop
+    detachedRef.current = true
+    followBottomRef.current = false
+    flushSync(() => setFollowBottom(false))
+  }, [])
+
+  const returnToEnd = useCallback((behind: boolean) => {
+    behindRef.current = behind
+    detachedRef.current = false
+    userScrolledRef.current = false
+    followBottomRef.current = true
+    // At once, while the end is still this near: a fast reply outgrows it within a frame.
+    flushSync(() => setFollowBottom(true))
+  }, [])
+
+  const syncFollow = useCallback((): ViewportScrollFollowState => {
+    const state: ViewportScrollFollowState = {
+      followBottom: followBottomRef.current,
+      detached: detachedRef.current,
+      userScrolled: userScrolledRef.current,
+      returnPending: returnToRef.current !== null,
+      gapOpen: gapOpenRef.current,
+      readerDownUntil: readerDownUntilRef.current,
+      lastTop: lastTopRef.current,
+      endTop: endSeenRef.current.top,
+      endUntil: endSeenRef.current.until,
+      held: heldRef.current,
+      behind: false,
+    }
+    const reattach = syncViewportScrollFollow(
+      viewport.current,
+      content.current,
+      state,
+      performance.now(),
+    )
+    detachedRef.current = state.detached
+    userScrolledRef.current = state.userScrolled
+    readerDownUntilRef.current = state.readerDownUntil
+    lastTopRef.current = state.lastTop
+    endSeenRef.current = { top: state.endTop, until: state.endUntil }
+    if (reattach) returnToEnd(state.behind)
+    return state
+  }, [returnToEnd])
+
+  const readerTurnsDown = useCallback((toEnd = false) => {
+    const now = performance.now()
+    readerDownUntilRef.current = now + READER_SCROLL_MS
+    const view = viewport.current
+    if (followBottomRef.current || !view || (!toEnd && now < endSeenRef.current.until)) return
+    endSeenRef.current = {
+      top: view.scrollHeight - view.clientHeight,
+      until: now + (toEnd ? END_KEY_MS : END_SEEN_MS),
+    }
+  }, [])
+
   const onViewportWheel = useCallback(
     (event: ReactWheelEvent<HTMLDivElement>) => {
       const wasStalled = stalledWithoutScrollRef.current || stalledGapRef.current
@@ -1884,21 +1987,63 @@ export const Thread = memo(function Thread({
       if (event.deltaY < 0 && stepOlderAtNonScrollableTop()) return
       userScrolledRef.current = true
       restingAutoLoadsRef.current = 0
+      // With Ctrl held, or by a pinch, it zooms.
+      if (!event.ctrlKey) {
+        if (event.deltaY < 0) leaveEnd(event.target)
+        else if (event.deltaY > 0) readerTurnsDown()
+      }
       if (wasStalled) scheduleScrollSync()
     },
-    [stepOlderAtNonScrollableTop, scheduleScrollSync],
+    [stepOlderAtNonScrollableTop, scheduleScrollSync, leaveEnd, readerTurnsDown],
   )
 
-  const onViewportPointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button === 0 && event.target === event.currentTarget) {
-      userScrolledRef.current = true
-      restingAutoLoadsRef.current = 0
-      stalledWithoutScrollRef.current = false
-      lastAutoLoadRef.current = null
-      stalledGapRef.current = false
-      lastGapAutoLoadRef.current = null
-    }
+  const onViewportTouchStart = useCallback((event: ReactTouchEvent<HTMLDivElement>) => {
+    touchYRef.current = event.touches[0]?.clientY ?? null
   }, [])
+
+  const onViewportTouchMove = useCallback(
+    (event: ReactTouchEvent<HTMLDivElement>) => {
+      markUserScroll()
+      const y = event.touches[0]?.clientY ?? null
+      const from = touchYRef.current
+      touchYRef.current = y
+      if (y === null || from === null || event.touches.length > 1) return
+      if (y > from) leaveEnd(event.target)
+      else if (y < from) readerTurnsDown()
+    },
+    [markUserScroll, leaveEnd, readerTurnsDown],
+  )
+
+  const onViewportPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0 || event.target !== event.currentTarget) return
+      markUserScroll()
+      // Which way the scrollbar goes shows only as it moves, so a press on it leaves the end.
+      const wasAtEnd = followBottomRef.current
+      leaveEnd(null)
+      const from = event.currentTarget.scrollTop
+      lastTopRef.current = from
+      const held: ScrollbarHold = { from, atEnd: wasAtEnd }
+      heldRef.current = held
+      const stop = (): void => {
+        for (const name of RELEASES) window.removeEventListener(name, released, true)
+      }
+      // A move with no button down, or another press, stands for a release that was not told.
+      const released = (next: PointerEvent): void => {
+        if (next.type === 'pointermove' && next.buttons !== 0) return
+        stop()
+        if (heldRef.current !== held) return
+        heldRef.current = null
+        if (held.atEnd && !followBottomRef.current && returnToRef.current === null) {
+          returnToEnd(true)
+        } else if (lastTopRef.current > from) {
+          readerTurnsDown()
+        }
+      }
+      for (const name of RELEASES) window.addEventListener(name, released, true)
+    },
+    [markUserScroll, leaveEnd, readerTurnsDown, returnToEnd],
+  )
 
   const onViewportKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -1908,13 +2053,24 @@ export const Thread = memo(function Thread({
       lastAutoLoadRef.current = null
       stalledGapRef.current = false
       lastGapAutoLoadRef.current = null
-      const upward = event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home'
+      const upward =
+        event.key === 'ArrowUp' ||
+        event.key === 'PageUp' ||
+        event.key === 'Home' ||
+        (event.key === ' ' && event.shiftKey)
       if (upward && stepOlderAtNonScrollableTop()) return
       userScrolledRef.current = true
       restingAutoLoadsRef.current = 0
+      const typing =
+        event.target instanceof Element &&
+        event.target.closest('input, textarea, select, [contenteditable="true"]') !== null
+      if (!event.defaultPrevented && !typing) {
+        if (upward) leaveEnd(event.target)
+        else readerTurnsDown(event.key === 'End')
+      }
       if (wasStalled) scheduleScrollSync()
     },
-    [stepOlderAtNonScrollableTop, scheduleScrollSync],
+    [stepOlderAtNonScrollableTop, scheduleScrollSync, leaveEnd, readerTurnsDown],
   )
 
   const scaleHold = useRef<ScaleHold | null>(null)
@@ -1936,20 +2092,7 @@ export const Thread = memo(function Thread({
       anchor.viewportTop -= st - anchor.scrollTop
       anchor.scrollTop = st
     }
-    const state: ViewportScrollFollowState = {
-      followBottom: followBottomRef.current,
-      detached: detachedRef.current,
-      userScrolled: userScrolledRef.current,
-      returnPending: returnToRef.current !== null,
-      gapOpen: gapOpenRef.current,
-    }
-    const reattach = syncViewportScrollFollow(viewport.current, content.current, state)
-    detachedRef.current = state.detached
-    userScrolledRef.current = state.userScrolled
-    if (reattach) {
-      followBottomRef.current = true
-      setFollowBottom(true)
-    }
+    const state = syncFollow()
     // Auto-following scroll at the bottom only moves downward; skip near-start layout reads until
     // the user scrolls or detaches from the bottom.
     if (state.followBottom && !state.detached && !state.userScrolled) {
@@ -1957,7 +2100,7 @@ export const Thread = memo(function Thread({
       return
     }
     scheduleScrollSync()
-  }, [needsWindowSync, scheduleScrollSync])
+  }, [needsWindowSync, scheduleScrollSync, syncFollow])
 
   useEffect(() => {
     scheduleScrollSync()
@@ -2045,7 +2188,8 @@ export const Thread = memo(function Thread({
       defaultScrollPosition={returning ? 'start' : 'end'}
       scrollEdgeThreshold={STICK_TO_BOTTOM_THRESHOLD}
     >
-      <ScrollOnSend sent={sent} onSend={resumeFollowBottom} />
+      <CatchUp following={followBottom} behindRef={behindRef} />
+      <ScrollOnSend sent={sent} onSend={sendResumes} />
       <MessageScroller
         data-kettu-region="thread"
         className="ks-thread min-h-0 flex-1 scroll-fade-y-overlay"
@@ -2055,7 +2199,8 @@ export const Thread = memo(function Thread({
           ref={viewport}
           onScroll={onViewportScroll}
           onWheel={onViewportWheel}
-          onTouchMove={markUserScroll}
+          onTouchStart={onViewportTouchStart}
+          onTouchMove={onViewportTouchMove}
           onPointerDown={onViewportPointerDown}
           onKeyDown={onViewportKeyDown}
           aria-label={t('thread.label')}
@@ -2136,7 +2281,7 @@ export const Thread = memo(function Thread({
           viewport={viewport}
           commenting={commenting}
         />
-        <JumpToLatest sessionId={sessionId} working={working} onJump={resumeFollowBottom} />
+        <JumpToLatest sessionId={sessionId} working={working} onJump={jumpToEnd} />
         <OlderLoading sessionId={sessionId} />
         <MessageOutline
           sessionId={sessionId}

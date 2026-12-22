@@ -53,12 +53,13 @@ function durationForKind(kind: WindowKind | null, count: number | null): number 
   }
 }
 
-/** How long a plan window runs, in ms; null when its id does not name a duration. */
-export function windowLength(window: string | Pick<PlanLimit, 'window' | 'label'>): number | null {
-  const limit = typeof window === 'string' ? { window, label: '' } : window
+/** The window's kind and count when its id names a duration; null when it does not. */
+function timedParts(
+  limit: Pick<PlanLimit, 'window' | 'label'>,
+): { kind: WindowKind | null; length: number } | null {
   const parts = windowParts(limit)
   const resolved = durationForKind(parts.kind, parts.count)
-  if (resolved !== null) return resolved
+  if (resolved !== null) return { kind: parts.kind, length: resolved }
   // Fallback when callers pass a bare suffixed pool id (e.g. `gpt_5_3_codex_spark_five_hour`) without label.
   const rawId = typeof limit.window === 'string' ? limit.window : ''
   const colon = rawId.indexOf(':')
@@ -66,7 +67,72 @@ export function windowLength(window: string | Pick<PlanLimit, 'window' | 'label'
   const suffix = /_(five_hour|seven_day|daily|monthly|annual|\d+_(?:minute|hour|day))$/.exec(id)
   if (!suffix) return null
   const tail = windowParts({ window: suffix[1]!, label: '' })
-  return durationForKind(tail.kind, tail.count)
+  const length = durationForKind(tail.kind, tail.count)
+  return length === null ? null : { kind: tail.kind, length }
+}
+
+/** How long a plan window runs, in ms; null when its id does not name a duration. */
+export function windowLength(window: string | Pick<PlanLimit, 'window' | 'label'>): number | null {
+  return timedParts(typeof window === 'string' ? { window, label: '' } : window)?.length ?? null
+}
+
+/** When a plan window under way started and when it resets. */
+export interface QuotaWindowSpan {
+  startsAt: number
+  resetsAt: number
+  /** The start is taken from the calendar, since a month or a year has no fixed length. */
+  estimated: boolean
+}
+
+/** `months` calendar months before `at` in UTC, on the month's last day when it is shorter. */
+function monthsBefore(at: number, months: number): number {
+  const date = new Date(at)
+  const day = date.getUTCDate()
+  date.setUTCDate(1)
+  date.setUTCMonth(date.getUTCMonth() - months)
+  const last = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate()
+  date.setUTCDate(Math.min(day, last))
+  return date.getTime()
+}
+
+/**
+ * Some vendors report an untouched window as one that would start now, its reset a full length
+ * after the reading; the slack covers their clocks and rounding.
+ */
+const UNSTARTED_SLACK = 5 * MINUTE
+
+/**
+ * The window under way for a limit; null for one that has not started, whose reset has passed, or
+ * whose length is unknown.
+ */
+export function currentQuotaWindow(limit: PlanLimit, now: number): QuotaWindowSpan | null {
+  const { resetsAt } = limit
+  if (resetsAt === null || resetsAt <= now) return null
+  const timed = timedParts(limit)
+  if (!timed) return null
+  const months = timed.kind === 'monthly' ? 1 : timed.kind === 'annual' ? 12 : null
+  const startsAt = months === null ? resetsAt - timed.length : monthsBefore(resetsAt, months)
+  if (startsAt > now) return null
+  const untouched = !limit.usedPercent && limit.state !== 'reached'
+  if (untouched && startsAt >= limit.observedAt - UNSTARTED_SLACK) return null
+  return { startsAt, resetsAt, estimated: months !== null }
+}
+
+const QUARTER = 15 * MINUTE
+
+/**
+ * What the usage database counts for a window. It sums usage by quarter hour, so the quarters the
+ * window starts and resets in count whole: nothing of the window is left out, and up to 15 minutes
+ * before its start may be counted with it.
+ */
+export function countedSpan(window: Pick<QuotaWindowSpan, 'startsAt' | 'resetsAt'>): {
+  from: number
+  to: number
+} {
+  return {
+    from: Math.floor(window.startsAt / QUARTER) * QUARTER,
+    to: Math.ceil(window.resetsAt / QUARTER) * QUARTER,
+  }
 }
 
 /** How a window's use stands against its elapsed time. */

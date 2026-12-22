@@ -7818,6 +7818,16 @@ export class TaskEngine implements TaskSessionHooks {
     })
   }
 
+  /** Whether a task that has not ended was started from the session or runs a step in it. */
+  hasOpenTaskOf(sessionId: string): boolean {
+    for (const task of this.tasks.values()) {
+      if (task.status !== 'running' || task.archivedAt !== null) continue
+      if (task.from?.sessionId === sessionId) return true
+      if (task.rounds.some((round) => round.sessionId === sessionId && !round.hostId)) return true
+    }
+    return false
+  }
+
   /** 判断某本地会话是否正处于运行中的工作流步骤（供 SessionManager 阻止 idle in view 误释放）。 */
   isActiveStepSession(sessionId: string): boolean {
     const found = this.roundOfSession(sessionId)

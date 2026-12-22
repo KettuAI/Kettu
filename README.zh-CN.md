@@ -92,6 +92,14 @@ docker exec kettu kettu direct add <服务器地址>:4567
 docker exec -it kettu kettu pair
 ```
 
+直连默认监听全部地址。只想通过 Tailscale 或某个网络连接时，写上它的网卡名或地址；它不在时 Kettu 会等它恢复，不会改成监听其他地址：
+
+```sh
+kettu direct listen tailscale0   # 也可以写 100.x.y.z、eth0/ipv4；写 all 恢复监听全部
+```
+
+`kettu pair` 显示二维码和链接，链接里 `#` 后面的内容不会发给网站。`kettu pair --code` 还会生成 8 位配对码，这时会把链接临时交给 Kettu 账号服务。
+
 _（在无头 NAS 或 Docker 主机上，可通过 `-e KETTU_WEB_REMOTE_ADMIN=1` 或运行 `kettu web-admin on` 显式授权已认证网页客户端在「设置 › 远程访问」管理中继、设备发现开关与添加设备。）_
 
 **私有化自建中继**（[`KettuAI/relay`](https://github.com/KettuAI/relay) —— 在你自己的服务器上运行端到端加密中继与网页版，无需 Kettu 账号）：

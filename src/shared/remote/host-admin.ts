@@ -117,6 +117,8 @@ export const HOST_SETTING_KEYS = {
     'autoSwitchAccountOnLimit',
     'autoArchiveFinishedSessions',
     'autoArchiveFinishedBotWork',
+    'archiveInactiveDays',
+    'archiveInactiveConfirmedDays',
     'agentPasswords',
     'strictPermissions',
     'documentProjectFiles',
@@ -234,6 +236,9 @@ export interface HostSettingsPart {
     autoArchiveFinishedSessions?: SettingsFile['general']['autoArchiveFinishedSessions']
     /** 允许自动归档已完成的 Bot 工作会话；旧版主机缺省时关闭。 */
     autoArchiveFinishedBotWork?: SettingsFile['general']['autoArchiveFinishedBotWork']
+    /** Days without activity after which sessions are archived; absent from older hosts, which never do. */
+    archiveInactiveDays?: SettingsFile['general']['archiveInactiveDays']
+    archiveInactiveConfirmedDays?: SettingsFile['general']['archiveInactiveConfirmedDays']
   }
   agents: SettingsFile['agents']
   addedAgents: SettingsFile['addedAgents']
@@ -693,6 +698,8 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
         autoArchiveFinishedBotWork:
           hostGeneral.autoArchiveFinishedBotWork ??
           DEFAULT_SETTINGS.general.autoArchiveFinishedBotWork,
+        archiveInactiveDays: hostGeneral.archiveInactiveDays ?? null,
+        archiveInactiveConfirmedDays: hostGeneral.archiveInactiveConfirmedDays ?? null,
         localizeUpstreamTitles:
           hostGeneral.localizeUpstreamTitles ?? DEFAULT_SETTINGS.general.localizeUpstreamTitles,
         sessionTitleConstraints:
@@ -916,6 +923,8 @@ export interface HostInfo extends AppInfo {
   migration?: boolean
   /** Listing a Windows host's drives, with `paths.drives`; absent from hosts before it. */
   drives?: boolean
+  /** Listing the home folder and data disks with `paths.places`; absent from hosts before it. */
+  places?: boolean
   /** Creating a folder on the host with `paths.mkdir`; absent from hosts before it. */
   mkdir?: boolean
   /**
@@ -1533,6 +1542,18 @@ export interface PathCompletion {
    * `folder` was listed cleanly or on older hosts.
    */
   error?: 'denied' | 'missing' | 'unreadable'
+}
+
+/** A mounted data disk of a host, or a drive of a Windows host. */
+export interface PathVolume {
+  name: string
+  path: string
+}
+
+/** What `paths.places` lists. */
+export interface PathPlaces {
+  home: string
+  volumes: PathVolume[]
 }
 
 const VIAS: readonly string[] = ['code', 'account', 'ssh', 'reverse']

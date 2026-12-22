@@ -57,6 +57,7 @@ import { basename } from '@renderer/lib/format'
 import { isWeb, menuCollisionPadding } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useWheelHighlight } from '@renderer/lib/use-wheel-highlight'
+import { useLiveHighlight } from '@renderer/lib/use-live-highlight'
 import { cn } from '@renderer/lib/utils'
 import { PLUGIN_REF_LIMITS } from '@shared/plugin-refs'
 import type { ArtifactSummary } from '@shared/artifacts'
@@ -212,6 +213,7 @@ const ARTIFACT_BROWSE_PAGE_SIZE = 40
 /** Matching artifacts shown beside the other groups while a query is typed. */
 const ARTIFACT_MATCHES = 4
 const NO_ARTIFACT_ROWS: ArtifactMentionRow[] = []
+const NO_KEYS: (string | null)[] = []
 
 type PopoverItem =
   | SlashCommand
@@ -310,6 +312,43 @@ const isGitHubRefRow = (item: PopoverItem): item is GitHubRefRow => 'githubRef' 
 
 function isSelectablePopoverItem(item: PopoverItem): boolean {
   return !(isProjectSessionRow(item) && item.session.offline)
+}
+
+/** What a row is, whatever its place in the list; null for one that cannot be chosen. */
+function popoverItemKey(
+  item: PopoverItem,
+  plugins: PluginMentions | undefined,
+  commandKeys: ReadonlyMap<SlashCommand, string>,
+): string | null {
+  if (!isSelectablePopoverItem(item)) return null
+  if (isBotRow(item)) return `bot:${item.bot.id}`
+  if (isModelCandidateRow(item)) {
+    return `model:${item.candidate.agentId}:${item.candidate.modelId}`
+  }
+  if (isProjectSessionRow(item)) {
+    return `session:${item.session.clientHostId ?? ''}:${item.session.sessionId}`
+  }
+  if (isArtifactRow(item)) return `artifact:${item.artifact.id}`
+  if (isMentionRow(item)) {
+    return `${item.folder ? 'folder' : 'file'}:${item.rootPath ?? ''}\0${item.path}`
+  }
+  if (isBrowserTabRow(item)) return `tab:${item.id}`
+  if (isPluginRow(item)) {
+    const group = plugins?.groups[item.group]
+    return `plugin:${group?.source.pluginId}:${group?.decl.id}:${item.item.id}`
+  }
+  if (isGitHubRefRow(item)) {
+    return `ref:${item.item.owner}/${item.item.repo}:${item.item.kind}:${item.item.number}`
+  }
+  if (
+    isAssignModelEntryRow(item) ||
+    isBrowseSessionsRow(item) ||
+    isBrowseFilesRow(item) ||
+    isBrowseArtifactsRow(item)
+  ) {
+    return item.kind
+  }
+  return `command:${commandKeys.get(item)}`
 }
 
 function firstSelectablePopoverIndex(items: readonly PopoverItem[]): number {
@@ -462,8 +501,6 @@ export const PromptBox = memo(function PromptBox({
     if (hostOfPath(candidate) !== hostId) return undefined
     return hostPath(candidate)
   }, [box.artifactProjectPath, box.noProject, box.projectPath, hostId])
-  // The highlighted row, for the list `list` names.
-  const [highlight, setHighlight] = useState({ list: '', index: 0 })
   const group = useRef<HTMLDivElement>(null)
   useArtifactDrop(group, draft, hostId, disabled)
   const removal = useAttachmentRemoval(draft, editor, box.setError)
@@ -1240,45 +1277,64 @@ export const PromptBox = memo(function PromptBox({
     : artifactBrowseMode
       ? ':artifacts'
       : ''
-  const listKey = slashOpen
-    ? `/${slash.start}:${slash.query}`
-    : mentionOpen
-      ? `@${mention!.start}:${mention!.query}${fileBrowseMode ? `:browse:${browseFolderKey}` : sessionBrowseKey}`
-      : hashOpen
-        ? `#${hash!.start}:${hash!.query}`
-        : ''
+  // Named by what is typed even while nothing matches, so a list whose last row left is still known.
+  const slashList = slash && slash.start !== slashDismissed ? `/${slash.start}:${slash.query}` : ''
+  const mentionList =
+    shown && mention
+      ? `@${mention.start}:${mention.query}${fileBrowseMode ? `:browse:${browseFolderKey}` : sessionBrowseKey}`
+      : ''
+  const hashList = hashOpen && hash ? `#${hash.start}:${hash.query}` : ''
+  const listKey =
+    (slashOpen && slashList) || (mentionOpen && mentionList) || hashList || slashList || mentionList
   const defaultIndex = firstSelectablePopoverIndex(rows)
-  const restoredIndex = highlightTarget
-    ? rows.findIndex((item) =>
-        highlightTarget === 'browse_files'
-          ? isBrowseFilesRow(item)
-          : highlightTarget === 'browse_sessions'
-            ? isBrowseSessionsRow(item)
-            : highlightTarget === 'browse_artifacts'
-              ? isBrowseArtifactsRow(item)
-              : isMentionRow(item) &&
-                item.folder &&
-                mentionBrowseRestoreKey(item) === highlightTarget,
+  const restoredIndex =
+    highlightTarget && !(fileBrowseMode && files.matching)
+      ? rows.findIndex((item) =>
+          highlightTarget === 'browse_files'
+            ? isBrowseFilesRow(item)
+            : highlightTarget === 'browse_sessions'
+              ? isBrowseSessionsRow(item)
+              : highlightTarget === 'browse_artifacts'
+                ? isBrowseArtifactsRow(item)
+                : isMentionRow(item) &&
+                  item.folder &&
+                  mentionBrowseRestoreKey(item) === highlightTarget,
+        )
+      : -1
+  // Files match a moment after the typing, and are listed before artifacts, tabs and plugins.
+  const filesPending =
+    files.matching || (canBrowseFiles && mention?.query !== '' && files.files === undefined)
+  const live = useLiveHighlight({
+    list: listKey,
+    // The menu's rows stay behind the model picker it opened, and are gone once it closes.
+    keys:
+      open || modelAssignState !== null
+        ? rows.map((item) => popoverItemKey(item, listing?.plugins, commandKeys))
+        : NO_KEYS,
+    start: restoredIndex >= 0 ? restoredIndex : defaultIndex,
+    provisional: (index) => {
+      const item = rows[index]!
+      if (isMentionRow(item)) return files.matching
+      if (isPluginRow(item)) {
+        return filesPending || (listing?.plugins.groups[item.group]?.searching ?? false)
+      }
+      return (
+        filesPending &&
+        (isBrowserTabRow(item) ||
+          isArtifactRow(item) ||
+          (isBrowseArtifactsRow(item) && item.moreCount !== undefined))
       )
-    : -1
-  if (highlight.list !== listKey) {
-    const nextIndex = restoredIndex >= 0 ? restoredIndex : Math.max(0, defaultIndex)
-    setHighlight({ list: listKey, index: nextIndex })
-    if (highlightTarget !== null && (restoredIndex >= 0 || mention?.query !== '')) {
+    },
+  })
+  if (highlightTarget !== null) {
+    if (restoredIndex >= 0) {
+      live.highlight(restoredIndex)
+      setHighlightTarget(null)
+    } else if (mention?.query) {
       setHighlightTarget(null)
     }
-  } else if (highlightTarget !== null && restoredIndex >= 0) {
-    setHighlight({ list: listKey, index: restoredIndex })
-    setHighlightTarget(null)
   }
-  const active =
-    rows.length === 0
-      ? -1
-      : highlight.index >= 0 &&
-          highlight.index < rows.length &&
-          isSelectablePopoverItem(rows[highlight.index]!)
-        ? highlight.index
-        : defaultIndex
+  const active = open ? live.active : defaultIndex
   const mentionRows = listing?.rows
   const mentionDisambiguations = useMemo(
     () => (mentionRows && mentionRows.length > 1 ? disambiguateMentionDirs(mentionRows) : null),
@@ -1300,18 +1356,20 @@ export const PromptBox = memo(function PromptBox({
       attachmentsDisabled ? { ...row, disambiguate: true } : row,
       projectPath,
     )
-    const next = replaceMention(source.text, mention, inserted)
-    update(next.text, next.caret)
-    if (attachmentsDisabled) return
-    box.limitError(
-      attachMention(
+    if (!attachmentsDisabled) {
+      const left = attachMention(
         draft,
         row.rootPath ?? projectPath,
         row.path,
         row.folder,
         mentionAttachName(row, projectPath),
-      ),
-    )
+      )
+      box.limitError(left)
+      // The name would stand for nothing without its attachment, so the text stays as it was.
+      if (left > 0) return
+    }
+    const next = replaceMention(source.text, mention, inserted)
+    update(next.text, next.caret)
   }
   const chooseBrowserTab = (row: BrowserTabMentionRow) => {
     if (!mention) return
@@ -1540,7 +1598,7 @@ export const PromptBox = memo(function PromptBox({
   }
   const highlightRow = (index: number) => {
     if (highlightTarget !== null) setHighlightTarget(null)
-    if (index !== active) setHighlight({ list: listKey, index })
+    live.highlight(index)
   }
   const wheelHighlight = useWheelHighlight(highlightRow)
   const dismiss = () => {
@@ -1668,10 +1726,7 @@ export const PromptBox = memo(function PromptBox({
       (event.key === 'ArrowDown' || event.key === 'ArrowUp')
     ) {
       if (highlightTarget !== null) setHighlightTarget(null)
-      setHighlight({
-        list: listKey,
-        index: moveSelectablePopoverHighlight(rows, active, event.key),
-      })
+      live.highlight(moveSelectablePopoverHighlight(rows, active, event.key))
       return true
     }
     const row = rows[active]
@@ -1783,6 +1838,11 @@ export const PromptBox = memo(function PromptBox({
       dismiss()
       return true
     }
+    // The row it was meant for may just have left the list, and with the last one the list itself.
+    if (!modified && (event.key === 'Enter' || (open && event.key === 'Tab')) && live.takeLost()) {
+      event.preventDefault()
+      return true
+    }
     if (
       event.key === 'Enter' &&
       !modified &&
@@ -1801,10 +1861,7 @@ export const PromptBox = memo(function PromptBox({
       chooseItem(row)
       return true
     }
-    if (!open && !modified && box.historyPosition && event.key === 'Escape') {
-      box.leaveHistory()
-      return true
-    }
+    if (!open && !modified && event.key === 'Escape' && box.leaveHistory()) return true
     if (
       !open &&
       !modified &&
@@ -1986,7 +2043,10 @@ export const PromptBox = memo(function PromptBox({
             }}
             onCaret={setCaret}
             onKeyDown={keyDown}
-            onUndo={removal.undo}
+            // Undo while a sent message shows puts the draft back, as Escape does.
+            onUndo={(depth) =>
+              removal.undo(depth) || (box.historyPosition !== null && box.leaveHistory())
+            }
             onPaste={box.onPaste}
             onFocus={() => {
               setFocused(true)
@@ -1994,6 +2054,7 @@ export const PromptBox = memo(function PromptBox({
             }}
             onBlur={blur}
             onCompositionStart={() => {
+              box.cancelHistory()
               compositionStore.set({ open: mentionOpen || hashOpen })
             }}
             onCompositionEnd={() => {

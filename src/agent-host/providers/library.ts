@@ -1002,7 +1002,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       signature: signed.signature,
     }
     this.manifestReadAt = readAt
-    await writeAtomicJson(this.manifestCacheFile, cache)
+    await this.runSerializedWrite(() => writeAtomicJson(this.manifestCacheFile, cache))
   }
 
   private isPresetStandardEndpoints(preset: ProviderPreset, endpoints: ProviderEndpoints): boolean {
@@ -2387,7 +2387,12 @@ export class ProviderLibrary implements ProviderLibraryService {
     })
   }
 
+  /** Waits for the writes under way, and for those asked for while it waits. */
   async flush(): Promise<void> {
-    await this.writeQueue
+    let waited: Promise<void>
+    do {
+      waited = this.writeQueue
+      await waited
+    } while (waited !== this.writeQueue)
   }
 }

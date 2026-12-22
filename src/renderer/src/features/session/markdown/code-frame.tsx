@@ -1,7 +1,5 @@
 import {
   isValidElement,
-  lazy,
-  Suspense,
   useContext,
   useState,
   type ComponentProps,
@@ -14,6 +12,8 @@ import { TextWrapIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { CodeBlock, useIsCodeFenceIncomplete, type ExtraProps } from 'streamdown'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { nextCodeBlockFoldOverride, resolveCodeBlockFold } from '@shared/code-block-fold'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { useSettingsStore } from '@renderer/stores/settings-store'
@@ -36,8 +36,8 @@ function loadMermaidBlock(): Promise<{ default: ComponentType<BlockProps> }> {
   return mermaidBlockPromise
 }
 
-const MermaidBlock = lazy(loadMermaidBlock)
-const MathBlock = lazy(() => import('./math').then((m) => ({ default: m.MathBlock })))
+const MermaidBlock = lazyPart(loadMermaidBlock)
+const MathBlock = lazyPart(() => import('./math').then((m) => ({ default: m.MathBlock })))
 
 function codeOf(children: ReactNode): string {
   if (typeof children === 'string') return children
@@ -55,9 +55,9 @@ export function BlockCode({ node, className, children }: ComponentProps<'code'> 
   const code = codeOf(children)
   if (language === 'math') {
     return (
-      <Suspense fallback={<MathSource tex={code} />}>
+      <PartBoundary fallback={<MathSource tex={code} />}>
         <MathBlock tex={code} isIncomplete={isIncomplete} />
-      </Suspense>
+      </PartBoundary>
     )
   }
   const props = {
@@ -75,9 +75,9 @@ export function BlockCode({ node, className, children }: ComponentProps<'code'> 
     const Loaded = loadedMermaidBlock
     if (Loaded) return <Loaded {...props} />
     return (
-      <Suspense fallback={<DiagramLoadingFallback />}>
+      <PartBoundary fallback={<DiagramLoadingFallback />}>
         <MermaidBlock {...props} />
-      </Suspense>
+      </PartBoundary>
     )
   }
   return <CodeFrame {...props} />

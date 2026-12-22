@@ -1,5 +1,7 @@
 // Core security boundary logic for theme-isolated trust surfaces.
 
+import { APP_SCHEME } from '@shared/app-scheme'
+
 export type ProtectedSurfaceKind =
   | 'permission'
   | 'command-approval'
@@ -109,6 +111,9 @@ export function isTrustedBuiltinStylesheet(
     if (targetUrl.protocol === 'http:' || targetUrl.protocol === 'https:') {
       return targetUrl.origin === pageUrl.origin
     }
+    if (targetUrl.protocol === `${APP_SCHEME}:`) {
+      return pageUrl.protocol === targetUrl.protocol && targetUrl.host === pageUrl.host
+    }
     if (targetUrl.protocol === 'file:' && pageUrl.protocol === 'file:') {
       if (targetUrl.pathname.includes('/..')) return false
       return targetUrl.pathname.startsWith(normalizedDirPrefix(pageUrl.pathname))
@@ -168,7 +173,7 @@ export function rewriteBuiltinCssForShadow(css: string): string {
   return out
 }
 
-// Strips Tailwind-only directives for file:// environments where <link> CSSOM is unreadable.
+// Strips Tailwind-only directives for the built app, which clones its <link> sheets.
 export function buildBuiltinRootFallbackCss(tokensCss: string, themeCss: string): string {
   const stripTailwindAtRules = (source: string): string => {
     let out = ''

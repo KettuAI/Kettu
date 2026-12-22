@@ -18,34 +18,33 @@ import type { ModelProvider } from '@shared/providers'
 import type { HostBridgeTarget } from '@shared/host-dispatch'
 import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from '@shared/started-sessions'
 import type { AgentId, ConfigOption, SessionUsage, ThreadEntry } from '@shared/thread'
-import type { CachedAgentUsageSnapshot } from './agents'
+import type { CachedAgentUsageSnapshot } from './agent-manager/deps'
 import type { Caller } from './artifacts/tools'
 import { historyPage, threadTurns, type RenderedTurn } from './carried-context'
 import { HostError, invalidParams } from './errors'
 import { agentLimitWindows } from './plugin-runtime/usage-api'
 import { mergeProviderToolOptions } from './providers/tool-options'
 import { SessionDispatcher } from './session-dispatcher'
+import { SessionTools as HostSessionTools, summarizeReportPendingWork } from './session-tools'
+import { canStop, startLimit } from './session-tools/status'
+import { crossHostReportText, reportText } from './session-tools/reports'
 import {
-  canStop,
-  crossHostReportText,
-  reportText,
   SESSION_TOOLS,
-  SessionTools as HostSessionTools,
   sessionRoleRestrictionNote,
   sessionToolsForRole,
-  sliceReply,
-  startLimit,
-  summarizeReportPendingWork,
-  type BotDispatchBridgeResult,
-  type SessionToolsDeps,
-  type ToolDelivery,
-  type ToolMode,
-  type ToolSession,
-  type ToolSessionOrigin,
-  type ToolStopResult,
-  type ToolSwitchAgentParams,
-  type ToolSwitchAgentResult,
-} from './session-tools'
+} from './session-tools/schema'
+import { sliceReply } from './session-tools/reply'
+import type {
+  BotDispatchBridgeResult,
+  SessionToolsDeps,
+  ToolDelivery,
+  ToolMode,
+  ToolSession,
+  ToolSessionOrigin,
+  ToolStopResult,
+  ToolSwitchAgentParams,
+  ToolSwitchAgentResult,
+} from './session-tools/types'
 import type { ModeRank, StartedScope } from './started-mode'
 import { cameThroughChannel, type SessionStart } from './turn-origin'
 

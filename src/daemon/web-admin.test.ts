@@ -12,7 +12,7 @@ import {
   type ControlHandlers,
   type ControlServer,
 } from './control'
-import { parseWebAdminEnv, WEB_REMOTE_ADMIN_ENV } from './daemon'
+import { parseListenEnv, parseWebAdminEnv, WEB_REMOTE_ADMIN_ENV } from './daemon'
 import { runningReport, webAdminReport } from './report'
 
 const cleanup: { server?: ControlServer; dir?: string }[] = []
@@ -44,6 +44,7 @@ async function startControl(overrides: Partial<ControlHandlers>): Promise<string
     'pair.answer': stub,
     'direct.get': stub,
     'direct.port': stub,
+    'direct.listen': stub,
     'direct.add': stub,
     'direct.remove': stub,
     'direct.web': stub,
@@ -181,5 +182,42 @@ describe('daemon web-admin CLI and control protocol (#4426)', () => {
       name: ControlError.name,
       code: 'invalid_params',
     })
+  })
+})
+
+describe('where direct connections listen, for the daemon', () => {
+  it('reads KETTU_DIRECT_LISTEN and refuses what it does not understand', () => {
+    expect(parseListenEnv('all')).toEqual({ listen: null })
+    expect(parseListenEnv('tailscale0, 127.0.0.1,')).toEqual({
+      listen: [{ interface: 'tailscale0' }, { address: '127.0.0.1' }],
+    })
+    for (const text of ['0.0.0.0', '::', ',', '300.1.1.1', 'all,eth0/ipv4,::']) {
+      expect(parseListenEnv(text)).toBeNull()
+    }
+  })
+
+  it('takes only checked picks over the control socket', async () => {
+    const taken: unknown[] = []
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-listen-'))
+    const socketPath = path.join(dir, 'control.sock')
+    const server = await serveControl(
+      socketPath,
+      {
+        'direct.listen': async ({ listen }: { listen: unknown }) => {
+          taken.push(listen)
+          return { port: 4567, own: [], listen, status: null }
+        },
+      } as unknown as ControlHandlers,
+      () => {},
+    )
+    cleanup.push({ server, dir })
+    await callControl(socketPath, 'direct.listen', { listen: [{ address: '127.0.0.1' }] })
+    await callControl(socketPath, 'direct.listen', { listen: null })
+    for (const listen of [undefined, 'all', [{ address: '0.0.0.0' }]]) {
+      await expect(
+        callControl(socketPath, 'direct.listen', { listen } as never),
+      ).rejects.toBeInstanceOf(ControlError)
+    }
+    expect(taken).toEqual([[{ address: '127.0.0.1' }], null])
   })
 })
