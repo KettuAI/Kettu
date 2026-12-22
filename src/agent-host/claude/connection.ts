@@ -166,6 +166,7 @@ import type {
   ModelUsage,
   PermissionMode,
   PermissionResult,
+  ModelRefusalFallbackMessage,
   PostModelSwitchHookInput,
   PreToolUseHookInput,
   PreToolUseHookOutput,
@@ -2350,6 +2351,11 @@ export class ClaudeConnection implements AgentConnection {
         }
       } else if (system.subtype === 'status' && typeof system.permissionMode === 'string') {
         this.setChoice(session, 'mode', system.permissionMode)
+      } else if (system.subtype === 'model_refusal_fallback') {
+        const { scope, direction, fallback_model: fallback } = system as ModelRefusalFallbackMessage
+        // Claude Code itself goes on with that model, unless only one answer came from it.
+        if (scope !== 'local' && direction !== 'revert' && typeof fallback === 'string' && fallback)
+          this.takeModel(session, fallback)
       } else if (system.subtype === 'elicitation_complete') {
         this.pageDone(message as ElicitationCompleteMessage)
       } else if (system.subtype === 'session_title_changed') {
@@ -2405,7 +2411,13 @@ export class ClaudeConnection implements AgentConnection {
           turn.failure = assistant.error ?? null
           turn.lastReply = null
         }
-        if (synthetic && assistant.error) return
+        if (synthetic && assistant.error) {
+          // The error is the turn's; of a refusal, which ends the turn without one, a notice says why.
+          if (top && !turn?.texts) {
+            for (const delivery of session.mapper.live(message) ?? []) this.deliver(delivery)
+          }
+          return
+        }
       }
       if (top && !synthetic) {
         if (assistant.message.model) session.model = assistant.message.model
@@ -3886,7 +3898,12 @@ export class ClaudeConnection implements AgentConnection {
   /** A model the user switched to in Claude Code, with `/model` or its picker, is their choice. */
   private modelSwitched(session: Session, switched: PostModelSwitchHookInput): void {
     if (switched.source !== 'command' && switched.source !== 'picker') return
-    const model = settingsModel(session.models, switched.requested_model)
+    this.takeModel(session, switched.requested_model)
+  }
+
+  /** Shows the model Claude Code now runs the session with as the session's choice. */
+  private takeModel(session: Session, value: string | null): void {
+    const model = settingsModel(session.models, value)
     if (session.choices.model === model) return
     session.choices.model = model
     session.config = buildConfig(

@@ -1116,6 +1116,20 @@
     "noTaskOutput": "这个版本的 Claude Code 读不了任务输出",
     "stoppedEarly": "Claude Code 在本轮对话结束前停止了",
     "ultracodeUnknown": "Ultracode 继承的值未知，所以无法应用",
+    "refusal": {
+      "switched": "Claude 从 {{from}} 换到了 {{to}}",
+      "switchedOnce": "这一次由 {{to}} 代替 {{from}} 回答",
+      "declined": "Claude 的安全审核拦下了这次请求",
+      "retrying": "Claude 的安全审核中断了上面的回复，Claude 正在重试一次。",
+      "reason": {
+        "cyber": "原因：安全审核认为内容涉及网络安全。",
+        "cryptanalysis": "原因：安全审核认为内容涉及破解密码算法。",
+        "bio": "原因：安全审核认为内容涉及生物学。",
+        "frontierLlm": "原因：安全审核认为内容涉及大模型研发。",
+        "reasoningExtraction": "原因：安全审核认为内容在索取 Claude 的内部推理。",
+        "other": "原因：内容被 Claude 的安全审核拦下。"
+      }
+    },
     "auth": {
       "login": "用 Claude 登录",
       "loginDescription": "运行 `claude`，再输入 /login",

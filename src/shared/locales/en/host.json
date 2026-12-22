@@ -1125,6 +1125,20 @@
     "noTaskOutput": "This Claude Code cannot read task output",
     "stoppedEarly": "Claude Code stopped before the turn ended",
     "ultracodeUnknown": "Ultracode's inherited value is unknown, so it cannot be applied",
+    "refusal": {
+      "switched": "Claude switched from {{from}} to {{to}}",
+      "switchedOnce": "{{to}} answered this once instead of {{from}}",
+      "declined": "Claude's safeguards stopped this request",
+      "retrying": "Claude's safeguards stopped the reply above. Claude is trying once more.",
+      "reason": {
+        "cyber": "Reason: safeguards flagged it as cybersecurity work.",
+        "cryptanalysis": "Reason: safeguards flagged it as breaking cryptography.",
+        "bio": "Reason: safeguards flagged it as biology.",
+        "frontierLlm": "Reason: safeguards flagged it as large language model development.",
+        "reasoningExtraction": "Reason: safeguards flagged it as asking for Claude's internal reasoning.",
+        "other": "Reason: Claude's safeguards flagged it."
+      }
+    },
     "auth": {
       "login": "Log in with Claude",
       "loginDescription": "Run `claude` and then /login",
