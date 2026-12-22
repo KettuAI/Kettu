@@ -4268,6 +4268,7 @@ export class AgentHost {
         readLimits: (agentId) => this.agents.refreshLimits(agentId),
         name: (agentId) => this.agents.name(agentId),
         isOfficialDisabled: (agentId) => this.agentProviders?.isOfficialDisabled(agentId) ?? false,
+        added: () => this.settings.addedAgents,
       },
       bots: {
         resolveAgent: (botId, routine) => this.bots.resolveRoutineAgent(botId, routine),

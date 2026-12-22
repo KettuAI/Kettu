@@ -67,6 +67,7 @@ import {
   assertSafeSecretsVaultItem,
   exportPortableWorkspace,
   extractPortableSettings,
+  isAddedAgentEnv,
   isClearedSetting,
   prepareBotPersonaForApply,
   prepareRoutineForApply,
@@ -1478,6 +1479,8 @@ export class ConfigSyncManager {
       const optKey = optionalDomainKeyOf(itemId, value)
       if (optKey !== null && !this.optionalDomains[optKey]) return false
     }
+    // What earlier versions uploaded stays as it is: never taken, changed or deleted from here.
+    if (domain === 'secrets' && isAddedAgentEnv(itemId)) return false
     return true
   }
 

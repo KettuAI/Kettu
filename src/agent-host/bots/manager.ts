@@ -37,7 +37,11 @@ import {
 } from '@shared/avatar-packs'
 import type { AvatarRig } from '@shared/avatar-rig'
 import { AvatarPackStore } from './avatar-packs'
-import type { HostSyncBotPersonaItem, HostSyncBotPersonaSnapshot } from '@shared/config-sync-bridge'
+import {
+  withLocalAgentChoice,
+  type HostSyncBotPersonaItem,
+  type HostSyncBotPersonaSnapshot,
+} from '@shared/config-sync-bridge'
 import {
   BOT_DESCRIPTION_CHARS,
   BOT_MAX_AUTHORIZED_HOSTS,
@@ -6454,7 +6458,11 @@ export class BotManager {
             rawAvatar && rawAvatar.kind !== 'image' && normalizedAvatar
               ? safeAvatar
               : latest.avatar,
-          agentId: item.agentId,
+          agentId: withLocalAgentChoice(
+            item.agentId,
+            latest.agentId,
+            this.deps.settings().addedAgents,
+          ),
           model: typeof item.model === 'string' && item.model.length > 0 ? item.model : null,
           effort: typeof item.effort === 'string' && item.effort.length > 0 ? item.effort : null,
           limits,

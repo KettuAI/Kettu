@@ -6180,6 +6180,199 @@ describe('ConfigSyncManager syncs cleared start modes (#9189)', () => {
   })
 })
 
+describe('ConfigSyncManager keeps variables of added agents on their device (#9300)', () => {
+  type AgentEnv = Record<string, Record<string, string>>
+
+  async function pair() {
+    const vault = new FakeSyncVaultServer('kettu-cloud')
+    let clock = 1_712_000_000_000
+    const makeDevice = async (deviceId: string) => {
+      const dir = await makeTempDir(`kettu-sync-9300-${deviceId}-`)
+      const settings = await SettingsStore.load(dir)
+      const keyStore = new InMemorySyncKeyStore()
+      const env: AgentEnv = {}
+      const adapter = new DesktopLocalSyncAdapter({
+        userDataPath: dir,
+        settings,
+        marketKeys: {
+          isReadOnly: () => false,
+          contentsForHost: () => ({
+            values: {},
+            oauth: {},
+            agentEnv: structuredClone(env),
+            pluginSecrets: {},
+          }),
+          applySyncSecrets: async (patch) => {
+            for (const [id, values] of Object.entries(patch.agentEnv ?? {})) {
+              if (values === null) delete env[id]
+              else env[id] = values
+            }
+          },
+        },
+      })
+      const start = () =>
+        new ConfigSyncManager({
+          accountId: 'acc-9300',
+          deviceId,
+          dataDir: join(dir, 'sync'),
+          keyStore,
+          backend: vault,
+          adapter,
+          enabledDomains: ['secrets'],
+          now: () => (clock += 100),
+        })
+      const device = {
+        manager: start(),
+        adapter,
+        keyStore,
+        env,
+        statePath: join(dir, 'sync', 'state.json'),
+        restart: () => (device.manager = start()),
+        sync: async () => {
+          const result = await device.manager.sync()
+          expect(result.error).toBeUndefined()
+          expect(result.status).toBe('ok')
+          expect(result.conflicts).toEqual([])
+          return result
+        },
+      }
+      return device
+    }
+    const a = await makeDevice('dev_a')
+    const b = await makeDevice('dev_b')
+    await a.manager.initializeNewKey()
+    await b.manager.acceptKeyHandoff(await a.manager.createKeyHandoff('dev_b'))
+    return { a, b, vault }
+  }
+
+  const WORK = 'agent-env:codex~work'
+  const wireId = encodeSyncItemId(WORK)
+
+  it('neither sends them nor takes a change or a clear of the same id', async () => {
+    const { a, b, vault } = await pair()
+    a.env.codex = { REGION: 'one' }
+    a.env['codex~work'] = { REGION: 'a-work' }
+    await a.sync()
+    await b.sync()
+    expect(b.env).toEqual({ codex: { REGION: 'one' } })
+    expect(vault.store.has(`secrets\0${wireId}`)).toBe(false)
+
+    b.env['codex~work'] = { REGION: 'b-work' }
+    await b.sync()
+    await a.sync()
+    expect(a.env['codex~work']).toEqual({ REGION: 'a-work' })
+
+    delete b.env['codex~work']
+    b.env.codex = { REGION: 'two' }
+    await b.sync()
+    await a.sync()
+    expect(a.env).toEqual({ codex: { REGION: 'two' }, 'codex~work': { REGION: 'a-work' } })
+
+    // The default agent's own still clear everywhere.
+    delete a.env.codex
+    await a.sync()
+    await b.sync()
+    expect(b.env).toEqual({})
+  })
+
+  it('leaves alone what an earlier version uploaded, and what it still changes there', async () => {
+    const { a, b, vault } = await pair()
+    a.env.codex = { REGION: 'one' }
+    await a.sync()
+    await b.sync()
+
+    const { masterKey } = (await a.keyStore.loadKey('acc-9300'))!
+    const value: PortableSecretItem = {
+      kind: 'agent_env',
+      agentId: 'codex~work',
+      env: { REGION: 'cloud' },
+    }
+    const upload = async (lamport: number) => {
+      const { ciphertext } = encryptSyncJson({
+        masterKey,
+        accountId: 'acc-9300',
+        domain: 'secrets',
+        schemaVersion: CONFIG_SYNC_SCHEMA_VERSION,
+        itemId: wireId,
+        vaultGeneration: vault.vaultGeneration,
+        payload: {
+          kind: 'collection_item',
+          itemId: WORK,
+          value,
+          lamport,
+          updatedAt: 1_712_000_000_000 + lamport,
+          deviceId: 'dev_old',
+          baseChecksum: null,
+        },
+      })
+      const put = await vault.put({
+        domain: 'secrets',
+        itemId: wireId,
+        schemaVersion: CONFIG_SYNC_SCHEMA_VERSION,
+        vaultGeneration: vault.vaultGeneration,
+        ciphertext,
+        deviceId: 'dev_old',
+      })
+      if (!put.ok) throw new Error(put.reason)
+      return put
+    }
+    const put = await upload(50)
+    // Both devices have synced it, as the earlier version recorded that.
+    for (const device of [a, b]) {
+      device.env['codex~work'] = { REGION: `${device === a ? 'a' : 'b'}-work` }
+      const state = JSON.parse(await readFile(device.statePath, 'utf8'))
+      const [key, entry] = Object.entries<Record<string, unknown>>(state.items).find(([each]) =>
+        each.includes('agent-env:codex'),
+      )!
+      state.items[key.replace('agent-env:codex', WORK)] = {
+        ...entry,
+        etag: put.etag,
+        revision: put.revision,
+        remoteItemId: wireId,
+        record: { ...(entry.record as object), itemId: WORK },
+      }
+      state.cursor = put.revision
+      await writeFile(device.statePath, JSON.stringify(state))
+      device.restart()
+    }
+    const stored = () => vault.store.get(`secrets\0${wireId}`)
+
+    expect((await a.sync()).deleted).toBe(0)
+    delete a.env['codex~work']
+    expect((await a.sync()).deleted).toBe(0)
+    expect(stored()).toMatchObject({ deleted: false, revision: put.revision })
+    await b.sync()
+    expect(b.env['codex~work']).toEqual({ REGION: 'b-work' })
+
+    await upload(60)
+    await a.sync()
+    await b.sync()
+    expect(a.env['codex~work']).toBeUndefined()
+    expect(b.env['codex~work']).toEqual({ REGION: 'b-work' })
+
+    await vault.delete({
+      domain: 'secrets',
+      itemId: wireId,
+      vaultGeneration: vault.vaultGeneration,
+    })
+    await b.sync()
+    expect(b.env['codex~work']).toEqual({ REGION: 'b-work' })
+
+    // A conflict kept from before is settled through the adapter, which takes neither side.
+    await b.adapter.applyRemoteChanges({
+      settings: {},
+      upserts: [{ domain: 'secrets', itemId: WORK, value }],
+      deletes: [],
+    })
+    await b.adapter.applyRemoteChanges({
+      settings: {},
+      upserts: [],
+      deletes: [{ domain: 'secrets', itemId: WORK }],
+    })
+    expect(b.env['codex~work']).toEqual({ REGION: 'b-work' })
+  })
+})
+
 describe('ConfigSyncManager keeps what belongs to added agents (#9200)', () => {
   const MODELS = { codex: ['gpt-a'], 'claude-code': ['glm-a'] }
   const TIERS = { 'codex:gpt-a': 'fast', 'claude-code:glm-a': 'strong' } as const

@@ -22,6 +22,7 @@ import {
 } from '@shared/config-sync-bridge'
 import {
   CONFIG_SYNC_DOMAINS,
+  decodeSyncItemId,
   DEFAULT_SYNC_OPTIONAL_DOMAINS,
   type ConfigSyncDomain,
   type SyncOptionalDomains,
@@ -868,6 +869,16 @@ function defaultProjectNormalizer(absolutePath: string): PortableProjectRef | nu
   const name = basename(cleaned).trim()
   if (!name || name === '.' || name === '..' || name === '/') return null
   return { kind: 'name', value: name }
+}
+
+const AGENT_ENV_PREFIX = 'agent-env:'
+
+/** Whether a secret is the environment of an agent added on some device, which never syncs. */
+export function isAddedAgentEnv(itemId: string): boolean {
+  const logical = decodeSyncItemId(itemId) ?? itemId
+  return (
+    logical.startsWith(AGENT_ENV_PREFIX) && !isPortableAgent(logical.slice(AGENT_ENV_PREFIX.length))
+  )
 }
 
 function filterPortableAgents(agents: 'all' | AgentId[]): 'all' | HarnessId[] {
@@ -2422,8 +2433,8 @@ export function exportPortableWorkspace(
       }
     }
     for (const [agentId, env] of Object.entries(vault.agentEnv ?? {})) {
-      if (agentId && Object.keys(env).length > 0) {
-        secrets[`agent-env:${agentId}`] = { kind: 'agent_env', agentId, env: { ...env } }
+      if (isPortableAgent(agentId) && Object.keys(env).length > 0) {
+        secrets[`${AGENT_ENV_PREFIX}${agentId}`] = { kind: 'agent_env', agentId, env: { ...env } }
       }
     }
     for (const [pluginId, values] of Object.entries(vault.pluginSecrets ?? {})) {
