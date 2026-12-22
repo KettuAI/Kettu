@@ -1,7 +1,7 @@
 // The rows picked in Activity's Completed section, sessions and workflow tasks alike, by row key.
 
 export interface CompletedSelection {
-  /** Whether the section shows its checkboxes. */
+  /** Whether a click on one of the section's rows picks it. */
   active: boolean
   picked: readonly string[]
   /** Where a Shift-click range starts: the row picked last. */
@@ -52,7 +52,7 @@ export function toggleCompleted(state: CompletedSelection, key: string): Complet
 
 /**
  * Adds every row from the anchor, or `current` when nothing was picked yet, to this one. Rows
- * picked before stay picked, as with any list of checkboxes.
+ * picked before stay picked.
  */
 export function pickCompletedRange(
   state: CompletedSelection,
