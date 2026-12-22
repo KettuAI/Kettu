@@ -65,7 +65,7 @@ import {
   uninstallMarketplaceTheme,
   useMarketplaceThemeAction,
 } from './theme-hooks'
-import { useThemePreviewImage } from './theme-preview-image'
+import { useThemePreviewImages } from './theme-preview-image'
 import { ThemeStage } from './theme-stage'
 
 const formatRatio = (ratio: number) => (Math.floor(ratio * 100) / 100).toFixed(2)
@@ -208,10 +208,12 @@ export function ThemeListingPage({
     t,
   )
   const readme = listingReadme(listing)
-  const localLight = useThemePreviewImage(installed?.id ?? null, installed?.theme, 'light')
-  const localDark = useThemePreviewImage(installed?.id ?? null, installed?.theme, 'dark')
-  const imageFor = (mode: ThemeMode): string | null =>
-    (mode === 'light' ? localLight : localDark) ?? themeImage
+  const previewImages = useThemePreviewImages(
+    installed?.id ?? null,
+    installed?.theme,
+    themeImage,
+    activeMode,
+  )
 
   const needs: NeedItem[] = [
     hasCss
@@ -373,7 +375,7 @@ export function ThemeListingPage({
         modes={supportedModes}
         mode={activeMode}
         onMode={setPickedMode}
-        imageFor={imageFor}
+        images={previewImages}
         colorsStyle={stageStyle}
       />
 

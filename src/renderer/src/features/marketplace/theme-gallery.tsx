@@ -2,7 +2,7 @@
 // current color mode (the package's image for that mode, else the interface drawn in its colors),
 // publisher-zero meta, mode filter chips, and the dashed "Make your own" card at the end.
 
-import { useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useMemo, useRef, type KeyboardEvent } from 'react'
 import { AiMagicIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { communityName, type CommunityItem } from '@shared/market-community'
@@ -39,7 +39,7 @@ import { useMarketPagination } from './pagination-model'
 import { askAgent } from './published-model'
 import { SummaryContrastBadge } from './theme-cards'
 import { useMarketplaceThemeAction } from './theme-hooks'
-import { useColorMode, useThemePreviewImage } from './theme-preview-image'
+import { useColorMode, useFirstLoadable, useThemePreviewImages } from './theme-preview-image'
 
 interface MiniPalette {
   side: string
@@ -117,17 +117,19 @@ function MiniWindowHalf({ palette }: { palette: MiniPalette }) {
   )
 }
 
+const NO_IMAGES: readonly string[] = []
+
 /** 150px preview: renders the theme's promo image when available, falling back to a mini-window preview. */
 export function ThemeGalleryPreview({
-  image,
+  images = NO_IMAGES,
   modes,
   lightColors,
   darkColors,
   fullTheme,
   mode,
 }: {
-  /** Promo / preview image URL (data URL from Marketplace or local theme asset URL). */
-  image?: string | null
+  /** Preview image URLs in the order to try them; the mini window shows once all have failed. */
+  images?: readonly string[]
   modes: readonly ('light' | 'dark')[]
   lightColors?: ThemeColors
   darkColors?: ThemeColors
@@ -136,7 +138,7 @@ export function ThemeGalleryPreview({
   /** Draw only this color mode (the app's current one), not light and dark side by side. */
   mode?: ThemeMode
 }) {
-  const [failedImage, setFailedImage] = useState<string | null>(null)
+  const { image, onError } = useFirstLoadable(images)
   const hasLight = modes.includes('light')
   const hasDark = modes.includes('dark')
   const hasBoth = hasLight && hasDark && !mode
@@ -159,7 +161,7 @@ export function ThemeGalleryPreview({
     [hasBoth, darkColors, fullTheme],
   )
 
-  if (image && failedImage !== image) {
+  if (image) {
     return (
       <div className="mk4-tc__pv mk4-tc__pv--img" aria-hidden="true">
         <img
@@ -168,7 +170,7 @@ export function ThemeGalleryPreview({
           loading="lazy"
           decoding="async"
           className="mk4-tc__img"
-          onError={() => setFailedImage(image)}
+          onError={onError}
         />
       </div>
     )
@@ -271,8 +273,11 @@ function MarketplaceThemeGalleryCard({
   const summary = item.theme
   const colorMode = useColorMode()
   const installedTheme = action.installed?.theme
-  const localPreviewImage = useThemePreviewImage(action.installed?.id ?? null, installedTheme)
-  const previewImage = localPreviewImage ?? item.themeImage
+  const previewImages = useThemePreviewImages(
+    action.installed?.id ?? null,
+    installedTheme,
+    item.themeImage,
+  )
   const lightColors =
     summary?.preview.light ??
     (installedTheme ? themeVariant(installedTheme, 'light')?.colors : undefined)
@@ -302,7 +307,7 @@ function MarketplaceThemeGalleryCard({
         onKeyDown={cardKeyDown(open)}
       >
         <ThemeGalleryPreview
-          image={previewImage}
+          images={previewImages}
           modes={modes}
           lightColors={lightColors}
           darkColors={darkColors}

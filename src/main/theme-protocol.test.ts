@@ -2,6 +2,8 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { isThemePreviewAsset } from '@shared/theme-protocol'
+import type { Theme } from '@shared/themes'
 import { mayRequestThemeAsset, respondThemeAsset } from './theme-protocol'
 import { resolveSafeFileInRoot } from './themes'
 
@@ -44,6 +46,7 @@ describe('main theme-protocol security boundary', () => {
     let allowed = new Set<string>(['frosted-glass'])
     const store = {
       allowedThemeIds: () => allowed,
+      isPreviewAsset: () => false,
       resolveAssetPath: async (id: string, asset: string) => {
         const pkgRoot = roots.get(id)
         return pkgRoot ? resolveSafeFileInRoot(pkgRoot, asset) : null
@@ -136,6 +139,59 @@ describe('main theme-protocol security boundary', () => {
       store,
     )
     expect(inSafe.status).toBe(404)
+  })
+
+  it('serves a theme not in use only the previews its manifest names (#8823)', async () => {
+    const root = makeTempDir()
+    const dir = join(root, 'atelier')
+    mkdirSync(join(dir, 'assets'), { recursive: true })
+    for (const name of ['preview.png', 'light.png', 'dark.png', 'other.png', 'ui.woff2']) {
+      writeFileSync(join(dir, 'assets', name), name)
+    }
+    writeFileSync(join(dir, 'theme.css'), 'body{}')
+    writeFileSync(join(root, 'secret.png'), 'SECRET_DATA')
+    symlinkSync(join(root, 'secret.png'), join(dir, 'assets', 'linked.png'))
+
+    let safeMode = false
+    let theme: Theme = {
+      format: 2,
+      name: 'Atelier',
+      preview: 'assets/preview.png',
+      previews: { light: 'assets/light.png', dark: 'assets/dark.png' },
+    }
+    const source = {
+      allowedThemeIds: () => new Set<string>(),
+      isPreviewAsset: (id: string, asset: string) =>
+        !safeMode && id === 'atelier' && isThemePreviewAsset(theme, asset),
+      resolveAssetPath: (_id: string, asset: string) => resolveSafeFileInRoot(dir, asset),
+    }
+    const status = async (path: string) =>
+      (await respondThemeAsset(new Request(`kettu-theme://${path}`), source)).status
+
+    for (const name of ['preview.png', 'light.png', 'dark.png']) {
+      expect(await status(`atelier/assets/${name}?v=1`), name).toBe(200)
+    }
+    for (const path of [
+      'atelier/assets/other.png',
+      'atelier/assets/ui.woff2',
+      'atelier/theme.css',
+      'atelier/theme.json',
+      'atelier/assets/../../secret.png',
+      'atelier/assets/%2e%2e/%2e%2e/secret.png',
+      'another/assets/preview.png',
+    ]) {
+      expect(await status(path), path).toBe(404)
+    }
+
+    // Naming a symlink or a user's tweak file as the preview opens neither.
+    theme = { ...theme, preview: 'assets/linked.png' }
+    expect(await status('atelier/assets/linked.png')).toBe(404)
+    expect(
+      isThemePreviewAsset({ ...theme, preview: 'assets/tweaks/a.png' }, 'assets/tweaks/a.png'),
+    ).toBe(false)
+
+    safeMode = true
+    expect(await status('atelier/assets/light.png')).toBe(404)
   })
 
   it('restricts kettu-theme: requests to the main renderer frame only', () => {

@@ -3,12 +3,11 @@
 // row shows its state, next step and switch; managing an item happens on its page. Kettu's own
 // tools are the first MCP row.
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowDataTransferHorizontalIcon,
   ArrowDown01Icon,
-  ArrowRight01Icon,
   ArrowUp02Icon,
   ComputerTerminal01Icon,
   PaintBoardIcon,
@@ -18,7 +17,6 @@ import { useTranslation } from 'react-i18next'
 import { listingIdOf } from '@shared/market-community'
 import type { ComputerFacts, OtherComputerItem } from '@shared/marketplace-computers'
 import { summarizeListDescription } from '@shared/marketplace-discover'
-import { isBuiltinToolDisabled, type KettuBuiltinGroup } from '@shared/kettu-builtin'
 import { partitionNeedsYou, type NeedsYouCandidate } from '@shared/marketplace-installed'
 import type { MarketServer } from '@shared/marketplace'
 import { MCP_TERMINAL_APPS, terminalApp, type McpTerminalRow } from '@shared/mcp-terminal'
@@ -34,7 +32,6 @@ import type { WireWorkflowEntry } from '@shared/workflow'
 import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { BrandIcon } from '@renderer/components/brand'
 import { toast } from '@renderer/components/ui/toast'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { useReason } from '@renderer/features/settings/theme-reason'
@@ -59,18 +56,20 @@ import { useHostAway, useHostName } from '@renderer/stores/window-host'
 import { setServerOn, updateCommunityServer } from './actions'
 import { publisherAuthor } from './author-tile-model'
 import { InstalledAvatarPacksSection } from './avatar-packs-ui'
+import { BuiltinToolsTab } from './builtin'
 import { CompareComputersView } from './compare-computers'
 import { useComputerModelLine, useComputerStateLine } from './computer-text'
 import { kindLabel, openThing, sourceRead, type ThingRead } from './computer-things'
 import { formatPublisherLabel } from './discover-model'
 import { GetPill } from './discover-views'
-import { useAgentName, useKeptServers, useKettuSwitches, useMcpState } from './hooks'
+import { useAgentName, useKeptServers, useMcpState } from './hooks'
 import { HostInline } from './host-tile'
 import { formatSourceList } from './import-model'
-import { cardKeyDown } from './installed-common'
+import { cardKeyDown, INSTALLED_PANEL_ID, installedTabId } from './installed-common'
 import { InstalledRow, InstalledTable, NoSwitch, RowStatus, WhoCanUse } from './installed-rows'
 import { InstalledSkillsTab } from './installed-skills'
 import { useEnrichedInstalledSkills } from './installed-skills-model'
+import { InstalledTabs, type InstalledTabItem } from './installed-tabs'
 import { InstalledThemesSection, ThemeCard } from './installed-themes'
 import { collectUpdateCandidates, runUpdates, type UpdateCandidate } from './installed-updates'
 import { MarketPageHead } from './market-rail'
@@ -94,7 +93,6 @@ import { useInstalledPlugins, usePluginItemOff, usePluginPublisher } from './plu
 import { PluginUpdateDialog } from './plugin-install'
 import { openPluginPage } from './plugin-landing'
 import { missingWords, pluginDescription, pluginTitle } from './plugin-model'
-import { KETTU_ITEM } from './published-keys'
 import { SkeletonRows } from './rows'
 import { useInstalledThemesForHost } from './theme-hooks'
 import type { ThingInstaller } from './thing-install'
@@ -125,9 +123,6 @@ interface AttentionMeta {
   shortKind: 'signIn' | 'review' | 'setup' | 'other'
   searchFields: readonly (string | null | undefined)[]
 }
-
-const EMPTY_DISABLED_GROUPS: readonly KettuBuiltinGroup[] = []
-const EMPTY_DISABLED_TOOLS: readonly string[] = []
 
 /** Shared agent switch row reused by BuiltinServerPage. */
 export function AgentSwitchRow({
@@ -335,6 +330,18 @@ export function InstalledView(props: InstalledViewProps) {
   return <HostInstalledView {...props} />
 }
 
+/**
+ * Keeps the page as tall as its scroll position needs before the tab's content is replaced, or the
+ * browser would scroll it up under the user's pointer.
+ */
+function holdScroll(panels: HTMLElement | null): void {
+  const scroller = panels?.closest('.k-mkt-scroll')
+  if (!panels || !scroller) return
+  const below = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
+  panels.style.minHeight =
+    scroller.scrollTop > 0 ? `${Math.max(0, Math.ceil(panels.offsetHeight - below))}px` : ''
+}
+
 function HostInstalledView({
   query,
   subtab,
@@ -360,6 +367,8 @@ function HostInstalledView({
   const pluginPublisher = usePluginPublisher()
   const themeReason = useReason()
   const [comparing, setComparing] = useState(false)
+  const panels = useRef<HTMLDivElement | null>(null)
+  const [switched, setSwitched] = useState(false)
 
   const hKey = avatarPackHostKey(scope.hostId)
   const installedAvatarPacks = useAvatarPacksStore((s) => s.packsByHost[hKey] ?? EMPTY_AVATAR_PACKS)
@@ -903,15 +912,14 @@ function HostInstalledView({
 
   const hasBuiltInTheme = scope.hostId === null
   const pluginsTabCount = (installedPlugins ?? []).length + allNativeInstalled.length
-  // Kettu tools is the first row of MCP servers.
-  const mcpTabCount = allKeptServers.length + 1
+  const mcpTabCount = allKeptServers.length
   const skillsTabCount = keptSkills.length
   const workflowsTabCount = allWorkflows.length
   const themesTabCount = (hasBuiltInTheme ? 1 : 0) + installedThemes.length
   const avatarsTabCount = installedAvatarPacks.length
   const headerTotalCount =
     pluginsTabCount +
-    allKeptServers.length +
+    mcpTabCount +
     skillsTabCount +
     workflowsTabCount +
     themesTabCount +
@@ -1013,12 +1021,7 @@ function HostInstalledView({
         ? 'info'
         : undefined
 
-  const tabs: {
-    id: MarketplaceInstalledTab
-    label: string
-    count: number
-    dot?: 'attention' | 'info'
-  }[] = [
+  const tabs: InstalledTabItem[] = [
     {
       id: 'plugins',
       label: t('marketplace:installedView.tabs.plugins'),
@@ -1054,7 +1057,15 @@ function HostInstalledView({
       label: t('marketplace:v5.installed.tabs.avatars'),
       count: avatarsTabCount,
     },
+    { id: 'builtin', label: t('marketplace:v5.installed.tabs.builtin') },
   ]
+
+  const selectTab = (next: MarketplaceInstalledTab) => {
+    if (next === subtab) return
+    holdScroll(panels.current)
+    setSwitched(true)
+    onSubtabChange(next)
+  }
 
   return (
     <div className="mx-installed">
@@ -1072,133 +1083,145 @@ function HostInstalledView({
         onUpdateAll={() => void runBatchUpdates(updates, 'strip')}
       />
 
-      <div
-        className="mk5-ktabs"
-        role="tablist"
-        aria-label={t('marketplace:installedView.tabsLabel')}
-      >
-        {tabs.map((tabItem) => (
-          <button
-            key={tabItem.id}
-            type="button"
-            role="tab"
-            className="mk5-ktab"
-            data-installed-tab={tabItem.id}
-            aria-selected={subtab === tabItem.id}
-            onClick={() => onSubtabChange(tabItem.id)}
-          >
-            <span>{tabItem.label}</span>
-            <span className="mk5-ktab__n">{tabItem.count}</span>
-            {tabItem.dot && <span className="mk5-tab-dot" data-tone={tabItem.dot} />}
-          </button>
-        ))}
+      <InstalledTabs tabs={tabs} selected={subtab} onSelect={selectTab} />
+
+      <div ref={panels}>
+        <div
+          key={subtab}
+          id={INSTALLED_PANEL_ID}
+          role="tabpanel"
+          aria-labelledby={installedTabId(subtab)}
+          className={switched ? 'mx-space-panel--enter' : undefined}
+        >
+          <p className="mk5-intro">{t(`marketplace:v5.installed.intro.${subtab}`)}</p>
+
+          {subtab === 'plugins' &&
+            (pluginsTabCount === 0 ? (
+              <div className="mk4-tab-empty">
+                <EmptyState
+                  title={t('marketplace:installedView.pluginsTab.emptyTitle')}
+                  text={t('marketplace:installedView.pluginsTab.emptyBody')}
+                  action={
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => setMarketplaceTab('plugins')}
+                    >
+                      {t('marketplace:redesign.empty.browseDiscover')}
+                    </Button>
+                  }
+                />
+              </div>
+            ) : (
+              <InstalledTable middle={t('marketplace:v5.installed.columns.does')}>
+                {nativeList.map((native) => (
+                  <InstalledNativePluginRow
+                    key={native.id}
+                    plugin={native}
+                    attention={attentionByKey.get(`native:${native.id}`)}
+                  />
+                ))}
+                {pluginsList.map((plugin) => (
+                  <InstalledPluginRow
+                    key={plugin.id}
+                    plugin={plugin}
+                    attention={attentionByKey.get(`plugin:${plugin.id}`)}
+                    offline={offline}
+                  />
+                ))}
+              </InstalledTable>
+            ))}
+
+          {subtab === 'mcp' &&
+            (mcpTabCount === 0 && mcpDriftAttention.length === 0 ? (
+              <div className="mk4-tab-empty">
+                <EmptyState
+                  title={t('marketplace:installedView.mcpTab.emptyTitle')}
+                  text={t('marketplace:installedView.mcpTab.emptyBody')}
+                  action={
+                    <Button size="sm" variant="primary" onClick={() => setMarketplaceTab('mcp')}>
+                      {t('marketplace:redesign.empty.browseDiscover')}
+                    </Button>
+                  }
+                />
+              </div>
+            ) : (
+              <InstalledTable middle={t('marketplace:v5.installed.columns.whoCanUse')}>
+                {mcpList.map(({ server, listing }) => (
+                  <InstalledMcpRow
+                    key={server.id}
+                    server={server}
+                    listing={listing}
+                    attention={attentionByKey.get(`mcp:${server.id}`)}
+                    offline={offline}
+                  />
+                ))}
+                {mcpDriftAttention.map((entry) => (
+                  <InstalledRow
+                    key={entry.itemKey}
+                    onOpen={entry.meta.onOpen}
+                    tile={entry.meta.tile}
+                    name={entry.meta.title}
+                    middle={null}
+                    status={<RowStatus tone="warn">{entry.meta.marker}</RowStatus>}
+                    step={entry.meta.action}
+                  />
+                ))}
+              </InstalledTable>
+            ))}
+
+          {subtab === 'skills' && (
+            <InstalledSkillsTab
+              items={enrichedSkills}
+              unusedCount={unusedSkillsCount}
+              now={skillsNow}
+              onOpenDiscover={() => setMarketplaceTab('skills')}
+              onOpenImport={() => onOpenImport(scope.hostId)}
+            />
+          )}
+
+          {subtab === 'workflows' &&
+            (workflowsTabCount === 0 ? (
+              <div className="mk4-tab-empty">
+                <EmptyState
+                  title={t('marketplace:installedView.workflowsTab.emptyTitle')}
+                  text={t('marketplace:installedView.workflowsTab.emptyBody')}
+                  action={
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => setMarketplaceTab('workflow')}
+                    >
+                      {t('marketplace:redesign.empty.browseDiscover')}
+                    </Button>
+                  }
+                />
+              </div>
+            ) : (
+              <InstalledTable middle={t('marketplace:v5.installed.columns.flow')}>
+                {workflowsList.map((entry) => (
+                  <InstalledWorkflowRow
+                    key={entry.id}
+                    entry={entry}
+                    attention={attentionByKey.get(`wf:${entry.id}`)}
+                    offline={offline}
+                  />
+                ))}
+              </InstalledTable>
+            ))}
+
+          {subtab === 'themes' &&
+            (scope.hostId === null ? (
+              <InstalledThemesSection query={query} />
+            ) : (
+              <RemoteInstalledThemesSection themes={installedThemes} query={query} />
+            ))}
+
+          {subtab === 'avatars' && <InstalledAvatarPacksSection query={query} />}
+
+          {subtab === 'builtin' && <BuiltinToolsTab />}
+        </div>
       </div>
-
-      <p className="mk5-intro">{t(`marketplace:v5.installed.intro.${subtab}`)}</p>
-
-      {subtab === 'plugins' &&
-        (pluginsTabCount === 0 ? (
-          <div className="mk4-tab-empty">
-            <EmptyState
-              title={t('marketplace:installedView.pluginsTab.emptyTitle')}
-              text={t('marketplace:installedView.pluginsTab.emptyBody')}
-              action={
-                <Button size="sm" variant="primary" onClick={() => setMarketplaceTab('plugins')}>
-                  {t('marketplace:redesign.empty.browseDiscover')}
-                </Button>
-              }
-            />
-          </div>
-        ) : (
-          <InstalledTable middle={t('marketplace:v5.installed.columns.does')}>
-            {nativeList.map((native) => (
-              <InstalledNativePluginRow
-                key={native.id}
-                plugin={native}
-                attention={attentionByKey.get(`native:${native.id}`)}
-              />
-            ))}
-            {pluginsList.map((plugin) => (
-              <InstalledPluginRow
-                key={plugin.id}
-                plugin={plugin}
-                attention={attentionByKey.get(`plugin:${plugin.id}`)}
-                offline={offline}
-              />
-            ))}
-          </InstalledTable>
-        ))}
-
-      {subtab === 'mcp' && (
-        <InstalledTable middle={t('marketplace:v5.installed.columns.whoCanUse')}>
-          <KettuToolsRow />
-          {mcpList.map(({ server, listing }) => (
-            <InstalledMcpRow
-              key={server.id}
-              server={server}
-              listing={listing}
-              attention={attentionByKey.get(`mcp:${server.id}`)}
-              offline={offline}
-            />
-          ))}
-          {mcpDriftAttention.map((entry) => (
-            <InstalledRow
-              key={entry.itemKey}
-              onOpen={entry.meta.onOpen}
-              tile={entry.meta.tile}
-              name={entry.meta.title}
-              middle={null}
-              status={<RowStatus tone="warn">{entry.meta.marker}</RowStatus>}
-              step={entry.meta.action}
-            />
-          ))}
-        </InstalledTable>
-      )}
-
-      {subtab === 'skills' && (
-        <InstalledSkillsTab
-          items={enrichedSkills}
-          unusedCount={unusedSkillsCount}
-          now={skillsNow}
-          onOpenDiscover={() => setMarketplaceTab('skills')}
-          onOpenImport={() => onOpenImport(scope.hostId)}
-        />
-      )}
-
-      {subtab === 'workflows' &&
-        (workflowsTabCount === 0 ? (
-          <div className="mk4-tab-empty">
-            <EmptyState
-              title={t('marketplace:installedView.workflowsTab.emptyTitle')}
-              text={t('marketplace:installedView.workflowsTab.emptyBody')}
-              action={
-                <Button size="sm" variant="primary" onClick={() => setMarketplaceTab('workflow')}>
-                  {t('marketplace:redesign.empty.browseDiscover')}
-                </Button>
-              }
-            />
-          </div>
-        ) : (
-          <InstalledTable middle={t('marketplace:v5.installed.columns.flow')}>
-            {workflowsList.map((entry) => (
-              <InstalledWorkflowRow
-                key={entry.id}
-                entry={entry}
-                attention={attentionByKey.get(`wf:${entry.id}`)}
-                offline={offline}
-              />
-            ))}
-          </InstalledTable>
-        ))}
-
-      {subtab === 'themes' &&
-        (scope.hostId === null ? (
-          <InstalledThemesSection query={query} />
-        ) : (
-          <RemoteInstalledThemesSection themes={installedThemes} query={query} />
-        ))}
-
-      {subtab === 'avatars' && <InstalledAvatarPacksSection query={query} />}
 
       {reviewServer && (
         <McpToolChangesDialog
@@ -1330,6 +1353,7 @@ function RemoteInstalledThemesSection({
           return (
             <ThemeCard
               key={item.id}
+              listingId={listingId}
               name={item.theme.name}
               theme={item.theme}
               publisherName={publisherName}
@@ -1426,53 +1450,6 @@ function NeedsYouStrip({
         )}
       </div>
     </section>
-  )
-}
-
-/** Kettu's own MCP server, the first row of Installed › MCP servers; it cannot be uninstalled. */
-function KettuToolsRow() {
-  const { t } = useTranslation('marketplace')
-  const { useMcpStore, useSettingsStore } = useHostScope()
-  const status = useMcpStore((s) => s.status)
-  const disabledGroups = useSettingsStore(
-    (s) => s.settings.mcp.kettu.disabledGroups ?? EMPTY_DISABLED_GROUPS,
-  )
-  const disabledTools = useSettingsStore(
-    (s) => s.settings.mcp.kettu.disabledTools ?? EMPTY_DISABLED_TOOLS,
-  )
-  const { agents, off } = useKettuSwitches()
-  const server = status?.servers.find((s) => s.builtIn) ?? null
-  const open = () => openMarketplace({ item: KETTU_ITEM, tab: 'installed', subtab: 'mcp' })
-  const filter = { disabledGroups, disabledTools }
-  const manageable = (server?.tools ?? []).filter(
-    (tool) => !tool.locked && tool.group !== 'plugins',
-  )
-  const onCount = manageable.filter(
-    (tool) => !isBuiltinToolDisabled(filter, tool.group, tool.name),
-  ).length
-  const onAgents = agents.filter((agent) => !off.includes(agent.id)).map((agent) => agent.id)
-  return (
-    <InstalledRow
-      onOpen={open}
-      tile={<BrandIcon size={40} icon="kettu" className="k-mkt-kettu-tile" />}
-      name={t('v5.installed.kettuTools.name')}
-      author={t('v5.installed.kettuTools.author')}
-      middle={<WhoCanUse agents={onAgents.length === agents.length ? 'all' : onAgents} />}
-      status={
-        server && !server.running ? (
-          <RowStatus tone="warn">{t('kettu.notRunning')}</RowStatus>
-        ) : (
-          <RowStatus tone="ok">
-            {server ? t('v5.installed.kettuTools.toolsOn', { count: onCount }) : t('kettu.running')}
-          </RowStatus>
-        )
-      }
-      end={
-        <span className="mk4-r__chev" aria-hidden="true">
-          <Icon icon={ArrowRight01Icon} size={15} />
-        </span>
-      }
-    />
   )
 }
 

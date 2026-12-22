@@ -8,6 +8,10 @@ import type { MarketplaceInstalledTab } from '@renderer/stores/view'
 /** The translator of a view that reads the Marketplace's words and the common ones. */
 export type MarketplaceT = TFunction<readonly ['marketplace', 'common']>
 
+/** The element ids that tie Installed's tabs to the panel under them. */
+export const installedTabId = (tab: MarketplaceInstalledTab): string => `mk5-installed-tab-${tab}`
+export const INSTALLED_PANEL_ID = 'mk5-installed-panel'
+
 /** The kind filter a sub-tab of Installed stands for. */
 export function subtabToFilter(subtab: MarketplaceInstalledTab): InstalledKindFilter {
   if (

@@ -2,9 +2,6 @@
 
 import type { MarketPublished } from '@shared/market-publish'
 
-/** The `item` of Kettu's own MCP server's page. */
-export const KETTU_ITEM = 'builtin:kettu'
-
 const PUBLISHED_PREFIX = 'published:'
 const PREVIEW_PREFIX = 'preview:'
 const PUBLISHER_PREFIX = 'publisher:'
@@ -54,7 +51,6 @@ export function publishedTitle(
   published: MarketPublished | null,
   item: string,
 ): string | null | undefined {
-  if (item === KETTU_ITEM) return 'Kettu'
   const handle = publisherHandleOf(item)
   if (handle !== null) return `@${handle}`
   const id = publishedIdOf(item) ?? previewIdOf(item)

@@ -66,3 +66,48 @@ describe('webThemes standalone JSON export boundary (#8069)', () => {
     expect(downloads).toEqual([])
   })
 })
+
+describe('webThemes asset access (#8823)', () => {
+  it('reads only the declared previews of a theme not in use, and nothing in safe mode', async () => {
+    const theme = {
+      format: 2 as const,
+      name: 'Atelier',
+      preview: 'assets/preview.png',
+      previews: { dark: 'assets/dark.png' },
+    }
+    const payload = { mimeType: 'image/png', dataBase64: 'AA==' }
+    const settings: SettingsFile = structuredClone(DEFAULT_SETTINGS)
+    const admin = vi.fn(async (method: string) =>
+      method === 'themes.get'
+        ? { installed: [{ id: 'atelier', theme, ignored: [] }], failed: [] }
+        : payload,
+    )
+    const api = webThemes({
+      admin: admin as unknown as AdminCall,
+      onHostChanged: () => () => {},
+      onConnected: () => () => {},
+      settings: {
+        current: () => settings,
+        update: async () => settings,
+        onChanged: () => () => {},
+      },
+      storage: null,
+      pickFile: async () => null,
+      download: () => {},
+      copyPath: async () => {},
+    })
+    await api.get({ force: true })
+    const read = (id: string, asset: string) => api.readAsset!(id, asset)
+
+    await expect(read('atelier', 'assets/preview.png')).resolves.toEqual(payload)
+    await expect(read('atelier', 'assets/dark.png')).resolves.toEqual(payload)
+    await expect(read('atelier', 'assets/other.png')).resolves.toBeNull()
+    await expect(read('atelier', 'assets/../assets/preview.png')).resolves.toBeNull()
+    await expect(read('unknown', 'assets/preview.png')).resolves.toBeNull()
+    await expect(api.readCss('atelier')).resolves.toBeNull()
+
+    await api.enterSafeMode()
+    await expect(read('atelier', 'assets/preview.png')).resolves.toBeNull()
+    expect(admin.mock.calls.filter(([method]) => method === 'themes.asset')).toHaveLength(2)
+  })
+})

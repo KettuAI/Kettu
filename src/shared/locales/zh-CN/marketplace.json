@@ -3643,21 +3643,6 @@
     }
   },
   "builtinPage": {
-    "title": "Kettu 工具",
-    "updatesWithKettu": "随 Kettu 更新",
-    "summary": "让你的智能体直接操作 Kettu 本身：发起和读取会话、创建产物，以及使用浏览器、终端和手机设备。",
-    "onForAllAgents": "已对所有智能体开启",
-    "onForSomeAgents": "已对 {{on}} / {{total}} 个智能体开启",
-    "offForAllAgents": "已对所有智能体关闭",
-    "facts": {
-      "turnedOn": "已开启",
-      "groupsOfTotal": "{{on}} / {{total}} 组",
-      "upFront": "首屏加载",
-      "aboutTokens": "约 {{tokens}} tokens",
-      "insideKettu": "在 Kettu 内运行",
-      "insideKettuOn": "在 {{host}} 的 Kettu 内运行",
-      "kettuVersion": "Kettu {{version}}"
-    },
     "whatAgentsCanDo": "智能体可以做什么",
     "presetLabel": "预设",
     "presets": {
@@ -3683,7 +3668,6 @@
     "letOtherAppsDesc": "开启后，Claude Desktop、Cursor 等本机 MCP 客户端即可驱动你的会话与产物。",
     "connectionDetails": "连接详情",
     "connectionDetailsTitle": "本机其他应用接入",
-    "turnAllOn": "开启全部能力组",
     "openGuide": "查看说明",
     "groupNames": {
       "sessions": "会话",
@@ -4709,15 +4693,17 @@
       },
       "tabs": {
         "themes": "主题",
-        "avatars": "头像包"
+        "avatars": "头像包",
+        "builtin": "Kettu 自带"
       },
       "intro": {
         "plugins": "给 Kettu 本身加的功能：Bot 渠道、通知、菜单栏上的小工具。",
-        "mcp": "智能体能调用的外部工具。Kettu 自带的排第一，不能卸载。",
+        "mcp": "智能体能调用的外部工具。",
         "skills": "智能体按需读取的做事方法，可以只给部分智能体用。",
         "workflows": "新建需求时能选的流程。",
         "themes": "整个 App 的颜色、字体和背景。",
-        "avatars": "给 Bot 用的头像。给 Bot 换头像在 Bot 设置里，这里只管装和卸载。"
+        "avatars": "给 Bot 用的头像。给 Bot 换头像在 Bot 设置里，这里只管装和卸载。",
+        "builtin": "智能体用 Kettu 本身能做的事。随 App 自带，不能卸载。"
       },
       "needsYou": {
         "title": "要你处理",
@@ -4732,11 +4718,6 @@
         "status": "状态"
       },
       "allAgents": "所有智能体",
-      "kettuTools": {
-        "name": "Kettu 工具",
-        "author": "Kettu 自带 · 不能卸载",
-        "toolsOn_other": "{{count}} 个工具开着"
-      },
       "updateTo": "{{version}} 可以更新",
       "updateAvailable": "可以更新",
       "ok": "正常",
