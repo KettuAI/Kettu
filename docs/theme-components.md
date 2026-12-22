@@ -25,7 +25,7 @@ A format 2 theme can draw parts of the interface itself. For each part it holds 
 - **`k-action="…"`** makes an element do what the part offers under that name. On anything but a `<button>` Kettu adds the role and the keys. A menu's own element also has `data-popup-open` while it is open.
 - **`k-fold="1"`** hides an element while there is no room for all of it, `1` first.
 - **Elements** are the usual ones of text and layout, `button`, `img` with a `src` in the package's `assets/`, and SVG shapes. There is no script, no link, no form field and no address outside the package. `style` takes no `url()`.
-- **Styles** match only inside the part, and `:scope` is the element around it, which has `data-mode="light"` or `"dark"`. Animations keep to the part too. Use Kettu's tokens, such as `var(--ink)`, so one template suits light and dark, and `var(--ui-scale)` to follow the user's interface size.
+- **Styles** match only inside the part, and `:scope` is the element around it, which has `data-mode="light"` or `"dark"`. Around a row, a button or a tab it is that control itself, with its states, such as `:scope:hover`, `:scope[data-popup-open]` while its menu is open, and one attribute for every flag that holds: `current` is `:scope[data-current]`. Animations keep to the part too. Use Kettu's tokens, such as `var(--ink)`, so one template suits light and dark, and `var(--ui-scale)` to follow the user's interface size.
 - Every part also has `lang` (language of the interface, such as `en` or `zh-CN`) and `mode` (`light` or `dark`).
 
 ### Formats
@@ -73,7 +73,7 @@ A format 2 theme can draw parts of the interface itself. For each part it holds 
 
 ### `composer.foot`
 
-The row under the composer: place, branch, speed, cache, limits and context.
+The row under the composer: place, branch, speed, cache, limits and context. On the New session page, where the project is chosen in it, it has what is known by then and stays even when a theme hides it.
 
 | Field | Type | What it is |
 | --- | --- | --- |
@@ -142,6 +142,7 @@ The row under the composer: place, branch, speed, cache, limits and context.
 | `place` | Computer and project, with their menus |
 | `branch` | Branch or worktree, with its menu |
 | `agent` | Mark of the agent |
+| `mode` | Chat or workflow, on the New session page. Without a place of its own it follows the branch |
 
 | Layout | Values |
 | --- | --- |
@@ -156,6 +157,7 @@ To start from:
   <k-part name="branch" />
   <span class="error" k-if="error" role="alert" title="{error}">{error}</span>
   <k-space />
+  <k-part name="mode" />
   <button class="link" k-if="speed" k-action="speed" k-fold="2">
     <k-icon name="DashboardSpeed02" size="13" />
     <span>{speed.rate | round}<small> tok/s</small></span>
@@ -178,6 +180,679 @@ To start from:
       {context.percent | percent}
     </span>
   </button>
+</div>
+```
+
+### `composer.tools`
+
+The row of controls under the message: what to add, the permission mode, model and Send.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `permission` | group | Permission mode, for agents that have some (may be missing) |
+| `permission.id` | text | Its id, as the agent names it |
+| `permission.name` | text | Its name in the language of the interface |
+| `permission.full` | flag | Whether the agent acts without asking |
+| `permission.open` | flag | Whether its menu is open |
+| `adding` | flag | Whether the menu of things to add is open |
+| `canAdd` | flag | Whether something can be added now |
+| `running` | flag | Whether the agent is working |
+
+| Action | What a press does |
+| --- | --- |
+| `add` | Opens the menu of files, artifacts and other things to add |
+| `permission` | Opens the permission modes |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `permission` | Icon of the permission mode |
+| `options` | Menus for further options of the agent |
+| `more` | Stash, and the options that stand by the model |
+| `model` | The model button, which `composer.model` draws |
+| `send` | Send, Stop or Continue, which `composer.send` draws |
+
+To start from:
+
+```html
+<button class="add" k-action="add"><k-icon name="PlusSign" size="16" /></button>
+<button
+  class="mode"
+  k-if="permission"
+  k-action="permission"
+  title="{permission.name}"
+  data-full="{permission.full}"
+>
+  <k-part name="permission" />
+  <span k-fold="2">{permission.name}</span>
+</button>
+<k-part name="options" />
+<k-space />
+<k-part name="more" />
+<k-part name="model" class="model" />
+<k-part name="send" />
+```
+
+### `composer.model`
+
+The button that names the agent, model and effort, and opens the menu to change them.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `agent` | text | Agent, such as `claude-code`; missing until one is chosen (may be missing) |
+| `agentName` | text | Name of the agent (may be missing) |
+| `model` | text | Name of the model, or a call to choose an agent |
+| `provider` | text | Name of the model provider, when it is not the agent’s own (may be missing) |
+| `role` | text | Role the agent has taken (may be missing) |
+| `effort` | text | Reasoning effort, when it is not the usual one (may be missing) |
+| `fast` | flag | Whether the faster mode is on |
+| `badges` | list | Other choices that are not the usual ones, such as a larger context |
+| `badges[].id` | text | Its id |
+| `badges[].label` | text | Its name |
+| `badges[].strong` | flag | Whether it stands out, such as the fastest speed |
+| `extras` | texts | Names of the switches that are on |
+| `warning` | flag | Whether the model is out of credit |
+| `label` | text | What the button is called for screen readers |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `agent` | Mark of the agent, with the color of its account |
+
+To start from:
+
+```html
+<k-part name="agent" size="14" class="agent" data-warning="{warning}" />
+<span class="role" k-if="role">{role}</span>
+<span class="name">{model}</span>
+<k-icon class="on" name="Flash" size="12" k-if="fast" />
+<k-each of="badges" as="badge">
+  <span class="on">{badge.label}</span>
+</k-each>
+<span class="more" k-if="effort">{effort}</span>
+<k-each of="extras" as="extra">
+  <span class="more">· {extra}</span>
+</k-each>
+<k-icon class="arrow" name="ArrowDown01" size="12" />
+```
+
+### `composer.effort`
+
+The control for the reasoning effort in the model menu. It can be dragged across, and the arrow keys move it.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `label` | text | What it is called |
+| `level` | text | Name of the chosen level |
+| `index` | number | Place of the chosen level, from 0 |
+| `count` | number | Number of levels |
+| `levels` | list | The levels, weakest first. `k-action="{level.id}"` on an element chooses one |
+| `levels[].id` | text | Its id |
+| `levels[].name` | text | Its name |
+| `levels[].chosen` | flag | Whether it is the chosen one |
+| `levels[].passed` | flag | Whether it is the chosen one or a weaker one |
+| `disabled` | flag | Whether it can not be changed now |
+
+| Action | What a press does |
+| --- | --- |
+| `up` | Chooses the next stronger level |
+| `down` | Chooses the next weaker level |
+
+To start from:
+
+```html
+<div class="label">{label}</div>
+<div class="track" style="--count: {count}; --index: {index}">
+  <span class="thumb"></span>
+  <k-each of="levels" as="level">
+    <button class="level" k-action="{level.id}" data-chosen="{level.chosen}">{level.name}</button>
+  </k-each>
+</div>
+```
+
+### `composer.notice`
+
+A line at the composer that says what is going on or needs you, such as an expired cache, a switch of agent that waits for the next message, or a session that stopped.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `kind` | text | What it is about: `cache-expired`, `cache-drop`, `failed`, `program-gone`, `account-moved`, `sign-in`, `agent-removed`, `agent-off`, `action-error`, `interrupted`, `worktree-preparing`, `worktree-failed`, `worktree-missing`, `worktree-gone`, `folder-in-use`, `switch-agent`, `switch-mode`, `switch-provider`, `provider-down`, `shared-account`, `folder-trust`, `out-of-credit`, `held`, `workflow-edit`, `bot-handoff`, `rewound` or `history` |
+| `place` | text | `above` over the composer, `tray` in the rows on top of it, or `box` over the message |
+| `tone` | text | `neutral`, `warning` or `danger` |
+| `title` | text | What it says |
+| `note` | text | More about it (may be missing) |
+| `error` | text | What went wrong with the last thing done here (may be missing) |
+| `busy` | flag | Whether something started here is under way |
+| `buttons` | list | What it offers. `k-action="{button.id}"` on an element does it |
+| `buttons[].id` | text | Its id |
+| `buttons[].label` | text | Its name |
+| `buttons[].main` | flag | Whether it is the one to do first |
+| `buttons[].disabled` | flag | Whether it can not be pressed now |
+| `closable` | flag | Whether it can be closed |
+| `more` | group | Details it can open (may be missing) |
+| `more.label` | text | What Kettu calls opening or hiding them |
+| `more.open` | flag | Whether they are open |
+
+| Action | What a press does |
+| --- | --- |
+| `close` | Closes it |
+| `more` | Opens or closes the details |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `icon` | Its icon |
+| `control` | A switch or another control it comes with |
+| `details` | The details, while they are open |
+
+To start from:
+
+```html
+<div class="line" data-place="{place}" data-tone="{tone}">
+  <k-part class="icon" name="icon" size="15" />
+  <div class="words">
+    <b>{title}</b>
+    <span class="error" k-if="error">{error}</span>
+    <span class="note" k-if="note && !error">{note}</span>
+  </div>
+  <k-part name="control" />
+  <div class="buttons" k-if="buttons">
+    <k-each of="buttons" as="button">
+      <button k-action="{button.id}" data-main="{button.main}">{button.label}</button>
+    </k-each>
+    <button k-if="more" k-action="more">
+      {more.label} <k-icon name="{more.open ? 'ArrowDown01' : 'ArrowUp01'}" size="12" />
+    </button>
+  </div>
+  <button class="close" k-if="closable" k-action="close">
+    <k-icon name="Cancel01" size="13" />
+  </button>
+</div>
+<k-part class="details" name="details" />
+```
+
+### `composer.queue`
+
+A message that waits for the agent to finish, in the stack over the composer. Kettu places it in the stack.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `number` | number | Its place in the queue, from 1 |
+| `count` | number | Messages in the queue |
+| `text` | text | Its text on one line; empty when it is only files or a report of another session |
+| `from` | text | Where it comes from, when not from this window (may be missing) |
+| `paused` | flag | Whether the queue is paused, said on its first message |
+| `front` | flag | Whether it is the one in front |
+| `shown` | number | How much of what it says shows, 0 to 1, as those behind fade |
+| `open` | flag | Whether the stack is fanned out |
+| `canSend` | flag | Whether it can go to the agent right away |
+| `canEdit` | flag | Whether it can be taken back to edit |
+| `words` | group | What Kettu calls these things |
+| `words.attachments` | text | The files with it, such as `2 attachments`; empty for none |
+| `words.count` | text | How many wait, such as `3 queued` |
+| `words.paused` | text | That the queue is paused |
+| `words.resume` | text | The name of going on |
+
+| Action | What a press does |
+| --- | --- |
+| `send` | Sends it now |
+| `edit` | Takes it back into the composer |
+| `remove` | Takes it out of the queue |
+| `resume` | Lets a paused queue go on |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `report` | The line of a report from another session, in place of the text |
+
+To start from:
+
+```html
+<div class="line" style="opacity: {shown}">
+  <span class="number">{number}</span>
+  <k-part class="text" name="report" />
+  <span class="text" k-if="text">{text}</span>
+  <span class="dim" k-if="words.attachments">{words.attachments}</span>
+  <span class="dim" k-if="from">{from}</span>
+  <span k-if="paused"
+    >{words.paused} <button class="resume" k-action="resume">{words.resume}</button></span
+  >
+  <span class="count" k-if="front && count > 1">
+    {words.count} <k-icon name="{open ? 'ArrowDown01' : 'ArrowUp01'}" size="12" />
+  </span>
+  <span class="actions" data-single="{count == 1}">
+    <button k-if="canSend" k-action="send"><k-icon name="ArrowTurnBackward" size="14" /></button>
+    <button k-if="canEdit" k-action="edit"><k-icon name="Undo03" size="14" /></button>
+    <button k-action="remove"><k-icon name="Cancel01" size="14" /></button>
+  </span>
+</div>
+```
+
+### `composer.send`
+
+The button that sends the message, stops the agent or lets a stopped one go on.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `state` | text | `send`, `sending`, `queue`, `stop`, `stopping`, `continue` or `continuing` |
+| `enabled` | flag | Whether it can be pressed |
+| `label` | text | What a press does, for screen readers |
+
+To start from:
+
+```html
+<span class="face" data-state="{state}" data-enabled="{enabled}">
+  <span class="dots" k-if="state == 'sending' || state == 'stopping' || state == 'continuing'"
+    ><i></i><i></i><i></i
+  ></span>
+  <svg viewBox="0 0 16 16" k-if="state == 'stop'">
+    <rect x="4" y="4" width="8" height="8" rx="1.6" />
+  </svg>
+  <svg viewBox="0 0 16 16" k-if="state == 'continue'">
+    <path d="M5.5 4.2v7.6l7-4.4z" />
+  </svg>
+  <k-icon name="ArrowUp02" size="16" width="1.8" k-if="state == 'send' || state == 'queue'" />
+</span>
+```
+
+## Sidebar
+
+### `sidebar.pages`
+
+One row of the page list: New session, the pages, then More with the hidden ones. A press opens it, and its menu stays as it is. The activity bar has the same entries, drawn by `window.activity`, in the order `layout` gives here.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `id` | text | `newSession`, a page such as `overview`, or `more` |
+| `label` | text | Its name |
+| `current` | flag | Whether the page shows it |
+| `detail` | text | What its mark says, in words (may be missing) |
+| `draft` | flag | Whether a message was begun and not sent, for `newSession` |
+| `shortcut` | text | Its shortcut (may be missing) |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `icon` | Its icon |
+| `end` | What Kettu puts at the row's end: a count, a mark, the shortcut or today's usage |
+
+| Layout | Values |
+| --- | --- |
+| `order`, `hide`, `hover` | `overview`, `artifacts`, `routines`, `marketplace`, `usage`, `remoteDesktop` |
+
+To start from:
+
+```html
+<k-part name="icon" class="icon" size="16" />
+<span class="name">{label}</span>
+<k-part name="end" class="end" />
+```
+
+## Window
+
+### `window.activity`
+
+One button of the activity bar: New session, the sessions, the pages, More, the account and Settings. Dragging, its tooltip and its menu stay as they are. `layout` of `sidebar.pages` arranges the pages here too.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `id` | text | `newSession`, `sessions`, a page such as `overview`, `more`, `account` or `settings` |
+| `label` | text | Its name |
+| `detail` | text | What its mark says, in words (may be missing) |
+| `current` | flag | Whether the page shows it |
+| `open` | flag | Whether its menu is open |
+| `count` | text | What waits for the user in it, short: `3` or `9+` (may be missing) |
+| `tone` | text | Its mark without a count: `blue`, `fox`, `green`, `danger`, `quiet` or `ring` (may be missing) |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `icon` | Its icon, or the picture of the account |
+
+To start from:
+
+```html
+<k-part name="icon" size="20" />
+<span class="count" k-if="count" aria-hidden="true">{count}</span>
+<i class="dot" k-if="tone && !count" data-tone="{tone}"></i>
+```
+
+### `window.actions`
+
+One icon button of the title row: the sidebar's, Back and Forward, the user's own buttons, and the page's at its right end. Its tooltip and its menu stay as they are. `order` in `layout` also brings in buttons that are hidden at first.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `id` | text | `sidebar`, `back`, `forward`, `more`, one of the entries of `layout`, or on the page `session`, `swarm`, `board`, `files`, `close` or `panel` |
+| `place` | text | `left` by the window corner, `right` in the sidebar, or `page` |
+| `label` | text | Its name |
+| `pressed` | flag | Whether what it switches is on |
+| `disabled` | flag | Whether it does nothing now |
+| `mark` | text | What it points at: `needs` something, has `news`, or `running` (may be missing) |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `icon` | Its icon |
+
+| Layout | Values |
+| --- | --- |
+| `order`, `hide`, `hover` | `history`, `pin`, `search`, `activity`, `new-session`, `overview`, `all-history`, `terminal`, `settings` |
+
+To start from:
+
+```html
+<k-part name="icon" />
+<i class="mark" k-if="mark" data-mark="{mark}"></i>
+```
+
+### `panel.launcher`
+
+One row of the side panel's list of what it can show: the kinds of tab, the session's artifacts and the panes of plugins. The keys that pick a row stay as they are.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `id` | text | Its kind, such as `terminal`, or the id of the artifact or the pane |
+| `group` | text | `kind`, `artifact` or `plugin` |
+| `label` | text | Its name |
+| `key` | text | The key that picks it (may be missing) |
+| `off` | text | Why it cannot be picked now (may be missing) |
+| `open` | text | That a tab already shows it, in words (may be missing) |
+| `live` | text | That an agent uses it now, in words (may be missing) |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `icon` | Its icon |
+
+| Layout | Values |
+| --- | --- |
+| `order`, `hide`, `hover` | `terminal`, `browser`, `devices`, `files`, `git`, `board`, `swarm`, `artifacts`, `sideChat`, `requests`, `computer`, and what plugins and the user add |
+
+To start from:
+
+```html
+<k-part name="icon" class="icon" size="16" />
+<span class="name">{label}</span>
+<span class="why" k-if="off">{off}</span>
+<span class="live" k-if="live && !off">{live}</span>
+<span class="open" k-if="open && !off">{open}</span>
+<kbd k-if="key && !open && !off">{key}</kbd>
+```
+
+### `panel.tab`
+
+One tab of the side panel. A press selects it and the middle button closes it; dragging, renaming a terminal and its menu stay as they are.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `kind` | text | `terminal`, `browser`, `devices`, `files`, `git`, `board`, `file` and so on |
+| `name` | text | Its name |
+| `note` | text | What tells it from another tab of the same name (may be missing) |
+| `selected` | flag | Whether it shows |
+| `preview` | flag | Whether the next file opened in passing replaces it |
+| `dim` | flag | Whether its page was put to sleep |
+| `dragging` | flag | Whether it is being dragged |
+| `control` | text | `agent` while the agent uses it, `asks` while it waits for the user (may be missing) |
+| `code` | text | Exit code of a terminal that ended (may be missing) |
+| `failed` | flag | Whether that code is a failure |
+| `needs` | text | How many sub-agents wait for the user (may be missing) |
+| `tone` | text | Its mark: `fox`, `live`, `info`, `warning`, `neutral` or `danger` (may be missing) |
+| `mark` | text | What the mark says, in words (may be missing) |
+| `canClose` | flag | Whether `close` does something now |
+| `closeLabel` | text | What `close` is called |
+
+| Action | What a press does |
+| --- | --- |
+| `close` | Closes it |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `icon` | Its icon, or moving dots while an agent uses it |
+
+To start from:
+
+```html
+<k-part name="icon" class="icon" size="14" />
+<span class="name">{name}<small k-if="note"> {note}</small></span>
+<span class="code" k-if="code" data-failed="{failed}">{code}</span>
+<span class="needs" k-if="needs">{needs}</span>
+<i class="mark" k-if="tone" data-tone="{tone}" role="img" aria-label="{mark}"></i>
+<button
+  class="close"
+  k-if="canClose"
+  k-action="close"
+  title="{closeLabel}"
+  aria-label="{closeLabel}"
+>
+  <k-icon name="Cancel01" size="11" />
+</button>
+```
+
+## Pages
+
+### `overview.card`
+
+One of the cards at the top of the overview. A press on a card opens what it sums up.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `id` | text | `review`, `live`, `computers` or `limits` |
+| `title` | text | Its name |
+| `value` | text | Its number, such as `3` or `62%` |
+| `unit` | text | What the number counts (may be missing) |
+| `detail` | text | The line under it |
+| `tone` | text | `ok`, `running`, `waiting`, `danger`, `new` or `muted` |
+| `percent` | number | The number as a percent, 0 to 100, where it is one (may be missing) |
+| `meters` | list | Load of the busiest computer, on the card of the computers |
+| `meters[].id` | text | `cpu` or `memory` |
+| `meters[].label` | text | Its name and percent |
+| `meters[].percent` | number | 0 to 100 |
+
+To start from:
+
+```html
+<div class="top">
+  <span>{title}</span>
+  <k-ring
+    k-if="id == 'limits' && percent"
+    value="{percent / 100}"
+    size="16"
+    width="2.5"
+    level="{tone == 'danger' ? 'full' : tone == 'waiting' ? 'high' : 'ok'}"
+  />
+  <i class="dot" k-if="id != 'limits'" data-tone="{tone}"></i>
+</div>
+<div class="value"><b>{value}</b> <span k-if="unit">{unit}</span></div>
+<div class="meters" k-if="meters.length > 0">
+  <k-each of="meters" as="meter">
+    <span>{meter.label}</span>
+    <k-bar value="{meter.percent / 100}" height="3" />
+  </k-each>
+</div>
+<div class="detail" k-if="meters.length == 0">{detail}</div>
+```
+
+### `overview.row`
+
+A row of the overview: what waits for you, what runs, what was delivered, the Bots, the next routines and what is done. A press on a row opens it.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `place` | text | `queue`, `live`, `delivery`, `bots`, `routines` or `done` |
+| `kind` | text | `approval`, `question`, `delivery`, `message`, `workflow`, `bot`, `session`, `routine` or `pr` |
+| `title` | text | What it is about |
+| `code` | flag | Whether the title is a command or a path |
+| `status` | text | How it stands (may be missing) |
+| `tone` | text | `ok`, `running`, `waiting`, `danger`, `new` or `muted` |
+| `project` | text | Name of the project (may be missing) |
+| `host` | text | Name of the computer, when there are several (may be missing) |
+| `who` | text | The agent or Bot it is from (may be missing) |
+| `time` | text | When, or for how long (may be missing) |
+| `detail` | text | More about it, such as what changed or a note (may be missing) |
+| `badge` | text | A short mark, such as the step of a workflow or the number of a pull request (may be missing) |
+| `selected` | flag | Whether it is the one shown beside the list |
+| `choice` | flag | Whether several can be chosen together |
+| `chosen` | flag | Whether it is chosen |
+| `busy` | flag | Whether an answer is on its way |
+| `buttons` | list | What it offers, in order; the `id` is the action of its button |
+| `buttons[].id` | text | Its action |
+| `buttons[].label` | text | Its words |
+| `buttons[].main` | flag | Whether it is the one to press first |
+| `buttons[].danger` | flag | Whether it stops, cancels or removes something |
+| `buttons[].off` | flag | Whether it cannot be pressed now |
+
+| Action | What a press does |
+| --- | --- |
+| `check` | Chooses it together with others |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `mark` | Mark of the agent, the Bot’s picture or the ring of a workflow |
+| `activity` | What it is doing now, as it changes; only for what runs |
+
+To start from:
+
+```html
+<span class="mark" data-size="{place == 'bots' ? 'large' : 'small'}">
+  <k-part name="mark" />
+  <span
+    class="check"
+    k-if="choice"
+    k-action="check"
+    role="checkbox"
+    aria-checked="{chosen}"
+    aria-label="{title}"
+  >
+    <k-icon k-if="chosen" name="Tick02" size="11" width="2.6" />
+  </span>
+</span>
+<div class="text">
+  <div class="line">
+    <span class="title" dir="auto" title="{title}" data-code="{code}">{title}</span>
+    <span class="badge" k-if="badge">{badge}</span>
+  </div>
+  <div class="facts">
+    <span class="status" k-if="status" data-tone="{tone}"><i class="dot"></i>{status}</span>
+    <span k-if="place == 'live'"><k-part name="activity" /></span>
+    <span k-if="detail">{detail}</span>
+    <span k-if="who">{who}</span>
+    <span k-if="project">{project}</span>
+    <span k-if="host">{host}</span>
+  </div>
+</div>
+<span class="time" k-if="time" data-place="{place}">{time}</span>
+<div class="buttons" k-if="buttons.length > 0">
+  <k-each of="buttons" as="button">
+    <button
+      k-action="{button.id}"
+      data-danger="{button.danger}"
+      data-main="{button.main}"
+      aria-disabled="{button.off}"
+    >
+      {button.label}
+    </button>
+  </k-each>
+</div>
+```
+
+### `market.card`
+
+Something to add, in the Marketplace: a plugin, a skill, an MCP server, a workflow, a theme or an avatar pack. A press on it opens its page, where it has one.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `place` | text | `row` in the lists of Discover, `card` in a grid and among search hits, `featured` at the top of a page |
+| `kind` | text | `plugin`, `skill`, `mcp`, `workflow`, `theme` or `avatarPack` |
+| `kindName` | text | The same in the language of the interface, in a mixed list (may be missing) |
+| `name` | text | Its name |
+| `publisher` | text | Who publishes it (may be missing) |
+| `verified` | flag | Whether Kettu verified the publisher |
+| `description` | text | What it does (may be missing) |
+| `fact` | text | One more fact, such as how often it was installed (may be missing) |
+| `used` | flag | Whether it is the theme in use |
+| `also` | text | On how many of the computers it already is, in words (may be missing) |
+| `why` | text | What is good about it, for a featured one (may be missing) |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `icon` | Its picture |
+| `verified` | The mark of a verified publisher |
+| `picture` | How a theme looks, or the cover of a featured one |
+| `action` | Install, Update, Use or that it is installed, with what each asks |
+
+To start from:
+
+```html
+<div class="{place}" data-used="{used}">
+  <k-part class="picture" name="picture" />
+  <k-part class="icon" name="icon" />
+  <div class="text">
+    <b title="{name}">{name}</b>
+    <p k-if="description" title="{description}">{description}</p>
+    <span class="by">
+      <span k-if="publisher">{publisher}</span>
+      <k-part name="verified" />
+      <span k-if="kindName">{kindName}</span>
+      <span k-if="fact">{fact}</span>
+      <span class="also" k-if="also">{also}</span>
+    </span>
+    <span class="why" k-if="why">{why}</span>
+  </div>
+  <k-part class="action" name="action" />
+</div>
+```
+
+### `plugins.item`
+
+Something installed: a row of the Installed lists, and the top of its own page. Plugins, skills, MCP servers and workflows share it. A press on a row opens its page.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `place` | text | `list` or `page` |
+| `kind` | text | `plugin`, `skill`, `mcp`, `workflow`, `theme` or `avatarPack` |
+| `kindName` | text | The same in the language of the interface |
+| `name` | text | Its name |
+| `publisher` | text | Who publishes it (may be missing) |
+| `verified` | flag | Whether Kettu verified the publisher |
+| `description` | text | What it does (may be missing) |
+| `version` | text | Its version (may be missing) |
+| `installs` | text | How often it was installed, in words (may be missing) |
+| `note` | text | What else to know, such as when it was last used (may be missing) |
+| `host` | text | Name of the computer, when there are several (may be missing) |
+| `tag` | text | A short mark, such as that it is loaded from a folder (may be missing) |
+| `on` | flag | Whether it is switched on |
+| `status` | text | How it stands (may be missing) |
+| `tone` | text | `ok`, `off`, `update`, `warn` or `info` |
+
+| Action | What a press does |
+| --- | --- |
+| `publisher` | Opens the page of its publisher, from its own page |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `icon` | Its picture |
+| `about` | The middle of a row: what it does, or who can use it |
+| `status` | How it stands, with its mark |
+| `step` | What to do about it, when there is something |
+| `switch` | Its switch, in a row |
+| `actions` | Install, update, switch and menu, on its page |
+| `verified` | The mark of a verified publisher |
+
+To start from:
+
+```html
+<div class="{place}" data-on="{on}">
+  <k-part class="icon" name="icon" />
+  <div class="who">
+    <b>{name}<small k-if="tag">{tag}</small></b>
+    <span class="by">
+      <button k-if="place == 'page' && publisher" k-action="publisher">{publisher}</button>
+      <span k-if="place == 'list' && publisher">{publisher}</span>
+      <k-part name="verified" />
+      <span k-if="place == 'page'">{kindName}</span>
+      <span k-if="place == 'page' && version">{version}</span>
+      <span k-if="installs">{installs}</span>
+      <span k-if="host">{host}</span>
+    </span>
+    <p k-if="place == 'page' && description">{description}</p>
+    <span class="by" k-if="note">{note}</span>
+  </div>
+  <div class="about" k-if="place == 'list'"><k-part name="about" /></div>
+  <div class="status" k-if="place == 'list'"><k-part name="status" /><k-part name="step" /></div>
+  <div class="end"><k-part name="switch" /><k-part class="actions" name="actions" /></div>
 </div>
 ```
 
@@ -386,6 +1061,8 @@ To start from:
 ### `dialog.frame`
 
 The frame of every dialog. A dialog with a layout of its own (`own`) comes whole in `body`, its title and buttons too. What the template leaves out, Kettu adds.
+
+Asks the user to trust something, so its words and what its buttons do always come from Kettu, and the user may have it always look like Kettu.
 
 | Field | Type | What it is |
 | --- | --- | --- |

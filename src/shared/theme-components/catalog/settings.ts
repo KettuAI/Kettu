@@ -126,6 +126,7 @@ export const SETTINGS_COMPONENTS = {
   'dialog.frame': {
     about:
       'The frame of every dialog. A dialog with a layout of its own (`own`) comes whole in `body`, its title and buttons too. What the template leaves out, Kettu adds.',
+    trust: true,
     fields: {
       kind: text('`dialog`, or `alert` for a question that has to be answered'),
       size: text('`confirm`, `form`, `wide` or `viewer`, narrowest first'),
