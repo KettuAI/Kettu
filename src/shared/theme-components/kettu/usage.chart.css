@@ -137,6 +137,10 @@ p {
   font-weight: 600;
   white-space: nowrap;
 }
+/* clear of the line of now, whose word stands on its left */
+.peak[data-beside='true'] {
+  left: calc(100% + 2px);
+}
 .axis {
   position: absolute;
   top: calc(100% + 6px);

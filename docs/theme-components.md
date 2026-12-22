@@ -2016,7 +2016,11 @@ To start from:
           </k-each>
         </div>
         <i class="usual" k-if="!average" style="bottom: {(bar.usual / ceiling) * 100}%"></i>
-        <b class="peak" k-if="bar.peak" style="bottom: {(bar.total / ceiling) * 100}%"
+        <b
+          class="peak"
+          k-if="bar.peak"
+          data-beside="{bar.now && nowText && nowAt < 0.9}"
+          style="bottom: {(bar.total / ceiling) * 100}%"
           >{bar.value}</b
         >
         <span class="axis" k-if="bar.axis">{bar.axis}</span>
