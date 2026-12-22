@@ -1749,7 +1749,12 @@ async function remoteHosts(
         client,
         command.relayId,
         command.reverse,
-        terminal,
+        {
+          ...terminal,
+          error: (message) => void process.stderr.write(`kettu: ${message}\n`),
+          stdinIsTTY: process.stdin.isTTY === true,
+          stdoutIsTTY: process.stdout.isTTY === true,
+        },
         stop.signal,
       )
     }
