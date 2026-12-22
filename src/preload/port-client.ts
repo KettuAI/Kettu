@@ -52,6 +52,18 @@ export function portError(code: PortErrorCode, message: string, data?: unknown):
   return { name: 'PortRequestError', code, message, ...(data === undefined ? {} : { data }) }
 }
 
+/** The reset event as main sent it, with only the fields a client knows. */
+export function resetOf(event: unknown): HostResetEvent {
+  const { failed, revoked, reason } = (event ?? {}) as Partial<
+    Record<keyof HostResetEvent, unknown>
+  >
+  return {
+    failed: failed === true,
+    ...(revoked === true ? { revoked: true } : {}),
+    ...(typeof reason === 'string' ? { reason } : {}),
+  }
+}
+
 export class PortClient<Event> {
   private port: ClientPort | null = null
   private state: PortConnectionState | null = null

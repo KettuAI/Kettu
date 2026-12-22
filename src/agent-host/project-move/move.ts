@@ -634,15 +634,18 @@ export async function resumeMove(
   return settle(request)
 }
 
+/** The system's code where there is one, as its message repeats the file's path. */
+function causeOf({ cause }: FileError): string {
+  return (cause as NodeJS.ErrnoException).code ?? (cause as Error).message
+}
+
 /** What to tell the user, with the file that was in the way and what to do about it. */
 function reasonOf(error: unknown): string {
   if (!(error instanceof FileError)) return (error as Error).message
-  const reason = (error.cause as Error).message
-  return t('project.folderFile', { file: error.file, reason })
+  return t('project.folderFile', { file: error.file, reason: causeOf(error) })
 }
 
 /** The same for one that keeps the host from starting until the file can be written again. */
 export function stuckMessage(error: StuckError): string {
-  const reason = (error.cause as Error).message
-  return t('project.folderStuck', { file: error.file, reason })
+  return t('project.folderStuck', { file: error.file, reason: causeOf(error) })
 }
