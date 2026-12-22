@@ -768,7 +768,7 @@
     },
     "zoom": {
       "name": "Zoom",
-      "description": "How large the whole window draws. {{zoomIn}} and {{zoomOut}} work anywhere.",
+      "description": "How large the whole window draws. {{zoomIn}} and {{zoomOut}} work anywhere; over a conversation, scrolling with {{mod}} held works too.",
       "keywords": "zoom scale size bigger smaller",
       "zoomIn": "Zoom in",
       "zoomOut": "Zoom out",

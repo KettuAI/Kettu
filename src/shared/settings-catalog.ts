@@ -1224,8 +1224,8 @@ const ENTRIES = {
     description: 'appearance.zoom.description',
     params: (platform) =>
       platform === 'darwin'
-        ? { zoomIn: '⌘=', zoomOut: '⌘-' }
-        : { zoomIn: 'Ctrl+=', zoomOut: 'Ctrl+-' },
+        ? { zoomIn: '⌘=', zoomOut: '⌘-', mod: '⌘' }
+        : { zoomIn: 'Ctrl+=', zoomOut: 'Ctrl+-', mod: 'Ctrl' },
     keywords: 'appearance.zoom.keywords',
     part: 'desktop',
     access: 'change',

@@ -694,6 +694,7 @@ export function useAppearanceSection(): SectionDef {
   const zoomDescription = t('appearance.zoom.description', {
     zoomIn: zoomKeys[0],
     zoomOut: zoomKeys[1],
+    mod: formatShortcut('Mod'),
   })
   const alwaysOnTopShortcut = useFormattedShortcut('toggleAlwaysOnTop')
   const alwaysOnTopDescription = t('appearance.alwaysOnTop.description', {

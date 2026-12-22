@@ -767,7 +767,7 @@
     },
     "zoom": {
       "name": "界面缩放",
-      "description": "整个窗口的显示大小。{{zoomIn}} 和 {{zoomOut}} 在任何地方都可用。",
+      "description": "整个窗口的显示大小。{{zoomIn}} 和 {{zoomOut}} 在任何地方都可用；指针在对话上时，也可以按住 {{mod}} 滚动滚轮。",
       "keywords": "缩放 放大 缩小 zoom scale",
       "zoomIn": "放大",
       "zoomOut": "缩小",
