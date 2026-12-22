@@ -6209,6 +6209,16 @@ export function createValidators(platform: Platform): Validators {
     },
     'sessions.refreshModels': session,
     'sessions.applyMcp': session,
+    'sessions.restart': (params) => {
+      const o = fields(params)
+      const { when } = o
+      if (when !== 'now' && when !== 'afterTurn') {
+        throw invalidParams("when must be 'now' or 'afterTurn'")
+      }
+      return { sessionId: sessionId(o), when }
+    },
+    'sessions.cancelRestart': session,
+    'sessions.dismissRestartHint': session,
     'sessions.mcpServers': session,
     'sessions.mcpServer': (params) => {
       const o = fields(params)
