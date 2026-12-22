@@ -570,17 +570,15 @@ describe('ThemeStore and theme package installation', () => {
       }
     }
 
-    // A 0-byte disallowed placeholder inflates cleanly and is reported as disallowed-file, not not-package.
+    // A 0-byte file Kettu does not know inflates cleanly and is left out, not refused.
     const gitkeepZip = await makeZip([
       { name: 'theme.json', content: V2_MANIFEST('Gitkeep Pack') },
       { name: '.gitkeep', content: '' },
       { name: 'assets/bg.png', content: PNG_BYTES },
       { name: 'assets/font.woff2', content: WOFF2_BYTES },
     ])
-    expect(await checkThemeZipBytes(gitkeepZip)).toEqual({
-      ok: false,
-      error: { code: 'disallowed-file', file: '.gitkeep', line: 1 },
-    })
+    const gitkeep = await checkThemeZipBytes(gitkeepZip)
+    expect(gitkeep.ok && gitkeep.ignored).toEqual(['.gitkeep'])
 
     // Non-empty entries with a bad CRC are still refused as not-package.
     const badCrcZip = makeRawZip([

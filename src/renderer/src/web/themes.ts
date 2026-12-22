@@ -244,6 +244,8 @@ export function webThemes(deps: WebThemesDeps): KettuApi['themes'] {
       if (!allowedIds().has(id)) return null
       return deps.admin('themes.css', { id })
     },
+    // A host of an older version has none.
+    readComponents: async (id) => deps.admin('themes.components', { id }).catch(() => []),
     readTweakCss: async (id) => deps.admin('themes.readTweakCss', { id }),
     readCodeTheme: async (id, asset) => {
       if (!allowedIds().has(id)) return null

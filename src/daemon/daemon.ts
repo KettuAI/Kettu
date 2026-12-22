@@ -91,6 +91,7 @@ import { ConfigSyncService, resolveOwnRelaySyncConfigs } from '../main/sync/serv
 import {
   readPluginThemes,
   readThemeFolder,
+  setThemeAppVersion,
   readThemeSources,
   readThemeTweaksFolder,
   ThemeStore,
@@ -1364,6 +1365,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     const themeTweaksDir = path.join(options.dataPath, 'theme-tweaks')
     const sourcesFile = path.join(options.dataPath, 'theme-sources.json')
     const pluginThemesFile = path.join(options.dataPath, PLUGIN_THEMES_FILE)
+    setThemeAppVersion(options.version)
     const [daemonThemeFolder, daemonThemeSources, daemonPluginThemes] = await Promise.all([
       readThemeFolder(themesDir),
       readThemeSources(sourcesFile),
