@@ -98,7 +98,13 @@ import type {
   OwnRelayInput,
   UpdateOwnRelayInput,
 } from './remote/own-relay'
-import type { AgentColor, RelayRoutingMode, SettingsFile, SettingsPatch } from './settings'
+import type {
+  AgentColor,
+  RelayRoutingMode,
+  SettingsFile,
+  SettingsPatch,
+  ZoomLevel,
+} from './settings'
 import type {
   BroughtSite,
   SignInChoice,
@@ -320,6 +326,8 @@ export type AppCommand =
   | { kind: 'show-history' }
   /** The first Mod+Q (Cmd+Q on macOS, Ctrl+Q on Windows/Linux): say a second one quits. */
   | { kind: 'quit-hint'; countdown: { expiresAt: number; duration: number } | null }
+  /** The zoom the View menu or its keys just chose, for the window they were used in. */
+  | { kind: 'zoom-hint'; zoom: ZoomLevel }
   /** Cmd+W: the page closes the part used last, else the shown session, else the window. */
   | { kind: 'close'; browser?: true }
   /** Report a problem, from the Help menu or the end of a recording, with its span then. */
