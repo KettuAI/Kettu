@@ -159,6 +159,14 @@ export interface ArtifactWriting {
   name?: string | null
 }
 
+/**
+ * The version an agent's running turn is on, with `head` the latest: the next one only while a
+ * write is going on, as one that landed made `head` itself.
+ */
+export function versionInHand(head: number, writing: ArtifactWriting | null | undefined): number {
+  return writing?.live ? head + 1 : head
+}
+
 /** Where agents write an artifact now, as a card in a thread names it. */
 export interface ArtifactWritingPlace {
   place: ArtifactPlace

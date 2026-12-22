@@ -40,7 +40,7 @@ import {
 } from '@shared/artifact-compare'
 import type { ArtifactPosition } from '@shared/artifact-positions'
 import type { ArtifactScrollTarget } from '@shared/artifact-scroll'
-import { NO_SESSION } from '@shared/artifacts'
+import { NO_SESSION, versionInHand } from '@shared/artifacts'
 import { CANVAS_SPLIT_NOTE } from '@shared/artifact-canvas'
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon, type MenuItem } from '@renderer/components/affect/app-shell'
@@ -2419,7 +2419,7 @@ function DeletedAgo({ deletedAt }: { deletedAt: number }) {
   return <span>{` · ${longAgo(deletedAt, now)}`}</span>
 }
 
-/** What the writing pill says: the slide, section or frame the agent holds, else its next version. */
+/** What the writing pill says: the slide, section or frame the agent holds, else the version. */
 function writingLead(
   t: TFunction<['artifacts', 'common']>,
   writer: Writer,
@@ -2437,7 +2437,10 @@ function writingLead(
   if (piece?.kind === 'section') {
     return t('viewer.writing.section', { agent: writer.name })
   }
-  return t('viewer.writing.version', { agent: writer.name, version: head + 1 })
+  return t('viewer.writing.version', {
+    agent: writer.name,
+    version: versionInHand(head, writer.writing),
+  })
 }
 
 function DaysLeft({ deletedAt }: { deletedAt: number }) {
