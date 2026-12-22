@@ -18790,7 +18790,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           kind: 'new' as const,
           projectPath: PROJECT,
           agentId: 'claude-code' as AgentId,
-          parentId: null,
           noProject: false,
           hostId: null,
         }
