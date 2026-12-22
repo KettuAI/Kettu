@@ -47,6 +47,20 @@
 .kettu-account .ui-pmc__divider {
   background: var(--border-default);
 }
+/* The same picture where a theme draws the menu: it fills the place the template gives it. */
+.kettu-account-picture,
+.kettu-account-picture > * {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.kettu-account-picture > .kettu-account__avatar {
+  display: grid;
+  place-items: center;
+  background: var(--shell-accent-soft);
+  font-weight: var(--weight-medium);
+  color: var(--control-on);
+}
 /* The plan, right after the account's name. */
 .kettu-account__plan {
   flex: none;
