@@ -6,7 +6,6 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Alert02Icon, Cancel01Icon, ImageUploadIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { CATEGORIES } from '@shared/market-categories'
-import type { ListingOrigin, ListingOrigins } from '@shared/market-inspect'
 import {
   LICENSE_ID,
   LISTING_EXAMPLES_MAX,
@@ -20,7 +19,7 @@ import { Button } from '@renderer/components/affect/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { pageGlide } from '@renderer/lib/row-glide'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { Editable, OriginTag, type PublishMode } from './publish-page'
+import { Editable, type PublishMode } from './publish-page'
 
 const glideOptions = pageGlide('.pp-pop__r:not(:disabled)', '[data-on], :focus-visible')
 
@@ -217,7 +216,7 @@ function LinkLine({
   valid,
   invalidText,
   onChange,
-  origin,
+  tag,
   show,
 }: {
   mode: PublishMode
@@ -227,7 +226,7 @@ function LinkLine({
   valid: (text: string) => boolean
   invalidText: string
   onChange: (next: string | null) => void
-  origin: ListingOrigin | undefined
+  tag: ReactNode
   show: (value: string) => ReactNode
 }) {
   const { t } = useTranslation('marketplace')
@@ -275,7 +274,7 @@ function LinkLine({
           {value ? show(value) : <span className="pp-ph">{t('publishPage.links.none')}</span>}
         </Editable>
       )}
-      {!editing && mode === 'edit' && value && origin && <OriginTag origin={origin} />}
+      {!editing && mode === 'edit' && value && tag}
     </div>
   )
 }
@@ -287,15 +286,15 @@ export function LinksBlock({
   homepage,
   onLicense,
   onHomepage,
-  origins,
+  tags,
 }: {
   mode: PublishMode
   license: string | null
   homepage: string | null
   onLicense: (next: string | null) => void
   onHomepage: (next: string | null) => void
-  /** Where the repository gave each, while it is as it gave it. */
-  origins: Pick<ListingOrigins, 'license' | 'homepage'>
+  /** What says where each came from. */
+  tags: Record<'license' | 'homepage', ReactNode>
 }) {
   const { t } = useTranslation('marketplace')
   return (
@@ -308,7 +307,7 @@ export function LinksBlock({
         valid={(text) => LICENSE_ID.test(text)}
         invalidText={t('publishPage.links.badLicense')}
         onChange={onLicense}
-        origin={origins.license}
+        tag={tags.license}
         show={(value) => <span>{value}</span>}
       />
       <LinkLine
@@ -319,7 +318,7 @@ export function LinksBlock({
         valid={(text) => /^https:\/\/\S+$/.test(text) && text.length <= 2048}
         invalidText={t('publishPage.links.badHomepage')}
         onChange={onHomepage}
-        origin={origins.homepage}
+        tag={tags.homepage}
         show={(value) => (
           <a href={value} target="_blank" rel="noreferrer" data-selectable="">
             {value}

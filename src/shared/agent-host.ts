@@ -354,6 +354,7 @@ export type {
 import type { ThemeInstallResult } from './themes'
 import type { PublishListingFacts } from './listing-manifest'
 import type {
+  GithubAccess,
   ListingChange,
   ListingTextWrite,
   MarketAccount,
@@ -373,6 +374,8 @@ import type {
   PublishResult,
   PublishVisibility,
   PublishableKind,
+  SourceDraft,
+  SourceFollow,
 } from './market-publish'
 import type { PluginNoticeKind } from './plugin-channels'
 import type { ConvertFrom, PluginConverted } from './plugin-convert'
@@ -1468,8 +1471,12 @@ export interface PublishPlan {
     commit: string | null
     canonicalUrl: string
     subpath: string
-    /** The release's tag, when the address was one's page. */
+    /** The release's tag, when the address was one's page or the listing follows releases. */
     tag?: string
+    /** What stands between the account and publishing the repository, when the service can say. */
+    access?: GithubAccess
+    /** What new versions will follow, when the service can bring them. */
+    follow?: SourceFollow
   }
   /** Where the repository gave each field. */
   origins?: ListingOrigins
@@ -2736,9 +2743,20 @@ export interface HostContract {
   // Downloads a public GitHub repo/ref/subpath snapshot into managed temp staging and checks it for publish.
   // `commit`, from the answer that listed several items, has the picked one read from the same commit.
   'market.checkGithubPublish': {
-    params: { url: string; subpath?: string; commit?: string }
+    params: { url: string; subpath?: string; commit?: string; follow?: SourceFollow }
     result: PublishPlan
   }
+  // What stands between the account and a repository, `owner/repo`, asked of the service again.
+  'market.githubAccess': { params: { repository: string }; result: GithubAccess }
+  // Takes over another publisher's listing of a repository the account manages.
+  'market.claimListing': { params: { id: string }; result: MineListing }
+  // A listing that follows a repository: a draft of its branch as it is now, or null when the
+  // current version is of that commit; a waiting draft staged and checked for the publish page;
+  // one put away; and a changed field set back to follow the repository.
+  'market.createSourceDraft': { params: { id: string }; result: SourceDraft | null }
+  'market.checkSourceDraft': { params: { id: string; draft: string }; result: PublishPlan }
+  'market.dismissSourceDraft': { params: { id: string; draft: string }; result: void }
+  'market.unpinField': { params: { id: string; path: string }; result: MineListing }
   // Safely unpacks an uploaded .zip archive into managed temp staging and checks it for publish.
   'market.checkZipPublish': {
     params: { fileName: string; dataBase64: string }
@@ -5337,6 +5355,12 @@ export const HOST_METHODS = [
   'market.installLocalTheme',
   'market.localThemes',
   'market.checkGithubPublish',
+  'market.githubAccess',
+  'market.claimListing',
+  'market.createSourceDraft',
+  'market.checkSourceDraft',
+  'market.dismissSourceDraft',
+  'market.unpinField',
   'market.checkZipPublish',
   'market.discardPublishStaging',
   'market.convertFolder',

@@ -15,10 +15,13 @@ import {
   LISTING_SCREENSHOTS,
   PUBLISH_VISIBILITIES,
   VERSION,
+  isSourcedFrom,
   nextPatch,
   reviewVersions,
   isSpentDraft,
   suggestHandle,
+  type GithubAccess,
+  type GithubSource,
   type ListingChange,
   type ListingTextWrite,
   type MarketAccount,
@@ -42,6 +45,8 @@ import {
   type PublishResult,
   type PublishVisibility,
   type PublishableKind,
+  type SourceDraft,
+  type SourceFollow,
   type VersionFinding,
 } from '@shared/market-publish'
 import { listingTextIssues } from '@shared/listing-locale'
@@ -59,7 +64,13 @@ import { pathKey } from '../paths'
 import { writeFileAtomic } from '../storage'
 import { parseWorkflow } from '../workflow/format'
 import { sameFlow } from '../workflow/graph'
-import { applyGithubFields, githubNotes, tagVersion, type GithubItem } from './github-fields'
+import {
+  applyGithubFields,
+  githubNotes,
+  splitEdits,
+  tagVersion,
+  type GithubItem,
+} from './github-fields'
 import { forAgent, problemOf, problemWith } from './localized-error'
 import type { PluginConverter } from './plugin-conversions'
 import {
@@ -100,6 +111,7 @@ const CHANGES_CHARS = 300
 // A new version's changed files are compared line by line up to these bounds.
 const COMPARE_FILES = 40
 const COMPARE_BYTES = 256 * 1024
+const ACCESS_MS = 10 * 60_000
 
 const PATH_FIELD = {
   type: 'string',
@@ -588,6 +600,9 @@ function gateActionOf(ask: MarketAsk, requested: PublishVisibility | null): Gate
     : 'marketplace.publish'
 }
 
+const repositoryOf = ({ repository }: GithubItem): string =>
+  `${repository.owner}/${repository.repo}`
+
 function listingName(listing: Pick<MineListing, 'handle' | 'slug'>): string {
   return `@${listing.handle}/${listing.slug}`
 }
@@ -609,6 +624,8 @@ function numbered(kind: PublishKind | null | undefined): boolean {
 export class MarketTools {
   /** The cards calls opened, by session. */
   private readonly jobs = new Map<string, CardJob[]>()
+  /** What the service said of a repository, by account and repository. */
+  private readonly access = new Map<string, { answer: GithubAccess; until: number }>()
 
   constructor(private readonly deps: MarketToolsDeps) {}
 
@@ -864,11 +881,11 @@ export class MarketTools {
     return this.change(() => this.deps.call({ kind: 'set-publisher', handle }))
   }
 
-  private async change<T>(call: () => Promise<T>): Promise<T> {
+  private async change<T>(call: () => Promise<T>, changes = true): Promise<T> {
     this.signedIn()
     try {
       const result = await call()
-      this.deps.changed()
+      if (changes) this.deps.changed()
       return result
     } catch (error) {
       if (error instanceof MarketCallError) throw hostFailure(error.failure)
@@ -954,7 +971,17 @@ export class MarketTools {
         mineText = userText(error.failure)
       }
     }
-    const same = mine?.listings.find((listing) => listing.slug === check.slug) ?? null
+    // One folder of a repository is one listing, whatever the files name it by now.
+    const sourced = github
+      ? (mine?.listings.find((listing) =>
+          github.draft
+            ? listing.id === github.draft.listing
+            : github.folder !== null &&
+              isSourcedFrom(listing, repositoryOf(github), github.folder.path),
+        ) ?? null)
+      : null
+    if (sourced) check.slug = sourced.slug
+    const same = sourced ?? mine?.listings.find((listing) => listing.slug === check.slug) ?? null
     let listing: MineListing | null = null
     if (same && same.kind !== check.kind) {
       const key = same.kind === 'plugin' ? 'closedPlugin' : 'otherKind'
@@ -995,6 +1022,17 @@ export class MarketTools {
         problemWith(
           check.manifest ?? undefined,
           (say) => say('marketPublish.check.versionInManifest', passed),
+          'manifest',
+        ),
+      )
+    }
+    const tagged = github?.follow === 'release' ? tagVersion(github.tag) : null
+    if (tagged !== null && version !== null && tagged !== version) {
+      const passed = { version, tag: github!.tag! }
+      problems.push(
+        problemWith(
+          check.manifest ?? undefined,
+          (say) => say('marketPublish.check.versionNotRelease', passed),
           'manifest',
         ),
       )
@@ -1496,14 +1534,16 @@ export class MarketTools {
     sessionId: string | null,
     ephemeral = false,
   ): Promise<PublishResult> {
-    const published = await this.deps.call({
-      kind: 'publish',
-      manifest,
-      files: plan.check.files.map((file) => ({
-        path: file.path,
-        data: file.data.toString('base64'),
-      })),
-    })
+    const published =
+      (await this.fromGithub(plan, manifest)) ??
+      (await this.deps.call({
+        kind: 'publish',
+        manifest,
+        files: plan.check.files.map((file) => ({
+          path: file.path,
+          data: file.data.toString('base64'),
+        })),
+      }))
     if (!ephemeral) {
       await this.deps.drafts.published(plan.check.path, {
         listingId: published.id,
@@ -1514,6 +1554,148 @@ export class MarketTools {
     }
     this.deps.changed()
     return published
+  }
+
+  /**
+   * Has the service read a repository's folder by itself, at the commit it was checked at, so that
+   * the listing follows it. Null when only the checked copy can be sent: it is not the folder as
+   * the repository has it, or the service cannot read GitHub.
+   */
+  private async fromGithub(plan: Plan, manifest: PublishManifest): Promise<PublishResult | null> {
+    const { github, check, listing } = plan
+    if (!github?.folder || !github.commit || github.folder.files !== check.files.length) return null
+    const given = withReadmes(
+      {
+        ...manifest,
+        name: check.name!,
+        description: check.description ?? '',
+        about: check.about ?? undefined,
+        ...firstListingText(check),
+      },
+      check,
+      github,
+    )
+    if (github.draft) {
+      const { listing: id, id: draft } = github.draft
+      return this.deps.call({ kind: 'publish-draft', id, draft, manifest: given })
+    }
+    const repository = repositoryOf(github)
+    if (this.accessOf(repository)?.state === 'unsupported') return null
+    const edits = listing ? { manifest: given, change: {}, texts: {} } : splitEdits(given, manifest)
+    const source: GithubSource = {
+      repository: github.tag
+        ? `https://github.com/${repository}/releases/tag/${encodeURIComponent(github.tag)}`
+        : repository,
+      ...(github.folder.path ? { folder: github.folder.path } : {}),
+      ref: github.commit,
+      ...(github.follow ? { follow: github.follow } : {}),
+      ...(github.branch ? { branch: github.branch } : {}),
+    }
+    let published: PublishResult
+    try {
+      published = await this.deps.call({
+        kind: 'publish-github',
+        manifest: edits.manifest,
+        source,
+      })
+    } catch (error) {
+      if (!(error instanceof MarketCallError)) throw error
+      const { status } = error.failure
+      if (status === 503 || status === 404) return null
+      throw error
+    }
+    // The version is out by now, so text that cannot be changed is said, not thrown.
+    const { held, holdReason, id } = published
+    try {
+      let now: MineListing = published
+      if (Object.keys(edits.change).length > 0) {
+        now = await this.deps.call({ kind: 'update', id, change: edits.change })
+      }
+      for (const [locale, text] of Object.entries(edits.texts)) {
+        now = await this.deps.call({ kind: 'text', id, locale, text })
+      }
+      return { ...now, ...(held ? { held } : {}), ...(holdReason ? { holdReason } : {}) }
+    } catch (error) {
+      if (!(error instanceof MarketCallError)) throw error
+      return { ...published, textError: userText(error.failure) }
+    }
+  }
+
+  private accessOf(repository: string): GithubAccess | null {
+    const kept = this.access.get(this.accessKey(repository))
+    return kept && kept.until > Date.now() ? kept.answer : null
+  }
+
+  private accessKey(repository: string): string {
+    return `${this.deps.account()?.email ?? ''}\n${repository.toLowerCase()}`
+  }
+
+  /**
+   * What stands between the account and publishing a repository. Each question counts against the
+   * publishes of the hour, so an answer nobody acts on is kept a while; `again` asks anew.
+   */
+  async githubAccess(repository: string, again = false): Promise<GithubAccess> {
+    this.signedIn()
+    const kept = again ? null : this.accessOf(repository)
+    if (kept) return kept
+    try {
+      const answer = await this.deps.call({ kind: 'github-access', repository })
+      if (answer.state === 'ok' || answer.state === 'unsupported') {
+        this.access.set(this.accessKey(repository), { answer, until: Date.now() + ACCESS_MS })
+      }
+      return answer
+    } catch (error) {
+      if (!(error instanceof MarketCallError)) throw error
+      const { code } = error.failure
+      if (code === 'signed_out' || code === 'unauthorized') throw hostFailure(error.failure)
+      return { state: 'unknown' }
+    }
+  }
+
+  async claimListing(id: string): Promise<MineListing> {
+    return this.change(() => this.deps.call({ kind: 'claim', id }))
+  }
+
+  async unpinField(id: string, field: string): Promise<MineListing> {
+    return this.change(() => this.deps.call({ kind: 'unpin', id, path: field }))
+  }
+
+  async dismissSourceDraft(id: string, draft: string): Promise<void> {
+    await this.change(() => this.deps.call({ kind: 'dismiss-draft', id, draft }))
+  }
+
+  /** Update from GitHub: a draft of the branch now, or null when the current version is of it. */
+  async createSourceDraft(id: string): Promise<SourceDraft | null> {
+    return this.change(async () => {
+      const [draft] = await this.deps.call({ kind: 'create-draft', id })
+      if (!draft) return null
+      const { listings } = await this.deps.call({ kind: 'mine' })
+      const listing = listings.find((each) => each.id === id)
+      const current = listing?.versions.find((each) => each.version === listing.current)
+      if (!draft.commit || current?.source?.commit !== draft.commit) return draft
+      await this.deps.call({ kind: 'dismiss-draft', id, draft: draft.id })
+      return null
+    })
+  }
+
+  /** A listing's waiting version, and the repository folder it is of. */
+  async sourceDraft(
+    id: string,
+    draftId: string,
+  ): Promise<{ repository: string; folder: string; follow: SourceFollow; draft: SourceDraft }> {
+    const mine = await this.change(() => this.deps.call({ kind: 'mine' }), false)
+    const listing = mine.listings.find((each) => each.id === id)
+    const draft = listing?.drafts?.find((each) => each.id === draftId)
+    const source = listing?.source
+    const repository = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)$/.exec(
+      source?.repository ?? '',
+    )?.[1]
+    if (!draft || !repository || !source?.follow) {
+      throw new HostError('not_found', t('marketPublish.failure.draftGone'))
+    }
+    // Nothing on this computer signs in to GitHub, so a private repository cannot be checked here.
+    if (source.private) throw new HostError('unavailable', t('marketPublish.failure.privateDraft'))
+    return { repository, folder: source.folder ?? '', follow: source.follow, draft }
   }
 
   /** Who asked, as the version history shows it. */
@@ -2226,7 +2408,15 @@ export function userText(failure: MarketFailure): string {
 
 /** A service's failure as the window gets it, with its code and problems. */
 export function hostFailure(failure: MarketFailure): HostError {
-  const data = { code: failure.code, problems: failure.problems ?? [] }
+  const { code, installUrl, role, listing, claim } = failure
+  const data = {
+    code,
+    problems: failure.problems ?? [],
+    ...(installUrl ? { installUrl } : {}),
+    ...(role ? { role } : {}),
+    ...(listing ? { listing } : {}),
+    ...(claim ? { claim } : {}),
+  }
   const message = userText(failure)
   switch (failure.code) {
     case 'signed_out':

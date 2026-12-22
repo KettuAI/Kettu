@@ -62,7 +62,7 @@ export class PluginConverter {
         write: (files) => staging.stageFiles(files),
       })
       const github = staging.githubOf?.(source)
-      if (github) staging.keepGithub?.(converted.path, github)
+      if (github) staging.keepGithub?.(converted.path, { ...github, folder: null })
       await staging.discard(source)
       return this.remember({ ...converted, staged: true })
     }

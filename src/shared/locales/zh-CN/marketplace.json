@@ -4615,7 +4615,8 @@
       "auto": "任务需要时自动读取"
     },
     "toast": {
-      "sent": "{{name}} 交出去了，结果写在会话里的卡片上"
+      "sent": "{{name}} 交出去了，结果写在会话里的卡片上",
+      "textKept": "{{name}} 发布了，但你改过的文字还没写上去：{{reason}}"
     },
     "bar": {
       "first": "第一次发布",
@@ -4663,7 +4664,9 @@
       "auto": "自动生成",
       "repositoryFile": "仓库 · {{file}}",
       "repositoryInfo": "GitHub · 仓库信息",
-      "release": "GitHub · release {{tag}}"
+      "release": "GitHub · release {{tag}}",
+      "pinned": "在 Kettu 里改过 · 不再跟仓库",
+      "unpin": "改回跟仓库"
     },
     "readme": {
       "notAdopted": "根据包里的文件写的，还没采用",
@@ -4699,7 +4702,15 @@
       "textKept": "沿用你在市场里改过的，不会被包里的盖掉",
       "reviewRow": "审核",
       "reviewPrivate": "只有你能看到，不用审核",
-      "reviewPublic": "自动检查过了就上架"
+      "reviewPublic": "自动检查过了就上架",
+      "sourceRow": "来源",
+      "sourceRelease": "GitHub release {{tag}} · {{commit}}",
+      "sourceCommit": "GitHub commit {{commit}}",
+      "permissionsRow": "权限",
+      "permissionsSame": "没有变化",
+      "permissionsAdded": "多了 {{list}}",
+      "permissionsRemoved": "少了 {{list}}",
+      "textFollows": "跟着仓库走，你在 Kettu 里改过的除外"
     },
     "panel": {
       "title": "发布 {{name}}",
@@ -4821,6 +4832,43 @@
         "goToBot": "去 Bot 设置换上",
         "changeInBot": "给 Bot 换头像在 Bot 设置的头像选择里。"
       }
+    }
+  },
+  "githubSource": {
+    "title": "来源",
+    "install": "安装 GitHub App",
+    "connect": "连接 GitHub",
+    "onlyYou": "改成只发给自己",
+    "openListing": "打开那个条目",
+    "claim": "认领",
+    "claimed": "{{name}} 归你了，安装数也一起转过来了",
+    "reauthorize": "重新授权",
+    "revokedTitle": "GitHub 授权已撤销。",
+    "revokedText": "已经发布的版本照常在架，只是不再从仓库出新版本。",
+    "upToDate": "{{name}} 已经是分支上最新的 commit",
+    "update": "从 GitHub 更新",
+    "waiting": "等你发布",
+    "fromRelease": "新 release",
+    "fromBranch": "从 GitHub 更新",
+    "dismiss": "不发这个",
+    "privateDraft": "这台电脑还读不到私有仓库",
+    "privateRepository": "私有仓库",
+    "follows": {
+      "release": "跟着 release：每发一个，这里就等你发布一个新版本",
+      "branch": "跟着分支：要出新版本时点「从 GitHub 更新」"
+    },
+    "follow": {
+      "label": "新版本",
+      "release": "跟着 release",
+      "branch": "跟着分支",
+      "releaseLine": "仓库每发一个 release，就备好一个新版本等你发布。这次是 {{tag}}。",
+      "branchLine": "有新提交不会自动出；点「从 GitHub 更新」才备好新版本。"
+    },
+    "access": {
+      "ok": "你能管理这个仓库，可以发给所有人。",
+      "install": "Kettu 的 GitHub App 还读不到这个仓库。先在仓库里装上它，再拉取一次。",
+      "connect": "要发给别人，先把 GitHub 连到你的 Kettu 账号；不连也能只发给自己。",
+      "only-you": "你不能管理或维护这个仓库，所以只能发给自己。"
     }
   }
 }

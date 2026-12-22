@@ -81,6 +81,19 @@ export function OriginTag({ origin }: { origin: ListingOrigin }) {
   )
 }
 
+/** A block changed in Kettu, which the repository no longer sets, with the way back to it. */
+export function PinnedTag({ busy, onUnpin }: { busy: boolean; onUnpin: () => void }) {
+  const { t } = useTranslation('marketplace')
+  return (
+    <SourceTag kind="confirmed">
+      {t('publishPage.tag.pinned')}
+      <button type="button" className="pf-link" disabled={busy} onClick={onUnpin}>
+        {t('publishPage.tag.unpin')}
+      </button>
+    </SourceTag>
+  )
+}
+
 /**
  * A block an author can change: in Edit it has a dashed frame and, on hover, a pen; a click opens
  * it in place. In Preview it is only its content, as others see it.

@@ -1939,7 +1939,9 @@
       "check_failed": "没有通过 Kettu 市场的检查。",
       "conflict": "同时有别的改动，再试一次。",
       "script_not_allowed": "带脚本的插件暂时只有 Kettu 自己的发布者能发布。",
-      "kind_closed": "Harness 插件不再接收新版本，请转换成 Kettu 插件再发布。"
+      "kind_closed": "Harness 插件不再接收新版本，请转换成 Kettu 插件再发布。",
+      "draftGone": "这个新版本已经不在等了，可能在别的电脑上发布或收起了。",
+      "privateDraft": "这台电脑读不到私有仓库，暂时不能在这里检查和发布它的新版本。"
     },
     "check": {
       "link": "这是一个链接，请换成文件本身，或者删掉它。",
@@ -2030,7 +2032,8 @@
         "nameWide": "名称（{{language}}）超了 {{over}} 个字，列表里一行放不下。请改短，Kettu 不会截断。",
         "description": "一句话简介（{{language}}）超了 {{over}} 个字符，列表里一行放不下。请改短，Kettu 不会截断。",
         "descriptionWide": "一句话简介（{{language}}）超了 {{over}} 个字，列表里一行放不下。请改短，Kettu 不会截断。"
-      }
+      },
+      "versionNotRelease": "这里写的版本是 {{version}}，release 却是 {{tag}}，两边要改成一样。"
     }
   },
   "marketCommunity": {

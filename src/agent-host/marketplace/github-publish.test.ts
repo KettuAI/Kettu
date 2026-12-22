@@ -4,13 +4,18 @@ import path from 'node:path'
 import { gzipSync } from 'node:zlib'
 import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { MarketCall, MarketResults, PublishManifest } from '@shared/market-publish'
+import type {
+  MarketCall,
+  MarketResults,
+  PublishListingText,
+  PublishManifest,
+} from '@shared/market-publish'
 import { COMMIT, tarball } from '../testing/tarball'
 import { changelogOf, pinLinks } from './github-fields'
 import { GithubPublish } from './github-publish'
 import { parseGithubInput } from './inspect'
 import { PublishStaging } from './publish-staging'
-import { MarketTools, type MarketToolsDeps } from './publish-tools'
+import { MarketCallError, MarketTools, type MarketToolsDeps } from './publish-tools'
 
 const APP = '0.3.0'
 const RAW = `https://raw.githubusercontent.com/ada/kit/${COMMIT}`
@@ -117,6 +122,9 @@ function setup(files: Files, options?: Parameters<typeof fakeGithub>[1]) {
   const tools = new MarketTools({
     account: () => ({ name: 'Ada', email: 'ada@example.com' }),
     call: async <K extends MarketCall['kind']>(call: Extract<MarketCall, { kind: K }>) => {
+      if (call.kind === 'publish-github') {
+        throw new MarketCallError({ code: 'github_unavailable', status: 503, message: '' })
+      }
       if (call.kind === 'publish') uploads.push(call as never)
       const mine = { publisher: null, listings: [], storage: { bytes: 0, limit: 1 } }
       return (call.kind === 'mine' ? mine : { id: 'x' }) as unknown as MarketResults[K]
@@ -465,5 +473,195 @@ describe('changelogOf', () => {
     expect(changelogOf(text, '1.1.0')).toBe('### Fixed\n\n- One')
     expect(changelogOf(text, '1.0.0')).toBe('Old')
     expect(changelogOf(text, '0.1.0')).toBeNull()
+  })
+})
+
+describe('a listing that follows its repository', () => {
+  const files = {
+    'SKILL.md': SKILL,
+    'README.md': '# Tidy\n\nLong words.\n',
+    '.kettu/listing.json': JSON.stringify({
+      license: 'MIT',
+      locales: { 'zh-CN': { name: '整理', description: '整理笔记。' } },
+    }),
+  }
+  const failure =
+    (code: string, status: number, more = {}) =>
+    () => {
+      throw new MarketCallError({ code, status, message: code, ...more })
+    }
+
+  function service(answers: Record<string, (call: never) => unknown>, listings: unknown[] = []) {
+    const calls: MarketCall[] = []
+    const { fetcher } = fakeGithub(files)
+    const tools = new MarketTools({
+      account: () => ({ name: 'Ada', email: 'ada@example.com' }),
+      call: async (call: MarketCall) => {
+        calls.push(call)
+        const mine = { publisher: null, listings, storage: { bytes: 0, limit: 1 } }
+        return call.kind === 'mine' ? mine : (answers[call.kind]?.(call as never) ?? { id: 'x' })
+      },
+      drafts: { list: () => [], origins: () => ({}) },
+      changed: () => {},
+      converter: { conversionOf: () => null },
+      appVersion: APP,
+      home: '/home/ada',
+    } as unknown as MarketToolsDeps)
+    const publish = new GithubPublish({
+      staging,
+      appVersion: APP,
+      fetcher: (async (url: string, init?: RequestInit) =>
+        url.endsWith('/releases/latest')
+          ? Response.json({ tag_name: 'v3.1.0', body: 'Release words.' })
+          : fetcher(url, init)) as typeof fetch,
+      check: (folder, item) => tools.checkFolder(folder, null, item),
+      access: (repository) => tools.githubAccess(repository),
+    })
+    const send = (folder: string, listing: PublishListingText | null = null) =>
+      tools.publishFolder(folder, {
+        draftId: null,
+        visibility: null,
+        notes: null,
+        listing,
+        ephemeral: true,
+        github: staging.githubOf(folder),
+      })
+    const of = <K extends MarketCall['kind']>(kind: K) =>
+      calls.filter((call): call is Extract<MarketCall, { kind: K }> => call.kind === kind)
+    return { publish, send, calls, of }
+  }
+
+  it.each([
+    ['503', 'github_unavailable', 503],
+    ['404', 'not_found', 404],
+  ])('is published as a copy, as before, when the service answers %s', async (_, code, status) => {
+    const { publish, send, of } = service({
+      'github-access': () => ({ state: 'unsupported' }),
+      'publish-github': failure(code, status),
+    })
+    // Nothing of following is offered, and a lone item goes straight to its page.
+    const plan = await publish.plan({ url: 'ada/kit' })
+    expect(plan.github).not.toHaveProperty('access')
+    expect(plan.github).not.toHaveProperty('follow')
+    expect(plan.github).not.toHaveProperty('tag')
+    await send(plan.stagedPath!)
+    expect(of('publish')).toHaveLength(1)
+
+    // The service was not asked before, as when the account had no publisher name yet.
+    const unasked = service({
+      'github-access': () => ({ state: 'unknown' }),
+      'publish-github': failure(code, status),
+    })
+    const again = await unasked.publish.plan({ url: 'ada/kit' })
+    await unasked.send(again.stagedPath!, { name: 'Mine' })
+    expect(unasked.of('publish-github')).toHaveLength(1)
+    const [copy] = unasked.of('publish')
+    expect(copy!.manifest).toMatchObject({ name: 'Mine', version: '1.0.0' })
+    expect(copy!.files.map((file) => file.path)).toContain('SKILL.md')
+    expect(unasked.of('update')).toHaveLength(0)
+  })
+
+  it('never falls back to a copy when the service refuses the account or GitHub is down', async () => {
+    for (const refused of [
+      failure('github_permission', 403, { role: 'read' }),
+      failure('github_unavailable', 502),
+      failure('signed_out', 401),
+    ]) {
+      const { publish, send, of } = service({
+        'github-access': () => ({ state: 'unknown' }),
+        'publish-github': refused,
+      })
+      const plan = await publish.plan({ url: 'ada/kit' })
+      await expect(send(plan.stagedPath!)).rejects.toThrow()
+      expect(of('publish')).toHaveLength(0)
+    }
+  })
+
+  it('is read by the service at the commit it was checked at, following the release', async () => {
+    const { publish, send, of } = service({ 'github-access': () => ({ state: 'ok' }) })
+    const listed = await publish.plan({ url: 'ada/kit' })
+    expect(listed.github).toMatchObject({ follow: 'release', tag: 'v3.1.0' })
+    expect(listed.candidates).toHaveLength(1)
+    // The branch at the same commit, listed since, holds no notes of the release.
+    await publish.plan({ url: 'ada/kit', follow: 'branch' })
+    const plan = await publish.plan({
+      url: 'https://github.com/ada/kit/releases/tag/v3.1.0',
+      subpath: '',
+      commit: COMMIT,
+      follow: 'release',
+    })
+    expect(plan.ask?.notes).toBe('Release words.')
+    // Its only item has the repository's own README, as when it is not picked from a list.
+    expect(plan.about).toContain('Long words.')
+    await send(plan.stagedPath!)
+    expect(of('publish-github')[0]).toMatchObject({
+      manifest: { version: '3.1.0' },
+      source: {
+        repository: 'https://github.com/ada/kit/releases/tag/v3.1.0',
+        ref: COMMIT,
+        follow: 'release',
+      },
+    })
+    expect(of('publish')).toHaveLength(0)
+  })
+
+  it('has what its publisher changed set on the listing, so that only that stops following', async () => {
+    const { publish, send, of } = service({ 'github-access': () => ({ state: 'ok' }) })
+    const plan = await publish.plan({
+      url: 'ada/kit',
+      subpath: '',
+      commit: COMMIT,
+      follow: 'branch',
+    })
+    await send(plan.stagedPath!, {
+      name: 'My name',
+      license: 'ISC',
+      locales: { 'zh-CN': { name: '整理', description: '我写的。' } },
+    })
+    const [sent] = of('publish-github')
+    expect(sent!.manifest).toMatchObject({
+      name: 'Tidy notes',
+      license: 'MIT',
+      locales: { 'zh-CN': { name: '整理', description: '整理笔记。' } },
+    })
+    expect(of('update')[0]!.change).toEqual({ name: 'My name', license: 'ISC' })
+    expect(of('text')).toEqual([
+      { kind: 'text', id: 'x', locale: 'zh-CN', text: { description: '我写的。' } },
+    ])
+  })
+
+  it('publishes a waiting version as that, and never as a copy', async () => {
+    const listing = {
+      id: 'abcdefgh23',
+      slug: 'old-slug',
+      handle: 'ada',
+      kind: 'skill',
+      versions: [],
+      installs: { total: 0 },
+    }
+    const { publish, send, of } = service({ 'publish-draft': failure('not_found', 404) }, [listing])
+    const plan = await publish.plan(
+      { url: 'ada/kit', subpath: '', commit: COMMIT, follow: 'branch' },
+      { listing: listing.id, id: 'd1' },
+    )
+    expect(plan.ask?.listingId).toBe(listing.id)
+    await expect(send(plan.stagedPath!)).rejects.toThrow()
+    expect(of('publish-draft')[0]).toMatchObject({
+      id: listing.id,
+      draft: 'd1',
+      manifest: { slug: 'old-slug', license: 'MIT' },
+    })
+    expect(of('publish')).toHaveLength(0)
+  })
+
+  it('refuses a release whose tag is not the version the files say', async () => {
+    const { publish } = service({})
+    const plan = await publish.plan({ url: 'ada/kit', subpath: '', commit: COMMIT })
+    expect(plan.problems).toEqual([])
+    const plugin = setup({ 'plugin.json': JSON.stringify(PLUGIN) })
+    const url = 'https://github.com/ada/kit/releases/tag/v3.1.0'
+    const other = await plugin.publish.plan({ url, follow: 'release' })
+    expect(other.problems.map((item) => item.message).join()).toContain('v3.1.0')
+    expect((await plugin.publish.plan({ url })).problems).toEqual([])
   })
 })
