@@ -19610,6 +19610,94 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(updateWsl).toHaveBeenCalledExactlyOnceWith(WSL_ID)
       })
 
+      it('follows the strategy of a batch and ignores it for one host (#9100)', async () => {
+        const busyWork = { sessions: [{}], terminals: [] }
+        const { node, updateFleetNode, updateWsl, useFleetUpdatesStore } = await setupWsl(
+          '0.1.90',
+          unreachable,
+          busyWork,
+        )
+        useFleetUpdatesStore.setState({ strategy: 'downloadOnly' })
+        await updateFleetNode(WSL_ID, { joinBatch: true })
+        expect(updateWsl).not.toHaveBeenCalled()
+        expect(node()?.phase).toBe('available')
+
+        useFleetUpdatesStore.setState({ strategy: 'now' })
+        await updateFleetNode(WSL_ID)
+        expect(updateWsl).not.toHaveBeenCalled()
+        expect(node()?.phase).toBe('waiting_idle')
+        await updateFleetNode(WSL_ID, { joinBatch: true })
+        expect(updateWsl).toHaveBeenCalledExactlyOnceWith(WSL_ID)
+      })
+
+      it('says when another change already runs on the host (#9100)', async () => {
+        const { node, updateFleetNode, updateWsl } = await setupWsl('0.1.90', unreachable)
+        updateWsl.mockResolvedValue({ ok: false, reason: 'busy' } as never)
+        await updateFleetNode(WSL_ID)
+        expect(node()).toMatchObject({ phase: 'failed', error: 'busy', canTrigger: true })
+      })
+
+      it('counts background terminals in what it waits for (#9111)', async () => {
+        const { node, updateFleetNode, updateWsl } = await setupWsl('0.1.90', unreachable, {
+          sessions: [],
+          terminals: [{ background: true }, { background: false }],
+        })
+        await updateFleetNode(WSL_ID)
+        expect(updateWsl).not.toHaveBeenCalled()
+        expect(node()).toMatchObject({
+          phase: 'waiting_idle',
+          progress: null,
+          busyTerminals: 2,
+          backgroundTerminals: 1,
+        })
+      })
+
+      it('fails with a retry when it cannot check what runs there (#9111)', async () => {
+        const { configureSshAutoUpdateForTesting, node, updateFleetNode, updateWsl } =
+          await setupWsl('0.1.90', unreachable)
+        configureSshAutoUpdateForTesting({ busyProbe: async () => ({ ok: false }) })
+        await updateFleetNode(WSL_ID)
+        expect(node()).toMatchObject({
+          phase: 'failed',
+          error: 'work_check_failed',
+          canTrigger: true,
+        })
+        configureSshAutoUpdateForTesting({ busyProbe: null })
+        await updateFleetNode(WSL_ID)
+        expect(updateWsl).toHaveBeenCalledExactlyOnceWith(WSL_ID)
+      })
+
+      it('stops waiting when the check keeps failing or an update has started', async () => {
+        const { configureSshAutoUpdateForTesting, node, updateFleetNode, updateWsl } =
+          await setupWsl('0.1.90', unreachable)
+        const { useHostsStore } = await import('./hosts')
+        let ok = true
+        const busyProbe = vi.fn(async () =>
+          ok ? { ok: true as const, sessions: 1, terminals: 0 } : { ok: false as const },
+        )
+        configureSshAutoUpdateForTesting({ busyProbe })
+        await updateFleetNode(WSL_ID)
+        expect(node()?.phase).toBe('waiting_idle')
+        ok = false
+        await vi.advanceTimersByTimeAsync(3_000)
+        expect(node()?.phase).toBe('waiting_idle')
+        await vi.advanceTimersByTimeAsync(6_000)
+        expect(node()).toMatchObject({ phase: 'failed', error: 'work_check_failed' })
+
+        ok = true
+        await updateFleetNode(WSL_ID)
+        expect(node()?.phase).toBe('waiting_idle')
+        useHostsStore.setState({
+          wslUpdates: { [WSL_ID]: { state: 'updating', version: '0.1.91' } },
+        })
+        busyProbe.mockClear()
+        await vi.advanceTimersByTimeAsync(9_000)
+        expect(busyProbe).not.toHaveBeenCalled()
+        useHostsStore.setState({ wslUpdates: {} })
+        expect(node()?.phase).not.toBe('waiting_idle')
+        expect(updateWsl).not.toHaveBeenCalled()
+      })
+
       it('retries through this computer after its own download failed', async () => {
         const { node, updateFleetNode, updateWsl } = await setupWsl('0.1.90', {
           ...unreachable,

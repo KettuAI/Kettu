@@ -32,9 +32,11 @@ import {
   FLEET_CHANNEL_MISMATCH_ERROR,
   FLEET_CONFIRM_NOT_APPLIED_ERROR,
   FLEET_CONFIRM_TIMEOUT_ERROR,
+  FLEET_HOST_BUSY_ERROR,
   FLEET_RESTART_INCOMPLETE_ERROR,
   FLEET_RESTART_SESSION_TTL_MS,
   FLEET_RESTART_TIMEOUT_MS,
+  FLEET_WORK_CHECK_FAILED_ERROR,
   fleetLatestForChannel,
   isConfirmationOutcomeSatisfied,
   isRestartSessionExpired,
@@ -118,12 +120,14 @@ const DISMISSED_IDS_KEY = 'fleetUpdates.dismissedIds'
 const MAX_DISMISSED_IDS = 200
 const LEGACY_IDLE_POLL_MS = 3_000
 const LEGACY_IDLE_CONFIRM_STREAK = 2
+/** Failed checks in a row after which a waiting WSL update gives up and shows why. */
+const WSL_IDLE_FAILURE_LIMIT = 3
 const AUTO_CHECK_COOLDOWN_MS = 5 * 60 * 1000
 const CONFIRM_RPC_TIMEOUT_MS = 25_000
 const SELF_KEY = '__self__'
 
 export type LegacySshBusyProbeResult =
-  { ok: true; sessions: number; terminals: number } | { ok: false }
+  { ok: true; sessions: number; terminals: number; backgroundTerminals?: number } | { ok: false }
 
 export type LegacySshBusyProbe = (host: HostStatus) => Promise<LegacySshBusyProbeResult>
 
@@ -343,6 +347,7 @@ function withRpcTimeout<T>(promise: Promise<T>, timeoutMs: number, errorCode: st
 interface LegacyIdleWatcher {
   timer: ReturnType<typeof setInterval>
   streak: number
+  failures: number
   checking: boolean
   targetVersion: string
 }
@@ -396,7 +401,8 @@ function setLegacySshWaiting(hostId: string, waiting: FleetLegacySshWaiting | nu
       prev &&
       prev.targetVersion === waiting.targetVersion &&
       prev.sessions === waiting.sessions &&
-      prev.terminals === waiting.terminals
+      prev.terminals === waiting.terminals &&
+      prev.backgroundTerminals === waiting.backgroundTerminals
     ) {
       return s
     }
@@ -1337,7 +1343,9 @@ async function defaultLegacySshBusyProbe(host: HostStatus): Promise<LegacySshBus
     const knownBusy = runningSessionsByHost(useSessionsStore.getState().byId).get(host.id) ?? 0
     try {
       const work = await adminCall(host.id, 'updates.runningWork')
-      if (work.terminals.some((terminal) => terminal.background)) {
+      const backgroundTerminals = work.terminals.filter((terminal) => terminal.background).length
+      // A WSL update is asked for by the user, so it waits for background work and says so.
+      if (backgroundTerminals > 0 && !host.wsl) {
         // 检测到后台终端 / cgroup 进程时禁止旧版 SSH 自动静默重启，避免无提示终止 nohup/setsid 进程。
         return { ok: false }
       }
@@ -1345,6 +1353,7 @@ async function defaultLegacySshBusyProbe(host: HostStatus): Promise<LegacySshBus
         ok: true,
         sessions: Math.max(work.sessions.length, knownBusy),
         terminals: work.terminals.length,
+        backgroundTerminals,
       }
     } catch {
       // 旧版 daemon 尚未提供 updates.runningWork，平滑回退到 sessions.list + terminals.list。
@@ -1425,19 +1434,32 @@ function wslTargetFromSelf(
   return offered ? selfVersion : null
 }
 
-/** Updates a local WSL host through this computer, once nothing runs on it. */
-async function startWslHostUpdate(host: HostStatus, targetVersion: string): Promise<void> {
-  const probe = await probeLegacySshBusyWork(host)
-  if (probe.ok && probe.sessions === 0 && probe.terminals === 0) {
+/**
+ * Updates a local WSL host through this computer, once nothing runs on it. A batch follows its
+ * strategy: this update installs and restarts in one go, so `downloadOnly` leaves the host alone.
+ */
+async function startWslHostUpdate(
+  host: HostStatus,
+  targetVersion: string,
+  joinBatch: boolean,
+): Promise<void> {
+  const strategy = joinBatch ? useFleetUpdatesStore.getState().strategy : 'whenIdle'
+  if (strategy === 'downloadOnly') return
+  if (strategy === 'now') {
     await runWslHostUpdate(host.id, host.version, targetVersion)
     return
   }
-  startLegacySshIdleWatch(
-    host.id,
-    targetVersion,
-    probe.ok ? probe.sessions : 0,
-    probe.ok ? probe.terminals : 0,
-  )
+  const probe = await probeLegacySshBusyWork(host)
+  if (useHostsStore.getState().wslUpdates[host.id]?.state === 'updating') return
+  if (!probe.ok) {
+    setLocalError(hostKey(host.id), FLEET_WORK_CHECK_FAILED_ERROR)
+    return
+  }
+  if (probe.sessions === 0 && probe.terminals === 0) {
+    await runWslHostUpdate(host.id, host.version, targetVersion)
+    return
+  }
+  startLegacySshIdleWatch(host.id, targetVersion, probe)
 }
 
 async function runWslHostUpdate(
@@ -1454,9 +1476,12 @@ async function runWslHostUpdate(
     await updateWslHost(hostId, targetVersion)
     const after = useHostsStore.getState().wslUpdates[hostId]
     if (after?.state === 'failed') {
-      if (after.result.reason !== 'busy') {
-        setLocalError(key, after.result.detail ?? after.result.reason)
-      }
+      setLocalError(
+        key,
+        after.result.reason === 'busy'
+          ? FLEET_HOST_BUSY_ERROR
+          : (after.result.detail ?? after.result.reason),
+      )
     } else {
       recordCompleted(hostId, fromVersion, targetVersion)
     }
@@ -1473,15 +1498,22 @@ const updatesWhenIdle = (host: HostStatus | null): boolean =>
 function startLegacySshIdleWatch(
   hostId: string,
   targetVersion: string,
-  sessions: number,
-  terminals: number,
+  work: Extract<LegacySshBusyProbeResult, { ok: true }>,
 ): void {
+  const setWaiting = (busy: Extract<LegacySshBusyProbeResult, { ok: true }>): void =>
+    setLegacySshWaiting(hostId, {
+      targetVersion,
+      sessions: busy.sessions,
+      terminals: busy.terminals,
+      backgroundTerminals: busy.backgroundTerminals ?? 0,
+    })
   clearLegacyIdleWatcher(hostId)
-  setLegacySshWaiting(hostId, { targetVersion, sessions, terminals })
+  setWaiting(work)
 
   const watcher: LegacyIdleWatcher = {
     timer: setInterval(() => void poll(), legacyIdlePollMs),
     streak: 0,
+    failures: 0,
     checking: false,
     targetVersion,
   }
@@ -1493,12 +1525,13 @@ function startLegacySshIdleWatch(
     try {
       const host = useHostsStore.getState().status?.hosts?.find((h) => h.id === hostId) ?? null
       const fleet = useFleetUpdatesStore.getState()
-      const sshState = useHostsStore.getState().sshUpdates[hostId]
+      const { sshUpdates, wslUpdates } = useHostsStore.getState()
       if (
         !host ||
         !updatesWhenIdle(host) ||
         host.connection.state !== 'online' ||
-        sshState?.state === 'updating' ||
+        sshUpdates[hostId]?.state === 'updating' ||
+        wslUpdates[hostId]?.state === 'updating' ||
         Boolean(fleet.restartSessions[hostId])
       ) {
         clearLegacyIdleWatcher(hostId)
@@ -1513,11 +1546,17 @@ function startLegacySshIdleWatch(
       }
       if (!probe.ok) {
         watcher.streak = 0
+        watcher.failures++
+        if (host.wsl && watcher.failures >= WSL_IDLE_FAILURE_LIMIT) {
+          clearLegacyIdleWatcher(hostId)
+          setLocalError(hostKey(hostId), FLEET_WORK_CHECK_FAILED_ERROR)
+        }
         return
       }
+      watcher.failures = 0
+      setWaiting(probe)
       if (probe.sessions === 0 && probe.terminals === 0) {
         watcher.streak++
-        setLegacySshWaiting(hostId, { targetVersion, sessions: 0, terminals: 0 })
         if (watcher.streak >= LEGACY_IDLE_CONFIRM_STREAK) {
           clearLegacyIdleWatcher(hostId)
           const latestHost =
@@ -1534,11 +1573,6 @@ function startLegacySshIdleWatch(
         return
       }
       watcher.streak = 0
-      setLegacySshWaiting(hostId, {
-        targetVersion,
-        sessions: probe.sessions,
-        terminals: probe.terminals,
-      })
     } finally {
       watcher.checking = false
     }
@@ -1583,7 +1617,7 @@ async function launchLegacySshAutoUpdate(
     return
   }
   if (probe.sessions > 0 || probe.terminals > 0) {
-    startLegacySshIdleWatch(host.id, targetVersion, probe.sessions, probe.terminals)
+    startLegacySshIdleWatch(host.id, targetVersion, probe)
     return
   }
   await runSshHostUpdate(host.id, fromVersion, targetVersion)
@@ -2065,7 +2099,7 @@ export async function updateFleetNode(
         ? wslTargetFromSelf(host, remoteStatus)
         : null
     if (host && wslRetryTarget) {
-      await startWslHostUpdate(host, wslRetryTarget)
+      await startWslHostUpdate(host, wslRetryTarget, options.joinBatch === true)
       return
     }
     // Refresh metadata before downloading when the remote host is unchecked, idle, or recovering
@@ -2098,7 +2132,7 @@ export async function updateFleetNode(
       }
       const wslTarget = wslTargetFromSelf(host, checked)
       if (host && wslTarget) {
-        await startWslHostUpdate(host, wslTarget)
+        await startWslHostUpdate(host, wslTarget, options.joinBatch === true)
         return
       }
       if (checked.state.kind !== 'available') {

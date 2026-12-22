@@ -229,7 +229,9 @@ export interface FleetSshState {
 export interface FleetLegacySshWaiting {
   targetVersion: string
   sessions: number
+  /** Busy terminals, the background ones included. */
   terminals: number
+  backgroundTerminals: number
 }
 
 export interface FleetNodeInput {
@@ -363,6 +365,12 @@ export const FLEET_UPDATE_NOT_STARTED_ERROR = 'update_not_started'
 
 /** Machine-readable error code when a beta desktop refuses to push over a stable legacy SSH host. */
 export const FLEET_CHANNEL_MISMATCH_ERROR = 'channel_mismatch'
+
+/** Machine-readable error code when another change, such as an update, already runs on the host. */
+export const FLEET_HOST_BUSY_ERROR = 'busy'
+
+/** Machine-readable error code when what runs on a host could not be read before its restart. */
+export const FLEET_WORK_CHECK_FAILED_ERROR = 'work_check_failed'
 
 export type RemoteUpdateTriggerOutcome =
   | { kind: 'started' }
@@ -1072,9 +1080,9 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
       channel,
       phase: 'waiting_idle',
       targetVersion: legacySshWaiting.targetVersion,
-      progress: 100,
       busySessions: legacySshWaiting.sessions,
       busyTerminals: legacySshWaiting.terminals,
+      backgroundTerminals: legacySshWaiting.backgroundTerminals,
       canTrigger: false,
       inPrimaryList: true,
     }
