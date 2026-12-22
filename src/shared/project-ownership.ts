@@ -14,6 +14,12 @@ export type SessionOwnershipCandidate = Pick<SessionSummary, 'projectPath' | 'pr
   scratch?: boolean
 }
 
+const EXTENDED_PREFIX = /^\\\\\?\\(UNC\\)?/i
+// A drive path, or a UNC path with either separator. A backslash alone proves nothing: it is a
+// legal character in a POSIX name. `//server/share` is only UNC, since resolved POSIX paths never
+// start with two slashes.
+const WINDOWS_PATH = /^(?:[A-Za-z]:(?:[\\/]|$)|\\\\|\/\/[^\\/]+[\\/]+[^\\/])/
+
 function splitHostQualifiedPath(value: string): { hostId: string; raw: string } {
   if (value.startsWith(HOST_PATH_PREFIX)) {
     const match = QUALIFIED_HOST_PATH.exec(value)
@@ -27,23 +33,20 @@ function splitHostQualifiedPath(value: string): { hostId: string; raw: string } 
  * - Preserves host boundaries (`kettu-host:<32hex>:`) so identical paths on different hosts never collide.
  * - Normalizes Windows separators (`\` -> `/`), strips extended `\\?\` prefixes, trims redundant
  *   trailing separators (preserving `/` and `c:/`), and compares Windows paths case-insensitively.
- * - Preserves case sensitivity on POSIX paths while trimming redundant trailing slashes.
+ * - Preserves case and backslashes in POSIX paths while trimming redundant trailing slashes.
  */
 export function normalizeProjectPathKey(value: string): string {
-  const { hostId, raw: initialRaw } = splitHostQualifiedPath(value)
-  let raw = initialRaw
-  if (raw.startsWith('\\\\?\\UNC\\')) raw = `\\\\${raw.slice(8)}`
-  else if (raw.startsWith('\\\\?\\')) raw = raw.slice(4)
-
-  const isWindows = raw.includes('\\') || /^[A-Za-z]:(?:\/|$)/.test(raw)
-  let slashed = raw.replace(/\\/g, '/')
-  if (isWindows) {
+  const { hostId, raw } = splitHostQualifiedPath(value)
+  if (EXTENDED_PREFIX.test(raw) || WINDOWS_PATH.test(raw)) {
+    let slashed = raw
+      .replace(EXTENDED_PREFIX, (_prefix, unc?: string) => (unc ? '\\\\' : ''))
+      .replace(/\\/g, '/')
     if (slashed.startsWith('//')) {
       const rest = slashed.slice(2).replace(/\/+/g, '/').replace(/\/+$/, '')
       slashed = `//${rest}`
     } else {
       slashed = slashed.replace(/\/+/g, '/')
-      if (/^[A-Za-z]:\/+$/.test(slashed)) {
+      if (/^[A-Za-z]:\/*$/.test(slashed)) {
         slashed = `${slashed[0]}:/`
       } else if (slashed.length > 1) {
         slashed = slashed.replace(/\/+$/, '')
@@ -52,9 +55,9 @@ export function normalizeProjectPathKey(value: string): string {
     return `${hostId}\0${slashed.toLowerCase()}`
   }
 
-  slashed = slashed.replace(/\/+/g, '/')
-  if (slashed.length > 1) slashed = slashed.replace(/\/+$/, '')
-  return `${hostId}\0${slashed}`
+  let posix = raw.replace(/\/+/g, '/')
+  if (posix.length > 1) posix = posix.replace(/\/+$/, '')
+  return `${hostId}\0${posix}`
 }
 
 /** Whether two local or host-qualified project paths refer to the same folder on the same host. */
