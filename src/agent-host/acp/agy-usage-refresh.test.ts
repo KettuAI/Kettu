@@ -764,7 +764,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     expect(started!.signal?.aborted).toBe(true)
     await refresh
     expect(runProgram).toHaveBeenCalledTimes(1)
-    expect(agents.status('antigravity').limitsError).toBeNull()
+    expect(agents.status('antigravity').limitsError).toBeUndefined()
   })
 
   it('uses narrowed activeTurnSessions for keyring default accounts so idle timers do not starve refreshes (#6277)', async () => {
