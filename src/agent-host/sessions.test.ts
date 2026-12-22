@@ -44547,6 +44547,25 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
       inbox.list({ status: 'open' }).filter((item) => item.sessionId === routineRun.id),
     ).toEqual([])
 
+    // Runs of one routine that fail the same way share one card, about the latest run.
+    const failedRuns: string[] = []
+    for (const runId of ['run-2', 'run-3']) {
+      const run = await sessions.createRun({
+        projectPath: repo,
+        agentId: 'codex',
+        prompt: 'FAIL_TURN',
+        routine: { routineId: 'rt-1', runId, trigger: 'schedule', scheduledFor: null },
+        mode: null,
+        scope: { level: 'read', web: false },
+        options: {},
+      })
+      failedRuns.push(run.id)
+      await vi.waitFor(() => expect(inbox.hasOpenFor(run.id)).toBe(true))
+    }
+    expect(inbox.list({ status: 'open' }).map((item) => item.sessionId)).toEqual([failedRuns[1]])
+    await sessions.archive(failedRuns[1]!)
+    expect(inbox.list({ status: 'open' })).toEqual([])
+
     // 3. Opt-in botWorkNotifications=true: bot_work emits zero auto report cards on end_turn,
     // while failed turns emit auto `failed` cards.
     hostSettings.botWorkNotifications = true
