@@ -91,7 +91,7 @@ export function QuitConfirmView({
     >
       <AlertDialogContent
         initialFocus={keepRunning ? keepRef : whenIdle ? waitRef : true}
-        className="flex max-h-[calc(100%-64px)] flex-col overflow-hidden"
+        className="flex max-h-[min(calc(100%-64px),var(--dialog-room))] flex-col overflow-hidden"
       >
         <AlertDialogHeader className="shrink-0">
           <AlertDialogTitle>{title}</AlertDialogTitle>

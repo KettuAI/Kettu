@@ -454,7 +454,7 @@
   translate: var(--tw-translate-x) -50% !important;
   display: flex !important;
   flex-direction: column !important;
-  max-height: min(84vh, 680px) !important;
+  max-height: min(84vh, 680px, var(--dialog-room)) !important;
   overflow: hidden !important;
 }
 .kmp-sd-center > .kettu-sd__head,
