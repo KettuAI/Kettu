@@ -1901,6 +1901,8 @@ export interface ProjectMcpEntry {
   files?: string[]
   /** The servers the session's harness runs itself once allowed, which Kettu does not run. */
   selfRun?: string[]
+  /** The card asks only whether the folder's instruction files, such as `AGENTS.md`, may load. */
+  instructions?: boolean
   /** Only names what the harness runs anyway, with nothing to answer. */
   notice?: true
   decision: ProjectMcpAnswer | null
@@ -4912,6 +4914,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
           isListOf(value.files, (item): item is string => typeof item === 'string')) &&
         (value.selfRun === undefined ||
           isListOf(value.selfRun, (item): item is string => typeof item === 'string')) &&
+        (value.instructions === undefined || typeof value.instructions === 'boolean') &&
         (value.notice === undefined || value.notice === true) &&
         (value.decision === null || isProjectAnswer(value.decision)) &&
         (value.after === null || typeof value.after === 'string')

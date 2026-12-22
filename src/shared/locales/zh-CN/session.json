@@ -482,10 +482,22 @@
       "timeout": "未回答"
     },
     "notice": "<b>{{agent}}</b> 会在第一条消息时运行这个项目的 {{names}}，没有开关能拦住。来自 {{files}}。",
+    "instructions": {
+      "where": "{{files}} 没有加载。信任这个文件夹后，这里的新会话会自动加载它的指令；在那之前这个会话照常工作，不用这些指令。",
+      "trust": "信任文件夹",
+      "skip": "不信任",
+      "answer": {
+        "use": "已信任文件夹",
+        "skip": "未信任，项目指令没有加载",
+        "timeout": "未回答，项目指令没有加载；会话下次启动时会再问"
+      }
+    },
     "skippedBanner": {
       "messageSettings": "此项目的自定义配置曾被跳过，项目级 Skill 与规则未加载",
       "messageMcp": "此项目的 MCP 配置曾被跳过，项目级 MCP 服务器未加载",
       "messageBoth": "此项目的自定义配置曾被跳过，项目级 Skill 与 MCP 未加载",
+      "messageInstructions": "项目指令没有加载，因为这个文件夹未被信任",
+      "messageInstructionsMcp": "项目指令和 MCP 服务器没有加载，因为此前在这个文件夹选择了跳过",
       "filesTooltip": "{{message}}（{{files}}）",
       "allowReload": "允许并重新加载",
       "reloading": "正在加载…",
@@ -2194,6 +2206,7 @@
       "app": "使用应用",
       "projectMcp": "启动 MCP 服务器",
       "projectSettings": "用这个项目自己的设置",
+      "projectInstructions": "加载这个文件夹的指令",
       "projectHooks": "运行这个项目设为自动执行的命令",
       "projectEnv": "使用这个项目设置的环境变量",
       "projectHooksEnv": "运行这个项目设为自动执行的命令，并使用它设置的环境变量"

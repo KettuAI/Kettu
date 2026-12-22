@@ -13,6 +13,14 @@ import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, host } from '@renderer/lib/host'
 import { clearProjectConfigSkipped } from '@renderer/stores/threads'
 
+const MESSAGE = {
+  both: 'projectMcp.skippedBanner.messageBoth',
+  mcp: 'projectMcp.skippedBanner.messageMcp',
+  settings: 'projectMcp.skippedBanner.messageSettings',
+  instructions: 'projectMcp.skippedBanner.messageInstructions',
+  instructionsMcp: 'projectMcp.skippedBanner.messageInstructionsMcp',
+} as const satisfies Record<ReturnType<typeof projectConfigSkippedMessageKind>, string>
+
 const MAX_DISMISSED = 200
 /** In-memory per-session dismiss state so closing the banner does not nag while switching panes. */
 const dismissedSessions = new Set<string>()
@@ -48,12 +56,7 @@ export const ProjectConfigSkippedBanner = memo(function ProjectConfigSkippedBann
   if (!skipped || dismissed) return null
 
   const kind = projectConfigSkippedMessageKind(skipped)
-  const message =
-    kind === 'both'
-      ? t('projectMcp.skippedBanner.messageBoth')
-      : kind === 'mcp'
-        ? t('projectMcp.skippedBanner.messageMcp')
-        : t('projectMcp.skippedBanner.messageSettings')
+  const message = t(MESSAGE[kind])
 
   const tooltip =
     skipped.files && skipped.files.length > 0
