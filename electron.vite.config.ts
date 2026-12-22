@@ -70,7 +70,9 @@ export default defineConfig({
     build: {
       rolldownOptions: {
         input: {
-          index: resolve('src/main/index.ts'),
+          index: resolve('src/main/boot.ts'),
+          // The app itself, which boot.ts loads by this name.
+          app: resolve('src/main/index.ts'),
           // Run by its path from outside the app, so it keeps one name.
           'agents-cli': resolve('src/daemon/agents-cli-main.ts'),
         },
