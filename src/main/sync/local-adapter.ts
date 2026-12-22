@@ -17,6 +17,7 @@ import {
   type SyncOptionalDomains,
 } from '@shared/config-sync'
 import {
+  isPortableAgent,
   normalizeLocalCustomSkillId,
   withLocalAgentIds,
   withLocalAgents,
@@ -59,6 +60,7 @@ import { computeSyncChecksum } from './merge'
 import {
   applyPortableSettings,
   exportPortableWorkspace,
+  isAddedAgentEnv,
   PORTABLE_SETTINGS_KEYS,
   THEME_TWEAK_SYNC_PREFIX,
   type ExportedSyncItems,
@@ -1263,6 +1265,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           marketSecretsUpsertIds.push(upsert.itemId)
           hasMarketSecretsChange = true
         } else if (sec.kind === 'agent_env') {
+          if (!isPortableAgent(sec.agentId)) continue
           marketSecretsPatch.agentEnv[sec.agentId] = { ...sec.env }
           marketSecretsUpsertIds.push(upsert.itemId)
           hasMarketSecretsChange = true
@@ -1593,6 +1596,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           marketSecretsDeleteIds.push(del.itemId)
           hasMarketSecretsChange = true
         } else if (itemId.startsWith('agent-env:')) {
+          if (isAddedAgentEnv(itemId)) continue
           marketSecretsPatch.agentEnv[itemId.slice('agent-env:'.length)] = null
           marketSecretsDeleteIds.push(del.itemId)
           hasMarketSecretsChange = true
