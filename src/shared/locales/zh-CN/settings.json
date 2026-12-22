@@ -443,6 +443,7 @@
         "not-theme": "不是 Kettu 主题",
         "not-package": "不是有效的主题包",
         "newer-format": "需要更新版本的 Kettu",
+        "newer-kettu": "需要 Kettu {{version}} 或更新的版本",
         "reserved-name": "名称与内置主题相同",
         "missing-variant": "缺少 {{variant}} 变体",
         "invalid-field": "{{path}} 无效",

@@ -16,8 +16,6 @@ const HEX_PATTERN = /^[0-9a-fA-F]*$/
 const BASE64_STANDARD_CHARS = /^[A-Za-z0-9+/]*={0,2}$/
 const BASE64_URL_CHARS = /^[A-Za-z0-9_-]*={0,2}$/
 const MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
-const MAX_STORAGE_BYTES = 256 * 1024
-const MAX_STORAGE_KEYS = 1000
 const MAX_STORAGE_KEY_CHARS = 128
 
 /**
@@ -383,19 +381,9 @@ export function loadPluginFromSource(input, options = {}) {
   }
 
   /** @param {string} key */
-  const checkStorageLimit = (key) => {
+  const checkStorageKey = (key) => {
     if (typeof key !== 'string' || key.length === 0 || key.length > MAX_STORAGE_KEY_CHARS) {
       throw new Error(`storage key must be 1..${MAX_STORAGE_KEY_CHARS} characters`)
-    }
-    if (!storage.has(key) && storage.size >= MAX_STORAGE_KEYS) {
-      throw new Error(`storage exceeds the ${MAX_STORAGE_KEYS}-key limit`)
-    }
-  }
-
-  const checkStorageBytes = () => {
-    const serialized = JSON.stringify(Object.fromEntries(storage.entries()))
-    if (Buffer.byteLength(serialized, 'utf8') > MAX_STORAGE_BYTES) {
-      throw new Error(`storage exceeds the ${MAX_STORAGE_BYTES}-byte limit`)
     }
   }
 
@@ -432,16 +420,8 @@ export function loadPluginFromSource(input, options = {}) {
     },
     'storage.get': (key) => (storage.has(key) ? json(storage.get(key)) : null),
     'storage.set': (key, value) => {
-      checkStorageLimit(key)
-      const prev = storage.has(key) ? storage.get(key) : undefined
+      checkStorageKey(key)
       storage.set(key, json(value ?? null))
-      try {
-        checkStorageBytes()
-      } catch (err) {
-        if (prev === undefined) storage.delete(key)
-        else storage.set(key, prev)
-        throw err
-      }
       return null
     },
     'storage.delete': (key) => (storage.delete(key), null),

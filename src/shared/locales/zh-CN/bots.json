@@ -1119,6 +1119,7 @@
       "queue_full": "Bot 排满了",
       "bad_key": "sessionKey 不符合要求",
       "host_offline": "会话所在的电脑不在线",
+      "host_outdated": "会话所在电脑上的 Kettu 版本太旧，接不了这次调用，请先在那台电脑上更新",
       "no_mode": "会话被你改过，它的智能体没有和 Webhook 一样严的权限模式"
     },
     "webhookOpenSession": "打开会话",

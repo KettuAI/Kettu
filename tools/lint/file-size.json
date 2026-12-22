@@ -34,7 +34,7 @@
   "src/agent-host/session-dispatcher.ts": 2150,
   "src/agent-host/session-tools.ts": 5300,
   "src/agent-host/sessions.ts": 47500,
-  "src/agent-host/ssh/client-pool.ts": 2250,
+  "src/agent-host/ssh/client-pool.ts": 2100,
   "src/agent-host/ssh/tools.ts": 2850,
   "src/agent-host/storage.ts": 3050,
   "src/agent-host/threads/db.ts": 4150,

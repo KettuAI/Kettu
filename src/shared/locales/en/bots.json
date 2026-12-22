@@ -1158,6 +1158,7 @@
       "queue_full": "the Bot’s line was full",
       "bad_key": "its sessionKey is not valid",
       "host_offline": "the computer its session runs on is offline",
+      "host_outdated": "Kettu on the session’s computer is too old to take the call; update it there",
       "no_mode": "you changed the session, and its agent has no mode as narrow as the webhook’s"
     },
     "webhookOpenSession": "Open the session",

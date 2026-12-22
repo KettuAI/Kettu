@@ -310,6 +310,7 @@ const api: KettuApi = {
   systemLocale: systemLocale(),
   app: {
     getInfo: () => invoke('app:get-info'),
+    userAtWindow: () => invoke('app:user-at-window'),
     defaultBrowser: () => invoke('app:default-browser'),
     dockIconStatus: () => invoke('app:dock-icon-status'),
     bundleIconStatus: () => invoke('app:bundle-icon-status'),
@@ -578,6 +579,7 @@ const api: KettuApi = {
     installMarketplace: (listingId, options) =>
       invoke('themes:install-marketplace', listingId, options ?? {}),
     readCss: (id) => invoke('themes:read-css', id),
+    readComponents: (id) => invoke('themes:read-components', id),
     readTweakCss: (id) => invoke('themes:read-tweak-css', id),
     readCodeTheme: (id, asset) => invoke('themes:read-code-theme', id, asset),
     setTweak: (id, input) => invoke('themes:set-tweak', id, input),
