@@ -43,6 +43,7 @@
     "moreModels": "更多模型",
     "defaultTag": "默认",
     "currentTag": "当前",
+    "recentModels": "最近用过",
     "defaultUses": "使用 {{model}}",
     "searchModels": "搜索模型",
     "cyclesModes": "切换模式",

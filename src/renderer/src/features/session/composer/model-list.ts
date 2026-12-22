@@ -1,3 +1,4 @@
+import { MAX_PINNED_MODELS } from '@shared/agent-host'
 import type { ConfigOption } from '@shared/thread'
 import { splitName } from './levels'
 
@@ -281,8 +282,8 @@ export function modelLists(
   const take = (read: ModelRead | undefined) => {
     if (read && picked.length < cap && !picked.includes(read)) picked.push(read)
   }
-  const favorites = (kept.pinned ?? []).flatMap((v) => byValue.get(v) ?? [])
-  favorites.forEach(take)
+  const favorites = [...new Set((kept.pinned ?? []).flatMap((v) => byValue.get(v) ?? []))]
+  picked.push(...favorites.slice(0, MAX_PINNED_MODELS))
   const featured = favorites.length === 0 ? all.filter((r) => r.choice.featured === true) : []
   const self = (read: ModelRead) => read
   if (featured.length > 0) {

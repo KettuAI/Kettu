@@ -1784,7 +1784,8 @@
       "description": "The models you choose lead the model menu’s first page in this order; the rest are under More models.",
       "keywords": "favorite models model menu first page more models order reorder pin customize automatic",
       "reset": "Reset to automatic",
-      "full": "Up to {{count}} favorite models. Turn one off to choose another.",
+      "full": "Up to {{count}}. Turn one off to choose another.",
+      "fullOldHost": "Up to {{count}}. Turn one off to choose another. This computer runs an older Kettu; update it to choose up to {{max}}.",
       "move": "Move {{name}}"
     },
     "piPermissionModes": {
