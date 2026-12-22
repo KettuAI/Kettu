@@ -1014,6 +1014,8 @@ export interface SessionTimings {
   streamFlushMs: number
   /** How long the host waits for an agent to confirm `session/cancel` before ending the turn. */
   cancelFallbackMs: number
+  /** How long a steer still unanswered when its turn ends may hold up the next delivery. */
+  steerSettleMs: number
   /** How long `letGo()` waits for `connection.closeSession()` before detaching locally. */
   closeSessionTimeoutMs: number
   /** A changed thread is stored at most this long after its change; a turn's end stores it at once. */
@@ -1127,6 +1129,7 @@ export const SESSION_TIMINGS: SessionTimings = {
   flushMs: 16,
   streamFlushMs: 32,
   cancelFallbackMs: 10_000,
+  steerSettleMs: 5_000,
   closeSessionTimeoutMs: 5_000,
   checkpointMs: 5_000,
   releaseHiddenMs: 60_000,
@@ -37446,9 +37449,10 @@ export class SessionManager {
     }
     let outcome: 'injected' | 'promptRequired'
     try {
-      outcome = await live.connection.steer(live.record.acpSessionId, [
-        { type: 'text', text: '/compact' },
-      ])
+      outcome = await this.steerUntilTurnEnds(
+        live.turn,
+        live.connection.steer(live.record.acpSessionId, [{ type: 'text', text: '/compact' }]),
+      )
     } catch (error) {
       live.contextOverflowCompactTried = true
       throw error
@@ -49238,6 +49242,32 @@ export class SessionManager {
   }
 
   /**
+   * Waits for a steer's answer, but not for long once its turn has ended: an agent that hangs may
+   * never answer, and the delivery lock its caller holds would keep every later message queued.
+   */
+  private async steerUntilTurnEnds(
+    turn: Turn,
+    sent: Promise<'injected' | 'promptRequired'>,
+  ): Promise<'injected' | 'promptRequired'> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let onTurnEnded = (): void => {}
+    const abandoned = new Promise<'promptRequired'>((resolve) => {
+      onTurnEnded = () => {
+        timer = setTimeout(() => resolve('promptRequired'), this.timings.steerSettleMs)
+        timer.unref?.()
+      }
+    })
+    turn.ends.push(onTurnEnded)
+    try {
+      return await Promise.race([sent, abandoned])
+    } finally {
+      clearTimeout(timer)
+      const index = turn.ends.indexOf(onTurnEnded)
+      if (index >= 0) turn.ends.splice(index, 1)
+    }
+  }
+
+  /**
    * Steers an inter-session batch directly into a running turn. Keeps each report/message as its
    * own thread entry while sending a single coalesced wire prompt, and never skips user questions.
    */
@@ -49264,11 +49294,14 @@ export class SessionManager {
       ? [{ type: 'text', text: `${botContext}\n\n` }, ...resolved.wire]
       : resolved.wire
     const requeueContent = steerRequeueContent(resolved.shown)
-    const outcome = await live.connection.steer(live.record.acpSessionId, steerWire, {
-      interSession: true,
-      interSessionKind,
-      ...(requeueContent ? { requeueContent } : {}),
-    })
+    const outcome = await this.steerUntilTurnEnds(
+      live.turn,
+      live.connection.steer(live.record.acpSessionId, steerWire, {
+        interSession: true,
+        interSessionKind,
+        ...(requeueContent ? { requeueContent } : {}),
+      }),
+    )
     if (outcome === 'promptRequired') return 'promptRequired'
     if (botContext) this.dirtyBotContextSessions.delete(live.id)
     const batchIds = new Set(batch.map((item) => item.id))
