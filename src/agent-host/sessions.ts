@@ -6517,7 +6517,7 @@ export class SessionManager {
     sessionId: string,
     entryId: string,
     changes: Partial<
-      Pick<BotChannelReplyEntry, 'state' | 'body' | 'by' | 'at' | 'edited' | 'error'>
+      Pick<BotChannelReplyEntry, 'state' | 'body' | 'files' | 'by' | 'at' | 'edited' | 'error'>
     >,
   ): Promise<void> {
     const record = this.records.get(sessionId)
@@ -8344,6 +8344,18 @@ export class SessionManager {
   /** The Bot a session belongs to, with its role and where its work came from. */
   botRefOf(sessionId: string): BotSessionRef | null {
     return (this.live.get(sessionId)?.record ?? this.records.get(sessionId))?.bot ?? null
+  }
+
+  /** The Bot chat a session was opened for, known before the chat names the session. */
+  botChatIdOf(sessionId: string): string | null {
+    return this.live.get(sessionId)?.botChatId ?? null
+  }
+
+  /** The folder a session works in: its worktree's, else its project's; null once it is gone. */
+  folderOf(sessionId: string): string | null {
+    const info = this.sessionInfo(sessionId)
+    if (!info || info.worktreeGone) return null
+    return info.worktreePath ?? info.projectPath
   }
 
   /**

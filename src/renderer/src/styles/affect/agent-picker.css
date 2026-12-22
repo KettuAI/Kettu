@@ -222,10 +222,6 @@
   background: var(--ui-mdpc-wash);
   color: var(--ui-mdpc-ink);
 }
-.kettu-agent-picker__agent:focus-visible {
-  outline: 2px solid var(--ui-mdpc-focus);
-  outline-offset: -2px;
-}
 .kettu-agent-picker__manage > svg {
   width: 16px;
   height: 16px;
@@ -594,6 +590,12 @@
 .kettu-agent-picker__state-actions .kettu-agent-picker__state-btn {
   margin-top: 0;
 }
+/* A theme may fill this button solid, where a ring inside would not show; nothing clips one around it. */
+.ui-mdpc__pop
+  .kettu-agent-picker__state
+  .kettu-agent-picker__state-btn:not(.kettu-agent-picker__state-btn--quiet):focus-visible {
+  outline-offset: 2px;
+}
 .kettu-agent-picker__state-btn:hover {
   background: var(--primary-hover-from);
 }
@@ -930,6 +932,7 @@
   flex: 1 1 auto;
   min-width: 24px;
   height: calc(20px * var(--ui-scale));
+  max-height: 100%;
   padding: 0 3px;
   overflow: hidden;
   font-size: calc(11.5px * var(--ui-scale));

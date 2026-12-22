@@ -600,6 +600,8 @@ export interface InstalledKettuPlugin {
   scriptState?: 'idle' | 'active' | 'disabled' | null
   /** The line of plain text its script last set about itself; absent from older hosts. */
   status?: string | null
+  /** A limit its script has run into, in the user's words, while it lasts; absent from older hosts. */
+  heldBack?: string | null
   /** The agents its tools go to; absent from older hosts, which give them to every agent. */
   toolAgents?: 'all' | AgentId[]
   /** Memory layers currently routed to this plugin's `memoryBackend` (for uninstall impact previews). */

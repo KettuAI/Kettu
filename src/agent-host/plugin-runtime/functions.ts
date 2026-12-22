@@ -22,12 +22,14 @@ import {
   type BinaryHttpTransport,
   type HttpTransport,
 } from './network'
+import type { OutboundFiles } from './outbound-files'
 import { ownCalls, type PluginOwnDeps } from './own-api'
 import { projectCalls, type PluginProjectsDeps } from './projects-api'
 import { providersCalls, type PluginProvidersDeps } from './providers-api'
 import { quotaCalls, type PluginQuotaInvalidateDeps } from './quota-source'
 import { remoteCalls, type PluginRemoteDeps } from './remote-api'
 import { sessionCalls, type PluginSessionsDeps } from './sessions-api'
+import { networkUpload } from './upload'
 import { usageCalls, type PluginUsageDeps } from './usage-api'
 import { wsCalls, type PluginWebSockets } from './ws'
 
@@ -80,6 +82,8 @@ export interface PluginApiDeps {
   isSyncBackend?: (pluginId: string) => boolean
   /** Where `network.download` keeps what it fetched, until `bots.inbound` or `remote.inbox.send` takes it. */
   files?: PluginFiles
+  /** The files lent to a plugin with a message to send, which `network.upload` reads. */
+  outboundFiles?: OutboundFiles
   binaryTransport?: BinaryHttpTransport
   customBinaryTransport?: BinaryHttpTransport
   ws?: PluginWebSockets
@@ -166,6 +170,13 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
           customTransport: deps.customBinaryTransport,
         })
       : { permission: 'network', run: unavailable('network.download') },
+    'network.upload': deps.outboundFiles
+      ? networkUpload(deps.transport ?? httpsTransport, {
+          files: deps.outboundFiles,
+          customOrigins: deps.customOrigins,
+          customTransport: deps.customTransport,
+        })
+      : { permission: 'network', run: unavailable('network.upload') },
     ...socketCalls,
     ...ownCalls(deps.own),
     'requests.answer': relayCall(deps.channels),

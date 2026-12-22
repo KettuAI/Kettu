@@ -3560,6 +3560,15 @@
     "sentEdited": "Sent to <b>{{place}}</b> · You changed and sent it at {{time}}",
     "kept": "Kept in Kettu, not sent to <b>{{place}}</b>",
     "failed": "Could not send it to <b>{{place}}</b>",
+    "files_one": "with {{count}} file",
+    "files_other": "with {{count}} files",
+    "filesNotSent_one": "{{count}} file not sent",
+    "filesNotSent_other": "{{count}} files not sent",
+    "fileProblem": {
+      "unsupported": "This channel cannot send files yet",
+      "missing": "Not found, will not be sent",
+      "changed": "Changed since, will not be sent"
+    },
     "ask": "{{sender}}: {{text}}"
   },
   "channelSource": {

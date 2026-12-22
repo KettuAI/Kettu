@@ -108,6 +108,7 @@ import { isPermissionScope, isRoutineReportPolicy } from '@shared/routines'
 import { invalidParams, notFound } from '../errors'
 import { isAbsolutePath, isInside, samePath } from '../paths'
 import { writeFileAtomic, type LogFn } from '../storage'
+import { parseHeldReplyFiles, type HeldReplyFile } from './reply-files'
 import { parseWebhookSessionsState, type WebhookSessionsState } from './webhook-sessions'
 
 /** Bot ID validation pattern preventing path traversal. */
@@ -280,6 +281,8 @@ export interface BotStoredChannelReply {
   createdAt: number
   /** The work whose result it is, for a shared app's thread that has no chat of its own. */
   requestId?: string
+  /** The files that go with it once the owner sends it. */
+  files?: HeldReplyFile[]
 }
 
 /** A server allowed just once in one session, until that session's work ends. */
@@ -391,6 +394,7 @@ function parseChannelReply(raw: unknown): BotStoredChannelReply | null {
   const platformChatId = text(raw.platformChatId)
   if (!id || !chatId || !sessionId || !entryId || !channelKey || !platformChatId) return null
   if (typeof raw.body !== 'string') return null
+  const files = parseHeldReplyFiles(raw.files)
   return {
     id,
     chatId,
@@ -406,6 +410,7 @@ function parseChannelReply(raw: unknown): BotStoredChannelReply | null {
     body: raw.body,
     createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : 0,
     ...(text(raw.requestId) ? { requestId: text(raw.requestId)! } : {}),
+    ...(files.length > 0 ? { files } : {}),
   }
 }
 
