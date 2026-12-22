@@ -3,7 +3,7 @@
 // the host so that it is recorded and stopped as the agent's own.
 
 import type { ChildProcess } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { open, readdir, readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -525,6 +525,8 @@ interface Session {
   compact: CompactWindows
   /** Raw model context windows reported by `getContextUsage().rawMaxTokens`, keyed by model id. */
   rawWindows: Map<string, number>
+  /** Tells its model provider apart from others that may serve a model of the same id. */
+  provider: string
   /** Whether Claude Code sends its state changes, which end a turn. */
   states: boolean
   /** Claude Code has not gone idle since it last ran, as while background agents hold it. */
@@ -1006,8 +1008,8 @@ export class ClaudeConnection implements AgentConnection {
   private cliVersion: string | null = null
   private readonly sessions = new Map<string, Session>()
   /**
-   * The window each model's latest result reported, by lowercase id, for the sessions without a
-   * result yet whose context report is clamped to the auto-compact window.
+   * The window each model's latest unclamped result reported, by provider and lowercase id, for the
+   * sessions without a result yet whose context report is clamped to the auto-compact window.
    */
   private readonly modelWindows = new Map<string, number>()
   private readonly targets = new Map<string, SessionTarget>()
@@ -1705,6 +1707,7 @@ export class ClaudeConnection implements AgentConnection {
       titleRev: 0,
       titleForRev: null,
       titling: null,
+      provider: '',
       titleConfig: {
         customGateway: false,
         smallFastModel: null,
@@ -1825,6 +1828,9 @@ export class ClaudeConnection implements AgentConnection {
       ...settings.values,
       env: { ...baseSettingsEnv, ...flagEnv },
     }
+    session.provider = providerKey((name) =>
+      effectiveClaudeEnv(env as Env, effectiveTitleSettings, name, cliPlatform),
+    )
     session.titleConfig = {
       customGateway:
         Boolean(options.providerLaunch) ||
@@ -2723,7 +2729,9 @@ export class ClaudeConnection implements AgentConnection {
     session.totals = totals
     for (const [model, usage] of Object.entries(totals)) {
       const size = positiveContextWindow(usage.contextWindow)
-      if (size !== null) this.modelWindows.set(model.toLowerCase(), size)
+      // A window equal to the auto-compact one may be clamped to it, so it says nothing sure.
+      if (size === null || size === autoCompactWindow(session.compact, model)) continue
+      this.modelWindows.set(modelWindowKey(session, model), size)
     }
     const mainModel = mainModelWithSuffix(session, session.model)
     const resolved = mainModel ? this.resolveWindow(session, mainModel, true) : null
@@ -4580,7 +4588,9 @@ export class ClaudeConnection implements AgentConnection {
       contextReported ?? 0,
     )
     const clamped = known > 0 && known === autoCompactWindow(session.compact, effective)
-    const reported = clamped ? Math.max(known, this.modelWindows.get(key) ?? 0) : known
+    const reported = clamped
+      ? Math.max(known, this.modelWindows.get(modelWindowKey(session, effective)) ?? 0)
+      : known
     return resolveContextWindow(session.compact, effective, reported > 0 ? reported : null)
   }
 
@@ -4684,6 +4694,16 @@ function mainModelWithSuffix(session: Session, observed: string | null): string 
     return choice
   }
   return observed
+}
+
+/** Hashed, since two providers can share an address and differ only in their credentials. */
+function providerKey(read: (name: string) => string | null): string {
+  const parts = ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'].map(read)
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex')
+}
+
+function modelWindowKey(session: Session, model: string): string {
+  return `${session.provider}:${model.toLowerCase()}`
 }
 
 function positiveContextWindow(value: unknown): number | null {
