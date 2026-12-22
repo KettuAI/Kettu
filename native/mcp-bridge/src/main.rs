@@ -1,12 +1,14 @@
 // Carries a stdio MCP client to a server Kettu runs: one HTTP upgrade on Kettu's loopback
-// service, then the client's lines both ways, unchanged. Standard library only.
+// service, then the client's lines both ways, unchanged. `agents` runs the app's own command line
+// instead, on the app's Node.js. Standard library only.
 
 use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 use std::thread;
 use std::time::Duration;
 
@@ -27,11 +29,15 @@ const BODY_LIMIT: usize = 4 * 1024;
 
 const USAGE: &str =
     "Usage: kettu-mcp-bridge mcp connect <server> [--agent <agent>] [--data <folder>]
+       kettu-mcp-bridge agents <subcommand> [options]
 
 Connects an MCP client that speaks stdio to a server Kettu runs. Kettu writes this command into
 the client's configuration. Its own sessions start it with KETTU_MCP_URL and KETTU_MCP_TOKEN; a
 terminal finds where to connect in Kettu's data folder, which --data names when it is not the
-desktop app's own.";
+desktop app's own.
+
+`agents` starts and follows agent sessions from a terminal, once Command line is on in Kettu; see
+`agents --help`.";
 
 struct Args {
     server: String,
@@ -320,7 +326,113 @@ fn pump(mut from: impl Read, mut to: impl Write) -> io::Result<()> {
     }
 }
 
+/// Electron's binary that runs the app's scripts as Node.js, and the script of `kettu agents`.
+struct AgentsCli {
+    runtime: PathBuf,
+    script: PathBuf,
+}
+
+/// The app this helper ships in, or the checkout it was built in: `folder` is the helper's own.
+fn find_agents_cli(folder: &Path) -> Option<AgentsCli> {
+    let resources = folder.parent()?;
+    let archive = resources.join("app.asar");
+    if archive.is_file() {
+        let app = resources.parent()?;
+        let names: &[&str] = if cfg!(target_os = "macos") {
+            // The helper app first: the main binary would show in the Dock.
+            &[
+                "Frameworks/Kettu Helper.app/Contents/MacOS/Kettu Helper",
+                "MacOS/Kettu",
+            ]
+        } else if cfg!(windows) {
+            &["Kettu.exe"]
+        } else {
+            &["kettu"]
+        };
+        return Some(AgentsCli {
+            runtime: names
+                .iter()
+                .map(|name| app.join(name))
+                .find(|file| file.is_file())?,
+            script: archive.join("out").join("main").join("agents-cli.js"),
+        });
+    }
+    let script = resources.join("main").join("agents-cli.js");
+    let electron = resources.parent()?.join("node_modules").join("electron");
+    let binary = fs::read_to_string(electron.join("path.txt")).ok()?;
+    let runtime = electron.join("dist").join(binary.trim());
+    (script.is_file() && runtime.is_file()).then_some(AgentsCli { runtime, script })
+}
+
+/// The folder this program is in, through a link a user may have made to it.
+fn own_folder() -> Option<PathBuf> {
+    let file = env::current_exe().ok()?;
+    // Windows answers with a `\\?\` path, which Electron does not open archives by.
+    let file = if cfg!(windows) {
+        file
+    } else {
+        fs::canonicalize(file).ok()?
+    };
+    file.parent().map(Path::to_path_buf)
+}
+
+#[cfg(unix)]
+fn run(mut command: Command) -> io::Result<ExitCode> {
+    use std::os::unix::process::CommandExt;
+    Err(command.exec())
+}
+
+/// Electron is no console program on Windows, so its output comes through pipes, and a console it
+/// could not read is no input.
+#[cfg(not(unix))]
+fn run(mut command: Command) -> io::Result<ExitCode> {
+    use std::io::IsTerminal;
+    use std::process::Stdio;
+    if io::stdin().is_terminal() {
+        command.stdin(Stdio::null());
+    }
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let errors = child.stderr.take();
+    let relay = thread::spawn(move || errors.map(|from| pump(from, io::stderr())));
+    if let Some(output) = child.stdout.take() {
+        let _ = pump(output, io::stdout().lock());
+    }
+    let _ = relay.join();
+    let code = child.wait()?.code().unwrap_or(1);
+    Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
+}
+
+/// `kettu agents` as the app ships it, with the user's arguments unchanged.
+fn agents(args: impl Iterator<Item = OsString>) -> ExitCode {
+    let Some(cli) = own_folder().and_then(|folder| find_agents_cli(&folder)) else {
+        eprintln!(
+            "kettu agents: this program is not inside the Kettu app; copy the command again from Kettu."
+        );
+        return ExitCode::from(1);
+    };
+    let mut command = Command::new(cli.runtime);
+    command
+        .arg(cli.script)
+        .args(args)
+        .env("ELECTRON_RUN_AS_NODE", "1")
+        .env_remove("NODE_OPTIONS");
+    match run(command) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("kettu agents: cannot start: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn main() -> ExitCode {
+    // Before the arguments are read as text: a path among them may not be Unicode.
+    if env::args_os().nth(1).is_some_and(|arg| arg == "agents") {
+        return agents(env::args_os().skip(1));
+    }
     let args: Vec<String> = env::args().skip(1).collect();
     let args = match parse(&args) {
         Ok(Some(args)) => args,
@@ -441,6 +553,30 @@ mod tests {
         assert!(read_connect(&other).is_err());
         fs::remove_dir_all(dir).unwrap();
         fs::remove_dir_all(other).unwrap();
+    }
+
+    #[test]
+    fn finds_the_command_line_in_the_app_only() {
+        let app = folder("app").join("Kettu \u{5e94}\u{7528}");
+        let resources = app.join("resources");
+        let helpers = resources.join("helpers");
+        fs::create_dir_all(&helpers).unwrap();
+        assert!(find_agents_cli(&helpers).is_none());
+        fs::write(resources.join("app.asar"), "").unwrap();
+        assert!(find_agents_cli(&helpers).is_none());
+        let runtime = app.join(if cfg!(target_os = "macos") {
+            "MacOS/Kettu"
+        } else if cfg!(windows) {
+            "Kettu.exe"
+        } else {
+            "kettu"
+        });
+        fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+        fs::write(&runtime, "").unwrap();
+        let cli = find_agents_cli(&helpers).unwrap();
+        assert_eq!(cli.runtime, runtime);
+        assert!(cli.script.starts_with(resources.join("app.asar")));
+        fs::remove_dir_all(app.parent().unwrap()).unwrap();
     }
 
     #[test]

@@ -167,6 +167,8 @@ export type MainToHost =
       mcpBridgePath?: string | null
       // The daemon's own `kettu`, which its entries in agents' files run; absent in the desktop app.
       mcpCommandPath?: string | null
+      // The AppImage the desktop app runs from, whose own files move at every start.
+      appImagePath?: string | null
       settings: HostSettings
       // Under Node.js, the local socket the host takes its ports on; the desktop app hands them over.
       socketPath?: string

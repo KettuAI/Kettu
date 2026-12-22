@@ -145,6 +145,7 @@ import type {
   RemoteComputerControlAction,
   RemoteComputerHoldSnapshot,
 } from './computer-use'
+import type { CliAgentsCommand } from './cli-agents'
 import type { ExternalMcpStatus } from './external-mcp'
 import type { ExternalQuotaRefreshInput, ExternalQuotaSnapshot } from './external-quotas'
 import type {
@@ -1465,6 +1466,8 @@ export interface McpStatus {
   }[]
   /** 对外开放给本机其他 Agent 的 Kettu 内置 MCP 实时状态与连接信息。 */
   external?: ExternalMcpStatus
+  /** What runs `kettu agents` here; null when this build has no command line, absent from older hosts. */
+  cli?: CliAgentsCommand | null
 }
 
 /** Where the agent environment came from, for Settings › Agents. */
