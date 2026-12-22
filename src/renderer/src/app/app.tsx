@@ -79,6 +79,7 @@ import { openImportBotDialog, useImportBotStore } from '@renderer/stores/import-
 import { useMigrationStore } from '@renderer/stores/migration'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { usePluginProjectAddsStore } from '@renderer/stores/plugin-project-adds'
+import { useFolderLinkStore } from '@renderer/stores/folder-link'
 import { useReportStore } from '@renderer/stores/report'
 import { useTopologyStore } from '@renderer/stores/topology'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
@@ -221,6 +222,11 @@ const ThemeFailureNotice = lazy(() =>
     default: m.ThemeFailureNotice,
   })),
 )
+const FolderLinkDialog = lazy(() =>
+  import('@renderer/features/files/folder-link-dialog').then((m) => ({
+    default: m.FolderLinkDialog,
+  })),
+)
 const PluginProjectAddDialog = lazy(() =>
   import('@renderer/features/plugin-views/project-add-dialog').then((m) => ({
     default: m.PluginProjectAddDialog,
@@ -320,6 +326,7 @@ export function App() {
     useFileDragStore((s) => s.dragging !== null || s.settling !== null),
   )
   const themeFailureMounted = useMountedOnce(useThemesStore((s) => s.state.failed !== null))
+  const folderLinkMounted = useMountedOnce(useFolderLinkStore((s) => s.ask !== null))
   const pluginProjectAddMounted = useMountedOnce(
     usePluginProjectAddsStore((s) => s.asks.length > 0),
   )
@@ -433,6 +440,11 @@ export function App() {
           </Suspense>
         )}
         <ArtifactConsentDialog />
+        {folderLinkMounted && (
+          <Suspense fallback={null}>
+            <FolderLinkDialog />
+          </Suspense>
+        )}
         {pluginProjectAddMounted && (
           <Suspense fallback={null}>
             <PluginProjectAddDialog />

@@ -321,6 +321,22 @@
     "discardFile": "Discard the changes to {{name}}",
     "discardPick": "Pick a file to discard its changes"
   },
+  "folderLink": {
+    "title": "“{{name}}” leads outside the project",
+    "description": "It is a link to this folder:",
+    "descriptionHost": "It is a link to this folder on {{host}}:",
+    "changed": "The link changed and now leads to another folder. Check it before you add it:",
+    "addHint": "Kettu reads nothing in it until you add it. Agents working in the project can then use it too.",
+    "added": "This folder is already in the project.",
+    "otherProject": "This folder already belongs to the project “{{name}}”.",
+    "restricted": "Disk roots, home folders, system folders and folders that hold credentials can't be added from a link.",
+    "noProject": "This session's folder is not part of a project, so the folder can't be added here.",
+    "unavailable": "This folder can't be added to the project.",
+    "missing": "{{path}} leads to something that no longer exists.",
+    "loop": "{{path}} is a link that leads back to itself.",
+    "add": "Add this folder to the project",
+    "show": "Show in Files"
+  },
   "tree": {
     "newFile": "New file",
     "newFolder": "New folder",

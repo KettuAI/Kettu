@@ -21,6 +21,7 @@ import {
   projectHasConfiguredFolder,
   sameProjectPath,
 } from '@shared/project-ownership'
+import type { ProjectFolderLink } from '@shared/files'
 import { reorderPinnedProjectOrder } from '@shared/session-pin'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -33,6 +34,8 @@ export interface ProjectUpdatePatch {
   ignoreRepositories?: string[]
   scripts?: ProjectScript[]
   groupId?: string | null
+  /** The link its one new folder was found through, as `projects.update` checks it. */
+  folderLink?: ProjectFolderLink
 }
 
 /** All source folders associated with a project, primary folder first. */

@@ -74,6 +74,7 @@ import {
   type FolderRead,
   type ProjectFiles,
 } from '@renderer/stores/files'
+import { explainFolderLink } from '@renderer/stores/folder-link'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import {
   canDownloadFromProject,
@@ -262,10 +263,16 @@ function treeIndex(files: ProjectFiles, hideIgnored: boolean): TreeIndex {
 }
 
 /** Reads an ignored or partial folder the tree opened, telling when it could not be read whole. */
-async function readFolder(projectPath: string, folder: string): Promise<void> {
+async function readFolder(
+  projectPath: string,
+  folder: string,
+  /** Explains a link out of the project, for a folder the user just opened. */
+  explain?: () => Promise<boolean>,
+): Promise<void> {
   const read = await readProjectFolder(projectPath, folder)
   const name = nameOf(folder)
   if (read.status === 'failed') {
+    if (read.outside && (await explain?.())) return
     toast(i18n.t('files:tree.readFailed', { name, message: read.error }))
   } else if (read.status === 'read' && read.truncated) {
     const count = folderEntryCount(read)
@@ -447,6 +454,8 @@ export function FileTree({
     () => saveColumn(columnKey, { expanded, revealed, treeRevealSeq, selected, anchor }),
     [columnKey, expanded, revealed, treeRevealSeq, selected, anchor],
   )
+  // The folder the user opened last, not yet read; those opened again on their own explain nothing.
+  const clicked = useRef<string | null>(null)
   // An ignored or partial folder is read when it shows open, its folders above it open too.
   const toReadKey = useMemo(() => {
     const toRead: string[] = []
@@ -465,7 +474,15 @@ export function FileTree({
   }, [expanded, reads, index, base])
   useEffect(() => {
     if (toReadKey === '') return
-    for (const folder of toReadKey.split('\0')) void readFolder(projectPath, folder)
+    for (const folder of toReadKey.split('\0')) {
+      const opened = clicked.current === folder
+      if (opened) clicked.current = null
+      void readFolder(
+        projectPath,
+        folder,
+        opened ? () => explainFolderLink(projectPath, projectPath, folder) : undefined,
+      )
+    }
   }, [projectPath, toReadKey])
   const webHostId = useWebHostStore((s) => (isWeb ? (s.host?.id ?? null) : null))
   const targetHostId = isWeb ? webHostId : undefined
@@ -525,7 +542,11 @@ export function FileTree({
   const toggle = (folder: string, open = !expanded.has(folder)) => {
     if (open === expanded.has(folder)) return
     // A folder that could not be read is read again each time it opens.
-    if (open && reads[folder]?.status === 'failed') void readFolder(projectPath, folder)
+    if (open && reads[folder]?.status === 'failed') {
+      void readFolder(projectPath, folder, () =>
+        explainFolderLink(projectPath, projectPath, folder),
+      )
+    } else if (open && reads[folder] === undefined) clicked.current = folder
     const next = new Set(expanded)
     if (open) next.add(folder)
     else next.delete(folder)
@@ -1030,7 +1051,9 @@ export function FileTree({
                       onSelect={() => {
                         hover.clear()
                         setSelected(NO_PATHS)
-                        setExternalNoticeOpen(true)
+                        void explainFolderLink(projectPath, projectPath, row.path).then(
+                          (explained) => !explained && setExternalNoticeOpen(true),
+                        )
                       }}
                       onFocus={() => onRowFocus(row)}
                     />
