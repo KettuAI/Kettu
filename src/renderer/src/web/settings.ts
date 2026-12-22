@@ -16,14 +16,17 @@ import {
 } from '@shared/remote/host-admin'
 import {
   DEFAULT_SETTINGS,
-  isCodeSize,
   isConversationWidth,
   isEffortStyle,
+  isTerminalFontSize,
   isTokenUnit,
+  migrateCodeSize,
   normalizeAppIcon,
+  normalizeTextSize,
   normalizeTrayIconColor,
   normalizeTrayIconStyle,
   normalizeToolbarSettings,
+  normalizeZoom,
   readSidebarOrder,
   readSidebarArrangement,
   readSidebarPages,
@@ -289,9 +292,22 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     effortStyle: isEffortStyle(next.appearance.effortStyle)
       ? next.appearance.effortStyle
       : DEFAULT_SETTINGS.appearance.effortStyle,
-    codeSize: isCodeSize(next.appearance.codeSize)
-      ? next.appearance.codeSize
-      : DEFAULT_SETTINGS.appearance.codeSize,
+    textSize:
+      normalizeTextSize(
+        rawAppearance && 'textSize' in rawAppearance
+          ? rawAppearance.textSize
+          : next.appearance.textSize,
+      ) ?? DEFAULT_SETTINGS.appearance.textSize,
+    codeSize:
+      migrateCodeSize(
+        rawAppearance && 'codeSize' in rawAppearance
+          ? rawAppearance.codeSize
+          : next.appearance.codeSize,
+      ) ?? DEFAULT_SETTINGS.appearance.codeSize,
+    zoom:
+      normalizeZoom(
+        rawAppearance && 'zoom' in rawAppearance ? rawAppearance.zoom : next.appearance.zoom,
+      ) ?? DEFAULT_SETTINGS.appearance.zoom,
     conversationWidth: isConversationWidth(next.appearance.conversationWidth)
       ? next.appearance.conversationWidth
       : DEFAULT_SETTINGS.appearance.conversationWidth,
@@ -302,6 +318,12 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     sidebarHidden: readSidebarPages(next.appearance.sidebarHidden),
     ...toolbar,
     trayWidgets: readTrayWidgets(next.appearance.trayWidgets),
+  }
+  next.terminal = {
+    ...next.terminal,
+    fontSize: isTerminalFontSize(next.terminal.fontSize)
+      ? next.terminal.fontSize
+      : DEFAULT_SETTINGS.terminal.fontSize,
   }
   next.usage = {
     ...next.usage,

@@ -120,3 +120,51 @@ describe.each(['en', 'zh-CN'] as const)('SSH servers opens its Add dialog (%s)',
     }
   })
 })
+
+describe.each(['en', 'zh-CN'] as const)(
+  'Settings pages with select-or-type number fields (%s)',
+  (locale) => {
+    it('opens Appearance, Agents, Workflows, and Developer tools and toggles their number-field menus without crashing', async () => {
+      applyLanguage(locale)
+      seedStores()
+      openSettings('appearance')
+
+      const guard = mountGuard()
+      try {
+        const view = render(<SettingsContent />, guard.rootOptions)
+        const expectedBySection = [
+          ['appearance', ['zoom', 'text-size', 'code-size', 'terminal-size']],
+          ['agents', ['started-working', 'started-reports', 'started-unarchived']],
+          ['workflows', ['workflow-steps', 'bots-max-concurrent']],
+          ['devtools', ['autofix-max-failures']],
+        ] as const
+
+        for (const [section, fieldIds] of expectedBySection) {
+          act(() => openSettings(section))
+          await settle()
+          guard.expectNoCrash(`Settings › ${section}`)
+          for (const fieldId of fieldIds) {
+            const root = view.baseElement.querySelector(`[data-number-field="${fieldId}"]`)
+            expect(root, `${section} › ${fieldId}`).not.toBeNull()
+            const toggle = root!.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')
+            expect(toggle, `${section} › ${fieldId} chevron`).not.toBeNull()
+            act(() => {
+              fireEvent.click(toggle!)
+            })
+            await settle()
+            const options = view.baseElement.querySelectorAll('[role="listbox"] [role="option"]')
+            expect(options.length, `${section} › ${fieldId} options`).toBeGreaterThan(0)
+            expect(options.length, `${section} › ${fieldId} max 10 presets`).toBeLessThanOrEqual(10)
+            act(() => {
+              fireEvent.click(toggle!)
+            })
+            await settle()
+            guard.expectNoCrash(`Settings › ${section} › ${fieldId}`)
+          }
+        }
+      } finally {
+        guard.restore()
+      }
+    })
+  },
+)

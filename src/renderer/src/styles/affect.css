@@ -7984,6 +7984,154 @@ li[data-row-exit='dust'] > * {
   width: 100%;
   height: 32px;
 }
+/* Shared select-or-type number field (Settings sizes, zoom, and numeric limits). */
+:is(.kettu-settings, .kettu-sd) .k-numfield {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 124px;
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-numfield--full {
+  width: 100%;
+}
+:is(.kettu-settings, .kettu-sd) .k-numfield .k-input.ui-sg-input {
+  width: 100%;
+  height: 32px;
+  padding-left: 10px;
+  padding-right: 30px;
+  font-size: var(--ui-size);
+  font-variant-numeric: tabular-nums;
+}
+:is(.kettu-settings, .kettu-sd) .k-numfield--unit .k-input.ui-sg-input {
+  padding-right: 50px;
+}
+:is(.kettu-settings, .kettu-sd)
+  .k-numfield[data-open]
+  .k-input.ui-sg-input:not([aria-invalid='true']) {
+  box-shadow:
+    inset 0 0 0 0.5px var(--line-strong),
+    0 0 0 3px var(--accent-soft);
+}
+:is(.kettu-settings, .kettu-sd) .k-numfield .k-input.ui-sg-input[aria-invalid='true'] {
+  color: var(--danger);
+  box-shadow:
+    inset 0 0 0 1px var(--danger),
+    0 0 0 3px color-mix(in srgb, var(--danger) 16%, transparent);
+}
+:is(.kettu-settings, .kettu-sd) .k-numfield .k-input.ui-sg-input::placeholder {
+  color: var(--ink);
+  opacity: 1;
+}
+:is(.kettu-settings, .kettu-sd) .k-numfield .k-input.ui-sg-input:focus::placeholder {
+  color: var(--faint);
+}
+:is(.kettu-settings, .kettu-sd) .k-numfield__unit-track {
+  position: absolute;
+  inset: 0 30px 0 0;
+  padding-left: 10px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--ui-size);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  overflow: hidden;
+}
+:is(.kettu-settings, .kettu-sd) .k-numfield__measure {
+  visibility: hidden;
+  white-space: pre;
+}
+:is(.kettu-settings, .kettu-sd) .k-numfield__unit {
+  flex: 0 0 auto;
+  color: var(--muted);
+  white-space: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-numfield[data-invalid] .k-numfield__unit {
+  color: var(--danger);
+}
+:is(.kettu-settings, .kettu-sd) .k-numfield__open {
+  position: absolute;
+  right: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+:is(.kettu-settings, .kettu-sd) .k-numfield__open:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-numfield__open:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+/* Portal-rendered preset menu: matches the anchor field width and lists all presets without scrolling. */
+.k-numfield-menu {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+.k-numfield-menu__range {
+  padding: 5px 8px 4px;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--shell-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: none;
+}
+.k-numfield-menu__list {
+  display: flex;
+  flex-direction: column;
+  max-height: none;
+  overflow: visible;
+}
+.k-numfield-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--shell-ink);
+  font-size: var(--ui-size);
+  line-height: 18px;
+  font-weight: var(--weight-normal);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+.k-numfield-menu__item:hover,
+.k-numfield-menu__item[data-highlighted='true'] {
+  background: var(--shell-hover);
+}
+.k-numfield-menu__item[aria-selected='true'] {
+  background: var(--shell-select);
+  font-weight: var(--weight-medium);
+}
+.k-numfield-menu__default {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: var(--weight-normal);
+  color: var(--shell-faint);
+}
 :is(.kettu-settings, .kettu-sd) .ui-sg-danger {
   height: 28px;
   padding: 0 10px;
@@ -8668,7 +8816,7 @@ li[data-row-exit='dust'] > * {
 :is(.kettu-settings, .kettu-sd) .k-text-table__head,
 :is(.kettu-settings, .kettu-sd) .k-text-table__row {
   display: grid;
-  grid-template-columns: 74px minmax(0, 1fr) minmax(0, 1fr) 104px;
+  grid-template-columns: 74px minmax(0, 1fr) minmax(0, 1fr) 116px;
   align-items: center;
   gap: var(--space-2);
   padding: 8px 14px;

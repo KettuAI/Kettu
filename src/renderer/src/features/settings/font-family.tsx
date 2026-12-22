@@ -7,13 +7,15 @@ import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { fontStack, userFontStack } from '@shared/font-stack'
 import {
+  CODE_SIZE_NUMBER_FIELD,
+  TERMINAL_SIZE_NUMBER_FIELD,
+  TEXT_SIZE_NUMBER_FIELD,
+  ZOOM_NUMBER_FIELD,
+} from '@shared/number-field'
+import {
   cjkFontKey,
-  CODE_SIZES,
   isFontFamilyName,
   USER_FONT_ROLES,
-  ZOOM_LEVELS,
-  type CodeSize as CodeSizeValue,
-  type SettingsFile,
   type UserFontKey,
   type UserFontRole,
 } from '@shared/settings'
@@ -31,16 +33,14 @@ import { listInstalledFonts, type FontList } from '@renderer/features/terminal/l
 import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { ControlError, LoadingDots, SettingSelect } from './controls'
+import { ControlError, LoadingDots } from './controls'
+import { NumberField } from './number-field'
 import { FlashMark, RowGroup, RowShell } from './rows'
 import { useApply } from './use-apply'
 
 // Rows are drawn a page at a time, more as the list scrolls: hundreds of rows at once block the
 // window on their own.
 const PAGE = 50
-
-const TERMINAL_FONT_SIZES: readonly SettingsFile['terminal']['fontSize'][] = [12, 13, 14]
-const TEXT_SIZES: readonly SettingsFile['appearance']['textSize'][] = ['small', 'default', 'large']
 
 /** A face in the menu; `id` null is the default face, `custom` a name typed in the search. */
 interface FontChoice {
@@ -177,41 +177,38 @@ export function TextCard() {
                       —
                     </span>
                   ) : (
-                    <SettingSelect
+                    <NumberField
                       label={t('appearance.zoom.name')}
-                      value={String(zoom)}
+                      value={Math.round(zoom * 100)}
+                      spec={ZOOM_NUMBER_FIELD}
                       fullWidth
-                      options={ZOOM_LEVELS.map((level) => ({
-                        value: String(level),
-                        label: `${Math.round(level * 100)}%`,
-                      }))}
-                      onChange={(next) => {
-                        const matched = ZOOM_LEVELS.find((level) => String(level) === next)
-                        if (matched !== undefined) apply({ appearance: { zoom: matched } })
+                      data-number-field="zoom"
+                      onChange={(percent) => {
+                        if (percent !== null) apply({ appearance: { zoom: percent / 100 } })
                       }}
                     />
                   )
                 ) : role === 'prose' ? (
-                  <SettingSelect
+                  <NumberField
                     label={t('appearance.textSize.name')}
                     value={textSize}
+                    spec={TEXT_SIZE_NUMBER_FIELD}
                     fullWidth
-                    options={TEXT_SIZES.map((size) => ({
-                      value: size,
-                      label: t(`appearance.textSize.${size}`),
-                    }))}
-                    onChange={(next) => apply({ appearance: { textSize: next } })}
+                    data-number-field="text-size"
+                    onChange={(next) => {
+                      if (next !== null) apply({ appearance: { textSize: next } })
+                    }}
                   />
                 ) : (
-                  <SettingSelect<CodeSizeValue>
+                  <NumberField
                     label={t('appearance.codeSize.name')}
                     value={codeSize}
+                    spec={CODE_SIZE_NUMBER_FIELD}
                     fullWidth
-                    options={CODE_SIZES.map((size) => ({
-                      value: size,
-                      label: t(`appearance.codeSize.${size}`),
-                    }))}
-                    onChange={(next) => apply({ appearance: { codeSize: next } })}
+                    data-number-field="code-size"
+                    onChange={(next) => {
+                      if (next !== null) apply({ appearance: { codeSize: next } })
+                    }}
                   />
                 )}
               </span>
@@ -241,19 +238,14 @@ export function TextCard() {
           </span>
           <span role="cell" data-setting-row="font-size" className="k-row k-text-table__cell">
             <FlashMark id="font-size" />
-            <SettingSelect
+            <NumberField
               label={t('terminal.fontSize.name')}
-              value={String(terminalFontSize)}
+              value={terminalFontSize}
+              spec={TERMINAL_SIZE_NUMBER_FIELD}
               fullWidth
-              options={TERMINAL_FONT_SIZES.map((size) => ({
-                value: String(size),
-                label: `${size} px`,
-              }))}
+              data-number-field="terminal-size"
               onChange={(next) => {
-                const parsed = Number(next) as SettingsFile['terminal']['fontSize']
-                if (TERMINAL_FONT_SIZES.includes(parsed)) {
-                  apply({ terminal: { fontSize: parsed } })
-                }
+                if (next !== null) apply({ terminal: { fontSize: next } })
               }}
             />
           </span>

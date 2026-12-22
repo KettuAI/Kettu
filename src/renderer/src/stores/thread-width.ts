@@ -1,5 +1,10 @@
 import { create } from 'zustand'
-import type { ConversationWidth, SettingsFile } from '@shared/settings'
+import {
+  DEFAULT_TEXT_SIZE,
+  normalizeTextSize,
+  type ConversationWidth,
+  type TextSize,
+} from '@shared/settings'
 import { readJson, removeKey, writeJson } from '@renderer/lib/storage'
 
 // The width of the thread's column as the user dragged it, kept on this device in localStorage and
@@ -13,13 +18,6 @@ export const MIN_WIDTH = 480
 /** A single keyboard Arrow step in px; Shift moves four times as far. */
 export const WIDTH_KEY_STEP = 48
 
-/** Base prose font size in px for each text size setting (the composer's size). */
-export const PROSE_SIZES: Record<SettingsFile['appearance']['textSize'], number> = {
-  small: 14,
-  default: 15,
-  large: 16,
-}
-
 /** Column measure multiplier (in prose-size units) for each conversation width preset. */
 export const PRESET_MULTIPLIERS: Record<ConversationWidth, number> = {
   standard: 48,
@@ -29,9 +27,10 @@ export const PRESET_MULTIPLIERS: Record<ConversationWidth, number> = {
 /** The default column width in px for a conversation width preset and text size. */
 export function presetThreadWidth(
   preset: ConversationWidth,
-  textSize: SettingsFile['appearance']['textSize'] = 'default',
+  textSize: TextSize = DEFAULT_TEXT_SIZE,
 ): number {
-  return PRESET_MULTIPLIERS[preset] * PROSE_SIZES[textSize] + 8
+  const proseSize = normalizeTextSize(textSize) ?? DEFAULT_TEXT_SIZE
+  return PRESET_MULTIPLIERS[preset] * proseSize + 8
 }
 
 /** Clamps a desired column width to the room available, shrinking cleanly on narrow viewports. */
@@ -74,7 +73,7 @@ export function effectiveThreadWidth(
   preset: ConversationWidth,
   draggedWidth: number | null,
   available: number,
-  textSize: SettingsFile['appearance']['textSize'] = 'default',
+  textSize: TextSize = DEFAULT_TEXT_SIZE,
 ): number {
   if (!Number.isFinite(available) || available <= 0) return 0
   const target = draggedWidth ?? presetThreadWidth(preset, textSize)

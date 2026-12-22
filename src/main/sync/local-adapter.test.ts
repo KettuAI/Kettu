@@ -5821,8 +5821,8 @@ describe('DesktopLocalSyncAdapter settings and client-prefs field-level merge (#
         themeMix: {},
         effortStyle: 'morph',
         effortGlow: false,
-        textSize: 'default',
-        codeSize: 'default',
+        textSize: 15,
+        codeSize: 12,
         conversationWidth: 'standard',
         zoom: 1,
         reduceMotion: 'system',
@@ -5886,8 +5886,8 @@ describe('DesktopLocalSyncAdapter settings and client-prefs field-level merge (#
     expect(updated.appearance.themeMix).toEqual({ code: BUILTIN_THEME_ID })
     expect(updated.appearance.effortStyle).toBe('vernier')
     expect(updated.appearance.effortGlow).toBe(true)
-    expect(updated.appearance.textSize).toBe('large')
-    expect(updated.appearance.codeSize).toBe('small')
+    expect(updated.appearance.textSize).toBe(16)
+    expect(updated.appearance.codeSize).toBe(11)
     expect(updated.appearance.conversationWidth).toBe('wide')
     expect(updated.appearance.zoom).toBe(1.1)
     expect(updated.appearance.reduceMotion).toBe('always')
@@ -5909,7 +5909,7 @@ describe('DesktopLocalSyncAdapter settings and client-prefs field-level merge (#
       appearance: {
         theme: 'system',
         themeMix: { code: BUILTIN_THEME_ID },
-        textSize: 'default',
+        textSize: 15,
         zoom: 1,
         sidebarHover: true,
       },
@@ -5952,8 +5952,8 @@ describe('DesktopLocalSyncAdapter settings and client-prefs field-level merge (#
     expect(updated.appearance.themeMix).toEqual({})
     // Top-level atomic portable key in batch.settings is not merged with client-prefs keys.
     expect(updated.startModes).toEqual({ 'claude-code': 'acceptEdits' })
-    // Non-overlapping and undefined-omitted keys still apply from client-prefs.
-    expect(updated.appearance.textSize).toBe('large')
+    // Non-overlapping and undefined-omitted keys still apply from client-prefs (legacy strings migrate).
+    expect(updated.appearance.textSize).toBe(16)
     expect(updated.appearance.zoom).toBe(1.25)
   })
 
@@ -5973,7 +5973,7 @@ describe('DesktopLocalSyncAdapter settings and client-prefs field-level merge (#
     const baseline = {
       appearance: {
         theme: 'light' as const,
-        textSize: 'default' as const,
+        textSize: 15,
         zoom: 1 as const,
         sidebarHover: true,
       },
@@ -6047,7 +6047,7 @@ describe('DesktopLocalSyncAdapter settings and client-prefs field-level merge (#
 
     // Concurrently, Web/Mobile client updates cross-client prefs in the same three groups.
     settingsW.update({
-      appearance: { theme: 'dark', textSize: 'large', zoom: 1.1 },
+      appearance: { theme: 'dark', textSize: 16, zoom: 1.1 },
       general: { language: 'zh-CN', sendKey: 'mod-enter' },
       usage: { tokenUnit: 'kmb' },
     })
@@ -6065,7 +6065,7 @@ describe('DesktopLocalSyncAdapter settings and client-prefs field-level merge (#
     expect(pullB.status).toBe('ok')
     expect(settingsB.get().appearance.sidebarHover).toBe(false)
     expect(settingsB.get().appearance.theme).toBe('dark')
-    expect(settingsB.get().appearance.textSize).toBe('large')
+    expect(settingsB.get().appearance.textSize).toBe(16)
     expect(settingsB.get().appearance.zoom).toBe(1.1)
     expect(settingsB.get().general.sessionTitles).toBe(false)
     expect(settingsB.get().general.language).toBe('zh-CN')
@@ -6083,7 +6083,7 @@ describe('DesktopLocalSyncAdapter settings and client-prefs field-level merge (#
     // Web client and Desktop A converge with all changes intact.
     expect((await managerW.sync()).status).toBe('ok')
     expect(settingsW.get().appearance.theme).toBe('dark')
-    expect(settingsW.get().appearance.textSize).toBe('large')
+    expect(settingsW.get().appearance.textSize).toBe(16)
     expect(settingsW.get().appearance.zoom).toBe(1.1)
     expect(settingsW.get().general.language).toBe('zh-CN')
     expect(settingsW.get().general.sendKey).toBe('mod-enter')
@@ -6092,7 +6092,7 @@ describe('DesktopLocalSyncAdapter settings and client-prefs field-level merge (#
     expect((await managerA.sync()).status).toBe('ok')
     expect(settingsA.get().appearance.sidebarHover).toBe(false)
     expect(settingsA.get().appearance.theme).toBe('dark')
-    expect(settingsA.get().appearance.textSize).toBe('large')
+    expect(settingsA.get().appearance.textSize).toBe(16)
     expect(settingsA.get().appearance.zoom).toBe(1.1)
     expect(settingsA.get().general.sessionTitles).toBe(false)
     expect(settingsA.get().general.language).toBe('zh-CN')

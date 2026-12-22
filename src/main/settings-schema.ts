@@ -46,7 +46,8 @@ import {
   AUTO_EXPAND_TOOLS,
   applyListEdit,
   checkCustomProxyUrl,
-  CODE_SIZES,
+  CODE_SIZE_MAX,
+  CODE_SIZE_MIN,
   CONFIG_VARIABLES,
   CONVERSATION_WIDTHS,
   DEFAULT_SETTINGS,
@@ -56,11 +57,20 @@ import {
   INBOX_MIN_FREE_BYTES_MIN,
   AGENT_COLORS,
   isAgentColor,
+  isTerminalFontSize,
+  migrateCodeSize,
   nextAgentColor,
   DEFAULT_TRAY_ICON_COLOR,
   normalizeAppIcon,
+  normalizeCodeSize,
+  normalizeTextSize,
   normalizeTrayIconColor,
   normalizeTrayIconStyle,
+  normalizeZoom,
+  TERMINAL_FONT_SIZE_MAX,
+  TERMINAL_FONT_SIZE_MIN,
+  TEXT_SIZE_MAX,
+  TEXT_SIZE_MIN,
   TRAY_ICON_STYLES,
   isFontFamilyName,
   isLinkSite,
@@ -119,7 +129,8 @@ import {
   type TerminalSettings,
   UPDATE_CHANNELS,
   USER_FONT_KEYS,
-  ZOOM_LEVELS,
+  ZOOM_PERCENT_MAX,
+  ZOOM_PERCENT_MIN,
 } from '@shared/settings'
 import { isComputerApp, isStopShortcut } from '@shared/computer-use'
 import { REMOTE_DESKTOP_QUALITIES } from '@shared/remote-desktop'
@@ -405,6 +416,26 @@ const isTrayIconColorChoice: Check = (value, path) =>
   normalizeTrayIconColor(value) !== null
     ? null
     : `"${path}" must be a valid hex color (#RGB or #RRGGBB)`
+
+const isTextSizeChoice: Check = (value, path) =>
+  normalizeTextSize(value) !== null
+    ? null
+    : `"${path}" must be a whole number from ${TEXT_SIZE_MIN} to ${TEXT_SIZE_MAX}`
+
+const isCodeSizeChoice: Check = (value, path) =>
+  normalizeCodeSize(value) !== null
+    ? null
+    : `"${path}" must be a whole number from ${CODE_SIZE_MIN} to ${CODE_SIZE_MAX}`
+
+const isZoomChoice: Check = (value, path) =>
+  normalizeZoom(value) !== null
+    ? null
+    : `"${path}" must be a zoom factor representing a whole percent from ${ZOOM_PERCENT_MIN}% to ${ZOOM_PERCENT_MAX}%`
+
+const isTerminalFontSizeChoice: Check = (value, path) =>
+  isTerminalFontSize(value)
+    ? null
+    : `"${path}" must be a whole number from ${TERMINAL_FONT_SIZE_MIN} to ${TERMINAL_FONT_SIZE_MAX}`
 
 const isStopShortcutValue: Check = (value, path) =>
   isStopShortcut(value)
@@ -873,13 +904,13 @@ const SECTION_FIELDS = {
     trayIconColor: isTrayIconColorChoice,
     effortStyle: oneOf(...EFFORT_STYLES),
     effortGlow: isBoolean,
-    textSize: oneOf('small', 'default', 'large'),
-    codeSize: oneOf(...CODE_SIZES),
+    textSize: isTextSizeChoice,
+    codeSize: isCodeSizeChoice,
     conversationWidth: oneOf(...CONVERSATION_WIDTHS),
     codeBlockWrap: isBoolean,
     codeBlockExpand: isBoolean,
     reduceMotion: oneOf('system', 'always'),
-    zoom: oneOf(...ZOOM_LEVELS),
+    zoom: isZoomChoice,
     alwaysOnTop: isBoolean,
     sidebarStyle: oneOf(...SIDEBAR_STYLES),
     sidebarHover: isBoolean,
@@ -993,7 +1024,6 @@ const SECTION_FIELDS = {
 type FieldSection = keyof typeof SECTION_FIELDS
 
 const FIELD_SECTIONS = Object.keys(SECTION_FIELDS) as FieldSection[]
-const FONT_SIZES = [12, 13, 14] as const
 const MAX_PATH_LENGTH = 4096
 const MAX_URL_LENGTH = 2048
 const MAX_NO_PROXY_LENGTH = 4096
@@ -2537,7 +2567,7 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
       }
       for (const [key, fieldValue] of Object.entries(value)) {
         if (key === 'fontSize') {
-          const problem = oneOf(...FONT_SIZES)(fieldValue, 'terminal.fontSize')
+          const problem = isTerminalFontSizeChoice(fieldValue, 'terminal.fontSize')
           if (problem) problems.push(problem)
         } else if (key === 'fontFamily') {
           const problem =
@@ -2711,6 +2741,18 @@ export function mergeSettings(
     normalizeTrayIconColor(next.appearance.trayIconColor) ?? DEFAULT_TRAY_ICON_COLOR
   if (normalizedTrayColor !== next.appearance.trayIconColor) {
     edit('appearance').trayIconColor = normalizedTrayColor
+  }
+  const normalizedTextSize = normalizeTextSize(next.appearance.textSize)
+  if (normalizedTextSize !== null && normalizedTextSize !== next.appearance.textSize) {
+    edit('appearance').textSize = normalizedTextSize
+  }
+  const normalizedCodeSize = normalizeCodeSize(next.appearance.codeSize)
+  if (normalizedCodeSize !== null && normalizedCodeSize !== next.appearance.codeSize) {
+    edit('appearance').codeSize = normalizedCodeSize
+  }
+  const normalizedZoom = normalizeZoom(next.appearance.zoom)
+  if (normalizedZoom !== null && normalizedZoom !== next.appearance.zoom) {
+    edit('appearance').zoom = normalizedZoom
   }
   if (patch.shortcuts?.overrides !== undefined) {
     edit('shortcuts').overrides = sanitizeShortcutOverrides(patch.shortcuts.overrides)
@@ -3240,6 +3282,17 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
     for (const [key, check] of Object.entries(fields)) {
       if (!(key in value)) continue
       if (section === 'appearance' && TOOLBAR_APPEARANCE_KEYS.has(key)) continue
+      if (section === 'appearance' && key === 'codeSize') {
+        const migrated = migrateCodeSize(value[key])
+        if (migrated === null) {
+          problems.push(
+            `"appearance.codeSize" must be a whole number from ${CODE_SIZE_MIN} to ${CODE_SIZE_MAX}`,
+          )
+        } else {
+          target[key] = migrated
+        }
+        continue
+      }
       if (section === 'shortcuts' && key === 'overrides') {
         target[key] = readShortcutOverrides(value[key], problems)
         continue
@@ -3296,6 +3349,10 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
       : (normalizeTrayIconStyle(settings.appearance.trayIconStyle) ?? null)
   settings.appearance.trayIconColor =
     normalizeTrayIconColor(settings.appearance.trayIconColor) ?? DEFAULT_TRAY_ICON_COLOR
+  const normalizedTextSize = normalizeTextSize(settings.appearance.textSize)
+  if (normalizedTextSize !== null) settings.appearance.textSize = normalizedTextSize
+  const normalizedZoom = normalizeZoom(settings.appearance.zoom)
+  if (normalizedZoom !== null) settings.appearance.zoom = normalizedZoom
   settings.notifications.sounds = normalizeNotificationSounds(settings.notifications.sounds)
   if (raw.agents !== undefined) {
     if (!isRecord(raw.agents)) problems.push('"agents" must be an object')
@@ -3408,7 +3465,7 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
     else {
       const { fontSize, fontFamily, shellPath, ctrlCopyPaste } = raw.terminal
       if (fontSize !== undefined) {
-        const problem = oneOf(...FONT_SIZES)(fontSize, 'terminal.fontSize')
+        const problem = isTerminalFontSizeChoice(fontSize, 'terminal.fontSize')
         if (problem) problems.push(problem)
         else settings.terminal.fontSize = fontSize as SettingsFile['terminal']['fontSize']
       }
