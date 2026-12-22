@@ -337,6 +337,10 @@
   height: 24px;
   color: var(--text-secondary);
 }
+/* Under the row's text: its padding, its mark and the gap after it. */
+.kbg-row + .k-run-failure {
+  padding-left: calc(16px + 24px + var(--space-3));
+}
 .kbg-level {
   display: inline-flex;
   align-items: center;
