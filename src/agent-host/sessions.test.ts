@@ -77,23 +77,22 @@ import { HostError } from './errors'
 import { SessionTools, type SessionToolsDeps } from './session-tools'
 import { SYNTHETIC_MODE_ID, toolEntryId } from './session-updates'
 import { SSH_EXEC, SSH_REQUEST_ACCESS, SshTools } from './ssh/tools'
+import { SessionManager } from './sessions'
+import { carriedBoundaryIndex, forkCut, forkSlice, isolateCopiedEntries } from './sessions/fork'
 import {
-  carriedBoundaryIndex,
   CONTINUE_COLD_CACHE_IDLE_MS,
   CONTINUE_COLD_CACHE_MIN_CONTEXT_TOKENS,
   CONTINUE_STAGGER_MS,
-  entryHolds,
-  fallbackTitle,
-  forkCut,
-  forkSlice,
-  isolateCopiedEntries,
-  opensWithCommand,
-  SessionManager,
-  type BotWorkPermissionSnapshot,
-  type SessionEvents,
-  type SessionManagerDeps,
-  type SessionTimings,
-} from './sessions'
+} from './sessions/constants'
+import { entryHolds } from './sessions/thread-activity'
+import { fallbackTitle } from './sessions/titles'
+import { opensWithCommand } from './sessions/prompt-queue'
+import type {
+  BotWorkPermissionSnapshot,
+  SessionEvents,
+  SessionManagerDeps,
+  SessionTimings,
+} from './sessions/deps'
 import {
   projectHooksFile,
   projectMcpFile,

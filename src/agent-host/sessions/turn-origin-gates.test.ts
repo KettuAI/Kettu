@@ -12,7 +12,8 @@ import { Diagnostics } from '../diagnostics'
 import type { GateAction } from '../permission-gates'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import { SessionManager, type SessionEvents } from '../sessions'
+import { SessionManager } from '../sessions'
+import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 
 const MODES = ['default', 'plan', 'acceptEdits', 'auto', 'bypassPermissions']

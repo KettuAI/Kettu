@@ -25,7 +25,6 @@ import type {
   GenUiUpdateResult,
 } from './genui/tools'
 import type { PublishListingText, PublishVisibility } from '@shared/market-publish'
-import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import {
   STEP_PATHS_TIMEOUT_MS,
   summarizeReportPendingWork,
@@ -44,7 +43,7 @@ import {
   reconcileThoughtLevelForModelSwitch,
 } from '@shared/effort'
 import { isSpeedOption, modelHasNoSpeeds } from '@shared/speed-option'
-import { isBotRoutineTitle, stripPromptHeaders } from '@shared/prompt-headers'
+import { isBotRoutineTitle } from '@shared/prompt-headers'
 import { decideForkSuggestion, FORK_SUGGESTION_CONTEXT_LIMIT } from '@shared/prompt-suggestions'
 import {
   autoArchiveRefusalMessage,
@@ -66,29 +65,22 @@ import {
   type SessionImportBatchParams,
   type SessionImportBatchResult,
   type SessionImportInfo,
-  type SessionImportItemErrorCode,
   type SessionImportParams,
   type SessionImportPreview,
   type SessionImportTier,
 } from '@shared/session-import'
 import { supportsDiskDiscovery } from './session-import/config-dirs'
-import type {
-  CachedDiscoveryEntry,
-  ImportedLookupMatch,
-  ImportSource,
-  SessionImportDiscoveryService,
-} from './session-import/discovery-service'
+import type { ImportedLookupMatch, ImportSource } from './session-import/discovery-service'
 import type { DiskReplicaTurn } from './session-import/reader-types'
 import { attributeDirectory } from './session-import/worktree-attribution'
 import { createHash, randomUUID } from 'node:crypto'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
-import { mkdir, realpath, stat } from 'node:fs/promises'
+import { mkdir, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   ALREADY_ANSWERED,
-  NOT_QUEUED,
   DEFAULT_ARCHIVED_LIST_LIMIT,
   MAX_ARCHIVED_LIST_LIMIT,
   REMOVED_WHILE_STARTING,
@@ -118,7 +110,6 @@ import {
   type SessionAttention,
   type SessionBranchesResult,
   type SessionOutputs,
-  type SessionPullRequest,
   type SearchIndexing,
   type SessionFindMatch,
   type SessionListDelta,
@@ -131,12 +122,10 @@ import {
   type SideChatImageInput,
   type LightAgent,
   type Project,
-  type StartNotice,
   type StillRunning,
 } from '@shared/agent-host'
 import {
   ANTIGRAVITY_FULL_ACCESS,
-  canonicalClaudeModel,
   isFullAccessMode,
   isUnrestrictedSandboxMode,
   type HarnessId,
@@ -157,14 +146,12 @@ import {
   resolveWorkflowStepPermission,
   workflowPermissionForRank,
   workflowPermissionRank,
-  type SessionAlwaysAllowAction,
   type TaskPermissionPolicy,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
 import { botDeliveryOver } from '@shared/bot-delivery'
 import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
-import { LOCALES } from '@shared/locale'
 import {
   IMAGE_BYTES,
   PROMPT_BYTES,
@@ -177,14 +164,12 @@ import {
   extractProtectedEpermFromTurn,
   type FileAccessCopiedFile,
   type FileAccessReopenFile,
-  type FileAccessStatus,
 } from '@shared/file-access'
 import type { FileAccessAskInfo, FileAccessSettleInfo } from './file-access/service'
-import { CONTEXT_REFRESH_MS, type ContextEstimates } from '@shared/context'
+import type { ContextEstimates } from '@shared/context'
 import {
   hasAgentOutput,
   isEditablePrompt,
-  lastSwitchAt,
   promptLine,
   promptOccurrence,
   turnsFrom,
@@ -206,18 +191,12 @@ import {
   limitLevel,
   limitsForModel,
   modelOptionForValue,
-  windowParts,
 } from '@shared/plan-limits'
 import { reachedLimit } from '@shared/session-groups'
 import { foldBulk, longEnough, queryWords } from '@shared/search-fold'
-import { findSkillTokens, leadingCommands, mentionedSkills } from '@shared/slash'
+import { mentionedSkills } from '@shared/slash'
 import { originLabel, type BrowserOriginAnswer, type BrowserOriginDecision } from '@shared/browser'
-import {
-  MAX_OUTSIDE_LISTED,
-  MAX_STEP_ALLOWED_PATHS,
-  STEP_ALLOWED_PATH_CHARS,
-  normalizeStepAllowedPath,
-} from '@shared/workflow'
+import { MAX_OUTSIDE_LISTED } from '@shared/workflow'
 import {
   isWorkflowStepSystemPromptTitle,
   workflowStepFallbackTitle,
@@ -241,17 +220,9 @@ import {
   type UpdateResumeFile,
   type UpdateResumeSession,
 } from '@shared/update-resume'
-import type {
-  AttentionRequest,
-  BackgroundWork,
-  BusyCounts,
-  BusySession,
-} from '@shared/host-control'
-import type { Platform } from '@shared/platform'
+import type { BackgroundWork, BusyCounts, BusySession } from '@shared/host-control'
 import { isPluginStarter, pluginStarter, type PluginHookEvent } from '@shared/plugins'
 import { isExternalStarter } from '@shared/external-mcp'
-import type { PluginMentionRef } from '@shared/plugin-refs'
-import type { PortDevice } from '@shared/remote/device'
 import {
   BOT_MAX_AUTHORIZED_ROOTS,
   BOT_SPACE_ADD_MAX_BYTES,
@@ -266,7 +237,6 @@ import {
   resolveArchivedBotWorkRetentionDays,
   shouldExcludeArchivedBotWorkFromSearch,
   type Bot,
-  type BotChangeAction,
   type BotGrantAsk,
   type BotGrantLevel,
   type BotHostProjectMode,
@@ -300,14 +270,10 @@ import {
   workflowPermissionOfGrantLevel,
 } from '@shared/bot-grants'
 import type { PermissionScope } from '@shared/routines'
-import { DEFAULT_SETTINGS, piPermissionModesEnabled, type HostSettings } from '@shared/settings'
+import { DEFAULT_SETTINGS, piPermissionModesEnabled } from '@shared/settings'
 import {
   MEMORY_PROPOSALS_WAITING,
-  type MemoryAction,
   type MemoryDecision,
-  type MemoryDraft,
-  type MemoryEntry,
-  type MemoryLayer,
   type MemoryScope,
   type MemorySource,
 } from '@shared/memory'
@@ -337,7 +303,6 @@ import {
   buildDecisionFallbackMarkdown,
   DECISION_FORMAT,
   DECISION_LIMITS,
-  DECISION_UNDO_GRACE_MS,
   DECISION_WAIT_MS,
   decisionOptionHeading,
   formatDecisionResumePrompt,
@@ -358,12 +323,9 @@ import {
   backgroundTaskOutputReadable,
   backgroundTaskStopCapability,
   coalescePatches,
-  entryMessageId,
   failedAfterTurnEnd,
   harnessOf,
   hasTrailingRetryableNotice,
-  isSkillCommand,
-  isStackableCommand,
   isValidEntryId,
   lastVisibleEntry,
   retryableTurn,
@@ -393,9 +355,7 @@ import {
   type Patch,
   type PatchBatch,
   type PluginAttached,
-  type PendingElicitation,
   type PendingInterSessionTask,
-  type PendingQuestion,
   type PendingSessionProvider,
   type PermissionOption,
   type PlanEntry,
@@ -428,7 +388,6 @@ import {
   type TaskDeliveryEntry,
   type RemoteDelegationEntry,
   type SettingsChangeOutcome,
-  type RoutineAction,
   type RoutineChangeEntry,
   type RoutineChangeOutcome,
   type McpChangeEntry,
@@ -452,14 +411,11 @@ import {
   type BotWorkRequestEntry,
   type DecisionEntry,
   type FromKettuEvent,
-  type InterruptedResumeWaiting,
   type GenUiEntry,
   type ComputerAppEntry,
   type ComputerSetupEntry,
   type FileAccessEntry,
   type ComputerUseView,
-  type DeclaredHook,
-  type DeclaredItem,
   type ProjectMcpDecision,
   type ProjectMcpEntry,
   type QueuedPrompt,
@@ -481,15 +437,11 @@ import {
   type UserContent,
   type ApprovedWorkflowNotice,
 } from '@shared/thread'
-import { ProtocolConversionError, type ProtocolBridgeSupervisor } from './bridge'
+import { ProtocolConversionError } from './bridge'
 import { parseCodexResumeProviderError } from './codex/connection'
-import type { SessionBridgeLease, SessionProviderLaunchSpec } from './providers/adapters'
+import type { SessionProviderLaunchSpec } from './providers/adapters'
 import { managedProviderKey } from './providers/backup'
-import type {
-  AgentProviderManager,
-  AgentProvidersChangeMeta,
-  PreparedSessionProviderLaunch,
-} from './providers/manager'
+import type { AgentProvidersChangeMeta, PreparedSessionProviderLaunch } from './providers/manager'
 import { WORKFLOW_CARD_TOOLS, workflowToolOfCall, type WorkflowCardTool } from '@shared/mcp-call'
 import {
   attachSessionToPlanItems,
@@ -516,13 +468,11 @@ import {
   shouldSuppressBotWorkAttention,
   turnEndedSoundScenario,
 } from './attention'
-import type { AgentInboxKind } from '@shared/agent-inbox'
 import {
   buildAutoTurnFailure,
   isUnattendedInboxSession,
   type InboxSessionMeta,
 } from './inbox/auto-report'
-import type { CreateAgentInboxItemInput, ResolveAgentInboxOptions } from './inbox/store'
 import { riskyRequest } from './command-safety'
 import type { MarketAnswer, MarketAsk } from './marketplace/publish-tools'
 import type { SettingsAnswer, SettingsAsk } from './settings/tools'
@@ -535,18 +485,14 @@ import {
   CHECKS_FAILED_TEXT,
   deliveryFromReport,
   deliveryNextText,
-  isLegacyBotWorkRoleContext,
   isMissingWorktreeOrRepoError,
   sanitizeLegacyBotWorkContext,
   type BotDeliveryReport,
 } from './bots/delivery'
 import type { BotAnswer, BotAsk, BotTargetAccessAnswer, BotTargetAccessAsk } from './bots/tools'
-import { MODE_OPTION as AGY_MODE_OPTION } from './acp/agy-plan'
-import { GROK_MODE_OPTION } from './acp/grok-access'
 import {
   isManagedOmpModeOption,
   isOmpMode,
-  OMP_MODE_OPTION,
   supportsOmpPlanMode,
   withOmpMode,
 } from './acp/omp-access'
@@ -568,9 +514,7 @@ import {
   updateCachedCommandsEntry,
   wantedStartOptions,
   withFreshModels,
-  type AgentOptionsStore,
   type CachedAgentCommands,
-  type ReplacedValue,
 } from './agent-options'
 import {
   blockBytes,
@@ -585,9 +529,7 @@ import {
   type Attachments,
 } from './attachments'
 import type { ExitInfo } from './agent-process'
-import { agentError, type AgentManager, type AgentRuntime } from './agents'
-import { isAgyExplicitAuthRejection, isAgyTransientNetworkError } from './antigravity-token'
-import { isTransientOrProxyNetworkError } from './proxy-health'
+import { agentError, type AgentRuntime } from './agents'
 import { isAgyProcessLostError, mergePreservedConfig, restoreOrder } from './acp/agy-access'
 import {
   agyModelOptionOf,
@@ -601,18 +543,14 @@ import {
 import { AGY_FORK_MIN_VERSION, isAgyForkInvalidPointError } from './acp/agy-fork'
 import {
   allowsBypassPermissions as allowsClaudeBypass,
-  DEFAULT_EFFORT as CLAUDE_DEFAULT_EFFORT,
-  DEFAULT_MODEL as CLAUDE_DEFAULT_MODEL,
   OPTION_IDS as CLAUDE_OPTION_IDS,
 } from './claude/config'
 import { isCodexLimitRejectionError } from './codex/account'
 import { cursorTurnOutcome } from './vendor-usage/cursor'
-import { MODE_ID as CODEX_MODE_ID, peerSpeedOptionId } from './codex/config'
+import { peerSpeedOptionId } from './codex/config'
 import { isReservedCodexTitle } from './codex/mapper'
-import { CONFIG as DSH_CONFIG } from './dsh/options'
 import {
   carryMode,
-  isInactiveWhenMissing,
   lostValues,
   lostValuesMessage,
   lostValuesNotice,
@@ -627,7 +565,6 @@ import {
   skillNotice,
   SideQuestionUnsupported,
   type AgentConnection,
-  type ForkPoint,
   type RewindPoint,
   type RewoundSession,
   type McpServer,
@@ -651,18 +588,14 @@ import {
   type SideQuestionOverrides,
   type SideTurnSteerHandle,
 } from './connection'
-import type { Diagnostics } from './diagnostics'
 import { isDiskFullError } from './disk-full'
-import { formatExitReason, type AgentExitDetail } from './exit-reason'
+import type { AgentExitDetail } from './exit-reason'
 import { answeredFields, checkedValues } from './elicitation'
 import { holdsNothing, mayBeEmpty } from './empty-sessions'
-import type { McpTransports } from './marketplace/servers'
-import type { SessionSkill } from './marketplace/skill-tools'
 import { questionsResult } from './question-answers'
 import { HostError, invalidParams, isHostError, notFound, SESSION_CLOSING } from './errors'
-import { listOf, t, type HostKey } from './i18n'
+import { listOf, t } from './i18n'
 import type { CommandNeeds } from './commands/format'
-import type { CommandExpansion } from './commands/service'
 import { guideBlock } from './guide/guide'
 import { roleBlock } from './roles/format'
 import type { FoundRole } from './roles/service'
@@ -677,7 +610,7 @@ import {
 } from '@shared/git'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from '@shared/turn-undo'
 import { applyTurnUndo, previewTurnUndo } from './turn-undo'
-import type { GitEventDraft, GitServiceApi } from './git/api'
+import type { GitEventDraft } from './git/api'
 import {
   canonicalizePath,
   folderName,
@@ -696,8 +629,6 @@ import {
   type TrustGeminiFolderResult,
 } from '@shared/project-config-consent'
 import type { ProjectDeclaredMcpServer, ProjectMcpOverview } from '@shared/project-mcp-view'
-import type { ProjectHooksAnswers } from './project-hooks'
-import type { AnsweredServer, ProjectMcpAnswers } from './project-mcp'
 import {
   folderHandOff,
   folderServers,
@@ -706,7 +637,6 @@ import {
   type FolderServer,
   type FolderSettings,
 } from './project-settings'
-import { HELPER_SETTINGS } from './claude/project-hooks'
 import { REPORTS_PER_DAY, type ReportDraft } from './report-tool'
 import {
   createAgyAutoCompactState,
@@ -714,7 +644,6 @@ import {
   isAgyContextAboveAutoCompactThreshold,
   observeAgyAutoCompactUsage,
   shouldTriggerAgyAutoCompact,
-  type AgyAutoCompactState,
 } from './acp/agy-compact'
 import {
   isCompactCommand,
@@ -724,21 +653,17 @@ import {
 } from './context-overflow'
 import { isOutOfCredit } from './out-of-credit'
 import { planRevision, reachesApprovedPlan, type PlanRevision } from './plan-revision'
-import { watchSettings, type PreparedRecords, type WatchTarget } from './prepared'
-import type { Projects } from './projects'
-import type { LastRequest, OutsideReader } from './outside-sessions'
-import type { CacheTtlReader } from './prompt-cache'
+import { watchSettings } from './prepared'
+import type { LastRequest } from './outside-sessions'
 import { hashPromptPrefixPayload, PromptPrefixStore } from './prompt-prefix-store'
 import { mapLimit } from './map-limit'
-import type { ModelRequestsReader, RequestsTarget } from './model-requests/reader'
+import type { RequestsTarget } from './model-requests/reader'
 import type {
-  LastRequest as SessionLastRequest,
   ModelRequestRaw,
   ModelRequestsOverview,
   ModelRequestsPage,
 } from '@shared/model-requests'
-import type { OutputSpeed } from '@shared/output-speed'
-import { missedCache, type IdleRelease } from './idle-release'
+import { missedCache } from './idle-release'
 import { isSleepToolEntry } from './interruptible-wait'
 import {
   sanitizeRetryAt,
@@ -793,24 +718,20 @@ import {
   type TurnOrigin,
   type TurnPrompt,
 } from './turn-origin'
-import type { RoutineSessionHooksRef, RoutineSessionStart } from './routines/hooks'
+import type { RoutineSessionStart } from './routines/hooks'
 import type {
   PendingSessionRequest,
-  StepLimit,
   StepSendDelivery,
   StepSendOptions,
-  TaskSessionHooksRef,
   TaskStepStart,
 } from './workflow/engine'
 import { workflowOptionsFromConfig } from './workflow/host-agents'
-import { recordStepFiles, stepFilesOutside, type StepPathsGit } from './workflow/step-paths'
+import { recordStepFiles, stepFilesOutside } from './workflow/step-paths'
 import {
   attachmentText,
   denialAnswer,
   requestFacts,
   type PluginAttachment,
-  type PluginDenial,
-  type RequestFacts,
 } from './plugin-runtime/hooks'
 import {
   askingModeForScope,
@@ -819,7 +740,6 @@ import {
   withinResolvedScope,
 } from './routines/scope'
 import { CONTEXT_REPORT, runReport, type HiddenRuntime } from './reports'
-import type { ScratchFolders } from './scratch'
 import {
   worktreeUnsettled,
   type RemoveWorktreeResult,
@@ -847,7 +767,6 @@ import {
   type CancelledLimitWindow,
   type EarlierAgent,
   type JsonFile,
-  type OutsideValues,
   type PendingCarry,
   type PromptPrefixPayload,
   type PromptPrefixSnapshot,
@@ -909,11 +828,10 @@ import {
   type CodexSuggestMode,
   type SuggestionRoute,
 } from './next-message'
-import { stripSuggestionMarker, type MarkerSuggestStatus } from './next-message-marker'
+import type { MarkerSuggestStatus } from './next-message-marker'
 import { usesBuiltInPlan } from './plan-tool'
-import type { ServiceSuggestMode } from './artifacts/service'
 import { compactToolDiffPatch } from './threads/diff-normalize'
-import { SIDE_ENTRIES, type StoredSideChat } from './threads/side-chat'
+import { SIDE_ENTRIES } from './threads/side-chat'
 import {
   resolveSessionWorkspace,
   sessionWorkspace,
@@ -949,14 +867,11 @@ import {
   type MapperOutput,
   type RequestCache,
   type SubagentState,
-  type TurnScope,
 } from './session-updates'
 import {
   changesStored,
   imageBlobs,
-  INLINE_MEDIA_LIMIT,
   LEFT_KINDS,
-  mapRefs,
   opensTurn,
   PAGE_ENTRIES,
   PAGE_LIMIT,
@@ -987,12 +902,8 @@ import {
   CACHE_NOTICE_MIN_TOKENS,
   patchTurnCache,
   cacheExpiry,
-  cacheHitOf,
-  cacheSampleOf,
   detectCacheDrop,
   knownExpiry,
-  type CacheSample,
-  type TurnCacheTotals,
 } from '@shared/prompt-cache'
 import { latestResponseStep, turnPhase, type ResponseStep } from '@shared/turn-phase'
 import {
@@ -1018,186 +929,239 @@ import type {
   AntigravitySessionUsageTarget,
   AntigravitySubagentUsageTarget,
 } from './usage/antigravity-subagents'
-import { normalizeModel, priceFor, type UsageRow } from './usage/model'
+import { priceFor } from './usage/model'
 import { buildTurnUsage, recordRows, repriceTurnUsage } from './usage/record'
-
-/** Harnesses that keep one full CLI process per live session and share the idle process budget. */
-const PER_SESSION_IDLE_HARNESSES: ReadonlySet<string> = new Set([
-  'claude-code',
-  'antigravity',
-  'codebuddy',
-  'pi',
-  'deepseek',
-])
-
-/** What a step may do without asking until it reports: edit and run commands in its folder. */
-const STEP_SCOPE: PermissionScope = { level: 'commands', web: false }
-
-/** Debounce delay before sweeping unreferenced external prompt prefix files on disk. */
-const PROMPT_PREFIX_SWEEP_DELAY_MS = 15_000
-
-/** How often a restart that waits looks again whether it can start. */
-const RESTART_CHECK_MS = 1_000
-
-export interface SessionTimings {
-  /** 结构、状态、权限等常规补丁的最大推送间隔（毫秒）。 */
-  flushMs: number
-  /** 纯流式文本/输出增量补丁（`entry.appendText` / `entry.appendOutput`）的合批间隔（毫秒），与前端 32ms 步进对齐。 */
-  streamFlushMs: number
-  /** How long the host waits for an agent to confirm `session/cancel` before ending the turn. */
-  cancelFallbackMs: number
-  /** How long a steer still unanswered when its turn ends may hold up the next delivery. */
-  steerSettleMs: number
-  /** How long `letGo()` waits for `connection.closeSession()` before detaching locally. */
-  closeSessionTimeoutMs: number
-  /** How long a restart, or the next attach after one, waits for the agent's old process to exit. */
-  restartExitMs: number
-  /** A changed thread is stored at most this long after its change; a turn's end stores it at once. */
-  checkpointMs: number
-  /** An idle session lets its agent go this long after it left the front... */
-  releaseHiddenMs: number
-  /** ...or after this long idle in front... */
-  releaseShownMs: number
-  /** ...or this long after it was only opened to read, nothing sent, wherever it is. */
-  releaseUnusedMs: number
-  /** 单个 agy 进程周期内累计完成的子代理达到该阈值后，空闲时可提前触发热回收清堆。 */
-  agyRecycleSubagents: number
-  /** 达到 agy 子代理热回收阈值且会话完全空闲后，自动释放旧 agy 进程的等待时长。 */
-  releaseAgySubagentMs: number
-  /** 已结束且不在前台显示的 agy 子代理落盘后，从宿主活跃内存卸载的延迟时长。 */
-  unloadSubagentMs: number
-  /** How long after a request the agent's transcript is read for its cache's lifetime. */
-  cacheReadMs: number
-  /** A prepared session is replaced this long after the last change to the agent's settings. */
-  settingsDelayMs: number
-  /** An agent that lists its titles is read once more this long after the first turn's end. */
-  listedTitleRetryMs: number
-  /** The free direct context reader's polling interval and activity coalescing window. */
-  contextRefreshMs: number
-  contextDebounceMs: number
-  /** Minimum gap between repeated host-level disk-full attention notifications. */
-  diskFullCooldownMs: number
-  /** Heartbeat interval for refreshing the persisted running-sessions snapshot while turns are active. */
-  runningHeartbeatMs: number
-  /**
-   * Bot 主会话（含其下各对话）收到工作汇报/系统唤醒后，在完全零流式输出、零工具活动且无交互等待时
-   * 判定为静默卡死的保守超时时长（毫秒）。
-   */
-  botReportSilentStallMs: number
-  /**
-   * Silence duration (ms) with no stream output, tool activity, or blocking waits before a
-   * running turn surfaces `modelWait` ("Waiting for model response"); 0 disables the silence timer.
-   */
-  modelWaitMs: number
-  /** Undo grace window before a decision answer is dispatched to the session. */
-  decisionUndoGraceMs: number
-  /** Bounded backoff delays (ms) for retrying a native Antigravity turn after evicting a poisoned process. */
-  agyPoisonRetryBackoffMs: readonly number[]
-  /** Single cancellable backoff delay (ms) before retrying an output-free concurrency-limited turn on the same account. */
-  concurrencyRetryBackoffMs: number
-  /** How long a draft command probe waits after register() for async harness command updates. */
-  commandProbeWaitMs: number
-  /** How long cached draft command probe results stay fresh before re-probing. */
-  commandProbeTtlMs: number
-  /** How long an unused Bot blank-chat prepared session stays warm on the host before expiring. */
-  botPreparedIdleMs: number
-}
-
-/** The longest a thread's write waits after writes that failed. */
-const MAX_RETRY_MS = 5 * 60_000
-
-/** Memory lets go of earlier entries in batches of at least this many, not one by one. */
-const TRIM_BATCH = 200
-
-/** How long memory keeps a thread it read back whole, for the edit, fork or handover that asked. */
-const WHOLE_HOLD_MS = 10 * 60_000
-
-/** How long and how many completed `sessions.queue` requestIds are cached to deduplicate retries. */
-const QUEUE_REQUEST_DEDUPE_TTL_MS = 10 * 60_000
-const QUEUE_REQUEST_DEDUPE_MAX = 512
-
-/** How many created sessions are kept by their `sessions.create` requestId for a late retry. */
-const CREATE_REQUEST_DEDUPE_MAX = 512
-
-/**
- * Sentinel `PendingCarry.entryId` used when a same-agent session lost its backing transcript and
- * was renewed automatically; carries all entries before the next prompt without a takeover card.
- */
-const RECOVERED_CARRY_ID = '__recovered__'
-
-/**
- * Antigravity 历史消息点降级分叉的 carry 标记前缀：紧随其后的是分叉提示 notice 的 entryId，
- * 以便首轮注入上下文时精准停在分叉点之前，且不属于跨智能体接管（保留源会话模型与模式配置）。
- */
-const FORK_CARRY_PREFIX = '__fork_carry__:'
-
-const isForkCarry = (carry: PendingCarry | undefined): carry is PendingCarry =>
-  carry !== undefined && carry.entryId.startsWith(FORK_CARRY_PREFIX)
-
-const forkCarryNoticeId = (carry: PendingCarry | undefined): string | null =>
-  isForkCarry(carry) ? carry.entryId.slice(FORK_CARRY_PREFIX.length) : null
-
-const isTakeoverCarry = (carry: PendingCarry | undefined): carry is PendingCarry =>
-  carry !== undefined && carry.entryId !== RECOVERED_CARRY_ID && !isForkCarry(carry)
-
-/** 会话列表增量同步保留的最大删除墓碑数；客户端落后超出该窗口时自动回退全量同步。 */
-/** 判断补丁是否属于可按低频合批的纯流式文本/输出增量。 */
-export function isStreamOnlyPatch(patch: Patch): boolean {
-  return patch.op === 'entry.appendText' || patch.op === 'entry.appendOutput'
-}
-
-/** 计算待发队列的推送节流模式与间隔：纯流式增量对齐前端 32ms 步进，其余变更维持 `flushMs` 即时响应。 */
-export function patchFlushPolicy(
-  patches: readonly Patch[],
-  timings: Pick<SessionTimings, 'flushMs' | 'streamFlushMs'>,
-): { mode: 'normal' | 'stream'; intervalMs: number } {
-  const streamOnly =
-    timings.streamFlushMs > timings.flushMs &&
-    patches.length > 0 &&
-    patches.every(isStreamOnlyPatch)
-  return streamOnly
-    ? { mode: 'stream', intervalMs: timings.streamFlushMs }
-    : { mode: 'normal', intervalMs: timings.flushMs }
-}
-
-export const SESSION_LIST_TOMBSTONE_LIMIT = 500
-
-export const SESSION_TIMINGS: SessionTimings = {
-  flushMs: 16,
-  streamFlushMs: 32,
-  cancelFallbackMs: 10_000,
-  steerSettleMs: 5_000,
-  closeSessionTimeoutMs: 5_000,
-  restartExitMs: 20_000,
-  checkpointMs: 5_000,
-  releaseHiddenMs: 60_000,
-  releaseShownMs: 30 * 60_000,
-  releaseUnusedMs: 60_000,
-  agyRecycleSubagents: 8,
-  releaseAgySubagentMs: 2 * 60_000,
-  unloadSubagentMs: 5_000,
-  cacheReadMs: 1_000,
-  settingsDelayMs: 500,
-  listedTitleRetryMs: 10_000,
-  contextRefreshMs: CONTEXT_REFRESH_MS,
-  contextDebounceMs: 500,
-  diskFullCooldownMs: 60_000,
-  runningHeartbeatMs: 30_000,
-  botReportSilentStallMs: 300_000,
-  modelWaitMs: 30_000,
-  decisionUndoGraceMs: DECISION_UNDO_GRACE_MS,
-  agyPoisonRetryBackoffMs: [2_000, 5_000],
-  concurrencyRetryBackoffMs: 3_000,
-  commandProbeWaitMs: 2_000,
-  commandProbeTtlMs: 5 * 60_000,
-  botPreparedIdleMs: 30 * 60_000,
-}
-
-/** Max automatic retries on the same account for an output-free concurrency/transient rate limit. */
-const MAX_CONCURRENCY_LIMIT_RETRIES = 1
-
-/** Bot 汇报/唤醒回合命中静默超时后允许自动执行的最多安全唤醒重试次数。 */
-const MAX_BOT_REPORT_SILENT_STALL_RETRIES = 1
+import {
+  type Live,
+  type OriginRequest,
+  type BotTargetWait,
+  type AppRequest,
+  type ProjectCard,
+  type HeldUnqueuedPrompt,
+  type PreparedSlot,
+  type BotPreparedSlot,
+  type TurnSender,
+  stampWaiting,
+  leftEntryOf,
+  type Turn,
+  type StartedModeHold,
+  botPreparedKey,
+  type OriginTarget,
+  type ProjectState,
+  type ProjectAsk,
+  type FinishedTool,
+  type KettuQueuedMeta,
+  type PrepareParams,
+  preparedKey,
+  type Prepared,
+  type Failure,
+  type PendingRestart,
+  type ToolNames,
+  type SilentStallState,
+  type ProactiveCompactRun,
+  elapsedCancelMs,
+  type TurnCancelTrace,
+  type PendingRequest,
+  type ResolvedImport,
+} from './sessions/live'
+import { SessionEntryMap } from './sessions/entry-map'
+import {
+  type SessionTimings,
+  type SessionManagerDeps,
+  SESSION_TIMINGS,
+  type MemoryWritten,
+  type MemoryProposal,
+  type BotWorkPermissionSnapshot,
+  type BotWorkPermissionReason,
+} from './sessions/deps'
+import {
+  CONTINUE_AFTER_RESET_MS,
+  CONTINUE_AFTER_START_MS,
+  CONNECTED,
+  WORKING_STATUSES,
+  SESSION_LIST_TOMBSTONE_LIMIT,
+  ANSWERS_KEPT,
+  ROUTINE_ATTENTION,
+  BOT_ATTENTION,
+  TRIM_BATCH,
+  WHOLE_HOLD_MS,
+  MAX_RETRY_MS,
+  SEARCH_SESSIONS,
+  FIND_MESSAGES,
+  PROJECT_ALLOWED_REASON,
+  PROJECT_CONFIG_CHANGED_REASON,
+  GEMINI_FOLDER_TRUSTED_REASON,
+  FOLLOW_MS,
+  FOLLOW_UNFOCUSED_MS,
+  CREATE_REQUEST_DEDUPE_MAX,
+  PI_PERMISSION_MODES_CHANGED_REASON,
+  RESTART_CHECK_MS,
+  ACCOUNT_CHANGED_REASON,
+  PER_SESSION_IDLE_HARNESSES,
+  MINUTE,
+  BRIDGE_ORIGIN_CHANGED_REASON,
+  PROMPT_PREFIX_SWEEP_DELAY_MS,
+  QUEUE_REQUEST_DEDUPE_TTL_MS,
+  QUEUE_REQUEST_DEDUPE_MAX,
+  MAX_BOT_REPORT_SILENT_STALL_RETRIES,
+  MAX_CONCURRENCY_LIMIT_RETRIES,
+  MAX_LIMIT_AUTO_SWITCHES,
+  CONTINUE_STAGGER_MS,
+  CONTINUE_COLD_CACHE_MIN_CONTEXT_TOKENS,
+  CONTINUE_COLD_CACHE_IDLE_MS,
+  CONTINUE_RETRIES,
+  CONTINUE_RETRY_MS,
+  STEP_SCOPE,
+  UNUSABLE_STATES,
+  MODELS_FRESH_MS,
+  PAUSED,
+  OUTSIDE_WINDOW_MS,
+  LISTED_SESSIONS,
+  DEFAULT_UPDATE_AUTO_RESUME_CONCURRENCY,
+} from './sessions/constants'
+import { sanitizedTitle, fallbackTitle, isIgnoredCodexTitle } from './sessions/titles'
+import {
+  sessionWithPage,
+  isConversationEntry,
+  prepareEntryImagesForWrite,
+  downgradeLiveEntryImages,
+  downgradeSetAsideImages,
+  hasReadableStoredThread,
+  sanitizeEntries,
+  sanitizePositioned,
+  storedSide,
+  attachmentIds,
+  isEmptyStoredThread,
+  hasUnendedThreadEntries,
+  turnRoundOf,
+} from './sessions/stored-entries'
+import {
+  dismissedReferenceKeys,
+  githubReferenceKey,
+  sessionPullRequests,
+} from './sessions/pull-requests'
+import {
+  workDir,
+  cloneWorktreeRecord,
+  WORKTREE_COMMIT_OID_RE,
+  isWorktreeFolderAllowed,
+  hasActiveWorktree,
+  validateStepAllowedPaths,
+  isFrozenPromptPrefixCompatible,
+  isFolder,
+  isExternalWorktreeRecord,
+} from './sessions/worktree-records'
+import {
+  formatSessionError,
+  busyError,
+  normalizeTransientAuthError,
+  isCredentialExpiredError,
+  isPiResumeStartExit,
+  unknownSession,
+  stoppedNotice,
+  contextOverflowNotice,
+  turnEndText,
+  stepLimit,
+  outOfCreditNotice,
+  isListAllFallbackError,
+  classifyImportBatchError,
+} from './sessions/notices'
+import {
+  isTakeoverCarry,
+  idNumber,
+  isolateCopiedEntries,
+  RECOVERED_CARRY_ID,
+  turnsBefore,
+  forkCarryNoticeId,
+  replyBeforeTurn,
+  carriedBoundaryIndex,
+  forkSlice,
+  writerOf,
+  forkTitle,
+  forkBase,
+  isForkCarriedNotice,
+  FORK_CARRY_PREFIX,
+  rewindForkAnchor,
+  rewindSessionStart,
+} from './sessions/fork'
+import {
+  isSyntheticOnlyConfig,
+  modeOptionId,
+  agentValues,
+  replacedNotice,
+  unmetValues,
+  chosenConfig,
+  outsideOptionValues,
+  resolveRestoredModelValues,
+  isPersistentHarnessAlwaysOption,
+  outsideValuesOf,
+} from './sessions/config-values'
+import {
+  sameSummaryValue,
+  snapshotSummaryForDiff,
+  sameStillRunning,
+  mergePiSubagentUsage,
+} from './sessions/summary-diff'
+import {
+  INTERACTIVE_MCP_ACTIVITY_ENTRY_KINDS,
+  isTurnOutputPatch,
+  type BotWorkActivitySnapshot,
+  inspectThreadWorkActivity,
+  hasTurnStreamActivity,
+  usageProgressed,
+  agentAddedNothing,
+  entryHolds,
+  hasBlockingThreadEntryForModelWait,
+  sameTurnWait,
+} from './sessions/thread-activity'
+import {
+  changesPlan,
+  limitWindowOf,
+  lastTurnLimit,
+  formatLimitWindowName,
+  sameLimitWindow,
+  sameTurnLimitWindow,
+} from './sessions/limit-windows'
+import {
+  fileAccessAllowedFrom,
+  fileAccessReopenedFrom,
+  resentOnResume,
+  RETRY_CONTINUE_PROMPT,
+  retryContinueFrom,
+  CONTINUE_PROMPT,
+  isRecoverableInterruptedOrigin,
+  interruptedResumePrompt,
+  interruptedResumeFrom,
+} from './sessions/resume'
+import {
+  knownUsed,
+  storedContext,
+  storedMetrics,
+  modelOf,
+  usageModelOf,
+  explicitCacheExpiresAt,
+  cacheExpiresAt,
+  sameContextBreakdown,
+  sumModelTokens,
+  turnCacheSample,
+  suggestCacheHitRatio,
+} from './sessions/usage-values'
+import { patchFlushPolicy } from './sessions/patch-flush'
+import {
+  buildProjectConfigSkipped,
+  hookItem,
+  MAX_SKIPPED_PREVIEW_FILES,
+} from './sessions/project-config'
+import {
+  opensWithSlash,
+  steerRequeueContent,
+  notQueued,
+  HELD_UNQUEUED_TTL_MS,
+  restoreQueueIndex,
+  promptAttachmentIds,
+  opensWithCommand,
+  queuedAttachments,
+} from './sessions/prompt-queue'
 
 /** A worktree's cleanup stopped because its session went on meanwhile. */
 class WorktreeWentOnError extends Error {}
@@ -1210,751 +1174,6 @@ class BotReportStallError extends HostError {
   ) {
     super('agent_error', `${noticeTitle}: ${noticeDescription}`)
   }
-}
-
-/** Bot 汇报/唤醒回合的保守型静默超时监测状态。 */
-interface SilentStallState {
-  timer: ReturnType<typeof setTimeout> | null
-  /** 当前发送尝试是否已观测到真实流式输出、思考、工具调用、权限请求或后台活动。 */
-  active: boolean
-  /** 本回合已执行的静默唤醒重试次数（上限为 1 次）。 */
-  retries: number
-  /** 唤醒 `runTurn` 中 `Promise.race` 的静默触发回调。 */
-  onStall: (() => void) | null
-}
-
-export interface SessionEvents {
-  /**
-   * 向订阅端口广播合并后的补丁批次；当批次包含 `entry.appendOutput` 时，附带 `legacy` 工厂，
-   * 供未协商 `tool-output-append` 的旧设备按需降级为等价的 `entry.update` 批次。
-   */
-  patches(batch: PatchBatch, portIds: readonly string[], legacy?: () => PatchBatch): void
-  /** To every port, or to `portIds` alone for a prepared session. */
-  summary(summary: SessionSummary, portIds?: readonly string[], rev?: number): void
-  removed(sessionId: string, portIds?: readonly string[], rev?: number): void
-  /** Sessions archived or deleted: what belongs to them outside this host, their terminals, ends. */
-  ended(sessionIds: string[]): void
-  /**
-   * A message waits in the host for a window to take back; null for New session. To every port,
-   * or to `portIds` alone, the one that sent it.
-   */
-  returned(sessionId: string | null, portIds?: readonly string[]): void
-  /** A failed turn was retried; tells online clients to clear an untouched returned draft. */
-  returnedCleared?(sessionId: string, match?: { text?: string; attachmentIds?: string[] }): void
-  /** Who shows the session in front changed, or a port began to watch it: `showing` are their ports. */
-  viewers(sessionId: string, showing: readonly string[], to: readonly string[]): void
-  /**
-   * `request`: what waits, for a permission, with the answers a notification may give itself.
-   * `facts`: what that request asks for, which a plugin that may answer it is told.
-   */
-  attention(
-    sessionId: string,
-    kind: 'permission' | 'turn-ended' | 'error',
-    title: string,
-    body: string,
-    request?: AttentionRequest,
-    facts?: RequestFacts,
-    meta?: {
-      changedFiles?: number
-      backgroundTasks?: number
-      soundScenario?: NotificationSoundScenario
-    },
-  ): void
-  /** A native subagent finished a running turn (sound-only cue; emits no OS banner). */
-  subagentEnded?(sessionId: string): void
-  badge(count: number): void
-  /** What waits for the user now, by session, each change of it. */
-  waiting(sessions: Record<string, string[]>): void
-  /** The session was shown or marked read, so its turn was seen. */
-  seen(sessionId: string): void
-  busy(counts: BusyCounts): void
-  /** A turn of a session the user started themselves ended normally. */
-  completed(sessionId: string): void
-}
-
-/** The artifacts service and the Marketplace's servers, as the sessions pass them to their agents. */
-export interface SessionMcp {
-  /**
-   * What an attach of the session through `connection` passes in `mcpServers`; `suggests` selects
-   * tool, marker, or disabled next-message suggestions, and `plan` controls whether Kettu's
-   * `set_plan` tool and prompt are exposed.
-   */
-  servers(
-    sessionId: string,
-    record: SessionRecord,
-    connection: AgentConnection,
-    suggests: ServiceSuggestMode,
-    plan?: boolean,
-  ): McpServer[]
-  /**
-   * Resolves the session's upfront direct MCP tool names (e.g. for Pi deferred-exposure sync
-   * with `#4435` empty-memory deferring). Optional for tests and non-deferred hosts.
-   */
-  directTools?(sessionId: string, record: SessionRecord): Promise<string[] | undefined>
-  /**
-   * The Marketplace's servers an attach of the agent's session passes beside those, over the
-   * transports it speaks, renamed where `taken` already has a name.
-   */
-  library(
-    sessionId: string,
-    record: SessionRecord,
-    connection: AgentConnection,
-    transports: McpTransports,
-    taken: readonly string[],
-    /** The servers of the session's folder the user let start, which Kettu runs as well. */
-    project?: readonly FolderServer[],
-  ): McpServer[] | Promise<McpServer[]>
-  /**
-   * What the library hands the record's agent now, each server by name with a digest of how it
-   * runs, to tell what changed since a session attached.
-   */
-  libraryPrint?(record: SessionRecord): Record<string, string>
-  /** A digest of every extension the record's agent is handed as it starts: servers and skills. */
-  extensionPrint?(record: SessionRecord): string
-  /**
-   * The names of the tools each library server gives the session, by server; null for one whose
-   * tools are not known. A server that left the library keeps the tools it last had here.
-   */
-  toolNames?(sessionId: string): ReadonlyMap<string, readonly string[] | null>
-  /** The session left memory, closed, released or deleted: its token ends. */
-  detached(sessionId: string): void
-  /**
-   * Whether the session's current Kettu HTTP MCP grant has received at least one authenticated
-   * request from its agent; `null` when the session has no active own-server grant.
-   */
-  hasConnected?(sessionId: string): boolean | null
-  toolsChanged?(sessionId: string): void
-  turnEnded(sessionId: string): void
-  /**
-   * The paragraph on where Kettu's tools are and when to use them, for an agent that takes it
-   * ahead of its prompt rather than in instructions of its own; `suggests` selects tool, marker,
-   * or disabled next-message suggestions, and `plan` controls whether `PLAN_PROMPT` is included.
-   */
-  guide(
-    agentId: AgentId,
-    suggests: ServiceSuggestMode,
-    plan?: boolean,
-    record?: SessionRecord,
-    sessionId?: string,
-  ): string
-  /** Whether every built-in tool is off for the session, so nothing may point the agent to one. */
-  builtinsOff?(sessionId: string): boolean
-  /** 判断内置 MCP 的 `memory` 能力组是否已整体禁用（禁用时同步跳过 `<kettu-memory>` 注入）。 */
-  memoryDisabled?(): boolean
-  /** 返回指定会话当前有效启用的记忆 MCP 工具集合；全部关闭时返回 null。 */
-  memoryTools?(sessionId: string): MemoryToolAccess | null
-}
-
-/** Kettu's own slash commands, as sessions use them. */
-export interface SessionCommands {
-  /**
-   * The message a text starting with one of the commands expands to; null when it starts with
-   * none, or with a name the agent has itself. Throws when the command cannot go.
-   */
-  expand(text: string, agentOwn: ReadonlySet<string>): Promise<CommandExpansion | null>
-  /** What of `needs` the agent is not handed anyway, which its session must be given. */
-  extra(agentId: AgentId, needs: CommandNeeds): CommandNeeds
-}
-
-/** Kettu's own events as plugins hear of them, and the two hooks that may act. */
-export interface SessionPlugins {
-  /** Whether a plugin would be sent the event, so nothing is worked out when none would. */
-  wants(event: PluginHookEvent): boolean
-  /** Tells the plugins that hold the event's permission; nothing waits for them. */
-  emit(
-    event: PluginHookEvent,
-    session: SessionSummary,
-    payload?: Record<string, unknown>,
-    content?: Record<string, unknown>,
-  ): void
-  /** What plugins attach to a message about to be sent, within a deadline Kettu never exceeds. */
-  attachments(session: SessionSummary, text: string): Promise<PluginAttachment[]>
-  /** What the items the user mentioned add to the message, or why one could not be added. */
-  mentions(
-    session: SessionSummary,
-    mentioned: readonly PluginMentionRef[],
-  ): Promise<PluginAttachment[]>
-  /** The plugin that denies a permission request, when one does within the deadline. */
-  check(session: SessionSummary, facts: RequestFacts): Promise<PluginDenial | null>
-}
-
-/** Kettu's own roles, as sessions start as them. */
-export interface SessionRoles {
-  /**
-   * The role a reference names. Throws when none does, or when a skill or MCP server it names is
-   * not installed or is turned off.
-   */
-  resolve(ref: string): Promise<FoundRole>
-  /** Optional lookup without throwing, used to preserve role dependencies across agent switches. */
-  find?(ref: string): Promise<FoundRole | null>
-}
-
-/** Kettu's memory as sessions hand it to their agents and write what their agents propose. */
-export interface SessionMemoryDeps {
-  readonly enabled: boolean
-  /** Whether Bot memory (`layer: "bot"`) is enabled independently of `enabled` (defaults to `enabled`). */
-  readonly botEnabled?: boolean
-  /** botMemory：会话另在自己的块或 Bot 上下文中看到 Bot 的记忆。 */
-  index(
-    project: string | null,
-    tools: boolean | MemoryToolAccess,
-    botMemory?: boolean,
-  ): Promise<string>
-  /** The Bot's own memory index, which its work sessions get ahead of the project's and global. */
-  botIndex?(botId: string, tools?: boolean | MemoryToolAccess): Promise<string>
-  /** Tool guidance block for Bot sessions when global/project memory is off and Bot memory is on. */
-  botOnlyIndex?(tools: boolean | MemoryToolAccess): string
-  save(
-    scope: MemoryScope,
-    id: string | null,
-    draft: MemoryDraft,
-    by: MemorySource,
-  ): Promise<{ entry: MemoryEntry; undo: string | null }>
-  remove(
-    scope: MemoryScope,
-    id: string,
-    by: MemorySource,
-  ): Promise<{ undo: string | null; title: string }>
-  undo(undoId: string): Promise<'undone' | 'changed' | 'gone'>
-}
-
-/** A memory write an agent made directly, as its thread records it. */
-export interface MemoryWritten {
-  layer: MemoryLayer
-  action: MemoryAction
-  memoryId: string
-  title: string
-  undo: string | null
-}
-
-/** A global or external bot memory write an agent proposed, waiting in its thread for the user. */
-export interface MemoryProposal {
-  layer?: 'global' | 'bot'
-  action: MemoryAction
-  memoryId: string | null
-  title: string
-  draft: MemoryDraft | null
-}
-
-export type BotWorkPermissionReason =
-  'question' | 'plan' | 'elicitation' | 'risky' | 'outside_scope' | 'above_grant' | 'other'
-
-export interface BotWorkPermissionSnapshot {
-  workSessionId: string
-  botId: string
-  /** Owning BotRequest id recorded on the work session, for startup-safe lookup before `sessionId` binding. */
-  botRequestId?: string
-  requestId: string
-  toolEntryId: string
-  toolTitle: string
-  toolKind: ToolEntry['toolKind']
-  agentId: AgentId
-  hostId: string | null
-  hostName: string | null
-  projectPath: string
-  locations: ToolEntry['locations']
-  rawInput?: string
-  permission: NonNullable<ToolEntry['permission']>
-  reason: BotWorkPermissionReason
-  /** True when the request requires explicit user approval and the Bot must not self-approve it. */
-  requiresUser: boolean
-  /** Resolved concrete MCP tool `(server, tool)` when Kettu could identify one unambiguously. */
-  mcpTool?: { server: string; tool: string }
-}
-
-export interface SessionManagerDeps {
-  platform: Platform
-  /** Running Kettu version, recorded on resume events so the thread shows what resumed it. */
-  appVersion?: string
-  /** Server-authoritative identity of this host, used for sub-session permission scope checks. */
-  hostId?: string
-  /** Kettu application data directory, blocked from Bot extra-folder and subdirectory sessions. */
-  userDataPath?: string
-  agents: AgentManager
-  projects: Projects
-  scratch: ScratchFolders
-  /** Makes and prepares sessions' worktrees; without it no session gets one. */
-  worktrees?: WorktreeManager
-  /** Compares the files of a paired computer's step with its `allowedPaths`; without it none are. */
-  stepGit?: StepPathsGit
-  file: JsonFile<SessionsFile>
-  /** External content-addressed store for frozen prompt prefixes; defaults next to `sessions.json`. */
-  promptPrefixes?: PromptPrefixStore
-  /** Live snapshot of actively running user sessions for restart/crash interruption detection. */
-  runningSessions?: JsonFile<RunningSessionsFile>
-  /** Messages no session took, kept until a window takes them back. */
-  returned: JsonFile<ReturnedFile>
-  /** Hands a streamed artifact write's arguments to the artifacts' viewers. */
-  artifactWrite?: (
-    sessionId: string,
-    write: Extract<MapperEffect, { kind: 'artifactWrite' }>,
-  ) => void
-  /** The user's answers about each folder's own MCP servers; without them none start. */
-  projectMcp?: ProjectMcpAnswers
-  /**
-   * The user's answers about each folder's own settings, Claude Code's hooks among them; without
-   * them none apply.
-   */
-  projectHooks?: ProjectHooksAnswers
-  /** Reads what a folder declares for an agent; without it Kettu runs none of its servers. */
-  folderDeclared?(cwd: string, agentId: AgentId): Promise<FolderDeclared>
-  /** Adds `cwd` to Gemini CLI's `trustedFolders.json` and returns the resolved rule path. */
-  trustGeminiFolder?(agentId: AgentId, cwd: string): Promise<string>
-  /** Notifies ports when a folder's project config authorization (allow/skip/reset) changes. */
-  onProjectConfigConsentsChanged?(change?: {
-    folder?: string
-    action?: 'allow' | 'reset' | 'answer'
-  }): void
-  /** Whether a port is still open, so a failed start knows whether its window can take its message. */
-  portOpen(portId: string): boolean
-  /** Whether Kettu's Computer use is currently enabled in host settings. */
-  computerUseEnabled?(): boolean
-  /** The paired device an open port serves, null for a window's; without it every port is one. */
-  portDevice?(portId: string): PortDevice | null
-  /** Whether at least one full local desktop window port is connected to this host. */
-  hasLocalPort?(): boolean
-  /** Where threads are stored; without it every session opens through its agent. */
-  threads: ThreadStore | null
-  /** Dual-channel read-only Session Import 2.0 discovery & preview service. */
-  importDiscovery?: SessionImportDiscoveryService
-  /** Active Kettu account id for filtering account-owned artifacts out of session outputs. */
-  artifactAccount?(): string | null
-  /** 当会话存储历史被删除、截断或重写时通知外部缓存（例如媒体路径授权正缓存）失效。 */
-  onThreadHistoryChanged?(sessionId: string): void
-  /** Called for live (non-replayed) user or tool thread entries so usage trackers can observe them. */
-  onThreadEntry?(sessionId: string, agentId: AgentId, entry: ThreadEntry): void
-  /**
-   * The text of a file a session's agent keeps for it, read only from that session's own folder;
-   * null when it cannot be read. Without it no such file is read.
-   */
-  agentFile?(sessionId: string, path: string): Promise<string | null>
-  /**
-   * The text of a file in the folder a session works in, read as the Files pane reads one; null
-   * when it cannot be read there. Without it no such file is read.
-   */
-  projectFile?(sessionId: string, path: string): Promise<string | null>
-  /** The empty folder the hidden sessions for the outline's titles run in. */
-  reportsDir: string
-  diagnostics: Diagnostics
-  git(): GitServiceApi | null
-  events: SessionEvents
-  /** Agent-scoped model provider manager (direct upstream or local protocol conversion). */
-  agentProviders?: AgentProviderManager
-  /** On-demand local protocol conversion sidecar supervisor. */
-  protocolBridge?: ProtocolBridgeSupervisor
-  /** Each agent's options for New session, kept from its new sessions and the user's choices. */
-  options?: AgentOptionsStore
-  /** Where each turn's usage is recorded; without it nothing is. */
-  usage?: {
-    record(rows: UsageRow[]): void
-    /** Reads what is new in these agents' logs, when Usage on this computer is on. */
-    syncAgents(agentIds: AgentId[]): Promise<void>
-    /** 读取传统线程缺失的每回合用量明细；传入 `turnEntryIds` 时可按主键精准点查。 */
-    sessionTurnUsage?(
-      sessionId: string,
-      turnEntryIds?: readonly string[],
-    ): Promise<Record<string, TurnUsage>>
-    /** 采集 Antigravity 子代理（含嵌套后代）的落盘用量并幂等写入 `source = 'kettu'`。 */
-    recordAntigravitySubagents?(
-      target: AntigravitySubagentUsageTarget,
-    ): Promise<Record<string, TokenTotals>>
-    /** Reads aggregated Antigravity subagent usage stored under `ob-sub:` keys, for cost estimates. */
-    subagentTurnUsage?(agentId: AgentId, acpSessionId: string): Promise<TurnUsage | null>
-    /** Reads cumulative Antigravity tokens and estimated cost from disk without writing to the DB. */
-    readAntigravitySessionSnapshot?(
-      target: AntigravitySessionUsageTarget,
-    ): Promise<AntigravitySessionUsageSnapshot | null>
-  }
-  /** Reads how long a session's prompt cache lasts from the agent's own transcript. */
-  cacheTtl?: CacheTtlReader
-  /** Reads a session's requests to its model from the agent's own record of the session. */
-  modelRequests?: ModelRequestsReader
-  /**
-   * Reads how a Claude Code session last ran outside Kettu and whether a process there still has
-   * it open; without it a session is imported and attached unchecked.
-   */
-  outside?: OutsideReader
-  /** 删除墓碑保留上限（默认 `SESSION_LIST_TOMBSTONE_LIMIT`），便于测试覆盖窗口溢出回退。 */
-  listTombstoneLimit?: number
-  /** When idle Claude Code sessions let their agent go; without it they follow `timings`. */
-  idleRelease?: IdleRelease
-  /** The attachments drafts and queued prompts hold; without it a prompt carries none. */
-  attachments?: Attachments
-  /** macOS file access probing, protected attachment copy, and session copy cleanup. */
-  fileAccess?: {
-    isDesktopApp: boolean
-    homeDir: string
-    probeFullDiskAccess: () => Promise<FileAccessStatus>
-    copyProtectedPath: (sourcePath: string, sentDir: string) => Promise<string | null>
-    removeSessionCopies: (sessionId: string) => Promise<void>
-    stopped?: (sessionId: string) => void
-  }
-  /** The artifacts service; without it every attach passes no MCP servers. */
-  mcp?: SessionMcp
-  /**
-   * The skills an attach of the session passes, Kettu's own with them when `kettu`, the session
-   * reaching Kettu's server, and a workflow step's own; without it none.
-   */
-  skills?: (
-    record: SessionRecord,
-    kettu: boolean,
-  ) => Promise<Pick<SessionOptions, 'skillRoots' | 'localPlugins'>>
-  /**
-   * Skills delivered through Kettu's `read_skill` MCP tool for agents that do not load skill
-   * folders themselves; null for folder-based agents.
-   */
-  toolSkills?: (record: SessionRecord) => readonly SessionSkill[] | null
-  /** Kettu's own slash commands; without it a text goes as typed. */
-  commands?: SessionCommands
-  /** Kettu's own roles; without it no session starts as one. */
-  roles?: SessionRoles
-  /** Plugins' hooks on Kettu's own events; without it none are told. */
-  plugins?: SessionPlugins
-  /** Kettu's memory; without it no session is handed any. */
-  memory?: SessionMemoryDeps
-  /** The prepared sessions not yet adopted or removed, kept for the host after a crash. */
-  prepared?: PreparedRecords
-  /** What to watch for changes to the agent's options in a folder; without it nothing is. */
-  settingsTargets?: (agentId: AgentId, folder: string) => WatchTarget[]
-  /** The host's settings, read as a turn starts for whether a title is to be written. */
-  settings: () => HostSettings
-  /** What a routine's run hears of its session; set once the routines manager exists. */
-  routine?: RoutineSessionHooksRef
-  /** Returns the workspace-scoped permission boundary restored for one of a Bot's chats. */
-  botMainScope?(botId: string, agentId: AgentId, sessionId: string): PermissionScope | null
-  /** The level one of a Bot's chats runs at, which a new agent taking it over starts at too. */
-  botChatLevel?(botId: string, sessionId: string): BotGrantLevel | null
-  /** 返回 Bot 对话的入口权限上限，用于群聊对话原生模式切换的安全校验。 */
-  botChatCeiling?(botId: string, sessionId: string): BotGrantLevel
-  /** The name the chat strip gives one of a Bot's chats; null for a work session. */
-  botChatName?(
-    botId: string,
-    sessionId: string,
-  ): { main: true } | { main: false; title: string } | null
-  /** 判断 `bot_main` 会话归属的对话当前是否允许自动生成/同步标题（未归档、非外部渠道、未手动改名且未被任务占用）。 */
-  botChatAutoTitleEligible?(sessionId: string, botId?: string): boolean
-  /** 当 `bot_main` 会话自动生成或同步到新标题时通知 `BotManager` 回写 `chat.title`。 */
-  onBotChatTitleChanged?(sessionId: string, title: string, source: 'auto' | 'regenerate'): void
-  /** Folders a Bot session may read outside its own: the Bot's local grants and one-time grants. */
-  botReadRoots?(botId: string, sessionId: string): string[]
-  /** Extra local folders explicitly granted write/commands/full access to a Bot. */
-  botWriteRoots?(botId: string, sessionId: string): string[]
-  /** Whether this Bot currently holds a persistent MCP tool grant for `(server, tool)`. */
-  botHasMcpToolGrant?(botId: string, server: string, tool: string): boolean
-  /** Persists a concrete MCP tool grant on this Bot after explicit user approval. */
-  grantBotMcpTool?(botId: string, server: string, tool: string): Promise<boolean | void>
-  /** Brings an archived chat back as one of its Bot's chats; false when no Bot keeps it. */
-  restoreBotChat?(sessionId: string): Promise<boolean>
-  /** Notifies BotManager after a `bot_main` session is archived so `bot.chats` and sidebar state stay in sync. */
-  onBotChatArchived?(sessionId: string): Promise<boolean | void>
-  /** Returns the hidden `<kettu-bot-context>` system block for one of a Bot's chats. */
-  botMainContext?(
-    botId: string,
-    sessionId: string,
-    options?: { chatId?: string },
-  ): Promise<string | null>
-  /** The hidden block for a Bot's work session: how its change is checked and delivered. */
-  botWorkContext?(botId: string, sessionId: string): Promise<string | null>
-  /** 按候选 handle 解析普通会话当前可见的真实 Bot，用于注入隐藏的句中提及交接引导。 */
-  botMentionTargets?(sessionId: string, handles: readonly string[]): Promise<BotMentionTarget[]>
-  /** Whether `sessionId` is a Bot main session with active in-flight dispatched work. */
-  botMainHasActiveWork?(sessionId: string): boolean
-  /** Whether `sessionId` is currently answering a cross-Bot or `@handle` hand-off turn. */
-  botMainServingHandoff?(sessionId: string): boolean
-  /**
-   * Local `bot_work` session IDs whose work belonged to `sessionId` (or was handed off from it)
-   * and has settled/reported back, so user continuation can resolve residual auto inbox cards.
-   */
-  botMainReportedWorkSessions?(sessionId: string): readonly string[]
-  /** Whether the owning Bot of a `bot_main` session is currently paused. */
-  botPaused?(botId: string): boolean
-  /** Max concurrent sessions auto-resumed after an update restart (defaults to 2). */
-  updateAutoResumeConcurrency?: number
-  /** Whether `sessionId` is a local `bot_work` session owned by an active unfinished `BotRequest`. */
-  botWorkHasActiveRequest?(sessionId: string): boolean
-  /** Whether `sessionId` is linked to any non-deletable unfinished `BotRequest`. */
-  botWorkHasUnfinishedRequest?(sessionId: string): boolean
-  /** Fail-closed BotManager retention guard for a local `bot_work` session. */
-  botWorkProtectedForRetention?(sessionId: string): boolean
-  /** Notifies host/BotManager after expired archived `bot_work` sessions were pruned. */
-  onBotWorkPruned?(sessionIds: readonly string[]): Promise<void>
-  /** Whether a local `bot_work` session is linked only to superseded `BotRequest` attempts. */
-  botWorkSuperseded?(sessionId: string): boolean
-  /** Whether BotManager already reports completion of local `workSessionId` back to `callerSessionId`. */
-  botWorkReportsTo?(workSessionId: string, callerSessionId: string): boolean
-  /** Whether an SSH card of the session has an outcome that has not reached it yet. */
-  sshOutcomeOwed?(sessionId: string): boolean
-  /** 该本地会话是否正处于运行中的工作流步骤（阻止 idle in view 误释放引发失步）。 */
-  workflowStepActive?(sessionId: string): boolean
-  /** Resolves Bot `FromSession` metadata for attributing prompts inside its work sessions. */
-  botWorkFrom?(bot: BotSessionRef, level?: BotGrantLevel): FromSession | null
-  /** Fallback Bot work permission ceiling lookup from the Bot dispatch ledger (for legacy sessions). */
-  botWorkPermission?(sessionId: string): RemoteSessionPermission | null
-  /** Default visibility for a Bot's new project work sessions (`bot_private` or `project`). */
-  botDefaultWorkVisibility?(botId: string): BotWorkVisibility
-  /** Notifies BotManager when a local `bot_work` session's visibility changes in place. */
-  onBotWorkVisibilityChanged?(sessionId: string, visibility: BotWorkVisibility): void
-  /** Called when a local `bot_work` session pauses on a permission, question, plan, or elicitation. */
-  botWorkPermissionRequested?(snapshot: BotWorkPermissionSnapshot): void
-  /** Called when a local `bot_work` session's pending permission request settles. */
-  botWorkPermissionSettled?(
-    workSessionId: string,
-    requestId: string,
-    result: NonNullable<ToolEntry['permissionResult']>,
-  ): void
-  /** Called when a local `bot_work` session asks to access a desktop app via Computer Use. */
-  botWorkComputerAppRequested?(info: {
-    workSessionId: string
-    workSessionTitle: string
-    botId: string
-    requestId: number
-    app: ComputerApp
-  }): void
-  /** Called when a local `bot_work` session pauses on Computer Use setup/permissions. */
-  botWorkComputerSetupRequested?(info: {
-    workSessionId: string
-    workSessionTitle: string
-    botId: string
-    requestId: number
-    steps: ComputerSetupStep[]
-  }): void
-  /** Called when a local `bot_work` session's escalated Computer Use request settles. */
-  botWorkComputerRequestSettled?(workSessionId: string, key: string): void
-  /** A file the user sent in one of a Bot's chats, for the Bot's space to keep. */
-  botChatFileSent?(
-    sessionId: string,
-    name: string,
-    bytes: Uint8Array,
-    mimeType?: string | null,
-  ): void
-  /** Forwards a user's answer from an escalated `bot_work_request` card in Bot main chat back to its work session. */
-  botWorkRequestAnswered?(
-    mainSessionId: string,
-    requestId: string,
-    answer: BotWorkPermissionAnswer,
-    device?: FromDevice,
-  ): Promise<NonNullable<ToolEntry['permissionResult']>>
-  /** Extra client ports showing a session via another surface (such as `bots.show`). */
-  showingPorts?(sessionId: string): readonly string[]
-  /** Notifies the host whenever a real user submits a prompt to a session (not `{ kettu: true }`). */
-  onUserPrompt?(sessionId: string): void
-  /** Notifies BotManager when a local `bot_work` session emits turn activity or background-wait state changes. */
-  onBotWorkActivity?(sessionId: string, kind: 'activity' | 'state'): void
-  /** What a workflow step hears of its session; set once the task engine exists. */
-  task?: TaskSessionHooksRef
-  /** The workflow suggestions that wait for the user's answer in a session, which it counts. */
-  cards?: {
-    waiting(sessionId: string): number
-    /** A turn started, so the suggestions that waited stop waiting on the session. */
-    turnStarted(sessionId: string): void
-  }
-  /** Non-blocking Agent inbox store hooks for auto reports, blob retention, and deletion cleanup. */
-  agentInbox?: {
-    hasTurnItem(sessionId: string, turnId: string, kinds?: readonly AgentInboxKind[]): boolean
-    add(input: CreateAgentInboxItemInput): void
-    blobHashesForSession(sessionId: string): Set<string>
-    resolveOpenForSessions?(sessionIds: readonly string[], options?: ResolveAgentInboxOptions): void
-    removeForSessions(sessionIds: readonly string[]): void
-  }
-  /** Optional turn-undo executor override for deterministic lifecycle concurrency tests. */
-  applyTurnUndo?: typeof applyTurnUndo
-  timings?: Partial<SessionTimings>
-  now?: () => number
-}
-
-type Failure = (
-  | { action: 'create' }
-  | { action: 'load' }
-  | { action: 'resume' }
-  | {
-      action: 'prompt'
-      content: UserContent[]
-      entryId: string | null
-      interSession?: InterSessionKind
-    }
-) & { codexProvider?: boolean }
-
-/** The port that sent a turn and the paired device it served then, null for a window's. */
-export interface TurnSender {
-  portId: string
-  device: PortDevice | null
-}
-
-interface TurnCacheCheck {
-  /** Whether the existing pre-send cache expiry notice already covered this turn's expiry. */
-  knownExpiredBeforeSend: boolean
-  /** Known cache TTL before the turn started, if any (from `expiryOf` / `knownExpiry`). */
-  knownTtlBeforeSend: number | null
-  /** Timestamp of the last request before this turn started, if any. */
-  lastRequestAtBeforeSend: number | null
-  /** Most recent request timestamp observed during this turn, for mid-turn TTL expiry checks. */
-  lastObservedRequestAt: number | null
-  /** Confirmed TTL expiry observed when cache was not already covered by the pre-send notice. */
-  expiredMidTurn: boolean
-  /** Confirmed compaction completed between the baseline turn and the end of this turn. */
-  compacted: boolean
-  /** Number of model requests observed during this turn. */
-  requestCount: number
-}
-
-/** 回合取消链路的关键阶段单调时间戳（毫秒），用于定位停止卡顿阶段（#4721 / #4722）。 */
-interface TurnCancelTrace {
-  requestedAt: number
-  dispatchedAt: number | null
-  dispatchOutcome: 'sent' | 'raced' | 'failed' | 'no_connection' | 'before_prompt' | null
-  promptExitedAt: number | null
-  promptOutcome: string | null
-  fallbackTriggered: boolean
-}
-
-function elapsedCancelMs(start: number, end: number): number {
-  return Math.max(0, Math.round(end - start))
-}
-
-interface Turn {
-  /** Stable host-generated identifier for this turn (used to deduplicate auto inbox reports). */
-  turnId: string
-  startedAt: number
-  /** Start of the active reply segment, reset on wakeup or follow-up after background wait. */
-  segmentStartedAt: number
-  /** Whether the current reply segment already emitted `turn_end` upon entering background wait. */
-  settledByWait: boolean
-  /** Whether the current reply segment already marked unread / sent `turn-ended` attention on wait. */
-  notifiedByWait: boolean
-  /** Entry id of the `turn_end` emitted on background wait so `endTurn` can attach usage to it. */
-  waitingTurnEndId: string | null
-  /** As the user wrote it, with the attachments as their records show them. */
-  content: UserContent[]
-  /** The message as it came in, given back when the turn fails before the agent added anything. */
-  written: UserContent[]
-  /** The records the prompt was sent with, released as the turn ends unless it is given back. */
-  attachments: string[]
-  /** The user entry the turn started with, which shows how its attachments went. */
-  entryId: string | null
-  /**
-   * Ordered user entry ids (opening prompt, steered inter-session prompts, or prior segment
-   * entries before a waiting-background reset) whose senders asked for a turn-end report.
-   */
-  reportEntryIds?: string[]
-  /** Set when `stop_session` cancels this turn so no redundant stop report wakes the caller. */
-  suppressReport?: boolean
-  /** Set when Kettu ends a turn that had finished its reply and only waited on background work. */
-  endedFromWait?: boolean
-  /** 本轮正常结束后保持已读（不置未读与提醒）；若期间出现人工输入、审批阻塞或报错则失效。 */
-  markReadOnEnd?: boolean
-  /** The window or device that sent the message, which a failed turn gives it back to. */
-  portId: string | null
-  ended: boolean
-  cancelRequested: boolean
-  /** Whether `connection.prompt(...)` has been dispatched for the current attempt (or an agent turn). */
-  promptDispatched?: boolean
-  /** What must finish before the agent gets the prompt; the turn fails when it does. */
-  ready?: Promise<void>
-  /** 取消请求发出后的阶段耗时追踪记录，在 endTurn/failTurn 收敛时消费并输出日志。 */
-  cancelTrace?: TurnCancelTrace
-  fallback: ReturnType<typeof setTimeout> | null
-  /** Aborts an in-flight poisoned-process backoff timer immediately on cancel, close, or shutdown. */
-  agyPoisonRetryAbort?: (() => void) | null
-  /** Bot 汇报/唤醒回合的保守型静默超时探针状态；普通回合或未启用时为 null。 */
-  silentStall: SilentStallState | null
-  /** Epoch ms of the latest substantive turn activity (prompt dispatch, output chunk, or tool end). */
-  lastActivityAt: number
-  /**
-   * Epoch ms of the latest reply or thought text of the response under way, or null when the agent
-   * has yet to write since the prompt, a steered message or its latest tool call.
-   */
-  lastOutputAt: number | null
-  /** Lazy timer that surfaces `modelWait` when a running turn goes silent without active tools. */
-  modelWaitTimer: ReturnType<typeof setTimeout> | null
-  /** Wall-clock ms when `modelWaitTimer` is scheduled to fire, avoiding churn during streaming. */
-  modelWaitDueAt: number
-  /** The agent reported a request of the session's thread during the turn. */
-  requested: boolean
-  /** The agent started it between the host's turns, with no message, and says when it ends. */
-  byAgent: boolean
-  /** 本回合启动前上一轮留下的限额窗口信息（`openTurn` 清除 `lastTurn` 前捕获，用于判定同窗口重复失败）。 */
-  priorLimit: LastTurnLimit | null
-  /**
-   * Non-false when this turn carries an inter-session message or passive notification/report:
-   * `'notification'` for passive child completion reports and non-directive notifications,
-   * `'directive'` for active follow-up task instructions (e.g. `send_message`).
-   */
-  interSession: false | InterSessionKind
-  /** True when a user explicitly retried a failed `bot_work` turn and may recreate a removed clean worktree. */
-  recoverGoneWorktree?: boolean
-  /** Trailing `turn_failed` notice id from a manual retry so an output-free re-failure updates in place. */
-  retryNoticeId: string | null
-  /** Whether the turn added visible output, work, or steered input to the thread. */
-  hadOutput: boolean
-  /** Told once it has ended, as an edit from a message waits for the turn it stops. */
-  ends: (() => void)[]
-  /** The next message the agent's tool suggested in the turn, shown once it ends normally. */
-  suggestion: string | null
-  /** Next-message suggestion outcome extracted from a hidden reply-tail marker. */
-  markerSuggestion: { text: string | null; status: MarkerSuggestStatus } | null
-  /** Provider turn id reported when the turn finished (e.g. Codex turn id for `thread/sample`). */
-  providerTurnId: string | null
-  /** Codex model active when this turn dispatched its prompt, for compaction recovery tracking. */
-  codexModel?: string | null
-  /** Snapshot and observed events for post-turn prompt cache hit-drop evaluation. */
-  cacheCheck: TurnCacheCheck
-  /** Kettu-initiated automatic `/compact` turn triggered to recover from context overflow. */
-  autoCompact?: {
-    replay?: {
-      content: UserContent[]
-      written: UserContent[]
-      entryId: string | null
-      portId: string | null
-      interSession: false | InterSessionKind
-      userTurn: boolean
-      channelTurn?: boolean
-    }
-    chosen?: boolean
-    chosenInterSession?: boolean
-    noticeId?: string | null
-    reason?: string | null
-  }
-}
-
-/**
- * In-flight idle-boundary proactive `/compact` fallback for an Antigravity session.
- * Runs outside normal turn status transitions so it never wakes parent Bots or emits
- * spurious turn notifications, and yields immediately when user input or teardown arrives.
- */
-interface ProactiveCompactRun {
-  connection: AgentConnection
-  acpSessionId: string
-  turnCount: number
-  baselineUsed: number
-  baselineSize: number
-  aborted: boolean
-  cancelling: boolean
-  promise: Promise<void>
-}
-
-/** What `sessions.prepare` asks for: the agent and where the session will work. */
-interface PrepareParams {
-  agentId: AgentId
-  projectPath: string | null
-  parentId?: string
-  provider?: SessionProviderView | null
-  explicitOfficial?: boolean
-}
-
-/** Bot-owned metadata attached to a prepared `bot_main` session to enforce strict Bot isolation. */
-interface BotPreparedMeta {
-  botId: string
-  chatId: string | null
-  workspaceDir: string
-  workspaceScoped: boolean
-  level: BotGrantLevel
-  inheritAgentMode: boolean
-  mode: string | null
-  outside: boolean
-  autoTitle: boolean
-  botModeChosen: boolean
-  model: string | null
-  effort: string | null
 }
 
 /** Input shared by `prepareBotMainSession` and `createBotMainSession`. */
@@ -1985,631 +1204,12 @@ interface BotMainLaunchPlan {
   key: string
 }
 
-/** A session opened for a window's New session or Bot blank chat, outside the index until send. */
-interface Prepared {
-  portId: string
-  /** The agent, folder and parent it was asked for, so a request for the same one reuses it. */
-  key: string
-  params: PrepareParams
-  /** Present only for prepared sessions belonging to a Bot blank chat (`origin: 'bot_main'`). */
-  bot?: BotPreparedMeta
-  openedAt: number
-  notices: StartNotice[]
-  /** Settles once its values are set; rejects as the prepare fails. */
-  opening: Promise<void>
-  /** Its scratch folder was made for it, so it goes with it while still empty. */
-  scratch: boolean
-  /** Whether `newSession` was launched with the harness full-access flag. */
-  fullAccess: boolean
-  /** Whether this prepared session followed the agent's native permission mode without a Kettu override. */
-  followNativeMode?: boolean
-  /** Whether an external config file change triggered a refresh right before this prepare opened. */
-  externalConfigChanged?: boolean
-  /** Resolves once an in-flight `adopt` either claims this session or declines it. */
-  adopting: Promise<void> | null
-  unwatch: (() => void) | null
-  /** Host-side safety-net idle expiry timer for Bot prepared sessions. */
-  idleTimer?: ReturnType<typeof setTimeout> | null
-}
-
-/** A window's prepared sessions: the one New session shows, and the one opening in its place. */
-interface PreparedSlot {
-  current: Live | null
-  next: Live | null
-  /** The agent's settings changed since `current` opened, so a send waits for `next`. */
-  stale: boolean
-  /** The window's last prepare, which its agent refused until it signs in, as it asked for it. */
-  refused: PrepareParams | null
-}
-
-/** A window's Bot blank-chat prepared sessions, isolated from `preparedSlots` so split panes never clash. */
-interface BotPreparedSlot {
-  current: Live | null
-  next: Live | null
-  /** The agent's settings changed since `current` opened, so a send waits for `next`. */
-  stale: boolean
-}
-
-interface PendingRequest {
-  requestId: string
-  toolEntryId: string
-  options: PermissionOption[]
-  questions?: PendingQuestion[]
-  /** A plan to approve, whose answer names the mode it builds in. */
-  plan: boolean
-  elicitation?: PendingElicitation
-  /** Raised while no turn ran, as a plan Codex proposes once its turn has ended. */
-  outsideTurn: boolean
-  /** The agent waits for nothing: the request outlasts its turn and never holds the session. */
-  nonBlocking: boolean
-  /** Whether Kettu's command-safety heuristic flagged this request as high-risk/destructive. */
-  heuristicRisky: boolean
-  /** Kettu-synthesized session-level "Always allow in this session" metadata when offered. */
-  sessionAllow?: {
-    allowOnceId: string
-    action: SessionAlwaysAllowAction
-  }
-  /** Kettu-synthesized Bot-scoped persistent MCP tool authorization metadata when offered. */
-  botMcpAllow?: {
-    botId: string
-    server: string
-    tool: string
-    allowOnceId: string
-  }
-  answer(answer: PermissionAnswer): void
-}
-
-/**
- * The mode of a session another session's agent, plugin, or workflow started: the starter's
- * server-verified rank (null for an unranked harness), the mode it asked for, the server-verified
- * host/project scope relationship, and the resolved ceiling once the agent's own mode is known.
- */
-interface StartedModeHold {
-  starter: ModeRank | null
-  wanted: string | null
-  scope: StartedScope
-  ceiling: ModeRank | null
-}
-
-interface PendingRestart {
-  /** Its agent is being ended and opened again; before that it waits for what runs to end. */
-  running: boolean
-  /** The user chose to stop what runs, so nothing the agent does on its own holds it back. */
-  now: boolean
-  /** The restart stopped the turn, which paused a queue that was not paused before. */
-  unpause: boolean
-  /** Send now chose the first queued prompt as the turn ended. */
-  sendNext: boolean
-  /** Checks again whether it can start, for an end that nothing else tells of. */
-  timer: ReturnType<typeof setInterval> | null
-  since: number
-}
-
-interface Live {
-  id: string
-  record: SessionRecord
-  /** Bot chat id (`BotChat.id`) used to resolve initial `<kettu-bot-context>` before `chat.sessionId` binds. */
-  botChatId?: string
-  /** The library as the agent last attached with it, from `SessionMcp.libraryPrint`. */
-  libraryPrint?: Record<string, string>
-  /** The extensions as the agent last attached with them, from `SessionMcp.extensionPrint`. */
-  extensionPrint?: string
-  /** The extensions the user was told of and chose not to restart for. */
-  restartHintDismissed?: string
-  /** A restart the user asked for, from the request until the agent is back or it failed. */
-  restart: PendingRestart | null
-  /** The last restart's line, while the tools it is to count are not all known. */
-  restartLine?: { id: string; before: ToolNames } | null
-  saved: boolean
-  thread: ThreadState
-  seq: number
-  queue: Patch[]
-  timer: ReturnType<typeof setTimeout> | null
-  timerMode: 'normal' | 'stream' | null
-  lastFlushAt: number
-  counter: number
-  scope: TurnScope
-  replaying: boolean
-  turn: Turn | null
-  /** For a subagent: whether its own work is running, from its last state. */
-  childRunning: boolean
-  childStartedAt: number | null
-  mentioned: boolean
-  permissions: Map<string, PendingRequest>
-  /** Escalated work-session requests waiting for the user in this Bot main chat, by request id. */
-  workRequests: Map<
-    string,
-    { entryId: string; workSessionId: string; permission: NonNullable<ToolEntry['permission']> }
-  >
-  /** Who answered the latest requests, by request id: a device, or null for a window. */
-  answered: Map<string, FromDevice | null>
-  /** Each waiting new origin's entry, by `originKey`. */
-  origins: Map<string, string>
-  /** Publish cards that outlived the turn that opened them, which no turn waits on. */
-  lateCards: Set<string>
-  /** Who answered the latest new origins, by entry id: a device, or null for a window. */
-  originsAnswered: Map<string, FromDevice | null>
-  /** Each first use of an app that waits for the user: its entry, by the request's id. */
-  apps: Map<number, string>
-  /** Who answered the latest first uses of apps, by entry id: a device, or null for a window. */
-  appsAnswered: Map<string, FromDevice | null>
-  /** Each setup a call waits on: its entry, by the request's id. */
-  setups: Map<number, string>
-  /** Each blocking macOS file access request waiting on the user: its entry, by request id. */
-  fileAccessRequests: Map<number, string>
-  /** The step the agent asked the user to do on its page, and the first answer a client gave. */
-  ask: {
-    entryId: string
-    answer: { outcome: ControlOutcome; device: FromDevice | null } | null
-  } | null
-  /** Who answered the latest control asks, by entry id: a device, or null for a window. */
-  asksAnswered: Map<string, FromDevice | null>
-  /** When each request that waits began to, by the id `waitingIds` gives it. */
-  waitingSince: Map<string, number>
-  /** The tool calls its thread runs now, for the summary's activity. */
-  activity: ToolActivity
-  /** Who sent the latest turn: a window's or a device's port, and the device it serves. */
-  sender: TurnSender | null
-  /** Last interactive turn sender preserved across internal turns (`portId === null`) for browser routing. */
-  lastBrowserSender: TurnSender | null
-  failure: Failure | null
-  /** The sign-in notices it shows, settled once the agent reports it is signed in. */
-  signInNotices: string[]
-  unread: boolean
-  /** The current error was in front of the user, so the row no longer marks it. */
-  errorSeen: boolean
-  connection: AgentConnection | null
-  /** Agent id that owns `connection` while attached, preventing cross-agent connection reuse. */
-  connectionAgentId: AgentId | null
-  /** Active per-process token lease held against the local protocol bridge, when converted. */
-  bridgeLease: SessionBridgeLease | null
-  /** Unsubscribe handle for unavoidable bridge origin changes on `bridgeLease`. */
-  bridgeOriginUnsub: (() => void) | null
-  /** Last bridge lease token attached to this session, kept for post-exit conversion error lookup. */
-  lastBridgeToken: string | null
-  target: SessionTarget
-  opening: Promise<void> | null
-  /** `session/resume` for a session brought back from its stored thread, shared by its callers. */
-  attaching: Promise<AgentConnection> | null
-  /** Aborts an in-flight `attachStored` when the turn is cancelled or the session closes. */
-  attachAbort: AbortController | null
-  /** Teardown of a stale or unresponsive connection that the next attach waits on. */
-  detaching: Promise<void> | null
-  /** Exclusive token held across an agent or provider handoff until the next turn starts. */
-  handoff: symbol | null
-  /** Monotonic lifecycle generation bumped on handoff and close to invalidate stale awaits. */
-  handoffGeneration: number
-  /** Monotonic history generation bumped on rewind, put-back, branch switch, takeover, and undo. */
-  historyGeneration: number
-  /** Set while the session's tree closes, so no late update brings a child back. */
-  closing: boolean
-  /** Set while a native branch switch is in progress for this session. */
-  switchingBranch?: boolean
-  /** Set as it is deleted, or its project removed, so a start it interrupts fails `not_found`. */
-  removing: boolean
-  /** Each entry's position in the stored thread, which pages are read by. */
-  positions: Map<string, number>
-  /**
-   * The position from which `thread.order` holds every entry; 0 when it holds the whole thread.
-   * Before it, the agent, thought and tool entries stay in the store (`positions` still names
-   * them), and the rest stays here.
-   */
-  windowFrom: number
-  /** Reading back what the window left in the store, for what needs the whole thread. */
-  wholeLoading: Promise<void> | null
-  /** Until when memory keeps the whole thread it read back, for the work that read it. */
-  wholeUntil: number
-  /** Patches for entries the window left in the store, held while each is read back. */
-  lateLoads: Map<string, Patch[]>
-  nextPos: number
-  /** Entries changed since the last checkpoint. */
-  dirty: Set<string>
-  /** The stored part of the session view, or the head, changed since the last checkpoint. */
-  sessionDirty: boolean
-  /**
-   * The next checkpoint replaces the stored thread: after a replay, or a write that conflicted or
-   * replaced it. Only a thread memory holds whole is written so (`holdsWholeThread`).
-   */
-  rewrite: boolean
-  /** Checkpoints sent to the thread store, which the writes that fail compare. */
-  writes: number
-  /** 当前仍在 writer worker 执行中的 checkpoint 写入计数，用于对非 final 落盘做单飞背压合并。 */
-  inFlightWrites: number
-  /** 在途写入期间累积了新脏数据，待当前写入结束后立即合并补写一次。 */
-  checkpointPending: boolean
-  /** 最近一次持久化写入的结果 Promise，用于子代理卸载前确认落盘完成。 */
-  lastWrite: Promise<boolean>
-  /** Writes that failed in a row, and when the next may go; 0 while they succeed. */
-  writeFailures: number
-  retryAt: number
-  /** The thread says the disk is full, until a write succeeds again. */
-  fullNoticed: boolean
-  /** Entry id of the latest agent_stopped notice emitted by failTurn, for exit-detail enrichment. */
-  cutNoticeId: string | null
-  /** A replay failed partway, so the thread is not stored until one completes. */
-  partial: boolean
-  /** A replay resolved with zero entries, so an empty snapshot is not cached until entries arrive. */
-  emptyReplay: boolean
-  /** Bytes of sent attachments for the next checkpoint, by hash. */
-  blobs: Map<string, StoredBlob>
-  /** The entries the host keeps while a replay rebuilds the thread, which the agent does not send. */
-  keeper: ReplayKeeper | null
-  /** 宿主 MCP 刚执行完的工作流卡片工具结果队列，供 ACP 省略输出时按序补齐卡片元数据。 */
-  pendingWorkflowResults: {
-    tool: WorkflowCardTool
-    text: string
-    structured?: Record<string, unknown>
-  }[]
-  /** 重放前已缓存的工作流卡片工具输出，避免 `session/load` 重放省略输出导致卡片元数据丢失。 */
-  replayWorkflowResults: Map<
-    string,
-    { content: ToolEntry['content']; structured?: Record<string, unknown> }
-  > | null
-  /** Linked plan step session ids snapshotted before a replay reset so step-to-child links survive replay. */
-  replayPlanItems: PlanItem[] | null
-  checkpointTimer: ReturnType<typeof setTimeout> | null
-  /** Something was sent or set since it went live; one only opened to read is let go sooner. */
-  used: boolean
-  /** It attached as the user started typing, before anything was sent. */
-  typed: boolean
-  /** A new session's first message, in its thread already, to send once the session has started. */
-  first: {
-    content: UserContent[]
-    entryId: string
-    from?: FromSession
-    device?: FromDevice
-    kettu?: true
-    /** The user's own message (typed or from a paired device), so its turn is a user turn. */
-    user?: true
-    portId?: string
-  } | null
-  /** A first message that waits for its worktree's preparation, which sends it. */
-  heldFirst: Live['first']
-  /** Optional cancellation signal for non-interactive routine startup before its first prompt. */
-  startSignal?: AbortSignal
-  /** Ref-counted hold keeping a session alive between opening/preparation and prompt submission. */
-  promptSubmitHolds: number
-  /** Who queued each waiting prompt, by item id; apart from the queue, which every client sees. */
-  queuedBy: Map<string, string>
-  /** Client UI language (BCP 47 tag) of each waiting prompt, by item id. */
-  queuedLanguages: Map<string, string>
-  /**
-   * Lifecycle callbacks and due-checks for waiting prompts Kettu queued itself (such as workflow
-   * round handoffs or step reminders), keyed by queued item id.
-   */
-  kettuQueued: Map<string, KettuQueuedMeta>
-  /** In-flight steering attempts keyed by queued item id to coordinate removal and delivery. */
-  steeringInFlight: Map<
-    string,
-    {
-      item: QueuedPrompt
-      phase: 'preparing' | 'sending'
-      cancelled: boolean
-      promise: Promise<'steered' | 'promptRequired' | 'cancelled'>
-    }
-  >
-  /** Active interruptible waits (such as clock.sleep or Claude's Sleep) in the running turn. */
-  interruptibleWaits: Set<string>
-  /** Prevents concurrent interruptible-wait wakeups on the same session. */
-  wakingInterruptible: boolean
-  /** The last turn began with the user's own message, which owes no step report. */
-  userTurn: boolean
-  /** The last turn arrived from an external channel (Telegram/Slack/Feishu/etc., DM or group). */
-  channelTurn: boolean
-  /** The message that gave the session its first title, for a written title, and its tries. */
-  titlePrompt: UserContent[] | null
-  /** UI language (BCP 47 tag) of the client that sent `titlePrompt`, or null to use host locale. */
-  titleLanguage: string | null
-  titleWriting: boolean
-  titleFailedAt: number | null
-  /** Whether upstream English title localization has already been attempted for this session. */
-  titleLocalizationAttempted: boolean
-  /** The second read of an agent's listed title, while it may still be writing it. */
-  listedTitleTimer: ReturnType<typeof setTimeout> | null
-  /** The values New session chose, set once `session/new` answers, also after a sign-in. */
-  startValues: Record<string, string | boolean>
-  /** Option ids explicitly provided by the caller on `sessions.create` (not from remembered defaults). */
-  explicitStartKeys?: Set<string>
-  /** Whether an external config file change was observed right before this session started. */
-  externalConfigChanged?: boolean
-  /** Categories explicitly configured by a Bot so external folder default changes never strip them. */
-  explicitStartCategories?: Set<ConfigOption['category']>
-  /** Option ids in `startValues` that came from defaults/inheritance and must not be remembered. */
-  skipRememberKeys?: Set<string>
-  /** Mode option ids populated solely from remembered state, dropped silently if unoffered. */
-  rememberedModeKeys?: Set<string>
-  /** Mode option ids auto-inherited from a parent session, re-clamped against live `session/new` choices. */
-  inheritedModeKeys?: Set<string>
-  /** A turn the host ended after a Stop the agent did not confirm, until its prompt is answered. */
-  unansweredCancel: Turn | null
-  /**
-   * Work runs on after its tool call ended. An agent that says when that work ends sets it back;
-   * for one that does not, it stays set until the agent exits.
-   */
-  background: boolean
-  /** The agent sent its full list of background work, background subagents among it. */
-  backgroundListed: boolean
-  /** What runs on after its turn as its last summary said. */
-  stillShown: StillRunning | null
-  /** 计划进度缓存是否已失效，仅在计划条目变更、重放或截断时置脏。 */
-  planProgressDirty: boolean
-  /** 缓存的最近一次计划进度，避免每次组装 summary 倒扫整条会话线程。 */
-  cachedPlanProgress: PlanProgress | null
-  /** Jobs the agent scheduled to wake the session later, such as cron and /loop wakeups. */
-  scheduled: number
-  /** Those of them that repeat, for an agent that tells them apart. */
-  scheduledRecurring: number
-  /** Why it last kept its agent while idle, so a change of reason is logged once. */
-  held: string | null
-  /** The agent runs a turn of its own, which shows as the session's once no other turn runs. */
-  agentTurn: boolean
-  /** Prevents concurrent auto-steering while the session is waiting on background work. */
-  autoSteering: boolean
-  /** Set while it is a prepared session, not yet in the index. */
-  prepared: Prepared | null
-  /** A run's session: the mode it must start in, its scope, extra read roots, and its first turn's course. */
-  routineMode: string | null
-  routineScope: PermissionScope | null
-  routineReadRoots: readonly string[]
-  routineTurnStarted: boolean
-  routineTurnEnded: boolean
-  /** True once a human user takes over a routine session after turn 1 (prompt or mode switch). */
-  routineUserTakenOver: boolean
-  /** Set while a Bot's message runs in this user session under `routineScope`, cleared at its end. */
-  botTurn: boolean
-  /** A session another session's agent or a workflow started: what its mode is held to. */
-  startedMode: StartedModeHold | null
-  /** Task-level permission policy handed to a workflow step session, if any. */
-  taskPermission: TaskPermissionPolicy | null
-  /** Optional relative file/folder allowlist constraining edits in a workflow step session. */
-  stepAllowedPaths?: readonly string[]
-  /** True when this task step session lacks Kettu MCP and reports via a fenced JSON block. */
-  stepStructuredReport: boolean
-  /** Fallback first-turn prompt used if a task step session attaches without Kettu MCP. */
-  stepFallbackPrompt: string | null
-  /** Session-scoped in-memory auto-allow for Kettu-gated Pi workflow step sessions. */
-  sessionAlwaysAllow: boolean
-  /** Since when nothing has needed its agent, and since when no port has shown it in front. */
-  idleSince: number | null
-  hiddenSince: number | null
-  releaseTimer: ReturnType<typeof setTimeout> | null
-  /** 已结束子代理的延迟卸载定时器。 */
-  unloadTimer: ReturnType<typeof setTimeout> | null
-  /** 当前 agy 进程周期内累计完成的不同子代理 ID 集合，用于触发空闲热回收。 */
-  agyCompletedSubagentIds: Set<string>
-  /** Deferred release reason queued while this session was busy or held; released once idle. */
-  releaseAfterIdle: string | null
-  /** True when this session's current `agy acp` subprocess had an empty/poisoned model table. */
-  agyPoisonedProcess: boolean
-  /** Agent ID for which this live session already emitted the silent Antigravity MCP-block notice. */
-  agyMcpNoticeAgentId: AgentId | null
-  /** The version of the harness's program its agent runs, when the agent says. */
-  harnessVersion: string | null
-  /**
-   * Set as it resumes within its prompt cache's lifetime, until its first request says how much
-   * of the cache it read: the context it had before, in tokens.
-   */
-  resumeRead: { before: number; lastRequestAt: number; expiresAt: number } | null
-  /** Most recent completed turn's measured prompt cache sample, used as baseline for the next turn. */
-  lastCacheSample: CacheSample | null
-  /** Whether a compaction completed after the latest baseline turn. */
-  compactedSinceBaseline: boolean
-  /** Guard preventing repeated auto-compact loops within one context-overflow episode. */
-  contextOverflowCompactTried: boolean
-  /** Prevents duplicate standalone context-overflow notices within one overflow episode. */
-  contextOverflowNoticeShown: boolean
-  /** Idle-boundary proactive `/compact` eligibility and anti-loop state for Antigravity. */
-  agyAutoCompact: AgyAutoCompactState
-  /** Currently running idle-boundary proactive `/compact`, if any. */
-  proactiveCompact: ProactiveCompactRun | null
-  /** When its model list was last read again, and the read running now. */
-  modelsReadAt: number | null
-  modelsRead: Promise<void> | null
-  /** The models a read again added to a list its agent process gave when it attached. */
-  refreshedModels: Set<string>
-  contextTimer: ReturnType<typeof setTimeout> | null
-  contextDueAt: number
-  contextDirty: boolean
-  /** A read due though no port shows the session, as after its turn ended. */
-  contextOwed: boolean
-  contextRevision: number
-  contextFailures: number
-  contextReadAt: number
-  /** Incremented whenever the agent directly reports usage or rewinds it; prevents stale context reads from reverting it. */
-  usageVersion: number
-  /** The usageVersion that the current `context.breakdown` was measured against. */
-  contextUsageVersion: number
-  /** Latest accepted disk breakdown, preserved across pending clears to detect stale pre-compaction reads. */
-  lastBreakdown: ContextBreakdown | null
-  /** Latest completed main-thread request, preserved when checkpointing mid-request. */
-  lastCompletedRequest: SessionLastRequest | null
-  /** The agent that asked for this session to be archived once its running turn ends. */
-  archiveAfterTurn: string | null
-  /** Send now stopped the running turn, so the queue's first prompt goes when the turn ends. */
-  sendNext: boolean
-  /** Urgent inter-session `send_message(..., now: true)` stopped the turn and goes first next. */
-  sendNextInterSession: boolean
-  /** Inter-session reports and tool messages waiting outside the user-visible composer queue. */
-  pendingInterSession: QueuedPrompt[]
-  /** Micro-batch timer coalescing simultaneous inter-session reports into one delivery. */
-  interSessionTimer: ReturnType<typeof setTimeout> | null
-  /** Serializes concurrent async inter-session steering/delivery attempts on this session. */
-  deliveringInterSession: boolean
-  /** The entries an edit from a message took out, at their positions, while `record.rewound` holds. */
-  setAside: PositionedEntry[] | null
-  /** The set-aside entries changed since the last checkpoint, which writes them whole. */
-  setAsideDirty: boolean
-  /**
-   * The position the next checkpoint drops the stored thread from, as an edit cut it there or a
-   * failed write is written again from there (`rewriteFrom`).
-   */
-  cutAt: number | null
-  /** The cut of the agent's own session for an edit, while it runs. */
-  rewinding: Promise<void> | null
-  /** Queued model switch while a turn is running (applied after the turn finishes). */
-  pendingModelSwitch: {
-    optionId: string
-    value: string
-    remember: boolean
-    /** Original `thought_level` option captured before overlaying the pending model's levels. */
-    baseThoughtLevel?: ConfigOption | null
-    /** Optional effort choice queued while a model switch is pending on the running turn. */
-    effort?: { optionId: string; value: string; remember: boolean }
-  } | null
-  /** 运行中预约的模型服务商切换（当前回合结束后、出队执行下一条排队消息前生效）。 */
-  pendingProviderSwitch: PendingSessionProvider | null
-  /** 回合结束后正在异步应用预约模型/服务商切换的 Promise，防止新发送或出队抢跑。 */
-  applyingPendingSwitch: Promise<void> | null
-  /** Whether Claude Code project hooks were explicitly skipped during this live session's attach. */
-  skippedClaudeHooks: boolean
-  /** True once the attached connection has emitted a live `commands` update for this session. */
-  commandsObserved: boolean
-  /** Skill/library generation captured when this session attached its commands. */
-  commandsGeneration: number
-  /** Finished provider turn id awaiting a deferred native sample once this session returns to view. */
-  unreadSuggestTurnId: string | null
-  /** Latest Codex model confirmed by a completed turn or resumed thread on this live session. */
-  codexLastCompletedModel: string | null
-}
-
-interface KettuQueuedMeta {
-  due?: () => boolean
-  wakeInterruptible?: boolean
-  beforeDelivery?: () => Promise<void>
-  onDelivered?: () => void
-  onDropped?: () => void
-}
-
-const TITLE_LENGTH = 60
-/** Release reason logged when an agent's sign-in or account changes. */
-const ACCOUNT_CHANGED_REASON = 'account changed'
-const BRIDGE_ORIGIN_CHANGED_REASON = 'protocol bridge origin changed'
-const PI_PERMISSION_MODES_CHANGED_REASON = 'pi permission modes changed'
-const PROJECT_ALLOWED_REASON = "the folder's own settings allowed"
-const GEMINI_FOLDER_TRUSTED_REASON = 'the folder was trusted in Gemini CLI'
-const PROJECT_CONFIG_CHANGED_REASON = "the folder's project config authorization changed"
-const MAX_SKIPPED_PREVIEW_FILES = 5
-
-/** Builds the ephemeral skipped-config view for a session, or null when nothing is skipped. */
-function buildProjectConfigSkipped(
-  folder: string,
-  skippedServers: readonly FolderServer[],
-  skippedSettings: FolderSettings | null,
-  claudeHooksSkipped: boolean,
-): ProjectConfigSkippedView | null {
-  const settings = skippedSettings !== null || claudeHooksSkipped
-  const mcpCount = skippedServers.length
-  if (!settings && mcpCount === 0) return null
-  const files = [
-    ...new Set([
-      ...(skippedSettings?.files ?? []),
-      ...skippedServers.flatMap((server) => server.files),
-      ...(claudeHooksSkipped ? ['.claude/settings.json'] : []),
-    ]),
-  ].slice(0, MAX_SKIPPED_PREVIEW_FILES)
-  return {
-    folder,
-    settings,
-    mcpCount,
-    ...(skippedSettings?.instructionsOnly && !claudeHooksSkipped ? { instructions: true } : {}),
-    ...(files.length > 0 ? { files } : {}),
-  }
-}
-
-/** What an attach hands on of what the session's folder declares. */
-interface ProjectState {
-  servers: FolderServer[]
-  trusted: boolean
-  declared: string[]
-}
-
-/** What a card for a folder asks about: servers by digest, and one harness's settings. */
-interface ProjectAsk {
-  servers: FolderServer[]
-  settings: FolderSettings | null
-  files: string[]
-  /** The servers the harness runs itself once the folder's settings may apply. */
-  selfRun?: string[]
-}
-
-/** A session's open card for its folder, with what its answer is kept for. */
-interface ProjectCard {
-  entryId: string
-  folder: string
-  servers: AnsweredServer[]
-  settings: { harness: HarnessId; digest: string } | null
-}
-
-const CLAUDE_HELPERS: ReadonlySet<string> = new Set(HELPER_SETTINGS)
-
-/** A Claude Code hook, helper command or variable as the folder's card lists it. */
-function hookItem(hook: DeclaredHook): DeclaredItem {
-  if (hook.event === 'env') return { kind: 'env', target: hook.target }
-  if (CLAUDE_HELPERS.has(hook.event)) {
-    return { kind: 'command', target: `${hook.event}: ${hook.target}` }
-  }
-  return { kind: 'hook', target: hook.target ? `${hook.event}: ${hook.target}` : hook.event }
-}
-// Titles from `session/list`, kept for an import that follows; bounded like every cache here.
-const LISTED_SESSIONS = 1_000
-// The sessions a search of the conversations returns, the most recently changed first.
-const SEARCH_SESSIONS = 100
-// The messages a find in one session lists, the newest when it has more.
-const FIND_MESSAGES = 500
-// Requests whose answerer a session remembers, so a late answer hears where it was answered.
-const ANSWERS_KEPT = 50
-// Marks a session whose reports are paused until the user writes there.
-const PAUSED = -1
-
 /**
  * A new origin's request by who asks it, `owner` being '' for main and a device's port for a
  * desktop app's page, since each numbers its own requests.
  */
 function originKey(owner: string, requestId: number): string {
   return `${owner}:${requestId}`
-}
-
-const MINUTE = 60_000
-// A session's model list is read again when its menu opens, at most this often.
-const MODELS_FRESH_MS = MINUTE
-/** How long a prompt cache lasts when the agent's own records do not say. */
-const CACHE_TTL_MS = 5 * MINUTE
-/** A session used outside Kettu longer ago than this has no cache left worth carrying over. */
-const OUTSIDE_WINDOW_MS = 60 * MINUTE
-/** How often a shown Claude Code session is looked at for a program outside Kettu holding it. */
-const FOLLOW_MS = 3_000
-/** Slower outside-session follow interval while every port showing one is unfocused. */
-const FOLLOW_UNFOCUSED_MS = 10_000
-
-/** How long after a window resets Kettu waits before it carries a session on. */
-const CONTINUE_AFTER_RESET_MS = 30_000
-/** How soon after the host starts a continuation that is already due goes, so startup stays fast. */
-const CONTINUE_AFTER_START_MS = 10_000
-/** How long a continuation waits before it reads the limits again while a window still reads reached. */
-const CONTINUE_RETRY_MS = MINUTE
-/** How many times it reads again before it leaves the session to the user. */
-const CONTINUE_RETRIES = 5
-/** Minimum idle duration since the limit-stopped turn ended before treating the prompt cache as expired. */
-export const CONTINUE_COLD_CACHE_IDLE_MS = 10 * MINUTE
-/** Minimum context size (tokens) at which an expired prompt cache pauses automatic continue after a limit reset. */
-export const CONTINUE_COLD_CACHE_MIN_CONTEXT_TOKENS = 150_000
-/** Minimum spacing between scheduled limit-reset continuations for sessions sharing the same agent. */
-export const CONTINUE_STAGGER_MS = 5_000
-
-/** Default maximum concurrent sessions auto-resumed at once after an app update restart. */
-export const DEFAULT_UPDATE_AUTO_RESUME_CONCURRENCY = 2
-
-/** What a session is sent to carry on once the window that stopped it has reset. */
-const CONTINUE_PROMPT =
-  'The plan limit that stopped your last turn has reset. Continue the work from where you left off.'
-
-/** What a session is sent when retrying a failed segment after an earlier `turn_end` already settled the user's message. */
-const RETRY_CONTINUE_PROMPT =
-  'The previous turn failed before finishing. Continue the work from where you left off without repeating completed work.'
-
-/** Origins eligible for host-restart interrupted-session capture, reconciliation, and explicit resume. */
-function isRecoverableInterruptedOrigin(origin: SessionRecord['origin']): boolean {
-  return origin === 'user' || origin === 'bot_main' || origin === 'bot_work'
 }
 
 /**
@@ -2627,127 +1227,6 @@ export function shouldDisableDefaultModeRequestUserInput(
     record.origin === 'subagent' ||
     record.origin === 'routine'
   )
-}
-
-/** Marks Kettu's interrupted-resume prompt so the thread renders it as a Kettu divider. */
-function interruptedResumeFrom(interrupted: SessionInterrupted, appVersion?: string): FromSession {
-  const waiting: InterruptedResumeWaiting | undefined = interrupted.waitingForUser
-    ? 'user'
-    : interrupted.waitingBackground
-      ? 'background'
-      : undefined
-  const version = appVersion?.trim() || undefined
-  const event: FromKettuEvent = {
-    kind: 'resumed',
-    reason: interrupted.reason,
-    ...(waiting !== undefined ? { waiting } : {}),
-    ...(version !== undefined ? { version } : {}),
-  }
-  return { sessionId: '', title: '', report: false, event }
-}
-
-/** Marks Kettu's retry-continue prompt so the thread renders it as a Kettu divider. */
-function retryContinueFrom(): FromSession {
-  return { sessionId: '', title: '', report: false, event: { kind: 'retried' } }
-}
-
-/** Marks Kettu's prompt after reopening with macOS Full Disk Access so it renders as a divider. */
-function fileAccessReopenedFrom(): FromSession {
-  return { sessionId: '', title: '', report: false, event: { kind: 'file_access_reopened' } }
-}
-
-/** Marks Kettu's follow-up prompt after a fallback file-access grant so it renders as a divider. */
-function fileAccessAllowedFrom(label: string): FromSession {
-  return { sessionId: '', title: '', report: false, event: { kind: 'file_access_allowed', label } }
-}
-
-/** Builds a side-effect-safe continuation prompt when the user explicitly resumes an interrupted session. */
-function interruptedResumePrompt(interrupted: SessionInterrupted): string {
-  const prompt = interruptedWorkPrompt(interrupted)
-  return interrupted.scheduled ? `${prompt} ${SCHEDULE_RESUME_PROMPT}` : prompt
-}
-
-/** Agents lose some or all of their scheduled runs with their process, and none runs a missed one. */
-const SCHEDULE_RESUME_PROMPT =
-  'This session also had a loop, cron job or timer set to wake it again, which may not have survived. Check which ones still exist and set up again only the missing ones, with the same prompt and interval, so that none runs twice. If a run came due in the meantime, do it once now, however many were missed; otherwise wait for the next one. Keep any goal that is still active. Leave out anything that had already finished or that I had stopped.'
-
-function interruptedWorkPrompt(interrupted: SessionInterrupted): string {
-  if (interrupted.waitingForUser) {
-    return 'Kettu restarted while this session was waiting for user approval or input. Review the current workspace state, avoid repeating any already-completed side effects, and tell me what still needs confirmation or continue from where you left off.'
-  }
-  if (interrupted.waitingBackground) {
-    const waitedOn = interrupted.scheduled
-      ? 'background work or its next scheduled run'
-      : 'background tasks or subagents'
-    if (interrupted.reason === 'update') {
-      return `Kettu restarted to install an update while this session was waiting on ${waitedOn}. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.`
-    }
-    if (interrupted.reason === 'crash') {
-      return `Kettu exited unexpectedly while this session was waiting on ${waitedOn}. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.`
-    }
-    return `Kettu restarted while this session was waiting on ${waitedOn}. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.`
-  }
-  if (interrupted.reason === 'update') {
-    return 'Kettu restarted to install an update while you were working. Review the current workspace state to avoid repeating any already-completed side effects, then continue the task from where you left off.'
-  }
-  if (interrupted.reason === 'crash') {
-    return 'Kettu exited unexpectedly while you were working. Review the current workspace state to avoid repeating any already-completed side effects, then continue the task from where you left off.'
-  }
-  return 'Kettu restarted while you were working. Review the current workspace state to avoid repeating any already-completed side effects, then continue the task from where you left off.'
-}
-
-/** When the session's prompt cache expires, from its main thread's latest request, if any. */
-function cacheExpiresAt(live: Live): number | null {
-  const cache = live.thread.session.usage?.cache
-  return cache ? cache.lastRequestAt + (cache.ttl ?? CACHE_TTL_MS) : null
-}
-
-/** 非 claude-code 会话仅在显式携带正数 `usage.cache.ttl` 时才返回缓存过期时间，避免无显式 TTL 的会话被默认 5 分钟兜底拖住空闲释放。 */
-function explicitCacheExpiresAt(live: Live): number | null {
-  const cache = live.thread.session.usage?.cache
-  return cache && cache.ttl !== null && cache.ttl > 0 ? cache.lastRequestAt + cache.ttl : null
-}
-
-/**
- * Claude Code takes its effort from the command line it resumes with, not from the session, so a
- * resumed session's effort and model go out again even when they look unchanged. A default needs
- * nothing: it is what that command line resolves to.
- */
-function resentOnResume(
-  agentId: AgentId,
-  values: Record<string, string | boolean>,
-): ReadonlySet<string> | undefined {
-  if (harnessOf(agentId) !== 'claude-code') return undefined
-  const { model, effort } = CLAUDE_OPTION_IDS
-  const resent = new Set<string>()
-  if (values[model] !== undefined && values[model] !== CLAUDE_DEFAULT_MODEL) resent.add(model)
-  if (values[effort] !== undefined && values[effort] !== CLAUDE_DEFAULT_EFFORT) resent.add(effort)
-  return resent
-}
-
-/** What a Routine card's notification says the agent wants, by the card's action. */
-const ROUTINE_ATTENTION = {
-  create: 'attention.routineCreate',
-  update: 'attention.routineUpdate',
-  delete: 'attention.routineDelete',
-  run: 'attention.routineRun',
-} as const satisfies Record<RoutineAction, HostKey>
-
-const BOT_ATTENTION: Record<BotChangeAction, HostKey> = {
-  create: 'attention.botCreate',
-  update: 'attention.botUpdate',
-  delete: 'attention.botDelete',
-  role_edit: 'attention.botRoleEdit',
-}
-
-/** 单条 Bot 目标授权卡片的活跃等待者，按 `(sessionId, entryId)` 隔离以避免跨会话冲突并统一管理超时句柄。 */
-interface BotTargetWait {
-  readonly sessionId: string
-  readonly entryId: string
-  readonly botId: string
-  readonly expiresAt: number
-  readonly timer: ReturnType<typeof setTimeout>
-  readonly resolve: (answer: BotTargetAccessAnswer) => void
 }
 
 /** The latest plan's progress in the current turn; null without one, or for an empty plan. */
@@ -2780,282 +1259,6 @@ function planProgress({ order, byId }: ThreadState): PlanProgress | null {
     }
   }
   return null
-}
-
-/** The window that stopped a turn, as its summary names it. */
-const MAX_LIMIT_AUTO_SWITCHES = 8
-
-function formatLimitWindowName(limit: Pick<PlanLimit, 'window' | 'label'>): string {
-  const parts = windowParts(limit)
-  if (!parts.kind) return limit.label
-  const say = (table: 'planWindow' | 'planWindowInText'): string => {
-    const key = `${table}.${parts.kind}`
-    return parts.count === null
-      ? (t as (key: string) => string)(key)
-      : (t as (key: string, params: { count: number }) => string)(key, { count: parts.count })
-  }
-  if (parts.scope) {
-    return t('planWindowInText.scoped', { scope: parts.scope, window: say('planWindowInText') })
-  }
-  return parts.provider ? `${parts.provider} · ${say('planWindow')}` : say('planWindow')
-}
-
-function lastTurnLimit(status: AgentStatus, limit: PlanLimit): LastTurnLimit {
-  return {
-    window: limit.window,
-    label: limit.label,
-    account: status.account?.label || status.name,
-    resetsAt: limit.resetsAt,
-  }
-}
-
-/** 同一限额重置周期允许的时间戳精度差（兼容 `/usage` 分钟级与事件秒级精度差异）。 */
-const LIMIT_WINDOW_TOLERANCE_MS = 60_000
-
-/** 判断两个带重置时间的限额窗口签名是否指向同一个限额重置周期。 */
-function sameLimitWindow(
-  a: Pick<CancelledLimitWindow, 'window' | 'resetsAt'>,
-  b: Pick<CancelledLimitWindow, 'window' | 'resetsAt'>,
-): boolean {
-  return a.window === b.window && Math.abs(a.resetsAt - b.resetsAt) < LIMIT_WINDOW_TOLERANCE_MS
-}
-
-/** 判断两个回合限额信息是否属于同一个限额窗口（两者均无重置时间时按窗口标识匹配）。 */
-function sameTurnLimitWindow(
-  a: Pick<LastTurnLimit, 'window' | 'resetsAt'>,
-  b: Pick<LastTurnLimit, 'window' | 'resetsAt'>,
-): boolean {
-  if (a.window !== b.window) return false
-  if (a.resetsAt === null && b.resetsAt === null) return true
-  if (a.resetsAt === null || b.resetsAt === null) return false
-  return Math.abs(a.resetsAt - b.resetsAt) < LIMIT_WINDOW_TOLERANCE_MS
-}
-
-/** 从 `lastTurn` 提取可持久化的限额窗口签名（`window` + `resetsAt`）；缺少重置时间时返回 `null`。 */
-function limitWindowOf(turn: LastTurn | undefined): CancelledLimitWindow | null {
-  if (turn?.reason !== 'limit' || !turn.limit) return null
-  const resetsAt =
-    typeof turn.limit.resetsAt === 'number'
-      ? turn.limit.resetsAt
-      : typeof turn.continuesAt === 'number'
-        ? turn.continuesAt
-        : null
-  if (resetsAt === null) return null
-  return { window: turn.limit.window, resetsAt }
-}
-
-/** Whether a patch can change the latest plan, which the session's summary carries. */
-function changesPlan(thread: ThreadState, patch: Patch): boolean {
-  if (patch.op === 'entry.add') {
-    return patch.entry.kind === 'plan' || (patch.entry.kind === 'user' && !patch.entry.steered)
-  }
-  if (patch.op === 'entry.update') {
-    const kind = thread.byId[patch.id]?.kind
-    return kind === 'plan' || kind === 'user'
-  }
-  return patch.op === 'thread.reset' || patch.op === 'thread.truncate'
-}
-
-/** Notes when each of `ids` began to wait, and forgets the requests that no longer do. */
-function stampWaiting(live: Live, ids: readonly string[], now: number): void {
-  const current = new Set(ids)
-  for (const id of live.waitingSince.keys()) if (!current.has(id)) live.waitingSince.delete(id)
-  for (const id of ids) if (!live.waitingSince.has(id)) live.waitingSince.set(id, now)
-}
-
-/** A first use of an app that waits for the user, and the first answer a window or device gave. */
-interface AppRequest {
-  sessionId: string
-  entryId: string
-  answer: { decision: ComputerAppDecision; device: FromDevice | null } | null
-  /** Linked card mirrored into a Bot's main conversation when escalated from `bot_work`. */
-  mirrored?: { sessionId: string; entryId: string }
-}
-
-/** A new origin that waits for the user, and the first answer a window or device gave it. */
-interface OriginRequest {
-  sessionId: string
-  entryId: string
-  owner: string
-  requestId: number
-  answer: { decision: BrowserOriginDecision; device: FromDevice | null } | null
-}
-
-/** The page an answer to a new origin goes to: main's for '', else a desktop app's port. */
-export interface OriginTarget {
-  owner: string
-  requestId: number
-}
-
-/** The first line of the first text, cut to 60 characters: the title until the agent sends one. */
-/**
- * The folder a session works in: its worktree's when it has one, else its project's. A worktree
- * that was removed or did not read is never swapped for the project's folder.
- */
-export function workDir(record: Pick<SessionRecord, 'projectPath' | 'worktree'>): string {
-  return record.worktree ? (record.worktree.cwd ?? record.worktree.path) : record.projectPath
-}
-
-function validateStepAllowedPaths(paths: readonly string[] | undefined): string[] | undefined {
-  if (paths === undefined) return undefined
-  if (!Array.isArray(paths)) {
-    throw invalidParams('allowedPaths must be a list of relative file or directory paths')
-  }
-  if (paths.length > MAX_STEP_ALLOWED_PATHS) {
-    throw invalidParams(`allowedPaths may have at most ${MAX_STEP_ALLOWED_PATHS} entries`)
-  }
-  const out: string[] = []
-  paths.forEach((item, index) => {
-    const clean = normalizeStepAllowedPath(item)
-    if (clean === null) {
-      throw invalidParams(
-        `allowedPaths[${index}] must be a relative path without .. or absolute roots, up to ${STEP_ALLOWED_PATH_CHARS} characters`,
-      )
-    }
-    if (!out.includes(clean)) out.push(clean)
-  })
-  return out.length > 0 ? out : undefined
-}
-
-/**
- * Whether `canonical` is allowed by a session record's worktree whitelist:
- * - Single-repo worktrees and agent worktrees allow exact path matches;
- * - Multi-repo task folders allow the container root, `cwd`, each linked repository root,
- *   and paths nested inside the container or any linked repository root.
- */
-export function isWorktreeFolderAllowed(
-  record: Pick<SessionRecord, 'worktree' | 'agentWorktree'>,
-  canonical: string,
-  platform: Platform,
-): boolean {
-  const key = pathKey(canonical, platform)
-  const { worktree, agentWorktree } = record
-  if (agentWorktree?.path && pathKey(agentWorktree.path, platform) === key) return true
-  if (!worktree || worktree.path === '') return false
-  if (pathKey(worktree.path, platform) === key) return true
-  if (worktree.cwd && pathKey(worktree.cwd, platform) === key) return true
-  if (worktree.removed === undefined && worktree.repositories && worktree.repositories.length > 0) {
-    if (isInside(canonical, worktree.path, platform)) return true
-    for (const repo of worktree.repositories) {
-      if (pathKey(repo.path, platform) === key || isInside(canonical, repo.path, platform)) {
-        return true
-      }
-    }
-  }
-  return false
-}
-
-const WORKTREE_COMMIT_OID_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
-
-function cloneWorktreeRecord(worktree: WorktreeRecord): WorktreeRecord {
-  return {
-    ...worktree,
-    ...(worktree.repositories
-      ? { repositories: worktree.repositories.map((entry) => ({ ...entry })) }
-      : {}),
-  }
-}
-
-function hasActiveWorktree(worktree: WorktreeRecord | undefined): boolean {
-  return Boolean(worktree && worktree.path !== '' && worktree.removed === undefined)
-}
-
-function isExternalWorktreeRecord(
-  record: Pick<SessionRecord, 'externalWorktree' | 'worktree'>,
-): boolean {
-  return record.externalWorktree === true || record.worktree?.externalWorktree === true
-}
-
-function hasReadableStoredThread(record: SessionRecord): boolean {
-  return Boolean(record.acpSessionId) || record.importInfo?.tier === 'replica'
-}
-
-/**
- * Extracts a trailing `<kettu-bot-work>` or `<kettu-bot-context>` block appended by `kettuAhead()`
- * at the end of a frozen `systemPromptAppend` string. Inspecting only a trailing top-level block
- * avoids false positives when `<kettu-memory>` or `<kettu-role>` mentions those tag names in text.
- */
-function trailingBotBlockOf(append: string | null | undefined): string | null {
-  if (!append) return null
-  const trimmed = append.trimEnd()
-  for (const tag of ['kettu-bot-work', 'kettu-bot-context'] as const) {
-    const closeTag = `</${tag}>`
-    if (!trimmed.endsWith(closeTag)) continue
-    const openTag = `<${tag}>`
-    const openIdx = trimmed.lastIndexOf(openTag)
-    if (openIdx < 0) continue
-    if (openIdx === 0 || trimmed.slice(Math.max(0, openIdx - 2), openIdx) === '\n\n') {
-      return trimmed.slice(openIdx)
-    }
-  }
-  return null
-}
-
-/**
- * Whether a single frozen Bot context string is compatible with `record`'s current origin, Bot
- * ownership, and active worktree state.
- */
-function isFrozenBotContextCompatible(record: SessionRecord, botContext: string | null): boolean {
-  if (botContext === null || botContext === '') return true
-  if (!record.bot?.botId) return false
-  if (record.origin === 'bot_main') {
-    return !botContext.trimStart().startsWith('<kettu-bot-work>')
-  }
-  if (record.origin === 'bot_work') {
-    if (!hasActiveWorktree(record.worktree)) return false
-    if (botContext.trimStart().startsWith('<kettu-bot-context>')) return false
-    if (isLegacyBotWorkRoleContext(botContext)) return false
-    return true
-  }
-  return false
-}
-
-/**
- * Whether a frozen prompt prefix payload is still compatible with `record`'s current execution
- * mode and Bot/worktree state (checking both `botContext` and any trailing Bot block embedded in
- * `systemPromptAppend`).
- */
-function isFrozenPromptPrefixCompatible(
-  record: SessionRecord,
-  payload: Pick<PromptPrefixPayload, 'botContext' | 'systemPromptAppend'>,
-): boolean {
-  if (!isFrozenBotContextCompatible(record, payload.botContext)) return false
-  const trailing = trailingBotBlockOf(payload.systemPromptAppend)
-  if (trailing !== null && !isFrozenBotContextCompatible(record, trailing)) return false
-  return true
-}
-
-async function isFolder(value: string): Promise<boolean> {
-  if (value === '') return false
-  try {
-    return (await stat(value)).isDirectory()
-  } catch {
-    return false
-  }
-}
-
-export function fallbackTitle(content: readonly UserContent[]): string | null {
-  for (const item of content) {
-    if (item.type !== 'text') continue
-    const text = stripPromptHeaders(stripLegacyBotContext(item.text))
-    const line = text.trim().split('\n')[0]?.trim() ?? ''
-    if (line === '') continue
-    const chars = Array.from(line)
-    return chars.length > TITLE_LENGTH ? chars.slice(0, TITLE_LENGTH).join('').trimEnd() : line
-  }
-  return null
-}
-
-/** Strips any leading Kettu preamble tag from a stored or agent-supplied session title. */
-function sanitizedTitle(title: string | null): string | null {
-  if (title === null) return null
-  const cleaned = titleWithoutAhead(title)
-  return cleaned === '' ? null : cleaned
-}
-
-/** Whether `title` is Codex's internal `/root` multi-agent node name and must never title a session. */
-function isIgnoredCodexTitle(agentId: AgentId, title: string | null | undefined): boolean {
-  return harnessOf(agentId) === 'codex' && typeof title === 'string' && isReservedCodexTitle(title)
 }
 
 function isExternalBotSource(kind: BotSessionRef['sourceKind']): boolean {
@@ -3095,753 +1298,6 @@ export function botMemoryOnFinish(external: boolean, hasProject: boolean): strin
         'undone from the thread.'
       : 'The write is saved at once; the user sees it in the thread and can undo it.')
   )
-}
-
-/** Strips legacy `<kettu-bot-context>` preambles from user entries, keeping the input array when unchanged. */
-/** Strips legacy `<kettu-bot-context>` preambles and any stray reply-tail suggestion markers. */
-function sanitizeEntry(entry: ThreadEntry): ThreadEntry {
-  const withoutBot = stripLegacyBotContextFromEntry(entry)
-  if (withoutBot.kind !== 'agent' || !withoutBot.markdown.includes('<!--')) return withoutBot
-  const stripped = stripSuggestionMarker(withoutBot.markdown)
-  if (stripped.text === withoutBot.markdown) return withoutBot
-  return { ...withoutBot, markdown: stripped.text }
-}
-
-function sanitizeEntries(entries: ThreadEntry[]): ThreadEntry[] {
-  let out: ThreadEntry[] | null = null
-  entries.forEach((entry, index) => {
-    const cleaned = sanitizeEntry(entry)
-    if (cleaned !== entry) {
-      out ??= entries.slice(0, index)
-      out.push(cleaned)
-    } else if (out) {
-      out.push(entry)
-    }
-  })
-  return out ?? entries
-}
-
-/** Strips legacy preambles and stray suggestion markers from positioned stored entries without extra copies. */
-function sanitizePositioned(entries: PositionedEntry[]): PositionedEntry[] {
-  let out: PositionedEntry[] | null = null
-  entries.forEach((item, index) => {
-    const cleaned = sanitizeEntry(item.entry)
-    if (cleaned !== item.entry) {
-      out ??= entries.slice(0, index)
-      out.push({ ...item, entry: cleaned })
-    } else if (out) {
-      out.push(item)
-    }
-  })
-  return out ?? entries
-}
-
-/** The ids of the attachments a prompt's content names. */
-function attachmentIds(content: readonly UserContent[]): string[] {
-  return content.flatMap((item) =>
-    item.type === 'ref' && item.ref.kind === 'attachment' ? [item.ref.attachment.id] : [],
-  )
-}
-
-/** Thread entry kinds that are external records or passive notices rather than output of a running turn. */
-const NON_TURN_OUTPUT_KINDS: ReadonlySet<ThreadEntry['kind']> = new Set([
-  'turn_end',
-  'git',
-  'task_delivery',
-  'remote_delegation',
-  'takeover',
-  'session_message',
-  'notice',
-])
-
-/** 计入回合真实流式/工具活动的条目类型（排除用户消息、被动通知卡片与会话元信息）。 */
-const TURN_STREAM_ACTIVITY_ENTRY_KINDS = new Set<ThreadEntry['kind']>([
-  'agent',
-  'thought',
-  'tool',
-  'plan',
-  'compaction',
-  'subagent',
-  'session_started',
-  'artifact',
-  'genui',
-  'decision',
-  'problem_report',
-  'bot_handoff',
-])
-
-/** 仅由当前会话自身 MCP 工具主动发起的交互卡片条目类型，命中时视为本轮存在真实活动。 */
-const INTERACTIVE_MCP_ACTIVITY_ENTRY_KINDS = new Set<ThreadEntry['kind']>([
-  'artifact',
-  'genui',
-  'decision',
-  'browser_origin',
-  'control_ask',
-  'device_access',
-  'surface_access',
-  'computer_app',
-  'computer_setup',
-  'file_access',
-  'problem_report',
-  'market_publish',
-  'settings_change',
-  'routine_change',
-  'mcp_change',
-  'extension_change',
-  'bot_target_access',
-  'bot_change',
-  'bot_ssh_access',
-  'ssh_access',
-  'ssh_exec',
-])
-
-/** 判断一条非 pending 的用量更新是否带来了真实的 token 进展，避免重复元信息掩盖静默卡死。 */
-function usageProgressed(before: SessionView['usage'], after: SessionView['usage']): boolean {
-  if (!after || after.pending) return false
-  const hasRealCount =
-    after.used > 0 || (after.tokens?.input ?? 0) > 0 || (after.tokens?.output ?? 0) > 0
-  if (!hasRealCount) return false
-  if (!before || before.pending) return true
-  return (
-    after.used !== before.used ||
-    after.tokens?.input !== before.tokens?.input ||
-    after.tokens?.output !== before.tokens?.output ||
-    after.cache?.lastRequestAt !== before.cache?.lastRequestAt
-  )
-}
-
-/** Whether two optional `TurnWaitState` snapshots carry identical visible fields. */
-function sameTurnWait(
-  a: TurnWaitState | null | undefined,
-  b: TurnWaitState | null | undefined,
-): boolean {
-  if (!a && !b) return true
-  if (!a || !b) return false
-  return (
-    a.since === b.since &&
-    a.responded === b.responded &&
-    a.attempt === b.attempt &&
-    a.maxAttempts === b.maxAttempts &&
-    a.error === b.error &&
-    a.nextRetryAt === b.nextRetryAt
-  )
-}
-
-const MODEL_WAIT_ENTRY_LOOKBACK = 64
-
-/**
- * Whether the thread tail currently holds an active tool call, in-progress compaction, or
- * blocking user-interaction card that explains silence without waiting on the model.
- */
-function hasBlockingThreadEntryForModelWait(thread: ThreadState): boolean {
-  const { order, byId } = thread
-  for (let i = order.length - 1; i >= Math.max(0, order.length - MODEL_WAIT_ENTRY_LOOKBACK); i--) {
-    const entry = byId[order[i]!]
-    if (!entry) continue
-    if (entry.kind === 'tool') {
-      if (entry.status === 'pending' || entry.status === 'in_progress') return true
-      continue
-    }
-    if (entry.kind === 'compaction' && entry.status === 'in_progress') return true
-    if (entry.kind === 'control_ask' && entry.outcome === null) return true
-    if (entry.kind === 'genui' && entry.status === 'waiting') return true
-    if (entry.kind === 'decision' && entry.blocking && entry.status === 'waiting') return true
-    if (entry.kind === 'file_access' && entry.source === 'tool' && entry.outcome === null) {
-      return true
-    }
-    if (entry.kind === 'user' || entry.kind === 'turn_end') break
-  }
-  return false
-}
-
-/** Live turn activity snapshot for a local `bot_work` session used by stall/inactivity monitoring. */
-export interface BotWorkActivitySnapshot {
-  /** Whether the session currently has an active, un-ended running turn. */
-  running: boolean
-  /** Latest substantive output, tool, or prompt-dispatch timestamp in the active turn. */
-  lastActivityAt: number
-  /** Entry id of the latest user entry (prompt or steered follow-up) bounding the current segment. */
-  segmentEntryId: string | null
-  /** Whether the current segment emitted a final non-empty assistant reply with no later tool call. */
-  hasFinalReply: boolean
-  /** Whether the current segment has an active foreground tool call or in-progress compaction. */
-  hasActiveForegroundTool: boolean
-  /** Whether the session is legitimately waiting on user input, permissions, interruptible wait, or subagents. */
-  hasBlockingWait: boolean
-  /** Whether the harness reported the open prompt as idle waiting on background work. */
-  waitingBackground: boolean
-  /** Titles or commands of running non-daemon background tasks currently tracked on the session. */
-  lingeringBackgroundTasks: string[]
-}
-
-/**
- * Pure inspection of a thread's current reply segment for post-reply stall detection.
- * Distinguishes active foreground tools (which must never false-alarm) from tracked backgrounded
- * commands and post-tool final replies (which stay `running` when a non-daemon task lingers).
- */
-export function inspectThreadWorkActivity(
-  thread: Pick<ThreadState, 'order' | 'byId' | 'session'>,
-  options?: {
-    hasRuntimeBlockingWait?: boolean
-  },
-): Pick<
-  BotWorkActivitySnapshot,
-  | 'segmentEntryId'
-  | 'hasFinalReply'
-  | 'hasActiveForegroundTool'
-  | 'hasBlockingWait'
-  | 'waitingBackground'
-  | 'lingeringBackgroundTasks'
-> {
-  const waitingBackground = thread.session.waitingBackground === true
-  const backgroundToolEntryIds = new Set<string>()
-  const lingeringBackgroundTasks: string[] = []
-  for (const task of thread.session.background ?? []) {
-    if (task.entryId) backgroundToolEntryIds.add(task.entryId)
-    if (task.status === 'running' && task.daemon !== true) {
-      const label = task.title?.trim() || task.command?.trim() || task.id
-      if (label) lingeringBackgroundTasks.push(label)
-    }
-  }
-
-  let segmentStart = 0
-  let segmentEntryId: string | null = null
-  for (let i = thread.order.length - 1; i >= 0; i--) {
-    const entry = thread.byId[thread.order[i]!]
-    if (entry?.kind === 'user') {
-      segmentStart = i + 1
-      segmentEntryId = entry.id
-      break
-    }
-  }
-
-  let hasFinalReply = false
-  let hasActiveForegroundTool = false
-  let hasBlockingThreadCard = false
-  for (let i = segmentStart; i < thread.order.length; i++) {
-    const entry = thread.byId[thread.order[i]!]
-    if (!entry) continue
-    if (entry.kind === 'compaction' && entry.status === 'in_progress') {
-      hasActiveForegroundTool = true
-      hasFinalReply = false
-      continue
-    }
-    if (
-      (entry.kind === 'control_ask' && entry.outcome === null) ||
-      (entry.kind === 'genui' && entry.status === 'waiting') ||
-      (entry.kind === 'decision' && entry.blocking && entry.status === 'waiting') ||
-      (entry.kind === 'file_access' && entry.source === 'tool' && entry.outcome === null)
-    ) {
-      hasBlockingThreadCard = true
-      continue
-    }
-    if (entry.kind === 'tool') {
-      const isTrackedBackground = backgroundToolEntryIds.has(entry.id)
-      hasFinalReply = false
-      if (
-        (entry.status === 'pending' || entry.status === 'in_progress') &&
-        !isTrackedBackground &&
-        !waitingBackground
-      ) {
-        hasActiveForegroundTool = true
-      }
-      continue
-    }
-    if (entry.kind === 'agent') {
-      if (entry.markdown.trim() !== '' || entry.attachments.length > 0) {
-        hasFinalReply = true
-      }
-    }
-  }
-  if (hasActiveForegroundTool) hasFinalReply = false
-
-  return {
-    segmentEntryId,
-    hasFinalReply,
-    hasActiveForegroundTool,
-    hasBlockingWait:
-      options?.hasRuntimeBlockingWait === true ||
-      thread.session.status === 'awaiting_permission' ||
-      hasBlockingThreadCard,
-    waitingBackground,
-    lingeringBackgroundTasks,
-  }
-}
-
-/**
- * 判断一批代理输出是否包含真实流式响应、思考增量、工具调用/输出、请求用量或后台执行进展。
- * 故意忽略无进展的 `session.update`（如 commands/config/title）与普通 `notice`，避免元信息掩盖彻底静默卡死。
- */
-function hasTurnStreamActivity(
-  thread: Pick<ThreadState, 'byId'>,
-  patches: readonly Patch[],
-  effects: readonly MapperEffect[],
-): boolean {
-  for (const patch of patches) {
-    if (patch.op === 'entry.add') {
-      if (TURN_STREAM_ACTIVITY_ENTRY_KINDS.has(patch.entry.kind)) return true
-    } else if (patch.op === 'entry.appendText' && patch.text !== '') {
-      const kind = thread.byId[patch.id]?.kind
-      if (kind === 'agent' || kind === 'thought') return true
-    } else if (patch.op === 'entry.appendOutput' && patch.text !== '') {
-      if (thread.byId[patch.id]?.kind === 'tool') return true
-    } else if (patch.op === 'entry.update') {
-      const kind = thread.byId[patch.id]?.kind
-      if (kind !== undefined && TURN_STREAM_ACTIVITY_ENTRY_KINDS.has(kind)) return true
-    }
-  }
-  for (const effect of effects) {
-    switch (effect.kind) {
-      case 'tool':
-      case 'subagent':
-      case 'artifactWrite':
-      case 'agentTurn':
-      case 'background':
-      case 'request':
-      case 'contextRefresh':
-        return true
-      case 'backgroundRunning':
-        if (effect.running) return true
-        break
-      case 'tasks':
-        if (effect.tasks.length > 0) return true
-        break
-      case 'scheduled':
-        if (effect.jobs > 0) return true
-        break
-      case 'waitingBackground':
-        if (effect.waiting) return true
-        break
-      case 'interruptibleWait':
-        if (effect.active) return true
-        break
-      default:
-        break
-    }
-  }
-  return false
-}
-
-/** Whether a patch applied during a turn adds visible output, work, or steered input to it. */
-function isTurnOutputPatch(thread: ThreadState, patch: Patch): boolean {
-  if (patch.op === 'entry.add') {
-    if (NON_TURN_OUTPUT_KINDS.has(patch.entry.kind)) return false
-    if (patch.entry.kind === 'agent') {
-      return patch.entry.markdown !== '' || patch.entry.attachments.length > 0
-    }
-    if (patch.entry.kind === 'thought') return patch.entry.markdown !== ''
-    return true
-  }
-  if (patch.op === 'entry.appendText' && patch.text !== '') {
-    const kind = thread.byId[patch.id]?.kind
-    return kind === 'agent' || kind === 'thought'
-  }
-  if (patch.op === 'entry.appendOutput' && patch.text !== '') {
-    return thread.byId[patch.id]?.kind === 'tool'
-  }
-  if (patch.op === 'entry.update') {
-    const entry = thread.byId[patch.id]
-    if (!entry) return false
-    if (entry.kind === 'plan') return true
-    if (entry.kind === 'agent') {
-      const changes = patch.changes as Partial<Extract<ThreadEntry, { kind: 'agent' }>>
-      return (
-        (typeof changes.markdown === 'string' && changes.markdown !== '') ||
-        (Array.isArray(changes.attachments) && changes.attachments.length > 0)
-      )
-    }
-  }
-  return false
-}
-
-/** The id of the entry a patch is for, when the window left that entry in the store. */
-function leftEntryOf(live: Live, patch: Patch): string | null {
-  const id =
-    patch.op === 'entry.add'
-      ? patch.entry.id
-      : patch.op === 'entry.update' ||
-          patch.op === 'entry.appendText' ||
-          patch.op === 'entry.appendOutput'
-        ? patch.id
-        : null
-  if (id === null || id in live.thread.byId) return null
-  // An entry put back after an edit has its position before it is added again.
-  const pos = live.positions.get(id)
-  return pos !== undefined && pos < live.windowFrom ? id : null
-}
-
-/** Whether the agent added no message, thought, tool call or plan after the user entry `entryId`. */
-function agentAddedNothing(
-  thread: Pick<ThreadState, 'order' | 'byId'>,
-  entryId: string | null,
-): boolean {
-  const at = entryId ? thread.order.indexOf(entryId) : -1
-  if (at < 0) return false
-  return thread.order.slice(at + 1).every((id) => {
-    const kind = thread.byId[id]?.kind
-    return kind !== 'agent' && kind !== 'thought' && kind !== 'tool' && kind !== 'plan'
-  })
-}
-
-/** The error for a queued message that was sent or taken out already. */
-function notQueued(): HostError {
-  return new HostError('not_found', t('session.noQueued'), { reason: NOT_QUEUED })
-}
-
-/** Attachments referenced by one queued prompt. */
-export function promptAttachmentIds(item: Pick<QueuedPrompt, 'content'>): string[] {
-  return item.content.flatMap((c) =>
-    c.type === 'ref' && c.ref.kind === 'attachment' ? [c.ref.attachment.id] : [],
-  )
-}
-
-function steerRequeueContent(content: readonly UserContent[]): readonly UserContent[] | undefined {
-  return content.some((part) => part.type !== 'text' || part.command !== undefined)
-    ? content
-    : undefined
-}
-
-/**
- * Picks where an unqueued prompt returns inside the live queue: before its former successor if
- * still queued, else right after its former predecessor, else clamped to its original index.
- */
-export function restoreQueueIndex(
-  queue: readonly Pick<QueuedPrompt, 'id'>[],
-  anchor: { index: number; beforeId: string | null; afterId: string | null },
-): number {
-  if (anchor.beforeId !== null) {
-    const beforeIndex = queue.findIndex((item) => item.id === anchor.beforeId)
-    if (beforeIndex !== -1) return beforeIndex
-  }
-  if (anchor.afterId !== null) {
-    const afterIndex = queue.findIndex((item) => item.id === anchor.afterId)
-    if (afterIndex !== -1) return afterIndex + 1
-  }
-  return Math.max(0, Math.min(anchor.index, queue.length))
-}
-
-/** Safety ceiling for an unqueued prompt held for undo if the renderer closes before discarding it. */
-const HELD_UNQUEUED_TTL_MS = 5 * 60_000
-
-interface HeldUnqueuedPrompt {
-  item: QueuedPrompt
-  index: number
-  beforeId: string | null
-  afterId: string | null
-  queuedBy?: string
-  queuedLanguage?: string
-  kettuMeta?: KettuQueuedMeta
-  /** When false (edit-in-composer hold), discarding never releases host attachment records. */
-  releaseAttachments: boolean
-  expiresAt: number
-  timer: ReturnType<typeof setTimeout> | null
-  restoring?: Promise<{ restored: boolean }>
-  discarded?: boolean
-}
-
-/** The attachments that sessions' queued prompts hold, which go with the sessions. */
-function queuedAttachments(records: readonly SessionRecord[]): string[] {
-  return records.flatMap((record) => (record.queue ?? []).flatMap(promptAttachmentIds))
-}
-
-/**
- * Whether an entry authorizes a session's media lookup for `text`: agent and user text holds it,
- * or a non-delete tool call without carried images names it verbatim in its locations or diffs.
- */
-export function entryHolds(entry: ThreadEntry, text: string): boolean {
-  if (text === '') return false
-  if (entry.kind === 'agent') return entry.markdown.includes(text)
-  if (entry.kind === 'user') {
-    return entry.content.some((part) => part.type === 'text' && part.text.includes(text))
-  }
-  if (entry.kind === 'tool' && entry.toolKind !== 'delete') {
-    if (entry.content.some((part) => part.type === 'ref' && part.ref.kind === 'image')) {
-      return false
-    }
-    return (
-      entry.locations.some((location) => location.path === text) ||
-      entry.content.some((part) => part.type === 'diff' && part.path === text)
-    )
-  }
-  return false
-}
-
-/** The values a session's last request outside Kettu ran with, to take on its first attach. */
-function outsideValuesOf(last: LastRequest): OutsideValues | null {
-  const values: OutsideValues = {
-    ...(last.model ? { model: last.model } : {}),
-    ...(last.effort ? { effort: last.effort } : {}),
-    ...(last.fast !== null ? { fast: last.fast } : {}),
-    ...(last.mode ? { mode: last.mode } : {}),
-  }
-  return Object.keys(values).length > 0 ? values : null
-}
-
-/** The choice of a Claude Code model option that runs the model `id` names, suffix and all. */
-function claudeModelChoice(option: ConfigOption, id: string): string | null {
-  const choices = option.choices ?? []
-  const named = (value: string | undefined): boolean =>
-    value !== undefined && value.toLowerCase() === id.toLowerCase()
-  const current = choices.find((choice) => choice.value === option.value)
-  if (current && (named(current.modelId) || named(current.value))) return current.value
-  return (
-    choices.find((choice) => named(choice.modelId))?.value ??
-    choices.find((choice) => named(choice.value))?.value ??
-    null
-  )
-}
-
-/**
- * The option values that make a Claude Code session's next request like its last one outside
- * Kettu: the model it named, its effort and fast mode, and its mode unless that was full access,
- * which is never taken.
- */
-function outsideOptionValues(
-  config: readonly ConfigOption[],
-  outside: OutsideValues,
-): { values: Record<string, string | boolean>; fullAccess: boolean } {
-  const values: Record<string, string | boolean> = {}
-  const option = (id: string): ConfigOption | undefined => config.find((o) => o.id === id)
-  const model = option(CLAUDE_OPTION_IDS.model)
-  const modelValue = model && outside.model ? claudeModelChoice(model, outside.model) : null
-  if (modelValue !== null) values[CLAUDE_OPTION_IDS.model] = modelValue
-  const effort = option(CLAUDE_OPTION_IDS.effort)
-  if (effort && outside.effort && isValueOf(effort, outside.effort)) {
-    values[CLAUDE_OPTION_IDS.effort] = outside.effort
-  }
-  if (option(CLAUDE_OPTION_IDS.fast) && outside.fast !== undefined) {
-    values[CLAUDE_OPTION_IDS.fast] = outside.fast
-  }
-  const fullAccess = outside.mode === 'bypassPermissions'
-  const mode = option(CLAUDE_OPTION_IDS.mode)
-  if (mode && outside.mode && !fullAccess && isValueOf(mode, outside.mode)) {
-    values[CLAUDE_OPTION_IDS.mode] = outside.mode
-  }
-  return { values, fullAccess }
-}
-
-function agentValues(config: readonly ConfigOption[]): Record<string, string | boolean> {
-  return Object.fromEntries(config.map((option) => [option.id, option.value]))
-}
-
-/**
- * Reconciles saved model option values in `values` against a freshly opened `offered` config:
- * - maps aliases <-> full model ids via `resolveModelChoiceValue` and the saved choice's
- *   `shownAs`/`modelId` metadata when the agent renamed or changed choice ids across processes;
- * - preserves the concrete model when a Claude session previously ran on `default` (pointing to
- *   e.g. `claude-fable-5-2`) and the reopened session's `default` now resolves to another model.
- */
-function resolveRestoredModelValues(
-  sourceConfig: readonly ConfigOption[],
-  offeredConfig: readonly ConfigOption[],
-  values: Record<string, string | boolean>,
-): void {
-  for (const ownModel of sourceConfig) {
-    if (ownModel.category !== 'model' || ownModel.type !== 'select') continue
-    const wanted = values[ownModel.id]
-    if (typeof wanted !== 'string') continue
-    const offeredModel = offeredConfig.find(
-      (option) => option.id === ownModel.id && option.type === 'select',
-    )
-    if (!offeredModel?.choices?.length) continue
-    const ownChoice = ownModel.choices?.find((choice) => choice.value === wanted)
-    if (wanted.toLowerCase() === CLAUDE_DEFAULT_MODEL) {
-      const ownConcrete =
-        ownChoice?.modelId ??
-        (ownChoice?.shownAs && ownChoice.shownAs.toLowerCase() !== CLAUDE_DEFAULT_MODEL
-          ? ownChoice.shownAs
-          : undefined)
-      const offeredDefault = offeredModel.choices.find(
-        (choice) => choice.value.toLowerCase() === CLAUDE_DEFAULT_MODEL,
-      )
-      const offeredConcrete =
-        offeredDefault?.modelId ??
-        (offeredDefault?.shownAs && offeredDefault.shownAs.toLowerCase() !== CLAUDE_DEFAULT_MODEL
-          ? offeredDefault.shownAs
-          : undefined)
-      if (
-        ownConcrete &&
-        offeredConcrete &&
-        canonicalClaudeModel(ownConcrete) !== canonicalClaudeModel(offeredConcrete)
-      ) {
-        const mapped =
-          (ownChoice?.shownAs && ownChoice.shownAs.toLowerCase() !== CLAUDE_DEFAULT_MODEL
-            ? resolveModelChoiceValue(offeredModel, ownChoice.shownAs)
-            : null) ?? resolveModelChoiceValue(offeredModel, ownConcrete)
-        if (mapped !== null) values[ownModel.id] = mapped
-      }
-      continue
-    }
-    if (isValueOf(offeredModel, wanted)) continue
-    const mapped =
-      resolveModelChoiceValue(offeredModel, wanted) ??
-      (ownChoice?.shownAs && ownChoice.shownAs.toLowerCase() !== CLAUDE_DEFAULT_MODEL
-        ? resolveModelChoiceValue(offeredModel, ownChoice.shownAs)
-        : null) ??
-      (ownChoice?.modelId ? resolveModelChoiceValue(offeredModel, ownChoice.modelId) : null)
-    if (mapped !== null) values[ownModel.id] = mapped
-  }
-}
-
-/** True when `config` only holds a synthetic Claude ultracode fallback added to an empty thread. */
-function isSyntheticOnlyConfig(config: readonly ConfigOption[]): boolean {
-  return config.length > 0 && config.every((option) => option.id === CLAUDE_OPTION_IDS.ultracode)
-}
-
-/** `config` with each option in `values` at that value when the option takes it. */
-function chosenConfig(
-  config: readonly ConfigOption[],
-  values: Record<string, string | boolean>,
-): ConfigOption[] {
-  const byId = new Map<string, string | boolean>()
-  for (const [id, raw] of Object.entries(values)) {
-    const resolved = resolveStartOption(config, id, raw)
-    if (resolved && isValueOf(resolved.option, resolved.value)) {
-      byId.set(resolved.option.id, resolved.value)
-    }
-  }
-  return config.map((option) => {
-    const value = byId.get(option.id)
-    return value !== undefined ? { ...option, value } : option
-  })
-}
-
-const CONNECTED: ReadonlySet<SessionStatus> = new Set([
-  'starting',
-  'auth_required',
-  'ready',
-  'running',
-  'awaiting_permission',
-])
-
-const WORKING_STATUSES: ReadonlySet<SessionStatus> = new Set([
-  'starting',
-  'running',
-  'awaiting_permission',
-])
-
-type FinishedTool = ToolEntry & { status: 'completed' | 'failed' }
-
-function githubReferenceKey(url: string): string | null {
-  const ref = githubReferenceOf(url)
-  if (!ref) return null
-  const scope = ref.kind === 'stack' ? 'stack:' : ''
-  return `${scope}${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase()
-}
-
-function dismissedReferenceKeys(record: Pick<SessionRecord, 'dismissedReferences'>): Set<string> {
-  const keys = new Set<string>()
-  for (const url of record.dismissedReferences ?? []) {
-    const key = githubReferenceKey(url)
-    if (key) keys.add(key)
-  }
-  return keys
-}
-
-/** A row's pull requests: the ones it opened, newest first, then its branch's if not among them. */
-function sessionPullRequests(
-  record: SessionRecord,
-  branchUrl: string | null,
-  git: GitServiceApi | null,
-): SessionPullRequest[] {
-  const dismissed = dismissedReferenceKeys(record)
-  const urls = [...(record.pullRequests ?? [])].reverse()
-  if (branchUrl && !urls.includes(branchUrl)) urls.push(branchUrl)
-  return urls.flatMap((url) => {
-    const ref = githubReferenceOf(url)
-    if (ref?.kind !== 'pull') return []
-    const key = githubReferenceKey(url)
-    if (key && dismissed.has(key)) return []
-    const known = git?.knownPullRequest(url) ?? null
-    return [
-      {
-        url,
-        owner: ref.owner,
-        repo: ref.repo,
-        number: ref.number,
-        state: known?.state ?? null,
-        failing: known?.failing ?? false,
-      },
-    ]
-  })
-}
-
-/**
- * Manager-wide map scoped by `(sessionId, entryId)` so per-session entry ids (e.g. `e:1`)
- * from different sessions can never overwrite or settle each other.
- */
-class SessionEntryMap<V> {
-  private readonly bySession = new Map<string, Map<string, V>>()
-
-  get size(): number {
-    let total = 0
-    for (const entries of this.bySession.values()) total += entries.size
-    return total
-  }
-
-  has(sessionId: string, entryId: string): boolean {
-    return this.bySession.get(sessionId)?.has(entryId) ?? false
-  }
-
-  get(sessionId: string, entryId: string): V | undefined {
-    return this.bySession.get(sessionId)?.get(entryId)
-  }
-
-  set(sessionId: string, entryId: string, value: V): void {
-    let entries = this.bySession.get(sessionId)
-    if (!entries) {
-      entries = new Map()
-      this.bySession.set(sessionId, entries)
-    }
-    entries.set(entryId, value)
-  }
-
-  delete(sessionId: string, entryId: string): boolean {
-    const entries = this.bySession.get(sessionId)
-    if (!entries) return false
-    const deleted = entries.delete(entryId)
-    if (entries.size === 0) this.bySession.delete(sessionId)
-    return deleted
-  }
-
-  take(sessionId: string, entryId: string): V | undefined {
-    const entries = this.bySession.get(sessionId)
-    if (!entries || !entries.has(entryId)) return undefined
-    const value = entries.get(entryId)
-    entries.delete(entryId)
-    if (entries.size === 0) this.bySession.delete(sessionId)
-    return value
-  }
-
-  takeSession(sessionId: string): [string, V][] {
-    const entries = this.bySession.get(sessionId)
-    if (!entries) return []
-    this.bySession.delete(sessionId)
-    return [...entries]
-  }
-
-  takeAll(): V[] {
-    const all: V[] = []
-    for (const entries of this.bySession.values()) {
-      for (const value of entries.values()) all.push(value)
-    }
-    this.bySession.clear()
-    return all
-  }
-
-  clear(): void {
-    this.bySession.clear()
-  }
-}
-
-/** What an import settles before it waits its turn: where the session comes from and who runs it. */
-interface ResolvedImport {
-  targetAgentId: AgentId
-  sourceHarnessId: HarnessId
-  source: ImportSource
-  switchingAgent: boolean
-  candidate: CachedDiscoveryEntry | null
-  remoteResumeId: string
 }
 
 export class SessionManager {
@@ -57023,130 +54479,6 @@ function routineStartCancelled(): Error {
   return error
 }
 
-/** Whether a prompt starts with `/` so nothing may be prepended ahead of it. */
-function opensWithSlash(wire: readonly PromptBlock[]): boolean {
-  const first = wire[0]
-  return first?.type === 'text' && first.text.startsWith('/')
-}
-
-/**
- * Built-in agent control commands (across Claude Code, Codex, DeepSeek Harness, Pi, OpenCode,
- * Cline, and ACP agents) that configure or control the session rather than sending a task prompt.
- * `session.beforeSend` skips these whether invoked bare or with arguments.
- */
-const AGENT_CONTROL_COMMANDS: ReadonlySet<string> = new Set([
-  'clear',
-  'compact',
-  'login',
-  'logout',
-  'model',
-  'permission',
-  'permissions',
-  'cost',
-  'status',
-  'exit',
-  'quit',
-  'help',
-  'config',
-  'doctor',
-  'context',
-  'memory',
-  'usage',
-  'mcp',
-  'skills',
-  'rename',
-  'fast',
-  'ultrafast',
-  'effort',
-  'export',
-  'theme',
-  'vim',
-  'todos',
-  'keybindings-help',
-  'release-notes',
-  'resume',
-  'rewind',
-  'version',
-  'upgrade',
-  'stats',
-  'copy',
-  'sandbox',
-  // Pi RPC control commands (src/agent-host/pi/commands.ts)
-  'autocompact',
-  'session',
-  'name',
-  'steering',
-  'follow-up',
-  'changelog',
-  // DeepSeek Harness Chinese aliases for compact and permission (src/agent-host/dsh/commands.ts)
-  '\u538b\u7f29',
-  '\u6743\u9650',
-])
-
-/**
- * Whether a prompt opens with an agent control command that `session.beforeSend` hooks should
- * skip. Registered skills (`kind === 'skill'`) and slash invocations carrying a task body still
- * run hooks, while bare slash commands and known control commands (even with arguments) skip them.
- */
-export function opensWithCommand(
-  wire: readonly PromptBlock[],
-  commands: readonly SlashCommand[] = [],
-): boolean {
-  const first = wire[0]
-  if (first?.type !== 'text') return false
-  const trimmed = first.text.trimStart()
-  if (!trimmed.startsWith('/')) return false
-  const match = /^\/(\S+)([\s\S]*)$/.exec(trimmed)
-  if (!match) return false
-  const name = match[1]!
-  // Paths like `/Users/me/file.ts` or `// comment` are plain text, not slash commands.
-  if (name.includes('/')) return false
-  const lower = name.toLowerCase()
-  if (commands.length > 0) {
-    const matched =
-      commands.find((command) => command.name === name) ??
-      commands.find((command) => command.name.toLowerCase() === lower)
-    if (matched) {
-      if (isSkillCommand(matched)) return false
-    } else {
-      // Handle registered skills followed immediately by punctuation or non-ASCII text without
-      // whitespace, such as `/dsh-team` followed directly by CJK text.
-      const exclusive = new Set<string>()
-      const skillNames: string[] = []
-      for (const command of commands) {
-        if (isSkillCommand(command)) {
-          if (!exclusive.has(command.name)) skillNames.push(command.name)
-        } else {
-          exclusive.add(command.name)
-        }
-      }
-      if (
-        skillNames.length > 0 &&
-        findSkillTokens(trimmed, skillNames).some((token) => token.from === 0)
-      ) {
-        return false
-      }
-    }
-  }
-  if (AGENT_CONTROL_COMMANDS.has(lower)) return true
-  const hasTrailingContent = wire
-    .slice(1)
-    .some((block) => block.type !== 'text' || block.text.trim().length > 0)
-  // Only commands stacked on each other carry no task, like one alone.
-  const stackable = commands.filter(isStackableCommand).map((command) => command.name)
-  const stacked = leadingCommands(trimmed, stackable, stackable)
-  if (stacked.length > 1) {
-    return !hasTrailingContent && trimmed.slice(stacked.at(-1)!.to).trim() === ''
-  }
-  const restText = match[2]!.trim()
-  if ((lower === 'plan' || lower === '\u8ba1\u5212') && !hasTrailingContent) {
-    const restLower = restText.toLowerCase()
-    if (restLower === '' || restLower === 'on' || restLower === 'off') return true
-  }
-  const hasBody = restText.length > 0 || hasTrailingContent
-  return !hasBody
-}
-
 /** Whether the patch, applied to `thread`, completes a compaction of the agent's context. */
 function compacted(thread: Pick<ThreadState, 'byId'>, patch: Patch): boolean {
   if (patch.op === 'entry.add') {
@@ -57159,10 +54491,6 @@ function compacted(thread: Pick<ThreadState, 'byId'>, patch: Patch): boolean {
     patch.changes.status === 'completed'
   )
 }
-
-/** Whether a session in this status takes a prompt: an attached one that is free, or one to attach. */
-/** Each server's tools by its id; null for one whose tools are not known. */
-type ToolNames = ReadonlyMap<string, readonly string[] | null>
 
 /**
  * How the tools differ after a restart, in words; '' when they do not, and null while any
@@ -57212,54 +54540,6 @@ function defaultCancelTaskPrompt(task: BackgroundTaskView): string {
   return `Please cancel the scheduled background task "${task.title}"${detail}.`
 }
 
-/** JSON-RPC's code for a session the agent does not have. */
-const RESOURCE_NOT_FOUND = -32002
-
-/** The agent does not have the session it was asked to resume. */
-export function unknownSession(error: AgentRequestError): boolean {
-  return error.code === RESOURCE_NOT_FOUND
-}
-
-/** Pi exited before completing its RPC startup handshake while resuming an existing session. */
-function isPiResumeStartExit(error: unknown): boolean {
-  if (!(error instanceof AgentRequestError)) return false
-  const data = error.data as { piResumeExited?: unknown } | null | undefined
-  return data?.piResumeExited === true
-}
-
-/**
- * 判断跨目录 `session/list`（省略 `cwd`）失败是否适合降级回当前项目目录：
- * 排除未登录（`auth_required`）与连接关闭（`closed` / `agent_unavailable`），其余参数或请求拒绝均允许回退验证。
- */
-function isListAllFallbackError(error: unknown): boolean {
-  if (error instanceof AgentRequestError) {
-    return error.kind !== 'auth_required' && error.kind !== 'closed'
-  }
-  if (error instanceof HostError) {
-    return error.code !== 'auth_required' && error.code !== 'agent_unavailable'
-  }
-  return true
-}
-
-/** A breakdown stored with the session as its context report, until a read replaces it. */
-/** The stored side chat on a view that has one; its route follows the session's agent. */
-function storedSide(
-  view: SessionView,
-  stored: StoredSideChat | null,
-): Pick<SessionView, 'sideChat'> {
-  if (!view.sideChat || !stored) return {}
-  return {
-    sideChat: { ...view.sideChat, answerAgent: stored.answerAgent, entries: stored.entries },
-  }
-}
-
-// An agent in one of these needs the user before it can answer anything.
-const UNUSABLE_STATES: ReadonlySet<AgentStatus['state']> = new Set([
-  'not-installed',
-  'node-missing',
-  'node-outdated',
-])
-
 /** What a command and a role each added, as one list; null when neither added any. */
 function joinNeeds(a: CommandNeeds | null | undefined, b: CommandNeeds | null | undefined) {
   const skills = [...new Set([...(a?.skills ?? []), ...(b?.skills ?? [])])]
@@ -57287,1140 +54567,3 @@ function kettuAhead(
 
 const cutAnswer = (text: string): string =>
   text.length > SIDE_ANSWER_CHARS ? text.slice(0, SIDE_ANSWER_CHARS) : text
-
-function storedContext(breakdown: ContextBreakdown | null): Pick<SessionView, 'context'> {
-  if (!breakdown) return {}
-  const key = `${breakdown.used}/${breakdown.size}`
-  return { context: { key, breakdown, loading: false, error: null } }
-}
-
-function storedMetrics(
-  speed: OutputSpeed | null,
-  lastRequest: SessionLastRequest | null,
-  turnCache: TurnCacheTotals | null = null,
-): Pick<SessionView, 'speed' | 'lastRequest' | 'turnCache'> {
-  return {
-    ...(speed ? { speed } : {}),
-    ...(lastRequest ? { lastRequest } : {}),
-    ...(turnCache ? { turnCache } : {}),
-  }
-}
-
-/** The number in an entry id such as `e:12`, which the session's new ids count on from. */
-function idNumber(id: string): number {
-  return Number(/^\w+:(\d+)$/.exec(id)?.[1] ?? 0)
-}
-
-const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-
-/** A title without the fork suffix the host adds, in any language it writes in. */
-export function forkBase(title: string): string {
-  const titleMark = '\u0001'
-  const numberMark = '\u0002'
-  for (const lng of LOCALES) {
-    for (const marked of [
-      t('session.forkTitle', { lng, title: titleMark }),
-      t('session.forkTitleNumbered', { lng, title: titleMark, n: numberMark }),
-    ]) {
-      const pattern = escapeRegExp(marked).replace(titleMark, '(.+)').replace(numberMark, '\\d+')
-      const match = new RegExp(`^${pattern}$`, 's').exec(title)
-      if (match) return match[1]!
-    }
-  }
-  return title
-}
-
-/** A fork's title: the first one in a project adds "(fork)", the later ones number it. */
-export function forkTitle(base: string, taken: ReadonlySet<string>): string {
-  const first = t('session.forkTitle', { title: base })
-  if (!taken.has(first)) return first
-  for (let n = 1; ; n++) {
-    const numbered = t('session.forkTitleNumbered', { title: base, n })
-    if (!taken.has(numbered)) return numbered
-  }
-}
-
-/** The last agent message before the turn in progress, or undefined when it is the first turn. */
-/** The agent that had the session when `entryId` was written, by the takeovers before it. */
-export function writerOf(
-  thread: Pick<ThreadState, 'order' | 'byId'>,
-  entryId: string,
-  firstAgent: AgentId,
-): AgentId {
-  let agentId = firstAgent
-  for (const id of thread.order) {
-    if (id === entryId) break
-    const entry = thread.byId[id]
-    if (entry?.kind === 'takeover') agentId = entry.agentId
-  }
-  return agentId
-}
-
-/** The turns the thread holds before `entryId`, counted by the user's own messages. */
-export function turnsBefore(thread: Pick<ThreadState, 'order' | 'byId'>, entryId: string): number {
-  let turns = 0
-  for (const id of thread.order) {
-    if (id === entryId) break
-    const entry = thread.byId[id]
-    if (entry?.kind === 'user' && !entry.steered) turns++
-  }
-  return turns
-}
-
-export function replyBeforeTurn(thread: Pick<ThreadState, 'order' | 'byId'>): string | undefined {
-  let i = thread.order.length - 1
-  while (i >= 0) {
-    const entry = thread.byId[thread.order[i]!]
-    if (entry?.kind === 'user' && !entry.steered) break
-    i--
-  }
-  for (i--; i >= 0; i--) {
-    if (thread.byId[thread.order[i]!]?.kind === 'agent') return thread.order[i]
-  }
-  return undefined
-}
-
-const EXTERNAL_ENTRY_ID_PREFIX = /^(?:m|t|c|sm|p):/
-
-/**
- * Isolates entries copied into a detached/carried session that will open a brand-new underlying
- * agent session: settles unfinished entries, remaps agent-external IDs (`m:`, `t:`, `c:`, `sm:`,
- * `p:`) to fresh host `e:<n>` IDs, preserves host entry IDs so `earlier[].endedAt` stays valid,
- * updates `after` references, and drops stale `agentRef` prompt refs.
- */
-export function isolateCopiedEntries(
-  entries: readonly ThreadEntry[],
-  nextId: () => string,
-): ThreadEntry[] {
-  const idMap = new Map<string, string>()
-  for (const entry of entries) {
-    if (EXTERNAL_ENTRY_ID_PREFIX.test(entry.id)) {
-      idMap.set(entry.id, nextId())
-    }
-  }
-  return entries.map((raw) => {
-    const entry = settled(raw)
-    const nextEntryId = idMap.get(entry.id)
-    const after =
-      'after' in entry && typeof entry.after === 'string' ? idMap.get(entry.after) : undefined
-    const dropAgentRef = entry.kind === 'user' && entry.agentRef !== undefined
-    if (nextEntryId === undefined && after === undefined && !dropAgentRef) return entry
-    const copy: Record<string, unknown> = { ...entry }
-    if (nextEntryId !== undefined) copy.id = nextEntryId
-    if (after !== undefined) copy.after = after
-    if (dropAgentRef) delete copy.agentRef
-    return copy as unknown as ThreadEntry
-  })
-}
-
-function isForkCarriedNotice(entry: ThreadEntry | undefined): boolean {
-  if (entry?.kind !== 'notice') return false
-  return LOCALES.some((lng) => entry.title === t('notice.forkCarried.title', { lng }))
-}
-
-/**
- * Index in `thread.order` of the latest boundary where a fresh underlying session took over via
- * carried context (a `takeover` entry, a `forkCarried` notice, or a `RECOVERED_CARRY_ID` prompt),
- * or -1 when the current underlying session owns the thread from the start.
- */
-export function carriedBoundaryIndex(
-  thread: Pick<ThreadState, 'order' | 'byId'>,
-  record: Pick<SessionRecord, 'carry' | 'carried' | 'rewound'>,
-): number {
-  let boundary = lastSwitchAt(thread)
-  const noteIndex = (id: string | null | undefined): void => {
-    if (!id) return
-    const idx = thread.order.indexOf(id)
-    if (idx > boundary) boundary = idx
-  }
-  const noteCarry = (carry: SessionRecord['carry']): void => {
-    if (!carry) return
-    if (carry.entryId === RECOVERED_CARRY_ID) {
-      boundary = Math.max(boundary, thread.order.length)
-    } else {
-      noteIndex(forkCarryNoticeId(carry) ?? carry.entryId)
-    }
-  }
-  noteCarry(record.carry)
-  noteCarry(record.rewound?.carry)
-  if (record.carried) {
-    const { entryId, carry } = record.carried
-    const forkNotice = forkCarryNoticeId(carry)
-    if (carry.entryId === RECOVERED_CARRY_ID) {
-      noteIndex(entryId)
-    } else if (forkNotice !== null) {
-      noteIndex(entryId)
-      noteIndex(forkNotice)
-    } else {
-      noteIndex(carry.entryId)
-    }
-  }
-  for (let i = thread.order.length - 1; i > boundary; i--) {
-    if (isForkCarriedNotice(thread.byId[thread.order[i]!])) {
-      boundary = i
-      break
-    }
-  }
-  return boundary
-}
-
-/**
- * Slices the thread through the target reply's turn and builds a native `ForkPoint` when the
- * reply carries a message id; returns null when the target ends the latest turn without
- * `forcePoint` (whole-session fork).
- */
-export function forkSlice(
-  thread: Pick<ThreadState, 'order' | 'byId'>,
-  entryId: string,
-  forcePoint = false,
-  fromIndex = 0,
-): { entries: ThreadEntry[]; point: ForkPoint | null } | null {
-  const entry = thread.byId[entryId]
-  const at = thread.order.indexOf(entryId)
-  if (entry?.kind !== 'agent' || at < 0) {
-    throw new HostError('invalid_params', t('session.noForkPoint'))
-  }
-  let end = at + 1
-  let sawTurnEnd = false
-  while (end < thread.order.length) {
-    const next = thread.byId[thread.order[end]!]
-    if (
-      (next?.kind === 'user' && !next.steered) ||
-      next?.kind === 'takeover' ||
-      isForkCarriedNotice(next)
-    ) {
-      break
-    }
-    // An autonomous or post-compaction turn starting after `turn_end` begins a separate reply,
-    // matching `turnsOf` in thread-items so earlier turns remain forkable without a user prompt.
-    if (
-      sawTurnEnd &&
-      (next?.kind === 'agent' ||
-        next?.kind === 'thought' ||
-        next?.kind === 'tool' ||
-        next?.kind === 'compaction')
-    ) {
-      break
-    }
-    if (next?.kind === 'turn_end') sawTurnEnd = true
-    end++
-  }
-  // Only the message that ends its reply, since Claude Code's adapter forks at the message itself.
-  if (thread.order.slice(at + 1, end).some((id) => thread.byId[id]?.kind === 'agent')) {
-    throw new HostError('invalid_params', t('session.noForkPoint'))
-  }
-  if (end === thread.order.length && !forcePoint) return null
-  const entries = thread.order.slice(0, end).map((id) => thread.byId[id]!)
-  const messageId = entryMessageId(entryId)
-  if (messageId === null) return { entries, point: null }
-  // The adapters fall back to the text, the nth agent message with it, when the id is unknown.
-  const start = Math.max(0, fromIndex)
-  const occurrence = entries
-    .slice(start, at + 1)
-    .filter(
-      (e) => e.kind === 'agent' && entryMessageId(e.id) !== null && e.markdown === entry.markdown,
-    ).length
-  return { entries, point: { messageId, text: entry.markdown, occurrence } }
-}
-
-function rewindSessionStart(
-  thread: Pick<ThreadState, 'order' | 'byId'>,
-  record: Pick<SessionRecord, 'carry' | 'carried' | 'rewound'>,
-  at: number,
-): number {
-  let sessionStart = lastSwitchAt(thread) + 1
-  for (let i = at - 1; i >= sessionStart; i--) {
-    if (isForkCarriedNotice(thread.byId[thread.order[i]!])) {
-      sessionStart = i + 1
-      break
-    }
-  }
-  if (record.carried) {
-    const { entryId, carry } = record.carried
-    if (carry.entryId === RECOVERED_CARRY_ID || forkCarryNoticeId(carry) !== null) {
-      const carriedIdx = thread.order.indexOf(entryId)
-      if (carriedIdx >= 0 && carriedIdx <= at) {
-        sessionStart = Math.max(sessionStart, carriedIdx)
-      }
-    }
-  }
-  return sessionStart
-}
-
-/**
- * Resolves the native fork-based rewind anchor before the user prompt at index `at`:
- * - When `at` is the first user turn in the current underlying agent session (including after
- *   an agent switch or carried-context takeover), returns `{ isFirst: true, previousForkPoint: null }`.
- * - Otherwise locates the latest completed agent reply in the immediately preceding turn within
- *   the current underlying session and builds its `ForkPoint` via `forkSlice`.
- */
-export function rewindForkAnchor(
-  thread: Pick<ThreadState, 'order' | 'byId'>,
-  record: Pick<SessionRecord, 'carry' | 'carried' | 'rewound'>,
-  at: number,
-): { isFirst: boolean; previousForkPoint: ForkPoint | null } {
-  const sessionStart = rewindSessionStart(thread, record, at)
-  let prevUserAt = -1
-  for (let i = at - 1; i >= sessionStart; i--) {
-    const item = thread.byId[thread.order[i]!]
-    if (item?.kind === 'user' && !item.steered) {
-      prevUserAt = i
-      break
-    }
-  }
-  if (prevUserAt < 0) {
-    return { isFirst: true, previousForkPoint: null }
-  }
-  let replyId: string | null = null
-  for (let i = at - 1; i > prevUserAt; i--) {
-    const id = thread.order[i]!
-    const item = thread.byId[id]
-    if (item?.kind === 'agent') {
-      replyId = id
-      break
-    }
-  }
-  if (replyId === null) {
-    return { isFirst: false, previousForkPoint: null }
-  }
-  try {
-    const sliced = forkSlice(thread, replyId, true, sessionStart)
-    return { isFirst: false, previousForkPoint: sliced?.point ?? null }
-  } catch {
-    return { isFirst: false, previousForkPoint: null }
-  }
-}
-
-/**
- * A fork from a reply's agent message: the thread up to the end of its turn, and the fork point
- * that tells the agent where. Null in the latest turn, where the fork takes the whole session.
- */
-export function forkCut(
-  thread: Pick<ThreadState, 'order' | 'byId'>,
-  entryId: string,
-  forcePoint = false,
-): { entries: ThreadEntry[]; point: ForkPoint } | null {
-  const sliced = forkSlice(thread, entryId, forcePoint)
-  if (sliced === null) return null
-  if (sliced.point === null) throw new HostError('invalid_params', t('session.noForkPoint'))
-  return { entries: sliced.entries, point: sliced.point }
-}
-
-/** The plan limit that stopped a session's last turn, and when it carries on; null for none. */
-function stepLimit(record: SessionRecord): StepLimit | null {
-  const turn = record.lastTurn
-  if (turn?.reason !== 'limit') return null
-  return {
-    continuesAt: turn.continuesAt ?? null,
-    ...(turn.continuePaused ? { continuePaused: { ...turn.continuePaused } } : {}),
-    ...(turn.continuePaused && typeof turn.limit?.resetsAt === 'number'
-      ? { limitResetsAt: turn.limit.resetsAt }
-      : {}),
-  }
-}
-
-function turnEndText(stopReason: StopReason): string {
-  return t(`attention.turnEnd.${stopReason}`)
-}
-
-function formatSessionError(
-  error: { message?: string; detail?: string } | null | undefined,
-): string | null {
-  if (!error) return null
-  const message = typeof error.message === 'string' ? error.message.trim() : ''
-  const detail = typeof error.detail === 'string' ? error.detail.trim() : ''
-  if (message && detail && !message.includes(detail)) return `${message}: ${detail}`
-  return message || detail || null
-}
-
-function busyError(status: SessionStatus, detail?: string | null): HostError {
-  const base = t('session.busy', { status: t(`session.status.${status}`) })
-  const trimmed = detail?.trim()
-  if (trimmed) {
-    return new HostError('busy', `${base}: ${trimmed}`, { status, error: trimmed })
-  }
-  return new HostError('busy', base, { status })
-}
-
-// Something for the user to do rather than a fault, so a warning; the composer offers Retry.
-function outOfCreditNotice(
-  agent: string,
-  config: readonly ConfigOption[],
-  message: string,
-): {
-  severity: 'warning'
-  title: string
-  description: string
-  cause: 'out_of_credit'
-  model?: string
-} {
-  const model = modelOf(config)
-  const option = config.find((o) => o.category === 'model')
-  const name = model && (option?.choices?.find((c) => c.value === model)?.name ?? model)
-  return {
-    severity: 'warning',
-    title: name
-      ? t('notice.outOfCredit.title', { model: name.slice(name.lastIndexOf('/') + 1) })
-      : t('notice.outOfCredit.titleNoModel', { agent }),
-    description: message,
-    cause: 'out_of_credit',
-    ...(model ? { model } : {}),
-  }
-}
-
-function contextOverflowNotice(
-  agent: string,
-  options: {
-    compactSupported: boolean
-    compactFailed: boolean
-    detail?: string | null
-    retryable?: boolean
-  },
-): {
-  title: string
-  description: string
-  cause?: 'turn_failed'
-} {
-  const guidance = options.compactFailed
-    ? t('notice.contextOverflow.descriptionCompactFailed')
-    : options.compactSupported
-      ? t('notice.contextOverflow.description')
-      : t('notice.contextOverflow.descriptionNoCompact', { agent })
-  const detail = options.detail?.trim() ?? ''
-  const description =
-    detail && detail !== guidance
-      ? t('notice.contextOverflow.descriptionWithDetail', { guidance, detail })
-      : guidance
-  return {
-    title: t('notice.contextOverflow.title'),
-    description,
-    ...(options.retryable ? { cause: 'turn_failed' as const } : {}),
-  }
-}
-
-// The exit event and the failed prompt race, so both say the same thing. The notice ends the cut
-// turn, where the renderer offers to resume it.
-function stoppedNotice(
-  name: string,
-  detail?: AgentExitDetail,
-): { title: string; description?: string; cause: 'agent_stopped' } {
-  const description = detail ? formatExitReason(detail) : undefined
-  return {
-    title: t('notice.stopped.title', { agent: name }),
-    ...(description ? { description } : {}),
-    cause: 'agent_stopped',
-  }
-}
-
-/**
- * A turn's totals from its counts per model, which hold Claude Code's subagents where its
- * `usage` does not. Reasoning comes from `usage`, since only Codex reports it in both.
- */
-function sumModelTokens(models: ModelTokens[], usage: TokenTotals | null): TokenTotals {
-  let sum: TokenTotals | null = null
-  for (const { tokens } of models) sum = addTokenTotals(sum, { ...tokens, thought: null })
-  return { ...sum!, thought: usage?.thought ?? null }
-}
-
-/** The session's model option, for an agent that names no model per turn. */
-function modelOf(config: readonly ConfigOption[]): string | null {
-  const option = config.find((o) => o.category === 'model' && typeof o.value === 'string')
-  return typeof option?.value === 'string' ? option.value : null
-}
-
-/** Returns confirmed token usage for `turnStartUsed`, omitting pending post-compaction zeroes. */
-function knownUsed(usage: SessionView['usage'] | undefined): number | null {
-  return usage && !usage.pending ? usage.used : null
-}
-
-/** Resolves the session's model id for usage pricing, preferring a choice's explicit `modelId`. */
-function usageModelOf(config: readonly ConfigOption[]): string | null {
-  const option = config.find((o) => o.category === 'model' && typeof o.value === 'string')
-  if (!option || typeof option.value !== 'string') return null
-  const choiceModelId = option.choices?.find((choice) => choice.value === option.value)?.modelId
-  if (choiceModelId) return choiceModelId
-  return decodeProviderModelChoice(option.value)?.modelId ?? option.value
-}
-
-/**
- * Resolves the normalized main-thread model name for a completed turn, preferring the model
- * reported in `models` when unambiguous, else the selected config option's `modelId` or value.
- */
-function resolvedTurnModel(
-  config: readonly ConfigOption[],
-  models: readonly ModelTokens[],
-): string | null {
-  const option = config.find((o) => o.category === 'model' && typeof o.value === 'string')
-  const configValue = typeof option?.value === 'string' ? option.value : null
-  const choiceModelId =
-    configValue !== null
-      ? (option?.choices?.find((choice) => choice.value === configValue)?.modelId ?? null)
-      : null
-  const normalizedConfig = normalizeModel(choiceModelId ?? configValue)
-  if (models.length === 1) {
-    const reported = normalizeModel(models[0]!.model)
-    if (reported !== '') return reported
-  } else if (models.length > 1) {
-    if (normalizedConfig !== '') {
-      const matched = models.find((item) => normalizeModel(item.model) === normalizedConfig)
-      if (matched) return normalizeModel(matched.model)
-    }
-    let best: { model: string; input: number } | null = null
-    for (const item of models) {
-      const name = normalizeModel(item.model)
-      if (name === '') continue
-      const input = item.tokens.input + (item.tokens.cacheRead ?? 0) + (item.tokens.cacheWrite ?? 0)
-      if (!best || input > best.input) best = { model: name, input }
-    }
-    if (best) return best.model
-  }
-  return normalizedConfig !== '' ? normalizedConfig : null
-}
-
-/**
- * Extracts a reliable measured cache sample for a completed turn from main-thread turn tokens,
- * single-model usage, or a completed in-turn `lastRequest`; returns null when no reliable
- * cache-read reporting is available.
- */
-function turnCacheSample(
-  turn: Turn,
-  session: SessionView,
-  tokens: TokenTotals | null,
-  models: readonly ModelTokens[],
-  now: number,
-): CacheSample | null {
-  const model = resolvedTurnModel(session.config, models)
-  if (tokens && tokens.cacheRead !== null) {
-    return cacheSampleOf({
-      input: tokens.input,
-      cacheRead: tokens.cacheRead,
-      cacheWrite: tokens.cacheWrite,
-      model,
-      at: now,
-    })
-  }
-  if (models.length === 1 && models[0]!.tokens.cacheRead !== null) {
-    const single = models[0]!
-    return cacheSampleOf({
-      input: single.tokens.input,
-      cacheRead: single.tokens.cacheRead,
-      cacheWrite: single.tokens.cacheWrite,
-      model: normalizeModel(single.model) || model,
-      at: now,
-    })
-  }
-  const last = session.lastRequest
-  if (last && last.at >= turn.startedAt) {
-    const hit = cacheHitOf(last)
-    if (hit) {
-      return cacheSampleOf({
-        input: hit.uncachedInput,
-        cacheRead: hit.cacheRead,
-        cacheWrite: hit.cacheWrite,
-        model,
-        at: now,
-      })
-    }
-  }
-  return null
-}
-
-/** 预建会话缓存键：智能体、目录、父会话以及生效的服务商、模型与官方隔离标志。 */
-function preparedKey(params: PrepareParams): string {
-  return JSON.stringify([
-    params.agentId,
-    params.projectPath,
-    params.parentId ?? null,
-    params.provider?.providerId ?? null,
-    params.provider?.model?.trim() || null,
-    params.explicitOfficial === true,
-  ])
-}
-
-/** Cache key for a prepared Bot blank-chat session; strictly scoped per Bot, chat, workspace, and launch config. */
-function botPreparedKey(params: {
-  botId: string
-  chatId: string | null
-  agentId: AgentId
-  workspaceDir: string
-  platform: NodeJS.Platform
-  outside: boolean
-  autoTitle: boolean
-  level: BotGrantLevel
-  botModeChosen: boolean
-  provider: SessionProviderView | null
-  explicitOfficial: boolean
-  fullAccess: boolean
-}): string {
-  return JSON.stringify([
-    'bot_main',
-    params.botId,
-    params.chatId,
-    params.agentId,
-    pathKey(params.workspaceDir, params.platform),
-    params.outside,
-    params.autoTitle,
-    params.level,
-    params.botModeChosen,
-    params.provider?.providerId ?? null,
-    params.provider?.model?.trim() || null,
-    params.explicitOfficial,
-    params.fullAccess,
-  ])
-}
-
-/** What a user reads for a value: its name in the session's list, else in the cached one. */
-function nameOf(
-  option: ConfigOption,
-  value: string | boolean,
-  cached: readonly ConfigOption[],
-): string | boolean {
-  if (typeof value === 'boolean') return value
-  const choice =
-    option.choices?.find((c) => c.value === value) ??
-    cached.find((o) => o.id === option.id)?.choices?.find((c) => c.value === value)
-  return choice?.name ?? value
-}
-
-function replacedNotice(
-  replaced: ReplacedValue,
-  config: readonly ConfigOption[],
-  cached: readonly ConfigOption[],
-): StartNotice {
-  const { option, wanted } = replaced
-  const now = config.find((o) => o.id === option.id) ?? option
-  return {
-    reason: 'replaced',
-    optionId: option.id,
-    category: option.category,
-    option: option.name,
-    type: option.type,
-    wanted: nameOf(option, wanted, cached),
-    actual: nameOf(now, now.value, cached),
-  }
-}
-
-/** The id of the permission mode option of a Claude Code or Codex agent; null for any other. */
-function modeOptionId(agentId: AgentId): string | null {
-  switch (harnessOf(agentId)) {
-    case 'claude-code':
-      return CLAUDE_OPTION_IDS.mode
-    case 'codex':
-      return CODEX_MODE_ID
-    case 'deepseek':
-      return DSH_CONFIG.mode
-    case 'antigravity':
-      return AGY_MODE_OPTION
-    case 'grok':
-      return GROK_MODE_OPTION
-    case 'pi':
-      return PI_CONFIG.mode
-    case 'omp':
-      return OMP_MODE_OPTION
-    default:
-      return null
-  }
-}
-
-/** The values a prepared session was meant to start with and does not hold, and why. */
-function unmetValues(
-  wanted: Record<string, string | boolean>,
-  own: readonly ConfigOption[],
-  config: readonly ConfigOption[],
-  cached: readonly ConfigOption[],
-): StartNotice[] {
-  const out: StartNotice[] = []
-  for (const [id, value] of Object.entries(wanted)) {
-    const resolved = resolveStartOption(config, id, value, { carryThoughtLevel: false })
-    if (resolved) {
-      if (resolved.option.value === resolved.value) continue
-      out.push({
-        reason: isValueOf(resolved.option, resolved.value) ? 'refused' : 'not_offered',
-        optionId: resolved.option.id,
-        category: resolved.option.category,
-        option: resolved.option.name,
-        type: resolved.option.type,
-        wanted: nameOf(resolved.option, resolved.value, cached),
-        actual: nameOf(resolved.option, resolved.option.value, cached),
-      })
-      continue
-    }
-    const known = own.find((o) => o.id === id) ?? cached.find((o) => o.id === id)
-    if (!known) continue
-    // Per-model capability options (`thought_level` and `model_config`) are legitimately omitted
-    // by models that do not support them (e.g. Antigravity Orchestrator or Codex models without
-    // speed tiers); skip them here just as `adoptPrepared` and `create` do.
-    if (known.category === 'thought_level' || known.category === 'model_config') continue
-    if (isInactiveWhenMissing(known, value)) continue
-    out.push({
-      reason: 'not_offered',
-      optionId: id,
-      category: known.category,
-      option: known.name,
-      type: known.type,
-      wanted: nameOf(known, value, cached),
-      actual: null,
-    })
-  }
-  return out
-}
-
-function isLifecycleOnlyEntry(entry: ThreadEntry): boolean {
-  return entry.kind === 'turn_end'
-}
-
-function hasStoredThreadContent(entries: readonly ThreadEntry[]): boolean {
-  return entries.some((entry) => !isLifecycleOnlyEntry(entry))
-}
-
-/**
- * Whether a stored thread with 0 entries (or only lifecycle markers on a lazily-loaded subagent)
- * should be treated as an empty cached replay and re-loaded from the agent instead of rendering a
- * permanently blank thread.
- */
-function isEmptyStoredThread(
-  record: SessionRecord,
-  entries: readonly ThreadEntry[],
-  nextPos: number,
-  older: number | null,
-  setAsideCount = 0,
-): boolean {
-  if (older !== null || setAsideCount > 0) return false
-  if (record.acpSessionId === '') return false
-  // Metadata-only historical subagents (agy, Pi) may have 0 entries or only lifecycle markers
-  // (e.g. `turn_end` written when a subagent completed before it was ever opened) until lazily
-  // loaded.
-  if (
-    record.origin === 'subagent' &&
-    (harnessOf(record.agentId) === 'antigravity' || harnessOf(record.agentId) === 'pi')
-  ) {
-    return !hasStoredThreadContent(entries)
-  }
-  if (entries.length > 0 || nextPos > 0) return false
-  if (record.origin !== 'user') return false
-  if (
-    record.rewound ||
-    record.carry ||
-    record.queue?.length ||
-    record.pendingInterSession?.length
-  ) {
-    return false
-  }
-  return (
-    record.imported === true ||
-    harnessOf(record.agentId) === 'antigravity' ||
-    record.titleSource === 'agent' ||
-    record.title !== null ||
-    record.instructionsAhead === true
-  )
-}
-
-/**
- * The record of the session whose page a browser call drives: a subagent's own record has no
- * page, so the call uses the top-level session it runs under, which does.
- */
-export function sessionWithPage<T extends Pick<SessionRecord, 'id' | 'origin' | 'parentId'>>(
-  record: T,
-  find: (id: string) => T | undefined,
-): T {
-  let current = record
-  const seen = new Set<string>()
-  while (current.origin === 'subagent' && current.parentId !== null && !seen.has(current.id)) {
-    seen.add(current.id)
-    const parent = find(current.parentId)
-    if (!parent) break
-    current = parent
-  }
-  return current
-}
-
-/**
- * 1-based round number for `entryId` in `thread`: counts non-steered, non-approval, non-report
- * user turn starts from the beginning of the thread up to and including `entryId`. Returns
- * undefined if `entryId` is not present or no turn start precedes it.
- */
-export function turnRoundOf(
-  thread: Pick<ThreadState, 'order' | 'byId'>,
-  entryId: string,
-): number | undefined {
-  let round = 0
-  for (const id of thread.order) {
-    const entry = thread.byId[id]
-    if (entry?.kind === 'user' && !entry.steered && !entry.approval && !entry.from?.ended) {
-      round++
-    }
-    if (id === entryId) return round > 0 ? round : undefined
-  }
-  return undefined
-}
-
-/** Whether a thread entry represents real conversation content (message or dispatch card). */
-function isConversationEntry(entry: ThreadEntry | undefined): boolean {
-  return (
-    entry !== undefined &&
-    (entry.kind === 'user' ||
-      entry.kind === 'agent' ||
-      entry.kind === 'bot_dispatch' ||
-      entry.kind === 'bot_receipt')
-  )
-}
-
-/** Computes prompt cache hit ratio (`cacheRead / totalInput`) when cache telemetry is reported. */
-function suggestCacheHitRatio(tokens: TokenTotals | null | undefined): number | null {
-  if (!tokens || (tokens.cacheRead === null && tokens.cacheWrite === null)) return null
-  const cacheRead = tokens.cacheRead ?? 0
-  const cacheWrite = tokens.cacheWrite ?? 0
-  const totalInput = tokens.input + cacheRead + cacheWrite
-  if (totalInput <= 0) return null
-  return Number((cacheRead / totalInput).toFixed(4))
-}
-
-/** Compares two context breakdowns excluding `observedAt` so identical stale reads are recognized. */
-function sameContextBreakdown(a: ContextBreakdown, b: ContextBreakdown): boolean {
-  if (
-    a.used !== b.used ||
-    a.size !== b.size ||
-    a.model !== b.model ||
-    a.autoCompactWindow !== b.autoCompactWindow
-  ) {
-    return false
-  }
-  if (a.categories.length !== b.categories.length) return false
-  return a.categories.every(
-    (category, index) =>
-      category.name === b.categories[index]?.name &&
-      category.tokens === b.categories[index]?.tokens,
-  )
-}
-
-const preparedImageRefCache = new WeakMap<object, { data: string; hash: string }>()
-
-/**
- * Extracts inline images larger than `INLINE_MEDIA_LIMIT` before persisting entries, hashing each
- * payload to SHA-256 and replacing base64 data with a blob ref. Reuses hashes weakly per image
- * ref across checkpoint retries and shares a per-checkpoint `seenData` map across entries and
- * `setAside` without strongly retaining base64 strings.
- */
-export function prepareEntryImagesForWrite(
-  entries: readonly PositionedEntry[],
-  blobs: StoredBlob[],
-  options?: {
-    seenData?: Map<string, string>
-    decodeAndHash?: (base64: string) => { bytes: Buffer; hash: string }
-    decode?: (base64: string) => Buffer
-  },
-): {
-  entries: PositionedEntry[]
-  downgrades: Map<string, Map<string, string>>
-} {
-  const existingHashes = new Set(blobs.map((b) => b.hash))
-  const seenData = options?.seenData ?? new Map<string, string>()
-  const decode = options?.decode ?? ((base64: string) => Buffer.from(base64, 'base64'))
-  const decodeAndHash =
-    options?.decodeAndHash ??
-    ((base64: string) => {
-      const bytes = decode(base64)
-      return { bytes, hash: createHash('sha256').update(bytes).digest('hex') }
-    })
-  const downgrades = new Map<string, Map<string, string>>()
-  let anyChanged = false
-  const outEntries = entries.map((item) => {
-    let entryDowngrades: Map<string, string> | null = null
-    const mapped = mapRefs(item.entry as unknown as Record<string, unknown>, (ref) => {
-      if (
-        ref.kind !== 'image' ||
-        typeof ref.data !== 'string' ||
-        ref.data.length <= INLINE_MEDIA_LIMIT
-      ) {
-        return ref
-      }
-      const cachedRef = preparedImageRefCache.get(ref)
-      let hash: string | undefined =
-        cachedRef && cachedRef.data === ref.data ? cachedRef.hash : seenData.get(ref.data)
-      if (hash !== undefined) {
-        if (!cachedRef || cachedRef.data !== ref.data) {
-          preparedImageRefCache.set(ref, { data: ref.data, hash })
-        }
-        seenData.set(ref.data, hash)
-        if (!existingHashes.has(hash)) {
-          existingHashes.add(hash)
-          blobs.push({ hash, mime: String(ref.mimeType), data: decode(ref.data) })
-        }
-      } else {
-        const computed = decodeAndHash(ref.data)
-        hash = computed.hash
-        preparedImageRefCache.set(ref, { data: ref.data, hash })
-        seenData.set(ref.data, hash)
-        if (!existingHashes.has(hash)) {
-          existingHashes.add(hash)
-          blobs.push({ hash, mime: String(ref.mimeType), data: computed.bytes })
-        }
-      }
-      entryDowngrades ??= new Map()
-      entryDowngrades.set(ref.data, hash)
-      const moved: Record<string, unknown> = { ...ref, blob: hash }
-      delete moved.data
-      return moved
-    }) as unknown as ThreadEntry
-    if (mapped !== item.entry) {
-      anyChanged = true
-      if (entryDowngrades) downgrades.set(item.entry.id, entryDowngrades)
-      return { pos: item.pos, entry: mapped }
-    }
-    return item
-  })
-  return { entries: anyChanged ? outEntries : [...entries], downgrades }
-}
-
-/** 仅按精确匹配的字符串将单个条目内已落盘的大图片 base64 降级为 blob 引用。 */
-function downgradeEntryImages(
-  entry: ThreadEntry,
-  savedDataToHash: ReadonlyMap<string, string>,
-): ThreadEntry {
-  return mapRefs(entry as unknown as Record<string, unknown>, (ref) => {
-    if (ref.kind !== 'image' || typeof ref.data !== 'string') return ref
-    const hash = savedDataToHash.get(ref.data)
-    if (!hash) return ref
-    const moved: Record<string, unknown> = { ...ref, blob: hash }
-    delete moved.data
-    return moved
-  }) as unknown as ThreadEntry
-}
-
-/** SQLite 落盘成功后，原地降级 live.thread.byId 中对应条目的大图片引用以释放堆内存。 */
-function downgradeLiveEntryImages(
-  byId: Record<string, ThreadEntry>,
-  downgrades: ReadonlyMap<string, ReadonlyMap<string, string>>,
-): void {
-  for (const [entryId, savedDataToHash] of downgrades) {
-    const current = byId[entryId]
-    if (!current) continue
-    const downgraded = downgradeEntryImages(current, savedDataToHash)
-    if (downgraded !== current) byId[entryId] = downgraded
-  }
-}
-
-/** SQLite 落盘成功后，同步降级 live.setAside 中对应条目的大图片引用。 */
-function downgradeSetAsideImages(
-  setAside: PositionedEntry[],
-  downgrades: ReadonlyMap<string, ReadonlyMap<string, string>>,
-): void {
-  for (let i = 0; i < setAside.length; i++) {
-    const item = setAside[i]!
-    const savedDataToHash = downgrades.get(item.entry.id)
-    if (!savedDataToHash) continue
-    const downgraded = downgradeEntryImages(item.entry, savedDataToHash)
-    if (downgraded !== item.entry) setAside[i] = { pos: item.pos, entry: downgraded }
-  }
-}
-
-/** Returns true when a thread has agent/tool/thought work not followed by a `turn_end` marker. */
-function hasUnendedThreadEntries(entries: readonly ThreadEntry[]): boolean {
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i]
-    if (!entry) continue
-    if (entry.kind === 'turn_end') return false
-    if (entry.kind === 'tool' || entry.kind === 'agent' || entry.kind === 'thought') return true
-  }
-  return false
-}
-
-/**
- * Defense-in-depth guard ensuring transient network or proxy disconnects across any agent never
- * trip `auth_required` or flip global sign-in state, while preserving explicit auth rejections
- * when the proxy is reachable.
- */
-function normalizeTransientAuthError(
-  agentId: AgentId,
-  raw: unknown,
-  mapped: HostError,
-  proxyUnreachable = false,
-): HostError {
-  if (mapped.code !== 'auth_required') return mapped
-  if (proxyUnreachable) {
-    return new HostError('agent_error', mapped.message, mapped.data)
-  }
-  if (isTransientOrProxyNetworkError(raw) || isTransientOrProxyNetworkError(mapped.message)) {
-    return new HostError('agent_error', mapped.message, mapped.data)
-  }
-  if (harnessOf(agentId) === 'antigravity') {
-    const rawMessage = raw instanceof Error ? raw.message : ''
-    if (
-      isAgyExplicitAuthRejection(mapped.message) ||
-      (rawMessage !== '' && isAgyExplicitAuthRejection(rawMessage))
-    ) {
-      return mapped
-    }
-    if (
-      isAgyTransientNetworkError(mapped.message) ||
-      (rawMessage !== '' && isAgyTransientNetworkError(rawMessage))
-    ) {
-      return new HostError('agent_error', mapped.message, mapped.data)
-    }
-  }
-  return mapped
-}
-
-/** Detects whether an `auth_required` error explicitly reports HTTP 401 or expired credentials. */
-function isCredentialExpiredError(raw: unknown, mapped: HostError): boolean {
-  const has401Data = (value: unknown): boolean => {
-    if (typeof value !== 'object' || value === null) return false
-    const record = value as Record<string, unknown>
-    return record.statusCode === 401 || record.httpStatusCode === 401 || record.status === 401
-  }
-  if (raw instanceof AgentRequestError && has401Data(raw.data)) return true
-  if (has401Data(mapped.data)) return true
-  const text = `${raw instanceof Error ? raw.message : ''} ${mapped.message}`
-  return /\b401\b|token\s+expired|credentials?\s+(?:expired|invalid)|invalid\s+token|unauthorized/i.test(
-    text,
-  )
-}
-
-export function sameStillRunning(a: StillRunning | null, b: StillRunning | null): boolean {
-  if (a === b) return true
-  if (a === null || b === null) return false
-  return (
-    a.commands === b.commands &&
-    a.subagents === b.subagents &&
-    a.monitors === b.monitors &&
-    a.workflows === b.workflows &&
-    a.scheduled === b.scheduled &&
-    a.reportsBack === b.reportsBack &&
-    a.unnamed === b.unnamed
-  )
-}
-
-export function sameSummaryValue(a: unknown, b: unknown): boolean {
-  if (a === b) return true
-  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
-  if (Array.isArray(a)) {
-    if (!Array.isArray(b) || a.length !== b.length) return false
-    for (let i = 0; i < a.length; i++) {
-      if (!sameSummaryValue(a[i], b[i])) return false
-    }
-    return true
-  }
-  if (Array.isArray(b)) return false
-  const recA = a as Record<string, unknown>
-  const recB = b as Record<string, unknown>
-  let countA = 0
-  for (const key in recA) {
-    if (!Object.hasOwn(recA, key) || recA[key] === undefined) continue
-    countA++
-    if (!sameSummaryValue(recA[key], recB[key])) return false
-  }
-  let countB = 0
-  for (const key in recB) {
-    if (!Object.hasOwn(recB, key) || recB[key] === undefined) continue
-    countB++
-  }
-  return countA === countB
-}
-
-/**
- * Harness-managed persistent `allow_always` options that write outside Kettu's revocable Bot
- * grants (e.g. Claude Code `.claude/settings.local.json`, Codex persistent approval store,
- * OpenCode persistent permission rules, Cline auto-approve rules). Stripped on Bot MCP prompts
- * where Kettu offers its own revocable Bot-scoped `KETTU_ALLOW_BOT_MCP_OPTION_ID`.
- */
-function isPersistentHarnessAlwaysOption(harness: HarnessId, option: PermissionOption): boolean {
-  if (option.kind !== 'allow_always') return false
-  return (
-    (harness === 'claude-code' && option.id === 'allow-with-updates') ||
-    (harness === 'codex' && option.id === 'allow_always') ||
-    (harness === 'opencode' && option.id === 'allow-always') ||
-    (harness === 'cline' && option.id === 'allow-always')
-  )
-}
-
-/**
- * Merges cumulative `.jsonl` usage collected for a Pi subagent into its existing `SessionUsage`,
- * returning `null` when nothing changed so repeated terminal syncs are strictly idempotent.
- */
-function mergePiSubagentUsage(
-  existing: SessionUsage | null | undefined,
-  computed: SessionUsage,
-): SessionUsage | null {
-  const next: SessionUsage = {
-    used: computed.used > 0 ? computed.used : (existing?.used ?? 0),
-    size: computed.size > 0 ? computed.size : (existing?.size ?? 0),
-    cost: computed.cost ?? existing?.cost ?? null,
-    tokens: computed.tokens ?? existing?.tokens ?? null,
-    ...(existing?.cache ? { cache: existing.cache } : {}),
-    ...(computed.pending
-      ? { pending: true }
-      : existing?.pending && !(computed.used > 0)
-        ? { pending: true }
-        : {}),
-  }
-  if (existing && sameSummaryValue(existing, next)) return null
-  return next
-}
-
-/** Classifies an error thrown during `sessions.importBatch` into a structured per-item result error. */
-function classifyImportBatchError(error: unknown): {
-  code: SessionImportItemErrorCode
-  message: string
-  needsOverrideCwd?: boolean
-  missingCwd?: string
-} {
-  const message = error instanceof Error ? error.message : String(error)
-  if (isHostError(error)) {
-    const data =
-      typeof error.data === 'object' && error.data !== null && !Array.isArray(error.data)
-        ? (error.data as Record<string, unknown>)
-        : null
-    const importCode = typeof data?.importCode === 'string' ? data.importCode : null
-    if (importCode === 'cwd_missing') {
-      return {
-        code: 'cwd_missing',
-        message,
-        needsOverrideCwd: true,
-        ...(typeof data?.missingCwd === 'string' ? { missingCwd: data.missingCwd } : {}),
-      }
-    }
-    if (importCode === 'held_outside') return { code: 'held_outside', message }
-    if (importCode === 'unregistered_config_dir') {
-      return { code: 'unregistered_config_dir', message }
-    }
-    if (error.code === 'not_found') return { code: 'not_found', message }
-    if (error.code === 'busy') return { code: 'busy', message }
-    if (error.code === 'agent_unavailable') return { code: 'agent_unavailable', message }
-    if (error.code === 'invalid_params') return { code: 'invalid_params', message }
-  }
-  return { code: 'internal', message }
-}
-
-/** Decouples fields that may be mutated in place on a record or live session before caching. */
-export function snapshotSummaryForDiff(summary: SessionSummary): SessionSummary {
-  if (
-    !summary.lastTurn &&
-    !summary.bot &&
-    !summary.routine &&
-    !summary.task &&
-    !summary.cache &&
-    !summary.activity &&
-    !summary.prepared &&
-    !summary.importInfo
-  ) {
-    return summary
-  }
-  return {
-    ...summary,
-    ...(summary.lastTurn
-      ? {
-          lastTurn: {
-            ...summary.lastTurn,
-            ...(summary.lastTurn.limit ? { limit: { ...summary.lastTurn.limit } } : {}),
-          },
-        }
-      : {}),
-    ...(summary.bot ? { bot: { ...summary.bot } } : {}),
-    ...(summary.routine ? { routine: { ...summary.routine } } : {}),
-    ...(summary.task ? { task: { ...summary.task } } : {}),
-    ...(summary.cache ? { cache: { ...summary.cache } } : {}),
-    ...(summary.activity ? { activity: { ...summary.activity } } : {}),
-    ...(summary.prepared ? { prepared: structuredClone(summary.prepared) } : {}),
-    ...(summary.importInfo ? { importInfo: { ...summary.importInfo } } : {}),
-  }
-}
