@@ -87,7 +87,6 @@ import { SharingStore } from '../main/sharing/store'
 import { KettuCloudSyncBackend } from '../main/sync/cloud-backend'
 import { DesktopLocalSyncAdapter } from '../main/sync/local-adapter'
 import { createInstalledPluginSyncBackend } from '../main/sync/plugin-backend'
-import { hasNetwork } from '../main/sync/auto-sync'
 import { ConfigSyncService, resolveOwnRelaySyncConfigs } from '../main/sync/service'
 import {
   readPluginThemes,
@@ -1072,20 +1071,14 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       cipher: NO_SYSTEM_ENCRYPTION,
       plainTextAllowed: true,
       servers: () => settings.get().marketplace.mcp,
-      changed: (contents) => {
-        hosts?.marketKeysChanged(contents)
-        configSync?.localChanged()
-      },
+      changed: (contents) => hosts?.marketKeysChanged(contents),
       log: createLogger('market-keys'),
     })
     marketKeysToFlush = marketKeys
     const sshSecrets = await SshSecretsStore.load({
       file: sshSecretsFile(options.dataPath),
       cipher: null,
-      changed: (secrets) => {
-        hosts?.sshSecretsChanged(secrets)
-        configSync?.localChanged()
-      },
+      changed: (secrets) => hosts?.sshSecretsChanged(secrets),
       log: createLogger('ssh-secrets'),
     })
     const sshVault = await SshVault.load({
@@ -1093,7 +1086,6 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       secrets: sshSecrets,
       changed: (snapshot) => {
         hosts?.sshVaultChanged(snapshot)
-        configSync?.localChanged()
         admin?.sshVaultChanged(snapshot)
       },
       log: createLogger('ssh-vault'),
@@ -1115,7 +1107,6 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       )
     })
     settings.onChange((_, changed) => {
-      configSync?.localChanged()
       if (changed.has('marketplace')) marketKeys.prune()
     })
     // 采集静态系统与运行用户信息，供 remote-host 在 Welcome 中随 daemon 元数据一并上报。
@@ -1184,7 +1175,6 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       sshSecrets: () => sshSecrets.pushPayload(),
       onSshAudit: (record) => void sshAudit.append(record),
       onSshProbeResults: (results) => void sshVault.applyProbeResults(results),
-      onSyncedDataChanged: () => configSync?.localChanged(),
       marketOAuth: (serverId, state) => void marketKeys.setOAuth(serverId, state),
       ensureProtocolBridge: (onProgress) =>
         ensureProtocolBridge(nativePlugins, (progress) => onProgress(progress.percent)),
@@ -1406,10 +1396,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         },
         // The daemon has no window to show a theme in; each device shows the one it chose.
         select: () => {},
-        changed: () => {
-          admin?.themesChanged(themes.hostThemes())
-          configSync?.localChanged()
-        },
+        changed: () => admin?.themesChanged(themes.hostThemes()),
       },
     )
     themesRef = themes
@@ -1630,23 +1617,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       fetch: configSyncFetch,
       log: configSyncLog,
     })
-    running.onHostsChanged(() => {
-      configSync?.onOnlinePeersChanged()
-      configSync?.localChanged()
-    })
+    running.onHostsChanged(() => configSync?.onOnlinePeersChanged())
     configSync.onChange((state) => admin?.syncChanged(state))
-    const daemonSync = configSync
-    void daemonSync
-      .start()
-      .then(() =>
-        daemonSync.startAutomatic({
-          hostReady: () => running.agentReady(),
-          online: () => hasNetwork(),
-        }),
-      )
-      .catch((error: unknown) => {
-        configSyncLog.warn(`Daemon config sync init failed: ${String(error)}`)
-      })
+    void configSync.start().catch((error: unknown) => {
+      configSyncLog.warn(`Daemon config sync init failed: ${String(error)}`)
+    })
     const updater = new DaemonUpdater({
       version: options.version,
       bundleDir: options.bundleDir,
@@ -1801,7 +1776,6 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       account?.onResume(jumpMs)
       relayToken?.resume()
       running.resume()
-      configSync?.resumed()
     })
     clockJumpRef = clockJump
     // A container names its relay(s) in the environment, checked and applied at every start.
@@ -1890,7 +1864,6 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           }
           clockJump.stop()
           updater.stop()
-          await configSync?.flushAutomatic()
           configSync?.stop()
           relayToken?.stop()
           account?.stop()
