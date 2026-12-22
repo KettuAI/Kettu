@@ -33,7 +33,7 @@ import {
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { useCornered } from '@renderer/features/shell/corner'
 import { errorMessage } from '@renderer/lib/host'
-import { pageGlide } from '@renderer/lib/page-glide'
+import { pageGlide } from '@renderer/lib/row-glide'
 import { isMac, isWeb, isWindows } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'

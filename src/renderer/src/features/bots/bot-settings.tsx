@@ -119,7 +119,7 @@ import { EmptyRow, GroupLabel, GroupNote, Notice, RowGroup } from '@renderer/fea
 import { SETTINGS_NAV_GLIDE } from '@renderer/features/settings/settings-glide'
 import { ensureBotHostRoute, formatBotHostError } from '@renderer/lib/bot-ui-state'
 import { mediumAgo, storageBytes } from '@renderer/lib/format'
-import { attachGlideFill, supportsFineHover } from '@renderer/lib/glide-fill'
+import { glideRef } from '@renderer/lib/row-glide'
 import { botHost, errorMessage, host, routineHost } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
@@ -201,9 +201,7 @@ function entryParent(view: EntryView): BotSettingsPageId | null {
 }
 
 /** The page list's hover fill. A ref, as the list unmounts while a channel, webhook or routine shows. */
-function attachNavGlide(nav: HTMLElement | null): (() => void) | undefined {
-  return nav && supportsFineHover() ? attachGlideFill(nav, SETTINGS_NAV_GLIDE) : undefined
-}
+const attachNavGlide = glideRef(SETTINGS_NAV_GLIDE)
 
 function isEditable(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null

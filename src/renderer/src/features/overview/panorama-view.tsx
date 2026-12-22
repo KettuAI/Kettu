@@ -36,7 +36,7 @@ import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { basename, clockTime, limitShort, longAgo, shortDuration } from '@renderer/lib/format'
 import { artifactHost, botHost, errorMessage, host, routineHost } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
-import { pageGlide } from '@renderer/lib/page-glide'
+import { pageGlide } from '@renderer/lib/row-glide'
 import { accountAgents, tightestAccountOf } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
 import {

@@ -34,7 +34,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { useCacheLeft } from '@renderer/features/prompt-cache/cache-phase'
 import { SettingsDialogContent } from '@renderer/features/settings/settings-dialog'
 import { SETTINGS_CORE_STYLES } from '@renderer/features/settings/settings-styles'
-import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
+import { glideRef } from '@renderer/lib/row-glide'
 import { usePersistentStyles } from '@renderer/lib/persistent-styles'
 import { isMac, isMod } from '@renderer/lib/platform'
 import { closeSessionImportDialog, useSessionImportStore } from '@renderer/stores/session-import'
@@ -60,25 +60,17 @@ export interface ImportSessionsDialogProps {
   requestId?: number
 }
 
-const SESSIONS_GLIDE: GlideFillOptions = {
+const attachSessionsGlide = glideRef({
   // The gap between two rows keeps the fill; a project's heading and the space around hide it.
   resolve: (target) =>
     target.closest('.kettu-imp__row') ??
     (target.closest('.kettu-imp__group-rows') ? undefined : null),
   ownsFill: (row) => row.matches('[data-active], [data-picked]'),
-}
+})
 
-const BATCH_GLIDE: GlideFillOptions = {
+const attachBatchGlide = glideRef({
   resolve: (target) => target.closest('.kettu-imp__batch-row[data-clickable]'),
-}
-
-function attachSessionsGlide(el: HTMLDivElement | null): (() => void) | undefined {
-  return el && supportsFineHover() ? attachGlideFill(el, SESSIONS_GLIDE) : undefined
-}
-
-function attachBatchGlide(el: HTMLDivElement | null): (() => void) | undefined {
-  return el && supportsFineHover() ? attachGlideFill(el, BATCH_GLIDE) : undefined
-}
+})
 
 /**
  * Global Session Import 2.0 modal: unified read-only local CLI discovery, text-only Agent filter

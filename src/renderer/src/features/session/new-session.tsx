@@ -119,6 +119,7 @@ import { isMod } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import { cn } from '@renderer/lib/utils'
+import { rowGlide } from '@renderer/lib/row-glide'
 import { useAccountStore } from '@renderer/stores/account'
 import { draftAttachments, selectDraft, useAttachmentsStore } from '@renderer/stores/attachments'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -323,6 +324,8 @@ import { ColumnScroller } from './session-states'
 import { StatusGlint, TurnDots } from './turn-dots'
 import { useSessionView } from './use-thread'
 import { isPhoneWindow } from '@renderer/features/shell/narrow'
+
+const glidePickup = rowGlide('.kettu-pickup__row')
 
 function draftHoldsMessage(key: string): boolean {
   const live = draftAttachments(key)
@@ -2749,7 +2752,7 @@ function PickUp({ hidden }: { hidden: boolean }) {
       className="kettu-pickup"
       data-hidden={hidden || undefined}
     >
-      <div className="kettu-pickup__body">
+      <div ref={glidePickup} className="kettu-pickup__body">
         <h2 id="new-session-pickup" className="kettu-pickup__label">
           {t('newSession.pickup.title')}
         </h2>

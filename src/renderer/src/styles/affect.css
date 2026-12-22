@@ -14095,6 +14095,9 @@ button.kettu-ctx__part-row:focus-visible {
   margin: 0 -7px;
 }
 .kettu-ctx__mcp-list {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--composer-hover-fill);
   display: flex;
   flex-direction: column;
   gap: calc(2px * var(--spacing-scale));
@@ -14115,7 +14118,6 @@ button.kettu-ctx__part-row:focus-visible {
   border-radius: calc(var(--radius) * 4 / 3);
   transition: background-color var(--duration-fast);
 }
-.kettu-ctx__mcp-row:hover,
 .kettu-ctx__mcp-row:has(.kettu-ctx__mcp-more[data-popup-open]) {
   background: var(--composer-hover-fill);
 }
@@ -15127,6 +15129,9 @@ button.kettu-ctx__part-row:focus-visible {
    name over the whole line of what it does, and the switch at the end. While on, Fast mode's icon
    is blue and Ultracode's violet. */
 .kettu-switch-rows {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--composer-hover-fill);
   display: flex;
   flex-direction: column;
 }
@@ -15139,10 +15144,6 @@ button.kettu-ctx__part-row:focus-visible {
   padding: 6px 8px;
   border-radius: var(--radius-segment);
   text-align: left;
-  transition: background-color calc(90ms * var(--motion-scale)) ease-out;
-}
-.kettu-switch-row:not([data-disabled]):hover {
-  background: var(--composer-hover-fill);
 }
 .kettu-switch-row:focus-visible {
   outline: var(--border-width-focus) solid var(--focus-ring-color);
@@ -15274,6 +15275,9 @@ button.kettu-ctx__part-row:focus-visible {
   color: var(--composer-muted);
 }
 .kettu-guide__rows {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--composer-hover-fill);
   display: flex;
   flex-direction: column;
   margin: 0;
@@ -15286,9 +15290,6 @@ button.kettu-ctx__part-row:focus-visible {
   gap: calc(10px * var(--spacing-scale));
   padding: 7px 8px;
   border-radius: calc(var(--radius) * 5 / 3);
-}
-.kettu-guide__row:hover {
-  background: var(--composer-hover-fill);
 }
 .kettu-guide__tile {
   display: grid;
@@ -15349,6 +15350,9 @@ button.kettu-ctx__part-row:focus-visible {
     visibility 0s linear 0s;
 }
 .kettu-pickup__body {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--composer-hover-fill);
   display: flex;
   flex-direction: column;
   gap: calc(2px * var(--spacing-scale));
@@ -15404,10 +15408,6 @@ button.kettu-ctx__part-row:focus-visible {
   font-size: var(--ui-size);
   text-align: left;
   color: var(--composer-ink);
-  transition: background-color var(--duration-xs) ease;
-}
-.kettu-pickup__row:hover {
-  background: var(--composer-hover-fill);
 }
 .kettu-pickup__row:focus-visible {
   outline: 2px solid var(--focus);

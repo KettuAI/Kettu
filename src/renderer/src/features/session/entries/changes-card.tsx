@@ -81,7 +81,7 @@ import { DiffBlock } from './diff-block'
 import { PANEL } from './helpers'
 import { TurnUndoDialog } from './turn-undo-dialog'
 import { cachedStats, diffsSettled, useDiffStats } from './use-diff-stats'
-import { rowGlide } from '../row-glide'
+import { rowGlide } from '@renderer/lib/row-glide'
 
 // A file with a Preview button is one row with it.
 const glideFiles = rowGlide(

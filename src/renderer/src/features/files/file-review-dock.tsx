@@ -30,9 +30,9 @@ import {
   reviewItemToDraftComment,
 } from './file-review-actions'
 import { quoteInComposer } from './mention-lines'
-import { paneGlide } from '@renderer/features/shell/pane-glide'
+import { rowGlide } from '@renderer/lib/row-glide'
 
-const REVIEWS_GLIDE = paneGlide('.kp-review-dock__row')
+const REVIEWS_GLIDE = rowGlide('.kp-review-dock__row')
 
 interface FileReviewDockProps {
   panel: string

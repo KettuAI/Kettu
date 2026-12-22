@@ -17,7 +17,7 @@ import { useClock } from '@renderer/lib/use-now'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { reportTime, useSender } from './entries/session-report'
-import { rowGlide } from './row-glide'
+import { rowGlide } from '@renderer/lib/row-glide'
 import { TurnDots } from './turn-dots'
 
 const glideTasks = rowGlide('.ks-isq__item')

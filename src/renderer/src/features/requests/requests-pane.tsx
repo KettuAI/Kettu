@@ -66,9 +66,9 @@ import { panelSession } from '@renderer/stores/view'
 import { REQUESTS_ICON } from './icon'
 import { useModelRequests, useRequestRaw } from './use-model-requests'
 import './requests-pane.css'
-import { paneGlide } from '@renderer/features/shell/pane-glide'
+import { rowGlide } from '@renderer/lib/row-glide'
 
-const REQUESTS_GLIDE = paneGlide('.kr-row', { own: '[data-open]' })
+const REQUESTS_GLIDE = rowGlide('.kr-row', '[data-open]')
 
 const ACTION_GLYPH: Record<RequestActionKind, IconSvgElement> = {
   thinking: KIND_GLYPH.think,

@@ -90,7 +90,7 @@ import { eventOriginTarget } from '@renderer/lib/affect-popover'
 import { basename, longAgo, shortAgo } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
-import { pageGlide } from '@renderer/lib/page-glide'
+import { pageGlide } from '@renderer/lib/row-glide'
 import { isMod, isWeb } from '@renderer/lib/platform'
 import {
   queryProtectedEntryControl,

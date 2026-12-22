@@ -49,9 +49,9 @@ import {
 import { Clock } from './row-parts'
 import { useStopTask } from './use-stop-task'
 import { useCommandLog } from './use-task-log'
-import { paneGlide } from '@renderer/features/shell/pane-glide'
+import { rowGlide } from '@renderer/lib/row-glide'
 
-const RUNS_GLIDE = paneGlide('.kl-run-item', { own: '[data-selected]' })
+const RUNS_GLIDE = rowGlide('.kl-run-item', '[data-selected]')
 
 type RunListFilter = 'all' | 'live' | 'failed'
 
