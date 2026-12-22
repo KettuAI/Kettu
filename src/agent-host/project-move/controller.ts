@@ -9,6 +9,8 @@ import type {
 import { HostError } from '../errors'
 
 const POLL_MS = 1000
+/** Long enough for the answer to leave before the host that gives it does. */
+const ANSWER_MS = 250
 
 export interface FolderChangeDeps {
   /** What still runs here, in the order it should be named. */
@@ -61,7 +63,10 @@ export class FolderChange {
     }
   }
 
-  /** Starts the wait. One change at a time, since the host starts again for each. */
+  /**
+   * Starts the wait and answers before the host starts again, also when there is nothing to wait
+   * for. One change at a time, since the host starts again for each.
+   */
   async start(id: string, from: string, to: string): Promise<ProjectFolderChange> {
     if (this.pending || this.disposed) throw new HostError('busy', 'A folder is being changed.')
     this.pending = { id, from, to, phase: 'waiting', waitingFor: [] }
@@ -112,6 +117,12 @@ export class FolderChange {
     }
     pending.phase = 'moving'
     this.deps.changed(this.state())
+    this.timer = setTimeout(() => void this.restart(pending), ANSWER_MS)
+  }
+
+  private async restart(pending: Pending): Promise<void> {
+    this.timer = null
+    if (this.pending !== pending || this.disposed) return
     try {
       await this.deps.restart({ id: pending.id, from: pending.from, to: pending.to })
     } catch (error) {

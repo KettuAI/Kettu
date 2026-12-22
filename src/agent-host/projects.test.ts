@@ -92,3 +92,25 @@ describe('Projects.resolveDirectory', () => {
     ).resolves.toMatchObject({ path: projectDir })
   })
 })
+
+describe("Projects' order of pinned projects of other hosts", () => {
+  it('follows a move there once, also after another project took the old folder', async () => {
+    const at = (folder: string) => `kettu-host:${'ab'.repeat(16)}:/w/${folder}`
+    const P = { id: '1', from: at('app'), to: at('app-old'), at: 1 }
+    const D = { id: '2', from: at('app-new'), to: at('app'), at: 2 }
+    const file = memoryFile({
+      version: 1,
+      projects: [],
+      pinnedProjectOrder: [at('app-new'), at('app')],
+    })
+    // Each window and device tells of them, some before the second was made.
+    for (const told of [[P], [P, D], [P, D], [P]]) {
+      const projects = new Projects({ file, platform: 'linux' })
+      await projects.load()
+      projects.followMoves(told)
+    }
+    const projects = new Projects({ file, platform: 'linux' })
+    await projects.load()
+    expect(projects.noProject().pinnedProjectOrder).toEqual([at('app'), at('app-old')])
+  })
+})

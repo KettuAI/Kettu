@@ -52,6 +52,7 @@ export interface ForkedHostConfig<ToChild, FromChild extends { type: string }> {
   /** As main's UtilityHost takes them. */
   renewingType?: FromChild['type']
   slowStartType?: FromChild['type']
+  stuckType?: FromChild['type']
   onMessage(message: FromChild): void
   onReady?(): void
   /** Called once a process is gone; `clean` is false for a crash or a kill. */
@@ -89,6 +90,7 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
   private exited: Promise<void> | null = null
   private cleanStop = false
   private renewing = false
+  private stuck: string | null = null
   private shutDown = false
   private restartCount = 0
 
@@ -134,7 +136,9 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
   ready(): Promise<void> {
     if (this.status === 'ready') return Promise.resolve()
     if (this.shutDown || this.status === 'failed') {
-      return Promise.reject(new Unavailable(this.status === 'failed' ? FAILED : STOPPING))
+      return Promise.reject(
+        new Unavailable(this.status === 'failed' ? (this.stuck ?? FAILED) : STOPPING),
+      )
     }
     return new Promise((resolve, reject) => {
       this.waiters.push({ resolve, reject })
@@ -211,6 +215,7 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
   private async spawn(): Promise<void> {
     this.cleanStop = false
     this.renewing = false
+    this.stuck = null
     this.status = 'starting'
     let socketPath: string | null = null
     try {
@@ -311,6 +316,13 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
       this.renewing = true
       return
     }
+    if (typed.type === this.config.stuckType) {
+      const { message: reason } = message as { message?: unknown }
+      if (typeof reason !== 'string') return
+      this.stuck = reason
+      this.config.log.error(reason)
+      return
+    }
     if (typed.type === this.config.stoppedType) {
       this.cleanStop = true
       return
@@ -363,7 +375,7 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     if (decision.kind === 'give-up') {
       this.status = 'failed'
       this.config.log.error('Crashed too often; not restarting it')
-      this.rejectWaiters(FAILED)
+      this.rejectWaiters(this.stuck ?? FAILED)
       return
     }
     this.status = 'waiting'

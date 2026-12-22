@@ -110,4 +110,18 @@ describe('PortClient disconnect', () => {
     fresh.onmessage?.({ data: { type: 'response', id: 1, result: [] } })
     await expect(next).resolves.toEqual([])
   })
+
+  it('passes on why the host stays down, until it is started again', async () => {
+    const harness = makeHarness()
+    harness.attachPort()
+    harness.emitReset({ failed: true, reason: 'projects.json is locked' })
+    await expect(harness.client.request('sessions.list', {})).rejects.toMatchObject({
+      code: 'host_restarted',
+      data: { reason: 'projects.json is locked' },
+    })
+    harness.emitReset({ failed: false })
+    const waiting = harness.client.request('sessions.list', {})
+    harness.emitReset({ failed: true })
+    await expect(waiting).rejects.not.toHaveProperty('data')
+  })
 })

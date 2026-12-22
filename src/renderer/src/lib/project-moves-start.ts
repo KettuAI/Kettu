@@ -1,20 +1,13 @@
 // Imported first by the window's entries: a project that got another folder takes along what this
 // device keeps by the old one, before any store has read it.
 
-import { moveClientStorage, type ClientMove } from '@shared/client-moves'
+import { moveClientStorage, type KeptMoves } from '@shared/client-moves'
 import { readJson, writeJson } from './storage'
 
 export const PROJECT_MOVES_KEY = 'project-moves'
 
-export interface KeptProjectMoves {
-  /** The moves this device has dealt with, so each is made once. */
-  seen: string[]
-  /** Those to make at the next start. */
-  pending: ClientMove[]
-}
-
-export function keptProjectMoves(): KeptProjectMoves {
-  const kept = readJson<Partial<KeptProjectMoves> | null>(PROJECT_MOVES_KEY, null)
+export function keptProjectMoves(): KeptMoves {
+  const kept = readJson<Partial<KeptMoves> | null>(PROJECT_MOVES_KEY, null)
   return {
     seen: Array.isArray(kept?.seen) ? kept.seen : [],
     pending: Array.isArray(kept?.pending) ? kept.pending : [],

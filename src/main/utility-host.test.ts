@@ -8,7 +8,7 @@ import {
 } from './utility-host-core'
 
 type ToChild = { type: 'init' } | { type: 'connect'; windowId: number } | { type: 'shutdown' }
-type FromChild = { type: 'ready' | 'stopped' | 'renewing' | 'slow' }
+type FromChild = { type: 'ready' | 'stopped' | 'renewing' | 'slow' | 'stuck' }
 
 class FakeChild extends EventEmitter {
   pid = 1234
@@ -433,6 +433,7 @@ describe('UtilityHost that starts itself again', () => {
         stoppedType: 'stopped',
         renewingType: 'renewing',
         slowStartType: 'slow',
+        stuckType: 'stuck',
         onMessage: () => {},
       },
       runtime,
@@ -464,5 +465,28 @@ describe('UtilityHost that starts itself again', () => {
     expect(host.state).toBe('ready')
     await vi.advanceTimersByTimeAsync(60 * 60_000)
     expect(children[0]!.killed).toBe(false)
+  })
+
+  it('tells the pages why it stays down, until it runs again', async () => {
+    const { host, children } = start()
+    const sent: unknown[] = []
+    const page = {
+      id: 1,
+      isDestroyed: () => false,
+      isCrashed: () => false,
+      once: () => {},
+      postMessage: () => {},
+      send: (_channel: string, event: unknown) => sent.push(event),
+    }
+    host.connect(page as never)
+    for (let n = 0; n < 5; n++) {
+      children.at(-1)!.emit('message', { type: 'stuck', message: 'projects.json is locked' })
+      children.at(-1)!.emit('exit', 1)
+      await vi.advanceTimersByTimeAsync(5000)
+    }
+    expect(host.state).toBe('failed')
+    expect(sent.at(-1)).toEqual({ failed: true, reason: 'projects.json is locked' })
+    host.restart()
+    expect(sent.at(-1)).toEqual({ failed: false })
   })
 })

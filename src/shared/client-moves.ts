@@ -1,6 +1,7 @@
 // What a client keeps on its own device by a project's folder, such as drafts and open panels,
 // once a host gave that project another one.
 
+import { newMoves } from './project-move'
 import { mapStoredPaths } from './stored-paths'
 
 /** A project's folder before and after, as the client names them: with the host's prefix. */
@@ -109,4 +110,35 @@ export function moveClientStorage(
     }
   }
   return changed
+}
+
+/** What a client remembers of the moves its hosts made. */
+export interface KeptMoves {
+  /** Those this client has dealt with, by id, so each is made once. */
+  seen: string[]
+  /** Those to make at the next start, in order. */
+  pending: ClientMove[]
+}
+
+/**
+ * Takes a host's moves, in the order it made them, and returns what to remember; null when all are
+ * known. A client that was away for long takes them all at once: what it kept is from before the
+ * first one it does not know, so made in order they bring every entry to its own project, also
+ * when another project has one of the folders by now.
+ */
+export function takeMoves(
+  storage: ClientStorage,
+  kept: KeptMoves,
+  moves: readonly (ClientMove & { id: string })[],
+  skip?: (key: string) => boolean,
+): KeptMoves | null {
+  const fresh = newMoves(moves, kept.seen)
+  if (fresh.length === 0) return null
+  const own = fresh.map(({ from, to }) => ({ from, to }))
+  // After others that wait, one may be about what those bring to its old folder.
+  const needed = kept.pending.length > 0 || moveClientStorage(storage, own, skip, true) > 0
+  return {
+    seen: [...kept.seen, ...fresh.map(({ id }) => id)],
+    pending: needed ? [...kept.pending, ...own] : [],
+  }
 }

@@ -12,6 +12,7 @@ export const PROJECT_FOLDER_CHANGE_SINCE = '0.1.97'
 export type ProjectMoveRefusal =
   | { reason: 'missing' | 'same' | 'inside' | 'contains' | 'restricted' }
   | { reason: 'project' | 'extra'; name: string }
+  | { reason: 'space'; missing: number } // in bytes
 
 /** What follows the project to its new folder. */
 export interface ProjectMoveCounts {
@@ -84,22 +85,39 @@ export interface ProjectFolderChange {
   last: ProjectFolderChangeResult | null
 }
 
-/** A folder a project had before, for clients to bring what they stored by it along. */
-export interface ProjectMovedFrom {
-  path: string
+/** One change of a project's folder, with both folders as they were when it was made. */
+export interface ProjectFolderMove {
+  id: string
+  from: string
+  to: string
   at: number
 }
 
-/** Whether a message's value is a list of moves with both folders. */
-export function isProjectMoves(value: unknown): value is { from: string; to: string }[] {
+/** Whether a message's or a file's value is a list of moves. */
+export function isProjectMoves(value: unknown): value is ProjectFolderMove[] {
   return (
     Array.isArray(value) &&
-    value.every(
-      (item: unknown) =>
-        typeof item === 'object' &&
-        item !== null &&
-        typeof (item as { from?: unknown }).from === 'string' &&
-        typeof (item as { to?: unknown }).to === 'string',
-    )
+    value.every((item: unknown) => {
+      if (typeof item !== 'object' || item === null) return false
+      const { id, from, to, at } = item as Record<string, unknown>
+      return (
+        typeof id === 'string' &&
+        typeof from === 'string' &&
+        typeof to === 'string' &&
+        typeof at === 'number'
+      )
+    })
   )
+}
+
+/**
+ * The moves a store has not made yet, in their order. Each is made once: made again later, it
+ * would take what a project stored that got the old folder since.
+ */
+export function newMoves<Move extends { id: string }>(
+  moves: readonly Move[],
+  made: readonly string[],
+): Move[] {
+  const known = new Set(made)
+  return moves.filter(({ id }) => !known.has(id))
 }

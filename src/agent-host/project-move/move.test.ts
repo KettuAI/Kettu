@@ -6,8 +6,17 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Platform } from '@shared/platform'
 import { canonicalPath } from '../paths'
 import { projectDirName } from '../memory/builtin-driver'
-import { Interrupted } from './journal'
-import { countMove, moveRefusal, requestMove, resumeMove, workFolder } from './move'
+import { Interrupted, StuckError } from './journal'
+import {
+  countMove,
+  missingSpace,
+  moveRefusal,
+  requestMove,
+  resumeMove,
+  storedMoves,
+  stuckMessage,
+  workFolder,
+} from './move'
 
 const platform = process.platform as Platform
 let root: string
@@ -21,6 +30,9 @@ const writeJson = async (file: string, value: unknown) => {
   await writeFile(file, `${JSON.stringify(value, null, 2)}\n`)
 }
 const readJson = async (file: string) => JSON.parse(await readFile(file, 'utf8'))
+
+/** An answer that begins with the project's folder, as agents write them. */
+const said = () => `${from} is done, see https://example.com//x`
 
 beforeEach(async () => {
   root = await canonicalPath(await mkdtemp(path.join(os.tmpdir(), 'kettu-move-')))
@@ -59,7 +71,7 @@ async function seed(): Promise<void> {
   await writeJson(state('sessions.json'), {
     version: 9,
     sessions: [
-      { id: 'a', projectPath: from },
+      { id: 'a', projectPath: from, role: { title: 'Dev', instructions: said() } },
       { id: 'b', projectPath: from, archivedAt: 5, parentId: 'a' },
       {
         id: 'c',
@@ -94,7 +106,11 @@ async function seed(): Promise<void> {
     CREATE TABLE entries (session_id TEXT, json TEXT);
     CREATE TABLE artifacts (id TEXT PRIMARY KEY, project TEXT NOT NULL);
     CREATE TABLE workflow_tasks (task_id TEXT PRIMARY KEY, project_path TEXT NOT NULL, json TEXT NOT NULL);
-    CREATE TABLE autofix_watches (pr_url TEXT PRIMARY KEY, project_path TEXT NOT NULL);`)
+    CREATE TABLE autofix_watches (pr_url TEXT PRIMARY KEY, project_path TEXT NOT NULL);
+    CREATE TABLE routine_runs (seq INTEGER PRIMARY KEY, run_id TEXT NOT NULL, json TEXT NOT NULL);`)
+  threads
+    .prepare('INSERT INTO routine_runs VALUES (1, ?, ?)')
+    .run('run', JSON.stringify({ output: said(), changedFiles: [from] }))
   threads
     .prepare('INSERT INTO threads VALUES (?, ?)')
     .run('a', JSON.stringify({ projectPath: from, title: from }))
@@ -163,8 +179,8 @@ describe('resumeMove', () => {
       rememberedRepositories: [path.join(to, 'lib')],
       scripts: [{ command: 'make' }],
       order: 3,
-      movedFrom: [{ path: from, at: 7 }],
     })
+    expect(await storedMoves(data)).toEqual([{ id: 'move-1', from, to, at: 7 }])
     expect(projects.projects[1].path).toBe(`${from}-2`)
     expect(projects.projects[2].path).toBe(path.join(to, 'packages', 'x'))
 
@@ -177,6 +193,7 @@ describe('resumeMove', () => {
     ])
     expect(sessions[0].folderMoved).toBe(true)
     expect(sessions[3].folderMoved).toBeUndefined()
+    expect(sessions[0].role.instructions).toBe(said())
     expect(sessions[2].worktree).toEqual({
       path: path.join(root, 'code', 'wt'),
       repo: to,
@@ -216,6 +233,11 @@ describe('resumeMove', () => {
     })
     const [thread] = rows('threads.db', 'SELECT session_json FROM threads')
     expect(JSON.parse(String(thread!.session_json))).toEqual({ projectPath: to, title: from })
+    const [run] = rows('threads.db', 'SELECT json FROM routine_runs')
+    expect(JSON.parse(String(run!.json))).toEqual({
+      output: said(),
+      changedFiles: [from],
+    })
     const [entry] = rows('threads.db', 'SELECT json FROM entries')
     expect(JSON.parse(String(entry!.json))).toEqual({ text: from })
     expect(rows('usage.db', 'SELECT project, rows, cost FROM buckets')).toEqual([
@@ -264,7 +286,8 @@ describe('resumeMove', () => {
           throw new Error('disk full')
         },
       })
-      expect(result, steps[at]).toMatchObject({ ok: false, error: 'disk full' })
+      expect(result, steps[at]).toMatchObject({ ok: false })
+      expect(result!.error, steps[at]).toContain('disk full')
       expect(await snapshot(), `step ${at} ${steps[at]}`).toEqual(before)
     }
   }, 120_000)
@@ -302,6 +325,103 @@ describe('resumeMove', () => {
     }
     expect(results).toEqual(new Set([true, false]))
   }, 120_000)
+
+  it('leaves every byte as it was when one file can never be replaced, and names it', async () => {
+    const before = await snapshot()
+    for (const name of ['projects.json', 'sessions.json', 'threads.db', 'usage.db']) {
+      await again()
+      await request()
+      const result = await resumeMove(data, {
+        platform,
+        step: (at) => {
+          if (/^(apply|restore) /.test(at) && at.endsWith(` ${name}`)) throw new Error('EPERM')
+        },
+      })
+      expect(result, name).toMatchObject({ ok: false })
+      expect(result!.error, name).toContain(state(name))
+      expect(await snapshot(), name).toEqual(before)
+    }
+  })
+
+  it('says which file keeps the host from starting, and goes back once it can be written', async () => {
+    const before = await snapshot()
+    await request()
+    let locked = true
+    const step = (at: string): void => {
+      if (at === 'apply write threads.db') throw new Error('disk error')
+      if (locked && at === 'restore projects.json') throw new Error('EBUSY')
+    }
+    for (let start = 0; start < 2; start++) {
+      const stuck = await resumeMove(data, { platform, step }).catch((error: unknown) => error)
+      expect(stuck).toBeInstanceOf(StuckError)
+      expect(stuckMessage(stuck as StuckError)).toContain(state('projects.json'))
+    }
+    locked = false
+    expect(await resumeMove(data, { platform, step })).toMatchObject({ id: 'move-1', ok: false })
+    expect(await snapshot()).toEqual(before)
+  })
+
+  it('makes the next change even when the clean-up of the last one failed', async () => {
+    await request()
+    const step = (at: string): void => {
+      if (at === 'clean copies') throw new Error('in use')
+    }
+    expect(await resumeMove(data, { platform, step })).toMatchObject({ id: 'move-1', ok: true })
+    const next = path.join(root, 'third')
+    await mkdir(next)
+    await requestMove(data, { id: 'move-2', from: to, to: next, at: 8 })
+    expect(await resumeMove(data, { platform, step })).toMatchObject({ id: 'move-2', ok: true })
+    expect((await readJson(state('projects.json'))).projects[0].path).toBe(next)
+  })
+
+  it('keeps every move as it was made when another project takes the old folder', async () => {
+    await request()
+    await resumeMove(data, { platform })
+    const file = await readJson(state('projects.json'))
+    file.projects.push({ path: path.join(root, 'd'), name: 'd' })
+    await writeJson(state('projects.json'), file)
+    await mkdir(from, { recursive: true })
+    await requestMove(data, { id: 'move-2', from: path.join(root, 'd'), to: from, at: 8 })
+    expect(await resumeMove(data, { platform })).toMatchObject({ ok: true })
+    const third = path.join(root, 'third')
+    await mkdir(third)
+    await requestMove(data, { id: 'move-3', from, to: third, at: 9 })
+    expect(await resumeMove(data, { platform })).toMatchObject({ ok: true })
+    expect(await storedMoves(data)).toEqual([
+      { id: 'move-1', from, to, at: 7 },
+      { id: 'move-2', from: path.join(root, 'd'), to: from, at: 8 },
+      { id: 'move-3', from, to: third, at: 9 },
+    ])
+  })
+
+  it("takes the project's own extra folder, which is no extra one from then on", async () => {
+    const extra = path.join(root, 'elsewhere')
+    await mkdir(extra)
+    await requestMove(data, { id: 'move-1', from, to: extra, at: 7 })
+    expect(await resumeMove(data, { platform })).toMatchObject({ ok: true })
+    const [project] = (await readJson(state('projects.json'))).projects
+    expect(project.path).toBe(extra)
+    expect(project).not.toHaveProperty('folders')
+  })
+
+  it('does not begin without the space for both copies, and says how much is missing', async () => {
+    const before = await snapshot()
+    const move = { from, to, platform }
+    const all = await missingSpace(data, move, async () => 0)
+    expect(all).toBeGreaterThan(0)
+    expect(await missingSpace(data, move, async () => all)).toBe(0)
+    expect(await missingSpace(data, move, async () => all - 5)).toBe(5)
+    await request()
+    const steps: string[] = []
+    const result = await resumeMove(data, {
+      platform,
+      free: async () => 0,
+      step: (name) => void steps.push(name),
+    })
+    expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/\d+(\.\d+)? MB/) })
+    expect(steps.filter((name) => !name.startsWith('clean'))).toEqual([])
+    expect(await snapshot()).toEqual(before)
+  })
 
   it('changes nothing when a file cannot be read', async () => {
     await writeFile(state('routines.json'), '{ broken')
@@ -362,6 +482,20 @@ describe('moveRefusal', () => {
     expect(await refusal(path.join(root, 'extra'))).toEqual({ reason: 'extra', name: 'Other' })
     expect(await refusal(path.join(root, 'file'))).toEqual({ reason: 'missing' })
     expect(await refusal(path.join(root, 'nowhere'))).toEqual({ reason: 'missing' })
+  })
+
+  it("takes the project's own extra folder", async () => {
+    const extra = path.join(root, 'elsewhere')
+    await mkdir(extra)
+    const own = { path: from, name: 'proj', folders: [extra] }
+    expect(await moveRefusal(from, extra, [own], platform)).toBeNull()
+    // Where a project inside the old folder would land, an extra folder is still in the way.
+    const inside = { path: path.join(from, 'x'), name: 'x' }
+    const both = { ...own, folders: [extra, path.join(extra, 'x')] }
+    expect(await moveRefusal(from, extra, [both, inside], platform)).toEqual({
+      reason: 'extra',
+      name: 'proj',
+    })
   })
 
   it('refuses when a project inside the old folder would land on another one', async () => {

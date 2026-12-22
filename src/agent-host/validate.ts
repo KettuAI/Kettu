@@ -72,6 +72,7 @@ import { PARAMS_MAX, type ParamValue } from '@shared/artifact-params'
 import { parseArtifactPosition } from '@shared/artifact-positions'
 import { projectFileProblem } from '@shared/artifact-project-file'
 import { officeFileProblem } from '@shared/artifact-office-file'
+import { isProjectMoves } from '@shared/project-move'
 import {
   isAvatarPackImageMime,
   isValidAvatarPackAvatarId,
@@ -2754,6 +2755,10 @@ function contentRef(value: unknown, at: string): { ref: ContentRef; bytes: numbe
 }
 
 /** An attachment ref holding only its id, until the host fills it in from its record. */
+/** Whether it is a folder on another host, as this computer names it. */
+const isHostPath = (value: string): boolean =>
+  value.length <= PATH_CHARS && /^kettu-host:[0-9a-f]{32}:[\s\S]+$/.test(value)
+
 export function attachmentStub(
   id: string,
 ): Extract<ContentRef, { kind: 'attachment' }>['attachment'] {
@@ -4939,7 +4944,7 @@ export function createValidators(platform: Platform): Validators {
         const valid =
           entry === PINNED_NO_PROJECT_KEY ||
           /^no-project:[0-9a-f]{32}$/.test(entry) ||
-          /^kettu-host:[0-9a-f]{32}:[\s\S]+$/.test(entry) ||
+          isHostPath(entry) ||
           isAbsolutePath(entry, platform)
         if (!valid) {
           throw invalidParams('each order entry must be an absolute path or pinned folder key')
@@ -4950,6 +4955,16 @@ export function createValidators(platform: Platform): Validators {
         }
       }
       return { order }
+    },
+    'projects.followMoves': (params) => {
+      const { moves } = fields(params)
+      if (!isProjectMoves(moves)) throw invalidParams('moves must be a list of moves')
+      for (const { id, from, to } of moves) {
+        if (id.length > ID_CHARS || !isHostPath(from) || !isHostPath(to)) {
+          throw invalidParams("a move must name folders of another host's")
+        }
+      }
+      return { moves: moves.map(({ id, from, to, at }) => ({ id, from, to, at })) }
     },
     'projects.setSessionSort': (params) => {
       const o = fields(params)

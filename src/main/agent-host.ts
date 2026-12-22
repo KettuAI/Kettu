@@ -1,5 +1,5 @@
 import type { McpInstallEntry } from '@shared/mcp-discovery'
-import { isProjectMoves } from '@shared/project-move'
+import { isProjectMoves, type ProjectFolderMove } from '@shared/project-move'
 import type { DeviceCall, DeviceCallAnswer } from '@shared/device-agent'
 import type { TerminalCall, TerminalCallAnswer } from '@shared/terminal-agent'
 import { isAbsolute, join } from 'node:path'
@@ -265,7 +265,7 @@ export interface AgentHostDeps {
   /** A session's grants are gone, or every grant for null, as when the host stopped. */
   onMediaRevoke(sessionId: string | null): void
   /** Projects given another folder: what this process stored by the old one follows. */
-  onProjectMoves(moves: { from: string; to: string }[]): void
+  onProjectMoves(moves: ProjectFolderMove[]): void
   /** Whether any routine run is starting or running, for keeping the computer awake. */
   onRoutinesWorking(working: boolean): void
   onBotWorkWorking(working: boolean): void
@@ -671,6 +671,7 @@ export class AgentHost {
       stoppedType: 'host:stopped',
       renewingType: 'host:renewing',
       slowStartType: 'host:slow-start',
+      stuckType: 'host:stuck',
       onMessage: (message) => this.receive(message),
       onReady: () => this.deps.onReady?.(),
       onExit: (clean) => this.exited(clean),

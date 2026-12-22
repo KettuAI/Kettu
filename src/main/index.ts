@@ -1671,7 +1671,9 @@ async function start(): Promise<void> {
     onMediaGrant: (grant) => mediaGrants.add(grant),
     onMediaRevoke: (sessionId) => mediaGrants.revoke(sessionId),
     onProjectMoves: (moves) => {
-      browserOrigins.projectsMoved(moves, process.platform as 'darwin' | 'win32' | 'linux')
+      const platform = process.platform as 'darwin' | 'win32' | 'linux'
+      settings.followMoves(moves, platform)
+      browserOrigins.projectsMoved(moves, platform)
       terminalHost.projectsMoved(moves)
     },
     onRoutinesWorking: (working) => idleSleepBlocker.setRoutinesWorking(working),

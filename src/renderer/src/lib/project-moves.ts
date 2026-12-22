@@ -1,18 +1,17 @@
-import type { Project } from '@shared/agent-host'
-import { moveClientStorage, type ClientMove } from '@shared/client-moves'
-import { pinnedProjectOrder, useProjectsStore } from '@renderer/stores/projects'
+import type { NoProject } from '@shared/agent-host'
+import { takeMoves, type KeptMoves } from '@shared/client-moves'
+import { newMoves, type ProjectFolderMove } from '@shared/project-move'
+import { noProjectKey, useProjectsStore } from '@renderer/stores/projects'
 import {
   getUnsavedGuardSnapshot,
   hasDirtyUnsavedGuard,
   subscribeUnsavedGuard,
 } from '@renderer/stores/unsaved-guard'
 import { flushPersistedView } from '@renderer/stores/view'
-import { reloadAppWindow } from './host'
-import { hostOfPath } from './host-paths'
+import { hostAt, reloadAppWindow } from './host'
+import { onHost } from './host-paths'
 import { keptProjectMoves, PROJECT_MOVES_KEY } from './project-moves-start'
 import { writeJson } from './storage'
-
-const MAX_SEEN = 500
 
 let reloading = false
 
@@ -31,47 +30,26 @@ function reloadWhenSaved(): void {
   })
 }
 
-/** This computer's order of pinned projects names those of other hosts by their folder too. */
-function movePinnedOrder(moves: readonly ClientMove[]): void {
-  const order = pinnedProjectOrder(useProjectsStore.getState().noProjects)
-  if (!order) return
-  const next = order.map((path) => moves.find((move) => move.from === path)?.to ?? path)
-  if (next.every((path, index) => path === order[index])) return
-  void useProjectsStore
-    .getState()
-    .setPinnedProjectOrder([...new Set(next)])
-    .catch(() => {})
-}
-
-function follow(projects: readonly Project[]): void {
-  const moved = projects.filter((project) => project.movedFrom?.length)
-  if (moved.length === 0) return
-  const moves: (ClientMove & { key: string })[] = moved.flatMap((project) =>
-    (project.movedFrom ?? []).map(({ path, at }) => ({
-      from: path,
-      to: project.path,
-      key: `${at}|${path}`,
-    })),
-  )
-  movePinnedOrder(moves.filter((move) => hostOfPath(move.from) !== null))
+function follow(hostId: string | null, made: readonly ProjectFolderMove[]): void {
+  const moves = made.map((move) => ({
+    ...move,
+    from: onHost(hostId, move.from),
+    to: onHost(hostId, move.to),
+  }))
   const kept = keptProjectMoves()
-  const seen = new Set(kept.seen)
-  const fresh = moves.filter((move) => !seen.has(move.key))
-  if (fresh.length === 0) return
+  if (newMoves(moves, kept.seen).length === 0) return
+  // This computer's order of pinned projects names those of other hosts by their folder too.
+  if (hostId !== null) void hostAt(null, 'projects.followMoves', { moves }).catch(() => {})
   flushPersistedView()
-  const own = fresh.map(({ from, to }) => ({ from, to }))
-  let found: number
+  let next: KeptMoves | null
   try {
-    found = moveClientStorage(localStorage, own, (key) => key === PROJECT_MOVES_KEY, true)
+    next = takeMoves(localStorage, kept, moves, (key) => key === PROJECT_MOVES_KEY)
   } catch {
     return
   }
   // Marked before the window reloads, so a device that cannot store it never reloads in a loop.
-  const saved = writeJson(PROJECT_MOVES_KEY, {
-    seen: [...kept.seen, ...fresh.map((move) => move.key)].slice(-MAX_SEEN),
-    pending: found > 0 ? [...kept.pending, ...own] : kept.pending,
-  })
-  if (found > 0 && saved) reloadWhenSaved()
+  if (!next || !writeJson(PROJECT_MOVES_KEY, next)) return
+  if (next.pending.length > 0) reloadWhenSaved()
 }
 
 /**
@@ -80,10 +58,13 @@ function follow(projects: readonly Project[]): void {
  * nothing here names the old folder, it stays as it is.
  */
 export function followProjectMoves(): void {
-  follow(useProjectsStore.getState().projects)
-  useProjectsStore.subscribe((state, previous) => {
-    if (state.projects !== previous.projects || state.noProjects !== previous.noProjects) {
-      follow(state.projects)
+  const followAll = (noProjects: Readonly<Record<string, NoProject>>): void => {
+    for (const [key, { folderMoves }] of Object.entries(noProjects)) {
+      if (folderMoves) follow(key === noProjectKey(null) ? null : key, folderMoves)
     }
+  }
+  followAll(useProjectsStore.getState().noProjects)
+  useProjectsStore.subscribe((state, previous) => {
+    if (state.noProjects !== previous.noProjects) followAll(state.noProjects)
   })
 }

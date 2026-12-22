@@ -115,6 +115,8 @@ export interface UtilityHostConfig<ToChild, FromChild extends { type: string }> 
   renewingType?: FromChild['type']
   /** Says that this start does long work first, so it gets `SLOW_START_MS` to be ready. */
   slowStartType?: FromChild['type']
+  /** Carries a `message` for the user on why it cannot run, shown once it stays down. */
+  stuckType?: FromChild['type']
   onMessage(message: FromChild): void
   /** Called each time a process reports ready, after the pages waiting for it got their ports. */
   onReady?(): void
@@ -151,6 +153,8 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
   private exited: Promise<void> | null = null
   private cleanStop = false
   private renewing = false
+  /** Why the last process said it cannot run. */
+  private stuck: string | null = null
   private shutDown = false
   private idleStopping = false
   private restartAfterIdleStop = false
@@ -414,6 +418,7 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     this.clearIdleTimer()
     this.cleanStop = false
     this.renewing = false
+    this.stuck = null
     this.idleStopping = false
     this.restartAfterIdleStop = false
     this.status = 'starting'
@@ -496,6 +501,11 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     }
     if (typed.type === this.config.renewingType) {
       this.renewing = true
+      return
+    }
+    if (typed.type === this.config.stuckType) {
+      const { message: reason } = message as { message?: unknown }
+      if (typeof reason === 'string') this.stuck = reason
       return
     }
     if (typed.type === this.config.stoppedType) {
@@ -599,7 +609,11 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
 
   private sendReset(webContents: WebContents, failed: boolean, revoked = false): void {
     if (webContents.isDestroyed() || !this.config.channel) return
-    const event: HostResetEvent = revoked ? { failed, revoked: true } : { failed }
+    const event: HostResetEvent = {
+      failed,
+      ...(revoked ? { revoked: true } : {}),
+      ...(failed && !revoked && this.stuck !== null ? { reason: this.stuck } : {}),
+    }
     webContents.send(`${this.config.channel}:reset`, event)
   }
 

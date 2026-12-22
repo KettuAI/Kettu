@@ -25,7 +25,6 @@ const RECORDS: Record<string, readonly (readonly [table: string, key: string, co
     'threads.db': [
       ['threads', 'session_id', 'session_json'],
       ['workflow_tasks', 'task_id', 'json'],
-      ['routine_runs', 'run_id', 'json'],
     ],
   }
 

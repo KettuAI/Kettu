@@ -1256,18 +1256,9 @@ function qualifyProjects(hostId: string, value: unknown): void {
       repositories?: unknown
       worktreeRepositories?: unknown
       suggestedFolders?: unknown
-      movedFrom?: unknown
     } | null
     if (typeof record?.path === 'string' && hostOfPath(record.path) === null) {
       record.path = onHost(hostId, record.path)
-    }
-    if (Array.isArray(record?.movedFrom)) {
-      for (const moved of record.movedFrom) {
-        const entry = moved as { path?: unknown } | null
-        if (typeof entry?.path === 'string' && hostOfPath(entry.path) === null) {
-          entry.path = onHost(hostId, entry.path)
-        }
-      }
     }
     if (Array.isArray(record?.folders)) {
       record.folders = record.folders.map((folder) =>
@@ -1961,11 +1952,19 @@ export function reloadAppWindow(): void {
   window.location.reload()
 }
 
+/** What this computer's host said on why it stays down; null when it could not say. */
+export function hostDownReason(error: unknown): string | null {
+  const data = (error as { data?: { reason?: unknown } } | null)?.data
+  return typeof data?.reason === 'string' ? data.reason : null
+}
+
 /** What to show for a failed request: the host's own words, or the port's in the user's language. */
 export function errorMessage(error: unknown): string {
   // The preload cannot translate, so its one error a user meets is worded here.
   if (errorCode(error) === 'window_revoked') return i18n.t('errors.windowRevoked')
-  if (errorCode(error) === 'host_restarted') return i18n.t('errors.hostRestarted')
+  if (errorCode(error) === 'host_restarted') {
+    return hostDownReason(error) ?? i18n.t('errors.hostRestarted')
+  }
   if (errorCode(error) === 'host_offline') return i18n.t('errors.hostOffline')
   if (errorCode(error) === 'timeout') return i18n.t('errors.hostTimeout')
   if (errorCode(error) === 'terminal_not_allowed') return i18n.t('errors.terminalNotAllowed')

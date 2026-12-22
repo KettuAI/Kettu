@@ -24,6 +24,7 @@ import type {
   TerminalParams,
   TerminalWaitingSource,
 } from '@shared/terminal-host'
+import { newMoves, type ProjectFolderMove } from '@shared/project-move'
 import { MAX_TERMINAL_NAME, TERMINAL_FLOW, terminalName } from '@shared/terminal-host'
 import { movePath } from '../agent-host/project-move/rule'
 import { commandTitle, typedTitle } from './command-title'
@@ -302,6 +303,8 @@ interface PendingPtyTeardown {
 /** Owns every pty: spawning, output batching, flow control, replay, titles and exit. */
 export class TerminalManager {
   private readonly terminals = new Map<string, Terminal>()
+  /** The changes of a project's folder that were followed here, by id. */
+  private readonly moves: string[] = []
   private readonly pendingCreates = new Map<string, Set<PendingCreate>>()
   private readonly opening = new Set<Terminal>()
   private readonly pendingTeardowns = new Set<PendingPtyTeardown>()
@@ -784,11 +787,17 @@ export class TerminalManager {
       }))
   }
 
-  /** A project got another folder: its terminals stay its own, whatever folder they are in. */
-  projectsMoved(moves: readonly { from: string; to: string }[]): void {
+  /**
+   * A project got another folder: its terminals stay its own, whatever folder they are in. Each move
+   * is made once, and only for terminals from before it, as the old folder may be another's since.
+   */
+  projectsMoved(moves: readonly ProjectFolderMove[]): void {
+    const fresh = newMoves(moves, this.moves)
+    this.moves.push(...fresh.map(({ id }) => id))
     for (const terminal of this.terminals.values()) {
       if (terminal.info.signIn) continue
-      for (const { from, to } of moves) {
+      for (const { from, to, at } of fresh) {
+        if (terminal.info.createdAt > at) continue
         const moved = movePath(terminal.info.projectPath, {
           from,
           to,

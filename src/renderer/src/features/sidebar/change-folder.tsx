@@ -21,12 +21,14 @@ import {
 } from '@renderer/components/ui/dialog-parts'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { bytes } from '@renderer/lib/format'
 import { hostPath } from '@renderer/lib/host-paths'
 import {
   cancelFolderChange,
   changeProjectFolder,
   closeFolderDialog,
   confirmFolderChange,
+  retryStuckFolder,
   useProjectFolderStore,
   type ProjectFolderDialog,
 } from '@renderer/stores/project-folder'
@@ -86,6 +88,8 @@ function Step({ dialog }: { dialog: ProjectFolderDialog }) {
       return <Waiting dialog={dialog} />
     case 'error':
       return <Failed dialog={dialog} />
+    case 'stuck':
+      return <Stuck dialog={dialog} />
     case 'ended':
       return <Ended dialog={dialog} />
   }
@@ -123,6 +127,7 @@ function Refused({ dialog }: { dialog: Of<'confirm'> }) {
       <Header title={t('project.folder.refusedTitle')}>
         {t(`project.folder.refused.${refusal.reason}`, {
           name: 'name' in refusal ? refusal.name : '',
+          size: refusal.reason === 'space' ? bytes(refusal.missing) : '',
         })}
       </Header>
       <DialogCode>{hostPath(dialog.check.to)}</DialogCode>
@@ -286,6 +291,21 @@ function Failed({ dialog }: { dialog: Of<'error'> }) {
         <AlertDialogCancel>{t('common:actions.close')}</AlertDialogCancel>
         <AlertDialogAction onClick={() => void changeProjectFolder(dialog)}>
           {t('project.folder.chooseOther')}
+        </AlertDialogAction>
+      </AlertDialogFooter>
+    </>
+  )
+}
+
+function Stuck({ dialog }: { dialog: Of<'stuck'> }) {
+  const { t } = useTranslation(['sidebar', 'common'])
+  return (
+    <>
+      <Header title={t('project.folder.stuckTitle')}>{dialog.message}</Header>
+      <AlertDialogFooter>
+        <AlertDialogCancel>{t('common:actions.close')}</AlertDialogCancel>
+        <AlertDialogAction onClick={() => void retryStuckFolder()}>
+          {t('common:actions.retry')}
         </AlertDialogAction>
       </AlertDialogFooter>
     </>

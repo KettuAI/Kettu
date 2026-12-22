@@ -457,6 +457,7 @@
       "starting": "Starting…",
       "refusedTitle": "The project can't use this folder",
       "refused": {
+        "space": "The disk is {{size}} short. Kettu keeps an old and a new copy of this data before it changes anything.",
         "missing": "The folder can't be found, or it is not a folder.",
         "same": "This is the folder the project has now.",
         "inside": "The new folder is inside the one the project has now. Choose a folder outside it.",
@@ -482,6 +483,7 @@
       "cancelFailed": "The change has begun and can't be cancelled.",
       "doneTitle": "Folder changed",
       "doneBody": "“{{name}}” now uses this folder:",
+      "stuckTitle": "The folder isn't back as it was yet",
       "failedTitle": "The folder was not changed",
       "failedBody": "Something went wrong, and everything was put back as it was."
     }

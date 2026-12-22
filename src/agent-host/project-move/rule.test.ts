@@ -29,6 +29,10 @@ describe('movePath', () => {
     }
   })
 
+  it('keeps what follows the folder as it was written', () => {
+    expect(movePath('/a/proj/x//y/../z', posix)).toBe('/b/new/x//y/../z')
+  })
+
   it('compares without case on Windows and takes either separator', () => {
     expect(movePath('c:\\code\\proj\\src', win)).toBe('D:\\New\\src')
     expect(movePath('C:/Code/Proj/src/a.ts', win)).toBe('D:/New/src/a.ts')
@@ -69,6 +73,21 @@ describe('moveJson', () => {
       later: { added: 1 },
     })
     expect(value.projectPath).toBe('/a/proj/packages/x')
+  })
+
+  it('keeps what agents and people wrote, to the letter', () => {
+    const value = {
+      output: '/a/proj is done, see https://example.com//x',
+      role: { title: '/a/proj', instructions: '/a/proj holds https://example.com' },
+      generatedTitle: '/a/proj',
+      systemPromptAppend: '/a/proj',
+      yaml: '/a/proj',
+      answers: { question: '/a/proj', answer: '/a/proj/x' },
+      comments: ['/a/proj looks fine'],
+      somethingLater: '/a/proj/src\nhttps://example.com',
+      '/a/proj\nas a key': 1,
+    }
+    expect(moveJson(value, posix)).toBe(value)
   })
 
   it('answers the same object when nothing moves', () => {

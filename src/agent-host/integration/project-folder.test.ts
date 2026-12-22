@@ -75,8 +75,10 @@ it('waits, moves everything and goes on with the session in the new folder', asy
     last: { id: change.current?.id, path: from, to, ok: true },
   })
   const projects = await window.request('projects.list', undefined)
-  expect(projects).toMatchObject([{ path: to, name: 'renamed', movedFrom: [{ path: from }] }])
-  expect(host.sent).toContainEqual({ type: 'host:project-moves', moves: [{ from, to }] })
+  expect(projects).toMatchObject([{ path: to, name: 'renamed' }])
+  const move = { id: change.current?.id, from, to, at: expect.any(Number) }
+  expect(host.sent).toContainEqual({ type: 'host:project-moves', moves: [move] })
+  expect((await window.request('projects.noProject', undefined)).folderMoves).toEqual([move])
 
   const sessions = await window.request('sessions.list', {})
   expect(sessions.find((session) => session.id === id)?.projectPath).toBe(to)
@@ -132,4 +134,21 @@ it('lets work start again once the change is cancelled', async () => {
   await window.request('sessions.create', { agentId: 'fake-agent', projectPath: from })
   expect(exited()).toBe(false)
   expect((await window.request('projects.list', undefined))[0]?.path).toBe(from)
+})
+
+it('answers before it stops when nothing runs', async () => {
+  const first = await start()
+  const { window, host } = first
+  const { path: from } = await window.request('projects.add', { path: host.project })
+  const to = path.join(path.dirname(from), 'other')
+  await mkdir(to)
+  const change = await window.request('projects.changeFolder', { path: from, to })
+  expect(change.current).toMatchObject({ path: from, to, phase: 'moving', waitingFor: [] })
+  expect(first.exited()).toBe(false)
+  await vi.waitFor(() => expect(first.exited()).toBe(true), { timeout: 20_000 })
+  const second = await start({ userDataPath: host.dir, projectDir: to })
+  expect(await second.window.request('projects.folderChange', undefined)).toEqual({
+    current: null,
+    last: { id: change.current?.id, path: from, to, ok: true },
+  })
 })

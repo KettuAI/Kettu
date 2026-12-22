@@ -13,6 +13,7 @@ import {
   realpath,
   rm,
   stat,
+  statfs,
   utimes,
   writeFile,
 } from 'node:fs/promises'
@@ -20,16 +21,20 @@ import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { harnessOf, type AgentId } from '@shared/agents'
 import {
+  isProjectMoves,
   RESUMES_FROM_ANY_FOLDER,
+  type ProjectFolderMove,
   type ProjectMoveCounts,
   type ProjectMoveRefusal,
 } from '@shared/project-move'
+import { t } from '../i18n'
 import { projectDirName } from '../memory/builtin-driver'
 import { isMemoryIndexFile, MEMORY_INDEX_FILE } from '../memory/entry-file'
-import { canonicalPath, folderName, isInside, pathKey } from '../paths'
+import { canonicalPath, folderName, isAbsolutePath, isInside, pathKey } from '../paths'
 import { writeFileAtomic } from '../storage'
 import { countRows, DATABASES, moveDatabase, settleDatabase } from './databases'
 import {
+  FileError,
   Interrupted,
   recoverJournal,
   runJournal,
@@ -48,12 +53,21 @@ export interface MoveRequest {
 
 export interface MoveResult extends MoveRequest {
   ok: boolean
-  /** Why it was put back; set when it failed. */
+  /** Why it was put back, in the user's language; set when it failed. */
   error?: string
+}
+
+/** How much of the disk that holds a folder is free, in bytes. */
+type FreeSpace = (folder: string) => Promise<number>
+
+const freeSpace: FreeSpace = async (folder) => {
+  const { bavail, bsize } = await statfs(folder)
+  return bavail * bsize
 }
 
 export interface MoveOptions extends JournalHooks {
   platform: Platform
+  free?: FreeSpace
 }
 
 /** Files of the state folder that hold no path of this computer's projects, and why. */
@@ -61,10 +75,11 @@ const LEFT: ReadonlySet<string> = new Set([
   'dispatches.json', // Work sent to other computers, with their paths.
   'browser-origins.json', // The main process holds it in memory and moves it itself.
   'project-move-result.json',
+  'project-moves.json', // Every move as it was made.
 ])
 
-/** How many earlier folders a project remembers, for clients that were away when it moved. */
-const MOVED_FROM_KEPT = 20
+/** Room for what grows with longer paths, and for the host to start on afterwards. */
+const SPARE_BYTES = 32 * 1024 * 1024
 
 type Json = Record<string, unknown>
 
@@ -81,6 +96,9 @@ const requestFile = (userDataPath: string): string =>
 
 const resultFile = (userDataPath: string): string =>
   path.join(userDataPath, 'state', 'project-move-result.json')
+
+const movesFile = (userDataPath: string): string =>
+  path.join(userDataPath, 'state', 'project-moves.json')
 
 /** Reads a JSON file; null when there is none. One that does not parse is an error. */
 async function readJson(file: string): Promise<{ value: unknown; text: string } | null> {
@@ -139,24 +157,48 @@ async function jsonFiles(userDataPath: string): Promise<string[]> {
   return files
 }
 
-/** The project's name follows its folder unless the user chose it, and it remembers the old one. */
-function withOldFolder(before: unknown, after: unknown, move: PathMove, at: number): unknown {
+/** The project's name follows its folder unless the user chose it. */
+function withOwnFolder(before: unknown, after: unknown, move: PathMove): unknown {
   if (!isJson(before) || !isJson(after) || !Array.isArray(after.projects)) return after
   const old = Array.isArray(before.projects) ? (before.projects as unknown[]) : []
   const projects = (after.projects as unknown[]).map((project, index) => {
     const was = old[index]
     if (!isJson(project) || !isJson(was) || typeof was.path !== 'string') return project
     if (typeof project.path !== 'string' || project.path === was.path) return project
-    const earlier = listOf(was.movedFrom).filter((item) => item.path !== project.path)
     const derived =
       project.customName !== true && project.name === folderName(was.path, move.platform)
-    return {
+    const next = {
       ...project,
       ...(derived ? { name: folderName(project.path, move.platform) } : {}),
-      movedFrom: [...earlier, { path: was.path, at }].slice(-MOVED_FROM_KEPT),
     }
+    return withoutExtra(next, project.path, move.platform)
   })
   return { ...after, projects }
+}
+
+/** An extra folder that became the project's own is no extra one any more. */
+function withoutExtra(project: Json, own: string, platform: Platform): Json {
+  if (!Array.isArray(project.folders)) return project
+  const key = pathKey(own, platform)
+  const folders = project.folders.filter(
+    (folder) => typeof folder !== 'string' || pathKey(folder, platform) !== key,
+  )
+  if (folders.length === project.folders.length) return project
+  const next: Json = { ...project, folders }
+  if (folders.length === 0) delete next.folders
+  if (Array.isArray(project.rememberedRepositories)) {
+    // Found in an extra folder they are absolute, and relative in the project's own.
+    const p = platform === 'win32' ? path.win32 : path.posix
+    next.rememberedRepositories = project.rememberedRepositories.flatMap((repository) => {
+      if (typeof repository !== 'string' || !isAbsolutePath(repository, platform)) {
+        return [repository]
+      }
+      if (pathKey(repository, platform) === key) return []
+      if (!isInside(repository, own, platform)) return [repository]
+      return [p.relative(own, repository).split(p.sep).join('/')]
+    })
+  }
+  return next
 }
 
 const folderOf = (session: Json): unknown =>
@@ -175,10 +217,10 @@ function withMovedFolders(before: unknown, after: unknown): unknown {
   return { ...after, sessions }
 }
 
-function movedFile(name: string, value: unknown, move: PathMove, at: number): unknown {
+function movedFile(name: string, value: unknown, move: PathMove): unknown {
   const moved = moveJson(value, move)
   if (moved === value) return value
-  if (name === 'projects.json') return withOldFolder(value, moved, move, at)
+  if (name === 'projects.json') return withOwnFolder(value, moved, move)
   if (name === 'sessions.json') return withMovedFolders(value, moved)
   return moved
 }
@@ -279,12 +321,20 @@ async function memoryOps(folder: MemoryFolder, move: PathMove): Promise<JournalO
 }
 
 /** Everything a move replaces, worked out before anything is written. */
-async function opsFor(userDataPath: string, move: PathMove, at: number): Promise<JournalOp[]> {
-  const ops: JournalOp[] = []
+async function opsFor(
+  userDataPath: string,
+  { id, from, to, at }: MoveRequest,
+  platform: Platform,
+): Promise<JournalOp[]> {
+  const move: PathMove = { from, to, platform }
+  const moves = [...(await storedMoves(userDataPath)), { id, from, to, at }]
+  const ops: JournalOp[] = [
+    writeOp(movesFile(userDataPath), `${JSON.stringify({ version: 1, moves })}\n`),
+  ]
   for (const file of await jsonFiles(userDataPath)) {
     const read = await readJson(file)
     if (!read) continue
-    const value = movedFile(path.basename(file), read.value, move, at)
+    const value = movedFile(path.basename(file), read.value, move)
     if (value !== read.value) ops.push(writeOp(file, formatted(value, read.text)))
   }
   for (const folder of await memoryFolders(userDataPath, move)) {
@@ -305,6 +355,36 @@ async function opsFor(userDataPath: string, move: PathMove, at: number): Promise
   }
   return ops
 }
+
+/**
+ * How much more free space the move needs than the disk has, 0 when it has enough. Every file has
+ * its old and its new copy for a while, and a database the log of its change too. Counted from
+ * whole files, so it may ask for more than the change turns out to take. Reads only.
+ */
+export async function missingSpace(
+  userDataPath: string,
+  move: PathMove,
+  free: FreeSpace = freeSpace,
+): Promise<number> {
+  const size = (file: string): Promise<number> =>
+    stat(file).then(
+      (info) => info.size,
+      () => 0,
+    )
+  let needed = SPARE_BYTES
+  for (const file of await jsonFiles(userDataPath)) needed += 2 * (await size(file))
+  for (const { dir } of await memoryFolders(userDataPath, move)) {
+    for (const name of await namesIn(dir)) needed += 2 * (await size(path.join(dir, name)))
+  }
+  for (const name of DATABASES) {
+    const file = path.join(userDataPath, 'state', name)
+    needed += 3 * ((await size(file)) + (await size(`${file}-wal`)))
+  }
+  return Math.max(0, needed - (await free(userDataPath)))
+}
+
+/** Rounded up, so freeing what it says is enough. */
+const megabytes = (bytes: number): string => `${(Math.ceil(bytes / 100_000) / 10).toFixed(1)} MB`
 
 const exists = (file: string): Promise<boolean> =>
   stat(file).then(
@@ -351,10 +431,14 @@ export async function moveRefusal(
   const extras = new Map<string, string>()
   for (const project of projects) {
     const next = movePath(project.path, move)
+    const moves = pathKey(project.path, platform) === pathKey(from, platform)
     if (next === null) staying.set(await realKey(project.path, platform), project.name)
     else landing.push(next)
     for (const folder of project.folders ?? []) {
-      if (movePath(folder, move) === null) extras.set(await realKey(folder, platform), project.name)
+      if (movePath(folder, move) !== null) continue
+      const key = await realKey(folder, platform)
+      // The project's own extra folder may become its folder.
+      if (!moves || key !== targetKey) extras.set(key, project.name)
     }
   }
   for (const folder of landing) {
@@ -367,11 +451,17 @@ export async function moveRefusal(
   return null
 }
 
-/** Whether this very move already brought the project to where it is. */
-function cameFrom(project: KnownProject & { movedFrom?: unknown }, request: MoveRequest): boolean {
-  return listOf(project.movedFrom).some(
-    (item) => item.path === request.from && item.at === request.at,
-  )
+/**
+ * Every move made here, oldest first, with both folders as they were then. What is stored by a
+ * project's folder outside the host, as on a device that is away for long, follows by making each
+ * once in this order, so none is ever changed or dropped, whatever has the folders now.
+ */
+export async function storedMoves(userDataPath: string): Promise<ProjectFolderMove[]> {
+  const read = await readJson(movesFile(userDataPath))
+  if (!read) return []
+  const moves = isJson(read.value) ? read.value.moves : null
+  if (!isProjectMoves(moves)) throw new Error(`${movesFile(userDataPath)} cannot be read`)
+  return moves
 }
 
 async function storedProjects(userDataPath: string): Promise<KnownProject[]> {
@@ -500,17 +590,19 @@ export async function resumeMove(
     return result
   }
 
-  const begun = await exists(work)
-  const outcome = await recoverJournal(work, options)
+  const { outcome, id: whose } = await recoverJournal(work, options)
   const read = await readJson(file).catch(() => null)
   const request = requestOf(read?.value)
   if (!request) {
     await rm(file, { force: true })
     return null
   }
-  if (outcome === 'finished') return settle(request)
-  // One that already ended this way once is not tried over and over at every start.
-  if (outcome === 'reverted' || begun) return settle(request, 'It was interrupted.')
+  // What an earlier change left behind says nothing about this one.
+  if (whose === request.id) {
+    if (outcome === 'finished') return settle(request)
+    // One that already ended this way once is not tried over and over at every start.
+    return settle(request, t('project.folderInterrupted'))
+  }
 
   const last = await lastMove(userDataPath)
   if (last?.id === request.id) {
@@ -520,19 +612,37 @@ export async function resumeMove(
 
   const move: PathMove = { from: request.from, to: request.to, platform: options.platform }
   try {
-    const projects = await storedProjects(userDataPath)
     // The process died after the change was made and before it was noted here.
-    if (projects.some((project) => cameFrom(project, request))) return settle(request)
+    if ((await storedMoves(userDataPath)).some(({ id }) => id === request.id)) {
+      return settle(request)
+    }
+    const projects = await storedProjects(userDataPath)
     const known = projects.some(
       (project) => pathKey(project.path, move.platform) === pathKey(move.from, move.platform),
     )
-    if (!known) throw new Error('The project is not there any more.')
+    if (!known) throw new Error(t('project.noProject', { path: move.from }))
     const refusal = await moveRefusal(move.from, move.to, projects, move.platform)
-    if (refusal) throw new Error(`The new folder cannot be used: ${refusal.reason}.`)
-    await runJournal(work, await opsFor(userDataPath, move, request.at), options)
+    if (refusal) throw new Error(`${t('project.folderRefused')} (${refusal.reason})`)
+    const missing = await missingSpace(userDataPath, move, options.free)
+    if (missing > 0) throw new Error(t('project.folderSpace', { size: megabytes(missing) }))
+    const ops = await opsFor(userDataPath, request, move.platform)
+    await runJournal(work, request.id, ops, options)
   } catch (error) {
     if (error instanceof Interrupted || error instanceof StuckError) throw error
-    return settle(request, (error as Error).message)
+    return settle(request, reasonOf(error))
   }
   return settle(request)
+}
+
+/** What to tell the user, with the file that was in the way and what to do about it. */
+function reasonOf(error: unknown): string {
+  if (!(error instanceof FileError)) return (error as Error).message
+  const reason = (error.cause as Error).message
+  return t('project.folderFile', { file: error.file, reason })
+}
+
+/** The same for one that keeps the host from starting until the file can be written again. */
+export function stuckMessage(error: StuckError): string {
+  const reason = (error.cause as Error).message
+  return t('project.folderStuck', { file: error.file, reason })
 }

@@ -1,5 +1,6 @@
 import { app, MessageChannelMain, type MessagePortMain, type WebContents } from 'electron'
 import type { BusyTerminal, MainToTerminalHost, TerminalHostToMain } from '@shared/host-control'
+import type { ProjectFolderMove } from '@shared/project-move'
 import type { PortDevice } from '@shared/remote/device'
 import type { ProxySettings, TerminalSettings } from '@shared/settings'
 import {
@@ -188,7 +189,7 @@ export class TerminalHost {
     this.host.post({ type: 'terminal-host:projects', paths })
   }
 
-  projectsMoved(moves: { from: string; to: string }[]): void {
+  projectsMoved(moves: ProjectFolderMove[]): void {
     this.host.post({ type: 'terminal-host:project-moves', moves })
   }
 

@@ -297,7 +297,7 @@ export {
   type ProjectGroup,
 } from './project-groups'
 import type { DetectedProjectIcon, ProjectIcon } from './project-icon'
-import type { ProjectFolderChange, ProjectFolderCheck, ProjectMovedFrom } from './project-move'
+import type { ProjectFolderChange, ProjectFolderCheck, ProjectFolderMove } from './project-move'
 export type {
   DetectedProjectIcon,
   ProjectIcon,
@@ -1625,8 +1625,6 @@ export interface Project {
   worktreeRepositories?: 'all' | string[]
   /** Bots may work on the current branch here when they ask to; absent when off and on older hosts. */
   botsOnCurrentBranch?: true
-  /** The folders it had before, for what a client stored by them; absent when it never moved. */
-  movedFrom?: ProjectMovedFrom[]
 }
 
 /** One external folder suggested by a `.code-workspace` file in the project folder. */
@@ -1697,6 +1695,11 @@ export interface NoProject {
    * Pinned group; null until reordered, absent on older hosts that cannot reorder pinned projects.
    */
   pinnedProjectOrder?: string[] | null
+  /**
+   * Every change of a project's folder made on this host, oldest first, for what a client keeps by
+   * the old one; absent when there was none and on older hosts.
+   */
+  folderMoves?: ProjectFolderMove[]
 }
 
 export type SessionAttention = 'none' | 'permission' | 'unread' | 'error'
@@ -2866,6 +2869,11 @@ export interface HostContract {
   'projects.reorderGroups': { params: { ids: string[] }; result: ProjectGroup[] }
   // Saves the custom order of pinned projects and No project groups in the sidebar's Pinned group.
   'projects.setPinnedOrder': { params: { order: string[] }; result: void }
+  /**
+   * Moves made on another host, with their folders as this computer names them, for the order of
+   * pinned projects it keeps. Each is made once, whichever window or device tells of it.
+   */
+  'projects.followMoves': { params: { moves: ProjectFolderMove[] }; result: void }
   // Updates how a project, No project (`path: null`), or the Pinned group (`pinned: true`)
   // sorts its sessions and tasks, optionally saving a custom row order.
   'projects.setSessionSort': {
@@ -5418,6 +5426,7 @@ export const HOST_METHODS = [
   'projects.deleteGroup',
   'projects.reorderGroups',
   'projects.setPinnedOrder',
+  'projects.followMoves',
   'projects.setSessionSort',
   'projects.noProject',
   'projects.worktreeSettings',

@@ -56,6 +56,8 @@ export class PortClient<Event> {
   private port: ClientPort | null = null
   private state: PortConnectionState | null = null
   private requested = false
+  /** What the host said on why it stays down. */
+  private reason: string | undefined
   private nextId = 1
   private readonly inFlight = new Map<number, Pending>()
   private queued: Queued[] = []
@@ -79,7 +81,7 @@ export class PortClient<Event> {
       )
     }
     if (this.state === 'failed') {
-      return Promise.reject(portError('host_restarted', `The ${this.options.label} is not running`))
+      return Promise.reject(this.notRunning())
     }
     return new Promise((resolve, reject) => {
       const pending = this.limited(method, { resolve, reject })
@@ -220,8 +222,14 @@ export class PortClient<Event> {
     }
   }
 
-  private reset({ failed, revoked }: HostResetEvent): void {
+  private notRunning(): PortRejection {
+    const data = this.reason === undefined ? undefined : { reason: this.reason }
+    return portError('host_restarted', `The ${this.options.label} is not running`, data)
+  }
+
+  private reset({ failed, revoked, reason }: HostResetEvent): void {
     if (!this.requested) return
+    this.reason = reason
     if (revoked) {
       const message = 'Window access was paused until it reloads'
       this.dropPort(message, 'window_revoked')
@@ -240,7 +248,7 @@ export class PortClient<Event> {
       this.queued = []
       for (const entry of queued) {
         if (entry.kind === 'request') {
-          entry.reject(portError('host_restarted', `The ${this.options.label} is not running`))
+          entry.reject(this.notRunning())
         }
       }
       return

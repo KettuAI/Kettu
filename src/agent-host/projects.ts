@@ -57,6 +57,8 @@ import {
   type WatchFolder,
 } from './project-repositories'
 import { detectProjectIcons, prepareProjectIconImage, ProjectIconCache } from './project-icons'
+import { moveClientPath } from '@shared/client-moves'
+import { newMoves, type ProjectFolderMove } from '@shared/project-move'
 import type { JsonFile, ProjectRecord, ProjectsFile } from './storage'
 
 export const PROJECT_NAME_MAX = 200
@@ -75,6 +77,8 @@ export interface ProjectsDeps {
   /** Replaces the folder watching that keeps the found repositories current, for tests. */
   watchFolder?: WatchFolder
   rescanDebounceMs?: number
+  /** The changes of a project's folder made here, for the clients that keep something by it. */
+  moves?: readonly ProjectFolderMove[]
   /** Optional guard run before registering a new project or adding a new project folder. */
   checkFolder?: (canonical: string) => void
 }
@@ -116,6 +120,7 @@ export class Projects {
   private pinnedSessionSort: PinnedSessionSortMode | undefined
   private pinnedSessionOrder: string[] | undefined
   private pinnedProjectOrder: string[] | undefined
+  private followedMoves: string[] = []
   private missing = new Map<string, boolean>()
   private listeners = new Set<
     (projects: Project[], noProject: NoProject, projectGroups: ProjectGroup[]) => void
@@ -262,6 +267,7 @@ export class Projects {
     this.pinnedSessionOrder = file.pinnedSessionOrder ? [...file.pinnedSessionOrder] : undefined
     const loadedPinnedOrder = this.normalizePinnedProjectOrder(file.pinnedProjectOrder ?? [])
     this.pinnedProjectOrder = loadedPinnedOrder.length > 0 ? loadedPinnedOrder : undefined
+    this.followedMoves = [...(file.followedMoves ?? [])]
     this.iconDataUrls.clear()
     await Promise.all([this.hydrateIcons(), this.refreshMissing(false)])
   }
@@ -355,7 +361,6 @@ export class Projects {
       ...(record.worktree?.botsOnCurrentBranch === true
         ? { botsOnCurrentBranch: true as const }
         : {}),
-      ...(record.movedFrom ? { movedFrom: record.movedFrom.map((item) => ({ ...item })) } : {}),
       ...this.repositoryField(record),
     }
   }
@@ -888,6 +893,7 @@ export class Projects {
         this.pinnedProjectOrder && this.pinnedProjectOrder.length > 0
           ? [...this.pinnedProjectOrder]
           : null,
+      ...(this.deps.moves?.length ? { folderMoves: [...this.deps.moves] } : {}),
     }
   }
 
@@ -1025,13 +1031,6 @@ export class Projects {
       // Once the user has an order, a new project goes to its end.
       ...(places.length > 0 ? { order: Math.max(...places) + 1 } : {}),
     }
-    // What is stored by this path from now on is the new project's, not that of one that left it.
-    for (const record of this.records) {
-      const kept = record.movedFrom?.filter((item) => this.key(item.path) !== this.key(canonical))
-      if (!kept || kept.length === record.movedFrom!.length) continue
-      if (kept.length > 0) record.movedFrom = kept
-      else delete record.movedFrom
-    }
     this.records.push(created)
     this.missing.set(this.key(canonical), false)
     await this.scan([created])
@@ -1046,15 +1045,6 @@ export class Projects {
       name,
       ...(folders ? { folders } : {}),
     }))
-  }
-
-  /** Every folder a project here had before and the one it has now, latest last. */
-  moves(): { from: string; to: string; at: number }[] {
-    return this.records
-      .flatMap((record) =>
-        (record.movedFrom ?? []).map(({ path: from, at }) => ({ from, to: record.path, at })),
-      )
-      .sort((a, b) => a.at - b.at)
   }
 
   /** Throws when a folder may not be a project's, as adding it would. */
@@ -1561,6 +1551,18 @@ export class Projects {
     this.changed()
   }
 
+  /** Has the pinned projects of other hosts follow the moves made there, each once. */
+  followMoves(moves: readonly ProjectFolderMove[]): void {
+    const fresh = newMoves(moves, this.followedMoves)
+    if (fresh.length === 0) return
+    for (const move of fresh) {
+      const next = this.pinnedProjectOrder?.map((entry) => moveClientPath(entry, move) ?? entry)
+      this.pinnedProjectOrder = next && [...new Set(next)]
+    }
+    this.followedMoves = [...this.followedMoves, ...fresh.map(({ id }) => id)]
+    this.changed()
+  }
+
   private canonicalPinnedOrderEntry(entry: string): string {
     if (isSpecialPinnedKey(entry)) return entry
     const api = this.deps.platform === 'win32' ? path.win32 : path.posix
@@ -1705,6 +1707,7 @@ export class Projects {
       ...(this.pinnedProjectOrder && this.pinnedProjectOrder.length > 0
         ? { pinnedProjectOrder: [...this.pinnedProjectOrder] }
         : {}),
+      ...(this.followedMoves.length > 0 ? { followedMoves: [...this.followedMoves] } : {}),
     })
     this.notify()
   }

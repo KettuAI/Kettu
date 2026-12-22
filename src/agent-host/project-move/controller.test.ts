@@ -32,7 +32,7 @@ describe('waiting to change a project folder', () => {
     await vi.advanceTimersByTimeAsync(5000)
     expect(restarts).toEqual([])
     run([])
-    await vi.advanceTimersByTimeAsync(1000)
+    await vi.advanceTimersByTimeAsync(2000)
     expect(restarts).toEqual([{ id: '1', from: '/a', to: '/b' }])
     expect(change.state().current?.phase).toBe('moving')
     expect(change.cancel()).toBe(false)
@@ -63,7 +63,7 @@ describe('waiting to change a project folder', () => {
     await vi.advanceTimersByTimeAsync(3000)
     expect(restarts).toEqual([])
     fail = false
-    await vi.advanceTimersByTimeAsync(1000)
+    await vi.advanceTimersByTimeAsync(2000)
     expect(restarts).toHaveLength(1)
   })
 
@@ -75,10 +75,22 @@ describe('waiting to change a project folder', () => {
     })
     run([])
     await change.start('1', '/a', '/b')
+    await vi.advanceTimersByTimeAsync(1000)
     expect(held).toEqual([true, false])
     expect(change.state()).toEqual({
       current: null,
       last: { id: '1', path: '/a', to: '/b', ok: false, error: 'disk full' },
     })
+  })
+
+  it('answers before it restarts when nothing runs', async () => {
+    const { change, restarts, run } = setup()
+    run([])
+    const state = await change.start('1', '/a', '/b')
+    expect(state.current).toMatchObject({ id: '1', phase: 'moving', waitingFor: [] })
+    expect(restarts).toEqual([])
+    expect(change.cancel()).toBe(false)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(restarts).toEqual([{ id: '1', from: '/a', to: '/b' }])
   })
 })

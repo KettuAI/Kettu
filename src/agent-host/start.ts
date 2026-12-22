@@ -116,7 +116,8 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
     host.catch((error: unknown) => {
       // Without its state the host cannot run; main restarts it with backoff.
       console.error('Agent host failed to start:', error)
-      process.exit(1)
+      // What it sent about the failure leaves first.
+      setTimeout(() => process.exit(1), 100)
     })
   }
 

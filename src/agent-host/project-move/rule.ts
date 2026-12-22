@@ -50,6 +50,13 @@ export function movePath(value: string, move: PathMove): string | null {
   if (key === fromKey) return to
   const base = fromKey.endsWith(p.sep) ? fromKey : `${fromKey}${p.sep}`
   if (!key.startsWith(base)) return null
+  const lead = from.replace(/[\\/]+$/, '')
+  // What follows the folder stays as it was written, not brought into its shortest form.
+  if (platform !== 'win32' && value.startsWith(`${lead}/`)) {
+    const rest = value.slice(lead.length + 1)
+    if (rest === '') return to
+    return `${to.replace(/\/+$/, '')}/${rest}`
+  }
   const rest = p.relative(p.normalize(from), p.normalize(value))
   const moved = p.join(to, rest)
   // Keeps the separators the value was written with.

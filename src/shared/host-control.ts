@@ -2,6 +2,7 @@ import type { McpInstallEntry } from './mcp-discovery'
 // Messages between main and the hosts: over `utilityProcess` messaging in the desktop app, or the
 // IPC of `child_process.fork` when a host runs under Node.js.
 
+import type { ProjectFolderMove } from './project-move'
 import type { DeviceCall, DeviceCallAnswer } from './device-agent'
 import type { RuntimeAnswer } from './artifact-capabilities'
 import type { ArtifactImportResult } from './artifacts'
@@ -718,9 +719,12 @@ export type HostToMain =
   | { type: 'host:renewing' }
   // It moves stored files before it can be ready, which may take longer than a start does.
   | { type: 'host:slow-start' }
-  // Projects given another folder, oldest first, sent at each start: what is stored by the old
-  // folder outside the host follows. Taking one twice changes nothing.
-  | { type: 'host:project-moves'; moves: { from: string; to: string }[] }
+  // Every change of a project's folder made here, oldest first, sent at each start: what is stored
+  // by the old folder outside the host follows. Whoever takes them makes each once, by its id.
+  | { type: 'host:project-moves'; moves: ProjectFolderMove[] }
+  // A changed folder's files can be put neither way, so it ends, as every start will until the file
+  // the text names can be written.
+  | { type: 'host:stuck'; message: string }
   // 回传对外开放 Kettu MCP 的最新实时状态给 daemon CLI。
   | { type: 'host:external-mcp-status'; requestId: number; status: ExternalMcpStatus }
   | { type: 'host:update-resume'; requestId: number; sessions: UpdateResumeSession[] }
@@ -943,7 +947,7 @@ export type MainToTerminalHost =
   | { type: 'terminal-host:proxy'; proxy: ProxySettings }
   | { type: 'terminal-host:locale'; locale: Locale }
   | { type: 'terminal-host:projects'; paths: string[] }
-  | { type: 'terminal-host:project-moves'; moves: { from: string; to: string }[] }
+  | { type: 'terminal-host:project-moves'; moves: ProjectFolderMove[] }
   | { type: 'terminal-host:sessions-ended'; sessionIds: string[] }
   | { type: 'terminal-host:auth-commands'; commands: string[] }
   | { type: 'terminal-host:busy-request'; requestId: number; excludePids?: number[] }

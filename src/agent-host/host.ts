@@ -469,11 +469,17 @@ import {
   moveRefusal,
   requestMove,
   resumeMove,
+  missingSpace,
+  storedMoves,
+  stuckMessage,
 } from './project-move/move'
+import { StuckError } from './project-move/journal'
+import { marketplaceAfter } from './project-move/settings'
 import { movePath } from './project-move/rule'
 import { Projects } from './projects'
 import type {
   ProjectFolderChangeResult,
+  ProjectFolderMove,
   ProjectFolderCheck,
   ProjectMoveWait,
 } from '@shared/project-move'
@@ -1547,6 +1553,7 @@ export class AgentHost {
 
   private constructor(
     private readonly options: HostOptions,
+    folderMoves: readonly ProjectFolderMove[] = [],
     lastFolderChange: ProjectFolderChangeResult | null = null,
   ) {
     const { platform } = options
@@ -2222,6 +2229,7 @@ export class AgentHost {
       file: projectsFile(options.userDataPath, log),
       platform,
       exec: this.execRunner.exec,
+      moves: folderMoves,
       checkFolder: (canonical) => {
         if (this.scratch.conflictsWithActiveDirectRoot(canonical)) {
           throw invalidParams(t('project.conflictsWithDirectScratch', { path: canonical }))
@@ -5225,10 +5233,28 @@ export class AgentHost {
   }
 
   /** Loads the state, answers `host:ready`, and resolves the environment in the background. */
-  static async start(options: HostOptions): Promise<AgentHost> {
+  static async start(given: HostOptions): Promise<AgentHost> {
+    let options = given
     // Before anything reads the state folder: a project's change of folder replaces its files.
     if (await movePending(options.userDataPath)) options.send({ type: 'host:slow-start' })
-    const moved = await resumeMove(options.userDataPath, { platform: options.platform })
+    setLocale(options.settings.locale)
+    const moved = await resumeMove(options.userDataPath, { platform: options.platform }).catch(
+      (error: unknown) => {
+        if (error instanceof StuckError) {
+          options.send({ type: 'host:stuck', message: stuckMessage(error) })
+        }
+        throw error
+      },
+    )
+    const folderMoves = await storedMoves(options.userDataPath)
+    if (folderMoves.length > 0) {
+      // First of all, so they are followed before this host asks for anything stored outside it.
+      options.send({ type: 'host:project-moves', moves: folderMoves })
+      const made = moved?.ok ? folderMoves.filter(({ id }) => id === moved.id) : []
+      const { settings } = options
+      const marketplace = marketplaceAfter(settings.marketplace, made, options.platform)
+      options = { ...options, settings: { ...settings, marketplace } }
+    }
     if (moved) {
       writeLog(
         moved.ok ? 'info' : 'warn',
@@ -5268,6 +5294,7 @@ export class AgentHost {
     const lastMoved = await lastMove(options.userDataPath)
     const host = new AgentHost(
       options,
+      folderMoves,
       lastMoved && {
         id: lastMoved.id,
         path: lastMoved.from,
@@ -5447,8 +5474,6 @@ export class AgentHost {
     host.sendServicePorts()
     await host.writeConnect()
     options.send({ type: 'host:ready' })
-    const moves = host.projects.moves().map(({ from, to }) => ({ from, to }))
-    if (moves.length > 0) options.send({ type: 'host:project-moves', moves })
     // Re-sync Bot channel plugins now that pluginScripts.sync() has registered every script.
     void host.bots.syncChannels()
     host.tasks.startRemote()
@@ -8590,9 +8615,12 @@ export class AgentHost {
     } catch {
       return { to: target, refusal: { reason: 'restricted' }, counts: null }
     }
+    const move = { from: record.path, to: target, platform }
+    const missing = await missingSpace(userDataPath, move)
+    if (missing > 0) return { to: target, refusal: { reason: 'space', missing }, counts: null }
     // The counts are read from the files the change is made to.
     await Promise.all([this.projects.flush(), this.sessions.flush()])
-    const counts = await countMove(userDataPath, { from: record.path, to: target, platform })
+    const counts = await countMove(userDataPath, move)
     return {
       to: target,
       refusal: null,
@@ -11429,6 +11457,7 @@ export class AgentHost {
       'projects.deleteGroup': ({ id }) => projects.deleteGroup(id),
       'projects.reorderGroups': ({ ids }) => projects.reorderGroups(ids),
       'projects.setPinnedOrder': ({ order }) => projects.setPinnedProjectOrder(order),
+      'projects.followMoves': ({ moves }) => projects.followMoves(moves),
       'projects.setSessionSort': ({ path, pinned, sort, order }) => {
         if (pinned) {
           projects.setPinnedSessionSort(sort, order)

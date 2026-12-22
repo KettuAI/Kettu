@@ -1343,6 +1343,8 @@ export interface HostResetEvent {
   failed: boolean
   /** Main revoked this window's IPC access until it reloads; the host itself may still be running. */
   revoked?: boolean
+  /** Why it stays down, for the user, when the host itself could say. */
+  reason?: string
 }
 
 /** Messages main sends to the preload alone; they are never forwarded to the page. */

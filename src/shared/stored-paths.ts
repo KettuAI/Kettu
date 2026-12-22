@@ -1,24 +1,64 @@
 // Replaces the paths in stored JSON, in its values and its keys, for a project that gets another
 // folder: the host's files and what a client keeps on its own device follow the same rule.
 
-/** What people and agents wrote: it stays as it was said, even when it is just a path. */
+/** What people and agents wrote: it stays as it was said, even when it begins with a path. */
 const TEXT_KEYS: ReadonlySet<string> = new Set([
-  'text',
-  'title',
-  'customTitle',
-  'prompt',
-  'message',
+  'answer',
+  'before',
   'body',
-  'summary',
-  'description',
-  'error',
+  'botContext',
+  'brief',
+  'caption',
   'command',
+  'comment',
+  'comments',
+  'content',
+  'description',
+  'detail',
+  'details',
+  'draft',
+  'error',
+  'goal',
+  'hint',
+  'howToAsk',
+  'html',
+  'instruction',
+  'instructions',
+  'label',
+  'markdown',
+  'message',
   'name',
   'note',
-  'brief',
-  'before',
-  'markdown',
+  'notes',
+  'outcome',
+  'output',
+  'prompt',
+  'question',
+  'quote',
+  'reason',
+  'result',
+  'stderr',
+  'stdout',
+  'summary',
+  'systemPromptAppend',
+  'text',
+  'thought',
+  'title',
+  'yaml',
 ])
+
+/** Names made of those, such as `generatedTitle`, `roleMarkdown` and `logExcerpt`. */
+const TEXT_ENDINGS =
+  /(?:Answer|Body|Comment|Description|Detail|Excerpt|Instructions?|Label|Markdown|Message|Name|Notes?|Output|Preview|Prompt|Question|Reason|Summary|Text|Title)$/
+
+const isTextKey = (key: string): boolean => TEXT_KEYS.has(key) || TEXT_ENDINGS.test(key)
+
+const isWritten = (item: unknown): boolean =>
+  typeof item === 'string' ||
+  (Array.isArray(item) && item.length > 0 && item.every((part) => typeof part === 'string'))
+
+/** No path Kettu stores has a line break in it; an answer or a prompt often does. */
+const LINE_BREAK = /[\r\n]/
 
 export interface StoredPathMap {
   /** The new text of a value or a key, or null when it is no path that changes. */
@@ -34,7 +74,7 @@ export function mapStoredPaths<T>(value: T, map: StoredPathMap): T {
 }
 
 function walk(value: unknown, map: StoredPathMap): unknown {
-  if (typeof value === 'string') return map.value(value) ?? value
+  if (typeof value === 'string') return LINE_BREAK.test(value) ? value : (map.value(value) ?? value)
   if (Array.isArray(value)) {
     let changed = false
     const next = value.map((item) => {
@@ -51,8 +91,8 @@ function walk(value: unknown, map: StoredPathMap): unknown {
   const entries: { key: string; moved: boolean; item: unknown }[] = []
   const movedKeys = new Set<string>()
   for (const [key, item] of Object.entries(record)) {
-    const nextKey = map.key(key)
-    const kept = key === 'remoteStartedBy' || (typeof item === 'string' && TEXT_KEYS.has(key))
+    const nextKey = LINE_BREAK.test(key) ? null : map.key(key)
+    const kept = key === 'remoteStartedBy' || (isTextKey(key) && isWritten(item))
     const nextItem = kept ? item : walk(item, map)
     if (nextKey !== null) movedKeys.add(nextKey)
     if ((nextKey !== null && nextKey !== key) || nextItem !== item) changed = true

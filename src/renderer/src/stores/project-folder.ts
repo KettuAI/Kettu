@@ -5,7 +5,7 @@ import type {
   ProjectFolderChangeResult,
   ProjectFolderCheck,
 } from '@shared/project-move'
-import { errorMessage, hostAt } from '@renderer/lib/host'
+import { errorMessage, hostAt, hostDownReason } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { readJson, removeKey, writeJson } from '@renderer/lib/storage'
 import { askHostPath } from '@renderer/web/host-path-request'
@@ -28,6 +28,8 @@ export type ProjectFolderDialog = { open: boolean; hostId: string | null; name: 
   | { step: 'error'; path: string; message: string }
   /** Follows the host's change, kept in `changes`. */
   | { step: 'waiting'; path: string; to: string; cancelFailed: boolean }
+  /** This computer's host cannot start until a file can be written again. */
+  | { step: 'stuck'; path: string; message: string }
   | { step: 'ended'; path: string; result: ProjectFolderChangeResult }
 )
 
@@ -99,8 +101,14 @@ export function resumeFolderChange(): void {
         started.hostId,
         await hostAt(started.hostId, 'projects.folderChange', undefined),
       )
-    } catch {
+    } catch (error) {
       // The host starts again for the change, or is away: its answer comes later.
+      const message = started.hostId === null ? hostDownReason(error) : null
+      const { dialog } = useProjectFolderStore.getState()
+      if (message !== null && dialog?.step !== 'stuck') {
+        const base = { open: true, hostId: null, name: started.name, path: dialog?.path ?? '' }
+        show({ ...base, step: 'stuck', message })
+      }
     }
     setTimeout(() => void ask(), POLL_MS)
   }
@@ -175,6 +183,15 @@ export async function cancelFolderChange(): Promise<void> {
   } else {
     show({ ...dialog, cancelFailed: true })
   }
+}
+
+/** Starts this computer's host again after the file in its way was freed. */
+export async function retryStuckFolder(): Promise<void> {
+  const { dialog } = useProjectFolderStore.getState()
+  if (dialog?.step !== 'stuck') return
+  // The next answer, or the next reason, takes this one's place.
+  show({ ...dialog, step: 'waiting', to: '', cancelFailed: false })
+  await window.kettu.agents.restart().catch(() => {})
 }
 
 export function closeFolderDialog(): void {
