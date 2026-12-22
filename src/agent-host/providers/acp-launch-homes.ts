@@ -7,6 +7,7 @@
 
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'
+import { KIMI_KETTU_MODEL } from '@shared/agent-providers'
 import { splitGeminiEndpoint } from '@shared/providers'
 import type { AcpProviderLaunch, AcpProviderLaunchInput } from './acp-launch'
 import {
@@ -313,7 +314,6 @@ function minimax(input: AcpProviderLaunchInput): AcpProviderLaunch {
 // the user's are cleared. The key is read from a variable and the headers from another.
 
 const KIMI_FOLDER = 'home'
-const KIMI_ALIAS = 'kettu-model'
 const KIMI_PROVIDER = 'kettu'
 const KIMI_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
 const KIMI_DEFAULT_CONTEXT = 128_000
@@ -370,11 +370,11 @@ function kimi(input: AcpProviderLaunchInput): AcpProviderLaunch {
         overlay: {
           'config.toml': layered('toml', (own) => ({
             ...own,
-            default_model: KIMI_ALIAS,
+            default_model: KIMI_KETTU_MODEL,
             telemetry: false,
             // The user's own providers, and the managed one the sign-in belongs to, are left out.
             providers: { [KIMI_PROVIDER]: provider },
-            models: { [KIMI_ALIAS]: model },
+            models: { [KIMI_KETTU_MODEL]: model },
           })),
         },
         onlyIn: {
@@ -394,7 +394,7 @@ function kimi(input: AcpProviderLaunchInput): AcpProviderLaunch {
         },
       },
     ],
-    acpModel: KIMI_ALIAS,
+    acpModel: KIMI_KETTU_MODEL,
   }
 }
 
