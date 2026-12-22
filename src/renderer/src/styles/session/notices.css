@@ -1,0 +1,280 @@
+/* A bar in the composer's place: a subagent's session, or computer use in progress. */
+.ks-bar {
+  display: flex;
+  gap: calc(10px * var(--spacing-scale));
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--composer-min);
+  padding: 10px 10px 10px 14px;
+  border-radius: calc(var(--radius) * 8 / 3);
+  background: var(--thread-card);
+  box-shadow: var(--thread-card-shadow);
+  --agent-dot-ring: var(--thread-card);
+  font-size: var(--ui-size);
+  color: var(--thread-text);
+}
+.ks-bar[data-overflow-mode='badge-in-menu'] {
+  gap: calc(6px * var(--spacing-scale));
+}
+.ks-bar > p {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-bar b {
+  font-weight: var(--weight-medium);
+  color: var(--thread-ink);
+}
+.ks-bar__icon {
+  color: var(--thread-muted);
+}
+
+/* Notices in the thread, on Tool Call Card's corners and type. */
+.ks-thread .ks-notice {
+  border-radius: calc(var(--radius) * 5 / 3);
+  font-size: var(--ui-size);
+  line-height: calc(20px * var(--ui-scale));
+}
+
+/* Auto-collapsed neutral summary bar for recovered turn_failed notices. */
+.ks-recovered-notice {
+  container-type: inline-size;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  border: var(--hairline) solid var(--border-subtle);
+  border-radius: calc(var(--radius) * 5 / 3);
+  background: var(--bg-code-block);
+  color: var(--text-secondary);
+}
+
+.ks-recovered-notice__row {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+}
+
+.ks-recovered-notice__toggle-btn {
+  display: flex;
+  flex: 1 1 0%;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 7px 10px 7px 11px;
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-secondary);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--duration-fast) ease;
+}
+
+.ks-recovered-notice__toggle-btn:hover {
+  background: var(--bg-hover);
+}
+
+.ks-recovered-notice__toggle-btn:focus-visible,
+.ks-recovered-notice__dismiss:focus-visible {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+
+.ks-recovered-notice__icon {
+  flex: none;
+  color: var(--danger);
+}
+
+.ks-recovered-notice__summary {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ks-recovered-notice__sep {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.ks-recovered-notice__preview {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@container (max-width: 380px) {
+  .ks-recovered-notice__sep,
+  .ks-recovered-notice__preview {
+    display: none;
+  }
+}
+
+.ks-recovered-notice__toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: auto;
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.ks-recovered-notice__toggle-btn:hover .ks-recovered-notice__toggle {
+  color: var(--text-secondary);
+}
+
+.ks-recovered-notice__caret {
+  flex: none;
+  transition: transform var(--duration-fast) ease;
+}
+
+.ks-recovered-notice[data-expanded] .ks-recovered-notice__caret {
+  transform: rotate(90deg);
+}
+
+.ks-recovered-notice__dismiss {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  border: none;
+  border-left: var(--hairline) solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.ks-recovered-notice__dismiss:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.ks-recovered-notice__dismiss:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ks-recovered-notice__detail {
+  padding: 9px 11px 10px;
+  border-top: var(--hairline) solid var(--border-subtle);
+  background: var(--bg-app);
+}
+
+.ks-recovered-notice__detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.ks-recovered-notice__detail-title {
+  min-width: 0;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.ks-recovered-notice__detail-body {
+  margin: 6px 0 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  line-height: 1.5;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Thread-end plan limit reached notice card, aligned with mobile LimitReachedNotice. */
+.ks-limit-notice {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  gap: var(--space-3);
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  box-shadow:
+    inset 0 0 0 1px var(--border-subtle),
+    var(--elevation-card);
+}
+.ks-limit-notice__ring {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin-top: 1px;
+  border: 3.5px solid var(--limit-bad);
+  border-radius: 999px;
+}
+.ks-limit-notice__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ks-limit-notice__head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(6px * var(--spacing-scale)) calc(10px * var(--spacing-scale));
+  align-items: center;
+  justify-content: space-between;
+}
+.ks-limit-notice__title {
+  margin: 0;
+  font-size: calc(13.5px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  line-height: 1.4;
+  color: var(--thread-ink);
+}
+.ks-limit-notice__reset {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--plan-bad-chip);
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  line-height: 1.4;
+  white-space: nowrap;
+  color: var(--plan-bad-chip-text);
+}
+.ks-limit-notice__account {
+  margin: 2px 0 0;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: 1.45;
+  color: var(--thread-muted);
+}
+.ks-limit-notice__note {
+  margin: 6px 0 0;
+  font-size: var(--ui-size);
+  line-height: 1.5;
+  color: var(--thread-text);
+}
+.ks-limit-notice__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+  margin-top: 10px;
+}

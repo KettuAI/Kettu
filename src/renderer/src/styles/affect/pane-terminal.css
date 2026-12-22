@@ -1,0 +1,363 @@
+/* ---------- panes: Terminal ---------- */
+/* The terminal lies on the panel's sheet with no box of its own, out to the sheet's edges. */
+.kp-tview {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+.kp-towner {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: calc(32px * var(--ui-scale));
+  padding: 8px 10px 0 16px;
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+  container-type: inline-size;
+}
+.kp-towner__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kp-towner__dir {
+  margin-left: 8px;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+@container (inline-size < 320px) {
+  .kp-towner__url {
+    display: none;
+  }
+}
+.kp-towner .kp-link {
+  font-family: var(--font-mono);
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+}
+.kp-tbox {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--terminal-background);
+  transition: opacity var(--duration-sm) ease;
+}
+.kp-tview[data-split]:not([data-focused]) .kp-tbox {
+  opacity: 0.72;
+}
+.kp-tscreen {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  padding: 10px 8px 10px 14px;
+}
+.kp-tscreen[data-typing],
+.kp-tscreen[data-typing] .xterm,
+.kp-tscreen[data-typing] .xterm-screen {
+  cursor: none !important;
+}
+.kp-tscreen__xterm {
+  width: 100%;
+  height: 100%;
+}
+/* The window's notice about the agent host takes its room from the pane, not from the terminal,
+   whose program would draw again for each new size. The bottom dock keeps its own height. */
+[data-side-panel] .kp-tscreen[data-notice] {
+  overflow: clip;
+}
+[data-side-panel] .kp-tscreen[data-notice] > .kp-tscreen__xterm {
+  height: calc(100% + var(--notice-room, 0px));
+}
+/* xterm.js draws its own scrollbar, which already shows only while scrolling; it takes the same
+   gutter, inset, widths and colors as the bars styles/scrollbars.css draws. */
+.kp-tscreen .xterm {
+  height: 100%;
+  -webkit-font-smoothing: antialiased;
+}
+.kp-tscreen .xterm .xterm-viewport {
+  background-color: transparent !important;
+}
+.kp-tscreen .xterm .xterm-scrollable-element > .shadow {
+  display: none !important;
+}
+.kp-tscreen .xterm .xterm-scrollable-element > .scrollbar.vertical {
+  width: var(--scrollbar-size) !important;
+  right: 0 !important;
+  border-radius: var(--scrollbar-radius);
+  background: transparent !important;
+  transition: background-color var(--duration-xs) ease;
+}
+.kp-tscreen .xterm .xterm-scrollable-element > .scrollbar.vertical:hover,
+.kp-tscreen .xterm .xterm-scrollable-element > .scrollbar.vertical:has(> .slider.active) {
+  background: var(--scrollbar-track-hover) !important;
+}
+.kp-tscreen .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
+  left: calc(
+    var(--scrollbar-size) - var(--scrollbar-inset) - var(--scrollbar-thumb-size)
+  ) !important;
+  width: var(--scrollbar-thumb-size) !important;
+  border-radius: var(--scrollbar-radius) !important;
+  transition:
+    width var(--duration-sm) var(--ease-out-quint),
+    left var(--duration-sm) var(--ease-out-quint),
+    background-color var(--duration-xs) ease;
+}
+.kp-tscreen .xterm .xterm-scrollable-element > .scrollbar.vertical:hover > .slider,
+.kp-tscreen .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider.active {
+  left: calc(
+    var(--scrollbar-size) - var(--scrollbar-inset) - var(--scrollbar-thumb-size-hover)
+  ) !important;
+  width: var(--scrollbar-thumb-size-hover) !important;
+}
+/* Subtle OSC 133 command marker rendered in the left gutter without shifting cells. */
+.kp-tscreen .kp-term-mark {
+  pointer-events: none;
+}
+.kp-tscreen .kp-term-mark::before {
+  content: '';
+  position: absolute;
+  left: -9px;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  transform: translateY(-50%);
+  background: var(--border-strong);
+  opacity: 0.7;
+}
+.kp-tscreen .kp-term-mark[data-state='ok']::before {
+  background: var(--pane-live);
+  opacity: 0.55;
+}
+.kp-tscreen .kp-term-mark[data-state='error']::before {
+  background: var(--danger);
+  opacity: 0.9;
+}
+/* Floating find bar inside the terminal viewport. */
+.kp-tsearch {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(3px * var(--spacing-scale));
+  max-width: calc(100% - 20px);
+  height: calc(30px * var(--ui-scale));
+  padding: 0 5px 0 8px;
+  border-radius: calc(var(--radius) * 1.5);
+  background: var(--bg-surface);
+  box-shadow:
+    0 0 0 var(--hairline) var(--border-default),
+    var(--elevation-popover);
+  color: var(--text-primary);
+  font-size: var(--text-small);
+  animation: kp-rise var(--duration-sm) var(--ease-out-quint);
+}
+.kp-tsearch__icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--text-tertiary);
+}
+.kp-tsearch__input {
+  flex: 1 1 112px;
+  width: calc(112px * var(--ui-scale));
+  min-width: calc(52px * var(--ui-scale));
+  max-width: calc(156px * var(--ui-scale));
+  height: calc(22px * var(--ui-scale));
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--text-small);
+  line-height: calc(22px * var(--ui-scale));
+}
+.kp-tsearch__input::placeholder {
+  color: var(--text-placeholder);
+}
+.kp-tsearch__input[data-invalid] {
+  color: var(--danger);
+}
+.kp-tsearch__count {
+  flex: none;
+  padding: 0 3px;
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.kp-tsearch__count[data-empty],
+.kp-tsearch__count[data-invalid] {
+  color: var(--danger);
+}
+.kp-tsearch__toggles,
+.kp-tsearch__nav {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+}
+.kp-tsearch__sep {
+  flex: none;
+  width: var(--hairline);
+  height: calc(14px * var(--ui-scale));
+  margin: 0 2px;
+  background: var(--border-subtle);
+}
+.kp-tsearch__toggle,
+.kp-tsearch__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: calc(20px * var(--ui-scale));
+  min-width: 20px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: calc(var(--radius) * 5 / 6);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  transition:
+    background-color calc(100ms * var(--motion-scale)) ease,
+    color calc(100ms * var(--motion-scale)) ease;
+}
+.kp-tsearch__toggle:hover,
+.kp-tsearch__btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kp-tsearch__toggle[aria-pressed='true'] {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+.kp-tsearch__btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kp-tsearch {
+    animation: none;
+  }
+  .kp-tsearch__toggle,
+  .kp-tsearch__btn {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] .kp-tsearch {
+  animation: none;
+}
+:root[data-reduce-motion='always'] :is(.kp-tsearch__toggle, .kp-tsearch__btn) {
+  transition: none;
+}
+.kp-texit {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  height: calc(34px * var(--ui-scale));
+  padding: 0 6px 0 16px;
+  border-top: var(--hairline) solid var(--border-subtle);
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+.kp-texit[data-failed] > span {
+  color: var(--danger);
+}
+/* The sign-in dialog's terminal, which has no side panel around it. */
+.kp-tsign-in {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: min(360px * var(--ui-scale), 50vh);
+  overflow: hidden;
+  border: var(--hairline) solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--terminal-background);
+}
+/* While its program waits for a password: float over the terminal foot so xterm never resizes. */
+.kp-tpassword {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: calc(32px * var(--ui-scale));
+  padding: 6px 16px;
+  background: color-mix(in srgb, var(--pane-fox) 8%, var(--terminal-background));
+  box-shadow: inset 0 var(--hairline) 0 color-mix(in srgb, var(--pane-fox) 26%, transparent);
+  color: var(--attention);
+  font-size: var(--text-small);
+  pointer-events: none;
+  & svg {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    color: var(--pane-fox);
+  }
+  & b {
+    font-weight: var(--font-weight-medium);
+  }
+}
+.kp-tpassword__text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* While a turn uses the terminal: who has it, at its foot. */
+.kp-tbox__pill {
+  z-index: 4;
+}
+.kp-tbox[data-password] .kp-tbox__pill {
+  --ctl-dock-rest: 36px;
+}
+.kp-ask {
+  position: absolute;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  height: calc(26px * var(--ui-scale));
+  padding: 0 8px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: var(--bg-surface);
+  box-shadow:
+    0 0 0 var(--hairline) var(--border-default),
+    var(--elevation-popover);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+  white-space: nowrap;
+  animation: kp-rise var(--duration-md) var(--ease-out-quint);
+}
+.kp-ask kbd {
+  font: inherit;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-normal);
+  color: var(--text-disabled);
+}
+.kp-split-handle {
+  background: var(--border-subtle);
+}
+.kp-split-handle:is([data-separator='hover'], [data-separator='active']) {
+  background: var(--border-strong);
+}
+@keyframes kp-rise {
+  from {
+    opacity: 0;
+    translate: 0 -4px;
+  }
+}

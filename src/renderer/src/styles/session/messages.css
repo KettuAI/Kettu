@@ -1,0 +1,408 @@
+/* A message you sent: the gray bubble at the right, and under it on hover its time and Copy, the
+   copy glyph flush with the bubble's edge. */
+.ks-user {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1);
+}
+.ks-user__bubble {
+  max-width: 80%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: var(--message-user-padding-y) var(--message-user-padding-x);
+  border: var(--message-user-border-width) solid var(--message-user-border);
+  border-radius: var(--message-user-radius);
+  background: var(--message-user-bg);
+  box-shadow: var(--message-user-shadow);
+  font-size: var(--prose-size);
+  line-height: var(--line-height-prose-user);
+  color: var(--message-user-fg);
+}
+/* A code block's run the agent was told of: one line, the command opening its terminal. */
+.ks-run-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  max-width: 100%;
+  min-width: 0;
+  border-radius: var(--radius-sm);
+  color: var(--thread-ink);
+  font: inherit;
+  text-align: left;
+  outline: none;
+  &:disabled {
+    cursor: default;
+  }
+  &:not(:disabled):hover .ks-run-chip__text {
+    text-decoration: underline var(--border-strong);
+    text-underline-offset: 4px;
+  }
+  &:focus-visible {
+    outline: var(--border-width-focus) solid var(--focus-ring-color);
+    outline-offset: 2px;
+  }
+}
+.ks-run-chip__icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--success);
+}
+.ks-run-chip__text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  & code {
+    padding: 0.0667em 0.3333em;
+    border-radius: var(--radius-sm);
+    background: var(--bg-code-inline);
+    color: var(--code-inline);
+    font-family: var(--font-mono);
+    font-size: calc(0.8667em + var(--code-size-offset));
+    font-variant-ligatures: var(--code-ligatures);
+  }
+}
+.ks-run-chip__more {
+  flex: none;
+  color: var(--thread-muted);
+  font-size: var(--text-small);
+}
+.markdown-user {
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+}
+.ks-user-text {
+  min-width: 0;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+}
+.ks-user-text--blocks {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--spacing-scale));
+}
+.ks-user-text--blocks > .ks-user-code:not(:first-child) {
+  margin-top: 2px;
+}
+.ks-user-text--blocks > .ks-user-code:not(:last-child) {
+  margin-bottom: 2px;
+}
+/* A standalone blockquote inside a user message bubble: thin left rule and secondary ink with
+   compact spacing so selection quotes read as quiet context alongside the user's message. */
+.ks-user-quote {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: calc(2px * var(--spacing-scale));
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+}
+.ks-user-quote__body {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 0 1px 10px;
+  font-size: calc(var(--prose-size) - 1.5px);
+  line-height: 1.45;
+  color: var(--text-secondary);
+  user-select: text;
+  &::before {
+    content: '';
+    position: absolute;
+    top: 2px;
+    bottom: 2px;
+    left: 0;
+    width: 2px;
+    border-radius: calc(var(--radius) / 6);
+    background: var(--border-strong);
+  }
+}
+.ks-user-quote__text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ks-user-quote__text[data-clamped] {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+.ks-user-quote__toggle {
+  margin-left: 10px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-family: inherit;
+  font-size: var(--text-small);
+  line-height: 1.4;
+  cursor: pointer;
+  user-select: none;
+  transition: color var(--duration-fast) var(--ease-standard);
+  &:hover {
+    color: var(--text-primary);
+  }
+  &:focus-visible {
+    outline: var(--border-width-focus) solid var(--focus-ring-color);
+    outline-offset: 2px;
+  }
+}
+/* An explicit fenced code block inside a user message bubble: a quiet inner surface with hover
+   copy, resetting the bubble's anywhere-wrapping so code lines scroll cleanly. */
+.ks-user-code {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: var(--radius-code);
+  background: var(--bg-app);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-subtle);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  font-style: normal;
+  line-height: normal;
+  overflow-wrap: normal;
+  user-select: text;
+}
+.ks-user-code__header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: calc(30px * var(--ui-scale));
+  padding: 0 6px 0 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  & .block-frame-action {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--duration-fast);
+  }
+}
+.ks-user-code:hover .ks-user-code__header .block-frame-action,
+.ks-user-code:focus-within .ks-user-code__header .block-frame-action,
+.ks-user-code__header .block-frame-action[data-copied] {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: none), (pointer: coarse), (max-width: 719px) {
+  .ks-user-code__header .block-frame-action {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+.ks-user-code__pre {
+  margin: 0;
+  overflow-x: auto;
+  padding: 2px 12px 10px;
+  font-family: var(--font-mono);
+  font-size: calc(var(--prose-size) - 2.5px + var(--code-size-offset));
+  font-variant-ligatures: var(--code-ligatures);
+  line-height: 1.65;
+  white-space: pre;
+  overflow-wrap: normal;
+  scrollbar-width: var(--scrollbar-width);
+}
+/* A prompt sent by another session's agent, a Bot, or Kettu: a right-aligned quoted card sharing
+   the user bubble's 80% max width, with its sender header inside. */
+.ks-from {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-width: 80%;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  padding: 9px 14px 10px;
+  border-radius: var(--radius-card);
+  background: var(--bg-subtle);
+  font-size: var(--prose-size);
+  line-height: 1.55;
+  color: var(--thread-ink);
+}
+.ks-from__head {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--thread-muted);
+  --agent-dot-ring: var(--bg-subtle);
+}
+.ks-user__note {
+  max-width: 80%;
+  overflow: hidden;
+  padding-right: 2px;
+  font-size: var(--text-small);
+  color: var(--thread-muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-user__sent {
+  max-width: 80%;
+  max-height: 240px;
+  overflow: auto;
+  padding: 8px 12px;
+  border: var(--border-width) solid var(--thread-chip);
+  border-radius: calc(var(--radius) * 5 / 3);
+  font-size: var(--text-small);
+  line-height: 1.5;
+  color: var(--thread-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ks-user__meta {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  max-width: 100%;
+  min-width: 0;
+  margin: -4px -6px 0 0;
+  font-size: var(--text-small);
+  color: var(--thread-faint);
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity var(--duration-sm) ease;
+}
+.ks-user__meta-text {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+.ks-user__device {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ks-user__sep {
+  flex: none;
+  white-space: pre;
+}
+/* Message Actions is a size container, so it takes no width from its one button on its own. */
+.ks-user__meta .ui-mac {
+  flex: none;
+  width: 28px;
+}
+.ks-user:hover .ks-user__meta,
+.ks-user__meta:focus-within {
+  opacity: 1;
+}
+/* A message whose turn ended with no reply: the ending stands flush with the bubble's edge, the
+   time and Copy left of it. */
+.ks-user__foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  max-width: 100%;
+  min-width: 0;
+  margin-top: -4px;
+}
+.ks-user__foot > .ks-user__meta {
+  margin: 0;
+}
+/* A turn's item clips 10px past its box, so a tip centered on a button at the column's edge is
+   cut off. It starts at the button's edge instead; translate cancels the tip's own -50%. */
+.ks-user__meta .ui-mac__tip {
+  right: 0;
+  left: auto;
+  translate: 50% 0;
+}
+/* Edit from here before Copy: two buttons and the gap between them. */
+.ks-user__meta .ui-mac.ks-user__actions--edit {
+  width: calc(58px * var(--ui-scale));
+}
+/* Why a steered message has no edit: a sentence, so it wraps to stay inside a narrow thread. */
+.ks-user__meta .ui-mac__btn--steered + .ui-mac__tip {
+  max-width: min(264px * var(--ui-scale), 100vw - 88px);
+  white-space: normal;
+  text-wrap: balance;
+}
+.ks-user__meta[data-open] {
+  opacity: 1;
+}
+.ks-user__meta[data-open] .ui-mac__item .ui-mac__tip {
+  opacity: 0;
+}
+/* A turn cancelled before any reply: Edit stays in view after its end, lifting into primary on hover. */
+.ks-user__edit {
+  flex: none;
+  height: calc(24px * var(--ui-scale));
+  margin-left: -4px;
+  padding: 0 8px;
+  border-radius: calc(var(--radius) * 7 / 6);
+  font-size: var(--text-small);
+  color: var(--link);
+  transition:
+    background-color var(--duration-sm) ease,
+    color var(--duration-sm) ease;
+}
+.ks-user__edit:hover {
+  background: var(--primary-from);
+  color: var(--primary-foreground);
+}
+.ks-user__edit:focus-visible {
+  outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+/* Edit from here's confirmation, under the button that asked. */
+.kettu-pop.kettu-edit-pop {
+  width: calc(350px * var(--ui-scale));
+}
+.kettu-edit {
+  display: flex;
+  flex-direction: column;
+  padding: 12px 14px;
+}
+.kettu-edit > b {
+  margin-bottom: 4px;
+  font-size: calc(13.5px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+}
+.kettu-edit > p {
+  margin: 0 0 8px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: 1.5;
+  color: var(--composer-muted);
+}
+.kettu-edit > ul {
+  display: flex;
+  flex-direction: column;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: 1.5;
+  color: var(--composer-muted);
+}
+.kettu-edit > ul:empty {
+  display: none;
+}
+.kettu-edit > p:has(+ ul:empty) {
+  margin-bottom: 12px;
+}
+.kettu-edit li {
+  display: flex;
+  align-items: center;
+  gap: calc(7px * var(--spacing-scale));
+  padding: 2px 0;
+}
+.kettu-edit li[data-warn] {
+  color: var(--warning);
+}
+.kettu-edit__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: calc(6px * var(--spacing-scale));
+}
