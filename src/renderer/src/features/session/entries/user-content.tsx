@@ -663,7 +663,8 @@ function ChipText({
       return () => {
         const summary = useSessionsStore.getState().byId[chip.session.sessionId]
         const targetPath =
-          summary?.projectPath ?? onHost(chip.session.hostId, chip.session.projectPath)
+          summary?.projectPath ??
+          onHost(chip.session.clientHostId ?? null, chip.session.projectPath)
         openSession(chip.session.sessionId, targetPath)
       }
     }

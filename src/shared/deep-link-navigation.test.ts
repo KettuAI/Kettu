@@ -80,6 +80,7 @@ interface TestState {
   tasksError: string | null
   localHostFailed: boolean
   remoteHostsDisabled: boolean
+  selfHostId: string | null
   remoteHosts: DeepLinkHydrationSnapshot<DeepLinkSessionLike, DeepLinkProjectLike>['remoteHosts']
   remoteHostsKeyFailed: boolean
   listedHosts: Set<string>
@@ -112,6 +113,7 @@ function createHarness(
     tasksError: null,
     localHostFailed: false,
     remoteHostsDisabled: false,
+    selfHostId: null,
     remoteHosts: [],
     remoteHostsKeyFailed: false,
     listedHosts: new Set(),
@@ -139,6 +141,7 @@ function createHarness(
         tasksError: state.tasksError,
         localHostFailed: state.localHostFailed,
         remoteHostsDisabled: state.remoteHostsDisabled,
+        selfHostId: state.selfHostId,
         remoteHosts: state.remoteHosts,
         remoteHostsKeyFailed: state.remoteHostsKeyFailed,
         isRemoteHostListed: (hostId) => state.listedHosts.has(hostId),
@@ -235,6 +238,39 @@ describe('createDeepLinkNavigationCoordinator', () => {
 
     expect(coordinator.isPending()).toBe(false)
     expect(resolutions).toEqual([{ kind: 'open-session', summary: archived, entryId: null }])
+  })
+
+  it("takes this computer's own id as this computer", async () => {
+    const listed = makeSession('local-s1', '/Users/dev/kettu')
+    const archived = makeSession('arch-1', '/Users/dev/kettu', { archivedAt: 5_000 })
+    const hydrateSession = vi.fn(async () => ({ status: 'found' as const, summary: archived }))
+    const { coordinator, resolutions } = createHarness(
+      {
+        selfHostId: HOST_A,
+        sessionsById: { 'local-s1': listed },
+        sessionsLoaded: true,
+        lazyHosts: new Set([null]),
+      },
+      { hydrateSession },
+    )
+
+    const open = (sessionId: string, hostId: string): void =>
+      coordinator.submit({ kind: 'open-session', sessionId, hostId, fromDeepLink: true })
+    open('local-s1', HOST_A)
+    expect(resolutions.at(-1)).toEqual({ kind: 'open-session', summary: listed, entryId: null })
+
+    open('arch-1', HOST_A)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(hydrateSession).toHaveBeenCalledWith('arch-1', null)
+    expect(resolutions.at(-1)).toEqual({ kind: 'open-session', summary: archived, entryId: null })
+
+    open('local-s1', HOST_B)
+    expect(resolutions.at(-1)).toEqual({
+      kind: 'failed',
+      reason: 'host_unavailable',
+      notify: true,
+    })
   })
 
   it('waits for both local projects and local sessions before opening a cold-start project deep link', () => {
