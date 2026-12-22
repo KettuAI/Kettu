@@ -5,6 +5,7 @@
 import { useMemo, type ReactNode } from 'react'
 import { Settings02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { PluginViewPlace } from '@shared/plugin-views'
 import { Button } from '@renderer/components/ui/button'
 import {
   Empty,
@@ -58,6 +59,10 @@ export default function PluginPane({
   const sessionId = panelSession(panel)
   const from: SessionView | undefined =
     sessionId && projectPath !== null ? { kind: 'session', sessionId, projectPath } : undefined
+  const place: PluginViewPlace = {
+    ...(sessionId ? { sessionId } : {}),
+    ...(!sessionId && projectPath !== null ? { projectPath } : {}),
+  }
   const settings = <PluginSettingsButton pluginId={tab.pluginId} hostId={hostId} from={from} />
   if (surface && surface.missing.length > 0) {
     return (
@@ -78,9 +83,11 @@ export default function PluginPane({
         // Starts over when the plugin is turned off or on; refreshes in place on updates.
         key={surface ? 'on' : 'off'}
         request={request}
+        hostId={hostId}
         pluginId={tab.pluginId}
         viewId={tab.viewId}
         params={tab.params}
+        place={place}
         revision={surface?.revision}
         tools={settings}
       />

@@ -2135,6 +2135,7 @@
     "tooLarge": "it holds more than {{files}} files or {{mb}} MB.",
     "noPlugin": "There’s no plugin.json in {{url}}",
     "noPlan": "That check of the plugin is no longer kept. Check the plugin again.",
+    "plainPage": "Update Kettu on this device to see this page as it is drawn on your computer.",
     "notFound": "That plugin isn’t installed.",
     "notDevelopment": "Only a plugin added from a folder can be reloaded.",
     "noUpdate": "No update is waiting for this plugin.",

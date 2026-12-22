@@ -67,6 +67,16 @@ test('loadPlugin executes sample plugin hooks, views, mentions, links, and netwo
   assert.deepEqual(action, { notice: 'Posted, the webhook answered 204' })
   assert.equal(plugin.requests.length, 1)
 
+  // Posting changed what the page says, so its script has it read again.
+  assert.deepEqual(plugin.refreshes, [{ view: 'digest' }])
+  const page = /** @type {any} */ (await plugin.hook('view.data', { view: 'digest', params: {} }))
+  assert.deepEqual(
+    page.blocks.map((/** @type {any} */ block) => block.type),
+    ['stats', 'table', 'buttons'],
+  )
+  await assert.rejects(plugin.call('views.refresh', { view: 'other' }), /not a view/)
+  await assert.rejects(plugin.call('views.refresh', { params: {} }), /needs the view/)
+
   const card = /** @type {any} */ (await plugin.hook('link.card', { match: { state: 'running' } }))
   assert.equal(card.title, 'Sessions that are running')
 })

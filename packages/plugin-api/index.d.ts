@@ -1220,6 +1220,14 @@ export interface KettuCalls {
   'ui.focusSession': { args: [sessionId: string]; result: null }
   /** Opens an artifact, by the same rule as `ui.focusSession`. */
   'ui.openArtifact': { args: [artifactId: string]; result: null }
+  /**
+   * Has the open views of this plugin read again: `view.data` is asked, and what changed is drawn
+   * where it stands. The user's scroll position, focus, open rows and typed text stay. Call it
+   * when something the views show has changed, as often as it changes: calls that follow each
+   * other within a moment are told to the windows together. Nothing happens when no view is open.
+   * Needs no permission.
+   */
+  'views.refresh': { args: [options?: ViewsRefreshOptions]; result: null }
 }
 
 export type NoticeKind = 'permission' | 'turnEnded' | 'error' | 'routines' | 'planLimits'
@@ -1298,14 +1306,46 @@ export interface ViewRequest {
   /** What the view was opened with, from an action's `open.params`; at most 8 entries of 200 characters. */
   params: Record<string, string>
   locale: PluginLocale
+  /** With `sessions.summary`: what the view is shown beside. Left out without that permission. */
+  context?: ViewContext
+  /**
+   * For a page: what the user picked in its tables that have `paging`, by the tables' ids. A table
+   * nobody touched is not in it. Answer with that page of rows, in that order.
+   */
+  tables?: Record<string, TableRequest>
+}
+
+/**
+ * The session in front of the user and its project, each left out when there is none: on the
+ * plugin's own page there is neither, and before a new session starts there may be a project
+ * alone. A pane is read again when another session comes to the front.
+ */
+export interface ViewContext {
+  /** As `sessions.get` gives it to the same plugin. */
+  session?: SessionInfo
+  project?: {
+    projectKey: string
+    projectName: string
+    /** With `projects.paths`. */
+    projectPath?: string
+  }
+}
+
+export interface TableRequest {
+  /** From 1; the first page when left out. */
+  page?: number
+  /** The column the user sorted by; the table's own order when left out. */
+  sort?: { column: string; descending: boolean }
 }
 
 export interface ViewActionRequest extends ViewRequest {
   action: string
-  /** The row whose action it is, in a list. */
+  /** The `id` of the block of a page the action is in, when that block has one. */
+  block?: string
+  /** The row whose action it is, in a list or a table. */
   row?: string
-  /** A form's values: switches as booleans, choices and texts as text. */
-  values?: Record<string, string | boolean>
+  /** A form's values, by the keys of its fields; see `FormValue`. */
+  values?: Record<string, FormValue>
 }
 
 /** What an action a manifest declares under `actions` is told when it runs from Search. */
@@ -1313,6 +1353,8 @@ export interface ActionRunRequest {
   /** The id the manifest declares the action by. */
   action: string
   locale: PluginLocale
+  /** With `sessions.summary`: the session in front of the user and its project. */
+  context?: ViewContext
 }
 
 /**
@@ -1344,6 +1386,12 @@ export interface ViewBadge {
 interface ViewCommon {
   /** Up to 4 short parts of what is shown, such as a project and a period, of at most 80 characters. */
   scope?: string[]
+  /**
+   * Reads the view again this often while it is on screen, from 5 to 86,400 seconds; a lower
+   * number counts as 5. What the user typed, scrolled to and opened stays. Prefer `views.refresh`
+   * when the script knows when something changed.
+   */
+  refreshSeconds?: number
   /** Up to 12 buttons at the foot. */
   actions?: ViewAction[]
 }
@@ -1362,12 +1410,39 @@ export interface ViewRow {
   badges?: ViewBadge[]
   /** A figure at the row's end, at most 40 characters. */
   end?: string
+  /** The `id` of the group of the list it stands in; the rows of no group come first. */
+  group?: string
+  /** A thin bar under the row's text. */
+  progress?: ViewProgress
+  /** A time in milliseconds: the row's end counts the time since, second by second. */
+  since?: number
   /** At most 4. The first runs when the row is clicked; every one is in the row's menu. */
   actions?: ViewAction[]
 }
 
-/** For a view of kind `list`. Rows past 200 are dropped. */
+/** How far something is: `done` of `total`, which is 100 when left out. */
+export interface ViewProgress {
+  done: number
+  total?: number
+  tone?: ViewBadge['tone']
+}
+
+/** A heading over some rows of a list. The groups are drawn in the order they are given. */
+export interface ListGroup {
+  id: string
+  /** At most 120 characters. */
+  title: string
+  /** A figure beside the title, such as how many there are, at most 40 characters. */
+  end?: string
+}
+
+/**
+ * For a view of kind `list`. Rows past 5,000 are dropped and the list says so. An app that does
+ * not draw long lists, such as an older one, gets the first 200.
+ */
 export interface ListViewData extends ViewCommon {
+  /** At most 100. */
+  groups?: ListGroup[]
   rows: ViewRow[]
   empty?: { title: string; description?: string }
 }
@@ -1408,6 +1483,52 @@ export type FormField =
       maxLength?: number
       /** The form cannot be sent while it is empty. */
       required?: boolean
+      /** 2 to 20: a field of that many lines, where Return starts a new one. */
+      lines?: number
+    })
+
+/**
+ * What a field of a form sends: a switch a boolean, a choice its value, a text, address or secret
+ * the text, a number the number or null when it is empty, and several choices a list of values.
+ */
+export type FormValue = string | boolean | number | null | string[]
+
+/** A field of a form in a page, which knows more types than a view of kind `form`. */
+export type PageFormField =
+  | FormField
+  | (FormFieldBase & {
+      type: 'number'
+      value?: number | null
+      min?: number
+      max?: number
+      step?: number
+      /** Follows the field, such as `ms`; at most 12 characters. */
+      unit?: string
+      required?: boolean
+    })
+  | (FormFieldBase & {
+      /** Several of the options, as checkboxes. */
+      type: 'choices'
+      /** Up to 50. */
+      options: { value: string; label: string }[]
+      value?: string[]
+    })
+  | (FormFieldBase & {
+      /**
+       * Drawn as dots, empty when the form opens, and never kept by Kettu: what the user types goes
+       * to the script alone. Something the plugin keeps belongs in a `secret` setting.
+       */
+      type: 'secret'
+      placeholder?: string
+      maxLength?: number
+      required?: boolean
+    })
+  | (FormFieldBase & {
+      /** An address that starts with `http://` or `https://`. */
+      type: 'url'
+      value?: string
+      placeholder?: string
+      required?: boolean
     })
 
 /** For a view of kind `form`: up to 30 fields. Every action of the view is told the values. */
@@ -1424,7 +1545,7 @@ export interface ActionsViewData extends ViewCommon {
   actions: ViewAction[]
 }
 
-export type ViewData = ListViewData | DetailViewData | FormViewData | ActionsViewData
+export type ViewData = ListViewData | DetailViewData | FormViewData | ActionsViewData | PageViewData
 
 /**
  * What an action may answer. `error` refuses it, in the script's own words; `notice` is shown after
@@ -1727,7 +1848,7 @@ export interface KettuEvents {
   'channel.notice': ChannelNotice
   /**
    * A hook that needs no permission: a view the manifest declares under `views` was opened or
-   * refreshed. The first listener that returns data answers, in the shape the view's kind takes;
+   * is read again. The first listener that returns data answers, in the shape the view's kind takes;
    * a window draws it with Kettu's own components. The script is woken by the view, and the
    * answer may take as long as a call (30 seconds); one that does not fit shows as an error in
    * that view alone.
@@ -2040,7 +2161,8 @@ export interface PluginManifestTool {
 /** 插件在清单 `views` 中声明的一个声明式视图。 */
 export interface PluginManifestView {
   id: string
-  kind: 'list' | 'detail' | 'form' | 'actions'
+  /** A `page` is put together from blocks; the others draw one thing each. */
+  kind: 'list' | 'detail' | 'form' | 'actions' | 'page'
   title: PluginLocaleTexts
   description?: PluginLocaleTexts
   icon?: ViewIcon
@@ -2817,6 +2939,305 @@ export interface SlotRunRequest {
    * `sessions.summary`.
    */
   session?: SessionInfo
+}
+
+/** A text is shown as it is; a number is written in the user's language, as `format` says. */
+export type PageValue = string | number
+
+export interface PageValueStyle {
+  /**
+   * How a number is written: `number` (the default), `compact` (1.2K), `percent` of a share
+   * (0.42 is 42 %), `bytes`, `duration` of milliseconds, `currency` with its code as the `unit`,
+   * and for a time in milliseconds `date`, `time`, `dateTime` or `ago` (3 minutes ago, which
+   * counts on by itself).
+   */
+  format?:
+    | 'number'
+    | 'compact'
+    | 'percent'
+    | 'bytes'
+    | 'duration'
+    | 'currency'
+    | 'date'
+    | 'time'
+    | 'dateTime'
+    | 'ago'
+  /** Follows the number, such as `ms`; for `currency` its code, such as `USD`. */
+  unit?: string
+}
+
+interface PageBlockBase {
+  /**
+   * Letters, digits, `.`, `_` and `-`, at most 64, unique in the page. It keeps what the user did in
+   * the block (the tab, an open part, typed text, the page of a table) when the page is read again
+   * with other blocks before it, and `view.action` names it as `block`. A table with `paging` needs one.
+   */
+  id?: string
+}
+
+/** A heading. `level` 1 names the page, 2 (the default) a part of it, 3 a part of that. */
+export interface HeadingBlock extends PageBlockBase {
+  type: 'heading'
+  /** At most 200 characters. */
+  text: string
+  level?: 1 | 2 | 3
+  /** A quieter line under it, at most 500 characters. */
+  description?: string
+  icon?: ViewIcon
+  badges?: ViewBadge[]
+}
+
+/**
+ * Text as Markdown: emphasis, lists, quotes, tables, code and links. HTML and pictures are not
+ * drawn, and a link opens after the user confirms it. At most 20,000 characters, 200,000 a page.
+ */
+export interface TextBlock extends PageBlockBase {
+  type: 'text'
+  text: string
+  /** Quieter, for a remark. */
+  muted?: boolean
+}
+
+/** Tiles with a figure each, at most 12. */
+export interface StatsBlock extends PageBlockBase {
+  type: 'stats'
+  items: ({
+    /** At most 80 characters. */
+    label: string
+    value: PageValue
+    icon?: ViewIcon
+    /** At most 200 characters, under the figure. */
+    note?: string
+    /** How it changed, such as `{ text: '+12 %', tone: 'success' }`. */
+    change?: ViewBadge
+    progress?: ViewProgress
+  } & PageValueStyle)[]
+}
+
+/**
+ * A bar: either `done` of `total` (100 when left out), or from the time `since`, which counts on by
+ * itself in the window. With `until` the bar fills up to that time and shows what is left; without
+ * it, it shows how long it has been.
+ */
+export type ProgressBlock = PageBlockBase & {
+  type: 'progress'
+  label?: string
+  note?: string
+  tone?: ViewBadge['tone']
+} & ({ done: number; total?: number } | { since: number; until?: number })
+
+/**
+ * A chart, in the user's theme, with a legend from two series on and every value on hover. `labels`
+ * name the points, or `times` say when they were, in milliseconds and in order; one of the two.
+ * Each series has a value for every point, null where nothing is known. At most 6 series of 400
+ * points; a `donut` takes one series of at most 50 values of 0 or more, whose labels name the
+ * slices, and draws the smallest past five as one. At most 40 charts a page.
+ */
+export type ChartBlock = PageBlockBase & {
+  type: 'chart'
+  chart: 'line' | 'area' | 'bar' | 'stacked-bar' | 'donut'
+  title?: string
+  description?: string
+  /** `medium` when left out. */
+  size?: 'small' | 'medium' | 'large'
+  series: { name: string; values: (number | null)[] }[]
+} & PageValueStyle &
+  ({ labels: string[] } | { times: number[] })
+
+/**
+ * A table of at most 16 columns and 1,000 rows (5,000 rows in all of a page's tables and lists).
+ * Numbers stand at the end of their column. A `sortable` column sorts when its heading is clicked:
+ * in the window by itself, or with `paging` by asking the script, as `tables` in `ViewRequest` says.
+ */
+export interface TableBlock extends PageBlockBase {
+  type: 'table'
+  title?: string
+  columns: ({
+    /** A field of each row's `cells`. */
+    key: string
+    label?: string
+    align?: 'start' | 'end'
+    sortable?: boolean
+    /** In the code face. */
+    mono?: boolean
+  } & PageValueStyle)[]
+  rows: {
+    /** Unique in the table, at most 128 characters. */
+    id: string
+    cells: Record<
+      string,
+      | PageValue
+      | null
+      | {
+          value: PageValue
+          /** A quieter second line. */
+          note?: string
+          icon?: ViewIcon
+          /** Draws the value as a badge. */
+          tone?: ViewBadge['tone']
+        }
+    >
+    /** At most 4. The first runs when the row is clicked; every one is in the row's menu. */
+    actions?: ViewAction[]
+  }[]
+  /** The order the rows are given in, so the heading can show it. */
+  sort?: { column: string; descending?: boolean }
+  /**
+   * The rows are one page of more: Kettu draws the buttons for the others and asks the script for
+   * them. Give `pages` or `total` when known, or `more` when there is another page.
+   */
+  paging?: { page: number; pages?: number; total?: number; more?: boolean }
+  empty?: { title: string; description?: string }
+}
+
+/** A list, as a view of kind `list` draws it, of at most 1,000 rows. */
+export interface ListBlock extends PageBlockBase {
+  type: 'list'
+  title?: string
+  groups?: ListGroup[]
+  rows: ViewRow[]
+  empty?: { title: string; description?: string }
+}
+
+/** Labels with their values, at most 50. */
+export interface FieldsBlock extends PageBlockBase {
+  type: 'fields'
+  title?: string
+  items: ({
+    label: string
+    value: PageValue
+    mono?: boolean
+    /** Draws the value as a badge. */
+    tone?: ViewBadge['tone']
+  } & PageValueStyle)[]
+}
+
+/**
+ * A PNG, JPEG or WebP. `src` is a file of the plugin's package (`assets/map.png`), a `data:` address
+ * of at most 256 KB, or an `https://` address of a domain the plugin has `network:` permission
+ * for, which Kettu fetches itself without cookies. At most 512 KB each and 24 a page.
+ */
+export interface ImageBlock extends PageBlockBase {
+  type: 'image'
+  src: string
+  /** What the picture shows, for who cannot see it. */
+  alt: string
+  caption?: string
+}
+
+export interface CodeBlock extends PageBlockBase {
+  type: 'code'
+  /** At most 50,000 characters, 200,000 a page. */
+  code: string
+  /** Such as `json` or `ts`, for its colours. */
+  language?: string
+  /** Such as a file's name. */
+  title?: string
+}
+
+/** Something the user should see first: a problem, a warning, a success. */
+export interface NoticeBlock extends PageBlockBase {
+  type: 'notice'
+  tone?: ViewBadge['tone']
+  /** A title, a text or both. */
+  title?: string
+  /** At most 1,000 characters. */
+  text?: string
+  /** At most 4. */
+  actions?: ViewAction[]
+}
+
+/** Up to 8 parts of which one shows at a time. Switching does not ask the script. */
+export interface TabsBlock extends PageBlockBase {
+  type: 'tabs'
+  tabs: { id: string; label: string; icon?: ViewIcon; blocks: PageBlock[] }[]
+}
+
+/** Up to 4 columns, which stand under each other where there is no room beside. */
+export interface ColumnsBlock extends PageBlockBase {
+  type: 'columns'
+  /** `width` is a share beside the others', from 1 to 4; 1 when left out. */
+  columns: { width?: number; blocks: PageBlock[] }[]
+}
+
+/** A form of at most 30 fields. `submit` and `actions` tell `view.action` the values. */
+export interface FormBlock extends PageBlockBase {
+  type: 'form'
+  title?: string
+  fields: PageFormField[]
+  /** The button that sends the values; it may not open a view. */
+  submit: ViewAction
+  actions?: ViewAction[]
+}
+
+/** Buttons in a row, at most 12. */
+export interface ButtonsBlock extends PageBlockBase {
+  type: 'buttons'
+  actions: ViewAction[]
+}
+
+/** Blocks behind a heading that opens and closes. */
+export interface DisclosureBlock extends PageBlockBase {
+  type: 'disclosure'
+  title: string
+  /** At the heading's end, such as a count. */
+  note?: string
+  icon?: ViewIcon
+  /** Open when the page is first shown. */
+  open?: boolean
+  blocks: PageBlock[]
+}
+
+export interface DividerBlock extends PageBlockBase {
+  type: 'divider'
+}
+
+/** What stands where there is nothing yet, with what to do about it. */
+export interface EmptyBlock extends PageBlockBase {
+  type: 'empty'
+  title: string
+  description?: string
+  icon?: ViewIcon
+  /** At most 4. */
+  actions?: ViewAction[]
+}
+
+export type PageBlock =
+  | HeadingBlock
+  | TextBlock
+  | StatsBlock
+  | ProgressBlock
+  | ChartBlock
+  | TableBlock
+  | ListBlock
+  | FieldsBlock
+  | ImageBlock
+  | CodeBlock
+  | NoticeBlock
+  | TabsBlock
+  | ColumnsBlock
+  | FormBlock
+  | ButtonsBlock
+  | DisclosureBlock
+  | DividerBlock
+  | EmptyBlock
+
+/**
+ * For a view of kind `page`: at most 300 blocks, those inside others included, at most 5 deep, drawn
+ * under each other. A block that does not fit, or that the user's Kettu does not know, is left out
+ * and named in the plugin's log, and the rest is drawn. An app that draws no pages, such as an
+ * older one, shows the same as plain text and fields.
+ */
+export interface PageViewData extends ViewCommon {
+  blocks: PageBlock[]
+}
+
+/** Which open views `views.refresh` means; every view of the plugin when left out. */
+export interface ViewsRefreshOptions {
+  /** The id the manifest declares the view by. */
+  view?: string
+  /** Only the ones opened with exactly these `params`; every one of the view when left out. */
+  params?: Record<string, string>
 }
 
 declare global {

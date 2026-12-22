@@ -37,6 +37,7 @@ import type { PluginHostClient } from '../plugin-runtime/client'
 import type { PluginProjectRefs } from '../plugin-runtime/project-refs'
 import type { PluginSessionInfos } from '../plugin-runtime/session-info'
 import type { UserActions } from '../plugin-runtime/user-actions'
+import type { PluginViews } from '../plugin-runtime/views'
 import type { PluginsService } from '../plugins/service'
 import type { PortHub } from '../rpc'
 import type { Projects } from '../projects'
@@ -65,6 +66,7 @@ export interface PluginHostParts {
   memory: MemoryService
   pluginHost: PluginHostClient
   plugins: PluginsService
+  pluginViews: PluginViews
   projects: Projects
   /** The key and name a plugin gets for a folder in place of its path. */
   projectRefs: PluginProjectRefs

@@ -933,43 +933,6 @@
   background: var(--usage-band);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--heat-hue) 30%, transparent);
 }
-/* A chart's tooltip: never takes the pointer from the chart under it */
-[data-slot='tooltip-positioner']:has(> .k-u-tip) {
-  pointer-events: none;
-}
-.k-u-tip {
-  flex-direction: column;
-  align-items: stretch;
-  gap: calc(3px * var(--spacing-scale));
-  min-width: calc(120px * var(--ui-scale));
-  pointer-events: none;
-}
-.k-u-tip__title {
-  font-weight: var(--weight-medium);
-  white-space: nowrap;
-}
-.k-u-tip__row {
-  display: flex;
-  align-items: center;
-  gap: calc(6px * var(--spacing-scale));
-  white-space: nowrap;
-}
-.k-u-tip__row > span {
-  flex: 1;
-  opacity: 0.72;
-}
-.k-u-tip__row[data-strong] > span {
-  opacity: 1;
-}
-.k-u-tip__row > i {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: var(--radius-xs);
-}
-.k-u-tip__row > b {
-  font-weight: var(--weight-medium);
-}
 .k-u-plot__empty {
   display: flex;
   flex: 1;

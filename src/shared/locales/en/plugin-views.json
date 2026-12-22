@@ -12,6 +12,29 @@
   "moreFor": "More actions for {{title}}",
   "empty": "Nothing here yet",
   "truncated": "Showing the first {{count}}",
+  "stale": "Couldn’t refresh. This is from before.",
+  "chart": {
+    "plot": "{{title}}, a chart: use the arrow keys to read its values",
+    "none": "No data yet",
+    "unknown": "No data",
+    "total": "Total",
+    "other": "Other"
+  },
+  "table": {
+    "rows_one": "{{shown}} row",
+    "rows_other": "{{shown}} rows",
+    "page": "Page {{page}}",
+    "pageOf": "Page {{page}} of {{pages}}",
+    "previous": "Previous page",
+    "next": "Next page"
+  },
+  "form": {
+    "number": "Enter a number",
+    "least": "Enter {{number}} or more",
+    "most": "Enter {{number}} or less",
+    "url": "Enter an address that starts with https:// or http://"
+  },
+  "image": "Picture not available",
   "newerKettu": "This view needs a newer Kettu to show.",
   "confirm": {
     "default": "",

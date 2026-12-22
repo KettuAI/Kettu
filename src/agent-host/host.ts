@@ -413,7 +413,6 @@ import { PluginHooks, type RequestFacts } from './plugin-runtime/hooks'
 import { WorkspaceWatch } from './plugin-runtime/workspace-watch'
 import { InstalledScripts } from './plugin-runtime/installed'
 import { PluginRefs } from './plugin-runtime/refs'
-import { PluginViews } from './plugin-runtime/views'
 import { PluginFiles } from './plugin-runtime/files'
 import { OutboundFiles } from './plugin-runtime/outbound-files'
 import { PluginProjectAddService } from './plugin-runtime/projects-api'
@@ -424,6 +423,7 @@ import { PluginActivityStore } from './plugin-runtime/activity'
 import { createPluginData } from './host/plugin-data'
 import { createPluginDomains, type PluginHostParts } from './host/plugin-domains'
 import { PluginInterface } from './host/plugin-interface'
+import { createPluginViews } from './host/plugin-views'
 import {
   createBinaryHttpsTransport,
   createCustomBinaryTransport,
@@ -1285,12 +1285,9 @@ export class AgentHost {
       })[kind],
   })
   /** What a plugin's views are asked of its script, and what it answers. */
-  private readonly pluginViews = new PluginViews({
+  private readonly pluginViews = createPluginViews(() => this.pluginParts(), {
     client: this.readyPluginHost,
-    views: (pluginId) => this.plugins.views(pluginId),
-    actions: (pluginId) => this.plugins.actions(pluginId),
-    locale: () => this.settings.locale,
-    log: (level, message) => writeLog(level, 'plugins', message),
+    images: { resolve: (raw, auth) => this.cardImages.resolve(raw, auth) },
   })
   /** What plugins put into the interface, and the clicks they answer. */
   private readonly pluginInterface = new PluginInterface(() => this.pluginParts(), this.pluginViews)
@@ -8206,6 +8203,7 @@ export class AgentHost {
       memory: this.memory,
       pluginHost: this.pluginHost,
       plugins: this.plugins,
+      pluginViews: this.pluginViews,
       projects: this.projects,
       projectRefs: this.pluginData.refs,
       providers: this.providerLibrary,

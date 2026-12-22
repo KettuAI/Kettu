@@ -89,6 +89,7 @@ export default function PluginPage({
         <PluginSetUp surface={surface} viewId={viewId} hostId={hostId} tools={tools} />
       ) : (
         <PluginView
+          hostId={hostId}
           request={request}
           pluginId={pluginId}
           viewId={viewId}

@@ -34,6 +34,13 @@
       ],
       "views": [
         {
+          "id": "digest",
+          "kind": "page",
+          "title": { "en": "Digest", "zh-CN": "摘要" },
+          "icon": "chart",
+          "pane": true
+        },
+        {
           "id": "states",
           "kind": "list",
           "title": "Working sessions",
@@ -82,7 +89,7 @@
             "zh-CN": "会话摘要"
           },
           "icon": "./sh.kettu/digest.svg",
-          "view": "states"
+          "view": "digest"
         },
         {
           "slot": "message.action",
