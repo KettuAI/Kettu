@@ -264,7 +264,7 @@ describe('remoteCalls 权限映射与参数校验', () => {
       colorMode: () => null,
       sessions: {},
       own: {},
-      channels: { answer: async () => null },
+      channels: { answer: () => '' },
       files,
       remote: { call: bridged },
     } as unknown as PluginApiDeps)

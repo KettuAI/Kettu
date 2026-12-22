@@ -13,6 +13,7 @@ import {
   REMOTE_DESKTOP_PLUGIN_ID,
   type NativePluginManifestEntry,
 } from '@shared/native-plugins'
+import type { PluginRecallList } from '@shared/plugin-recalls'
 import { IslandBridge, type HelperProcess } from '../island/bridge'
 import { ISLAND_PROTOCOL, type MainToIsland } from '../island/protocol'
 import { updateFileMessage } from '../update-sources'
@@ -2256,6 +2257,83 @@ describe('update failure and rollback keep installed state (#7589)', () => {
       body: null,
     }
   }
+
+  it('stops a recalled plugin at once, keeps it installed, and turns it on only with a yes', async () => {
+    const baseDir = await makeTempDir()
+    const { rawPubKey, makeChannel } = createSignedRemoteDesktopChannelFixture()
+    const bytes = Buffer.from('#!/bin/sh\necho rd-1.0.0\n', 'utf8')
+    let running = false
+    let list: PluginRecallList = { version: 1, updatedAt: 0, recalls: [] }
+    const create = () => {
+      const host = new ClientNativePluginHost({
+        baseDir,
+        appVersion: '0.1.85',
+        platform: 'darwin',
+        arch: 'arm64',
+        route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+        keys: [rawPubKey],
+        recalls: async () => list,
+        fetcher: async (url) =>
+          url.endsWith('/manifest.json')
+            ? makeJsonResponse(makeChannel('1.0.0', bytes))
+            : makeBinaryResponse(bytes),
+      })
+      host.registerDriver({
+        id: REMOTE_DESKTOP_PLUGIN_ID,
+        getRunState: () => (running ? { state: 'running' } : { state: 'off' }),
+        sync: ({ installed, enabled }) => {
+          running = installed && enabled
+        },
+        restart: () => {},
+        stop: () => {
+          running = false
+        },
+      })
+      return host
+    }
+    const reason = { en: 'It was not from us.', 'zh-CN': '它不是我们发布的。' }
+    const named: PluginRecallList = {
+      ...list,
+      recalls: [{ id: 'r-1', fingerprints: [sha256Hex(bytes)], reason, recalledAt: 1 }],
+    }
+
+    const host = create()
+    await host.init()
+    await host.install(REMOTE_DESKTOP_PLUGIN_ID)
+    expect(running).toBe(true)
+    list = named
+    await host.applyRecalls(list)
+    expect(running).toBe(false)
+    expect(host.isEnabled(REMOTE_DESKTOP_PLUGIN_ID)).toBe(false)
+    expect(host.get(REMOTE_DESKTOP_PLUGIN_ID)).toMatchObject({
+      installState: 'installed',
+      recall: { id: 'r-1', reason, stopped: true },
+    })
+    await expect(host.setEnabled(REMOTE_DESKTOP_PLUGIN_ID, true)).rejects.toThrow(reason.en)
+    await expect(host.restart(REMOTE_DESKTOP_PLUGIN_ID)).rejects.toThrow(reason.en)
+    expect(running).toBe(false)
+
+    // Withdrawn after a restart of the app, it is on again.
+    const later = create()
+    await later.init()
+    expect(running).toBe(false)
+    list = { ...named, recalls: [] }
+    await later.applyRecalls(list)
+    expect(running).toBe(true)
+
+    list = named
+    await later.applyRecalls(list)
+    await later.setEnabled(REMOTE_DESKTOP_PLUGIN_ID, true, 'r-1')
+    await later.applyRecalls(list)
+    expect(running).toBe(true)
+    expect(later.get(REMOTE_DESKTOP_PLUGIN_ID)).toMatchObject({ recall: { stopped: false } })
+
+    await later.uninstall(REMOTE_DESKTOP_PLUGIN_ID)
+    await expect(later.install(REMOTE_DESKTOP_PLUGIN_ID)).rejects.toThrow(reason.en)
+    expect(running).toBe(false)
+    await later.install(REMOTE_DESKTOP_PLUGIN_ID, undefined, 'r-1')
+    expect(running).toBe(true)
+  })
 
   it('keeps installed state, records updateError, and preserves remote desktop availability and management actions after download or verification failure', async () => {
     const baseDir = await makeTempDir()

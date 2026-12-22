@@ -878,7 +878,7 @@ describe('Per-Bot channel connections', () => {
         colorMode: () => null,
         sessions: {} as PluginApiDeps['sessions'],
         own: {} as PluginApiDeps['own'],
-        channels: { answer: async () => ({ request: '', decision: 'deny' }) },
+        channels: { answer: () => '' },
         files,
         binaryTransport: async () => ({
           status: 200,

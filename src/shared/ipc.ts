@@ -603,10 +603,14 @@ export interface IpcInvokeContract {
   'island:retry': { args: []; result: void }
   /** 客户端原生插件（Tier 3）：列出、安装、卸载、启停与重启本机原生插件。 */
   'native-plugins:list': { args: []; result: NativePluginRecord[] }
-  'native-plugins:install': { args: [id: NativePluginId]; result: NativePluginRecord }
+  /** A recalled plugin is installed or turned on only with that recall's id as the user's yes. */
+  'native-plugins:install': {
+    args: [id: NativePluginId, acceptRecall: string | null]
+    result: NativePluginRecord
+  }
   'native-plugins:uninstall': { args: [id: NativePluginId]; result: NativePluginRecord }
   'native-plugins:set-enabled': {
-    args: [id: NativePluginId, enabled: boolean]
+    args: [id: NativePluginId, enabled: boolean, acceptRecall: string | null]
     result: NativePluginRecord
   }
   'native-plugins:restart': { args: [id: NativePluginId]; result: NativePluginRecord }
@@ -2025,9 +2029,13 @@ export interface KettuApi {
   /** 客户端原生插件（Tier 3）：按需装卸、启停、独立更新与运行状态订阅。 */
   nativePlugins: {
     list(): Promise<NativePluginRecord[]>
-    install(id: NativePluginId): Promise<NativePluginRecord>
+    install(id: NativePluginId, acceptRecall?: string): Promise<NativePluginRecord>
     uninstall(id: NativePluginId): Promise<NativePluginRecord>
-    setEnabled(id: NativePluginId, enabled: boolean): Promise<NativePluginRecord>
+    setEnabled(
+      id: NativePluginId,
+      enabled: boolean,
+      acceptRecall?: string,
+    ): Promise<NativePluginRecord>
     restart(id: NativePluginId): Promise<NativePluginRecord>
     checkUpdates(id?: NativePluginId | null): Promise<NativePluginRecord[]>
     update(id: NativePluginId): Promise<NativePluginRecord>

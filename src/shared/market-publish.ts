@@ -4,6 +4,8 @@
 
 import type { MarketAvatarPackSummary } from './avatar-packs'
 import { LISTING_LINE_WIDTH, listingTextWidth } from './listing-locale'
+import type { PluginReportEntry } from './plugin-activity'
+import type { PluginReportBody, PluginReportCategory } from './plugin-recalls'
 
 /** Listing kinds that can be published or installed in Kettu. */
 export const PUBLISHABLE_KINDS = [
@@ -644,7 +646,15 @@ export type MarketCall =
   | { kind: 'file'; id: string; version: string; path: string }
   | { kind: 'icon'; url: string; preview?: boolean; avatar?: boolean }
   | { kind: 'install'; id: string; version: string; reason: 'install' | 'update' }
-  | { kind: 'report'; id: string; message: string }
+  | {
+      kind: 'report'
+      id: string
+      message: string
+      category?: PluginReportCategory
+      activity?: PluginReportEntry[]
+    }
+  | { kind: 'plugin-report'; report: PluginReportBody }
+  | { kind: 'recalls'; etag: string | null }
   | { kind: 'text'; id: string; locale: string; text: ListingTextWrite }
   | { kind: 'screenshot'; id: string; type: MarketIconType; data: string }
 
@@ -674,9 +684,15 @@ export interface MarketResults {
   icon: { data: string; sha256: string | null }
   install: null
   report: null
+  'plugin-report': null
+  recalls: MarketRecalls
   text: MineListing
   screenshot: MineListing
 }
+
+/** The list of recalls as the service gave it, unread, or that the one asked with is the latest. */
+export type MarketRecalls =
+  { changed: false } | { changed: true; list: unknown; etag: string | null }
 
 /**
  * One language's text of a listing as its publisher writes it, which takes effect at once with

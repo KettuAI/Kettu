@@ -1,6 +1,7 @@
 // Shared data model for Tier 3 native desktop plugins: release manifest, install, and run state.
 
 import type { Platform } from './platform'
+import type { PluginRecallState } from './plugin-recalls'
 
 /** Official Tier 3 native plugin for the macOS Dynamic Island. */
 export const DYNAMIC_ISLAND_PLUGIN_ID = 'sh.kettu.dynamic-island' as const
@@ -257,6 +258,8 @@ export interface NativePluginRecord {
   permissions: NativePluginPermissionInfo
   where: NativePluginWhereDescriptor[]
   settings: NativePluginSettingDescriptor[]
+  /** The recall that names it, and whether it is off or not installed for it; null without one. */
+  recall?: PluginRecallState | null
 }
 
 /** Full snapshot pushed to the renderer via `nativePlugins.onChanged`. */

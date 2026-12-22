@@ -99,6 +99,7 @@ import {
   type PackageFile,
   type PluginPackage,
 } from './package'
+import { fingerprintOf, RecallHold, type RecallSource } from './recall-hold'
 import {
   emptyPluginsFile,
   parsePendingRemoval,
@@ -248,6 +249,8 @@ export interface PluginsDeps {
   platform?: Platform
   /** Removes a plugin directory recursively; defaults to `fs/promises` `rm` with retries. */
   removeDir?(dir: string): Promise<void>
+  /** The recalls of malicious plugins, which installing and turning on ask first. */
+  recalls?: RecallSource
 }
 
 /** A channel of a plugin that is on, with the notice kinds the user sends to it. */
@@ -525,10 +528,23 @@ export class PluginsService {
   >()
   private readonly now: () => number
   private readonly platform: Platform
+  private readonly recalls: RecallHold
 
   constructor(private readonly deps: PluginsDeps) {
     this.now = deps.now ?? Date.now
     this.platform = deps.platform ?? (process.platform as Platform)
+    this.recalls = new RecallHold(deps.recalls ?? null, {
+      files: (record) => readPackageFolder(this.packageDir(record)),
+      turnOff: (record) => {
+        record.enabled = false
+        this.touch(record)
+        this.deps.workflows.changed()
+        this.save()
+      },
+      turnOffItems: (record) => this.switchItems(record, false),
+      turnOn: (record) => this.setEnabledLocked(record, true),
+      log: deps.log,
+    })
   }
 
   /** Where every plugin's folder lives. */
@@ -1094,7 +1110,7 @@ export class PluginsService {
    * happens: nothing is written into the host's data and nothing of it runs.
    */
   async inspect(source: PluginSource): Promise<PluginPlan> {
-    const fetched = await this.fetch(source)
+    const [fetched] = await Promise.all([this.fetch(source), this.deps.recalls?.fresh()])
     const file = await this.load()
     const id = pluginId(source, this.platform)
     const token = randomUUID()
@@ -1112,6 +1128,7 @@ export class PluginsService {
       // Older clients keep Install off for any reason given here.
       blocked: null,
       skipped: taken(id, fetched.pkg.contents.skills, skills),
+      recall: this.recalls.named({ ...fetched, source }, file.plugins[id]?.recallsAccepted),
     }
   }
 
@@ -1120,8 +1137,11 @@ export class PluginsService {
     this.plans.delete(token)
   }
 
-  /** Installs the package an inspection showed, in place of the plugin from the same source. */
-  install(token: string): Promise<InstalledKettuPlugin> {
+  /**
+   * Installs the package an inspection showed, in place of the plugin from the same source. One a
+   * recall names is refused unless the user said yes to that recall, which `acceptRecall` names.
+   */
+  install(token: string, acceptRecall?: string): Promise<InstalledKettuPlugin> {
     return this.queued(async () => {
       const plan = this.plans.get(token)
       if (!plan || this.now() - plan.at >= PLAN_MS) {
@@ -1141,7 +1161,7 @@ export class PluginsService {
         }
       }
       const before = file.plugins[id]
-      const record = await this.put(id, plan.source, plan, before, false)
+      const record = await this.put(id, plan.source, plan, before, false, false, acceptRecall)
       this.plans.delete(token)
       if (plan.source.kind === 'kettu' && record.revision) {
         this.deps.count?.(plan.source.id, record.revision, before ? 'update' : 'install')
@@ -1228,6 +1248,7 @@ export class PluginsService {
         wasOn: [...record.wasOn],
         channelKinds: record.channelKinds,
       })
+      await this.recalls.settle(record)
       this.save()
       return this.installed(record)
     })
@@ -1392,11 +1413,14 @@ export class PluginsService {
 
   /**
    * Turns a plugin off or on. Off turns off the skills and servers of it that were on, which on
-   * turns on again; its workflows, commands, roles, themes and templates follow the plugin.
+   * turns on again; its workflows, commands, roles, themes and templates follow the plugin. One a
+   * recall names is turned on only when `acceptRecall` is that recall's id: the user read why it
+   * was stopped, and this host does not stop it for that again.
    */
-  setEnabled(id: string, enabled: boolean): Promise<InstalledKettuPlugin> {
+  setEnabled(id: string, enabled: boolean, acceptRecall?: string): Promise<InstalledKettuPlugin> {
     return this.queued(async () => {
       const record = await this.record(id)
+      if (enabled) await this.recalls.agree(record, acceptRecall)
       const changed = await this.setEnabledLocked(record, enabled)
       if (changed) this.save()
       return this.installed(record)
@@ -1405,7 +1429,22 @@ export class PluginsService {
 
   /** 在串行队列锁内切换插件启停态，返回是否发生实际变更。 */
   private async setEnabledLocked(record: PluginRecord, enabled: boolean): Promise<boolean> {
+    if (record.recall) {
+      // Off until the recall is withdrawn or the user says yes to it; then it goes back to this.
+      if (record.recall.wasEnabled === enabled) return false
+      record.recall.wasEnabled = enabled
+      return true
+    }
     if (record.enabled === enabled) return false
+    await this.switchItems(record, enabled)
+    record.enabled = enabled
+    this.touch(record)
+    this.deps.workflows.changed()
+    return true
+  }
+
+  /** Turns the plugin's skills and servers off, or the ones that were on on again. */
+  private async switchItems(record: PluginRecord, enabled: boolean): Promise<boolean> {
     const settings = await this.deps.settings()
     const own = new Set([...record.kept.skills, ...record.kept.servers])
     const switched = <T extends { id: string; on: boolean }>(list: readonly T[]): T[] =>
@@ -1414,12 +1453,37 @@ export class PluginsService {
         .map((item) => ({ ...item, on: enabled }))
     const skills = switched(settings.skills)
     const servers = switched(settings.servers)
-    await this.deps.editSettings({ skills: { put: skills }, servers: { put: servers } })
-    record.wasOn = enabled ? [] : [...skills, ...servers].map((item) => item.id)
-    record.enabled = enabled
-    this.touch(record)
-    this.deps.workflows.changed()
-    return true
+    const items = [...skills, ...servers].map((item) => item.id)
+    if (items.length > 0) {
+      await this.deps.editSettings({ skills: { put: skills }, servers: { put: servers } })
+    }
+    record.wasOn = enabled ? [] : [...new Set([...record.wasOn, ...items])]
+    return items.length > 0
+  }
+
+  /**
+   * Holds every plugin against the list of recalls: one it names is turned off with all it runs,
+   * and one it no longer names goes back to what it was.
+   */
+  applyRecalls(): Promise<void> {
+    return this.queued(async () => {
+      const file = await this.load()
+      let changed = false
+      for (const record of Object.values(file.plugins)) {
+        if (await this.recalls.settle(record)) changed = true
+      }
+      if (changed) this.save()
+    })
+  }
+
+  /** Whether a recall keeps any plugin off. */
+  anyRecalled(): boolean {
+    return Object.values(this.data?.plugins ?? {}).some((record) => record.recall !== undefined)
+  }
+
+  /** The fingerprint of the package in place, which names a plugin that no listing names. */
+  async fingerprint(id: string): Promise<string> {
+    return this.recalls.fingerprint(await this.record(id))
   }
 
   /** 导出供配置 E2EE 云同步使用的已安装插件快照，并附带原生能力/原生二进制/本地命令特征标记。 */
@@ -1430,7 +1494,9 @@ export class PluginsService {
     )
     const out: HostSyncInstalledPlugin[] = []
     for (const record of records) {
-      const base = this.installed(record)
+      // A recall is this host's own to act on, so what syncs is what the user chose.
+      const enabled = record.recall?.wasEnabled ?? record.enabled
+      const base = { ...this.installed(record), enabled }
       if (record.development || record.source.kind === 'local') {
         out.push(base)
         continue
@@ -1727,6 +1793,7 @@ export class PluginsService {
       if (!previous) throw new HostError('conflict', t('plugins.noPrevious'))
       const dir = this.packageDir({ id, dir: previous.dir })
       const pkg = readPackage(await readPackageFolder(dir), this.deps.appVersion)
+      await this.recalls.refuse({ ...previous, source: record.source, pkg }, record.recallsAccepted)
       const left = { dir: record.dir, revision: record.revision }
       await this.apply(record, pkg, previous.dir)
       record.revision = previous.revision
@@ -1735,6 +1802,7 @@ export class PluginsService {
       record.held = null
       record.availableUpdate = null
       this.touch(record)
+      await this.recalls.settle(record)
       this.save()
       await this.removePackageDirLocked(id, left.dir, file)
       return this.installed(record)
@@ -1866,7 +1934,10 @@ export class PluginsService {
     before: PluginRecord | undefined,
     keep: boolean,
     automatic = false,
+    acceptRecall?: string,
   ): Promise<PluginRecord> {
+    const accepted = [...(before?.recallsAccepted ?? []), ...(acceptRecall ? [acceptRecall] : [])]
+    await this.recalls.refuse({ ...fetched, source }, accepted)
     const was = before ? await this.snapshot(before) : null
     const file = await this.load()
     if (!before && file.pendingRemovals?.includes(id)) {
@@ -1941,7 +2012,10 @@ export class PluginsService {
     record.skippedUpdate = null
     if (before) this.touch(record)
     else record.updatedAt = this.now()
+    if (accepted.length > 0) record.recallsAccepted = [...new Set(accepted)]
     file.plugins[id] = record
+    // A version the recall does not name lets go of a plugin the one before kept off.
+    await this.recalls.settle(record)
     if (file.pendingRemovals) {
       const nextPending = sanitizePendingRemovals(file.pendingRemovals, file.plugins)
       if (nextPending.length === 0) {
@@ -2127,6 +2201,7 @@ export class PluginsService {
     record.dir = dir
     record.contents = contents
     record.accessDigests = computePackageAccessDigests(pkg)
+    record.fingerprint = fingerprintOf(pkg.files)
     if (restore) {
       record.channelKinds = Object.fromEntries(
         Object.entries(restore.channelKinds).map(([channel, kinds]) => [channel, [...kinds]]),
@@ -2268,6 +2343,8 @@ export class PluginsService {
       ...(record.contents.memoryBackend
         ? { activeMemoryLayers: this.deps.activeMemoryLayers?.(record.id) ?? [] }
         : {}),
+      recall: this.recalls.view(record),
+      ...(record.fingerprint ? { fingerprint: record.fingerprint } : {}),
     }
   }
 

@@ -283,7 +283,7 @@ export function sessionCalls(deps: PluginSessionsDeps): Record<string, PluginApi
     },
     'sessions.start': {
       permission: 'sessions.start',
-      run: async ({ pluginId }, [input]) => {
+      run: async ({ pluginId, record }, [input]) => {
         const o = options(input, ['prompt', 'project', 'agent', 'mode', 'title'], 'The options')
         const prompt = text(o, 'prompt', TEXT_CHARS)
         const title = o.title === undefined ? undefined : text(o, 'title', TITLE_CHARS)
@@ -304,7 +304,9 @@ export function sessionCalls(deps: PluginSessionsDeps): Record<string, PluginApi
             ...(title === undefined ? {} : { title }),
           })
           slot.commit(id)
-          return sessionInfo(deps.summary(id))
+          const info = sessionInfo(deps.summary(id))
+          record?.({ kind: 'session', target: info.title ?? '' })
+          return info
         } catch (error) {
           slot.release()
           throw error
@@ -313,10 +315,11 @@ export function sessionCalls(deps: PluginSessionsDeps): Record<string, PluginApi
     },
     'sessions.send': {
       permission: 'sessions.start',
-      run: async ({ pluginId }, [input]) => {
+      run: async ({ pluginId, record }, [input]) => {
         const o = options(input, ['id', 'text'], 'The options')
         const id = text(o, 'id', 200)
         const delivery = await deps.send(pluginId, id, text(o, 'text', TEXT_CHARS))
+        record?.({ kind: 'session', target: deps.summary(id).title ?? '' })
         return { id, delivered: delivery.delivered }
       },
     },

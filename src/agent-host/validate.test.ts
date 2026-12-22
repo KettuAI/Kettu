@@ -719,6 +719,23 @@ describe('createValidators', () => {
       enabled: false,
     })
     rejects(() => posix['plugins.setEnabled']({ pluginId }))
+    expect(posix['plugins.setEnabled']({ pluginId, enabled: true, acceptRecall: 'r-1' })).toEqual({
+      pluginId,
+      enabled: true,
+      acceptRecall: 'r-1',
+    })
+    expect(posix['plugins.install']({ token, acceptRecall: 'r-1' })).toEqual({
+      token,
+      acceptRecall: 'r-1',
+    })
+    rejects(() => posix['plugins.install']({ token, acceptRecall: '' }))
+    rejects(() => posix['plugins.setEnabled']({ pluginId, enabled: true, acceptRecall: true }))
+    const activity = [{ kind: 'network', target: 'a.example.com', count: 1, firstAt: 1, lastAt: 2 }]
+    const report = { pluginId, category: 'malicious', reason: 'It sent my keys away.' }
+    expect(posix['plugins.report']({ ...report, activity })).toEqual({ ...report, activity })
+    rejects(() => posix['plugins.report']({ ...report, category: 'spam' }))
+    rejects(() => posix['plugins.report']({ ...report, reason: ' ' }))
+    rejects(() => posix['plugins.report']({ ...report, activity: [{ kind: 'network' }] }))
     expect(posix['plugins.uninstall']({ pluginId, undoable: true })).toEqual({
       pluginId,
       undoable: true,
@@ -727,6 +744,8 @@ describe('createValidators', () => {
     for (const method of [
       'plugins.uninstall',
       'plugins.restore',
+      'plugins.activity',
+      'plugins.clearActivity',
       'plugins.reload',
       'plugins.applyUpdate',
       'plugins.declineUpdate',

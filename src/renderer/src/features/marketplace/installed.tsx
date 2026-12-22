@@ -60,6 +60,7 @@ import { publisherAuthor } from './author-tile-model'
 import { InstalledAvatarPacksSection } from './avatar-packs-ui'
 import { BuiltinToolsTab } from './builtin'
 import { CompareComputersView } from './compare-computers'
+import { recallAttention } from './computer-attention'
 import { useComputerModelLine, useComputerStateLine } from './computer-text'
 import { kindLabel, openThing, sourceRead, type ThingRead } from './computer-things'
 import { formatPublisherLabel } from './discover-model'
@@ -90,11 +91,12 @@ import {
 import { useChosenComputerFacts, useMarketplaceScopeInfo } from './multi-host'
 import { nativePluginItemKey, useNativePlugins } from './native-plugin-hooks'
 import { NativePluginIcon } from './native-plugin-icon'
-import { setPluginOn } from './plugin-actions'
 import { useInstalledPlugins, usePluginItemOff, usePluginPublisher } from './plugin-hooks'
 import { PluginUpdateDialog } from './plugin-install'
 import { openPluginPage } from './plugin-landing'
 import { missingWords, pluginDescription, pluginTitle } from './plugin-model'
+import { TurnOnRecalledDialog } from './plugin-recall'
+import { usePluginSwitch } from './plugin-recall-hooks'
 import { SkeletonRows } from './rows'
 import { useInstalledThemesForHost } from './theme-hooks'
 import type { ThingInstaller } from './thing-install'
@@ -590,7 +592,23 @@ function HostInstalledView({
       )
       const searchFields = [title, desc, plugin.contents.name, pluginPublisher(plugin)]
 
-      if (state === 'needsSetup') {
+      if (plugin.recall?.stopped) {
+        candidates.push({
+          itemKey: `plugin:${plugin.id}`,
+          kind: 'plugins',
+          entityId: plugin.id,
+          entitySubkind: 'plugin',
+          priority: 0,
+          meta: {
+            ...recallAttention(t, plugin.recall, openPlugin),
+            tile,
+            title,
+            onOpen: openPlugin,
+            shortKind: 'other',
+            searchFields,
+          },
+        })
+      } else if (state === 'needsSetup') {
         const missing = missingSettings(plugin)
         candidates.push({
           itemKey: `plugin:${plugin.id}`,
@@ -671,10 +689,28 @@ function HostInstalledView({
     }
 
     for (const native of allNativeInstalled) {
-      if (native.runState.state !== 'failed') continue
       const texts = nativePluginLocaleText(native.manifest, locale)
       const openNative = () =>
         openMarketplace({ item: nativePluginItemKey(native.id), tab: 'installed', hostId: null })
+      if (native.recall?.stopped) {
+        candidates.push({
+          itemKey: `native:${native.id}`,
+          kind: 'plugins',
+          entityId: native.id,
+          entitySubkind: 'native',
+          priority: 0,
+          meta: {
+            ...recallAttention(t, native.recall, openNative),
+            tile: <NativePluginIcon id={native.id} size="row" />,
+            title: texts.title,
+            onOpen: openNative,
+            shortKind: 'other',
+            searchFields: [texts.title, texts.description, native.manifest.name],
+          },
+        })
+        continue
+      }
+      if (native.runState.state !== 'failed') continue
       candidates.push({
         itemKey: `native:${native.id}`,
         kind: 'plugins',
@@ -1468,7 +1504,7 @@ function InstalledPluginRow({
   offline: boolean
 }) {
   const { t } = useTranslation('marketplace')
-  const scope = useHostScope()
+  const { setOn, dialog } = usePluginSwitch(plugin)
   const locale = currentLocale()
   const pluginPublisher = usePluginPublisher()
   const title = pluginTitle(plugin.contents, locale)
@@ -1533,12 +1569,15 @@ function InstalledPluginRow({
       status={status}
       step={step}
       end={
-        <SettingSwitch
-          label={t('listing.switch', { name: title })}
-          checked={plugin.enabled}
-          disabled={offline}
-          onChange={(on) => void setPluginOn(scope, plugin, on)}
-        />
+        <>
+          <SettingSwitch
+            label={t('listing.switch', { name: title })}
+            checked={plugin.enabled}
+            disabled={offline}
+            onChange={setOn}
+          />
+          {dialog}
+        </>
       }
     />
   )
@@ -1554,6 +1593,7 @@ function InstalledNativePluginRow({
   const { t } = useTranslation(['marketplace', 'common'])
   const locale = currentLocale()
   const [busy, setBusy] = useState<'toggle' | null>(null)
+  const [asking, setAsking] = useState(false)
   const texts = nativePluginLocaleText(plugin.manifest, locale)
   const open = () =>
     openMarketplace({
@@ -1568,10 +1608,11 @@ function InstalledNativePluginRow({
   const does =
     summarizeListDescription(texts.summary ?? texts.description) || t('marketplace:kind.plugin')
 
-  const toggle = async (next: boolean) => {
+  const recalled = plugin.recall?.stopped ? plugin.recall : null
+  const toggle = async (next: boolean, acceptRecall?: string) => {
     setBusy('toggle')
     try {
-      await window.kettu.nativePlugins.setEnabled(plugin.id, next)
+      await window.kettu.nativePlugins.setEnabled(plugin.id, next, acceptRecall)
     } catch (err) {
       toast(t('marketplace:nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
         tone: 'warning',
@@ -1629,12 +1670,26 @@ function InstalledNativePluginRow({
       step={step}
       end={
         plugin.id !== PROTOCOL_BRIDGE_PLUGIN_ID ? (
-          <SettingSwitch
-            label={t('marketplace:listing.switch', { name: texts.title })}
-            checked={plugin.enabled}
-            disabled={busy !== null || plugin.installState !== 'installed'}
-            onChange={(next) => void toggle(next)}
-          />
+          <>
+            <SettingSwitch
+              label={t('marketplace:listing.switch', { name: texts.title })}
+              checked={plugin.enabled}
+              disabled={busy !== null || plugin.installState !== 'installed'}
+              onChange={(next) => {
+                if (next && recalled) setAsking(true)
+                else void toggle(next)
+              }}
+            />
+            {recalled && (
+              <TurnOnRecalledDialog
+                name={texts.title}
+                recall={recalled}
+                open={asking}
+                onOpenChange={setAsking}
+                action={() => toggle(true, recalled.id)}
+              />
+            )}
+          </>
         ) : (
           <NoSwitch />
         )

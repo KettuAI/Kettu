@@ -395,6 +395,7 @@ import type {
   SourceDraft,
   SourceFollow,
 } from './market-publish'
+import type { PluginActivityEntry, PluginReportEntry } from './plugin-activity'
 import type { PluginNoticeKind } from './plugin-channels'
 import type { ConvertFrom, PluginConverted } from './plugin-convert'
 import type {
@@ -411,6 +412,7 @@ import type {
   PluginRefSource,
   WebLinkPreviewResult,
 } from './plugin-refs'
+import type { PluginReportCategory, PluginReportInput } from './plugin-recalls'
 import type {
   PluginViewActionInput,
   PluginViewActionResult,
@@ -2753,7 +2755,16 @@ export interface HostContract {
     params: { id: string; approve?: boolean }
     result: WireWorkflowEntry
   }
-  'market.reportCommunity': { params: { id: string; message: string }; result: void }
+  // Reports a listing; an older host reads only the message.
+  'market.reportCommunity': {
+    params: {
+      id: string
+      message: string
+      category?: PluginReportCategory
+      activity?: PluginReportEntry[]
+    }
+    result: void
+  }
   // A listing's description in `language` (a BCP 47 tag), translated by the lightweight model for
   // its page on demand; nothing is stored.
   'market.translateListing': {
@@ -3415,14 +3426,19 @@ export interface HostContract {
   'plugins.inspect': { params: { source: PluginSource }; result: PluginPlan }
   // Installs the package an inspection showed, once the user confirmed it: its skills and MCP
   // servers go into settings.marketplace marked with the plugin, its workflows into the library.
-  'plugins.install': { params: { token: string }; result: InstalledKettuPlugin }
+  // A plan with a recall is installed only with that recall's id as the user's yes to it.
+  'plugins.install': {
+    params: { token: string; acceptRecall?: string }
+    result: InstalledKettuPlugin
+  }
   'plugins.discard': { params: { token: string }; result: void }
   // Removes the plugin with every item it brought. An undoable uninstall keeps its folder, data
   // and secrets for a while, so plugins.restore brings it back as it was.
   'plugins.uninstall': { params: { pluginId: string; undoable?: boolean }; result: void }
   'plugins.restore': { params: { pluginId: string }; result: InstalledKettuPlugin }
+  // A plugin a recall stopped is turned on only with that recall's id as the user's yes to it.
   'plugins.setEnabled': {
-    params: { pluginId: string; enabled: boolean }
+    params: { pluginId: string; enabled: boolean; acceptRecall?: string }
     result: InstalledKettuPlugin
   }
   // Sets a setting the plugin declares, other than a secret, to a value its declaration takes.
@@ -3512,6 +3528,11 @@ export interface HostContract {
   }
   // Clears the in-memory runtime log buffer for one plugin.
   'plugins.clearLogs': { params: { pluginId: string }; result: void }
+  // What the plugin did on this host, the latest first: kept until the user clears it.
+  'plugins.activity': { params: { pluginId: string }; result: { entries: PluginActivityEntry[] } }
+  'plugins.clearActivity': { params: { pluginId: string }; result: void }
+  // Reports an installed plugin, wherever it came from, to the Kettu Marketplace.
+  'plugins.report': { params: { pluginId: string } & PluginReportInput; result: void }
   // Currently pending `projects.add` confirmation cards waiting for the user on this host.
   'plugins.pendingProjectAdds': { params: void; result: { asks: PluginProjectAddAsk[] } }
   // The user's answer to a `plugins.projectAddAsked` card; the first answer settles it everywhere.
@@ -5783,6 +5804,9 @@ export const HOST_METHODS = [
   'plugins.templates',
   'plugins.logs',
   'plugins.clearLogs',
+  'plugins.activity',
+  'plugins.clearActivity',
+  'plugins.report',
   'plugins.pendingProjectAdds',
   'plugins.answerProjectAdd',
   'commands.list',

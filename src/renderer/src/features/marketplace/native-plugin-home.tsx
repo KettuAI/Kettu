@@ -61,6 +61,8 @@ import { useChosenComputerFacts } from './multi-host'
 import { NativePluginSessionGuardDialog } from './update-dialogs'
 import { useNativePlugin, useNativePluginsStore } from './native-plugin-hooks'
 import { ListingFrame, ListingSkeleton, Missing } from './parts'
+import { TurnOnRecalledDialog } from './plugin-recall'
+import { NativeRecallPanel } from './plugin-recall-panel'
 import { PluginSide } from './plugin-ui'
 import { KindTag } from './rows'
 import { nativeReady } from './native-install'
@@ -518,6 +520,7 @@ export function NativePluginHome({
   const [confirmUninstall, setConfirmUninstall] = useState(false)
   const [sessionGuardOpen, setSessionGuardOpen] = useState(false)
   const [askingInstall, setAskingInstall] = useState(false)
+  const [askingTurnOn, setAskingTurnOn] = useState(false)
   const resolvedBackLabel = backLabel ?? backLabelForTab(tab, t)
 
   if (!plugin) {
@@ -549,26 +552,29 @@ export function NativePluginHome({
     chosen.thisComputer && (installState === 'downloading' || installState === 'verifying')
   const sizeLabel = formatNativePluginBytes(plugin.diskBytes ?? manifest.sizeBytes)
 
+  const recalled = plugin.recall?.stopped ? plugin.recall : null
   const runStatusText = !installed
     ? t('nativePlugins.state.notInstalled')
-    : onDemand
-      ? t('nativePlugins.state.onDemand')
-      : runState.state === 'running'
-        ? isIsland
-          ? t('nativePlugins.state.running')
-          : t('nativePlugins.state.runningGeneric')
-        : runState.state === 'starting'
-          ? t('nativePlugins.state.starting')
-          : runState.state === 'failed'
-            ? t('nativePlugins.state.failed')
-            : t('nativePlugins.state.off')
+    : recalled
+      ? t('plugin.state.recalled')
+      : onDemand
+        ? t('nativePlugins.state.onDemand')
+        : runState.state === 'running'
+          ? isIsland
+            ? t('nativePlugins.state.running')
+            : t('nativePlugins.state.runningGeneric')
+          : runState.state === 'starting'
+            ? t('nativePlugins.state.starting')
+            : runState.state === 'failed'
+              ? t('nativePlugins.state.failed')
+              : t('nativePlugins.state.off')
 
-  const runDataState = !installed ? 'off' : runState.state
+  const runDataState = !installed ? 'off' : recalled ? 'failed' : runState.state
 
-  const handleInstall = async (): Promise<void> => {
+  const handleInstall = async (acceptRecall?: string): Promise<void> => {
     setBusy('install')
     try {
-      await window.kettu.nativePlugins.install(plugin.id)
+      await window.kettu.nativePlugins.install(plugin.id, acceptRecall)
       nativeReady(plugin, chosen.name)
     } catch (err) {
       toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
@@ -579,10 +585,10 @@ export function NativePluginHome({
     }
   }
 
-  const handleToggle = async (next: boolean): Promise<void> => {
+  const handleToggle = async (next: boolean, acceptRecall?: string): Promise<void> => {
     setBusy('toggle')
     try {
-      await window.kettu.nativePlugins.setEnabled(plugin.id, next)
+      await window.kettu.nativePlugins.setEnabled(plugin.id, next, acceptRecall)
     } catch (err) {
       toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
         tone: 'warning',
@@ -590,6 +596,12 @@ export function NativePluginHome({
     } finally {
       setBusy(null)
     }
+  }
+
+  /** Its switch: turning on one a recall keeps off asks first. */
+  const turn = (on: boolean): void => {
+    if (on && recalled) setAskingTurnOn(true)
+    else void handleToggle(on)
   }
 
   const handleRestart = async (): Promise<void> => {
@@ -817,7 +829,7 @@ export function NativePluginHome({
               label={t('listing.switch', { name: title })}
               checked={plugin.enabled}
               disabled={busy !== null}
-              onChange={(next) => void handleToggle(next)}
+              onChange={turn}
             />
           )}
           <Dropdown
@@ -948,6 +960,24 @@ export function NativePluginHome({
         </header>
       </InstalledItemPart>
 
+      {installed && plugin.recall && (
+        <NativeRecallPanel
+          plugin={plugin}
+          recall={plugin.recall}
+          busy={busy !== null}
+          onUninstall={() => setConfirmUninstall(true)}
+          onTurnOn={() => turn(true)}
+        />
+      )}
+      {recalled && (
+        <TurnOnRecalledDialog
+          name={title}
+          recall={recalled}
+          open={askingTurnOn}
+          onOpenChange={setAskingTurnOn}
+          action={() => handleToggle(true, recalled.id)}
+        />
+      )}
       {installed && !installing && plugin.updateAvailable && plugin.latestVersion && (
         <div className="k-native-progress" role="status" aria-live="polite">
           <div className="k-native-progress__text">
@@ -1159,9 +1189,9 @@ export function NativePluginHome({
               plugin={plugin}
               host={chosen.name}
               onCancel={() => setAskingInstall(false)}
-              onInstall={() => {
+              onInstall={(acceptRecall) => {
                 setAskingInstall(false)
-                void handleInstall()
+                void handleInstall(acceptRecall)
               }}
             />
           )}

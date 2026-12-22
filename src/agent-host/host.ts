@@ -335,6 +335,8 @@ import { SkillUsageStore, skillUsageFile } from './marketplace/skill-usage'
 import { extractUsedSkillNamesFromEntry } from '@shared/skill-usage'
 import { CommandsService } from './commands/service'
 import { RolesService } from './roles/service'
+import { PluginRecalls, recallsFile } from './plugins/recalls'
+import { pluginReportCall } from './plugins/report'
 import { PluginsService } from './plugins/service'
 import { PluginThemeIndex } from './plugins/theme-index'
 import { pluginsFile as kettuPluginsFile } from './plugins/store'
@@ -417,7 +419,7 @@ import { PluginProjectAddService } from './plugin-runtime/projects-api'
 import { agentLimitWindows } from './plugin-runtime/usage-api'
 import { createPluginApi, type ColorMode } from './plugin-runtime/functions'
 import type { PLUGIN_EVENTS } from '@shared/plugin-events'
-import { PluginActivity } from './plugin-runtime/activity'
+import { PluginActivityStore } from './plugin-runtime/activity'
 import { createPluginDomains, type PluginHostParts } from './host/plugin-domains'
 import {
   createBinaryHttpsTransport,
@@ -926,6 +928,7 @@ export class AgentHost {
   private readonly marketCommunity: MarketCommunityService
   private readonly marketBundles: MarketBundlesService
   private readonly plugins: PluginsService
+  private readonly pluginRecalls: PluginRecalls
   /** Kettu's own slash commands: the plugins' and the user's own. */
   private readonly commands: CommandsService
   /** Kettu's own roles: the plugins' and the user's own. */
@@ -1075,7 +1078,11 @@ export class AgentHost {
   /** Host-managed WebSockets opened by plugins via `network.ws.*`. */
   private readonly pluginWebSockets: PluginWebSockets
   /** What each plugin did, as its calls report it. */
-  private readonly pluginActivity = new PluginActivity()
+  private readonly pluginActivity = new PluginActivityStore({
+    folder: (pluginId) => this.plugins.folderOf(pluginId),
+    clean: (target) => this.redactPluginLog(target),
+    log: (level, message) => writeLog(level, 'plugins', message),
+  })
   /** The parts of Kettu plugins may use, each with what it cleans up when a plugin stops. */
   private readonly pluginDomains = createPluginDomains(() => this.pluginParts())
   /** The plugin host, which runs the scripts of the installed plugins that are on. */
@@ -2484,6 +2491,17 @@ export class AgentHost {
         void this.bots.syncChannels()
       },
       fetch: net,
+      recalls: { list: () => this.pluginRecalls.list(), fresh: () => this.pluginRecalls.fresh() },
+    })
+    this.pluginRecalls = new PluginRecalls({
+      file: recallsFile(options.userDataPath, log),
+      fetch: (etag) => this.marketCall({ kind: 'recalls', etag }),
+      allowed: () => this.settings.marketplaceCatalog !== false,
+      apply: (list) => {
+        this.applyRecalls()
+        options.send({ type: 'host:plugin-recalls', list })
+      },
+      log,
     })
     this.roles = new RolesService({
       userDataPath: options.userDataPath,
@@ -5194,6 +5212,8 @@ export class AgentHost {
     void host.marketSkills.sync()
     void host.skillUsage.syncInstalled(host.settings.marketplace.skills)
     host.plugins.start()
+    host.applyRecalls()
+    host.pluginRecalls.start()
     host.lastPluginTools = JSON.stringify(host.plugins.tools())
     await host.pluginScripts.sync(host.plugins.scripts())
     host.enabledPluginIds = new Set(
@@ -5759,7 +5779,10 @@ export class AgentHost {
     }
     if ((previous.marketplaceCatalog !== false) !== (next.marketplaceCatalog !== false)) {
       this.marketCommunity.clearCache()
+      void this.pluginRecalls.refresh()
     }
+    // A skill or server of a recalled plugin that was turned on by itself goes off again.
+    if (this.plugins.anyRecalled()) this.applyRecalls()
     if (setLocale(next.locale)) {
       this.broadcast({ type: 'environment.changed', info: this.env.info() })
       this.sessions.localeChanged()
@@ -8278,12 +8301,22 @@ export class AgentHost {
     }
   }
 
+  /** Holds the installed plugins against the recalls, behind whatever else changes them. */
+  private applyRecalls(): void {
+    void this.plugins
+      .applyRecalls()
+      .catch((error: unknown) =>
+        writeLog('error', 'plugins', `Could not apply the recalls: ${(error as Error).message}`),
+      )
+  }
+
   /** A removed plugin takes what it kept: its secrets, storage, and active memory routing. */
   private async pluginRemoved(pluginId: string, keepSecrets = false): Promise<void> {
     // Wait for the script unload queued by `syncPluginsChanged()` so the runtime is stopped before
     // `PluginsService` deletes the plugin's folder on disk.
     await this.pluginScripts.whenReady()
     this.pluginStorage.forget(pluginId)
+    await this.pluginActivity.close(pluginId)
     this.pluginChannels.forget(pluginId)
     this.pluginWebSockets.closeAll(pluginId)
     this.pluginFiles.clear(pluginId)
@@ -10351,6 +10384,8 @@ export class AgentHost {
       ['writing skill usage', () => this.skillUsage.flush()],
       ['writing bundles', () => this.marketBundles.flush()],
       ['writing plugins', () => this.plugins.flush()],
+      ['writing what plugins did', () => this.pluginActivity.flush()],
+      ['writing plugin recalls', () => this.pluginRecalls.flush()],
       ['writing publish drafts', () => this.publishDrafts.flush()],
       ['writing workflows', () => this.workflowLibrary.flush()],
       ['writing workflow suggestions', () => this.workflowSuggestions.flush()],
@@ -10399,6 +10434,7 @@ export class AgentHost {
       this.agentProviders.dispose()
       this.idleRelease.stop()
       this.plugins.stop()
+      this.pluginRecalls.stop()
       this.pluginHost.stop()
       this.pluginDomains.dispose()
       this.load.stop()
@@ -11159,7 +11195,8 @@ export class AgentHost {
         this.marketCommunity.installed(refresh === true),
       'market.addCommunityWorkflow': ({ id, approve }) =>
         this.marketCommunity.installWorkflow(id, approve ? { approve: true } : undefined),
-      'market.reportCommunity': ({ id, message }) => this.marketCommunity.report(id, message),
+      'market.reportCommunity': (report) =>
+        this.marketCommunity.report({ kind: 'report', ...report }),
       'market.translateListing': (params) => this.translateListing(params),
       'market.bundlePrepare': ({ id }) => this.marketBundles.prepare(id),
       'market.bundlePrepareLocal': ({ path: filePath }) =>
@@ -12111,8 +12148,8 @@ export class AgentHost {
         ),
       'plugins.list': async () => ({ plugins: await this.plugins.list() }),
       'plugins.inspect': ({ source }) => this.plugins.inspect(source),
-      'plugins.install': async ({ token }) => {
-        const plugin = await this.plugins.install(token)
+      'plugins.install': async ({ token, acceptRecall }) => {
+        const plugin = await this.plugins.install(token, acceptRecall)
         await this.pluginScripts.whenReady()
         return plugin
       },
@@ -12139,8 +12176,8 @@ export class AgentHost {
         }
         return plugin
       },
-      'plugins.setEnabled': async ({ pluginId, enabled }) => {
-        const plugin = await this.plugins.setEnabled(pluginId, enabled)
+      'plugins.setEnabled': async ({ pluginId, enabled, acceptRecall }) => {
+        const plugin = await this.plugins.setEnabled(pluginId, enabled, acceptRecall)
         await this.pluginScripts.whenReady()
         if (enabled) {
           await this.pluginHost.enable(pluginId)
@@ -12206,6 +12243,21 @@ export class AgentHost {
       }),
       'plugins.clearLogs': ({ pluginId }) => {
         this.pluginHost.clearLogs(pluginId)
+      },
+      'plugins.activity': async ({ pluginId }) => {
+        await this.plugins.view(pluginId)
+        return { entries: await this.pluginActivity.list(pluginId) }
+      },
+      'plugins.clearActivity': async ({ pluginId }) => {
+        await this.plugins.view(pluginId)
+        await this.pluginActivity.clear(pluginId)
+      },
+      'plugins.report': async ({ pluginId, ...report }) => {
+        const [plugin, fingerprint] = await Promise.all([
+          this.plugins.view(pluginId),
+          this.plugins.fingerprint(pluginId),
+        ])
+        await this.marketCommunity.report(pluginReportCall(plugin, fingerprint, report))
       },
       'plugins.pendingProjectAdds': () => ({ asks: this.pluginProjectAdds.pendingAsks() }),
       'plugins.answerProjectAdd': ({ requestId, allow }, { portId }) =>

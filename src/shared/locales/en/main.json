@@ -214,8 +214,12 @@
       "sourceTaken": "This folder of the repository is already published as another listing.",
       "sourceChanged": "This listing comes from another folder of a repository. Publish from that one, or give this one another name.",
       "slugTaken": "You already have a listing with the same name, so you can’t claim this one.",
-      "alreadyYours": "This listing is yours already."
+      "alreadyYours": "This listing is yours already.",
+      "noPluginReports": "The Kettu Marketplace can’t take a report of a plugin from GitHub or a folder yet. Try again later."
     }
+  },
+  "nativePlugins": {
+    "recalled": "Kettu recalled this plugin: {{reason}}"
   },
   "agentHost": {
     "down": "The agent host is down",

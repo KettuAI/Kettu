@@ -3,9 +3,11 @@
 
 import type { ReactNode } from 'react'
 import type { AttentionState, ComputerFacts } from '@shared/marketplace-computers'
+import { recallText, type PluginRecallState } from '@shared/plugin-recalls'
 import { missingSettings } from '@shared/plugins'
 import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
+import { currentLocale } from '@renderer/lib/i18n'
 import { HostScopeContext, scopeOfHost } from '@renderer/stores/host-scope'
 import { openMarketplace } from '@renderer/stores/view'
 import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
@@ -32,6 +34,23 @@ export interface Attention {
   marker: string
   note: string
   action: ReactNode
+}
+
+/** A plugin a recall keeps off: why, and its page, which says what to do about it. */
+export function recallAttention(
+  t: MarketplaceT,
+  recall: PluginRecallState,
+  open: () => void,
+): Attention {
+  return {
+    marker: t('marketplace:recall.mark'),
+    note: recallText(recall.reason, currentLocale()),
+    action: (
+      <Button size="sm" variant="primary" onClick={open}>
+        {t('marketplace:recall.view')}
+      </Button>
+    ),
+  }
 }
 
 /** What a card of Needs you says is wrong on a computer, and the way to put it right. */
@@ -62,6 +81,23 @@ export function describeAttention(
     </Button>
   )
   const reviewNote = t('marketplace:computers.needs.reviewNote')
+
+  if (item.why === 'recalled' && read) {
+    const recall =
+      source?.kind === 'plugin'
+        ? source.plugin.recall
+        : source?.kind === 'native'
+          ? useNativePluginsStore.getState().plugins.find((plugin) => plugin.id === source.id)
+              ?.recall
+          : null
+    if (recall) {
+      return recallAttention(t, recall, () =>
+        source?.kind === 'plugin'
+          ? openPluginPage(source.plugin.id, { hostId: computer.id })
+          : openThing(read),
+      )
+    }
+  }
 
   if (item.why === 'review' && source) {
     const open = (action: () => void) => (

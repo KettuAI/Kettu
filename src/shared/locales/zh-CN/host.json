@@ -2080,6 +2080,7 @@
   },
   "marketCommunity": {
     "signedOut": "登录 Kettu 账号并开着 Kettu 的服务，才能从 Kettu 市场安装。",
+    "reportSignedOut": "登录 Kettu 账号并开着 Kettu 的服务，才能发送报告。",
     "takenDown": "它已从 Kettu 市场下架。",
     "gone": "Kettu 市场里已经没有它了。",
     "withdrawn": "发布者撤回了这个版本。再试一次会拿到当前版本。",
@@ -2119,6 +2120,7 @@
     "notDevelopment": "只有从文件夹添加的插件能重新加载。",
     "noUpdate": "这个插件没有等着的更新。",
     "noPrevious": "这个插件没有可以退回的上一个版本。",
+    "recalled": "Kettu 召回了这个插件：{{reason}}",
     "noRestore": "这个插件没有能恢复的东西。",
     "noSetting": "这个插件没有可设置的 {{key}}。",
     "channelTitle": {

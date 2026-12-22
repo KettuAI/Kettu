@@ -80,6 +80,7 @@ import {
   ensureProtocolBridge,
   registerProtocolBridge,
 } from '../main/native-plugins/protocol-bridge'
+import { recallReader } from '../main/native-plugins/recalls'
 import { SshAuditLog, sshAuditFile } from '../main/ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from '../main/ssh-secrets'
 import { SshVault, sshVaultFile } from '../main/ssh-vault'
@@ -1102,15 +1103,24 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     })
     const sshAudit = new SshAuditLog(sshAuditFile(options.dataPath), createLogger('ssh-audit'))
     sshAuditToFlush = sshAudit
+    const nativePluginsLog = createLogger('native-plugins')
     const nativePlugins = createDaemonNativePlugins({
       dataPath: options.dataPath,
       version: options.version,
       settings,
       env: options.env,
-      log: createLogger('native-plugins'),
+      log: nativePluginsLog,
+      recalls: recallReader({
+        call: (call) => daemonMarketCall(call),
+        allowed: () => daemonMarketCatalogOn(),
+        log: (level, message) => nativePluginsLog[level](message),
+      }),
     })
     nativePluginsRef = nativePlugins
-    registerProtocolBridge(nativePlugins, { appVersion: options.version })
+    registerProtocolBridge(nativePlugins, {
+      appVersion: options.version,
+      stop: () => hosts?.stopProtocolBridge(),
+    })
     await nativePlugins.init().catch((error: unknown) => {
       log.warn(
         `Could not initialize headless native plugins: ${error instanceof Error ? error.message : String(error)}`,
@@ -1219,6 +1229,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       firstStart: (harnesses) => settings.firstStart(harnesses),
       agentUsed: (agentId) => settings.agentUsed(agentId),
       pluginThemes: () => admin?.refreshThemes(),
+      pluginRecalls: (list) => void nativePlugins.applyRecalls(list),
       privateKey: identity.privateKey,
       deviceKey: deviceKey?.privateKey ?? null,
       devicePlatform,

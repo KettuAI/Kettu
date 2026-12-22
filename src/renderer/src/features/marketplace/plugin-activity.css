@@ -1,0 +1,143 @@
+/* What a plugin did: a card with one row for each kind, which opens to its entries. */
+.k-act__group + .k-act__group {
+  border-top: 0.5px solid var(--line);
+}
+.k-act__row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: calc(52px * var(--ui-scale));
+  padding: 8px 14px;
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  font: inherit;
+  color: var(--muted);
+  text-align: left;
+  cursor: default;
+}
+.k-act__row[aria-expanded='true'] {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.k-act__row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.k-act__row > svg {
+  flex: none;
+}
+.k-act__what {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.k-act__what b {
+  overflow: hidden;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--ink);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.k-act__what small,
+.k-act__last {
+  overflow: hidden;
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.k-act__last {
+  flex: none;
+}
+
+/* The entries line up under the words of their kind */
+.k-act__entries {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  column-gap: var(--space-4);
+  margin: 0;
+  padding: 4px 14px 10px calc(29px + var(--space-3));
+  list-style: none;
+}
+.k-act__entries > li {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: baseline;
+  padding: 4px 0;
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+}
+.k-act__target {
+  overflow: hidden;
+  color: var(--text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.k-act__num {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+.k-act__more {
+  margin: 0 0 10px calc(29px + var(--space-3) - 8px);
+  padding: 3px 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  font: inherit;
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--muted);
+  cursor: default;
+}
+.k-act__more:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+.k-act__more:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.k-act__empty {
+  margin: 0;
+  padding: 14px;
+  border-radius: var(--radius-card);
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--muted);
+}
+/* A report shows each name whole, over its numbers */
+.k-act__entries[data-exact] {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.k-act__entries[data-exact] .k-act__target {
+  grid-column: 1 / -1;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.k-act__entries[data-exact] .k-act__num:nth-child(2) {
+  text-align: left;
+}
+/* A narrow page keeps the name whole and puts the numbers under it */
+@container ui-as-main (max-width: 520px) {
+  .k-act__entries {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .k-act__target {
+    grid-column: 1 / -1;
+  }
+  .k-act__entries > li .k-act__num:nth-child(2) {
+    text-align: left;
+  }
+}

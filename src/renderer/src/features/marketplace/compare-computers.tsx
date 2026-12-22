@@ -160,6 +160,8 @@ function CompareCell({
       content = warn(t('computers.matrix.setUp'), t('computers.matrix.needsSetup', label), onOpen)
     } else if (cell.state === 'review') {
       content = warn(t('computers.matrix.review'), t('computers.matrix.needsReview', label), onOpen)
+    } else if (cell.state === 'recalled') {
+      content = warn(t('recall.mark'), t('recall.markOn', label), onOpen)
     } else {
       content = warn(t('computers.matrix.failed'), t('computers.matrix.notWorking', label), onOpen)
     }
