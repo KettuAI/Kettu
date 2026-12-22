@@ -34981,7 +34981,7 @@ export class SessionManager {
     patch: Partial<
       Pick<
         NonNullable<SessionRecord['task']>,
-        'taskTitle' | 'generatedTitle' | 'titleLocked' | 'round'
+        'taskTitle' | 'generatedTitle' | 'titleLocked' | 'round' | 'outside'
       >
     >,
   ): void {
@@ -34992,6 +34992,7 @@ export class SessionManager {
     const nextTask = { ...record.task }
     if (patch.taskTitle !== undefined) nextTask.taskTitle = patch.taskTitle
     if (patch.round !== undefined) nextTask.round = patch.round
+    if (patch.outside) nextTask.outside = true
     if (patch.titleLocked !== undefined) {
       if (patch.titleLocked) nextTask.titleLocked = true
       else delete nextTask.titleLocked
@@ -47768,6 +47769,7 @@ export class SessionManager {
       ...(permission ? { permission } : {}),
       choices,
       held: this.firstHeld(sessionId),
+      outside: this.turnOrigin(sessionId) === 'outside',
       ...(runningWork.length > 0 ? { runningWork } : {}),
     }
   }
@@ -51545,6 +51547,7 @@ export class SessionManager {
     failureReason?: SessionFailureReason
     retryAt?: number
     pendingWork?: ReportPendingWork | null
+    outside?: boolean
   }): Promise<void> {
     const completedAt = this.now()
     const endedFailure =
@@ -51569,6 +51572,7 @@ export class SessionManager {
       title: params.targetTitle,
       hostId: params.targetHostId,
       hostName: params.targetHostName,
+      ...(params.outside ? { outside: true as const } : {}),
       ended: {
         agent: params.targetAgentName,
         stopReason: params.stopReason,

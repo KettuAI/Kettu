@@ -189,6 +189,7 @@ import type {
   FormValues,
   FromDevice,
   FromKettuEvent,
+  FromSession,
   QuestionAnswer,
   ThreadEntry,
   UserContent,
@@ -1839,7 +1840,9 @@ export class AgentHost {
       onForwardsChanged: (forwards) => this.hub.broadcast({ type: 'ssh.forwards', forwards }),
       botGrants: (sessionId) => {
         const ref = this.sessions.botRefOf(sessionId)
-        return ref ? this.bots.sshGrantsFor(ref, sessionId) : null
+        if (!ref) return null
+        const outside = this.sessions.turnOrigin(sessionId) === 'outside'
+        return this.bots.sshGrantsFor(ref, sessionId, outside)
       },
       askBotAccess: (sessionId, draft) => {
         const ref = this.sessions.botRefOf(sessionId)
@@ -4788,6 +4791,7 @@ export class AgentHost {
         },
       },
       resolveProject: (value) => this.projects.resolveDirectory(value),
+      fromOutside: (sessionId) => this.sessions.turnOrigin(sessionId) === 'outside',
       agents: () =>
         workflowAgents({
           statuses: this.agents.statuses(),
@@ -4981,6 +4985,7 @@ export class AgentHost {
       sessions: {
         agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
         projectOf: (sessionId) => this.sessions.sessionProject(sessionId),
+        fromOutside: (sessionId) => this.sessions.turnOrigin(sessionId) === 'outside',
         optionsOf: (sessionId, agentId) => this.sessions.workflowOptions(sessionId, agentId),
         tell: (sessionId, text) => this.sessions.sendCardAnswer(sessionId, text),
       },
@@ -5715,7 +5720,10 @@ export class AgentHost {
         }),
       )
       const reportText = formatWorkflowCompletionReport(view, finalSteps)
-      const reportFrom = workflowCompletionFromSession(view, finalSteps, Date.now())
+      const reportFrom: FromSession = {
+        ...workflowCompletionFromSession(view, finalSteps, Date.now()),
+        ...(this.tasks.fromOutside(view.id) ? { outside: true as const } : {}),
+      }
       await this.sessions.deliverWorkflowReport(from.sessionId, reportText, reportFrom)
     } catch (error) {
       this.diagnostics.log(

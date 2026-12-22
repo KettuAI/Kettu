@@ -1587,6 +1587,7 @@ function taskRefOf(value: unknown): { task?: SessionTaskRef } {
       ? { generatedTitle: value.generatedTitle }
       : {}),
     ...(typeof value.titleLocked === 'boolean' ? { titleLocked: value.titleLocked } : {}),
+    ...(value.outside === true ? { outside: true as const } : {}),
   }
   return { task: ref }
 }

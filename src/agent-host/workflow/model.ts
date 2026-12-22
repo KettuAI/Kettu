@@ -231,6 +231,11 @@ export interface TaskRecord {
   /** It needed the person when last looked at, so a notification went out. */
   needing: boolean
   from: { sessionId: string } | null
+  /**
+   * Whether the turn that started it was set off by someone else's text, which every step keeps;
+   * absent from records stored before 0.1.96.
+   */
+  outside?: boolean
   pinnedAt: number | null
   archivedAt: number | null
   unread: boolean
@@ -610,6 +615,7 @@ export function taskRecordOf(value: unknown): TaskRecord | null {
         isNullableString(ending.error))) &&
     typeof value.needing === 'boolean' &&
     (value.from === null || (isRecord(value.from) && isString(value.from.sessionId))) &&
+    (value.outside === undefined || typeof value.outside === 'boolean') &&
     isNullableTime(value.pinnedAt) &&
     isNullableTime(value.archivedAt) &&
     typeof value.unread === 'boolean' &&

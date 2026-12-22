@@ -1037,6 +1037,8 @@ export interface SessionTaskRef {
   generatedTitle?: string | null
   /** True once the user manually renamed this step session's suffix. */
   titleLocked?: boolean
+  /** The turn that started the workflow was set off by someone else's text, so its steps are too. */
+  outside?: true
 }
 
 // The checks Kettu shows on a report's or a pick's card.

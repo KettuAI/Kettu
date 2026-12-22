@@ -1072,6 +1072,32 @@ describe('SshTools production servers below Full access (#8807)', () => {
     h.tools.disconnectAll()
   })
 
+  it('tells whose turn asked for a Bot, also when the card is answered in a later one', async () => {
+    const grantBotAccess = vi.fn<NonNullable<SshToolsDeps['grantBotAccess']>>(async () => {})
+    let answer!: (value: unknown) => void
+    const h = start(FULL, {
+      botGrants: () => ({ botName: 'Ops', canExec: true, servers: [] }),
+      grantBotAccess,
+      askBotAccess: (() => ({
+        entryId: 'bot-ask',
+        answer: new Promise((resolve) => {
+          answer = resolve
+        }),
+      })) as never,
+    })
+    const given = () => grantBotAccess.mock.calls.map(([, grant]) => grant.outside)
+    await h.ask('prod-web-01')
+    expect(given()).toEqual([false])
+    h.state.info = { ...FULL, tier: 'auto', outside: true }
+    const waiting = h.ask('prod-web-01')
+    await vi.waitFor(() => expect(answer).toBeDefined())
+    h.state.info = FULL
+    answer({ decision: 'allow_once', level: 'exec' })
+    await waiting
+    expect(given()).toEqual([false, true])
+    h.tools.disconnectAll()
+  })
+
   it("shows a card for a Bot's risky commands only when someone else set off the turn", async () => {
     const h = start(FULL, {
       botGrants: () => ({

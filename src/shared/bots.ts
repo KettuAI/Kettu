@@ -501,6 +501,19 @@ export function botWebhookCeiling(
   return botGrantHold(bot, { kind: 'webhook', webhookId: hook.id }) ? 'read' : hook.maxLevel
 }
 
+/**
+ * The holds once an entry is saved at `level`: one that storing it raises to full waits for the
+ * user like the levels an update raised, since they never chose full access for it.
+ */
+export function holdRaisedLevel(
+  holds: readonly BotGrantHold[] | undefined,
+  ref: BotGrantRef,
+  level: BotGrantLevel,
+): BotGrantHold[] {
+  if (upgradeBotGrantLevel(level) === level) return [...(holds ?? [])]
+  return [...(holds ?? []).filter((hold) => !sameBotGrantRef(hold, ref)), { ...ref, was: level }]
+}
+
 /** The Bot without holds on what was removed or lowered to read, so adding it again starts anew. */
 export function settleBotGrantHolds(bot: Bot): Bot {
   if (!bot.grantHolds) return bot

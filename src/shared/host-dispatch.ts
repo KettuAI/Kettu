@@ -503,6 +503,8 @@ export interface RemoteSessionInspect {
     effort: RemoteToolOption | null
   }
   held: boolean
+  /** Whether someone else's text set off the session's last turn; absent before 0.1.96. */
+  outside?: boolean
   /** Live pending user requests and active background work for this session and its descendants. */
   runningWork?: RunningWork[]
 }
