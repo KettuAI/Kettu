@@ -16,6 +16,8 @@ export interface MarkdownProps {
   remarkPlugins?: import('streamdown').StreamdownProps['remarkPlugins']
   /** Whether single newlines render as hard breaks; defaults to true for session prose. */
   hardBreaks?: boolean
+  /** Shows a finished text that is nothing but multi-line JSON as a `json` code block. */
+  bareJson?: boolean
   /** Mounts long settled multi-chunk content progressively across frames (`'paused'` holds while hidden). */
   progressive?: boolean | 'paused'
 }
