@@ -4667,9 +4667,17 @@ export class SessionManager {
   // Summaries and patches.
 
   private persistedUnread(record: SessionRecord): boolean {
-    // 子代理与 Bot 内部工作会话不由用户直接标记已读，其未读提醒由所属会话或 Bot 统一汇总。
-    if (record.origin === 'subagent' || record.origin === 'bot_work') return false
+    if (record.origin === 'subagent') return false
     return record.lastViewedAt !== null && record.updatedAt > record.lastViewedAt
+  }
+
+  /**
+   * Whether a session shows an unread state of its own. A subagent's is its parent's, and a private
+   * Bot work session's is its Bot's; one shown in the project list has its own, as any other there.
+   */
+  private showsUnread(record: SessionRecord): boolean {
+    if (record.origin === 'subagent') return false
+    return record.origin !== 'bot_work' || this.botWorkVisibilityOf(record) === 'project'
   }
 
   summary(sessionId: string): SessionSummary {
@@ -4696,11 +4704,7 @@ export class SessionManager {
     if (permissionCount > 0) attention = 'permission'
     else if (status === 'failed' || (session?.error && status !== 'running' && !live?.errorSeen))
       attention = 'error'
-    else if (
-      record.origin !== 'subagent' &&
-      record.origin !== 'bot_work' &&
-      (live ? live.unread : this.persistedUnread(record))
-    )
+    else if (this.showsUnread(record) && (live ? live.unread : this.persistedUnread(record)))
       attention = 'unread'
     const git = this.deps.git()
     const dismissed = dismissedReferenceKeys(record)
@@ -37835,7 +37839,7 @@ export class SessionManager {
             live.record.updatedAt,
           )
           live.unread = false
-        } else if (live.record.origin !== 'bot_work') {
+        } else {
           live.unread = true
         }
       }
@@ -39652,7 +39656,7 @@ export class SessionManager {
           live.record.updatedAt,
         )
       }
-    } else if (live.record.origin !== 'subagent' && live.record.origin !== 'bot_work') {
+    } else if (live.record.origin !== 'subagent') {
       live.unread = true
     }
     if (live.record.branchLeafId !== undefined && (stopReason !== 'cancelled' || turn.hadOutput)) {
@@ -52185,7 +52189,7 @@ export class SessionManager {
   markUnread(sessionId: string, unread: boolean): void {
     const record = this.recordOf(sessionId)
     if (!unread) return this.markViewed(sessionId, record)
-    if (record.origin === 'subagent' || record.origin === 'bot_work') return
+    if (!this.showsUnread(record)) return
     // Earlier than any update, so it stays unread after a restart until it is shown.
     record.lastViewedAt = 0
     const live = this.live.get(sessionId)
@@ -52233,9 +52237,8 @@ export class SessionManager {
         `"${this.toolName(sessionId)}" has an error requiring user attention and cannot be marked as read.`,
       )
     }
-    const tracksUnread = record.origin !== 'bot_work'
     // 与 summary() 保持一致：活会话以 live.unread 为权威状态，冷记录回退到 persistedUnread(record)。
-    const isUnread = tracksUnread && (live ? live.unread : this.persistedUnread(record))
+    const isUnread = this.showsUnread(record) && (live ? live.unread : this.persistedUnread(record))
     let cleared = false
     if (isUnread) {
       if (live) live.unread = false

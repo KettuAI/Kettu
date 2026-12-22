@@ -12192,7 +12192,7 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     })
   })
 
-  it('never marks bot_work sessions as unread across reload or markUnread while keeping bot_main unread tracking', async () => {
+  it('tracks unread for project-visible bot_work and bot_main but never for private bot_work (#8360)', async () => {
     const scratch = new ScratchFolders(path.join(dir, 'scratch'), 'darwin')
     await scratch.ready()
     const botWorkspace = path.join(dir, 'bots', 'bot-unread', 'workspace')
@@ -12228,6 +12228,23 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
             botHandle: 'dev',
           },
         }),
+        seedRecord({
+          id: 'bot-work-shown',
+          origin: 'bot_work',
+          projectPath: workRepo,
+          createdAt: 1_000,
+          updatedAt: 5_000,
+          lastViewedAt: 2_000,
+          bot: {
+            botId: 'bot-unread',
+            role: 'work',
+            requestId: 'req-shown',
+            homeHostId: null,
+            botName: 'Dev',
+            botHandle: 'dev',
+            visibility: 'project',
+          },
+        }),
       ],
     })
     await file.flush()
@@ -12235,10 +12252,19 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     const { sessions } = manager({}, { scratch })
     await sessions.load()
 
-    // bot_work 持久化记录即使 updatedAt > lastViewedAt 也不应产生独立 unread 注意力态。
+    // A private one stays without an unread state, however late its last update.
     expect(sessions.summary('bot-work-done').attention).toBe('none')
     sessions.markUnread('bot-work-done', true)
     expect(sessions.summary('bot-work-done').attention).toBe('none')
+
+    // One shown in the project list is unread until it is seen, and can be marked unread again.
+    expect(sessions.summary('bot-work-shown').attention).toBe('unread')
+    sessions.markUnread('bot-work-shown', false)
+    expect(sessions.summary('bot-work-shown').attention).toBe('none')
+    sessions.markUnread('bot-work-shown', true)
+    expect(sessions.summary('bot-work-shown').attention).toBe('unread')
+    expect(sessions.markReadFromTool('bot-work-shown').cleared).toBe(true)
+    expect(sessions.summary('bot-work-shown').attention).toBe('none')
 
     // bot_main 照常支持未读追踪与标记已读。
     expect(sessions.summary('bot-main-unread').attention).toBe('unread')

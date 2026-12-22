@@ -794,7 +794,7 @@ const PROMPT: Schema = {
 }
 const AGENT: Schema = {
   type: 'string',
-  description: 'Agent id from list_agents; yours by default.',
+  description: "list_agents id. Omit for current account; same agent's others only if user asks.",
 }
 const MODEL: Schema = {
   type: 'string',
@@ -3649,7 +3649,7 @@ export class SessionTools {
             .map(
               (item) =>
                 `${item.id}: ${item.name} (${item.harness}), ${item.status}` +
-                (item.is_you ? ', yours' : '') +
+                (item.is_you ? ', current account (used when agent is omitted)' : '') +
                 (item.modes.length > 0 ? `; modes ${item.modes.map((m) => m.id).join(', ')}` : '') +
                 (item.models
                   ? `; models ${modelsText(item.models)}`
