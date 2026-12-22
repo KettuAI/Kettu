@@ -431,6 +431,12 @@ export function isSingleTab(pane: SidePane | null | undefined): pane is SingleTa
   return !!pane && SINGLE_TABS.includes(pane)
 }
 
+const SURFACE_PANES: readonly SidePane[] = ['terminal', 'browser', 'devices', 'surfaces']
+
+function isSidePane(pane: SidePane): boolean {
+  return isDocKind(pane) || isSingleTab(pane) || SURFACE_PANES.includes(pane)
+}
+
 // No session id takes these forms, so New session's and task pages' panels have keys of their own.
 const NEW_SESSION_PANEL = DRAFT_BROWSER_PREFIX
 const NEW_SESSION_NO_PROJECT_PANEL = `${NEW_SESSION_PANEL}no-project:`
@@ -438,7 +444,7 @@ const LOCAL_PANEL_HOST = 'local'
 const TASK_PANEL = 'task:'
 const BOT_PANEL = 'bot:'
 
-/** How many sessions' open panes a restart brings back; the most recently changed win. */
+/** How many sessions' open panes a restart brings back; the most recently used win. */
 const REMEMBERED_PANELS = 200
 
 /** Which list fills the sidebar body under the top menu. */
@@ -671,6 +677,8 @@ interface Persisted {
   sideFile?: Record<string, string>
   /** Earlier versions had one artifact tab per panel, which showed this artifact. */
   sideArtifact?: Record<string, string>
+  /** The panels the maps above hold, the most recently used last. */
+  panelOrder?: string[]
   terminalPlacement?: TerminalPlacement
   bottomTerminals?: Record<string, true>
   boardPlacement?: BoardPlacement
@@ -844,13 +852,18 @@ function savedPanels(from: Partial<Persisted>): SidePanels {
   const sideDocs: Record<string, DocTab[]> = {}
   for (const [panel, docs] of Object.entries(from.sideDocs ?? {})) {
     if (!Array.isArray(docs)) continue
-    const kept = docs.filter(validPluginTab)
+    const kept = docs.filter(validDocTab)
     if (kept.length > 0) sideDocs[panel] = kept
   }
-  const sideDoc = { ...from.sideDoc }
-  const sideFile = { ...from.sideFile }
-  const sideOrder = { ...from.sideOrder }
-  for (const [panel, id] of Object.entries(from.sideArtifact ?? {})) {
+  const sideDoc = savedStrings(from.sideDoc)
+  const sideFile = savedStrings(from.sideFile)
+  const sideOrder: Record<string, string[]> = {}
+  for (const [panel, order] of Object.entries(from.sideOrder ?? {})) {
+    if (!Array.isArray(order)) continue
+    const kept = order.filter((key) => typeof key === 'string')
+    if (kept.length > 0) sideOrder[panel] = kept
+  }
+  for (const [panel, id] of Object.entries(savedStrings(from.sideArtifact))) {
     if (sideDocs[panel] || !id) continue
     const tab: DocTab = { kind: 'artifact', id, preview: false }
     sideDocs[panel] = [tab]
@@ -881,7 +894,6 @@ function savedPanels(from: Partial<Persisted>): SidePanels {
   const retired = (pane: string) => RETIRED_PANES.has(pane)
   for (const [panel, order] of Object.entries(sideOrder)) {
     if (
-      Array.isArray(order) &&
       order.some((key) => retired(key) || (isNewSessionPanel(panel) && key.startsWith('browser:')))
     ) {
       const kept = order.filter(
@@ -897,7 +909,7 @@ function savedPanels(from: Partial<Persisted>): SidePanels {
         .map(([panel, pane]) => [panel, migratePane(pane)] as const)
         .filter(
           ([panel, pane]) =>
-            !retired(pane) &&
+            isSidePane(pane) &&
             !(isNewSessionPanel(panel) && pane === 'browser') &&
             held(panel, pane),
         ),
@@ -906,6 +918,7 @@ function savedPanels(from: Partial<Persisted>): SidePanels {
   const sideLast = panes(from.sideLast)
   const sideTabs: Record<string, SingleTab[]> = {}
   for (const [panel, tabs] of Object.entries(from.sideTabs ?? {})) {
+    if (!Array.isArray(tabs)) continue
     const kept = tabs.filter((tab) => isSingleTab(tab))
     if (kept.length > 0) sideTabs[panel] = kept
   }
@@ -975,8 +988,38 @@ function savedPanels(from: Partial<Persisted>): SidePanels {
   }
 }
 
-/** Whether a saved tab can be one: any tab but a plugin's, which must name a plugin and its view. */
-function validPluginTab(tab: DocTab): boolean {
+/** The entries of a saved map whose value is a string. */
+function savedStrings(value: unknown): Record<string, string> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      (entry): entry is [string, string] => typeof entry[1] === 'string',
+    ),
+  )
+}
+
+/**
+ * Whether a saved tab can be one: of a known kind with an id and the text fields its kind reads,
+ * and for a plugin's, naming a plugin and its view.
+ */
+function validDocTab(value: unknown): value is DocTab {
+  if (typeof value !== 'object' || value === null) return false
+  const tab = value as DocTab
+  if (!isDocKind(tab.kind) || typeof tab.id !== 'string') return false
+  const optionalText = (text: unknown) => text == null || typeof text === 'string'
+  if (tab.kind === 'file') {
+    return (
+      optionalText(tab.root) &&
+      optionalText(tab.filePath) &&
+      (tab.agent == null || typeof tab.agent.sessionId === 'string')
+    )
+  }
+  if (tab.kind === 'diff') {
+    return (
+      typeof tab.path === 'string' &&
+      [tab.oldPath, tab.ref, tab.projectFile, tab.repoPath].every(optionalText)
+    )
+  }
   if (tab.kind !== 'plugin') return true
   return (
     PLUGIN_ID.test(String(tab.pluginId)) &&
@@ -1013,9 +1056,82 @@ function savedBooleanMap(value: unknown): Record<string, boolean> {
   return next
 }
 
-function remembered<T>(panels: Record<string, T>): Record<string, T> {
-  return Object.fromEntries(Object.entries(panels).slice(-REMEMBERED_PANELS))
+function remembered<T>(entries: Record<string, T>): Record<string, T> {
+  return Object.fromEntries(Object.entries(entries).slice(-REMEMBERED_PANELS))
 }
+
+/** What the store keeps per panel, the map whose own order says most about recent use last. */
+const PANEL_MAPS = [
+  'bottomTerminalOpen',
+  'floatingBoardOpen',
+  'sideOrder',
+  'sideTabs',
+  'sideDocs',
+  'sideDoc',
+  'sideFile',
+  'sideLast',
+  'sidePane',
+] as const
+
+/** The panels used, the most recently used last. A save without the order has the maps' own. */
+const usedPanels = new Set<string>()
+for (const map of PANEL_MAPS) {
+  for (const panel of Object.keys(useViewStore.getState()[map])) notePanelUse(panel)
+}
+if (Array.isArray(saved.panelOrder)) {
+  for (const panel of saved.panelOrder) if (typeof panel === 'string') notePanelUse(panel)
+}
+
+function notePanelUse(panel: string): void {
+  usedPanels.delete(panel)
+  usedPanels.add(panel)
+}
+
+/** The panels of the split's panes and of a Bot's page, the one in focus last. */
+function panelsInView(state: ViewStore): string[] {
+  const { projects } = useProjectsStore.getState()
+  const focused = focusedPane(state.layout)
+  const panels = [...allPanes(state.layout).filter((pane) => pane.id !== focused.id), focused].map(
+    (pane) => panelOf(pane.view, state.projectPath, projects),
+  )
+  if (state.main.kind === 'bot') panels.push(shownPanel(state))
+  return panels.filter((panel) => panel !== null)
+}
+
+/** The panels a save keeps, the same for every map so that no panel comes back in part. */
+function rememberedPanels(state: ViewStore): string[] {
+  const order = new Set(usedPanels)
+  for (const panel of panelsInView(state)) {
+    order.delete(panel)
+    order.add(panel)
+  }
+  return [...order]
+    .filter((panel) => PANEL_MAPS.some((map) => state[map][panel] !== undefined))
+    .slice(-REMEMBERED_PANELS)
+}
+
+useViewStore.subscribe((state, previous) => {
+  // Docking a pane elsewhere changes every panel at once, which says nothing about their use.
+  if (
+    state.terminalPlacement === previous.terminalPlacement &&
+    state.boardPlacement === previous.boardPlacement
+  ) {
+    for (const map of PANEL_MAPS) {
+      if (state[map] === previous[map]) continue
+      for (const [panel, value] of Object.entries(state[map])) {
+        if (value !== previous[map][panel]) notePanelUse(panel)
+      }
+    }
+  }
+  if (
+    state.main !== previous.main ||
+    state.layout !== previous.layout ||
+    state.projectPath !== previous.projectPath ||
+    state.botPagePanel !== previous.botPagePanel
+  ) {
+    for (const panel of panelsInView(state)) notePanelUse(panel)
+  }
+})
 
 let saveTimer: ReturnType<typeof setTimeout> | undefined
 let lastSavedViewJson = ''
@@ -1024,6 +1140,10 @@ let projectSortChangedLocally = false
 const initialSavedProjectSort = isProjectSortMode(saved.projectSort) ? saved.projectSort : undefined
 
 function serializePersistedView(state: ViewStore): string {
+  const panelOrder = rememberedPanels(state)
+  const kept = new Set(panelOrder)
+  const ofKept = <T>(panels: Record<string, T>): Record<string, T> =>
+    Object.fromEntries(Object.entries(panels).filter(([panel]) => kept.has(panel)))
   const persisted: Persisted = {
     projectPath: state.projectPath,
     lastSessionId: state.main.kind === 'session' ? state.main.sessionId : null,
@@ -1044,19 +1164,20 @@ function serializePersistedView(state: ViewStore): string {
     expandedParents: remembered(state.expandedParents),
     familyFinishedExpanded: remembered(state.familyFinishedExpanded),
     showFinishedSubagents: state.showFinishedSubagents,
-    sidePanes: remembered(state.sidePane),
-    sideLast: remembered(state.sideLast),
-    sideTabs: remembered(state.sideTabs),
-    sideOrder: remembered(state.sideOrder),
-    sideDocs: remembered(state.sideDocs),
-    sideDoc: remembered(state.sideDoc),
-    sideFile: remembered(state.sideFile),
+    sidePanes: ofKept(state.sidePane),
+    sideLast: ofKept(state.sideLast),
+    sideTabs: ofKept(state.sideTabs),
+    sideOrder: ofKept(state.sideOrder),
+    sideDocs: ofKept(state.sideDocs),
+    sideDoc: ofKept(state.sideDoc),
+    sideFile: ofKept(state.sideFile),
+    panelOrder,
     terminalPlacement: state.terminalPlacement,
-    bottomTerminals: remembered(state.bottomTerminalOpen),
+    bottomTerminals: ofKept(state.bottomTerminalOpen),
     boardPlacement: state.boardPlacement,
     newSessionBoardMode: state.newSessionBoardMode,
     boardLastOpen: state.boardLastOpen,
-    floatingBoardOpen: remembered(state.floatingBoardOpen),
+    floatingBoardOpen: ofKept(state.floatingBoardOpen),
     layout: saveLayout(state.layout),
     artifactsDisplay: state.artifactsView,
     marketplaceInstalledTab: state.marketplaceInstalledTab,
@@ -1985,13 +2106,14 @@ export function setPaneView(paneId: string, view: PaneView): void {
 
 /**
  * Closes the pane of a session that left the list, while the split holds others; in the only pane
- * the main view leaves for New session as it did before a split.
+ * the main view leaves for New session as it did before a split. Another page in the main area, such
+ * as the workflow editor, stays there.
  */
 export function closeLayoutSession(sessionId: string): void {
   useViewStore.setState((s) => {
     if (!isSplit(s.layout)) return s
     const pane = paneWithSession(s.layout, sessionId)
-    return pane ? withLayout(s, closePaneInLayout(s.layout, pane.id), true) : s
+    return pane ? withLayout(s, closePaneInLayout(s.layout, pane.id)) : s
   })
 }
 
@@ -5170,10 +5292,13 @@ export function setBoardPlacement(
     let sideTabs = { ...s.sideTabs }
     let sidePaneMaximized = s.sidePaneMaximized
     for (const [panel, open] of Object.entries(s.floatingBoardOpen)) {
-      if (open !== true || sidePane[panel]) continue
-      sidePane = withPane(sidePane, panel, 'board')
+      if (open !== true) continue
       sideTabs = withTab(sideTabs, panel, 'board')
-      if (focused === panel) sidePaneMaximized = false
+      // A tab already in front stays there, with the board as another tab of its row.
+      const shown = sidePane[panel]
+      if (shown && shown !== 'surfaces') continue
+      sidePane = withPane(sidePane, panel, 'board')
+      if (!shown && focused === panel) sidePaneMaximized = false
     }
 
     return {

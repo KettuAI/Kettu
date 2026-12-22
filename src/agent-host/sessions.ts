@@ -1014,6 +1014,8 @@ export interface SessionTimings {
   streamFlushMs: number
   /** How long the host waits for an agent to confirm `session/cancel` before ending the turn. */
   cancelFallbackMs: number
+  /** How long a steer still unanswered when its turn ends may hold up the next delivery. */
+  steerSettleMs: number
   /** How long `letGo()` waits for `connection.closeSession()` before detaching locally. */
   closeSessionTimeoutMs: number
   /** A changed thread is stored at most this long after its change; a turn's end stores it at once. */
@@ -1127,6 +1129,7 @@ export const SESSION_TIMINGS: SessionTimings = {
   flushMs: 16,
   streamFlushMs: 32,
   cancelFallbackMs: 10_000,
+  steerSettleMs: 5_000,
   closeSessionTimeoutMs: 5_000,
   checkpointMs: 5_000,
   releaseHiddenMs: 60_000,
@@ -4664,9 +4667,17 @@ export class SessionManager {
   // Summaries and patches.
 
   private persistedUnread(record: SessionRecord): boolean {
-    // 子代理与 Bot 内部工作会话不由用户直接标记已读，其未读提醒由所属会话或 Bot 统一汇总。
-    if (record.origin === 'subagent' || record.origin === 'bot_work') return false
+    if (record.origin === 'subagent') return false
     return record.lastViewedAt !== null && record.updatedAt > record.lastViewedAt
+  }
+
+  /**
+   * Whether a session shows an unread state of its own. A subagent's is its parent's, and a private
+   * Bot work session's is its Bot's; one shown in the project list has its own, as any other there.
+   */
+  private showsUnread(record: SessionRecord): boolean {
+    if (record.origin === 'subagent') return false
+    return record.origin !== 'bot_work' || this.botWorkVisibilityOf(record) === 'project'
   }
 
   summary(sessionId: string): SessionSummary {
@@ -4693,11 +4704,7 @@ export class SessionManager {
     if (permissionCount > 0) attention = 'permission'
     else if (status === 'failed' || (session?.error && status !== 'running' && !live?.errorSeen))
       attention = 'error'
-    else if (
-      record.origin !== 'subagent' &&
-      record.origin !== 'bot_work' &&
-      (live ? live.unread : this.persistedUnread(record))
-    )
+    else if (this.showsUnread(record) && (live ? live.unread : this.persistedUnread(record)))
       attention = 'unread'
     const git = this.deps.git()
     const dismissed = dismissedReferenceKeys(record)
@@ -28263,10 +28270,20 @@ export class SessionManager {
     if (inFlightSync) await inFlightSync.catch(() => null)
     const wasLive = this.live.has(sessionId)
     const revived = await this.revive(sessionId)
-    if (wasLive && !inFlightSync) {
-      return (await this.syncLiveOutside(sessionId)) ?? revived
+    if (!wasLive || inFlightSync) return revived
+    const synced = (await this.syncLiveOutside(sessionId)) ?? revived
+    if (
+      this.stopped ||
+      this.isLiveCurrent(sessionId, synced) ||
+      this.isTeardownPending(sessionId) ||
+      !this.has(sessionId) ||
+      this.isArchived(this.recordOf(sessionId))
+    ) {
+      return synced
     }
-    return revived
+    // The transcript check reads files with nothing holding the session yet, so an account change
+    // may have let it go meanwhile: the message waits and goes to the agent's next process.
+    return this.revive(sessionId)
   }
 
   /** Puts a stored thread, settled, into a session that just went live. */
@@ -37446,9 +37463,10 @@ export class SessionManager {
     }
     let outcome: 'injected' | 'promptRequired'
     try {
-      outcome = await live.connection.steer(live.record.acpSessionId, [
-        { type: 'text', text: '/compact' },
-      ])
+      outcome = await this.steerUntilTurnEnds(
+        live.turn,
+        live.connection.steer(live.record.acpSessionId, [{ type: 'text', text: '/compact' }]),
+      )
     } catch (error) {
       live.contextOverflowCompactTried = true
       throw error
@@ -37831,7 +37849,7 @@ export class SessionManager {
             live.record.updatedAt,
           )
           live.unread = false
-        } else if (live.record.origin !== 'bot_work') {
+        } else {
           live.unread = true
         }
       }
@@ -39648,7 +39666,7 @@ export class SessionManager {
           live.record.updatedAt,
         )
       }
-    } else if (live.record.origin !== 'subagent' && live.record.origin !== 'bot_work') {
+    } else if (live.record.origin !== 'subagent') {
       live.unread = true
     }
     if (live.record.branchLeafId !== undefined && (stopReason !== 'cancelled' || turn.hadOutput)) {
@@ -49238,6 +49256,32 @@ export class SessionManager {
   }
 
   /**
+   * Waits for a steer's answer, but not for long once its turn has ended: an agent that hangs may
+   * never answer, and the delivery lock its caller holds would keep every later message queued.
+   */
+  private async steerUntilTurnEnds(
+    turn: Turn,
+    sent: Promise<'injected' | 'promptRequired'>,
+  ): Promise<'injected' | 'promptRequired'> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let onTurnEnded = (): void => {}
+    const abandoned = new Promise<'promptRequired'>((resolve) => {
+      onTurnEnded = () => {
+        timer = setTimeout(() => resolve('promptRequired'), this.timings.steerSettleMs)
+        timer.unref?.()
+      }
+    })
+    turn.ends.push(onTurnEnded)
+    try {
+      return await Promise.race([sent, abandoned])
+    } finally {
+      clearTimeout(timer)
+      const index = turn.ends.indexOf(onTurnEnded)
+      if (index >= 0) turn.ends.splice(index, 1)
+    }
+  }
+
+  /**
    * Steers an inter-session batch directly into a running turn. Keeps each report/message as its
    * own thread entry while sending a single coalesced wire prompt, and never skips user questions.
    */
@@ -49264,11 +49308,14 @@ export class SessionManager {
       ? [{ type: 'text', text: `${botContext}\n\n` }, ...resolved.wire]
       : resolved.wire
     const requeueContent = steerRequeueContent(resolved.shown)
-    const outcome = await live.connection.steer(live.record.acpSessionId, steerWire, {
-      interSession: true,
-      interSessionKind,
-      ...(requeueContent ? { requeueContent } : {}),
-    })
+    const outcome = await this.steerUntilTurnEnds(
+      live.turn,
+      live.connection.steer(live.record.acpSessionId, steerWire, {
+        interSession: true,
+        interSessionKind,
+        ...(requeueContent ? { requeueContent } : {}),
+      }),
+    )
     if (outcome === 'promptRequired') return 'promptRequired'
     if (botContext) this.dirtyBotContextSessions.delete(live.id)
     const batchIds = new Set(batch.map((item) => item.id))
@@ -52152,7 +52199,7 @@ export class SessionManager {
   markUnread(sessionId: string, unread: boolean): void {
     const record = this.recordOf(sessionId)
     if (!unread) return this.markViewed(sessionId, record)
-    if (record.origin === 'subagent' || record.origin === 'bot_work') return
+    if (!this.showsUnread(record)) return
     // Earlier than any update, so it stays unread after a restart until it is shown.
     record.lastViewedAt = 0
     const live = this.live.get(sessionId)
@@ -52200,9 +52247,8 @@ export class SessionManager {
         `"${this.toolName(sessionId)}" has an error requiring user attention and cannot be marked as read.`,
       )
     }
-    const tracksUnread = record.origin !== 'bot_work'
     // 与 summary() 保持一致：活会话以 live.unread 为权威状态，冷记录回退到 persistedUnread(record)。
-    const isUnread = tracksUnread && (live ? live.unread : this.persistedUnread(record))
+    const isUnread = this.showsUnread(record) && (live ? live.unread : this.persistedUnread(record))
     let cleared = false
     if (isUnread) {
       if (live) live.unread = false

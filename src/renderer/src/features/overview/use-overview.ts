@@ -233,6 +233,7 @@ export function usePanoramaLiveJobs(hostFilter: string | null): PanoramaLiveJob[
         pausedStep: t('home.runningNow.paused'),
         waitingBgStep: t('now.waitingBackground'),
         untitledRoutine: tr('routine.untitled'),
+        subSessionsRunning: (count) => t('now.subSessionsRunning', { count }),
       },
     })
 

@@ -98,6 +98,13 @@ function expandSidebarProject(qualifiedProjectPath: string): void {
   })
 }
 
+/** Re-reads one host's projects after an import added some, null being this computer. */
+async function refreshHostProjects(hostId: string | null): Promise<void> {
+  if (hostId === null) return useProjectsStore.getState().refresh()
+  const projects = await hostAt(hostId, 'projects.list', undefined)
+  useProjectsStore.getState().setAll(projects, hostId)
+}
+
 /**
  * Stateful controller for Session Import 2.0 (`ImportSessionsDialog`):
  * - Unified dual-channel discovery (`sessions.discoverImportable`) with legacy v1 fallback
@@ -194,6 +201,7 @@ export function useImportSessions({
   // Generation guards & ephemeral caches.
   const run = useRef(0)
   const discoverSeq = useRef(0)
+  const searchSeq = useRef(0)
   const previewSeq = useRef(0)
   const previewCacheRef = useRef<Map<string, SessionImportPreview>>(new Map())
   const lastClickedKeyRef = useRef<string | null>(null)
@@ -339,9 +347,16 @@ export function useImportSessions({
       options?: { force?: boolean; searchQuery?: string },
     ): Promise<void> => {
       const atRun = run.current
-      const seq = ++discoverSeq.current
       const trimmedQuery = options?.searchQuery?.trim() ?? ''
       const isServerSearch = trimmedQuery.length > 0
+      // A search must not supersede a running discovery, which alone clears `loading`; a new
+      // discovery does supersede a running search.
+      const search = ++searchSeq.current
+      if (!isServerSearch) discoverSeq.current += 1
+      const discover = discoverSeq.current
+      const isStale = (): boolean =>
+        run.current !== atRun ||
+        (isServerSearch ? searchSeq.current !== search : discoverSeq.current !== discover)
       if (!isServerSearch && !options?.force && scopeCacheRef.current[targetScope].loaded) {
         return
       }
@@ -365,7 +380,7 @@ export function useImportSessions({
             throw error
           }
         }
-        if (run.current !== atRun || discoverSeq.current !== seq) return
+        if (isStale()) return
         if (isServerSearch) {
           setServerSearchResult({
             queryKey: `${targetScope}\0${trimmedQuery}`,
@@ -388,7 +403,7 @@ export function useImportSessions({
         setSelectedKeys((prev) => pruneSelectedKeys(prev, result.sessions))
         setLoading(false)
       } catch (error) {
-        if (run.current !== atRun || discoverSeq.current !== seq) return
+        if (isStale()) return
         if (isServerSearch) return
         const entry: ScopeDiscoveryCache = {
           ...scopeCacheRef.current[targetScope],
@@ -753,9 +768,10 @@ export function useImportSessions({
   const buildBatchItem = useCallback(
     (session: DiscoveredImportSession, overrideCwd?: string): SessionImportBatchItem => {
       const targetProject =
-        scope === 'project' && scopedProjectPath
+        overrideCwd ??
+        (scope === 'project' && scopedProjectPath
           ? scopedProjectPath
-          : (attributedPathOf(session) ?? undefined)
+          : (attributedPathOf(session) ?? undefined))
       return {
         clientKey: session.dedupeKey,
         harnessId: session.harnessId,
@@ -1116,12 +1132,7 @@ export function useImportSessions({
     }
 
     if (run.current !== token) return
-    if (addedAnyProject && hostId === null) {
-      void useProjectsStore
-        .getState()
-        .refresh()
-        .catch(() => undefined)
-    }
+    if (addedAnyProject) void refreshHostProjects(hostId).catch(() => undefined)
     setBatchRunning(false)
   }, [
     batchRunning,
@@ -1170,11 +1181,8 @@ export function useImportSessions({
               ? onHost(hostId, first.session.projectPath)
               : first.session.projectPath
           expandSidebarProject(qPath)
-          if (result.addedProjects.length > 0 && hostId === null) {
-            void useProjectsStore
-              .getState()
-              .refresh()
-              .catch(() => undefined)
+          if (result.addedProjects.length > 0) {
+            void refreshHostProjects(hostId).catch(() => undefined)
           }
           if (run.current !== token) return
           markSessionImportedLocally(key, first.session.id, first.session.projectPath)

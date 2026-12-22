@@ -33,9 +33,9 @@ import { listInstalledFonts, type FontList } from '@renderer/features/terminal/l
 import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { ControlError, LoadingDots } from './controls'
+import { ControlError, LoadingDots, SettingSwitch } from './controls'
 import { NumberField } from './number-field'
-import { FlashMark, RowGroup, RowShell } from './rows'
+import { FlashMark, RowFrame, RowGroup, RowShell, RowText } from './rows'
 import { useApply } from './use-apply'
 
 // Rows are drawn a page at a time, more as the list scrolls: hundreds of rows at once block the
@@ -91,6 +91,7 @@ export function TextCard() {
   const zoom = useSettingsStore((s) => s.settings.appearance.zoom)
   const textSize = useSettingsStore((s) => s.settings.appearance.textSize)
   const codeSize = useSettingsStore((s) => s.settings.appearance.codeSize)
+  const codeLigatures = useSettingsStore((s) => s.settings.appearance.codeLigatures)
   const terminalFontFamily = useSettingsStore((s) => s.settings.terminal.fontFamily) ?? null
   const terminalFontSize = useSettingsStore((s) => s.settings.terminal.fontSize)
   const [apply, error] = useApply()
@@ -251,6 +252,22 @@ export function TextCard() {
           </span>
         </div>
       </div>
+
+      <RowFrame
+        id="code-ligatures"
+        text={
+          <RowText
+            name={t('appearance.codeLigatures.name')}
+            description={t('appearance.codeLigatures.description')}
+          />
+        }
+      >
+        <SettingSwitch
+          label={t('appearance.codeLigatures.name')}
+          checked={codeLigatures}
+          onChange={(next) => apply({ appearance: { codeLigatures: next } })}
+        />
+      </RowFrame>
 
       {error && (
         <RowShell>

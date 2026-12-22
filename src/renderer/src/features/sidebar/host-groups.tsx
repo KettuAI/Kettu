@@ -45,6 +45,7 @@ export const HostHeading = memo(function HostHeading({
   open,
   onToggle,
   handleRef,
+  bots,
   status,
   menu,
   addMenu,
@@ -54,6 +55,8 @@ export const HostHeading = memo(function HostHeading({
   onToggle: () => void
   /** Where a drag picks the host's group up, with other hosts to move it among. */
   handleRef?: (element: Element | null) => void
+  /** The folded host's Bots, which stay in place on hover. */
+  bots?: ReactNode
   /** What the folded host holds that is most urgent, before how it is reached. */
   status?: ReactNode
   /** The host's menu, built when its More button or context menu opens. */
@@ -122,8 +125,11 @@ export const HostHeading = memo(function HostHeading({
         <Glyph icon={ArrowRight01Icon} size={13} />
       </span>
       <RowEnd empty={!status && !state}>
-        {status}
-        {state}
+        {bots}
+        <span className="kettu-host-row__end">
+          {status}
+          {state}
+        </span>
       </RowEnd>
     </button>
   )

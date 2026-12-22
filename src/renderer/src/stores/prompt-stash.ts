@@ -129,9 +129,44 @@ function persistItems(
   return { kept, evicted, persisted: false }
 }
 
+/** The entries localStorage held when this window last read or wrote it. */
+let stored: readonly StashedPrompt[] = loadFromStorage()
+
 export const usePromptStashStore = create<PromptStashStore>()(() => ({
-  items: loadFromStorage(),
+  items: stored,
 }))
+
+/**
+ * Reads the stash again before a change, since another window may have written it without this one
+ * hearing of it yet. Keeps this window's own changes that storage refused.
+ */
+function latestItems(): readonly StashedPrompt[] {
+  const { items } = usePromptStashStore.getState()
+  const next = loadFromStorage()
+  let merged = next
+  if (items !== stored) {
+    const mine = new Map(items.map((item) => [item.id, item]))
+    const known = new Map(stored.map((item) => [item.id, item]))
+    const kept = next.flatMap((item) => {
+      const base = known.get(item.id)
+      if (!base) return [item]
+      const own = mine.get(item.id)
+      if (!own) return []
+      return [own === base ? item : own]
+    })
+    const unsaved = items.filter((item) => !known.has(item.id))
+    merged = applyRestoreRemovedStashedPrompts(kept, unsaved, Infinity).kept
+  }
+  stored = next
+  usePromptStashStore.setState({ items: merged })
+  return merged
+}
+
+/** Shows `items` after a write; `persisted` tells whether localStorage holds them too. */
+function commitItems(items: readonly StashedPrompt[], persisted: boolean): void {
+  if (persisted) stored = items
+  usePromptStashStore.setState({ items })
+}
 
 /** Reads all stashed entries across all scopes (newest first). */
 export function stashedPrompts(): readonly StashedPrompt[] {
@@ -159,9 +194,9 @@ export function stashedAttachmentIdsByHost(): Map<string | null, string[]> {
 
 /** Reloads stashed prompts from localStorage (used for cross-tab storage synchronization). */
 export function reloadStashedPrompts(): readonly StashedPrompt[] {
-  const next = loadFromStorage()
-  usePromptStashStore.setState({ items: next })
-  return next
+  stored = loadFromStorage()
+  usePromptStashStore.setState({ items: stored })
+  return stored
 }
 
 export interface StashPromptOptions {
@@ -188,7 +223,7 @@ export function stashPrompt(
   if (!hasStashableContent(normalized)) {
     return { entry: null, evicted: [], persisted: true }
   }
-  const current = usePromptStashStore.getState().items
+  const current = latestItems()
   const usedIds = new Set(current.map((item) => item.id))
   const entry: StashedPrompt = {
     id: nextStashId(usedIds),
@@ -202,7 +237,7 @@ export function stashPrompt(
   if (!persisted && options?.requirePersist) {
     return { entry: null, evicted: [], persisted: false }
   }
-  usePromptStashStore.setState({ items: kept })
+  commitItems(kept, persisted)
   return {
     entry,
     evicted: persisted ? [...overflow, ...evicted] : [],
@@ -217,7 +252,7 @@ export interface TakeStashResult {
 
 /** Extracts and removes a stashed entry by ID (enforcing scope compatibility when `scopeKey` is supplied). */
 export function takeStashedPrompt(id: string, scopeKey?: string | null): TakeStashResult {
-  const current = usePromptStashStore.getState().items
+  const current = latestItems()
   const target = current.find((item) => item.id === id) ?? null
   if (!target) return { entry: null, persisted: true }
   const normalizedScope = normalizePromptStashScopeKey(scopeKey)
@@ -226,7 +261,7 @@ export function takeStashedPrompt(id: string, scopeKey?: string | null): TakeSta
   }
   const remaining = current.filter((item) => item.id !== id)
   const { kept, persisted } = persistItems(remaining, { allowEviction: false })
-  usePromptStashStore.setState({ items: kept })
+  commitItems(kept, persisted)
   return { entry: target, persisted }
 }
 
@@ -248,7 +283,7 @@ export function swapStashedPrompt(
   currentInput: StashedPromptInput,
   now = Date.now(),
 ): SwapStashResult {
-  const current = usePromptStashStore.getState().items
+  const current = latestItems()
   const normalized = normalizeStashedPromptInput(currentInput)
   const replacement: StashedPrompt | null = hasStashableContent(normalized)
     ? {
@@ -267,7 +302,7 @@ export function swapStashedPrompt(
   if (!persisted) {
     return { restored: null, stashed: null, evicted: [], persisted: false }
   }
-  usePromptStashStore.setState({ items: kept })
+  commitItems(kept, persisted)
   return {
     restored: result.restored,
     stashed: result.stashed,
@@ -283,13 +318,13 @@ export interface RemoveStashResult {
 
 /** Removes a single stashed entry by ID and returns it so callers can clean up orphan attachments. */
 export function removeStashedPrompt(id: string): RemoveStashResult {
-  const current = usePromptStashStore.getState().items
+  const current = latestItems()
   const removed = current.find((item) => item.id === id) ?? null
   if (!removed) return { removed: null, persisted: true }
   const remaining = current.filter((item) => item.id !== id)
   const { kept, persisted } = persistItems(remaining, { allowEviction: false })
   if (!persisted) return { removed: null, persisted: false }
-  usePromptStashStore.setState({ items: kept })
+  commitItems(kept, persisted)
   return { removed, persisted: true }
 }
 
@@ -299,10 +334,10 @@ export function restoreRemovedStashedPrompts(entries: readonly StashedPrompt[]):
   persisted: boolean
 } {
   if (entries.length === 0) return { evicted: [], persisted: true }
-  const current = usePromptStashStore.getState().items
+  const current = latestItems()
   const { kept: merged, overflow } = applyRestoreRemovedStashedPrompts(current, entries)
   const { kept, evicted, persisted } = persistItems(merged)
-  usePromptStashStore.setState({ items: kept })
+  commitItems(kept, persisted)
   return { evicted: persisted ? [...overflow, ...evicted] : [], persisted }
 }
 
@@ -314,12 +349,12 @@ export function clearStashedPromptsForScope(scopeKey: string): {
   removed: StashedPrompt[]
   persisted: boolean
 } {
-  const current = usePromptStashStore.getState().items
+  const current = latestItems()
   const { remaining, removed } = partitionClearStashedPromptsForScope(current, scopeKey)
   if (removed.length === 0) return { removed: [], persisted: true }
   const { kept, persisted } = persistItems(remaining, { allowEviction: false })
   if (!persisted) return { removed: [], persisted: false }
-  usePromptStashStore.setState({ items: kept })
+  commitItems(kept, persisted)
   return { removed, persisted: true }
 }
 
@@ -331,11 +366,11 @@ export function removeStashedPromptsByScope(scopeKey: string): {
   removed: StashedPrompt[]
   persisted: boolean
 } {
-  const current = usePromptStashStore.getState().items
+  const current = latestItems()
   const { remaining, removed } = partitionRemoveStashedPromptsByScope(current, scopeKey)
   if (removed.length === 0) return { removed: [], persisted: true }
   const { kept, persisted } = persistItems(remaining, { allowEviction: false })
-  usePromptStashStore.setState({ items: kept })
+  commitItems(kept, persisted)
   return { removed, persisted }
 }
 
@@ -352,11 +387,11 @@ export function migratePromptStashScope(
   evicted: StashedPrompt[]
   persisted: boolean
 } {
-  const current = usePromptStashStore.getState().items
+  const current = latestItems()
   const { items, migrated } = applyMigratePromptStashScope(current, fromScope, toScope)
   if (migrated === 0) return { migrated: 0, evicted: [], persisted: true }
   const { kept, evicted, persisted } = persistItems(items)
-  usePromptStashStore.setState({ items: kept })
+  commitItems(kept, persisted)
   return { migrated, evicted: persisted ? evicted : [], persisted }
 }
 
@@ -372,10 +407,10 @@ export function removeStashedPromptsForBot(
   removed: StashedPrompt[]
   persisted: boolean
 } {
-  const current = usePromptStashStore.getState().items
+  const current = latestItems()
   const { remaining, removed } = partitionRemoveStashedPromptsForBot(current, botId, sessionIds)
   if (removed.length === 0) return { removed: [], persisted: true }
   const { kept, persisted } = persistItems(remaining, { allowEviction: false })
-  usePromptStashStore.setState({ items: kept })
+  commitItems(kept, persisted)
   return { removed, persisted }
 }

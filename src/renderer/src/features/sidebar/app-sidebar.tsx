@@ -179,7 +179,7 @@ import { ArchiveProjectDialog } from './archive-project'
 import { archiveProjectWithCheck, type ProjectArchiveWorkState } from './archive-project-actions'
 import { EditProjectDialog } from './edit-project'
 import { BotsGroup, GlobalBotsGroup, HostBots } from './bot-group'
-import { HostFoldBots } from './bot-head'
+import { HostFoldAvatars, HostFoldState } from './bot-head'
 import { foldStateRank } from './bot-group-hooks'
 import { BotWorkGroupRow } from './bot-work-group-row'
 import { HostEmpty, HostHeading, HostStateText } from './host-groups'
@@ -1539,6 +1539,7 @@ export const HostSection = memo(function HostSection({
             open={open}
             onToggle={handleToggle}
             handleRef={handleRef}
+            bots={!open && <HostFoldAvatars hostId={hostId} away={away} />}
             status={
               !open && <FoldedHostStatus hostId={hostId} projects={own} away={away} includeBots />
             }
@@ -1678,7 +1679,7 @@ export const FoldedHostStatus = memo(function FoldedHostStatus({
   projects: readonly Project[]
   away: boolean
   includePins?: boolean
-  /** The host's Bots are listed under it, so its folded heading shows their avatars. */
+  /** The host's Bots are listed under it, so its folded heading speaks for them too. */
   includeBots?: boolean
 }) {
   const { t } = useTranslation('sidebar')
@@ -1808,7 +1809,7 @@ export const FoldedHostStatus = memo(function FoldedHostStatus({
   ) : null
   if (!includeBots) return indicator
   return (
-    <HostFoldBots
+    <HostFoldState
       hostId={hostId}
       away={away}
       indicator={indicator}

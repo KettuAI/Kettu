@@ -890,7 +890,9 @@ export async function reattachTerminals(hostId: string): Promise<void> {
   try {
     const list = await terminalsAt(hostId, 'terminals.list', {})
     const alive = new Set(list.map((t) => t.id))
-    markStale((id) => terminalHost(id) === hostId && !alive.has(id))
+    // Only those known before the request: the list may predate a terminal started meanwhile.
+    const asked = new Set(known.map((t) => t.id))
+    markStale((id) => asked.has(id) && !alive.has(id))
     for (const info of list) upsert(info)
     await Promise.all(
       known.map(async ({ id }) => {
@@ -910,10 +912,16 @@ export async function reattachTerminals(hostId: string): Promise<void> {
 
 /** After connecting to the terminal host, marks the terminals it no longer has as stale. */
 async function reconcileTerminals(): Promise<void> {
+  // Only those known before the request: the list may predate a terminal started meanwhile.
+  const asked = new Set(
+    Object.values(useTerminalsStore.getState().byId)
+      .filter((t) => !t.stale && terminalHost(t.id) === null)
+      .map((t) => t.id),
+  )
   try {
     const list = await terminals('terminals.list', {})
     const alive = new Set(list.map((t) => t.id))
-    markStale((id) => terminalHost(id) === null && !alive.has(id))
+    markStale((id) => asked.has(id) && !alive.has(id))
     for (const info of list) upsert(info, false)
   } catch (error) {
     setError(

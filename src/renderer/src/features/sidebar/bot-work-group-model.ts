@@ -15,8 +15,8 @@ const IDLE: RowStatus = {
 
 /**
  * The one status a Bot's folded row shows for all its sessions, which `SessionIndicator` ranks as
- * it does any row's: waiting, failed, running, then the rest. A finished session is quiet here, as
- * in the project's folder, and a Bot's own permission prompts count as running.
+ * it does any row's: waiting, failed, running, then the rest. A Bot's own permission prompts count as
+ * running.
  */
 export function botWorkGroupStatus(nodes: readonly SessionNode[]): RowStatus {
   const collected = collectCollapsedFolderStatus(nodes)
@@ -29,7 +29,7 @@ export function botWorkGroupStatus(nodes: readonly SessionNode[]): RowStatus {
     interrupted: counts.interrupted > 0,
     background: counts.background > 0 ? collected.background : null,
     starting: counts.starting > 0,
-    unread: false,
+    unread: counts.unread > 0,
   }
 }
 

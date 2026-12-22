@@ -601,6 +601,7 @@ export async function folderSettings(
       return codexSettings(cwd, platform)
     case 'opencode':
     case 'kilo':
+    case 'deveco':
       return openCodeSettings(harness, cwd, platform, home)
     case 'qwen':
       return qwenSettings(cwd, platform)
@@ -698,12 +699,27 @@ async function codexSettings(cwd: string, platform: Platform): Promise<FolderSet
   return { harness: 'codex', items, files: [...new Set(files)], digest: sha(parts) }
 }
 
-/** Where OpenCode, and Kilo Code, which reads OpenCode's files too, keep a project's config. */
+/**
+ * Where OpenCode, Kilo Code, which reads OpenCode's files too, and DevEco Code keep a project's
+ * config. `holdsSkills` says whether turning the project's config off turns its skills off too.
+ */
 const OPENCODE_FAMILY = {
-  opencode: { configs: ['opencode.json', 'opencode.jsonc'], folders: ['.opencode'] },
+  opencode: {
+    configs: ['opencode.json', 'opencode.jsonc'],
+    folders: ['.opencode'],
+    holdsSkills: true,
+  },
   kilo: {
     configs: ['kilo.json', 'kilo.jsonc', 'opencode.json', 'opencode.jsonc'],
     folders: ['.kilo', '.opencode'],
+    holdsSkills: true,
+  },
+  // Its skills load whatever DEVECO_DISABLE_PROJECT_CONFIG says (0.3.1), so asking about them
+  // would promise a hold Kettu does not have.
+  deveco: {
+    configs: ['deveco.json', 'deveco.jsonc'],
+    folders: ['.deveco'],
+    holdsSkills: false,
   },
 } as const
 /** The names a dotenv file sets, never their values. */
@@ -790,7 +806,7 @@ async function openCodeSettings(
   platform: Platform,
   home = homedir(),
 ): Promise<FolderSettings | null> {
-  const { configs: names, folders } = OPENCODE_FAMILY[harness]
+  const { configs: names, folders, holdsSkills } = OPENCODE_FAMILY[harness]
   const isConfig = (file: string): boolean => (names as readonly string[]).includes(file)
   const p = platform === 'win32' ? path.win32 : path.posix
   const base = p.resolve(cwd)
@@ -804,7 +820,7 @@ async function openCodeSettings(
   let remainingSkills = MAX_LISTED
 
   const collectSkillRoot = async (skillDir: string): Promise<void> => {
-    if (remainingSkills <= 0) return
+    if (!holdsSkills || remainingSkills <= 0) return
     const found = (await skillFilesUnder(skillDir, base, platform, remainingSkills)).filter(
       (file) => !seenSkills.has(file),
     )
@@ -818,6 +834,9 @@ async function openCodeSettings(
     parts.push(await filesDigest(base, found, platform, true))
   }
 
+  // The servers of `cwd`'s own files are asked about one by one; DevEco Code also starts those of
+  // the folders above it, which the card lists here.
+  const listsServers = (root: string): boolean => harness === 'deveco' && root !== base
   for (const root of await projectRoots(cwd, platform)) {
     const configs = [
       ...names.map((name) => p.join(root, name)),
@@ -830,7 +849,9 @@ async function openCodeSettings(
       const parsed: unknown = parseJsonc(text, [], { allowTrailingComma: true })
       const data = isRecord(parsed) ? parsed : {}
       const rest = Object.fromEntries(
-        Object.entries(data).filter(([key]) => key !== 'mcp' && key !== '$schema'),
+        Object.entries(data).filter(
+          ([key]) => key !== '$schema' && (key !== 'mcp' || listsServers(root)),
+        ),
       )
       if (Object.keys(rest).length === 0 && isRecord(parsed)) continue
       files.push(relative)
@@ -912,6 +933,14 @@ function openCodeItems(config: Record<string, unknown>): DeclaredItem[] {
         break
       case 'lsp':
         commands(value, 'lsp')
+        break
+      case 'mcp':
+        for (const [name, server] of Object.entries(isRecord(value) ? value : {})) {
+          const url = isRecord(server) && typeof server.url === 'string' ? server.url : null
+          if (url)
+            items.push({ kind: 'provider', target: clip(`mcp ${name}: ${url.split(/[?#]/)[0]}`) })
+          else commands({ [name]: server }, 'mcp')
+        }
         break
       case 'instructions':
         for (const item of strings(value)) {

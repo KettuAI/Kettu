@@ -86,15 +86,15 @@ import {
   attachSideImages,
   captureSideDraft,
   clearSubmittedSideDraft,
+  editQueuedSide,
   FOLLOW_SESSION_OVERRIDE,
   removeSideImage,
-  restoreSideImages,
+  restoreQueuedSide,
   setSideDraft,
   steerSide,
   storedImageInputs,
   unqueueSide,
   useSideChatStore,
-  type SideDraft,
   type SideDraftImage,
   type SubmittedSideDraft,
 } from '@renderer/stores/side-chat'
@@ -104,7 +104,6 @@ import { SideChatControls } from './side-chat-controls'
 import { sideModelLabel, sideOverridesDifferFromSession } from './side-chat-options'
 import './side-chat.css'
 
-const NO_DRAFT: SideDraft = { text: '', quote: null, images: [] }
 const NO_ENTRIES: readonly SideChatEntry[] = []
 const NO_QUEUE: readonly SideChatQueuedItem[] = []
 const NO_DRAFT_IMAGES: readonly SideDraftImage[] = []
@@ -514,63 +513,59 @@ const SideChat = memo(function SideChat({
 
   const editQueued = (item: SideChatQueuedItem) => {
     setError(null)
-    unqueueSide(sessionId, item.id)
-      .then(({ removed }) => {
-        if (!removed) return
-        const current = useSideChatStore.getState().drafts[sessionId] ?? NO_DRAFT
-        const text =
-          item.question && current.text.trim()
-            ? `${item.question}\n${current.text}`
-            : item.question || current.text
-        setSideDraft(sessionId, { text, quote: item.quote ?? current.quote })
-        const overflow = restoreSideImages(sessionId, item.images)
-        if (overflow > 0) setError(t('sideChat.images.limit', { max: SIDE_IMAGE_LIMIT }))
-        input.current?.focus()
+    editQueuedSide(sessionId, item)
+      .then((outcome) => {
+        if (outcome === 'full') setError(t('sideChat.images.limit', { max: SIDE_IMAGE_LIMIT }))
+        else if (outcome === 'restored') input.current?.focus()
       })
       .catch((reason: unknown) => setError(errorMessage(reason)))
+  }
+
+  const undoRemoval = (item: SideChatQueuedItem) => {
+    const latestSide = useThreadsStore.getState().replicas[sessionId]?.state?.session.sideChat
+    const stillAnswering = latestSide?.entries.some((entry) => entry.status === 'answering')
+    if (stillAnswering) {
+      const itemOverrides =
+        item.model || item.effort || typeof item.fast === 'boolean'
+          ? {
+              ...(item.model ? { model: item.model } : {}),
+              ...(item.effort ? { effort: item.effort } : {}),
+              ...(typeof item.fast === 'boolean' ? { fast: item.fast } : {}),
+            }
+          : undefined
+      void askSide(
+        sessionId,
+        item.question,
+        item.quote,
+        item.agentId ?? undefined,
+        'queue',
+        storedImageInputs(item.images),
+        itemOverrides,
+      ).catch((reason: unknown) => offerUndo(item, errorMessage(reason)))
+    } else if (restoreQueuedSide(sessionId, item)) {
+      input.current?.focus()
+    } else {
+      offerUndo(item, t('sideChat.images.limit', { max: SIDE_IMAGE_LIMIT }))
+    }
+  }
+
+  /** Offers a removed question back; after a failed undo the offer stays until it is taken. */
+  const offerUndo = (item: SideChatQueuedItem, failure?: string) => {
+    const removed = t('sideChat.queue.removedToast')
+    toast(
+      failure ?? removed,
+      { label: t('sideChat.undo'), onClick: () => undoRemoval(item) },
+      failure === undefined
+        ? undefined
+        : { tone: 'warning', description: removed, duration: Infinity },
+    )
   }
 
   const removeQueued = (item: SideChatQueuedItem) => {
     setError(null)
     unqueueSide(sessionId, item.id)
       .then(({ removed }) => {
-        if (!removed) return
-        toast(t('sideChat.queue.removedToast'), {
-          label: t('sideChat.undo'),
-          onClick: () => {
-            const latestSide =
-              useThreadsStore.getState().replicas[sessionId]?.state?.session.sideChat
-            const stillAnswering = latestSide?.entries.some((entry) => entry.status === 'answering')
-            if (stillAnswering) {
-              const itemOverrides =
-                item.model || item.effort || typeof item.fast === 'boolean'
-                  ? {
-                      ...(item.model ? { model: item.model } : {}),
-                      ...(item.effort ? { effort: item.effort } : {}),
-                      ...(typeof item.fast === 'boolean' ? { fast: item.fast } : {}),
-                    }
-                  : undefined
-              void askSide(
-                sessionId,
-                item.question,
-                item.quote,
-                item.agentId ?? undefined,
-                'queue',
-                storedImageInputs(item.images),
-                itemOverrides,
-              ).catch((reason: unknown) => setError(errorMessage(reason)))
-            } else {
-              const current = useSideChatStore.getState().drafts[sessionId] ?? NO_DRAFT
-              const text =
-                item.question && current.text.trim()
-                  ? `${item.question}\n${current.text}`
-                  : item.question || current.text
-              setSideDraft(sessionId, { text, quote: item.quote ?? current.quote })
-              restoreSideImages(sessionId, item.images)
-              input.current?.focus()
-            }
-          },
-        })
+        if (removed) offerUndo(item)
       })
       .catch((reason: unknown) => setError(errorMessage(reason)))
   }

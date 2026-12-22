@@ -368,6 +368,24 @@ export function configLocations(
         { id: 'instructions', candidates: [p.join(folder, 'AGENTS.md')], env: null },
       ]
     }
+    case 'deveco': {
+      const file = variable('DEVECO_CONFIG')
+      const xdg = variable('XDG_CONFIG_HOME')
+      const moved = variable('DEVECO_CONFIG_DIR')
+      const folder = moved ?? p.join(xdg ?? p.join(home, '.config'), 'deveco')
+      const env = moved ? 'DEVECO_CONFIG_DIR' : xdg ? 'XDG_CONFIG_HOME' : null
+      return [
+        { id: 'folder', candidates: [folder], env },
+        file
+          ? { id: 'settings', candidates: [file], env: 'DEVECO_CONFIG' }
+          : {
+              id: 'settings',
+              candidates: [p.join(folder, 'deveco.jsonc'), p.join(folder, 'deveco.json')],
+              env: null,
+            },
+        { id: 'instructions', candidates: [p.join(folder, 'AGENTS.md')], env: null },
+      ]
+    }
     case 'gemini': {
       // GEMINI_CLI_HOME replaces the home directory, so .gemini sits under it.
       const envHome = variable('GEMINI_CLI_HOME')

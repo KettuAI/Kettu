@@ -12192,7 +12192,7 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     })
   })
 
-  it('never marks bot_work sessions as unread across reload or markUnread while keeping bot_main unread tracking', async () => {
+  it('tracks unread for project-visible bot_work and bot_main but never for private bot_work (#8360)', async () => {
     const scratch = new ScratchFolders(path.join(dir, 'scratch'), 'darwin')
     await scratch.ready()
     const botWorkspace = path.join(dir, 'bots', 'bot-unread', 'workspace')
@@ -12228,6 +12228,23 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
             botHandle: 'dev',
           },
         }),
+        seedRecord({
+          id: 'bot-work-shown',
+          origin: 'bot_work',
+          projectPath: workRepo,
+          createdAt: 1_000,
+          updatedAt: 5_000,
+          lastViewedAt: 2_000,
+          bot: {
+            botId: 'bot-unread',
+            role: 'work',
+            requestId: 'req-shown',
+            homeHostId: null,
+            botName: 'Dev',
+            botHandle: 'dev',
+            visibility: 'project',
+          },
+        }),
       ],
     })
     await file.flush()
@@ -12235,10 +12252,19 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     const { sessions } = manager({}, { scratch })
     await sessions.load()
 
-    // bot_work 持久化记录即使 updatedAt > lastViewedAt 也不应产生独立 unread 注意力态。
+    // A private one stays without an unread state, however late its last update.
     expect(sessions.summary('bot-work-done').attention).toBe('none')
     sessions.markUnread('bot-work-done', true)
     expect(sessions.summary('bot-work-done').attention).toBe('none')
+
+    // One shown in the project list is unread until it is seen, and can be marked unread again.
+    expect(sessions.summary('bot-work-shown').attention).toBe('unread')
+    sessions.markUnread('bot-work-shown', false)
+    expect(sessions.summary('bot-work-shown').attention).toBe('none')
+    sessions.markUnread('bot-work-shown', true)
+    expect(sessions.summary('bot-work-shown').attention).toBe('unread')
+    expect(sessions.markReadFromTool('bot-work-shown').cleared).toBe(true)
+    expect(sessions.summary('bot-work-shown').attention).toBe('none')
 
     // bot_main 照常支持未读追踪与标记已读。
     expect(sessions.summary('bot-main-unread').attention).toBe('unread')
@@ -25052,6 +25078,106 @@ describe('sendNow fallback on promptRequired and released cache TTL persistence'
       expect(steerCalls).toBe(1)
       expect(cancelCalls).toBe(1)
       await vi.waitFor(() => expect(prompts).toEqual(['first turn', 'urgent follow-up']))
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
+  it('delivers messages sent after a stop when an earlier steer never answered (#8585)', async () => {
+    const repo = path.join(dir, 'repo-stopped-steer')
+    await mkdir(repo, { recursive: true })
+    let resolvePrompt:
+      ((value: { stopReason: 'cancelled' | 'end_turn'; tokens: null; models: [] }) => void) | null =
+      null
+    const prompts: string[] = []
+    let steerCalls = 0
+    const conn = {
+      newSession: async () => ({ sessionId: 'acp-omp-1', config: [] }),
+      loadSession: async () => ({ config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      closeSession: async () => {},
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      rootOf: (id: string) => id,
+      prompt: async (_acpId: string, blocks: Array<{ type: string; text?: string }>) => {
+        prompts.push(blocks.map((b) => b.text ?? '').join(''))
+        if (prompts.length === 1) {
+          return new Promise((resolve) => {
+            resolvePrompt = resolve
+          })
+        }
+        return { stopReason: 'end_turn' as const, tokens: null, models: [] }
+      },
+      collect: async () => [],
+      steer: async () => {
+        steerCalls++
+        return new Promise(() => {})
+      },
+      cancel: async () => {
+        resolvePrompt?.({ stopReason: 'cancelled', tokens: null, models: [] })
+      },
+      setMode: async () => {},
+      setConfigOption: async () => [],
+      hiddenSessions: false,
+      unpromptedSessions: false,
+      removeHidden: async () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          closeSession: true,
+          steering: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: conn,
+    }
+    const agents = {
+      name: () => 'OMP',
+      has: () => true,
+      hasContext: () => false,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown) => config,
+    }
+
+    const { sessions } = manager({}, { agents, timings: { steerSettleMs: 50 } })
+    try {
+      const created = await sessions.create({ agentId: 'omp', projectPath: repo })
+      await sessions.open(created.id)
+      void sessions.prompt(created.id, [{ type: 'text', text: 'first turn' }])
+      await vi.waitFor(() => expect(prompts).toEqual(['first turn']))
+
+      const from = {
+        sessionId: 'bot-chat',
+        title: 'Bot chat',
+        bot: { id: 'bot-1', name: 'Bot', level: 'full' as const },
+      }
+      // A Bot's message always takes the inter-session channel, whose lock the steer holds.
+      const stuck = sessions.sendFromBot(created.id, 'stuck message', from, { now: true })
+      await vi.waitFor(() => expect(steerCalls).toBe(1))
+      await sessions.stopFromTool(created.id)
+      expect(sessions.summary(created.id).status).toBe('ready')
+
+      await sessions.sendFromBot(created.id, 'after stop', from)
+      await vi.waitFor(() => expect(prompts).toHaveLength(2))
+      expect(prompts[1]).toContain('after stop')
+      await stuck
+
+      await sessions.sendFromBot(created.id, 'once more', from)
+      await vi.waitFor(() => expect(prompts).toHaveLength(3))
+      expect(prompts.join()).not.toContain('stuck message')
     } finally {
       sessions.shutdown()
     }

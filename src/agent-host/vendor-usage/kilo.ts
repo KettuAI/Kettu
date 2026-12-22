@@ -79,6 +79,8 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 export interface ReadKiloProfileOptions {
   platform?: Platform
   spawn?: VendorSpawnFn
+  /** Picks the port the server is told to listen on; tests pass one already listening. */
+  pickPort?: () => Promise<number>
 }
 
 export async function readKiloProfile(
@@ -87,7 +89,7 @@ export async function readKiloProfile(
   env: NodeJS.ProcessEnv,
   options: ReadKiloProfileOptions = {},
 ): Promise<VendorUsage | null> {
-  const port = await freePort()
+  const port = await (options.pickPort ?? freePort)()
   const {
     file,
     args: spawnArgs,

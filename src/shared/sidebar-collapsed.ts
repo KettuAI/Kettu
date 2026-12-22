@@ -188,7 +188,7 @@ export function classifyCollapsedFolderSession(
   if (summary.interrupted) {
     return 'interrupted'
   }
-  if (summary.origin !== 'bot_work' && summary.attention === 'unread') {
+  if (summary.attention === 'unread') {
     return 'unread'
   }
   return null

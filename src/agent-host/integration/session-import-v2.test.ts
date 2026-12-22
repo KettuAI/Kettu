@@ -694,8 +694,16 @@ describe('Session Import 2.0 host engine (#8559 + #8300)', () => {
     const onlyMain = await port.request('sessions.discoverImportable', {
       harnessIds: ['claude-code'],
     })
-    expect(onlyMain.sessions.find((s) => s.configDir === main)?.imported).toBe(true)
-    expect(onlyMain.sessions.find((s) => s.configDir === work)?.imported).toBe(false)
+    // The host names its default directory unresolved, and macOS has its temp folder behind a link.
+    const found = await Promise.all(
+      onlyMain.sessions.map(async (s) => [await realpath(s.configDir ?? ''), s.imported] as const),
+    )
+    expect(new Map(found)).toEqual(
+      new Map([
+        [main, true],
+        [work, false],
+      ]),
+    )
 
     const nativeWork = await port.request('sessions.import', { ...fromWork, projectPath: project })
     expect(nativeWork.id).not.toBe(nativeMain.id)

@@ -31,7 +31,7 @@ export function applyTheme(state: ThemesState): void {
   const key = JSON.stringify(theme)
   if (key === shownTheme) return
   shownTheme = key
-  applyThemeStyle(theme)
+  applyThemeStyle(state.chosen, theme)
 }
 
 /** Follows the system's color mode while the settings say to. */

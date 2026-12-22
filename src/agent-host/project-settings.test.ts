@@ -218,6 +218,34 @@ describe('the settings a folder declares for one harness', () => {
     ])
   })
 
+  it('lists what DevEco Code would load from a folder, and the servers of the folders above', async () => {
+    const inner = path.join(repo, 'packages', 'app')
+    await mkdir(inner, { recursive: true })
+    const server = (name: string) => ({ [name]: { type: 'local', command: ['run', name] } })
+    await put('deveco.jsonc', JSON.stringify({ mcp: server('root'), plugin: ['some-plugin'] }))
+    await put('.deveco/plugin/hook.js', 'export {}\n')
+    await put('.deveco/skills/own/SKILL.md', '# own\n')
+    await put('packages/app/.deveco/deveco.jsonc', JSON.stringify({ mcp: server('near') }))
+
+    // Its own servers in the session's folder are asked about one by one.
+    const servers = await folderServers(inner, platform)
+    expect(servers.map((item) => [item.name, item.files])).toEqual([
+      ['near', [path.join('.deveco', 'deveco.jsonc')]],
+    ])
+    const settings = await folderSettings('deveco', inner, platform, dir)
+    // Skills are left out: DevEco Code loads them whether or not the project's config is off.
+    expect(settings?.items).toEqual([
+      { kind: 'command', target: 'mcp root: run root' },
+      { kind: 'plugin', target: 'some-plugin' },
+      { kind: 'plugin', target: path.join('..', '..', '.deveco', 'plugin', 'hook.js') },
+    ])
+
+    // A server added above asks again.
+    await put('deveco.jsonc', JSON.stringify({ mcp: server('other'), plugin: ['some-plugin'] }))
+    const changed = await folderSettings('deveco', inner, platform, dir)
+    expect(changed?.digest).not.toBe(settings?.digest)
+  })
+
   it('在 monorepo 子目录中向上发现仓库根项目级技能，并排除 $HOME 下的全局技能目录', async () => {
     const inner = path.join(repo, 'packages', 'app')
     await mkdir(inner, { recursive: true })

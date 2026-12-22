@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  BUILTIN_THEME_ID,
   contrastRatio,
   MIN_CONTRAST,
   parseColor,
@@ -9,6 +10,7 @@ import {
   type ThemeColors,
   type ThemeToken,
 } from './themes'
+import { emptyThemeTweak, resolveEffectiveTheme, type ThemeTweakRecord } from './theme-tweaks'
 import {
   GRADIENT_TARGET_SELECTORS,
   resolvePreviewColors,
@@ -16,6 +18,7 @@ import {
   resolveThemeColors,
   THEME_PREVIEW_TOKENS,
   themeCss,
+  themeReplacesPalette,
 } from './theme-style'
 
 function themeWith(darkColors: ThemeColors, lightColors: ThemeColors = {}): Theme {
@@ -26,6 +29,34 @@ function themeWith(darkColors: ThemeColors, lightColors: ThemeColors = {}): Them
     dark: { colors: darkColors },
   }
 }
+
+describe('themeReplacesPalette', () => {
+  const tweaked = (record: ThemeTweakRecord): boolean =>
+    themeReplacesPalette(
+      BUILTIN_THEME_ID,
+      resolveEffectiveTheme(
+        { installed: [], chosen: BUILTIN_THEME_ID, failed: null, tweaks: { kettu: record } },
+        BUILTIN_THEME_ID,
+      ),
+    )
+
+  it('keeps the built-in palette under tweaks that set no palette color', () => {
+    const tweak = emptyThemeTweak()
+    expect(tweaked({ tweak, hasCss: true })).toBe(false)
+    expect(tweaked({ tweak: { ...tweak, fonts: { prose: 'system' } } })).toBe(false)
+    expect(tweaked({ tweak: { ...tweak, light: { colors: { 'code-inline': '#1d63c4' } } } })).toBe(
+      false,
+    )
+    expect(tweaked({ tweak: { ...tweak, dark: { colors: { 'text-primary': '#eef2f6' } } } })).toBe(
+      true,
+    )
+  })
+
+  it('follows every installed theme, and nothing while none shows', () => {
+    expect(themeReplacesPalette('aurora', themeWith({}))).toBe(true)
+    expect(themeReplacesPalette(BUILTIN_THEME_ID, null)).toBe(false)
+  })
+})
 
 describe('themeCss gradient background tokens', () => {
   it('defines gradient target selectors and emits rules for every THEME_BACKGROUND_TOKENS entry', () => {
