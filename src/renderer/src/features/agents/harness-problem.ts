@@ -101,10 +101,17 @@ export function harnessProblem(status: AgentStatus): HarnessProblem | null {
   return { reason, label, text, fix: fixOf(status, reason) }
 }
 
+export type MissingProgram = NonNullable<Extract<HarnessReason, { kind: 'cannot-run' }>['missing']>
+
+/** The program picked in Settings when it is no longer there, with the one on PATH, or null. */
+export function missingProgram(status: AgentStatus | undefined): MissingProgram | null {
+  const reason = status ? harnessReason(status) : null
+  return (reason?.kind === 'cannot-run' && reason.missing) || null
+}
+
 /** The program on PATH that may run in place of the picked one that is gone, or null. */
 export function foundBinary(status: AgentStatus): string | null {
-  const reason = harnessReason(status)
-  return (reason?.kind === 'cannot-run' && reason.missing?.found) || null
+  return missingProgram(status)?.found ?? null
 }
 
 /**

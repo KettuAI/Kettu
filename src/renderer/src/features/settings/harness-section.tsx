@@ -391,6 +391,8 @@ export function HarnessListItem({ status }: { status: AgentStatus }) {
     ) : kind === 'package' && status.package?.isSdk ? (
       // Beside the user's own CLI the SDK installs itself on the first start.
       [version, t('harnesses.sdkOnFirstUse')].filter(Boolean).join(' · ')
+    ) : problem?.reason.kind === 'cannot-run' && problem.reason.missing ? (
+      problem.label
     ) : problem ? (
       <WithCode text={problem.text} />
     ) : r.kind === 'failed' ? (

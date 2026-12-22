@@ -2,7 +2,12 @@ import { AlertCircleIcon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
-import { foundBinaryAction, openHarnessPage } from '@renderer/features/agents/problem-fix'
+import type { MissingProgram } from '@renderer/features/agents/harness-problem'
+import {
+  fixAction,
+  foundBinaryAction,
+  openHarnessPage,
+} from '@renderer/features/agents/problem-fix'
 import { openInstall, type MissingCopy } from '@renderer/features/settings/harness-install'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { openReport } from '@renderer/stores/report'
@@ -40,7 +45,6 @@ export function FailedRow({
   const whole = detail ? `${message}\n\n${detail}` : message
   const accessFix = useStartAccessFix(whole, report.hostId)
   const note = accessFix?.note ?? message
-  const useFound = harness && foundBinaryAction(harness.status, harness.hostId)
   const fix = accessFix ? (
     <TrayButton variant="ink" onClick={accessFix.run}>
       {accessFix.label}
@@ -54,19 +58,9 @@ export function FailedRow({
       {t(missingCopy.installing ? 'failed.installing' : 'failed.install')}
     </TrayButton>
   ) : harness ? (
-    <>
-      {useFound && (
-        <TrayButton variant="ink" onClick={() => useFound.run?.()}>
-          {useFound.label}
-        </TrayButton>
-      )}
-      <TrayButton
-        variant={useFound ? 'quiet' : 'ink'}
-        onClick={() => openHarnessPage(harness.status, harness.hostId)}
-      >
-        {t('settings:agents.openHarness', { harness: harness.status.harnessName })}
-      </TrayButton>
-    </>
+    <TrayButton variant="ink" onClick={() => openHarnessPage(harness.status, harness.hostId)}>
+      {t('settings:agents.openHarness', { harness: harness.status.harnessName })}
+    </TrayButton>
   ) : null
   return (
     <StateRow
@@ -102,6 +96,62 @@ export function FailedRow({
       details={
         <StateDetailText>{accessFix ? `${accessFix.note}\n\n${whole}` : whole}</StateDetailText>
       }
+    />
+  )
+}
+
+/**
+ * The session stopped because the program picked for its harness is no longer there: the one of its
+ * name found on PATH, which one click runs instead, or choosing the program again. Details shows
+ * both paths.
+ */
+export function ProgramGoneRow({
+  status,
+  hostId,
+  missing,
+  error,
+  onRetry,
+}: {
+  status: AgentStatus
+  hostId: string | null
+  missing: MissingProgram
+  error: string | null
+  onRetry?: () => void
+}) {
+  const { t } = useTranslation(['agents', 'common'])
+  const title = t('problem.fileGoneTitle')
+  const lost = t('problem.fileGoneAt', { path: missing.path })
+  const found = missing.found && t('problem.foundOnPath', { path: missing.found })
+  const useFound = foundBinaryAction(status, hostId)
+  const choose = fixAction(status, 'choose', hostId)
+  return (
+    <StateRow
+      tone="danger"
+      data-state="program-gone"
+      mark={ALERT}
+      title={title}
+      note={found ?? missing.path}
+      error={error}
+      hint={[lost, found].filter(Boolean).join('\n')}
+      actions={
+        <>
+          {useFound ? (
+            <TrayButton variant="ink" onClick={() => useFound.run?.()}>
+              {useFound.label}
+            </TrayButton>
+          ) : (
+            onRetry && (
+              <TrayButton variant="ghost" onClick={onRetry}>
+                {t('common:actions.retry')}
+              </TrayButton>
+            )
+          )}
+          <TrayButton variant={useFound ? 'quiet' : 'ink'} onClick={() => choose.run?.()}>
+            {choose.label}
+          </TrayButton>
+        </>
+      }
+      details={<StateDetailText>{[lost, found].filter(Boolean).join('\n\n')}</StateDetailText>}
     />
   )
 }
