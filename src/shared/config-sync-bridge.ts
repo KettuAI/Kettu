@@ -184,6 +184,8 @@ export interface HostSyncModelProviderItem {
   currency: string | null
   budget: ProviderBudget | null
   models: HostSyncProviderModel[]
+  /** True once the user has ticked or unticked a model (see `ModelProvider.modelsPicked`). */
+  modelsPicked?: boolean
   needsCredentials: boolean
 }
 

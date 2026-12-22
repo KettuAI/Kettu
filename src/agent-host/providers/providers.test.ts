@@ -5,7 +5,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { resolveProviderRoute } from '@shared/agent-providers'
 import { redactLogText } from '@shared/log/process-log'
-import type { ProviderPresetManifest } from '@shared/providers'
+import type { ProviderModel, ProviderPresetManifest } from '@shared/providers'
 import { detectProviderBalance, readProviderBalance } from './balance'
 import { LOCAL_MODELS_FRESH_MS, ProviderLibrary, REMOTE_MODELS_FRESH_MS } from './library'
 import {
@@ -4544,5 +4544,53 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
       chat: 'https://legacy.example.com/v1',
       responses: 'https://legacy.example.com/v1',
     })
+  })
+
+  it('remembers across restarts that the user ticked or unticked models (#6990)', async () => {
+    const dir = await makeTempDir()
+    const deps = {
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async () =>
+        new Response(JSON.stringify({ data: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] }), {
+          status: 200,
+        }),
+    }
+    const library = new ProviderLibrary(deps)
+    await library.load()
+    const model = (id: string, enabled: boolean): ProviderModel => ({
+      id,
+      contextWindow: null,
+      price: null,
+      enabled,
+      source: 'custom',
+    })
+    const created = await library.create({
+      name: 'Local',
+      endpoints: { chat: 'http://127.0.0.1:4000/v1' },
+      models: [model('a', true), model('b', true)],
+    })
+    expect(created.modelsPicked).toBeUndefined()
+    const renamed = await library.update(created.id, {
+      models: [{ ...model('a', true), name: 'A' }, model('b', true)],
+    })
+    expect(renamed.modelsPicked).toBeUndefined()
+
+    const cleared = await library.update(created.id, {
+      models: [model('a', false), model('b', false)],
+    })
+    expect(cleared.modelsPicked).toBe(true)
+
+    const reloaded = new ProviderLibrary(deps)
+    await reloaded.load()
+    expect(reloaded.get(created.id)?.modelsPicked).toBe(true)
+
+    // A model the gateway adds later does not undo the choice of none.
+    await reloaded.refreshModels({ providerIds: [created.id], force: true })
+    expect(reloaded.get(created.id)?.models.map((m) => [m.id, m.enabled])).toEqual([
+      ['a', false],
+      ['b', false],
+      ['c', false],
+    ])
   })
 })

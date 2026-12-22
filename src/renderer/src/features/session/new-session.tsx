@@ -44,6 +44,7 @@ import {
   WORKFLOW_PERMISSION_MODES,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
+import { providerModelsCleared } from '@shared/providers'
 import type { AgentId, SessionProviderView, SlashCommand } from '@shared/thread'
 import {
   usableWorkflow,
@@ -1100,8 +1101,11 @@ function DraftComposer({
     [agentId, agentProviderConfig, hostProviders, agentMissingNativeSignIn],
   )
   // Display the active source; pass undefined (not null) to backend unless user explicitly chose official.
+  const draftCleared = hostProviders.some(
+    (p) => p.id === draftProvider?.providerId && providerModelsCleared(p),
+  )
   const effectiveDraftProvider =
-    agentOfficialDisabled && draftProvider === null ? undefined : draftProvider
+    draftCleared || (agentOfficialDisabled && draftProvider === null) ? undefined : draftProvider
   const displayProvider =
     effectiveDraftProvider !== undefined ? effectiveDraftProvider : defaultProviderView
   const providerArg: SessionProviderView | null | undefined =

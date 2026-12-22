@@ -18,7 +18,13 @@ import {
   supportsModelProviders,
 } from '@shared/agent-providers'
 import type { Platform } from '@shared/platform'
-import { freeProviderName, type ModelProvider, type ProviderProtocol } from '@shared/providers'
+import {
+  defaultProviderModelId,
+  freeProviderName,
+  providerModelsCleared,
+  type ModelProvider,
+  type ProviderProtocol,
+} from '@shared/providers'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { ProtocolConversionError, type ProtocolBridgeSupervisor } from '../bridge'
 import type { SealedConfigBackups, SealedConfigBackupSummary } from '../config-backup'
@@ -277,7 +283,7 @@ export class AgentProviderManager {
     }
     for (const binding of config.bindings) {
       const provider = getSync(binding.providerId)
-      if (!provider) continue
+      if (!provider || providerModelsCleared(provider)) continue
       const model = this.resolveBindingDefaultModel(provider, binding)
       const modelMeta = routeModelOf(provider, model)
       if (resolveProviderRoute(harnessId, provider, binding, modelMeta).kind === 'unavailable') {
@@ -286,6 +292,31 @@ export class AgentProviderManager {
       return { providerId: binding.providerId, model }
     }
     return null
+  }
+
+  /** The agent's config without the bindings and default whose provider offers no model any more. */
+  private async offeringConfig(agentId: AgentId): Promise<AgentProvidersConfig> {
+    const config = this.getConfig(agentId)
+    const cleared = new Set<string>()
+    for (const { providerId } of config.bindings) {
+      const provider = await this.port.getProvider(providerId).catch(() => null)
+      if (provider && providerModelsCleared(provider)) cleared.add(providerId)
+    }
+    if (cleared.size === 0) return config
+    const { defaultSelection, ...rest } = config
+    const keepsDefault =
+      defaultSelection?.kind !== 'provider' || !cleared.has(defaultSelection.providerId)
+    return {
+      ...rest,
+      bindings: config.bindings.filter((b) => !cleared.has(b.providerId)),
+      ...(defaultSelection && keepsDefault ? { defaultSelection } : {}),
+    }
+  }
+
+  /** Whether the user unticked every model of the provider, so nothing may pick one by itself. */
+  isProviderClearedSync(providerId: string): boolean {
+    const provider = this.port.getProviderSync?.(providerId)
+    return provider ? providerModelsCleared(provider) : false
   }
 
   /**
@@ -312,7 +343,7 @@ export class AgentProviderManager {
       requireEnabled: boolean,
     ): { providerId: string; model: string } | null => {
       const provider = getSync(binding.providerId)
-      if (!provider) return null
+      if (!provider || providerModelsCleared(provider)) return null
       const prefix = `${managedProviderKey(binding.providerId)}/`
       const candidateId = trimmed.startsWith(prefix) ? trimmed.slice(prefix.length).trim() : trimmed
       if (!candidateId) return null
@@ -368,13 +399,7 @@ export class AgentProviderManager {
     provider: ModelProvider,
     binding: Pick<AgentProviderBinding, 'mainModel'>,
   ): string {
-    return (
-      binding.mainModel?.trim() ||
-      provider.models.find((m) => m.enabled && !m.missingUpstream)?.id ||
-      provider.models.find((m) => !m.missingUpstream)?.id ||
-      provider.models[0]?.id ||
-      ''
-    )
+    return binding.mainModel?.trim() || defaultProviderModelId(provider)
   }
 
   private async pickFirstUsableDefault(
@@ -383,7 +408,7 @@ export class AgentProviderManager {
   ): Promise<AgentDefaultProviderChoice | null> {
     for (const binding of bindings) {
       const provider = await this.port.getProvider(binding.providerId).catch(() => null)
-      if (!provider) continue
+      if (!provider || providerModelsCleared(provider)) continue
       const model = this.resolveBindingDefaultModel(provider, binding)
       const modelMeta = routeModelOf(provider, model)
       if (resolveProviderRoute(harnessId, provider, binding, modelMeta).kind === 'unavailable') {
@@ -543,7 +568,7 @@ export class AgentProviderManager {
 
       for (const candidate of candidates) {
         const provider = await this.port.getProvider(candidate.providerId).catch(() => null)
-        if (!provider) continue
+        if (!provider || (!explicitTerminal && providerModelsCleared(provider))) continue
         const defaultModel =
           config.defaultSelection?.kind === 'provider' &&
           config.defaultSelection.providerId === candidate.providerId
@@ -1038,8 +1063,7 @@ export class AgentProviderManager {
       if (routeWithConvert.kind !== 'direct' && prev?.terminal?.enabled) {
         await this.disableTerminalForBinding(ctx, prev)
       }
-      const fallbackModel =
-        provider.models.find((m) => m.enabled)?.id ?? provider.models[0]?.id ?? ''
+      const fallbackModel = defaultProviderModelId(provider)
       const mainModel = sel.mainModel?.trim() || prev?.mainModel || fallbackModel
       if (sel.mainModel !== undefined && mainModel !== (prev?.mainModel ?? '')) {
         mainModelChangedIds.push(sel.providerId)
@@ -1139,7 +1163,7 @@ export class AgentProviderManager {
     let nextTerminal = existing?.terminal
     const nextConvert = input.convert !== undefined ? input.convert : existing?.convert
 
-    const fallbackModel = provider.models.find((m) => m.enabled)?.id ?? provider.models[0]?.id ?? ''
+    const fallbackModel = defaultProviderModelId(provider)
     const resolvedMainModel =
       input.mainModel !== undefined ? input.mainModel.trim() : existing?.mainModel || fallbackModel
 
@@ -1534,6 +1558,12 @@ export class AgentProviderManager {
     const provider = await this.port.getProvider(params.providerId)
     if (!provider) throw new Error(`Provider ${params.providerId} not found`)
 
+    if (!params.model && providerModelsCleared(provider)) {
+      throw new Error(
+        `No models are ticked for ${provider.name}. Choose models in Settings > Model providers.`,
+      )
+    }
+
     const config = this.getConfig(params.agentId)
     const binding: AgentProviderBinding = config.bindings.find(
       (b) => b.providerId === params.providerId,
@@ -1750,7 +1780,7 @@ export class AgentProviderManager {
   }): Promise<SessionProviderLaunchSpec | undefined> {
     const harnessId = this.deps.agents.harnessOf(params.agentId)
     if (!harnessId || !supportsModelProviders(harnessId)) return undefined
-    const cfg = this.getConfig(params.agentId)
+    const cfg = await this.offeringConfig(params.agentId)
     const officialDisabled = cfg.officialDisabled === true
     const noProviderError = (): Error =>
       new Error(
@@ -1763,7 +1793,7 @@ export class AgentProviderManager {
       model: string,
     ): Promise<SessionProviderLaunchSpec | undefined> => {
       const provider = await this.port.getProvider(providerId).catch(() => null)
-      if (!provider) return undefined
+      if (!provider || (!model && providerModelsCleared(provider))) return undefined
       const prepared = await this.prepareSessionLaunch({
         agentId: params.agentId,
         providerId,

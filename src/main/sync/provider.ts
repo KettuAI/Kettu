@@ -612,6 +612,8 @@ export interface PortableModelProviderItem {
   currency: string | null
   budget: ProviderBudget | null
   models: PortableProviderModel[]
+  /** True once the user has ticked or unticked a model (see `ModelProvider.modelsPicked`). */
+  modelsPicked?: boolean
   needsCredentials: boolean
 }
 
@@ -1785,6 +1787,7 @@ export function sanitizeModelProviderStructure(provider: ModelProvider): Portabl
     currency: provider.currency,
     budget: provider.budget ? cloneJson(provider.budget) : null,
     models,
+    ...(provider.modelsPicked ? { modelsPicked: true } : {}),
     needsCredentials: provider.authKind !== 'none',
   }
 }

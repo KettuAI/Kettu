@@ -23,7 +23,12 @@ import {
   mergeAgentProviderSelections,
   planAgentProviderToggleRpc,
 } from '@shared/provider-mutation-queue'
-import type { ModelProvider, ProviderBalance, ProviderProtocol } from '@shared/providers'
+import {
+  providerModelsCleared,
+  type ModelProvider,
+  type ProviderBalance,
+  type ProviderProtocol,
+} from '@shared/providers'
 import { SETTINGS_SECTIONS } from '@shared/settings-catalog'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { hostAt, type HostRequest } from '@renderer/lib/host'
@@ -353,8 +358,7 @@ export interface UsableBoundProvider {
   protocol: ProviderProtocol
 }
 
-/** Lists an agent's bound providers whose resolved route is usable (direct or converted). */
-export function usableBoundProvidersFor(
+function routableBoundProviders(
   agent: AgentId | HarnessId,
   config: Pick<AgentProvidersConfig, 'bindings'> | null | undefined,
   providers: readonly ModelProvider[],
@@ -371,6 +375,28 @@ export function usableBoundProvidersFor(
     out.push({ provider, binding, protocol })
   }
   return out
+}
+
+/** Lists an agent's bound providers that offer models over a usable route (direct or converted). */
+export function usableBoundProvidersFor(
+  agent: AgentId | HarnessId,
+  config: Pick<AgentProvidersConfig, 'bindings'> | null | undefined,
+  providers: readonly ModelProvider[],
+): UsableBoundProvider[] {
+  return routableBoundProviders(agent, config, providers).filter(
+    ({ provider }) => !providerModelsCleared(provider),
+  )
+}
+
+/** Lists the bound providers whose models the user unticked, which menus link to instead. */
+export function clearedBoundProvidersFor(
+  agent: AgentId | HarnessId,
+  config: Pick<AgentProvidersConfig, 'bindings'> | null | undefined,
+  providers: readonly ModelProvider[],
+): ModelProvider[] {
+  return routableBoundProviders(agent, config, providers)
+    .map(({ provider }) => provider)
+    .filter(providerModelsCleared)
 }
 
 /** Toggles a single provider binding serially against the latest confirmed agent config. */

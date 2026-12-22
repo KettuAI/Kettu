@@ -16,6 +16,7 @@ import {
   type Workflow,
 } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { ChooseModelsRows } from '@renderer/components/providers/choose-models'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
@@ -298,7 +299,7 @@ export function AutoModelPoolPicker({
                         </span>
                       )}
                     </div>
-                    {agent.models.length === 0 ? (
+                    {agent.models.length === 0 && !agent.cleared?.length ? (
                       <p className="px-1 text-small text-tertiary">
                         {agent.reading
                           ? t('workflow.autoPool.readingModels')
@@ -355,6 +356,7 @@ export function AutoModelPoolPicker({
                         })}
                       </div>
                     )}
+                    <ChooseModelsRows providers={agent.cleared ?? []} hostId={hostId} />
                   </div>
                 )
               })

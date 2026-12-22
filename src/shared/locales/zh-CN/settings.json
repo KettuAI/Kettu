@@ -2407,6 +2407,7 @@
       "modelCount": "{{count}} 个模型",
       "modelCount_other": "{{count}} 个模型",
       "noModelsHint": "0 个模型 · 点击添加",
+      "noneTicked": "未勾选任何模型",
       "emptyModelsDesc": "还没有模型，可点击「同步」自动拉取或「添加模型」手动填写。",
       "openDetail": "完整设置",
       "editConnection": "编辑连接",
