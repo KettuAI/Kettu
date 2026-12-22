@@ -4998,7 +4998,7 @@ describe('appearance.zoom 默认缩放与重置行为', () => {
     expect(stepZoom(1.5, 0)).toBe(1)
   })
 
-  it('保留已有 settings.json 中保存的 110% 与 50%-200% 自定义缩放，缺失或非法值时回退到 100%', async () => {
+  it('keeps a saved custom zoom within 50-200% and falls back to 100% when missing or invalid', async () => {
     await save({ version: 1, appearance: { zoom: 1.1 } })
     expect((await SettingsStore.load(dir)).get().appearance.zoom).toBe(1.1)
 
