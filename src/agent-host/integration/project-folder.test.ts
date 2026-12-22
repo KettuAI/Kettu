@@ -1,10 +1,12 @@
 // A project that gets another folder, over two runs of the host: new work is held while old work
 // ends, the host stops itself, and the next one has everything at the new folder.
 
-import { mkdir, readdir, rename } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import type { HostToMain } from '@shared/host-control'
 import { afterEach, expect, it, vi } from 'vitest'
 import { startTestHost, type TestHost, type TestHostOptions } from '../testing/harness'
+import { tempFolder } from '../testing/temp'
 
 vi.setConfig({ testTimeout: 60_000 })
 
@@ -151,4 +153,27 @@ it('answers before it stops when nothing runs', async () => {
     current: null,
     last: { id: change.current?.id, path: from, to, ok: true },
   })
+})
+
+it('names the file that keeps it from starting, and starts once that can be put back', async () => {
+  const dir = await tempFolder('kettu-stuck-')
+  const state = path.join(dir, 'state')
+  const file = path.join(state, 'kept.json')
+  const work = path.join(state, 'project-move')
+  await mkdir(path.join(work, 'old'), { recursive: true })
+  await writeFile(path.join(work, 'old', '0'), 'as it was')
+  const op = { kind: 'write', file, staged: `${file}.kettu-move`, backup: path.join('old', '0') }
+  await writeFile(path.join(work, 'undo.json'), JSON.stringify({ version: 1, id: 'x', ops: [op] }))
+  // A folder in its place refuses the file on every system.
+  await mkdir(path.join(file, 'in the way'), { recursive: true })
+
+  const sent: HostToMain[] = []
+  const again = { userDataPath: dir }
+  await expect(start({ ...again, onSent: (message) => sent.push(message) })).rejects.toThrow(file)
+  expect(sent).toContainEqual({ type: 'host:stuck', message: expect.stringContaining(file) })
+  expect(sent.some((message) => message.type === 'host:ready')).toBe(false)
+
+  await rm(file, { recursive: true })
+  await start(again)
+  expect(await readFile(file, 'utf8')).toBe('as it was')
 })

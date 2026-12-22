@@ -339,6 +339,8 @@ export interface TestHostOptions {
   onTerminalCall?: (call: TerminalCall) => TerminalCallAnswer | Promise<TerminalCallAnswer>
   /** Called when the host ends itself for its parent to start another. */
   onExit?: () => void
+  /** Hears every message to the main process, also of a host whose start fails. */
+  onSent?: (message: HostToMain) => void
 }
 
 export interface TestHost {
@@ -441,6 +443,7 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
       : {}),
     send: (message) => {
       sent.push(structuredClone(message))
+      options.onSent?.(message)
       if (message.type === 'host:plugin-host') plugins?.want(message.run)
       // The key store main keeps the secrets of plugins in, as it answers the host.
       if (message.type === 'host:plugin-secret') {
