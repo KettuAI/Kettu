@@ -667,7 +667,7 @@
 }
 
 /* ── Single-column "More for ..." rows in main column ─────────────── */
-.mx-more {
+.mx-more-sec {
   position: relative;
   isolation: isolate;
   --glide-fill-bg: var(--bg-hover);

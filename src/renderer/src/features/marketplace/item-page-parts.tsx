@@ -384,7 +384,7 @@ export function SingleColumnMoreSection({
   children: ReactNode
 }) {
   return (
-    <section ref={glideMore} className="mx-more">
+    <section ref={glideMore} className="mx-more-sec">
       <h2>{heading}</h2>
       <div className="mx-more-list">{children}</div>
     </section>
