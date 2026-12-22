@@ -1929,6 +1929,7 @@
     "copyMarkdown": "复制为 Markdown",
     "downloadCsv": "下载 CSV",
     "expandTable": "放大查看表格",
+    "foldedColumns": "已折叠到每行下方",
     "tableDialogTitle": "表格",
     "filterTable": "筛选行内容…",
     "tableFilteredCount": "{{shown}} / {{total}}",
