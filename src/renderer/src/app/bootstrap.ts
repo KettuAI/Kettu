@@ -179,6 +179,7 @@ import {
   clearOpenedMarks,
   markSessionUnread,
   registerOpenSessionIdsReader,
+  registerRoutineNameReader,
   useSessionsStore,
 } from '@renderer/stores/sessions'
 import { initSettings, useSettingsStore } from '@renderer/stores/settings'
@@ -905,6 +906,7 @@ export function bootstrap(): Promise<unknown> {
   syncScrollbarStyles()
   installScrollbars()
   document.documentElement.dataset.client = window.kettu.client
+  registerRoutineNameReader((id) => useRoutinesStore.getState().byId[id]?.name)
   registerOpenSessionIdsReader(() => {
     const state = useViewStore.getState()
     if (state.main.kind === 'launch') return new Set<string>()

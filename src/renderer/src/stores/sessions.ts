@@ -72,7 +72,6 @@ import {
   projectSessionSort,
   useProjectsStore,
 } from './projects'
-import { useRoutinesStore } from './routines'
 import { listedTasks, needingTasks, pinnedTasks, taskExpanded } from './tasks'
 import { NO_PROJECT_GROUP, PINNED_GROUP, THIS_COMPUTER, type MainView } from './view'
 
@@ -136,10 +135,16 @@ type ArchivedLazyBridge = {
 
 let openSessionIdsReader: OpenSessionIdsReader | null = null
 let archivedLazyBridge: ArchivedLazyBridge | null = null
+let routineNameReader: ((routineId: string) => string | undefined) | null = null
 
 /** Registers a reader returning session IDs currently open in the window layout. */
 export function registerOpenSessionIdsReader(reader: OpenSessionIdsReader): void {
   openSessionIdsReader = reader
+}
+
+/** Registers a reader of Routines' names, which title the runs that have no title of their own. */
+export function registerRoutineNameReader(reader: (routineId: string) => string | undefined): void {
+  routineNameReader = reader
 }
 
 /** Registers the lazy archived-sessions bridge without introducing circular store imports. */
@@ -4453,6 +4458,6 @@ export function sessionTitle(
   }
   const title = summary.title?.trim()
   if (title) return title
-  const routine = summary.routine && useRoutinesStore.getState().byId[summary.routine.routineId]
-  return routine?.name.trim() || i18n.t('app:newSession')
+  const routine = summary.routine && routineNameReader?.(summary.routine.routineId)
+  return routine?.trim() || i18n.t('app:newSession')
 }
