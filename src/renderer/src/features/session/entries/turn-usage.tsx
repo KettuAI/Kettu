@@ -88,7 +88,7 @@ export function TurnUsageTrigger({
         align="start"
         side="top"
         sideOffset={8}
-        className="ks-turn-usage-pop w-[328px] max-w-[min(360px,calc(100vw-24px))] gap-0 overflow-hidden p-0"
+        className="ks-turn-usage-pop w-[calc(328px*var(--ui-scale))] max-w-[min(360px,calc(100vw-24px))] gap-0 overflow-hidden p-0"
       >
         {open && <TurnUsageBreakdown usage={usage} subscription={subscription} />}
       </PopoverContent>

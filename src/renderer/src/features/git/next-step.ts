@@ -7,6 +7,7 @@ import {
   isPullRequestReadyToMerge,
   type GitStatus,
   type GitTools,
+  type MergeBlocker,
   type PullRequest,
 } from '@shared/git'
 import { planSync, pullRequestHead, pushTargetOf, type SyncReason } from './sync'
@@ -48,6 +49,8 @@ export type JourneyNote =
   | 'closed'
   | 'open'
   | 'ready'
+  | 'queue'
+  | 'queued'
   | 'ago'
 
 export interface JourneyStep {
@@ -166,9 +169,12 @@ export function failingRuns(pr: PullRequest): string[] {
   return pr.checks.runs.filter((run) => run.outcome === 'failed').map((run) => run.name)
 }
 
-/** Open, with nothing failing, nothing pending, CI status known, no conflicts and no review that blocks it. */
-export function readyToMerge(pr: PullRequest): boolean {
-  return isPullRequestReadyToMerge(pr)
+/**
+ * Whether the pull request can be merged now: neither what it shows nor `blocker`, the platform's
+ * answer, is in the way. Everything that calls a pull request ready goes by this.
+ */
+export function readyToMerge(pr: PullRequest, blocker: MergeBlocker | null): boolean {
+  return blocker === null && isPullRequestReadyToMerge(pr)
 }
 
 function step(
@@ -195,6 +201,7 @@ export function journeyOf(
   pr: PullRequest | null,
   gh: Gh,
   glab: Glab = null,
+  blocker: MergeBlocker | null = null,
 ): JourneyStep[] {
   const { changes, upstream } = status
   const dirty = changeCount(status)
@@ -267,9 +274,14 @@ export function journeyOf(
               : checks.state === 'passing'
                 ? step('pr', 'done', label, 'checksPassed', { values: { ...values, ...tally } })
                 : step('pr', 'done', label, 'open', { values })
-      fifth = readyToMerge(pr)
+      fifth = readyToMerge(pr, blocker)
         ? step('merge', 'now', 'merge', 'ready')
-        : step('merge', 'todo', 'merge', null)
+        : step(
+            'merge',
+            'todo',
+            'merge',
+            blocker === 'queue' || blocker === 'queued' ? blocker : null,
+          )
     }
   }
   return [first, second, third, fourth, fifth]
@@ -311,32 +323,40 @@ export type WaitingVariant =
   | 'draft'
   | 'draftMr'
   | 'conflicts'
+  | 'failing'
   | 'checks'
   | 'review'
   | 'changes'
   | 'blocked'
   | 'blockedMr'
   | 'openMr'
+  | 'queue'
+  | 'queued'
 
 /** The waits whose reason only the platform can tell. */
 const UNEXPLAINED: readonly WaitingVariant[] = ['blocked', 'blockedMr', 'openMr']
 
-/** Whether the platform is asked how the pull request can merge, or what keeps it from merging. */
-export function asksMergeOptions(step: NextStep): boolean {
+/**
+ * Whether the platform is asked how the pull request can merge, or what keeps it from merging:
+ * when it looks ready, whatever the branch itself needs first, and when it does not say why not.
+ */
+export function asksMergeOptions(pr: PullRequest): boolean {
   return (
-    step.kind === 'merge' ||
-    (step.kind === 'waiting' && UNEXPLAINED.includes(step.variant as WaitingVariant))
+    pr.state === 'open' &&
+    (isPullRequestReadyToMerge(pr) || UNEXPLAINED.includes(waitingVariant(pr, null)))
   )
 }
 
 /** Why an open pull/merge request cannot merge yet, in the fewest words. */
-export function waitingVariant(pr: PullRequest): WaitingVariant {
+export function waitingVariant(pr: PullRequest, blocker: MergeBlocker | null): WaitingVariant {
   const mr = isMergeRequest(pr)
   if (pr.state === 'draft') return mr ? 'draftMr' : 'draft'
   if (pr.mergeable === 'conflicting') return 'conflicts'
+  if (pr.checks.state === 'failing') return 'failing'
   if (pr.checks.state === 'pending') return 'checks'
   if (pr.review === 'review_required') return 'review'
   if (pr.review === 'changes_requested') return 'changes'
+  if (blocker === 'queue' || blocker === 'queued') return blocker
   if (mr && (pr.mergeable === 'unknown' || (pr.mergeable === 'clean' && pr.checks.unknown))) {
     return 'openMr'
   }
@@ -344,7 +364,12 @@ export function waitingVariant(pr: PullRequest): WaitingVariant {
 }
 
 /** What the pull request, or the lack of one, asks next, once the branch itself is in sync. */
-function afterSync(status: GitStatus, pr: PullRequest | null, gh: Gh): NextStep {
+function afterSync(
+  status: GitStatus,
+  pr: PullRequest | null,
+  gh: Gh,
+  blocker: MergeBlocker | null,
+): NextStep {
   const upstream = status.upstream?.name ?? ''
   if (pr) {
     const open = button('openPr')
@@ -363,7 +388,7 @@ function afterSync(status: GitStatus, pr: PullRequest | null, gh: Gh): NextStep 
         values: { number: pr.number, count, name: failing ?? '' },
       })
     }
-    if (readyToMerge(pr)) {
+    if (readyToMerge(pr, blocker)) {
       // Its buttons wait for what the platform allows: see merge-actions.tsx.
       return next('merge', 'success', null, null, {
         values: {
@@ -374,7 +399,7 @@ function afterSync(status: GitStatus, pr: PullRequest | null, gh: Gh): NextStep 
       })
     }
     return next('waiting', 'quiet', open, null, {
-      variant: waitingVariant(pr),
+      variant: waitingVariant(pr, blocker),
       values: { base: pr.base, number: pr.number },
     })
   }
@@ -396,8 +421,16 @@ function afterSync(status: GitStatus, pr: PullRequest | null, gh: Gh): NextStep 
   })
 }
 
-/** The one step to take, by the order of the branch popover's table: the first that applies. */
-export function nextStepOf(status: GitStatus, pr: PullRequest | null, gh: Gh): NextStep {
+/**
+ * The one step to take, by the order of the branch popover's table: the first that applies.
+ * `blocker` is what the platform says keeps the pull request from merging.
+ */
+export function nextStepOf(
+  status: GitStatus,
+  pr: PullRequest | null,
+  gh: Gh,
+  blocker: MergeBlocker | null = null,
+): NextStep {
   const { head, upstream, operation, changes } = status
   const plan = planSync(status, gh)
 
@@ -488,7 +521,7 @@ export function nextStepOf(status: GitStatus, pr: PullRequest | null, gh: Gh): N
 
   if (plan.push.kind === 'publishBranch') {
     const count = unpushedCount(status)
-    if (count === 0) return afterSync(status, pr, gh)
+    if (count === 0) return afterSync(status, pr, gh, blocker)
     return next(
       'publishBranch',
       'primary',
@@ -531,5 +564,5 @@ export function nextStepOf(status: GitStatus, pr: PullRequest | null, gh: Gh): N
     )
   }
 
-  return afterSync(status, pr, gh)
+  return afterSync(status, pr, gh, blocker)
 }

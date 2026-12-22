@@ -65,6 +65,7 @@ import {
   normalizeAppIcon,
   normalizeCodeSize,
   normalizeTextSize,
+  normalizeUiSize,
   normalizeTrayIconColor,
   normalizeTrayIconStyle,
   normalizeZoom,
@@ -72,6 +73,8 @@ import {
   TERMINAL_FONT_SIZE_MIN,
   TEXT_SIZE_MAX,
   TEXT_SIZE_MIN,
+  UI_SIZE_MAX,
+  UI_SIZE_MIN,
   TRAY_ICON_STYLES,
   isFontFamilyName,
   isLinkSite,
@@ -422,6 +425,11 @@ const isTrayIconColorChoice: Check = (value, path) =>
   normalizeTrayIconColor(value) !== null
     ? null
     : `"${path}" must be a valid hex color (#RGB or #RRGGBB)`
+
+const isUiSizeChoice: Check = (value, path) =>
+  normalizeUiSize(value) !== null
+    ? null
+    : `"${path}" must be a whole number from ${UI_SIZE_MIN} to ${UI_SIZE_MAX}`
 
 const isTextSizeChoice: Check = (value, path) =>
   normalizeTextSize(value) !== null
@@ -921,6 +929,7 @@ const SECTION_FIELDS = {
     trayIconColor: isTrayIconColorChoice,
     effortStyle: oneOf(...EFFORT_STYLES),
     effortGlow: isBoolean,
+    uiSize: isUiSizeChoice,
     textSize: isTextSizeChoice,
     codeSize: isCodeSizeChoice,
     codeLigatures: isBoolean,

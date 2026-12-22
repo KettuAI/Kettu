@@ -1,0 +1,374 @@
+/* Settings › Shortcuts: compact two-column editable cheat sheet */
+.kettu-settings .k-sc-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.kettu-settings .k-sc-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: calc(28px * var(--ui-scale));
+  width: calc(176px * var(--ui-scale));
+  padding: 0 8px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: var(--chip);
+  color: var(--muted);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+}
+.kettu-settings .k-sc-filter:focus-within {
+  box-shadow:
+    inset 0 0 0 1px var(--control-on),
+    0 0 0 2px var(--control-on-tint);
+}
+.kettu-settings .k-sc-filter > input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-small);
+  color: var(--ink);
+  outline: none;
+}
+.kettu-settings .k-sc-filter > input::placeholder {
+  color: var(--muted);
+}
+.kettu-settings .k-sc-filter__clear {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--hover);
+  color: var(--muted);
+  cursor: pointer;
+}
+.kettu-settings .k-sc-filter__clear:hover {
+  color: var(--ink);
+}
+.kettu-settings .k-sc-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px 26px;
+  padding: 14px 16px 16px;
+}
+@container ui-as-main (max-width: 560px) {
+  .kettu-settings .k-sc-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+}
+.kettu-settings .k-sc-col {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 16px;
+}
+.kettu-settings .k-sc-group {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+.kettu-settings .k-sc-group__title {
+  margin-bottom: 4px;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  color: var(--muted);
+}
+.kettu-settings .k-sc-list {
+  display: flex;
+  flex-direction: column;
+}
+.kettu-settings .k-sc-item {
+  border-bottom: var(--border-width) solid var(--line);
+}
+.kettu-settings .k-sc-item:last-child {
+  border-bottom: 0;
+}
+.kettu-settings .k-sc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: calc(34px * var(--ui-scale));
+  padding: 3px 0;
+}
+.kettu-settings .k-sc-name {
+  display: inline-flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--ui-size);
+  line-height: calc(20px * var(--ui-scale));
+  color: var(--ink);
+}
+.kettu-settings .k-sc-name--fixed {
+  color: var(--text);
+}
+.kettu-settings .k-sc-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--control-on);
+}
+.kettu-settings .k-sc-end {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+.kettu-settings .k-sc-reset-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+.kettu-settings .k-sc-reset-icon:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+.kettu-settings .k-sc-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: calc(24px * var(--ui-scale));
+  padding: 0 7px;
+  border: var(--border-width) solid var(--line-strong);
+  border-radius: calc(var(--radius) * 7 / 6);
+  background: var(--panel);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  cursor: pointer;
+  outline: none;
+  transition:
+    border-color var(--duration-xs) ease,
+    background-color var(--duration-xs) ease,
+    box-shadow var(--duration-xs) ease;
+}
+.kettu-settings .k-sc-btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+.kettu-settings .k-sc-btn:focus-visible {
+  box-shadow: 0 0 0 2px var(--control-on-tint);
+  border-color: var(--control-on);
+}
+.kettu-settings .k-sc-btn[data-recording] {
+  border-color: var(--control-on);
+  background: var(--control-on-tint);
+  box-shadow: 0 0 0 2px var(--control-on-tint);
+}
+.kettu-settings .k-sc-btn[data-conflict] {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.kettu-settings .k-sc-btn__rec {
+  font-family: var(--ui-face);
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  color: var(--control-on);
+  white-space: nowrap;
+}
+.kettu-settings .k-sc-caps {
+  gap: 2px;
+}
+.kettu-settings .k-sc-cap {
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: inherit;
+}
+.kettu-settings .k-sc-fixed {
+  flex: none;
+  padding: 0 4px;
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  color: var(--muted);
+  user-select: none;
+}
+.kettu-settings .k-sc-err {
+  padding: 0 0 6px;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--danger);
+}
+.kettu-settings .k-sc-note {
+  margin: 8px 0 0;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--muted);
+}
+.kettu-settings .k-sc-link {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--control-on);
+  font: inherit;
+  cursor: pointer;
+}
+.kettu-settings .k-sc-link:hover {
+  text-decoration: underline;
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-node-item {
+  list-style: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-node-item + .k-relay-node-item,
+:is(.kettu-settings, .kettu-sd) .k-relay-node-item + .kettu-glide-fill + .k-relay-node-item {
+  box-shadow: inset 0 0.5px 0 var(--line);
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-node__wrap {
+  display: block;
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-node {
+  width: 100%;
+  min-height: calc(36px * var(--ui-scale));
+  padding: 6px 8px;
+  border: 0;
+  border-radius: calc(var(--radius) * 7 / 6);
+  background: none;
+  font: inherit;
+  text-align: left;
+  color: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd) button.k-relay-node {
+  cursor: pointer;
+}
+:is(.kettu-settings, .kettu-sd) button.k-relay-node:focus-visible {
+  outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+:is(.kettu-settings, .kettu-sd) button.k-relay-node:disabled {
+  cursor: not-allowed;
+  opacity: 0.52;
+}
+:is(.kettu-settings, .kettu-sd) .k-listen {
+  padding: 6px;
+}
+:is(.kettu-settings, .kettu-sd) .k-listen__row {
+  width: 100%;
+  padding: 0 8px;
+  border: 0;
+  border-radius: calc(var(--radius) * 7 / 6);
+  background: none;
+  font: inherit;
+  text-align: left;
+  color: var(--ink);
+  cursor: pointer;
+}
+:is(.kettu-settings, .kettu-sd) .k-listen__row[data-selected] {
+  background: var(--control-on-tint);
+}
+:is(.kettu-settings, .kettu-sd) .k-listen__row:focus-visible {
+  outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+:is(.kettu-settings, .kettu-sd) .k-listen__row:disabled {
+  cursor: default;
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-node--static {
+  cursor: default;
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-node__check {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border: var(--border-width) solid var(--line-strong);
+  border-radius: calc(var(--radius) * 2 / 3);
+  background: var(--card);
+  color: var(--on-ink);
+  transition:
+    background var(--duration-fast) ease,
+    border-color var(--duration-fast) ease;
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-node__check--radio {
+  border-radius: 50%;
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-node[data-selected] .k-relay-node__check {
+  border-color: var(--ink);
+  background: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-node__check--locked {
+  border-color: var(--line);
+  background: var(--chip);
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-node__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: calc(1px * var(--spacing-scale));
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-node__sub {
+  overflow: hidden;
+  font-size: var(--text-small);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-node__sep {
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-node__latency {
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-node__latency[data-latency-tier='low'] {
+  color: var(--success);
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-node__latency[data-latency-tier='medium'] {
+  color: var(--warning);
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-node__latency[data-latency-tier='high'] {
+  color: var(--danger);
+}
+.kettu-sd__title-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+}
+:is(.kettu-settings, .kettu-sd) .k-inset--callout {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 10px 12px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+}
+:is(.kettu-settings, .kettu-sd) .k-inset--callout > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-inset--info {
+  background: color-mix(in srgb, var(--accent) 8%, var(--frame));
+}
+:is(.kettu-settings, .kettu-sd) .k-inset--info > svg {
+  color: var(--accent);
+}
+:is(.kettu-settings, .kettu-sd) .k-inset--warn {
+  background: var(--settings-warn-bg);
+  color: var(--settings-warn-ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-inset--warn > svg {
+  color: var(--warning);
+}

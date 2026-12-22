@@ -722,6 +722,8 @@ export interface FromSession {
   event?: FromKettuEvent
   /** The sender's turn was set off by someone else's text, so the receiver's is too. */
   outside?: true
+  /** The delivery id of the webhook call the message carries. */
+  webhookCall?: string
 }
 
 /** What a Bot's work session waits on when Kettu wakes the Bot's chat to decide it. */
@@ -1089,7 +1091,12 @@ export function parseFromSession(value: unknown): FromSession | undefined {
     ...(handoff ? { handoff } : {}),
     ...(event ? { event } : {}),
     ...(raw.outside === true ? { outside: true as const } : {}),
+    ...(isWebhookCallId(raw.webhookCall) ? { webhookCall: raw.webhookCall } : {}),
   }
+}
+
+export function isWebhookCallId(value: unknown): value is string {
+  return typeof value === 'string' && value !== '' && value.length <= 80
 }
 
 /** A message the owner sent from a Bot's chat channel: where it came from, for its line and the reply. */

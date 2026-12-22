@@ -323,8 +323,12 @@ export interface Figures {
   /** The range's tokens, whatever the metric. */
   tokens: number
   parts: TokenParts
+  /** The local dates counted, whatever the size of the periods. */
   days: number
   activeDays: number
+  /** The hours or days summed, as `dayTotals` was given them. */
+  periods: number
+  activePeriods: number
   /** Over the active days; null with none. */
   average: number | null
   /** The day with the most of the metric, the first of equals; null when none has any. */
@@ -344,15 +348,20 @@ export function figures(
   const parts = { ...ZERO }
   let total = 0
   let tokens = 0
-  let activeDays = 0
+  const dates = new Set<number>()
+  const activeDates = new Set<number>()
+  let activePeriods = 0
   let peak: Figures['peak'] = null
-  let count = 0
+  let periods = 0
   let priced = false
   for (const day of days) {
     if (day.day < range.from || day.day >= range.to) continue
-    count++
+    const date = dayOf(day.day)
+    periods++
+    dates.add(date)
     if (day.total <= 0) continue
-    activeDays++
+    activePeriods++
+    activeDates.add(date)
     tokens += day.total
     addInto(parts, day.parts)
     if (day.parts.cost !== null) priced = true
@@ -360,13 +369,16 @@ export function figures(
     total += value
     if (value > 0 && (!peak || value > peak.total)) peak = { day: day.day, total: value }
   }
+  const activeDays = activeDates.size
   const inputSide = parts.input + parts.cacheRead + parts.cacheWrite
   return {
     total,
     tokens,
     parts,
-    days: count,
+    days: dates.size,
     activeDays,
+    periods,
+    activePeriods,
     average: activeDays > 0 ? total / activeDays : null,
     peak,
     cacheShare: inputSide > 0 ? parts.cacheRead / inputSide : null,

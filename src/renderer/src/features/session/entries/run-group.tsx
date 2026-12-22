@@ -14,6 +14,7 @@ import type { ToolCallLabels } from '@renderer/components/affect/tool-call-card'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ToolCallGroup } from '@renderer/components/affect/tool-call-card'
 import { cn } from '@renderer/lib/utils'
+import { uiScale } from '@renderer/lib/ui-scale'
 import { useFindRevealGroupNonce } from '@renderer/stores/find'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useEntryAnimation } from '../use-thread'
@@ -197,7 +198,7 @@ export const RunGroup = memo(function RunGroup({
   const open = useCallback(
     (next: boolean) => {
       if (next && !opened) {
-        const fit = Math.ceil(window.innerHeight / STEP_PX)
+        const fit = Math.ceil(window.innerHeight / (STEP_PX * uiScale()))
         setShownSteps(fit)
         setLateFrom(fit)
       }

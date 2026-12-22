@@ -69,18 +69,18 @@
   display: grid;
   flex: 1;
   min-width: 0;
-  min-height: 32px;
+  min-height: calc(32px * var(--ui-scale));
   align-content: center;
 }
 .k-alert b {
   font-size: var(--ui-size);
-  line-height: 20px;
+  line-height: calc(20px * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--shell-strong);
 }
 .k-alert small {
   font-size: var(--text-small);
-  line-height: 16px;
+  line-height: calc(16px * var(--ui-scale));
   color: var(--shell-muted);
   overflow-wrap: anywhere;
 }
@@ -101,12 +101,12 @@
   flex: none;
   align-items: center;
   gap: calc(3px * var(--spacing-scale));
-  height: 18px;
+  height: calc(18px * var(--ui-scale));
   padding: 0 6px;
   border-radius: calc(var(--radius) * 1.5);
   background: color-mix(in srgb, var(--focus) 12%, transparent);
   font-size: var(--text-caption);
-  line-height: 18px;
+  line-height: calc(18px * var(--ui-scale));
   color: color-mix(in srgb, var(--focus) 85%, var(--shell-ink));
   white-space: nowrap;
 }
@@ -120,13 +120,13 @@
   display: inline-flex;
   flex: none;
   align-items: center;
-  height: 18px;
+  height: calc(18px * var(--ui-scale));
   padding: 0 6px;
   border-radius: calc(var(--radius) * 1.5);
   background: var(--bg-subtle);
   box-shadow: inset 0 0 0 0.5px var(--shell-line-soft);
   font-size: var(--text-caption);
-  line-height: 18px;
+  line-height: calc(18px * var(--ui-scale));
   color: var(--shell-muted);
   white-space: nowrap;
 }
@@ -148,7 +148,7 @@
   display: flex;
   align-items: center;
   gap: calc(8px * var(--spacing-scale));
-  height: 40px;
+  height: calc(40px * var(--ui-scale));
   padding: 0 12px 0 8px;
   font-size: var(--ui-size);
   cursor: pointer;
@@ -162,8 +162,8 @@
   color: var(--shell-faint);
 }
 .kmp-arow__more {
-  width: 24px !important;
-  height: 24px !important;
+  width: calc(24px * var(--ui-scale)) !important;
+  height: calc(24px * var(--ui-scale)) !important;
   color: var(--shell-muted);
 }
 .kmp-arow__main--compact {
@@ -175,7 +175,7 @@
   padding: 10px 12px;
   border-top: 0.5px solid var(--shell-line-soft);
   font-size: var(--text-small);
-  line-height: 17px;
+  line-height: calc(17px * var(--ui-scale));
   color: var(--shell-muted);
 }
 .kmp-arow__mark {
@@ -194,7 +194,7 @@
 }
 .kmp-official-adv {
   font-size: var(--text-small);
-  line-height: 18px;
+  line-height: calc(18px * var(--ui-scale));
   color: var(--shell-muted);
 }
 .kmp-official-adv p {
@@ -222,7 +222,7 @@
 }
 .kmp-arow__fix {
   margin-left: 2px;
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
 }
 
 .kmp-adv {
@@ -242,7 +242,7 @@
   gap: 8px;
   padding: 6px 8px 6px 10px;
   border-bottom: 0.5px solid var(--shell-line-soft);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   font-weight: 500;
   color: var(--shell-ink);
 }
@@ -252,7 +252,7 @@
   gap: 6px;
 }
 .kmp-adv__models-h small {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-scale));
   font-weight: 400;
   color: var(--shell-faint);
   font-variant-numeric: tabular-nums;
@@ -263,13 +263,13 @@
   gap: 2px;
 }
 .kmp-adv__models-act .ui-buttonc {
-  height: 24px;
-  font-size: 12px;
+  height: calc(24px * var(--ui-scale));
+  font-size: calc(12px * var(--ui-scale));
 }
 .kmp-adv__empty {
   padding: 10px 12px;
-  font-size: 12px;
-  line-height: 17px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
   color: var(--shell-muted);
 }
 .kmp-adv__picker .kmp-chip {
@@ -286,7 +286,7 @@
   margin-top: 12px;
   padding-top: 10px;
   border-top: 0.5px solid var(--shell-line-soft);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
 }
 .kmp-adv__foot-links {
   display: inline-flex;
@@ -299,7 +299,7 @@
   border: 0;
   background: none;
   font: inherit;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--danger);
   white-space: nowrap;
   cursor: pointer;
@@ -318,12 +318,12 @@
   align-items: center;
   gap: 6px;
   padding: 8px 16px 2px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-scale));
   font-weight: 500;
   color: var(--shell-faint);
 }
 .kmp-fav-group__h small {
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   font-weight: 400;
   font-variant-numeric: tabular-nums;
 }
@@ -336,7 +336,7 @@
   display: grid;
   gap: calc(6px * var(--spacing-scale));
   font-size: var(--text-small);
-  line-height: 16px;
+  line-height: calc(16px * var(--ui-scale));
   color: var(--shell-muted);
 }
 .kmp-bridge--progress [data-slot='progress-indicator'] {
@@ -356,7 +356,7 @@
 .kmp-adv__grid .kettu-sd__field label {
   display: block;
   margin-bottom: 4px;
-  font-size: calc(11.5px * var(--type-scale-caption));
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
   color: var(--shell-muted);
 }
 .kmp-adv__grid .k-select,
@@ -364,8 +364,8 @@
   width: 100%;
 }
 .kmp-adv__grid .k-select {
-  height: 28px;
-  font-size: calc(12.5px * var(--type-scale-small));
+  height: calc(28px * var(--ui-scale));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   background: var(--shell-card);
 }
 .kmp-adv__term {
@@ -373,13 +373,13 @@
   align-items: center;
   gap: calc(10px * var(--spacing-scale));
   margin-top: 10px;
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   color: var(--shell-ink);
   cursor: pointer;
 }
 .kmp-adv__term code {
   font-family: var(--font-mono);
-  font-size: calc(11.5px * var(--type-scale-caption));
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
 }
 
 .kmp-agent-foot {
@@ -388,7 +388,7 @@
   gap: calc(6px * var(--spacing-scale));
   margin: 8px 2px 0;
   font-size: var(--text-small);
-  line-height: 17px;
+  line-height: calc(17px * var(--ui-scale));
   color: var(--shell-muted);
 }
 .kmp-agent-foot svg {
@@ -405,7 +405,7 @@
 }
 .kmp-agent-empty > p:first-child {
   margin: 0 0 6px !important;
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   color: var(--shell-muted);
 }
 .kmp-agent-empty .kmp-cat-grid {
@@ -415,7 +415,7 @@
   display: flex;
   align-items: center;
   margin: 6px 0 0 !important;
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
 }
 
 /* Inline status banners & two-column dialog rows */
@@ -426,7 +426,7 @@
   padding: 10px 12px;
   border-radius: var(--radius-card);
   font-size: var(--ui-size);
-  line-height: 18px;
+  line-height: calc(18px * var(--ui-scale));
 }
 .kmp-result > svg {
   flex: none;
@@ -479,7 +479,7 @@
   display: inline-flex;
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
-  height: 28px;
+  height: calc(28px * var(--ui-scale));
   padding: 0 8px;
   border-radius: calc(var(--radius) * 4 / 3);
   font-size: var(--ui-size);
@@ -581,8 +581,8 @@
 .kettu-settings .kmp-row__r .ui-ss-select {
   width: auto;
   min-width: 0;
-  max-width: 260px;
-  height: 28px;
+  max-width: calc(260px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
   justify-content: flex-end;
   gap: calc(6px * var(--spacing-scale));
   margin-right: -6px;

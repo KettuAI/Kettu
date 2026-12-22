@@ -123,7 +123,7 @@ export function FigureCards({
   const requests = metricValue(facts.parts, 'requests', scope) ?? 0
   const cost = facts.parts.cost
   const per = hours?.unit ?? 'day'
-  const perPeriod = (value: number) => (span.activeDays > 0 ? value / span.activeDays : null)
+  const perPeriod = (value: number) => (span.activePeriods > 0 ? value / span.activePeriods : null)
   const unpriced = facts.parts.unpricedTokens
   const cache = fromCache(facts.parts)
 
@@ -188,8 +188,8 @@ export function FigureCards({
               i18nKey={`figures.tokensPer.${per}`}
               values={{
                 value: formatCount(average),
-                active: span.activeDays,
-                count: span.days,
+                active: span.activePeriods,
+                count: span.periods,
               }}
               components={{ b: <b /> }}
             />

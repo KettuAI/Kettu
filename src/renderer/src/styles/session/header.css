@@ -1,0 +1,1387 @@
+/* The session's top bar: the session on the left; on the right, what is happening in it as quiet
+   icons and counts with no fill. Each group draws one hover highlight that glides between its
+   items (GlideHighlight), so the items draw no hover fill of their own. */
+.ks-crumb-sep {
+  display: inline-flex;
+  flex: none;
+  color: var(--shell-faint);
+}
+.ks-glide-zone {
+  position: relative;
+}
+.ks-glide-zone :is(.ks-crumb, .ks-title, .ks-title-more, .ks-chip, .kp-tool) {
+  position: relative;
+}
+.ks-glide-zone
+  :is(.ks-crumb, .ks-title, .ks-title-more, .ks-chip, .kp-tool):is(
+    :hover,
+    [aria-expanded='true'],
+    [data-popup-open]
+  ):not([aria-pressed='true']) {
+  background: transparent;
+}
+/* An item whose popup is open keeps a fill while the highlight is on another one. */
+.ks-glide-zone :is(.ks-crumb, .ks-title-more, .ks-chip)[data-popup-open]:not([data-highlighted]) {
+  background: var(--bg-hover);
+}
+/* Rows of these popover lists share one gliding highlight, so they draw no hover fill. */
+:is(.ks-family__list, .ks-overflow-list__rows, .ks-workspace-scripts-list, .ks-branch__list)
+  :is(
+    .ks-family__row,
+    .ks-family__finished-toggle,
+    .ks-family__show-more,
+    .ks-overflow-row,
+    .ks-workspace-script-row,
+    .ks-branch__row
+  ) {
+  position: relative;
+}
+.ks-header-chips {
+  display: inline-flex;
+  flex: 0 1 auto;
+  gap: calc(2px * var(--spacing-scale));
+  align-items: center;
+}
+.ks-header-sep {
+  flex: none;
+  width: var(--hairline);
+  height: calc(16px * var(--ui-scale));
+  margin: 0 4px;
+  background: var(--border-default);
+}
+.ks-title-more {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: calc(22px * var(--ui-scale));
+  height: calc(22px * var(--ui-scale));
+  border-radius: var(--radius);
+  color: var(--shell-faint);
+  outline: none;
+  transition: color var(--duration-sm) ease;
+}
+.ks-title-more:is(:hover, [data-highlighted], [data-popup-open]) {
+  color: var(--shell-ink);
+}
+.ks-title-more:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.ks-chip {
+  display: inline-flex;
+  flex: none;
+  gap: calc(5px * var(--spacing-scale));
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  height: calc(26px * var(--ui-scale));
+  padding: 0 7px;
+  border-radius: calc(var(--radius) * 7 / 6);
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--shell-muted);
+  white-space: nowrap;
+  transition: color var(--duration-sm) ease;
+}
+.ks-chip:is(:hover, [data-highlighted], [data-popup-open]) {
+  color: var(--shell-ink);
+}
+.ks-chip:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+/* When the bar is short, the plan's step shortens before anything is cut,
+   keeping its ring and count intact so they never spill into the separator or tools. */
+.ks-header-chips .ks-plan-chip {
+  flex: 0 1 auto;
+  min-width: auto;
+}
+.ks-plan-chip__count {
+  flex: none;
+}
+.ks-chip--icon {
+  justify-content: center;
+  width: 26px;
+  padding: 0;
+}
+.ks-chip__icon {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+/* What a sub-session is doing, as a dot on its icon. */
+.ks-chip__dot {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  width: var(--status-dot-size);
+  height: var(--status-dot-size);
+  border-radius: var(--status-dot-radius);
+  background: var(--status-dot-running);
+  box-shadow: 0 0 0 var(--border-width-strong) var(--bg-app);
+}
+.ks-chip__dot[data-tone='background'] {
+  background: var(--shell-faint);
+}
+.ks-chip__dot[data-tone='waiting'] {
+  background: var(--status-dot-waiting);
+}
+.ks-chip__dot[data-tone='error'] {
+  background: var(--status-dot-error);
+}
+.ks-chip__text {
+  min-width: 0;
+  max-width: calc(220px * var(--ui-scale));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--shell-ink);
+}
+.ks-chip__num {
+  color: var(--shell-muted);
+}
+.ks-chip:is(:hover, [data-highlighted], [data-popup-open]) .ks-chip__num {
+  color: var(--shell-ink);
+}
+.ks-chip__dim {
+  color: var(--shell-faint);
+}
+/* Counts say enough: the spelled-out labels stay in the tooltips and popovers. */
+.ks-header-chips .ks-chip__full,
+.ks-header-chips .ks-chip__compact-icon,
+.ks-header-chips .ks-chip__chev {
+  display: none;
+}
+.ks-chip--warn,
+.ks-chip--warn:is(:hover, [data-highlighted], [data-popup-open]) {
+  color: var(--warning);
+}
+.ks-chip--overflow {
+  padding: 0 7px;
+  font-weight: var(--weight-medium);
+}
+
+/* Narrower bars keep the plan's step only while there is room, then only its ring and count. */
+.ks-header-group[data-header-tier='mid'] .ks-plan-chip__text {
+  max-width: calc(150px * var(--ui-scale));
+}
+.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-plan-chip {
+  flex: none;
+}
+.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-plan-chip__text {
+  display: none;
+}
+.ks-header-group[data-header-tier='xs'] .ks-plan-chip {
+  justify-content: center;
+  width: 26px;
+  padding: 0;
+}
+.ks-header-group[data-header-tier='xs'] .ks-plan-chip__count {
+  display: none;
+}
+
+/* Breadcrumbs and round badges fold into compact marks in narrow/xs bars so the title breathes;
+   a parent session's crumb becomes a way back. */
+.ks-round-badge__short,
+.ks-crumb__back {
+  display: none;
+}
+.ks-crumb__mark {
+  display: inline-flex;
+  flex: none;
+}
+.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-crumb {
+  min-width: 0;
+  gap: calc(3px * var(--spacing-scale));
+  padding: 0 5px;
+}
+.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs'])
+  .ks-crumb:has(.ks-crumb__label) {
+  flex-shrink: 0;
+}
+.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-crumb__label,
+.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-round-badge__full,
+.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs'])
+  .ks-crumb:has(.ks-crumb__back)
+  .ks-crumb__mark {
+  display: none;
+}
+.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-crumb__back {
+  display: inline-flex;
+}
+.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-round-badge__short {
+  display: inline;
+}
+
+/* Overflow summary popover (+N) with inline drill-down back bar. */
+.ks-overflow-list {
+  display: flex;
+  flex-direction: column;
+}
+.ks-overflow-list__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 10px 12px 8px;
+  border-bottom: var(--hairline) solid var(--border-subtle);
+}
+.ks-overflow-list__title {
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+.ks-overflow-list__count {
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+.ks-overflow-list__rows {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  padding: 6px;
+}
+.ks-overflow-row {
+  display: flex;
+  align-items: center;
+  gap: calc(9px * var(--spacing-scale));
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: calc(var(--radius) * 7 / 6);
+  background: transparent;
+  font: inherit;
+  color: var(--text-primary);
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color var(--duration-xs) ease;
+}
+.ks-overflow-row:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.ks-overflow-row--static {
+  cursor: default;
+}
+.ks-overflow-row__icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  color: var(--icon-default);
+}
+.ks-overflow-row__main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.ks-overflow-row__label {
+  overflow: hidden;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-overflow-row__sub {
+  overflow: hidden;
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-overflow-row__end {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.ks-overflow-sub {
+  display: flex;
+  flex-direction: column;
+}
+.ks-overflow-sub__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 8px 10px;
+  border-bottom: var(--hairline) solid var(--border-subtle);
+}
+.ks-overflow-sub__back {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: calc(24px * var(--ui-scale));
+  padding: 0 7px 0 4px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+.ks-overflow-sub__back:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.ks-overflow-sub__back:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.ks-workspace-pop {
+  overflow: hidden;
+}
+.ks-workspace-pop__head {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px 8px;
+  border-bottom: var(--hairline) solid var(--border-subtle);
+}
+.ks-workspace-pop__title {
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+.ks-workspace-pop__mode {
+  display: inline-flex;
+  align-items: center;
+  height: calc(19px * var(--ui-scale));
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+}
+.ks-workspace-pop__mode--writable {
+  background: var(--success-tint);
+  color: var(--success);
+}
+.ks-workspace-pop__mode--readonly {
+  background: var(--info-tint);
+  color: var(--text-secondary);
+}
+.ks-workspace-pop__warn {
+  display: flex;
+  gap: calc(7px * var(--spacing-scale));
+  align-items: flex-start;
+  margin: 8px 10px 2px;
+  padding: 8px 10px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: var(--warning-tint);
+  box-shadow: inset 0 0 0 var(--hairline) var(--tone-amber-edge);
+  font-size: var(--text-small);
+  line-height: 1.4;
+  color: var(--warning);
+}
+.ks-workspace-pop__note {
+  margin: 8px 10px 2px;
+  padding: 7px 10px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: var(--info-tint);
+  font-size: var(--text-small);
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+.ks-workspace-pop__list {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 6px;
+}
+.ks-workspace-pop__row {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+  padding: 6px 8px;
+  border-radius: calc(var(--radius) * 7 / 6);
+}
+.ks-workspace-pop__row--dim {
+  opacity: 0.72;
+}
+.ks-workspace-pop__name-line {
+  display: flex;
+  gap: calc(6px * var(--spacing-scale));
+  align-items: center;
+  min-width: 0;
+}
+.ks-workspace-pop__name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-workspace-pop__tag {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: calc(16px * var(--ui-scale));
+  padding: 0 5px;
+  border-radius: calc(var(--radius) * 2 / 3);
+  background: color-mix(in srgb, var(--merged) 12%, transparent);
+  font-size: calc(10.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--merged);
+}
+.ks-workspace-pop__tag--primary {
+  background: var(--control-on-tint);
+  color: var(--control-on);
+}
+.ks-workspace-pop__tag--warn {
+  background: var(--warning-tint);
+  color: var(--warning);
+}
+.ks-workspace-pop__branch {
+  display: flex;
+  gap: calc(5px * var(--spacing-scale));
+  align-items: center;
+  min-width: 0;
+  margin-top: 4px;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  color: var(--text-secondary);
+}
+.ks-workspace-pop__path {
+  overflow: hidden;
+  margin-top: 1px;
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-workspace-section {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--spacing-scale));
+  padding: 8px 10px;
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.ks-workspace-section:first-child,
+.ks-workspace-pop__head + .ks-workspace-section {
+  border-top: 0;
+}
+.ks-workspace-section--folders {
+  padding-bottom: 4px;
+}
+.ks-workspace-section--folders .ks-workspace-pop__list {
+  padding: 0;
+}
+.ks-workspace-section--folders .ks-workspace-pop__warn,
+.ks-workspace-section--folders .ks-workspace-pop__note {
+  margin: 0;
+}
+.ks-workspace-section__head {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px;
+}
+.ks-workspace-section__title {
+  display: inline-flex;
+  gap: calc(5px * var(--spacing-scale));
+  align-items: center;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  color: var(--text-secondary);
+}
+.ks-workspace-section__count {
+  font-size: var(--text-caption);
+  font-weight: var(--weight-normal);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+.ks-workspace-section__add {
+  display: inline-flex;
+  gap: var(--space-1);
+  align-items: center;
+  height: calc(22px * var(--ui-scale));
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  font: inherit;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--control-on);
+  cursor: pointer;
+  transition: background-color var(--duration-xs) ease;
+}
+.ks-workspace-section__add:hover:not(:disabled) {
+  background: var(--control-on-tint);
+}
+.ks-workspace-section__add:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.ks-workspace-section__add:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.ks-workspace-open-split {
+  display: flex;
+  align-items: stretch;
+  overflow: hidden;
+  border: var(--hairline) solid var(--border-default);
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: var(--bg-surface);
+}
+.ks-workspace-open-split__main {
+  display: flex;
+  flex: 1;
+  gap: calc(7px * var(--spacing-scale));
+  align-items: center;
+  min-width: 0;
+  height: calc(30px * var(--ui-scale));
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--duration-xs) ease;
+}
+.ks-workspace-open-split__main:hover {
+  background: var(--bg-hover);
+}
+.ks-workspace-open-split__main:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.ks-workspace-open-split__toggle {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: calc(30px * var(--ui-scale));
+  padding: 0;
+  border: 0;
+  border-left: var(--hairline) solid var(--border-default);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+.ks-workspace-open-split__toggle:hover,
+.ks-workspace-open-split__toggle[aria-expanded='true'] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.ks-workspace-open-split__toggle:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.ks-workspace-open-list {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-height: 228px;
+  overflow-y: auto;
+  padding: 4px;
+  border: var(--hairline) solid var(--border-subtle);
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: var(--bg-subtle);
+}
+.ks-workspace-open-list__group {
+  display: flex;
+  flex-direction: column;
+  gap: calc(1px * var(--spacing-scale));
+}
+.ks-workspace-open-list__label {
+  padding: 4px 7px 2px;
+  font-size: calc(10.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  color: var(--text-tertiary);
+}
+.ks-workspace-open-list__state {
+  padding: 6px 8px;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.ks-workspace-open-list__footer {
+  padding-top: 4px;
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.ks-workspace-open-item {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  height: calc(28px * var(--ui-scale));
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  font: inherit;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.ks-workspace-open-item:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.ks-workspace-open-item__check {
+  flex: none;
+  color: var(--control-on);
+}
+.ks-workspace-scripts-empty {
+  display: flex;
+  flex-direction: column;
+  gap: calc(7px * var(--spacing-scale));
+  align-items: flex-start;
+  padding: 9px 10px;
+  border: var(--hairline) dashed var(--border-default);
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: var(--bg-subtle);
+}
+.ks-workspace-scripts-empty__text {
+  margin: 0;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: 1.45;
+  color: var(--text-tertiary);
+}
+.ks-workspace-scripts-empty__btn {
+  display: inline-flex;
+  gap: calc(5px * var(--spacing-scale));
+  align-items: center;
+  height: calc(24px * var(--ui-scale));
+  padding: 0 9px;
+  border: var(--hairline) solid var(--border-default);
+  border-radius: var(--radius);
+  background: var(--bg-surface);
+  font: inherit;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background-color var(--duration-xs) ease;
+}
+.ks-workspace-scripts-empty__btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.ks-workspace-scripts-empty__btn:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.ks-workspace-scripts-list {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  max-height: 220px;
+  overflow-y: auto;
+  /* Room for the glide highlight, whose whole-pixel height can pass the last row. */
+  padding-bottom: 1px;
+}
+.ks-workspace-script-row {
+  display: flex;
+  gap: var(--space-1);
+  align-items: center;
+  min-width: 0;
+  border-radius: calc(var(--radius) * 7 / 6);
+  transition: background-color var(--duration-xs) ease;
+}
+.ks-workspace-script-row__run {
+  display: flex;
+  flex: 1;
+  gap: var(--space-2);
+  align-items: center;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: calc(var(--radius) * 7 / 6);
+  background: transparent;
+  font: inherit;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.ks-workspace-script-row__run:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.ks-workspace-script-row__run:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.ks-workspace-script-row__icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  color: var(--text-secondary);
+}
+.ks-workspace-script-row:hover .ks-workspace-script-row__icon {
+  color: var(--control-on);
+}
+.ks-workspace-script-row__name {
+  display: block;
+  overflow: hidden;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  line-height: 1.3;
+  color: var(--text-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-workspace-script-row__cmd {
+  display: block;
+  overflow: hidden;
+  margin-top: 1px;
+  font-size: var(--text-caption);
+  line-height: 1.3;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-workspace-script-row__actions {
+  display: inline-flex;
+  flex: none;
+  gap: calc(1px * var(--spacing-scale));
+  align-items: center;
+  padding-right: 4px;
+  opacity: 0;
+  transition: opacity var(--duration-xs) ease;
+}
+.ks-workspace-script-row:hover .ks-workspace-script-row__actions,
+.ks-workspace-script-row:focus-within .ks-workspace-script-row__actions {
+  opacity: 1;
+}
+.ks-workspace-script-act {
+  display: inline-grid;
+  place-items: center;
+  width: calc(22px * var(--ui-scale));
+  height: calc(22px * var(--ui-scale));
+  padding: 0;
+  border: 0;
+  border-radius: calc(var(--radius) * 5 / 6);
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+.ks-workspace-script-act:hover:not(:disabled) {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+.ks-workspace-script-act--danger:hover:not(:disabled) {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+.ks-workspace-script-act:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.ks-workspace-script-act:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+.ks-workspace-form {
+  display: flex;
+  flex-direction: column;
+}
+.ks-workspace-form__body {
+  display: flex;
+  flex-direction: column;
+  gap: calc(10px * var(--spacing-scale));
+  padding: 10px 12px;
+}
+.ks-workspace-form__field {
+  display: flex;
+  flex-direction: column;
+  gap: calc(5px * var(--spacing-scale));
+}
+.ks-workspace-form__label {
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+}
+.ks-workspace-icon-grid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: var(--space-1);
+}
+.ks-workspace-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  height: 28px;
+  padding: 0;
+  border: var(--hairline) solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-xs) ease,
+    border-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+.ks-workspace-icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.ks-workspace-icon-btn--active {
+  border-color: var(--control-on);
+  background: var(--control-on-tint);
+  color: var(--control-on);
+}
+.ks-workspace-icon-btn:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.ks-workspace-form__hint {
+  margin: 0;
+  font-size: var(--text-caption);
+  line-height: 1.4;
+  color: var(--text-tertiary);
+}
+.ks-workspace-form__error {
+  margin: 0;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: 1.4;
+  color: var(--danger);
+}
+.ks-workspace-form__foot {
+  display: flex;
+  gap: calc(6px * var(--spacing-scale));
+  align-items: center;
+  justify-content: flex-end;
+  padding: 8px 12px 10px;
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.ks-plan-chip {
+  flex: none;
+}
+.ks-plan-ring {
+  flex: none;
+}
+.ks-plan-ring :is(path, circle) {
+  fill: none;
+  stroke: var(--shell-line-strong);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+}
+.ks-plan-ring [data-status='completed'] {
+  stroke: var(--thread-trail);
+}
+.ks-plan-ring [data-status='in_progress'] {
+  stroke: color-mix(in srgb, var(--thread-trail) 45%, transparent);
+}
+/* The popover itself is invisible: the Agent Trail card is the panel, with its own surface, radius
+   and hairline shadow. */
+.ks-plan-pop {
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  box-shadow: none;
+}
+.ui-atrc.ks-plan-trail {
+  max-width: none;
+  max-height: min(460px * var(--ui-scale), 70vh);
+  overflow: hidden auto;
+}
+/* Inside the header overflow popover the trail drops its card, since that popover is the panel. */
+.ui-atrc.ks-plan-trail--flat {
+  padding: 2px 8px 8px;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+/* App Shell's buttons inherit their color, which outranks a color utility. */
+/* 顶栏左侧导航胶囊统一左对齐，避免收缩时继承按钮居中对齐导致左侧图标被裁切。 */
+.ks-crumb {
+  justify-content: flex-start;
+  color: var(--shell-muted);
+}
+.ks-title,
+.ks-crumb:hover,
+.ks-crumb[data-popup-open] {
+  color: var(--shell-ink);
+}
+/* Only the words that ask for the user take a color; the icon keeps its own, with the dot. */
+.ks-family-chip--waiting .ks-chip__text {
+  color: var(--attention);
+}
+.ks-family-chip--error .ks-chip__text {
+  color: var(--danger);
+}
+.ks-family {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+.ks-family__head {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 12px 12px 10px;
+  border-bottom: calc(var(--border-width) * 0.5) solid var(--border-subtle);
+}
+.ks-family__title-row {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+}
+.ks-family__title {
+  font-size: var(--text-small);
+  font-weight: var(--weight-semibold);
+  color: var(--shell-ink);
+}
+.ks-family__count {
+  font-size: var(--text-caption);
+  color: var(--shell-muted);
+}
+.ks-family__activity {
+  margin-left: auto;
+  font-size: var(--text-caption);
+  color: var(--shell-muted);
+  white-space: nowrap;
+}
+.ks-family__activity--waiting {
+  color: var(--attention);
+}
+.ks-family__activity--error {
+  color: var(--danger);
+}
+.ks-family__rollup {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+.ks-family__metric {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  min-width: 0;
+}
+.ks-family__metric-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(6px * var(--spacing-scale));
+}
+.ks-family__metric-label {
+  font-size: var(--text-caption);
+  color: var(--shell-muted);
+}
+.ks-family__metric-value {
+  font-size: calc(14px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  line-height: calc(20px * var(--ui-scale));
+  color: var(--shell-ink);
+}
+.ks-family__metric-sub {
+  font-size: var(--text-caption);
+  line-height: calc(15px * var(--ui-scale));
+  color: var(--shell-muted);
+}
+.ks-family__loading {
+  display: inline-flex;
+  align-items: center;
+  color: var(--shell-muted);
+}
+.ks-family__unavailable {
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--shell-muted);
+}
+.ks-family__tag {
+  font-size: var(--text-caption);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.ks-family__notice {
+  display: flex;
+  align-items: flex-start;
+  gap: calc(6px * var(--spacing-scale));
+  font-size: var(--text-caption);
+  line-height: calc(15px * var(--ui-scale));
+  color: var(--shell-muted);
+}
+.ks-family__list {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  max-height: 320px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  /* The kept gutter stands in for most of the right padding, so rows line up with the header
+     rollup and never shift on expand or collapse. */
+  padding: 6px 2px 6px 6px;
+}
+.ks-family__group {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  min-width: 0;
+}
+.ks-family__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px 7px 10px;
+  border: 0;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: transparent;
+  color: var(--shell-ink);
+  text-align: left;
+  transition: background-color var(--duration-xs) ease;
+}
+.ks-family__row--finished {
+  padding: 6px 8px 6px 10px;
+}
+.ks-family__row--finished .ks-family__row-title {
+  font-weight: 450;
+}
+.ks-family__row:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1px;
+}
+.ks-family__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  color: var(--shell-muted);
+  --agent-dot-ring: var(--shell-card);
+}
+.ks-family__main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: calc(1px * var(--spacing-scale));
+  min-width: 0;
+}
+.ks-family__row-top {
+  display: flex;
+  align-items: center;
+  gap: calc(5px * var(--spacing-scale));
+  min-width: 0;
+}
+.ks-family__row-title {
+  overflow: hidden;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  line-height: calc(17px * var(--ui-scale));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--shell-ink);
+}
+.ks-family__badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  font-size: var(--text-caption);
+  line-height: calc(16px * var(--ui-scale));
+  white-space: nowrap;
+}
+.ks-family__badge--root {
+  color: var(--text-tertiary);
+}
+.ks-family__badge--current {
+  font-weight: var(--weight-medium);
+  color: var(--control-on);
+}
+.ks-family__row-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  font-size: var(--text-caption);
+  line-height: calc(15px * var(--ui-scale));
+  color: var(--shell-muted);
+}
+.ks-family__usage {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: calc(1px * var(--spacing-scale));
+  min-width: calc(68px * var(--ui-scale));
+  line-height: calc(15px * var(--ui-scale));
+}
+.ks-family__usage-primary {
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--shell-ink);
+}
+.ks-family__usage-secondary {
+  font-size: calc(10.5px * var(--type-scale-caption) * var(--ui-scale));
+  color: var(--shell-muted);
+}
+.ks-family__usage-missing {
+  font-size: var(--text-caption);
+  font-weight: var(--weight-normal);
+  color: var(--shell-muted);
+}
+.ks-family__status-slot {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+}
+.ks-family__idle-dot {
+  width: var(--status-dot-size);
+  height: var(--status-dot-size);
+  border-radius: var(--status-dot-radius);
+  background: var(--status-dot-idle);
+}
+.ks-family__done-mark {
+  display: grid;
+  color: var(--shell-muted);
+}
+.ks-family__finished {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  min-width: 0;
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: calc(var(--border-width) * 0.5) solid var(--border-subtle);
+}
+.ks-family__finished-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  height: calc(30px * var(--ui-scale));
+}
+.ks-family__finished-toggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+  height: calc(30px * var(--ui-scale));
+  padding: 0 8px 0 10px;
+  border: 0;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: transparent;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--text-tertiary);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+.ks-family__finished-toggle:hover {
+  color: var(--shell-ink);
+}
+.ks-family__finished-toggle:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1px;
+}
+.ks-family__finished-chevron {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  color: inherit;
+  transition: transform var(--duration-sm) ease;
+}
+.ks-family__finished-toggle[data-expanded] .ks-family__finished-chevron {
+  transform: rotate(90deg);
+}
+.ks-family__finished-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-family__finished-count {
+  flex: none;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.ks-family__finished-archive {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(4px * var(--spacing-scale));
+  height: calc(22px * var(--ui-scale));
+  margin-right: 4px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--bg-hover);
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+.ks-family__finished-archive:hover:not(:disabled) {
+  background: var(--bg-selected);
+  color: var(--fill-ink);
+}
+.ks-family__finished-archive:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1px;
+}
+.ks-family__finished-archive:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.ks-family__finished-panel {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  min-width: 0;
+  padding-top: 2px;
+}
+.ks-family__finished-search {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  height: calc(28px * var(--ui-scale));
+  margin: 2px 4px 4px;
+  padding: 0 6px 0 9px;
+  border: calc(var(--border-width) * 0.5) solid var(--border-subtle);
+  border-radius: calc(var(--radius) * 7 / 6);
+  background: var(--bg-subtle);
+  color: var(--shell-muted);
+  transition: border-color var(--duration-xs) ease;
+}
+.ks-family__finished-search:focus-within {
+  border-color: var(--focus);
+}
+.ks-family__finished-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  font-size: var(--text-small);
+  color: var(--shell-ink);
+  outline: none;
+}
+.ks-family__finished-input::placeholder {
+  color: var(--shell-muted);
+}
+.ks-family__finished-clear {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: calc(var(--radius) * 2 / 3);
+  background: transparent;
+  color: var(--shell-muted);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+.ks-family__finished-clear:hover {
+  background: var(--bg-hover);
+  color: var(--shell-ink);
+}
+.ks-family__finished-clear:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1px;
+}
+.ks-family__finished-empty {
+  padding: 12px 10px;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
+  text-align: center;
+  color: var(--shell-muted);
+}
+.ks-family__show-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: calc(28px * var(--ui-scale));
+  margin-top: 2px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: transparent;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--shell-muted);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+.ks-family__show-more:hover {
+  color: var(--shell-ink);
+}
+.ks-family__show-more:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1px;
+}
+.ks-family__foot {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: 8px 12px 10px;
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.ks-family__foot-note {
+  display: flex;
+  align-items: flex-start;
+  gap: calc(6px * var(--spacing-scale));
+  margin: 0;
+  font-size: var(--text-caption);
+  line-height: calc(15px * var(--ui-scale));
+  color: var(--shell-muted);
+}
+.ks-family__foot-note > svg {
+  flex: none;
+  margin-top: 1px;
+}

@@ -2,6 +2,7 @@
 "use client";
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useUiScale } from "@renderer/lib/ui-scale";
 
 /*
  * Agent Trail (Clean) – the way an agent works through a task, in a single self-contained file.
@@ -194,7 +195,8 @@ export function AgentTrail({ steps, title, agent, expanded: expandedProp, onExpa
   const uid = useId();
   const now = useNow(list.some((s) => s.state === "running" && typeof s.startedAt === "number"));
   const touch = useTouch();
-  const geo = { row: touch ? ROW_TOUCH : ROW, sub: touch ? SUB_TOUCH : SUB };
+  const scale = useUiScale();
+  const geo = { row: (touch ? ROW_TOUCH : ROW) * scale, sub: (touch ? SUB_TOUCH : SUB) * scale };
 
   // Which steps are open: the running one by default, until someone opens or closes one by hand
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
@@ -711,19 +713,19 @@ const css = /* css */ `
   /* One loop of the light down the trail */
   --ui-atrc-loop: 2400ms;
   /* Row heights – the trail is drawn from them, so change them only together with ROW / SUB in the code */
-  --ui-atrc-row: ${ROW}px;
-  --ui-atrc-sub: ${SUB}px;
+  --ui-atrc-row: calc(${ROW}px * var(--ui-scale));
+  --ui-atrc-sub: calc(${SUB}px * var(--ui-scale));
   display: block;
   box-sizing: border-box;
   width: 100%;
-  max-width: 380px;
+  max-width: calc(380px * var(--ui-scale));
   padding: 4px 8px 10px;
   border-radius: calc(var(--aui-radius-lg, 10px) + 2px);
   background: var(--ui-atrc-card);
   box-shadow: var(--aui-shadow-card, var(--ui-atrc-shadow));
   font-family: var(--aui-font, "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
   font-weight: 400;
   color: var(--ui-atrc-ink);
   text-align: start;
@@ -736,10 +738,10 @@ const css = /* css */ `
 .ui-atrc__list { padding-top: 6px; }
 
 /* ----- Header: the task and how many steps are done ----- */
-.ui-atrc__head { display: flex; align-items: center; gap: 12px; height: 36px; margin: 0 -8px; padding: 0 16px; }
+.ui-atrc__head { display: flex; align-items: center; gap: 12px; height: calc(36px * var(--ui-scale)); margin: 0 -8px; padding: 0 16px; }
 .ui-atrc__task { flex: 1; min-width: 0; overflow: hidden; font-weight: 500; color: var(--ui-atrc-strong); white-space: nowrap; text-overflow: ellipsis; }
 /* Who works on it: the agent's logo and name, quiet, before the count */
-.ui-atrc__agent { display: inline-flex; flex: 0 1 auto; align-items: center; gap: 6px; min-width: 0; height: 22px; padding: 0 8px 0 7px; border-radius: var(--aui-radius-sm, 5px); background: var(--ui-atrc-hover); font-size: 12px; line-height: 16px; color: var(--ui-atrc-text); }
+.ui-atrc__agent { display: inline-flex; flex: 0 1 auto; align-items: center; gap: 6px; min-width: 0; height: calc(22px * var(--ui-scale)); padding: 0 8px 0 7px; border-radius: var(--aui-radius-sm, 5px); background: var(--ui-atrc-hover); font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-atrc-text); }
 .ui-atrc__agent-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 /* A logo: small, in its own colors, on a white disc with a fine edge and a soft shadow – single-color marks take the ink */
 .ui-atrc__logo { display: grid; flex: none; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--ui-atrc-card); box-shadow: 0 0 0 0.5px var(--ui-atrc-logo-edge), 0 1px 2px var(--ui-atrc-logo-shadow); color: var(--ui-atrc-strong); }
@@ -750,7 +752,7 @@ const css = /* css */ `
 /* The step's tool, between the marker and the title */
 .ui-atrc__tool { margin-inline-end: 6px; transition: opacity 300ms ease; }
 .ui-atrc__step[data-state="pending"] .ui-atrc__tool { opacity: 0.55; }
-.ui-atrc__count { flex: none; font-size: 12px; line-height: 16px; color: var(--ui-atrc-muted); font-variant-numeric: tabular-nums; }
+.ui-atrc__count { flex: none; font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-atrc-muted); font-variant-numeric: tabular-nums; }
 
 /* ----- One step: a 32px row, the sub-steps under it ----- */
 .ui-atrc__step { position: relative; }
@@ -828,26 +830,26 @@ div.ui-atrc__row:focus:not(:focus-visible) { outline: none; }
 .ui-atrc__step:is([data-state="running"], [data-state="failed"], [data-state="waiting"]) .ui-atrc__title { color: var(--ui-atrc-ink); }
 .ui-atrc__step[data-state="pending"] .ui-atrc__title { color: var(--ui-atrc-muted); }
 .ui-atrc__title[data-untitled], .ui-atrc__subtitle[data-untitled] { color: var(--ui-atrc-faint) !important; font-weight: 400 !important; }
-.ui-atrc__empty { margin: 0; padding: 8px 8px 4px; font-size: 12px; line-height: 16px; color: var(--ui-atrc-muted); }
+.ui-atrc__empty { margin: 0; padding: 8px 8px 4px; font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-atrc-muted); }
 .ui-atrc__list[hidden] { display: none; }
 .ui-atrc__chev { flex: none; margin-inline-start: 4px; color: var(--ui-atrc-faint); opacity: 0; rotate: -90deg; transition: rotate 200ms var(--ui-atrc-ease), opacity 140ms ease; }
 .ui-atrc:dir(rtl) .ui-atrc__chev { rotate: 90deg; }
 .ui-atrc__step[data-open] .ui-atrc__chev { rotate: 0deg; }
 .ui-atrc__row:is(:hover, :focus-visible) .ui-atrc__chev { opacity: 1; }
 .ui-atrc__meta { display: flex; flex: none; justify-content: flex-end; max-width: 40%; min-width: 0; margin-inline-start: auto; padding-inline-start: 12px; animation: ui-atrc-in 260ms var(--ui-atrc-ease) both; }
-.ui-atrc__time { font-size: 12px; line-height: 16px; color: var(--ui-atrc-faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.ui-atrc__declined { font-size: 12px; font-weight: 500; line-height: 16px; color: var(--ui-atrc-muted); white-space: nowrap; }
+.ui-atrc__time { font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-atrc-faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ui-atrc__declined { font-size: calc(12px * var(--ui-scale)); font-weight: 500; line-height: calc(16px * var(--ui-scale)); color: var(--ui-atrc-muted); white-space: nowrap; }
 .ui-atrc__step[data-state="declined"] .ui-atrc__title { color: var(--ui-atrc-muted); text-decoration: line-through; text-decoration-color: var(--ui-atrc-faint); }
-.ui-atrc__fail { font-size: 12px; font-weight: 500; line-height: 16px; color: var(--ui-atrc-red); white-space: nowrap; }
+.ui-atrc__fail { font-size: calc(12px * var(--ui-scale)); font-weight: 500; line-height: calc(16px * var(--ui-scale)); color: var(--ui-atrc-red); white-space: nowrap; }
 /* Running: what it does, shimmering, and how long it has been at it */
 .ui-atrc__live { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .ui-atrc__status {
   position: relative;
   min-width: 0;
   overflow: hidden;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   font-weight: 500;
-  line-height: 16px;
+  line-height: calc(16px * var(--ui-scale));
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--ui-atrc-accent);
@@ -868,7 +870,7 @@ div.ui-atrc__row:focus:not(:focus-visible) { outline: none; }
   color: color-mix(in srgb, var(--ui-atrc-accent) 35%, var(--ui-atrc-card));
   animation: ui-atrc-shine-back 1300ms linear infinite;
 }
-.ui-atrc__clock { flex: none; min-width: 3ch; font-size: 12px; line-height: 16px; color: var(--ui-atrc-faint); font-variant-numeric: tabular-nums; text-align: end; }
+.ui-atrc__clock { flex: none; min-width: 3ch; font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-atrc-faint); font-variant-numeric: tabular-nums; text-align: end; }
 /* "Needs you" you can answer: the badge opens a small panel under the row */
 .ui-atrc__needs { display: inline-flex; align-items: center; gap: 4px; margin: 0; border: 0; font-family: inherit; cursor: pointer; transition: background-color 140ms ease, box-shadow 140ms ease; }
 .ui-atrc__needs:hover, .ui-atrc__needs[aria-expanded="true"] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-atrc-badge) 30%, transparent); }
@@ -881,14 +883,14 @@ div.ui-atrc__row:focus:not(:focus-visible) { outline: none; }
 .ui-atrc__step[data-out] > .ui-atrc__ask::before { content: ""; position: absolute; top: 0; bottom: 0; inset-inline-start: calc(8px + ${X}px - 0.75px); width: 1.5px; background: var(--ui-atrc-line); }
 .ui-atrc__ask-in { min-height: 0; overflow: hidden; padding-inline: 40px 8px; opacity: 0; translate: 0 -4px; transition: opacity 220ms ease, translate 320ms var(--ui-atrc-ease); }
 .ui-atrc__ask[data-open] .ui-atrc__ask-in { opacity: 1; translate: 0 0; }
-.ui-atrc__ask-text { margin: 2px 0 0; font-size: 12px; line-height: 17px; color: var(--ui-atrc-text); overflow-wrap: anywhere; }
+.ui-atrc__ask-text { margin: 2px 0 0; font-size: calc(12px * var(--ui-scale)); line-height: calc(17px * var(--ui-scale)); color: var(--ui-atrc-text); overflow-wrap: anywhere; }
 .ui-atrc__ask-actions { display: flex; justify-content: flex-end; gap: 6px; padding: 8px 0 8px; }
-.ui-atrc__ask-btn { height: 26px; margin: 0; padding: 0 10px; border: 0; border-radius: var(--aui-radius, 7px); background: var(--ui-atrc-card); box-shadow: 0 0 0 0.5px var(--ui-atrc-divider), 0 1px 2px rgba(0, 0, 0, 0.06); font: inherit; font-size: 12px; font-weight: 500; color: var(--ui-atrc-ink); cursor: pointer; transition: box-shadow 140ms ease, opacity 140ms ease; }
+.ui-atrc__ask-btn { height: calc(26px * var(--ui-scale)); margin: 0; padding: 0 10px; border: 0; border-radius: var(--aui-radius, 7px); background: var(--ui-atrc-card); box-shadow: 0 0 0 0.5px var(--ui-atrc-divider), 0 1px 2px rgba(0, 0, 0, 0.06); font: inherit; font-size: calc(12px * var(--ui-scale)); font-weight: 500; color: var(--ui-atrc-ink); cursor: pointer; transition: box-shadow 140ms ease, opacity 140ms ease; }
 .ui-atrc__ask-btn:hover { box-shadow: 0 0 0 0.5px var(--ui-atrc-line), 0 1px 3px rgba(0, 0, 0, 0.1); }
 .ui-atrc__ask-btn[data-approve] { background: var(--aui-primary, var(--ui-atrc-ink)); box-shadow: none; color: var(--aui-on-primary, var(--ui-atrc-card)); }
 .ui-atrc__ask-btn[data-approve]:hover { opacity: 0.86; }
 .ui-atrc__ask-btn:focus-visible { outline: 2px solid var(--ui-atrc-focus); outline-offset: 2px; }
-.ui-atrc__badge { overflow: hidden; height: 20px; padding: 0 7px; border-radius: calc(var(--aui-radius-sm, 5px) + 1px); background: var(--ui-atrc-badge-wash); font-size: 12px; font-weight: 500; line-height: 20px; color: var(--ui-atrc-badge); white-space: nowrap; text-overflow: ellipsis; }
+.ui-atrc__badge { overflow: hidden; height: calc(20px * var(--ui-scale)); padding: 0 7px; border-radius: calc(var(--aui-radius-sm, 5px) + 1px); background: var(--ui-atrc-badge-wash); font-size: calc(12px * var(--ui-scale)); font-weight: 500; line-height: calc(20px * var(--ui-scale)); color: var(--ui-atrc-badge); white-space: nowrap; text-overflow: ellipsis; }
 
 /* ----- The branch: sub-steps under a step, on their own line a little to the side ----- */
 .ui-atrc__subs { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 420ms var(--ui-atrc-ease); }
@@ -904,14 +906,14 @@ div.ui-atrc__row:focus:not(:focus-visible) { outline: none; }
 .ui-atrc__step[data-state="done"] .ui-atrc__sub[data-state="done"] .ui-atrc__dot { background: var(--ui-atrc-accent); }
 /* When the light arrives, the dot rings once */
 .ui-atrc__sub[data-state="running"] .ui-atrc__dot::after { content: ""; position: absolute; inset: -3px; border-radius: 50%; box-shadow: 0 0 0 1.5px var(--ui-atrc-accent); opacity: 0; animation: ui-atrc-ring var(--ui-atrc-loop) ease-out infinite; }
-.ui-atrc__subtitle { flex: 0 1 auto; min-width: 0; overflow: hidden; font-size: 12px; line-height: 16px; color: var(--ui-atrc-muted); white-space: nowrap; text-overflow: ellipsis; }
+.ui-atrc__subtitle { flex: 0 1 auto; min-width: 0; overflow: hidden; font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-atrc-muted); white-space: nowrap; text-overflow: ellipsis; }
 .ui-atrc__sub[data-state="running"] .ui-atrc__subtitle { color: var(--ui-atrc-text); }
 .ui-atrc__sub[data-state="pending"] .ui-atrc__subtitle { color: var(--ui-atrc-faint); }
-.ui-atrc__detail { flex: none; max-width: 45%; margin-inline-start: auto; overflow: hidden; font-size: 11px; line-height: 16px; color: var(--ui-atrc-faint); font-variant-numeric: tabular-nums; white-space: nowrap; text-overflow: ellipsis; }
+.ui-atrc__detail { flex: none; max-width: 45%; margin-inline-start: auto; overflow: hidden; font-size: calc(11px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-atrc-faint); font-variant-numeric: tabular-nums; white-space: nowrap; text-overflow: ellipsis; }
 
 /* "+35 earlier" / "+3 more": a quiet row on the branch that opens the rest */
 .ui-atrc__sub--fold { padding-inline-end: 0; }
-.ui-atrc__fold { display: flex; flex: 1; align-items: center; gap: 12px; min-width: 0; height: 100%; margin: 0; margin-inline-start: -6px; padding: 0; padding-inline: 6px 8px; border: 0; border-radius: calc(var(--aui-radius-sm, 5px) + 1px); background: none; font: inherit; font-size: 12px; line-height: 16px; color: var(--ui-atrc-muted); text-align: start; cursor: pointer; -webkit-tap-highlight-color: transparent; transition: background-color 140ms ease, color 140ms ease; }
+.ui-atrc__fold { display: flex; flex: 1; align-items: center; gap: 12px; min-width: 0; height: 100%; margin: 0; margin-inline-start: -6px; padding: 0; padding-inline: 6px 8px; border: 0; border-radius: calc(var(--aui-radius-sm, 5px) + 1px); background: none; font: inherit; font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-atrc-muted); text-align: start; cursor: pointer; -webkit-tap-highlight-color: transparent; transition: background-color 140ms ease, color 140ms ease; }
 .ui-atrc__fold:hover { background: var(--ui-atrc-hover); color: var(--ui-atrc-text); }
 .ui-atrc__fold:focus-visible { outline: 2px solid var(--ui-atrc-focus); outline-offset: -2px; }
 .ui-atrc__fold .ui-atrc__dot { background: var(--ui-atrc-card); box-shadow: inset 0 0 0 1px var(--ui-atrc-faint); }
@@ -960,7 +962,7 @@ div.ui-atrc__row:focus:not(:focus-visible) { outline: none; }
 
 /* Touch screens: taller rows to tap, and the chevron shows without hover */
 @media (hover: none) and (pointer: coarse) {
-  .ui-atrc { --ui-atrc-row: ${ROW_TOUCH}px; --ui-atrc-sub: ${SUB_TOUCH}px; }
+  .ui-atrc { --ui-atrc-row: calc(${ROW_TOUCH}px * var(--ui-scale)); --ui-atrc-sub: calc(${SUB_TOUCH}px * var(--ui-scale)); }
   .ui-atrc__chev { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {

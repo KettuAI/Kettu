@@ -766,12 +766,15 @@ function DeliveryRow({ delivery, when }: { delivery: BotWebhookDelivery; when: s
     delivery.requestId ? s.requestsById[delivery.requestId] : undefined,
   )
   const code = BOT_WEBHOOK_HTTP_STATUS[delivery.status]
+  // Calls logged before the cause was kept carry only the caller's text.
+  const reason = delivery.cause ? t(`manage.webhookCauses.${delivery.cause}`) : delivery.reason
   let what: string
   if (delivery.status === 'invalid_signature') what = t('manage.webhookCallBadSignature')
-  else if (delivery.status === 'rate_limited') what = t('manage.webhookCallRateLimited')
-  else if (delivery.status === 'rejected') {
-    // Calls logged before the cause was kept carry only the caller's text.
-    const reason = delivery.cause ? t(`manage.webhookCauses.${delivery.cause}`) : delivery.reason
+  else if (delivery.status === 'rate_limited' && !delivery.cause) {
+    what = t('manage.webhookCallRateLimited')
+  } else if (delivery.status === 'accepted' && delivery.cause) {
+    what = t('manage.webhookCallNotRun', { reason })
+  } else if (delivery.status !== 'accepted') {
     what = reason
       ? t('manage.webhookCallRejected', { reason })
       : t('manage.webhookCallRejectedPlain')

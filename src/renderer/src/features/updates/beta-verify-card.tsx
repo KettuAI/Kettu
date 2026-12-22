@@ -210,13 +210,13 @@ export function BetaVerifyCard({ onHoldChange }: { onHoldChange?: (holding: bool
               <Glyph icon={Tick02Icon} size={13} />
             </span>
             <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-1.25 text-[12.5px] leading-snug font-semibold text-(--shell-ink)">
+              <div className="flex flex-wrap items-center gap-1.25 text-[calc(12.5px*var(--ui-scale))] leading-snug font-semibold text-(--shell-ink)">
                 <span>{t('updates:beta.cardThanksTitle')}</span>
-                <span className="inline-flex h-4.5 items-center rounded-full bg-subtle px-1.75 text-[10.5px] leading-none font-medium text-secondary">
+                <span className="inline-flex h-4.5 items-center rounded-full bg-subtle px-1.75 text-[calc(10.5px*var(--ui-scale))] leading-none font-medium text-secondary">
                   {t('updates:beta.pendingSettlement')}
                 </span>
               </div>
-              <p className="mt-0.5 text-[11.5px] leading-snug text-(--shell-muted)">
+              <p className="mt-0.5 text-[calc(11.5px*var(--ui-scale))] leading-snug text-(--shell-muted)">
                 {thanksMeta?.verdict === 'block'
                   ? thanksMeta.points > 0
                     ? t('updates:beta.cardThanksBlockedPoints', { points: thanksMeta.points })
@@ -234,10 +234,10 @@ export function BetaVerifyCard({ onHoldChange }: { onHoldChange?: (holding: bool
             <div className="flex items-start gap-2.25 pr-5">
               <BrandIcon size={22} className="mt-0.25 rounded-md" />
               <div className="min-w-0 flex-1">
-                <div className="text-[12.5px] leading-snug font-semibold text-(--shell-ink)">
+                <div className="text-[calc(12.5px*var(--ui-scale))] leading-snug font-semibold text-(--shell-ink)">
                   {t('updates:beta.cardReportTitle', { version })}
                 </div>
-                <p className="mt-0.5 text-[11.5px] leading-snug text-(--shell-muted)">
+                <p className="mt-0.5 text-[calc(11.5px*var(--ui-scale))] leading-snug text-(--shell-muted)">
                   {t('updates:beta.cardReportNote')}
                 </p>
               </div>
@@ -270,7 +270,11 @@ export function BetaVerifyCard({ onHoldChange }: { onHoldChange?: (holding: bool
                 }}
                 className="mb-1.75 w-full rounded-lg border border-border-default bg-app px-2 py-1.5 text-caption text-(--shell-ink) outline-none placeholder:text-placeholder focus:border-border-strong"
               />
-              {error && <p className="mb-1.5 text-[11px] leading-snug text-danger">{error}</p>}
+              {error && (
+                <p className="mb-1.5 text-[calc(11px*var(--ui-scale))] leading-snug text-danger">
+                  {error}
+                </p>
+              )}
               <div className="flex items-center gap-1.5">
                 <Button
                   size="xs"
@@ -300,10 +304,10 @@ export function BetaVerifyCard({ onHoldChange }: { onHoldChange?: (holding: bool
             <div className="flex items-start gap-2.25 pr-5">
               <BrandIcon size={22} className="mt-0.25 rounded-md" />
               <div className="min-w-0 flex-1">
-                <div className="text-[12.5px] leading-snug font-semibold text-(--shell-ink)">
+                <div className="text-[calc(12.5px*var(--ui-scale))] leading-snug font-semibold text-(--shell-ink)">
                   {t('updates:beta.cardTitle', { version })}
                 </div>
-                <p className="mt-0.5 text-[11.5px] leading-snug text-(--shell-muted)">
+                <p className="mt-0.5 text-[calc(11.5px*var(--ui-scale))] leading-snug text-(--shell-muted)">
                   {t('updates:beta.cardMetaPrefix', { minutes: activeMinutes })}
                   {maxPoints > 0 && (
                     <>
@@ -317,7 +321,11 @@ export function BetaVerifyCard({ onHoldChange }: { onHoldChange?: (holding: bool
                 </p>
               </div>
             </div>
-            {error && <p className="mt-1.5 text-[11px] leading-snug text-danger">{error}</p>}
+            {error && (
+              <p className="mt-1.5 text-[calc(11px*var(--ui-scale))] leading-snug text-danger">
+                {error}
+              </p>
+            )}
             <div className="mt-2.25 flex items-center gap-1.5">
               <Button
                 size="xs"
@@ -346,7 +354,7 @@ export function BetaVerifyCard({ onHoldChange }: { onHoldChange?: (holding: bool
                 type="button"
                 disabled={submitting !== null}
                 onClick={() => void handleSnooze()}
-                className="mt-1.25 w-full cursor-pointer rounded-md border-0 bg-transparent py-1 text-center text-[11px] font-medium text-(--shell-muted) transition-colors duration-(--duration-fast) hover:bg-(--shell-hover) hover:text-(--shell-ink) focus-visible:focus-ring disabled:opacity-50"
+                className="mt-1.25 w-full cursor-pointer rounded-md border-0 bg-transparent py-1 text-center text-[calc(11px*var(--ui-scale))] font-medium text-(--shell-muted) transition-colors duration-(--duration-fast) hover:bg-(--shell-hover) hover:text-(--shell-ink) focus-visible:focus-ring disabled:opacity-50"
               >
                 {t('updates:beta.snoozeButton', { minutes: DEFAULT_BETA_PROMPT_SNOOZE_MINUTES })}
               </button>

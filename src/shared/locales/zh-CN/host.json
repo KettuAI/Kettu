@@ -2326,7 +2326,12 @@
     "draftFailed": "{{agent}} 没能起草描述：{{reason}}"
   },
   "thought": {
-    "listingNoAgent": "没有可用的智能体来翻译这段说明。请开启一个智能体，或检查「设置 › 通用 › 轻量任务的模型」。",
+    "listingNoAgent": "没有可用的智能体来翻译这段说明。请开启一个智能体，或在设置里更换「轻量任务的模型」。",
+    "listingSingleNoHidden": "{{agent}} 不支持临时会话无痕清理，无法在后台翻译。请开启其他支持的智能体、更新 {{agent}}，或在设置里更换「轻量任务的模型」。",
+    "listingNoHiddenAgent": "已开启的智能体都不支持临时会话无痕清理，无法在后台翻译。请开启支持的智能体，或在设置里更换「轻量任务的模型」。",
+    "listingPinnedNoHidden": "「轻量任务的模型」固定为 {{agent}}，但它不支持临时会话无痕清理，也没有其他智能体可以代替。请在设置里更换模型，或更新 {{agent}}。",
+    "listingPinnedUnavailable": "「轻量任务的模型」固定为 {{agent}}，但它未开启或不可用，也没有其他智能体可以代替。请开启它，或在设置里更换模型。",
+    "listingPinnedUnavailableReason": "「轻量任务的模型」固定为 {{agent}}，但它当前不可用，也没有其他智能体可以代替。请修复它，或在设置里更换模型：{{reason}}",
     "listingFailed": "{{agent}} 没能翻译这段说明：{{reason}}",
     "translateNoAgent": "没有可用来翻译思考摘要的智能体。请先开启可用智能体，或在「设置 › 通用 › 轻量任务的模型」中检查配置。",
     "translateSingleNoHidden": "{{agent}} 当前不支持临时会话无痕清理，无法在后台翻译思考摘要。请开启其他支持临时会话清理的智能体、更新 {{agent}}，或在「设置 › 通用 › 轻量任务的模型」中更换。",

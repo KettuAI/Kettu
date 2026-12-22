@@ -1722,7 +1722,7 @@ function Pane({
                 <div className="flex h-7 items-center justify-between gap-2 px-2 text-xs">
                   <span className="font-medium text-muted-foreground">{tc('controls.effort')}</span>
                   <span
-                    className="min-w-0 truncate text-[11px] text-muted-foreground"
+                    className="min-w-0 truncate text-[calc(11px*var(--ui-scale))] text-muted-foreground"
                     title={tc('controls.effortUnsupportedHint')}
                   >
                     {tc('controls.effortUnsupported')}
@@ -1775,7 +1775,7 @@ function PaneSelect({ option, onPick }: { option: SelectOption; onPick: (value: 
           itemClassName="px-1.5"
         />
         {active?.description && (
-          <p className="mt-1 truncate px-0.5 text-[11px] text-muted-foreground">
+          <p className="mt-1 truncate px-0.5 text-[calc(11px*var(--ui-scale))] text-muted-foreground">
             {active.description}
           </p>
         )}
@@ -1919,7 +1919,7 @@ export function ModelGroup({
                 role="presentation"
                 data-provider-group={read.provider}
                 title={read.provider}
-                className="truncate px-2 pt-2 pb-0.5 text-[10px] leading-4 font-medium tracking-[0.5px] text-muted-foreground uppercase"
+                className="truncate px-2 pt-2 pb-0.5 text-[calc(10px*var(--ui-scale))] leading-4 font-medium tracking-[0.5px] text-muted-foreground uppercase"
               >
                 {read.provider}
               </div>

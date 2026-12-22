@@ -1877,7 +1877,7 @@ describe('a turn', () => {
     await custom.connection.prompt(localId, [{ type: 'text', text: 'Hi' }])
     expect(localTarget.thread.session.usage).toMatchObject({
       used: 25_500,
-      size: 1_048_576,
+      size: 1_000_000,
       autoCompactWindow: 160_000,
     })
 
@@ -1895,11 +1895,11 @@ describe('a turn', () => {
     const breakdown = await custom.connection.readContext!(localId, '/repo', {})
     expect(breakdown).toMatchObject({
       used: 25_500,
-      size: 1_048_576,
+      size: 1_000_000,
       autoCompactWindow: 160_000,
     })
     expect(breakdown!.categories.find((c) => c.name === 'Free space')?.tokens).toBe(
-      1_048_576 - 25_500,
+      1_000_000 - 25_500,
     )
 
     // Switching to a model with `autoCompactWindow: "auto"` clears the threshold while keeping 1M max.
@@ -1928,7 +1928,7 @@ describe('a turn', () => {
       })
     }
     await custom.connection.prompt(localId, [{ type: 'text', text: 'Next' }])
-    expect(localTarget.thread.session.usage?.size).toBe(1_048_576)
+    expect(localTarget.thread.session.usage?.size).toBe(1_000_000)
     expect(localTarget.thread.session.usage?.autoCompactWindow).toBeUndefined()
   })
 

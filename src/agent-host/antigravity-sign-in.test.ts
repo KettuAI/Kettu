@@ -53,6 +53,14 @@ const INIT: AgentInit = {
   raw: {},
 }
 
+// The manager's own reads go straight to its limits part, past AgentManager.refreshLimits.
+function limitsSpy(agents: AgentManager) {
+  const { usageLimits } = agents as unknown as {
+    usageLimits: Pick<AgentManager, 'refreshLimits'>
+  }
+  return vi.spyOn(usageLimits, 'refreshLimits').mockResolvedValue(undefined)
+}
+
 function settings(program: string): HostSettings {
   return {
     locale: 'en',
@@ -289,7 +297,7 @@ describe('Google Antigravity refusing a session though agy holds a Google sign-i
     const setup = await manager(true)
     const { agents, opened, root } = setup
     const { sessions, ready } = await newSession(setup)
-    const limits = vi.spyOn(agents, 'refreshLimits').mockResolvedValue()
+    const limits = limitsSpy(agents)
 
     await expect(
       sessions.prepare({ agentId: 'antigravity', projectPath: root }, 'window'),
@@ -311,7 +319,7 @@ describe('Google Antigravity refusing a session though agy holds a Google sign-i
     const setup = await manager(holds, { opensPage })
     const { agents, checks, opened, root, signIn } = setup
     const { sessions, ready } = await newSession(setup)
-    const limits = vi.spyOn(agents, 'refreshLimits').mockResolvedValue()
+    const limits = limitsSpy(agents)
 
     await expect(
       sessions.prepare({ agentId: 'antigravity', projectPath: root }, 'window'),
@@ -326,7 +334,7 @@ describe('Google Antigravity refusing a session though agy holds a Google sign-i
 
   it('checks once for each agy process', async () => {
     const { agents, checks, signIn } = await manager(true)
-    const limits = vi.spyOn(agents, 'refreshLimits').mockResolvedValue()
+    const limits = limitsSpy(agents)
     await agents.ensureReady('antigravity')
     limits.mockClear()
     agents.authRequired('antigravity')

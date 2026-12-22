@@ -63,6 +63,7 @@ import {
   isQueuedComments,
   isUserContent,
   parseFromChannel,
+  isWebhookCallId,
   parseFromSession,
   type AgentId,
   type InterSessionKind,
@@ -649,6 +650,8 @@ export interface SessionRecord {
   botModeChosen?: true
   /** A webhook's work session until the owner widens it: its later calls may go on in it. */
   botOutsideOnly?: true
+  /** Webhook calls the session took but never ran, by delivery id, the latest last. */
+  botDroppedCalls?: string[]
   /** The user's mode a Bot's turn lowered, put back once that turn ends. */
   botTurnRestore?: BotTurnRestore
   /**
@@ -2119,6 +2122,9 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(item.sessionAlwaysAllow === true ? { sessionAlwaysAllow: true as const } : {}),
       ...(item.botModeChosen === true ? { botModeChosen: true as const } : {}),
       ...(item.botOutsideOnly === true ? { botOutsideOnly: true as const } : {}),
+      ...(Array.isArray(item.botDroppedCalls) && item.botDroppedCalls.some(isWebhookCallId)
+        ? { botDroppedCalls: item.botDroppedCalls.filter(isWebhookCallId) }
+        : {}),
       ...botTurnRestoreOf(item.botTurnRestore),
       ...(isTaskPermissionPolicy(item.permissionPolicy)
         ? { permissionPolicy: item.permissionPolicy }

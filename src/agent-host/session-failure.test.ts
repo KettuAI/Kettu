@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { agentError } from './agents'
+import { agentError } from './agent-manager/errors'
 import { AgentRequestError } from './connection'
 import { HostError } from './errors'
 import {

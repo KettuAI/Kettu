@@ -956,7 +956,7 @@ export default function WorkflowEditorPage({
                 type="button"
                 onClick={handleJumpFirstError}
                 title={allIssues[0]?.message}
-                className="inline-flex h-5.5 shrink-0 items-center gap-1 rounded-full border border-(--danger-border) bg-(--danger-tint) px-2 text-[11px] font-medium whitespace-nowrap text-danger transition-opacity hover:opacity-85"
+                className="inline-flex h-5.5 shrink-0 items-center gap-1 rounded-full border border-(--danger-border) bg-(--danger-tint) px-2 text-[calc(11px*var(--ui-scale))] font-medium whitespace-nowrap text-danger transition-opacity hover:opacity-85"
               >
                 <Glyph icon={Alert02Icon} size={11} />
                 <span>{t('editor.errorCount', { count: totalErrors })}</span>
@@ -964,7 +964,7 @@ export default function WorkflowEditorPage({
             ) : (
               <span
                 title={t('editor.validLossless')}
-                className="inline-flex h-5.5 shrink-0 items-center gap-1 rounded-full bg-(--success-tint) px-1.75 text-[11px] font-medium whitespace-nowrap text-success"
+                className="inline-flex h-5.5 shrink-0 items-center gap-1 rounded-full bg-(--success-tint) px-1.75 text-[calc(11px*var(--ui-scale))] font-medium whitespace-nowrap text-success"
               >
                 <Glyph icon={Tick02Icon} size={11} />
                 <span className="@max-[42rem]/top-bar:hidden">{t('editor.validShort')}</span>
@@ -1054,7 +1054,7 @@ export default function WorkflowEditorPage({
               {entry?.hash && (
                 <>
                   <DropdownMenuSeparator />
-                  <div className="flex items-center justify-between gap-4 px-2 py-1 text-[11px] text-tertiary">
+                  <div className="flex items-center justify-between gap-4 px-2 py-1 text-[calc(11px*var(--ui-scale))] text-tertiary">
                     <span>{t('editor.hashLabel')}</span>
                     <span className="font-mono">sha256:{entry.hash.slice(0, 8)}</span>
                   </div>
@@ -1160,7 +1160,7 @@ export default function WorkflowEditorPage({
                 type="button"
                 disabled={aiPlanning}
                 onClick={() => void requestAiRewrite(t('editor.aiPresetReview'))}
-                className="h-5.5 rounded-full bg-surface px-2 text-[11px] font-medium text-secondary shadow-(--thread-card-shadow) transition-colors hover:bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] hover:text-(--agent-violet) disabled:opacity-50"
+                className="h-5.5 rounded-full bg-surface px-2 text-[calc(11px*var(--ui-scale))] font-medium text-secondary shadow-(--thread-card-shadow) transition-colors hover:bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] hover:text-(--agent-violet) disabled:opacity-50"
               >
                 {t('editor.aiPresetReviewShort')}
               </button>
@@ -1168,7 +1168,7 @@ export default function WorkflowEditorPage({
                 type="button"
                 disabled={aiPlanning}
                 onClick={() => void requestAiRewrite(t('editor.aiPresetCross'))}
-                className="h-5.5 rounded-full bg-surface px-2 text-[11px] font-medium text-secondary shadow-(--thread-card-shadow) transition-colors hover:bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] hover:text-(--agent-violet) disabled:opacity-50"
+                className="h-5.5 rounded-full bg-surface px-2 text-[calc(11px*var(--ui-scale))] font-medium text-secondary shadow-(--thread-card-shadow) transition-colors hover:bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] hover:text-(--agent-violet) disabled:opacity-50"
               >
                 {t('editor.aiPresetCrossShort')}
               </button>

@@ -575,7 +575,7 @@ export const css = /* css */ `
 .ui-sm-mark svg { width: 100%; height: 100%; }
 
 /* The model pickers: the model's mark in front */
-.ui-sm-pick { width: 200px; justify-content: flex-start; }
+.ui-sm-pick { width: calc(200px * var(--ui-scale)); justify-content: flex-start; }
 .ui-sm-pick > span:not(.ui-sm-mark) { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .ui-sm-pick > svg:first-child { color: var(--muted); }
 .ui-sm-pick:disabled { color: var(--faint); cursor: default; }
@@ -583,25 +583,25 @@ export const css = /* css */ `
 /* How Auto works: a gray block inside the card, the pick sliding between three providers */
 .ui-sm-auto { display: flex; align-items: center; gap: 32px; margin: 0 12px 12px 16px; padding: 18px 20px; border-radius: 10px; background: var(--frame); }
 .ui-sm-auto__text { flex: 1; min-width: 0; }
-.ui-sm-auto__text b { font-size: 13px; line-height: 20px; font-weight: 500; color: var(--strong); }
-.ui-sm-auto__text p { max-width: 400px; margin: 2px 0 10px; font-size: 12.5px; line-height: 18px; color: var(--muted); }
+.ui-sm-auto__text b { font-size: calc(13px * var(--ui-scale)); line-height: calc(20px * var(--ui-scale)); font-weight: 500; color: var(--strong); }
+.ui-sm-auto__text p { max-width: calc(400px * var(--ui-scale)); margin: 2px 0 10px; font-size: calc(12.5px * var(--ui-scale)); line-height: calc(18px * var(--ui-scale)); color: var(--muted); }
 .ui-sm-auto__text ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
-.ui-sm-auto__text li { display: flex; align-items: center; gap: 8px; font-size: 12.5px; line-height: 18px; color: var(--text, var(--ink)); }
+.ui-sm-auto__text li { display: flex; align-items: center; gap: 8px; font-size: calc(12.5px * var(--ui-scale)); line-height: calc(18px * var(--ui-scale)); color: var(--text, var(--ink)); }
 .ui-sm-auto__text li svg { flex: none; color: var(--muted); }
 /* The Model Wheel: shorter than on its own, the model in the middle on a white card */
-.ui-sm-wheel { flex: none; width: 240px; margin: -14px 0; }
+.ui-sm-wheel { flex: none; width: calc(240px * var(--ui-scale)); margin: -14px 0; }
 .ui-sm-wheel .ui-mw { height: 196px; --ui-mw-fill: var(--card); --ui-mw-ink: var(--strong); --ui-mw-mark: var(--strong); --ui-mw-muted: var(--faint); }
 .ui-sm-wheel .ui-mw-fill { box-shadow: var(--card-shadow); }
-.ui-sm-wheel .ui-mw-row { font-size: 14px; }
+.ui-sm-wheel .ui-mw-row { font-size: calc(14px * var(--ui-scale)); }
 .ui-sm-wheel .ui-mw-row svg { width: 16px; height: 16px; }
 .ui-sm-auto + .ui-sg-row { box-shadow: inset 0 0.5px 0 var(--line); }
 
 /* Filter, search and add in one bar */
 .ui-sm-bar { display: flex; align-items: center; gap: 8px; margin-top: 36px; }
 .ui-sm-bar > :first-child { margin-right: auto; }
-.ui-sm-search { display: flex; align-items: center; gap: 8px; width: 220px; height: 32px; box-sizing: border-box; padding: 0 8px 0 10px; border-radius: 8px; background: var(--card); box-shadow: inset 0 0 0 0.5px var(--line-strong), 0 1px 1px rgba(0, 0, 0, 0.03); color: var(--faint); transition: box-shadow 140ms ease; }
+.ui-sm-search { display: flex; align-items: center; gap: 8px; width: calc(220px * var(--ui-scale)); height: calc(32px * var(--ui-scale)); box-sizing: border-box; padding: 0 8px 0 10px; border-radius: 8px; background: var(--card); box-shadow: inset 0 0 0 0.5px var(--line-strong), 0 1px 1px rgba(0, 0, 0, 0.03); color: var(--faint); transition: box-shadow 140ms ease; }
 .ui-sm-search:focus-within { box-shadow: inset 0 0 0 0.5px var(--line-strong), 0 0 0 3px var(--accent-soft); }
-.ui-sm-search input { flex: 1; min-width: 0; border: 0; outline: none; background: none; font: inherit; font-size: 13px; color: var(--ink); }
+.ui-sm-search input { flex: 1; min-width: 0; border: 0; outline: none; background: none; font: inherit; font-size: calc(13px * var(--ui-scale)); color: var(--ink); }
 .ui-sm-search input::placeholder { color: var(--placeholder); }
 .ui-sm-search button { position: relative; display: grid; flex: none; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--chip); color: var(--muted); }
 .ui-sm-search button::before { content: ""; position: absolute; inset: -7px; }
@@ -609,19 +609,19 @@ export const css = /* css */ `
 
 /* A custom model: name and endpoint side by side */
 .ui-sm-form { display: grid; gap: 2px; margin-top: 12px; padding: 14px 12px 12px 16px; }
-.ui-sm-form > b { font-size: 13px; line-height: 20px; font-weight: 500; color: var(--strong); }
-.ui-sm-form > span { font-size: 12px; line-height: 16px; color: var(--muted); }
+.ui-sm-form > b { font-size: calc(13px * var(--ui-scale)); line-height: calc(20px * var(--ui-scale)); font-weight: 500; color: var(--strong); }
+.ui-sm-form > span { font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--muted); }
 .ui-sm-form__fields { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
 .ui-sm-form__fields .ui-sg-input { flex: 1; width: auto; min-width: 0; }
 
 /* Regions, then a card per provider that folds open */
 .ui-sm-region { margin-top: 28px; }
-.ui-sm-region__head { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 13px; line-height: 20px; font-weight: 500; color: var(--strong); }
+.ui-sm-region__head { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: calc(13px * var(--ui-scale)); line-height: calc(20px * var(--ui-scale)); font-weight: 500; color: var(--strong); }
 .ui-sm-region__head > svg { flex: none; color: var(--muted); }
-.ui-sm-region__head small { margin-left: 2px; font-size: 12px; font-weight: 400; color: var(--faint); }
+.ui-sm-region__head small { margin-left: 2px; font-size: calc(12px * var(--ui-scale)); font-weight: 400; color: var(--faint); }
 .ui-sm-flag { flex: none; width: 18px; height: 13px; border-radius: 3px; box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.1); }
-.ui-sm-provider__head { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 56px; padding: 0 14px 0 14px; border-radius: 12px; text-align: left; }
-.ui-sm-provider__head b { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; font-weight: 500; color: var(--strong); }
+.ui-sm-provider__head { display: flex; align-items: center; gap: 10px; width: 100%; min-height: calc(56px * var(--ui-scale)); padding: 0 14px 0 14px; border-radius: 12px; text-align: left; }
+.ui-sm-provider__head b { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: calc(13px * var(--ui-scale)); font-weight: 500; color: var(--strong); }
 .ui-sm-provider__head > svg { flex: none; color: var(--faint); transition: rotate 260ms var(--ease); }
 .ui-sm-provider[data-open] .ui-sm-provider__head > svg { rotate: 180deg; }
 .ui-sm-provider__head:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -629,16 +629,16 @@ export const css = /* css */ `
 .ui-sm-models { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 320ms var(--ease); }
 .ui-sm-models > div { min-height: 0; overflow: hidden; }
 .ui-sm-provider[data-open] .ui-sm-models { grid-template-rows: 1fr; }
-.ui-sm-model { min-height: 56px; box-shadow: inset 0 0.5px 0 var(--line); }
+.ui-sm-model { min-height: calc(56px * var(--ui-scale)); box-shadow: inset 0 0.5px 0 var(--line); }
 .ui-sm-model .ui-sg-label b { display: flex; align-items: center; gap: 6px; }
-.ui-sm-model .ui-ss-badge { font-size: 11px; line-height: 16px; }
+.ui-sm-model .ui-ss-badge { font-size: calc(11px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); }
 .ui-sm-model[data-off] .ui-sg-label { opacity: 0.5; transition: opacity 200ms ease; }
-.ui-sm-access { width: auto; min-width: 130px; justify-content: flex-start; gap: 6px; }
+.ui-sm-access { width: auto; min-width: calc(130px * var(--ui-scale)); justify-content: flex-start; gap: 6px; }
 .ui-sm-access > span { flex: 1; }
 .ui-sm-access > svg:first-child { color: var(--muted); }
 .ui-sm-none { margin-top: 20px; text-align: center; }
 
-.ui-sm-added { flex: none; font-size: 12px; color: var(--faint); white-space: nowrap; }
+.ui-sm-added { flex: none; font-size: calc(12px * var(--ui-scale)); color: var(--faint); white-space: nowrap; }
 .ui-sm-keyfield { font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); }
 
 @container ui-as-main (max-width: 600px) {

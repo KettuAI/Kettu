@@ -431,17 +431,17 @@ function EditProjectForm({
                     <span className="truncate text-control font-medium text-primary">
                       {primaryLabel}
                     </span>
-                    <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10.5px] font-medium text-tertiary">
+                    <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium text-tertiary">
                       {t('project.edit.primary')}
                     </span>
                     {primaryMissing && (
-                      <span className="shrink-0 text-[11px] font-medium text-danger">
+                      <span className="shrink-0 text-[calc(11px*var(--ui-scale))] font-medium text-danger">
                         {t('project.missing')}
                       </span>
                     )}
                   </div>
                   <p
-                    className="truncate font-mono text-[11.5px] leading-snug text-tertiary"
+                    className="truncate font-mono text-[calc(11.5px*var(--ui-scale))] leading-snug text-tertiary"
                     title={primaryDisplayPath}
                   >
                     {primarySubtitle}
@@ -466,12 +466,12 @@ function EditProjectForm({
                         <span className="truncate text-control font-medium text-primary">
                           {repo.name}
                         </span>
-                        <span className="shrink-0 rounded-full bg-control-on-tint px-1.5 py-0.5 text-[10.5px] font-medium text-control-on">
+                        <span className="shrink-0 rounded-full bg-control-on-tint px-1.5 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium text-control-on">
                           {t('project.edit.discovered')}
                         </span>
                       </div>
                       <p
-                        className="truncate font-mono text-[11.5px] leading-snug text-tertiary"
+                        className="truncate font-mono text-[calc(11.5px*var(--ui-scale))] leading-snug text-tertiary"
                         title={hostPath(repo.path)}
                       >
                         {subtitle}
@@ -514,17 +514,17 @@ function EditProjectForm({
                         <span className="truncate text-control font-medium text-primary">
                           {label}
                         </span>
-                        <span className="shrink-0 rounded-full bg-warning-tint px-1.5 py-0.5 text-[10.5px] font-medium text-warning">
+                        <span className="shrink-0 rounded-full bg-warning-tint px-1.5 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium text-warning">
                           {t('project.edit.addedFolder')}
                         </span>
                         {missing && (
-                          <span className="shrink-0 text-[11px] font-medium text-danger">
+                          <span className="shrink-0 text-[calc(11px*var(--ui-scale))] font-medium text-danger">
                             {t('project.missing')}
                           </span>
                         )}
                       </div>
                       <p
-                        className="truncate font-mono text-[11.5px] leading-snug text-tertiary"
+                        className="truncate font-mono text-[calc(11.5px*var(--ui-scale))] leading-snug text-tertiary"
                         title={displayPath}
                       >
                         {subtitle}
@@ -561,12 +561,12 @@ function EditProjectForm({
                         <span className="truncate text-control font-medium text-tertiary line-through">
                           {label}
                         </span>
-                        <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10.5px] font-medium text-tertiary">
+                        <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium text-tertiary">
                           {t('project.edit.ignored')}
                         </span>
                       </div>
                       <p
-                        className="truncate font-mono text-[11.5px] leading-snug text-disabled"
+                        className="truncate font-mono text-[calc(11.5px*var(--ui-scale))] leading-snug text-disabled"
                         title={relativePath}
                       >
                         {relativePath}
@@ -688,7 +688,7 @@ function EditProjectForm({
                             {item.name}
                           </span>
                           <p
-                            className="truncate font-mono text-[11px] leading-snug text-tertiary"
+                            className="truncate font-mono text-[calc(11px*var(--ui-scale))] leading-snug text-tertiary"
                             title={displayPath}
                           >
                             {compactDisplayPath(item.path)}

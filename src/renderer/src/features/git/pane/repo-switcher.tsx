@@ -419,7 +419,7 @@ export function RepoSwitcher({
           sideOffset={6}
           initialFocus={() => (showSearch ? searchRef.current : listRef.current)}
           onKeyDown={handleKeyDown}
-          className="w-[326px] max-w-[calc(100vw-24px)] gap-0 p-1.25"
+          className="w-[calc(326px*var(--ui-scale))] max-w-[calc(100vw-24px)] gap-0 p-1.25"
         >
           <div className="flex h-6.5 items-center justify-between px-2 text-hint font-semibold text-tertiary">
             <span>{t('repos.heading')}</span>

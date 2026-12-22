@@ -72,7 +72,7 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  height: 22px;
+  height: calc(22px * var(--ui-scale));
 }
 .k-rk__mark {
   display: inline-grid;
@@ -90,8 +90,8 @@
   gap: 4px;
   min-width: 0;
   overflow: hidden;
-  font-size: 12px;
-  line-height: 16px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   color: var(--muted);
   white-space: nowrap;
 }
@@ -162,8 +162,8 @@
   display: -webkit-box;
   overflow: hidden;
   margin: 0;
-  font-size: 14px;
-  line-height: 20px;
+  font-size: calc(14px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--strong);
   overflow-wrap: anywhere;
@@ -193,8 +193,8 @@
   align-items: center;
 }
 .k-rk__when > b {
-  font-size: 19px;
-  line-height: 26px;
+  font-size: calc(19px * var(--ui-scale));
+  line-height: calc(26px * var(--ui-scale));
   font-weight: var(--weight-medium);
   letter-spacing: -0.3px;
   color: var(--strong);
@@ -202,7 +202,7 @@
 }
 .k-rk__when > small {
   overflow: hidden;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--muted);
   text-overflow: ellipsis;
   font-variant-numeric: tabular-nums;
@@ -212,8 +212,8 @@
   flex: none;
   align-items: center;
   gap: 5px;
-  font-size: 14px;
-  line-height: 26px;
+  font-size: calc(14px * var(--ui-scale));
+  line-height: calc(26px * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--strong);
 }
@@ -240,8 +240,8 @@
   display: block;
   overflow: hidden;
   margin-top: 1px;
-  font-size: 12px;
-  line-height: 17px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
   color: var(--text);
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -258,10 +258,10 @@
 .k-rk__cd {
   display: inline-flex;
   align-items: center;
-  height: 22px;
+  height: calc(22px * var(--ui-scale));
   padding: 0 7px;
   border-radius: 6px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--shell-accent);
   background: color-mix(in srgb, var(--shell-accent) 10%, transparent);
@@ -297,8 +297,8 @@
   justify-content: space-between;
   gap: 8px;
   margin-top: 1px;
-  font-size: 11.5px;
-  line-height: 15px;
+  font-size: calc(11.5px * var(--ui-scale));
+  line-height: calc(15px * var(--ui-scale));
   color: var(--muted);
   white-space: nowrap;
 }
@@ -343,8 +343,8 @@
   align-items: center;
   gap: 5px;
   min-width: 0;
-  font-size: 12px;
-  line-height: 17px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
   color: var(--muted);
   white-space: nowrap;
 }
@@ -365,8 +365,8 @@
   display: -webkit-box;
   overflow: hidden;
   margin-top: 3px;
-  font-size: 12.5px;
-  line-height: 18px;
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
   color: var(--text);
   overflow-wrap: anywhere;
   -webkit-line-clamp: 2;
@@ -379,11 +379,11 @@
   display: inline-flex;
   flex: none;
   align-items: center;
-  height: 17px;
+  height: calc(17px * var(--ui-scale));
   margin-left: auto;
   padding: 0 5px;
   border-radius: 5px;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--status-dot-unread);
   background: color-mix(in srgb, var(--status-dot-unread) 11%, transparent);
@@ -462,7 +462,7 @@
   display: flex;
   align-items: flex-end;
   gap: 2.5px;
-  height: 20px;
+  height: calc(20px * var(--ui-scale));
   padding-bottom: 6px;
   outline: none;
   cursor: default;
@@ -483,7 +483,7 @@
   position: relative;
   flex: 1 1 0;
   min-width: 0;
-  height: 20px;
+  height: calc(20px * var(--ui-scale));
 }
 .k-rstrip__bars > i::before {
   content: '';
@@ -576,7 +576,7 @@
 /* The next run's slot: a frame that fills from the left as the run nears. */
 .k-rstrip__bars > i.k-rstrip__slot {
   flex: 0 0 34px;
-  height: 18px;
+  height: calc(18px * var(--ui-scale));
   margin-left: 5px;
   transform-origin: 50% 100%;
   transition: transform var(--duration-sm) var(--ease-out-quart);
@@ -651,11 +651,11 @@
   bottom: calc(100% + 21px);
   left: 0;
   z-index: 30;
-  width: 288px;
+  width: calc(288px * var(--ui-scale));
   padding: 10px 12px;
   border-radius: 11px;
-  font-size: 12.5px;
-  line-height: 18px;
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
   color: var(--ink);
   text-align: left;
   background: var(--popover);
@@ -719,7 +719,7 @@
 .k-rstrip__tip-meta {
   margin-top: 3px;
   padding-left: 22px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }

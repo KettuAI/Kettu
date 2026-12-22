@@ -146,6 +146,7 @@ describe('sync provider whitelist & sanitization', () => {
         codeBlockWrap: true,
         codeBlockExpand: false,
         zoom: 1.1,
+        uiSize: 16,
         sidebarStyle: 'activity',
         sidebarArrangement: 'flat',
         sidebarActivityTime: false,
@@ -208,6 +209,7 @@ describe('sync provider whitelist & sanitization', () => {
     expect(portable['appearance.theme']).toBe('dark')
     expect(portable['appearance.colorTheme']).toBe('nord')
     expect(portable['appearance.zoom']).toBe(1.1)
+    expect(portable['appearance.uiSize']).toBeUndefined()
     expect(portable['appearance.sidebarStyle']).toBe('activity')
     expect(portable['appearance.sidebarArrangement']).toBe('flat')
     expect(portable['appearance.sidebarActivityTime']).toBe(false)

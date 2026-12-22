@@ -5,8 +5,8 @@
  * fit draws a 4 px overlay thumb (MenuScrollThumb) that takes no width.
  */
 [data-menu-look='kettu'] {
-  min-width: 200px;
-  max-width: 300px;
+  min-width: calc(200px * var(--ui-scale));
+  max-width: calc(300px * var(--ui-scale));
   border-radius: 12px;
   padding: 5px;
   scrollbar-width: none;
@@ -17,7 +17,7 @@
   height: 0;
 }
 [data-menu-look='kettu'][data-slot$='sub-content'] {
-  min-width: 170px;
+  min-width: calc(170px * var(--ui-scale));
 }
 [data-menu-look='kettu']
   :is(
@@ -26,8 +26,8 @@
     [data-slot$='checkbox-item'],
     [data-slot$='radio-item']
   ) {
-  min-height: 30px;
-  height: 30px;
+  min-height: calc(30px * var(--ui-scale));
+  height: calc(30px * var(--ui-scale));
   gap: 10px;
   padding-block: 0;
   border-radius: 8px;
@@ -52,14 +52,14 @@
 }
 [data-menu-look='kettu']
   :is([data-slot$='checkbox-item-indicator'], [data-slot$='radio-item-indicator']) {
-  height: 30px;
+  height: calc(30px * var(--ui-scale));
 }
 [data-menu-look='kettu'] [data-slot$='menu-separator'] {
   margin: 5px 8px;
   opacity: 0.7;
 }
 [data-menu-look='kettu'] [data-slot$='menu-label'] {
-  height: 26px;
+  height: calc(26px * var(--ui-scale));
   padding-top: 2px;
   font-weight: 400;
   color: var(--shell-faint);
@@ -70,7 +70,7 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  height: 26px;
+  height: calc(26px * var(--ui-scale));
   padding: 2px 8px 0;
   font-size: var(--text-small);
   color: var(--shell-faint);
@@ -106,13 +106,13 @@
   align-items: center;
   gap: 2px;
   min-width: 0;
-  height: 18px;
+  height: calc(18px * var(--ui-scale));
   margin-left: 6px;
   padding: 0 2px 0 7px;
   border-radius: 6px;
   background: color-mix(in srgb, var(--shell-ink) 6%, transparent);
   color: var(--shell-muted);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-scale));
   font-weight: var(--weight-normal);
   letter-spacing: normal;
   text-transform: none;
@@ -182,7 +182,7 @@
     pointer-events: auto;
   }
   .kettu-host-row .kettu-row-end > .kettu-bot-fold + .kettu-host-row__end {
-    min-width: 48px;
+    min-width: calc(48px * var(--ui-scale));
     transition: opacity var(--duration-fast) ease;
   }
   .kettu-host-row[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu])

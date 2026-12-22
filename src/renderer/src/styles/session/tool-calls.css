@@ -1,0 +1,1174 @@
+/* Tool calls on affectUI's Tool Call Card and Group, laid out as a timeline like its Agent
+   Checkpoints without branches: a run's line over a rail with a dot per step, and each step a
+   30 px row with no card until it opens, when it becomes the Tool Call Card's own white card with
+   its details as the card's sections. A long run summary shortens instead of pushing the failed
+   count, time and chevron to the far edge; the thumbnails at a folded row's end give way once it
+   opens, whose details show the pictures. */
+.ui-tcc[data-open] > .ui-tcc__top > .ui-tcc__trail,
+.ui-tcc-group[data-open] > .ui-tcc-group__top > .ui-tcc__trail {
+  display: none;
+}
+/* Ordered 1-4-up inline thumbnail gallery surfaced beneath collapsed image-generation tool steps. */
+.ks-gen-gallery-wrap {
+  container-type: inline-size;
+  width: 100%;
+  max-width: calc(600px * var(--ui-scale));
+  margin-top: var(--space-2);
+  margin-bottom: calc(6px * var(--spacing-scale));
+}
+.ks-gen-gallery {
+  display: grid;
+  gap: var(--space-2);
+  width: 100%;
+}
+.ks-gen-gallery[data-count='1'] {
+  display: flex;
+  align-items: flex-start;
+}
+.ks-gen-gallery[data-count='2'] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-width: calc(440px * var(--ui-scale));
+}
+.ks-gen-gallery[data-count='3'] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.ks-gen-gallery[data-count='4'] {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+@container (max-width: 420px) {
+  .ks-gen-gallery[data-count='3'],
+  .ks-gen-gallery[data-count='4'] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.ks-tool-note {
+  color: var(--thread-muted);
+}
+.ks-hook-origin {
+  font-size: var(--text-xs);
+  color: var(--thread-muted);
+}
+.ks-tool-add {
+  color: var(--thread-add);
+}
+.ks-tool-del {
+  color: var(--thread-del);
+}
+.ks-tool-target {
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+}
+
+/* The run's line: its stacked tiles stay, its words a step lighter than a reply. */
+.ks-thread .ui-tcc-group {
+  grid-template-columns: minmax(0, 1fr);
+  /* The rail runs under the run's chevron, and a step's tile starts under the run's first tile. */
+  --ks-rail-x: 8px;
+  --ks-gutter: 26px;
+}
+.ks-thread .ui-tcc-group__head {
+  color: var(--thread-quiet);
+  font-size: var(--ui-size);
+}
+.ks-thread .ui-tcc-group__head:hover {
+  color: var(--ui-tcc-ink);
+}
+/* 摘要文字跟随会话列宽在剩余空间内自然收缩截断，同时保留右侧失败数、耗时与缩略图完整显示。 */
+.ks-thread .ui-tcc-group__label {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Sticky header for expanded runs and tool groups: full-width opaque surface matching the thread
+   sheet so scrolling steps pass cleanly behind it, with a hairline divider once pinned. */
+.ks-thread .ui-tcc-group[data-open][data-sticky] > .ui-tcc-group__top {
+  position: sticky;
+  top: var(--ui-tcc-sticky-top, 0px);
+  z-index: 6;
+  justify-self: stretch;
+  max-width: none;
+  margin-inline: -10px;
+  padding: 0 10px 0 4px;
+  background: var(--bg-app);
+}
+.ks-thread .ui-tcc-group[data-open][data-sticky] > .ui-tcc-group__top[data-stuck] {
+  box-shadow: inset 0 calc(-1 * var(--hairline)) 0 var(--thread-line-strong);
+}
+.ks-thread
+  .ui-tcc-group[data-open][data-sticky]
+  > .ui-tcc-group__top[data-stuck]
+  > .ui-tcc-group__head {
+  flex: 1;
+  border-radius: var(--radius);
+}
+.ks-thread .ui-tcc-group[data-open][data-sticky] > .ui-tcc__body {
+  --ui-tcc-sticky-top: var(--ui-tcc-group-head-h, 32px);
+}
+/* Room on both sides of the rail and expanded step cards, so the fold's clip leaves the running
+   dot's pulse and each card's outer hairline border and shadow whole, while clip avoids creating
+   a scroll container that would break nested card sticky headers. */
+.ks-thread .ui-tcc-group > .ui-tcc__body > .ui-tcc__clip {
+  overflow: clip;
+  margin-inline: -10px;
+  padding-inline: 10px;
+}
+.ks-thread .ui-tcc-group__list {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 0;
+  padding: 2px 0 0;
+}
+/* Lightweight bottom Collapse bar for expanded groups, aligned on the timeline rail axis. */
+.ks-thread .ui-tcc-group__foot {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.ks-thread .ui-tcc-group__foot-btn {
+  gap: var(--space-2);
+  min-height: calc(28px * var(--ui-scale));
+  margin-left: -6px;
+  padding: 2px 10px 2px 6px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  color: var(--text-tertiary);
+  font-size: var(--text-small);
+  font-weight: var(--font-weight-medium);
+  & .ui-tcc__chevron {
+    width: 16px;
+    height: 16px;
+    stroke-width: 1.1;
+  }
+  &:hover {
+    background: var(--ui-tcc-wash);
+    color: var(--text-primary);
+  }
+  &:focus-visible {
+    outline: var(--border-width-focus) solid var(--focus-ring-color);
+    outline-offset: 1px;
+  }
+}
+
+/* A step: a row with no card. Its open card and body sit at `--ks-card-x`, which stays constant
+   across open/close toggles so toggling `[data-open]` never cascades an inherited custom property
+   across long body subtrees or shifts `.ui-tcc__sections` inline width frame-by-frame. On its own,
+   the closed header hover well reaches 10 px left and slides to 0 px on open; on a run's rail the
+   tile, well, and card stay aligned at `calc(var(--ks-gutter) - 10px)`. */
+.ks-thread .ui-tcc {
+  --ks-card-x: 0px;
+  isolation: isolate;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+.ks-thread .ui-tcc-group__list > .ui-tcc {
+  --ks-card-x: calc(var(--ks-gutter) - 10px);
+}
+.ks-thread .ui-tcc > .ui-tcc__top {
+  position: relative;
+  /* Keep the step's dot above the rail (z-index: 1) even while ks-step-rise creates a stacking context. */
+  z-index: 2;
+  margin-left: -10px;
+  transition: margin-left var(--duration-lg) var(--ease-out-quint) calc(40ms * var(--motion-scale));
+}
+.ks-thread .ui-tcc[data-open] > .ui-tcc__top {
+  margin-left: var(--ks-card-x);
+  transition: margin-left var(--duration-open) var(--ease-out-quint);
+}
+.ks-thread .ui-tcc-group__list > .ui-tcc > .ui-tcc__top {
+  margin-left: var(--ks-card-x);
+  transition: none;
+}
+.ks-thread .ui-tcc__head,
+.ks-thread .ui-tcc[data-open] > .ui-tcc__top > .ui-tcc__head {
+  gap: var(--space-2);
+  min-height: calc(30px * var(--ui-scale));
+  padding: 0 10px;
+  border-radius: calc(var(--radius) * 5 / 3);
+}
+.ks-thread .ui-tcc__top[data-has-actions] {
+  border-radius: calc(var(--radius) * 5 / 3);
+  transition:
+    background-color var(--duration-md) ease,
+    margin-left var(--duration-lg) var(--ease-out-quint) calc(40ms * var(--motion-scale));
+}
+.ks-thread .ui-tcc[data-open] > .ui-tcc__top[data-has-actions] {
+  transition:
+    background-color var(--duration-md) ease,
+    margin-left var(--duration-open) var(--ease-out-quint);
+}
+.ks-thread .ui-tcc[data-disclosure-large] > .ui-tcc__top,
+.ks-thread .ui-tcc[data-disclosure-large][data-open] > .ui-tcc__top,
+.ks-thread .ui-tcc[data-disclosure-large] > .ui-tcc__top[data-has-actions],
+.ks-thread .ui-tcc[data-disclosure-large][data-open] > .ui-tcc__top[data-has-actions] {
+  transition: background-color var(--duration-md) ease;
+}
+.ks-thread .ui-tcc__top[data-has-actions] > .ui-tcc__head {
+  padding-right: 4px;
+}
+.ks-thread .ui-tcc__top[data-has-actions] > .ui-tcc__head-end {
+  gap: var(--space-2);
+  min-height: calc(30px * var(--ui-scale));
+  padding: 0 10px 0 4px;
+}
+.ks-thread .ui-tcc__top[data-has-actions] > .ui-tcc__actions {
+  padding: 0 2px;
+}
+.ks-thread .ui-tcc__top[data-has-actions] > .ui-tcc__actions:last-child {
+  padding-right: 10px;
+}
+.ks-thread .ui-tcc__head:hover,
+.ks-thread .ui-tcc__top[data-has-actions]:hover {
+  background: var(--ui-tcc-wash);
+}
+.ks-thread .ui-tcc__top[data-has-actions] > .ui-tcc__head:hover,
+.ks-thread .ui-tcc[data-open] > .ui-tcc__top[data-has-actions]:hover,
+.ks-thread .ui-tcc[data-open] > .ui-tcc__top > .ui-tcc__head,
+.ks-thread .ui-tcc__head[data-bodyless]:hover {
+  background: none;
+}
+/* Sticky header for longer expanded cards (such as long thoughts or large tool outputs): opaque
+   card ground so body content scrolls cleanly beneath, with a bottom hairline once pinned. */
+.ks-thread .ui-tcc[data-open][data-sticky] > .ui-tcc__top {
+  position: sticky;
+  top: var(--ui-tcc-sticky-top, 0px);
+  z-index: 4;
+  border-radius: calc(var(--radius) * 5 / 3) calc(var(--radius) * 5 / 3) 0 0;
+  background: var(--ui-tcc-card);
+}
+.ks-thread .ui-tcc[data-open][data-sticky] > .ui-tcc__top[data-has-actions]:hover {
+  background: var(--ui-tcc-card);
+}
+.ks-thread .ui-tcc[data-open][data-sticky] > .ui-tcc__top[data-stuck] {
+  border-radius: 0;
+  box-shadow: inset 0 calc(-1 * var(--hairline)) 0 var(--thread-line-strong);
+}
+.ks-thread .ui-tcc[data-open][data-sticky] > .ui-tcc__top[data-stuck] > .ui-tcc__head {
+  border-radius: 0;
+}
+.ks-thread .ui-tcc[data-open][data-sticky] > .ui-tcc__top[data-stuck] > .ui-tcc__head:hover {
+  background: var(--ui-tcc-wash-big);
+}
+.ks-thread .ui-tcc .ui-tcc__icon {
+  width: 18px;
+  height: 18px;
+  border-radius: calc(var(--radius) * 5 / 6);
+  background: var(--ui-tcc-card);
+  box-shadow: var(--ui-tcc-shadow);
+}
+.ks-thread .ui-tcc .ui-tcc__icon > svg {
+  width: 12px;
+  height: 12px;
+}
+.ks-thread .ui-tcc__name {
+  color: var(--ui-tcc-ink);
+  font-family: inherit;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-normal);
+}
+.ks-thread .ui-tcc__name:only-child {
+  max-width: 100%;
+}
+.ks-thread .ui-tcc__summary {
+  color: var(--ui-tcc-muted);
+}
+
+/* The state is the dot's: no check mark, and no spinner either, on the rail or on its own. A failed
+   step's time is replaced by its badge. */
+.ks-thread .ui-tcc__status {
+  gap: var(--space-2);
+  color: var(--ui-tcc-muted);
+}
+.ks-thread .ui-tcc__status > :is(.ui-tcc__ok, .ui-tcc__err, .ui-tcc__cancel, .ui-tcc__spinner) {
+  display: none;
+}
+.ks-thread .ui-tcc[data-status='error'] .ui-tcc__time {
+  height: calc(18px * var(--ui-scale));
+  padding: 0 6px;
+  border-radius: calc(var(--radius) * 5 / 6);
+  background: color-mix(in srgb, var(--ui-tcc-red) 10%, transparent);
+  color: var(--ui-tcc-red);
+  font-size: var(--text-caption);
+  line-height: calc(18px * var(--ui-scale));
+}
+/* 运行中工具步骤扫光：收紧摘要框宽、隔离局部绘制边界，并与外层/内层同步限帧至 20fps（28 步 / 1.4s）。 */
+.ks-thread .ui-tcc[data-status='running'] :is(.ui-tcc__name, .ui-tcc__summary) {
+  position: relative;
+  contain: paint style;
+  isolation: isolate;
+  color: var(--ui-tcc-ink);
+}
+.ks-thread .ui-tcc[data-status='running'] .ui-tcc__summary {
+  max-width: fit-content;
+}
+.ks-thread .ui-tcc[data-status='running'] .ui-tcc__summary * {
+  color: inherit;
+}
+.ks-thread .ui-tcc[data-status='running'] .ui-tcc__main .ui-tcc__glint {
+  contain: paint;
+  mask: linear-gradient(90deg, transparent 40%, black 50%, transparent 60%) center / 250% 100%
+    no-repeat;
+  animation-name: ks-step-glint;
+  animation-duration: calc(1.4s * var(--motion-scale));
+  animation-timing-function: steps(28, end);
+}
+.ks-thread .ui-tcc[data-status='running'] .ui-tcc__main .ui-tcc__glint > span {
+  color: color-mix(in srgb, var(--bg-app) 68%, transparent);
+  animation-name: ks-step-glint-back;
+  animation-duration: calc(1.4s * var(--motion-scale));
+  animation-timing-function: steps(28, end);
+}
+
+/* The chevron at a row's end shows on hover, on focus and while the row is open. */
+.ks-thread .ui-tcc__head .ui-tcc__chevron,
+.ks-thread .ui-tcc__head-end .ui-tcc__chevron {
+  opacity: 0;
+  transition:
+    opacity var(--duration-fast) ease,
+    transform calc(360ms * var(--motion-scale)) var(--ui-tcc-ease),
+    stroke var(--duration-md) ease;
+}
+.ks-thread .ui-tcc__top[data-has-actions]:is(:hover, :focus-within) .ui-tcc__chevron,
+.ks-thread .ui-tcc__head:is(:hover, :focus-visible) .ui-tcc__chevron,
+.ks-thread
+  .ui-tcc[data-open]
+  > .ui-tcc__top
+  > :is(.ui-tcc__head, .ui-tcc__head-end)
+  .ui-tcc__chevron {
+  opacity: 1;
+}
+
+/* A step on its own leads with its chevron, as the runs around it do: the chevron shows
+   without hover, and keeps its place while the step has nothing to open. Its tile starts under a
+   run's tiles and its time follows its words. */
+.ks-thread .ui-tcc__head[data-chevron='before'] {
+  & .ui-tcc__chevron {
+    margin-right: 2px;
+    opacity: 1;
+  }
+  & :is(.ui-tcc__main, .ui-tcc__summary) {
+    flex: 0 1 auto;
+  }
+  & .ui-tcc__name {
+    flex-shrink: 0;
+    max-width: 100%;
+  }
+}
+.ks-thread
+  .ui-tcc:not([data-status='error'])
+  > .ui-tcc__top
+  > .ui-tcc__head[data-chevron='before']
+  .ui-tcc__time {
+  color: var(--ui-tcc-faint);
+  &:not(:empty)::before {
+    content: '· ';
+  }
+}
+
+/* An open step is the Tool Call Card's own white card. Its ground lies under the row and the
+   details and starts where the row's hover well does, so the well lifts into the card as the step
+   opens and the card sinks back into the row as it closes. */
+.ks-thread .ui-tcc::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 6px -10px;
+  border-radius: calc(var(--radius) * 5 / 3);
+  background: var(--ui-tcc-card);
+  box-shadow: var(--ui-tcc-shadow);
+  opacity: 0;
+  transform: scale(0.985);
+  transform-origin: 50% 0;
+  pointer-events: none;
+  transition:
+    opacity var(--duration-base) ease calc(80ms * var(--motion-scale)),
+    transform var(--duration-lg) var(--ease-out-quint),
+    left var(--duration-lg) var(--ease-out-quint) calc(40ms * var(--motion-scale));
+}
+.ks-thread .ui-tcc[data-open]::after {
+  left: var(--ks-card-x);
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity var(--duration-frame-rise) ease,
+    transform var(--duration-open) var(--ease-out-quint),
+    left var(--duration-open) var(--ease-out-quint);
+}
+.ks-thread .ui-tcc-group__list > .ui-tcc::after {
+  left: var(--ks-card-x);
+}
+.ks-thread .ui-tcc[data-disclosure-large]::after,
+.ks-thread .ui-tcc[data-disclosure-large][data-open]::after {
+  transform: none;
+  transition: opacity var(--duration-fast) ease;
+}
+
+/* Its details are the card's sections under a hairline, starting at the row's tile, on the card
+   itself with no gray ground: a section's label and white buttons, then its content. Constrain the
+   single-column grids to the card width so wide code, tables and output scroll locally instead of
+   stretching the column past the body clip. */
+.ks-thread .ui-tcc__clip {
+  min-width: 0;
+}
+.ks-thread .ui-tcc__sections {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: var(--space-3);
+  margin: 0 0 6px var(--ks-card-x);
+  padding: 10px 14px 14px 10px;
+  border-top: calc(var(--border-width) * 0.5) solid var(--ui-tcc-line);
+}
+/* Lightweight bottom Collapse bar inside longer expanded ToolCallCards. */
+.ks-thread .ui-tcc[data-has-foot] > .ui-tcc__body .ui-tcc__sections {
+  margin-bottom: 0;
+}
+.ks-thread .ui-tcc > .ui-tcc__body .ui-tcc__foot {
+  margin: 0 0 6px var(--ks-card-x);
+  border-top: var(--hairline) solid var(--ui-tcc-line);
+}
+.ks-thread .ui-tcc__foot-btn {
+  gap: calc(6px * var(--spacing-scale));
+  min-height: calc(30px * var(--ui-scale));
+  padding: 0 10px;
+  border-radius: 0 0 calc(var(--radius) * 5 / 3) calc(var(--radius) * 5 / 3);
+  color: var(--text-tertiary);
+  font-size: var(--text-small);
+  font-weight: var(--font-weight-medium);
+  &:hover {
+    background: var(--ui-tcc-wash-big);
+    color: var(--text-primary);
+  }
+  &:focus-visible {
+    outline: var(--border-width-focus) solid var(--focus-ring-color);
+    outline-offset: -1.5px;
+  }
+}
+.ks-thread .ui-tcc__section {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+}
+.ks-thread .ui-tcc__section-head {
+  gap: calc(6px * var(--spacing-scale));
+  min-height: calc(24px * var(--ui-scale));
+}
+.ks-thread .ui-tcc__copy {
+  width: calc(24px * var(--ui-scale));
+  height: calc(24px * var(--ui-scale));
+  & svg {
+    width: 13px;
+    height: 13px;
+  }
+}
+.ks-shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  min-width: 0;
+}
+.ks-shell-output {
+  min-width: 0;
+}
+.ks-shell pre {
+  margin: 0;
+  overflow-x: auto;
+  color: var(--ui-tcc-text);
+  font-family: var(--font-mono);
+  font-size: var(--code-size);
+  font-variant-ligatures: var(--code-ligatures);
+  line-height: var(--code-line-height);
+  white-space: pre;
+  scrollbar-width: var(--scrollbar-width);
+}
+.ks-shell .ks-shell-command {
+  color: var(--ui-tcc-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ks-shell-exit {
+  color: var(--ui-tcc-red);
+  font-size: var(--text-caption);
+  font-weight: var(--font-weight-medium);
+  line-height: calc(16px * var(--ui-scale));
+}
+.ks-shell-none {
+  margin: 0;
+  color: var(--ui-tcc-muted);
+  font-size: var(--text-small);
+  line-height: calc(20px * var(--ui-scale));
+}
+.ks-shell-earlier {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-bottom: 2px;
+  border-radius: var(--radius-sm);
+  color: var(--ui-tcc-faint);
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--font-weight-medium);
+  line-height: calc(20px * var(--ui-scale));
+  outline: none;
+  transition: color var(--duration-fast) ease;
+  & svg {
+    width: 12px;
+    height: 12px;
+  }
+  &:hover {
+    color: var(--ui-tcc-text);
+  }
+  &:focus-visible {
+    outline: var(--border-width-focus) solid var(--focus-ring-color);
+    outline-offset: 2px;
+  }
+}
+/* A compaction's divider: its two wordings share one cell, and when it ends the one that leaves
+   blurs up and out as the other rises in, as streamed words do. Its summary rises the same way. */
+.ks-compaction-words {
+  display: grid;
+  & > span {
+    grid-area: 1 / 1;
+    justify-self: center;
+    white-space: nowrap;
+    transition:
+      opacity var(--duration-open) var(--ease-out-quint),
+      filter var(--duration-open) var(--ease-out-quint),
+      translate var(--duration-open) var(--ease-out-quint);
+  }
+  & > span[aria-hidden='true'] {
+    opacity: 0;
+    filter: blur(4px);
+    translate: 0 4px;
+  }
+  & > span[aria-hidden='true']:first-child {
+    translate: 0 -4px;
+  }
+}
+.ks-compaction-summary {
+  animation: ks-rise var(--duration-open) var(--ease-out-quint) backwards;
+}
+/* Earlier lines unfold above the tail when they are asked for. */
+.ks-fold-in {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 1fr;
+  min-width: 0;
+  contain: layout;
+  animation: ks-fold-open var(--duration-open) var(--ease-out-quint) both;
+  & > * {
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+}
+@keyframes ks-fold-open {
+  from {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+}
+/* A diff runs edge to edge on the card, which is its ground. */
+.ks-thread .ui-tcc__sections [data-diff-block] {
+  margin: 0 -14px 0 -10px;
+  border: 0;
+  border-radius: 0;
+  & .diff {
+    --diffs-light-bg: var(--ui-tcc-card);
+    --diffs-dark-bg: var(--ui-tcc-card);
+  }
+}
+/* A diff that is all the card holds has no head: it starts right under the hairline, and its tints
+   end clear of the card's rounded corners. */
+.ks-thread .ui-tcc__sections > [data-diff-block]:only-child {
+  margin-block: -10px;
+  & .diff {
+    --diffs-gap-block: 6px;
+  }
+}
+/* Code in a result has no frame of its own either: no ground, ring or header, the section's Copy
+   standing in for the header's, and its line numbers from the section's edge. */
+.ks-thread .ui-tcc__sections .block-frame {
+  background: none;
+  box-shadow: none;
+  border-radius: 0;
+  &::after {
+    content: none;
+  }
+  & .block-frame-header,
+  & .block-frame-float {
+    display: none;
+  }
+  & [data-streamdown='code-block-body'] {
+    padding: 0;
+    font-size: var(--code-size);
+    line-height: var(--code-line-height);
+  }
+  & [data-streamdown='code-block-body'] code > span {
+    padding: 0 0 0 calc(14px + max(18px, var(--code-digits, 2) * 1ch));
+  }
+  &[data-compact] [data-streamdown='code-block-body'] code > span {
+    padding: 0;
+  }
+  & [data-streamdown='code-block-body'] code > span::before {
+    left: 0;
+    color: var(--ui-tcc-faint);
+    text-align: right;
+  }
+  & .block-frame-fold {
+    justify-content: flex-start;
+    margin-top: 2px;
+    padding: 0;
+    background: none;
+  }
+  & .block-frame-more {
+    width: auto;
+    height: auto;
+    padding: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    box-shadow: none;
+    color: var(--ui-tcc-faint);
+    font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+    font-weight: var(--font-weight-medium);
+    line-height: calc(20px * var(--ui-scale));
+    &:hover {
+      background: none;
+      color: var(--ui-tcc-text);
+    }
+  }
+}
+.ks-thread .ui-tcc__sections .markdown > [data-block-frame]:first-child {
+  margin-top: 0;
+}
+.ks-thread .ui-tcc__sections .markdown > [data-block-frame]:last-child {
+  margin-bottom: 0;
+}
+
+/* The rail: a line from each dot to the next, and the dots ringed in the sheet's color so the
+   line breaks around them. A failed step's dot is red, a cancelled one gray, and a running one
+   larger in the accent with a soft pulse. The dots hang off the row, whose rise animation makes it
+   their containing block, so they are placed from the row back across its margin. */
+.ks-thread .ui-tcc-group__list > .ui-tcc:not(:last-child)::before,
+.ks-thread .ui-tcc-group__list > .ui-tcc > .ui-tcc__top::after,
+.ks-thread .ui-tcc-group__list > .ui-tcc[data-status='running'] > .ui-tcc__top::before {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+}
+.ks-thread .ui-tcc-group__list > .ui-tcc:not(:last-child)::before {
+  z-index: 1;
+  top: 15px;
+  bottom: -15px;
+  left: calc(var(--ks-rail-x) - 0.75px);
+  width: 1.5px;
+  border-radius: calc(var(--radius) / 6);
+  background: var(--thread-rail);
+  transform-origin: top;
+}
+.ks-thread .ui-tcc-group__list > .ui-tcc > .ui-tcc__top::after {
+  z-index: 2;
+  top: 11px;
+  left: calc(var(--ks-rail-x) - 4px - var(--ks-card-x));
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--thread-rail);
+  box-shadow: 0 0 0 2px var(--bg-app);
+}
+.ks-thread .ui-tcc-group__list > .ui-tcc[data-status='error'] > .ui-tcc__top::after {
+  background: var(--ui-tcc-red);
+}
+.ks-thread .ui-tcc-group__list > .ui-tcc[data-status='cancelled'] > .ui-tcc__top::after {
+  background: var(--ui-tcc-faint);
+}
+.ks-thread .ui-tcc-group__list > .ui-tcc[data-status='running'] > .ui-tcc__top::after,
+.ks-thread .ui-tcc-group__list > .ui-tcc[data-status='running'] > .ui-tcc__top::before {
+  top: 10px;
+  left: calc(var(--ks-rail-x) - 5px - var(--ks-card-x));
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--control-on);
+}
+.ks-thread .ui-tcc-group__list > .ui-tcc[data-status='running'] > .ui-tcc__top::before {
+  z-index: 1;
+  contain: strict;
+  /* 时间轴脉冲限制在 20fps 步进，并由关键帧保持前快后慢衰减手感；折叠态自动暂停。 */
+  animation: ks-step-pulse calc(1.6s * var(--motion-scale)) steps(32, end) infinite;
+}
+.ks-thread
+  .ui-tcc-group:not([data-open])
+  > .ui-tcc__body
+  .ui-tcc[data-status='running']
+  > .ui-tcc__top::before {
+  animation-play-state: paused;
+}
+
+/* A step that arrives while shown: the rail draws down to it, its dot pops and its row rises. */
+.ks-thread .ui-tcc-group__list > .ui-tcc:has(+ .ks-step-new)::before {
+  animation: ks-step-draw var(--duration-slow) var(--ease-out-quint) backwards;
+}
+.ks-thread .ui-tcc-group__list > .ks-step-new > .ui-tcc__top::after {
+  animation: ks-step-pop var(--duration-slow) var(--ease-out-quint) backwards;
+}
+.ks-thread .ui-tcc-group__list > .ks-step-new > .ui-tcc__top {
+  animation: ks-step-rise var(--duration-slow) var(--ease-out-quint) backwards;
+}
+/* Release finished affectUI entrance animations in the thread so they do not stay composited and
+   split rail segments across Overlap layers with different 1x subpixel alignment. */
+.ks-thread .ui-tcc__status,
+.ks-thread .ui-tcc-group__title,
+.ks-thread .ui-tcc-group__stack .ui-tcc__icon {
+  animation-fill-mode: backwards;
+}
+
+/* Opening a step or a run: the fold opens in 320 ms while what it holds rises out of a soft blur
+   one after another. Closing fades the details first, then folds them. The opening classes are set
+   only when someone opens it. */
+.ks-thread :is(.ui-tcc, .ui-tcc-group) > .ui-tcc__body {
+  grid-template-columns: minmax(0, 1fr);
+  contain: layout;
+  transition:
+    grid-template-rows var(--duration-lg) var(--ease-out-quint) calc(40ms * var(--motion-scale)),
+    opacity var(--duration-xs) ease;
+}
+.ks-thread :is(.ui-tcc, .ui-tcc-group)[data-open] > .ui-tcc__body {
+  transition: grid-template-rows var(--duration-open) var(--ease-out-quint);
+}
+/* Tall expanded cards/groups skip multi-frame grid-row layout transitions and blur layers so
+   collapsing or re-expanding 100+ line thinking blocks stays responsive in a single frame. */
+.ks-thread :is(.ui-tcc, .ui-tcc-group)[data-disclosure-large] > .ui-tcc__body {
+  transition: none;
+}
+.ks-thread :is(.ui-tcc, .ui-tcc-group)[data-disclosure-large][data-open] > .ui-tcc__body {
+  transition: opacity var(--duration-fast) ease;
+}
+.ks-thread
+  :is(.ui-tcc, .ui-tcc-group):not([data-open])
+  > .ui-tcc__body[data-settled-closed]
+  > .ui-tcc__clip {
+  content-visibility: hidden;
+}
+.ks-thread .ks-step-opening > .ui-tcc__body .ui-tcc__sections > *,
+.ks-thread .ks-run-opening > .ui-tcc__body .ui-tcc-group__list > :not(.ks-step-late) {
+  animation: ks-rise var(--duration-open) var(--ease-out-quint) backwards;
+}
+.ks-thread .ks-thought-card.ks-step-opening > .ui-tcc__body .ui-tcc__sections > * {
+  animation-name: ks-rise-plain;
+}
+.ks-thread .ui-tcc[data-disclosure-large].ks-step-opening > .ui-tcc__body .ui-tcc__sections > *,
+.ks-thread
+  .ui-tcc-group[data-disclosure-large].ks-run-opening
+  > .ui-tcc__body
+  .ui-tcc-group__list
+  > * {
+  animation: none;
+}
+.ks-thread .ks-step-opening > .ui-tcc__body .ui-tcc__sections > * {
+  animation-delay: calc(40ms * var(--motion-scale));
+  &:nth-child(2) {
+    animation-delay: var(--duration-instant);
+  }
+  &:nth-child(3) {
+    animation-delay: calc(80ms * var(--motion-scale));
+  }
+  &:nth-child(n + 4) {
+    animation-delay: calc(100ms * var(--motion-scale));
+  }
+  &:nth-child(n + 5) {
+    animation-name: ks-rise-plain;
+  }
+}
+/* Steps start 20 ms apart, the last within 160 ms however many there are. Steps past index 8 drop
+   the blur filter so expanding a large run does not spin up dozens of blur compositor layers. */
+.ks-thread .ks-run-opening > .ui-tcc__body .ui-tcc-group__list > * {
+  &:nth-child(2) {
+    animation-delay: calc(20ms * var(--motion-scale));
+  }
+  &:nth-child(3) {
+    animation-delay: calc(40ms * var(--motion-scale));
+  }
+  &:nth-child(4) {
+    animation-delay: var(--duration-instant);
+  }
+  &:nth-child(5) {
+    animation-delay: calc(80ms * var(--motion-scale));
+  }
+  &:nth-child(6) {
+    animation-delay: calc(100ms * var(--motion-scale));
+  }
+  &:nth-child(7) {
+    animation-delay: var(--duration-xs);
+  }
+  &:nth-child(8) {
+    animation-delay: var(--duration-sm);
+  }
+  &:nth-child(n + 9) {
+    animation-name: ks-rise-plain;
+    animation-delay: var(--duration-md);
+  }
+}
+@keyframes ks-rise {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translateY(4px);
+  }
+}
+@keyframes ks-rise-plain {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+/* The message Search or the outline went to, marked for a moment; the item's top spacing stays
+   unmarked. User messages mark their bubble (or card / attachment tiles when there is no bubble)
+   instead of flooding the full-width row and its hidden hover actions. */
+.ks-thread__column
+  > [data-message-id][data-found]:where(
+    :not(
+      :has(> .ks-user :is(.ks-user__bubble, .ks-from, .ks-genui-action__row, .ks-user__attachments))
+    )
+  ) {
+  border-radius: var(--radius-md);
+  background-clip: content-box;
+  background-color: var(--match);
+  animation: ks-found calc(1.8s * var(--motion-scale)) var(--ease-standard) both;
+}
+.ks-thread__column > [data-message-id][data-found] > .ks-user > :is(.ks-user__bubble, .ks-from),
+.ks-thread__column
+  > [data-message-id][data-found]
+  > .ks-user
+  > .ks-genui-action
+  > .ks-genui-action__row,
+.ks-thread__column
+  > [data-message-id][data-found]
+  > .ks-user:where(:not(:has(> :is(.ks-user__bubble, .ks-from, .ks-genui-action))))
+  .ks-user__attachments
+  [data-attachment-tile] {
+  --ks-found-bg: color-mix(in srgb, var(--attention-dot) 16%, var(--ks-found-base));
+  --ks-found-ring:
+    0 0 0 1px color-mix(in srgb, var(--attention-dot) var(--attention-ring-strength), transparent),
+    0 0 0 3px color-mix(in srgb, var(--attention-dot) 10%, transparent);
+  --ks-found-ring-end: 0 0 0 1px transparent, 0 0 0 3px transparent;
+  background-color: var(--ks-found-bg);
+  box-shadow: var(--ks-found-ring);
+  animation: ks-user-found calc(1.8s * var(--motion-scale)) var(--ease-standard) both;
+}
+.ks-thread__column > [data-message-id][data-found] > .ks-user > .ks-user__bubble {
+  --ks-found-base: var(--thread-chip);
+}
+.ks-thread__column > [data-message-id][data-found] > .ks-user > .ks-from {
+  --ks-found-base: var(--bg-subtle);
+}
+.ks-thread__column
+  > [data-message-id][data-found]
+  > .ks-user
+  > .ks-genui-action
+  > .ks-genui-action__row {
+  --ks-found-base: var(--bg-code-block);
+}
+.ks-thread__column
+  > [data-message-id][data-found]
+  > .ks-user:where(:not(:has(> :is(.ks-user__bubble, .ks-from, .ks-genui-action))))
+  .ks-user__attachments
+  [data-attachment-tile='file'] {
+  --ks-found-base: var(--bg-subtle);
+}
+.ks-thread__column
+  > [data-message-id][data-found]
+  > .ks-user:where(:not(:has(> :is(.ks-user__bubble, .ks-from, .ks-genui-action))))
+  .ks-user__attachments
+  [data-attachment-tile='image'] {
+  --ks-found-base: transparent;
+  --ks-found-ring:
+    0 0 0 1.5px color-mix(in srgb, var(--attention-dot) 55%, transparent), 0 0 0 3px var(--match);
+  --ks-found-ring-end: 0 0 0 1.5px transparent, 0 0 0 3px transparent;
+}
+@keyframes ks-found {
+  0%,
+  40% {
+    background-color: var(--match);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+@keyframes ks-user-found {
+  0%,
+  40% {
+    background-color: var(--ks-found-bg);
+    box-shadow: var(--ks-found-ring);
+  }
+  100% {
+    background-color: var(--ks-found-base);
+    box-shadow: var(--ks-found-ring-end);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ks-thread__column > [data-message-id][data-found],
+  .ks-thread__column > [data-message-id][data-found] > .ks-user > :is(.ks-user__bubble, .ks-from),
+  .ks-thread__column
+    > [data-message-id][data-found]
+    > .ks-user
+    > .ks-genui-action
+    > .ks-genui-action__row,
+  .ks-thread__column
+    > [data-message-id][data-found]
+    > .ks-user
+    .ks-user__attachments
+    [data-attachment-tile] {
+    animation: none;
+  }
+}
+:root[data-reduce-motion='always'] {
+  & .ks-thread__column > [data-message-id][data-found],
+  & .ks-thread__column > [data-message-id][data-found] > .ks-user > :is(.ks-user__bubble, .ks-from),
+  &
+    .ks-thread__column
+    > [data-message-id][data-found]
+    > .ks-user
+    > .ks-genui-action
+    > .ks-genui-action__row,
+  &
+    .ks-thread__column
+    > [data-message-id][data-found]
+    > .ks-user
+    .ks-user__attachments
+    [data-attachment-tile] {
+    animation: none;
+  }
+}
+/* The find bar over the thread's top right, and the words it marks in the messages. */
+.ks-find {
+  position: absolute;
+  top: 12px;
+  right: 24px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: calc(6px * var(--spacing-scale));
+  animation: ks-find-in var(--duration-fast) var(--ease-standard) both;
+}
+.ks-find__bar {
+  display: flex;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+  height: 36px;
+  padding: 0 6px 0 11px;
+  border-radius: var(--radius-xl);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: var(--menu-ring);
+}
+.ks-find__bar > svg:first-child {
+  margin-right: 6px;
+}
+.ks-find__input {
+  width: calc(200px * var(--ui-scale));
+  min-width: 0;
+  background: transparent;
+  font-size: var(--text-control);
+  line-height: var(--text-control--line-height);
+  outline: none;
+}
+.ks-find__input::placeholder {
+  color: var(--text-placeholder);
+}
+.ks-find__count {
+  display: inline-flex;
+  min-width: 3.5rem;
+  align-items: center;
+  justify-content: flex-end;
+  padding-right: 4px;
+  color: var(--muted-foreground);
+  font-size: var(--text-hint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ks-find__count[data-state='none'],
+.ks-find__count[data-state='failed'] {
+  color: var(--danger);
+}
+.ks-find__note {
+  max-width: calc(280px * var(--ui-scale));
+  padding: 0 4px;
+  color: var(--muted-foreground);
+  font-size: var(--text-hint);
+  line-height: var(--text-hint--line-height);
+  text-align: right;
+}
+@keyframes ks-find-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ks-find {
+    animation: none;
+  }
+}
+:root::highlight(find-match) {
+  background-color: var(--mark);
+}
+:root::highlight(find-current) {
+  background-color: color-mix(in srgb, var(--attention-dot) 45%, transparent);
+}
+@keyframes ks-step-draw {
+  from {
+    transform: scaleY(0);
+  }
+}
+@keyframes ks-step-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+}
+@keyframes ks-step-rise {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+/* 扩张至 18px 直径并避让悬停背景槽；通过中间关键帧拟合 ease-out 衰减，适配 20fps 步进限帧。 */
+@keyframes ks-step-pulse {
+  0% {
+    opacity: 0.4;
+    transform: scale(1);
+  }
+  25% {
+    opacity: 0.16;
+    transform: scale(1.52);
+  }
+  55% {
+    opacity: 0.04;
+    transform: scale(1.74);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.8);
+  }
+}
+@keyframes ks-step-glint {
+  from {
+    transform: translateX(-75%);
+  }
+  to {
+    transform: translateX(75%);
+  }
+}
+@keyframes ks-step-glint-back {
+  from {
+    transform: translateX(75%);
+  }
+  to {
+    transform: translateX(-75%);
+  }
+}
+/* A finished turn folded into one run: the agent's words and the entries that keep their own look
+   stand on the run's rail where they came, the words with a hollow dot. */
+.ks-thread .ui-tcc-group__list > :is(.ks-fold-note, .ks-fold-row) {
+  position: relative;
+  min-width: 0;
+  padding-left: var(--ks-gutter);
+}
+.ks-thread .ui-tcc-group__list > .ks-fold-note {
+  padding-top: 5px;
+  padding-bottom: 9px;
+}
+.ks-thread .ui-tcc-group__list > :is(.ks-fold-note, .ks-fold-row):not(:last-child)::before,
+.ks-thread .ui-tcc-group__list > :is(.ks-fold-note[data-kind='message'], .ks-fold-row)::after {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+}
+.ks-thread .ui-tcc-group__list > :is(.ks-fold-note, .ks-fold-row):not(:last-child)::before {
+  z-index: 1;
+  top: 0;
+  bottom: -11px;
+  left: calc(var(--ks-rail-x) - 0.75px);
+  width: 1.5px;
+  border-radius: calc(var(--radius) / 6);
+  background: var(--thread-rail);
+}
+.ks-thread .ui-tcc-group__list > :is(.ks-fold-note[data-kind='message'], .ks-fold-row)::after {
+  z-index: 2;
+  top: 11px;
+  left: calc(var(--ks-rail-x) - 4px);
+  box-sizing: border-box;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--thread-rail);
+  box-shadow: 0 0 0 2px var(--bg-app);
+}
+.ks-thread .ui-tcc-group__list > .ks-fold-note[data-kind='message']::after {
+  border: var(--border-width-strong) solid var(--thread-rail);
+  background: var(--bg-app);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ks-thread .ui-tcc-group__list > .ui-tcc:has(+ .ks-step-new)::before,
+  .ks-thread .ui-tcc-group__list > .ui-tcc > .ui-tcc__top,
+  .ks-thread .ui-tcc-group__list > .ui-tcc[data-status='running'] > .ui-tcc__top::before,
+  .ks-thread .ui-tcc-group__list > .ui-tcc > .ui-tcc__top::after,
+  .ks-thread .ks-step-opening > .ui-tcc__body .ui-tcc__sections > *,
+  .ks-thread .ks-run-opening > .ui-tcc__body .ui-tcc-group__list > *,
+  .ks-fold-in,
+  .ks-compaction-summary {
+    animation: none;
+  }
+  .ks-compaction-words > span {
+    transition: none;
+  }
+  .ks-thread .ui-tcc::after,
+  .ks-thread .ui-tcc[data-disclosure-large]::after,
+  .ks-thread .ui-tcc[data-disclosure-large][data-open]::after,
+  .ks-thread .ui-tcc > .ui-tcc__top,
+  .ks-thread .ui-tcc[data-open] > .ui-tcc__top,
+  .ks-thread :is(.ui-tcc, .ui-tcc-group) > .ui-tcc__body,
+  .ks-thread :is(.ui-tcc, .ui-tcc-group)[data-disclosure-large][data-open] > .ui-tcc__body {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] {
+  & .ui-tcc__glint {
+    display: none;
+  }
+  & .ui-tcc__spinner {
+    animation: none;
+  }
+  & .ks-thread .ui-tcc-group__list > .ui-tcc::before,
+  & .ks-thread .ui-tcc-group__list > .ui-tcc > .ui-tcc__top,
+  & .ks-thread .ui-tcc-group__list > .ui-tcc > .ui-tcc__top::before,
+  & .ks-thread .ui-tcc-group__list > .ui-tcc > .ui-tcc__top::after,
+  & .ks-fold-in,
+  & .ks-compaction-summary {
+    animation: none;
+  }
+  & .ks-compaction-words > span {
+    transition: none;
+  }
+  & .ks-thread .ui-tcc::after,
+  & .ks-thread .ui-tcc[data-disclosure-large]::after,
+  & .ks-thread .ui-tcc[data-disclosure-large][data-open]::after,
+  & .ks-thread .ui-tcc > .ui-tcc__top,
+  & .ks-thread .ui-tcc[data-open] > .ui-tcc__top,
+  & .ks-thread :is(.ui-tcc, .ui-tcc-group) > .ui-tcc__body,
+  & .ks-thread :is(.ui-tcc, .ui-tcc-group)[data-disclosure-large][data-open] > .ui-tcc__body {
+    transition: none;
+  }
+}
+
+/* Marks stand on their own in a card's head, with no tile around them, as the screen sets them. */
+.ks-thread :is(.ui-prc__avatar, .ui-apc__icon) {
+  width: 16px;
+  height: 16px;
+  overflow: visible;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}

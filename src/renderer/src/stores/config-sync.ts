@@ -13,6 +13,7 @@ import {
   type PendingExecutableApproval,
   type SyncHandoffDialogRole,
 } from '@shared/config-sync'
+import { errorMessage } from '@renderer/lib/host'
 import { useBotsStore } from './bots'
 import { formatStorageBytes } from './remote-data-services'
 
@@ -226,10 +227,6 @@ export interface ConfigSyncStore {
   resetCloudVault: () => Promise<void>
 }
 
-function errorMessageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-
 function retainMatchingRecovery(
   prevRecovery: ConfigSyncRecoveryCodeResult | null,
   nextState: ConfigSyncState,
@@ -262,7 +259,7 @@ export const useConfigSyncStore = create<ConfigSyncStore>()((set) => {
     try {
       return await fn()
     } catch (error) {
-      set({ actionError: errorMessageOf(error), actionErrorFor: name })
+      set({ actionError: errorMessage(error), actionErrorFor: name })
       throw error
     } finally {
       set({ busy: null })
@@ -312,11 +309,11 @@ export const useConfigSyncStore = create<ConfigSyncStore>()((set) => {
               actionErrorFor: null,
             }))
           } catch {
-            set({ actionError: errorMessageOf(error), actionErrorFor: 'enable-fresh' })
+            set({ actionError: errorMessage(error), actionErrorFor: 'enable-fresh' })
           }
           throw error
         }
-        set({ actionError: errorMessageOf(error), actionErrorFor: 'enable-fresh' })
+        set({ actionError: errorMessage(error), actionErrorFor: 'enable-fresh' })
         throw error
       } finally {
         set({ busy: null })

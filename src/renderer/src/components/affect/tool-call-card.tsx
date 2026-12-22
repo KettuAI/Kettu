@@ -1120,9 +1120,9 @@ const css = /* css */ `
   container-type: inline-size;
   min-width: 0;
   color: var(--ui-tcc-ink);
-  font-family: "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  font-size: 13px;
-  line-height: 20px;
+  font-family: var(--aui-font, "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
   font-weight: 400;
   -webkit-font-smoothing: antialiased;
 }
@@ -1159,7 +1159,7 @@ const css = /* css */ `
   flex: none;
   align-items: center;
   gap: 10px;
-  min-height: 44px;
+  min-height: calc(44px * var(--ui-scale));
   padding: 0 14px 0 6px;
   cursor: pointer;
 }
@@ -1176,7 +1176,7 @@ const css = /* css */ `
   align-items: center;
   gap: 10px;
   width: 100%;
-  min-height: 44px;
+  min-height: calc(44px * var(--ui-scale));
   padding: 0 14px;
   border-radius: 10px;
   cursor: pointer;
@@ -1236,7 +1236,7 @@ const css = /* css */ `
   overflow: hidden;
   color: var(--ui-tcc-strong);
   font-family: var(--ui-tcc-mono);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   font-weight: 500;
   letter-spacing: 0;
   text-overflow: ellipsis;
@@ -1257,8 +1257,8 @@ const css = /* css */ `
   gap: 6px;
   flex: none;
   color: var(--ui-tcc-muted);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   animation: ui-tcc-in 360ms var(--ui-tcc-ease) both;
@@ -1316,12 +1316,12 @@ const css = /* css */ `
   align-items: center;
   gap: 6px;
   width: 100%;
-  min-height: 32px;
+  min-height: calc(32px * var(--ui-scale));
   padding: 0 14px;
   border-radius: 0 0 10px 10px;
   color: var(--ui-tcc-muted);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   font-weight: 500;
   cursor: pointer;
   transition: background-color 160ms ease, color 160ms ease;
@@ -1342,13 +1342,13 @@ const css = /* css */ `
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 28px;
+  min-height: calc(28px * var(--ui-scale));
   margin-left: -6px;
   padding: 2px 10px 2px 6px;
   border-radius: 8px;
   color: var(--ui-tcc-muted);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   font-weight: 500;
   cursor: pointer;
   transition: background-color 160ms ease, color 160ms ease;
@@ -1366,19 +1366,19 @@ const css = /* css */ `
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: 28px;
+  min-height: calc(28px * var(--ui-scale));
 }
 .ui-tcc__section-actions { display: flex; gap: 4px; margin-left: auto; }
 /* Tiny uppercase labels: "ARGUMENTS", "RESULT" */
 .ui-tcc__label {
   color: var(--ui-tcc-muted);
-  font-size: 10px;
-  line-height: 16px;
+  font-size: calc(10px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   font-weight: 500;
   letter-spacing: 0.5px;
   text-transform: uppercase;
 }
-.ui-tcc__pending { margin: 0; color: var(--ui-tcc-muted); font-size: 12px; line-height: 16px; }
+.ui-tcc__pending { margin: 0; color: var(--ui-tcc-muted); font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); }
 
 /* Copy: a small white icon button with the card's hairline */
 .ui-tcc__copy {
@@ -1386,8 +1386,8 @@ const css = /* css */ `
   position: relative;
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: calc(28px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
   border-radius: 6px;
   background: var(--ui-tcc-card);
   box-shadow: var(--ui-tcc-shadow);
@@ -1423,8 +1423,8 @@ const css = /* css */ `
   box-shadow: inset 0 0 0 0.5px var(--ui-tcc-line);
   color: var(--ui-tcc-muted);
   font-family: var(--ui-tcc-mono);
-  font-size: 12px;
-  line-height: 20px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   tab-size: 2;
@@ -1458,8 +1458,8 @@ const css = /* css */ `
   margin-left: -4px;
   border-radius: 6px;
   color: var(--ui-tcc-text);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   font-weight: 500;
   cursor: pointer;
   transition: color 160ms ease;
@@ -1470,7 +1470,7 @@ const css = /* css */ `
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 44px;
+  min-height: calc(44px * var(--ui-scale));
   padding: 8px 8px 8px 12px;
   border-radius: 8px;
   background: var(--ui-tcc-red-bg);
@@ -1487,8 +1487,8 @@ const css = /* css */ `
   overscroll-behavior: contain;
   white-space: pre-line;
   color: var(--ui-tcc-red);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
   overflow-wrap: anywhere;
 }
 .ui-tcc__retry {
@@ -1498,14 +1498,14 @@ const css = /* css */ `
   align-items: center;
   gap: 6px;
   flex: none;
-  height: 28px;
+  height: calc(28px * var(--ui-scale));
   padding: 0 10px 0 6px;
   border-radius: 6px;
   background: var(--ui-tcc-card);
   box-shadow: var(--ui-tcc-shadow);
   color: var(--ui-tcc-strong);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
   font-weight: 500;
   cursor: pointer;
   transition: background-color 160ms ease;
@@ -1523,7 +1523,7 @@ const css = /* css */ `
   gap: 8px;
   justify-self: start;
   max-width: 100%;
-  min-height: 32px;
+  min-height: calc(32px * var(--ui-scale));
   margin-left: -6px;
   padding: 4px 10px 4px 6px;
   border-radius: 8px;
@@ -1620,7 +1620,7 @@ const css = /* css */ `
 /* Touch screens: bigger tap targets */
 @media (pointer: coarse) {
   .ui-tcc__head,
-  .ui-tcc__head-end { min-height: 52px; }
+  .ui-tcc__head-end { min-height: calc(52px * var(--ui-scale)); }
 }
 @media (prefers-reduced-motion: reduce) {
   .ui-tcc *,

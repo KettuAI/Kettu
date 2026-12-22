@@ -7,8 +7,10 @@ import type { LanguageSetting } from '@shared/locale'
 import {
   DEFAULT_CODE_SIZE,
   DEFAULT_TEXT_SIZE,
+  DEFAULT_UI_SIZE,
   migrateCodeSize,
   normalizeTextSize,
+  normalizeUiSize,
   type SettingsFile,
 } from '@shared/settings'
 import type { ThemeTweak } from '@shared/theme-tweaks'
@@ -44,6 +46,7 @@ type OverlayAppearance = Pick<
   | 'theme'
   | 'colorTheme'
   | 'themeMix'
+  | 'uiSize'
   | 'textSize'
   | 'codeSize'
   | 'codeLigatures'
@@ -63,6 +66,7 @@ const FALLBACK_APPEARANCE: OverlayAppearance = {
   theme: 'system',
   colorTheme: 'default',
   themeMix: {},
+  uiSize: DEFAULT_UI_SIZE,
   textSize: DEFAULT_TEXT_SIZE,
   codeSize: DEFAULT_CODE_SIZE,
   codeLigatures: false,
@@ -103,13 +107,25 @@ export function useOverlaySettings<T>(selector: (settings: OverlaySettings) => T
 
 function applyOverlayAppearance(appearance: OverlayAppearance, fade = false): void {
   const root = document.documentElement
-  const { theme, textSize, codeSize, codeLigatures, conversationWidth, reduceMotion, zoom, fonts } =
-    appearance
+  const {
+    theme,
+    uiSize,
+    textSize,
+    codeSize,
+    codeLigatures,
+    conversationWidth,
+    reduceMotion,
+    zoom,
+    fonts,
+  } = appearance
   const dark = theme === 'dark' || (theme === 'system' && (darkQuery?.matches ?? false))
   showColorMode(dark ? 'dark' : 'light', fade)
   const textPx = normalizeTextSize(textSize) ?? DEFAULT_TEXT_SIZE
   const codePx = migrateCodeSize(codeSize) ?? DEFAULT_CODE_SIZE
   const codeOffset = codePx - DEFAULT_CODE_SIZE
+  const uiPx = normalizeUiSize(uiSize) ?? DEFAULT_UI_SIZE
+  root.dataset.uiSize = String(uiPx)
+  root.style.setProperty('--ui-px', String(uiPx))
   root.dataset.textSize = String(textPx)
   root.style.setProperty('--prose-size', `${textPx}px`)
   root.dataset.codeSize = String(codePx)
