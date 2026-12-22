@@ -113,7 +113,6 @@ function warn(error: unknown): void {
 }
 
 function openPluginPage(pluginId: string, hostId: string | null): void {
-  closeBotManage()
   openMarketplacePluginPage(pluginId, { tab: 'plugins', hostId })
 }
 
@@ -565,7 +564,6 @@ function ChannelPicker({
               null,
               () => {
                 setOpen(false)
-                closeBotManage()
                 openMarketplace({ tab: 'plugins', hostId: home })
               },
             )}

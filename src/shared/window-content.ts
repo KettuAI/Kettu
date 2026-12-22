@@ -10,6 +10,7 @@ const MAIN_KINDS = [
   'routine',
   'bot',
   'bot-edit',
+  'bot-settings',
   'artifacts',
   'artifact',
   'marketplace',

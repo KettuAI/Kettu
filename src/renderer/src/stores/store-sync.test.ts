@@ -26845,6 +26845,102 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(afterClosedBack.main).toEqual({ kind: 'session', sessionId: 'A' })
     })
 
+    it("steps back and forward through the pages of a Bot's settings (#9096)", async () => {
+      stubWideWindow()
+      const [viewMod, panelMod, botsMod, historyMod, layoutMod] = await Promise.all([
+        import('./view'),
+        import('./bot-panel'),
+        import('./bots'),
+        import('@renderer/app/history'),
+        import('@renderer/features/split/layout'),
+      ])
+      const { useViewStore, openBot, openBotManage, closeBotManage, openSession } = viewMod
+      const botId = 'bot-history'
+      const place = () => viewMod.placeOf(useViewStore.getState())
+      const settingsAt = (page: string) => ({ kind: 'bot-settings', botId, page })
+      const chat = { kind: 'bot', botId }
+      const session = { kind: 'session', sessionId: 'A' }
+      const backPlaces = () => useViewStore.getState().history.back.map((step) => step.place)
+      const alwaysShow = () => true
+      const reset = () => {
+        viewMod.restoreLayout(
+          layoutMod.createLayout({ kind: 'session', sessionId: 'A', projectPath: PROJECT }),
+        )
+        useViewStore.setState({ history: { back: [], forward: [] }, botManage: null })
+      }
+
+      // View files leaves the settings: Back returns to their page, Forward to the chat.
+      reset()
+      openBot(botId)
+      openBotManage(botId, 'role')
+      openBotManage(botId, 'space')
+      openBotManage(botId, 'space')
+      panelMod.openBotColumn(botId, 'space')
+      expect(place()).toEqual(chat)
+      expect(backPlaces()).toEqual([session, chat, settingsAt('role'), settingsAt('space')])
+      const shown = [settingsAt('space'), settingsAt('role'), chat, session]
+      for (const expected of shown) {
+        viewMod.goBack(alwaysShow)
+        expect(place()).toEqual(expected)
+      }
+      for (const expected of [...shown.slice(0, -1).reverse(), chat]) {
+        viewMod.goForward(alwaysShow)
+        expect(place()).toEqual(expected)
+      }
+      expect(useViewStore.getState().history.forward).toEqual([])
+
+      // Opened from elsewhere, closed, and left for a session: one step each.
+      reset()
+      openBotManage(botId, 'limits')
+      expect(backPlaces()).toEqual([session])
+      openSession('B', PROJECT)
+      expect(backPlaces()).toEqual([session, settingsAt('limits')])
+      // A page's own Back to the Bot's chat does not land on its settings.
+      expect(viewMod.stepBackTo({ kind: 'bot', botId }, alwaysShow)).toBe(false)
+      viewMod.goBack(alwaysShow)
+      expect(place()).toEqual(settingsAt('limits'))
+      closeBotManage()
+      expect(place()).toEqual(chat)
+
+      // Settings over a Bot's settings closes back onto them.
+      reset()
+      openBotManage(botId, 'limits')
+      viewMod.openSettings('general')
+      openBotManage(botId, 'space')
+      expect(backPlaces()).toEqual([
+        session,
+        settingsAt('limits'),
+        { kind: 'settings', section: 'general', item: null },
+      ])
+      viewMod.goBack(alwaysShow)
+      viewMod.closeSettings()
+      expect(place()).toEqual(settingsAt('limits'))
+
+      // A memory document opened since does not stay over the settings Back shows.
+      reset()
+      openBotManage(botId, 'space')
+      panelMod.openBotColumn(botId, 'memory')
+      panelMod.openBotMemoryDoc({ botId, mode: 'create', from: 'chat' })
+      viewMod.goBack(alwaysShow)
+      expect(place()).toEqual(settingsAt('space'))
+      expect(panelMod.useBotPanelStore.getState().memoryDoc).toBeNull()
+
+      // The steps of a deleted Bot are skipped and not listed.
+      reset()
+      const before = botsMod.useBotsStore.getState()
+      botsMod.useBotsStore.setState({ byId: {}, loaded: true })
+      useViewStore.setState((s) => ({ layout: s.layout, main: { kind: 'usage' } }))
+      openBotManage(botId, 'space')
+      closeBotManage()
+      viewMod.openOverview()
+      expect(historyMod.historyPlaces(useViewStore.getState().history, 'back')).toEqual([
+        expect.objectContaining({ place: { kind: 'usage' } }),
+      ])
+      historyMod.back()
+      expect(place()).toEqual({ kind: 'usage' })
+      botsMod.useBotsStore.setState(before, true)
+    })
+
     it('creates a terminal on first explicit open for split session B while session A retains a side panel (#7165)', async () => {
       stubWideWindow()
       const [viewMod, termsMod, layoutMod] = await Promise.all([
