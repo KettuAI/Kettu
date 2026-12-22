@@ -16,6 +16,7 @@ import type {
   AgentState,
   AgentStatus,
   AgentTask,
+  AgentCliManual,
   AgentUpdate,
   AgyFolderProbe,
   AgyIsolationInfo,
@@ -296,6 +297,7 @@ import {
   decodePnpmNativeShimTarget,
   installedFolder,
   installMethodOf,
+  otherManagerOf,
   installPlans,
   isAppManagedBinaryPath,
   packageGlobalInstallOf,
@@ -834,6 +836,8 @@ class Harness {
    * Windows `WindowsApps` or a macOS `.app/Contents/` bundle) that owns its updates.
    */
   cliExternallyManaged = false
+  /** The manager that installed the user's CLI when Kettu has no command for it, such as Volta. */
+  cliOtherManager: string | null = null
   /** A binary agent's version, from its own `--version`, until it starts and reports its own. */
   binaryVersion: string | null = null
   /** The program `binaryVersion` was read from, so an answer for another one is dropped. */
@@ -1673,6 +1677,23 @@ async function symlinkGlobalRoute<T extends { global: GlobalInstall | null }>(
 }
 
 /**
+ * The route without its npm prefix when that folder is a project, told by the `package.json` a
+ * prefix never has beside its `node_modules`: a global install there would not be the copy that
+ * runs.
+ */
+async function outsideProject<T extends { global: GlobalInstall | null }>(
+  route: T,
+  platform: Platform,
+): Promise<T> {
+  const { global } = route
+  if (global?.manager !== 'npm' || !global.dir) return route
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const beside = p.join(global.dir, ...(platform === 'win32' ? [] : ['lib']), 'package.json')
+  const project = (await stat(beside).catch(() => null))?.isFile() ?? false
+  return project ? { ...route, global: { ...global, dir: null } } : route
+}
+
+/**
  * Whether `file` sits directly inside a legacy local npm wrapper folder (such as Claude Code's
  * `~/.claude/local/claude` alongside `package.json` or `node_modules/@anthropic-ai/claude-code`),
  * so version checks follow the npm channel instead of the standalone native binary channel.
@@ -1746,6 +1767,11 @@ export class AgentManager {
   private updateAbort: AbortController | null = null
   private updateTimer: ReturnType<typeof setTimeout> | null = null
   private updateChecksScheduled = false
+  private registryReadsScheduled = false
+  /** The Registry read the timer started, which turning the checks off stops. */
+  private scheduledRead: AbortController | null = null
+  /** The user checked by hand since the checks were turned off, so what that found shows. */
+  private checkedByHand = false
   private registryTimer: ReturnType<typeof setTimeout> | null = null
   /** The Registry's listing as last read, live or from disk; null until one is. */
   private listing: RegistryAgents | null = null
@@ -1947,6 +1973,7 @@ export class AgentManager {
       global: GlobalInstall | null
       brewCask: string | null
       externallyManaged: boolean
+      otherManager?: string
     } = {
       method: null,
       global: null,
@@ -2021,6 +2048,7 @@ export class AgentManager {
     h.cliGlobal = route.global
     h.cliBrewCask = route.brewCask
     h.cliExternallyManaged = route.externallyManaged
+    h.cliOtherManager = route.otherManager ?? null
     // A binary agent's own version is asked in the background, so detection never waits for it.
     // A routed program's launch command is the runtime the router runs on, not the program.
     const program =
@@ -2106,6 +2134,7 @@ export class AgentManager {
     global: GlobalInstall | null
     brewCask: string | null
     externallyManaged: boolean
+    otherManager?: string
   }> {
     const none = { method: null, global: null, brewCask: null, externallyManaged: false }
     if (detection.cliCustomLauncher) return none
@@ -2140,6 +2169,10 @@ export class AgentManager {
         ? this.deps.windowsNvmProxy.fs.realpath
         : realpath
     const real = await resolveReal(found).catch(() => found)
+    for (const file of [found, real]) {
+      const otherManager = otherManagerOf(installs, file, platform)
+      if (otherManager) return { ...none, otherManager }
+    }
     const foundIsSymlink = (await lstat(found).catch(() => null))?.isSymbolicLink() ?? false
     // Check package-manager shims first so a pnpm/Windows shim living under ~/.local/bin keeps its
     // package-manager method instead of falling into a script fallback folder. On POSIX, pnpm
@@ -2154,15 +2187,18 @@ export class AgentManager {
     for (const candidate of shimCandidates) {
       const target = await shimTarget(candidate, platform)
       if (!target) continue
-      const fromShim = routeOf(target) ?? routeOf(await resolveReal(target).catch(() => target))
-      if (fromShim) return fromShim
+      const realTarget = await resolveReal(target).catch(() => target)
+      const otherManager = otherManagerOf(installs, realTarget, platform)
+      if (otherManager) return { ...none, otherManager }
+      const fromShim = routeOf(target) ?? routeOf(realTarget)
+      if (fromShim) return outsideProject(fromShim, platform)
     }
     if (platform !== 'win32' && foundIsSymlink) {
       const fromSymlinkGlobal = await symlinkGlobalRoute(found, routeOf)
       if (fromSymlinkGlobal) return fromSymlinkGlobal
     }
     const direct = routeOf(real)
-    if (direct) return direct
+    if (direct) return outsideProject(direct, platform)
     if (platform === 'win32') {
       const nvmProxyTarget = await resolveWindowsNvmProxyTarget(real, {
         found,
@@ -2448,8 +2484,11 @@ export class AgentManager {
     for (const h of automatic) void this.autoUpdate(h)
     // The manifest in force changes with whether the download service may be asked.
     if (previous.downloadService !== next.downloadService) {
-      if (next.downloadService) void this.readListing()
-      else void this.followTargets()
+      if (!next.downloadService) void this.followTargets()
+      else if (this.updateChecksOn()) void this.readListing()
+    }
+    if ((previous.checkAgentUpdates !== false) !== (next.checkAgentUpdates !== false)) {
+      this.updateChecksSwitched()
     }
     // A rename or a switch for Kettu's server shows in the status; the switch changes what a
     // start gets, and waits for the next one.
@@ -4285,6 +4324,31 @@ export class AgentManager {
     return detection.release ?? null
   }
 
+  /** Whether Kettu looks for the agents' newer versions by itself, as by default. */
+  private updateChecksOn(): boolean {
+    return this.deps.settings().checkAgentUpdates !== false
+  }
+
+  /**
+   * Starts or stops looking for newer versions, at once: off drops the timers and a check under
+   * way, but not one the user started.
+   */
+  private updateChecksSwitched(): void {
+    this.checkedByHand = false
+    if (this.updateChecksOn()) {
+      if (this.updateChecksScheduled) this.scheduleUpdateChecks()
+      if (this.registryReadsScheduled) this.scheduleRegistryReads()
+      return
+    }
+    if (this.updateTimer) clearTimeout(this.updateTimer)
+    this.updateTimer = null
+    if (this.registryTimer) clearTimeout(this.registryTimer)
+    this.registryTimer = null
+    if (this.updateCheckAll) return
+    this.updateAbort?.abort()
+    this.scheduledRead?.abort()
+  }
+
   /**
    * Checks each harness npm publishes once its last check, found or failed, is a day old, but no
    * sooner than a minute after start. Called once the first detection is done, and again after
@@ -4293,7 +4357,7 @@ export class AgentManager {
   scheduleUpdateChecks(): void {
     if (this.stopped) return
     this.updateChecksScheduled = true
-    if (this.updateTimer) return
+    if (this.updateTimer || !this.updateChecksOn()) return
     const harnesses = this.checkable()
     if (harnesses.length === 0) return
     const next = Math.min(...harnesses.map((h) => this.checkDue(h)))
@@ -4310,12 +4374,17 @@ export class AgentManager {
    * 6 hours.
    */
   scheduleRegistryReads(delayMs = this.timings.updateDelayMs): void {
-    if (this.registryTimer || this.stopped) return
+    if (this.stopped) return
+    this.registryReadsScheduled = true
+    if (this.registryTimer || !this.updateChecksOn()) return
     this.registryTimer = setTimeout(() => {
       this.registryTimer = null
-      void this.readListing().then(() =>
-        this.scheduleRegistryReads(this.timings.registryIntervalMs),
-      )
+      const read = new AbortController()
+      this.scheduledRead = read
+      void this.readListing(read.signal).then(() => {
+        if (this.scheduledRead === read) this.scheduledRead = null
+        this.scheduleRegistryReads(this.timings.registryIntervalMs)
+      })
     }, delayMs)
     this.registryTimer.unref?.()
   }
@@ -4504,7 +4573,7 @@ export class AgentManager {
         const due = this.checkable().filter((h) => this.checkDue(h) <= now)
         if (due.length > 0) await this.refreshHarnesses(due, true)
       }
-      if (this.stopped) return { checked: 0, failures: [] }
+      if (this.stopped || (!all && !this.updateChecksOn())) return { checked: 0, failures: [] }
       const abort = new AbortController()
       this.updateAbort = abort
       const harnesses = this.checkable().filter((h) => all || this.checkDue(h) <= now)
@@ -4711,7 +4780,7 @@ export class AgentManager {
             )
           }
         }
-        await this.learnTargetCli(h)
+        if (this.updateChecksOn() || this.updateCheckAll) await this.learnTargetCli(h)
         await this.detect(h)
         const after = this.ownVersion(h)
         if (before && after && before !== after && this.automatic(h)) {
@@ -4884,6 +4953,7 @@ export class AgentManager {
       return null
     } catch (error) {
       const message = (error as Error).message
+      if (signal.aborted) return message
       this.deps.diagnostics.log('warn', `${h.def.name}: the update check failed: ${message}`)
       h.attemptedAt = Date.now()
       this.emit(this.home(h))
@@ -4894,6 +4964,10 @@ export class AgentManager {
   /** The user's check: resolves with the statuses, or rejects when no harness could be checked. */
   async checkUpdates(): Promise<AgentStatus[]> {
     const { checked, failures } = await this.runUpdateCheck(true)
+    if (!this.checkedByHand && !this.updateChecksOn()) {
+      this.checkedByHand = true
+      for (const slot of this.slots.values()) this.emit(slot)
+    }
     if (checked === 0) throw new HostError('agent_unavailable', t('agent.update.noNpm'))
     if (failures.length === checked) {
       throw new HostError('agent_error', t('agent.update.checkFailed', { reason: failures[0] }))
@@ -5241,7 +5315,7 @@ export class AgentManager {
           program: run.program,
           args: run.args,
           cwd: os.homedir(),
-          env: this.deps.env.agentEnv(),
+          env: { ...this.deps.env.agentEnv(), ...run.env },
           platform,
           timeoutMs,
           signal,
@@ -5305,7 +5379,8 @@ export class AgentManager {
   /** The update the user's program takes, the way it was installed; null when that is unknown. */
   private async cliUpdatePlan(h: Harness): Promise<UpdatePlan | null> {
     // Custom launchers/wrappers and store/desktop-app-bundled CLIs must never run CLI self-updates.
-    if (h.detection?.cliCustomLauncher || h.cliExternallyManaged) return null
+    // The updater of a program another manager installed would put a second copy beside it.
+    if (h.detection?.cliCustomLauncher || h.cliExternallyManaged || h.cliOtherManager) return null
     const mine = this.userProgram(h)
     if (!mine) return null
     const installs = { ...h.def.installs }
@@ -5350,6 +5425,8 @@ export class AgentManager {
         }
         return null
       }
+      // pnpm's own store alone does not say which global dir runs it.
+      if (method === 'pnpm' && !global?.dir) return null
       // Within a range, or for a native CLI with version-pinned self-update, pass the exact target
       // version so execution aligns with detection.
       const version = this.ownRange(h)
@@ -5364,7 +5441,7 @@ export class AgentManager {
         isExecutable: (file) => isExecutableFile(file, platform),
         program: mine.path,
         npmPrefix: method === 'npm' ? (global?.dir ?? null) : null,
-        globalDir: method === 'pnpm' || method === 'yarn' ? (global?.dir ?? null) : null,
+        globalDir: method === 'npm' ? null : (global?.dir ?? null),
         brewCask: method === 'brew' ? h.cliBrewCask : null,
         ...(version ? { version } : {}),
       })
@@ -5390,6 +5467,17 @@ export class AgentManager {
       }
     }
     return null
+  }
+
+  /** Why no command updates the user's program, for one a newer version is out for. */
+  private manualUpdate(h: Harness): AgentCliManual {
+    if (h.detection?.cliCustomLauncher) return { reason: 'launcher' }
+    if (h.cliExternallyManaged) return { reason: 'app' }
+    if (h.cliOtherManager) return { reason: 'manager', manager: h.cliOtherManager }
+    if ((h.cliMethod === 'npm' || h.cliMethod === 'pnpm') && !h.cliGlobal?.dir) {
+      return { reason: 'not-global', manager: h.cliMethod }
+    }
+    return { reason: h.cliMethod ? 'unsupported' : 'unknown' }
   }
 
   /**
@@ -14199,10 +14287,14 @@ export class AgentManager {
     const { launch } = slot.def
     const detection = h.detection
     const adapter = detection?.state === 'available' ? detection.adapter : null
-    const update = this.updateOf(h)
+    const quiet = !this.updateChecksOn()
+    const hidden = quiet && !this.checkedByHand
+    const update = hidden ? null : this.updateOf(h)
     const installed = detection?.state === 'available' ? detection.release : undefined
     const color = slot.added ? agentColor(this.deps.settings().addedAgents, slot.id) : null
-    const cliVersion = this.cliUpdateVersion(h)
+    // One too old to run needs its update, whether or not newer versions are looked for.
+    const cliVersion =
+      hidden && detection?.cli?.problem?.kind !== 'too-old' ? null : this.cliUpdateVersion(h)
     const cliCommand = cliVersion ? (this.cliCommands.get(h) ?? null) : null
     const own = this.ownProgram(h, init?.version ?? null)
     const replaces = this.replacesInstall(h)
@@ -14427,16 +14519,18 @@ export class AgentManager {
           ? binaryProgramOf(slot.def, detection)
           : null,
       update,
-      updateCheckedAt: this.checkedAt(h),
+      updateCheckedAt: hidden ? null : this.checkedAt(h),
+      ...(quiet ? { updateChecksOff: true as const } : {}),
       automatic: this.automaticStatus(h),
       versionWarning: this.versionWarning(h),
       failedVersion: h.failed
         ? { version: h.failed.version, reason: h.failed.reason, runs: this.ownVersion(h) }
         : null,
-      // Skipped when every update on offer was dismissed: Kettu's package's and the CLI's.
+      // Skipped when every update on offer was dismissed: Kettu's package's and the CLI's. With the
+      // checks off each is, so clients that do not know the setting show no notice either.
       updateSkipped:
-        (!update || sameUpdate(update, h.skipped)) &&
-        (!cliVersion || cliVersion === h.cliSkipped) &&
+        (quiet || !update || sameUpdate(update, h.skipped)) &&
+        (quiet || !cliVersion || cliVersion === h.cliSkipped) &&
         (!!update || !!cliVersion),
       task: h.task ? { ...h.task, progress: h.taskOutput.lastLines(5) } : null,
       installMethods: h.installPlans.map(({ id, label, command, available }) => ({
@@ -14453,6 +14547,7 @@ export class AgentManager {
             update: cliVersion && cliCommand ? { version: cliVersion, command: cliCommand } : null,
             checkable: this.canCheckProgram(h),
             newerVersion: cliVersion,
+            ...(cliVersion && !cliCommand ? { manual: this.manualUpdate(h) } : {}),
           }
         : null,
       configDir: config
@@ -14797,6 +14892,7 @@ export class AgentManager {
       h.cliGlobal?.dir,
       h.cliBrewCask,
       h.cliExternallyManaged ? '1' : '0',
+      h.cliOtherManager,
       mine?.path,
       h.cliChannel,
       h.detection?.cliCustomLauncher ? '1' : '0',

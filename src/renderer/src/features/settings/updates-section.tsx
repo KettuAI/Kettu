@@ -48,6 +48,7 @@ import {
   BetaChannelPill,
   BetaVerificationWell,
 } from '@renderer/features/updates/beta-verification-well'
+import { manualUpdateText } from '@renderer/features/updates/manual-update'
 import { UpdateMark, UpdateNowDialog } from '@renderer/features/updates/update-parts'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
@@ -86,7 +87,7 @@ import {
   useIsLocalBetaBuild,
   useUpdatesStore,
 } from '@renderer/stores/updates'
-import { useAgentsStore } from '@renderer/stores/agents'
+import { agentChecksOff, useAgentsStore } from '@renderer/stores/agents'
 import { useMarketplaceStore } from '@renderer/stores/marketplace'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSettings } from '@renderer/stores/view'
@@ -221,7 +222,7 @@ function harnessSubtext(item: FleetHarnessItem, t: TFunction<'updates'>): string
     case 'failed':
       return `${host} · ${item.failure?.error || t('fleet.failedCauseGeneric')}`
     case 'manual':
-      return `${host} · ${t('fleet.harnessManual')}`
+      return `${host} · ${manualUpdateText(t, item.name, item.manual)}`
     case 'updated':
       return `${host} · ${t('review.updatedNote')}`
     default:
@@ -256,13 +257,16 @@ export function UpdatesHero() {
       void checkAllFleetUpdates()
     } else {
       setCheckingLocal(true)
-      const tasks: Promise<unknown>[] = [
-        checkForUpdates().catch(() => {}),
-        useAgentsStore
-          .getState()
-          .checkUpdates()
-          .catch(() => {}),
-      ]
+      const tasks: Promise<unknown>[] = [checkForUpdates().catch(() => {})]
+      // Turned off, they are checked only from the Harnesses page.
+      if (!agentChecksOff(useAgentsStore.getState().byId)) {
+        tasks.push(
+          useAgentsStore
+            .getState()
+            .checkUpdates()
+            .catch(() => {}),
+        )
+      }
       if (!isWeb && useBrowserExtensionUpdatesStore.getState().status?.hasOfflineExtension) {
         tasks.push(checkBrowserExtensionUpdates().catch(() => {}))
       }
@@ -652,6 +656,7 @@ export function UpdatesOverview() {
     }
   }
 
+  const checksOff = useAgentsStore((s) => agentChecksOff(s.byId))
   const harnessGroupSection = !isWeb ? (
     <section className="k-group" aria-label={t('updates:fleet.harnessGroupTitle')}>
       <GroupLabel
@@ -687,10 +692,16 @@ export function UpdatesOverview() {
             <div className="ui-sg-row">
               <div className="ui-sg-label">
                 <b className="k-row-title">
-                  <span className="k-ok">
-                    <Icon icon={Tick02Icon} size={14} />
-                  </span>
-                  {t('updates:fleet.allHarnessesUpToDate')}
+                  {!checksOff && (
+                    <span className="k-ok">
+                      <Icon icon={Tick02Icon} size={14} />
+                    </span>
+                  )}
+                  {t(
+                    checksOff
+                      ? 'updates:fleet.harnessChecksOff'
+                      : 'updates:fleet.allHarnessesUpToDate',
+                  )}
                 </b>
               </div>
               <div className="ui-sg-control">

@@ -13,6 +13,7 @@ import {
   decodePnpmNativeShimTarget,
   globalInstallOf,
   installMethodOf,
+  otherManagerOf,
   installPlans,
   isAppManagedBinaryPath,
   packageGlobalInstallOf,
@@ -1368,5 +1369,49 @@ describe('pnpm 12 global install detection across Linux, macOS, and Windows (#70
         '@opencode/cli',
       ],
     })
+  })
+})
+
+describe("installs no package manager of Kettu's updates (#6633)", () => {
+  it('names the manager of a program it has no command for', () => {
+    const cases: [string, 'darwin' | 'linux' | 'win32', string | null][] = [
+      ['/Users/alice/.volta/bin/codex', 'darwin', 'Volta'],
+      ['C:\\Users\\alice\\AppData\\Local\\Volta\\bin\\codex.exe', 'win32', 'Volta'],
+      ['/home/alice/.local/share/mise/shims/codex', 'linux', 'mise'],
+      ['/home/alice/.asdf/shims/codex', 'linux', 'asdf'],
+      ['/nix/store/abc-codex/bin/codex', 'linux', 'Nix'],
+      ['C:\\Users\\alice\\scoop\\shims\\codex.exe', 'win32', 'Scoop'],
+      [
+        '/opt/homebrew/Cellar/other/1.0/libexec/lib/node_modules/@openai/codex/x',
+        'darwin',
+        'Homebrew',
+      ],
+      // npm's own prefixes under a version manager's Node.js stay npm's.
+      [
+        '/home/alice/.local/share/mise/installs/node/24/lib/node_modules/@openai/codex/x',
+        'linux',
+        null,
+      ],
+      ['/Users/alice/.nvm/versions/node/v24/lib/node_modules/@openai/codex/x', 'darwin', null],
+      ['/opt/homebrew/lib/node_modules/@openai/codex/x', 'darwin', null],
+      ['/opt/homebrew/bin/codex', 'darwin', null],
+    ]
+    for (const [file, platform, name] of cases) {
+      expect(otherManagerOf(CODEX.installs!, file, platform), file).toBe(name)
+    }
+  })
+
+  it('takes no npm prefix from a nested tree on Windows', () => {
+    const nested =
+      'C:\\work\\app\\node_modules\\.pnpm\\@openai+codex@1.0.0\\node_modules\\@openai\\codex\\bin\\codex.js'
+    expect(globalInstallOf(nested, '@openai/codex', 'win32')).toEqual({ manager: 'npm', dir: null })
+    const roaming = 'C:\\Users\\alice\\AppData\\Roaming\\npm'
+    expect(
+      globalInstallOf(
+        `${roaming}\\node_modules\\@openai\\codex\\bin\\codex.js`,
+        '@openai/codex',
+        'win32',
+      ),
+    ).toEqual({ manager: 'npm', dir: roaming })
   })
 })

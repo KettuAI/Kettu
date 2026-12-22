@@ -86,7 +86,7 @@ import { i18n } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { clockTime, subscribeClock } from '@renderer/lib/use-now'
-import { checkHostAgentUpdates, usableAgents, useAgentsStore } from './agents'
+import { agentChecksOff, checkHostAgentUpdates, usableAgents, useAgentsStore } from './agents'
 import {
   checkBrowserExtensionUpdates,
   useBrowserExtensionUpdatesStore,
@@ -1897,21 +1897,27 @@ export async function checkAllFleetUpdates(): Promise<void> {
       checkForUpdates().catch((error: unknown) => {
         setLocalError(SELF_KEY, errorMessage(error))
       }),
-      useAgentsStore
-        .getState()
-        .checkUpdates()
-        .catch(() => {}),
+      ...(agentChecksOff(useAgentsStore.getState().byId)
+        ? []
+        : [
+            useAgentsStore
+              .getState()
+              .checkUpdates()
+              .catch(() => {}),
+          ]),
       ...(useBrowserExtensionUpdatesStore.getState().status?.hasOfflineExtension
         ? [checkBrowserExtensionUpdates().catch(() => {})]
         : []),
       ...online.map(async (host) => {
-        const harnessCheck = checkHostAgentUpdates(host.id)
-          .then((statuses) => {
-            syncHostScopeAgents(host.id, statuses)
-          })
-          .catch(() => {
-            // Gracefully degrade when a host has no checkable harnesses, lacks npm, or disconnects.
-          })
+        const harnessCheck = agentChecksOff(useAgentsStore.getState().hosts[host.id]?.byId)
+          ? null
+          : checkHostAgentUpdates(host.id)
+              .then((statuses) => {
+                syncHostScopeAgents(host.id, statuses)
+              })
+              .catch(() => {
+                // Gracefully degrade when a host has no checkable harnesses, lacks npm, or disconnects.
+              })
         const clientCheck = (async () => {
           try {
             const info = await adminCall(host.id, 'host.info')

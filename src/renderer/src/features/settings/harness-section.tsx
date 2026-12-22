@@ -19,6 +19,7 @@ import {
   fleetHarnessRowId,
   resolveHarnessListUpdateAction,
 } from '@shared/fleet-harness-updates'
+import { updateOffer } from '@shared/agent-update-offer'
 import { isHarnessInstalled } from '@shared/harness-install-state'
 import type { HarnessId } from '@shared/thread'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
@@ -55,6 +56,8 @@ import {
 } from '@renderer/features/agents/harness-problem'
 import { adapterOnlyUpdate } from '@renderer/features/agents/updates'
 import { PANEL } from '@renderer/features/session/entries/helpers'
+import { requestFleetHarnessUpdates } from '@renderer/features/updates/harness-updates'
+import { manualUpdateText } from '@renderer/features/updates/manual-update'
 import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
@@ -141,6 +144,7 @@ function HarnessUpdateAvailableLink({
   agentId: AgentStatus['id']
   version: string | null | undefined
 }) {
+  const { useAgentsStore } = useHostScope()
   const { t } = useTranslation('settings')
   return (
     <button
@@ -148,7 +152,15 @@ function HarnessUpdateAvailableLink({
       className="k-host-update-link"
       onClick={(event) => {
         event.stopPropagation()
-        openFleetUpdatesSettings({ focusRow: fleetHarnessRowId(hostId, agentId) })
+        // With the host's checks off, Updates does not list what a check by hand found.
+        const status = useAgentsStore.getState().byId[agentId]
+        if (!status?.updateChecksOff) {
+          openFleetUpdatesSettings({ focusRow: fleetHarnessRowId(hostId, agentId) })
+        } else if (updateOffer(status)) {
+          void requestFleetHarnessUpdates([{ hostId, agentId }])
+        } else {
+          openHarnessSettings(status.harnessId)
+        }
       }}
     >
       <span>
@@ -826,7 +838,7 @@ function VersionRow({ status }: { status: AgentStatus }) {
         />
       }
     >
-      {(next || status.update) && !updating && (
+      {(next || status.update) && !updating && (!!status.update || !status.cli?.manual) && (
         <HarnessUpdateAvailableLink hostId={hostId} agentId={status.id} version={next} />
       )}
     </RowFrame>
@@ -976,7 +988,9 @@ function VersionWarningNotice({ status }: { status: AgentStatus }) {
 /** An update on offer, under way, failed or just done, in one notice under the page's title. */
 function TaskNotice({ status, installed }: { status: AgentStatus; installed: boolean }) {
   const { hostId, useAgentsStore } = useHostScope()
-  const { t } = useTranslation(['settings', 'common', 'agents'])
+  const { t } = useTranslation(['settings', 'common', 'agents', 'updates'])
+  const { t: tUpdates } = useTranslation('updates')
+  const manual = status.cli?.manual
   const updated = useAgentsStore((s) => s.updated[status.id])
   const taskError = useAgentsStore((s) => s.taskErrors[status.id])
   const [doneSeen, setDoneSeen] = useState(false)
@@ -1046,7 +1060,16 @@ function TaskNotice({ status, installed }: { status: AgentStatus; installed: boo
             version={cliUpdate.version}
           />
         }
-        more={<CommandLine command={cliUpdate.command} />}
+        more={
+          <>
+            <CommandLine command={cliUpdate.command} />
+            {status.cli?.installed && (
+              <span className="ui-sg-hint k-break" data-selectable="">
+                {t('updates:command.copyInUse', { path: status.cli.installed.path })}
+              </span>
+            )}
+          </>
+        }
       >
         {outdated
           ? t('harnesses.cliOutdated', { name, current: version ?? '' })
@@ -1074,6 +1097,25 @@ function TaskNotice({ status, installed }: { status: AgentStatus; installed: boo
         }
       >
         {t('harnesses.cliOutdatedManual', { name, current: version ?? '', minimum })}
+        {manual && ` ${manualUpdateText(tUpdates, name, manual)}`}
+      </Notice>
+    )
+  }
+  if (manual && status.cli?.newerVersion && !status.update) {
+    return (
+      <Notice
+        variant="info"
+        icon={<Icon icon={Download04Icon} size={16} />}
+        title={t('agents.update.noticeTitle', { name, version: status.cli.newerVersion })}
+        more={
+          status.cli.installed && (
+            <span className="ui-sg-hint k-break" data-selectable="">
+              {t('updates:manual.copyInUse', { path: status.cli.installed.path })}
+            </span>
+          )
+        }
+      >
+        {manualUpdateText(tUpdates, name, manual)}
       </Notice>
     )
   }
@@ -1523,6 +1565,42 @@ function AgentsGroup({ status }: { status: AgentStatus }) {
         </RowFrame>
       </RowGroup>
     </section>
+  )
+}
+
+/** The switch for looking for agents' newer versions, and the check by hand, which works either way. */
+export function AgentUpdateChecks() {
+  const { useAgentsStore, useSettingsStore } = useHostScope()
+  const { t } = useTranslation('settings')
+  const [apply, error] = useApply()
+  const on = useSettingsStore((s) => s.settings.updates.checkAgents !== false)
+  const check = useAgentsStore((s) => s.updateCheck)
+  const count = useAgentsStore(
+    (s) =>
+      harnessStatuses(s.order, s.byId).filter(
+        (h) => h.update || h.cli?.update || h.cli?.newerVersion,
+      ).length,
+  )
+  return (
+    <>
+      <ControlError error={error ?? check.error} />
+      {check.finishedAt !== null && (
+        <span className="k-muted" role="status">
+          {count > 0 ? t('agents.update.justChecked', { count }) : t('agents.update.allCurrent')}
+        </span>
+      )}
+      <SetButton
+        loading={check.running}
+        onClick={() => void useAgentsStore.getState().checkUpdates()}
+      >
+        {t('agents.update.check')}
+      </SetButton>
+      <SettingSwitch
+        label={t('harnesses.checkUpdates.name')}
+        checked={on}
+        onChange={(next) => apply({ updates: { checkAgents: next } })}
+      />
+    </>
   )
 }
 
