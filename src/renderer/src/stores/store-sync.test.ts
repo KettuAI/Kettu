@@ -26,7 +26,7 @@ import type {
   ToolEntry,
   UserContent,
 } from '@shared/thread'
-import type { TaskView } from '@shared/workflow'
+import type { TaskSummary, TaskView } from '@shared/workflow'
 
 const hostMock = vi.fn()
 const hostAtMock = vi.fn()
@@ -1973,6 +1973,109 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           projects,
         ),
       ).toEqual({ kind: 'group', key: 'no-project' })
+    })
+
+    it('keeps the tab stop on a task or step row that matches the filter through its origin (#8467)', async () => {
+      const { sidebarTabStop, visibleOrder } = await import('./sessions')
+      const project: Project = {
+        path: '/repo/alpha',
+        name: 'alpha',
+        missing: false,
+        lastOpenedAt: 100,
+        pinnedAt: null,
+        archivedAt: null,
+      }
+      const session = (id: string, extra: Partial<SessionSummary> = {}): SessionSummary => ({
+        id,
+        agentId: 'codex',
+        projectPath: project.path,
+        scratch: false,
+        title: id,
+        status: 'ready',
+        attention: 'none',
+        permissionCount: 0,
+        createdAt: 100,
+        updatedAt: 100,
+        parentId: null,
+        origin: 'user',
+        routine: null,
+        description: null,
+        missing: false,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+        pinnedAt: null,
+        archivedAt: null,
+        acpSessionId: null,
+        ...extra,
+      })
+      const task = (id: string, extra: Partial<TaskSummary> = {}): TaskSummary => ({
+        id,
+        projectPath: project.path,
+        title: id,
+        workflowId: 'wf-1',
+        workflowName: 'Deploy',
+        status: 'done',
+        end: 'done',
+        steps: [
+          {
+            id: 'review',
+            title: 'Review',
+            state: 'done',
+            rounds: 1,
+            startedAt: 100,
+            sessionId: `${id}-step`,
+            agentId: null,
+          } as unknown as TaskSummary['steps'][number],
+        ],
+        at: 1,
+        needsYou: false,
+        error: false,
+        running: false,
+        branch: null,
+        worktreePath: null,
+        agents: ['codex'],
+        pinnedAt: null,
+        archivedAt: null,
+        unread: false,
+        createdAt: 200,
+        updatedAt: 200,
+        from: { sessionId: 'origin' },
+        ...extra,
+      })
+
+      for (const pins of [{}, { pinnedAt: 10, pinScope: 'global' as const }]) {
+        const pinnedAt = 'pinnedAt' in pins ? 10 : null
+        const byId = { origin: session('origin', { status: 'running', phase: 'working', ...pins }) }
+        const tasks = {
+          newer: task('newer', { pinnedAt }),
+          // Started from the same session earlier, so it did not take the session's row.
+          older: task('older', { pinnedAt, createdAt: 150 }),
+        }
+        const view = (id: string, filter: 'running' | 'unread') => ({
+          main: id.endsWith('-step')
+            ? { kind: 'session' as const, sessionId: id }
+            : { kind: 'task' as const, taskId: id },
+          collapsedProjects: {},
+          expandedParents: { newer: true, older: true },
+          hosts: null,
+          sessionStatusFilters: [filter],
+        })
+        const stop = (id: string, filter: 'running' | 'unread' = 'running') =>
+          sidebarTabStop(view(id, filter), byId, [project], tasks)
+
+        expect(visibleOrder(view('newer', 'running'), byId, [project], tasks)).toEqual([
+          'newer',
+          'origin',
+          'newer-step',
+        ])
+        expect(stop('newer')).toEqual({ kind: 'session', id: 'newer' })
+        expect(stop('newer-step')).toEqual({ kind: 'session', id: 'newer-step' })
+        expect(stop('older')).not.toEqual({ kind: 'session', id: 'older' })
+        expect(stop('older-step')).not.toEqual({ kind: 'session', id: 'older-step' })
+        expect(stop('newer', 'unread')).toBeNull()
+      }
     })
 
     it('enforces primary-path precedence across sidebar grouping, tasks, activity sort, Activity view, and multi-host isolation (#8361)', async () => {
