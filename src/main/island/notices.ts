@@ -80,6 +80,7 @@ function agentNotice(hosts: readonly HostState[]): [IslandNotice, NoticeAction] 
     for (const status of state.agents.values()) {
       if (
         !status.isDefault ||
+        status.disabled ||
         status.updateSkipped ||
         (status.task?.kind === 'update' && status.task.state === 'running') ||
         updateOffer(status) === null ||
