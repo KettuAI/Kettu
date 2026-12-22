@@ -508,6 +508,11 @@ export interface IpcInvokeContract {
   'dialog:choose-mcpb-file': { args: []; result: string | null }
   'dialog:choose-extension-file': { args: []; result: string | null }
   'dialog:choose-publish-zip': { args: []; result: string | null }
+  // A folder or file of the user's for a setting, starting at the one it holds now.
+  'dialog:choose-path': {
+    args: [kind: 'folder' | 'file', current: string | null]
+    result: string | null
+  }
   'dialog:choose-migration-folder': { args: [defaultPath: string | null]; result: string | null }
   'dialog:choose-migration-package': {
     args: [mode: 'auto' | 'file' | 'folder']
@@ -1919,6 +1924,8 @@ export interface KettuApi {
     chooseExtensionFile(): Promise<string | null>
     /** Picks a local .zip archive for publishing to the Marketplace. */
     choosePublishZip(): Promise<string | null>
+    /** Picks a folder or file for a setting, starting at the one it holds now. */
+    choosePath(kind: 'folder' | 'file', current?: string | null): Promise<string | null>
     /** Picks an external workbench directory to scan read-only (shows hidden folders). */
     chooseMigrationFolder(defaultPath?: string | null): Promise<string | null>
     /** Picks a standard migration folder (`kettu-migration.json`), Bot `.zip`, or `ROLE.md` folder. */

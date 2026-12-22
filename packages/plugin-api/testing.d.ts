@@ -12,6 +12,7 @@ import type {
   ModelAnswer,
   ModelQuestion,
   NetworkListener,
+  PluginCaller,
   PluginLocale,
   PluginProgram,
   PluginProgramResult,
@@ -19,6 +20,7 @@ import type {
   ProjectAddInput,
   ProjectAddResult,
   ProviderRegistration,
+  PluginModelChoice,
   RemoteForwardOpenInput,
   RemoteForwardTunnel,
   RemoteHostSummary,
@@ -36,6 +38,8 @@ import type {
   SessionTurn,
   UiTone,
   UsageBucket,
+  SystemAbilities,
+  SystemNotice,
   UsageLimitsListOptions,
   UsageLimitsListResult,
   ViewsRefreshOptions,
@@ -192,9 +196,11 @@ export interface FakeToolAnswer {
   parts?: Array<{ kind: KettuToolPart['kind']; mimeType: string; body: Buffer | string }>
 }
 
+export type HarnessSettingValue = string | boolean | number | string[] | PluginModelChoice | null
+
 export interface PluginHarnessOptions {
   /** Initial non-secret settings keyed by setting key. */
-  settings?: Record<string, string | boolean>
+  settings?: Record<string, HarnessSettingValue>
   /** Initial secret settings keyed by secret key. */
   secrets?: Record<string, string | null>
   /** Initial per-connection Bot channel credentials keyed by connection id. */
@@ -318,7 +324,8 @@ export interface PluginHarnessOptions {
   providers?: PluginProviderSummary[]
   /**
    * The files `files.*` works on, kept in memory: by project key, by session id, and by absolute
-   * path for a plugin with `files.anywhere`.
+   * path for a plugin with `files.anywhere`. A `folder` or `file` setting that `settings` or
+   * `setSetting` gives a path opens what `anywhere` has there; the home folder is `/home/you`.
    */
   files?: {
     projects?: Record<string, TestFiles>
@@ -347,6 +354,15 @@ export interface PluginHarnessOptions {
   projectsAdd?: (input: ProjectAddInput) => ProjectAddResult | Promise<ProjectAddResult>
   /** The tool a `tools.call` runs; without it every tool answers with nothing. */
   toolsCall?: (call: RecordedToolCall) => FakeToolAnswer | Promise<FakeToolAnswer>
+  /** What `system.available` answers, all true by default; false acts as a Kettu without a desktop. */
+  system?: false | Partial<SystemAbilities>
+  /** The text on the clipboard at first. */
+  clipboard?: string
+  /** Combinations another app has, which `system.shortcuts.register` refuses. */
+  takenShortcuts?: string[]
+  /** The other plugins there are, by the name `plugins.call` takes, with their functions. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- each takes what it says it does
+  plugins?: Record<string, Record<string, (args: any) => unknown>>
 }
 
 export interface PluginHarnessClock {
@@ -403,16 +419,31 @@ export interface PluginTestHarness {
   /**
    * What the script opened. Emit `slot.run`, `view.action`, `action.run` or `ui.message` to give it a
    * click: a session or an artifact opens only then, and a view opened without one is only offered.
+   * A page or a file opens with `system.open`, also after `clickNotice` and `pressShortcut`.
    */
   opened: Array<
     | { kind: 'view'; view: string; params: Record<string, string>; clicked: boolean }
     | { kind: 'session'; id: string }
     | { kind: 'artifact'; id: string }
+    | { kind: 'url'; url: string }
+    | { kind: 'file'; project: string; path: string }
   >
   storage: Map<string, unknown>
   clock: PluginHarnessClock
-  setSetting: (key: string, value: string | boolean) => void
+  setSetting: (key: string, value: HarnessSettingValue) => void
   setSecret: (key: string, value: string | null) => void
+  /** The notifications that show. */
+  notices: Array<SystemNotice & { id: string }>
+  /** The key combinations the plugin holds. */
+  shortcuts: Set<string>
+  /** The text on the clipboard now. */
+  clipboard: () => string
+  /** The user clicks a notification, which sends `system.notificationClicked` if it has an `onClick`. */
+  clickNotice: (id: string) => Promise<void>
+  /** The user presses a combination the plugin holds. */
+  pressShortcut: (accelerator: string) => Promise<void>
+  /** Calls a function the manifest names under `provides`, as the plugin `from` would. */
+  callAs: (from: PluginCaller['from'], fn: string, args?: unknown) => Promise<unknown>
   setCredentials: (connection: string, values: Record<string, string>) => void
   /**
    * Emits an event. For `botChannel.reply` and `botChannel.send`, give each of `payload.files` its
@@ -434,6 +465,7 @@ export interface PluginTestHarness {
   toolCalls: RecordedToolCall[]
   /** What the plugin added with `extensions.*` and did not take back. */
   extensions: AddedExtension[]
+  /** Moves the clock on, with the timers and the wakes of `background` that are due by then. */
   advance: (ms: number) => Promise<void>
   pendingTimers: () => number
 }

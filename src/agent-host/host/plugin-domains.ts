@@ -45,6 +45,7 @@ import type { PluginSessionInfos } from '../plugin-runtime/session-info'
 import type { SessionStarts } from '../plugin-runtime/session-starts'
 import type { PluginItemBoard } from '../plugin-runtime/slot-items'
 import type { PluginTools } from '../plugin-runtime/tools'
+import type { PluginSystemBridge } from '../plugin-runtime/system-bridge'
 import type { UserActions } from '../plugin-runtime/user-actions'
 import type { PluginFrames } from '../plugin-runtime/frames'
 import type { PluginViews } from '../plugin-runtime/views'
@@ -131,6 +132,10 @@ export interface PluginHostParts {
   providerRemoved(providerId: string): Promise<void>
   /** Takes an agent of a plugin off the list, and closes its sessions, which keep their history. */
   agentRemoved(agentId: AgentId): Promise<void>
+  /** What the system does for plugins, which main reaches. */
+  system: PluginSystemBridge
+  /** Loads a plugin's script for a trigger its package declares, once its install has settled. */
+  wake(pluginId: string, trigger: string): Promise<void>
   /** Moves paths to the system's trash. */
   trash(paths: string[]): Promise<void>
   /** Tells a plugin whose script is loaded of something; nothing for one that is not. */
@@ -200,9 +205,16 @@ export function createPluginDomains(parts: () => PluginHostParts): PluginDomains
   const all = async (what: string, run: (domain: PluginDomain) => unknown): Promise<void> => {
     await Promise.all(each(what, run))
   }
+  let started = false
   return {
     calls: Object.assign({}, ...domains.map((domain) => domain.calls)) as PluginDomain['calls'],
-    start: () => all('start a part of the plugin API', (domain) => domain.start?.()),
+    async start(ready) {
+      await all('start a part of the plugin API', (domain) => domain.start?.(ready))
+      started = true
+    },
+    async listed() {
+      if (started) await all('follow the installed plugins', (domain) => domain.listed?.())
+    },
     changed: (pluginId, what) =>
       all(`follow a change of ${pluginId}`, (domain) => domain.changed?.(pluginId, what)),
     page: (pluginId) =>

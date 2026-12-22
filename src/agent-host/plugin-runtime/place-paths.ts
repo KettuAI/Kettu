@@ -101,7 +101,7 @@ export class PlacePaths {
     if (this.inGit(spot, real)) {
       throw new FileError(`${at} is in a .git folder, which only the git calls reach`)
     }
-    if (await (await this.closed.look()).closes(real, spot.place?.root ?? null)) {
+    if (await (await this.closed.look()).closes(real, ownRoot(spot))) {
       throw new FileError(`${at} ${PROTECTED_MESSAGE}`)
     }
   }
@@ -177,7 +177,7 @@ export class PlacePaths {
     const cut = spot.path.lastIndexOf('/')
     const name = spot.path.slice(cut + 1)
     if (name === '') {
-      throw new FileError(`This cannot be done to the ${placeWord(spot)} folder itself`)
+      throw new FileError(`This cannot be done to the ${placeFolder(spot)} itself`)
     }
     const above = await this.walk({ ...spot, path: cut < 0 ? '' : spot.path.slice(0, cut) })
     const real = this.p.join(above.real, ...above.missing, name)
@@ -299,8 +299,12 @@ export class PlacePaths {
     return canonicalizePath(value, this.platform, (at) => realpath(at))
   }
 
-  /** Whether the real path is in a repository's own folder, below the place's folder it is in. */
+  /**
+   * Whether the real path is in a repository's own folder, below the place's folder it is in, or
+   * anywhere for what the user chose.
+   */
   private inGit(spot: Spot, real: string): boolean {
+    if (isChosen(spot)) return real.split(this.p.sep).some(isGitName)
     const folder = spot.folders
       .filter((item) => within(real, [item], this.platform))
       .sort((a, b) => b.length - a.length)[0]
@@ -331,12 +335,29 @@ export function grants(shown: string, grant: string): FileError {
   )
 }
 
+/**
+ * Whether the user chose the place in a setting. What is closed anywhere is closed there too: a
+ * project or a session may lie in Kettu's own data, a choice may not.
+ */
+const isChosen = (spot: Spot): boolean => spot.place !== null && 'setting' in spot.place.name
+
+/** The folder of the project or session `spot` is in; null for any other path. */
+export function ownRoot(spot: Spot): string | null {
+  return spot.place && !isChosen(spot) ? spot.place.root : null
+}
+
 /** The folders the call that names `spot` works in. */
 export function reachOf(spot: Spot): Reach {
-  return spot.place ? spot.folders : null
+  return spot.place && !isChosen(spot) ? spot.folders : null
 }
 
 export function placeWord(spot: Spot): string {
   if (!spot.place) return 'computer'
+  if ('setting' in spot.place.name)
+    return `chosen ${spot.place.only === undefined ? 'folder' : 'file'}`
   return 'project' in spot.place.name ? 'project' : 'session'
+}
+
+export function placeFolder(spot: Spot): string {
+  return isChosen(spot) ? placeWord(spot) : `${placeWord(spot)} folder`
 }

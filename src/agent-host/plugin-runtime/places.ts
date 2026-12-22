@@ -1,7 +1,8 @@
 // Where a plugin's call works: a project of the user's, by the key that is the same on each of
-// their computers or by its folder, the folder a session works in, or, for a plugin that may use
-// files anywhere, a path of its own. What it names is found on this host here, and a path in it is
-// read as the platform would, so that nothing in it leads elsewhere.
+// their computers or by its folder, the folder a session works in, what the user chose in one of
+// the plugin's settings, or, for a plugin that may use files anywhere, a path of its own. What it
+// names is found on this host here, and a path in it is read as the platform would, so that nothing
+// in it leads elsewhere.
 
 import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
@@ -12,10 +13,13 @@ import {
   readGitOriginRepoId,
   type PortableProjectIdentity,
 } from '../portable-project-key'
-import { optionalText, type Args } from './args'
+import { optionalText, text, type Args } from './args'
+import { chosenFolder, type ChosenTarget } from './chosen-place'
 
 export const ANYWHERE_PERMISSION = 'files.anywhere'
 export const PLACE_KEYS = ['project', 'session'] as const
+/** For the file calls, which also take what the user chose in a setting. */
+export const FILE_PLACE_KEYS = [...PLACE_KEYS, 'setting'] as const
 const NAME_CHARS = 4_096
 export const PATH_CHARS = 4_096
 /** A project's key follows its repository's address, which may change without a word to Kettu. */
@@ -24,7 +28,7 @@ const FRESH_MS = 10_000
 const READ_MS = 2_000
 
 /** How a place is named back to the plugin, in answers and events. */
-export type PlaceName = { project: string } | { session: string }
+export type PlaceName = { project: string } | { session: string } | { setting: string }
 
 export interface Place {
   name: PlaceName
@@ -32,6 +36,8 @@ export interface Place {
   root: string
   /** The folder and, for a project, the ones the user added to it: a link may lead from one to another. */
   folders: readonly string[]
+  /** The name of the one file in `root` it stands for, when the user chose a file. */
+  only?: string
   /**
    * As the user knows it, for the plugin's page and a report about it: for a session its project,
    * never its own title, which says what the user works on.
@@ -73,6 +79,11 @@ export interface PlacesParts {
     /** Which sessions plugins may know of: a Bot's private work is no place for them. */
     pluginSessions: { knows(sessionId: string): boolean }
   }
+  /**
+   * What a `folder` or `file` setting of a plugin holds; throws for any other key. Only the file
+   * calls need it.
+   */
+  plugins?: { chosen(pluginId: string, key: string): ChosenTarget }
 }
 
 export interface PlacesOptions {
@@ -108,15 +119,31 @@ export class PluginPlaces {
     return place
   }
 
+  /** What the user chose in a setting of the plugin, as it is now. */
+  async chosen(pluginId: string, key: string): Promise<Place> {
+    const { platform, homeDir, plugins } = this.parts()
+    if (!plugins) throw new Error('A setting names no place here')
+    const target = plugins.chosen(pluginId, key)
+    const { root, only } = await chosenFolder(key, target, homeDir, platform)
+    const p = platform === 'win32' ? path.win32 : path.posix
+    return {
+      name: { setting: key },
+      root,
+      folders: [only === undefined ? root : p.join(root, only)],
+      ...(only === undefined ? {} : { only }),
+      title: folderName(root, platform),
+    }
+  }
+
   /**
-   * The path `o` names: `path` below its project or session, or an absolute one for a plugin whose
-   * `permissions` hold the wider one. `whole` lets it name the place's own folder, by leaving
-   * `path` out.
+   * The path `o` names: `path` below its project or session, or below the folder in a setting of
+   * the plugin `pluginId`, or an absolute one for a plugin whose `permissions` hold the wider one.
+   * `whole` lets it name the place's own folder, by leaving `path` out.
    */
   async spot(
     o: Readonly<Args>,
     permissions: readonly string[],
-    { whole = false } = {},
+    { whole = false, pluginId = null as string | null } = {},
   ): Promise<Spot> {
     const { platform, homeDir } = this.parts()
     const value = o.path
@@ -125,7 +152,7 @@ export class PluginPlaces {
     }
     const given = value ?? ''
     if (given.includes('\0')) throw new Error('path must not contain a NUL character')
-    const place = await this.named(o)
+    const place = (await this.setting(o, pluginId)) ?? (await this.named(o))
     const p = platform === 'win32' ? path.win32 : path.posix
     if (place) {
       if (
@@ -133,10 +160,17 @@ export class PluginPlaces {
         isAbsolutePath(given, platform)
       ) {
         throw new Error(
-          'path must be relative to the project or session; leave those out for an absolute path',
+          'path must be relative to the project, session or setting; leave those out for an absolute path',
         )
       }
       const relative = segments(given, platform).join('/')
+      const { only } = place
+      if (only !== undefined) {
+        if (relative !== '' && relative !== only) {
+          throw new Error('The user chose a file in this setting: leave path out')
+        }
+        return { place, root: place.root, folders: place.folders, path: only, shown: only }
+      }
       if (relative === '' && !whole) throw new Error('path must name a file or folder')
       const { root, folders } = place
       return { place, root, folders, path: relative, shown: relative === '' ? '.' : relative }
@@ -162,6 +196,14 @@ export class PluginPlaces {
     const { root } = p.parse(p.normalize(absolute))
     const relative = segments(absolute.slice(root.length), platform).join('/')
     return { place: null, root, folders: [root], path: relative, shown: given }
+  }
+
+  private async setting(o: Readonly<Args>, pluginId: string | null): Promise<Place | null> {
+    if (o.setting === undefined || pluginId === null) return null
+    if (o.project !== undefined || o.session !== undefined) {
+      throw new Error('Name a project, a session or a setting, only one of them')
+    }
+    return this.chosen(pluginId, text(o, 'setting', NAME_CHARS))
   }
 
   /** The key of the user's project whose folder, or added folder, is `folder`; null for none. */

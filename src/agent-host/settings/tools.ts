@@ -697,6 +697,7 @@ export class SettingsTools {
                 { value: false, label: t('agentSettings.off') },
               ]
             : undefined
+    const own = entry.own?.(ctx, row.item)
     const description = full ? this.descriptionOf(row, ctx, t) : undefined
     // A secret's value, whatever the owner sent, goes out only as whether it is set.
     const shown = entry.kind === 'secret' ? undefined : value
@@ -708,13 +709,15 @@ export class SettingsTools {
           : 'value: not read here',
       takes && takes.length > 0
         ? `takes ${takes.map((o) => `${JSON.stringify(o.value)} (${o.label})`).join(', ')}`
-        : entry.kind === 'number' && access.may !== 'no'
-          ? entry.nullable
-            ? `takes a whole number from ${entry.min} to ${entry.max}, or null for unlimited`
-            : `takes a whole number from ${entry.min} to ${entry.max}`
-          : entry.kind === 'text' && access.may !== 'no'
-            ? `takes a text of at most ${entry.chars} characters, "" to clear it`
-            : null,
+        : own && access.may !== 'no'
+          ? `takes ${own.takes}`
+          : entry.kind === 'number' && access.may !== 'no'
+            ? entry.nullable
+              ? `takes a whole number from ${entry.min} to ${entry.max}, or null for unlimited`
+              : `takes a whole number from ${entry.min} to ${entry.max}`
+            : entry.kind === 'text' && access.may !== 'no'
+              ? `takes a text of at most ${entry.chars} characters, "" to clear it`
+              : null,
       access.how,
     ].filter((bit): bit is string => bit !== null)
     const englishPart = english !== name ? ` (${english})` : ''

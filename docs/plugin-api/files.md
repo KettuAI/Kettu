@@ -1,6 +1,6 @@
 # Files
 
-Read, write, find and watch files in the user's projects, and with one more permission anywhere on their computer. The calls work on the computer Kettu runs on, so with a paired computer each one has its own plugin and its own files.
+Read, write, find and watch files in the user's projects and in what they chose in the plugin's settings, and with one more permission anywhere on their computer. The calls work on the computer Kettu runs on, so with a paired computer each one has its own plugin and its own files.
 
 ## Permissions
 
@@ -10,27 +10,30 @@ Read, write, find and watch files in the user's projects, and with one more perm
 | `files.write`    | high | Create, change, move and delete files in your projects. Deleted files go to the trash.                                                             |
 | `files.anywhere` | high | Lets it reach files outside your projects too, wherever your account can. Kettu's own data and the places that keep keys and sign-ins stay closed. |
 
-The user agrees once, when they install the plugin. Nothing asks again for each call, and the plugin's page shows which files it read and changed, never what is in them. `files.anywhere` only widens where the other two reach: it reads nothing and writes nothing by itself. `files.write` does not include `files.read`. Together with `git.write` it can have programs run: it can change a hook that is kept in the project, which Git then runs.
+The user agrees once, when they install the plugin. `files.read` and `files.write` also reach what the user chooses in a `folder` or `file` setting of the plugin. Nothing asks again for each call, and the plugin's page shows which files it read and changed, never what is in them. `files.anywhere` only widens where the other two reach: it reads nothing and writes nothing by itself. `files.write` does not include `files.read`. Together with `git.write` it can have programs run: it can change a hook that is kept in the project, which Git then runs.
 
 ## Where a path starts
 
 Every call takes one of these:
 
-| Given                                      | What it means                                                                                                                     |
-| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| `{ project, path }`                        | A path in a project. `project` is the `projectKey` a session has, or the folder of the project or of one the user added to it.    |
-| `{ session, path }`                        | A path in the folder a session works in: its project, its own worktree, or the folder of its own a session without a project has. |
-| `{ path }`, absolute or starting with `~/` | A file anywhere. Needs `files.anywhere`.                                                                                          |
+| Given                                      | What it means                                                                                                                                                                                             |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `{ project, path }`                        | A path in a project. `project` is the `projectKey` a session has, or the folder of the project or of one the user added to it.                                                                            |
+| `{ session, path }`                        | A path in the folder a session works in: its project, its own worktree, or the folder of its own a session without a project has.                                                                         |
+| `{ setting, path }`                        | What the user chose in one of the plugin's own [`folder` or `file` settings](./settings.md#a-folder-or-file-the-user-chose): `setting` is its key, `path` one in the folder. For a file leave `path` out. |
+| `{ path }`, absolute or starting with `~/` | A file anywhere. Needs `files.anywhere`.                                                                                                                                                                  |
 
-Keep `project` by its key: it is the same on each of the user's computers, while a folder is not. In a project or session `path` is relative, its names are joined with `/` on every system, and `..` is refused. Where a call takes a folder, leaving `path` out means the project or session itself.
+Keep `project` by its key: it is the same on each of the user's computers, while a folder is not. In the first three `path` is relative, its names are joined with `/` on every system, and `..` is refused. Where a call takes a folder, leaving `path` out means the project, the session's folder or the chosen folder itself.
 
-An answer names a file the way you named it, so each `path` you get can be passed on with the same `project` or `session`.
+A setting is looked at in each call, so the plugin only reaches what is in it now. The call fails, and says why, while nothing is chosen, for a `default` the user did not choose, for the home folder or a whole disk, and when what was chosen is gone or leads elsewhere.
+
+An answer names a file the way you named it, so each `path` you get can be passed on with the same `project`, `session` or `setting`.
 
 ## What is never reachable
 
-These stay closed whatever the plugin holds, also through a link, by another spelling, or in a project that contains them:
+These stay closed whatever the plugin holds, also through a link, by another spelling, or in a project or a chosen folder that contains them:
 
-- Kettu's own data, with the other plugins in it, and `~/.kettu`. A session's own folder and worktree are the exception.
+- Kettu's own data, with the other plugins in it, and `~/.kettu`. A session's own folder and worktree are the exception, by `session` or `project`.
 - The system's key stores, `~/.ssh`, `~/.gnupg`, and the files in which cloud tools and package managers keep a sign-in, such as `~/.netrc` or `~/.aws`.
 - The sign-ins and settings of the user's agents, since settings hold API keys too: `~/.claude/settings.json`, `~/.codex/config.toml`, a `.env` in an agent's folder and the like. Transcripts, skills, commands, memory and instructions are open.
 - The profiles of browsers.
@@ -42,7 +45,7 @@ The same goes for what an agent reads by itself in a project or a session's fold
 
 A skill, a command or a role may say anything, but no call writes, copies or moves one to where an agent finds it when its header sets a field with which the agent acts without asking (`allowed-tools`, `hooks`, `permissionMode`, `mcpServers`, `permission` and `tools` where they allow something, and their like), or when an agent runs a line of it without asking, such as `` !`command` `` in a skill. The header must be plain `key: value` lines, since any other is refused as well; the error names the field, and the user can add it themselves.
 
-A folder that holds one of all these cannot be moved or deleted as a whole, and neither can a link that leads to one. It cannot be copied when it holds something closed, or when the copy would have one of these in its new place, as that of a folder with a `.claude/settings.json` in it would. No link can be put among an agent's skills, commands and roles: copy what it leads to. A link inside a project that leads out of it is listed with the kind `outside` and followed by no call. A plugin keeps its own data with `storage.*`, not here.
+A folder that holds one of all these cannot be moved or deleted as a whole, and neither can a link that leads to one. It cannot be copied when it holds something closed, or when the copy would have one of these in its new place, as that of a folder with a `.claude/settings.json` in it would. No link can be put among an agent's skills, commands and roles: copy what it leads to. A link inside a project or a chosen folder that leads out of it is listed with the kind `outside` and followed by no call. A plugin keeps its own data with `storage.*`, not here.
 
 ## Calls
 
@@ -173,7 +176,7 @@ async function writeLarge(project, path, parts) {
 | `files.copy({ from, to, replace? })` | `files.write`, `files.read` | `{ path }`          | Leaves the `.git` folders in a folder behind.                         |
 | `files.delete({ …, path })`          | `files.write`               | `{ deleted }`       | To the system's trash. `deleted` is false when nothing was there.     |
 
-`from` and `to` are each a `{ project, path }`, `{ session, path }` or `{ path }`, so a file can go from one project to another. Something at `to` makes the call fail; `replace: true` lets a file take the place of a file, never of a folder. A link is moved, copied and deleted as the link it is.
+`from` and `to` are each a `{ project, path }`, `{ session, path }`, `{ setting, path }` or `{ path }`, so a file can go from one project to another. Something at `to` makes the call fail; `replace: true` lets a file take the place of a file, never of a folder. A link is moved, copied and deleted as the link it is.
 
 ```js
 async function archive(project, path) {
@@ -206,18 +209,18 @@ async function todos(project) {
 
 ### `files.watch(options)` and `files.unwatch({ watch })`
 
-Need `files.read`. A watch covers a file, or everything below a folder, and gives `{ watch }`, its id. It lasts until `files.unwatch` or until the plugin stops: start it again when the script loads.
+Need `files.read`. A watch covers a file, or everything below a folder, and gives `{ watch }`, its id. It lasts until `files.unwatch` or until the plugin stops: start it again when the script loads. One in a setting also ends when the user chooses something else there: start it again on [`settings.changed`](./settings.md#reading-them).
 
 ## Event: `files.changed`
 
 Sent to the plugin that watches, while its script is loaded. It is not named under `events` in the manifest.
 
-| Field                 | Type       | Meaning                                                                     |
-| --------------------- | ---------- | --------------------------------------------------------------------------- |
-| `watch`               | `string`   | The id `files.watch` gave.                                                  |
-| `project` / `session` | `string`   | As the watch named it; neither for an absolute path.                        |
-| `paths`               | `string[]` | What changed, was made or went away, at most 200. Each can be passed on.    |
-| `more`                | `boolean`  | Others changed too, or the system did not say which: list the folder again. |
+| Field                             | Type       | Meaning                                                                     |
+| --------------------------------- | ---------- | --------------------------------------------------------------------------- |
+| `watch`                           | `string`   | The id `files.watch` gave.                                                  |
+| `project` / `session` / `setting` | `string`   | As the watch named it; none for an absolute path.                           |
+| `paths`                           | `string[]` | What changed, was made or went away, at most 200. Each can be passed on.    |
+| `more`                            | `boolean`  | Others changed too, or the system did not say which: list the folder again. |
 
 Changes close together come as one event. What the plugin writes itself is among them.
 
@@ -240,7 +243,7 @@ kettu.call('files.watch', app).catch((error) => console.error(error.message))
 ## Mistakes to avoid
 
 - Writing back without `version`. The user and their agents edit the same files while your script thinks.
-- Asking for `files.anywhere` to reach a project the user could add. The wider permission is the one people refuse.
+- Asking for `files.anywhere` to reach a project the user could add, or a folder they could choose in a `folder` setting. The wider permission is the one people refuse.
 - Reading every file to find a word. `files.search` does it in one call.
 - Writing in a `files.changed` listener without checking what changed: your own write is sent back to you.
 - Building a path with `\` or from a folder's absolute path. Use `project` and names joined with `/`.

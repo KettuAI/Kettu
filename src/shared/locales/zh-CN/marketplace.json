@@ -602,7 +602,7 @@
       },
       "systemOpen": {
         "name": "打开链接和文件",
-        "description": "在浏览器里打开网页，用你常用的应用打开文件。"
+        "description": "你点了它的内容之后，在浏览器里打开网页，或用常用的应用打开文件。"
       },
       "systemClipboard": {
         "name": "使用剪贴板",
@@ -1118,6 +1118,65 @@
       "openMemory": "打开记忆设置",
       "switch": "显示“{{title}}”",
       "macOnly": "仅 Mac 版"
+    },
+    "field": {
+      "notSet": "未设置",
+      "choose": "选择…",
+      "change": "更换…",
+      "clear": "清空{{name}}",
+      "nonePicked": "未选",
+      "notNumber": "请输入数字。",
+      "range": "取值 {{min}} 到 {{max}}。",
+      "atLeast": "最小 {{min}}。",
+      "atMost": "最大 {{max}}。",
+      "step": "从 {{from}} 起，每次加减 {{step}}。",
+      "hex": "{{name}}（十六进制）",
+      "providers": "模型服务商",
+      "agents": "智能体"
+    },
+    "opens": {
+      "folder": {
+        "both": "插件可以读取和更改这个文件夹里的内容。",
+        "read": "插件可以读取这个文件夹里的内容。",
+        "write": "插件可以更改这个文件夹里的内容。",
+        "nothing": "插件打不开主文件夹、整个磁盘或网络路径，请选择别的文件夹。",
+        "unchosen": "由你亲自选择后，插件才能打开这个文件夹。"
+      },
+      "file": {
+        "both": "插件可以读取和更改这个文件。",
+        "read": "插件可以读取这个文件。",
+        "write": "插件可以更改这个文件。",
+        "nothing": "插件打不开网络路径上的文件，请选择别的文件。",
+        "unchosen": "由你亲自选择后，插件才能打开这个文件。"
+      }
+    },
+    "background": {
+      "heading": "后台运行",
+      "start": "随 Kettu 启动",
+      "startNote": "Kettu 启动时加载它的脚本，并一直保持运行。",
+      "everyMinutes_other": "每 {{count}} 分钟唤醒一次",
+      "everyHours_other": "每 {{count}} 小时唤醒一次",
+      "once": "唤醒一次",
+      "next": "下次：{{when}}",
+      "waits": "打开这个插件后重新开始。",
+      "notYet": "还没有唤醒过",
+      "lastWoke": "上次唤醒：{{when}}",
+      "shortcut": "快捷键",
+      "shortcutNote": "插件打开时，在任何应用里都能用。"
+    },
+    "needs": {
+      "heading": "需要的插件",
+      "installed": "已安装",
+      "off": "已安装，但已关闭。打开后这个插件才能正常工作。",
+      "missing": "没有安装，这个插件可能无法正常工作。",
+      "unavailable": "没有找到可安装的版本，需要你自己添加后这个插件才能正常工作。",
+      "alsoInstalls": "同时安装 {{name}}",
+      "install_other": "安装 {{count}} 个插件"
+    },
+    "offers": {
+      "heading": "供其他插件使用",
+      "address": "其他插件用这个名字调用它：",
+      "copy": "复制名字"
     },
     "secret": {
       "set": "已设置",
@@ -4847,12 +4906,13 @@
       "removes": "会一起删掉",
       "nothingElse": "只删掉它自己，别的都不动。",
       "secrets": "{{names}}",
+      "neededBy_other": "{{names}}需要这个插件。卸载后，用到它的功能会失败。",
       "secretsNote": "钥匙串里保存的那一份。",
       "settings": "它的设置",
-      "settingsNote": "你填过的 {{count}} 项设置。",
-      "skills": "它带的 {{count}} 个技能",
-      "servers": "它带的 {{count}} 个 MCP 服务器",
-      "workflows": "它带的 {{count}} 个工作流",
+      "settingsNote_other": "你填过的 {{count}} 项设置。",
+      "skills_other": "它带的 {{count}} 个技能",
+      "servers_other": "它带的 {{count}} 个 MCP 服务器",
+      "workflows_other": "它带的 {{count}} 个工作流",
       "channels": "它给 Bot 加的渠道",
       "channelsNote": "用这个渠道的 Bot 不再从这里收消息。",
       "memory": "交给它保管的记忆",
@@ -5294,6 +5354,7 @@
       "model_other": "调用过 {{n}} 个模型",
       "setting_other": "改过 {{n}} 项设置",
       "plugin_other": "用过 {{n}} 个其他插件",
+      "called_other": "被 {{n}} 个其他插件调用过",
       "system_other": "用过 {{n}} 项系统功能"
     }
   },

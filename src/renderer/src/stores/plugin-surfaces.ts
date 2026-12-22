@@ -3,6 +3,7 @@ import { create } from 'zustand'
 import { slotOffered, type PluginSlotDecl, type PluginSlotId } from '@shared/plugin-slots'
 import type { PluginActionDecl, PluginViewDecl } from '@shared/plugin-views'
 import {
+  declaredSettings,
   missingSettings,
   pluginViewRevision,
   type InstalledKettuPlugin,
@@ -124,14 +125,14 @@ function slotsOf(
 
 function settingsOf(plugins: readonly InstalledKettuPlugin[]): PluginSettingsSurface[] {
   return plugins
-    .filter((plugin) => plugin.contents.settings.length > 0)
+    .filter((plugin) => declaredSettings(plugin.contents).length > 0)
     .map(({ id, contents }) => ({
       pluginId: id,
       name: contents.name,
       title: contents.title,
       titles: contents.titles,
       icon: contents.icon,
-      settings: contents.settings,
+      settings: declaredSettings(contents),
     }))
 }
 

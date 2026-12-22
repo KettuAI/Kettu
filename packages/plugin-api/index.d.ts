@@ -832,6 +832,33 @@ export interface Base64DecodeResult {
   byteLength: number
 }
 
+/** A model a `model` setting holds: a model provider's, or one an agent offers. */
+export type PluginModelChoice =
+  { provider: string; model: string } | { agent: string; model: string }
+
+/**
+ * Your plugin's settings by key, for `settings.get` to give each its own type. Nothing is in it
+ * until you add yours, in a `.d.ts` of the plugin:
+ *
+ *     import '@kettuai/plugin-api'
+ *     declare module '@kettuai/plugin-api' {
+ *       interface KettuSettings {
+ *         interval: number | null
+ *         labels: string[]
+ *       }
+ *     }
+ */
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface KettuSettings {}
+
+/**
+ * What a setting holds. Until `KettuSettings` names yours it is `string | boolean`, what the first
+ * types hold; the newer ones also hold a number, a list, a `PluginModelChoice` or null.
+ */
+export type PluginSettingValue = keyof KettuSettings extends never
+  ? string | boolean
+  : KettuSettings[keyof KettuSettings]
+
 /** Every call by name, with its arguments and what it resolves to. */
 export interface KettuCalls {
   /** The newest plugin API version this Kettu speaks. */
@@ -843,8 +870,16 @@ export interface KettuCalls {
   /**
    * What one of the settings the manifest declares holds now, its default until the user or an
    * agent sets it. Fails for a key the manifest does not declare and for a secret.
+   *
+   * What each type gives: `boolean` true or false; `number` a number, or null while empty;
+   * `multiselect` a list of the options' values; `model` a `PluginModelChoice`, or null while none
+   * is picked; every other type a string, empty while nothing is set (`date` as `2026-12-31`,
+   * `color` as `#3b82f6`, `folder` and `file` as a whole path). What the user chose in a `folder`
+   * or `file` opens to `files.*` by the setting's key, with the permission for the call.
+   *
+   * Name your settings once in `KettuSettings` and each key gives its exact type.
    */
-  'settings.get': { args: [key: string]; result: string | boolean }
+  'settings.get': { args: [key: string]; result: PluginSettingValue }
   /** A secret the manifest declares, or null while it is not set. */
   'settings.secret': { args: [key: string]; result: string | null }
   /**
@@ -1248,15 +1283,16 @@ export interface KettuCalls {
 
   // Files
 
-  // Each call names a project of the user's or a session, and a path in it. An absolute path
-  // without either also needs `files.anywhere`. Never reachable: Kettu's own data and other
-  // plugins, a repository's `.git` folder, and where the computer, browsers, agents and tools keep
-  // keys and sign-ins. What starts programs by itself, such as `~/.zshrc`, can be read but not
-  // changed, and so can what an agent reads by itself in a project to decide what it may do or run
-  // without asking, such as `.claude/settings.json` or `.mcp.json`. A skill, a command or a role
-  // can be written unless its header sets a field with which an agent acts without asking, such as
-  // `allowed-tools` or `hooks`, or is not plain `key: value` lines. A link that leads out of the
-  // project is not followed.
+  // Each call names a project of the user's or a session and a path in it, or a `folder` or `file`
+  // setting of the plugin in which the user chose something. An absolute path without any also
+  // needs `files.anywhere`. Never reachable: Kettu's own data and other plugins, a repository's
+  // `.git` folder, and where the computer, browsers, agents and tools keep keys and sign-ins. What
+  // starts programs by itself, such as `~/.zshrc`, can be read but not changed, and so can what an
+  // agent reads by itself in a project to decide what it may do or run without asking, such as
+  // `.claude/settings.json` or `.mcp.json`. A skill, a command or a role can be written unless its
+  // header sets a field with which an agent acts without asking, such as `allowed-tools` or
+  // `hooks`, or is not plain `key: value` lines. A link that leads out of the project or the chosen
+  // folder is not followed.
 
   /** Needs `files.read`: what is at a path; null when nothing is. Leave `path` out for the folder itself. */
   'files.stat': {
@@ -1342,7 +1378,10 @@ export interface KettuCalls {
     ]
     result: { matches: PluginFileMatch[]; nextCursor: string | null; more: boolean }
   }
-  /** Needs `files.read`: sends `files.changed` when the file, or anything below the folder, changes. */
+  /**
+   * Needs `files.read`: sends `files.changed` when the file, or anything below the folder, changes.
+   * One in a setting ends when the user chooses something else there.
+   */
   'files.watch': {
     args: [options: PluginPlacePath]
     result: { watch: string }
@@ -1693,9 +1732,98 @@ export interface KettuCalls {
 
   // Running in the background
 
+  /**
+   * Wakes the plugin later, loading its script when it is not loaded and sending it
+   * `background.wake`. Needs `background`. Give either `every`, minutes or hours such as `'15m'`
+   * or `'2h'` from `'1m'` on, or `at`, a moment at least a minute and at most a year away, in
+   * milliseconds since the epoch or as text with its zone (`'2026-12-31T09:00:00Z'`). The same
+   * `name` again replaces what was scheduled under it, the manifest's schedules included.
+   *
+   * It is kept across restarts of Kettu until it is cancelled. While the computer sleeps, Kettu is
+   * closed or the plugin is off, nothing is sent; afterwards a schedule that missed any number of
+   * wakes is sent one, with `missed` saying how many.
+   */
+  'background.schedule': {
+    args: [name: string, when: { every: string } | { at: number | string }]
+    result: BackgroundSchedule
+  }
+  /** Takes a schedule away. False when there is none of that name. Needs `background`. */
+  'background.cancel': { args: [name: string]; result: boolean }
+  /** What is scheduled now, the next one first, and when it was last woken. Needs `background`. */
+  'background.list': {
+    args: []
+    result: { lastWoke: number | null; schedules: BackgroundSchedule[] }
+  }
+
   // The system
 
+  /**
+   * Which of the `system.*` calls this Kettu can do; needs no permission. All are false where Kettu
+   * runs without a desktop, as a daemon on a server, and a call then fails saying so.
+   */
+  'system.available': { args: []; result: SystemAbilities }
+  /**
+   * Shows a notification of the system's, under the plugin's name. Needs `system.notify`.
+   * `shown` is false when the user's settings kept it from showing: notifications or those of
+   * plugins are off, or the system does not allow them. A second one with the same `id` replaces
+   * the first.
+   *
+   * `onClick` is any JSON value, at most 4,000 characters of it, that comes back in
+   * `system.notificationClicked` when the user clicks; without it a click brings Kettu forward.
+   */
+  'system.notify': { args: [notice: SystemNotice]; result: { id: string; shown: boolean } }
+  /**
+   * Opens an `http`, `https` or `mailto` address in the user's browser or mail app, or a file of
+   * a project with the app the system opens it with: `project` is a `projectKey` or the project's
+   * folder, `path` the file in it. Needs `system.open`.
+   *
+   * Only for something the user just did: within 5 seconds of a click in one of the plugin's views,
+   * actions or slots, on its notification, or of one of its shortcuts, once for each. A click on another
+   * device, such as a phone, does not count. Never opens a program, a script or anything else the
+   * system would run, nor a file outside the project.
+   */
+  'system.open': {
+    args: [target: string | { project: string; path: string }]
+    result: null
+  }
+  /**
+   * The text on the clipboard, empty when there is none. Needs `system.clipboard`. Fails for what
+   * a password manager marked as secret, and past 500,000 characters.
+   */
+  'system.clipboard.read': { args: []; result: string }
+  /** Puts text on the clipboard, at most 500,000 characters. Needs `system.clipboard`. */
+  'system.clipboard.write': { args: [text: string]; result: null }
+  /**
+   * Holds a key combination that works in every app and sends `system.shortcut`. Needs
+   * `system.shortcuts`. Written as `'Mod+Shift+K'`, where `Mod` is Cmd on a Mac and Ctrl elsewhere:
+   * two or more of `Mod`, `Ctrl`, `Alt` and `Shift` with a key, or one with a function key.
+   * Resolves to the combination as `system.shortcut` names it.
+   *
+   * Fails when the system, another app, Kettu or another plugin has the combination. It is freed
+   * when the plugin stops, so register it each time the script loads: with `background.start` that
+   * is whenever Kettu runs.
+   */
+  'system.shortcuts.register': { args: [accelerator: string]; result: string }
+  /** Gives a combination back. False when the plugin does not hold it. Needs `system.shortcuts`. */
+  'system.shortcuts.unregister': { args: [accelerator: string]; result: boolean }
+
   // Calls between plugins
+
+  /**
+   * Calls a function another plugin names under `provides`, starting that plugin when it is not
+   * running, and resolves to what it answers. Needs `plugins.call`.
+   *
+   * `plugin` is `'<publisher>/<name>'` for one from the Marketplace, `'github:<owner>/<repo>'`
+   * (with `/<folder>` after it when it is in one) for one from GitHub, and `'local:<name>'` for one
+   * added from a folder. `args` is one JSON value, checked against the function's `inputSchema`
+   * when it has one.
+   *
+   * The other plugin works with its own permissions, not with yours, and is told who calls. Fails
+   * when it is not installed, is off, offers no such function, throws or does not answer in time;
+   * when it waits for an answer of yours, since both would wait for each other; and when more than
+   * four plugins would wait for one another.
+   */
+  'plugins.call': { args: [plugin: string, fn: string, args?: unknown]; result: unknown }
 
   // The interface
 
@@ -2392,7 +2520,7 @@ export interface KettuEvents {
    * One of the plugin's settings was set, in Settings or by an agent. A secret's value is never
    * sent: `value` is null and `secret` true, and the script reads it with `settings.secret`.
    */
-  'settings.changed': { key: string; secret: boolean; value: string | boolean | null }
+  'settings.changed': { key: string; secret: boolean; value: PluginSettingValue | null }
   /** Needs `sessions.summary`: the user or an agent started a session of the user's. */
   'session.started': { session: SessionInfo }
   /**
@@ -2679,6 +2807,7 @@ export interface KettuEvents {
     watch: string
     project?: string
     session?: string
+    setting?: string
     /** Each to pass on as `path`, at most 200. */
     paths: string[]
     /** Others changed too, or it is not known which: list again. */
@@ -2723,7 +2852,26 @@ export interface KettuEvents {
 
   // Running in the background
 
+  /**
+   * Needs `background`: a schedule of the manifest or of `background.schedule` is due. `due` is
+   * when it should have been, `missed` how many wakes before this one were not sent, because the
+   * computer slept, Kettu was closed or the plugin was off.
+   */
+  'background.wake': { name: string; due: number; missed: number }
+
   // The system
+
+  /**
+   * Needs `system.notify`: the user clicked a notification that has an `onClick`, which is here as
+   * it was given, or null when Kettu's background process restarted since. The script is loaded
+   * for it. `system.open` works for the next 5 seconds.
+   */
+  'system.notificationClicked': { id: string; onClick: unknown }
+  /**
+   * Needs `system.shortcuts`: the user pressed a combination the plugin holds, in any app.
+   * `system.open` works for the next 5 seconds.
+   */
+  'system.shortcut': { accelerator: string }
 
   // Calls between plugins
 
@@ -2822,6 +2970,7 @@ export interface KettuHookResults {
  *     exports.lookup = async ({ query }) => `Nothing found for ${query}`
  */
 export interface Kettu {
+  call<K extends keyof KettuSettings>(name: 'settings.get', key: K): Promise<KettuSettings[K]>
   call<N extends keyof KettuCalls>(
     name: N,
     ...args: KettuCalls[N]['args']
@@ -2907,20 +3056,80 @@ export type PluginPermission =
   | 'git.write'
   /** Any public address. */
   | 'network:*'
+  | 'background'
+  | 'system.notify'
+  | 'system.open'
+  | 'system.clipboard'
+  | 'system.shortcuts'
+  | 'plugins.call'
   | `network:${string}`
 
-/** 插件在清单中声明的一条设置项。 */
+/**
+ * What a setting may be. The types after `url` are newer: a Kettu without them does not install the
+ * plugin, so say from which version it works in the manifest's `kettu`.
+ */
+export type PluginManifestSettingType =
+  | 'boolean'
+  | 'string'
+  | 'select'
+  | 'secret'
+  | 'url'
+  /** Several lines, at most 50,000 characters. */
+  | 'text'
+  | 'number'
+  /** Any of the `options`. */
+  | 'multiselect'
+  /**
+   * A folder or file of the computer the plugin runs on, as a whole path. `files.*` reaches what
+   * the user chose in it.
+   */
+  | 'folder'
+  | 'file'
+  /** A model of one of the user's model providers, or one an agent offers. */
+  | 'model'
+  /** One of the user's agents, by its id. */
+  | 'agent'
+  /** As `#3b82f6`. */
+  | 'color'
+  /** A key combination, as `system.shortcuts.register` takes it. */
+  | 'shortcut'
+  /** As `2026-12-31`. */
+  | 'date'
+
+/** A setting the manifest declares, drawn on the plugin's page. */
 export interface PluginManifestSetting {
   key: string
-  type: 'boolean' | 'string' | 'select' | 'secret' | 'url'
+  type: PluginManifestSettingType
   title: PluginLocaleTexts
   description?: PluginLocaleTexts
-  /** 开关或文本/选项默认值；`secret` 类型不允许配置默认值。 */
-  default?: string | boolean
-  /** `select` 类型的候选项列表。 */
+  /**
+   * What it holds until the user sets it: true or false for `boolean`, a number for `number`, a
+   * list of values for `multiselect`, else text. Not for `secret` and `model`, which only the user
+   * can choose.
+   */
+  default?: string | boolean | number | string[]
+  /** What `select` and `multiselect` offer. */
   options?: { value: string; title: PluginLocaleTexts }[]
-  /** 标记为必填（仅 `string`、`url`、`secret` 可设）；为空时插件呈“需要设置”状态。 */
+  /**
+   * The plugin cannot work without it: while it is empty the plugin's page asks for it. Not for
+   * `boolean` and `select`, which always hold something.
+   */
   required?: boolean
+  /** For `number`: the least and the most it takes, and the steps it goes in from `min`. */
+  min?: number
+  max?: number
+  step?: number
+  /** For `number`: what it counts, shown after it. */
+  unit?: PluginLocaleTexts
+  /** Shows it only while a setting before it holds a value, or one of a list of them. */
+  showWhen?: { key: string; is: string | number | boolean | (string | number | boolean)[] }
+}
+
+/** A heading over the settings after it, up to the next one. */
+export interface PluginManifestSettingSection {
+  type: 'section'
+  title: PluginLocaleTexts
+  description?: PluginLocaleTexts
 }
 
 /** 插件向智能体暴露的工具入参属性（JSON Schema 子集）。 */
@@ -3090,8 +3299,24 @@ export interface KettuPluginExtension {
   permissions?: PluginPermission[]
   /** 需要唤醒脚本的 Kettu 钩子与事件名列表。 */
   events?: (keyof KettuEvents | (string & {}))[]
-  /** 在插件主页展示的设置项列表。 */
-  settings?: PluginManifestSetting[]
+  /** The settings on the plugin's page, in order, with headings between them. */
+  settings?: (PluginManifestSetting | PluginManifestSettingSection)[]
+  /**
+   * When the script runs without anyone opening the plugin; needs `background`. `start` loads it
+   * with Kettu and keeps it loaded; `every` sends `background.wake` at that interval, such as
+   * `'15m'` or `'2h'`, under the name `default`. `schedules`, or a list in place of the object, gives
+   * several with names.
+   */
+  background?:
+    | { start?: boolean; every?: string; schedules?: { name: string; every: string }[] }
+    | { name: string; every: string }[]
+  /** The functions the script exports for other plugins, which they reach with `plugins.call`. */
+  provides?: PluginManifestProvide[]
+  /**
+   * The plugins this one needs, named as `plugins.call` names them. The user sees them, each with
+   * its permissions, when they install this one, and up to 8 that are missing are installed with it.
+   */
+  requires?: string[]
   /** 暴露给各 Agent 的工具定义（需同时声明 `tools` 权限）。 */
   tools?: PluginManifestTool[]
   /** 声明式视图列表（侧边面板 `pane` 或插件主页 `page`）。 */
@@ -3689,13 +3914,31 @@ export interface PluginAbsolutePath {
   path: string
   project?: undefined
   session?: undefined
+  setting?: undefined
 }
 
-/** A file or folder: a path in a project or session, its names joined with `/`, or an absolute one. */
-export type PluginFilePath = (PluginPlace & { path: string }) | PluginAbsolutePath
+/**
+ * What the user chose in one of the plugin's `folder` or `file` settings, by its key, as it is now.
+ * `path` is one in the folder; leave it out for a file. The home folder and a whole disk open
+ * nothing, and neither does a default the user did not choose.
+ */
+export interface PluginSettingPath {
+  setting: string
+  path?: string
+  project?: undefined
+  session?: undefined
+}
 
-/** The same, where leaving `path` out means the folder of the project or session itself. */
-export type PluginPlacePath = (PluginPlace & { path?: string }) | PluginAbsolutePath
+/**
+ * A file or folder: a path in a project or session, its names joined with `/`, one in what the user
+ * chose in a setting, or an absolute one.
+ */
+export type PluginFilePath =
+  (PluginPlace & { path: string }) | PluginSettingPath | PluginAbsolutePath
+
+/** The same, where leaving `path` out means the project's, session's or chosen folder itself. */
+export type PluginPlacePath =
+  (PluginPlace & { path?: string }) | PluginSettingPath | PluginAbsolutePath
 
 /** `outside` is a link that leads out of the project or session; no call follows it. */
 export type PluginFileKind = 'file' | 'folder' | 'other' | 'outside'
@@ -4196,9 +4439,62 @@ export interface AddedExtension {
 
 // Running in the background
 
+/** Something that wakes the plugin, as `background.schedule` and `background.list` give it. */
+export interface BackgroundSchedule {
+  /** `default` for the one that `every` in the manifest makes. */
+  name: string
+  /** Such as `15m` or `2h`; null for one that wakes it once. */
+  every: string | null
+  /** When it is next due, in milliseconds since the epoch. */
+  next: number
+}
+
 // The system
 
+/** What `system.available` answers. */
+export interface SystemAbilities {
+  notify: boolean
+  open: boolean
+  clipboard: boolean
+  shortcuts: boolean
+}
+
+export interface SystemNotice {
+  /** At most 120 characters. */
+  title: string
+  /** At most 500 characters. */
+  body?: string
+  /** Your own name for it, at most 64 characters: another with the same one replaces it. */
+  id?: string
+  /** Any JSON value, given back in `system.notificationClicked`. */
+  onClick?: unknown
+}
+
 // Calls between plugins
+
+/** A function the script exports for other plugins, named in the manifest's `provides`. */
+export interface PluginManifestProvide {
+  /** The name it is exported under: a letter, then letters, digits and `_`. */
+  name: string
+  /** For the plugin's page and the authors of other plugins. */
+  description: string
+  /** What its argument must be, checked before it is called; absent for any JSON value. */
+  inputSchema?: PluginManifestTool['inputSchema']
+}
+
+/**
+ * What a function named under `provides` gets as its second argument: the plugin that calls it.
+ * `plugin` is its name as `plugins.call` takes it; `publisher` is null for one from GitHub or a
+ * folder, whose `name` is only what its manifest says and proves nothing.
+ *
+ *     exports.lookup = async ({ word }, { from }) => {
+ *       if (from.publisher !== 'acme') throw new Error('Only for the plugins of acme')
+ *       return find(word)
+ *     }
+ */
+export interface PluginCaller {
+  from: { publisher: string | null; name: string; plugin: string }
+}
 
 // The interface
 

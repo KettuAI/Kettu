@@ -26,6 +26,7 @@
     "kettu-tools.json",
     "files.d.ts",
     "testing.mjs",
+    "testing-background.mjs",
     "testing-computer.mjs",
     "testing-sessions.mjs",
     "testing-tools.mjs",

@@ -612,6 +612,7 @@ const api: KettuApi = {
     chooseMcpbFile: () => invoke('dialog:choose-mcpb-file'),
     chooseExtensionFile: () => invoke('dialog:choose-extension-file'),
     choosePublishZip: () => invoke('dialog:choose-publish-zip'),
+    choosePath: (kind, current = null) => invoke('dialog:choose-path', kind, current),
     chooseMigrationFolder: (defaultPath = null) =>
       invoke('dialog:choose-migration-folder', defaultPath),
     chooseMigrationPackage: (mode = 'auto') => invoke('dialog:choose-migration-package', mode),

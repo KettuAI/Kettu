@@ -53,10 +53,13 @@ describe('what a plugin may do with the settings', () => {
     )
     expect(rows((id) => closedSetting(CATALOG[id]) === 'plugins').sort()).toEqual([
       'plugins.choice',
+      'plugins.path',
       'plugins.secret',
       'plugins.switch',
       'plugins.text',
     ])
+    // A folder in a setting opens to its plugin, so only the user picks one, and no agent.
+    expect(CATALOG['plugins.path'].access).toBeUndefined()
   })
 
   it('is a start mode no wider than Auto, one Kettu knows', () => {

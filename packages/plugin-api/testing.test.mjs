@@ -875,3 +875,126 @@ test('network:*, parts, a listener, models, providers and agents have a stand-in
     [['mine'], ['helper']],
   )
 })
+
+test('what the user chose in a setting opens to the file calls, and nothing around it', async () => {
+  const manifest = {
+    name: 'notes',
+    extensions: {
+      'sh.kettu': {
+        permissions: ['files.read', 'files.write'],
+        settings: [
+          { key: 'notes', type: 'folder', title: 'Notes', default: '~/preset' },
+          { key: 'words', type: 'file', title: 'Words' },
+        ],
+      },
+    },
+  }
+  const anywhere = { '~/notes/a.md': 'first', '~/words.txt': 'one', '~/secret.txt': 'no' }
+  const plugin = loadPluginFromSource(
+    {
+      manifest,
+      source: `kettu.on('files.changed', ({ setting, paths }) => paths.map((at) => setting + ':' + at))`,
+    },
+    { files: { anywhere }, settings: { words: '~/words.txt' } },
+  )
+  const at = (/** @type {string} */ path) => ({ setting: 'notes', path })
+  /** @param {string} name @param {unknown} options @returns {Promise<any>} */
+  const call = (name, options) => plugin.call(name, options)
+  await assert.rejects(plugin.call('files.read', at('a.md')), /did not choose/)
+  plugin.setSetting('notes', '~')
+  await assert.rejects(plugin.call('files.read', at('notes/a.md')), /opens nothing/)
+  plugin.setSetting('notes', '~/notes')
+  await plugin.call('files.write', { ...at('b/c.md'), text: 'second' })
+  assert.equal(plugin.files.text({ path: '~/notes/b/c.md' }), 'second')
+  const { entries } = await call('files.list', { setting: 'notes', recursive: true })
+  assert.deepEqual(
+    entries.map((/** @type {any} */ entry) => entry.path),
+    ['a.md', 'b/c.md'],
+  )
+  await assert.rejects(plugin.call('files.read', at('../secret.txt')), /must not contain/)
+  await assert.rejects(plugin.call('files.read', { path: '~/secret.txt' }), /files.anywhere/)
+
+  const words = await call('files.read', { setting: 'words' })
+  assert.deepEqual([words.path, words.text], ['words.txt', 'one'])
+  await assert.rejects(plugin.call('files.read', { setting: 'words', path: 'secret.txt' }), /leave/)
+  await assert.rejects(plugin.call('files.read', { setting: 'other' }), /declares no/)
+
+  const { watch } = await call('files.watch', { setting: 'notes' })
+  plugin.setSetting('notes', '~/elsewhere')
+  assert.deepEqual(await plugin.call('files.unwatch', { watch }), { stopped: false })
+})
+
+test('a plugin wakes, notifies, opens something for a click and calls another plugin', async () => {
+  const manifest = {
+    name: 'watch',
+    extensions: {
+      'sh.kettu': {
+        permissions: [
+          'background',
+          'system.notify',
+          'system.open',
+          'system.clipboard',
+          'system.shortcuts',
+          'plugins.call',
+        ],
+        background: { every: '15m' },
+        provides: [{ name: 'latest', description: 'The last thing it saw' }],
+        settings: [
+          { key: 'limit', type: 'number', title: 'Limit' },
+          { key: 'labels', type: 'multiselect', title: 'Labels', options: [] },
+        ],
+      },
+    },
+  }
+  const source = `
+    const wakes = []
+    exports.latest = async (args, { from }) => ({ args, by: from.plugin })
+    kettu.on('background.wake', async (wake) => {
+      wakes.push(wake.name)
+      await kettu.call('storage.set', 'wakes', wakes)
+      const word = await kettu.call('plugins.call', 'acme/words', 'pick', { at: wake.due })
+      await kettu.call('system.notify', { id: 'n', title: word, onClick: { url: 'https://example.com/a' } })
+    })
+    kettu.on('system.notificationClicked', ({ onClick }) => kettu.call('system.open', onClick.url))
+    kettu.on('system.shortcut', () => kettu.call('system.clipboard.write', 'pressed'))
+  `
+  const plugin = loadPluginFromSource(
+    { manifest, source },
+    { plugins: { 'acme/words': { pick: () => 'Hello' } }, takenShortcuts: ['Mod+Shift+T'] },
+  )
+  assert.equal(await plugin.call('settings.get', 'limit'), null)
+  assert.deepEqual(await plugin.call('settings.get', 'labels'), [])
+
+  await plugin.advance(16 * 60_000)
+  assert.deepEqual(await plugin.call('storage.get', 'wakes'), ['default'])
+  assert.equal(plugin.notices[0]?.title, 'Hello')
+  await assert.rejects(plugin.call('system.open', 'https://example.com'), /only for the user/)
+  await plugin.clickNotice('n')
+  assert.deepEqual(plugin.opened, [{ kind: 'url', url: 'https://example.com/a' }])
+
+  await assert.rejects(plugin.call('background.schedule', 'often', { every: '30s' }), /from "1m"/)
+  await plugin.call('background.schedule', 'once', { at: plugin.clock.now + 60_000 })
+  assert.equal(await plugin.call('background.cancel', 'default'), true)
+  await plugin.advance(3_600_000)
+  assert.deepEqual(await plugin.call('storage.get', 'wakes'), ['default', 'once'])
+
+  await assert.rejects(plugin.call('system.shortcuts.register', 'Mod+Shift+T'), /taken/)
+  await plugin.call('system.shortcuts.register', 'Mod+Shift+K')
+  await plugin.pressShortcut('Mod+Shift+K')
+  assert.equal(plugin.clipboard(), 'pressed')
+
+  await assert.rejects(plugin.call('plugins.call', 'acme/words', 'other'), /offers no function/)
+  await assert.rejects(plugin.call('plugins.call', 'acme/none', 'pick'), /not installed/)
+  const from = { publisher: 'acme', name: 'words', plugin: 'acme/words' }
+  assert.deepEqual(await plugin.callAs(from, 'latest', 1), { args: 1, by: 'acme/words' })
+  await assert.rejects(plugin.callAs(from, 'hidden'), /offers no function/)
+
+  const server = loadPluginFromSource({ manifest, source }, { system: false })
+  assert.deepEqual(await server.call('system.available'), {
+    notify: false,
+    open: false,
+    clipboard: false,
+    shortcuts: false,
+  })
+  await assert.rejects(server.call('system.notify', { title: 'x' }), /without a desktop/)
+})

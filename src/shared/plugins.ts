@@ -10,7 +10,7 @@ import type { McpSpec } from './marketplace'
 import type { PluginLinkDecl, PluginMentionDecl } from './plugin-refs'
 import type { PluginChannelDecl, PluginNoticeKind } from './plugin-channels'
 import type { PluginControls } from './plugin-controls'
-import { customUrlOrigin, type PluginBotChannelDecl } from './plugin-bot-channels'
+import type { PluginBotChannelDecl } from './plugin-bot-channels'
 import type { MemoryLayer } from './memory'
 import type { PluginMemoryBackendDecl } from './plugin-memory'
 import type { PluginQuotaSourceDecl } from './external-quotas'
@@ -18,7 +18,25 @@ import type { PluginRecallNotice, PluginRecallState } from './plugin-recalls'
 import type { PluginSyncBackendDecl } from './plugin-sync'
 import type { PluginSlotDecl } from './plugin-slots'
 import type { PluginActionDecl, PluginViewDecl } from './plugin-views'
+import type { PluginBackgroundDecl, PluginBackgroundInfo } from './plugin-background'
+import type { PluginProvide, PluginRequirement } from './plugin-names'
 import type { FixedPermission } from './plugin-permissions'
+import {
+  declaredSettings,
+  emptyRequired,
+  type DeclaredSettings,
+  type PluginSetting,
+  type PluginSettingReach,
+  type PluginSettingValue,
+} from './plugin-settings'
+export {
+  PLUGIN_SETTING_CHARS,
+  checkSetting,
+  declaredSettings,
+  effectiveSetting,
+  type PluginSetting,
+  type PluginSettingValue,
+} from './plugin-settings'
 export {
   PERMISSION_TABLE,
   PLUGIN_PERMISSIONS,
@@ -68,8 +86,7 @@ export const PLUGIN_TOOL_LIMITS = {
 export const PLUGIN_STORAGE_KEY_CHARS = 128
 /** Bounds for manifest catalog metadata (`tags` and `locales`/`i18n`), matching the Marketplace API. */
 export const PLUGIN_METADATA_LIMITS = LISTING_METADATA_LIMITS
-/** A text setting's length at most, and a secret's size in bytes. */
-export const PLUGIN_SETTING_CHARS = 2_048
+/** A secret's size in bytes at most. */
 export const PLUGIN_SECRET_BYTES = 8_192
 /** The one line of plain text a script may say about itself, such as who it is signed in as. */
 export const PLUGIN_STATUS_CHARS = 120
@@ -220,95 +237,6 @@ export interface PluginServer {
   runs: string
 }
 
-/** A setting the plugin declares: drawn on its page and listed in the settings catalog. */
-export interface PluginSetting {
-  key: string
-  type: 'boolean' | 'string' | 'select' | 'secret' | 'url'
-  /** English, or the one language written; `titles` holds every language when given by language. */
-  title: string
-  titles?: PluginTexts
-  description?: string
-  descriptions?: PluginTexts
-  default?: string | boolean
-  options?: { value: string; title: string; titles?: PluginTexts }[]
-  /** A text, URL or secret the plugin cannot work without: while it is empty it needs setup. */
-  required?: true
-}
-
-export type PluginSettingValue = string | boolean
-
-/**
- * What a setting holds now: the value set when it still fits the declaration, else the default,
- * else the type's own (off, empty, or a select's first option). A secret has none: its value
- * only ever lives in the key store.
- */
-export function effectiveSetting(
-  setting: PluginSetting,
-  stored: unknown,
-): PluginSettingValue | null {
-  switch (setting.type) {
-    case 'secret':
-      return null
-    case 'boolean':
-      return typeof stored === 'boolean'
-        ? stored
-        : typeof setting.default === 'boolean'
-          ? setting.default
-          : false
-    case 'string':
-    case 'url':
-      return typeof stored === 'string'
-        ? stored
-        : typeof setting.default === 'string'
-          ? setting.default
-          : ''
-    case 'select': {
-      const options = setting.options ?? []
-      const has = (value: unknown): value is string =>
-        typeof value === 'string' && options.some((option) => option.value === value)
-      if (has(stored)) return stored
-      if (has(setting.default)) return setting.default
-      return options[0]?.value ?? ''
-    }
-  }
-}
-
-/** A value for a setting as the declaration takes it, or why not. */
-export function checkSetting(
-  setting: PluginSetting,
-  value: unknown,
-): { value: PluginSettingValue } | { error: string } {
-  switch (setting.type) {
-    case 'secret':
-      return { error: 'A secret is set apart from the other settings.' }
-    case 'boolean':
-      return typeof value === 'boolean' ? { value } : { error: 'It takes true or false.' }
-    case 'string':
-      if (typeof value !== 'string') return { error: 'It takes a text.' }
-      return value.length <= PLUGIN_SETTING_CHARS
-        ? { value }
-        : { error: `It takes at most ${PLUGIN_SETTING_CHARS} characters.` }
-    case 'url': {
-      if (typeof value !== 'string') return { error: 'It takes a URL.' }
-      const trimmed = value.trim()
-      if (trimmed.length > PLUGIN_SETTING_CHARS) {
-        return { error: `It takes at most ${PLUGIN_SETTING_CHARS} characters.` }
-      }
-      if (trimmed === '') return { value: '' }
-      if (!customUrlOrigin(trimmed)) {
-        return { error: 'Enter a valid http(s):// or ws(s):// URL without embedded credentials.' }
-      }
-      return { value: trimmed }
-    }
-    case 'select': {
-      const values = (setting.options ?? []).map((option) => option.value)
-      return typeof value === 'string' && values.includes(value)
-        ? { value }
-        : { error: `It takes one of ${values.map((item) => JSON.stringify(item)).join(', ')}.` }
-    }
-  }
-}
-
 /** One argument of a plugin's tool: the part of JSON Schema Kettu checks a call against. */
 export interface PluginToolArgument {
   type: 'string' | 'number' | 'integer' | 'boolean'
@@ -416,7 +344,7 @@ export function settingDescription(
 }
 
 /** What a package holds and would run, read without installing or running any of it. */
-export interface PluginContents {
+export interface PluginContents extends DeclaredSettings {
   name: string
   /** The manifest's `displayName`, or its name. */
   title: string
@@ -454,9 +382,14 @@ export interface PluginContents {
   permissions: string[]
   /** The events of `PLUGIN_HOOK_EVENTS` that wake the script, as declared. */
   events: string[]
-  settings: PluginSetting[]
   /** The tools the script gives agents; empty without the `tools` permission. */
   tools: PluginTool[]
+  /** When its script runs by itself; absent when it does not, and from older hosts. */
+  background?: PluginBackgroundDecl
+  /** The functions its script offers other plugins; absent without any, and from older hosts. */
+  provides?: PluginProvide[]
+  /** The names of the plugins it needs; absent without any, and from older hosts. */
+  requires?: string[]
   /** The views the package declares; its script gives their data. */
   views: PluginViewDecl[]
   /** The actions Search lists for it and its script runs; absent from a host older than them. */
@@ -497,6 +430,14 @@ export interface PluginPlan {
   skipped?: PluginSkippedSkill[]
   /** The recall that names the package: Install then takes the user's yes to it, by its id. */
   recall?: PluginRecallNotice | null
+  /** The plugins it needs, each with its own plan while it is missing; absent from older hosts. */
+  requires?: PluginRequiredPlan[]
+}
+
+/** A plugin a package needs, as its consent shows it. */
+export interface PluginRequiredPlan extends PluginRequirement {
+  /** What would be installed with it; null unless `state` is `missing`. */
+  plan: PluginPlan | null
 }
 
 /**
@@ -524,6 +465,9 @@ function consentSignature(contents: PluginContents): string {
     memoryBackend: contents.memoryBackend ?? null,
     quotaSource: contents.quotaSource ?? null,
     hooks: contents.hooks,
+    background: contents.background ?? null,
+    provides: contents.provides ?? [],
+    requires: contents.requires ?? [],
   })
 }
 
@@ -620,6 +564,8 @@ export interface InstalledKettuPlugin {
   skipped?: PluginSkippedSkill[]
   /** What each declared setting but a secret holds now; absent from older hosts. */
   values?: Record<string, PluginSettingValue>
+  /** What each `folder` and `file` setting that holds something opens; absent from older hosts. */
+  reach?: Record<string, PluginSettingReach>
   /** The secrets that are set, by key, never their values; absent from older hosts. */
   secretsSet?: string[]
   /** The notice kinds the user sends to each declared channel, by its id; absent from older hosts. */
@@ -640,6 +586,14 @@ export interface InstalledKettuPlugin {
   listenLan?: boolean
   /** What its script listens on now; absent from older hosts. */
   listeners?: PluginListenerInfo[]
+  /** What other plugins call it by; null when nothing does, absent from older hosts. */
+  address?: string | null
+  /** The plugins it needs, as they stand; absent without any, and from older hosts. */
+  requires?: PluginRequirement[]
+  /** When its script last woke by itself and does next; absent when it does not. */
+  background?: PluginBackgroundInfo
+  /** The key combinations it holds in every app now; absent without any. */
+  shortcuts?: string[]
   /** Memory layers currently routed to this plugin's `memoryBackend` (for uninstall impact previews). */
   activeMemoryLayers?: MemoryLayer[]
   /** The recall that names it, and whether it is off for it; null without one, absent from older hosts. */
@@ -664,17 +618,15 @@ export interface PluginListenerInfo {
  */
 export type PluginState = 'ready' | 'needsSetup' | 'off' | 'error' | 'recalled'
 
-/** The required settings that are empty: a text with nothing but spaces, a secret not set. */
+/** The required settings that show and are empty: nothing but spaces, a secret not set. */
 export function missingSettings(
   plugin: Pick<InstalledKettuPlugin, 'contents' | 'values' | 'secretsSet'>,
 ): PluginSetting[] {
-  return plugin.contents.settings.filter((setting) => {
-    if (!setting.required) return false
-    if (setting.type === 'secret') return !(plugin.secretsSet ?? []).includes(setting.key)
-    if (setting.type !== 'string' && setting.type !== 'url') return false
-    const value = plugin.values?.[setting.key] ?? effectiveSetting(setting, undefined)
-    return typeof value !== 'string' || value.trim() === ''
-  })
+  return emptyRequired(
+    declaredSettings(plugin.contents),
+    plugin.values ?? {},
+    plugin.secretsSet ?? [],
+  )
 }
 
 export function pluginState(plugin: InstalledKettuPlugin): PluginState {

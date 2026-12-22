@@ -11,6 +11,7 @@ import { readFileSync } from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
 import vm from 'node:vm'
+import { backgroundCalls } from './testing-background.mjs'
 import { testComputer } from './testing-computer.mjs'
 import { sessionStandIns } from './testing-sessions.mjs'
 import { toolCalls } from './testing-tools.mjs'
@@ -433,6 +434,26 @@ function customOrigin(raw) {
   }
 }
 
+/**
+ * What a setting holds with nothing set and no default.
+ * @param {any} setting
+ */
+function emptySetting(setting) {
+  switch (setting.type) {
+    case 'boolean':
+      return false
+    case 'number':
+    case 'model':
+      return null
+    case 'multiselect':
+      return []
+    case 'select':
+      return setting.options?.[0]?.value ?? ''
+    default:
+      return ''
+  }
+}
+
 /** @param {unknown} value @param {number} max */
 const oneLine = (value, max) =>
   typeof value === 'string'
@@ -837,6 +858,8 @@ export function loadPluginFromSource(input, options = {}) {
       clock.timers.push({ id: clock.next++, at: clock.now + ms, callback })
     },
     emit: (event, payload) => plugin.emit(event, payload),
+    chosen: (key) =>
+      declared.has(key) ? { type: declared.get(key).type, value: settings[key] } : null,
     options,
   })
 
@@ -903,10 +926,21 @@ export function loadPluginFromSource(input, options = {}) {
     return { provider: `p000000000000-${provider.id}` }
   }
 
+  const background = backgroundCalls({
+    entry,
+    clock,
+    need,
+    emit: (event, payload) => plugin.emit(event, payload),
+    takeClick,
+    opened,
+    options,
+  })
+
   /** @type {Record<string, (...args: any[]) => any>} */
   const calls = {
     ...computer.calls,
     ...tools.api,
+    ...background.api,
     'api.version': () => 1,
     'app.locale': () => options.locale ?? 'en',
     'views.refresh': (/** @type {any} */ given = {}) => {
@@ -929,10 +963,7 @@ export function loadPluginFromSource(input, options = {}) {
       const setting = declared.get(key)
       if (!setting || setting.type === 'secret') throw new Error(`No setting "${key}"`)
       if (key in settings) return settings[key]
-      return (
-        setting.default ??
-        (setting.type === 'boolean' ? false : (setting.options?.[0]?.value ?? ''))
-      )
+      return json(setting.default ?? emptySetting(setting))
     },
     'settings.secret': (key) => {
       if (declared.get(key)?.type !== 'secret') throw new Error(`No secret "${key}"`)
@@ -1788,8 +1819,10 @@ export function loadPluginFromSource(input, options = {}) {
     opened,
     storage,
     clock,
-    setSetting: (/** @type {string} */ key, /** @type {any} */ value) =>
-      void (settings[key] = value),
+    setSetting: (/** @type {string} */ key, /** @type {any} */ value) => {
+      settings[key] = value
+      computer.settingChanged(key)
+    },
     setSecret: (/** @type {string} */ key, /** @type {string | null} */ value) =>
       void (secrets[key] = value),
     setCredentials: (
@@ -1837,11 +1870,33 @@ export function loadPluginFromSource(input, options = {}) {
         json(await module.exports[toolName](json(args), json(context))),
       )
     },
-    /** Advances the fake clock, running due timers and their micro/macrotasks in order. */
+    /** Calls a function the manifest names under `provides`, as the plugin `from` would. */
+    async callAs(
+      /** @type {{ publisher: string | null, name: string, plugin: string }} */ from,
+      /** @type {string} */ fn,
+      /** @type {any} */ args = null,
+    ) {
+      if (!entry.provides?.some((/** @type {any} */ item) => item.name === fn)) {
+        throw new Error(`The manifest offers no function "${fn}"`)
+      }
+      return json(await module.exports[fn](json(args), { from: json(from) }))
+    },
+    notices: background.notices,
+    shortcuts: background.shortcuts,
+    clipboard: background.clipboard,
+    clickNotice: background.clickNotice,
+    pressShortcut: background.pressShortcut,
+    /** Advances the fake clock, running due wakes, timers and their micro/macrotasks in order. */
     async advance(/** @type {number} */ ms) {
       const target = clock.now + ms
       for (;;) {
         await macrotask()
+        const wake = background.next()
+        if (wake <= Math.min(target, ...clock.timers.map((timer) => timer.at))) {
+          clock.now = Math.max(clock.now, wake)
+          await background.wake()
+          continue
+        }
         const due = clock.timers
           .filter((timer) => timer.at <= target)
           .sort((a, b) => a.at - b.at || a.id - b.id)[0]

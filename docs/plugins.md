@@ -72,35 +72,38 @@ my-plugin/
 
 ### `extensions["sh.kettu"]` (Format 1)
 
-| Field           | Requires `script` | Permission Needed | Description                                                                                                                             |
-| --------------- | ----------------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `format`        | No                | None              | Required; must be `1`                                                                                                                   |
-| `kettu`         | No                | None              | Semver range of supported Kettu versions (e.g., `>=0.2.0`)                                                                              |
-| `category`      | No                | None              | Overrides top-level `category`                                                                                                          |
-| `tags`          | No                | None              | Up to 12 discovery tags, at most 32 characters each                                                                                     |
-| `locales`       | No                | None              | Localized metadata overrides by BCP-47 tag                                                                                              |
-| `title`         | No                | None              | Localized title string or `Record<lang, string>`                                                                                        |
-| `description`   | No                | None              | Localized description string or `Record<lang, string>`                                                                                  |
-| `script`        | —                 | None              | Package-relative `./...` path to the single bundled JS file                                                                             |
-| `api`           | Yes               | None              | Required when `script` is set; currently `1`                                                                                            |
-| `permissions`   | No                | —                 | Explicit allowlist of permissions requested by the script                                                                               |
-| `events`        | No                | Per event         | Hook/event names that wake the script (see `PLUGIN_HOOK_EVENTS`)                                                                        |
-| `settings`      | No                | None              | Declarative settings (`boolean`, `string`, `select`, `secret`, `url`); supports localized `title`, `description`, and `options[].title` |
-| `tools`         | Yes               | `tools`           | MCP tools exposed to agents as `<plugin>__<tool>`                                                                                       |
-| `views`         | Yes               | None              | UI views (`list`, `detail`, `form`, `actions`, `page`, `custom`), optionally `pane: true` or `page: true`                               |
-| `actions`       | Yes               | None              | Search / command palette actions (`action.run`)                                                                                         |
-| `slots`         | Yes               | None              | Pages, cards, buttons, menu items, status lines, previews, export formats and search results ([slots](plugin-api/slots.md), `slot.*`)   |
-| `mentions`      | Yes               | `prompt.attach`   | Composer `@` mention sources (`mention.search`, `mention.content`)                                                                      |
-| `links`         | Yes               | `network:<host>`  | Hover link reference patterns (`link.card`) restricted to granted network hosts                                                         |
-| `channels`      | Yes               | None              | One-way notification channels (`channel.notice`)                                                                                        |
-| `botChannels`   | Yes               | `bots.bridge`     | Bidirectional Bot chat channels (`botChannel.*`)                                                                                        |
-| `syncBackend`   | Yes               | None              | Pluggable E2EE cloud sync storage backend (`sync.*`)                                                                                    |
-| `memoryBackend` | Yes               | None              | Pluggable memory storage backend (`memory.*`)                                                                                           |
-| `native`        | No                | —                 | Tier 3 native integration declaration (boolean or descriptor object)                                                                    |
+| Field           | Requires `script` | Permission Needed | Description                                                                                                                                                                  |
+| --------------- | ----------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `format`        | No                | None              | Required; must be `1`                                                                                                                                                        |
+| `kettu`         | No                | None              | Semver range of supported Kettu versions (e.g., `>=0.2.0`)                                                                                                                   |
+| `category`      | No                | None              | Overrides top-level `category`                                                                                                                                               |
+| `tags`          | No                | None              | Up to 12 discovery tags, at most 32 characters each                                                                                                                          |
+| `locales`       | No                | None              | Localized metadata overrides by BCP-47 tag                                                                                                                                   |
+| `title`         | No                | None              | Localized title string or `Record<lang, string>`                                                                                                                             |
+| `description`   | No                | None              | Localized description string or `Record<lang, string>`                                                                                                                       |
+| `script`        | —                 | None              | Package-relative `./...` path to the single bundled JS file                                                                                                                  |
+| `api`           | Yes               | None              | Required when `script` is set; currently `1`                                                                                                                                 |
+| `permissions`   | No                | —                 | Explicit allowlist of permissions requested by the script                                                                                                                    |
+| `events`        | No                | Per event         | Hook/event names that wake the script (see `PLUGIN_HOOK_EVENTS`)                                                                                                             |
+| `settings`      | No                | None              | [Settings](./plugin-api/settings.md) on the plugin's page: switches, texts, numbers, menus, paths, models, agents, colors, shortcuts and dates, with headings and conditions |
+| `background`    | Yes               | `background`      | [Running in the background](./plugin-api/background.md): start with Kettu, or wake on named schedules                                                                        |
+| `provides`      | Yes               | None              | [Functions for other plugins](./plugin-api/plugins.md), called with `plugins.call`                                                                                           |
+| `requires`      | No                | None              | [Plugins this one needs](./plugin-api/plugins.md#needing-a-plugin), shown on the install consent and installed with it when missing                                          |
+| `tools`         | Yes               | `tools`           | MCP tools exposed to agents as `<plugin>__<tool>`                                                                                                                            |
+| `views`         | Yes               | None              | UI views (`list`, `detail`, `form`, `actions`, `page`, `custom`), optionally `pane: true` or `page: true`                                                                    |
+| `actions`       | Yes               | None              | Search / command palette actions (`action.run`)                                                                                                                              |
+| `slots`         | Yes               | None              | Pages, cards, buttons, menu items, status lines, previews, export formats and search results ([slots](plugin-api/slots.md), `slot.*`)                                        |
+| `mentions`      | Yes               | `prompt.attach`   | Composer `@` mention sources (`mention.search`, `mention.content`)                                                                                                           |
+| `links`         | Yes               | `network:<host>`  | Hover link reference patterns (`link.card`) restricted to granted network hosts                                                                                              |
+| `channels`      | Yes               | None              | One-way notification channels (`channel.notice`)                                                                                                                             |
+| `botChannels`   | Yes               | `bots.bridge`     | Bidirectional Bot chat channels (`botChannel.*`)                                                                                                                             |
+| `syncBackend`   | Yes               | None              | Pluggable E2EE cloud sync storage backend (`sync.*`)                                                                                                                         |
+| `memoryBackend` | Yes               | None              | Pluggable memory storage backend (`memory.*`)                                                                                                                                |
+| `native`        | No                | —                 | Tier 3 native integration declaration (boolean or descriptor object)                                                                                                         |
 
 ### Localized Settings Example
 
-`settings` entries accept either a plain string or a BCP-47 language map for `title`, `description`, and `select` option `title` fields:
+`settings` entries accept either a plain string or a BCP-47 language map for `title`, `description`, `unit` and the `title` of an option. [Settings](./plugin-api/settings.md) has every type and field:
 
 ```json
 {
@@ -132,7 +135,7 @@ my-plugin/
 }
 ```
 
-Secrets never accept a `default`, live exclusively in the host key store (max 8,192 bytes), and are never echoed to the UI or sync snapshots. Marking a `string`, `url`, or `secret` setting `"required": true` puts the plugin in `needsSetup` state until filled.
+Secrets never accept a `default`, live exclusively in the host key store (max 8,192 bytes), and are never echoed to the UI or sync snapshots. Marking a setting that can be empty (any type but `boolean` and `select`) `"required": true` puts the plugin in `needsSetup` state until filled.
 
 ## 4. Permissions and Update Security
 
@@ -144,7 +147,7 @@ The same table, with every call and event and the texts the user sees, is in [`p
 
 | Permission                          | Risk    | Grants                                                                                                                                                                                                                                                                |
 | ----------------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| _(none)_                            | —       | `api.version`, `app.locale`, `app.colorMode`, `settings.get`, `settings.secret`, `storage.*`, `status.set`, `views.refresh`, `random.bytes`, `crypto.sha256`, `crypto.hmacSha256`, `encoding.base64Encode`, `encoding.base64Decode`, `ui.*`                           |
+| _(none)_                            | —       | `api.version`, `app.locale`, `app.colorMode`, `settings.get`, `settings.secret`, `storage.*`, `status.set`, `system.available`, `views.refresh`, `random.bytes`, `crypto.sha256`, `crypto.hmacSha256`, `encoding.base64Encode`, `encoding.base64Decode`, `ui.*`       |
 | `network:<domain>`, `network:*.<d>` | normal  | `network.fetch`, `network.open`, `network.start`, `network.download`, `network.upload` and `network.ws.*` to that domain or its subdomains (default-port HTTPS/WSS, public IPs only); see [Reaching the network](./plugin-api/network.md)                             |
 | `network:*`                         | high    | The same calls to any public address, any port and HTTP included; redirects are followed, each address on the way checked again                                                                                                                                       |
 | `network.custom`                    | high    | Extends `network.*` to origins explicitly saved by the user in `url` settings or Bot channel connection URL fields (may use `http://`, custom ports, or private/loopback addresses)                                                                                   |
@@ -174,8 +177,14 @@ The same table, with every call and event and the texts the user sees, is in [`p
 | `projects.paths`                    | caution | The folder of a project (`projectPath`) in what the session, task and `workspace.*` calls and events give; without it they name a project by `projectKey` and `projectName`                                                                                           |
 | `workspace.read`                    | normal  | [What Kettu holds](./plugin-api/workspace.md): `workspace.*` lists of projects, tasks, workflows, Routines, artifacts, agents, MCP servers, commands, roles and Bots by name and state, and `workspace.changed`                                                       |
 | `projects.add`                      | caution | `projects.add` (asks the user in a confirmation card to add a local folder as a Kettu sidebar project; blocks unsafe paths and never adds without explicit confirmation)                                                                                              |
-| `files.read`                        | high    | [Files](./plugin-api/files.md) of projects and sessions: `files.stat`, `files.list`, `files.read`, `files.search`, `files.watch`, `files.unwatch` and `files.changed`                                                                                                 |
-| `files.write`                       | high    | [Files](./plugin-api/files.md) of projects and sessions: `files.write`, `files.mkdir`, `files.move`, `files.copy` (with `files.read` too) and `files.delete` (to the trash)                                                                                           |
+| `background`                        | caution | [Running in the background](./plugin-api/background.md): the manifest's `background`, `background.schedule`, `background.cancel`, `background.list`, and `background.wake`                                                                                            |
+| `system.notify`                     | normal  | [The system](./plugin-api/system.md#notifications): `system.notify` and `system.notificationClicked`, within the user's notification settings                                                                                                                         |
+| `system.open`                       | normal  | [The system](./plugin-api/system.md#opening-something): `system.open` for `http`, `https` and `mailto` addresses and files of a project, only right after the user did something in the plugin; never a program                                                       |
+| `system.clipboard`                  | caution | [The system](./plugin-api/system.md#the-clipboard): `system.clipboard.read` and `system.clipboard.write`, text only                                                                                                                                                   |
+| `system.shortcuts`                  | caution | [The system](./plugin-api/system.md#key-combinations-for-every-app): `system.shortcuts.register`, `system.shortcuts.unregister`, and `system.shortcut`                                                                                                                |
+| `plugins.call`                      | caution | [Calls between plugins](./plugin-api/plugins.md): `plugins.call` to a function another plugin names under `provides`, which works with its own permissions                                                                                                            |
+| `files.read`                        | high    | [Files](./plugin-api/files.md) of projects, sessions and what the user chose in a `folder` or `file` setting: `files.stat`, `files.list`, `files.read`, `files.search`, `files.watch`, `files.unwatch` and `files.changed`                                            |
+| `files.write`                       | high    | [Files](./plugin-api/files.md) of projects, sessions and what the user chose in a `folder` or `file` setting: `files.write`, `files.mkdir`, `files.move`, `files.copy` (with `files.read` too) and `files.delete` (to the trash)                                      |
 | `files.anywhere`                    | high    | Lets the two above take an absolute path; Kettu's own data, other plugins, browsers' profiles and files with keys or sign-ins stay closed                                                                                                                             |
 | `process.run`                       | high    | [Programs](./plugin-api/processes.md): `process.run`, `process.start`, `process.write`, `process.kill`, `process.list`, `process.output` and `process.exit`                                                                                                           |
 | `git.read`                          | caution | [Git](./plugin-api/git.md): `git.status`, `git.branches`, `git.changes`, `git.diff`, `git.log`, `git.pullRequest` and `git.changed`                                                                                                                                   |
@@ -234,7 +243,7 @@ Every Tier 2 script runs in an isolated QuickJS WebAssembly runtime inside the d
 
 ### Lifecycle and Lazy Activation
 
-Scripts are **never** loaded at startup; they wake lazily when a declared trigger occurs (`events`, `views`, `actions`, `slots`, `mentions`, `links`, `tools`, `channels`, `botChannels`, `syncBackend`, `memoryBackend`, or `remote.stream`). Once loaded, the sandbox stays alive until the plugin is disabled, recalled, removed, updated, rolled back, reloaded, tripped by the crash breaker, or the host restarts. Persist durable state in `storage.*` rather than relying on in-memory variables or timers across reloads.
+A script with [`background.start`](./plugin-api/background.md) loads with Kettu, after Kettu's own start-up work. Every other script is loaded only when a declared trigger occurs (`events`, `views`, `actions`, `slots`, `mentions`, `links`, `tools`, `channels`, `botChannels`, `syncBackend`, `memoryBackend`, `remote.stream`, a schedule of `background`, a clicked notification, or a call to a function under `provides`). Once loaded, the sandbox stays alive until the plugin is disabled, recalled, removed, updated, rolled back, reloaded, tripped by the crash breaker, or the host restarts. Persist durable state in `storage.*` rather than relying on in-memory variables or timers across reloads.
 
 ## 6. Host API (`kettu.call` and `kettu.on`)
 

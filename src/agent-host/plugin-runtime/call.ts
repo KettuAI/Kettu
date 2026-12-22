@@ -55,7 +55,7 @@ export function grantedDomains(granted: readonly string[]): string[] {
 }
 
 /** What a part of Kettu adds to a plugin's page, beside what the plugin's record says. */
-export type PluginPageParts = Pick<InstalledKettuPlugin, 'listeners'>
+export type PluginPageParts = Pick<InstalledKettuPlugin, 'listeners' | 'background' | 'shortcuts'>
 
 /**
  * The calls of one part of Kettu, with what it must clean up. A part lives in a module of its own
@@ -63,13 +63,18 @@ export type PluginPageParts = Pick<InstalledKettuPlugin, 'listeners'>
  */
 export interface PluginDomain {
   calls: Readonly<Record<string, PluginApiCall>>
-  /** The host has loaded what it keeps, before any script runs or session starts. */
-  start?(): Promise<void>
   /**
-   * The user turned a plugin on, changed a setting or secret of it, or opened its listeners to the
-   * network.
+   * The host has loaded what it keeps, before any script runs or session starts. `ready` is when
+   * the rest of its start-up is done too, from which on plugins may work by themselves.
    */
-  changed?(pluginId: string, what: 'on' | 'settings' | 'lan'): Promise<void>
+  start?(ready: Promise<void>): Promise<void>
+  /**
+   * Which plugins are installed or on, or the version of one, may have changed, and the scripts
+   * that may run are listed again. Never before `start` is done.
+   */
+  listed?(): Promise<void>
+  /** The user changed a setting or secret of a plugin, or opened its listeners to the network. */
+  changed?(pluginId: string, what: 'settings' | 'lan'): Promise<void>
   page?(pluginId: string): PluginPageParts
   /** The plugin's script is no longer loaded: what it opened, started or listens on ends here. */
   stopped?(pluginId: string): void

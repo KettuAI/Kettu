@@ -10,6 +10,7 @@ import apiTypes from '../../../packages/plugin-api/index.d.ts?raw'
 import apiLicense from '../../../packages/plugin-api/LICENSE?raw'
 import apiTestingTypes from '../../../packages/plugin-api/testing.d.ts?raw'
 import apiTesting from '../../../packages/plugin-api/testing.mjs?raw'
+import apiTestingBackground from '../../../packages/plugin-api/testing-background.mjs?raw'
 import apiTestingComputer from '../../../packages/plugin-api/testing-computer.mjs?raw'
 import apiTestingSessions from '../../../packages/plugin-api/testing-sessions.mjs?raw'
 import apiTestingTools from '../../../packages/plugin-api/testing-tools.mjs?raw'
@@ -37,6 +38,7 @@ export function apiFilesOf(): TemplateFile[] {
     { path: `${API}/capabilities.json`, text: apiCapabilities },
     { path: `${API}/kettu-tools.json`, text: apiKettuTools },
     { path: `${API}/testing.mjs`, text: apiTesting },
+    { path: `${API}/testing-background.mjs`, text: apiTestingBackground },
     { path: `${API}/testing-computer.mjs`, text: apiTestingComputer },
     { path: `${API}/testing-sessions.mjs`, text: apiTestingSessions },
     { path: `${API}/testing-tools.mjs`, text: apiTestingTools },

@@ -2,6 +2,7 @@
 // comes with something its manifest declares, or that is about the plugin itself.
 
 import { PLUGIN_QUOTA_EVENTS } from './external-quotas'
+import { PLUGIN_WAKE_EVENT } from './plugin-background'
 import { PLUGIN_BOT_CHANNEL_EVENTS, PLUGIN_WS_EVENTS } from './plugin-bot-channels'
 import { PLUGIN_CHANNEL_EVENT } from './plugin-channels'
 import { PLUGIN_MEMORY_EVENTS } from './plugin-memory'
@@ -9,6 +10,7 @@ import { PLUGIN_REF_EVENTS } from './plugin-refs'
 import { PLUGIN_REMOTE_MESSAGE_EVENT } from './plugin-remote'
 import { PLUGIN_SLOT_EVENTS } from './plugin-slot-content'
 import { PLUGIN_SYNC_EVENTS } from './plugin-sync'
+import { NOTIFICATION_CLICKED_EVENT, SHORTCUT_EVENT } from './plugin-system'
 import { PLUGIN_VIEW_EVENTS } from './plugin-views'
 import { PLUGIN_HOOK_EVENTS } from './plugins'
 
@@ -53,6 +55,9 @@ export const PLUGIN_EVENT_PERMISSIONS: Readonly<Record<string, EventPermission>>
     ...all(Object.values(PLUGIN_SYNC_EVENTS), null),
     ...all(Object.values(PLUGIN_MEMORY_EVENTS), null),
     ...all(Object.values(PLUGIN_QUOTA_EVENTS), null),
+    [PLUGIN_WAKE_EVENT, 'background'],
+    [NOTIFICATION_CLICKED_EVENT, 'system.notify'],
+    [SHORTCUT_EVENT, 'system.shortcuts'],
     ...Object.entries(PLUGIN_HOOK_EVENTS),
     ...Object.entries(PLUGIN_COMPUTER_EVENTS),
   ])

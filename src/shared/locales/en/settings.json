@@ -977,6 +977,11 @@
       "description": "A plan limit at 90%, used up, or reset after it was used up.",
       "keywords": "limit quota plan usage"
     },
+    "plugins": {
+      "name": "Plugins",
+      "description": "What your plugins have to say. Each shows under the plugin’s name.",
+      "keywords": "plugin extension notice alert"
+    },
     "sound": {
       "name": "Play a sound",
       "description": "Configure subtle per-scenario sounds for approvals, finished turns, Bots, subtasks, and errors, with inline preview.",

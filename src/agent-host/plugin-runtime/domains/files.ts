@@ -7,7 +7,7 @@ import { placeEngine, type PlaceEngine } from '../place-engine'
 import { PlaceFiles, READ_DEFAULT_BYTES, READ_MAX_BYTES, type WriteMode } from '../place-files'
 import { PlaceTree } from '../place-tree'
 import { PlaceWatches, type PlaceWatchesDeps } from '../place-watch'
-import { PLACE_KEYS, type Spot } from '../places'
+import { FILE_PLACE_KEYS, type Spot } from '../places'
 import { PluginStops } from '../stops'
 
 const READ = 'files.read'
@@ -29,6 +29,7 @@ export type FilesDomainParts = Pick<
   | 'sessions'
   | 'agents'
   | 'env'
+  | 'plugins'
   | 'files'
   | 'pluginHost'
   | 'trash'
@@ -85,8 +86,9 @@ export function filesDomain(
     more: readonly string[],
     { whole: root = false } = {},
   ): Promise<{ o: Readonly<Args>; spot: Spot }> => {
-    const o = options(value, [...PLACE_KEYS, 'path', ...more])
-    return { o, spot: await engine().places.spot(o, context.permissions, { whole: root }) }
+    const o = options(value, [...FILE_PLACE_KEYS, 'path', ...more])
+    const { pluginId, permissions } = context
+    return { o, spot: await engine().places.spot(o, permissions, { whole: root, pluginId }) }
   }
 
   /** The two paths of a move or a copy. */
@@ -97,10 +99,13 @@ export function filesDomain(
     const o = options(value, ['from', 'to', 'replace'])
     const spot = async (key: 'from' | 'to'): Promise<Spot> => {
       if (o[key] === undefined) {
-        throw new Error(`${key} must say where: { project, path } or { session, path }`)
+        throw new Error(
+          `${key} must say where: { project, path }, { session, path } or { setting, path }`,
+        )
       }
-      const at = options(o[key], [...PLACE_KEYS, 'path'], key)
-      return engine().places.spot(at, context.permissions)
+      const at = options(o[key], [...FILE_PLACE_KEYS, 'path'], key)
+      const { pluginId, permissions } = context
+      return engine().places.spot(at, permissions, { pluginId })
     }
     return { from: await spot('from'), to: await spot('to'), replace: flag(o, 'replace') }
   }
@@ -247,6 +252,11 @@ export function filesDomain(
 
   return {
     calls,
+    async changed(pluginId, what) {
+      if (what !== 'settings' || !made) return
+      const { places, watches } = made
+      await watches.recheck(pluginId, (key) => places.chosen(pluginId, key))
+    },
     stopped: (pluginId) => {
       stops.stopped(pluginId)
       made?.watches.stopped(pluginId)

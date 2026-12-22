@@ -28,6 +28,13 @@ export function modelsDomain(parts: () => PluginHostParts): PluginDomain {
     if (name) context.record?.({ kind: 'setting', target: name })
     return value
   }
+  /** The plugins that are on, and those removed or turned off that still have a provider here. */
+  const concerned = (): string[] => {
+    const on = parts()
+      .plugins.scripts()
+      .map(({ id }) => id)
+    return [...new Set([...on, ...providers.owners()])]
+  }
   const providerNamed = (id: string): string | undefined => parts().providers.get(id)?.name
 
   return {
@@ -67,19 +74,19 @@ export function modelsDomain(parts: () => PluginHostParts): PluginDomain {
       },
     },
     async start() {
-      const on = parts()
-        .plugins.scripts()
-        .map(({ id }) => id)
-      // Those of a plugin removed or turned off while the host was not running go too.
-      for (const pluginId of new Set([...on, ...providers.owners()])) {
+      for (const pluginId of concerned()) {
         await agents.settle(pluginId)
         void providers.settle(pluginId).catch(warn)
       }
     },
+    async listed() {
+      await Promise.all(
+        concerned().flatMap((pluginId) => [providers.settle(pluginId), agents.settle(pluginId)]),
+      )
+    },
     async changed(pluginId, what) {
       if (what === 'lan') return
-      const follow = what === 'on' ? providers.settle(pluginId) : providers.changed(pluginId)
-      await Promise.all([follow, agents.settle(pluginId)])
+      await Promise.all([providers.changed(pluginId), agents.settle(pluginId)])
     },
     stopped(pluginId) {
       lives.end(pluginId)
