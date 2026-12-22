@@ -100,14 +100,18 @@ export function requestStart(request: BotRequest): BotRequestStart {
     parentId: request.parentRequestId ?? null,
     sourceSessionId: sessionId ?? null,
     outside:
-      kind === 'channel' || kind === 'webhook' || Boolean(hostId) || request.fromChannel === true,
+      kind === 'channel' ||
+      kind === 'webhook' ||
+      request.handoffOrigin === 'outside' ||
+      Boolean(hostId) ||
+      request.fromChannel === true,
   }
 }
 
 function requestRow(request: BotRequest): BotRequestRow {
   return {
     ...requestStart(request),
-    threadId: request.source.threadId ?? null,
+    threadId: request.source.key ?? request.source.threadId ?? null,
     taskId: botTaskIdOf(request),
     open: isOpenBotRequest(request),
     archived: request.archivedAt !== null,

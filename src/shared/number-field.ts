@@ -1,7 +1,11 @@
 // Pure helpers and field specifications for the shared select-or-type number field in Settings.
 
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN, AUTOFIX_MAX_FAILURES } from './autofix'
-import { BOT_GLOBAL_CONCURRENT_MAX, BOT_GLOBAL_CONCURRENT_MIN } from './bots'
+import {
+  BOT_GLOBAL_CONCURRENT_MAX,
+  BOT_GLOBAL_CONCURRENT_MIN,
+  BOT_WEBHOOK_CALLS_PER_MINUTE_MAX,
+} from './bots'
 import {
   CODE_SIZE_MAX,
   CODE_SIZE_MIN,
@@ -254,6 +258,14 @@ export const BOT_CONCURRENT_NUMBER_FIELD: NumberFieldSpec = {
   presets: [1, 2, 3, 5, 8, 10],
 }
 
+export const WEBHOOK_CALLS_NUMBER_FIELD: NumberFieldSpec = {
+  min: 1,
+  max: BOT_WEBHOOK_CALLS_PER_MINUTE_MAX,
+  defaultValue: null,
+  allowEmpty: true,
+  presets: [10, 30, 60, 120, 600],
+}
+
 export const WORKFLOW_STEPS_NUMBER_FIELD: NumberFieldSpec = {
   min: WORKING_STEP_LIMITS[0],
   max: WORKING_STEP_LIMITS[WORKING_STEP_LIMITS.length - 1],
@@ -279,6 +291,7 @@ export const ALL_SETTINGS_NUMBER_FIELDS: Readonly<Record<string, NumberFieldSpec
   startedReports: STARTED_LIMIT_NUMBER_FIELDS.reports,
   startedUnarchived: STARTED_LIMIT_NUMBER_FIELDS.unarchived,
   botConcurrent: BOT_CONCURRENT_NUMBER_FIELD,
+  webhookCalls: WEBHOOK_CALLS_NUMBER_FIELD,
   workflowSteps: WORKFLOW_STEPS_NUMBER_FIELD,
   autoFixFailures: AUTOFIX_FAILURES_NUMBER_FIELD,
 }

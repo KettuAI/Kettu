@@ -17,6 +17,11 @@ const BASE64_STANDARD_CHARS = /^[A-Za-z0-9+/]*={0,2}$/
 const BASE64_URL_CHARS = /^[A-Za-z0-9_-]*={0,2}$/
 const MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
 const MAX_STORAGE_KEY_CHARS = 128
+const MAX_KEY_CHARS = 200
+const MAX_KEY_TITLE_CHARS = 120
+const MAX_ROLES = 24
+const ROLE_ID = /^[a-z][a-z0-9-]{0,39}$/
+const ROLE_ACCESS = ['ignore', 'ask', 'act']
 
 /**
  * @param {unknown} value
@@ -252,6 +257,91 @@ function customOrigin(raw) {
   }
 }
 
+/** @param {unknown} value @param {number} max */
+const oneLine = (value, max) =>
+  typeof value === 'string'
+    ? value
+        .replace(/[\s\p{Cc}]+/gu, ' ')
+        .trim()
+        .slice(0, max)
+    : ''
+
+/**
+ * A channel message with its key and its sender's role as Kettu reads them; an older Kettu reads
+ * neither.
+ * @param {Record<string, any>} message
+ * @param {boolean} older
+ * @returns {any}
+ */
+function readMessage(message, older) {
+  const { key: rawKey, keyTitle: rawTitle, role: rawRole, fromBot, ...rest } = message
+  if (older) return rest
+  const key = typeof rawKey === 'string' ? rawKey.trim() : ''
+  if (key.length > MAX_KEY_CHARS) {
+    throw new Error(`key must be at most ${MAX_KEY_CHARS} characters`)
+  }
+  const keyTitle = oneLine(rawTitle, MAX_KEY_TITLE_CHARS)
+  const role = oneLine(rawRole, 40)
+  return {
+    ...rest,
+    ...(key ? { key } : {}),
+    ...(keyTitle ? { keyTitle } : {}),
+    ...(role ? { role } : {}),
+    ...(fromBot === true ? { fromBot } : {}),
+  }
+}
+
+/**
+ * A text, or one for each language.
+ * @param {unknown} value
+ * @param {number} max
+ */
+function isRoleText(value, max) {
+  const texts = typeof value === 'string' ? [value.trim()] : Object.values(value ?? {})
+  return (
+    texts.every((text) => typeof text === 'string' && text.length <= max) &&
+    texts.some((text) => text.trim() !== '')
+  )
+}
+
+/**
+ * The roles a connection reports, refused where Kettu refuses them.
+ * @param {any} roles
+ * @returns {any[]}
+ */
+function checkRoles(roles) {
+  /** @param {string} field */
+  const invalid = (field) => new Error(`roles${field} is not valid`)
+  if (!Array.isArray(roles) || roles.length > MAX_ROLES) throw invalid('')
+  const ids = new Set()
+  for (const [index, role] of roles.entries()) {
+    const at = `[${index}]`
+    if (typeof role?.id !== 'string' || !ROLE_ID.test(role.id) || ids.has(role.id)) {
+      throw invalid(`${at}.id`)
+    }
+    ids.add(role.id)
+    const { title, description, choices } = role
+    if (title === undefined ? role.id !== 'owner' : !isRoleText(title, 40)) {
+      throw invalid(`${at}.title`)
+    }
+    if (description !== undefined && !isRoleText(description, 200)) {
+      throw invalid(`${at}.description`)
+    }
+    if (!ROLE_ACCESS.includes(role.default)) throw invalid(`${at}.default`)
+    if (
+      choices !== undefined &&
+      !(
+        Array.isArray(choices) &&
+        choices.every((access) => ROLE_ACCESS.includes(access)) &&
+        choices.includes(role.default)
+      )
+    ) {
+      throw invalid(`${at}.choices`)
+    }
+  }
+  return roles
+}
+
 /**
  * Loads a plugin from an in-memory manifest and script source into an isolated `node:vm` sandbox.
  *
@@ -333,6 +423,9 @@ export function loadPluginFromSource(input, options = {}) {
   /** @type {number[]} */
   const quotaInvalidations = []
   let lastQuotaInvalidateAt = -Infinity
+  const older = options.olderKettu === true
+  /** What connections reported in place of the manifest's roles. @type {Map<string, any[]>} */
+  const connectionRoles = new Map()
   const clock = {
     now: options.now ?? Date.UTC(2026, 10, 24, 12, 0, 0),
     /** @type {Array<{ id: number, at: number, callback: () => void }>} */
@@ -405,6 +498,30 @@ export function loadPluginFromSource(input, options = {}) {
     if (typeof key !== 'string' || key.length === 0 || key.length > MAX_STORAGE_KEY_CHARS) {
       throw new Error(`storage key must be 1..${MAX_STORAGE_KEY_CHARS} characters`)
     }
+  }
+
+  /**
+   * What Kettu answers a channel message with on a new connection, whose roles are at what the
+   * plugin suggests. Who is paired is not known here, so the owner and a sender without a role pass.
+   * @param {any} message
+   */
+  const inboundAnswer = (message) => {
+    const { channel, connection, senderId, role } = message
+    const ignored = { accepted: false, action: 'ignored' }
+    const own = channelStatuses.some(
+      (status) => status.channel === channel && status.identity?.id === senderId,
+    )
+    if (!older && (message.fromBot || own)) return { ...ignored, reason: 'Bots are not answered' }
+    if (role && role !== 'owner') {
+      const reported = connectionRoles.get(connection) ?? []
+      const declared = (entry.botChannels ?? []).find((/** @type {any} */ c) => c.id === channel)
+      const roles = reported.length > 0 ? reported : (declared?.roles ?? [])
+      const access = roles.find((/** @type {any} */ item) => item.id === role)?.default
+      if (access !== 'ask' && access !== 'act') {
+        return { ...ignored, reason: 'The sender gets no answer' }
+      }
+    }
+    return { accepted: true, action: 'routed', deduplicated: false, botId: 'bot-1' }
   }
 
   /** @type {Record<string, (...args: any[]) => any>} */
@@ -617,7 +734,7 @@ export function loadPluginFromSource(input, options = {}) {
     },
     'bots.list': (opts = {}) => {
       need('bots.bridge')
-      return json(
+      const answer = json(
         options.botsList?.(opts) ?? {
           bots: [
             {
@@ -633,6 +750,7 @@ export function loadPluginFromSource(input, options = {}) {
           defaultBotId: 'bot-1',
         },
       )
+      return { ...answer, roles: older ? undefined : true }
     },
     'bots.credentials': (opts = {}) => {
       need('bots.bridge')
@@ -640,7 +758,7 @@ export function loadPluginFromSource(input, options = {}) {
     },
     'bots.inbound': async (message) => {
       need('bots.bridge')
-      const clean = json(message)
+      const clean = readMessage(json(message), older)
       for (const file of clean.files ?? []) {
         if (file && typeof file.handle === 'string') {
           const saved = downloads.get(file.handle)
@@ -650,16 +768,16 @@ export function loadPluginFromSource(input, options = {}) {
         }
       }
       inbounds.push(clean)
-      const out = (await options.botsInbound?.(clean)) ?? {
-        accepted: true,
-        deduplicated: false,
-        botId: 'bot-1',
-      }
-      return json(out)
+      return json((await options.botsInbound?.(clean)) ?? inboundAnswer(clean))
     },
     'bots.channelStatus': (status) => {
       need('bots.bridge')
-      channelStatuses.push(json(status))
+      const clean = json(status)
+      if (older) delete clean.roles
+      if (clean.connection && clean.roles) {
+        connectionRoles.set(clean.connection, checkRoles(clean.roles))
+      }
+      channelStatuses.push(clean)
       return null
     },
     'connector.session': async () => {
@@ -914,7 +1032,12 @@ export function loadPluginFromSource(input, options = {}) {
     /** The first non-nullish listener's answer, as a hook is answered. */
     async hook(/** @type {string} */ event, /** @type {any} */ payload) {
       const eventAnswers = await plugin.emit(event, payload)
-      return eventAnswers.find((answer) => answer !== null && answer !== undefined)
+      const first = eventAnswers.find((answer) => answer !== null && answer !== undefined)
+      if (event === 'botChannel.test' && !older && first?.roles) {
+        const roles = checkRoles(first.roles)
+        if (payload?.connection) connectionRoles.set(payload.connection.id, roles)
+      }
+      return first
     },
     /** Calls an exported tool declared in `extensions["sh.kettu"].tools`. */
     async tool(/** @type {string} */ toolName, /** @type {any} */ args) {

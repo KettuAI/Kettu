@@ -373,6 +373,7 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
   }
   let started: AgentHost | null = null
   const pluginSecrets: Record<string, Record<string, string>> = {}
+  const channelSecrets: Record<string, Record<string, string>> = {}
   const initialSettings: HostSettings = options.settings ?? {
     // A test that runs the clock ahead would come to a timed check, which asks the real registry.
     checkAgentUpdates: false,
@@ -452,6 +453,12 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
           started?.setMarketKeys({}, {}, {}, structuredClone(pluginSecrets))
           started?.pluginSecretResult(callId, null)
         })
+      }
+      if (message.type === 'host:bot-channel-secret') {
+        const { callId, connectionId, values } = message
+        if (values) channelSecrets[connectionId] = values
+        else delete channelSecrets[connectionId]
+        queueMicrotask(() => started?.botChannelSecretResult(callId, null))
       }
       // The settings a plugin install reads are the defaults; also supports registering isolated config dirs.
       if (message.type === 'host:settings-call') {

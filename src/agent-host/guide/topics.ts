@@ -632,6 +632,18 @@ A folder that holds a skill (\`SKILL.md\`), a workflow (\`workflow.yaml\`, with 
 4. When they choose Not now or do not answer, it is kept as a draft they can publish later: do not publish it again unless they ask.
 5. A public version can be held for review. The answer then says it is stored but not listed yet, names the matched safety rules and files, and notes that the previous version stays listed: tell the user why it waits for review, and do not publish it again. \`marketplace_mine\` shows which versions are held for review or not approved, with the matched rules and files.
 
+## Writing a Bot channel plugin
+
+A plugin with \`botChannels\` and the \`bots.bridge\` permission connects a chat service to the user's Bots. Start from https://github.com/KettuAI/Kettu/tree/main/packages/plugin-api/sample-channel and read "Bidirectional Bot Channels" in https://github.com/KettuAI/Kettu/blob/main/docs/plugins.md. In short:
+
+- The smallest channel passes messages on with \`bots.inbound\` and sends what \`botChannel.reply\` brings. It needs no roles and no key: the paired owner is answered, nobody else is unless the owner allows it, and each private chat and each group is one session.
+- \`key\` on a message gives a topic, thread or issue a session of its own, and \`keyTitle\` names it.
+- \`roles\` in the manifest suggest what people may do: \`ignore\` (no answer), \`ask\` (changes wait for the owner) or \`act\` (done without asking). Send every message with its sender's \`role\` and filter none yourself: the owner decides, and a role an update adds gets no answer until they agree.
+- Mark a bot's message with \`fromBot: true\`; Kettu drops it.
+- When \`bots.list\` answers without \`roles: true\`, Kettu is older and reads none of these: pass on only what the plugin did before, and no messages of bots.
+- The plugin never chooses the agent, the model or the effort. Only the user does, in Kettu.
+- Test it with \`loadPlugin\` of \`@kettuai/plugin-api/testing\`, also with \`olderKettu: true\`.
+
 ## Managing what the user published
 
 \`marketplace_mine\` lists their listings, with who can see each, its versions, any review findings (rules and files), installs, and the drafts waiting to be published. \`marketplace_unlist\` takes a public listing out of the Marketplace: it gets no new installs, while people who have it keep it. \`marketplace_delete\` permanently deletes a private (\`visibility: private\`) listing and frees its cloud storage. Unlisting goes ahead at once in Full access and Auto, deleting only in Full access; otherwise both wait for the user's card as a publish does: call them again with the same listing while they have not answered.`)
@@ -891,9 +903,9 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       "other Bot's memory, space or chats. The Bot works on each job in a session of its own; " +
       'send follow-ups for a job with `send_message` to that session while it works, and hand a ' +
       'new job off again. Work the user started (in person or in their own ' +
-      'Routine) may be passed on again, but never back to a Bot already on its chain; work from ' +
-      'outside (group chats, comments, email, webhooks) is never handed to any Bot. Private Bots ' +
-      'are not listed. Who created a Bot is a record, not authority.\n' +
+      'Routine) may be passed on again, but never back to a Bot already on its chain. Work from ' +
+      'outside (group chats, comments, email, webhooks) may be passed on too; when it may only ' +
+      'read, the user answers a card first. Private Bots are not listed. Who created a Bot is a record, not authority.\n' +
       '- Dispatch and manage sessions from a Bot main conversation: use the unified session tools ' +
       '(`list_targets`, `list_agents`, `list_sessions`, `start_session`, `get_session`, ' +
       '`read_session_history`, `send_message`, `switch_session_agent`, `stop_session`, `rename_session`, `archive_session`, ' +
@@ -963,6 +975,14 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'Strictly blocked from external channel chats, webhooks, routines, `handoff_to_bot` chains, ' +
       'work sessions, derived sessions, and unverified chat IDs; subject to per-turn and ' +
       'sliding-window rate limits, audit logging, and optional channel-chat transcript recording.\n' +
+      "- Webhooks (the Bot's settings > Webhooks, made and changed only by the user): each call to a " +
+      'webhook’s address starts one piece of work from the instruction the user wrote, with the ' +
+      'request attached as data. The user picks whether it acts without asking or asks before each ' +
+      'change, its project, its agent and model, and how many calls it takes in a minute. Calls ' +
+      'with the same key go on in one session: header `X-Kettu-Key`, else `?kettu_key=` in the ' +
+      'address, else `sessionKey` in a JSON body. That session ends for the key only when it is ' +
+      'archived or deleted, its agent or project no longer fits, or its worktree is gone. A call ' +
+      'delivered again under the same delivery id is not worked on twice.\n' +
       '- Files in replies to a channel (`attach_reply_files`): in a channel chat, and in work ' +
       'that answers one, call it with `paths` before finishing to send files and images with the ' +
       'reply. `files` of `send_bot_channel_message` does the same for a proactive message. Paths ' +

@@ -112,6 +112,22 @@ export function elapsedCancelMs(start: number, end: number): number {
   return Math.max(0, Math.round(end - start))
 }
 
+/** The level a message from outside runs at, with Kettu's gate for it and the one it replaced. */
+export interface OutsideTurn {
+  level: BotGrantLevel
+  /** Whom it answers, by which its level is measured again when the owner lowers it. */
+  sender: { role?: string; chatId?: string }
+  running: boolean
+  before: PermissionScope | null
+  applied: PermissionScope | null
+  /** Whether the agent's mode was set for it already. */
+  set?: true
+  /** Helpers at work since before it, which the owner or someone at full access had started. */
+  trusted: string[]
+  /** Whether something waits for the helpers it left. */
+  held?: true
+}
+
 export interface Turn {
   /** Stable host-generated identifier for this turn (used to deduplicate auto inbox reports). */
   turnId: string
@@ -627,6 +643,8 @@ export interface Live {
   routineUserTakenOver: boolean
   /** Set while a Bot's message runs in this user session under `routineScope`, cleared at its end. */
   botTurn: boolean
+  /** Someone outside's turn, or the background work it left: what it runs at, and what to put back. */
+  outsideTurn: OutsideTurn | null
   /** A session another session's agent or a workflow started: what its mode is held to. */
   startedMode: StartedModeHold | null
   /** Task-level permission policy handed to a workflow step session, if any. */

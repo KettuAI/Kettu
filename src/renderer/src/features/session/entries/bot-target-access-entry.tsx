@@ -41,6 +41,7 @@ import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useResolvedHostLabel } from '@renderer/stores/hosts'
 import { useEntry, useEntryAnimation } from '../use-thread'
+import { BotHandoffAskCard, BotHandoffAskLine } from './bot-handoff-ask'
 import { revealWaiting } from './helpers'
 import { useAnswering } from './use-answering'
 
@@ -54,6 +55,18 @@ export const BotTargetAccessEntry = memo(function BotTargetAccessEntry({
   const entry = useEntry(sessionId, entryId, 'bot_target_access')
   const animation = useEntryAnimation(sessionId, entryId)
   if (!entry) return null
+  if (entry.handoff) {
+    return entry.outcome === null ? (
+      <BotHandoffAskCard
+        sessionId={sessionId}
+        entry={entry}
+        handoff={entry.handoff}
+        className={animation}
+      />
+    ) : (
+      <BotHandoffAskLine entry={entry} handoff={entry.handoff} className={animation} />
+    )
+  }
   return entry.outcome === null ? (
     <BotTargetAccessCard sessionId={sessionId} entry={entry} className={animation} />
   ) : (

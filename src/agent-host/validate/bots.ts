@@ -9,6 +9,7 @@ import {
   BOT_ROLE_CHARS,
   BOT_MAX_PRIVATE_EXCEPTIONS,
   BOT_WEBHOOK_AUTH_HEADER_CHARS,
+  BOT_WEBHOOK_CALLS_PER_MINUTE_MAX,
   BOT_WEBHOOK_ID_RE,
   BOT_WEBHOOK_IDLE_MINUTES,
   BOT_WEBHOOK_INSTRUCTION_CHARS,
@@ -18,6 +19,7 @@ import {
   isBotGrant,
   isBotGrantLevel,
   isBotWebhookAuthMode,
+  isBotWebhookCallsPerMinute,
   isBotWebhookIdleMinutes,
   normalizeBotAvatar,
   isBotHandle,
@@ -26,6 +28,7 @@ import {
   isBotTargetRef,
   isBotUnassignedTargetPolicy,
   parseBotChannelProject,
+  parseBotChatStart,
   normalizeBotCreatedBy,
   normalizeBotLimits,
   type BotChanges,
@@ -119,6 +122,19 @@ export function botWebhookInput(raw: unknown, partial: boolean): Partial<BotWebh
       if (!project) throw invalidParams('project must name a project with its path')
       out.project = project
     }
+  }
+  if (o.start !== undefined) {
+    const start = o.start === null ? null : parseBotChatStart(o.start)
+    if (o.start !== null && !start) throw invalidParams('start must be null or name an agent')
+    out.start = start
+  }
+  if (o.callsPerMinute !== undefined) {
+    if (o.callsPerMinute !== null && !isBotWebhookCallsPerMinute(o.callsPerMinute)) {
+      throw invalidParams(
+        `callsPerMinute must be null or a whole number from 1 to ${BOT_WEBHOOK_CALLS_PER_MINUTE_MAX}`,
+      )
+    }
+    out.callsPerMinute = o.callsPerMinute
   }
   if (o.sessionIdleMinutes !== undefined) {
     if (o.sessionIdleMinutes !== null && !isBotWebhookIdleMinutes(o.sessionIdleMinutes)) {

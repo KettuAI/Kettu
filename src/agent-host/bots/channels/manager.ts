@@ -10,7 +10,6 @@ import { randomBytes, randomInt } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
-  BOT_CHAT_TITLE_CHARS,
   DEFAULT_BOT_CHANNEL_CONFIG,
   isBotPrivate,
   normalizeBotChannelConfig,
@@ -24,10 +23,10 @@ import {
   type BotChannelIdentity,
   type BotChannelOwner,
   type BotChannelView,
+  type BotGrantLevel,
   type BotPairingCode,
   type BotRequest,
 } from '@shared/bots'
-import { startsWithPromptHeader, stripPromptHeaders } from '@shared/prompt-headers'
 import type { PluginDeadline, PluginHookReply } from '@shared/plugin-host'
 import {
   botChannelKey,
@@ -38,6 +37,13 @@ import {
   type BotChannelReplyMode,
   type PluginBotChannelConnectionDecl,
 } from '@shared/plugin-bot-channels'
+import {
+  BOT_OWNER_ROLE,
+  botChannelRoles,
+  type BotRoleAccess,
+  type BotRoleChoices,
+  type PluginBotChannelRole,
+} from '@shared/bot-channel-roles'
 import { pluginText, settingTitle, type PluginSetting } from '@shared/plugins'
 import { BOT_VIEW_CHANNEL_GROUPS, type BotPageCursor } from '@shared/bot-paging'
 import { t } from '../../i18n'
@@ -45,6 +51,26 @@ import { replyQuoteId } from '../channel-chats'
 import type { OutboundFiles } from '../../plugin-runtime/outbound-files'
 import type { InstalledBotChannel } from '../../plugins/service'
 import { writeFileAtomic, type LogFn } from '../../storage'
+import {
+  accessOfRole,
+  channelSender,
+  inboundMarks,
+  reportedRoles,
+  storedRoles,
+  withRoles,
+  type ChannelSender,
+} from './roles'
+import {
+  isRecord,
+  parseAsk,
+  parseInboundFiles,
+  parseQuotedMessage,
+  privateChatTitle,
+  shortString,
+  withoutFiles,
+  type ChannelCommandPlace,
+  type InboundFields,
+} from './inbound-fields'
 import {
   auditedFiles,
   ChannelOutbox,
@@ -59,16 +85,12 @@ import {
   type ChannelLists,
 } from './places'
 import {
-  CHANNEL_INBOUND_FILE_MAX_BYTES,
-  CHANNEL_INBOUND_MAX_FILES,
   parseChannelCommand,
   parseExternalHandleMention,
-  type ChannelInboundFile,
   type ChannelInboundMessage,
   type ChannelOutboundAuditEntry,
   type ChannelOutboundPayload,
   type ChannelPairedTarget,
-  type ChannelQuotedMessage,
   type ChannelReplyPayload,
   type ChannelReplyTarget,
   type ChannelSendErrorCode,
@@ -140,6 +162,8 @@ export interface StoredConnection {
   owners: BotChannelOwner[]
   /** Groups it was mentioned in, by the platform's chat id. */
   groups: Record<string, StoredGroup>
+  /** Roles the running plugin reported for it, in place of the channel's. */
+  roles?: PluginBotChannelRole[]
   createdAt: number
   updatedAt: number
 }
@@ -260,44 +284,10 @@ export interface BotChannelManagerDeps {
 interface TestResult {
   ok: boolean
   identity: BotChannelIdentity | null
+  roles?: PluginBotChannelRole[]
   label?: string
   error?: string
   conflict?: boolean
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function shortString(value: unknown, max: number): string | null {
-  return typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null
-}
-
-const PRIVATE_TITLE_SCAN_CHARS = 2_000
-const TITLE_BREAKS = /[\s\p{Cc}]+/gu
-// Direction marks and overrides, zero-width characters but the joiner emoji need, lone surrogates.
-const TITLE_HIDDEN = /[\u061c\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\p{Cs}]/gu
-
-/**
- * The title a plugin gives a private chat, as one line safe to show: whole characters only, up to
- * the length a chat's title keeps; null when nothing readable is left.
- */
-function privateChatTitle(value: unknown): string | null {
-  if (typeof value !== 'string') return null
-  const line = stripPromptHeaders(value.slice(0, PRIVATE_TITLE_SCAN_CHARS))
-    .replace(TITLE_HIDDEN, '')
-    .replace(TITLE_BREAKS, ' ')
-    .trim()
-  if (startsWithPromptHeader(line)) return null
-  let title = ''
-  for (const { segment } of new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(
-    line,
-  )) {
-    if (title.length + segment.length > BOT_CHAT_TITLE_CHARS) break
-    title += segment
-  }
-  title = title.trimEnd()
-  return /[\p{L}\p{N}\p{P}\p{S}]/u.test(title) ? title : null
 }
 
 /** 安全提取任意抛出对象的可读错误文本，避免非 Error 异常打出 undefined。 */
@@ -387,76 +377,6 @@ function parseStringList(raw: unknown, max: number): string[] {
   return [...new Set(raw.filter((item): item is string => typeof item === 'string' && !!item))]
     .map((item) => item.slice(0, 200))
     .slice(0, max)
-}
-
-function parseQuotedMessage(raw: unknown): ChannelQuotedMessage | null {
-  if (!isRecord(raw)) return null
-  const authorLabel = shortString(raw.authorLabel, 120)
-  const text = typeof raw.text === 'string' ? raw.text.trim().slice(0, 4000) : ''
-  return authorLabel && text ? { authorLabel, text } : null
-}
-
-/** A message to keep without the files sent with it. */
-function withoutFiles(m: InboundFields): InboundFields {
-  const rest = { ...m }
-  delete rest.files
-  return rest
-}
-
-/** A file's bytes as a plugin sent them in base64; null when it is not base64 or too large. */
-function base64File(raw: unknown): Uint8Array | null {
-  // Base64 of the largest file allowed, and nothing that is not base64.
-  if (typeof raw !== 'string' || raw.length > Math.ceil(CHANNEL_INBOUND_FILE_MAX_BYTES / 3) * 4) {
-    return null
-  }
-  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(raw)) return null
-  return new Uint8Array(Buffer.from(raw, 'base64'))
-}
-
-/**
- * The files a plugin sent with a message: as base64, or as the bytes the plugin API took for the
- * handles of what the plugin downloaded. Ones that cannot be read or are too large are dropped,
- * and at most a few are taken.
- */
-function parseInboundFiles(raw: unknown): ChannelInboundFile[] {
-  if (!Array.isArray(raw)) return []
-  const files: ChannelInboundFile[] = []
-  for (const item of raw) {
-    if (files.length >= CHANNEL_INBOUND_MAX_FILES) break
-    if (!isRecord(item)) continue
-    const name = shortString(item.name, 200)
-    const bytes = item.bytes instanceof Uint8Array ? item.bytes : base64File(item.base64)
-    if (!name || !bytes) continue
-    if (bytes.byteLength === 0 || bytes.byteLength > CHANNEL_INBOUND_FILE_MAX_BYTES) continue
-    const mimeType = shortString(item.mimeType, 128)
-    files.push(mimeType ? { name, bytes, mimeType } : { name, bytes })
-  }
-  return files
-}
-
-/** A group mention kept while the owner is asked; null when it cannot be read. */
-function parseAsk(raw: unknown): InboundFields | null {
-  if (!isRecord(raw)) return null
-  const dedupId = shortString(raw.dedupId, 200)
-  const chatId = shortString(raw.chatId, 200)
-  const senderId = shortString(raw.senderId, 200)
-  const senderLabel = shortString(raw.senderLabel, 120)
-  if (!dedupId || !chatId || !senderId || !senderLabel || typeof raw.text !== 'string') return null
-  return {
-    dedupId,
-    chatId,
-    senderId,
-    senderLabel,
-    text: raw.text.slice(0, 16_000),
-    isDirect: false,
-    threadId: shortString(raw.threadId, 200),
-    messageId: shortString(raw.messageId, 200),
-    deliveryId: shortString(raw.deliveryId, 200),
-    externalUrl: shortString(raw.externalUrl, 500),
-    scope: shortString(raw.scope, 200),
-    chatTitle: shortString(raw.chatTitle, 200),
-    quoted: parseQuotedMessage(raw.quoted),
-  }
 }
 
 function parseDmPeer(raw: unknown): DmPeer | null {
@@ -578,6 +498,7 @@ function parseConnection(id: string, raw: unknown): StoredConnection | null {
     channelKey,
     identity: parseIdentity(raw.identity),
     owners: parseOwners(raw.owners),
+    ...withRoles(storedRoles(raw.roles)),
     groups: parseGroups(raw.groups, raw.allowedChatIds, createdAt),
     createdAt,
     updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : 0,
@@ -868,8 +789,9 @@ export class BotChannelManager {
       const result = await this.runTest(installed, conn.id, conn.botId, false)
       if (result.ok && result.identity) {
         const current = this.connections.get(conn.id)
-        if (current && current.identity?.label !== result.identity.label) {
-          this.connections.set(conn.id, { ...current, identity: result.identity })
+        if (current && (current.identity?.label !== result.identity.label || result.roles)) {
+          const { identity } = result
+          this.connections.set(conn.id, { ...current, identity, ...withRoles(result.roles) })
           await this.persist()
         }
         const state = this.runtimeStates.get(conn.id)?.state
@@ -1080,7 +1002,7 @@ export class BotChannelManager {
       const at = this.now()
       let conn: StoredConnection
       if (state.latest) {
-        conn = { ...state.latest, identity, updatedAt: at }
+        conn = { ...state.latest, identity, ...withRoles(result.roles), updatedAt: at }
         // Another app sees other ids, so its owners have to pair again.
         const prevIdentity = state.latest.identity ?? existing?.identity ?? null
         if (prevIdentity && prevIdentity.id !== identity.id) {
@@ -1094,6 +1016,7 @@ export class BotChannelManager {
           channelKey,
           identity,
           owners: [],
+          ...withRoles(result.roles),
           groups: {},
           createdAt: at,
           updatedAt: at,
@@ -2402,6 +2325,8 @@ export class BotChannelManager {
       scope: string[]
     }[]
     defaultBotId: string | null
+    /** This Kettu reads a message's `key`, `role` and `fromBot`. */
+    roles: true
   } {
     const channelId = this.requireChannelId(pluginId, rawOptions)
     const key = botChannelKey(pluginId, channelId)
@@ -2427,13 +2352,13 @@ export class BotChannelManager {
           const bot = this.deps.botById(conn.botId)
           return bot ? [summary(bot)] : []
         })
-      return { bots, defaultBotId: null }
+      return { bots, defaultBotId: null, roles: true }
     }
     const bots = this.deps
       .bots()
       .filter((b) => botAllowsSharedChannel(b, key, cfg.defaultBotId))
       .map(summary)
-    return { bots, defaultBotId: cfg.defaultBotId }
+    return { bots, defaultBotId: cfg.defaultBotId, roles: true }
   }
 
   handlePluginStatus(pluginId: string, rawOptions: unknown): null {
@@ -2462,6 +2387,12 @@ export class BotChannelManager {
         (conn.identity?.id !== identity.id || conn.identity.label !== identity.label)
       ) {
         this.connections.set(conn.id, { ...conn, identity, updatedAt: this.now() })
+        void this.persist()
+      }
+      const roles = reportedRoles(o.roles)
+      const latest = this.connections.get(conn.id)
+      if (roles && latest && JSON.stringify(roles) !== JSON.stringify(latest.roles)) {
+        this.connections.set(conn.id, { ...latest, roles, updatedAt: this.now() })
         void this.persist()
       }
     }
@@ -2532,7 +2463,15 @@ export class BotChannelManager {
       : shortString(rawMessage.chatTitle, 200)
     const quoted = parseQuotedMessage(rawMessage.quoted)
     const files = parseInboundFiles(rawMessage.files)
-    const fields = {
+    // Two Bots in one group would answer each other without end.
+    const own = [...this.connections.values()].some(
+      (conn) => conn.channelKey === key && conn.identity?.id === senderId,
+    )
+    if (rawMessage.fromBot === true || own) {
+      return { accepted: false, action: 'ignored', reason: 'Bots are not answered' }
+    }
+    const fields: InboundFields = {
+      ...inboundMarks(rawMessage),
       ...(files.length > 0 ? { files } : {}),
       dedupId,
       chatId,
@@ -2683,40 +2622,37 @@ export class BotChannelManager {
         return { accepted: true, action: 'paired', botId: bot.id }
       }
 
-      if (!m.isDirect && isBotPrivate(bot)) {
-        // A private Bot takes only private chats: a group, joined or new, hears so and asks nothing.
+      const sender = this.senderOf(installed, bot, conn, m)
+      const unknown = { accepted: false, action: 'ignored' as const, botId: bot.id }
+      if (sender.access === 'ignore') {
         commitDedup()
-        await this.sendInboundReply(
-          reply,
-          t('bot.channel.reply.privateOnly', { name: bot.name }),
-          'failed',
-          'policy-notice',
-          meta,
-        )
-        return {
-          accepted: false,
-          action: 'ignored',
-          botId: bot.id,
-          reason: 'Bot only takes private chats',
+        // Whoever just set the Bot up and has yet to pair hears how; nobody else gets an answer.
+        if (usesPairing && m.isDirect && this.ownersOf(conn, spec).length === 0) {
+          await this.sendInboundReply(
+            reply,
+            t('bot.channel.reply.notPaired'),
+            'failed',
+            'policy-notice',
+            meta,
+          )
         }
+        return { ...unknown, reason: 'The sender gets no answer' }
       }
-
-      if (usesPairing && !this.isConnectionOwner(conn, spec, m.senderId)) {
+      if (isBotPrivate(bot) && !(m.isDirect && sender.role === BOT_OWNER_ROLE)) {
+        // A private Bot takes only its owner's private chat: a group hears so and asks nothing.
         commitDedup()
-        await this.sendInboundReply(
-          reply,
-          t(m.isDirect ? 'bot.channel.reply.notPaired' : 'bot.channel.reply.onlyOwner'),
-          'failed',
-          'policy-notice',
-          meta,
-        )
-        return {
-          accepted: false,
-          action: 'ignored',
-          botId: bot.id,
-          reason: 'Sender is not a paired owner',
+        if (!m.isDirect) {
+          await this.sendInboundReply(
+            reply,
+            t('bot.channel.reply.privateOnly', { name: bot.name }),
+            'failed',
+            'policy-notice',
+            meta,
+          )
         }
+        return { ...unknown, reason: 'Bot only takes private chats' }
       }
+      m = { ...m, role: sender.role, access: sender.access }
 
       if (!m.isDirect && bot.paused) {
         // A paused Bot asks the owner about no new group; a group it is in hears that it is paused.
@@ -2730,11 +2666,31 @@ export class BotChannelManager {
           commitDedup()
           return held
         }
-      } else {
+      } else if (sender.role === BOT_OWNER_ROLE) {
         this.recordOwnerDm(conn.id, key, m)
         void this.persist()
       }
       return this.deliver(installed, bot, conn.id, cmd, m, reply, commitDedup)
+    })
+  }
+
+  /** Who sent `m` to `bot`, and what the owner lets them do there. */
+  private senderOf(
+    installed: InstalledBotChannel,
+    bot: Bot,
+    conn: StoredConnection | null,
+    m: InboundFields,
+    paired = conn !== null &&
+      this.isConnectionOwner(conn, installed.channel.connection!, m.senderId),
+  ): ChannelSender {
+    return channelSender({
+      bot,
+      channelKey: installed.channelKey,
+      chatId: m.chatId,
+      roles: botChannelRoles(installed.channel, conn?.roles),
+      pairing: installed.channel.capabilities?.pairing !== false,
+      paired,
+      claimed: m.role,
     })
   }
 
@@ -2881,12 +2837,14 @@ export class BotChannelManager {
     if (!join || !ask) return
     const bot = this.deps.botById(botId)
     if (!bot || isBotPrivate(bot) || !this.runningConnections.has(conn.id)) return
+    const { role, access } = this.senderOf(installed, bot, conn, ask)
+    if (access === 'ignore') return
     await this.deliver(
       installed,
       bot,
       conn.id,
       parseChannelCommand(ask.text),
-      ask,
+      { ...ask, role, access },
       this.replyOn(bot.id, channelKey, ask),
     )
   }
@@ -2989,7 +2947,12 @@ export class BotChannelManager {
         )
         return { accepted: true, action: 'paired' }
       }
-      if (usesPairing && !cfg.ownerIds.includes(m.senderId)) {
+      const paired = cfg.ownerIds.includes(m.senderId)
+      const answered = this.deps
+        .bots()
+        .filter((b) => botAllowsSharedChannel(b, key, cfg.defaultBotId))
+        .some((b) => this.senderOf(installed, b, null, m, paired).access !== 'ignore')
+      if (usesPairing && !paired && !answered) {
         commitDedup()
         if (m.isDirect) {
           await this.sendInboundReply(
@@ -3078,6 +3041,13 @@ export class BotChannelManager {
         }
         return { accepted: false, action: 'ignored', reason: 'No matching or default Bot' }
       }
+      const { role, access } = this.senderOf(installed, targetBot, null, m, paired)
+      if (access === 'ignore') {
+        commitDedup()
+        const reason = 'The sender gets no answer'
+        return { accepted: false, action: 'ignored', botId: targetBot.id, reason }
+      }
+      m = { ...m, role, access }
       const reply = replyAs(targetBot.id)
       const command = await this.runCommand(
         targetBot,
@@ -3092,7 +3062,7 @@ export class BotChannelManager {
         commitDedup()
         return { accepted: false, action: 'ignored', reason: 'Empty message body' }
       }
-      if (m.isDirect) {
+      if (m.isDirect && role === BOT_OWNER_ROLE) {
         this.ownerDmChats.set(key, { channelKey: key, chatId: m.chatId })
         void this.persist()
       }
@@ -3141,6 +3111,8 @@ export class BotChannelManager {
     reply: ReplyFn,
     commitDedup?: () => void,
   ): Promise<InboundResult | null> {
+    // What runs, and stopping it, is for those the owner lets act.
+    if (m.role !== BOT_OWNER_ROLE && m.access !== 'act') return null
     const meta = { botId: bot.id, channelKey, chatId: m.chatId, dedupId: m.dedupId }
     if (cmd?.kind === 'status') {
       const statusText = this.deps.onStatusCommand(bot.id)
@@ -3161,6 +3133,8 @@ export class BotChannelManager {
         chatId: m.chatId,
         threadId: m.threadId,
         isDirect: m.isDirect,
+        direct: m.isDirect && m.role === BOT_OWNER_ROLE,
+        ...(m.key ? { key: m.key } : {}),
       })
       commitDedup?.()
       await this.sendInboundReply(reply, stopText, 'done', 'command', meta)
@@ -3200,6 +3174,10 @@ export class BotChannelManager {
       text: m.text,
       externalUrl: m.externalUrl,
       scope: m.scope,
+      ...(m.key ? { key: m.key } : {}),
+      ...(m.keyTitle ? { keyTitle: m.keyTitle } : {}),
+      role: m.role ?? BOT_OWNER_ROLE,
+      access: m.access ?? 'ask',
       ...(m.chatTitle ? { chatTitle: m.chatTitle } : {}),
       ...(m.quoted ? { quoted: m.quoted } : {}),
       ...(m.files?.length ? { files: m.files } : {}),
@@ -3458,6 +3436,7 @@ export class BotChannelManager {
       return {
         ok: first.ok === true,
         identity: parseIdentity(first.identity),
+        ...withRoles(reportedRoles(first.roles)),
         ...(typeof first.label === 'string' ? { label: first.label } : {}),
         ...(typeof first.error === 'string' ? { error: first.error.slice(0, 300) } : {}),
         ...(first.conflict === true ? { conflict: true } : {}),
@@ -3587,7 +3566,34 @@ export class BotChannelManager {
       owners: this.ownersOf(conn, spec),
       pairingCode: this.publicPairing(conn.id),
       groups: shownGroups(conn.groups, BOT_VIEW_CHANNEL_GROUPS).map(groupView),
+      ...(conn.roles ? { roles: conn.roles } : {}),
     }
+  }
+
+  /** Who can be on a channel: as a Bot's own connection reported, else as its plugin declares. */
+  rolesOf(channelKey: string, botId?: string | null): PluginBotChannelRole[] {
+    const item = this.findInstalled(channelKey)
+    if (!item) return []
+    const conn = botId ? this.connectionOf(botId, channelKey) : null
+    return botChannelRoles(item.channel, conn?.roles)
+  }
+
+  private accessNow(bot: Bot, channelKey: string, chatId: string, role: string): BotRoleAccess {
+    const pairing = this.findInstalled(channelKey)?.channel.capabilities?.pairing !== false
+    const roles = this.rolesOf(channelKey, bot.id)
+    return accessOfRole({ bot, channelKey, chatId, roles, pairing, role })
+  }
+
+  /** How far someone with `role` may go in a chat of a channel now; read once it is gone. */
+  roleLevel(bot: Bot, channelKey: string, chatId: string, role: string): BotGrantLevel {
+    return this.accessNow(bot, channelKey, chatId, role) === 'act' ? 'full' : 'read'
+  }
+
+  /** What everyone may do on an entry from before roles, kept as the owner makes a first choice. */
+  accessBeforeRoles(bot: Bot, channelKey: string): BotRoleChoices {
+    const others = this.rolesOf(channelKey, bot.id).filter((role) => role.id !== BOT_OWNER_ROLE)
+    const now = others.map((role) => [role.id, this.accessNow(bot, channelKey, '', role.id)])
+    return Object.fromEntries(now)
   }
 
   /** A page of the groups of a Bot's own connection to a channel, the last mentioned first. */
@@ -3641,6 +3647,8 @@ export class BotChannelManager {
               .filter((conn) => conn.channelKey === item.channelKey)
               .map((conn) => this.connectionView(conn, item))
           : [],
+      roles: botChannelRoles(item.channel),
+      replyReview: item.channel.replyReview !== false,
     }
   }
 
@@ -3739,30 +3747,4 @@ type InboundResult = {
   action: 'routed' | 'paired' | 'command' | 'ignored' | 'deduped'
   botId?: string
   reason?: string
-}
-
-/** Where a `/stop` came from: the chat on a Bot's own connection, or a shared app's thread. */
-export interface ChannelCommandPlace {
-  channelKey: string
-  chatId: string
-  threadId: string | null
-  isDirect: boolean
-}
-
-export interface InboundFields {
-  dedupId: string
-  chatId: string
-  senderId: string
-  senderLabel: string
-  text: string
-  isDirect: boolean
-  threadId: string | null
-  messageId: string | null
-  deliveryId: string | null
-  externalUrl: string | null
-  scope: string | null
-  chatTitle: string | null
-  quoted: ChannelQuotedMessage | null
-  /** Files sent with it; never kept with a mention waiting for the owner. */
-  files?: ChannelInboundFile[]
 }

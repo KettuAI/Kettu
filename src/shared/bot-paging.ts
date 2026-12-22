@@ -86,7 +86,7 @@ export interface BotChannelGroupsQuery {
 
 export interface BotChannelGroupsResult {
   groups: BotChannelGroupView[]
-  /** The chats those groups are held in. */
+  /** The latest open chat of each of those groups. */
   chats: BotChat[]
   before: BotPageCursor | null
 }

@@ -117,7 +117,7 @@ import {
 } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
-import { Fact, PlainRow, Section } from './channel-entries'
+import { Fact, PlainRow, Section } from './entry-rows'
 
 const SCOPE_LEVELS: readonly PermissionScope['level'][] = ['read', 'edit', 'commands']
 

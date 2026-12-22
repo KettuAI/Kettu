@@ -261,8 +261,9 @@ async function startHost(dir: string, repo: string) {
   const stop = async (): Promise<void> => {
     if (stopped) return
     stopped = true
-    bots.dispose()
+    const saved = bots.dispose()
     sessions.shutdown()
+    await saved
     await sessions.flush()
     await projects.flush()
     projects.dispose()

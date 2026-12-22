@@ -5,6 +5,7 @@ import test from 'node:test'
 import { loadPlugin, loadPluginFromSource } from './testing.mjs'
 
 const SAMPLE_DIR = path.resolve(import.meta.dirname, 'sample')
+const SAMPLE_CHANNEL_DIR = path.resolve(import.meta.dirname, 'sample-channel')
 
 test('loadPlugin executes sample plugin hooks, views, mentions, links, and network allowlist', async () => {
   const plugin = loadPlugin(SAMPLE_DIR, {
@@ -65,6 +66,133 @@ test('loadPlugin executes sample plugin hooks, views, mentions, links, and netwo
 
   const card = /** @type {any} */ (await plugin.hook('link.card', { match: { state: 'running' } }))
   assert.equal(card.title, 'Sessions that are running')
+})
+
+/**
+ * The sample channel after it took one message in a topic from each of a member, a guest and a bot.
+ * @param {{ olderKettu?: boolean }} [options]
+ */
+async function runSampleChannel(options) {
+  const topic = { id: 'topic-7', name: 'Login fails' }
+  const from = { id: 'u1', name: 'Alex', guest: false, bot: false }
+  const messages = [
+    { id: 'm1', room: 'r1', topic, text: 'Why does it fail?', from },
+    { id: 'm2', room: 'r1', topic, text: 'Hi', from: { ...from, id: 'u2', guest: true } },
+    { id: 'm3', room: 'r1', topic, text: 'Beep', from: { ...from, id: 'u3', bot: true } },
+  ]
+  const plugin = loadPlugin(SAMPLE_CHANNEL_DIR, {
+    ...options,
+    credentials: { c1: { token: 'demo' } },
+    fetch: ({ url }) => ({
+      body: url.endsWith('/me')
+        ? { id: 'b1', name: '@dev' }
+        : { messages: url.endsWith('/messages') ? messages.splice(0) : [] },
+    }),
+  })
+  const connection = { id: 'c1', botId: 'bot-1', botName: 'Dev', botHandle: 'dev' }
+  await plugin.emit('botChannel.start', { channel: 'example-chat', connection })
+  await plugin.advance(0)
+  return { plugin, connection }
+}
+
+test('the sample channel passes on a key, a role and whether a bot wrote', async () => {
+  const { plugin, connection } = await runSampleChannel()
+  assert.deepEqual(
+    plugin.inbounds.map(({ key, keyTitle, role, fromBot }) => [key, keyTitle, role, fromBot]),
+    [
+      ['topic-7', 'Login fails', 'member', undefined],
+      ['topic-7', 'Login fails', 'guest', undefined],
+      ['topic-7', 'Login fails', 'member', true],
+    ],
+  )
+  const tested = await plugin.hook('botChannel.test', { channel: 'example-chat', connection })
+  assert.deepEqual(tested, { ok: true, identity: { id: 'b1', label: '@dev' } })
+
+  await plugin.emit('botChannel.reply', {
+    channel: 'example-chat',
+    connection: 'c1',
+    chatId: 'r1',
+    threadId: 'topic-7',
+    payload: { body: 'Fixed' },
+  })
+  const sent = plugin.requests.at(-1)
+  assert.equal(sent?.url, 'https://chat.example.com/send')
+  assert.deepEqual(sent?.body, { room: 'r1', topic: 'topic-7', text: 'Fixed' })
+
+  await plugin.emit('botChannel.stop', { channel: 'example-chat', connection: 'c1' })
+  await plugin.advance(5000)
+  assert.equal(plugin.pendingTimers(), 0)
+})
+
+test('an older Kettu says nothing of roles and gets no message of a bot', async () => {
+  const { plugin } = await runSampleChannel({ olderKettu: true })
+  const listed = await plugin.call('bots.list', { channel: 'example-chat', connection: 'c1' })
+  assert.equal(/** @type {any} */ (listed).roles, undefined)
+  assert.deepEqual(
+    plugin.inbounds.map(({ dedupId, key, role }) => [dedupId, key, role]),
+    [
+      ['m1', undefined, undefined],
+      ['m2', undefined, undefined],
+    ],
+  )
+})
+
+test('channel messages and roles are read as Kettu reads them', async () => {
+  const plugin = loadPlugin(SAMPLE_CHANNEL_DIR, { credentials: { c1: { token: 'demo' } } })
+  const place = { channel: 'example-chat', connection: 'c1' }
+  /** @param {object} message @returns {Promise<any>} */
+  const send = (message) => plugin.call('bots.inbound', { ...place, senderId: 'u1', ...message })
+  const silent = { accepted: false, action: 'ignored', reason: 'The sender gets no answer' }
+  const bot = { accepted: false, action: 'ignored', reason: 'Bots are not answered' }
+
+  assert.equal((await send({ key: ' k ', keyTitle: 'A\n B', role: 'member' })).action, 'routed')
+  assert.equal(plugin.inbounds[0]?.key, 'k')
+  assert.equal(plugin.inbounds[0]?.keyTitle, 'A B')
+  assert.equal((await send({})).action, 'routed')
+  assert.equal((await send({ key: 'k'.repeat(200) })).action, 'routed')
+  await assert.rejects(send({ key: 'k'.repeat(201) }), /key must be at most 200 characters/)
+  assert.deepEqual(await send({ role: 'guest' }), silent)
+  assert.deepEqual(await send({ role: 'Team member' }), silent)
+  assert.deepEqual(await send({ role: 'member', fromBot: true }), bot)
+
+  /** @param {unknown} roles */
+  const report = (roles) =>
+    plugin.call('bots.channelStatus', {
+      ...place,
+      state: 'connected',
+      identity: { id: 'b1', label: '@dev' },
+      roles,
+    })
+  await report([{ id: 'staff', title: 'Staff', default: 'act' }])
+  assert.deepEqual(await send({ senderId: 'b1', role: 'staff' }), bot)
+  assert.equal((await send({ role: 'staff' })).action, 'routed')
+  assert.deepEqual(await send({ role: 'member' }), silent)
+  await report([])
+  assert.equal((await send({ role: 'member' })).action, 'routed')
+
+  const staff = { id: 'staff', title: 'Staff', default: 'ask' }
+  await assert.rejects(report([{ ...staff, id: 'Staff' }]), /roles\[0\]\.id is not valid/)
+  await assert.rejects(report([staff, staff]), /roles\[1\]\.id is not valid/)
+  await assert.rejects(report([{ ...staff, title: ' ' }]), /roles\[0\]\.title is not valid/)
+  await assert.rejects(report([{ ...staff, default: 'full' }]), /roles\[0\]\.default is not valid/)
+  await assert.rejects(
+    report([{ ...staff, choices: ['ignore', 'act'] }]),
+    /roles\[0\]\.choices is not valid/,
+  )
+
+  const tester = loadPluginFromSource({
+    manifest: plugin.manifest,
+    source: `kettu.on('botChannel.test', ({ connection }) => ({
+      ok: true,
+      roles: [{ id: connection.id, title: 'Staff', default: 'ask' }],
+    }))`,
+  })
+  const test = (/** @type {string} */ id) =>
+    tester.hook('botChannel.test', { channel: 'example-chat', connection: { id } })
+  await test('c1')
+  const answer = await tester.call('bots.inbound', { ...place, senderId: 'u1', role: 'c1' })
+  assert.equal(/** @type {any} */ (answer).action, 'routed')
+  await assert.rejects(test('C1'), /roles\[0\]\.id is not valid/)
 })
 
 test('loadPluginFromSource enforces sandbox isolation, permissions, crypto, providers, and quota throttle', async () => {

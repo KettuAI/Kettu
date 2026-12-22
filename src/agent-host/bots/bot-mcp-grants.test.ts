@@ -1811,6 +1811,33 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       unregisteredProjects: true,
     })
 
+    // A hand-off's card is a yes for once or a no: it grants no place, whatever the answer names.
+    const handoff = { botId: 'bot-2', name: 'Ops', handle: 'ops', text: 'Restart staging' }
+    const handoffAsked = sessions.botTargetAccessAsked(
+      unregSessionId,
+      { ...batchInspect.card, unregisterProjectOnly: undefined, handoff },
+      60_000,
+    )!
+    expect(() =>
+      sessions.answerBotTargetAccess(
+        unregSessionId,
+        handoffAsked.entryId,
+        'allow_permanent',
+        'all_projects',
+      ),
+    ).toThrow(/once/i)
+    sessions.answerBotTargetAccess(
+      unregSessionId,
+      handoffAsked.entryId,
+      'allow_once',
+      'all_projects',
+    )
+    await expect(handoffAsked.answer).resolves.toEqual({
+      decision: 'allow_once',
+      projectMode: 'selected_projects',
+      projectPaths: [],
+    })
+
     // 5. End-to-end BotTools flow: even with canAutoApproveTargetAccess=true, ALWAYS asks!
     let pendingAnswer: ((answer: BotTargetAccessAnswer) => void) | null = null
     const asks: BotTargetAccessAsk[] = []

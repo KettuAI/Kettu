@@ -21,12 +21,12 @@ export interface BotRequestStart {
   sessionId: string | null
   parentId: string | null
   sourceSessionId: string | null
-  /** Whether it came through a channel or a webhook, or from another computer. */
+  /** Whether it came through a channel or a webhook, from such work or from another computer. */
   outside: boolean
 }
 
 export interface BotRequestRow extends BotRequestStart {
-  /** The thread of a shared channel it answers. */
+  /** The conversation of a shared channel it answers: its plugin's key, else the thread. */
   threadId: string | null
   /** The task it is an attempt of. */
   taskId: string
