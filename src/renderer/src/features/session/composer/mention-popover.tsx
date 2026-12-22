@@ -1,16 +1,19 @@
 import { Fragment } from 'react'
 import {
   ArrowLeft01Icon,
+  ArrowMoveDownRightIcon,
   ArrowRight01Icon,
   BubbleChatIcon,
   Folder01Icon,
   GlobalIcon,
   Search01Icon,
   SparklesIcon,
+  StackStarIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { resolveAgentSourceStatus } from '@shared/agent-availability'
 import type { DelegateTargetAgent } from '@shared/agent-host'
+import type { ArtifactSummary } from '@shared/artifacts'
 import { isFullAccessMode, isUnrestrictedSandboxMode } from '@shared/agents'
 import type { GrantedBotSessionRow, SessionBrowseScope } from '@shared/bot-session-mentions'
 import {
@@ -21,6 +24,8 @@ import {
 import type { MatchedModelMentionCandidate } from '@shared/model-mentions'
 import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
 import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
+import { KIND_ICON } from '@renderer/features/artifacts/kinds'
+import { artifactKind } from '@renderer/features/artifacts/model'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useTranslation } from 'react-i18next'
@@ -513,6 +518,164 @@ export function BrowseSessionsMentionItem({
   )
 }
 
+/** Title line of a second-level `@` view: the way back, its name, the typed query and its keys. */
+function BrowseHeader({
+  id,
+  title,
+  query,
+  onBack,
+  keys,
+}: {
+  id: string
+  title: string
+  query: string
+  onBack: () => void
+  keys: readonly string[]
+}) {
+  const { t } = useTranslation('composer')
+  return (
+    <div
+      id={id}
+      data-mention-browse-header=""
+      className="-mx-1.25 mb-1 flex h-7.5 shrink-0 items-center justify-between gap-3 border-b border-subtle px-2.5 pb-0.5 text-small text-tertiary"
+    >
+      <div className="flex min-w-0 items-center gap-1.5">
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label={t('mentions.browseSessionsBack')}
+          title={t('mentions.browseSessionsBack')}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={onBack}
+          className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-tertiary transition-colors hover:bg-hover hover:text-primary"
+        >
+          <Glyph icon={ArrowLeft01Icon} className="size-3.5" />
+        </button>
+        <span className="shrink-0 font-medium text-secondary">{title}</span>
+        {query.trim() !== '' && (
+          <span className="inline-flex max-w-36 items-center gap-1 rounded-md bg-selected px-1.5 py-0.5 text-caption text-primary">
+            <Glyph icon={Search01Icon} className="size-3 shrink-0 text-tertiary" />
+            <span className="truncate">{query.trim()}</span>
+          </span>
+        )}
+      </div>
+      <span className="ml-4 flex shrink-0 items-center gap-2 text-caption font-normal whitespace-nowrap">
+        {keys.map((key) => (
+          <span key={key}>{key}</span>
+        ))}
+      </span>
+    </div>
+  )
+}
+
+/** Header of the second-level `@` "Reference artifacts" view. */
+export function ArtifactBrowseHeader({
+  id,
+  query,
+  onBack,
+}: {
+  id: string
+  query: string
+  onBack: () => void
+}) {
+  const { t } = useTranslation('composer')
+  return (
+    <BrowseHeader
+      id={id}
+      title={t('mentions.referenceArtifacts')}
+      query={query}
+      onBack={onBack}
+      keys={[t('mentions.keysMove'), t('mentions.keysAttach')]}
+    />
+  )
+}
+
+/** The "Reference artifacts" entry, or the row for the matches left out, opening the full list. */
+export function BrowseArtifactsMentionItem({
+  id,
+  subtitle,
+  highlighted,
+  onHighlight,
+  onChoose,
+}: {
+  id: string
+  subtitle: string
+  highlighted: boolean
+  onHighlight: () => void
+  onChoose: () => void
+}) {
+  const { t } = useTranslation('composer')
+  return (
+    <div
+      role="option"
+      id={id}
+      aria-selected={highlighted}
+      data-highlighted={highlighted ? '' : undefined}
+      data-mention-browse-artifacts=""
+      onMouseDown={(event) => event.preventDefault()}
+      onMouseMove={onHighlight}
+      onClick={onChoose}
+      className="flex min-h-7.5 cursor-default items-center gap-2.25 rounded-md px-2 text-menu outline-none select-none"
+    >
+      <Glyph icon={StackStarIcon} className="size-3.75 shrink-0 text-icon" />
+      <span className="min-w-0 flex-1 truncate">
+        <span className="font-medium text-primary">{t('mentions.referenceArtifacts')}</span>
+        <span className="pl-2 text-hint text-tertiary">{subtitle}</span>
+      </span>
+      <Glyph icon={ArrowRight01Icon} className="size-3.5 shrink-0 text-tertiary" />
+    </div>
+  )
+}
+
+/** An artifact row in the `@` menu, which attaches the artifact to the message. */
+export function ArtifactMentionItem({
+  id,
+  artifact,
+  projectName,
+  query,
+  highlighted,
+  onHighlight,
+  onChoose,
+}: {
+  id: string
+  artifact: ArtifactSummary
+  /** Named while the list spans projects. */
+  projectName: string | null
+  query: string
+  highlighted: boolean
+  onHighlight: () => void
+  onChoose: () => void
+}) {
+  const now = useNow()
+  return (
+    <div
+      role="option"
+      id={id}
+      aria-selected={highlighted}
+      data-highlighted={highlighted ? '' : undefined}
+      data-mention-artifact={artifact.id}
+      onMouseDown={(event) => event.preventDefault()}
+      onMouseMove={onHighlight}
+      onClick={onChoose}
+      title={artifact.title}
+      className="flex min-h-7.5 cursor-default items-center gap-2.25 rounded-md px-2 text-menu outline-none select-none"
+    >
+      <Glyph icon={KIND_ICON[artifactKind(artifact)]} className="size-3.75 shrink-0 text-icon" />
+      <span className="flex min-w-0 flex-1 items-baseline gap-2 overflow-hidden whitespace-nowrap">
+        <span className="min-w-0 truncate font-medium text-primary">
+          <HighlightSubstring text={artifact.title} query={query} />
+        </span>
+        {projectName && (
+          <span className="max-w-32 shrink-0 truncate text-hint text-tertiary">{projectName}</span>
+        )}
+      </span>
+      <span className="ml-4 shrink-0 text-caption text-tertiary tabular-nums whitespace-nowrap">
+        {compactAgo(artifact.updatedAt, now)}
+      </span>
+    </div>
+  )
+}
+
 /** Header and scope/archived toolbar for the second-level `@` "Reference sessions" view. */
 export function SessionBrowseHeader({
   id,
@@ -542,39 +705,17 @@ export function SessionBrowseHeader({
   const { t } = useTranslation('composer')
   return (
     <div className="shrink-0">
-      <div
+      <BrowseHeader
         id={id}
-        data-mention-sessions-header=""
-        className="-mx-1.25 mb-1 flex h-7.5 shrink-0 items-center justify-between gap-3 border-b border-subtle px-2.5 pb-0.5 text-small text-tertiary"
-      >
-        <div className="flex min-w-0 items-center gap-1.5">
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label={t('mentions.browseSessionsBack')}
-            title={t('mentions.browseSessionsBack')}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={onBack}
-            className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-tertiary transition-colors hover:bg-hover hover:text-primary"
-          >
-            <Glyph icon={ArrowLeft01Icon} className="size-3.5" />
-          </button>
-          <span className="shrink-0 font-medium text-secondary">
-            {t('mentions.referenceSessions')}
-          </span>
-          {query.trim() !== '' && (
-            <span className="inline-flex max-w-36 items-center gap-1 rounded-md bg-selected px-1.5 py-0.5 text-caption text-primary">
-              <Glyph icon={Search01Icon} className="size-3 shrink-0 text-tertiary" />
-              <span className="truncate">{query.trim()}</span>
-            </span>
-          )}
-        </div>
-        <span className="ml-4 flex shrink-0 items-center gap-2 text-caption font-normal whitespace-nowrap">
-          <span>{t('mentions.keysMove')}</span>
-          <span>{t('mentions.keysInsert')}</span>
-          {!inBotChat && hasProject && <span>{t('mentions.sessionsKeysScope')}</span>}
-        </span>
-      </div>
+        title={t('mentions.referenceSessions')}
+        query={query}
+        onBack={onBack}
+        keys={[
+          t('mentions.keysMove'),
+          t('mentions.keysInsert'),
+          ...(!inBotChat && hasProject ? [t('mentions.sessionsKeysScope')] : []),
+        ]}
+      />
       {!inBotChat && (
         <div
           data-mention-sessions-controls=""
@@ -682,9 +823,15 @@ export function ProjectSessionMentionItem({
   const now = useNow()
   const offline = Boolean(row.offline)
   const computerLabel = row.hostName ?? t('place.unknownHost')
+  const parentLabel =
+    row.parentTitle === undefined
+      ? null
+      : t('mentions.subSessionOf', { title: row.parentTitle || t('mentions.untitledSession') })
   const tooltip = offline
     ? t('mentions.sessionsOfflineTooltip', { name: computerLabel })
-    : [row.title, row.projectPath || null, row.hostName || null].filter(Boolean).join('\n')
+    : [row.title, parentLabel, row.projectPath || null, row.hostName || null]
+        .filter(Boolean)
+        .join('\n')
 
   return (
     <div
@@ -708,11 +855,17 @@ export function ProjectSessionMentionItem({
         offline && 'opacity-50',
       )}
     >
-      <Glyph icon={BubbleChatIcon} className="size-3.75 shrink-0 text-icon" />
+      <Glyph
+        icon={parentLabel ? ArrowMoveDownRightIcon : BubbleChatIcon}
+        className="size-3.75 shrink-0 text-icon"
+      />
       <span className="flex min-w-0 flex-1 items-baseline gap-2 overflow-hidden whitespace-nowrap">
         <span className="min-w-0 truncate font-medium text-primary">
           <HighlightSubstring text={row.title} query={query} />
         </span>
+        {parentLabel && (
+          <span className="max-w-56 min-w-16 truncate text-hint text-tertiary">{parentLabel}</span>
+        )}
         {showProject && row.projectName && (
           <span className="max-w-32 shrink-0 truncate text-hint text-tertiary">
             <HighlightSubstring text={row.projectName} query={query} />
