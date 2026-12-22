@@ -77,5 +77,7 @@ export interface RoutineSessions {
   cancel(sessionId: string): Promise<void>
   delete(sessionId: string): Promise<void>
   has(sessionId: string): boolean
+  /** Not in the session list, but perhaps one of its entries that did not read. */
+  isUnreadable?(sessionId: string): boolean
   summary(sessionId: string): SessionSummary | null
 }

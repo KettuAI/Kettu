@@ -92,6 +92,8 @@ class FakeRuns {
     }
   }
 
+  beyond: RoutineCalls['beyond']['result'] = []
+
   waiting(name: RoutineCallName): number {
     return this.waits.get(name) ?? 0
   }
@@ -154,8 +156,9 @@ class FakeRuns {
         return null
       }
       case 'active':
-      case 'beyond':
         return []
+      case 'beyond':
+        return this.beyond
       case 'markSeen':
         return null
     }
@@ -178,6 +181,7 @@ function setup(overrides?: {
   readLimits?: (agentId: string) => Promise<void>
   onCancel?: (sessionId: string, manager: RoutinesManager) => Promise<void> | void
   onDeleteSession?: (sessionId: string) => Promise<void> | void
+  isUnreadable?: (sessionId: string) => boolean
   summaryOf?: (sessionId: string) => SessionSummary | null
   sessionSummary?: (
     params: Parameters<RoutineSessions['createRun']>[0],
@@ -240,6 +244,7 @@ function setup(overrides?: {
       manager.hooks.sessionGone(sessionId)
     },
     has: (sessionId) => live.has(sessionId),
+    isUnreadable: (sessionId) => overrides?.isUnreadable?.(sessionId) ?? false,
     summary: (sessionId) => overrides?.summaryOf?.(sessionId) ?? null,
   }
   const manager: RoutinesManager = new RoutinesManager({
@@ -357,6 +362,17 @@ function setup(overrides?: {
 }
 
 describe('RoutinesManager', () => {
+  it('keeps an old run tied to its session when that one did not read', async () => {
+    const h = setup({ isUnreadable: (sessionId) => sessionId === 'unread' })
+    await h.manager.load()
+    const cleared = vi.spyOn(h.store, 'routine')
+    h.store.beyond = ['unread', 'gone'].map((sessionId) => ({ runId: `r-${sessionId}`, sessionId }))
+    await h.manager.update(ID, { keptRunSessions: 25 })
+    expect(cleared.mock.calls.filter(([name]) => name === 'clearSession')).toEqual([
+      ['clearSession', { sessionId: 'gone' }],
+    ])
+  })
+
   it('keeps a routine deleted during a run out of the list', async () => {
     const h = setup()
     await h.running()

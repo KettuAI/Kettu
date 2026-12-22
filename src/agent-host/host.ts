@@ -585,6 +585,7 @@ import { ThreadStore } from './threads/store'
 import { UsageManager } from './usage/manager'
 import { recordHidden } from './usage/record'
 import type { SessionStart } from './turn-origin'
+import { unreadableNotices } from './unreadable'
 import { consumeUpdateResume } from './update-resume'
 import { LimitNotices, limitNoticeText, type LimitNotice } from './limit-notices'
 import { LOG_READERS } from './usage/readers'
@@ -4156,6 +4157,7 @@ export class AgentHost {
         cancel: (sessionId) => this.sessions.cancel(sessionId),
         delete: (sessionId) => this.sessions.delete(sessionId),
         has: (sessionId) => this.sessions.has(sessionId),
+        isUnreadable: (sessionId) => this.sessions.isUnreadable(sessionId),
         summary: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.summary(sessionId) : null,
       },
@@ -5208,11 +5210,10 @@ export class AgentHost {
     // After the sessions, whose step sessions it messages when it resumes. Defer remote IPC until
     // after `host:ready` so slow or unreachable paired hosts can never block host startup.
     await host.tasks.load({ deferRemote: true })
-    // Reconcile persisted open inbox items against loaded sessions and workflow tasks before
-    // `host:ready` so archived/deleted sessions, missing/archived/cancelled/completed tasks, and
-    // superseded auto-generated turn failures cannot stay stuck open across restarts.
+    // Before `host:ready`, so no item whose session, task or failure is settled stays stuck open.
     reconcileOpenAgentInbox(host.agentInbox, {
       hasSession: (sessionId) => host.sessions.has(sessionId),
+      isUnreadable: (sessionId) => host.sessions.isUnreadable(sessionId),
       sessionSummary: (sessionId) => host.sessions.summary(sessionId),
       tasksById: host.threads ? new Map(host.tasks.list().map((task) => [task.id, task])) : null,
     })
@@ -11992,6 +11993,8 @@ export class AgentHost {
       },
       'sessions.reportDrafts': ({ sessionIds }, { device }) =>
         sessions.noteDrafts(sessionIds, device?.id ?? null),
+      'sessions.unreadable': ({ seen }) =>
+        unreadableNotices([sessions.unreadable, ...this.bots.unreadable], seen),
       'sessions.countInactive': async ({ days }) => ({
         count: await sessions.countInactive(days * IDLE_DAY_MS),
       }),

@@ -128,7 +128,11 @@ export interface BotSessionBridge {
     nonEmpty: boolean
   }[]
   /** Whether a chat's session is open, archived or gone. */
-  chatSessionState?(sessionId: string, botId: string): 'active' | 'archived' | 'missing'
+  /** `unreadable`: not in the session list, but perhaps one of its entries that did not read. */
+  chatSessionState?(
+    sessionId: string,
+    botId: string,
+  ): 'active' | 'archived' | 'missing' | 'unreadable'
   /** Brings an archived chat session back as a chat, never as a user's own session. */
   restoreBotChat?(sessionId: string): Promise<void>
   /** Puts a chat session at another level: what it answers itself and the agent's mode. */

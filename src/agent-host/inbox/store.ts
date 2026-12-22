@@ -744,6 +744,8 @@ export function isAutoFailureSupersededByLastTurn(
 
 export interface ReconcileOpenInboxContext {
   hasSession(sessionId: string): boolean
+  /** Not in the session list, but perhaps one of its entries that did not read: its items stay. */
+  isUnreadable?(sessionId: string): boolean
   sessionSummary(sessionId: string): {
     archivedAt: number | null
     task?: { taskId: string } | null
@@ -777,7 +779,7 @@ export function reconcileOpenAgentInbox(
 
   for (const item of openItems) {
     if (!context.hasSession(item.sessionId)) {
-      missingSessionIds.add(item.sessionId)
+      if (!context.isUnreadable?.(item.sessionId)) missingSessionIds.add(item.sessionId)
       continue
     }
     const summary = context.sessionSummary(item.sessionId)

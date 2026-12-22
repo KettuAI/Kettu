@@ -268,6 +268,30 @@ describe('sent copies at a start', () => {
   })
 })
 
+describe('sent copies while part of the session list did not read', () => {
+  it('stay, also in the runs after the list was written again', async () => {
+    const empty = record('s3', { title: null, hasMessages: undefined })
+    const list = {
+      version: 1,
+      sessions: [record('s1'), { ...record('s2'), origin: 'later' }, empty],
+    }
+    const host = await start({
+      sessionsJson: JSON.stringify(list),
+      threads: { s1: [], s2: [], s3: [] },
+    })
+    await host.copy('a')
+    await host.attachments.sent.sweep()
+    expect(await host.copies()).toEqual(['a'])
+    // One that seems empty may have a sub-session that did not read.
+    await host.sessions.removeEmptyOnce()
+    expect(host.sessions.has('s3')).toBe(true)
+    const again = sessionsFile(host.root, log)
+    expect((await again.load()).sessions.map(({ id }) => id)).toEqual(['s1', 's3'])
+    expect(again.status).toBe('ok')
+    expect(again.unreadable?.any).toBe(true)
+  })
+})
+
 describe('sent copies of deleted sessions', () => {
   const settled = async (host: Awaited<ReturnType<typeof start>>): Promise<void> => {
     // The answer of the thread store's removal comes before that of a later read.

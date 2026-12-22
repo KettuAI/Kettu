@@ -397,6 +397,7 @@ import type {
 } from './market-publish'
 import type { PluginActivityEntry, PluginReportEntry } from './plugin-activity'
 import type { PluginNoticeKind } from './plugin-channels'
+import type { UnreadableNotice } from './unreadable'
 import type { ConvertFrom, PluginConverted } from './plugin-convert'
 import type {
   BundlePlan,
@@ -4299,6 +4300,8 @@ export interface HostContract extends PluginClickContract, PluginViewContract {
   // The sessions this client holds an unsent draft for, all of them, which are not archived on
   // their own; ids that are not this host's are left out.
   'sessions.reportDrafts': { params: { sessionIds: string[] }; result: void }
+  // The damaged files the user has not been told of; `seen` marks those with these ids as told.
+  'sessions.unreadable': { params: { seen?: string[] }; result: UnreadableNotice[] }
   // How many sessions archiving after these days without activity would take now.
   'sessions.countInactive': { params: { days: IdleArchiveDays }; result: { count: number } }
   // Messages the host kept to give back, oldest first, for a session or for New session (null);
@@ -5662,6 +5665,7 @@ export const HOST_METHODS = [
   'sessions.dismissReference',
   'sessions.delete',
   'sessions.reportDrafts',
+  'sessions.unreadable',
   'sessions.countInactive',
   'sessions.removeEmpty',
   'sessions.takeReturned',

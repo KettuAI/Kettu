@@ -37,6 +37,7 @@ import {
   type Migration,
   type SessionRecord,
 } from './storage'
+import type { UnreadableEntry } from './unreadable'
 import { parseAgentOptionsFile } from './agent-options'
 import { Projects } from './projects'
 
@@ -603,12 +604,14 @@ describe('the host files', () => {
       version: 1,
       sessions: [session],
     })
-    expect(parseSessionsFile({ sessions: [{ ...session, agentId: 'other' }] })).toBe(
-      'session 0 is malformed',
-    )
-    expect(parseSessionsFile({ sessions: [{ ...session, origin: 'x' }] })).toBe(
-      'session 0 is malformed',
-    )
+    for (const bad of [{ ...session, agentId: 'other' }, { ...session, origin: 'x' }, null]) {
+      const left: UnreadableEntry[] = []
+      expect(parseSessionsFile({ sessions: [bad, session] }, left)).toEqual({
+        version: 1,
+        sessions: [session],
+      })
+      expect(left).toEqual([{ list: 'sessions', value: bad }])
+    }
     expect(parseSessionsFile({ sessions: {} })).toBe('sessions is not a list')
   })
 

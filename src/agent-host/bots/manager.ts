@@ -1034,7 +1034,14 @@ export class BotManager {
     const staleIds = new Set<string>()
     for (const original of this.bots.values()) {
       let bot = original
-      if (hasActive && bot.mainSessionId && !hasActive(bot.mainSessionId, bot.id)) {
+      const mainUnreadable =
+        bot.mainSessionId !== null && stateOf?.(bot.mainSessionId, bot.id) === 'unreadable'
+      if (
+        hasActive &&
+        bot.mainSessionId &&
+        !mainUnreadable &&
+        !hasActive(bot.mainSessionId, bot.id)
+      ) {
         this.deps.log(
           'warn',
           `Cleared dangling main session ${bot.mainSessionId} for bot ${bot.id}`,
@@ -1057,7 +1064,8 @@ export class BotManager {
           if (state === 'missing') {
             bot = this.withoutChat(bot, chat.id)
             staleIds.add(bot.id)
-          } else if (state === 'archived' && !chat.archived) {
+          } else if (state !== 'active' && !chat.archived) {
+            // One whose session did not read stays too, out of the way until it does.
             bot = this.syncDefaultChat(
               this.withChat(bot, {
                 ...chat,
@@ -1655,7 +1663,7 @@ export class BotManager {
     error?: unknown,
   ): 'archived' | 'removed' {
     const state = this.deps.sessions.chatSessionState?.(sessionId, bot.id)
-    if (state === 'missing') return 'removed'
+    if (state === 'missing' || state === 'unreadable') return 'removed'
     if (state === 'archived') return 'archived'
     const chat = botChatOfSession(bot, sessionId)
     if (chat?.archived) return 'archived'
@@ -4243,6 +4251,11 @@ export class BotManager {
       if (handoff.sourceRequestId) pinned.add(handoff.sourceRequestId)
     }
     return pinned
+  }
+
+  /** What did not read of the Bots' files. */
+  get unreadable(): BotStorage['unreadable'] {
+    return this.storage.unreadable
   }
 
   private async writeRequestsToStorage(): Promise<void> {
