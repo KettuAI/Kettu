@@ -104,6 +104,8 @@ export interface Replica {
    * interleaved by a `plan` update, so the UI smoothly yields the turn mark to `TurnStatus`.
    */
   writingStalled: boolean
+  /** Milliseconds to add to the host's times to read them on this computer's clock. */
+  clockOffset?: number
 }
 
 const EMPTY: Omit<Replica, 'status'> = {
@@ -455,6 +457,16 @@ function firstSeq(batch: PatchBatch): number {
   return batch.from ?? batch.seq
 }
 
+// A smaller gap is the request's own delay or ordinary drift; correcting for it would only make the
+// turn's clocks step each time a session is opened.
+const CLOCK_SKEW_MS = 2000
+
+function clockOffsetOf(snapshot: SessionSnapshot): number {
+  if (snapshot.hostNow === undefined) return 0
+  const offset = Date.now() - snapshot.hostNow
+  return Math.abs(offset) < CLOCK_SKEW_MS ? 0 : offset
+}
+
 function receiveSnapshot(
   sessionId: string,
   snapshot: SessionSnapshot,
@@ -527,6 +539,7 @@ function receiveSnapshot(
     gap,
     plan: snapshot.plan,
     writingStalled,
+    clockOffset: clockOffsetOf(snapshot),
   })
   scheduleWritingStallCheck(now)
   if (overflowed) {

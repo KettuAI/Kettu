@@ -52403,6 +52403,108 @@ describe('model wait and Antigravity stream retry visibility (#6811)', () => {
   })
 })
 
+describe('quiet turn after output (#9089)', () => {
+  it('tells a reply that went quiet from a response that has yet to start', async () => {
+    let releasePrompt!: () => void
+    let client!: { notify(method: string, params: unknown): Promise<void> }
+    const app = agent({ name: 'Quiet Agent' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: 'Quiet Agent', version: '1.0.0' },
+        agentCapabilities: {},
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.new, () => ({ sessionId: 'quiet-1' }))
+      .onRequest(methods.agent.session.prompt, (ctx) => {
+        client = ctx.client as unknown as typeof client
+        return new Promise((resolve) => {
+          releasePrompt = () => resolve({ stopReason: 'end_turn' })
+        })
+      })
+      .onNotification(methods.agent.session.cancel, () => {})
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Quiet Agent',
+    })
+    try {
+      const init = await connection.initialize('1.0.0')
+      const runtime = { agentId: 'antigravity', init, connection }
+      const { sessions } = manager(
+        {},
+        {
+          timings: { modelWaitMs: 60 },
+          agents: {
+            name: () => 'Quiet Agent',
+            signedIn: () => {},
+            authRequired: () => {},
+            offersFullAccess: () => false,
+            status: () => ({ capabilities: init.capabilities, limits: [] }),
+            runtime: () => runtime,
+            ensureReady: async () => runtime,
+          },
+        },
+      )
+      await sessions.load()
+      const { id } = await sessions.create({
+        agentId: 'antigravity',
+        projectPath: dir,
+        prompt: [{ type: 'text', text: 'Write the files' }],
+      })
+      const send = (update: Record<string, unknown>): Promise<void> =>
+        client.notify(methods.client.session.update, { sessionId: 'quiet-1', update })
+      const wait = () => sessions.summary(id).modelWait
+
+      await vi.waitFor(() => expect(wait()).toBeTruthy())
+      expect(wait()?.responded).toBeUndefined()
+
+      const before = Date.now()
+      await send({
+        sessionUpdate: 'agent_thought_chunk',
+        content: { type: 'text', text: 'Five files to write.' },
+      })
+      await vi.waitFor(() => expect(wait()?.responded).toBe(true))
+      const since = wait()!.since
+      expect(since).toBeGreaterThanOrEqual(before)
+      expect(sessions.summary(id).phase).toBe('waiting_model')
+
+      // Opening the session again reads the same start, with the host's clock beside it.
+      const snapshot = await sessions.open(id)
+      expect(snapshot.session.modelWait).toEqual({ since, responded: true })
+      expect(snapshot.hostNow).toBeGreaterThanOrEqual(since)
+
+      await send({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'write-1',
+        title: 'Write a.ts',
+        kind: 'edit',
+        status: 'completed',
+      })
+      await vi.waitFor(() => expect(wait()?.since).toBeGreaterThan(since))
+      expect(wait()?.responded).toBeUndefined()
+
+      // A retry keeps its own wording even after a reply began.
+      await send({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'Now the tests.' },
+      })
+      await vi.waitFor(() => expect(wait()?.responded).toBe(true))
+      await send({ sessionUpdate: 'retry', attempt: 1, error: 'upstream timeout' })
+      await vi.waitFor(() => expect(wait()?.attempt).toBe(1))
+      expect(wait()?.responded).toBeUndefined()
+
+      releasePrompt()
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      sessions.shutdown()
+    } finally {
+      connection.close()
+    }
+  })
+})
+
 describe('remote Bot work session create deduplication (#7705)', () => {
   it('coalesces concurrent sessions.create calls sharing (homeHostId, botId, requestId) into one session', async () => {
     let newSessionCalls = 0

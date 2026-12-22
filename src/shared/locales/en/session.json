@@ -1885,6 +1885,8 @@
       "working": "Working"
     },
     "modelWait": {
+      "preparing": "Preparing the next step",
+      "silentFor": "no new output for <time/>",
       "retrying": "Waiting for model response · retry {{attempt}}",
       "retryingOf": "Waiting for model response · retry {{attempt}}/{{max}}",
       "waitedPrefix": "idle ",

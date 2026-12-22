@@ -4,6 +4,7 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { SessionOutputs } from '@shared/agent-host'
 import { botChatOfSession, botSessionTitle } from '@shared/bots'
+import { modelWaitKind } from '@shared/turn-phase'
 import { toast } from '@renderer/components/ui/toast'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { openActiveRun } from '@renderer/features/routines/actions'
@@ -237,7 +238,11 @@ export function useRowFacts(row: OverviewRow): RowFacts {
             ? summary.phase === 'waiting_model'
               ? summary.modelWait?.attempt !== undefined
                 ? t('now.retryingModel', { attempt: summary.modelWait.attempt })
-                : t('now.waitingModel')
+                : t(
+                    modelWaitKind(summary.modelWait) === 'preparing'
+                      ? 'now.preparingNext'
+                      : 'now.waitingModel',
+                  )
               : (front?.name ?? t('now.working'))
             : row.state === 'waiting'
               ? background && hasNamedBackground(background)

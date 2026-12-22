@@ -26,7 +26,7 @@ import {
   runningSubagentCounts,
 } from '@shared/session-groups'
 import type { ToolKind } from '@shared/thread'
-import type { TurnPhase } from '@shared/turn-phase'
+import { modelWaitKind, type TurnPhase } from '@shared/turn-phase'
 import type { IslandPhase } from './protocol'
 import type { IslandTaskState } from './view'
 
@@ -352,7 +352,9 @@ function safeRunningActivity(summary: SessionSummary, activity: SessionActivity 
   if (summary.phase === 'waiting_model') {
     return summary.modelWait?.attempt !== undefined
       ? `Retrying model (${summary.modelWait.attempt})`
-      : 'Waiting for model'
+      : modelWaitKind(summary.modelWait) === 'preparing'
+        ? 'Preparing the next step'
+        : 'Waiting for model'
   }
   if (activity) {
     const mcp = safeMcpActivity(activity.title)

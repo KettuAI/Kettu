@@ -105,6 +105,7 @@
     "compacting": "Compacting the context",
     "waitingBackground": "Waiting on background tasks",
     "waitingModel": "Waiting for model response",
+    "preparingNext": "Preparing the next step",
     "retryingModel": "Waiting for model · retry {{attempt}}"
   },
   "request": {
