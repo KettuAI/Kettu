@@ -1362,7 +1362,11 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
       await svc.getState()
       await svc.syncNow()
       expect(backendTwoListCalls[0]).toBe(0)
-      expect(local.commandsRoles.get('sample')?.content).toBe('Endpoint two value')
+      // The new endpoint never had the local item, so its different one must not replace it.
+      expect(local.commandsRoles.get('sample')?.content).toBe('Endpoint one value')
+      expect((await svc.getState()).conflicts).toMatchObject([
+        { domain: 'commands-roles', itemId: 'command:sample' },
+      ])
 
       // Switching back to the first endpoint preserves its own cursor without resetting to 0.
       activeBackend = backendOne

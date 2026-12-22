@@ -827,7 +827,7 @@ export interface ExportedSyncItems {
   unavailableScopes?: SyncUnavailableScope[]
   /** 仅当本地存在加载失败的主题文件时附带，用于跳过对应主题的删除墓碑判定。 */
   failedThemeIds?: string[]
-  /** Items skipped due to secret-like content so sync never tombstones remote copies. */
+  /** Items on disk that cannot be exported (secret-like content or size) so sync never tombstones remote copies. */
   skippedSensitiveItems?: SkippedSensitiveSyncItem[]
 }
 
@@ -2101,6 +2101,7 @@ export function exportPortableWorkspace(
         maxTotalBytes: options.maxSkillTotalBytes,
       })
       if (!clean) {
+        skippedSensitiveItems.push({ domain: 'skills', itemId: `custom:${custom.id}` })
         warnings.push(`Skipped unsafe or oversized custom skill: ${custom.id}`)
         continue
       }
@@ -2140,6 +2141,7 @@ export function exportPortableWorkspace(
   if (enabledDomains.has('workflows')) {
     for (const wf of input.workflows ?? []) {
       if (wf.content.includes('\0') || Buffer.byteLength(wf.content, 'utf8') > maxWorkflowBytes) {
+        skippedSensitiveItems.push({ domain: 'workflows', itemId: wf.id })
         warnings.push(`Skipped oversized or binary workflow: ${wf.id}`)
         continue
       }
@@ -2168,6 +2170,10 @@ export function exportPortableWorkspace(
         entry.content.includes('\0') ||
         Buffer.byteLength(entry.content, 'utf8') > maxCommandRoleBytes
       ) {
+        skippedSensitiveItems.push({
+          domain: 'commands-roles',
+          itemId: `${entry.kind}:${entry.id}`,
+        })
         warnings.push(`Skipped oversized or binary ${entry.kind}: ${entry.id}`)
         continue
       }

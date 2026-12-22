@@ -5091,6 +5091,27 @@ export class AgentHost {
           this.projects.pin(record, patch.pinnedAt !== null)
         }
       },
+      moveProvider: async (fromId, toId) => {
+        await this.providerLibrary.move(fromId, toId)
+        // The provider and its key are safe now; a reference that fails is logged, not undone.
+        const steps: Array<() => Promise<void> | void> = [
+          () => this.agentProviders.handleProviderMoved(fromId, toId),
+          () => this.sessions.moveProvider(fromId, toId),
+          () => this.agentOptions.moveProvider(fromId, toId),
+          () => this.bots.moveProvider(fromId, toId),
+          () => this.routines.moveProvider(fromId, toId),
+        ]
+        for (const step of steps) {
+          try {
+            await step()
+          } catch (error) {
+            log(
+              'warn',
+              `Could not update what uses provider ${fromId}: ${(error as Error).message}`,
+            )
+          }
+        }
+      },
       onProviderRemoved: (providerId) => this.agentProviders.handleProviderRemoved(providerId),
       onCustomSkillsChanged: async () => {
         await this.skillTerminal.sync()

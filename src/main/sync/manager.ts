@@ -1,6 +1,7 @@
 // 配置同步统一编排管理器：串联密钥存储、E2EE 加密内核、白名单提供器、
 // 细粒度合并与本地备份、可执行资产确认门禁、可插拔存储后端以及在线主机热推通知。
 
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { DEFAULT_BOT_LIMITS, isBotSyncMode } from '@shared/bots'
 import type { SyncUnavailableScope } from '@shared/config-sync-bridge'
@@ -25,6 +26,7 @@ import {
   type SyncPeerChangeNotification,
   type SyncPeerNotifier,
   type SyncPutResult,
+  type SyncRemoteItemMeta,
   type SyncStateKind,
   type SyncStatusSummary,
   type SyncStorageBackend,
@@ -74,6 +76,8 @@ import {
   type PortableBotPersonaItem,
   type PortableCommandRoleItem,
   type PortableRoutineItem,
+  type PortableSecretItem,
+  type PortableTasksBoardItem,
   type PortableThemeItem,
   type PortableWorkflowItem,
   type SyncProviderOptions,
@@ -84,6 +88,15 @@ const STATE_FILE_MODE = 0o600
 const DEFAULT_MAX_CONFLICT_RETRIES = 3
 const SAFE_CONFLICT_STEM_RE = /^[a-zA-Z0-9._-]+$/
 const MAX_CONFLICT_STEM_LEN = 120
+const MODEL_PROVIDER_PREFIX = 'model-provider:'
+const PROVIDER_KEY_PREFIX = 'provider-key:'
+/** Preferences every device has from the start, which a first sync takes from the cloud. */
+const PREFERENCE_ITEM_IDS: ReadonlySet<string> = new Set([
+  '_kettu-builtin',
+  '_builtin-disabled',
+  'relay-prefs:default',
+  'prefs:default',
+])
 
 /** 应用到本机的增量变更批次（经脱敏、合并与可执行门禁过滤）。 */
 export interface SyncApplyBatch {
@@ -402,6 +415,11 @@ export interface LocalSyncAdapter {
   readLocalInput(): Promise<LocalSyncInput>
   /** 将经过合并与审批门禁的远端增量变更落盘到本机。 */
   applyRemoteChanges(batch: SyncApplyBatch): Promise<SyncApplyResult | void>
+  /**
+   * Gives a local model provider another id, along with its key and everything that refers to it.
+   * Rejects, leaving the provider as it was, when it cannot.
+   */
+  moveModelProvider?(fromId: string, toId: string): Promise<void>
   /** 回滚时将快照中的完整导出状态写回本机。 */
   restoreBackupState(
     snapshotState: ExportedSyncItems,
@@ -475,6 +493,11 @@ interface PersistedItemState {
   pendingDeleteApply?: 'deferred' | 'failed'
   /** Machine-readable reason recorded alongside `pendingDeleteApply`. */
   pendingDeleteApplyReason?: string
+  /**
+   * Checksum of the local item a pending apply or delete replaces, null when there was none. Other
+   * local content by the time of the retry was never synced, so the retry must not touch it.
+   */
+  pendingLocalChecksum?: string | null
   /** True while local record changes or deletions have not yet been confirmed by the backend. */
   pendingUpload?: boolean
   /** True while an unresolved conflict holds this item from automatic reconcile, upload, or tombstone. */
@@ -791,6 +814,47 @@ function defaultSettingChecksums(): Map<string, string> {
   return new Map(
     Object.entries(defaults).map(([key, value]) => [key, computeSyncChecksum(value)] as const),
   )
+}
+
+/** The local item's checksum as exported, or null when this device does not have it. */
+function exportedChecksum(
+  exported: ExportedSyncItems,
+  domain: Exclude<ConfigSyncDomain, 'settings'>,
+  itemId: string,
+): string | null {
+  const items = exported[domain] as Record<string, unknown>
+  return Object.hasOwn(items, itemId) ? computeSyncChecksum(items[itemId]) : null
+}
+
+/** Whether a tracked local item never matched the cloud's, so only this device has it. */
+function isNeverSynced(entry: PersistedItemState | undefined): boolean {
+  if (!entry) return true
+  return (
+    entry.revision === 0 &&
+    entry.record.baseChecksum === null &&
+    !entry.record.deleted &&
+    !entry.gated &&
+    !entry.pendingApply &&
+    !entry.conflictHold
+  )
+}
+
+/** Whether a project was only opened here: named after its folder, with nothing else set. */
+function isPlainProject(value: unknown): boolean {
+  const project = value as PortableTasksBoardItem | undefined
+  return (
+    project !== undefined &&
+    project.name === project.folderName &&
+    project.icon === null &&
+    project.scripts?.length === 0 &&
+    (project.pinnedAt ?? null) === null &&
+    project.groupName === null
+  )
+}
+
+/** Whether the item is deleted in the cloud too, rather than only here and still to be sent. */
+function isSettledDeletion(entry: PersistedItemState): boolean {
+  return entry.record.deleted && entry.pendingUpload !== true
 }
 
 function emptyPersistedState(): PersistedSyncState {
@@ -1705,6 +1769,7 @@ export class ConfigSyncManager {
               ...(stillConflicted ? { conflictHold: true } : {}),
               ...(needsUpload ? { pendingUpload: true } : {}),
               pendingDeleteApply: 'failed',
+              pendingLocalChecksum: conflict.localChecksum,
               record: createTombstoneRecord({
                 domain: conflict.domain,
                 itemId: conflict.itemId,
@@ -2032,6 +2097,7 @@ export class ConfigSyncManager {
         }
       }
 
+      let resetGeneration = false
       draftState.usedBytes = remoteStatus.usedBytes
       draftState.quotaBytes = remoteStatus.quotaBytes
       this.state.usedBytes = remoteStatus.usedBytes
@@ -2060,6 +2126,7 @@ export class ConfigSyncManager {
           }
         }
         this.resetLocalMetadataForGeneration(draftState, remoteStatus.vaultGeneration)
+        resetGeneration = true
       }
 
       // 2. 导出本机白名单快照；对于已初始化过同步基线的设备先检测本地增量改动，
@@ -2092,15 +2159,17 @@ export class ConfigSyncManager {
         this.localHostId = rawLocal.optional.botOwner.hostId
       }
       const selfOwner = this.localBotOwner(rawLocal.optional?.botOwner?.hostId)
-      const unavailableScopes = new Set<SyncUnavailableScope>(exportedLocal.unavailableScopes ?? [])
+      let unavailableScopes = new Set<SyncUnavailableScope>(exportedLocal.unavailableScopes ?? [])
       const now = this.now()
       const isBootstrapSync = draftState.lastSyncAt === null && draftState.cursor === 0
       const dirtyGroups = isBootstrapSync
         ? new Set<string>()
         : this.reconcileLocalSettings(exportedLocal.settings, now, draftState)
-      const dirtyItemKeys = isBootstrapSync
-        ? new Set<string>()
-        : this.reconcileLocalCollections(exportedLocal, now, draftState, selfOwner)
+      // A first sync that stopped halfway already tracks items, whose local changes count.
+      const dirtyItemKeys =
+        isBootstrapSync && Object.keys(draftState.items).length === 0
+          ? new Set<string>()
+          : this.reconcileLocalCollections(exportedLocal, now, draftState, selfOwner)
 
       // 清理过期 90 天墓碑
       const allRecords: Record<string, CollectionItemRecord> = {}
@@ -2147,7 +2216,67 @@ export class ConfigSyncManager {
           }
         }
         this.resetLocalMetadataForGeneration(draftState, listRes.vaultGeneration)
+        resetGeneration = true
       }
+
+      // A provider the cloud has under the id of another, never synced one here: the local one
+      // moves to an id of its own first, so both stay. A reset vault only lost its sync history.
+      if (
+        !resetGeneration &&
+        (await this.separateUnsyncedProviders(
+          listRes.items,
+          exportedLocal,
+          unavailableScopes,
+          draftState,
+          masterKey,
+        ))
+      ) {
+        rawLocal = await this.options.adapter.readLocalInput()
+        exportedLocal = exportPortableWorkspace(rawLocal, this.providerOptions)
+        unavailableScopes = new Set(exportedLocal.unavailableScopes ?? [])
+        for (const [key, entry] of Object.entries(draftState.items)) {
+          const { domain, itemId } = entry.record
+          const providerId =
+            domain === 'optional' && itemId.startsWith(MODEL_PROVIDER_PREFIX)
+              ? itemId.slice(MODEL_PROVIDER_PREFIX.length)
+              : domain === 'secrets' && itemId.startsWith(PROVIDER_KEY_PREFIX)
+                ? itemId.slice(PROVIDER_KEY_PREFIX.length)
+                : null
+          if (
+            providerId === null ||
+            !isNeverSynced(entry) ||
+            isScopeUnavailable('optional', MODEL_PROVIDER_PREFIX + providerId, unavailableScopes) ||
+            Object.hasOwn(exportedLocal.optional, MODEL_PROVIDER_PREFIX + providerId)
+          ) {
+            continue
+          }
+          delete draftState.items[key]
+          dirtyItemKeys.delete(key)
+        }
+        if (!isBootstrapSync) {
+          for (const group of this.reconcileLocalSettings(
+            exportedLocal.settings,
+            now,
+            draftState,
+          )) {
+            dirtyGroups.add(group)
+          }
+          for (const key of this.reconcileLocalCollections(
+            exportedLocal,
+            now,
+            draftState,
+            selfOwner,
+          )) {
+            dirtyItemKeys.add(key)
+          }
+        }
+      }
+      const unsyncedKeyOwners = this.unsyncedKeyOwners(rawLocal, draftState)
+      const unexportedKeys = new Set(
+        (exportedLocal.skippedSensitiveItems ?? []).map((item) =>
+          itemKey(item.domain, item.itemId),
+        ),
+      )
 
       const applyBatch: SyncApplyBatch = { settings: {}, upserts: [], deletes: [] }
       const preDeleteEntries = new Map<string, PersistedItemState>()
@@ -2262,7 +2391,17 @@ export class ConfigSyncManager {
           }
           const logicalItemId = knownLogical
           const key = itemKey(meta.domain, logicalItemId)
-          const existingState = draftState.items[key]
+          if (this.skipUnexportedLocal(key, draftState, unexportedKeys)) {
+            pulledCount += 1
+            continue
+          }
+          const existingState = this.localItemState(
+            meta.domain,
+            logicalItemId,
+            draftState,
+            exportedLocal,
+            now,
+          )
           const remoteDeleteRevision = fetched.revision || meta.revision
           const remoteTomb = createTombstoneRecord({
             domain: meta.domain,
@@ -2367,25 +2506,37 @@ export class ConfigSyncManager {
             // failed delete in an earlier round); skip so a later local recreation is not wiped.
             continue
           }
-          const mergeRes = mergeCollectionItem(existingState?.record ?? null, remoteTomb, { now })
+          const mergeRes = this.mergeRemoteDeletion(
+            existingState?.record ?? null,
+            remoteTomb,
+            unsyncedKeyOwners.has(key),
+            now,
+          )
           const localLiveWon = mergeRes.winner === 'local' && !mergeRes.record.deleted
           if (mergeRes.winner === 'remote' && existingState && !existingState.record.deleted) {
             preDeleteEntries.set(key, structuredClone(existingState))
           }
+          // Without a state the item is either gone or was never synced: nothing to delete here.
           const needsLocalDelete =
             mergeRes.winner === 'remote' &&
-            (!existingState ||
-              !existingState.record.deleted ||
+            existingState !== undefined &&
+            (!existingState.record.deleted ||
               existingState.pendingDeleteApply !== undefined ||
               existingState.pendingApply !== undefined ||
               existingState.gated === true)
           draftState.items[key] = {
-            etag: fetched.etag ?? meta.etag ?? null,
+            // Without an ETag, as after a delete of our own, so the next sync does not send it again.
+            etag: mergeRes.record.deleted ? null : (fetched.etag ?? meta.etag ?? null),
             revision: remoteDeleteRevision,
             remoteItemId: meta.itemId,
             ...(mergeRes.conflict ? { conflictHold: true } : {}),
             ...(localLiveWon ? { pendingUpload: true } : {}),
-            ...(needsLocalDelete ? { pendingDeleteApply: 'failed' as const } : {}),
+            ...(needsLocalDelete
+              ? {
+                  pendingDeleteApply: 'failed' as const,
+                  pendingLocalChecksum: exportedChecksum(exportedLocal, meta.domain, logicalItemId),
+                }
+              : {}),
             record: mergeRes.record,
           }
           if (mergeRes.winner === 'remote') {
@@ -2438,7 +2589,17 @@ export class ConfigSyncManager {
         }
 
         const key = itemKey(meta.domain, logicalItemId)
-        const existingState = draftState.items[key]
+        if (this.skipUnexportedLocal(key, draftState, unexportedKeys)) {
+          pulledCount += 1
+          continue
+        }
+        const existingState = this.localItemState(
+          meta.domain,
+          logicalItemId,
+          draftState,
+          exportedLocal,
+          now,
+        )
 
         // 远端资产反序列化安全校验与跨机降级
         const sanitizedRemoteValue = this.sanitizeIncomingItem(
@@ -2485,7 +2646,12 @@ export class ConfigSyncManager {
           continue
         }
 
-        const mergeRes = mergeCollectionItem(existingState?.record ?? null, remoteRecord, { now })
+        // A deletion the cloud already has says nothing about an item created again after it.
+        const mergeRes = mergeCollectionItem(
+          existingState && !isSettledDeletion(existingState) ? existingState.record : null,
+          remoteRecord,
+          { now },
+        )
         if (mergeRes.conflict) {
           draftState.conflicts.push(mergeRes.conflict)
           newConflicts.push(mergeRes.conflict)
@@ -2545,7 +2711,12 @@ export class ConfigSyncManager {
             revision: fetched.revision,
             remoteItemId: meta.itemId,
             gated: false,
-            ...(contentChanged ? { pendingApply: 'failed' as const } : {}),
+            ...(contentChanged
+              ? {
+                  pendingApply: 'failed' as const,
+                  pendingLocalChecksum: exportedChecksum(exportedLocal, meta.domain, logicalItemId),
+                }
+              : {}),
             record: mergeRes.record,
           }
           if (contentChanged) {
@@ -2565,6 +2736,9 @@ export class ConfigSyncManager {
             ...(existingState?.pendingApply && !needsPush
               ? {
                   pendingApply: existingState.pendingApply,
+                  ...(existingState.pendingLocalChecksum !== undefined
+                    ? { pendingLocalChecksum: existingState.pendingLocalChecksum }
+                    : {}),
                   ...(existingState.pendingApplyReason
                     ? { pendingApplyReason: existingState.pendingApplyReason }
                     : {}),
@@ -2573,6 +2747,9 @@ export class ConfigSyncManager {
             ...(existingState?.pendingDeleteApply && mergeRes.record.deleted
               ? {
                   pendingDeleteApply: existingState.pendingDeleteApply,
+                  ...(existingState.pendingLocalChecksum !== undefined
+                    ? { pendingLocalChecksum: existingState.pendingLocalChecksum }
+                    : {}),
                   ...(existingState.pendingDeleteApplyReason
                     ? { pendingDeleteApplyReason: existingState.pendingDeleteApplyReason }
                     : {}),
@@ -3271,10 +3448,23 @@ export class ConfigSyncManager {
         if (existing.pendingDeleteApply) {
           // A remote delete tombstone has not been applied locally yet: never treat the
           // undeleted local copy as recreated or upload it to resurrect the deleted item.
+          // Content the deletion was not about is the user's own, which a retry must not delete.
+          if (existing.pendingLocalChecksum !== checksum) {
+            this.holdUnsyncedLocal(state, key, value, now)
+          }
           continue
         }
 
         if (existing.pendingApply) {
+          if (
+            existing.pendingApply === 'failed' &&
+            existing.pendingLocalChecksum !== undefined &&
+            existing.pendingLocalChecksum !== checksum &&
+            existing.record.checksum !== checksum
+          ) {
+            this.holdUnsyncedLocal(state, key, value, now)
+            continue
+          }
           if (!existing.record.deleted && existing.record.checksum === checksum) {
             delete existing.pendingApply
             delete existing.pendingApplyReason
@@ -3295,7 +3485,7 @@ export class ConfigSyncManager {
             lamport: state.lamport,
             updatedAt: now,
             deviceId: this.options.deviceId,
-            baseChecksum: existing.record.baseChecksum,
+            baseChecksum: isSettledDeletion(existing) ? null : existing.record.baseChecksum,
           })
           delete existing.encryptedValue
           existing.pendingUpload = true
@@ -3366,6 +3556,192 @@ export class ConfigSyncManager {
     }
 
     return dirtyKeys
+  }
+
+  /** Turns a pending apply or delete into a conflict because the local item changed meanwhile. */
+  private holdUnsyncedLocal(
+    state: PersistedSyncState,
+    key: string,
+    value: unknown,
+    now: number,
+  ): void {
+    const { etag, revision, remoteItemId, record: remote } = state.items[key]!
+    state.lamport += 1
+    const merged = mergeCollectionItem(
+      createActiveRecord({
+        domain: remote.domain,
+        itemId: remote.itemId,
+        value,
+        lamport: state.lamport,
+        updatedAt: now,
+        deviceId: this.options.deviceId,
+        baseChecksum: null,
+      }),
+      remote,
+      { now },
+    )
+    state.items[key] = {
+      etag,
+      revision,
+      ...(remoteItemId ? { remoteItemId } : {}),
+      // An expired deletion no longer holds, so the local item is uploaded.
+      ...(merged.conflict ? { conflictHold: true } : { pendingUpload: true }),
+      record: merged.record,
+    }
+    if (merged.conflict) state.conflicts.push(merged.conflict)
+  }
+
+  /**
+   * The state of an item this device has, tracked or not yet, such as before its first sync.
+   * One that holds nothing of the user's counts as missing, so the cloud's is taken.
+   */
+  private localItemState(
+    domain: Exclude<ConfigSyncDomain, 'settings'>,
+    itemId: string,
+    state: PersistedSyncState,
+    exported: ExportedSyncItems,
+    now: number,
+  ): PersistedItemState | undefined {
+    const items = exported[domain] as Record<string, unknown>
+    const tracked = state.items[itemKey(domain, itemId)]
+    if (domain === 'tasks-board' && isNeverSynced(tracked) && isPlainProject(items[itemId])) {
+      return undefined
+    }
+    if (tracked) return tracked
+    if (!Object.hasOwn(items, itemId) || PREFERENCE_ITEM_IDS.has(itemId)) return undefined
+    return {
+      etag: null,
+      revision: 0,
+      record: createActiveRecord({
+        domain,
+        itemId,
+        value: items[itemId],
+        lamport: 0,
+        updatedAt: now,
+        deviceId: this.options.deviceId,
+        baseChecksum: null,
+      }),
+    }
+  }
+
+  /**
+   * Whether the local item exists but cannot be exported, so nobody could compare it with the
+   * cloud's: it stays as it is. Once it can be exported, its upload meets the cloud's version.
+   */
+  private skipUnexportedLocal(
+    key: string,
+    state: PersistedSyncState,
+    unexportedKeys: ReadonlySet<string>,
+  ): boolean {
+    const entry = state.items[key]
+    if (!unexportedKeys.has(key) || entry?.conflictHold) return false
+    if (entry && !entry.record.deleted) entry.pendingUpload = true
+    return true
+  }
+
+  /**
+   * Keys of the items that hold a key of this device the cloud does not have: deleting the item
+   * would lose it for good, since backups leave keys out.
+   */
+  private unsyncedKeyOwners(raw: LocalSyncInput, state: PersistedSyncState): Set<string> {
+    const owners = new Set<string>()
+    const check = (secretId: string, secret: PortableSecretItem, owner: string): void => {
+      const synced = state.items[itemKey('secrets', secretId)]?.record
+      if (!synced || synced.baseChecksum !== computeSyncChecksum(secret)) owners.add(owner)
+    }
+    // Read from the vault itself: exporting it throws on an unsafe entry, even with keys not synced.
+    const vault = raw.secretsVault
+    for (const [providerId, apiKey] of Object.entries(vault?.providerKeys ?? {})) {
+      if (!providerId || !apiKey) continue
+      check(
+        PROVIDER_KEY_PREFIX + providerId,
+        { kind: 'provider_key', providerId, apiKey },
+        itemKey('optional', MODEL_PROVIDER_PREFIX + providerId),
+      )
+    }
+    for (const [serverId, values] of Object.entries(vault?.mcpValues ?? {})) {
+      if (!serverId || Object.keys(values).length === 0) continue
+      check(
+        `mcp-values:${serverId}`,
+        { kind: 'mcp_values', serverId, values: { ...values } },
+        itemKey('mcp', `server:${serverId}`),
+      )
+    }
+    return owners
+  }
+
+  /** Merges a remote deletion, which never wins silently over an item holding an unsynced key. */
+  private mergeRemoteDeletion(
+    local: CollectionItemRecord | null,
+    tombstone: CollectionItemRecord,
+    holdsUnsyncedKey: boolean,
+    now: number,
+  ): ReturnType<typeof mergeCollectionItem> {
+    return holdsUnsyncedKey && local
+      ? mergeCollectionItem(
+          { ...local, baseChecksum: null },
+          { ...tombstone, baseChecksum: null },
+          { now },
+        )
+      : mergeCollectionItem(local, tombstone, { now })
+  }
+
+  /**
+   * Moves every local provider that was never synced to a new id when the cloud has a different
+   * one under its id. One that cannot be moved is left for the merge to report as a conflict.
+   * Returns whether any was tried, after which the local state has to be read again.
+   */
+  private async separateUnsyncedProviders(
+    remoteItems: readonly SyncRemoteItemMeta[],
+    exported: ExportedSyncItems,
+    unavailableScopes: ReadonlySet<SyncUnavailableScope>,
+    state: PersistedSyncState,
+    masterKey: Uint8Array,
+  ): Promise<boolean> {
+    if (!this.options.adapter.moveModelProvider) return false
+    let tried = false
+    for (const meta of remoteItems) {
+      if (meta.domain !== 'optional' || meta.deleted) continue
+      const itemId = decodeSyncItemId(meta.itemId)
+      if (!itemId?.startsWith(MODEL_PROVIDER_PREFIX)) continue
+      const local = exported.optional[itemId]
+      const providerId = itemId.slice(MODEL_PROVIDER_PREFIX.length)
+      if (
+        !local ||
+        !this.isItemEnabled('optional', itemId, local) ||
+        isScopeUnavailable('optional', itemId, unavailableScopes) ||
+        this.hasUnresolvedConflict('optional', itemId, state) ||
+        this.hasUnresolvedConflict('secrets', PROVIDER_KEY_PREFIX + providerId, state) ||
+        !isNeverSynced(state.items[itemKey('optional', itemId)]) ||
+        !isNeverSynced(state.items[itemKey('secrets', PROVIDER_KEY_PREFIX + providerId)])
+      ) {
+        continue
+      }
+      const fetched = await this.options.backend.get('optional', meta.itemId)
+      if (!fetched || fetched.deleted) continue
+      const payload = decryptSyncJson<SyncedCollectionItemPayload>({
+        masterKey,
+        accountId: this.options.accountId,
+        domain: 'optional',
+        schemaVersion: fetched.schemaVersion,
+        itemId: meta.itemId,
+        ciphertext: fetched.ciphertext,
+      })
+      if (payload.itemId !== itemId) continue
+      const remote = this.sanitizeIncomingItem('optional', payload.value, payload.deviceId)
+      if (remote === null || computeSyncChecksum(remote) === computeSyncChecksum(local)) continue
+      if (this.disposed) return tried
+      tried = true
+      const movedId = `${providerId.slice(0, 50)}-${randomUUID().slice(0, 8)}`
+      try {
+        await this.options.adapter.moveModelProvider(providerId, movedId)
+      } catch (error) {
+        this.options.log?.warn(
+          `Could not keep model provider "${providerId}" under another id: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+    }
+    return tried
   }
 
   private async evaluateIncomingExecutableGate(params: {
@@ -3920,10 +4296,25 @@ export class ConfigSyncManager {
         // 412 optimistic lock conflict: route remote data through the same validation,
         // sanitization, executable gate, and pre-sync backup pipeline as pull.
         const latest = await this.options.backend.get(domain, wireItemId)
+        if (latest?.deleted) {
+          const handled = await this.meetRemoteDeletion(key, workingEntry, latest, now)
+          if (handled) return handled
+        }
         if (!latest || latest.deleted) {
           workingEntry.etag = null
           workingEntry.remoteItemId = undefined
           continue
+        }
+        if (
+          domain === 'optional' &&
+          itemId.startsWith(MODEL_PROVIDER_PREFIX) &&
+          isNeverSynced(workingEntry) &&
+          this.options.adapter.moveModelProvider
+        ) {
+          // Another provider just took this id. The next pull moves the local one aside.
+          initialEntry.pendingUpload = true
+          this.state.cursor = 0
+          return { status: 'skipped' }
         }
         const remotePayload = decryptSyncJson<SyncedCollectionItemPayload>({
           masterKey,
@@ -4030,6 +4421,7 @@ export class ConfigSyncManager {
           this.state.items[key] = workingEntry
           if (contentChanged) {
             workingEntry.pendingApply = 'failed'
+            workingEntry.pendingLocalChecksum = initialEntry.record.checksum
             const remoteUpserts: SyncApplyBatch['upserts'] = [
               { domain, itemId, value: structuredClone(sanitizedRemoteValue) },
             ]
@@ -4058,6 +4450,99 @@ export class ConfigSyncManager {
       status: 'error',
       error: `Sync item "${domain}/${itemId}" push exhausted conflict retries`,
     }
+  }
+
+  /**
+   * An upload met the item's deletion in the cloud, which counts like one that was pulled: an item
+   * changed here is kept and reported, an unchanged one is deleted here too. Returns null when the
+   * upload goes ahead, such as for an item created again after that deletion was applied here.
+   */
+  private async meetRemoteDeletion(
+    key: string,
+    entry: PersistedItemState,
+    deletion: { revision: number; updatedAt: number },
+    now: number,
+  ): Promise<
+    | { status: 'conflict'; conflict: SyncConflictCopy }
+    | { status: 'skipped'; backupCreated?: SyncBackupSnapshot | null }
+    | null
+  > {
+    const { domain, itemId } = entry.record
+    if (domain === 'settings') return null
+    if (deletion.revision > 0 && entry.revision >= deletion.revision) return null
+    if (
+      domain === 'optional' &&
+      isSelfOwnedSingleHostBot(entry.record.value, this.localBotOwner())
+    ) {
+      // As in a pull, another host cannot delete a Bot whose home is this one.
+      return null
+    }
+    const lamport = Math.max(this.state.lamport, entry.record.lamport) + 1
+    const rawBefore = await this.options.adapter.readLocalInput()
+    const merged = this.mergeRemoteDeletion(
+      entry.record,
+      createTombstoneRecord({
+        domain,
+        itemId,
+        lamport,
+        deletedAt: deletion.updatedAt || now,
+        deviceId: 'remote',
+        baseChecksum: entry.record.baseChecksum,
+      }),
+      this.unsyncedKeyOwners(rawBefore, this.state).has(key),
+      now,
+    )
+    if (merged.conflict) {
+      this.state.lamport = lamport
+      this.state.items[key] = {
+        etag: null,
+        revision: deletion.revision,
+        conflictHold: true,
+        record: merged.record,
+      }
+      this.state.conflicts.push(merged.conflict)
+      return { status: 'conflict', conflict: merged.conflict }
+    }
+    if (merged.winner !== 'remote') return null
+
+    let backupCreated: SyncBackupSnapshot | null = null
+    if (this.disposed) return { status: 'skipped' }
+    if (domain !== 'secrets') {
+      const snapshotBefore = exportPortableWorkspace(rawBefore, {
+        ...this.providerOptions,
+        enabledDomains: [...new Set([...this.enabledDomains, domain])].filter(
+          (d) => d !== 'secrets',
+        ),
+      })
+      backupCreated = await this.backupStore.createBackup({
+        reason: 'pre-sync-apply',
+        domains: [domain],
+        optionalDomains: { ...this.optionalDomains },
+        itemCount: 1,
+        state: this.sanitizeBackupState(snapshotBefore),
+        now,
+      })
+      if (this.disposed) return { status: 'skipped' }
+    }
+    this.state.lamport = lamport
+    this.state.items[key] = {
+      etag: null,
+      revision: deletion.revision,
+      remoteItemId: encodeSyncItemId(itemId),
+      pendingDeleteApply: 'failed',
+      pendingLocalChecksum: entry.record.checksum,
+      record: merged.record,
+    }
+    await this.gate.remove(domain, itemId)
+    delete this.state.stagedExecutables[`${domain}:${itemId}`]
+    const deletes: SyncApplyBatch['deletes'] = [{ domain, itemId }]
+    const applyResult = await this.options.adapter.applyRemoteChanges({
+      settings: {},
+      upserts: [],
+      deletes,
+    })
+    this.recordDeleteOutcomes(deletes, applyResult, this.state, new Map([[key, entry]]))
+    return { status: 'skipped', backupCreated }
   }
 
   /**

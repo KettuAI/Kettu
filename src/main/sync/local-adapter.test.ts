@@ -3256,6 +3256,18 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
       deleted: 0,
     })
     expect(projectB.icon).toEqual({ kind: 'emoji', value: '🚀' })
+
+    // 5. A project set up differently before its first sync keeps its own icon and is reported.
+    const projectC: TestProject = {
+      path: '/home/carol/Kettu',
+      name: 'Kettu',
+      icon: { kind: 'emoji', value: '🐻' },
+      scripts: [],
+      pinnedAt: null,
+    }
+    const devC = await makeHostDevice('device-c', [projectC])
+    expect((await devC.manager.sync()).conflicts).toHaveLength(1)
+    expect(projectC.icon).toEqual({ kind: 'emoji', value: '🐻' })
   })
 })
 

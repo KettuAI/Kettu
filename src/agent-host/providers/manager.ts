@@ -13,6 +13,7 @@ import type {
 } from '@shared/agent-providers'
 import {
   decodeProviderModelChoice,
+  moveProviderRefs,
   resolveProviderRoute,
   routeModelOf,
   supportsModelProviders,
@@ -1348,6 +1349,40 @@ export class AgentProviderManager {
     }
     await this.saveConfig(agentId, next)
     return next
+  }
+
+  /** Points bindings, default selections and terminal configs at a provider's new id. */
+  async handleProviderMoved(fromId: string, toId: string): Promise<void> {
+    for (const id of Object.keys(this.deps.persistence.readAll())) {
+      const agentId = id as AgentId
+      await this.runConfigMutation(agentId, async () => {
+        const current = this.getConfig(agentId)
+        const next = moveProviderRefs(current, fromId, toId)
+        if (next === current) return
+        const terminal = current.bindings.find(
+          (b) => b.providerId === fromId && b.terminal?.enabled,
+        )
+        const harnessId = this.deps.agents.harnessOf(agentId)
+        const writesTerminal = terminal && harnessId && supportsModelProviders(harnessId)
+        if (writesTerminal) {
+          await this.disableTerminalForBinding(this.terminalContext(agentId), terminal)
+        }
+        await this.saveConfig(agentId, next)
+        if (writesTerminal) {
+          await this.applyUpdateBinding(agentId, { providerId: toId, terminal: { enabled: true } })
+        }
+      }).catch((error: unknown) => {
+        this.deps.log?.(
+          'warn',
+          `Could not point ${agentId} at the new id of provider ${fromId}: ${(error as Error).message}`,
+        )
+      })
+    }
+    for (const agentId of [...this.openCodeSessionState.keys()]) {
+      await this.runOpenCodeCacheTask(agentId, async () => {
+        this.clearOpenCodeSessionProvider(agentId, fromId)
+      })
+    }
   }
 
   /** Cleans up bindings and defaultSelection referencing a removed provider without resetting officialDisabled. */

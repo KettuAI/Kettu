@@ -70,6 +70,8 @@ export interface AgentHostSyncBridgeDeps {
   ) => Promise<void> | void
   /** Optional resolver returning a project's portable Git remote identity (defaults to reading `.git/config`). */
   resolveProjectRepoId?: (projectPath: string) => Promise<string | null> | string | null
+  /** Gives a provider another id, with its key and what refers to it; rejects if it stays put. */
+  moveProvider?: (fromId: string, toId: string) => Promise<void>
   /** Cleans up agent bindings, default selection, and managed terminal configs after a synced provider removal. */
   onProviderRemoved?: (providerId: string) => Promise<void> | void
   /** 自建 Skill 变更后触发终端软链同步、事件广播与会话技能库刷新。 */
@@ -314,6 +316,22 @@ export class AgentHostSyncBridge {
     const outcomes: HostSyncApplyOutcomes = {}
     let customSkillsTouched = false
     let pluginsTouched = false
+
+    if (request.providerMoves && request.providerMoves.length > 0) {
+      const moveOutcomes: HostSyncApplyItemOutcome[] = []
+      for (const { fromId, toId } of request.providerMoves) {
+        try {
+          if (!this.deps.moveProvider) throw new Error('unsupported')
+          await this.deps.moveProvider(fromId, toId)
+          moveOutcomes.push({ status: 'applied' })
+        } catch (error) {
+          const reason = errorMessage(error)
+          warnings.push(`Failed to move model provider "${fromId}": ${reason}`)
+          moveOutcomes.push({ status: 'failed', reason })
+        }
+      }
+      outcomes.providerMoves = moveOutcomes
+    }
 
     // 1. 自建纯文本 Skill 落盘与清理
     if (request.customSkillUpserts && request.customSkillUpserts.length > 0) {

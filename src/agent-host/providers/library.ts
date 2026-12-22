@@ -1502,6 +1502,55 @@ export class ProviderLibrary implements ProviderLibraryService {
     return result
   }
 
+  /**
+   * Gives a provider another id and moves its key there. The old id must not keep the key, which
+   * would go to the address of whichever provider takes that id next, so a key that cannot be
+   * moved leaves everything as it was.
+   */
+  async move(fromId: string, toId: string): Promise<void> {
+    if (!PROVIDER_ID_RE.test(toId) || this.entries.has(toId)) {
+      throw new HostError('invalid_params', `Provider id "${toId}" cannot be used.`)
+    }
+    await this.runSerializedWrite(async () => {
+      const current = this.entries.get(fromId)
+      if (!current) throw new HostError('not_found', `Provider "${fromId}" was not found.`)
+      if (!this.secretKeysHydrated) {
+        throw new HostError('unavailable', 'The provider keys are not loaded yet.')
+      }
+      const secret = this.secretKeys.get(fromId)
+      const before = [...this.entries.values()].map(cloneProvider)
+      const moved: StoredProvider = { ...cloneProvider(current), id: toId, updatedAt: this.now() }
+      try {
+        if (secret !== undefined) await this.deps.saveSecretKey(toId, secret)
+        await this.writeEntriesSnapshot(
+          before.map((entry) => (entry.id === fromId ? moved : entry)),
+        )
+        if (secret !== undefined) await this.deps.saveSecretKey(fromId, null)
+      } catch (error) {
+        await this.writeEntriesSnapshot(before).catch(() => {})
+        if (secret !== undefined) {
+          // The old key first: the provider is back under its old id.
+          await this.deps.saveSecretKey(fromId, secret).catch(() => {})
+          await this.deps.saveSecretKey(toId, null).catch(() => {})
+        }
+        throw error
+      }
+      const entries = [...this.entries.values()]
+      this.entries.clear()
+      for (const entry of entries) {
+        if (entry.id === fromId) this.entries.set(toId, moved)
+        else this.entries.set(entry.id, entry)
+      }
+      this.secretKeys.delete(fromId)
+      if (secret !== undefined) this.secretKeys.set(toId, secret)
+      this.modelsCheckedAt.delete(fromId)
+      this.inFlightModelRefresh.delete(fromId)
+      this.configGeneration.delete(fromId)
+      this.bumpConfigGeneration(toId)
+    })
+    this.notify()
+  }
+
   /** 移除远端同步删除的模型服务商结构，并按安全规范清理对应孤儿密钥与广播刷新。 */
   async syncRemoveStructure(providerId: string): Promise<boolean> {
     if (!this.entries.has(providerId) && !this.pendingRemovalNotify.has(providerId)) return false
