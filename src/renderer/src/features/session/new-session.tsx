@@ -118,6 +118,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMod } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { cn } from '@renderer/lib/utils'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { useAccountStore } from '@renderer/stores/account'
@@ -216,6 +217,7 @@ import { PromptBox, type SlashNote } from './composer/prompt-box'
 import { draftModelMentions } from './composer/model-mentions'
 import { draftSessionMentions, toastRemovedMentions } from './composer/session-mentions'
 import { PromptStashTray } from './composer/prompt-stash-tray'
+import { ThemedTools } from './composer/themed-tools'
 import { PromptStashTrigger } from './composer/prompt-stash-trigger'
 import { usePromptStash } from './composer/use-prompt-stash'
 import { useAgentNewestLimits } from './composer/use-agent-plan-limits'
@@ -1239,6 +1241,7 @@ function DraftComposer({
     },
     [],
   )
+  const toolsTheme = useThemeComponent('composer.tools')
   const add = useAddMenu({
     box,
     agentName: inBotMode ? selectedBot.name : (name ?? tc('attachments.theAgent')),
@@ -2300,6 +2303,7 @@ function DraftComposer({
             )
           }
           voice={false}
+          tools={toolsTheme && ((controls) => <ThemedTools of={toolsTheme} controls={controls} />)}
           send={
             workflowMode ? (
               <div className="inline-flex items-center gap-2">

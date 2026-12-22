@@ -1,4 +1,5 @@
 import type { ComponentData } from '../catalog'
+import type { COMPOSER_COMPONENTS } from '../catalog/composer'
 
 const DAY = 86_400
 
@@ -21,7 +22,9 @@ const week = {
   resetsIn: 5 * DAY + 19 * 3600,
 }
 
-export const COMPOSER_SAMPLES: { 'composer.foot': ComponentData<'composer.foot'> } = {
+export const COMPOSER_SAMPLES: {
+  [Id in keyof typeof COMPOSER_COMPONENTS]: ComponentData<Id>
+} = {
   'composer.foot': {
     project: 'garden',
     branch: { name: 'main', changed: 3, added: 48, removed: 12, ahead: 1, behind: 0 },
@@ -46,4 +49,36 @@ export const COMPOSER_SAMPLES: { 'composer.foot': ComponentData<'composer.foot'>
       { name: 'Home', agent: 'codex', current: false, used: 15, left: 85, level: 'ok' },
     ],
   },
+  'composer.tools': {
+    mode: { id: 'acceptEdits', name: 'Accept edits', full: false, open: false },
+    adding: false,
+    canAdd: true,
+    running: false,
+  },
+  'composer.model': {
+    agent: 'claude-code',
+    agentName: 'Claude Code',
+    model: 'Opus 5.6',
+    provider: 'Work gateway',
+    effort: 'High',
+    fast: false,
+    badges: [{ id: 'context', label: '1M', strong: false }],
+    extras: ['Thinking'],
+    warning: false,
+    label: 'Agent Claude Code, model Opus 5.6',
+  },
+  'composer.effort': {
+    label: 'Effort',
+    level: 'High',
+    index: 2,
+    count: 4,
+    levels: [
+      { id: 'low', name: 'Low', chosen: false, passed: true },
+      { id: 'medium', name: 'Medium', chosen: false, passed: true },
+      { id: 'high', name: 'High', chosen: true, passed: true },
+      { id: 'max', name: 'Max', chosen: false, passed: false },
+    ],
+    disabled: false,
+  },
+  'composer.send': { state: 'send', enabled: true, label: 'Send' },
 }

@@ -10,8 +10,10 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ComponentProps,
   type CSSProperties,
   type KeyboardEvent,
+  type ReactElement,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -275,6 +277,8 @@ export type ModelPickerProps = {
   cardEnter?: "up" | "down" | null;
   /** Kettu: custom card body under the head (e.g. signed-out or blocked agent state) */
   cardBody?: ReactNode;
+  /** Kettu: draws the trigger itself, from the button it would be */
+  drawTrigger?: (button: ReactElement<ComponentProps<"button">>) => ReactNode;
   /** Kettu: morph trigger width when this key changes after a pick */
   triggerMorphKey?: string;
   /** Kettu: invoke onChange even when clicking the already-selected row */
@@ -857,6 +861,7 @@ export function ModelPicker({
   triggerLabel,
   triggerTitle,
   trigger,
+  drawTrigger,
   rail,
   head,
   busy,
@@ -1934,6 +1939,99 @@ export function ModelPicker({
     </button>
   ));
 
+  const triggerButton = (
+    <button
+      ref={triggerRef}
+      type="button"
+      className="ui-mdpc__trigger"
+      aria-haspopup="dialog"
+      aria-expanded={isOpen}
+      aria-controls={`${uid}-menu`}
+      title={triggerTitle}
+      aria-label={
+        triggerLabel ??
+        `${labels.model}: ${chosen?.name ?? "none"}${isThinking ? ", extended thinking" : ""}${(toggles ?? [])
+          .filter((t) => t.flag && t.on)
+          .map((t) => `, ${t.label}`)
+          .join("")}${(selects ?? [])
+          .flatMap((s) => {
+            const active = s.choices.find((c) => c.id === s.value && c.trigger);
+            return active ? [`, ${active.label}`] : [];
+          })
+          .join("")}`
+      }
+      onClick={() => setOpen(!isOpen, isOpen ? undefined : "list")}
+      onKeyDown={onTriggerKey}
+    >
+      {triggerLead}
+      {trigger ?? (
+        <>
+          {!hideTriggerGlyph &&
+            (triggerGlyph !== undefined ? (
+              triggerGlyph && (
+                <span className="ui-mdpc__glyph" aria-hidden="true">
+                  {triggerGlyph}
+                </span>
+              )
+            ) : (
+              chosen && <Glyph model={chosen} />
+            ))}
+          <span className="ui-mdpc__name" title={triggerTitle ? undefined : chosen?.name}>
+            <Swap id={chosen?.id ?? "none"}>{chosen?.name ?? labels.choose}</Swap>
+          </span>
+          {/* Kettu: a switch's icon unfolds like the bulb while it is on */}
+          {toggles
+            ?.filter((t) => t.flag)
+            .map((t) => (
+              <span key={t.id} className="ui-mdpc__flag" data-on={t.on ? "" : undefined} aria-hidden="true">
+                <span>{t.icon ?? <ThinkIcon />}</span>
+              </span>
+            ))}
+          {/* Kettu: a concise badge for an active segmented choice, such as Fast or Ultrafast */}
+          {selects?.map((s) => {
+            const activeChoice = s.choices.find((c) => c.id === s.value && c.trigger);
+            return (
+              <span
+                key={s.id}
+                className="ui-mdpc__unfold"
+                data-on={activeChoice ? "" : undefined}
+                aria-hidden="true"
+              >
+                <span className="ui-mdpc__unfold-inner">
+                  <span className="ui-mdpc__badge" data-tone={activeChoice?.tone ?? "accent"}>
+                    {activeChoice?.icon}
+                    <span>{activeChoice?.label ?? ""}</span>
+                  </span>
+                </span>
+              </span>
+            );
+          })}
+          {/* Kettu: the agent's level in use, so it is never a guess */}
+          {ownEffort && levels.find((x) => x.id === effortNow && x.trigger !== false)?.label && (
+            <span className="ui-mdpc__detail">
+              <Swap id={effortNow}>{levels.find((x) => x.id === effortNow)?.label}</Swap>
+            </span>
+          )}
+          {/* Kettu: a switch the agent marks shows its name while on */}
+          {toggles
+            ?.filter((t) => t.indicator)
+            .map((t) => (
+              <span key={t.id} className="ui-mdpc__unfold" data-on={t.on ? "" : undefined} aria-hidden="true">
+                <span className="ui-mdpc__detail">· {t.on && t.onLabel ? t.onLabel : t.label}</span>
+              </span>
+            ))}
+          {/* A small bulb unfolds next to the name while extended thinking is on */}
+          <span className="ui-mdpc__flag" data-on={isThinking ? "" : undefined} aria-hidden="true">
+            <span>
+              <ThinkIcon />
+            </span>
+          </span>
+        </>
+      )}
+      <ChevronIcon />
+    </button>
+  );
+
   return (
     <div
       ref={rootRef}
@@ -1952,98 +2050,7 @@ export function ModelPicker({
         {css}
       </style>
 
-      {!hideTrigger && (
-      <button
-        ref={triggerRef}
-        type="button"
-        className="ui-mdpc__trigger"
-        aria-haspopup="dialog"
-        aria-expanded={isOpen}
-        aria-controls={`${uid}-menu`}
-        title={triggerTitle}
-        aria-label={
-          triggerLabel ??
-          `${labels.model}: ${chosen?.name ?? "none"}${isThinking ? ", extended thinking" : ""}${(toggles ?? [])
-            .filter((t) => t.flag && t.on)
-            .map((t) => `, ${t.label}`)
-            .join("")}${(selects ?? [])
-            .flatMap((s) => {
-              const active = s.choices.find((c) => c.id === s.value && c.trigger);
-              return active ? [`, ${active.label}`] : [];
-            })
-            .join("")}`
-        }
-        onClick={() => setOpen(!isOpen, isOpen ? undefined : "list")}
-        onKeyDown={onTriggerKey}
-      >
-        {triggerLead}
-        {trigger ?? (
-          <>
-            {!hideTriggerGlyph &&
-              (triggerGlyph !== undefined ? (
-                triggerGlyph && (
-                  <span className="ui-mdpc__glyph" aria-hidden="true">
-                    {triggerGlyph}
-                  </span>
-                )
-              ) : (
-                chosen && <Glyph model={chosen} />
-              ))}
-            <span className="ui-mdpc__name" title={triggerTitle ? undefined : chosen?.name}>
-              <Swap id={chosen?.id ?? "none"}>{chosen?.name ?? labels.choose}</Swap>
-            </span>
-            {/* Kettu: a switch's icon unfolds like the bulb while it is on */}
-            {toggles
-              ?.filter((t) => t.flag)
-              .map((t) => (
-                <span key={t.id} className="ui-mdpc__flag" data-on={t.on ? "" : undefined} aria-hidden="true">
-                  <span>{t.icon ?? <ThinkIcon />}</span>
-                </span>
-              ))}
-            {/* Kettu: a concise badge for an active segmented choice, such as Fast or Ultrafast */}
-            {selects?.map((s) => {
-              const activeChoice = s.choices.find((c) => c.id === s.value && c.trigger);
-              return (
-                <span
-                  key={s.id}
-                  className="ui-mdpc__unfold"
-                  data-on={activeChoice ? "" : undefined}
-                  aria-hidden="true"
-                >
-                  <span className="ui-mdpc__unfold-inner">
-                    <span className="ui-mdpc__badge" data-tone={activeChoice?.tone ?? "accent"}>
-                      {activeChoice?.icon}
-                      <span>{activeChoice?.label ?? ""}</span>
-                    </span>
-                  </span>
-                </span>
-              );
-            })}
-            {/* Kettu: the agent's level in use, so it is never a guess */}
-            {ownEffort && levels.find((x) => x.id === effortNow && x.trigger !== false)?.label && (
-              <span className="ui-mdpc__detail">
-                <Swap id={effortNow}>{levels.find((x) => x.id === effortNow)?.label}</Swap>
-              </span>
-            )}
-            {/* Kettu: a switch the agent marks shows its name while on */}
-            {toggles
-              ?.filter((t) => t.indicator)
-              .map((t) => (
-                <span key={t.id} className="ui-mdpc__unfold" data-on={t.on ? "" : undefined} aria-hidden="true">
-                  <span className="ui-mdpc__detail">· {t.on && t.onLabel ? t.onLabel : t.label}</span>
-                </span>
-              ))}
-            {/* A small bulb unfolds next to the name while extended thinking is on */}
-            <span className="ui-mdpc__flag" data-on={isThinking ? "" : undefined} aria-hidden="true">
-              <span>
-                <ThinkIcon />
-              </span>
-            </span>
-          </>
-        )}
-        <ChevronIcon />
-      </button>
-      )}
+      {!hideTrigger && (drawTrigger ? drawTrigger(triggerButton) : triggerButton)}
 
       <div
         id={`${uid}-menu`}

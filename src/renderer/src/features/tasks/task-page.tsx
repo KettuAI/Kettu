@@ -55,6 +55,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { Button } from '@renderer/components/ui/button'
 import {
   DropdownMenu,
@@ -77,6 +78,8 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { useReferenceData } from '@renderer/features/git/gh-reference-data'
 import { TrayStyles } from '@renderer/features/session/composer/affect-styles'
+import { SendFace } from '@renderer/features/session/composer/send-face'
+import { ThemedTools } from '@renderer/features/session/composer/themed-tools'
 import { ThreadSkeleton } from '@renderer/features/session/session-states'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useNarrowWindow } from '@renderer/features/shell/narrow'
@@ -774,6 +777,7 @@ function StepActionComposer({
   const [sendingByKey, setSendingByKey] = useState<Record<string, true>>({})
   const field = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const toolsTheme = useThemeComponent('composer.tools')
   const mountedRef = useRef(true)
 
   useEffect(() => {
@@ -1028,6 +1032,7 @@ function StepActionComposer({
           addDisabled={isSelectedRunningLocal ? t('composer.textOnly') : undefined}
           models={[]}
           voice={false}
+          tools={toolsTheme && ((controls) => <ThemedTools of={toolsTheme} controls={controls} />)}
           onFieldFocus={() => field.current?.focus()}
           field={
             <textarea
@@ -1060,9 +1065,8 @@ function StepActionComposer({
             />
           }
           send={
-            <button
-              type="button"
-              className="ui-ccc__send kettu-send"
+            <SendFace
+              state="send"
               aria-label={
                 isSelectedRunningLocal ? t('workbench.sendToStep') : t('workbench.retriggerButton')
               }
@@ -1073,7 +1077,7 @@ function StepActionComposer({
               onClick={() => void send()}
             >
               <Glyph icon={isSelectedRunningLocal ? ArrowUp02Icon : RefreshIcon} size={16} />
-            </button>
+            </SendFace>
           }
           labels={{
             composer: t('composer.label'),

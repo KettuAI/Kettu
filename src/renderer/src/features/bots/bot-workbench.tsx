@@ -66,6 +66,7 @@ import { onAppEvent } from '@renderer/app/events'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
 import { GlideList } from '@renderer/components/glide-list'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { Button } from '@renderer/components/ui/button'
 import {
   ContextMenu,
@@ -113,6 +114,7 @@ import {
 } from '@renderer/features/session/composer/use-prompt-stash'
 import { SendButton } from '@renderer/features/session/composer/send-button'
 import { dropUngrantedDraftMentions } from '@renderer/features/session/composer/session-mentions'
+import { ThemedTools } from '@renderer/features/session/composer/themed-tools'
 import { useBlockedEnter } from '@renderer/features/session/composer/use-blocked-enter'
 import { useBoxText, usePromptBox } from '@renderer/features/session/composer/use-prompt-box'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
@@ -2424,6 +2426,7 @@ export function BotEmptyComposer({
         ? 'loading'
         : null
   const stash = usePromptStash({ box, hostId, disabled })
+  const toolsTheme = useThemeComponent('composer.tools')
   const add = useAddMenu({
     box,
     agentName: botAgentName,
@@ -2660,6 +2663,7 @@ export function BotEmptyComposer({
           />
         }
         voice={false}
+        tools={toolsTheme && ((controls) => <ThemedTools of={toolsTheme} controls={controls} />)}
         send={
           blocked && holdsMessage ? (
             <Tooltip>

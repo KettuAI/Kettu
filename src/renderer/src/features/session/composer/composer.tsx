@@ -203,6 +203,7 @@ import {
   ProviderSwitchNotice,
 } from './cache-notice'
 import { ContinueButton, QueueButton, SendButton, StopButton } from './send-button'
+import { ThemedTools } from './themed-tools'
 import { SwitchConfirm } from './switch-confirm'
 import { SwitchStrip } from './switch-strip'
 import { WorkflowEditStrip } from './workflow-edit-strip'
@@ -219,6 +220,7 @@ import { inFlightQueuedSend, resolveEmptyComposerQueueSend, runQueuedSendNow } f
 import { holdingLimit, modelOptionForValue } from '@shared/plan-limits'
 import { useClock } from '@renderer/lib/use-now'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { useBotChatOfSession } from '@renderer/stores/bot-pages'
 import { botByHandle, useBotsStore } from '@renderer/stores/bots'
@@ -907,6 +909,7 @@ function ComposerInner({
   const { t, i18n } = useTranslation('composer')
   const { t: tSession } = useTranslation('session')
   const { t: tBots } = useTranslation('bots')
+  const toolsTheme = useThemeComponent('composer.tools')
   const sessionId = session.id
   const isBotMain = session.origin === 'bot_main'
   const isSwarmWorker = Boolean(swarmWorker)
@@ -3421,6 +3424,12 @@ function ComposerInner({
         models={[]}
         voice={false}
         send={sendControl}
+        tools={
+          toolsTheme &&
+          ((controls) => (
+            <ThemedTools of={toolsTheme} running={activeRunning} controls={controls} />
+          ))
+        }
         labels={{
           composer: swarmWorker
             ? tSession('swarm.workerBar.inputLabel', { name: swarmWorker.name })
