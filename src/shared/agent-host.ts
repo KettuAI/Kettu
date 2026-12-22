@@ -1473,6 +1473,11 @@ export interface PublishPlan {
   }
   /** Where the repository gave each field. */
   origins?: ListingOrigins
+  /**
+   * The repository's READMEs the page shows but does not edit, by language: those in other
+   * languages, and under '' the original when it is longer than `about` may be.
+   */
+  readmes?: Record<string, string>
 }
 
 /** For Marketplace › Installed: Kettu's own server, and where each agent keeps its own servers. */

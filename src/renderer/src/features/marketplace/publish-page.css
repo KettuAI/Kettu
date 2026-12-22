@@ -325,6 +325,12 @@ button.pp-pop__r {
   }
 }
 
+.pp-cats {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .pp-cat {
   font: inherit;
   color: inherit;

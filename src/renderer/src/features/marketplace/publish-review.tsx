@@ -16,7 +16,12 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { PublishPlan } from '@shared/agent-host'
 import { CATEGORIES } from '@shared/market-categories'
-import type { PublishCandidate, PublishThemeCheckSummary } from '@shared/market-inspect'
+import type {
+  ListingOrigin,
+  ListingOrigins,
+  PublishCandidate,
+  PublishThemeCheckSummary,
+} from '@shared/market-inspect'
 import { pickLocalized, UNKNOWN_LANGUAGE } from '@shared/listing-locale'
 import {
   hasText,
@@ -87,6 +92,7 @@ import {
   closePublishFlow,
   getPublishFlow,
   markPublishFlowDone,
+  openPublishReview,
   pickPublishCandidate,
   problemsOf,
   reconcilePublishFlowOnUnmount,
@@ -108,6 +114,7 @@ import {
   LanguageMenu,
   LeftMenu,
   LineEditor,
+  OriginTag,
   PublishBar,
   SourceTag,
   type BarState,
@@ -572,15 +579,31 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
   useEffect(() => {
     shownNow.current = shownLanguage
   }, [shownLanguage])
+  // Where the repository gave each block, of what is still as it gave it. A listing keeps its own
+  // text, so of a new version only its number and notes are the repository's.
+  const origins: ListingOrigins = plan?.origins ?? {}
+  const textOrigins: ListingOrigins = listing || under ? {} : origins
+  const lineTouched = ownText !== null
+  const extraOrigin = <K extends 'examples' | 'homepage' | 'license'>(key: K) =>
+    key in ownExtras ? undefined : textOrigins[key]
   // Where the service keeps a README per language, another language than the original has its own;
   // else the page has the one README, which only its original language writes.
   const readmeIn = (code: string): string | null =>
     writesLive && listing && text && !sameCode(code, text.original)
       ? (ownReadmes[code] ?? unsaved.readmes?.[code] ?? listing.locales?.[code]?.readme ?? '')
       : null
-  const otherReadme = readmeIn(shownLanguage)
-  const readmeLocked = !isOriginal && otherReadme === null
-  const readmeLanguage = readmeLocked && text ? text.original : shownLanguage
+  const ownOther = readmeIn(shownLanguage)
+  // The repository's own, which a first publish sends as it is.
+  const repositoryReadme = listing
+    ? null
+    : ((isOriginal
+        ? ownAbout === null && about === ''
+          ? plan?.readmes?.['']
+          : undefined
+        : plan?.readmes?.[shownLanguage]) ?? null)
+  const otherReadme = ownOther ?? repositoryReadme
+  const readmeLocked = repositoryReadme !== null || (!isOriginal && ownOther === null)
+  const readmeLanguage = readmeLocked && !repositoryReadme && text ? text.original : shownLanguage
   const readmeDraft = readmeLocked ? null : (readmeDrafts[shownLanguage] ?? null)
   const dropReadmeDraft = () =>
     setReadmeDrafts((now) =>
@@ -957,9 +980,11 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
   const asked = draft !== null && draft.error === null && agentLabel !== null
   const icon = usePublishedIcon(ask?.listingId)
 
+  const waiting = flow.next ?? []
   const closeFlow = (reason: PublishFlowCloseReason) => {
     if (reason !== 'cancel') kept.current.done = true
     closePublishFlow(id, reason, discardStaged)
+    if (reason === 'cancel') for (const other of waiting) discardStaged(other.folder)
   }
 
   const leave = () => {
@@ -1047,7 +1072,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
         categoryRequired,
         category,
         failedChecks: failedRows,
-        readme: about,
+        readme: about || (listing ? '' : (plan?.readmes?.[''] ?? '')),
         ownReadme: readmeIn(mine) ?? undefined,
         // The folder's own check while its text is as the folder gave it.
         ...(fresh && ownText === null && !stored && planText ? { issues: planText.issues } : {}),
@@ -1284,6 +1309,13 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
       : hasText(ownLanguage)
         ? 'confirmed'
         : null
+  const nameOrigin = isOriginal ? textOrigins.name : undefined
+  const lineSource =
+    lineTouched || shownLine.trim() === ''
+      ? undefined
+      : isOriginal
+        ? textOrigins.description
+        : textOrigins.locales?.[shownLanguage]
   const publisherHandle = published?.mine?.publisher?.handle ?? null
   const authorName =
     publishedAccount?.name?.trim() ||
@@ -1324,7 +1356,12 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
     ? t('marketplace:publishPage.bar.previewSub')
     : refusal
       ? t('marketplace:publishPage.bar.reason', { reason: refusal.reason })
-      : t('marketplace:publishPage.bar.from', { source })
+      : [
+          t('marketplace:publishPage.bar.from', { source }),
+          ...(waiting.length > 0
+            ? [t('marketplace:publishPage.bar.waiting', { count: waiting.length })]
+            : []),
+        ].join(' · ')
   const primaryLabel = refusal
     ? t('marketplace:publishPage.resubmit')
     : newVersion && ask.version
@@ -1483,9 +1520,10 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
             <span className="pp-sub">
               {newVersion && ask.previous
                 ? t('marketplace:publishPage.fact.previous', { version: ask.previous })
-                : t('marketplace:publishPage.fact.auto')}
+                : !origins.version && t('marketplace:publishPage.fact.auto')}
             </span>
           )}
+          {edit && origins.version && <OriginTag origin={origins.version} />}
         </>
       ),
     },
@@ -1548,11 +1586,17 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
     },
   ]
 
+  const tagOf = (origin: ListingOrigin | undefined) =>
+    edit && origin ? <OriginTag origin={origin} /> : null
+
   const readmeEnd = (() => {
     if (!edit) return null
     if (readmeDraft !== null) return null
     if (shownAbout.trim() === '')
       return <span className="pp-ph">{t('marketplace:publishPage.later')}</span>
+    const origin = isOriginal ? textOrigins.readme : textOrigins.readmes?.[shownLanguage]
+    if (origin && (repositoryReadme !== null || (isOriginal && ownAbout === null)))
+      return <OriginTag origin={origin} />
     return (
       <SourceTag kind="file">
         {t('marketplace:publishPage.lang.originalTag', { language: languageName(text.original) })}
@@ -1896,6 +1940,9 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
               />
               <div className="pp-ie__f">
                 <span>{t('marketplace:publishPage.version.notesHint')}</span>
+                {origins.notes && notes !== '' && notes === ask.notes && (
+                  <OriginTag origin={origins.notes} />
+                )}
                 <span className="pp-sp" />
                 <span className="pp-ie__cnt">
                   {notes.length} / {LISTING_NOTES_CHARS}
@@ -1999,19 +2046,25 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
                 {shownName}
               </Editable>
             )}
+            {edit && !lineTouched && editing !== 'name' && nameOrigin && (
+              <OriginTag origin={nameOrigin} />
+            )}
           </h1>
           <div className="mx-hero__by">
             {authorName && <span className="mx-hero__pub">{authorName}</span>}
             <span>{kindName(ask.item.kind)}</span>
             {(categoryRequired || categories.length > 0) && (
-              <CategoryPicker
-                mode={mode}
-                value={categories}
-                max={maxCategories}
-                open={categoryOpen}
-                onOpenChange={setCategoryOpen}
-                onChange={setCategories}
-              />
+              <span className="pp-cats">
+                <CategoryPicker
+                  mode={mode}
+                  value={categories}
+                  max={maxCategories}
+                  open={categoryOpen}
+                  onOpenChange={setCategoryOpen}
+                  onChange={setCategories}
+                />
+                {ownCategories === undefined && tagOf(textOrigins.category)}
+              </span>
             )}
           </div>
           {whyAt('name')}
@@ -2058,7 +2111,8 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
                     </span>
                   )}
                 </Editable>
-                {edit && lineOrigin && (
+                {edit && lineSource && <OriginTag origin={lineSource} />}
+                {edit && lineOrigin && !lineSource && (
                   <SourceTag kind={lineOrigin}>
                     {lineOrigin === 'file'
                       ? ask.manifest
@@ -2091,7 +2145,10 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
 
       <div className="pp-body">
         {textApi && (
-          <Section title={t('marketplace:publishPage.block.screenshots')}>
+          <Section
+            title={t('marketplace:publishPage.block.screenshots')}
+            end={tagOf(textOrigins.screenshots)}
+          >
             <ScreenshotsBlock
               mode={mode}
               shots={listing ? (listing.screenshots ?? []) : null}
@@ -2176,7 +2233,10 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
         )}
 
         {textApi && (
-          <Section title={t('marketplace:publishPage.block.examples')}>
+          <Section
+            title={t('marketplace:publishPage.block.examples')}
+            end={tagOf(examples.length > 0 ? extraOrigin('examples') : undefined)}
+          >
             <ExamplesBlock mode={mode} examples={examples} onChange={setExamples} />
             {whyAt('examples')}
           </Section>
@@ -2195,6 +2255,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
               homepage={homepage}
               onLicense={(next) => setLink('license', next)}
               onHomepage={(next) => setLink('homepage', next)}
+              origins={{ license: extraOrigin('license'), homepage: extraOrigin('homepage') }}
             />
             {whyAt('links')}
           </Section>
@@ -2283,9 +2344,12 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
         <PublishLiveDialog
           result={result}
           version={ask.version ?? result.current ?? ''}
+          more={waiting.length > 0}
           onDone={() => {
             closeFlow('complete')
-            back()
+            const [next, ...rest] = waiting
+            if (next) openPublishReview({ ...next, next: rest })
+            else back()
           }}
           onView={() => {
             closeFlow('complete')

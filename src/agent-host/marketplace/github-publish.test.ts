@@ -288,7 +288,7 @@ describe('the fields of an item', () => {
   })
 
   it('of a skill: SKILL.md, then the repository’s files, then GitHub', async () => {
-    const { ask, origins, listing, sent } = await plan({
+    const { ask, origins, listing, readmes, sent } = await plan({
       'skills/tidy/SKILL.md': SKILL,
       'skills/tidy/.kettu/screenshots/2.png': 'x',
       'skills/tidy/.kettu/screenshots/10.png': 'x',
@@ -315,7 +315,9 @@ describe('the fields of an item', () => {
     })
     const manifest = await sent()
     expect(manifest.about).toContain(`![shot](${RAW}/docs/a.png) See [how](${BLOB}/docs/how.md)`)
-    expect(manifest.locales?.['zh-CN']?.readme).toBe(`[说明](${BLOB}/docs/how.md)`)
+    // The page shows what goes out in other languages as it is.
+    expect(readmes).toEqual({ 'zh-CN': `[说明](${BLOB}/docs/how.md)` })
+    expect(manifest.locales?.['zh-CN']?.readme).toBe(readmes!['zh-CN'])
   })
 
   it('of a Kettu plugin', async () => {
