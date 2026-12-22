@@ -20,8 +20,10 @@ import {
   FLEET_CHANNEL_MISMATCH_ERROR,
   FLEET_CONFIRM_NOT_APPLIED_ERROR,
   FLEET_CONFIRM_TIMEOUT_ERROR,
+  FLEET_HOST_BUSY_ERROR,
   FLEET_RESTART_INCOMPLETE_ERROR,
   FLEET_UPDATE_NOT_STARTED_ERROR,
+  FLEET_WORK_CHECK_FAILED_ERROR,
   isActionableManualSkipReason,
   type FleetNodeSnapshot,
 } from '@shared/fleet-updates'
@@ -135,7 +137,18 @@ export function fleetErrorCause(error: string | null | undefined, t: TFunction<'
   if (error === FLEET_CONFIRM_NOT_APPLIED_ERROR) return t('fleet.failedCauseConfirmNotApplied')
   if (error === FLEET_UPDATE_NOT_STARTED_ERROR) return t('fleet.failedCauseUpdateNotStarted')
   if (error === FLEET_CHANNEL_MISMATCH_ERROR) return t('fleet.failedCauseChannelMismatch')
+  if (error === FLEET_HOST_BUSY_ERROR) return t('fleet.failedCauseHostBusy')
+  if (error === FLEET_WORK_CHECK_FAILED_ERROR) return t('fleet.failedCauseWorkCheck')
   return error
+}
+
+/** What a client waiting to restart waits for, naming background processes when there are any. */
+export function fleetWaitingText(
+  node: Pick<FleetNodeSnapshot, 'backgroundTerminals'> | null | undefined,
+  t: TFunction<'updates'>,
+): string {
+  const count = node?.backgroundTerminals ?? 0
+  return count > 0 ? t('fleet.nodeWaitingBackground', { count }) : t('fleet.nodeWaitingIdle')
 }
 
 function formatFailedSub(

@@ -78,7 +78,12 @@ import {
 } from '@renderer/stores/fleet-updates'
 import { useIsLocalBetaBuild } from '@renderer/stores/updates'
 import { BetaChannelPill } from './beta-verification-well'
-import { deriveFleetViewModel, fleetErrorCause, type FleetTaskItem } from './fleet-view-model'
+import {
+  deriveFleetViewModel,
+  fleetErrorCause,
+  fleetWaitingText,
+  type FleetTaskItem,
+} from './fleet-view-model'
 import {
   forgetFleetHarnessUpdate,
   requestFleetHarnessUpdates,
@@ -158,7 +163,7 @@ function nodeSubtext(
           })
         : t('fleet.nodeReadySelfHold', { version: node.targetVersion ?? '' })
     case 'waiting_idle':
-      return t('fleet.nodeWaitingIdle')
+      return fleetWaitingText(node, t)
     case 'awaiting_confirmation':
       if (node.error) return fleetErrorCause(node.error, t)
       return node.unsavedFiles > 0
