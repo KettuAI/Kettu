@@ -12,7 +12,7 @@ import { Button } from '@renderer/components/ui/button'
 import { pinOf, pinValues } from '@renderer/features/marketplace/workflow-model'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
 import { applyMenuModelChoice } from '@renderer/features/session/new-session/start-options'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage, host, taskHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import {
   optionsOn,
@@ -155,8 +155,11 @@ export function PinEditor({
             .catch(() => {})
         }
       }
-      const next = await host('tasks.pin', { taskId: view.id, stepId, pick: withHost })
-      useTasksStore.getState().receive(next, useTasksStore.getState().hosts[view.id] ?? null)
+      const next = await useTasksStore
+        .getState()
+        .request(taskHost(view.id), () =>
+          host('tasks.pin', { taskId: view.id, stepId, pick: withHost }),
+        )
       // A pin kept for someone who cannot take the step yet stays open here, under the card's why.
       if (
         withHost &&
