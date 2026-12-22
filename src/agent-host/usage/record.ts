@@ -4,7 +4,7 @@ import { harnessOf } from '@shared/agents'
 import type { AgentId, HarnessId, TokenTotals, TurnModelUsage, TurnUsage } from '@shared/thread'
 import { turnModelTotalTokens } from '@shared/turn-usage'
 import type { ModelTokens } from '../connection'
-import { estimateRowCost, normalizeModel, PRICES, type UsageRow } from './model'
+import { canonicalModel, estimateRowCost, normalizeModel, PRICES, type UsageRow } from './model'
 
 /** Harnesses whose output leaves the reasoning out, so the total adds it (OpenCode's own does). */
 const REASONING_APART: ReadonlySet<HarnessId> = new Set(['opencode'])
@@ -113,10 +113,11 @@ export function buildTurnUsage(
     const total = row.input + row.output + reasoning + row.cacheRead + row.cacheWrite
     if (total <= 0) continue
     const estimated = estimateRowCost(row)
-    const existing = grouped.get(row.model)
+    const model = canonicalModel(row.model)
+    const existing = grouped.get(model)
     if (!existing) {
-      grouped.set(row.model, {
-        model: row.model,
+      grouped.set(model, {
+        model,
         input: row.input,
         output: row.output,
         reasoning,
