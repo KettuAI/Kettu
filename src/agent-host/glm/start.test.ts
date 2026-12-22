@@ -32,7 +32,7 @@ afterEach(async () => {
 
 /** A manager of GLM Agent alone, whose processes answer `initialize` once `initializing` is done. */
 async function harness(initializing: () => Promise<void> = async () => {}) {
-  const program = path.join(root, 'glm-acp-agent')
+  const program = path.join(root, 'fake-program')
   await writeFile(program, '')
   const { platform } = process
   const nodeRuntime = { command: process.execPath, env: {} }
