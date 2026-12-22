@@ -26,6 +26,7 @@ export const GUIDE_TOPICS = [
   'bots',
   'genui',
   'ssh',
+  'plugins',
 ] as const
 export type GuideTopic = (typeof GUIDE_TOPICS)[number]
 
@@ -651,6 +652,41 @@ A plugin with \`botChannels\` and the \`bots.bridge\` permission connects a chat
   return sections.join('\n\n')
 }
 
+const plugins = (flags: GuideFlags) => `# Writing a Kettu plugin
+
+A plugin adds to Kettu itself: pages and panels, actions in Search, tools for agents, hooks on messages and approvals, sources for \`@\`, cards for links, channels for Bots, themes, skills, MCP servers and more. Its manifest says what it adds and which permissions it needs, and a script does the work in a sandbox. Write one when the user asks for a plugin, or for something in Kettu that Kettu does not do; not for a feature of their own project.
+
+## Read the developer guide first
+
+Kettu's plugin API is not something to write from memory. Fetch these before you write a line:
+
+- ${PLUGIN_DOCS}llms.txt lists the pages, each with what it covers. Every page is there as Markdown: its address with \`.md\` in place of the last \`/\`.
+- ${PLUGIN_DOCS}llms-full.txt is the whole guide as one text, when you need most of it.
+- In the plugin's folder, \`node_modules/@kettuai/plugin-api/index.d.ts\` has every call and event with its types and \`capabilities.json\` every permission with its calls and events, for the version of Kettu that runs here. When the website and these differ, these are right.
+
+Use only what they name. When the guide has no way to do what the user wants, say so instead of inventing a call.
+
+## Steps
+
+1. Say in a few lines what the plugin will show and do, and which permissions it needs and why. Ask only about what you cannot decide.
+2. \`create_plugin\` with a new folder writes a plugin that already works, with a test and an \`AGENTS.md\`. Change it into what was asked.
+3. \`node --test\` in the folder runs its tests against a fake Kettu.
+4. \`install_extension\` with \`kind: plugin\` and \`source\` the folder adds it to this Kettu, once. The user agrees to its permissions in a card unless the session's mode lets it through.
+5. \`check_plugin\` with each \`view\` and \`action\` returns what it answers, or why Kettu would not show it, with the log. Fix it, \`reload_plugin\`, and check again until every one does what it should. When a reload needs the user's agreement, the answer says how to ask.
+6. Tell the user where to find it in Kettu, and that Reload on the plugin's page loads later changes.
+
+${
+  flags.market
+    ? 'Publish it only when the user asks: `marketplace_check`, then `marketplace_publish` with the folder.'
+    : 'Publishing to the Marketplace needs a Kettu account; the user signs in under Settings › Account.'
+}
+
+## What makes a good one
+
+- As few permissions as it can do with. High-risk ones are shown in red and make the Marketplace's review take longer.
+- A page or panel that is useful when it is empty, while it loads and when something failed, with short texts in the user's language and in English.
+- Nothing hidden: no minified or fetched code, and it says in its description what it sends and where. A plugin that does otherwise is refused or taken down.`
+
 const settings = () => `# Kettu's settings
 
 The settings tools find the rows of Kettu's Settings page, take the user to one, and change them for the user. They are the settings of the computer this session runs on: a session on another computer sees that computer's, without the rows of the window the user looks at. Use them only when the user asks where a setting is or asks you to change one. Never change a setting on your own initiative, in Full access too, and change only the rows the user asked for.
@@ -749,6 +785,9 @@ In Full access and Auto, adding a server (\`add_mcp_server\`) and switching serv
 ## What these tools do not do
 
 They never remove a server, change its command or keys, sign in to it or touch an agent's own configuration files: the user does those on the server's page in the Marketplace. Kettu's own server, which these tools are on, is not in the library.`
+
+/** Where the plugin developer guide is, for people and, as Markdown, for agents. */
+const PLUGIN_DOCS = 'https://www.kettu.sh/docs/plugins/'
 
 /** A skill Kettu ships: its name, the topic of the guide it is, and its texts. */
 export interface SkillSpec {
@@ -861,6 +900,15 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
           : 'Publish a skill, MCP server, plugin or workflow to the Kettu Marketplace, or ' +
             'manage what the user published.',
     body: marketplace,
+  },
+  {
+    name: 'kettu-plugins',
+    topic: 'plugins',
+    on: (flags) => Boolean(flags.extensions),
+    description: () =>
+      'Write, change or fix a Kettu plugin, which adds pages, actions, agent tools, hooks or ' +
+      'integrations to Kettu itself, when the user asks for one.',
+    body: plugins,
   },
   {
     name: 'kettu-settings',

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "my-plugin",
+  "displayName": "My plugin",
+  "version": "0.1.0",
+  "description": "Shows the sessions that work now.",
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": ["sessions.summary"],
+      "views": [
+        {
+          "id": "sessions",
+          "kind": "list",
+          "title": "My plugin",
+          "icon": "list",
+          "pane": true
+        }
+      ],
+      "actions": [
+        {
+          "id": "open",
+          "title": "Open My plugin",
+          "icon": "list"
+        }
+      ]
+    }
+  }
+}

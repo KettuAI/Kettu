@@ -9,6 +9,9 @@ version 1), published under the MIT license.
 npm install -D @kettuai/plugin-api
 ```
 
+To start a plugin with a manifest, a script, a test and this package set up, run
+`create-kettu-plugin my-plugin` from it, or ask an agent in Kettu for one.
+
 In a plain JavaScript plugin script (`sh.kettu/main.js`), enable full editor completion and
 `tsc --noEmit` checking with `// @ts-check`:
 

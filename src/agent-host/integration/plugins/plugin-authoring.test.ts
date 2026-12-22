@@ -1,0 +1,65 @@
+// What an agent goes through to write a plugin, with the real plugin host: start one, have it
+// added, look at its view, break it, load it again and read why it does not work.
+
+import { readFile, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { afterEach, expect, it, vi } from 'vitest'
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import type { ExtensionTools } from '../../marketplace/extension-tools'
+import { startTestHost, type TestHost } from '../../testing/harness'
+
+vi.setConfig({ testTimeout: 60_000 })
+
+const hosts: TestHost[] = []
+afterEach(async () => {
+  for (const host of hosts.splice(0)) await host.stop()
+})
+
+const textOf = (result: CallToolResult): string =>
+  result.content.map((item) => (item.type === 'text' ? item.text : '')).join('\n')
+
+it('starts a plugin, shows what its view answers and says what a change broke', async () => {
+  const host = await startTestHost({ pluginHost: true })
+  hosts.push(host)
+  const window = host.connect()
+  const session = await window.request('sessions.create', {
+    agentId: 'fake-agent',
+    projectPath: host.project,
+  })
+  await window.open(session.id)
+  await window.untilStatus(session.id, 'ready')
+  const { extensionTools } = host.host as unknown as { extensionTools: ExtensionTools }
+  const call = (name: string, input: unknown): Promise<CallToolResult> =>
+    extensionTools.call({ sessionId: session.id, project: host.project }, name, input)
+
+  expect(textOf(await call('create_plugin', { path: 'first' }))).toContain('Wrote the plugin')
+  const folder = path.join(host.project, 'first')
+  const plan = await window.request('plugins.inspect', { source: { kind: 'local', path: folder } })
+  expect(plan.contents.warnings).toEqual([])
+  await window.request('plugins.install', { token: plan.token })
+
+  const shown = await call('check_plugin', { plugin: 'first', view: 'sessions', action: 'open' })
+  expect(shown.structuredContent).toMatchObject({
+    state: 'ready',
+    view: { ok: true, view: { rows: [] } },
+    action: { ok: true, open: { view: 'sessions' } },
+  })
+
+  const file = path.join(folder, 'sh.kettu', 'main.js')
+  const script = await readFile(file, 'utf8')
+  await writeFile(file, `console.log('second version')\n${script}`)
+  expect(textOf(await call('reload_plugin', { plugin: 'first' }))).toContain('second version')
+
+  await writeFile(file, 'const = 1')
+  expect(textOf(await call('reload_plugin', { plugin: 'first' }))).toContain('does not load')
+
+  const manifest = path.join(folder, 'plugin.json')
+  const grown = (await readFile(manifest, 'utf8')).replace(
+    '"sessions.summary"',
+    '"sessions.summary", "sessions.start"',
+  )
+  await writeFile(manifest, grown)
+  const refused = await call('reload_plugin', { plugin: 'first' })
+  expect(refused.isError).toBe(true)
+  expect(textOf(refused)).toContain('sessions.start')
+})

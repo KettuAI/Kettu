@@ -79,6 +79,7 @@ import type { MarketListing } from '@shared/market-publish'
 import { skillRoute, type SessionSkill } from './skill-tools'
 import { modeOf, type DownloadedFile } from './community'
 import { frontmatter } from './frontmatter'
+import { isIgnoredSkillEntry, SKILL_IGNORED_DIRS } from './ignored-entries'
 import { logText } from '../localized-error'
 import {
   SKILL_FILE,
@@ -139,25 +140,6 @@ const ARCHIVE_ORIGIN = /\.zip(?:[\\/]|$)/i
 /** Claude Code's plugins that link synced copies, by the copies they link. */
 const COPIES_PLUGIN = /-v[0-9a-f]{12}(-kettu)?$/
 const SKILL_LIMITS: FolderLimits = { files: 1_000, bytes: 50 * 1024 * 1024 }
-/** Reinstallable dependency, VCS, and cache directories skipped when scanning or copying skills. */
-export const SKILL_IGNORED_DIRS: ReadonlySet<string> = new Set([
-  'node_modules',
-  '.git',
-  '.hg',
-  '.svn',
-  '__pycache__',
-  '.venv',
-  'venv',
-  '.pytest_cache',
-  '.mypy_cache',
-  '.ruff_cache',
-])
-/** OS metadata files skipped when scanning or copying skills. */
-export const SKILL_IGNORED_FILES: ReadonlySet<string> = new Set([
-  '.ds_store',
-  'thumbs.db',
-  'desktop.ini',
-])
 const MAX_CHILD_SKILL_SCAN = 256
 const PARTIAL = '.partial-'
 /**
@@ -2804,26 +2786,6 @@ async function resolveSkillFolder(inputPath: string): Promise<string> {
     throw new HostError('not_found', t('marketSkills.notFolder', { folder: inputPath }))
   }
   return inputPath
-}
-
-/** Whether a directory entry is a reinstallable dependency/VCS dir or OS junk file to skip. */
-export function isIgnoredSkillEntry(entry: {
-  name: string
-  isDirectory(): boolean
-  isFile(): boolean
-  isSymbolicLink(): boolean
-}): boolean {
-  const lower = entry.name.toLowerCase()
-  // Skip ignored directories even when symlinked/junctioned (e.g. pnpm/workspace node_modules)
-  // without following or reading them.
-  if (SKILL_IGNORED_DIRS.has(lower) && (entry.isDirectory() || entry.isSymbolicLink())) {
-    return true
-  }
-  // Only skip ignored OS metadata entries when they are regular files so symlinks stay rejected.
-  if (SKILL_IGNORED_FILES.has(lower) && entry.isFile()) {
-    return true
-  }
-  return false
 }
 
 /**

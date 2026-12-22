@@ -2230,7 +2230,7 @@ export class PluginsService {
       if (!info?.isDirectory()) {
         throw notFound(t('marketSkills.notFolder', { folder: source.path }))
       }
-      const files = await readPackageFolder(source.path)
+      const files = await readPackageFolder(source.path, PACKAGE_LIMITS, true)
       return { pkg: readPackage(files, this.deps.appVersion), revision: null, origin: null }
     }
     if (source.kind === 'kettu') {

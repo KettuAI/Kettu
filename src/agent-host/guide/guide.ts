@@ -88,6 +88,7 @@ const TOPIC_TO_GROUP: Readonly<Record<GuideTopic, KettuBuiltinGroup>> = {
   bots: 'bots',
   genui: 'genui',
   ssh: 'ssh',
+  plugins: 'marketplace',
 }
 
 /** 判断指定内置能力组在当前环境条件与用户裁剪配置下是否处于有效开启状态。 */
@@ -121,7 +122,8 @@ export function isSkillDisabledByGroup(skill: string, flags: GuideFlags): boolea
 function isTopicSkillDisabled(topic: GuideTopic, flags: GuideFlags): boolean {
   if (!flags.disabledSkills?.length) return false
   const group = TOPIC_TO_GROUP[topic]
-  const skill = BUILTIN_GROUP_SKILL[group]
+  // Writing plugins has a skill of its own beside its group's.
+  const skill = topic === 'plugins' ? specOf(topic)?.name : BUILTIN_GROUP_SKILL[group]
   return skill !== undefined && flags.disabledSkills.includes(skill)
 }
 
@@ -283,6 +285,9 @@ export function guidePrompt(
   }
   if (flags.extensions && topicVisible('marketplace')) {
     uses.push(['search, install or toggle Marketplace extensions', ['marketplace']])
+  }
+  if (topicVisible('plugins')) {
+    uses.push(['write or change a Kettu plugin', ['plugins']])
   }
   if (topicVisible('bots')) {
     uses.push(['work with or manage Kettu Bots across computers', ['bots']])
@@ -574,11 +579,12 @@ export function serviceInstructions(
           (flags.extensions && flags.market
             ? 'Marketplace: search_marketplace and list_extensions browse/list plugins, skills and themes; ' +
               'install_extension and switch_extension act only when asked (below Auto, sensitive plugins/' +
-              'external sources ask); marketplace_* publishes only when asked.'
+              'external sources ask); create_plugin, reload_plugin and check_plugin write one; ' +
+              'marketplace_* publishes only when asked.'
             : flags.extensions
               ? 'Marketplace: search_marketplace and list_extensions browse/list plugins, skills and themes; ' +
                 'install_extension and switch_extension act only when asked (below Auto, sensitive plugins/' +
-                'external sources ask).'
+                'external sources ask); create_plugin, reload_plugin and check_plugin write one.'
               : "Marketplace: marketplace_* publishes the user's skills, workflows and MCP servers to the Kettu " +
                 'Marketplace only when asked (a card below Auto, and for public ones in Auto).') +
             topicSuffix('marketplace'),
@@ -636,6 +642,7 @@ const GUIDE_TOPIC_DESC: ReadonlyArray<readonly [GuideTopic, string]> = [
   ['terminals', 'terminals'],
   ['computer', 'computer (the user’s desktop apps)'],
   ['marketplace', 'marketplace (extensions and publishing)'],
+  ['plugins', 'plugins (writing a Kettu plugin)'],
   ['settings', "settings (Kettu's settings)"],
   ['routines', 'routines (scheduled prompts)'],
   ['mcp', 'mcp (MCP servers)'],

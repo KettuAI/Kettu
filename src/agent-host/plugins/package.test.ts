@@ -371,6 +371,20 @@ describe('a package folder', () => {
     await expect(readPackageFolder(folder)).rejects.toMatchObject({ code: 'invalid_params' })
   })
 
+  it('passes over the dependencies of a folder its author works in, and links beside them not', async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), 'kettu-plugin-folder-'))
+    await writeFile(path.join(root, 'plugin.json'), manifest().data)
+    await mkdir(path.join(root, 'node_modules', '.bin'), { recursive: true })
+    await symlink(root, path.join(root, 'node_modules', '.bin', 'tool'), 'dir')
+    await expect(readPackageFolder(root)).rejects.toMatchObject({ code: 'invalid_params' })
+    const files = await readPackageFolder(root, undefined, true)
+    expect(files.map((file) => file.path)).toEqual(['plugin.json'])
+    await symlink(root, path.join(root, 'up'), 'dir')
+    await expect(readPackageFolder(root, undefined, true)).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+  })
+
   it('stops at the limits', async () => {
     root = await mkdtemp(path.join(os.tmpdir(), 'kettu-plugin-folder-'))
     await writeFile(path.join(root, 'plugin.json'), manifest().data)
