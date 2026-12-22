@@ -279,6 +279,12 @@ export type RemoteDesktopInputEvent =
     }
   | { kind: 'text'; text: string }
 
+/** The input events that move or use the pointer. */
+export type RemoteDesktopPointerEvent = Exclude<
+  RemoteDesktopInputEvent,
+  { kind: 'key' } | { kind: 'text' }
+>
+
 /** Decoded `rd/video` packet with its 24-byte Big-Endian header fields and raw payload. */
 export interface RemoteDesktopVideoPacket {
   kind: RemoteDesktopFrameKind
