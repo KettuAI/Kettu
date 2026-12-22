@@ -41,6 +41,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { filterDelegateAgents, isDelegatableAgentStatus } from './delegation'
 import { readDraftSessionMentions, writeDraftSessionMentions } from './drafts'
+import { addStoredRefs } from './stored-refs'
 
 interface SessionMentionsStore {
   /** By draft: a Bot main session id or `bot:<botId>` draft key. */
@@ -128,17 +129,6 @@ function nextSessionTokenId(used: ReadonlySet<string>): string {
   return `s${n}`
 }
 
-function pruneOverflow(items: readonly SessionMentionRef[], text: string): SessionMentionRef[] {
-  if (items.length <= MAX_STORED_SESSION_MENTIONS) return [...items]
-  const referenced = new Set<string>()
-  TOKEN_RE.lastIndex = 0
-  for (const match of text.matchAll(TOKEN_RE)) referenced.add(match[1]!)
-  const kept = items.filter((item) => referenced.has(item.id))
-  const unreferenced = items.filter((item) => !referenced.has(item.id))
-  const budget = Math.max(0, MAX_STORED_SESSION_MENTIONS - kept.length)
-  return [...unreferenced.slice(-budget), ...kept]
-}
-
 export type AddSessionMentionInput = Omit<SessionMentionRef, 'kind' | 'id'>
 
 /**
@@ -208,7 +198,10 @@ export function addDraftSessionMention(
   for (const id of activeIds) used.add(id)
   const id = nextSessionTokenId(used)
   const created: SessionMentionRef = { kind: 'session', id, ...input }
-  setDraftSessionMentions(draft, pruneOverflow([...current, created], currentText))
+  setDraftSessionMentions(
+    draft,
+    addStoredRefs(current, [created], currentText, TOKEN_RE, MAX_STORED_SESSION_MENTIONS),
+  )
   return sessionMentionToken(id)
 }
 
