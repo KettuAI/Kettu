@@ -5813,6 +5813,8 @@
       "disableOfficialSignedOutDesc": "Official account is not signed in. Hides all official native models and runs only with Model APIs (your terminal sign-in stays intact and can be turned back on anytime).",
       "disableNativeDesc": "Hide all CLI native models and run only with Model APIs. Your terminal configuration stays intact and can be turned back on anytime.",
       "submitNamed": "Add {{name}}",
+      "addAnyway": "Add anyway",
+      "addAnywayHint": "The model list was read, but these endpoints did not pass the test: {{endpoints}}. You can add it anyway, but sessions may fail until they work.",
       "retryBind": "Retry binding",
       "bindFailed": "{{provider}} was created, but binding it to {{agent}} failed: {{error}}. Click Retry binding to finish without creating a duplicate.",
       "disableOfficialFailed": "{{provider}} was created and enabled for {{agent}}, but turning off {{agent}}’s official account failed: {{error}}. Retry or close this dialog.",
