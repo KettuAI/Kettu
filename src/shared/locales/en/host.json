@@ -2647,7 +2647,16 @@
     "helperNotTrusted": "This version of Kettu carries no trusted checksum for the migration helper (kettu-migrate.mjs), so it does not download or run it. You can still import a migration folder or a Bot export (.zip).",
     "helperAddressNotHttps": "The migration helper can only be downloaded from an https address. Check KETTU_MIGRATE_BASE_URL.",
     "packageGone": "Kettu can no longer read the package you chose. Choose the file or folder again, then import it.",
-    "isolatedHistoryMissing": "Its history could not be read from {{path}}, a folder no agent in Kettu uses. Add that folder as an agent, then run the migration again."
+    "isolatedHistoryMissing": "Its history could not be read from {{path}}, a folder no agent in Kettu uses. Add that folder as an agent, then run the migration again.",
+    "folderMissing": "Its folder no longer exists: {{path}}",
+    "noAgent": "No agent is turned on in Kettu. Turn one on, then import it again.",
+    "workspaceNotInPackage": "Its workspace files are not in this package. Import its own folder or .zip to bring them.",
+    "workspaceNotRestored": "Its workspace files could not be restored: {{reason}}",
+    "workspaceFull": "The workspace files are over the total size limit, so this file and those after it were not imported.",
+    "fileTooLarge": "The file is larger than {{mb}} MB.",
+    "scheduleUnsupported": "Kettu does not support its schedule: {{schedule}}",
+    "scriptProjectMissing": "Its project is not in Kettu: {{path}}",
+    "scriptInvalid": "Kettu cannot save this script: {{reason}}"
   },
   "bot": {
     "mainChat": "Main chat",

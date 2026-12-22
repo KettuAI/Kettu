@@ -6531,6 +6531,14 @@
       "receiptSkipped": "Sensitive items skipped",
       "receiptSkippedValue": "{{count}} (credentials & secret-flagged memories)",
       "receiptCount": "{{count}}",
+      "receiptNotImported": "{{count}} not imported",
+      "receiptExisting": "{{count}} already in Kettu",
+      "skipReasons": {
+        "credential": "Left out because it holds or points to sign-in details.",
+        "secret": "Left out because it may contain a password or key.",
+        "authHome": "Left out because it is a sign-in folder.",
+        "outside": "Left out because it is a link or points outside the chosen folder or package."
+      },
       "partialErrorsTitle": "Some items could not be imported",
       "sourceUntouchedFooter": "Original {{tool}} folder was not modified",
       "viewSkipped": "View skipped items",

@@ -6413,6 +6413,14 @@
       "receiptSkipped": "跳过敏感项",
       "receiptSkippedValue": "{{count}} 项（凭据与疑似密钥记忆）",
       "receiptCount": "{{count}} 个",
+      "receiptNotImported": "{{count}} 个未导入",
+      "receiptExisting": "{{count}} 个已在 Kettu 中",
+      "skipReasons": {
+        "credential": "包含或指向登录凭据，未导入。",
+        "secret": "可能含有密码或密钥，未导入。",
+        "authHome": "这是存放登录信息的文件夹，未导入。",
+        "outside": "这是链接，或指向所选文件夹或包之外，未导入。"
+      },
       "partialErrorsTitle": "部分条目未能导入",
       "sourceUntouchedFooter": "原 {{tool}} 目录未做任何修改",
       "viewSkipped": "查看跳过详情",

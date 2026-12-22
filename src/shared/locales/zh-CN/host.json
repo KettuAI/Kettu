@@ -2633,7 +2633,16 @@
     "helperNotTrusted": "当前版本的 Kettu 没有内置可信的迁移脚本（kettu-migrate.mjs）校验值，因此不会下载或运行它。你仍可以导入标准迁移文件夹或 Bot 导出包（.zip）。",
     "helperAddressNotHttps": "迁移脚本只能从 https 地址下载。请检查 KETTU_MIGRATE_BASE_URL。",
     "packageGone": "Kettu 已无法读取所选的包。请重新选择文件或文件夹，再导入。",
-    "isolatedHistoryMissing": "无法从 {{path}} 读取历史记录，Kettu 中没有智能体使用这个目录。请先把该目录添加为智能体，再重新迁移。"
+    "isolatedHistoryMissing": "无法从 {{path}} 读取历史记录，Kettu 中没有智能体使用这个目录。请先把该目录添加为智能体，再重新迁移。",
+    "folderMissing": "它的文件夹已不存在：{{path}}",
+    "noAgent": "Kettu 中没有启用的智能体。请先启用一个，再重新导入。",
+    "workspaceNotInPackage": "这个包里没有它的工作区文件。要带上这些文件，请导入它自己的文件夹或 .zip。",
+    "workspaceNotRestored": "无法恢复它的工作区文件：{{reason}}",
+    "workspaceFull": "工作区文件超过总大小上限，此文件及之后的文件未导入。",
+    "fileTooLarge": "文件超过 {{mb}} MB。",
+    "scheduleUnsupported": "Kettu 不支持它的定时规则：{{schedule}}",
+    "scriptProjectMissing": "它所属的项目不在 Kettu 中：{{path}}",
+    "scriptInvalid": "Kettu 无法保存这个脚本：{{reason}}"
   },
   "bot": {
     "mainChat": "主对话",
