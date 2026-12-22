@@ -458,7 +458,7 @@
     "archivedWithSubs_other": "已归档「{{title}}」和 {{count}} 个子会话",
     "undo": "撤销",
     "openInSplit": "在分屏中打开",
-    "referenceCount_other": "在对话中引用 {{count}} 个会话",
+    "referenceCount_other": "@ {{count}} 个会话到当前对话",
     "splitRight": "放在右侧",
     "splitBelow": "放在下方",
     "noRoom": {

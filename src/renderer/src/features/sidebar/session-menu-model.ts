@@ -123,7 +123,7 @@ export interface SessionMenuContext {
   canFork: boolean
   /** A pane shows the session already. */
   shown?: boolean
-  /** This session is the currently active session in front (hides Reference in conversation). */
+  /** This session is the currently active session in front (hides Mention in conversation). */
   current?: boolean
   place?: SessionMenuPlace
   /** Its folder is on this computer, which its file manager and editors open. */
