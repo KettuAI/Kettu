@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Add01Icon, Delete02Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { WORKFLOW_STEPS_NUMBER_FIELD } from '@shared/number-field'
 import { LIGHT_MODEL_CHARS } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import {
@@ -12,7 +13,6 @@ import {
   DEFAULT_WORKFLOW_STEP_AGENT,
   isInAutoModelPool,
   normalizeAutoModelPool,
-  WORKING_STEP_LIMITS,
   type AutoModelCandidate,
   type CustomModelTier,
   type WorkflowDefaultStepAgent,
@@ -81,14 +81,13 @@ import {
   SettingSwitch,
   Skel,
 } from './controls'
+import { NumberField } from './number-field'
 import { BlockLine, ItemLine, PendingItemRow, RowLine, RowText, Thing } from './rows'
 import { supportsModelProviders } from '@shared/agent-providers'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { modelGroups, modelName, pinnedValue } from './model-picker-options'
 import { useApply } from './use-apply'
 import { changedAgents, changeWorkflowSettings } from './workflow-data'
-
-const STEP_LIMITS = WORKING_STEP_LIMITS.map((n) => ({ value: String(n), label: String(n) }))
 
 const AUTO_POOL_LIST_GLIDE: GlideFillOptions = {
   resolve: (target) => {
@@ -722,13 +721,14 @@ export function StepLimitSelect({ label }: { label: string }) {
   return (
     <>
       <ControlError error={error} />
-      <SettingSelect
+      <NumberField
         label={label}
-        value={String(limit)}
-        options={STEP_LIMITS}
-        onChange={(value) =>
-          apply({ workflow: { maxWorkingSteps: Number(value) as WorkingStepLimit } })
-        }
+        value={limit}
+        spec={WORKFLOW_STEPS_NUMBER_FIELD}
+        data-number-field="workflow-steps"
+        onChange={(next) => {
+          if (next !== null) apply({ workflow: { maxWorkingSteps: next as WorkingStepLimit } })
+        }}
       />
     </>
   )

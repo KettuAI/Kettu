@@ -22,7 +22,8 @@ import {
   AUTO_EXPAND_TOOLS,
   checkCustomProxyUrl,
   cjkFontKey,
-  CODE_SIZES,
+  CODE_SIZE_MAX,
+  CODE_SIZE_MIN,
   CONVERSATION_WIDTHS,
   DEFAULT_TRAY_ICON_COLOR,
   EFFORT_STYLES,
@@ -39,11 +40,16 @@ import {
   RUNNING_SENDS,
   SIDEBAR_ARRANGEMENTS,
   SIDEBAR_STYLES,
+  TERMINAL_FONT_SIZE_MAX,
+  TERMINAL_FONT_SIZE_MIN,
+  TEXT_SIZE_MAX,
+  TEXT_SIZE_MIN,
   THIS_COMPUTER_NAMES,
   THOUGHT_EXPAND_MODES,
   TOKEN_UNITS,
   TRAY_ICON_STYLES,
-  ZOOM_LEVELS,
+  ZOOM_PERCENT_MAX,
+  ZOOM_PERCENT_MIN,
   type AgentProxySettings,
   type SidebarPage,
   type ToolbarHideableItem,
@@ -57,7 +63,7 @@ import {
 } from './shortcuts'
 import { STARTED_LIMIT_MAX, STARTED_LIMIT_MIN, type StartedLimitKey } from './started-sessions'
 import type { AgentId, HarnessId } from './thread'
-import { WORKING_STEP_LIMITS } from './workflow'
+import { WORKING_STEP_LIMITS, type WorkingStepLimit } from './workflow'
 
 /** The sections Settings lists, in its order: this client's, then a host's, then Updates & About. */
 export const SETTINGS_SECTIONS = [
@@ -1212,12 +1218,11 @@ const ENTRIES = {
     keywords: 'appearance.zoom.keywords',
     part: 'desktop',
     access: 'change',
-    ...pick(
-      'appearance',
-      'zoom',
-      (file) => file.appearance.zoom,
-      ZOOM_LEVELS.map((zoom) => ({ value: zoom, label: { text: `${Math.round(zoom * 100)}%` } })),
-    ),
+    kind: 'number',
+    min: ZOOM_PERCENT_MIN,
+    max: ZOOM_PERCENT_MAX,
+    get: (file) => Math.round(file.appearance.zoom * 100),
+    patch: (value) => ({ appearance: { zoom: Number(value) / 100 } }),
   },
   'appearance.text-size': {
     section: 'appearance',
@@ -1228,12 +1233,11 @@ const ENTRIES = {
     keywords: 'appearance.textSize.keywords',
     part: 'desktop',
     access: 'change',
-    ...pick(
-      'appearance',
-      'textSize',
-      (file) => file.appearance.textSize,
-      choices(['small', 'default', 'large'], (size) => `appearance.textSize.${size}`),
-    ),
+    kind: 'number',
+    min: TEXT_SIZE_MIN,
+    max: TEXT_SIZE_MAX,
+    get: (file) => file.appearance.textSize,
+    patch: (value) => ({ appearance: { textSize: Number(value) } }),
   },
   'appearance.code-size': {
     section: 'appearance',
@@ -1244,12 +1248,11 @@ const ENTRIES = {
     keywords: 'appearance.codeSize.keywords',
     part: 'desktop',
     access: 'change',
-    ...pick(
-      'appearance',
-      'codeSize',
-      (file) => file.appearance.codeSize,
-      choices(CODE_SIZES, (size) => `appearance.codeSize.${size}`),
-    ),
+    kind: 'number',
+    min: CODE_SIZE_MIN,
+    max: CODE_SIZE_MAX,
+    get: (file) => file.appearance.codeSize,
+    patch: (value) => ({ appearance: { codeSize: Number(value) } }),
   },
   'appearance.font-ui': userFont('ui'),
   'appearance.font-ui-cjk': userCjkFont('ui'),
@@ -2802,12 +2805,11 @@ const ENTRIES = {
     keywords: 'agents.workflow.keywords',
     part: 'host',
     access: 'change',
-    ...pick(
-      'workflow',
-      'maxWorkingSteps',
-      (file) => file.workflow.maxWorkingSteps,
-      WORKING_STEP_LIMITS.map((n) => ({ value: n, label: { text: String(n) } })),
-    ),
+    kind: 'number',
+    min: WORKING_STEP_LIMITS[0],
+    max: WORKING_STEP_LIMITS[WORKING_STEP_LIMITS.length - 1],
+    get: (file) => file.workflow.maxWorkingSteps,
+    patch: (value) => ({ workflow: { maxWorkingSteps: Number(value) as WorkingStepLimit } }),
   },
   'agents.workflow-default-step-agent': {
     section: 'workflows',
@@ -3402,12 +3404,11 @@ const ENTRIES = {
     description: 'terminal.fontSize.description',
     part: 'desktop',
     access: 'change',
-    ...pick(
-      'terminal',
-      'fontSize',
-      (file) => file.terminal.fontSize,
-      [12, 13, 14].map((size) => ({ value: size, label: { text: `${size}` } })),
-    ),
+    kind: 'number',
+    min: TERMINAL_FONT_SIZE_MIN,
+    max: TERMINAL_FONT_SIZE_MAX,
+    get: (file) => file.terminal.fontSize,
+    patch: (value) => ({ terminal: { fontSize: Number(value) } }),
   },
   'terminal.ctrl-copy-paste': {
     section: 'terminal',

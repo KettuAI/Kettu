@@ -265,6 +265,17 @@ export class SettingsStore {
     const clearedRetiredDefault =
       settings.general.defaultAgent !== null && isRetiredHarness(settings.general.defaultAgent)
     if (clearedRetiredDefault) settings.general.defaultAgent = null
+    // Persist legacy named/offset text and code sizes after migration to numeric pixel values.
+    const rawAppearance =
+      read.kind === 'ok' && isRecord(read.value) && isRecord(read.value.appearance)
+        ? read.value.appearance
+        : null
+    const migratedSizes =
+      rawAppearance !== null &&
+      ((rawAppearance.textSize !== undefined &&
+        rawAppearance.textSize !== settings.appearance.textSize) ||
+        (rawAppearance.codeSize !== undefined &&
+          rawAppearance.codeSize !== settings.appearance.codeSize))
     const store = new SettingsStore(settings, writer(), userDataPath)
     if (loaded.problems.length > 0) {
       log.warn(`settings.json is invalid: ${loaded.problems.join('; ')}`)
@@ -284,7 +295,8 @@ export class SettingsStore {
       migratedTerminal ||
       needsStartedSessionsMigration ||
       migratedFigmaMcp ||
-      clearedRetiredDefault
+      clearedRetiredDefault ||
+      migratedSizes
     ) {
       store.save()
     }

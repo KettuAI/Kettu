@@ -827,21 +827,6 @@
   --prose-scale: 1;
 }
 
-:root[data-text-size='small'] {
-  --prose-size: 14px;
-}
-:root[data-text-size='large'] {
-  --prose-size: 16px;
-}
-:root[data-code-size='small'] {
-  --code-size-offset: -1px;
-  --code-line-height-offset: -2px;
-}
-:root[data-code-size='large'] {
-  --code-size-offset: 1px;
-  --code-line-height-offset: 2px;
-}
-
 /* The keyboard focus ring: the fox at half strength, 1.5 px, 2 px clear of the element. */
 @utility focus-ring {
   &:focus-visible {
