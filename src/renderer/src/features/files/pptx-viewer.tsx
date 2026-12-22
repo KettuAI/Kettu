@@ -205,7 +205,7 @@ export default function PptxStage({
   return (
     <div className="absolute inset-0" data-selectable="">
       <div ref={scroll} tabIndex={0} role="group" aria-label={name} className="kp-word__scroll">
-        <div ref={host} />
+        <div ref={host} data-shadow-pages="" />
       </div>
       {mount &&
         deck &&

@@ -429,6 +429,91 @@ describe('fleetTopology', () => {
   })
 })
 
+describe('paired desktops that share a name', () => {
+  const session = (id: string) => ({
+    device: id,
+    via: 'direct' as const,
+    rtt: 5,
+    since: 1,
+    bytesIn: 0,
+    bytesOut: 0,
+  })
+  const reporting = (devices: PairedDevice[]): RemoteStatus =>
+    status({
+      devices,
+      online: devices.map((entry) => entry.id),
+      sessions: devices.map((entry) => session(entry.id)),
+    })
+  const other = (hostId: string, name: string, fields: Partial<TopoComputer> = {}) => ({
+    hostId,
+    name,
+    platform: 'darwin',
+    online: true,
+    status: null,
+    ...fields,
+  })
+  const linkIds = (topology: Topology): string[] => topology.links.map((link) => link.id).sort()
+  const into = (from: string, hostId: string | null = null): string =>
+    `${from}>${computerNodeId(hostId)}`
+
+  it('never takes one for the computer that reports it', () => {
+    const own = self({ status: reporting([device('d1', 'mac ', 'desktop')]) })
+    for (const draw of [localTopology, fleetTopology]) {
+      const view = draw({ computers: [own] })
+      expect(view.ends.map((end) => end.id)).toEqual([computerNodeId(null), deviceNodeId('d1')])
+      expect(linkIds(view)).toEqual([into(deviceNodeId('d1'))])
+    }
+  })
+
+  it('draws two of one name as devices, each with its own link', () => {
+    const twins = [device('d1', 'Studio', 'desktop'), device('d2', 'Studio', 'desktop')]
+    const computers = [self({ status: reporting(twins) }), other('h1', 'Studio')]
+    for (const draw of [localTopology, fleetTopology]) {
+      expect(linkIds(draw({ computers }))).toEqual([
+        into(deviceNodeId('d1')),
+        into(deviceNodeId('d2')),
+      ])
+    }
+  })
+
+  it('takes one for no computer when two have its name', () => {
+    const view = fleetTopology({
+      computers: [
+        self({ status: reporting([device('d1', 'Studio', 'desktop')]) }),
+        other('h1', 'Studio'),
+        other('h2', 'Studio'),
+      ],
+    })
+    expect(linkIds(view)).toEqual([into(deviceNodeId('d1'))])
+  })
+
+  it('takes none for this computer by name when its id is paired too', () => {
+    const devices = [device('me', 'Old name', 'desktop'), device('d1', 'Mac', 'desktop')]
+    const view = fleetTopology({
+      computers: [self(), other('h1', 'Studio', { status: reporting(devices) })],
+      selfDeviceId: 'me',
+    })
+    expect(linkIds(view)).toEqual([
+      into(computerNodeId(null), 'h1'),
+      into(deviceNodeId('d1'), 'h1'),
+    ])
+  })
+
+  it('says which computers a device is paired with, this one first', () => {
+    const both = device('p', 'Phone')
+    const view = fleetTopology({
+      computers: [
+        other('h1', 'Studio', { status: reporting([both, device('t', 'Tablet')]) }),
+        self({ status: reporting([both]) }),
+      ],
+    })
+    const pairedWith = (id: string) =>
+      view.ends.find((end) => end.id === deviceNodeId(id))?.pairedWith
+    expect(pairedWith('p')).toEqual([null, 'h1'])
+    expect(pairedWith('t')).toEqual(['h1'])
+  })
+})
+
 describe('pathChange', () => {
   const relay = (origin: string, state: TopoRelay['state'] = 'connected'): TopoRelay => ({
     id: relayNodeId(origin),

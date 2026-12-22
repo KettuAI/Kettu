@@ -16,18 +16,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Top window-drag strip above the page header */
-.k-u__drag {
-  position: absolute;
-  z-index: 0;
-  inset: 0 0 auto;
-  height: 36px;
-}
-:root[data-overlay-open] .k-u__drag {
-  -webkit-app-region: no-drag;
-}
-
-/* Page header: title on the left; computer picker, view freshness, and refresh on the right */
+/* A phone's page header, under the corner's buttons: title on the left; computer picker, view
+   freshness, and refresh on the right. Elsewhere the title row has them. */
 .k-u__top {
   position: relative;
   z-index: 1;
@@ -36,10 +26,7 @@
   align-items: center;
   gap: var(--space-2);
   min-height: 34px;
-  padding: 36px var(--k-u-side) 0;
-}
-.k-u__top[data-cornered] {
-  padding-top: 48px;
+  padding: 48px var(--k-u-side) 0;
 }
 .k-u__top-lead {
   display: inline-flex;

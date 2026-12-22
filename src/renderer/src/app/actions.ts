@@ -551,12 +551,14 @@ export async function createSession(
 ): Promise<void> {
   const hostId =
     projectPath !== null ? hostOfPath(projectPath) : parentId ? sessionHost(parentId) : targetHostId
+  const startFolder = projectPath ?? (parentId ? null : (submittedDraft?.scratchFolder ?? null))
   const requestedWorktree = clonePendingWorktree(worktree)
   const draftKey =
     submittedDraft?.draft ??
     newSessionDraftId({
       projectPath,
       noProject: !parentId && projectPath === null,
+      scratchFolder: submittedDraft?.scratchFolder,
       hostId,
       parentId,
     })
@@ -642,7 +644,7 @@ export async function createSession(
     const language = i18n.language || undefined
     const createParams = {
       agentId,
-      projectPath,
+      projectPath: startFolder,
       ...(parentId ? { parentId } : {}),
       ...(options && Object.keys(options).length > 0 ? { options } : {}),
       ...(provider !== undefined ? { provider } : {}),
@@ -651,7 +653,7 @@ export async function createSession(
       ...(requestedWorktree ? { worktree: requestedWorktree } : {}),
       ...(role ? { role } : {}),
     }
-    const summary = await (projectPath === null && !parentId && hostId !== null
+    const summary = await (startFolder === null && !parentId && hostId !== null
       ? hostAt(hostId, 'sessions.create', createParams)
       : host('sessions.create', createParams))
     // 仅清理仍属于本次启动请求的预热会话与临时草稿选项，避免误伤并发新建会话的配置。

@@ -86,6 +86,8 @@ export interface TopoEnd {
   hostId?: string | null
   /** A device's id on the host it is paired with. */
   deviceId?: string
+  /** The host ids of the computers a device is paired with, this one (null) first. */
+  pairedWith?: (string | null)[]
   /**
    * For a computer in the all-computers view: whether its sessions are known, or why not. `old`
    * is a version that does not report them; `offline` is not reached now.
@@ -278,11 +280,14 @@ class Builder {
     }
   }
 
-  device(device: PairedDevice, online: boolean): string {
+  /** A device `computer` is paired with. */
+  device(device: PairedDevice, online: boolean, computer: TopoComputer): string {
     const id = deviceNodeId(device.id)
     const known = this.ends.get(id)
     if (known) {
       known.online ||= online
+      if (computer.self) known.pairedWith?.unshift(computer.hostId)
+      else known.pairedWith?.push(computer.hostId)
       return id
     }
     this.ends.set(id, {
@@ -294,6 +299,7 @@ class Builder {
       online,
       lastSeen: device.lastConnectedAt,
       deviceId: device.id,
+      pairedWith: [computer.hostId],
     })
     return id
   }
@@ -315,15 +321,33 @@ class Builder {
     return id
   }
 
-  /** A desktop device that is one of the computers: the same node, connected the other way. */
+  /**
+   * A desktop device that is one of the computers: the same node, connected the other way. Default
+   * names repeat, so a name tells only when one computer and one paired desktop have it, and a
+   * computer is never one of the devices paired with it.
+   */
   computerOfDevice(device: PairedDevice): string | null {
-    if (this.input.selfDeviceId && device.id === this.input.selfDeviceId) {
-      const self = this.input.computers.find((computer) => computer.self)
-      if (self) return computerNodeId(self.hostId)
+    const { computers, selfDeviceId } = this.input
+    const pairs = (computer: TopoComputer, id: string): boolean =>
+      computer.status?.devices.some((entry) => entry.id === id) ?? false
+    if (selfDeviceId && device.id === selfDeviceId) {
+      const self = computers.find((computer) => computer.self)
+      if (self && !pairs(self, device.id)) return computerNodeId(self.hostId)
     }
     if (device.kind !== 'desktop') return null
-    const match = this.input.computers.find((computer) => sameName(computer.name, device.name))
-    return match ? computerNodeId(match.hostId) : null
+    const [match, ...others] = computers.filter((computer) => sameName(computer.name, device.name))
+    if (!match || others.length > 0 || pairs(match, device.id)) return null
+    // This computer's id already names the device it is.
+    if (match.self && selfDeviceId && computers.some((entry) => pairs(entry, selfDeviceId))) {
+      return null
+    }
+    const twin = computers.some((computer) =>
+      computer.status?.devices.some(
+        (entry) =>
+          entry.kind === 'desktop' && entry.id !== device.id && sameName(entry.name, device.name),
+      ),
+    )
+    return twin ? null : computerNodeId(match.hostId)
   }
 
   /** The device sessions `computer` reports, as links into it. */
@@ -334,13 +358,12 @@ class Builder {
     const sessions = new Map((status.sessions ?? []).map((report) => [report.device, report]))
     for (const device of status.devices) {
       const asComputer = this.computerOfDevice(device)
-      if (asComputer === to) continue
       const report = sessions.get(device.id)
       if (asComputer) {
         if (report) this.links.push(this.sessionLink(report, asComputer, to))
         continue
       }
-      const id = this.device(device, online.has(device.id))
+      const id = this.device(device, online.has(device.id), computer)
       if (report) this.links.push(this.sessionLink(report, id, to))
     }
   }

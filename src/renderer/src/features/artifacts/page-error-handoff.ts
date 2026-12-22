@@ -5,17 +5,9 @@
 import { parseServed } from '@shared/artifact-page'
 import type { PageErrors } from '@shared/artifact-runtime/page-errors'
 import { snippet, type PageError } from '@shared/artifact-runtime/page-messages'
-import { emitAppEvent } from '@renderer/app/events'
-import {
-  flushDraft,
-  newSessionDraftId,
-  readDraft,
-  writeDraft,
-} from '@renderer/features/session/composer/drafts'
-import { host } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
-import { openNewSession } from '@renderer/stores/view'
 import { block, boundary } from './anchors'
+import { NEW_SESSION, sendToSession } from './send-targets'
 
 /** Where an error happened, "app.js:48:3", or null when the page named no script. */
 export function errorPlace(error: PageError): string | null {
@@ -63,17 +55,8 @@ export async function handOffPageErrors(input: {
     i18n.t('artifacts:prompt.errorData', { mark }),
     block(mark, data),
   ].join('\n\n')
-  if (!input.session) {
-    const draftKey = newSessionDraftId({ projectPath: artifact.project })
-    const draft = readDraft(draftKey)
-    writeDraft(draftKey, draft.trim() ? `${draft}\n\n${text}` : text)
-    flushDraft(draftKey)
-    openNewSession(artifact.project, null)
-    emitAppEvent({ kind: 'draft-written', draft: draftKey })
-    return false
-  }
-  await host('sessions.queue', { sessionId: input.session, content: [{ type: 'text', text }] })
-  return true
+  const how = await sendToSession(artifact.project, input.session ?? NEW_SESSION, text)
+  return how === 'sent'
 }
 
 /**
@@ -100,15 +83,6 @@ export async function handOffRepair(input: {
         version: artifact.version,
         reason: input.reason,
       })
-  if (!input.session) {
-    const draftKey = newSessionDraftId({ projectPath: artifact.project })
-    const draft = readDraft(draftKey)
-    writeDraft(draftKey, draft.trim() ? `${draft}\n\n${text}` : text)
-    flushDraft(draftKey)
-    openNewSession(artifact.project, null)
-    emitAppEvent({ kind: 'draft-written', draft: draftKey })
-    return false
-  }
-  await host('sessions.queue', { sessionId: input.session, content: [{ type: 'text', text }] })
-  return true
+  const how = await sendToSession(artifact.project, input.session ?? NEW_SESSION, text)
+  return how === 'sent'
 }

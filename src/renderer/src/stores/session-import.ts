@@ -10,6 +10,8 @@ export interface OpenSessionImportOptions {
   scope?: ImportScope
   /** Project path to scope to (or make available for `This project`). */
   projectPath?: string | null
+  /** Imports everything picked into No project, whatever folder it is from. */
+  noProject?: boolean
   /** Target host ID (`null` for this computer). Derived from `projectPath` when omitted. */
   hostId?: string | null
 }
@@ -20,6 +22,7 @@ export interface SessionImportDialogState {
   requestId: number
   scope: ImportScope
   projectPath: string | null
+  noProject: boolean
   hostId: string | null
 }
 
@@ -35,6 +38,7 @@ export const useSessionImportStore = create<SessionImportDialogState>()(() => ({
   requestId: 0,
   scope: 'all',
   projectPath: null,
+  noProject: false,
   hostId: null,
 }))
 
@@ -45,7 +49,8 @@ export const useSessionImportStore = create<SessionImportDialogState>()(() => ({
  * `This project`.
  */
 export function openSessionImportDialog(options: OpenSessionImportOptions = {}): void {
-  const activeProjectPath = readDefaultProjectPath()
+  const noProject = options.noProject === true
+  const activeProjectPath = noProject ? null : readDefaultProjectPath()
   const rawProjectPath = options.projectPath !== undefined ? options.projectPath : activeProjectPath
   const explicitHost = options.hostId
   const derivedHost =
@@ -65,6 +70,7 @@ export function openSessionImportDialog(options: OpenSessionImportOptions = {}):
     requestId: s.requestId + 1,
     scope,
     projectPath,
+    noProject,
     hostId: derivedHost,
   }))
 }

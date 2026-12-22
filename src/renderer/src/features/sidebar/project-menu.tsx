@@ -57,9 +57,11 @@ import {
   useProjectsStore,
 } from '@renderer/stores/projects'
 import { clearNewRoutineDraft } from '@renderer/stores/routines'
+import { openSessionImportDialog } from '@renderer/stores/session-import'
 import { openRoutine } from '@renderer/stores/view'
 import { windowHost } from '@renderer/stores/window-host'
 import {
+  hostImportsToNoProject,
   isNoProjectMenuItemDisabled,
   isProjectMenuItemDisabled,
   noProjectMenuGroups,
@@ -67,6 +69,7 @@ import {
   projectCopyPathText,
   projectMenuGroups,
   projectOpenWithItems,
+  useProjectHostVersion,
   type NoProjectMenuItem,
   type ProjectMenuItem,
   type ProjectOpenWithItem,
@@ -344,9 +347,11 @@ export function NoProjectMenuItems({
 }) {
   const { t } = useTranslation('sidebar')
   const newSessionShortcut = useFormattedShortcut('newSession')
+  const hostVersion = useProjectHostVersion(hostId)
   const groups = noProjectMenuGroups({
     local: hostId === null,
     canPin: pinned !== undefined,
+    canImport: hostImportsToNoProject(hostVersion),
     finishedCount: onArchiveFinished ? finishedCount : 0,
     away,
   })
@@ -371,6 +376,17 @@ export function NoProjectMenuItems({
           <DropdownMenuItem key={item} disabled={disabled} onClick={() => void onPin(!pinned)}>
             <MenuGlyph icon={pinned ? PinOffIcon : PinIcon} />
             {t(pinned ? 'project.menu.unpinNoProject' : 'project.menu.pinNoProject')}
+          </DropdownMenuItem>
+        )
+      case 'importSessions':
+        return (
+          <DropdownMenuItem
+            key={item}
+            disabled={disabled}
+            onClick={() => openSessionImportDialog({ noProject: true, hostId })}
+          >
+            <MenuGlyph icon={InboxDownloadIcon} />
+            {t('project.importSessions')}
           </DropdownMenuItem>
         )
       case 'archiveFinished':

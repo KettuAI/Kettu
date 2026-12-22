@@ -104,9 +104,9 @@ import { openViewer } from '@renderer/stores/viewer'
 import { SideChatControls } from './side-chat-controls'
 import { sideModelLabel, sideOverridesDifferFromSession } from './side-chat-options'
 import './side-chat.css'
-import { paneGlide } from '@renderer/features/shell/pane-glide'
+import { rowGlide } from '@renderer/lib/row-glide'
 
-const QUEUE_GLIDE = paneGlide('.kc-qi', { own: ':has(:focus-visible)' })
+const QUEUE_GLIDE = rowGlide('.kc-qi', ':has(:focus-visible)')
 
 const NO_ENTRIES: readonly SideChatEntry[] = []
 const NO_QUEUE: readonly SideChatQueuedItem[] = []

@@ -10,8 +10,20 @@ export const DESK =
 export const ON_DESK =
   'relative before:pointer-events-none before:absolute before:inset-0 before:app-region-no-drag'
 
-/** A sheet laid on the desk: the main area, a page or a side pane, as App Shell's main panel. */
-export const SHEET = `${ON_DESK} overflow-clip rounded-card border border-(--border-subtle) bg-app phone:rounded-none phone:border-0`
+/**
+ * A sheet laid on the desk: the main area, a page or a side pane. Its card starts under the
+ * window's title row and its head lies in the row, on the desk (`.kettu-sheet` in affect.css).
+ */
+export const SHEET = `${ON_DESK} kettu-sheet`
+
+/** What holds a sheet below another, whose head lies on the card instead of in the title row. */
+export const SHEET_BELOW = 'kettu-sheet-below'
+
+/** A sheet's head, which `h-top-bar` gives the row's height. */
+export const SHEET_HEAD = 'kettu-sheet-head'
+
+/** What fills a sheet's card under its head, cut to the card's rounded top. */
+export const SHEET_BODY = 'kettu-sheet-body'
 
 /** The corners of a layer over a sheet's whole inside, flush with its rounded 1 px border. */
 export const SHEET_INSIDE = 'rounded-[calc(var(--radius-card)-1px)] phone:rounded-none'
@@ -20,7 +32,7 @@ export const SHEET_INSIDE = 'rounded-[calc(var(--radius-card)-1px)] phone:rounde
 export const SHEET_INSIDE_RADIUS = 'var(--sheet-inside-radius)'
 
 /** The edge of the pane in focus in a split view. */
-export const SHEET_FOCUSED = 'border-(--border-strong)'
+export const SHEET_FOCUSED = '[--sheet-line:var(--border-strong)]'
 
 /**
  * The style of a resizable panel, or a group of them, that holds a sheet, whose ring and shadow

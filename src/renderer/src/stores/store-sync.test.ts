@@ -189,7 +189,8 @@ vi.mock('@renderer/lib/platform', () => ({
   isWeb: false,
   platform: 'darwin',
   hostPlatform: () => 'darwin',
-  hasBand: false,
+  hasCaptionButtons: false,
+  TITLE_ROW: 44,
   formatShortcut: (shortcut: string) => shortcut,
 }))
 
@@ -336,7 +337,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    // An import a test left loading never ends once the next test resets the modules, and the next
+    // import of the same modules then waits for it.
+    await vi.dynamicImportSettled()
     vi.clearAllTimers()
     vi.useRealTimers()
     vi.unstubAllGlobals()
@@ -31108,6 +31112,110 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       answer(taskView('t1', 'stale', 400))
       await action
       expect(useTasksStore.getState().summaries).toEqual({})
+    })
+  })
+
+  describe('New session from an artifact opens where the artifact is (#9000)', () => {
+    const REMOTE_HOST = '0123456789abcdef0123456789abcdef'
+
+    const setup = async () => {
+      const view = await import('./view')
+      const projects = await import('./projects')
+      const drafts = await import('@renderer/features/session/composer/drafts')
+      const actions = await import('@renderer/app/actions')
+      const targets = await import('@renderer/features/artifacts/send-targets')
+      const other: Project = { path: '/repo/other', name: 'Other', lastOpenedAt: 2, missing: false }
+      projects.useProjectsStore.setState({ projects: [other], loaded: true })
+      const shownDraft = () => drafts.readDraft(actions.currentNewSessionDraft())
+      return { view, projects, actions, targets, other, shownDraft }
+    }
+
+    it('lists an archived project again and drafts the text in it', async () => {
+      const { view, projects, targets, other, shownDraft } = await setup()
+      const own: Project = {
+        path: '/repo/own',
+        name: 'Own',
+        lastOpenedAt: 1,
+        missing: false,
+        archivedAt: 5,
+      }
+      projects.useProjectsStore.setState({ projects: [other, own] })
+      hostMock.mockImplementation((method: string) =>
+        Promise.resolve(method === 'projects.add' ? { ...own, archivedAt: null } : undefined),
+      )
+
+      await expect(targets.sendToSession(own.path, targets.NEW_SESSION, 'Ask')).resolves.toBe(
+        'drafted',
+      )
+      expect(hostMock).toHaveBeenCalledWith('projects.add', { path: own.path })
+      expect(view.useViewStore.getState().projectPath).toBe(own.path)
+      expect(shownDraft()).toBe('Ask')
+    })
+
+    it.each([
+      ['this computer', null, '/data/scratch/scratch-2026-12-01-abcdef'],
+      [
+        'another host',
+        REMOTE_HOST,
+        `kettu-host:${REMOTE_HOST}:/data/scratch/scratch-2026-12-01-abcdef`,
+      ],
+    ])('starts with No project in the scratch folder on %s', async (_name, hostId, folder) => {
+      const { view, actions, targets, shownDraft } = await setup()
+      const artifacts = await import('./artifacts')
+      artifacts.useArtifactsStore.setState({
+        list: [{ id: 'a1', project: folder, scratch: true }] as never,
+      })
+
+      await targets.sendToSession(folder, targets.NEW_SESSION, 'Ask')
+      expect(view.useViewStore.getState().main).toMatchObject({
+        kind: 'new',
+        noProject: true,
+        hostId,
+        scratchFolder: folder,
+      })
+      expect(shownDraft()).toBe('Ask')
+
+      hostMock.mockReset()
+      hostMock.mockRejectedValue(new Error('stop here'))
+      await actions.createSession(
+        'claude-code',
+        null,
+        null,
+        [{ type: 'text', text: 'Ask' }],
+        null,
+        null,
+        undefined,
+        null,
+        null,
+        hostId,
+        { draft: actions.currentNewSessionDraft(), text: 'Ask', scratchFolder: folder },
+      )
+      expect(hostMock).toHaveBeenCalledWith(
+        'sessions.create',
+        expect.objectContaining({ projectPath: folder }),
+      )
+
+      // Choosing No project again asks for a folder of its own.
+      view.chooseNewSessionProject(null, hostId)
+      expect(view.useViewStore.getState().main).not.toHaveProperty('scratchFolder')
+    })
+
+    it.each([
+      ['this computer', 'bot-1', '/data/bots/bot-1/workspace'],
+      [
+        'another host',
+        `kettu-host:${REMOTE_HOST}:bot-1`,
+        `kettu-host:${REMOTE_HOST}:C:\\data\\bots\\bot-1\\workspace`,
+      ],
+    ])('chooses the Bot whose space it is on %s', async (_name, botId, folder) => {
+      const { view, targets, shownDraft } = await setup()
+      const bots = await import('./bots')
+      bots.useBotsStore.setState({ byId: { [botId]: { id: botId } } as never })
+
+      await targets.sendToSession(folder, targets.NEW_SESSION, 'Ask')
+      expect(view.useViewStore.getState().main).toMatchObject({ kind: 'new', botId })
+      expect(shownDraft()).toBe('Ask')
+      expect(hostMock).not.toHaveBeenCalledWith('projects.add', expect.anything())
     })
   })
 })

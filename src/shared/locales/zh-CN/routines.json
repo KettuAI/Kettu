@@ -411,7 +411,10 @@
     "duration": "工作了 {{duration}}",
     "working": "已工作 {{duration}}",
     "waitingFor": "已等待 {{duration}}",
-    "announce": "{{name}}：{{status}}"
+    "announce": "{{name}}：{{status}}",
+    "scheduledFor": "原定时间",
+    "againWith": "再跑时使用",
+    "againHint": "按当前设置立即开始一次新运行。提示词里的「今天」指实际运行的那天。"
   },
   "card": {
     "today": "今天",

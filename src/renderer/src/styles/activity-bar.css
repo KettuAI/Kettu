@@ -2,59 +2,26 @@
    All colors come from semantic tokens in tokens.css / theme.css / affect.css. */
 
 /* -- Shell frame & layout in Activity bar mode -- */
-/* Traffic lights (macOS) or corner controls (no lights: full screen, Web, Windows/Linux) start
-   at x = 64, right of the 52 px Activity bar column, so no control sits over the icon column. */
-.kettu-frame.ui-as-app[data-sidebar-style='activity'] > .ui-as-corner,
-.kettu-frame.kettu-band.ui-as-app[data-sidebar-style='activity'] > .ui-as-corner {
-  padding-left: 64px;
+/* The head is the title row's part over the panel; the bar, its rule and the panel start under it. */
+.kettu-frame.ui-as-app[data-sidebar-style='activity'] > .ui-as-side {
+  padding: 0 8px;
 }
-:root[data-client='web'] .kettu-frame.ui-as-app[data-sidebar-style='activity'] {
-  --corner-gap: 0px;
-}
-
-/* macOS / Web (no top title band): the 52 px Activity bar and its 1 px rule run from y = 0.
-   New session spans y 17..53 (centered on y 35, level with the traffic lights and corner controls),
-   while Search and Activity sit in the panel's head row (y 21..49) and panel content starts at y 61. */
-.kettu-frame.ui-as-app[data-sidebar-style='activity']:not(.kettu-band) > .ui-as-side {
-  padding: 0 8px 0 8px;
-}
-.kettu-frame.ui-as-app[data-sidebar-style='activity']:not(.kettu-band)
+.kettu-frame.ui-as-app[data-sidebar-style='activity']
   > .ui-as-side
-  > .ui-as-side__head[data-chrome='mac'],
-.kettu-frame.ui-as-app[data-sidebar-style='activity']:not(.kettu-band)
-  > .ui-as-side
-  > .ui-as-side__head[data-chrome='mac'][data-has-actions] {
+  > .ui-as-side__head[data-chrome='mac'] {
   position: absolute;
-  top: 21px;
+  top: 0;
   right: 8px;
   left: 61px;
   z-index: 2;
-  height: 28px;
-  padding-top: 0;
   margin-bottom: 0;
-  align-items: center;
-  justify-content: flex-end;
   pointer-events: none;
 }
-.kettu-frame.ui-as-app[data-sidebar-style='activity']:not(.kettu-band)
+.kettu-frame.ui-as-app[data-sidebar-style='activity']
   > .ui-as-side
   > .ui-as-side__head
   > .kettu-side-head-actions {
   pointer-events: auto;
-}
-.kettu-frame.ui-as-app[data-sidebar-style='activity']:not(.kettu-band) .kettu-ab-body {
-  margin-top: 0;
-}
-.kettu-frame.ui-as-app[data-sidebar-style='activity']:not(.kettu-band) .kettu-ab-bar {
-  padding: 17px 0 8px;
-}
-.kettu-frame.ui-as-app[data-sidebar-style='activity']:not(.kettu-band) .kettu-ab-panel {
-  padding: 61px 0 8px;
-}
-
-/* Windows / Linux title band: keep the band across the top and start the bar below it. */
-.kettu-frame.kettu-band.ui-as-app[data-sidebar-style='activity'] > .ui-as-side {
-  padding: 0 8px 8px 8px;
 }
 .kettu-ab-body {
   position: relative;
@@ -63,10 +30,7 @@
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
-  margin-top: 12px;
-}
-.kettu-frame.kettu-band.ui-as-app[data-sidebar-style='activity'] .kettu-ab-body {
-  margin-top: 4px;
+  margin-top: var(--title-row);
 }
 
 /* -- Activity bar column (36 px, 8 px padding on each side = 52 px total) -- */
@@ -77,6 +41,7 @@
   align-items: center;
   width: 36px;
   min-height: 0;
+  padding: 4px 0 8px;
 }
 .kettu-ab-bar__top,
 .kettu-ab-bar__foot {
@@ -101,13 +66,6 @@
   align-items: center;
   justify-content: center;
 }
-.kettu-ab-sep {
-  flex: none;
-  width: 18px;
-  height: 1px;
-  margin: 4px 0;
-  background: var(--line);
-}
 .kettu-ab-rule {
   flex: 0 0 1px;
   width: 1px;
@@ -120,6 +78,7 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  padding: 6px 0 8px;
 }
 
 /* -- Activity bar icon buttons (36 x 36, r = 10, 20 px icons) -- */
@@ -617,7 +576,8 @@
 .kettu-frame.ui-as-app[data-sidebar-style='activity'][data-collapsed],
 .kettu-frame.ui-as-app[data-sidebar-style='activity'][data-peek] {
   --side-col: 52px;
-  --corner-inset: max(0px, calc(64px + var(--corner-gap) - 52px + var(--traffic-lights)));
+  --corner-inset: max(0px, calc(20px + var(--traffic-lights) + var(--corner-gap) - 52px));
+  --corner-overlap: max(0px, calc(52px - 20px - var(--traffic-lights) - var(--corner-gap)));
 }
 
 @container ui-as (min-width: 760px) {
@@ -644,9 +604,10 @@
     display: none;
   }
 
-  /* Peek floats the explorer panel card at x = 52 beside the stationary Activity bar; lights and
-     corner controls sit untouched in its head row. */
+  /* Peek floats the explorer panel card at x = 52 under the title row, beside the stationary
+     Activity bar; the lights and the corner controls stay in the row above it. */
   .kettu-frame.ui-as-app[data-sidebar-style='activity'][data-peek] > .ui-as-side {
+    top: var(--title-row);
     width: var(--side-w, 324px);
     border-radius: 0;
     background: transparent;
@@ -658,7 +619,7 @@
     content: '';
     position: absolute;
     z-index: 0;
-    top: var(--frame-gap);
+    top: 0;
     right: 0;
     bottom: var(--frame-gap);
     left: 52px;
@@ -670,32 +631,28 @@
     pointer-events: none;
     animation: kettu-ab-peek-in var(--duration-frame-rise) var(--ease-out-quint) backwards;
   }
-  .kettu-frame.kettu-band.ui-as-app[data-sidebar-style='activity'][data-peek]
-    > .ui-as-side::before {
-    top: 0;
-  }
   .kettu-frame.ui-as-app[data-sidebar-style='activity'][data-peek] > .ui-as-side > .kettu-theme-bg {
-    top: var(--frame-gap);
+    top: 0;
     bottom: var(--frame-gap);
     left: 52px;
     border-radius: var(--radius-card);
   }
-  .kettu-frame.kettu-band.ui-as-app[data-sidebar-style='activity'][data-peek]
+  .kettu-frame.ui-as-app[data-sidebar-style='activity'][data-peek] > .ui-as-side > .kettu-ab-body {
+    margin-top: 0;
+  }
+  /* The page's own head is in the row there, so the panel's buttons are not. */
+  .kettu-frame.ui-as-app[data-sidebar-style='activity'][data-peek]
     > .ui-as-side
-    > .kettu-theme-bg {
-    top: 0;
+    > .ui-as-side__head {
+    display: none;
   }
   .kettu-frame.ui-as-app[data-sidebar-style='activity'][data-peek] > .ui-as-side .kettu-ab-rule {
     visibility: hidden;
   }
-  .kettu-frame.ui-as-app[data-sidebar-style='activity']:not(.kettu-band)[data-peek]
-    > .ui-as-side
-    .kettu-ab-panel {
+  .kettu-frame.ui-as-app[data-sidebar-style='activity'][data-peek] > .ui-as-side .kettu-ab-panel {
     padding-bottom: calc(var(--frame-gap) + 8px);
   }
-  .kettu-frame.ui-as-app[data-sidebar-style='activity'][data-peek]
-    > .ui-as-side
-    :is(.kettu-ab-panel, .ui-as-side__head) {
+  .kettu-frame.ui-as-app[data-sidebar-style='activity'][data-peek] > .ui-as-side .kettu-ab-panel {
     animation: kettu-ab-peek-in var(--duration-frame-rise) var(--ease-out-quint) backwards;
   }
   .kettu-frame.ui-as-app[data-sidebar-style='activity'].kettu-peek-out[data-peek] > .ui-as-side {
@@ -706,7 +663,7 @@
     > .ui-as-side::before,
   .kettu-frame.ui-as-app[data-sidebar-style='activity'].kettu-peek-out[data-peek]
     > .ui-as-side
-    :is(.kettu-ab-panel, .ui-as-side__head) {
+    .kettu-ab-panel {
     opacity: 0;
     translate: -6px 0;
     transition:
@@ -734,7 +691,8 @@
 /* Narrow windows (< 760 px, non-phone): panel collapses first while the 52 px bar stays pinned. */
 @container ui-as (max-width: 759px) {
   .kettu-frame.ui-as-app[data-sidebar-style='activity'] > .ui-as-main {
-    --corner-inset: max(0px, calc(64px + var(--corner-gap) - 52px + var(--traffic-lights)));
+    --corner-inset: max(0px, calc(20px + var(--traffic-lights) + var(--corner-gap) - 52px));
+    --corner-overlap: max(0px, calc(52px - 20px - var(--traffic-lights) - var(--corner-gap)));
     padding-left: 52px;
     margin-left: 0;
   }
@@ -755,11 +713,6 @@
     overflow: visible;
     transition: none;
   }
-  .kettu-frame.kettu-band.ui-as-app[data-sidebar-style='activity']:not([data-drawer])
-    > .ui-as-side {
-    top: var(--title-bar);
-    padding: 0 8px 8px 8px;
-  }
   .kettu-frame.ui-as-app[data-sidebar-style='activity']:not([data-drawer])
     > .ui-as-side
     > .ui-as-side__head {
@@ -775,9 +728,6 @@
     width: min(324px, calc(100% - 48px));
     padding: 0 8px 0 8px;
   }
-  .kettu-frame.kettu-band.ui-as-app[data-sidebar-style='activity'][data-drawer] > .ui-as-side {
-    padding: 0 8px 8px 8px;
-  }
 }
 
 /* -- Reduced motion -- */
@@ -789,9 +739,7 @@
     transition: none !important;
   }
   .kettu-frame.ui-as-app[data-sidebar-style='activity'][data-peek] > .ui-as-side::before,
-  .kettu-frame.ui-as-app[data-sidebar-style='activity'][data-peek]
-    > .ui-as-side
-    :is(.kettu-ab-panel, .ui-as-side__head) {
+  .kettu-frame.ui-as-app[data-sidebar-style='activity'][data-peek] > .ui-as-side .kettu-ab-panel {
     animation: none !important;
     translate: none !important;
   }
@@ -808,7 +756,7 @@
 :root[data-reduce-motion='always']
   .kettu-frame.ui-as-app[data-sidebar-style='activity'][data-peek]
   > .ui-as-side
-  :is(.kettu-ab-panel, .ui-as-side__head) {
+  .kettu-ab-panel {
   animation: none !important;
   translate: none !important;
 }

@@ -19,10 +19,13 @@ import {
 } from '@renderer/features/settings/harness-install'
 import { confirmCliUpdate } from '@renderer/features/updates/command-confirm-model'
 import { errorMessage } from '@renderer/lib/host'
+import { rowGlide } from '@renderer/lib/row-glide'
 import { hasProgram, useAgentsStore } from '@renderer/stores/agents'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openAgentSettings, openHarnessSettings } from '@renderer/stores/view'
 import type { GuideHarness } from './guide-statuses'
+
+const glideAgents = rowGlide('.kettu-guide__row')
 
 const ABOUT = {
   'claude-code': 'newSession.guide.about.claude-code',
@@ -62,7 +65,7 @@ export function AgentGuide({ statuses, bare }: { statuses: AgentStatus[]; bare?:
           <span>{t('newSession.guide.hint')}</span>
         </header>
       )}
-      <ul className="kettu-guide__rows">
+      <ul ref={glideAgents} className="kettu-guide__rows">
         {statuses.map((status) => (
           <GuideRow key={status.id} status={status} />
         ))}

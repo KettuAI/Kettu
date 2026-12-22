@@ -52,10 +52,10 @@
   transition: none;
 }
 .kob[data-band] .kob-stage {
-  margin-top: var(--title-bar);
+  margin-top: var(--title-row);
 }
 .kob[data-band] .kob-desk {
-  padding-top: calc(var(--title-bar) + 16px);
+  padding-top: calc(var(--title-row) + 16px);
 }
 
 /* ---- The split steps: content on the left, the stage on the right */

@@ -59,7 +59,7 @@ import { SettingSwitch } from '@renderer/features/settings/controls'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { tokens } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
-import { pageGlide } from '@renderer/lib/page-glide'
+import { pageGlide } from '@renderer/lib/row-glide'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace } from '@renderer/stores/view'
 import {

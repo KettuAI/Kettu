@@ -49,6 +49,7 @@ import {
   resolveActiveRepository,
   sameRepoPath,
   statusChangedCount,
+  taskRepositoryBranch,
   type MergedRepositoryItem,
 } from '@renderer/stores/project-repos'
 import { useProjectsStore } from '@renderer/stores/projects'
@@ -130,7 +131,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
           : { kind: 'relative', text: '' },
         branch: liveReady
           ? (live.head.branch ?? (live.head.detached ? (live.head.oid?.slice(0, 7) ?? null) : null))
-          : (summary?.branch ?? taskWorktree.branch),
+          : taskRepositoryBranch(summary, taskWorktree.branch),
         upstream: liveReady ? (live.upstream?.name ?? null) : (summary?.upstream ?? null),
         ahead: liveReady ? (live.upstream?.ahead ?? 0) : (summary?.ahead ?? 0),
         behind: liveReady ? (live.upstream?.behind ?? 0) : (summary?.behind ?? 0),

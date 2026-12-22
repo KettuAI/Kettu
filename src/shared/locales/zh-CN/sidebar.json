@@ -182,7 +182,6 @@
     "missing": "未找到",
     "newSessionIn": "在 {{name}} 中新建会话",
     "noProject": "无项目",
-    "noProjectTooltip": "每个会话都在各自的临时文件夹中运行",
     "newSessionNoProject": "新建无项目会话",
     "importSessions": "导入会话…",
     "menu": {
@@ -383,10 +382,7 @@
       "bodyNoSessions": "它会从侧边栏移除；随时可以再打开。"
     },
     "repos": {
-      "headerCount_other": "{{count}} 个仓库",
-      "headerWithChanges": "{{repos}} 个仓库 · {{changes}} 处更改",
-      "moreClean_other": "+{{count}} 个无改动仓库",
-      "clickToOpenGit": "点击仓库在 Git 面板打开"
+      "moreClean_other": "+{{count}} 个无改动仓库"
     }
   },
   "projectGroup": {
@@ -628,7 +624,6 @@
     "selectMatching": "选中匹配的 {{count}} 个",
     "nothingLeft": "这里没有还能导入的会话。",
     "inKettu": "{{count}} 个已在 Kettu 里",
-    "otherFolders": "其他目录",
     "autoAddToSidebar": "导入时自动加入侧边栏",
     "groupCount_other": "{{count}} 条",
     "sessionListLabel": "可导入会话列表",
@@ -677,6 +672,7 @@
     "fromExternalWorktree": "（识别自外部 worktree）",
     "factExecDir": "执行目录",
     "unknownPath": "未知目录",
+    "noProjectFolder": "「无项目」文件夹",
     "factSafety": "安全边界",
     "safetyWorktree": "保留原目录续接，绝不纳入自动清理",
     "safetyReadOnly": "只读扫描，不修改原始会话文件",
@@ -703,6 +699,7 @@
     "continueFailed": "无法切换其他智能体续聊",
     "batchTitle": "正在导入会话（{{done}} / {{total}}）",
     "batchSubtitle": "并发上限 4，导入完成后已选会话会出现在对应项目下。",
+    "batchSubtitleNoProject": "并发上限 4，导入完成后已选会话会出现在「无项目」下。",
     "batchStatusRunning": "正在导入 {{done}} / {{total}}…",
     "batchStatusAttention_other": "{{count}} 条需处理 · 其余已完成",
     "batchStatusStopped": "已导入 {{imported}} 条 · 已停止 {{stopped}} 条",
@@ -961,6 +958,7 @@
     "subagents_other": "{{count}} 个子智能体",
     "commands_other": "{{count}} 条命令",
     "monitors_other": "{{count}} 个监控任务",
+    "workflows_other": "{{count}} 个工作流",
     "scheduled_other": "{{count}} 个定时任务",
     "listSeparator": "、",
     "both": "{{subagents}}、{{commands}}"

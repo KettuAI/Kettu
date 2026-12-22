@@ -26,6 +26,7 @@ import { useWebHostStore } from '@renderer/stores/web-host'
 
 export {
   WORKTREE_SETTINGS_SINCE,
+  hostImportsToNoProject,
   hostSupportsWorktreeSettings,
   isNoProjectMenuItemDisabled,
   isProjectMenuItemDisabled,
@@ -69,7 +70,7 @@ export async function openProjectTerminal(projectPath: string): Promise<void> {
 }
 
 /** The version reported by a remote host (or the web client's host); null on the local desktop host. */
-function useProjectHostVersion(hostId: string | null): string | null {
+export function useProjectHostVersion(hostId: string | null): string | null {
   const other = useHostsStore((s) =>
     hostId === null ? null : (s.status?.hosts?.find((h) => h.id === hostId)?.version ?? null),
   )

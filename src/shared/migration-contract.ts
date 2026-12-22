@@ -198,6 +198,8 @@ export interface SkippedItem {
 export interface MigrationWarning {
   source: MigrationSourceId
   code: string
+  /** What the message is about; without one, the message says it itself. */
+  label?: string
   message: string
   path?: string
 }
@@ -335,7 +337,10 @@ export interface MigrationApplyParams {
 
 export interface MigrationApplyResult {
   projectsAdded: number
+  /** Projects Kettu already had. */
   projectsSkipped: number
+  /** Projects that could not be added; missing from a host older than this count. */
+  projectsFailed?: number
   sessionsImported: number
   sessionsNativeImported: number
   sessionsReplicaImported: number
@@ -346,6 +351,7 @@ export interface MigrationApplyResult {
   botRoutinesCreatedPaused: number
   repoInitScriptsSaved: number
   skippedItems: SkippedItem[]
+  /** Everything that was not imported and why, what `errors` names included. */
   warnings: MigrationWarning[]
   cacheCleared: boolean
   errors: string[]
@@ -930,11 +936,13 @@ export function validateMigrationPlanV1(raw: unknown): PlanValidationResult {
     if (!code || !message) {
       return { ok: false, error: `warnings[${i}] is missing code or message` }
     }
+    const warnLabel = readNonEmptyString(entry.label, 512)
     const warnPath =
       entry.path === undefined ? undefined : (readString(entry.path, 4096) ?? undefined)
     warnings.push({
       source: entry.source,
       code,
+      ...(warnLabel ? { label: warnLabel } : {}),
       message,
       ...(warnPath !== undefined ? { path: warnPath } : {}),
     })

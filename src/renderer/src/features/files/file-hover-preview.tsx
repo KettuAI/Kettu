@@ -65,9 +65,9 @@ import {
 } from './file-hover-model'
 import { FileTypeIcon } from './file-type-icon'
 import { folderOf, nameOf } from './paths'
-import { paneGlide } from '@renderer/features/shell/pane-glide'
+import { rowGlide } from '@renderer/lib/row-glide'
 
-const ENTRIES_GLIDE = paneGlide('button')
+const ENTRIES_GLIDE = rowGlide('button')
 
 type HoverAnchor = ComponentProps<typeof HoverCardContent>['anchor']
 

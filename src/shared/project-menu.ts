@@ -9,10 +9,22 @@ export const WORKTREE_SETTINGS_SINCE = '0.0.38'
  * remote hosts hide the item instead of sending an unsupported RPC.
  */
 export function hostSupportsWorktreeSettings(version: string | null | undefined): boolean {
+  return hostIsSince(version, WORKTREE_SETTINGS_SINCE)
+}
+
+/** First host version that takes a null project, No project, for an import. */
+export const NO_PROJECT_IMPORT_SINCE = '0.1.95'
+
+/** Whether a host reporting `version` imports sessions into No project. */
+export function hostImportsToNoProject(version: string | null | undefined): boolean {
+  return hostIsSince(version, NO_PROJECT_IMPORT_SINCE)
+}
+
+function hostIsSince(version: string | null | undefined, since: string): boolean {
   if (!version) return true
   if (version === '0.0.0' || version.startsWith('0.0.0-')) return true
   if (!VERSION.test(version)) return true
-  return compareVersions(version, WORKTREE_SETTINGS_SINCE) >= 0
+  return compareVersions(version, since) >= 0
 }
 
 export type ProjectMenuItem =
@@ -113,13 +125,16 @@ export function isProjectMenuItemDisabled(
   }
 }
 
-export type NoProjectMenuItem = 'newSession' | 'pin' | 'archiveFinished' | 'showArchived'
+export type NoProjectMenuItem =
+  'newSession' | 'pin' | 'importSessions' | 'archiveFinished' | 'showArchived'
 
 export interface NoProjectMenuContext {
   /** True when the No project group belongs to this computer. */
   local: boolean
   /** Whether the host supports pinning the No project group. */
   canPin: boolean
+  /** Whether the host can import sessions into No project. */
+  canImport: boolean
   /** Count of finished, archivable sessions in the No project group. */
   finishedCount?: number
   /** Whether the remote host is offline / unreachable. */
@@ -130,6 +145,7 @@ export interface NoProjectMenuContext {
 export function noProjectMenuGroups(ctx: NoProjectMenuContext): NoProjectMenuItem[][] {
   const groups: NoProjectMenuItem[][] = [
     ['newSession', ...(ctx.canPin ? (['pin'] as const) : [])],
+    ctx.canImport ? ['importSessions'] : [],
     [...((ctx.finishedCount ?? 0) > 0 ? (['archiveFinished'] as const) : []), 'showArchived'],
   ]
   return groups.filter((group) => group.length > 0)
@@ -143,6 +159,7 @@ export function isNoProjectMenuItemDisabled(
   switch (item) {
     case 'newSession':
     case 'pin':
+    case 'importSessions':
     case 'archiveFinished':
     case 'showArchived':
       return ctx.away

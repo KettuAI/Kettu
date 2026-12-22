@@ -5,6 +5,7 @@
 
 import {
   ATTENTION_SETTING,
+  attentionBackgroundTasks,
   attentionNotice,
   attentionSoundScenario,
   pushedAttention,
@@ -87,7 +88,12 @@ import {
   saveMedia,
   type SaveProgress,
 } from './media'
-import { browserNotifications, notifyAttention, notifyTest } from './notifications'
+import {
+  browserNotifications,
+  notifyAttention,
+  notifyTest,
+  type WebNotifyDeps,
+} from './notifications'
 import { playWebAudioBytes, playWebNotificationSound } from '@renderer/lib/notification-sound'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import type { SettingsFile } from '@shared/settings'
@@ -464,14 +470,24 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       context.push?.active === true &&
       pushedAttention({ type: 'host:attention', ...attention } as AttentionMessage) !== null
     noteTabAttention(attention, { settings: () => currentSettings, inFront })
-    notifyAttention(attention, {
+    const deps: WebNotifyDeps = {
       notifications: browserNotifications(),
       settings: () => currentSettings,
       inFront,
       open,
       // The host pushes a page out of view what it pushes any device.
       pushed: () => isPushed,
-    })
+    }
+    if (attentionBackgroundTasks(attention) > 0 && !inFront()) {
+      void import('@renderer/lib/i18n').then(({ i18n }) =>
+        notifyAttention(attention, {
+          ...deps,
+          stillRunning: (count, body) => i18n.t('web:notifications.stillRunning', { count, body }),
+        }),
+      )
+    } else {
+      notifyAttention(attention, deps)
+    }
     if (!isPushed && currentSettings.notifications[ATTENTION_SETTING[attention.kind]]) {
       const scenario = attentionSoundScenario(attention)
       const preset = resolveNotificationSound(currentSettings.notifications, scenario, {

@@ -337,6 +337,10 @@
   height: 24px;
   color: var(--text-secondary);
 }
+/* Under the row's text: its padding, its mark and the gap after it. */
+.kbg-row + .k-run-failure {
+  padding-left: calc(16px + 24px + var(--space-3));
+}
 .kbg-level {
   display: inline-flex;
   align-items: center;
@@ -1617,6 +1621,7 @@
 }
 .kbp-main-area {
   position: relative;
+  margin-top: calc(var(--head-height) + var(--border-width));
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -3506,7 +3511,7 @@ button.kbs-crumb:hover {
   opacity: 1;
 }
 
-/* The column itself: docked right of 1px --border-default, or floating card in narrow windows. */
+/* The column itself: docked right of a 1px divider, or floating card in narrow windows. */
 .kbp-side {
   position: relative;
   display: flex;
@@ -3514,8 +3519,21 @@ button.kbs-crumb:hover {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  border-left: var(--border-width) solid var(--border-default);
-  background: var(--bg-app);
+  padding-left: var(--border-width);
+}
+/* The divider runs down the card, not through the title row. */
+.kbp-side::before,
+.kbp-browser::before {
+  content: '';
+  position: absolute;
+  inset: var(--sheet-body) auto 0 0;
+  width: var(--border-width);
+  background: var(--border-default);
+}
+.kbp-side--float::before,
+.kbp-browser--overlay::before,
+.kbp-browser--maximized::before {
+  display: none;
 }
 .kbp-float-backdrop {
   position: absolute;
@@ -3523,9 +3541,10 @@ button.kbs-crumb:hover {
   z-index: 15;
   background: transparent;
 }
+/* It floats on the card, clear of the title row, where the window's own buttons can be. */
 .kbp-float-wrap {
   position: absolute;
-  top: 6px;
+  top: calc(var(--title-row) + 6px);
   right: 6px;
   bottom: 6px;
   z-index: 20;
@@ -3568,7 +3587,8 @@ button.kbs-crumb:hover {
   animation: none;
 }
 .kbp-side--float {
-  border-left: 0;
+  padding-left: 0;
+  background: var(--bg-app);
   border-radius: var(--radius-card);
   box-shadow:
     0 0 0 1px var(--border-default),
@@ -3579,11 +3599,14 @@ button.kbs-crumb:hover {
 /* Corner controls (settings gear + collapse button), matching the top bar icon spot. */
 .kbp-tools {
   position: absolute;
-  top: 12px;
-  right: 12px;
+  top: calc((var(--head-height) - var(--control-height)) / 2);
+  right: calc(12px + var(--caption-room));
   z-index: 4;
   display: flex;
   gap: calc(6px * var(--spacing-scale));
+}
+.kbp-side--float > .kbp-tools {
+  right: 12px;
 }
 
 /* Main scroll area holding identity header, sticky switcher, and section body. */
@@ -3602,7 +3625,7 @@ button.kbs-crumb:hover {
   flex: none;
   flex-direction: column;
   align-items: center;
-  padding: 26px 28px 18px;
+  padding: 14px 28px 18px;
   text-align: center;
 }
 .kbp-id__name {
@@ -3642,10 +3665,9 @@ button.kbs-crumb:hover {
 }
 
 /*
- * Compact one-line identity revealed when scrolled past the full header. It follows the scroll
- * position (--kbp-y, --kbp-th, written on it by the column) instead of a toggled class: its opaque
- * band covers the profile as soon as the profile reaches it, and its content fades in over the
- * last 24px before the threshold, on a band that is already opaque.
+ * Compact one-line identity in the column's part of the title row, revealed when scrolled past the
+ * full header. It follows the scroll position (--kbp-y, --kbp-th, written on it by the column)
+ * instead of a toggled class: its content fades in over the last 24px before the threshold.
  */
 .kbp-mini {
   position: absolute;
@@ -3656,20 +3678,12 @@ button.kbs-crumb:hover {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  height: var(--top-bar, 52px);
-  padding: 0 96px 0 20px;
+  height: var(--head-height);
+  padding: 0 calc(96px + var(--caption-room)) 0 20px;
   font-size: var(--text-subheading, calc(15px * var(--type-scale-heading)));
   font-weight: var(--weight-semibold);
   color: var(--fill-ink);
   pointer-events: none;
-}
-.kbp-mini::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  background: var(--bg-app);
-  opacity: clamp(0, calc(var(--kbp-y, 0) / 26), 1);
 }
 .kbp-mini > * {
   opacity: clamp(0, calc((var(--kbp-y, 0) - var(--kbp-th, 1000) + 24) / 24), 1);
@@ -3697,13 +3711,13 @@ button.kbs-crumb:hover {
 }
 
 /*
- * SegmentedControl container (12px outer margin, sticky below the 52px compact bar). Its box
- * never changes with the scroll: it sticks 2px higher so its top padding tucks under the bar,
+ * SegmentedControl container (12px outer margin, sticky at the list's top). Its box
+ * never changes with the scroll: it sticks 2px higher so its top padding tucks under the edge,
  * and only the hairline under it fades in once it is stuck.
  */
 .kbp-seg {
   position: sticky;
-  top: calc(var(--top-bar, 52px) - 2px);
+  top: -2px;
   z-index: 2;
   flex: none;
   padding: 2px 12px 14px;
@@ -4414,16 +4428,15 @@ button.kbs-crumb:hover {
   text-transform: uppercase;
 }
 
-/* 52px back header for in-column Task detail and File preview (clears top-right tools). */
+/* Back header for in-column Task detail and File preview, in the title row (clears the tools). */
 .kbp-subhead {
   display: flex;
   flex: none;
   align-items: center;
   gap: var(--space-2);
-  height: var(--top-bar, 52px);
-  padding: 0 96px 0 14px;
-  border-bottom: var(--border-width) solid var(--border-subtle);
-  background: var(--bg-app);
+  height: var(--head-height);
+  margin-bottom: var(--border-width);
+  padding: 0 calc(96px + var(--caption-room)) 0 14px;
 }
 .kbp-subhead__back {
   display: inline-flex;
@@ -4521,21 +4534,21 @@ button.kbs-crumb:hover {
   min-width: 0;
   min-height: 0;
   height: 100%;
-  border-left: var(--border-width) solid var(--border-default);
-  background: var(--bg-app);
+  padding-left: var(--border-width);
 }
 .kbp-browser--resizing {
   transition: none;
 }
 .kbp-browser--overlay {
   position: absolute;
-  top: 6px;
+  top: calc(var(--title-row) + 6px);
   right: 6px;
   bottom: 6px;
   z-index: 20;
   height: auto;
   max-width: calc(100% - 12px);
-  border-left: 0;
+  padding-left: 0;
+  background: var(--bg-app);
   border-radius: var(--radius-card);
   box-shadow:
     0 0 0 1px var(--border-default),
@@ -4547,7 +4560,16 @@ button.kbs-crumb:hover {
   inset: 0;
   z-index: 22;
   width: 100%;
-  border-left: 0;
+  padding-left: 0;
+  background: linear-gradient(var(--bg-app), var(--bg-app)) no-repeat 0 var(--sheet-body);
+}
+.kbp-browser--maximized::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 auto;
+  height: var(--title-row);
+  background: var(--sheet-head-fill);
 }
 
 .kbp-browser__head {
@@ -4555,11 +4577,15 @@ button.kbs-crumb:hover {
   flex: none;
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
-  height: var(--top-bar);
+  height: var(--head-height);
   min-width: 0;
-  padding: 0 8px 0 10px;
+  margin-bottom: var(--border-width);
+  padding: 0 calc(8px + var(--caption-room)) 0 10px;
+}
+.kbp-browser--overlay > .kbp-browser__head {
+  padding-right: 8px;
+  margin-bottom: 0;
   border-bottom: var(--border-width) solid var(--border-subtle);
-  background: var(--bg-app);
 }
 .kbp-browser__title {
   display: flex;

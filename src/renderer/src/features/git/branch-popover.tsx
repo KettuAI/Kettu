@@ -8,11 +8,11 @@ import {
 } from '@hugeicons/core-free-icons'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useTranslation } from 'react-i18next'
-import type { GitStatus, PullRequest } from '@shared/git'
+import { changedFileCount, type GitStatus, type PullRequest } from '@shared/git'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
-import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
+import { glideRef } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { ghStateOf, glabStateOf, useGitStore } from '@renderer/stores/git'
 import { BranchTree } from './branch-tree'
@@ -30,7 +30,7 @@ export { CopyButton } from './copy-button'
 /** Uncommitted files shown before "N more", which opens them in the Git pane. */
 const CHANGES_SHOWN = 4
 
-const ROWS_GLIDE: GlideFillOptions = {
+const attachRowsGlide = glideRef({
   resolve: (target) => {
     const row = target.closest('[data-git-line]')
     if (!row) return null
@@ -38,11 +38,7 @@ const ROWS_GLIDE: GlideFillOptions = {
     return target.closest('[data-git-lines]')?.querySelector('[data-git-line]:focus-visible') ?? row
   },
   followFocus: true,
-}
-
-function attachRowsGlide(el: HTMLDivElement | null): (() => void) | undefined {
-  return el && supportsFineHover() ? attachGlideFill(el, ROWS_GLIDE) : undefined
-}
+})
 
 /**
  * The branch, how far it is from a merge, the one step to take next, then below, scrolling on
@@ -69,7 +65,7 @@ export function BranchPopover({
   const hostId = hostOfPath(status.projectPath)
   const gh = useGitStore((s) => ghStateOf(s, hostId))
   const glab = useGitStore((s) => glabStateOf(s, hostId, status.remote?.gitlab))
-  const count = changeTotal(status)
+  const count = changedFileCount(status.changes)
   const changes = useChanges(status.projectPath, count > 0)
   const fixChecks = (): void => {
     const text = handOffText('handOffFix', status, pr, changes.data, t)
@@ -117,11 +113,6 @@ export function BranchPopover({
       </div>
     </div>
   )
-}
-
-function changeTotal(status: GitStatus): number {
-  const { staged, unstaged, untracked, conflicted } = status.changes
-  return staged + unstaged + untracked + conflicted
 }
 
 function Header({

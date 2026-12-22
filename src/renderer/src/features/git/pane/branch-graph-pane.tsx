@@ -89,13 +89,10 @@ import { ErrorRow, LineCounts } from '../rows'
 import { projectRelative } from '../sync'
 import { useCommit, useCommitFileDiff } from '../use-git-data'
 import { prepareInlineDiff, toggleExpandedPath } from './inline-diff-model'
-import { paneGlide, VIRTUAL_GAPS } from '@renderer/features/shell/pane-glide'
+import { rowGlide, virtualGaps } from '@renderer/lib/row-glide'
 
-const COMMITS_GLIDE = paneGlide('[data-graph-commit]', {
-  own: '[data-selected]',
-  gaps: VIRTUAL_GAPS,
-})
-const FILES_GLIDE = paneGlide('[data-graph-file]', { own: '[data-expanded]' })
+const COMMITS_GLIDE = rowGlide('[data-graph-commit]', '[data-selected]', virtualGaps)
+const FILES_GLIDE = rowGlide('[data-graph-file]', '[data-expanded]')
 
 const ROW_HEIGHT = 36
 const ROW_MID = ROW_HEIGHT / 2

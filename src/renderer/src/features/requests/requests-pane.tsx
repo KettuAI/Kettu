@@ -66,9 +66,9 @@ import { panelSession } from '@renderer/stores/view'
 import { REQUESTS_ICON } from './icon'
 import { useModelRequests, useRequestRaw } from './use-model-requests'
 import './requests-pane.css'
-import { paneGlide } from '@renderer/features/shell/pane-glide'
+import { rowGlide } from '@renderer/lib/row-glide'
 
-const REQUESTS_GLIDE = paneGlide('.kr-row', { own: '[data-open]' })
+const REQUESTS_GLIDE = rowGlide('.kr-row', '[data-open]')
 
 const ACTION_GLYPH: Record<RequestActionKind, IconSvgElement> = {
   thinking: KIND_GLYPH.think,
@@ -163,6 +163,7 @@ export default function RequestsPane({ panel }: { panel: string }) {
         requests={count}
         more={data.more}
         loadingOlder={data.loadingOlder}
+        olderFailed={data.olderFailed}
         onOlder={data.loadOlder}
       />
     )
@@ -207,6 +208,7 @@ function RequestList({
   requests,
   more,
   loadingOlder,
+  olderFailed,
   onOlder,
 }: {
   sessionId: string
@@ -220,6 +222,7 @@ function RequestList({
   requests: number | null
   more: boolean
   loadingOlder: boolean
+  olderFailed: boolean
   onOlder: () => void
 }) {
   const { t } = useTranslation('requests')
@@ -243,7 +246,8 @@ function RequestList({
   useEffect(() => {
     const root = scroller.current
     const target = sentinel.current
-    if (!root || !target || !more) return
+    // A failed page waits for Retry instead of failing again on every scroll.
+    if (!root || !target || !more || olderFailed) return
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) onOlder()
@@ -252,7 +256,7 @@ function RequestList({
     )
     observer.observe(target)
     return () => observer.disconnect()
-  }, [more, onOlder])
+  }, [more, olderFailed, onOlder])
 
   return (
     <div ref={scroller} className="kr-scroll">
@@ -284,7 +288,22 @@ function RequestList({
             />
           )}
           <div ref={sentinel} className="kr-older">
-            {more ? (loadingOlder ? t('loadingOlder') : t('older')) : t('start')}
+            {olderFailed ? (
+              <span role="alert" className="kr-older__error">
+                {t('olderFailed')}
+                <Button size="xs" variant="outline" onClick={onOlder}>
+                  {t('error.retry')}
+                </Button>
+              </span>
+            ) : more ? (
+              loadingOlder ? (
+                t('loadingOlder')
+              ) : (
+                t('older')
+              )
+            ) : (
+              t('start')
+            )}
           </div>
           {turns.map((turn) => {
             const open = !isFolded(turn)

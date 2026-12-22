@@ -200,7 +200,6 @@
     "missing": "Missing",
     "newSessionIn": "New session in {{name}}",
     "noProject": "No project",
-    "noProjectTooltip": "Each runs in a scratch folder of its own",
     "newSessionNoProject": "New session with No project",
     "importSessions": "Import sessions…",
     "menu": {
@@ -408,12 +407,8 @@
       "bodyNoSessions": "It leaves the sidebar and can be opened again any time."
     },
     "repos": {
-      "headerCount_one": "{{count}} repository",
-      "headerCount_other": "{{count}} repositories",
-      "headerWithChanges": "{{repos}} repositories · {{changes}} changes",
       "moreClean_one": "+{{count}} clean repository",
-      "moreClean_other": "+{{count}} clean repositories",
-      "clickToOpenGit": "Click a repo to open in Git"
+      "moreClean_other": "+{{count}} clean repositories"
     }
   },
   "projectGroup": {
@@ -681,7 +676,6 @@
     "selectMatching": "Select {{count}} matching",
     "nothingLeft": "Nothing left to import here.",
     "inKettu": "{{count}} already in Kettu",
-    "otherFolders": "Other folders",
     "autoAddToSidebar": "Auto-add to sidebar",
     "groupCount_one": "{{count}} session",
     "groupCount_other": "{{count}} sessions",
@@ -739,6 +733,7 @@
     "fromExternalWorktree": "(identified from external worktree)",
     "factExecDir": "Execution directory",
     "unknownPath": "Unknown directory",
+    "noProjectFolder": "A No project folder",
     "factSafety": "Safety boundary",
     "safetyWorktree": "Preserved for resume, never auto-cleaned",
     "safetyReadOnly": "Read-only · source files untouched",
@@ -766,6 +761,7 @@
     "continueFailed": "Could not continue session with another Agent",
     "batchTitle": "Importing sessions ({{done}} / {{total}})",
     "batchSubtitle": "Bounded concurrency of 4. Imported sessions will appear under their corresponding projects.",
+    "batchSubtitleNoProject": "Bounded concurrency of 4. Imported sessions will appear under No project.",
     "batchStatusRunning": "Importing {{done}} of {{total}}…",
     "batchStatusAttention_one": "{{count}} needs attention · rest completed",
     "batchStatusAttention_other": "{{count}} need attention · rest completed",
@@ -1066,6 +1062,8 @@
     "commands_other": "{{count}} commands",
     "monitors_one": "{{count}} monitor",
     "monitors_other": "{{count}} monitors",
+    "workflows_one": "{{count}} workflow",
+    "workflows_other": "{{count}} workflows",
     "scheduled_one": "{{count}} scheduled task",
     "scheduled_other": "{{count}} scheduled tasks",
     "listSeparator": ", ",

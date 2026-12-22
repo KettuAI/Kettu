@@ -119,6 +119,7 @@ import { isMod } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import { cn } from '@renderer/lib/utils'
+import { rowGlide } from '@renderer/lib/row-glide'
 import { useAccountStore } from '@renderer/stores/account'
 import { draftAttachments, selectDraft, useAttachmentsStore } from '@renderer/stores/attachments'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -324,6 +325,8 @@ import { StatusGlint, TurnDots } from './turn-dots'
 import { useSessionView } from './use-thread'
 import { isPhoneWindow } from '@renderer/features/shell/narrow'
 
+const glidePickup = rowGlide('.kettu-pickup__row')
+
 function draftHoldsMessage(key: string): boolean {
   const live = draftAttachments(key)
   return hasMessage(
@@ -416,6 +419,7 @@ export function NewSessionView({
   project,
   folder = null,
   noProject = false,
+  scratchFolder = null,
   hostId: chosenHost = null,
   parentId = null,
   botId = null,
@@ -426,6 +430,8 @@ export function NewSessionView({
   /** Chosen source folder within `project` when the project has multiple source folders. */
   folder?: string | null
   noProject?: boolean
+  /** The existing scratch folder a No project session starts in, in place of a new one. */
+  scratchFolder?: string | null
   /** The host chosen before a project, null for this computer; a project decides it once chosen. */
   hostId?: string | null
   /** A sub-session of that session, in its project. */
@@ -486,6 +492,7 @@ export function NewSessionView({
   const draftKey = newSessionDraftId({
     projectPath: startPath,
     noProject: noProject || !!parent?.scratch,
+    scratchFolder,
     hostId,
     parentId,
     botId: selectedBot?.id ?? null,
@@ -558,6 +565,7 @@ export function NewSessionView({
                   project={project}
                   folder={folder}
                   noProject={noProject}
+                  scratchFolder={scratchFolder}
                   parent={parent}
                   selectedBot={selectedBot}
                   draftBridge={draftBridge}
@@ -627,6 +635,7 @@ function DraftComposer({
   project,
   folder,
   noProject,
+  scratchFolder,
   parent,
   selectedBot,
   draftBridge,
@@ -641,6 +650,7 @@ function DraftComposer({
   project: Project | null
   folder: string | null
   noProject: boolean
+  scratchFolder: string | null
   parent: SessionSummary | undefined
   selectedBot: BotView | null
   /** Shared live text bridge so Pick up / StarLine hide in the same commit without re-rendering NewSessionView. */
@@ -1238,10 +1248,10 @@ function DraftComposer({
   useEffect(() => {
     prepareFor(
       !inBotMode && agentId && ready && agentsRead && !signIn
-        ? { hostId, agentId, projectPath, parentId }
+        ? { hostId, agentId, projectPath: projectPath ?? scratchFolder, parentId }
         : null,
     )
-  }, [inBotMode, hostId, agentId, ready, agentsRead, signIn, projectPath, parentId])
+  }, [inBotMode, hostId, agentId, ready, agentsRead, signIn, projectPath, scratchFolder, parentId])
 
   // Without a folder nothing is prepared, so an agent with no options cached reads them once, and
   // the menu lists its models before a project is chosen.
@@ -1728,7 +1738,7 @@ function DraftComposer({
         role?.ref ?? null,
         hostId,
         paneId,
-        { draft: draftKey, text: baseText },
+        { draft: draftKey, text: baseText, ...(scratchFolder ? { scratchFolder } : {}) },
         providerArg,
       )
     } finally {
@@ -2749,7 +2759,7 @@ function PickUp({ hidden }: { hidden: boolean }) {
       className="kettu-pickup"
       data-hidden={hidden || undefined}
     >
-      <div className="kettu-pickup__body">
+      <div ref={glidePickup} className="kettu-pickup__body">
         <h2 id="new-session-pickup" className="kettu-pickup__label">
           {t('newSession.pickup.title')}
         </h2>

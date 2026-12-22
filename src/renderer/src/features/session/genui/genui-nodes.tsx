@@ -27,7 +27,7 @@ import {
   type GenUiValue,
 } from '@shared/genui'
 import { cn } from '@renderer/lib/utils'
-import { rowGlide } from '../row-glide'
+import { rowGlide } from '@renderer/lib/row-glide'
 
 const glideChecks = rowGlide('.ks-genui-check:not(:has(:disabled))')
 

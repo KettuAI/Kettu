@@ -53,6 +53,7 @@ import {
   DEFAULT_IMPORT_BATCH_CONCURRENCY,
   MAX_IMPORT_BATCH_CONCURRENCY,
   canonicalConfigDirKey,
+  noProjectImportTier,
   sessionImportDedupeKey,
   type DiscoverImportableParams,
   type DiscoverImportableResult,
@@ -1213,7 +1214,11 @@ export interface SessionEvents {
     body: string,
     request?: AttentionRequest,
     facts?: RequestFacts,
-    meta?: { changedFiles?: number; soundScenario?: NotificationSoundScenario },
+    meta?: {
+      changedFiles?: number
+      backgroundTasks?: number
+      soundScenario?: NotificationSoundScenario
+    },
   ): void
   /** A native subagent finished a running turn (sound-only cue; emits no OS banner). */
   subagentEnded?(sessionId: string): void
@@ -27332,6 +27337,7 @@ export class SessionManager {
 
     let commands = 0
     let monitors = 0
+    let workflows = 0
     let scheduled = 0
     let passiveDaemons = 0
     for (const task of live.thread.session.background ?? []) {
@@ -27343,12 +27349,14 @@ export class SessionManager {
         (hasSwarm && activeSubagents === 0 && task.kind === 'shell' && !task.schedule)
       ) {
         passiveDaemons++
+      } else if (task.kind === 'workflow') {
+        workflows++
       } else {
         commands++
       }
     }
     const totalScheduled = Math.max(scheduled, live.scheduled)
-    if (commands + monitors + totalScheduled + activeSubagents === 0) {
+    if (commands + monitors + workflows + totalScheduled + activeSubagents === 0) {
       if (!idleWaiting) return null
       if (passiveDaemons > 0 || hasSwarm || live.turn?.notifiedByWait === true) {
         return null
@@ -27359,6 +27367,7 @@ export class SessionManager {
       commands,
       subagents: activeSubagents,
       ...(monitors > 0 ? { monitors } : {}),
+      ...(workflows > 0 ? { workflows } : {}),
       ...(totalScheduled > 0 ? { scheduled: totalScheduled } : {}),
       reportsBack: idleWaiting || live.connection?.reportsBack === true,
     }
@@ -37773,10 +37782,15 @@ export class SessionManager {
   ): void {
     const text = reply ?? turnEndText(stopReason)
     const soundScenario = turnEndedSoundScenario(live.record.origin, live.record.startedBy)
+    const still = this.stillRunning(live)
+    const backgroundTasks = still
+      ? still.commands + still.subagents + (still.monitors ?? 0) + (still.workflows ?? 0)
+      : 0
     const attentionMeta =
-      changed > 0 || soundScenario
+      changed > 0 || backgroundTasks > 0 || soundScenario
         ? {
             ...(changed > 0 ? { changedFiles: changed } : {}),
+            ...(backgroundTasks > 0 ? { backgroundTasks } : {}),
             ...(soundScenario ? { soundScenario } : {}),
           }
         : undefined
@@ -53681,6 +53695,18 @@ export class SessionManager {
         cause: 'imported_replica',
       })
     }
+    if (turns[0]?.olderOmitted) {
+      push({
+        kind: 'notice',
+        id: `imp-n-${seq}`,
+        severity: 'info',
+        title: t('session.importedOlderOmittedTitle'),
+        description: t('session.importedOlderOmittedDescription', {
+          count: turns.length,
+          agent: options.sourceLabel,
+        }),
+      })
+    }
 
     for (const turn of turns) {
       const text = turn.text.trim()
@@ -53825,9 +53851,44 @@ export class SessionManager {
     }
   }
 
+  /** Imports into the asked project, or into No project when none is named or known. */
   private async importResolved(
     params: SessionImportParams,
     resolved: ResolvedImport,
+  ): Promise<SessionSummary> {
+    const session = resolved.candidate?.session
+    const noProject =
+      params.projectPath === null || !(params.overrideCwd ?? session?.cwd ?? params.projectPath)
+    if (!noProject) return this.importInto(params, resolved, false)
+    const { scratch } = this.deps
+    const folder = await scratch.create()
+    const copied =
+      session && !session.unregisteredConfigDir && noProjectImportTier(session) === 'replica'
+    let used = false
+    try {
+      const summary = await this.importInto(
+        {
+          ...params,
+          projectPath: folder,
+          overrideCwd: folder,
+          externalWorktree: false,
+          autoAddProject: false,
+          ...(copied ? { tier: 'replica' as const } : {}),
+        },
+        resolved,
+        true,
+      )
+      used = samePath(summary.projectPath, folder, this.deps.platform)
+      return summary
+    } finally {
+      if (!used) await scratch.removeIfEmpty(folder)
+    }
+  }
+
+  private async importInto(
+    params: SessionImportParams,
+    resolved: ResolvedImport,
+    noProject: boolean,
   ): Promise<SessionSummary> {
     const { targetAgentId, sourceHarnessId, source, switchingAgent, candidate, remoteResumeId } =
       resolved
@@ -53923,7 +53984,7 @@ export class SessionManager {
       }
     } else {
       execCwd = await this.deps.projects.resolveDirectory(rawExecCwd)
-      if (execAttr.externalWorktree && execAttr.worktreePath) {
+      if (execAttr.externalWorktree && execAttr.worktreePath && !noProject) {
         const worktreeRoot = await this.deps.projects.resolveDirectory(execAttr.worktreePath)
         const mainRoot = await this.deps.projects
           .resolveDirectory(execAttr.attributedProjectPath)
@@ -53979,7 +54040,8 @@ export class SessionManager {
     if (existing && !params.fork) {
       let changed = false
       const live = this.live.get(existing.id)
-      const targetChanged = !samePath(existing.projectPath, projectPath, this.deps.platform)
+      const targetChanged =
+        !noProject && !samePath(existing.projectPath, projectPath, this.deps.platform)
       if (targetChanged) {
         if (existing.origin === 'user' && existing.parentId === null && !existing.worktree) {
           const status = live?.thread.session.status
@@ -53995,6 +54057,7 @@ export class SessionManager {
             await this.releasing.get(existing.id)
           }
           existing.projectPath = projectPath
+          delete existing.scratch
           const stillLive = this.live.get(existing.id)
           if (stillLive) {
             stillLive.record.projectPath = projectPath
@@ -54085,6 +54148,7 @@ export class SessionManager {
         tier: 'replica',
         sourceHarness: sourceHarnessId,
         sourceSessionId: params.acpSessionId,
+        ...(params.fork ? { forked: true as const } : {}),
         ...(sourceConfigDir ? { sourceConfigDir } : {}),
         ...(externalWorktreeRecord ? { externalWorktree: true as const } : {}),
       }
@@ -54113,7 +54177,7 @@ export class SessionManager {
         imported: true,
         importInfo,
       }
-      return this.addImported(record, autoAddProject, () =>
+      return this.addImported(record, autoAddProject, noProject, () =>
         this.seedImportedThread(record, turns, {
           tier: 'replica',
           sourceLabel,
@@ -54174,7 +54238,7 @@ export class SessionManager {
         imported: true,
         importInfo,
       }
-      return this.addImported(record, autoAddProject, () =>
+      return this.addImported(record, autoAddProject, noProject, () =>
         this.seedImportedThread(record, localTurns, { tier: 'resumable', sourceLabel }),
       )
     }
@@ -54258,7 +54322,7 @@ export class SessionManager {
       imported: true,
       importInfo,
     }
-    return this.addImported(record, autoAddProject)
+    return this.addImported(record, autoAddProject, noProject)
   }
 
   /**
@@ -54268,8 +54332,10 @@ export class SessionManager {
   private async addImported(
     record: SessionRecord,
     autoAddProject: boolean,
+    noProject: boolean,
     seed?: () => Promise<void>,
   ): Promise<SessionSummary> {
+    if (noProject) record.scratch = true
     this.stampConfig(record)
     try {
       await seed?.()
@@ -54346,7 +54412,7 @@ export class SessionManager {
             ...(item.replica !== undefined ? { replica: item.replica } : {}),
             autoAddProject,
           })
-          if (autoAddProject) {
+          if (autoAddProject && !summary.scratch) {
             const pKey = pathKey(summary.projectPath, this.deps.platform)
             if (!registeredBefore.has(pKey) && !addedProjects.has(pKey)) {
               addedProjects.set(pKey, summary.projectPath)
@@ -56782,6 +56848,7 @@ export function sameStillRunning(a: StillRunning | null, b: StillRunning | null)
     a.commands === b.commands &&
     a.subagents === b.subagents &&
     a.monitors === b.monitors &&
+    a.workflows === b.workflows &&
     a.scheduled === b.scheduled &&
     a.reportsBack === b.reportsBack &&
     a.unnamed === b.unnamed

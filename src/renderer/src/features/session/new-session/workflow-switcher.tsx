@@ -137,7 +137,7 @@ export function WorkflowSwitcher({
                     data-wf-row=""
                     data-active={active ? '' : undefined}
                     className={cn(
-                      'group/wfrow flex items-center gap-1 rounded-lg transition-colors hover:bg-hover',
+                      'group/wfrow flex items-center gap-1 rounded-lg transition-colors',
                       active && 'bg-(--control-on-tint)',
                     )}
                   >
@@ -209,7 +209,7 @@ export function WorkflowSwitcher({
                 data-active={selection?.kind === 'ai' ? '' : undefined}
                 onClick={() => pickTarget({ kind: 'ai' })}
                 className={cn(
-                  'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-hover',
+                  'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors',
                   selection?.kind === 'ai' && 'bg-(--control-on-tint)',
                 )}
               >

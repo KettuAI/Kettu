@@ -51,20 +51,33 @@ export function HeldBubble({
     dismissRef.current = onDismiss
   }, [onDismiss])
 
-  // Placed from its own size before it paints, so it never shows outside the surface first.
+  // Placed from its own size before it paints, so it never shows outside the surface first, and
+  // again whenever the surface or the bubble changes size, so Take over never ends up cut off.
   useLayoutEffect(() => {
     const element = bubble.current
     const surface = element?.offsetParent
     if (!element || !surface) return
-    const half = element.offsetWidth / 2
-    const room = surface.clientWidth
-    const x = Math.min(Math.max(at.x, half + EDGE), Math.max(half + EDGE, room - half - EDGE))
-    const maxTip = Math.max(0, half - TIP_INSET)
-    const tip = Math.min(maxTip, Math.max(-maxTip, at.x - x))
-    element.style.left = `${x}px`
-    element.style.top = `${at.y}px`
-    element.style.setProperty('--ctl-bubble-tip', `${tip}px`)
-    element.toggleAttribute('data-below', at.y < element.offsetHeight + GAP + EDGE)
+    const place = (): void => {
+      const half = element.offsetWidth / 2
+      const height = element.offsetHeight
+      const room = surface.clientWidth
+      const x = Math.min(Math.max(at.x, half + EDGE), Math.max(half + EDGE, room - half - EDGE))
+      const maxTip = Math.max(0, half - TIP_INSET)
+      const tip = Math.min(maxTip, Math.max(-maxTip, at.x - x))
+      // A surface that got shorter can leave the click below its foot.
+      let y = Math.min(at.y, surface.clientHeight + GAP - EDGE)
+      const below = y < height + GAP + EDGE
+      if (below) y = Math.max(EDGE - GAP, Math.min(y, surface.clientHeight - height - GAP - EDGE))
+      element.style.left = `${x}px`
+      element.style.top = `${y}px`
+      element.style.setProperty('--ctl-bubble-tip', `${tip}px`)
+      element.toggleAttribute('data-below', below)
+    }
+    place()
+    const observer = new ResizeObserver(place)
+    observer.observe(surface)
+    observer.observe(element)
+    return () => observer.disconnect()
   }, [at.x, at.y])
 
   const canDismiss = Boolean(onDismiss) && !leaving

@@ -31,9 +31,9 @@ import {
   routeName,
 } from '@renderer/features/settings/host-text'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
-import { useCornered } from '@renderer/features/shell/corner'
+import { PageHead } from '@renderer/features/shell/top-bar'
 import { errorMessage } from '@renderer/lib/host'
-import { pageGlide } from '@renderer/lib/page-glide'
+import { pageGlide } from '@renderer/lib/row-glide'
 import { isMac, isWeb, isWindows } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -80,7 +80,6 @@ function formatDuration(startedAt: number, endedAt: number | null, now: number):
 export function RemoteDesktopHub() {
   const { t } = useTranslation('remoteDesktop')
   const { t: ts } = useTranslation('settings')
-  const cornered = useCornered()
   const otherHosts = useOtherHosts()
   const webHost = useWebHostStore((s) => (isWeb ? s.host : null))
   const cachedStatuses = useCachedRemoteDesktopStatuses()
@@ -226,11 +225,12 @@ export function RemoteDesktopHub() {
 
   return (
     <div data-kettu-region="remote-desktop" className="k-rd-hub">
-      <div className="k-rd-hub__scroll" data-cornered={cornered || undefined}>
+      <PageHead page="remoteDesktop" title={t('title')} />
+      <div className="k-rd-hub__scroll">
         <div className="k-rd-hub__col">
           <header className="k-rd-hub__header">
             <div>
-              <h1 className="k-rd-hub__title">{t('title')}</h1>
+              <h1 className="k-rd-hub__title hidden phone:block">{t('title')}</h1>
               <p className="k-rd-hub__sub">{t('hub.subtitle')}</p>
             </div>
             <div className="k-rd-hub__header-actions">

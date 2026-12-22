@@ -6,9 +6,12 @@ import { useWindowArtifacts } from '@renderer/features/artifacts/window-artifact
 import { Glyph } from '@renderer/features/shell/glyph'
 import { basename, mediumAgo } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
+import { rowGlide } from '@renderer/lib/row-glide'
 import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
 import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
 import { openArtifact, openArtifacts } from '@renderer/stores/view'
+
+const glideArtifacts = rowGlide('.kettu-pickup__row')
 
 /** How many artifacts the list shows. */
 const COUNT = 3
@@ -39,7 +42,7 @@ export function RecentArtifacts({ hidden }: { hidden: boolean }) {
       className="kettu-pickup"
       data-hidden={hidden || undefined}
     >
-      <div className="kettu-pickup__body">
+      <div ref={glideArtifacts} className="kettu-pickup__body">
         <div className="kettu-pickup__head">
           <h2 id="new-session-artifacts" className="kettu-pickup__label">
             {t('newSession.artifacts.title')}

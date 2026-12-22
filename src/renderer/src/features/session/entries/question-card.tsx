@@ -39,7 +39,7 @@ import {
   type QuestionState,
 } from './question-state'
 import { useAnswering } from './use-answering'
-import { rowGlide } from '../row-glide'
+import { rowGlide } from '@renderer/lib/row-glide'
 
 const glideReview = rowGlide('.ks-question-review__row')
 const glideAnswers = rowGlide('.ui-xcc__row', '[aria-checked="true"], [data-picked]')

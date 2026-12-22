@@ -132,7 +132,7 @@ export const THEME_VALUE_TOKENS: Readonly<Record<string, ThemeTokenSpec>> = {
   'control-height-lg': { kind: 'length', min: 28, max: 48, default: 36 },
   'button-height': { kind: 'length', min: 24, max: 44, default: 32 },
   'card-header': { kind: 'length', min: 28, max: 56, default: 40 },
-  'top-bar': { kind: 'length', min: 40, max: 68, default: 52 },
+  'top-bar': { kind: 'length', min: 40, max: 68, default: 44 },
   'sheet-gap': { kind: 'length', min: 0, max: 20, default: 8 },
   'composer-min': { kind: 'length', min: 40, max: 120, default: 56 },
 

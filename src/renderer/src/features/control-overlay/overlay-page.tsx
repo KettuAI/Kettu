@@ -94,6 +94,8 @@ function OverlayPage() {
           lastScrollHeldAt.current = 0
           clear()
           setPointer(null)
+          // Unmounted ripples never end their animation, so they would play again on hand back.
+          setClicks([])
         }
         return
       }

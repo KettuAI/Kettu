@@ -1,31 +1,27 @@
 /* Built-in Desktop & Web Remote Desktop viewer.
    Uses Kettu design tokens exclusively (zero literal colors, full Light + Dark parity,
-   40px minimalist header, 28px controls, no left colored vertical bars). */
+   minimalist header in the title row, 28px controls, no left colored vertical bars). */
 
 .k-rd-page {
   display: flex;
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  background: var(--bg-app);
   color: var(--text-primary);
 }
 
-/* 40px minimalist header bar */
+/* Minimalist header in the title row */
 .k-rd-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-  height: 40px;
+  height: var(--head-height);
   padding: 0 12px;
   flex: none;
-  background: var(--bg-surface);
-  box-shadow: inset 0 -0.5px 0 var(--border-subtle);
 }
 
 .k-rd-header[data-cornered] {
-  min-height: var(--top-bar);
   padding-left: var(--corner-inset);
 }
 
