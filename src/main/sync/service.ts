@@ -50,12 +50,9 @@ import type {
   RemoteSyncHandoffResult,
   RemoteSyncPeerNotificationWire,
 } from '@shared/host-control'
-import { USER_COMMANDS_DIR } from '../../agent-host/commands/service'
-import { USER_ROLES_DIR } from '../../agent-host/roles/service'
 import { computeHandoffSasCode } from '../../remote-host/sync-relay'
 import { readJsonFile, writeFileAtomic } from '../json-file'
 import type { IdentityCipher } from '../remote-identity'
-import { AutoSync, type AutoSyncEnvironment, type AutoSyncOutcome } from './auto-sync'
 import { KettuCloudSyncBackend } from './cloud-backend'
 import {
   encodeRecoveryCode,
@@ -63,12 +60,7 @@ import {
   SafeStorageSyncKeyStore,
   type SyncKeyStore,
 } from './crypto'
-import {
-  ConfigSyncManager,
-  type LocalSyncAdapter,
-  type SyncRunOptions,
-  type SyncRunResult,
-} from './manager'
+import { ConfigSyncManager, type LocalSyncAdapter, type SyncRunOptions } from './manager'
 import type { DesktopBotSyncContext } from './local-adapter'
 import type { LocalBotOwnerIdentity } from './provider'
 
@@ -381,13 +373,6 @@ function conflictTitleOf(conflict: SyncConflictCopy): string {
   return conflict.itemId
 }
 
-/** What automatic sync does after a sync that ended this way. */
-function outcomeOf({ status, needsUser }: SyncRunResult): AutoSyncOutcome {
-  if (status === 'ok') return 'ok'
-  if (status === 'disabled') return 'skipped'
-  return status === 'error' && !needsUser ? 'retry' : 'blocked'
-}
-
 export type ConfigSyncServiceErrorCode = typeof SYNC_MASTER_KEY_EXISTS_CODE
 
 export class ConfigSyncServiceError extends Error {
@@ -423,9 +408,6 @@ export class ConfigSyncService {
   private lastError: string | null = null
   private lastVaultGeneration = 0
   private syncing = false
-  private auto: AutoSync | null = null
-  /** The sync that runs by itself, which one the user asks for follows. */
-  private automaticSync: Promise<void> | null = null
   private enableFreshInFlight = false
   private saveQueue: Promise<void> = Promise.resolve()
   private reconcileQueue: Promise<void> = Promise.resolve()
@@ -467,67 +449,9 @@ export class ConfigSyncService {
     await this.emitChanged()
   }
 
-  /**
-   * Syncs by itself from now on, while sync is on. Each data folder has one process that calls
-   * this: the app for its own, the daemon for the one it keeps apart from the app's.
-   */
-  startAutomatic(environment: AutoSyncEnvironment): void {
-    if (this.stopped || this.auto) return
-    this.auto = new AutoSync({
-      ...environment,
-      folders: [USER_COMMANDS_DIR, USER_ROLES_DIR, 'workflows'].map((folder) =>
-        join(this.deps.userDataPath, folder),
-      ),
-      enabled: () => this.loaded && !this.stopped && this.config.enabled,
-      ready: () => this.canSync(),
-      changes: async () => (await this.manager?.pendingLocalChanges()) ?? null,
-      sync: () => this.syncAutomatically(),
-      warn: (message) => this.deps.log?.warn(message),
-    })
-    this.auto.update()
-  }
-
-  /** The computer woke up, so what others changed meanwhile is fetched. */
-  resumed(): void {
-    this.auto?.request()
-  }
-
-  /** Something in the workspace may have changed; whether it did is looked up once it is quiet. */
-  localChanged(): void {
-    this.auto?.localChanged()
-  }
-
-  /** Before a quit: uploads what still waits, for a few seconds at most, and ends automatic sync. */
-  async flushAutomatic(): Promise<void> {
-    await this.auto?.flush()
-  }
-
-  private async canSync(): Promise<boolean> {
-    const plan = resolveConfigSyncPlan(this.deps.getAccountStatus(), this.deps.isCloudEnabled())
-    if (this.config.backendId === OFFICIAL_BACKEND_ID && plan === 'signedOut') return false
-    return this.keyStore.hasKey(this.storageAccountId())
-  }
-
-  private syncAutomatically(): Promise<void> {
-    this.automaticSync ??= (async () => {
-      if (isOwnRelaySyncBackendId(this.config.backendId)) {
-        await this.ensureOwnRelayCapabilitiesIfNeeded()
-      }
-      const manager = await this.reconcileManager()
-      // Its relay or plugin is not there yet, which the state already says.
-      if (!manager) this.auto?.ended('retry')
-      else await this.runSyncInternal(manager, { automatic: true })
-      await this.emitChanged()
-    })().finally(() => {
-      this.automaticSync = null
-    })
-    return this.automaticSync
-  }
-
   /** 退出应用时停止监听、拒绝未决密钥转交并清理定时器。 */
   stop(): void {
     this.stopped = true
-    this.auto?.stop()
     const prev = this.manager
     this.manager = null
     this.managerKey = null
@@ -555,7 +479,6 @@ export class ConfigSyncService {
     await this.ensureLoaded()
     await this.reconcileManager()
     await this.emitChanged()
-    this.auto?.accountChanged()
   }
 
   /** 在线已配对主机列表变更时刷新 UI 中可选的密钥转交源主机列表。 */
@@ -1027,7 +950,6 @@ export class ConfigSyncService {
       enabledDomainsFromConfig(this.config),
       this.config.optionalDomains,
     )
-    this.localChanged()
     return this.emitChanged()
   }
 
@@ -1186,7 +1108,6 @@ export class ConfigSyncService {
     if (input.rejectIds.length > 0) {
       await manager.rejectExecutables(input.rejectIds)
     }
-    this.localChanged()
     return this.emitChanged()
   }
 
@@ -1195,7 +1116,6 @@ export class ConfigSyncService {
     await this.ensureLoaded()
     const manager = await this.requireManager()
     await manager.resolveConflict(input.id, input.strategy)
-    this.localChanged()
     return this.emitChanged()
   }
 
@@ -1204,7 +1124,6 @@ export class ConfigSyncService {
     await this.ensureLoaded()
     const manager = await this.requireManager()
     await manager.rollback(snapshotId)
-    this.localChanged()
     return this.emitChanged()
   }
 
@@ -1645,15 +1564,11 @@ export class ConfigSyncService {
     manager: ConfigSyncManager,
     options: SyncRunOptions = {},
   ): Promise<void> {
-    if (!options.automatic) await this.automaticSync?.catch(() => {})
     if (this.stopped || !this.config.enabled || this.syncing) return
     this.syncing = true
-    this.auto?.began()
-    let outcome: AutoSyncOutcome = 'retry'
+    await this.emitChanged()
     try {
-      await this.emitChanged()
       const result = await manager.sync(options)
-      outcome = outcomeOf(result)
       if (this.manager !== manager || this.stopped) return
       if (result.status === 'error') {
         this.lastError = result.error ?? 'Config sync failed'
@@ -1668,7 +1583,6 @@ export class ConfigSyncService {
       }
     } finally {
       this.syncing = false
-      this.auto?.ended(outcome)
     }
   }
 
@@ -1804,7 +1718,6 @@ export class ConfigSyncService {
   private async emitChanged(): Promise<ConfigSyncState> {
     const state = await this.buildState()
     if (!this.stopped) this.broadcast(state)
-    this.auto?.update()
     return state
   }
 }

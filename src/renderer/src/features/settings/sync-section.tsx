@@ -83,12 +83,7 @@ export function SyncMasterStatusRow() {
     rowView.headline === 'error'
       ? keyMismatch
         ? t('sync.status.keyMismatch')
-        : state.lastSyncAt === null
-          ? t('sync.status.error', { message: state.error ?? '' })
-          : t('sync.status.withLastSync', {
-              headline: t('sync.status.error', { message: state.error ?? '' }),
-              age: ageText,
-            })
+        : t('sync.status.error', { message: state.error ?? '' })
       : rowView.headline === 'generation_mismatch'
         ? t('sync.status.generationMismatch')
         : rowView.headline === 'syncing'

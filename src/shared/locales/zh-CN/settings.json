@@ -5952,7 +5952,6 @@
       "syncedWithRelay": "已同步 · {{age}} · 在线设备实时经中继热推 · 离线走官方云端",
       "syncedCloudOnly": "已同步 · {{age}} · 离线经云端密文库同步",
       "error": "同步遇到错误：{{message}}",
-      "withLastSync": "{{headline}} · 上次同步：{{age}}",
       "keyMismatch": "本机的同步密钥与云端数据不匹配。请换成能正常同步的电脑上的密钥。",
       "replaceKey": "替换密钥",
       "quotaName": "云端密文库用量",
