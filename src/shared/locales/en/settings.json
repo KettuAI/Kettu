@@ -5770,6 +5770,7 @@
         "refresh": "Refresh balance",
         "refreshKeyQuota": "Refresh key quota",
         "readAt": "Read {{ago}}",
+        "stale": "Read {{ago}}, refresh failed",
         "justNow": "Read just now",
         "notRead": "Not read yet",
         "recharge": "Recharge balance",

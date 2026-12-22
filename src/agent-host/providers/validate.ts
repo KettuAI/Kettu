@@ -30,6 +30,7 @@ import {
   type ProviderProtocol,
   type ProviderQuotaMode,
   type ProviderQuotaSpec,
+  type ProviderRefreshBalancesInput,
   type ProviderRefreshModelsInput,
   type ProviderSyncApplyInput,
   type ProviderTestInput,
@@ -507,24 +508,30 @@ export function validateProviderSyncApply(params: unknown): ProviderSyncApplyInp
   return out
 }
 
+function refreshedProviderIds(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > PROVIDER_MAX_COUNT) {
+    throw invalidParams(
+      `providerIds must be an array of at most ${PROVIDER_MAX_COUNT} provider ids`,
+    )
+  }
+  return [...new Set(value.map((id) => validateProviderId(id)))]
+}
+
+export function validateProviderRefreshBalances(
+  params: unknown,
+): ProviderRefreshBalancesInput | undefined {
+  if (params === undefined || params === null) return undefined
+  const { providerIds } = fields(params)
+  return providerIds === undefined ? {} : { providerIds: refreshedProviderIds(providerIds) }
+}
+
 export function validateProviderRefreshModels(
   params: unknown,
 ): ProviderRefreshModelsInput | undefined {
   if (params === undefined || params === null) return undefined
   const o = fields(params)
   const out: ProviderRefreshModelsInput = {}
-  if (o.providerIds !== undefined) {
-    if (!Array.isArray(o.providerIds) || o.providerIds.length > PROVIDER_MAX_COUNT) {
-      throw invalidParams(
-        `providerIds must be an array of at most ${PROVIDER_MAX_COUNT} provider ids`,
-      )
-    }
-    const ids: string[] = []
-    for (const item of o.providerIds) {
-      ids.push(validateProviderId(item))
-    }
-    out.providerIds = [...new Set(ids)]
-  }
+  if (o.providerIds !== undefined) out.providerIds = refreshedProviderIds(o.providerIds)
   if (o.force !== undefined) {
     if (typeof o.force !== 'boolean') throw invalidParams('force must be a boolean')
     out.force = o.force
