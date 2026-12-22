@@ -3426,7 +3426,15 @@
       "settledAbortedCanary": "Aborted rollout after canary",
       "settledDenied": "SSH command cancelled",
       "settledTimeout": "SSH command approval timed out",
-      "settledCancelled": "SSH command interrupted"
+      "settledCancelled": "SSH command interrupted",
+      "rowOk_one": "Succeeded on {{count}} server",
+      "rowOk_other": "Succeeded on {{count}} servers",
+      "rowPartial": "{{succeeded}} succeeded, {{failed}} failed",
+      "rowSkipped": "{{succeeded}} succeeded, {{failed}} failed, {{skipped}} skipped",
+      "ran_one": "Ran {{count}} SSH command on {{servers}}",
+      "ran_other": "Ran {{count}} SSH commands on {{servers}}",
+      "servers_one": "{{count}} server",
+      "servers_other": "{{count}} servers"
     },
     "canary": {
       "cardLabel": "SSH canary verification",
