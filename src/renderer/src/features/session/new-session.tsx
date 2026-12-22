@@ -170,6 +170,7 @@ import {
   useWorktreeChoice,
   worktreeRequest,
 } from '@renderer/stores/worktree-choice'
+import { readWorktreeSettings, worktreeSettingsSettled } from '@renderer/stores/worktree-settings'
 import {
   applyDefaultPaneAgent,
   chooseNewSessionBot,
@@ -1017,7 +1018,7 @@ function DraftComposer({
       return
     }
     let live = true
-    host('projects.worktreeSettings', { path: ownerProjectPath })
+    readWorktreeSettings(ownerProjectPath)
       .then((settings) => {
         if (!live) return
         keepWorktreeSettings(ownerProjectPath, settings)
@@ -1425,6 +1426,8 @@ function DraftComposer({
     box.setError(null)
     try {
       if (!accountChecked && !(await sharedAccount.ready())) return
+      // A branch prefix still being saved names the branch only once the host has confirmed it.
+      if (workingPath) await worktreeSettingsSettled(ownerProjectPath)
       const providerEffortId = providerArg ? providerEffortOptionId(harnessOf(activeAgentId)) : null
       try {
         await settleOptions(

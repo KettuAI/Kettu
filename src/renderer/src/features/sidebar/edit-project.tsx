@@ -129,10 +129,10 @@ function EditProjectForm({
   const local = hostId === null
   const worktreeSettings = useProjectWorktreeSettings(liveProject)
   const defaultName = basename(hostPath(project.path))
+  const [opened] = useState(project)
   const [name, setName] = useState(project.name)
   const [icon, setIcon] = useState<ProjectIcon | null>(() => project.icon ?? null)
   const [folders, setFolders] = useState<string[]>(() => projectFolders(project))
-  const [initialIgnored] = useState<string[]>(() => [...(project.ignoreRepositories ?? [])])
   const [ignored, setIgnored] = useState<string[]>(() => [...(project.ignoreRepositories ?? [])])
   const [typingPath, setTypingPath] = useState(false)
   const [pathDraft, setPathDraft] = useState('')
@@ -275,12 +275,11 @@ function EditProjectForm({
     setSaving(true)
     setSubmitError(null)
     try {
-      const patch = buildProjectUpdatePatch({
+      const patch = buildProjectUpdatePatch(opened, {
         name,
         folders,
         icon,
         ignoreRepositories: ignored,
-        initialIgnored,
       })
       const updated = await useProjectsStore.getState().update(project.path, patch)
       if (needsRepositorySummaries(updated)) {

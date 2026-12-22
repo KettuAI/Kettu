@@ -2816,6 +2816,12 @@ export interface HostContract {
     params: { path: string; settings: ProjectWorktreeSettings }
     result: void
   }
+  // Changes only the settings `changes` names, on top of what the host has now, and answers them
+  // all. A host from before it takes only the whole of them, through `projects.setWorktreeSettings`.
+  'projects.updateWorktreeSettings': {
+    params: { path: string; changes: Partial<ProjectWorktreeSettings> }
+    result: ProjectWorktreeSettings
+  }
   // Read-only overview of project-declared MCP servers (`.mcp.json`, etc.) and folder consent status.
   'projects.mcp': { params: { path: string }; result: ProjectMcpOverview }
   // The entries of a folder on the host that start as `path`'s last part does, for a path being
@@ -5325,6 +5331,7 @@ export const HOST_METHODS = [
   'projects.noProject',
   'projects.worktreeSettings',
   'projects.setWorktreeSettings',
+  'projects.updateWorktreeSettings',
   'projects.mcp',
   'paths.complete',
   'paths.drives',
