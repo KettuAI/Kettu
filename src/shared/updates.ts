@@ -389,12 +389,16 @@ export function isUpdateConfirmationAction(value: unknown): value is UpdateConfi
  * Timing choices allowed when running work blocks an immediate restart. `whenIdle` is offered
  * when at least one working session or foreground busy terminal can finish on its own, no unsaved
  * desktop files would be lost, no detached/background terminal processes would be killed, and
- * busy-work probes completed reliably.
+ * busy-work probes completed reliably. Moving the app to update (`moving`) cannot wait.
  */
-export function updateConfirmationChoices(busy: UpdateBusySummary): UpdateConfirmationAction[] {
+export function updateConfirmationChoices(
+  busy: UpdateBusySummary,
+  moving = false,
+): UpdateConfirmationAction[] {
   const backgroundTerminals = busy.backgroundTerminals ?? 0
   const foregroundTerminals = Math.max(0, busy.terminals - backgroundTerminals)
   const canWait =
+    !moving &&
     busy.unsavedFiles === 0 &&
     backgroundTerminals === 0 &&
     !busy.probeIncomplete &&

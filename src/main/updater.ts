@@ -764,7 +764,8 @@ export class Updater {
       this.clearConfirmationToReady()
       return this.getStatus()
     }
-    const choices = updateConfirmationChoices(busy)
+    // Updating where updates are not installed asks about moving the app.
+    const choices = updateConfirmationChoices(busy, this.readOnly)
     if (
       !sameBusySummary(confirmation.busy, busy) ||
       !sameConfirmationChoices(confirmation.choices, choices)
